@@ -680,8 +680,11 @@ become title and detail.
   lone folded child's name, the footer header (semibold) and its
   aggregate (monospaced digits), the runtime suffix after a title
   (13 before: it is a caption, in the muted colour, on the title's
-  baseline), the elapsed clock (monospaced digits; 10 before) and
-  the rename error (10 before). The clock at 11 measures its own
+  baseline), the elapsed clock (monospaced digits; 10 before), the cluster's
+  "+N" overflow (the clock's font; 10 before), the rename error (10
+  before) and the runtime footer row's kind, state and failure text
+  (13 before, the same font as the name; it is a caption of the
+  name). The clock at 11 measures its own
   width, so the title ellipsizes about 2 pt earlier; the 4 pt gap to
   the trailing marks and the marks are unchanged, nothing crowds.
 - **Icons.** The toolbar buttons stay fixed (20, small). Row and
@@ -698,14 +701,15 @@ become title and detail.
   `round(title × 1.36)` (19 at 14, 27 at 20; ceil would give 20 at
   14). Every pane and program row has
   the two-line box, `titleLine + 2 × detail + 2` (43), whether or
-  not its second line has text; the status mark and the cluster at
-  `y = titleLine + 5` (24). Session header = `2 × detail + 4` (26).
+  not its second line has text; the status mark centred on the title line (its centre at `5 +
+  titleLine / 2`, 14.5), and the folded-children cluster's origin
+  at `y = titleLine + 5` (24; its circles centred at 30). Session header = `2 × detail + 4` (26).
   Nesting indent = `title + 1` (15), after the 5 pt leading. Fixed:
   the top-level divider row 9, the session gap 10, the horizontal
   row and header padding 5, the row's plus button centred 11 from
   the right edge. Density `compact` removes 3 pt above and 3 below
-  the text of a pane row and a header: rows 37, headers 20, the
-  mark at `y = titleLine + 2` (21); nothing else changes. Every other
+  the text of a pane row and a header: rows 37, headers 20, the mark's centre at `2 + titleLine / 2` and the cluster at `y =
+  titleLine + 2` (21); nothing else changes. Every other
   length that today holds a number follows the same two rules, so
   it is today's number at 14/11: the cluster line of folded children
   and the line that names a lone folded child are the row's second
@@ -729,6 +733,7 @@ become title and detail.
   rather than stopping the minimum; the default width is unchanged.
 - **At the defaults (14/11) versus main:** the footer's runtime
   names 13→14, the runtime suffix 13→11, the clock and the rename
-  error 10→11; every glyph size, row height (43), header (26),
+  error 10→11, the cluster's "+N" 10→11, the footer row's kind,
+  state and failure text 13→11; every glyph size, row height (43), header (26),
   divider (9), gap (10), inset and indent (15) is the same number
   as today. Nothing else changes.
