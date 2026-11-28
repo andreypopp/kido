@@ -2409,8 +2409,8 @@ function quoteSelection() {
     if (text) {
       const draft = editor.text();
       escaped = false;
-      editor.setText(draft + (draft && !draft.endsWith('\n\n') ? draft.endsWith('\n') ? '\n' : '\n\n' : '') + head(text));
       selection.removeAllRanges();
+      editor.setText(draft + (draft && !draft.endsWith('\n\n') ? draft.endsWith('\n') ? '\n' : '\n\n' : '') + head(text));
     }
   }
   editor.focus();
