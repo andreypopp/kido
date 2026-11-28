@@ -684,9 +684,14 @@ become title and detail.
   "+N" overflow (the clock's font; 10 before), the rename error (10
   before) and the runtime footer row's kind, state and failure text
   (13 before, the same font as the name; it is a caption of the
-  name). The clock at 11 measures its own
-  width, so the title ellipsizes about 2 pt earlier; the 4 pt gap to
-  the trailing marks and the marks are unchanged, nothing crowds.
+  name). The clock at 11 measures its own width, so the title ellipsizes
+  about 2 pt earlier; the 4 pt gap to the trailing marks and the
+  marks are unchanged, nothing crowds. Every detail text on the
+  title line (the runtime suffix, the clock) sits on the title's
+  baseline (`top + titleAscender − detailAscender`), not at a fixed
+  offset from the row's top (the unit, 2026-11-28: at 18/13 a
+  top-aligned clock floated 1.5 pt above the title's baseline; at
+  14/11 the clock moves down about 0.8 pt, accepted).
 - **Icons.** The toolbar buttons stay fixed (20, small). Row and
   footer glyphs are offsets from `detail`, rounded: the row's close
   × `detail − 3` (8), the row's + and the footer chevron `detail`
