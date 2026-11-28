@@ -7,6 +7,7 @@ on:
       - 'website/**'
       - '.github/workflows/website.yml'
       - 'share/ko/openapi.json'
+      - 'share/ko/config-schema.json'
   workflow_dispatch:
 
 permissions:
