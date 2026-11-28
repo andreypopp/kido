@@ -729,8 +729,11 @@ become title and detail.
   the plain unknown-field error, as any removed key). Ranges: `font_size` 10–20,
   `detail_font_size` 8–16; `detail_font_size` is clamped to
   `font_size` (a detail larger than the title is a mistake, not a
-  choice). The sidebar's minimum width = `round(title × 18.3)`,
-  within 200–400 (256 at 14, 366 at 20); the maximum width becomes
+  choice). The sidebar's minimum width = `max(256, round(title × 18.3))`,
+  at most 400 (256 up to 14, 366 at 20; the unit, 2026-11-28: 256
+  is the narrowest width at which the toolbar's buttons fit without
+  an overflow menu, docs/design-app.md "Sidebar", and the toolbar
+  does not scale); the maximum width becomes
   `max(360, minimum)`, so a large title size widens the clamp
   rather than stopping the minimum; the default width is unchanged.
 - **At the defaults (14/11) versus main:** the footer's runtime
