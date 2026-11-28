@@ -94,8 +94,8 @@ plan). 28pt tall (5pt vertical padding around the 18pt title line),
 | Element | Geometry | Colour |
 | --- | --- | --- |
 | Swatch | 6pt circle centred at x=20 (the status dot's column) | the runtime colour (`Chrome.runtimeTint`: configured `color`, else the FNV-1a hue) |
-| Name | 13pt regular, from x=36 | `labelColor`; it never truncates below 96pt |
-| Detail | 13pt regular, 6pt after the name, one line, truncates at its end with an ellipsis | `secondaryLabelColor`; the failed message in `systemRed` |
+| Name | the title size (`app.sidebar.font_size`, 14; 13 before 2026-11-28) regular, from x=36 | `labelColor`; it never truncates below 96pt |
+| Detail | the detail size (`app.sidebar.detail_font_size`, 11; 13 before 2026-11-28) regular, 6pt after the name, one line, truncates at its end with an ellipsis | `secondaryLabelColor`; the failed message in `systemRed` |
 | Spinner | 9pt indeterminate (the find capsule's), 5pt after the detail | while starting or stopping |
 | Trailing inset | 12pt | the hover button's slot (section 2) |
 
@@ -131,7 +131,8 @@ nothing of them, as today. Rejected: a header with `No runtimes`
 **Config error (decided: build it in the same unit; state
 `config-error`).** A row above the
 runtime rows: a `exclamationmark.triangle.fill` in `systemRed` in the
-swatch slot, the message in 13pt `systemRed` from x=36, truncated at
+swatch slot, the message in the title size (14; 13 before 2026-11-28:
+it is the row's primary text, as a name is) in `systemRed` from x=36, truncated at
 the row's end, the file path and the whole message as the tooltip;
 the aggregate reads `config error` in red. The rows below it are the
 last good list, which is what the registry announces. To build it,
