@@ -713,12 +713,14 @@ become title and detail.
   length that today holds a number follows the same two rules, so
   it is today's number at 14/11: the cluster line of folded children
   and the line that names a lone folded child are the row's second
-  line (`detail`); the runtime footer's header uses the
-  session-header rule and its rows the pane-row rule, with
+  line (`detail`); the runtime footer's header is `2 × detail + 7` (29, plus its 1 px
+  separator; the unit, 2026-11-28: today's number, not the
+  session-header rule) and its rows `titleLine + 9` (28), with
   the row's insets and the hit rects of its start/stop and chevron
   derived from the detail glyph size (the glyph plus 6 pt on each
   side, at least 22 pt square); density changes the footer not at
-  all; the drag insertion marker stays 2 pt. Hairlines
+  all; the drag insertion marker stays 2 pt; the divider line stays
+  1 pt (2 px at 2×), as today. Hairlines
   and separators stay 1 backing pixel at every size and density.
 - **Settings.** One group, nested:
   `app.sidebar.font_size` (title), `app.sidebar.detail_font_size`,
