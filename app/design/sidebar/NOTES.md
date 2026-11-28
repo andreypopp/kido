@@ -666,3 +666,54 @@ close key) stops the job, services too, dimming the row as for a
 closable record; on an ended row it clears the row. Finished rows
 linger 60 s, not 5, so they stay clickable. Context menu: the
 generic "Show" and "Close". ko_tui and the browser page need nothing.
+
+## Two text sizes, configurable (2026-11-28, spec; PR #23 ba4508de0 reshaped)
+
+The user: the sidebar has two text sizes, both settings, and
+everything else derives from them. Today's four (14, 13, 11, 10)
+become title and detail.
+
+- **The two sizes.** `title` (default 14): pane titles (regular, or
+  semibold on the focused or keyboard-selected row), the runtime
+  footer's row names (13 before). `detail` (default 11): session
+  headers and the rename field (semibold), a pane's second line, a
+  lone folded child's name, the footer header (semibold) and its
+  aggregate (monospaced digits), the runtime suffix after a title
+  (13 before: it is a caption, in the muted colour, on the title's
+  baseline), the elapsed clock (monospaced digits; 10 before) and
+  the rename error (10 before). The clock at 11 measures its own
+  width, so the title ellipsizes about 2 pt earlier; the 4 pt gap to
+  the trailing marks and the marks are unchanged, nothing crowds.
+- **Icons.** The toolbar buttons stay fixed (20, small). Row and
+  footer glyphs are offsets from `detail`, rounded: the row's close
+  × `detail − 3` (8), the row's + and the footer chevron `detail`
+  (11), the footer start/stop `detail − 1` (10), the footer error
+  triangle `detail + 1` (12). Status circles stay 6 pt with 4 pt
+  gaps, and the folded-child cluster with them: they are marks, not
+  text.
+- **Metrics from the two sizes** (one `SidebarMetrics` value, the
+  inputs `title`, `detail` and the density). Title line =
+  `ceil(title × 1.36)` (19 at 14). One-line pane row = title line +
+  `detail + 2` (32); two-line row = one-line + `detail` (43); the
+  status mark and the cluster at `y = titleLine + 5` (24). Session
+  header = `2 × detail + 7` (29). Nesting indent = `title + 2` (16).
+  Fixed: the top-level divider row 7, the window and child gaps 3,
+  the horizontal row and header padding 5, the plus button 15 from
+  the right edge. Density `compact` removes 3 pt above and 3 below
+  the text of a pane row and a header: rows 26 and 37, headers 23,
+  the mark at `y = titleLine + 2`; nothing else changes. Hairlines
+  and separators stay 1 backing pixel at every size and density.
+- **Settings.** One group, nested:
+  `app.sidebar.font_size` (title), `app.sidebar.detail_font_size`,
+  `app.sidebar.density` (`regular` | `compact`), `app.sidebar.shade`
+  (moved from `app.window.sidebar_shade`; no alias, the old key is a
+  config error that names the new one). Ranges: `font_size` 10–20,
+  `detail_font_size` 8–16; `detail_font_size` is clamped to
+  `font_size` (a detail larger than the title is a mistake, not a
+  choice). The sidebar's minimum width = `round(title × 18.3)`,
+  within 200–400 (256 at 14, 366 at 20); the default width and the
+  maximum are unchanged.
+- **At the defaults (14/11) versus main:** the footer's runtime
+  names 13→14, the runtime suffix 13→11, the clock and the rename
+  error 10→11; every glyph size, row height, inset and indent is
+  the same number as today. Nothing else changes.
