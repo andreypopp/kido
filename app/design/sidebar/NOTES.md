@@ -701,13 +701,22 @@ become title and detail.
   the horizontal row and header padding 5, the plus button 15 from
   the right edge. Density `compact` removes 3 pt above and 3 below
   the text of a pane row and a header: rows 26 and 37, headers 23,
-  the mark at `y = titleLine + 2`; nothing else changes. Hairlines
+  the mark at `y = titleLine + 2`; nothing else changes. Every other
+  length that today holds a number follows the same two rules, so
+  it is today's number at 14/11: the cluster row of folded children
+  and the row that names a lone folded child use the two-line row's
+  second line (`detail`); the runtime footer's header uses the
+  session-header rule and its rows the one-line pane-row rule, with
+  the row's insets and the hit rects of its start/stop and chevron
+  derived from the detail glyph size (the glyph plus 6 pt on each
+  side, at least 22 pt square); density changes the footer not at
+  all; the drag insertion marker stays 2 pt. Hairlines
   and separators stay 1 backing pixel at every size and density.
 - **Settings.** One group, nested:
   `app.sidebar.font_size` (title), `app.sidebar.detail_font_size`,
   `app.sidebar.density` (`regular` | `compact`), `app.sidebar.shade`
-  (moved from `app.window.sidebar_shade`; no alias, the old key is a
-  config error that names the new one). Ranges: `font_size` 10–20,
+  (moved from `app.window.sidebar_shade`; no alias: the old key is
+  the plain unknown-field error, as any removed key). Ranges: `font_size` 10–20,
   `detail_font_size` 8–16; `detail_font_size` is clamped to
   `font_size` (a detail larger than the title is a mistake, not a
   choice). The sidebar's minimum width = `round(title × 18.3)`,
