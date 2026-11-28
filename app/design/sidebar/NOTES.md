@@ -695,7 +695,8 @@ become title and detail.
   inputs `title`, `detail` and the density; the rules reproduce
   main's numbers at 14/11, corrected 2026-11-28 against
   `Rows.swift`: today's numbers are the defaults). Title line =
-  `ceil(title × 1.36)` (19 at 14). Every pane and program row has
+  `round(title × 1.36)` (19 at 14, 27 at 20; ceil would give 20 at
+  14). Every pane and program row has
   the two-line box, `titleLine + 2 × detail + 2` (43), whether or
   not its second line has text; the status mark and the cluster at
   `y = titleLine + 5` (24). Session header = `2 × detail + 4` (26).
@@ -723,8 +724,9 @@ become title and detail.
   `detail_font_size` 8–16; `detail_font_size` is clamped to
   `font_size` (a detail larger than the title is a mistake, not a
   choice). The sidebar's minimum width = `round(title × 18.3)`,
-  within 200–400 (256 at 14, 366 at 20); the default width and the
-  maximum are unchanged.
+  within 200–400 (256 at 14, 366 at 20); the maximum width becomes
+  `max(360, minimum)`, so a large title size widens the clamp
+  rather than stopping the minimum; the default width is unchanged.
 - **At the defaults (14/11) versus main:** the footer's runtime
   names 13→14, the runtime suffix 13→11, the clock and the rename
   error 10→11; every glyph size, row height (43), header (26),
