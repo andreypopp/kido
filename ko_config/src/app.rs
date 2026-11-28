@@ -175,7 +175,9 @@ pub struct Keyboard {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct ScrollMultiplier {
+    /// The multiplier for the scroll distance with a trackpad.
     pub precision: PrecisionScroll,
+    /// The multiplier for the scroll distance with a mouse wheel.
     pub discrete: DiscreteScroll,
 }
 
@@ -183,6 +185,7 @@ pub struct ScrollMultiplier {
 #[serde(deny_unknown_fields, default)]
 pub struct Mouse {
     pub scroll_multiplier: ScrollMultiplier,
+    /// Hide the mouse pointer when you type.
     pub hide_while_typing: bool,
 }
 
@@ -210,9 +213,11 @@ pub struct Clipboard {
     pub read: ClipboardRead,
     /// Whether a program may write the clipboard (OSC 52).
     pub write: ClipboardWrite,
+    /// Copy selected text to the system clipboard automatically.
     pub copy_on_select: bool,
     /// Ask before a paste that looks unsafe.
     pub paste_protection: bool,
+    /// Remove trailing whitespace from lines of text copied to the clipboard.
     pub trim_trailing_spaces: bool,
 }
 

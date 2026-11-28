@@ -209,6 +209,7 @@
       "type": "object",
       "properties": {
         "copy_on_select": {
+          "description": "Copy selected text to the system clipboard automatically.",
           "type": "boolean",
           "default": false
         },
@@ -223,6 +224,7 @@
           "default": "ask"
         },
         "trim_trailing_spaces": {
+          "description": "Remove trailing whitespace from lines of text copied to the clipboard.",
           "type": "boolean",
           "default": true
         },
@@ -582,6 +584,7 @@
       "type": "object",
       "properties": {
         "hide_while_typing": {
+          "description": "Hide the mouse pointer when you type.",
           "type": "boolean",
           "default": false
         },
@@ -873,10 +876,12 @@
       "type": "object",
       "properties": {
         "discrete": {
+          "description": "The multiplier for the scroll distance with a mouse wheel.",
           "$ref": "#/$defs/DiscreteScroll",
           "default": 3.0
         },
         "precision": {
+          "description": "The multiplier for the scroll distance with a trackpad.",
           "$ref": "#/$defs/PrecisionScroll",
           "default": 1.0
         }
