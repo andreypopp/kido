@@ -692,21 +692,24 @@ become title and detail.
   gaps, and the folded-child cluster with them: they are marks, not
   text.
 - **Metrics from the two sizes** (one `SidebarMetrics` value, the
-  inputs `title`, `detail` and the density). Title line =
-  `ceil(title × 1.36)` (19 at 14). One-line pane row = title line +
-  `detail + 2` (32); two-line row = one-line + `detail` (43); the
-  status mark and the cluster at `y = titleLine + 5` (24). Session
-  header = `2 × detail + 7` (29). Nesting indent = `title + 2` (16).
-  Fixed: the top-level divider row 7, the window and child gaps 3,
-  the horizontal row and header padding 5, the plus button 15 from
+  inputs `title`, `detail` and the density; the rules reproduce
+  main's numbers at 14/11, corrected 2026-11-28 against
+  `Rows.swift`: today's numbers are the defaults). Title line =
+  `ceil(title × 1.36)` (19 at 14). Every pane and program row has
+  the two-line box, `titleLine + 2 × detail + 2` (43), whether or
+  not its second line has text; the status mark and the cluster at
+  `y = titleLine + 5` (24). Session header = `2 × detail + 4` (26).
+  Nesting indent = `title + 1` (15), after the 5 pt leading. Fixed:
+  the top-level divider row 9, the session gap 10, the horizontal
+  row and header padding 5, the row's plus button centred 11 from
   the right edge. Density `compact` removes 3 pt above and 3 below
-  the text of a pane row and a header: rows 26 and 37, headers 23,
-  the mark at `y = titleLine + 2`; nothing else changes. Every other
+  the text of a pane row and a header: rows 37, headers 20, the
+  mark at `y = titleLine + 2` (21); nothing else changes. Every other
   length that today holds a number follows the same two rules, so
-  it is today's number at 14/11: the cluster row of folded children
-  and the row that names a lone folded child use the two-line row's
-  second line (`detail`); the runtime footer's header uses the
-  session-header rule and its rows the one-line pane-row rule, with
+  it is today's number at 14/11: the cluster line of folded children
+  and the line that names a lone folded child are the row's second
+  line (`detail`); the runtime footer's header uses the
+  session-header rule and its rows the pane-row rule, with
   the row's insets and the hit rects of its start/stop and chevron
   derived from the detail glyph size (the glyph plus 6 pt on each
   side, at least 22 pt square); density changes the footer not at
@@ -724,5 +727,6 @@ become title and detail.
   maximum are unchanged.
 - **At the defaults (14/11) versus main:** the footer's runtime
   names 13→14, the runtime suffix 13→11, the clock and the rename
-  error 10→11; every glyph size, row height, inset and indent is
-  the same number as today. Nothing else changes.
+  error 10→11; every glyph size, row height (43), header (26),
+  divider (9), gap (10), inset and indent (15) is the same number
+  as today. Nothing else changes.
