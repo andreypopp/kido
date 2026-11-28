@@ -18,14 +18,16 @@ import AppKit
         let colors = runtime.webviewColors
         let family = (runtime.values.font.family ?? GhosttyRuntime.systemFontFamily)
             .replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        let scale = CGFloat(runtime.values.webview.fontScale)
+        let cell = Payload.Cell(width: pane.cell.width * scale, height: pane.cell.height * scale)
         var properties = ["--ko-focus": rgb(Chrome.focusStroke), "--ko-bg": rgb(pane.paperColor), "--ko-fg": rgb(runtime.foreground), "--ko-cursor": rgb(colors.cursor),
                           "--ko-selection-bg": rgb(colors.selectionBackground), "--ko-selection-fg": rgb(colors.selectionForeground),
                           "--ko-font-family": "\"\(family)\", monospace",
-                          "--ko-font-size": "\(CGFloat(pane.font) * CGFloat(runtime.values.webview.fontScale))px", "--ko-cell-width": "\(pane.cell.width)px", "--ko-cell-height": "\(pane.cell.height)px",
+                          "--ko-font-size": "\(CGFloat(pane.font) * scale)px", "--ko-cell-width": "\(cell.width)px", "--ko-cell-height": "\(cell.height)px",
                           "--ko-appearance": runtime.background.isDark ? "dark" : "light",
                           "--ko-inset-top": "0px"]
         for (index, color) in colors.palette.enumerated() { properties["--ko-color-\(index)"] = rgb(color) }
-        return Payload(pane: pane.pane.description, theme: properties, cell: .init(width: pane.cell.width, height: pane.cell.height))
+        return Payload(pane: pane.pane.description, theme: properties, cell: cell)
     }
 
     static func script(_ pane: PaneView) -> String {

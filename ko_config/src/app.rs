@@ -35,7 +35,7 @@ pub struct WebviewSettings {
     pub inspector: bool,
     /// The number of hidden pages that stay live in each native window.
     pub keep_hidden: HiddenPages,
-    /// The scale of the font size in HTML pages. Terminal panes do not change.
+    /// The scale of the font size and the cell size in HTML pages. Terminal panes do not change.
     pub font_scale: FontScale,
 }
 

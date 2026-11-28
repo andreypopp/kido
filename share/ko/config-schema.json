@@ -1106,7 +1106,7 @@
           "default": true
         },
         "font_scale": {
-          "description": "The scale of the font size in HTML pages. Terminal panes do not change.",
+          "description": "The scale of the font size and the cell size in HTML pages. Terminal panes do not change.",
           "$ref": "#/$defs/FontScale",
           "default": 1.0
         },

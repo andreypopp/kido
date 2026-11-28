@@ -33,7 +33,7 @@ import XCTest
         }
     }
 
-    func testFontScaleMultipliesThePageFontOnly() throws {
+    func testFontScaleMultipliesThePageFontAndCell() throws {
         let config = FileManager.default.temporaryDirectory.appendingPathComponent("koa-scale-" + UUID().uuidString + ".yaml")
         defer { try? FileManager.default.removeItem(at: config) }
         try "app: {font: {size: 13}, webview: {font_scale: 1.5}}\n".write(to: config, atomically: true, encoding: .utf8)
@@ -41,6 +41,10 @@ import XCTest
         defer { board.releaseGlobally() }
         let runtime = try XCTUnwrap(GhosttyRuntime(configFile: config.path, pasteboard: board))
         let pane = try XCTUnwrap(PaneView(runtime: runtime, pane: PaneID(number: 1), font: 13))
-        XCTAssertEqual(WebviewTheme.data(pane).theme["--ko-font-size"], "19.5px")
+        let payload = WebviewTheme.data(pane)
+        XCTAssertEqual(payload.theme["--ko-font-size"], "19.5px")
+        XCTAssertEqual(payload.cell, .init(width: pane.cell.width * 1.5, height: pane.cell.height * 1.5))
+        XCTAssertEqual(payload.theme["--ko-cell-width"], "\(pane.cell.width * 1.5)px")
+        XCTAssertEqual(payload.theme["--ko-cell-height"], "\(pane.cell.height * 1.5)px")
     }
 }
