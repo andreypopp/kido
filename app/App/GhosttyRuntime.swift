@@ -36,7 +36,7 @@ extension NSColor {
     let configFile: String
     let home: String
     func abbreviate(_ value: String) -> String { value == home || value.hasPrefix(home + "/") ? "~" + value.dropFirst(home.count) : value }
-    var sidebarShade: Double { abs(values.window.sidebarShade) / 100 }
+    var sidebarShade: Double { abs(values.sidebar.shade) / 100 }
     var unfocusedShift: Double { abs(values.window.unfocusedShift) / 100 }
     private(set) var values: KoSchema.App
     private var loadedText: String

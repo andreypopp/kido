@@ -20,11 +20,8 @@ extension VisualTestCase {
             }
             text += "  theme: {light: \(pair.light), dark: \(pair.dark)}\n"
         }
-        if sidebarShade != nil || unfocusedShift != nil {
-            text += "  window:\n"
-            if let sidebarShade { text += "    sidebar_shade: \(sidebarShade.replacingOccurrences(of: "%", with: ""))\n" }
-            if let unfocusedShift { text += "    unfocused_shift: \(unfocusedShift)\n" }
-        }
+        if let sidebarShade { text += "  sidebar: {shade: \(sidebarShade.replacingOccurrences(of: "%", with: ""))}\n" }
+        if let unfocusedShift { text += "  window: {unfocused_shift: \(unfocusedShift)}\n" }
         return text
     }
 }

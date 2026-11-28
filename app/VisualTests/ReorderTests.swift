@@ -560,7 +560,7 @@ import PaneGeometry
         let window = ClickWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 560), styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.key = false; window.close() }
-        let sidebar = Sidebar()
+        let sidebar = Sidebar(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
         window.contentViewController = sidebar
         let list = sidebar.list, table = list.visualTable as! Table
         list.show(fixture())
@@ -624,7 +624,7 @@ import PaneGeometry
     }
 
     func testTabDragReflowsAndCommitsOnce() async throws {
-        let sidebar = Sidebar()
+        let sidebar = Sidebar(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 560),
                               styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false

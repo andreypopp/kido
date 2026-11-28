@@ -97,7 +97,7 @@ import XCTest
                 window.isReleasedWhenClosed = false
                 window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
                 window.colorSpace = .displayP3
-                let list = SidebarView()
+                let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
                 list.captionDelay = 0
                 window.contentView = list
                 list.layer?.backgroundColor = colors.background.shifted(colors.sidebarShade).cgColor
@@ -163,7 +163,7 @@ import XCTest
                     let index = try XCTUnwrap(list.visualRows.firstIndex { $0.target?.pane.number == 0 })
                     let cell = try XCTUnwrap(list.visualTable.view(atColumn: 0, row: index, makeIfNecessary: true) as? SidebarCell)
                     cell.layoutSubtreeIfNeeded()
-                    XCTAssertEqual(cell.children.isHidden, scenario == .summaryAbsent, "row width \(cell.bounds.width), leading \(list.visualRows[index].leading), children \(cell.children.frame)")
+                    XCTAssertEqual(cell.children.isHidden, scenario == .summaryAbsent, "row width \(cell.bounds.width), leading \(list.metrics.leading(list.visualRows[index])), children \(cell.children.frame)")
                     if scenario == .countOnly { XCTAssertEqual(cell.children.circleCount, 0) }
                     XCTAssertLessThanOrEqual(cell.children.frame.maxX, cell.bounds.width - 5)
                 default: break
@@ -254,7 +254,7 @@ import XCTest
                 let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 292, height: name == "scroll-clipped" ? 150 : 640), styleMask: [.titled], backing: .buffered, defer: false)
                 window.isReleasedWhenClosed = false
                 window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-                let list = SidebarView()
+                let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
                 list.captionDelay = 0
                 window.contentView = list
                 var snapshot = sidebarChildrenFixture(records: name == "records-and-children")
@@ -329,7 +329,7 @@ import XCTest
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: .aqua)
         defer { window.close() }
-        let control = SidebarChildren(SidebarFonts())
+        let control = SidebarChildren(SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
         control.content = row.hidden
         control.frame = NSRect(x: 0, y: 0, width: 20, height: 12)
         window.contentView = control
@@ -354,14 +354,14 @@ import XCTest
     }
 
     func testRecordWordFollowsDisplayedStatus() throws {
-        let list = SidebarView()
+        let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
         var snapshot = fixtureSnapshot(window: 0, pane: 0, [("main", [.item(fixtureItem(0, "Claude", agentLifecycle(.running(.init())), records: [
             .done(.init(id: "seen")), .error(.init(id: "failed", msg: "boom")),
         ]))])])
         snapshot.mapItems { $0.pane.recordsSeen = true }
         list.show(snapshot)
         let labels = list.visualRows.filter { if case .program = $0.id { true } else { false } }.map { row in
-            let cell = SidebarCell(SidebarFonts())
+            let cell = SidebarCell(list.metrics)
             cell.configure(row, now: 0)
             return cell.accessibilityLabel() ?? ""
         }
@@ -373,7 +373,7 @@ import XCTest
         let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 292, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
-        let list = SidebarView()
+        let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
         list.captionDelay = 0
         window.contentView = list
         var snapshot = sidebarChildrenFixture(records: true)

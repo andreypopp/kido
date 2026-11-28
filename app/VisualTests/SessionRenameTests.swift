@@ -118,7 +118,7 @@ import XCTest
         let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 292, height: 220), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
-        let list = SidebarView()
+        let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
         window.contentView = list
         let single = fixtureSnapshot(window: 0, pane: 0, [("main", [fixtureNode(0, "Shell", shellLifecycle())])])
         let split = fixtureSnapshot(window: 0, pane: 0, [("main", [.window(.init(id: WindowID(number: 0), children: [
@@ -155,7 +155,7 @@ import XCTest
         let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 292, height: 150), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
-        let list = SidebarView()
+        let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
         window.contentView = list
         let snapshot = fixtureSnapshot(window: 0, pane: 0, [("main", []), ("work", [])])
         list.show(snapshot)

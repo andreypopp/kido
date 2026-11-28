@@ -2,6 +2,7 @@ import AppKit
 import CoreText
 import GhosttyKit
 import KoModel
+import SidebarFeed
 import XCTest
 @testable import Kido
 
@@ -22,7 +23,8 @@ import XCTest
           keyboard: {option_as_alt: left}
           mouse: {scroll_multiplier: {precision: 2, discrete: 4}, hide_while_typing: true}
           clipboard: {read: allow, write: deny, copy_on_select: true, paste_protection: false, trim_trailing_spaces: false}
-          window: {sidebar_shade: -30, unfocused_shift: -10}
+          sidebar: {shade: -30}
+          window: {unfocused_shift: -10}
           keys: {ctrl+e: 'text:X', ctrl+v: paste_from_clipboard}
           theme: {light: solarized-light, dark: solarized-dark}
         """)
@@ -218,7 +220,7 @@ import XCTest
             wait(for: [done], timeout: 5)
             runtime.onConfigChange = {}
         }
-        reload("app: {font: {size: 20}, window: {sidebar_shade: 30}}\n")
+        reload("app: {font: {size: 20}, sidebar: {shade: 30}}\n")
         XCTAssertEqual(runtime.values.font.size, 20)
         XCTAssertEqual(runtime.sidebarShade, 0.3)
         XCTAssertNil(runtime.configError)
@@ -229,6 +231,162 @@ import XCTest
         reload("")
         XCTAssertNil(runtime.configError)
         XCTAssertEqual(runtime.values.font.size, 13)
+    }
+
+    func testSidebarLaunchUsesConfiguredInsetsWithoutAMetricsUpdate() throws {
+        let list = SidebarView(metrics: SidebarMetrics(.init(density: .compact, detailFontSize: 13, fontSize: 18, shade: 5)))
+        list.frame = NSRect(x: 0, y: 0, width: 329, height: 500)
+        list.layoutSubtreeIfNeeded()
+        let scroll = try XCTUnwrap(list.table.enclosingScrollView)
+        XCTAssertEqual(scroll.contentInsets.left, 10)
+        XCTAssertEqual(scroll.contentInsets.right, 10)
+        XCTAssertEqual(scroll.scrollerInsets.right, -10)
+        XCTAssertEqual(list.table.frame.width, 309)
+    }
+
+    func testSidebarSizesReloadWithoutReplacingRowsOrTheRenameEditor() throws {
+        let file = try fixture()
+        let board = NSPasteboard(name: .init(UUID().uuidString))
+        let runtime = try XCTUnwrap(GhosttyRuntime(configFile: file, pasteboard: board))
+        let owner = WindowOwner(host: .local, runtime: runtime, start: false)
+        defer { owner.close(); board.releaseGlobally() }
+        let list = owner.sidebar.list
+        let phase = KoSchema.Phase.running(.init(fullscreen: false, origin: .command(.init(command: "make", startedAt: 0))))
+        let pane = KoSchema.PaneJson(command: [], cwd: "/tmp", id: PaneID(number: 1), inbox: false, label: "Building", mark: .running, recordsSeen: false, started: 0,
+            status: .init(kind: .host(.init(pane: .terminal(.init(phase: phase)))), programStatus: .init(records: [.working(.init(id: "task", started: 0))], serial: 0), since: 0, title: "Building"), title: "Building", vars: [:])
+        let snapshot = Snapshot(clock: .init(now: 0, local: 0), client: .init(session: SessionID(number: 0), window: WindowID(number: 1), pane: PaneID(number: 1)), serverInstance: .init("4242/1791000000"), sessions: [.init(id: SessionID(number: 0), name: "main", nodes: [.item(Item(pane: pane, window: WindowID(number: 1), runtime: .known(.init(kind: .ssh, name: "buildbox", source: .config, state: .up), routed: false)))])])
+        list.show(snapshot)
+        list.runtimeSection.rows = [.init(runtime: .init(kind: .ssh, name: "buildbox", source: .config, state: .down), panes: 0, stopping: false)]
+        list.runtimeSection.collapsed = false
+        owner.window.layoutIfNeeded()
+        list.layoutSubtreeIfNeeded()
+        let table = list.table
+        let scroll = try XCTUnwrap(table.enclosingScrollView)
+        scroll.contentInsets.top = 12
+        scroll.contentInsets.bottom = 7
+        let cell = try XCTUnwrap(table.view(atColumn: 0, row: 1, makeIfNecessary: true) as? SidebarCell)
+        var clockRow = sidebarRows(snapshot)[1]
+        clockRow.started = 0
+        cell.configure(clockRow, now: 65_000_000_000)
+        cell.layoutSubtreeIfNeeded()
+        let clock = cell.clock
+        let oldWidth = cell.clockRect.width
+        XCTAssertEqual((cell.runtimeText?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.pointSize, 11)
+        XCTAssertEqual(list.runtimeSection.frame.height, 57 + 1 / owner.window.backingScaleFactor)
+        XCTAssertEqual(table.rect(ofRow: 0).height, 26)
+        XCTAssertEqual(table.rect(ofRow: 1).height, 43)
+        XCTAssertEqual(cell.frame.height, 43)
+        XCTAssertEqual(table.rect(ofRow: 2).height, 43)
+        let header = try XCTUnwrap(table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? SidebarCell)
+        header.beginRename()
+        header.nameField.stringValue = "draft name"
+        let editor = try XCTUnwrap(header.nameField.currentEditor() as? NSTextView)
+        editor.string = "draft name"
+        editor.setSelectedRange(NSRange(location: 2, length: 3))
+        func reload(_ text: String) throws {
+            let changed = expectation(description: "sidebar config reload")
+            runtime.onConfigChange = { owner.updateAppearance(); changed.fulfill() }
+            try text.write(toFile: file, atomically: true, encoding: .utf8)
+            wait(for: [changed], timeout: 5)
+            runtime.onConfigChange = {}
+            owner.window.layoutIfNeeded()
+            list.layoutSubtreeIfNeeded()
+            table.tile()
+        }
+        try reload("app: {sidebar: {font_size: 18, detail_font_size: 13}}\n")
+        XCTAssertEqual(table.rect(ofRow: 0).height, 30)
+        XCTAssertEqual(scroll.contentInsets.top, 12)
+        XCTAssertEqual(scroll.contentInsets.bottom, 7)
+        XCTAssertEqual(table.rect(ofRow: 1).height, 52)
+        XCTAssertEqual(cell.frame.height, 52)
+        XCTAssertEqual(table.rect(ofRow: 2).height, 52)
+        XCTAssertTrue(table.view(atColumn: 0, row: 1, makeIfNecessary: false) === cell)
+        XCTAssertEqual(cell.clock, clock)
+        XCTAssertTrue(header.nameField.currentEditor() === editor)
+        XCTAssertEqual(editor.string, "draft name")
+        XCTAssertEqual(editor.selectedRange(), NSRange(location: 2, length: 3))
+        XCTAssertGreaterThan(cell.clockRect.width, oldWidth)
+        XCTAssertEqual(cell.clockRect.minY + NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular).ascender, 5 + NSFont.systemFont(ofSize: 18).ascender)
+        XCTAssertEqual(cell.clockRect.width, (clock as NSString).size(withAttributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)]).width)
+        XCTAssertEqual(list.runtimeSection.rowRect(0).height, 33)
+        XCTAssertEqual(list.runtimeSection.frame.height, 66 + 1 / owner.window.backingScaleFactor)
+        XCTAssertEqual((cell.runtimeText?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.pointSize, 13)
+        XCTAssertEqual(owner.sidebar.minSidebarWidth, 329)
+        try reload("app: {sidebar: {font_size: 18, detail_font_size: 13, density: compact}}\n")
+        XCTAssertEqual(table.rect(ofRow: 0).height, 24)
+        XCTAssertEqual(table.rect(ofRow: 1).height, 46)
+        XCTAssertEqual(cell.clockRect.minY + NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular).ascender, 2 + NSFont.systemFont(ofSize: 18).ascender)
+        XCTAssertEqual(list.runtimeSection.rowRect(0).height, 33)
+        XCTAssertEqual(list.runtimeSection.frame.height, 66 + 1 / owner.window.backingScaleFactor)
+        try reload("app: {sidebar: {font_size: bad}}\n")
+        XCTAssertEqual(table.rect(ofRow: 1).height, 46)
+        try reload("app: {sidebar: {font_size: 10, detail_font_size: 16}}\n")
+        XCTAssertEqual(runtime.values.sidebar.detailFontSize, 16)
+        XCTAssertEqual(table.rect(ofRow: 0).height, 24)
+        XCTAssertEqual(table.rect(ofRow: 1).height, 36)
+        XCTAssertEqual(owner.sidebar.minSidebarWidth, 256)
+        try reload("app: {sidebar: {font_size: 20, detail_font_size: 16}}\n")
+        XCTAssertEqual(table.rect(ofRow: 0).height, 36)
+        XCTAssertEqual(table.rect(ofRow: 1).height, 61)
+        XCTAssertEqual(table.rect(ofRow: 2).height, 61)
+        XCTAssertEqual(owner.sidebar.minSidebarWidth, 366)
+        XCTAssertEqual(owner.sidebar.maxSidebarWidth, 366)
+        try reload("")
+        XCTAssertEqual(table.rect(ofRow: 0).height, 26)
+        XCTAssertEqual(table.rect(ofRow: 1).height, 43)
+        XCTAssertEqual(owner.sidebar.minSidebarWidth, 256)
+        list.renameSession = { _, _, done in done("The session name cannot be saved. Choose another name and try the operation again. The server must accept the new name before the session can change.") }
+        header.nameField.stringValue = "draft"
+        editor.string = "draft"
+        header.finishRename(true)
+        XCTAssertFalse(header.renameError.isHidden)
+        XCTAssertGreaterThan(table.rect(ofRow: 0).height, 26)
+        try reload("app: {sidebar: {font_size: 18, detail_font_size: 13}}\n")
+        XCTAssertEqual(header.renameError.font?.pointSize, 13)
+        XCTAssertEqual(table.rect(ofRow: 0).height, 30 + header.errorHeight)
+        XCTAssertLessThanOrEqual(header.renameError.frame.maxY, header.bounds.maxY)
+    }
+
+    func testSidebarFooterUsesItsNewHeaderAndActionRectsInBothDensities() throws {
+        let section = RuntimeSection(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 329, height: 240), styleMask: [], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = section
+        defer { window.close() }
+        let original = UserDefaults.standard.object(forKey: "runtimesCollapsed")
+        defer {
+            if let original { UserDefaults.standard.set(original, forKey: "runtimesCollapsed") }
+            else { UserDefaults.standard.removeObject(forKey: "runtimesCollapsed") }
+        }
+        let row = KoSchema.ClientRuntime(kind: .ssh, name: "buildbox", source: .config, state: .down)
+        section.rows = [.init(runtime: row, panes: 0, stopping: false)]
+        var actions = 0
+        section.start = { _ in actions += 1 }
+        func click(_ point: NSPoint, count: Int = 1) throws {
+            let event = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: section.convert(point, to: nil), modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: count, pressure: 0))
+            section.mouseDown(with: event)
+        }
+        for density in [KoSchema.SidebarDensity.regular, .compact] {
+            section.metrics = SidebarMetrics(.init(density: density, detailFontSize: 13, fontSize: 18, shade: 5))
+            section.collapsed = false
+            section.layoutSubtreeIfNeeded()
+            XCTAssertEqual(section.rowRect(0).height, 33)
+            XCTAssertEqual(section.height, 66 + 1 / window.backingScaleFactor)
+            try click(NSPoint(x: 30, y: 31))
+            XCTAssertTrue(section.collapsed)
+            try click(NSPoint(x: 30, y: 31))
+            XCTAssertFalse(section.collapsed)
+            let action = section.actionRect(0)
+            XCTAssertEqual(action.width, 24)
+            try click(NSPoint(x: action.minX - 1, y: action.midY))
+            XCTAssertEqual(actions, density == .regular ? 0 : 1)
+            try click(NSPoint(x: action.midX, y: action.midY))
+            XCTAssertEqual(actions, density == .regular ? 1 : 2)
+            section.configError = "Invalid runtime configuration"
+            XCTAssertEqual(section.rowRect(0).minY, 66 + 1 / window.backingScaleFactor)
+            XCTAssertEqual(section.height, 99 + 1 / window.backingScaleFactor)
+            section.configError = nil
+        }
     }
 
     func testConfigNoticeKeepsGeometryAndStaysAboveLinkFailure() throws {

@@ -283,7 +283,7 @@ import XCTest
         let before = ghostty_surface_size(pane.surface)
         let shaded = expectation(description: "shade-only reload")
         runtime.onConfigChange = { shaded.fulfill() }
-        try "app: {font: {size: 13}, window: {sidebar_shade: 30}}\n".write(to: config, atomically: false, encoding: .utf8)
+        try "app: {font: {size: 13}, sidebar: {shade: 30}}\n".write(to: config, atomically: false, encoding: .utf8)
         await fulfillment(of: [shaded], timeout: 0.3)
         await mainQueueFence()
         XCTAssertEqual(ghostty_surface_size(pane.surface).cell_height_px, before.cell_height_px, "a shade-only reload keeps the cell")
@@ -381,7 +381,7 @@ import XCTest
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: .aqua)
         window.colorSpace = .displayP3
-        let sidebar = Sidebar()
+        let sidebar = Sidebar(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.backgroundColor = runtime.background
@@ -778,7 +778,7 @@ import XCTest
             sidebar.updateAppearance(runtime: runtime)
             reloaded.fulfill()
         }
-        try "app: {theme: kido-light, window: {sidebar_shade: 40}}\n".write(to: config, atomically: false, encoding: .utf8)
+        try "app: {theme: kido-light, sidebar: {shade: 40}}\n".write(to: config, atomically: false, encoding: .utf8)
         await fulfillment(of: [reloaded], timeout: 5)
         try await settle()
         try await drain(runtime)
@@ -799,7 +799,7 @@ import XCTest
                 self?.session.updateBackground()
                 changed.fulfill()
             }
-            try "app: {theme: kido-light, window: {sidebar_shade: 40, unfocused_shift: \(setting)}}\n".write(to: config, atomically: false, encoding: .utf8)
+            try "app: {theme: kido-light, sidebar: {shade: 40}, window: {unfocused_shift: \(setting)}}\n".write(to: config, atomically: false, encoding: .utf8)
             await fulfillment(of: [changed], timeout: 5)
             try await settle()
             try await drain(runtime)

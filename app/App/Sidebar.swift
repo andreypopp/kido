@@ -75,7 +75,7 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
             tabs.refreshHeader()
         }
     }
-    let list = SidebarView()
+    let list: SidebarView
     let content = NSView()
     let tabs = WindowTabs()
     private var lastTabActivity = false
@@ -102,7 +102,8 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
     var focusTerminal: () -> Void = {}
     private var sidebarItem: NSSplitViewItem!
     private var collapseObservation: NSKeyValueObservation?
-    static let minSidebarWidth: CGFloat = 256
+    var minSidebarWidth: CGFloat { list.metrics.minimumWidth }
+    var maxSidebarWidth: CGFloat { list.metrics.maximumWidth }
     static let minSize = NSSize(width: 800, height: 500)
     var isCollapsed: Bool {
         get { sidebarItem.isCollapsed }
@@ -129,6 +130,12 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
     var listBackground: NSColor? { didSet { view.needsLayout = true } }
 
     func updateAppearance(runtime: GhosttyRuntime) {
+        list.metrics = SidebarMetrics(runtime.values.sidebar)
+        sidebarItem.maximumThickness = maxSidebarWidth
+        sidebarItem.minimumThickness = minSidebarWidth
+        let width = dock.bounds.width
+        let clamped = min(maxSidebarWidth, max(minSidebarWidth, width))
+        if !isCollapsed, width != clamped { splitView.setPosition(clamped, ofDividerAt: 0) }
         let background = runtime.background
         tabs.theme = (runtime.unfocusedPaper, NSAppearance(named: background.isDark ? .darkAqua : .aqua))
         let shade = background.shifted(runtime.sidebarShade)
@@ -138,7 +145,8 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
         list.terminalDark = background.isDark
     }
 
-    init() {
+    init(metrics: SidebarMetrics) {
+        list = SidebarView(metrics: metrics)
         super.init(nibName: nil, bundle: nil)
         tabs.sidebar = self
         splitView.frame = NSRect(x: 0, y: 0, width: 900, height: 560)
@@ -152,8 +160,8 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
             focusTerminal()
         }
         sidebarItem = NSSplitViewItem(sidebarWithViewController: controller)
-        sidebarItem.minimumThickness = Self.minSidebarWidth
-        sidebarItem.maximumThickness = 360
+        sidebarItem.minimumThickness = minSidebarWidth
+        sidebarItem.maximumThickness = maxSidebarWidth
         sidebarItem.canCollapse = true
         sidebarItem.allowsFullHeightLayout = true
         sidebarItem.canCollapseFromWindowResize = false
@@ -239,7 +247,7 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
             outside.frame = NSRect(x: left, y: area.minY, width: max(0, area.maxX - left), height: area.height)
         }
         let left = terminalHost.safeAreaInsets.left
-        if !background, view.window != nil, !isCollapsed, !isFloating, left >= Self.minSidebarWidth {
+        if !background, view.window != nil, !isCollapsed, !isFloating, left >= minSidebarWidth {
             UserDefaults.standard.set(left, forKey: "nativeSidebarWidth")
         }
         let tabActivity = tabs.showsActivity

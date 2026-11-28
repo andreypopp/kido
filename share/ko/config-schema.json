@@ -34,6 +34,12 @@
             "precision": 1.0
           }
         },
+        "sidebar": {
+          "density": "regular",
+          "detail_font_size": 11.0,
+          "font_size": 14.0,
+          "shade": 5.0
+        },
         "theme": {
           "dark": "kido-dark",
           "light": "kido-light"
@@ -45,7 +51,6 @@
           "keep_hidden": 4
         },
         "window": {
-          "sidebar_shade": 5.0,
           "unfocused_shift": 3.0
         }
       }
@@ -153,6 +158,15 @@
             }
           }
         },
+        "sidebar": {
+          "$ref": "#/$defs/SidebarSettings",
+          "default": {
+            "density": "regular",
+            "detail_font_size": 11.0,
+            "font_size": 14.0,
+            "shade": 5.0
+          }
+        },
         "theme": {
           "description": "The colour theme for the light and the dark appearance.",
           "$ref": "#/$defs/Theme",
@@ -174,7 +188,6 @@
         "window": {
           "$ref": "#/$defs/WindowSettings",
           "default": {
-            "sidebar_shade": 5.0,
             "unfocused_shift": 3.0
           }
         }
@@ -948,6 +961,51 @@
       },
       "additionalProperties": false
     },
+    "SidebarDensity": {
+      "type": "string",
+      "enum": [
+        "regular",
+        "compact"
+      ]
+    },
+    "SidebarDetailFontSize": {
+      "description": "A number of at least 8 and at most 16.",
+      "type": "number",
+      "maximum": 16.0,
+      "minimum": 8.0
+    },
+    "SidebarFontSize": {
+      "description": "A number of at least 10 and at most 20.",
+      "type": "number",
+      "maximum": 20.0,
+      "minimum": 10.0
+    },
+    "SidebarSettings": {
+      "type": "object",
+      "properties": {
+        "density": {
+          "description": "The vertical padding of rows and headers.",
+          "$ref": "#/$defs/SidebarDensity",
+          "default": "regular"
+        },
+        "detail_font_size": {
+          "description": "The size of the sidebar's other text in points; at most font_size where it is used.",
+          "$ref": "#/$defs/SidebarDetailFontSize",
+          "default": 11.0
+        },
+        "font_size": {
+          "description": "The size of pane titles and runtime names in points.",
+          "$ref": "#/$defs/SidebarFontSize",
+          "default": 14.0
+        },
+        "shade": {
+          "description": "The shade of the sidebar in percent. The sign follows the theme.",
+          "$ref": "#/$defs/SidebarShade",
+          "default": 5.0
+        }
+      },
+      "additionalProperties": false
+    },
     "SidebarShade": {
       "description": "A number of at least -100 and at most 100.",
       "type": "number",
@@ -1131,11 +1189,6 @@
     "WindowSettings": {
       "type": "object",
       "properties": {
-        "sidebar_shade": {
-          "description": "The shade of the sidebar in percent. The sign follows the theme.",
-          "$ref": "#/$defs/SidebarShade",
-          "default": 5.0
-        },
         "unfocused_shift": {
           "description": "The shift of the background of an unfocused pane in percent.",
           "$ref": "#/$defs/UnfocusedShift",

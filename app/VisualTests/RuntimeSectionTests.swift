@@ -56,7 +56,7 @@ import KoModel
     func testRuntimeSectionKeyboardAndActions() throws {
         let original = UserDefaults.standard.object(forKey: "runtimesCollapsed")
         defer { if let original { UserDefaults.standard.set(original, forKey: "runtimesCollapsed") } else { UserDefaults.standard.removeObject(forKey: "runtimesCollapsed") } }
-        let section = RuntimeSection()
+        let section = RuntimeSection(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
         let up = KoSchema.ClientRuntime(kind: .ssh, name: "buildbox", source: .config, state: .up)
         let down = KoSchema.ClientRuntime(kind: .container, name: "py311", source: .config, state: .down)
         section.rows = [.init(runtime: up, panes: 3, stopping: false), .init(runtime: down, panes: 0, stopping: false)]
@@ -108,6 +108,59 @@ import KoModel
         XCTAssertEqual(actions, ["stop buildbox", "open buildbox", "start py311", "previous", "leave"])
     }
 
+    func testSidebarLargeAndCompact() throws {
+        let previousNow = SidebarView.visualNow
+        SidebarView.visualNow = 368_000_000_000
+        defer { SidebarView.visualNow = previousNow }
+        let defaults = UserDefaults.standard.object(forKey: "runtimesCollapsed")
+        defer {
+            if let defaults { UserDefaults.standard.set(defaults, forKey: "runtimesCollapsed") }
+            else { UserDefaults.standard.removeObject(forKey: "runtimesCollapsed") }
+        }
+        for density in [KoSchema.SidebarDensity.regular, .compact] {
+            for dark in [false, true] {
+                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 329, height: 686), styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                window.colorSpace = .displayP3
+                window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
+                list.metrics = SidebarMetrics(.init(density: density, detailFontSize: 13, fontSize: 18, shade: 5))
+                list.captionDelay = 0
+                list.terminalDark = dark
+                window.contentView = list
+                list.wantsLayer = true
+                list.layer?.backgroundColor = (dark ? NSColor(srgbRed: 0.137, green: 0.137, blue: 0.137, alpha: 1) : NSColor(srgbRed: 0.95, green: 0.928, blue: 0.879, alpha: 1)).cgColor
+                let runtime = KoSchema.ClientRuntime(kind: .ssh, name: "buildbox", source: .config, state: .up)
+                var snapshot = fixtureSnapshot(window: 1, pane: 1, [("main", [
+                    .window(.init(id: WindowID(number: 1), children: [
+                        fixtureItem(1, window: 1, "make verify", shellLifecycle(.running(.init(fullscreen: false, origin: .command(.init(command: "make verify", startedAt: fixtureSince))))), records: [.working(.init(id: "compile", started: fixtureSince))], mark: .running),
+                        fixtureItem(2, window: 1, "review", piLifecycle(session: "review"), records: [
+                            .working(.init(id: "checks", title: "Checks")),
+                            .idle(.init(id: "checks/lint", title: "Lint")),
+                            .idle(.init(id: "checks/tests", title: "Tests")),
+                        ]),
+                        fixtureItem(3, window: 1, parent: 2, "unit tests", shellLifecycle()),
+                        fixtureItem(4, window: 1, parent: 2, "checks", shellLifecycle()),
+                    ])),
+                    fixtureNode(5, "Terminal", shellLifecycle()),
+                ])])
+                snapshot.mapItems { if $0.id.number == 1 { $0.runtime = RuntimeMark.known(runtime, routed: false) } }
+                list.show(snapshot)
+                list.runtimeSection.collapsed = false
+                list.runtimeSection.rows = [
+                    .init(runtime: runtime, panes: 3, stopping: false),
+                    .init(runtime: .init(kind: .container, name: "python", source: .config, state: .starting), panes: 0, stopping: false),
+                ]
+                list.layoutSubtreeIfNeeded()
+                XCTAssertEqual(list.visualTable.rect(ofRow: 1).height, density == .compact ? 46 : 52)
+                XCTAssertTrue(list.visualRows.contains { !$0.hidden.isEmpty })
+                XCTAssertTrue(list.visualRows.contains { $0.started != nil })
+                sidebarSnapshot(list, "\(density.rawValue)-\(dark ? "dark" : "light")", testName: "sidebar-large-compact")
+                window.close()
+            }
+        }
+    }
+
     func testRuntimeSectionStates() throws {
         let previousNow = SidebarView.visualNow
         SidebarView.visualNow = 368_000_000_000
@@ -127,7 +180,7 @@ import KoModel
                 window.isReleasedWhenClosed = false
                 window.colorSpace = .displayP3
                 window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-                let list = SidebarView()
+                let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
                 list.captionDelay = 0
                 list.terminalDark = dark
                 window.contentView = list

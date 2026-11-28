@@ -128,7 +128,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
 
     func testSidebarShadowResize() async throws {
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
-            let sidebar = Sidebar()
+            let sidebar = Sidebar(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 500), styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
             window.appearance = NSAppearance(named: appearance)
@@ -477,14 +477,14 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
             await fulfillment(of: [changed], timeout: 3)
         }
         for atomic in [false, true] {
-            try await reload { try "app: {window: {sidebar_shade: 30}}\n".write(to: file, atomically: atomic, encoding: .utf8) }
+            try await reload { try "app: {sidebar: {shade: 30}}\n".write(to: file, atomically: atomic, encoding: .utf8) }
             XCTAssertEqual(runtime.sidebarShade, 0.3)
             XCTAssertNil(runtime.configError)
-            try await reload { try "app: {window: {sidebar_shade: bad}}\n".write(to: file, atomically: atomic, encoding: .utf8) }
+            try await reload { try "app: {sidebar: {shade: bad}}\n".write(to: file, atomically: atomic, encoding: .utf8) }
             XCTAssertEqual(runtime.sidebarShade, 0.3)
-            XCTAssertTrue(runtime.configError?.problem.message.contains("sidebar_shade") == true)
+            XCTAssertTrue(runtime.configError?.problem.message.contains("shade") == true)
         }
-        try await reload { try "app: {window: {sidebar_shade: 70}}\n".write(to: file, atomically: true, encoding: .utf8) }
+        try await reload { try "app: {sidebar: {shade: 70}}\n".write(to: file, atomically: true, encoding: .utf8) }
         XCTAssertNil(runtime.configError)
         XCTAssertEqual(runtime.sidebarShade, 0.7)
         let events = runtime.visualWatchEvents, scheduled = runtime.visualReloadsScheduled
@@ -502,7 +502,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
         defer { for path in [directory, targetDirectory] { try? FileManager.default.removeItem(at: path) } }
         let file = directory.appendingPathComponent("config.yaml")
         let target = targetDirectory.appendingPathComponent("target.yaml")
-        try "app: {window: {sidebar_shade: 20}}\n".write(to: target, atomically: false, encoding: .utf8)
+        try "app: {sidebar: {shade: 20}}\n".write(to: target, atomically: false, encoding: .utf8)
         try FileManager.default.createSymbolicLink(at: file, withDestinationURL: target)
         let board = NSPasteboard(name: .init("linked-config-\(UUID().uuidString)"))
         defer { board.releaseGlobally() }
@@ -515,9 +515,9 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
         }
         try await reload { try FileManager.default.moveItem(at: target, to: targetDirectory.appendingPathComponent("old.yaml")) }
         XCTAssertEqual(runtime.sidebarShade, 0.05)
-        try await reload { try "app: {window: {sidebar_shade: 30}}\n".write(to: target, atomically: false, encoding: .utf8) }
+        try await reload { try "app: {sidebar: {shade: 30}}\n".write(to: target, atomically: false, encoding: .utf8) }
         XCTAssertEqual(runtime.sidebarShade, 0.3)
-        try await reload { try "app: {window: {sidebar_shade: 40}}\n".write(to: target, atomically: false, encoding: .utf8) }
+        try await reload { try "app: {sidebar: {shade: 40}}\n".write(to: target, atomically: false, encoding: .utf8) }
         XCTAssertEqual(runtime.sidebarShade, 0.4)
         runtime.onConfigChange = {}
     }
@@ -533,7 +533,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
         let changed = expectation(description: "directory and config created")
         runtime.onConfigChange = { changed.fulfill() }
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try "app: {window: {sidebar_shade: 30}}\n".write(to: file, atomically: false, encoding: .utf8)
+        try "app: {sidebar: {shade: 30}}\n".write(to: file, atomically: false, encoding: .utf8)
         await fulfillment(of: [changed], timeout: 3)
         XCTAssertEqual(runtime.sidebarShade, 0.3)
         runtime.onConfigChange = {}
@@ -767,7 +767,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
     }
 
     func testToolbarHitRegions() throws {
-        let sidebar = Sidebar()
+        let sidebar = Sidebar(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 560),
                               styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false

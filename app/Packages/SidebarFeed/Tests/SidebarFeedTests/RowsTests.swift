@@ -37,12 +37,12 @@ private func programs(_ rows: [SidebarRow]) -> [String] { rows.filter { if case 
     #expect(rows[1].hidden.isEmpty)
 }
 
-@Test func paneAndProgramRowsAreTwoLines() {
+@Test func paneAndProgramRowsKeepTheirIndent() {
     let tree = [pane(0, lifecycle: agent(working(), msg: "busy"), records: [.working(.init(id: "a"))]), pane(1, parent: 0)]
     let rows = sidebarRows(makeSnapshot(tree, client: 0))
-    let content = rows.filter { $0.height == 43 }
+    let content = rows.filter { switch $0.kind { case .pane, .program: true; default: false } }
     #expect(content.count == 3)
-    #expect(content.map(\.leading) == [5, 20, 5])
+    #expect(content.map(\.indent) == [0, 1, 0])
 }
 
 @Test func secondLineIsActivityElseNone() {
@@ -188,18 +188,20 @@ private func fixture(client: Int = 0, sessions: [Int] = [0], grouped: Bool = fal
 
 @Test func dividersSeparateOnlyTopLevelWindows() {
     let snapshot = fixture(sessions: [0, 1], grouped: true, descendants: true)
-    #expect(sidebarRows(snapshot).filter { $0.height == 9 }.isEmpty)
+    #expect(sidebarRows(snapshot).filter { $0.kind == .divider }.isEmpty)
     let separate = fixture(sessions: [0, 1])
     let rows = renderedRows(separate)
-    #expect(rows.filter { $0.height == 9 }.count == 10)
-    #expect(rows.filter { $0.height == 9 }.allSatisfy { $0.target == nil && $0.root == nil })
+    #expect(rows.filter { $0.kind == .divider }.count == 10)
+    #expect(rows.filter { $0.kind == .divider }.allSatisfy { $0.target == nil && $0.root == nil })
 }
 
 @Test func layoutWindowsAndExactSpacing() throws {
     let rows = renderedRows(fixture(client: 2))
     let panes = rows.filter { $0.target != nil }
     #expect(panes.map(\.indent) == [0, 0, 0, 0, 0, 0])
-    #expect(rows.map(\.height) == [26, 43, 9, 43, 9, 43, 9, 43, 9, 43, 9, 43, 10])
+    #expect(rows.filter { $0.kind == .divider }.count == 5)
+    #expect(rows.first?.kind == .header)
+    #expect(rows.last?.kind == .gap)
     #expect(panes.filter(\.focused).map(\.title) == ["pane-2"])
     #expect(renderedRows(fixture(client: 1)).filter(\.focused).map(\.title) == ["@pane-1"])
     #expect(renderedRows(fixture(client: 2)).filter(\.focused).map(\.title) == ["pane-2"])
@@ -207,9 +209,10 @@ private func fixture(client: Int = 0, sessions: [Int] = [0], grouped: Bool = fal
 
 @Test func groupedPanesStayContiguous() throws {
     let rows = renderedRows(fixture(grouped: true))
-    #expect(rows.map(\.height) == [26, 43, 43, 10])
+    #expect(rows.count == 4)
+    #expect(rows.first?.kind == .header)
+    #expect(rows.last?.kind == .gap)
     #expect(rows.filter(\.focused).count == 1)
-    #expect(rows.allSatisfy { $0.height > 0 })
 }
 
 @Test func everyTiledPaneStaysVisibleInLayoutOrder() throws {
@@ -225,19 +228,15 @@ private func fixture(client: Int = 0, sessions: [Int] = [0], grouped: Bool = fal
 }
 
 @Test(arguments: [(false, false), (false, true), (true, false)])
-func heightAndPaddingMatrix(_ nested: Bool, _ multi: Bool) throws {
+func paneFocusAndIndentMatrix(_ nested: Bool, _ multi: Bool) throws {
     let lifecycle = agent(working())
     let leaf = pane(1, lifecycle: lifecycle)
     let node = multi ? group(1, [leaf, pane(2, window: 1, lifecycle: lifecycle)]) : leaf
     let snapshot = makeSnapshot(nested ? [pane(0, lifecycle: lifecycle), node] : [node], client: 1)
     let row = try #require(renderedRows(snapshot).first { $0.target?.pane == PaneID(number: 1) })
-    #expect(row.height == 43)
-    #expect(row.padding == 5)
-    #expect(row.leading == 5)
-    #expect(row.tailY == 24)
+    #expect(row.indent == 0)
     #expect(row.focused)
     #expect(renderedRows(snapshot).filter(\.focused).count == 1)
-    #expect(renderedRows(snapshot).allSatisfy { $0.height > 0 })
 }
 
 @Test func singleSessionKeepsIdentity() throws {
@@ -253,7 +252,6 @@ func heightAndPaddingMatrix(_ nested: Bool, _ multi: Bool) throws {
     let panes = renderedRows(fixture(client: 2)).filter { $0.target != nil }
     #expect(panes.allSatisfy { if case .pane = $0.kind { return true }; return false })
     #expect(panes.first { $0.title == "@pane-1" }?.second == .activity("working"))
-    #expect(panes.map(\.height) == [43, 43, 43, 43, 43, 43])
 }
 
 @Test func agentWeightAndDisplayOnlyPrefix() throws {
@@ -351,10 +349,9 @@ func heightAndPaddingMatrix(_ nested: Bool, _ multi: Bool) throws {
     let rows = renderedRows(snapshot)
     let programs = rows.filter { if case .program = $0.id { true } else { false } }
     #expect(programs.map(\.title) == ["Record-only title", "a/child", "a/missing/leaf", "a-", "é", "z", "é"])
-    #expect(programs.map(\.leading) == [20, 35, 35, 20, 20, 20, 20])
+    #expect(programs.map(\.indent) == [1, 2, 2, 1, 1, 1, 1])
     #expect(programs.allSatisfy { $0.target == nil && $0.showsTitleWhenFolded })
-    #expect(programs.allSatisfy { $0.height == 43 })
-    #expect(programs.allSatisfy { $0.padding == 5 && $0.tailY == 24 && !$0.focused && $0.target == nil })
+    #expect(programs.allSatisfy { !$0.focused && $0.target == nil })
     #expect(programs.map(\.status) == [.running, .waiting, .waiting, .error, .quiet, .quiet, .quiet])
     #expect(rows[1].target?.pane == PaneID(number: 0))
     #expect(rows[9].target?.pane == PaneID(number: 1))
@@ -407,7 +404,6 @@ func heightAndPaddingMatrix(_ nested: Bool, _ multi: Bool) throws {
     #expect(base != edited)
     let before = renderedRows(base), after = renderedRows(edited)
     #expect(before.map(\.id) == after.map(\.id))
-    #expect(before.map(\.height) == after.map(\.height))
     #expect(zip(before, after).filter { $0 != $1 }.count == 1)
     #expect(makeSnapshot([pane(0)]) != makeSnapshot([pane(0)], instance: "1/1780000000"))
 }

@@ -71,7 +71,7 @@ import XCTest
         }
         let window = OwnerWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 560), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        let sidebar = Sidebar()
+        let sidebar = Sidebar(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
         window.contentViewController = sidebar
         let pane = NSTextView(frame: sidebar.content.bounds)
         sidebar.content.addSubview(pane)

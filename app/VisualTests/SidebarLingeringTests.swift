@@ -11,7 +11,7 @@ import XCTest
         let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 292, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
-        let list = SidebarView()
+        let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
         window.contentView = list
         list.show(fixtureSnapshot(window: 1, pane: 1, [("main", [
             .item(fixtureItem(1, "parent", piLifecycle(.running(.init())), records: [
@@ -36,8 +36,8 @@ import XCTest
             fixtureNode(1, "parent", piLifecycle()), .item(child),
         ])])
         let row = try XCTUnwrap(sidebarRows(snapshot).first { $0.started != nil })
-        let cell = SidebarCell(SidebarFonts())
-        cell.frame = NSRect(x: 0, y: 0, width: 292, height: row.height)
+        let cell = SidebarCell(SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
+        cell.frame = NSRect(x: 0, y: 0, width: 292, height: cell.metrics.height(row))
         for (before, after) in [(9, 10), (59, 60), (3599, 3600)] {
             SidebarView.visualNow = before * 1_000_000_000
             cell.configure(row, now: SidebarView.visualNow!)
@@ -51,14 +51,14 @@ import XCTest
         SidebarView.visualNow = 12_000_000_000
         cell.updateClock(now: SidebarView.visualNow!)
         XCTAssertGreaterThan(cell.visualClockDirtyRect.minX, 200)
-        XCTAssertFalse(cell.visualClockDirtyRect.intersects(NSRect(x: row.leading, y: row.tailY, width: 200, height: 15)))
+        XCTAssertFalse(cell.visualClockDirtyRect.intersects(NSRect(x: cell.metrics.leading(row), y: cell.metrics.tailY, width: 200, height: 15)))
     }
 
     func testNestedWindowAndLingeringRows() throws {
         let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 292, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
-        let list = SidebarView()
+        let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
         window.contentView = list
         list.show(fixtureSnapshot(window: 1, pane: 1, [("main", [
             fixtureNode(1, "parent", piLifecycle()), fixtureNode(2, "helper", shellLifecycle()),

@@ -263,7 +263,7 @@ import WebKit
         for mode in ["docked", "collapsed", "floating"] {
             owner.sidebar.dismissFloating()
             owner.sidebar.isCollapsed = mode != "docked"
-            if mode == "docked" { owner.sidebar.splitView.setPosition(Sidebar.minSidebarWidth, ofDividerAt: 0) }
+            if mode == "docked" { owner.sidebar.splitView.setPosition(owner.sidebar.minSidebarWidth, ofDividerAt: 0) }
             root.layoutSubtreeIfNeeded()
             if mode == "floating" { owner.sidebar.focusSidebar(nil) }
             root.layoutSubtreeIfNeeded()
@@ -271,7 +271,7 @@ import WebKit
             owner.window.display()
             await mainQueueFence()
             let tabsX = { owner.sidebar.tabs.convert(owner.sidebar.tabs.bounds, to: nil).minX }
-            try await wait("the toolbar follows the sidebar") { mode != "docked" || tabsX() >= Sidebar.minSidebarWidth }
+            try await wait("the toolbar follows the sidebar") { mode != "docked" || tabsX() >= owner.sidebar.minSidebarWidth }
             let history = try frame("history"), toggle = try frame("toggleSidebar")
             let lights = try XCTUnwrap(owner.window.standardWindowButton(.zoomButton)).convert(try XCTUnwrap(owner.window.standardWindowButton(.zoomButton)).bounds, to: nil)
             XCTAssertGreaterThanOrEqual(history.minX, lights.maxX, mode)
@@ -285,8 +285,8 @@ import WebKit
                 let session = try frame("newSession")
                 XCTAssertGreaterThanOrEqual(session.minX, history.maxX, mode)
                 XCTAssertGreaterThanOrEqual(toggle.minX, session.maxX, mode)
-                XCTAssertGreaterThanOrEqual(owner.sidebar.tabs.convert(owner.sidebar.tabs.bounds, to: nil).minX, Sidebar.minSidebarWidth, mode)
-                XCTAssertLessThanOrEqual(toggle.maxX, Sidebar.minSidebarWidth + 1, mode)
+                XCTAssertGreaterThanOrEqual(owner.sidebar.tabs.convert(owner.sidebar.tabs.bounds, to: nil).minX, owner.sidebar.minSidebarWidth, mode)
+                XCTAssertLessThanOrEqual(toggle.maxX, owner.sidebar.minSidebarWidth + 1, mode)
             }
             let buttons = try item("history").subviews.compactMap { $0 as? NSButton }
             XCTAssertEqual(buttons.map(\.toolTip), ["Back ⌃⌘[", "Forward ⌃⌘]"])

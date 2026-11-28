@@ -53,7 +53,6 @@ public struct SidebarRow: Equatable, Sendable {
     public let id: ID
     public internal(set) var kind: Kind
     public let indent: Int
-    public var height: Double { switch kind { case .header: 26; case .divider: 9; case .gap: 10; case .pane, .program: 43 } }
     public let title: String
     public fileprivate(set) var second: SecondLine
     // The runtime after the title; a nested row omits the one of the pane row above it.
@@ -67,9 +66,6 @@ public struct SidebarRow: Equatable, Sendable {
     public var showsTitleWhenFolded = false
     public var root: WindowID?
     public var started: Int?
-    public var padding: Double { 5 }
-    public var leading: Double { 5 + Double(indent) * 15 }
-    public var tailY: Double { 24 }
     public var hidden: [HiddenChild] {
         switch kind { case .pane(_, _, let hidden), .program(_, let hidden): hidden; default: [] }
     }

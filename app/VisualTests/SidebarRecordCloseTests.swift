@@ -5,11 +5,11 @@ import XCTest
 @testable import Kido
 
 @MainActor final class SidebarRecordCloseTests: VisualTestCase {
-    private func shown(records: [KoSchema.ProgramRecord]) -> (NSWindow, SidebarView) {
+    private func shown(records: [KoSchema.ProgramRecord]) throws -> (NSWindow, SidebarView) {
         let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 292, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         addTeardownBlock { @MainActor in window.close() }
-        let list = SidebarView()
+        let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
         window.contentView = list
         list.show(fixtureSnapshot(window: 1, pane: 1, [("main", [.item(fixtureItem(1, "parent", piLifecycle(), records: records, serial: 1))])]))
         list.layoutSubtreeIfNeeded()
@@ -44,7 +44,7 @@ import XCTest
     }
 
     func testCloseButtonPendingAndTimeout() throws {
-        let (window, list) = shown(records: records)
+        let (window, list) = try shown(records: records)
         var closed: [String] = []
         list.closeRecord = { closed.append($1) }
         var clock: TimeInterval = 100
@@ -84,7 +84,7 @@ import XCTest
     }
 
     func testDeleteClosesASelectedClosableRecordOnly() throws {
-        let (window, list) = shown(records: records)
+        let (window, list) = try shown(records: records)
         var closed: [String] = []
         list.closeRecord = { closed.append($1) }
         for (title, expected) in [("planner", []), ("reviewer", ["agents/reviewer"])] {
@@ -95,7 +95,7 @@ import XCTest
     }
 
     func testRecordContextMenu() throws {
-        let (window, list) = shown(records: records)
+        let (window, list) = try shown(records: records)
         var selected: [String] = [], closed: [String] = []
         list.selectRecord = { selected.append($1) }
         list.closeRecord = { closed.append($1) }
@@ -124,7 +124,7 @@ import XCTest
     }
 
     func testRecordCloseButtonOnHover() throws {
-        let (window, list) = shown(records: records)
+        let (window, list) = try shown(records: records)
         for dark in [false, true] {
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             hover(try cell(list, "reviewer"), in: window)
@@ -133,7 +133,7 @@ import XCTest
     }
 
     func testRecordPendingClose() throws {
-        let (window, list) = shown(records: records)
+        let (window, list) = try shown(records: records)
         list.closeRecord = { _, _ in }
         list.beginClosing(try XCTUnwrap(list.visualRows.first { $0.title == "reviewer" }))
         for dark in [false, true] {

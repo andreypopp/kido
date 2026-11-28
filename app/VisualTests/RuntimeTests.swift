@@ -48,11 +48,11 @@ private func runtimeMark(_ name: String, _ state: KoSchema.LinkState = .up, kind
 
 // rows and routed: the sidebar's suffix in every case, and a routed pi agent's row.
 @MainActor final class RuntimeSidebarTests: VisualTestCase {
-    private func list(dark: Bool) -> (SidebarView, NSWindow) {
+    private func list(dark: Bool) throws -> (SidebarView, NSWindow) {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 292, height: 560), styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
         window.colorSpace = .displayP3
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-        let list = SidebarView()
+        let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
         list.captionDelay = 0
         list.terminalDark = dark
         window.contentView = list
@@ -76,7 +76,7 @@ private func runtimeMark(_ name: String, _ state: KoSchema.LinkState = .up, kind
             marked(fixtureNode(10, "a very long title that truncates before the suffix does", shellLifecycle(.running(.init(fullscreen: false, origin: .command(.init(command: "a very long title that truncates before the suffix does", startedAt: fixtureSince))))), mark: .running), py311),
         ]
         for dark in [false, true] {
-            let (list, window) = list(dark: dark)
+            let (list, window) = try list(dark: dark)
             list.show(fixtureSnapshot(window: 3, pane: 3, [(name: "main", nodes: tree)]))
             sidebarSnapshot(list, "\(dark ? "dark" : "light")-rows", testName: "runtime")
             _ = window
@@ -88,7 +88,7 @@ private func runtimeMark(_ name: String, _ state: KoSchema.LinkState = .up, kind
             marked(fixtureNode(3, "kido-app", piLifecycle(.running(.init()), msg: "Running the e2e suite", session: "s3"), mark: .running), runtimeMark("buildbox", routed: true)),
         ]
         for dark in [false, true] {
-            let (list, window) = list(dark: dark)
+            let (list, window) = try list(dark: dark)
             list.show(fixtureSnapshot(window: 3, pane: 3, [(name: "main", nodes: tree)]))
             sidebarSnapshot(list, "\(dark ? "dark" : "light")-routed", testName: "runtime")
             _ = window

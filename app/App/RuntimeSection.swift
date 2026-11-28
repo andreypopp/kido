@@ -85,14 +85,26 @@ final class RuntimeSection: NSView {
     private var aggregate = ""
     private var narrowAggregate = ""
     private var failedPart: String?
-    private let titleFont = NSFont.systemFont(ofSize: 13)
-    private let headerFont = NSFont.systemFont(ofSize: 11, weight: .semibold)
-    private let aggregateFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+    var metrics: SidebarMetrics {
+        didSet {
+            guard metrics != oldValue else { return }
+            updateHover(nil, button: false, tooltip: nil)
+            rebuild()
+        }
+    }
+    private var separator: CGFloat { 1 / (window?.backingScaleFactor ?? 2) }
+    var headerRect: NSRect { NSRect(x: metrics.inset, y: separator, width: bounds.width - 2 * metrics.inset, height: metrics.footerHeader) }
     private let paragraph: NSMutableParagraphStyle = {
         let style = NSMutableParagraphStyle()
         style.lineBreakMode = .byTruncatingTail
         return style
     }()
+
+    init(metrics: SidebarMetrics) {
+        self.metrics = metrics
+        super.init(frame: .zero)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     override var isFlipped: Bool { true }
     override var acceptsFirstResponder: Bool { Sidebar.allowsFirstResponder(self, in: window) }
@@ -100,22 +112,23 @@ final class RuntimeSection: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     #endif
     var height: CGFloat {
-        rows.isEmpty && configError == nil ? 0 : 29.5 + (collapsed ? 0 : CGFloat(rows.count + (configError == nil ? 0 : 1)) * 28)
+        rows.isEmpty && configError == nil ? 0 : headerRect.maxY + (collapsed ? 0 : CGFloat(rows.count + (configError == nil ? 0 : 1)) * metrics.footerRow)
     }
-    private var rowsTop: CGFloat { 29.5 + (configError == nil ? 0 : 28) }
+    private var rowsTop: CGFloat { headerRect.maxY + (configError == nil ? 0 : metrics.footerRow) }
 
-    private func rowRect(_ index: Int) -> NSRect {
-        NSRect(x: 8, y: rowsTop + CGFloat(index) * 28, width: bounds.width - 16, height: 28)
+    func rowRect(_ index: Int) -> NSRect {
+        NSRect(x: metrics.inset, y: rowsTop + CGFloat(index) * metrics.footerRow, width: bounds.width - 2 * metrics.inset, height: metrics.footerRow)
     }
 
-    private func actionRect(_ index: Int) -> NSRect {
+    func actionRect(_ index: Int) -> NSRect {
         let row = rowRect(index)
-        return NSRect(x: row.maxX - 28, y: row.midY - 8, width: 16, height: 16)
+        let size = max(22, metrics.actionGlyph + 12)
+        return NSRect(x: row.maxX - metrics.innerInset - (metrics.detail + 5) / 2 - size / 2, y: row.midY - size / 2, width: size, height: size)
     }
 
     private func nameWidth(_ row: Row) -> CGFloat {
-        let width = (row.runtime.name as NSString).size(withAttributes: [.font: titleFont]).width
-        return min(width, max(96, bounds.width - 112))
+        let width = (row.runtime.name as NSString).size(withAttributes: [.font: metrics.regular]).width
+        return min(width, max((metrics.title * 96 / 14).rounded(), bounds.width - metrics.footerNameX - metrics.inset - metrics.innerInset - metrics.footerActionSlot - metrics.spinnerSlot - 10))
     }
 
     private func rebuild() {
@@ -160,10 +173,10 @@ final class RuntimeSection: NSView {
             guard let index = rows.firstIndex(where: { $0.runtime.key == spinner.key }) else { continue }
             let row = rows[index]
             let rect = rowRect(index)
-            let x = 44 + nameWidth(row) + 6
-            let width = (row.detail as NSString).size(withAttributes: [.font: titleFont]).width
-            let right = rect.maxX - 12 - (hover == index ? 24 : 0) - 14
-            spinner.view.frame = NSRect(x: min(x + width, right) + 5, y: rect.midY - 4.5, width: 9, height: 9)
+            let x = metrics.footerNameX + nameWidth(row) + 6
+            let width = (row.detail as NSString).size(withAttributes: [.font: metrics.tail]).width
+            let right = rect.maxX - metrics.innerInset - (hover == index ? metrics.footerActionSlot : 0) - metrics.spinnerSlot
+            spinner.view.frame = NSRect(x: min(x + width, right) + 5, y: rect.midY - metrics.spinner / 2, width: metrics.spinner, height: metrics.spinner)
         }
     }
 
@@ -194,7 +207,7 @@ final class RuntimeSection: NSView {
             tooltip = row.failure
             if button, !row.stopping { tooltip = (row.canStart ? "Start " : "Shut Down ") + row.runtime.name }
         }
-        if configError != nil, point.y >= 29.5, point.y < rowsTop { tooltip = configError }
+        if configError != nil, point.y >= headerRect.maxY, point.y < rowsTop { tooltip = configError }
         updateHover(index, button: button, tooltip: tooltip)
     }
 
@@ -210,7 +223,7 @@ final class RuntimeSection: NSView {
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         let focused = window?.firstResponder === self
-        if point.y < 29.5 {
+        if point.y < headerRect.maxY {
             if focused { selected(); selection = .header }
             collapsed.toggle()
             return
@@ -306,7 +319,7 @@ final class RuntimeSection: NSView {
             }
         case 110:
             if let row = selectedRow, let index = rows.firstIndex(where: { $0.runtime.key == row.runtime.key }) {
-                contextMenu(row).popUp(positioning: nil, at: NSPoint(x: 36, y: rowRect(index).maxY), in: self)
+                contextMenu(row).popUp(positioning: nil, at: NSPoint(x: metrics.footerNameX - 8, y: rowRect(index).maxY), in: self)
             }
         default:
             if code == 125 || character == "j" { step(1) }
@@ -341,59 +354,64 @@ final class RuntimeSection: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard height > 0 else { return }
         Chrome.hairline.setFill()
-        NSRect(x: 8, y: 0, width: bounds.width - 16, height: 0.5).fill()
+        NSRect(x: metrics.inset, y: 0, width: bounds.width - 2 * metrics.inset, height: separator).fill()
         if selection == .header {
             Chrome.rowSelection.setFill()
-            NSBezierPath(roundedRect: NSRect(x: 8, y: 0.5, width: bounds.width - 16, height: 29), xRadius: 7, yRadius: 7).fill()
+            NSBezierPath(roundedRect: headerRect, xRadius: metrics.radius, yRadius: metrics.radius).fill()
         }
-        text("Runtimes", rect: NSRect(x: 20, y: 8, width: 60, height: 16), font: headerFont, color: Chrome.inkSecondary)
-        let available = max(0, bounds.width - 116)
-        let shown = (aggregate as NSString).size(withAttributes: [.font: aggregateFont]).width > available && configError == nil ? narrowAggregate : aggregate
-        let width = min(available, (shown as NSString).size(withAttributes: [.font: aggregateFont]).width)
-        let aggregateText = NSMutableAttributedString(string: shown, attributes: [.font: aggregateFont, .foregroundColor: Chrome.inkSecondary])
+        let labelWidth = ceil(("Runtimes" as NSString).size(withAttributes: [.font: metrics.section]).width)
+        let label = NSRect(x: metrics.inset + metrics.innerInset, y: metrics.inset, width: labelWidth, height: metrics.detail + 5)
+        text("Runtimes", rect: label, font: metrics.section, color: Chrome.inkSecondary)
+        let available = max(0, bounds.width - metrics.inset - metrics.innerInset - metrics.detail - 8 - label.maxX - 8)
+        let shown = (aggregate as NSString).size(withAttributes: [.font: metrics.clock]).width > available && configError == nil ? narrowAggregate : aggregate
+        let width = min(available, (shown as NSString).size(withAttributes: [.font: metrics.clock]).width)
+        let aggregateText = NSMutableAttributedString(string: shown, attributes: [.font: metrics.clock, .foregroundColor: Chrome.inkSecondary])
         if configError != nil {
             aggregateText.addAttribute(.foregroundColor, value: Chrome.errorText, range: NSRange(location: 0, length: aggregateText.length))
         } else if let failedPart, let range = shown.range(of: failedPart) {
             aggregateText.addAttribute(.foregroundColor, value: Chrome.errorText, range: NSRange(range, in: shown))
         }
-        aggregateText.draw(in: NSRect(x: bounds.width - 39 - width, y: 8, width: width, height: 16))
-        let configuration = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold).applying(.init(hierarchicalColor: Chrome.inkSecondary))
+        aggregateText.draw(in: NSRect(x: bounds.width - metrics.inset - metrics.innerInset - metrics.detail - 8 - width, y: metrics.inset, width: width, height: metrics.detail + 5))
+        let configuration = NSImage.SymbolConfiguration(pointSize: metrics.plusGlyph, weight: .semibold).applying(.init(hierarchicalColor: Chrome.inkSecondary))
         if let chevron = NSImage(systemSymbolName: collapsed ? "chevron.right" : "chevron.down", accessibilityDescription: nil)?.withSymbolConfiguration(configuration) {
-            let center = NSPoint(x: bounds.width - 8 - 15, y: 15)
+            let center = NSPoint(x: bounds.width - metrics.inset - metrics.innerInset - 3, y: headerRect.midY)
             chevron.draw(in: NSRect(x: center.x - chevron.size.width / 2, y: center.y - chevron.size.height / 2, width: chevron.size.width, height: chevron.size.height), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
         }
         guard !collapsed else { return }
         if let configError {
-            symbol("exclamationmark.triangle.fill", rect: NSRect(x: 22, y: 38, width: 12, height: 12), configuration: .init(pointSize: 12, weight: .regular).applying(.init(paletteColors: [Chrome.onError, Chrome.errorText])))
+            symbol("exclamationmark.triangle.fill", rect: NSRect(x: metrics.footerNameX - 22, y: headerRect.maxY + (metrics.footerRow - metrics.errorGlyph) / 2 + 0.5, width: metrics.errorGlyph, height: metrics.errorGlyph), configuration: .init(pointSize: metrics.errorGlyph, weight: .regular).applying(.init(paletteColors: [Chrome.onError, Chrome.errorText])))
             let message = configError.range(of: ": runtimes:").map { String(configError[$0.lowerBound...].dropFirst(2)) } ?? configError
-            text(message, rect: NSRect(x: 44, y: 34.5, width: bounds.width - 64, height: 18), font: titleFont, color: Chrome.errorText)
+            text(message, rect: NSRect(x: metrics.footerNameX, y: headerRect.maxY + 5, width: bounds.width - metrics.footerNameX - metrics.inset - metrics.innerInset, height: metrics.footerTextLine), font: metrics.regular, color: Chrome.errorText)
         }
         for (index, row) in rows.enumerated() {
             let rect = rowRect(index)
             let selected = selection == .runtime(row.runtime.key)
             if selected || hover == index {
                 (selected ? Chrome.rowSelection : Chrome.rowHover).setFill()
-                NSBezierPath(roundedRect: rect, xRadius: 7, yRadius: 7).fill()
+                NSBezierPath(roundedRect: rect, xRadius: metrics.radius, yRadius: metrics.radius).fill()
             }
-            Chrome.drawRuntimeSwatch(RuntimeMark.known(row.runtime, routed: false), at: NSPoint(x: 28, y: rect.midY), dark: dark)
+            Chrome.drawRuntimeSwatch(RuntimeMark.known(row.runtime, routed: false), at: NSPoint(x: metrics.footerNameX - 16, y: rect.midY), dark: dark)
             let nameWidth = nameWidth(row)
-            text(row.runtime.name, rect: NSRect(x: 44, y: rect.minY + 5, width: nameWidth, height: 18), font: titleFont, color: Chrome.ink)
-            let x = 44 + nameWidth + 6
-            let right = rect.maxX - 12 - (hover == index ? 24 : 0) - (row.spins ? 14 : 0)
+            text(row.runtime.name, rect: NSRect(x: metrics.footerNameX, y: rect.minY + 5, width: nameWidth, height: metrics.footerTextLine), font: metrics.regular, color: Chrome.ink)
+            let x = metrics.footerNameX + nameWidth + 6
+            let right = rect.maxX - metrics.innerInset - (hover == index ? metrics.footerActionSlot : 0) - (row.spins ? metrics.spinnerSlot : 0)
             let detail = row.detail
-            let detailText = NSMutableAttributedString(string: detail, attributes: [.font: titleFont, .foregroundColor: Chrome.inkSecondary, .paragraphStyle: paragraph])
+            let detailText = NSMutableAttributedString(string: detail, attributes: [.font: metrics.tail, .foregroundColor: Chrome.inkSecondary, .paragraphStyle: paragraph])
             if row.failure != nil, let range = detail.range(of: "failed:") {
                 let start = NSRange(range, in: detail).location
                 detailText.addAttribute(.foregroundColor, value: Chrome.errorText, range: NSRange(location: start, length: detailText.length - start))
             }
-            detailText.draw(in: NSRect(x: x, y: rect.minY + 5, width: max(0, right - x), height: 18))
+            detailText.draw(in: NSRect(x: x, y: rect.minY + 5 + metrics.detailBaseline, width: max(0, right - x), height: metrics.footerTextLine))
             if hover == index && !row.stopping {
                 let action = actionRect(index)
                 if buttonHover {
                     Chrome.closeHover.setFill()
-                    NSBezierPath(roundedRect: action, xRadius: 4, yRadius: 4).fill()
+                    let size = metrics.detail + 5
+                    let background = NSRect(x: action.midX - size / 2, y: action.midY - size / 2, width: size, height: size)
+                    NSBezierPath(roundedRect: background, xRadius: 4, yRadius: 4).fill()
                 }
-                symbol(row.canStart ? "play.fill" : "stop.fill", rect: action.insetBy(dx: 3, dy: 3), configuration: .init(pointSize: 10, weight: .regular).applying(.init(hierarchicalColor: buttonHover ? Chrome.ink : Chrome.inkSecondary)))
+                let glyph = metrics.actionGlyph
+                symbol(row.canStart ? "play.fill" : "stop.fill", rect: NSRect(x: action.midX - glyph / 2, y: action.midY - glyph / 2, width: glyph, height: glyph), configuration: .init(pointSize: glyph, weight: .regular).applying(.init(hierarchicalColor: buttonHover ? Chrome.ink : Chrome.inkSecondary)))
             }
         }
     }

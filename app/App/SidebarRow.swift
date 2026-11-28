@@ -34,28 +34,20 @@ func drawStatusMark(_ status: SidebarRow.Status, at center: NSPoint, flipped: Bo
     }
 }
 
-struct SidebarFonts {
-    let regular = NSFont.systemFont(ofSize: 14)
-    let selected = NSFont.systemFont(ofSize: 14, weight: .semibold)
-    let section = NSFont.systemFont(ofSize: 11, weight: .semibold)
-    let tail = NSFont.systemFont(ofSize: 11)
-    let clock = NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular)
-}
-
 final class SidebarChildren: NSView {
     var content: [SidebarRow.HiddenChild] = [] { didSet { needsDisplay = true } }
-    private let fonts: SidebarFonts
+    var metrics: SidebarMetrics { didSet { needsDisplay = true } }
     private let limit = 6
     private var name: String? { content.count == 1 ? content[0].title : nil }
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
-    init(_ fonts: SidebarFonts) { self.fonts = fonts; super.init(frame: .zero) }
+    init(_ metrics: SidebarMetrics) { self.metrics = metrics; super.init(frame: .zero) }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
     private func width(showing count: Int) -> CGFloat {
         if content.isEmpty { return 0 }
-        if let name, count == 1 { return ceil((name as NSString).size(withAttributes: [.font: fonts.tail]).width) + 12 }
+        if let name, count == 1 { return ceil((name as NSString).size(withAttributes: [.font: metrics.tail]).width) + 12 }
         let extra = content.count - count
-        return CGFloat(count * 10) + (extra > 0 ? (count > 0 ? 2 : 0) + ceil(("+\(extra)" as NSString).size(withAttributes: [.font: fonts.clock]).width) + 2 : 0)
+        return CGFloat(count * 10) + (extra > 0 ? (count > 0 ? 2 : 0) + ceil(("+\(extra)" as NSString).size(withAttributes: [.font: metrics.clock]).width) + 2 : 0)
     }
     func fittingWidth(_ available: CGFloat) -> CGFloat {
         guard !content.isEmpty else { return 0 }
@@ -77,7 +69,7 @@ final class SidebarChildren: NSView {
         paragraph.lineBreakMode = .byTruncatingTail
         func caption(_ text: String, x: CGFloat, width: CGFloat, font: NSFont) {
             guard width >= ceil(("…" as NSString).size(withAttributes: [.font: font]).width) else { return }
-            (text as NSString).draw(in: NSRect(x: x, y: -1, width: max(0, width), height: 14),
+            (text as NSString).draw(in: NSRect(x: x, y: 6 - metrics.detailLine / 2, width: max(0, width), height: metrics.detailLine),
                                    withAttributes: [.font: font, .foregroundColor: Chrome.inkSecondary, .paragraphStyle: paragraph])
         }
         let count = circleCount
@@ -85,10 +77,10 @@ final class SidebarChildren: NSView {
             let center = NSPoint(x: name != nil ? bounds.width - 5 : CGFloat(5 + index * 10), y: 6)
             drawStatusMark(child.status, at: center, flipped: true)
         }
-        if let name { caption(name, x: 0, width: bounds.width - 12, font: fonts.tail) }
+        if let name { caption(name, x: 0, width: bounds.width - 12, font: metrics.tail) }
         else if content.count > count {
             let x = CGFloat(count > 0 ? count * 10 + 2 : 0)
-            caption("+\(content.count - count)", x: x, width: bounds.width - x - 2, font: fonts.clock)
+            caption("+\(content.count - count)", x: x, width: bounds.width - x - 2, font: metrics.clock)
         }
     }
 }
@@ -118,7 +110,7 @@ final class SidebarCell: NSTableCellView, NSTextFieldDelegate {
 
     override func mouseDown(with event: NSEvent) {
         if case .header = row?.kind, event.clickCount == 2,
-           NSRect(x: 5, y: 5, width: max(0, bounds.width - 29), height: 18).contains(convert(event.locationInWindow, from: nil)) {
+           NSRect(x: 5, y: metrics.top, width: max(0, bounds.width - 29), height: metrics.renameLine).contains(convert(event.locationInWindow, from: nil)) {
             beginRename()
         } else { super.mouseDown(with: event) }
     }
@@ -138,14 +130,27 @@ final class SidebarCell: NSTableCellView, NSTextFieldDelegate {
             attributes: [.font: renameError.font!]).height) + 6
     }
     static let id = NSUserInterfaceItemIdentifier("cell")
-    private let fonts: SidebarFonts
+    var metrics: SidebarMetrics {
+        didSet {
+            guard metrics != oldValue else { return }
+            children.metrics = metrics
+            nameField.font = metrics.section
+            renameError.font = metrics.tail
+            close.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: metrics.closeGlyph, weight: .regular, scale: .medium))
+            addWindow.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: metrics.plusGlyph, weight: .regular, scale: .medium))
+            clockWidth = (clock as NSString).size(withAttributes: [.font: metrics.clock]).width
+            runtimeText = row?.runtime.map(suffixText)
+            needsLayout = true
+            needsDisplay = true
+        }
+    }
     private var row: SidebarRow?
-    private var clock = ""
+    private(set) var clock = ""
     private var clockWidth: CGFloat = 0
     private var trailing: CGFloat { 18 }
-    private var clockRect: NSRect {
-        guard let row else { return .zero }
-        return NSRect(x: bounds.width - trailing - clockWidth, y: row.padding + 2, width: clockWidth, height: fonts.clock.boundingRectForFont.height)
+    var clockRect: NSRect {
+        guard row != nil else { return .zero }
+        return NSRect(x: bounds.width - trailing - clockWidth, y: metrics.top + metrics.detailBaseline, width: clockWidth, height: metrics.clock.boundingRectForFont.height)
     }
     #if KIDO_VISUAL
     private(set) var visualClockDirtyRect = NSRect.zero
@@ -154,19 +159,21 @@ final class SidebarCell: NSTableCellView, NSTextFieldDelegate {
     private var second = ""
     private var pending = false
     private var closable: Bool { row?.target != nil || row?.closing != nil }
-    private var runtimeText: NSAttributedString?
-    let close = IconButton("xmark", "Close pane", size: 8, hoverStyle: .close)
+    private(set) var runtimeText: NSAttributedString?
+    let close: IconButton
     let children: SidebarChildren
     private var hovered = false
     override func mouseEntered(with event: NSEvent) { hovered = close.frame.contains(convert(event.locationInWindow, from: nil)); updateClose() }
     override func mouseExited(with event: NSEvent) { hovered = false; updateClose() }
     private func updateClose() { close.isHidden = !hovered || !closable || pending; needsDisplay = true }
-    let addWindow = IconButton("plus", "New window", size: 11, hoverStyle: .iconOnly)
+    let addWindow: IconButton
     override var isFlipped: Bool { true }
 
-    init(_ fonts: SidebarFonts) {
-        self.fonts = fonts
-        children = SidebarChildren(fonts)
+    init(_ metrics: SidebarMetrics) {
+        self.metrics = metrics
+        children = SidebarChildren(metrics)
+        close = IconButton("xmark", "Close pane", size: metrics.closeGlyph, hoverStyle: .close)
+        addWindow = IconButton("plus", "New window", size: metrics.plusGlyph, hoverStyle: .iconOnly)
         super.init(frame: .zero)
         identifier = Self.id
         autoresizingMask = [.width, .height]
@@ -177,7 +184,7 @@ final class SidebarCell: NSTableCellView, NSTextFieldDelegate {
         nameField.cell = SessionNameCell(textCell: "")
         nameField.isEditable = true
         nameField.isSelectable = true
-        nameField.font = fonts.section
+        nameField.font = metrics.section
         nameField.textColor = Chrome.ink
         nameField.isBezeled = true
         nameField.bezelStyle = .roundedBezel
@@ -186,7 +193,7 @@ final class SidebarCell: NSTableCellView, NSTextFieldDelegate {
         nameField.delegate = self
         nameField.setAccessibilityLabel("Session name")
         nameField.isHidden = true
-        renameError.font = .systemFont(ofSize: 10)
+        renameError.font = metrics.tail
         renameError.textColor = Chrome.errorText
         renameError.setAccessibilityRole(.group)
         renameError.setAccessibilitySubrole(.init(rawValue: "AXApplicationAlert"))
@@ -213,7 +220,7 @@ final class SidebarCell: NSTableCellView, NSTextFieldDelegate {
         setAccessibilityElement(row.kind != .divider && row.kind != .gap)
         setAccessibilityRole(row.pick == nil ? .staticText : .button)
         toolTip = row.runtime?.failure
-        runtimeText = row.runtime.map(Self.suffixText)
+        runtimeText = row.runtime.map(suffixText)
         setAccessibilityLabel([row.title, row.runtime.map { "runtime " + $0.name }, second, folded, row.indicatorDescription].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
         setAccessibilityValue(nil)
         updateClock(now: now)
@@ -226,12 +233,12 @@ final class SidebarCell: NSTableCellView, NSTextFieldDelegate {
         let next = row.started.map { sidebarElapsed(started: $0, now: now) } ?? ""
         guard next != clock else { return }
         let oldWidth = clockWidth
-        clockWidth = (next as NSString).size(withAttributes: [.font: fonts.clock]).width
+        clockWidth = (next as NSString).size(withAttributes: [.font: metrics.clock]).width
         clock = next
-        let leading = CGFloat(row.leading)
+        let leading = metrics.leading(row)
         let dirtyRect = oldWidth == clockWidth
             ? clockRect
-            : NSRect(x: leading, y: row.padding, width: max(0, bounds.width - 12 - leading), height: 19)
+            : NSRect(x: leading, y: metrics.top, width: max(0, bounds.width - 12 - leading), height: metrics.titleLine)
         #if KIDO_VISUAL
         visualClockDirtyRect = dirtyRect
         #endif
@@ -248,15 +255,15 @@ final class SidebarCell: NSTableCellView, NSTextFieldDelegate {
 
     override func layout() {
         super.layout()
-        close.frame = NSRect(x: bounds.width - 17, y: CGFloat(row?.padding ?? 5) + 3, width: 12, height: 12)
+        close.frame = NSRect(x: bounds.width - 11 - metrics.closeSlot / 2, y: metrics.top + (metrics.titleLine - metrics.closeSlot) / 2 - 0.5, width: metrics.closeSlot, height: metrics.closeSlot)
         if let row {
-            let width = children.fittingWidth(max(0, bounds.width - row.leading - 6))
+            let width = children.fittingWidth(max(0, bounds.width - metrics.leading(row) - 6))
             children.isHidden = children.content.isEmpty || width == 0
-            children.frame = NSRect(x: bounds.width - 6 - width, y: row.tailY, width: width, height: 12)
+            children.frame = NSRect(x: bounds.width - 6 - width, y: metrics.tailY, width: width, height: 12)
         }
-        addWindow.frame = NSRect(x: bounds.width - 22, y: 0, width: 22, height: 28)
-        nameField.frame = NSRect(x: 3, y: 5, width: max(0, bounds.width - 27), height: 18)
-        renameError.frame = NSRect(x: 5, y: 26.5, width: max(0, bounds.width - 29), height: max(1, errorHeight - 6))
+        addWindow.frame = NSRect(x: bounds.width - 22, y: 0, width: 22, height: metrics.headerHeight + 2)
+        nameField.frame = NSRect(x: 3, y: metrics.top, width: max(0, bounds.width - 27), height: metrics.renameLine)
+        renameError.frame = NSRect(x: 5, y: metrics.headerHeight + 0.5, width: max(0, bounds.width - 29), height: max(1, errorHeight - 6))
         updateTrackingAreas()
     }
 
@@ -274,13 +281,13 @@ final class SidebarCell: NSTableCellView, NSTextFieldDelegate {
             let selected = row.clickTarget != nil && (superview as? NSTableRowView)?.isSelected == true
                 && (enclosingScrollView?.documentView as? Table)?.keyboardSelection == true
                 && window?.firstResponder === enclosingScrollView?.documentView
-            let rowFill = NSBezierPath(roundedRect: NSRect(x: CGFloat(row.indent) * 15, y: 0,
-                                                         width: bounds.width - CGFloat(row.indent) * 15, height: bounds.height),
-                                       xRadius: 7, yRadius: 7)
+            let rowFill = NSBezierPath(roundedRect: NSRect(x: CGFloat(row.indent) * metrics.indent, y: 0,
+                                                         width: bounds.width - CGFloat(row.indent) * metrics.indent, height: bounds.height),
+                                       xRadius: metrics.radius, yRadius: metrics.radius)
             if let block = row.block {
-                let top: CGFloat = block == .last || block == .middle ? -7 : 0
-                let bottom: CGFloat = block == .first || block == .middle ? 7 : 0
-                let slice = NSBezierPath(roundedRect: NSRect(x: 0, y: top, width: bounds.width, height: bounds.height - top + bottom), xRadius: 7, yRadius: 7)
+                let top: CGFloat = block == .last || block == .middle ? -metrics.radius : 0
+                let bottom: CGFloat = block == .first || block == .middle ? metrics.radius : 0
+                let slice = NSBezierPath(roundedRect: NSRect(x: 0, y: top, width: bounds.width, height: bounds.height - top + bottom), xRadius: metrics.radius, yRadius: metrics.radius)
                 slice.addClip()
                 NSGraphicsContext.saveGraphicsState()
                 if row.focused || selected {
@@ -299,15 +306,15 @@ final class SidebarCell: NSTableCellView, NSTextFieldDelegate {
                 return
             }
             let pane: Bool = switch row.kind { case .pane, .program: true; default: false }
-            let leading = pane ? CGFloat(row.leading) : 5
+            let leading: CGFloat = pane ? metrics.leading(row) : 5
             if row.focused || selected {
                 Chrome.rowSelection.setFill()
                 rowFill.fill()
             }
             if case .gap = row.kind { return }
             let header = { if case .header = row.kind { return true }; return false }()
-            let y: CGFloat = header ? 5 : row.padding
-            let line: CGFloat = header ? 18 : 19
+            let y = metrics.top
+            let line = header ? metrics.renameLine : metrics.titleLine
             let dotX = bounds.width - 11
             let end = header ? addWindow.frame.minX : bounds.width - (clock.isEmpty ? 23 : trailing + clockWidth + 6)
             let paragraph = NSMutableParagraphStyle()
@@ -316,7 +323,7 @@ final class SidebarCell: NSTableCellView, NSTextFieldDelegate {
             let dim: CGFloat = pending ? 0.5 : 1
             context?.setAlpha(dim)
             var titleRect = NSRect(x: leading, y: y, width: max(0, end - leading), height: line)
-            let titleFont = header ? fonts.section : (row.focused || selected) ? fonts.selected : fonts.regular
+            let titleFont = header ? metrics.section : (row.focused || selected) ? metrics.selected : metrics.regular
             var suffix = NSRect.zero
             if let text = runtimeText, !header {
                 // The title gives way first; the suffix is cut only when the row has no room for it alone.
@@ -335,17 +342,17 @@ final class SidebarCell: NSTableCellView, NSTextFieldDelegate {
             }
             if let mark = row.runtime, let text = runtimeText, !header, suffix.width > 6 {
                 Chrome.drawRuntimeSwatch(mark, at: NSPoint(x: suffix.minX + 9, y: y + line / 2), dark: terminalDark)
-                text.draw(in: NSRect(x: suffix.minX + 16, y: y, width: max(0, suffix.width - 16), height: line))
+                text.draw(in: NSRect(x: suffix.minX + 16, y: y + metrics.detailBaseline, width: max(0, suffix.width - 16), height: line))
             }
             let tailEnd = children.isHidden ? bounds.width - 5 : children.frame.minX - 6
-            let tailRect = NSRect(x: leading, y: row.tailY, width: max(0, tailEnd - leading), height: 14)
-            if tailRect.width >= 16, dirtyRect.intersects(tailRect) {
+            let tailRect = NSRect(x: leading, y: metrics.tailY, width: max(0, tailEnd - leading), height: metrics.detailLine)
+            if tailRect.width >= metrics.detail + 5, dirtyRect.intersects(tailRect) {
                 (second as NSString).draw(in: tailRect,
-                                          withAttributes: [.font: fonts.tail, .foregroundColor: Chrome.inkSecondary, .paragraphStyle: paragraph])
+                                          withAttributes: [.font: metrics.tail, .foregroundColor: Chrome.inkSecondary, .paragraphStyle: paragraph])
             }
             context?.setAlpha(1)
             (clock as NSString).draw(at: clockRect.origin,
-                                     withAttributes: [.font: fonts.clock, .foregroundColor: Chrome.inkSecondary])
+                                     withAttributes: [.font: metrics.clock, .foregroundColor: Chrome.inkSecondary])
             if pane && close.isHidden {
                 context?.setAlpha(dim)
                 drawStatusMark(row.status, at: NSPoint(x: dotX, y: y + line / 2), flipped: true)
@@ -377,10 +384,10 @@ extension SidebarCell {
     }
 
     // The runtime's name after the title, with its state when it is not up.
-    fileprivate static func suffixText(_ mark: RuntimeMark) -> NSAttributedString {
+    fileprivate func suffixText(_ mark: RuntimeMark) -> NSAttributedString {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = .byTruncatingTail
-        let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: Chrome.inkSecondary, .paragraphStyle: paragraph]
+        let attributes: [NSAttributedString.Key: Any] = [.font: metrics.tail, .foregroundColor: Chrome.inkSecondary, .paragraphStyle: paragraph]
         let text = NSMutableAttributedString(string: mark.name + (mark.state == .starting ? " · " + mark.stateWord : ""), attributes: attributes)
         if mark.failure != nil {
             text.append(NSAttributedString(string: " · " + mark.stateWord, attributes: attributes.merging([.foregroundColor: Chrome.errorText]) { $1 }))

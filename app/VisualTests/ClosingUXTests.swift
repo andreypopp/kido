@@ -73,7 +73,7 @@ import KoModel
 
         let snapshot = fixtureSnapshot(window: 7, pane: 4, [("s", [.item(fixtureItem(4, window: 7, "shell", shellLifecycle(.unknown),
                                                                                        records: [.working(.init(id: "child"))]))])])
-        let list = SidebarView()
+        let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
         list.frame = NSRect(x: 0, y: 0, width: 300, height: 110)
         window.contentView!.addSubview(list)
         list.show(snapshot)

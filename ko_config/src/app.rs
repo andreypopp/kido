@@ -20,6 +20,7 @@ pub struct App {
     pub mouse: Mouse,
     pub clipboard: Clipboard,
     pub window: WindowSettings,
+    pub sidebar: SidebarSettings,
     /// Webview pane rendering and its limits.
     pub webview: WebviewSettings,
     /// Extra key bindings, by trigger.
@@ -106,6 +107,8 @@ impl<'de> Deserialize<'de> for Theme {
 ranged!(FontSize, 4.0..=72.0, 13.0);
 ranged!(LineHeight, -50.0..=100.0, 0.0);
 ranged!(FontScale, 0.5..=3.0, 1.0);
+ranged!(SidebarFontSize, 10.0..=20.0, 14.0);
+ranged!(SidebarDetailFontSize, 8.0..=16.0, 11.0);
 ranged!(SidebarShade, -100.0..=100.0, 5.0);
 ranged!(UnfocusedShift, -100.0..=100.0, 3.0);
 ranged!(PrecisionScroll, 0.01..=100.0, 1.0);
@@ -236,10 +239,29 @@ impl Default for Clipboard {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct WindowSettings {
-    /// The shade of the sidebar in percent. The sign follows the theme.
-    pub sidebar_shade: SidebarShade,
     /// The shift of the background of an unfocused pane in percent.
     pub unfocused_shift: UnfocusedShift,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, default)]
+pub struct SidebarSettings {
+    /// The size of pane titles and runtime names in points.
+    pub font_size: SidebarFontSize,
+    /// The size of the sidebar's other text in points; at most font_size where it is used.
+    pub detail_font_size: SidebarDetailFontSize,
+    /// The vertical padding of rows and headers.
+    pub density: SidebarDensity,
+    /// The shade of the sidebar in percent. The sign follows the theme.
+    pub shade: SidebarShade,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SidebarDensity {
+    #[default]
+    Regular,
+    Compact,
 }
 
 #[cfg(test)]
@@ -285,7 +307,8 @@ mod tests {
                 "keyboard": {"option_as_alt": "off"},
                 "mouse": {"scroll_multiplier": {"precision": 1.0, "discrete": 3.0}, "hide_while_typing": false},
                 "clipboard": {"read": "ask", "write": "allow", "copy_on_select": false, "paste_protection": true, "trim_trailing_spaces": true},
-                "window": {"sidebar_shade": 5.0, "unfocused_shift": 3.0},
+                "window": {"unfocused_shift": 3.0},
+                "sidebar": {"font_size": 14.0, "detail_font_size": 11.0, "density": "regular", "shade": 5.0},
                 "webview": {"enabled": true, "inspector": false, "keep_hidden": 4, "font_scale": 1.0},
                 "keys": {}
             })
@@ -315,7 +338,8 @@ app:
     copy_on_select: true
     paste_protection: false
     trim_trailing_spaces: false
-  window: {sidebar_shade: -10, unfocused_shift: 0}
+  window: {unfocused_shift: 0}
+  sidebar: {shade: -10}
   keys:
     super+e: text:X
     ctrl+shift+arrow_up: csi:1;5A
@@ -330,7 +354,8 @@ app:
                 "keyboard": {"option_as_alt": "left"},
                 "mouse": {"scroll_multiplier": {"precision": 0.5, "discrete": 10.0}, "hide_while_typing": true},
                 "clipboard": {"read": "deny", "write": "deny", "copy_on_select": true, "paste_protection": false, "trim_trailing_spaces": false},
-                "window": {"sidebar_shade": -10.0, "unfocused_shift": 0.0},
+                "window": {"unfocused_shift": 0.0},
+                "sidebar": {"font_size": 14.0, "detail_font_size": 11.0, "density": "regular", "shade": -10.0},
                 "webview": {"enabled": true, "inspector": false, "keep_hidden": 4, "font_scale": 1.0},
                 "keys": {"alt+k": "unbind", "ctrl+shift+arrow_up": "csi:1;5A", "super+e": "text:X"}
             })
@@ -392,7 +417,9 @@ app:
         for (key, low, high) in [
             ("font: {size: ", 4.0, 72.0),
             ("font: {line_height: ", -50.0, 100.0),
-            ("window: {sidebar_shade: ", -100.0, 100.0),
+            ("sidebar: {shade: ", -100.0, 100.0),
+            ("sidebar: {font_size: ", 10.0, 20.0),
+            ("sidebar: {detail_font_size: ", 8.0, 16.0),
             ("window: {unfocused_shift: ", -100.0, 100.0),
             ("webview: {font_scale: ", 0.5, 3.0),
             ("mouse: {scroll_multiplier: {precision: ", 0.01, 100.0),
@@ -478,6 +505,29 @@ app:
     }
 
     #[test]
+    fn sidebar_sizes_and_density_are_checked() {
+        let sidebar = app(
+            "app: {sidebar: {font_size: 10, detail_font_size: 16, density: compact, shade: -20}}\n",
+        )
+        .sidebar;
+        assert_eq!(f64::from(sidebar.font_size), 10.0);
+        assert_eq!(f64::from(sidebar.detail_font_size), 16.0);
+        assert_eq!(sidebar.density, super::SidebarDensity::Compact);
+        assert_eq!(f64::from(sidebar.shade), -20.0);
+        for value in ["regular", "compact"] {
+            assert!(parse(&format!("app: {{sidebar: {{density: {value}}}}}\n")).is_ok());
+        }
+        for value in ["Regular", "dense", "true", "12"] {
+            assert!(parse(&format!("app: {{sidebar: {{density: {value}}}}}\n")).is_err());
+        }
+        assert!(parse("app: {sidebar: {unknown: 1}}\n").is_err());
+        crate::config::refusals(&[(
+            "app:\n  window: {sidebar_shade: 5}\n",
+            "app: window: unknown field `sidebar_shade`, expected `unfocused_shift` at line 2 column 12",
+        )]);
+    }
+
+    #[test]
     fn option_as_alt_is_the_enum_not_a_bool() {
         use super::OptionAsAlt;
         for (text, found) in [
@@ -514,7 +564,7 @@ app:
         crate::config::refusals(&[
             (
                 "app:\n  cursor: {style: beam}\n",
-                "app: unknown field `cursor`, expected one of `theme`, `font`, `keyboard`, `mouse`, `clipboard`, `window`, `webview`, `keys` at line 2 column 3",
+                "app: unknown field `cursor`, expected one of `theme`, `font`, `keyboard`, `mouse`, `clipboard`, `window`, `sidebar`, `webview`, `keys` at line 2 column 3",
             ),
             (
                 "app:\n  clipboard: {blink: true}\n",
@@ -532,7 +582,7 @@ app:
             ),
             (
                 "app:\n  fonts: {}\n",
-                "app: unknown field `fonts`, expected one of `theme`, `font`, `keyboard`, `mouse`, `clipboard`, `window`, `webview`, `keys` at line 2 column 3",
+                "app: unknown field `fonts`, expected one of `theme`, `font`, `keyboard`, `mouse`, `clipboard`, `window`, `sidebar`, `webview`, `keys` at line 2 column 3",
             ),
             (
                 "app:\n  font: {colour: red}\n",
@@ -544,7 +594,7 @@ app:
             ),
             (
                 "app:\n  window: {sidebar: 1}\n",
-                "app: window: unknown field `sidebar`, expected `sidebar_shade` or `unfocused_shift` at line 2 column 12",
+                "app: window: unknown field `sidebar`, expected `unfocused_shift` at line 2 column 12",
             ),
             (
                 "app: [a]\n",

@@ -169,7 +169,7 @@ private class AlertEscape: NSView {
         sidebar.tabs.needsDisplay = true
         sidebar.refreshHistory()
     } }
-    let sidebar = Sidebar()
+    let sidebar: Sidebar
     let notices: Notices
     let reorder = Reorder()
     // What `receive` makes of the core's model, set in one place.
@@ -415,6 +415,7 @@ private class AlertEscape: NSView {
         if case .newSession = cause { pendingNewSession = true }
         self.runtime = runtime
         notices = Notices(runtime: runtime)
+        sidebar = Sidebar(metrics: SidebarMetrics(runtime.values.sidebar))
         super.init()
         floatOwner = self
         NotificationCenter.default.addObserver(self, selector: #selector(localServerRestarted(_:)), name: Self.localServerRestarted, object: nil)
@@ -450,7 +451,7 @@ private class AlertEscape: NSView {
         window.toolbarStyle = .unified
         window.setContentSize(NSSize(width: 900, height: 560))
         window.contentView?.layoutSubtreeIfNeeded()
-        sidebar.splitView.setPosition(max(Sidebar.minSidebarWidth, min(360, width)), ofDividerAt: 0)
+        sidebar.splitView.setPosition(max(sidebar.minSidebarWidth, min(sidebar.maxSidebarWidth, width)), ofDividerAt: 0)
         if !background { sidebar.isCollapsed = UserDefaults.standard.bool(forKey: "sidebarCollapsed") }
         sidebar.changed = { [weak self] in self?.menuChanged() }
         sidebar.canGo = { [weak self] in self?.canGo($0) == true }

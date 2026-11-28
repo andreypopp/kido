@@ -1083,9 +1083,10 @@ that only tests and tuning need are environment variables (design.md,
 "Knobs").
 
 **`app:`.** Kido.app's terminal settings: the theme pair, the font,
-the keyboard, the mouse, the clipboard, the window shades, `webview`
-and `keys`. `webview` is the app's own (design-app.md, "Webview panes") and
-reaches no Ghostty key. The rest is a closed whitelist that the app maps to the
+the keyboard, the mouse, the clipboard, the window shade, `sidebar`,
+`webview` and `keys`. `sidebar` and `webview` are the app's own
+(design-app.md, "Sidebar metrics" and "Webview panes") and reach no
+Ghostty key. The rest is a closed whitelist that the app maps to the
 Ghostty configuration that it generates (design-app.md, "Panes"): each
 key has a type, a default, a range and one Ghostty key, and no user file
 reaches Ghostty. A Ghostty option joins the whitelist by a decision, one
@@ -1107,7 +1108,14 @@ name is the family's default. `font.blending` is `native`, `linear`
 (the default) or `linear_corrected`: Ghostty's `alpha-blending`.
 `webview.font_scale` is a number from 0.5 to 3, 1 by default: it
 multiplies the font size and the cell size of HTML pages and leaves the
-terminal panes as they are. The server decodes `app:` and does not use
+terminal panes as they are. `sidebar.font_size` and
+`sidebar.detail_font_size` are the sidebar's two text sizes, each with
+its own range; the file can hold a detail size larger than the title
+size, and the app clamps it to the title size where it uses it, so a
+later change of the title size does not invalidate the file.
+`sidebar.density` is an enum, and `sidebar.shade` is the sidebar's
+shade. A removed key, such as the old `window.sidebar_shade`, is the
+plain unknown-field error. The server decodes `app:` and does not use
 it.
 
 **The C ABI.** Kido.app reads the file through `ko_client`, because

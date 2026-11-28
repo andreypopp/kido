@@ -364,7 +364,7 @@ import XCTest
         let id = try XCTUnwrap(sidebarRows(changed).first { $0.second == .activity("Delayed caption") }?.id)
         window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 292, height: 500),
                           styleMask: [.titled], backing: .buffered, defer: false)
-        let list = SidebarView()
+        let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
         window.contentView = list
         list.layoutSubtreeIfNeeded()
         list.show(initial)
@@ -404,12 +404,12 @@ import XCTest
         }
         let rows = sidebarDividers(sidebarRows(live))
         XCTAssertTrue(rows.filter { $0.target != nil }.allSatisfy { $0.indent == 0 })
-        let invalid = rows.filter { $0.height <= 0 }
+        let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
+        let invalid = rows.filter { list.metrics.height($0) <= 0 }
         XCTAssertTrue(invalid.isEmpty, "NSTableView requires positive row heights: \(invalid.map(\.id))")
         guard invalid.isEmpty else { return }
         window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 292, height: 180),
                           styleMask: [.titled], backing: .buffered, defer: false)
-        let list = SidebarView()
         window.contentView = list
         list.layoutSubtreeIfNeeded()
         list.show(live)
@@ -446,7 +446,7 @@ import XCTest
     func testPaneSwitchPreservesUnaffectedRecordCells() throws {
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 292, height: 680),
                           styleMask: [.titled], backing: .buffered, defer: false)
-        let list = SidebarView()
+        let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
         window.contentView = list
         let session = SessionID(number: 0)
         let fixture = sidebarFixture { snapshot in
@@ -490,7 +490,7 @@ import XCTest
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 292, height: 680),
                           styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
         window.colorSpace = .displayP3
-        let list = SidebarView()
+        let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
         window.contentView = list
         let fixture = sidebarFixture { snapshot in
             snapshot.sessions[0].nodes.insert(.item(fixtureItem(2000, "Claude Code", agentLifecycle(.running(.init())), records: [
@@ -530,7 +530,7 @@ import XCTest
     func testAKeyFloatHasNoSidebarRowLightAndDark() throws {
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 292, height: 240), styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
         window.colorSpace = .displayP3
-        let list = SidebarView()
+        let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
         list.captionDelay = 0
         window.contentView = list
         let live = sidebarFixture { snapshot in
@@ -555,7 +555,7 @@ import XCTest
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 292, height: 680),
                           styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
         window.colorSpace = .displayP3
-        let list = SidebarView()
+        let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
         list.captionDelay = 0
         window.contentView = list
         let live = sidebarFixture()
@@ -827,7 +827,7 @@ import XCTest
     func testSidebarHeadersKeysAndAccessibility() throws {
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 292, height: 260),
                           styleMask: [.titled], backing: .buffered, defer: false)
-        let list = SidebarView()
+        let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
         window.contentView = list
         let fixture = sidebarFixture()
         list.show(fixture)
@@ -858,7 +858,7 @@ import XCTest
         XCTAssertEqual(list.visualRows, rows)
         XCTAssertEqual(list.visualTable.selectedRow, selected)
         for row in list.visualRows where row.target != nil {
-            let cell = SidebarCell(SidebarFonts())
+            let cell = SidebarCell(SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
             cell.configure(row, now: 0)
             XCTAssertNil(cell.toolTip)
             XCTAssertNil(cell.addWindow.toolTip)

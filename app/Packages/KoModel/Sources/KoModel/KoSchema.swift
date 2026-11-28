@@ -148,15 +148,17 @@ public enum KoSchema {
         public var keyboard: Keyboard
         public var keys: [String: Action]
         public var mouse: Mouse
+        public var sidebar: SidebarSettings
         public var theme: Theme
         public var webview: WebviewSettings
         public var window: WindowSettings
-        public init(clipboard: Clipboard, font: Font, keyboard: Keyboard, keys: [String: Action], mouse: Mouse, theme: Theme, webview: WebviewSettings, window: WindowSettings) {
+        public init(clipboard: Clipboard, font: Font, keyboard: Keyboard, keys: [String: Action], mouse: Mouse, sidebar: SidebarSettings, theme: Theme, webview: WebviewSettings, window: WindowSettings) {
             self.clipboard = clipboard
             self.font = font
             self.keyboard = keyboard
             self.keys = keys
             self.mouse = mouse
+            self.sidebar = sidebar
             self.theme = theme
             self.webview = webview
             self.window = window
@@ -2238,6 +2240,34 @@ public enum KoSchema {
         }
     }
 
+    public enum SidebarDensity: String, Codable, Equatable, Sendable {
+        case regular
+        case compact
+    }
+
+    public typealias SidebarDetailFontSize = Double
+
+    public typealias SidebarFontSize = Double
+
+    public struct SidebarSettings: Codable, Equatable, Sendable {
+        public var density: SidebarDensity
+        public var detailFontSize: SidebarDetailFontSize
+        public var fontSize: SidebarFontSize
+        public var shade: SidebarShade
+        public init(density: SidebarDensity, detailFontSize: SidebarDetailFontSize, fontSize: SidebarFontSize, shade: SidebarShade) {
+            self.density = density
+            self.detailFontSize = detailFontSize
+            self.fontSize = fontSize
+            self.shade = shade
+        }
+        private enum CodingKeys: String, CodingKey {
+            case density
+            case detailFontSize = "detail_font_size"
+            case fontSize = "font_size"
+            case shade
+        }
+    }
+
     public typealias SidebarShade = Double
 
     public struct Snapshot: Codable, Equatable, Sendable {
@@ -2405,14 +2435,11 @@ public enum KoSchema {
     public typealias WindowId = WindowID
 
     public struct WindowSettings: Codable, Equatable, Sendable {
-        public var sidebarShade: SidebarShade
         public var unfocusedShift: UnfocusedShift
-        public init(sidebarShade: SidebarShade, unfocusedShift: UnfocusedShift) {
-            self.sidebarShade = sidebarShade
+        public init(unfocusedShift: UnfocusedShift) {
             self.unfocusedShift = unfocusedShift
         }
         private enum CodingKeys: String, CodingKey {
-            case sidebarShade = "sidebar_shade"
             case unfocusedShift = "unfocused_shift"
         }
     }

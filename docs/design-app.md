@@ -791,7 +791,7 @@ Shift-Command-S are the sidebar's keys ([Sidebar](#sidebar)).
 The sidebar list's background is a shade of the terminal background.
 The shade mixes the terminal background toward black on a light
 terminal background and toward white on a dark one, with the same light
-or dark decision as the window appearance. `window.sidebar_shade` sets
+or dark decision as the window appearance. `sidebar.shade` sets
 it, 5% by default. Thus the default follows each reload and each live
 theme switch. The app uses the absolute value, and the theme gives the
 direction. The mix is per sRGB component (as CSS
@@ -1139,7 +1139,7 @@ background and 3% toward white on a dark one (relative luminance < 0.5), per
 sRGB component. This is the direction rule of the sidebar shade, and one
 helper computes both. The titlebar and toolbar band uses this shifted
 paper in all sidebar modes and in full screen. Thus it matches an inactive
-pane. The pane shift does not follow `window.sidebar_shade`, so a strong
+pane. The pane shift does not follow `sidebar.shade`, so a strong
 sidebar value does not make inactive panes hard to read. Its own
 key, `window.unfocused_shift`, has the same range and direction rule,
 with a 3% default. A reload that changes only this key repaints the
@@ -2297,16 +2297,21 @@ to its session.
 
 A pane row of a runtime pane or a routed pi has a suffix after its
 title ([Runtime marks](#runtime-marks)): 6pt gap, a 6pt swatch, 4pt
-gap and the name in secondary colour, then ` · starting`, or
+gap and the name in secondary colour at the detail size, on the title's
+baseline, then ` · starting`, or
 ` · failed` in red with the message as the tooltip. The title
 truncates first; the suffix keeps 96pt.
 
 `Sidebar` is an `NSSplitViewController` with a sidebar item, which
 supplies the floating glass, collapse animation and saved width
-(`Sidebar.minSidebarWidth` to 360pt). The minimum is the narrowest width at
-which the traffic lights, the history pair, New Session and the toggle all
-fit in the toolbar's flow: below it AppKit moves New Session into the
-toolbar's overflow menu. The window has an icon-only unified toolbar only because the
+(`Sidebar.minSidebarWidth` to `Sidebar.maxSidebarWidth`, from the
+[Sidebar metrics](#sidebar-metrics)). The minimum grows with the title
+size, so that a large title keeps its rows readable, and its floor is the
+narrowest width at which the traffic lights, the history pair, New
+Session and the toggle all fit in the toolbar's flow: below it AppKit
+moves New Session into the toolbar's overflow menu. The toolbar does not
+scale, so the floor is fixed. The maximum grows only when the minimum
+reaches it. The default width does not change with the sizes. The window has an icon-only unified toolbar only because the
 sidebar's glass reaches the top of the window, traffic lights inside it,
 when there is one; without it AppKit adds a plain titlebar strip. The
 chrome follows the Ghostty theme background. The native header band, the
@@ -2497,8 +2502,8 @@ title, and every other title is regular, whatever the pane runs. The status
 indicator, the @ and the dimmed `Terminal` title carry the agent/shell
 distinction. Rows and session headers have 5pt of horizontal padding.
 The title and the second line start at the row's 5pt padding; there are
-no leading icons. The trailing column holds, on the title line, the 10pt
-tabular clock (`fonts.clock`, secondary ink) and the 6pt status indicator,
+no leading icons. The trailing column holds, on the title line, the
+tabular clock (11pt, the detail size, secondary ink) and the 6pt status indicator,
 whose centre is 11pt from the row's right edge. The clock ends 4pt before the
 indicator, the same gap as between the folded-child circles.
 A row shows the clock only while its
@@ -2600,8 +2605,7 @@ There are no gaps inside a session other than the divider rows. Session
 headers are 26pt with the label 5pt from the top and 5pt from the left,
 and each session retains its 10pt bottom gap. The header plus is 11pt, matching its label.
 Every row has positive height. Colors resolve at drawing
-time; fonts are cached at
-initialization. A snapshot changes the table by row identity, in one
+time; fonts come from the metrics ([Sidebar metrics](#sidebar-metrics)). A snapshot changes the table by row identity, in one
 update without animation: it removes the rows that went, inserts the rows
 that came, and reloads only the surviving rows whose content changed, so a
 change of focus that opens and folds record rows keeps every other row's
@@ -2699,6 +2703,52 @@ success draws a checkmark and an unseen failure red. A program record's
 done or error outcome becomes quiet when its pane's outcome is seen
 (the core's `records_seen`). Seen is not persisted across launches. The sidebar is visible by
 default; it does not automatically collapse at narrow widths.
+
+### Sidebar metrics
+
+The sidebar has two text sizes, `app.sidebar.font_size` (the title)
+and `app.sidebar.detail_font_size` (the detail), and a density
+(design-ko.md, 4.14). Every font, length and glyph size of the list,
+its rows, folded children, session headers, the runtimes footer, the
+row heights, the hit rects and the minimum and maximum width comes from
+one `SidebarMetrics` value (`app/App/SidebarMetrics.swift`). It is
+the only place that clamps the detail to the title and the only place
+that knows a sidebar length. `SidebarFeed` rows carry their kind and
+depth, not their size. The rules and their reasons are the approved
+design, `app/design/sidebar/NOTES.md` ("Two text sizes"); the code
+holds the formulas. The rules that a change breaks most easily:
+
+- At the default sizes every length is the number that the prose of
+  this section gives. The pt values in this section are those
+  defaults.
+- The title size sets pane titles, the runtime footer's names and its
+  config-error message. The detail size sets every other text:
+  headers, second lines, folded captions, the runtime suffix, the
+  clock, the rename error and the footer's captions. Detail text on a
+  title's line (the suffix, the clock, a footer caption) sits on the
+  title's baseline, so the two sizes can differ freely. Row glyphs are
+  offsets from the detail size; the status mark is centred on the
+  title line.
+- Marks are not text: the 6pt status indicators and their gaps, the
+  folded-child circles, the swatches, the 2pt insertion marker, the
+  dividers and the toolbar's buttons have a fixed size.
+- `compact` takes 3pt above and 3pt below the text of pane rows and
+  session headers and nothing else. The runtimes footer does not
+  change with density.
+- A start/stop or chevron of the footer has a hit rect larger than
+  its drawing, from its glyph size; drawing and hit-testing read the
+  same rects.
+
+A config reload that changes the metrics gives the new value to
+`Sidebar.updateAppearance`, which sets the split item's minimum and
+maximum, moves the divider only when the current width is outside
+them, and gives the value to `SidebarView`. The view passes it to every
+live cell, the editing cell and the footer, which drop their cached
+measurements (the clock's width, the runtime suffix, the glyph images),
+and then it re-measures the row heights, keeping the scroll anchor, the
+rename field's selection and the insertion marker. A reload that does
+not change the metrics does none of this. The sidebar settings are not
+part of the Ghostty text, so they never reflow a pane.
 
 ### Sidebar focus
 
@@ -2834,7 +2884,7 @@ reduced by the order error > running > idle
 (done) is idle, the row indicator's gray dot; a failed end is error. So
 an idle child with a running grandchild shows a running circle. Only the circles summarise; a
 row's own indicator is its own status.
-After six, the line shows `+N` in 10pt muted tabular digits, 4pt after the
+After six, the line shows `+N` in 11pt (the detail size) muted tabular digits, 4pt after the
 last circle; its right edge, like the last circle's, is the indicator's
 right edge. With exactly one hidden child that is an agent (a program
 record), its title comes first, in the
