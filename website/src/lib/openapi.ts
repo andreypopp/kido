@@ -2,9 +2,9 @@ import spec from '../../../share/ko/openapi.json';
 
 export type Schema = {
   $ref?: string; type?: string; description?: string; default?: unknown; const?: unknown; enum?: unknown[];
-  properties?: Record<string, Schema>; required?: string[]; additionalProperties?: Schema | boolean;
+  properties?: Record<string, Schema>; patternProperties?: Record<string, Schema>; required?: string[]; additionalProperties?: Schema | boolean;
   items?: Schema; prefixItems?: Schema[]; allOf?: Schema[]; oneOf?: Schema[]; anyOf?: Schema[];
-  minimum?: number; maximum?: number; minLength?: number; maxLength?: number; minItems?: number; maxItems?: number;
+  minimum?: number; exclusiveMinimum?: number; maximum?: number; minLength?: number; maxLength?: number; minItems?: number; maxItems?: number;
   pattern?: string; contentMediaType?: string; contentEncoding?: string;
 };
 type Content = Record<string, { schema?: Schema }>;
@@ -67,6 +67,7 @@ export const limits = (given: Schema): string => {
   const schema = wraps(given);
   const { minimum: min, maximum: max, minLength, maxLength, minItems, maxItems } = schema;
   return [
+    schema.exclusiveMinimum !== undefined && `Above ${schema.exclusiveMinimum}`,
     min !== undefined && max !== undefined ? `${min} to ${max}` : min !== undefined ? `At least ${min}` : max !== undefined ? `At most ${max}` : '',
     minLength !== undefined && `At least ${minLength} characters`,
     maxLength !== undefined && `At most ${maxLength} characters`,

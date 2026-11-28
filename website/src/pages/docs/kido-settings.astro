@@ -1,0 +1,25 @@
+---
+import Settings from '../../components/Settings.astro';
+import Docs from '../../layouts/Docs.astro';
+import { prose } from '../../lib/openapi';
+import { section } from '../../lib/settings';
+export const frontmatter = { title: 'Settings', group: 'Kido.app', order: 3 } as const;
+const { description, top, groups } = section('app');
+const headings = groups.map((group) => ({ depth: 2, slug: group.name, text: group.name }));
+---
+<Docs frontmatter={frontmatter} headings={headings}>
+  <div class="api">
+    <Fragment set:html={prose(description)} />
+    <p>The settings are the <code>app:</code> key of the configuration file <code>~/.config/ko/config.yaml</code> on the Mac. A name such as <code>font.size</code> is the key <code>size</code> in <code>font</code>:</p>
+    <pre><code>{'app:\n  font:\n    size: 14'}</code></pre>
+    <p>This page is generated from the JSON Schema of the configuration file.</p>
+    {top.length > 0 && <Settings settings={top} />}
+    {groups.map((group) => (
+      <>
+        <h2 id={group.name}>{group.name}</h2>
+        <Fragment set:html={prose(group.description)} />
+        <Settings settings={group.settings} />
+      </>
+    ))}
+  </div>
+</Docs>

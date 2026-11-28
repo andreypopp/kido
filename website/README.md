@@ -60,6 +60,13 @@ a schema into a type expression, and `src/components/Schema.astro`
 shows one schema. The page has one section for each first path segment,
 one entry for each operation, and every named type at the end.
 
+`src/pages/docs/kido-settings.astro` and `src/pages/docs/ko-settings.astro`
+list the settings of Kido.app and of the server in the same way, from
+the `app` and `server` keys of `share/ko/config-schema.json`:
+`src/lib/settings.ts` resolves the references and gives one entry for
+each setting, with its full name, and `src/components/Settings.astro`
+shows them.
+
 `brand/kandinsky/` holds the app icon in this style, light and dark. The
 recordings in `public/media/` and the `demo/` directory belong to the
 recording workstream; the page does not use them.

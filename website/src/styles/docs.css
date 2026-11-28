@@ -59,6 +59,7 @@ body{min-height:100vh}
 .method.get{color:var(--blue)}.method.post{color:var(--green)}.method.put,.method.patch{color:var(--brown)}.method.delete{color:var(--red)}
 .api .fields{font-size:.88rem;table-layout:fixed}
 .api .fields td:first-child{width:28%}.api .fields td:nth-child(2){width:32%}
+.api .settings td:first-child{width:37%}.api .settings td:nth-child(2){width:25%}
 .api .fields td{overflow-wrap:anywhere}
 .api .fields p{margin:0}
 .api .fields tr:last-child td{border-bottom:0}

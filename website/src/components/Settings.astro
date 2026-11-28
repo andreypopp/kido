@@ -1,0 +1,20 @@
+---
+import { limits, prose, typeHtml } from '../lib/openapi';
+import type { Setting } from '../lib/settings';
+type Props = { settings: Setting[] };
+---
+<table class="fields settings">
+  <tbody>
+    {Astro.props.settings.map(({ name, schema, key }) => (
+      <tr>
+        <td><code>{name}</code></td>
+        <td>{(schema.type || schema.anyOf || schema.oneOf) && <code class="ty" set:html={typeHtml(schema)} />}</td>
+        <td>
+          <Fragment set:html={prose(schema.description)} />
+          {key && <p>KEY has the pattern <code>{key}</code></p>}
+          <Fragment set:html={limits(schema)} />
+        </td>
+      </tr>
+    ))}
+  </tbody>
+</table>
