@@ -162,6 +162,7 @@ pub(crate) fn enter(args: EnterArgs) -> ExitCode {
         env,
         command,
         path: std::env::var("PATH").unwrap_or_default(),
+        xdg_data_dirs: std::env::var("XDG_DATA_DIRS").unwrap_or_default(),
         agent: std::env::var_os("SSH_AUTH_SOCK").is_some(),
     };
     let failure = enter::exec(&enter, &invoked());

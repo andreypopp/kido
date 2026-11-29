@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+work=$KO_NVIM_TEST
+n=0
+if [ -f "$work/count" ]; then n=$(cat "$work/count"); fi
+n=$((n + 1))
+printf '%s' "$n" > "$work/count"
+printf '%s\n' "$@" > "$work/args.$n"
+cat > "$work/stdin.$n"
+if [ "$1" = api ]; then
+  cat "$work/layout"
+  exit 0
+fi
+code=$(cat "$work/code.$n" 2>/dev/null || printf 0)
+if [ "$code" != 0 ]; then printf 'pane_2 is no live agent\n' >&2; fi
+exit "$code"

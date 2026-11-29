@@ -59,6 +59,39 @@ see design-program-status.md.
 
 See [design-koa.md](design-koa.md#addressing-and-messages) for the extension's message-only delivery rule.
 
+## The Neovim plugin
+
+ko ships a Neovim plugin in `share/ko/nvim/site`
+(`plugin/ko.lua`, `lua/ko/init.lua`) that sends prompts through
+`ko prompt`. `:KSend` sends at once; `:KAdd` collects prompts in a
+scratch buffer, which Enter or `:KSubmit` sends whole and then
+deletes. A range adds its whole lines as a fenced block after its
+`path:start-end` location, with the path relative to the git root.
+
+**Agent choice.** A Neovim that has an associated agent pane sends
+with `--target`. When ko answers that the pane is no live agent, the
+plugin drops the association and continues; any other failure keeps
+it and sends nothing more, because a second `ko prompt` has a new id
+and can deliver the text twice. Without an association, `ko prompt`
+picks the one other agent of the window. When there is none or more
+than one (exit 4 or 5), the plugin shows the live agent panes of the
+caller's session from `GET /layout`, and the chosen pane becomes the
+association; `:KSetAgent` shows the same picker. An automatic choice
+makes no association, so it follows the window. The association
+lives in the Neovim process. Every ko call is asynchronous.
+
+**Loading.** Neovim adds `$XDG_DATA_DIRS[i]/nvim/site` to its
+runtimepath for the default `NVIM_APPNAME`. So a pane's environment
+prepends the installed `share/ko` to `XDG_DATA_DIRS`, to the
+request's value, else the inherited one, else the XDG default
+`/usr/local/share:/usr/share`. ko adds it only when the plugin exists
+in its installation: the server resolves the directory once at
+start, and `ko enter` resolves its own in a runtime
+(design-runtimes.md, "How a pane starts in a runtime"). Exec sessions and a
+shell over `ko ssh` get nothing, because the remote host has no
+plugin that ko installed. A custom `NVIM_APPNAME` does not load the
+plugin.
+
 ## Spawning
 
 See [design-koa.md](design-koa.md#spawn-resume-and-peers) for tool addressing, subagent creation and top-level agent requests.

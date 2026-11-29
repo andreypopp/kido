@@ -198,8 +198,9 @@ install PREFIX=<prefix>` copies that layout under `<prefix>/bin` and
 `<prefix>/share/ko` (default `~/.local`), Homebrew's `pkgshare` layout.
 
 `make build` installs `share/ko/bin` (the `ko` and `ssh` shims),
-`share/ko/shim.sh` and the SDK `webview/` with `ko-api.d.ts` (in
-`share/ko/webview/`) beside `bin/ko` in `build/ko/`, the layout that
+`share/ko/shim.sh`, the SDK `webview/` with `ko-api.d.ts` (in
+`share/ko/webview/`) and the Neovim plugin `share/ko/nvim/site`
+(without its tests in `share/ko/nvim/test`) beside `bin/ko` in `build/ko/`, the layout that
 `ko_shell/src/bin_dir.rs` finds as installed.
 
 `ko version` prints the JSON of `protocol::version()`, with the build
@@ -217,8 +218,8 @@ make, which would rebuild `ko_wire` and every crate above it.
 `make build-linux` builds the static Linux ko for each architecture
 of `LINUX_ARCHS` (`aarch64`, `x86_64`; by default the host's alone)
 into `build/ko/share/ko/linux/<arch>/`: `bin/ko`, `bin/ko-pane` and
-`share/ko` with the shims, `shim.sh`, the webview SDK and the
-terminfo; no koa (design-koa.md, "Host and runtime execution"). A runtime uses only `ko`; `ko-pane` is there
+`share/ko` with the shims, `shim.sh`, the webview SDK, the Neovim
+plugin and the terminfo; no koa (design-koa.md, "Host and runtime execution"). A runtime uses only `ko`; `ko-pane` is there
 for a ko server on a Linux host, such as a droplet that gets the
 layout whole. Linux CI runs the e2e suite against the glibc build,
 not the musl build; the musl server passed the suite once, in the `ci-like` container on

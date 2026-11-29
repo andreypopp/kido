@@ -10,7 +10,7 @@ use ko_pane_wire::frame::Size;
 use ko_sys::clock::Mono;
 use ko_sys::event::Token;
 
-use crate::config::{Config, Settings, path_with, terminal};
+use crate::config::{Config, Settings, nvim_data_with, path_with, terminal};
 use crate::delivery::{Stamps, mint_stamps};
 use crate::pane::{Birth, Pane, Program};
 use crate::pane_proc::{Io, Launch, Life};
@@ -70,6 +70,21 @@ fn environment(
         ("KO_PANE_TOKEN", token.to_string().into_bytes()),
         ("KO_SHELL", shell.as_os_str().as_encoded_bytes().to_vec()),
     ]);
+    if let Some(dir) = &config.nvim_data {
+        let inherited = requested
+            .iter()
+            .rev()
+            .find(|variable| variable.name == "XDG_DATA_DIRS")
+            .map(|variable| variable.value.as_bytes())
+            .or_else(|| {
+                config
+                    .env
+                    .iter()
+                    .find_map(|entry| entry.strip_prefix(b"XDG_DATA_DIRS="))
+            })
+            .unwrap_or_default();
+        forced.push(("XDG_DATA_DIRS", nvim_data_with(dir, inherited)));
+    }
     if let Some(dir) = &config.bin_dir {
         let path = path_with(dir, ko_sys::file::env_path(&config.env));
         forced.push(("PATH", path));
@@ -639,6 +654,7 @@ mod tests {
             socket: PathBuf::from("/tmp/ko/socket"),
             pane_exe: PathBuf::from("/nonexistent/ko-pane"),
             terminfo: PathBuf::from("/share/terminfo"),
+            nvim_data: None,
             default_shell: PathBuf::from("/bin/sh"),
             exe: PathBuf::from("/bin/ko"),
             bin_dir: None,
@@ -822,6 +838,67 @@ mod tests {
                 "SSH_AUTH_SOCK=/tmp/agent.sock".to_owned(),
                 "HOME=/home".to_owned(),
             ]
+        );
+    }
+
+    #[test]
+    fn nvim_data_extends_or_preserves_the_inherited_environment() {
+        for (plugin, inherited, requested, expected) in [
+            (
+                true,
+                Some("/custom"),
+                Some("/request"),
+                Some("/ko/share/ko:/request"),
+            ),
+            (
+                true,
+                None,
+                None,
+                Some("/ko/share/ko:/usr/local/share:/usr/share"),
+            ),
+            (
+                true,
+                Some(""),
+                None,
+                Some("/ko/share/ko:/usr/local/share:/usr/share"),
+            ),
+            (true, Some("/custom"), None, Some("/ko/share/ko:/custom")),
+            (false, Some("/custom"), None, Some("/custom")),
+            (false, None, None, None),
+        ] {
+            let mut config = config();
+            config.nvim_data = plugin.then(|| PathBuf::from("/ko/share/ko"));
+            config.env = inherited
+                .map(|value| vec![format!("XDG_DATA_DIRS={value}").into_bytes()])
+                .unwrap_or_default();
+            let requested: Vec<Variable> = requested
+                .map(|value| Variable {
+                    name: "XDG_DATA_DIRS".to_owned(),
+                    value: value.to_owned(),
+                })
+                .into_iter()
+                .collect();
+            let env = environment(
+                &config,
+                Path::new("/bin/sh"),
+                PaneId::new(3),
+                &token(),
+                &requested,
+            );
+            let values: Vec<&[u8]> = env
+                .iter()
+                .filter_map(|entry| entry.strip_prefix(b"XDG_DATA_DIRS="))
+                .collect();
+            assert_eq!(
+                values,
+                expected
+                    .map(|value| vec![value.as_bytes()])
+                    .unwrap_or_default()
+            );
+        }
+        assert_eq!(
+            crate::config::nvim_data_of(Path::new("/nonexistent/bin/ko")),
+            None
         );
     }
 

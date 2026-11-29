@@ -166,6 +166,12 @@ text from stdin to the one other agent in your window, over its
 message stream or as a paste for a native agent. Use `--target PANE`
 to send to another live agent pane in your session.
 
+In a ko pane, Neovim loads ko's plugin: `:KSend` sends a prompt, with
+the selected lines, to an agent, and `:KAdd` collects prompts for
+`:KSubmit`. When the window has no single other agent, it asks which
+agent to use and remembers it; `:KSetAgent` changes it
+(docs/design.md, "The Neovim plugin").
+
 `ko --help` lists the commands: the server, `ko api` for one request
 to the server, `ko prompt`, `ko panes`, `ko layout`,
 `ko shell`, `ko ssh`, and `ko webview`, with which a program in a pane

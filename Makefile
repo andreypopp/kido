@@ -76,7 +76,7 @@ website:
 # source by terminfo.zig; tic writes x/ or 78/ by platform, and both are shipped.
 # zig keeps its caches in the KO_ZIG_CACHE of .cargo/config.toml.
 KO := build/ko
-SHARE := bin webview shim.sh terminfo
+SHARE := bin webview shim.sh terminfo nvim
 %/node_modules/.package-lock.json: %/package-lock.json %/package.json
 	cd $* && npm ci --silent
 	@touch $@
@@ -87,8 +87,10 @@ build: $(TERMINFO)/x/xterm-ghostty
 	$(CARGO) build --locked --release --bin ko --bin ko-pane
 	rm -f $(KO)/bin/ko $(KO)/bin/ko-pane
 	cp target/release/ko target/release/ko-pane $(KO)/bin/
-	rm -rf $(KO)/share/ko/bin $(KO)/share/ko/webview
+	rm -rf $(KO)/share/ko/bin $(KO)/share/ko/webview $(KO)/share/ko/nvim
 	cp -R share/ko/bin $(KO)/share/ko/bin
+	mkdir -p $(KO)/share/ko/nvim
+	cp -R share/ko/nvim/site $(KO)/share/ko/nvim/site
 	cp -R webview $(KO)/share/ko/webview
 	cp share/ko/shim.sh $(KO)/share/ko/shim.sh
 

@@ -21,6 +21,7 @@ pub struct Config {
     pub socket: PathBuf,
     pub pane_exe: PathBuf,
     pub terminfo: PathBuf,
+    pub nvim_data: Option<PathBuf>,
     pub default_shell: PathBuf,
     pub exe: PathBuf,
     pub bin_dir: Option<PathBuf>,
@@ -137,6 +138,7 @@ pub fn scratch(dir: &Path, pane_exe: PathBuf) -> Config {
         socket: dir.join("socket"),
         pane_exe,
         terminfo: dir.to_path_buf(),
+        nvim_data: None,
         default_shell: PathBuf::from("/bin/sh"),
         exe: PathBuf::from("/nonexistent/ko"),
         bin_dir: None,
@@ -232,6 +234,23 @@ pub fn installed(exe: &Path, relative: &str) -> Vec<PathBuf> {
         .collect()
 }
 
+pub fn nvim_data_of(exe: &Path) -> Option<PathBuf> {
+    installed(exe, "share/ko")
+        .into_iter()
+        .find(|path| path.join("nvim/site/plugin/ko.lua").is_file())
+}
+
+pub fn nvim_data_with(dir: &Path, inherited: &[u8]) -> Vec<u8> {
+    path_with(
+        dir,
+        if inherited.is_empty() {
+            b"/usr/local/share:/usr/share"
+        } else {
+            inherited
+        },
+    )
+}
+
 pub fn terminfo_of(exe: &Path) -> Option<PathBuf> {
     installed(exe, "share/ko/terminfo")
         .into_iter()
@@ -304,6 +323,7 @@ impl Config {
             socket,
             pane_exe,
             terminfo,
+            nvim_data: nvim_data_of(&exe),
             default_shell,
             exe,
             bin_dir,

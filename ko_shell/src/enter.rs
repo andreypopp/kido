@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use ko_config::values::{RuntimeName, RuntimeTag};
-use ko_server::config::{path_with, terminal, terminfo_of};
+use ko_server::config::{nvim_data_of, nvim_data_with, path_with, terminal, terminfo_of};
 use ko_wire::ids::{PaneId, PaneToken};
 use ko_wire::ssh;
 
@@ -31,6 +31,7 @@ pub struct Enter {
     pub env: Vec<(String, String)>,
     pub command: Vec<String>,
     pub path: String,
+    pub xdg_data_dirs: String,
     pub agent: bool,
 }
 
@@ -230,6 +231,18 @@ pub fn exec(enter: &Enter, exe: &Path) -> Failure {
         .env("KO_RUNTIME", enter.runtime.as_str());
     for (name, value) in terminal(terminfo_of(exe).as_deref()) {
         process.env(name, OsStr::from_bytes(&value));
+    }
+    if let Some(dir) = nvim_data_of(exe) {
+        let inherited = enter
+            .env
+            .iter()
+            .rev()
+            .find(|(name, _)| name == "XDG_DATA_DIRS")
+            .map_or(enter.xdg_data_dirs.as_str(), |(_, value)| value.as_str());
+        process.env(
+            "XDG_DATA_DIRS",
+            OsStr::from_bytes(&nvim_data_with(&dir, inherited.as_bytes())),
+        );
     }
     if let Some(bin_dir) = bin_dir::of_exe(exe) {
         let inherited = enter

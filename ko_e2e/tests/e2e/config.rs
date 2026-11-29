@@ -53,6 +53,13 @@ fn defaults_and_pane_environment() {
         "server:\n  scrollback: {bytes: 83886080, lines: 100}\n",
     );
     let s = start_in(dir, std::path::Path::new("/bin/sh"), &[], &[]);
+    let data = super::harness::ko()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .join("share/ko");
+    assert!(data.join("nvim/site/plugin/ko.lua").is_file());
     let (mut c, welcome) = s.client(None);
     let terminal = &welcome["limits"]["terminal"];
     let scrollback = &terminal["scrollback"];
@@ -85,7 +92,7 @@ fn defaults_and_pane_environment() {
     let prompt_end = if ko_sys::sock::uid() == 0 { "# " } else { "$ " };
     view.ready(prompt_end);
     let command = format!(
-        "{}; printf '%s|%s|%s|%s|%s|%s\\n' \"$TERM\" \"$KO_PANE\" \"$KO_SOCKET\" \"$X\" \"$TERM_PROGRAM\" \"$TERM_PROGRAM_VERSION\"; pwd; exit\n",
+        "{}; printf '%s|%s|%s|%s|%s|%s|%s\\n' \"$TERM\" \"$KO_PANE\" \"$KO_SOCKET\" \"$X\" \"$TERM_PROGRAM\" \"$TERM_PROGRAM_VERSION\" \"$XDG_DATA_DIRS\"; pwd; exit\n",
         history_lines(3000)
     );
     s.text(&pane, &command);
@@ -95,8 +102,9 @@ fn defaults_and_pane_environment() {
         .ko(&["api", &format!("/panes/{pane}/screen?history=all")], "")
         .ok();
     let expected = format!(
-        "xterm-ghostty|{pane}|{}/socket|custom|ko|{build}",
-        s.dir.display()
+        "xterm-ghostty|{pane}|{}/socket|custom|ko|{build}|{}:/usr/local/share:/usr/share",
+        s.dir.display(),
+        data.display()
     );
     assert!(
         screen.lines().collect::<String>().contains(&expected),

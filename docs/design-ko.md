@@ -232,7 +232,9 @@ callbacks:
   runs the same steps on a thread of its own.
 - `TERM` is `xterm-ghostty` in every pane, with the terminfo that
   `make build` compiles from Ghostty's source beside the server
-  (`TERMINFO_DIRS`). ko owns the whole pane environment.
+  (`TERMINFO_DIRS`). `XDG_DATA_DIRS` starts with the installed
+  `share/ko`, which holds the Neovim plugin (design.md, "The Neovim
+  plugin"). ko owns the whole pane environment.
 
 Cell pixel size comes from the window (protocol.md, section 3).
 

@@ -502,6 +502,7 @@ pub(crate) mod tests {
             socket: socket.clone(),
             pane_exe: ko_pane(),
             terminfo: dir.clone(),
+            nvim_data: None,
             default_shell: PathBuf::from("/bin/sh"),
             exe: PathBuf::from("/nonexistent/ko"),
             bin_dir: None,

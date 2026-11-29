@@ -502,7 +502,9 @@ environment, as any pane's.
 `KO_SOCKET`, `KO_PANE`, `KO_PANE_TOKEN`, `KO_RUNTIME`,
 and the terminal variables that every host pane gets (one function
 in `ko_server/src/config.rs` makes them for both), with
-`TERMINFO_DIRS` from its own installation and its own `share/ko/bin`
+`TERMINFO_DIRS` from its own installation, its own `share/ko` first
+on `XDG_DATA_DIRS` when that installation has the Neovim plugin
+(design.md, "The Neovim plugin"), its own `share/ko/bin`
 first on PATH, applies each `--env`, changes to `DIR` (`ko enter: cwd DIR: No such file or
 directory`, exit 1, and the pane dies) and execs `ko shell [-- CMD...]`.
 Thus the runtime's own `ko shell` primes a bash or zsh pane inside the
