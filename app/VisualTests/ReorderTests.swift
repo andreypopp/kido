@@ -295,7 +295,8 @@ import PaneGeometry
         let main = SessionID(number: 0), group = WindowID(number: 458), last = WindowID(number: 797)
         let rows = list.visualRows
         let block = rows.indices.filter { rows[$0].id.session == main && rows[$0].root == group }
-        XCTAssertEqual(block.filter { rows[$0].indent == 0 }.count, 3, "three panes")
+        XCTAssertEqual(block.map { rows[$0].target?.pane.number }, [502, 937, 936, 1458])
+        XCTAssertEqual(block.map { rows[$0].indent }, [0, 0, 0, 0], "every pane is a top-level row")
         let grabbed = try XCTUnwrap(block.dropFirst().first { rows[$0].indent == 0 })
         try press(table, grabbed, drag: true)
         let item = try XCTUnwrap(table.visualDrag?.items.first)
@@ -408,6 +409,7 @@ import PaneGeometry
         let list = owner.sidebar.list, table = list.visualTable
         let last = SessionID(number: 2), middle = SessionID(number: 1)
         let header = try XCTUnwrap(list.visualRows.firstIndex { $0.id == .header(last) })
+        table.scrollRowToVisible(header)
         let grab = center(table, header)
         XCTAssertGreaterThan(table.convert(grab, from: nil).y, 3 * 29, "the heading starts below where three headings collapse to")
         var under: SidebarRow.ID?
@@ -462,11 +464,13 @@ import PaneGeometry
         let main = SessionID(number: 0), group = WindowID(number: 458), last = WindowID(number: 797)
         let rows = list.visualRows
         let block = rows.indices.filter { rows[$0].id.session == main && rows[$0].root == group }
-        XCTAssertGreaterThan(block.count, 2, "a multi-pane window with nested rows")
+        XCTAssertEqual(block.map { rows[$0].target?.pane.number }, [502, 937, 936])
+        XCTAssertEqual(block.map { rows[$0].indent }, [0, 0, 0], "all panes of the window stay top-level")
         let pane = try XCTUnwrap(block.last { rows[$0].indent == 0 })
         XCTAssertNotEqual(pane, block.first, "any top-level pane row moves its whole window")
-        let nested = try XCTUnwrap(rows.indices.first { rows[$0].indent > 0 && rows[$0].target != nil })
-        XCTAssertNil(list.tableView(table, pasteboardWriterForRow: nested), "nested rows do not start a drag")
+        for row in block {
+            XCTAssertNotNil(list.tableView(table, pasteboardWriterForRow: row), "every pane row can drag its window")
+        }
         if let record = rows.indices.first(where: { rows[$0].target == nil && rows[$0].root != nil }) {
             XCTAssertNil(list.tableView(table, pasteboardWriterForRow: record), "program records do not start a drag")
         }
@@ -597,9 +601,12 @@ import PaneGeometry
         sent[0].reply(.failure("not this time"))
         try await wait("the failure", within: 5) { owner.reorder.state.pending == nil }
 
-        let nested = try XCTUnwrap(list.visualRows.firstIndex { $0.indent > 0 && $0.target != nil })
-        try press(table, nested, drag: true)
-        XCTAssertNil(table.visualDrag, "a nested row is not a drag source")
+        let sibling = try XCTUnwrap(list.visualRows.firstIndex { $0.id == .pane(SessionID(number: 0), PaneID(number: 937)) })
+        XCTAssertEqual(list.visualRows[sibling].indent, 0)
+        try press(table, sibling, drag: true)
+        let siblingDrag = try XCTUnwrap(table.visualDrag, "a top-level sibling can drag its window")
+        list.tableView(table, draggingSession: siblingDrag.session, willBeginAt: .zero, forRowIndexes: [sibling])
+        list.tableView(table, draggingSession: siblingDrag.session, endedAt: .zero, operation: [])
         try await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(jumps(), 1, "a press that crosses the threshold is not a click")
 
