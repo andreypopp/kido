@@ -458,7 +458,12 @@ import PaneGeometry
     }
 
     func testWindowDragStaysInItsSessionAndRevertsOnFailure() async throws {
-        let snapshot = fixture()
+        let snapshot = sidebarFixture { snapshot in
+            snapshot.sessions[0].nodes[2].group.children[0] = fixtureItem(905, window: 797, "pi-ui", piLifecycle(session: "session-905"), records: [
+                .working(.init(app: "koa", id: "")),
+                .blocked(.init(id: "review", kind: .permission, msg: "May I review the sidebar?", title: "Review sidebar")),
+            ], serial: 1)
+        }
         let owner = try owner(snapshot)
         let list = owner.sidebar.list, table = list.visualTable as! Table
         let main = SessionID(number: 0), group = WindowID(number: 458), last = WindowID(number: 797)
@@ -471,9 +476,8 @@ import PaneGeometry
         for row in block {
             XCTAssertNotNil(list.tableView(table, pasteboardWriterForRow: row), "every pane row can drag its window")
         }
-        if let record = rows.indices.first(where: { rows[$0].target == nil && rows[$0].root != nil }) {
-            XCTAssertNil(list.tableView(table, pasteboardWriterForRow: record), "program records do not start a drag")
-        }
+        let record = try XCTUnwrap(rows.indices.first { rows[$0].target == nil && rows[$0].root != nil })
+        XCTAssertNil(list.tableView(table, pasteboardWriterForRow: record), "program records do not start a drag")
 
         try press(table, pane, drag: true)
         let drag = try XCTUnwrap(table.visualDrag)
