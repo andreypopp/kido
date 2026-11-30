@@ -249,7 +249,7 @@ async function page() {
   const windowListeners = new Map<string, (event?: unknown) => void>();
   let activeElement: Node | undefined;
   const document = { timeline: { currentTime: 100000 }, hidden: false, visibilityState: 'visible', documentElement: new Node(), body: new Node(), hasFocus: () => true, get activeElement() { return activeElement; }, set activeElement(node: Node | undefined) { if (activeElement === node) return; const previous = activeElement; activeElement = node; if (previous) listeners.get('focusout')?.({ target: previous }); if (node) listeners.get('focusin')?.({ target: node }); }, querySelector: (selector?: string): Node | null => selector === '.cm-content' ? document.getElementById('prompt').children[0] ?? null : selector === '.lightbox' ? document.body.children.find(node => node.classList.contains('lightbox')) ?? null : null, getElementById(id: string) { let node = elements.get(id); if (!node) { node = new Node(); elements.set(id, node); if (id === 'prompt') document.getElementById('field').append(node); if (id === 'composer') node.hidden = false; } return node; }, createElement: (tag: string) => { const node = new Node(); node.hidden = false; node.tagName = tag.toUpperCase(); return node; }, createElementNS: () => new Node(), createTextNode: (text: string) => { const node = new Node(); node.tagName = '#text'; node.textContent = text; return node; }, addEventListener(type: string, handler: (event: unknown) => void, options?: { capture?: boolean }) { (options?.capture ? captures : listeners).set(type, handler); }, querySelectorAll: (): Node[] => [] };
-  type Handlers = { input(user: boolean): void; send(mode: PromptMode): void; quit(): void };
+  type Handlers = { input(user: boolean): void; send(mode: PromptMode): void };
   let handlers: Handlers | undefined;
   let text = () => '';
   let prompt: Node | undefined;
@@ -272,6 +272,7 @@ async function page() {
       readonly(value: boolean) { content.readOnly = value; },
       focus: () => content.focus(),
       hasFocus: () => document.activeElement === content,
+      composing: () => false,
       placeholder(text: string) { content.placeholder = text; },
     };
   };
@@ -1819,7 +1820,7 @@ test("file drops attach bytes without inserting text and send their ids", async 
   assert.deepEqual(requests.at(-1), { path: '/prompt', body: { text: 'draft', mode: 'prompt', attachments: ['copy'] } });
 });
 
-test("composer handlers send the selected mode and quit", async () => {
+test("composer completion handler sends the selected mode", async () => {
   const app = await page();
   const requests: { path: string; body: object }[] = [];
   app.context.fetch = async (path?: string, options?: { body?: string }) => { requests.push({ path: path ?? '', body: JSON.parse(options?.body ?? '{}') }); return { ok: true, json: async () => ({}) }; };
@@ -1827,9 +1828,6 @@ test("composer handlers send the selected mode and quit", async () => {
   app.handlers()?.send('follow_up');
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.deepEqual(requests, [{ path: '/prompt', body: { text: 'draft', mode: 'follow_up', attachments: [] } }]);
-  app.handlers()?.quit();
-  await new Promise<void>(resolve => setImmediate(resolve));
-  assert.equal(requests[1]?.path, '/quit');
 });
 
 async function connectSource(name: string) {
@@ -1966,6 +1964,44 @@ test("pane focus selects the composer without taking page controls or dialog fie
   app.context.document.activeElement = undefined;
   app.windowListeners.get('focus')?.();
   assert.equal(app.context.document.activeElement, undefined);
+});
+
+test('transcript shortcuts send, follow up and take back without composer focus', async () => {
+  const app = await page();
+  const evaluate = app.repl();
+  evaluate("state={...state,life:{type:'ready'},sessionId:'s1'};refreshComposer();element('messages').focus();globalThis.actions=[];send=async mode=>actions.push(mode);takeBack=async()=>actions.push('take-back')");
+  const key = (key: string, altKey = false) => app.listeners.get('keydown')?.({ key, altKey, target: app.context.document.activeElement, preventDefault() {} });
+  key('Enter'); key('Enter', true); key('ArrowUp', true);
+  assert.equal(evaluate("JSON.stringify(actions)"), '["prompt","follow_up","take-back"]');
+});
+
+test('Ctrl-d quits from the transcript only with an empty draft', async () => {
+  const app = await page();
+  const requests: string[] = [];
+  app.context.fetch = async (path?: string) => { requests.push(path ?? ''); return { ok: true, json: async () => ({}) }; };
+  const evaluate = app.repl();
+  evaluate("state={...state,life:{type:'ready'},sessionId:'s1'};refreshComposer();element('messages').focus()");
+  const key = () => app.listeners.get('keydown')?.({ key: 'd', ctrlKey: true, target: app.context.document.activeElement, preventDefault() {} });
+  evaluate("editor.setText('draft')"); key();
+  assert.deepEqual(requests, []);
+  evaluate("editor.setText('')"); key();
+  assert.deepEqual(requests, ['/quit']);
+});
+
+test('completion Enter stays handled before page send shortcuts', async t => {
+  const f = await feedbackFixture(t, true);
+  f.key('Tab');
+  f.replies[0](shellReply([{ label: 'completed', insert: 'completed' }, { label: 'other', insert: 'other' }]));
+  await settle();
+  t.mock.timers.tick(50);
+  await settle();
+  const app = await page();
+  const evaluate = app.repl();
+  evaluate("state={...state,life:{type:'ready'}};refreshComposer();editor.focus();globalThis.sent=0;send=async()=>{sent++}");
+  assert.equal(f.key('Enter'), true);
+  app.listeners.get('keydown')?.({ key: 'Enter', defaultPrevented: true, target: app.prompt(), preventDefault() {} });
+  assert.equal(evaluate('sent'), 0);
+  assert.ok(f.state().doc.toString().includes('completed'));
 });
 
 test('C-g from the transcript opens the editor but not from a dialog', async () => {

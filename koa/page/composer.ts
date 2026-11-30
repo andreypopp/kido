@@ -23,7 +23,7 @@ export const composerLanguage = new Language(markdownLanguage.data, parser.confi
 
 const outsideComposition = (command: Command): Command => view => !view.compositionStarted && command(view);
 
-export function composer(host: HTMLElement, handlers: { input(user: boolean): void; send(mode: PromptMode): void; quit(): void; takeBack(): void; dropTopic(): boolean; drop(event: DragEvent): boolean; paste(event: ClipboardEvent): boolean }) {
+export function composer(host: HTMLElement, handlers: { input(user: boolean): void; send(mode: PromptMode): void; dropTopic(): boolean; drop(event: DragEvent): boolean; paste(event: ClipboardEvent): boolean }) {
   const hint = new Compartment(), language = new Compartment(), locked = new Compartment();
   let label = 'Message koa…', running = false;
   const mode = StateField.define<ReturnType<typeof bashCommand>>({
@@ -130,8 +130,6 @@ export function composer(host: HTMLElement, handlers: { input(user: boolean): vo
         ...completions.keys.map(binding => ({ ...binding, run: outsideComposition(binding.run) })),
         { key: 'ArrowUp', run: outsideComposition(() => navigate(-1)) },
         { key: 'ArrowDown', run: outsideComposition(() => navigate(1)) },
-        { key: 'Alt-ArrowUp', run: outsideComposition(() => { handlers.takeBack(); return true; }) },
-        { key: 'Enter', run: outsideComposition(() => { handlers.send('prompt'); return true; }) },
         { key: 'Shift-Enter', run: outsideComposition(view => {
           if (view.state.field(mode)) return false;
           const selection = view.state.selection.main;
@@ -176,8 +174,6 @@ export function composer(host: HTMLElement, handlers: { input(user: boolean): vo
           }
           return deleteMarkupBackward(view);
         }) },
-        { key: 'Alt-Enter', run: outsideComposition(() => { handlers.send('follow_up'); return true; }) },
-        { key: 'Ctrl-d', run: () => { if (!empty()) return false; handlers.quit(); return true; } },
       ])),
       EditorView.lineWrapping,
       drawSelection(),
@@ -198,6 +194,7 @@ export function composer(host: HTMLElement, handlers: { input(user: boolean): vo
     readonly(value: boolean) { if (value !== view.state.readOnly) view.dispatch({ effects: locked.reconfigure(EditorState.readOnly.of(value)) }); },
     focus: () => view.focus(),
     hasFocus: () => view.hasFocus,
+    composing: () => view.compositionStarted,
     placeholder(text: string) { if (text !== label) { label = text; view.dispatch({ effects: hint.reconfigure(placeholder(text)) }); } },
   };
 }

@@ -820,10 +820,11 @@ bridge contract stays in [design-app.md](design-app.md#webview-panes).
 
 ### Composer, commands and queue
 
-`koa/page/composer.ts` owns the CodeMirror editor. Its keymap owns
-Enter variants, including during IME composition: committing a
-candidate must not send a prompt. Prompt Return sends; follow-up
-input queues while work runs. The source defines the complete keymap.
+`koa/page/composer.ts` owns the CodeMirror editor and its editing
+keys, including completion and IME composition. Committing a candidate
+must not send a prompt. `koa/page/page.ts` owns non-editing shortcuts
+whenever the composer receives keys, even with focus in the transcript.
+Prompt Return sends; follow-up input queues while work runs.
 Kido's Command keys belong to the app.
 
 The composer is full Markdown, the same Markdown that the transcript
