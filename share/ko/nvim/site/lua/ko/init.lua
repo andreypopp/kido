@@ -114,7 +114,7 @@ local function prompt(opts, callback)
     local function finish(relative)
       local text = input
       if selection and selection ~= "" then
-        text = text .. "\n\n" .. relative .. ":" .. opts.line1 .. "-" .. opts.line2 .. ":\n```\n" .. selection .. "\n```"
+        text = text .. "\n\n" .. relative .. ":" .. opts.line1 .. (opts.line2 == opts.line1 and "" or "-" .. opts.line2) .. ":\n```\n" .. selection .. "\n```"
       end
       if file then
         text = text:gsub("()@([%a]+)()", function(start, macro, stop)
