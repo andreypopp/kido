@@ -1,7 +1,6 @@
 import type { TestContext } from "node:test";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { webkit } from "playwright";
 import { mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -29,42 +28,6 @@ async function start(t: TestContext, name: string) {
   };
   return { base, json, events, status: () => json("replay/status"), dir };
 }
-
-test('quoteSelection keeps a collapsed composer caret and appends typing', async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'koa-quote-test-'));
-  const { base } = await serveChild(t, dir, [replay, '--browser', 'scroll-follow', 'QuoteSelection', dir], { env: { HOME: dir, OPEN_LOG: join(dir, 'urls') }, label: 'replay' });
-  const browser = await webkit.launch();
-  t.after(() => browser.close());
-  const page = await browser.newPage();
-  const theme = await readFile(new URL('./testdata/theme-light.json', import.meta.url), 'utf8');
-  await page.addInitScript(`window.ko=${theme}`);
-  await page.goto(base);
-  await page.locator('#items .assistant').first().waitFor();
-  const quoted = await page.evaluate(`(() => {
-    window.composer.setText('');
-    window.composer.focus();
-    const node = document.querySelector('#items .assistant p');
-    const range = document.createRange();
-    range.selectNodeContents(node);
-    const selection = window.getSelection();
-    selection.removeAllRanges();
-    selection.addRange(range);
-    const text = selection.toString();
-    if (!document.querySelector('#prompt').contains(document.activeElement)) throw Error('Composer lost focus before quote');
-    window.__koQuoteSelection();
-    return text;
-  })()`);
-  const caret = await page.evaluate(`(() => {
-    const selection = window.getSelection(), prompt = document.querySelector('#prompt');
-    const range = selection.rangeCount === 1 ? selection.getRangeAt(0) : null;
-    const tail = range?.cloneRange();
-    if (tail) { tail.selectNodeContents(prompt); tail.setStart(range.endContainer, range.endOffset); }
-    return { ranges: selection.rangeCount, collapsed: range?.collapsed ?? false, inside: !!range && prompt.contains(range.startContainer), atEnd: !!tail && tail.toString() === '' };
-  })()`);
-  assert.deepEqual(caret, { ranges: 1, collapsed: true, inside: true, atEnd: true });
-  await page.keyboard.type('SENTINEL');
-  assert.equal(await page.evaluate('window.composer.text()'), `> ${quoted}\n\nSENTINEL`);
-});
 
 test("a held reply waits for its release, then pushes its after records; a disconnect is no mismatch", async t => {
   const app = await start(t, "hold");
@@ -120,7 +83,7 @@ test("every scenario module builds its scenarios", async () => {
   }
   const driver = await readFile(new URL('./visual/driver.ts', import.meta.url), 'utf8');
   const calls = [...driver.matchAll(/\bkoaWebview\("([^"]+)"|\bscrollPage\(\s*"[^"]+",\s*"([^"]+)"/g)];
-  assert.equal(calls.length, 49);
+  assert.equal(calls.length, 50);
   for (const match of calls) {
     const key = match[1] ?? match[2];
     assert.ok(keys.has(key), `No replay scenario for ${key}`);

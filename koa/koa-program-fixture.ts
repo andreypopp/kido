@@ -47,7 +47,7 @@ export async function serveChild(t: After, dir: string, args: string[], options:
   return { child, base, close, stdout: () => stdout, stderr: () => stderr };
 }
 async function launch(t: After, dir: string, cwd: string, env: NodeJS.ProcessEnv, pi: string, args: string[], program: string) {
-  const { child, base, close, stdout, stderr } = await serveChild(t, dir, [program, "--browser", "--pi", pi, ...args], { env: { ...hostEnv, HOME: join(dir, "home"), OPEN_LOG: join(dir, "urls"), KO_PANE: "", ...env }, cwd, label: "koa" });
+  const { child, base, close, stdout, stderr } = await serveChild(t, dir, [program, "--browser", "--pi", pi, ...args], { env: { ...hostEnv, HOME: join(dir, "home"), OPEN_LOG: join(dir, "urls"), KO_PANE: "", ...env, PATH: env.PATH ?? `${resolve("../build/koa/bin")}:${hostEnv.PATH ?? ""}` }, cwd, label: "koa" });
   const controller = new AbortController();
   t.after(() => controller.abort());
   const response = await fetch(base + "events", { signal: controller.signal });

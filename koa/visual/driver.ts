@@ -1046,6 +1046,34 @@ async function testKoaWebviewRunStepsTransitions() {
         const failedNames = await webviewJS(web, "(()=>{const names=[...document.querySelectorAll('.run .names .err .who')],live=names.find(name=>!name.classList.contains('gone')),gone=names.find(name=>name.classList.contains('gone'));const probe=document.createElement('span');probe.style.color='var(--ko-color-1)';document.body.append(probe);const error=getComputedStyle(probe).color;probe.remove();return !!live&&!!gone&&getComputedStyle(live).color===error&&getComputedStyle(gone).color===error})()")
         equal(failedNames, true, "Live and gone names in a failed summary use the error colour")
     }
+async function testKoaWebviewQuoteSelection() {
+  const web = await scrollPage("scroll-follow", "QuoteSelection");
+  await web.locator('#items .assistant').first().waitFor();
+  const quoted = await webviewJS<string>(web, `(() => {
+    window.composer.setText('');
+    window.composer.focus();
+    const node = document.querySelector('#items .assistant p');
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const text = selection.toString();
+    if (!document.querySelector('#prompt').contains(document.activeElement)) throw Error('Composer lost focus before quote');
+    window.__koQuoteSelection();
+    return text;
+  })()`);
+  const caret = await webviewJS(web, `(() => {
+    const selection = window.getSelection(), prompt = document.querySelector('#prompt');
+    const range = selection.rangeCount === 1 ? selection.getRangeAt(0) : null;
+    const tail = range?.cloneRange();
+    if (tail) { tail.selectNodeContents(prompt); tail.setStart(range.endContainer, range.endOffset); }
+    return { ranges: selection.rangeCount, collapsed: range?.collapsed ?? false, inside: !!range && prompt.contains(range.startContainer), atEnd: !!tail && tail.toString() === '' };
+  })()`);
+  equal(caret, { ranges: 1, collapsed: true, inside: true, atEnd: true }, 'The quote leaves one collapsed caret at the composer end');
+  await web.keyboard.type('SENTINEL');
+  equal(await webviewJS(web, 'window.composer.text()'), `> ${quoted}\n\nSENTINEL`);
+}
 async function testKoaWebviewViewSwitchAtomic() {
         const web = await scrollPage('views', 'ViewSwitchAtomic')
         await webviewJS(web, `(()=>{window.koaFollowEnabled=false;const s=document.querySelector('#scroll');s.dispatchEvent(new WheelEvent('wheel',{deltaY:-100,bubbles:true}));s.scrollTop=1000;s.dispatchEvent(new Event('scroll'));return true})()`)
@@ -2252,6 +2280,7 @@ echo release
         }
     }
 const entries: Record<string, () => Promise<void>> = {
+  "QuoteSelection": testKoaWebviewQuoteSelection,
   "ViewSwitchAtomic": testKoaWebviewViewSwitchAtomic,
   "ReloadKeepsView": testKoaWebviewReloadKeepsView,
   "Dots": testKoaWebviewDots,
