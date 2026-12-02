@@ -1,16 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
-import type { AgentSession, AgentSessionEvent, AgentSessionRuntime, SessionEntry } from "@earendil-works/pi-coding-agent";
+import type { AgentSession, AgentSessionEvent, AgentSessionRuntime } from "@earendil-works/pi-coding-agent";
 import { transcript, appendBashOutput } from "./koa-transcript.ts";
 import { attachments } from "./koa-attach.ts";
 import { prompts } from "./koa-queue.ts";
 import { later } from "./koa-timer.ts";
-import { errorText, contentText, topicSections } from "./text.ts";
+import { errorText, contentText } from "./text.ts";
 import { markdownLine } from "./markdown-line.ts";
 import { decodePrompt } from './prompt.ts';
 import type { Dialogs } from "./koa-agents.ts";
-import type { Life, State, StateData, Dialog, Bash, CommandResult, Attachment, Topic } from "./koa-records.ts";
-import type { TopicName } from "./records.ts";
+import type { Life, State, StateData, Dialog, Bash, CommandResult, Attachment } from "./koa-records.ts";
 
 const FLUSH_MS = 50;
 
@@ -21,7 +20,6 @@ type Replaced = "new" | "resume" | "fork" | undefined;
 
 type ViewOptions = {
   sessionEntryToContextMessages: typeof import('@earendil-works/pi-coding-agent').sessionEntryToContextMessages;
-  kind: 'root' | 'subagent';
   dir: string;
   metrics: boolean;
   attached: ReturnType<typeof attachments>;
@@ -29,8 +27,7 @@ type ViewOptions = {
   cwd: string;
   home: string;
   agent(): { session: AgentSession; runtime: AgentSessionRuntime };
-  branch(): readonly SessionEntry[];
-  compose(own: Own, topics?: Topic[]): State;
+  compose(own: Own): State;
   status(value: Root["value"] | "clear", message: string, dialog: string | undefined): void;
   title(own: Own): void;
   closed(): boolean;
@@ -42,30 +39,25 @@ type ViewOptions = {
 
 export type AgentView = ReturnType<typeof createView>;
 
-function messageLine(message: Extract<AgentSessionEvent, { type: 'message_end' }>['message'], attachments: readonly Attachment[], kind: ViewOptions['kind']): string {
+function messageLine(message: Extract<AgentSessionEvent, { type: 'message_end' }>['message'], attachments: readonly Attachment[]): string {
   if (message.role !== 'user' && message.role !== 'assistant') return '';
   const source = contentText(message.content);
-  const text = message.role === 'user' ? decodePrompt(source, attachments, kind).text : source;
+  const text = message.role === 'user' ? decodePrompt(source, attachments).text : source;
   if (message.role === 'user' && text.startsWith('/')) return '';
-  return markdownLine((topicSections(text, true).find(section => section.text.trim())?.text ?? '').replace(/^(?:[^\S\n]*\n)+/, ''));
+  return markdownLine(text.replace(/^(?:[^\S\n]*\n)+/, ''));
 }
 
 export function createView(options: ViewOptions) {
-  let publishedTopics: Topic[] | undefined;
-  const feed = transcript({ dir: options.dir, flushMs: FLUSH_MS, metrics: options.metrics, kind: options.kind, changed: () => publishTopics(), branch: options.branch, sessionEntryToContextMessages: options.sessionEntryToContextMessages });
+  const feed = transcript({ dir: options.dir, flushMs: FLUSH_MS, metrics: options.metrics, sessionEntryToContextMessages: options.sessionEntryToContextMessages });
   const { attached } = options;
-  const pendingPrompts = prompts(options.kind);
+  const pendingPrompts = prompts();
   let compaction: { value: Root['value']; working: boolean; since?: number } | undefined;
   let compactRequest: { ended: boolean } | undefined;
   let life: Life = { type: "starting" };
   let closed = false;
   const stopping = () => closed || options.closed();
   const state: Omit<Own, "life" | "queue"> = { bash: [], get compaction() { return compaction ? "running" : "idle"; }, working: false, aborted: false, name: options.name ?? "", levels: [], cwd: options.cwd, home: options.home, dialogs: [], statuses: {} };
-  const queue = () => {
-    const queued = pendingPrompts.view();
-    const resolved = <T extends { topic?: TopicName }>(list: readonly T[]): T[] => list.map(prompt => prompt.topic ? { ...prompt, topic: feed.resolveTopic(prompt.topic) } : prompt);
-    return { steering: resolved(queued.steering), followUp: resolved(queued.followUp), classifying: resolved(queued.classifying) };
-  };
+  const queue = () => pendingPrompts.view();
   const own = (): Own => ({ ...state, queue: queue(), life });
   let root: Root = { value: "idle", message: "" };
   const nameSession = (session: AgentSession) => {
@@ -73,21 +65,11 @@ export function createView(options: ViewOptions) {
     state.name = options.name ?? session.sessionName ?? "";
   };
   let lastText = "";
-  const publish = (dialogsChanged = false, topics?: Topic[]) => {
+  const publish = (dialogsChanged = false) => {
     options.changed();
     if (life.type === 'starting' && !dialogsChanged) return;
-    const next = options.compose(own(), topics);
-    if ('topics' in next) publishedTopics = next.topics;
+    const next = options.compose(own());
     feed.state(next);
-  };
-  const publishTopics = () => {
-    if (options.kind !== 'root') return;
-    const next = feed.topics();
-    if (publishedTopics?.length === next.length && next.every((topic, index) => {
-      const previous = publishedTopics?.[index];
-      return previous?.name === topic.name && previous.archived === topic.archived && previous.last?.summary === topic.last?.summary && previous.last?.at === topic.last?.at;
-    })) return;
-    publish(false, next);
   };
   const status = (value: Root["value"] | "clear", message: string) => {
     if (value !== "clear") root = { value, message };
@@ -144,7 +126,7 @@ export function createView(options: ViewOptions) {
   const restoreMessage = () => {
     lastText = '';
     for (const entry of options.agent().session.sessionManager.getBranch()) {
-      if (entry.type === 'message') lastText = messageLine(entry.message, [], options.kind) || lastText;
+      if (entry.type === 'message') lastText = messageLine(entry.message, []) || lastText;
     }
     status(root.value, lastText);
   };
@@ -174,24 +156,6 @@ export function createView(options: ViewOptions) {
   let userWarning: string | undefined;
   let outcome: "done" | "error" = "done";
   let settleWaiter: (() => void) | undefined;
-  const anchorWaiters = new Set<() => void>();
-  const waitTopicAnchor = (seq: number, timeout = 5000) => {
-    const signal = sessionStop.signal;
-    return new Promise<ReturnType<typeof feed.topicAnchor> | { type: 'timeout' } | { type: 'changed' }>(resolve => {
-      const finish = (result: ReturnType<typeof feed.topicAnchor> | { type: 'timeout' } | { type: 'changed' }) => {
-        clearTimeout(timer); anchorWaiters.delete(check); signal.removeEventListener('abort', abort); resolve(result);
-      };
-      const abort = () => finish({ type: 'changed' });
-      const check = () => {
-        if (signal.aborted) { abort(); return; }
-        const result = feed.topicAnchor(seq);
-        if (result.type !== 'waiting') finish(result);
-      };
-      const timer = setTimeout(() => finish({ type: 'timeout' }), timeout);
-      anchorWaiters.add(check); signal.addEventListener('abort', abort, { once: true });
-      check();
-    });
-  };
   const event = (event: AgentSessionEvent): void => {
     if (life.type === "failed" || stopping()) return;
     switch (event.type) {
@@ -203,7 +167,7 @@ export function createView(options: ViewOptions) {
         }
         break;
       }
-      case "entry_appended": feed.annotation(event.entry); publishTopics(); break;
+      case "entry_appended": feed.annotation(event.entry); break;
       case "message_start": {
         if (event.message.role === "user") { const sent = pendingPrompts.start(contentText(event.message.content)); userAttachments = sent?.attachments ?? []; userWarning = sent?.warning; attached.consume(userAttachments.map(file => file.id), "used"); }
         feed.message(event.message, "start");
@@ -217,8 +181,7 @@ export function createView(options: ViewOptions) {
         break;
       }
       case "message_end": {
-        setImmediate(() => { for (const check of anchorWaiters) check(); });
-        const line = messageLine(event.message, userAttachments, options.kind);
+        const line = messageLine(event.message, userAttachments);
         if (event.message.role === "custom" && event.message.display) options.agentsChanged();
         feed.message(event.message, "end", event.message.role === "assistant" ? Date.now() : undefined, event.message.role === "user" ? userAttachments : []);
         if (event.message.role === "user") {
@@ -311,7 +274,7 @@ export function createView(options: ViewOptions) {
     queueChain = next.catch(() => undefined);
     return next;
   };
-  const reloadBusy = () => !running() || state.working || compaction || compactRequest && !compactRequest.ended || state.bash.some(item => item.phase !== "completed") || pendingPrompts.view().steering.length || pendingPrompts.view().followUp.length || pendingPrompts.view().classifying.length || state.dialogs.length;
+  const reloadBusy = () => !running() || state.working || compaction || compactRequest && !compactRequest.ended || state.bash.some(item => item.phase !== "completed") || pendingPrompts.view().steering.length || pendingPrompts.view().followUp.length || state.dialogs.length;
   const hooks = {
     ui: dialogApi,
     onEvent: event,
@@ -341,7 +304,7 @@ export function createView(options: ViewOptions) {
     nextBash: () => String(++bashSerial),
     title: () => options.title(own()),
     publish, status, background, running, stopping, newSessionScope, cancelDialogs, removeDialog, finishCompaction, fail, stats, levels, rebuild, refresh, resetSession,
-    replaySwitching, setModel, announce, serial, queue, reloadBusy, settleBash, dropBash, waitTopicAnchor,
+    replaySwitching, setModel, announce, serial, queue, reloadBusy, settleBash, dropBash,
     clearBashTimer: () => { clearTimeout(bashTimer); bashTimer = undefined; },
     begin: () => { switchingUI = []; },
     close: () => { closed = true; cancelDialogs(); sessionStop.abort(); dropBash(); feed.close(); rmSync(options.dir, { recursive: true, force: true }); },

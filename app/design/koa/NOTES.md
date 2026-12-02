@@ -1623,7 +1623,7 @@ Open WebUI): the scroll has two states and one animation.
   reports, job events, notices, command results, summaries or `!`
   output. Counted once at first append; streaming growth adds
   nothing. "↓ N new" counts messages, not their text blocks. The
-  divider, the count and the topic badges follow the same rule, so
+  divider and the count follow the same rule, so
   the divider stands above the first new message, and the rows
   between it and the previous content (a run, a job row) are above
   the rule.
@@ -1691,13 +1691,12 @@ Open WebUI): the scroll has two states and one animation.
   runs it shows the dots (it is the bare row). A transcript that
   ends with a run has no row under the run: the run's last line is
   the ending row, and the dots stay on the running step's line or
-  the summary. (In a topic filter, a turn whose text is hidden
-  still shows its dots row under the last visible run.) So a turn's
+  the summary. So a turn's
   start and end change only the row's
   content, a run takes the row's place when it arrives, and a
   message after a run adds itself and a new ending row: the
-  transcript only grows. The same in every view (All, a topic
-  filter, an agent), following or reading, after a restore or a
+  transcript only grows. The same in every view (the root, an
+  agent), following or reading, after a restore or a
   reload. A job page has no ending row.
 - **The tail reserve** (user, 2026-11-23: nothing visible moves
   when content shrinks; superseded 2026-11-24: no reserve, the tail
@@ -1715,7 +1714,7 @@ Open WebUI): the scroll has two states and one animation.
   the content passes it. A reader's visible content also stays
   still on a shrink: the space goes only as the reader moves up past
   it. The reserve goes only at a full re-landing (a reset, a view or
-  session switch, a topic filter switch, a resize, a reload), never
+  session switch, a resize, a reload), never
   during a turn or at its end.
 
 ## The job page (job.html; 2026-11-15, approved)
@@ -1915,458 +1914,18 @@ link to the editor float that Control-G already has.
   row; the editor float with the path title (the existing editor
   float snapshot with a new title).
 
-## Topics: the widget, the marks and the filter (threads.html; approved 2026-11-18)
+## The message header row (user, 2026-11-21, approved)
 
-docs/design-koa.md, "Reply annotations and topics". The agent labels its sections with `[topic:
-name]` lines; the transcript turns them into marks; the page lists
-the topics and filters to one. States `two`, `many`, `many-narrow`,
-`marks`, `marks-narrow`, `filter`, `filter-panel`, `filter-narrow`,
-light and dark in the gallery.
-
-- **The widget** is a capsule of the view bar's family (fill the
-  background mixed 8% toward the foreground, a 0.5pt edge at 16% /
-  14% dark, the contact shadow, 22pt high, 8pt radius, 8pt side
-  padding, .85em prose) at the top left of the pane, outside the
-  scroll, at 8pt from the top and the left. Topics exist only in
-  the root agent's view (user, 2026-11-18): a subagent's view has no
-  widget, no marks and no filter, and the view bar shows only there,
-  so the two never share the corner. While the capsule shows, the
-  transcript's top padding is 44pt (the view bar's rule). It does
-  not show for a session with no topic. Topics have no status and
-  no dot or circle anywhere (user, 2026-11-18): koa sends a name, a
-  position, a summary and the time of the last section, and "#
-  name" in the topic's colour is the lead, in the widget as in the
-  transcript. Content (user, 2026-11-18: show more while the width
-  allows, collapse only on overflow): as many topics as fit, newest
-  first, each as "# name" ("#" at 55% of the colour, the name at 600
-  in it), "·" at 35% between, then "+N" muted for the ones that do
-  not fit, then a "▾" in
-  the faint colour; a click opens the panel, a second click, Escape
-  or a click outside closes it; the pointer is a hand. The fit rule,
-  the same at every width: the capsule is at most the pane's width
-  minus 16pt; names are added in newest-first order while the whole
-  capsule with its tail ("·", "+N" and "▾", or "▾" alone when all
-  fit) stays within that; a name is never cut and has no maximum of
-  its own (32 characters at most), except the first, which always
-  shows and ellipsizes when it alone does not fit. Re-fitted on each
-  state update and resize.
-- **Two modes** (user, 2026-11-20, approved as iteration 2;
-  threads.html sections 1 and 1b). The transcript is aligned left,
-  not centred: 720pt at most from the pane's left edge, and the
-  composer with it, so the text edges stay on one vertical (the
-  page shows this in every pane; it applies to every koa page). The
-  widget is in block mode when at least 30 cells (30 × the cell
-  width) are free at the right of the transcript after a 20pt gap
-  and the pane's 8pt edge; else in line mode. Re-decided on each
-  resize. *Block mode*: the panel's rows stand at the right of the
-  transcript, 20pt from it, 48pt from the top (the pane's hover
-  toolbar is at y 8, 32pt high: toolbar bottom plus the 8pt gap,
-  the app's "below the toolbar" convention that the find bar
-  uses; the same 48pt in the browser, where no toolbar exists, so
-  the block does not jump between the two; user, 2026-11-22;
-  before: 8pt), directly on the
-  pane's background with no card, no edge, no shadow, no capsule
-  and no popup; the block takes the free room, at most 360pt. For
-  each topic, newest first: "# name" in the colour (ellipsized at
-  45% of the block), the first line of the last message muted and
-  ellipsized, the age at the right; the panel's 28pt rows and 6pt
-  radius, hover the well. A click on a row applies the filter; the
-  current row has the well2 fill; a click on it or on the "All
-  topics" row under a hairline clears it. The transcript keeps its
-  normal top padding in block mode and the 44pt only in line mode.
-  *Line mode*: the capsule as before, with two changes: a click on
-  a name applies the filter at once (hover underlines the name in
-  its colour at 50%, like the reply's pill), and the "▾" is a "…"
-  at the right (the muted colour, 600, hover the well2) that opens
-  the panel. (An earlier iteration placed the block at the left on
-  a card when it covered at most 10% of a centred transcript; the
-  user retracted it.)
-- **The panel**, under the capsule (top 36pt, the capsule's left):
-  the completion popup's style (the background, a 1px edge at 18%,
-  9pt radius, the 8/28 shadow at 14%, 6pt padding, .88em prose),
-  300pt to 420pt wide, never wider than the pane minus 16pt, its
-  bottom at most at 60% of the pane's height (so its height is at
-  most 60% minus its 36pt top) and then scrolling. One row for each
-  topic, newest first by the last section's time, a topic with no
-  section yet before them, 28pt, 4/8pt padding, 6pt radius, hover the
-  well: "# name" in the topic's colour (the name at 600, ellipsized
-  at 160pt), the summary
-  muted and ellipsized to the row's end, the age of the last section
-  at the right in the faint colour at .9em: "now" under a minute,
-  then "Nm" to 59m, "Nh" to 23h, then "Nd"; computed when the panel
-  opens and at each state update, no timer. A click on
-  a row sets the filter and closes the panel. With a filter active,
-  the current row has the well2 fill and a last row "All topics",
-  separated by a hairline, clears the filter.
-- **The mark** (superseded 2026-11-20 by the reply's pill, next
-  bullet: a run, agent or job line carries no mark and no colour
-  edge. Rendering only: the transcript keeps every item's topic,
-  the filter still uses it; the page shows the topic on a reply
-  only). The earlier label line, kept for the record:
-  .8em prose at line-height 1.35 (a 14pt line box at the 13px base;
-  no fixed height), "#" at 55% of the topic's colour, a 6px gap, then the name
-  in the colour at 600, 12pt above and 3pt below (10pt above inside
-  a reply; none above a reply's first section). The mark is a
-  control (user, 2026-11-18): a click sets the filter to its topic,
-  like a panel row; the pointer a hand over the label's own box
-  (`width: fit-content`, not the whole line); hover underlines the
-  name 1px in the colour at 50%, 2pt under the baseline, pressed at
-  100%; nothing at rest, so the transcript keeps its quiet labels;
-  the pending line is not a control. A mark shows only where the
-  topic differs from the last mark above; a line with no topic shows no
-  mark and does not reset the last one. A reply about two topics
-  has a mark above each section; a run, its steps and a notice get
-  none (user, 2026-11-20; see "Runs split only at prose"). A user message never carries a mark: its
-  topics are the ones its reply names, and the reply's marks stand
-  right under it. Nothing says "new" for a topic's first mark.
-- **The reply's pill** (user, 2026-11-20; threads.html `marks`,
-  steps.html, lines.html). Inside a reply the mark line is replaced
-  by a pill at the right of the message, floated on its first line
-  with the text flowing beside it, its time ending on the same
-  vertical as the user message's time, the text edge (the pill's
-  right margin is minus its own 8pt padding): "# name  HH:MM", "#" at 55% of the
-  topic's colour, the name at 600 in it, a 6px gap, the time in
-  the mono at tabular numerals, the text .8em at line-height 1.5,
-  1pt/8pt padding, 999pt radius, the fill the colour at 10%. The
-  time is the message's time, the same clock as the user message's.
-  A reply with no topic shows the time alone in the faint colour on
-  the foreground at 6%: every assistant message has a pill, in a
-  session with no topic too. A reply about two topics has a pill
-  on each section, each with the message's time (user, 2026-11-20:
-  the same message still needs its time on every pill). The pill is the
-  mark's control: the hand over the pill, hover underlines the name
-  at 50%, pressed 100%; the time-only pill is no control. With it
-  no colour edge remains anywhere (user, 2026-11-20: "remove left
-  border everywhere, from tool calls as well"), and a run, agent or
-  job line shows no mark (rendering only: the item keeps its topic
-  for the filter; the page shows the topic on the reply, whose
-  pill stands for the lines of its turn). The user message keeps
-  its plain time (chips with its topics were tried and removed,
-  user, 2026-11-20). The pending line "waiting for its topic"
-  above a pending user message in a filtered view is removed too
-  (user, 2026-11-20): the message shows with nothing above it until
-  its label arrives.
-- **The filter.** In line mode the capsule becomes the topic: "#
-  name" in its colour and an × (14pt, the muted colour, hover the
-  well2) that clears it; a click on the name opens the panel, and
-  the "…" is gone. In block mode the current row is marked and the
-  "All topics" row appears. A switch of the filter (to a topic,
-  between topics, back to all) lands the newly shown transcript at
-  its bottom, following, or, when it has unread items, at the "new
-  messages" divider above the first of them with "↓ N new" (user,
-  2026-11-22; the auto-scroll rules of "Auto-scroll, the 'new
-  messages' divider and '↓ Latest'" apply from there). Under a
-  filter the unread count and the divider cover only the items the
-  filtered transcript shows; the all-topics view keeps the whole
-  count; an item unread in one view stays unread in the other until
-  it is seen. The transcript
-  shows the topic's items only; every reply keeps its pill, but
-  with the time alone, in the faint style of an without a topic reply
-  (the name would say the same on every row; the filter names the
-  topic), plus a pending user
-  message, one whose reply the agent is still working on and that
-  has no label yet, shown as any user message, with nothing above
-  it (an old unlabelled message has no topic and shows only
-  unfiltered). The composer's placeholder keeps the page's verb rule
-  with the topic added: "Steer @ko in #sidebar…" while the agent
-  works, "Message @ko in #sidebar…" when it is idle (the view's
-  agent, the topic; the three filter states have a working agent,
-  so they show "Steer"), and the foot gets a
-  first cell before the model: "#" faint, the name at 600 in the
-  foreground, then the separator; at the narrow breakpoints the cell
-  stays and the model goes first. The prompt carries the topic and
-  koa writes the marker; the queue and steers the same.
-- **The header row and the chip** (user, 2026-11-21, approved;
-  header.html). Replaces the reply's
-  pill and the composer's foot cell. *The header row*: every
-  message, user or agent, starts with one row that holds only its
-  time at the right and, when the message has a topic, the topic's
-  chip at the left: a flex row at .8em/1.5 prose (a 15.6px line at
-  the 13px base), baseline-aligned, 2px to the body (4px in the
-  field), the body's first block with no top margin; the row is
-  reserved also when the message has no topic, with the time
-  alone. The time's design stays: the mono at tabular numerals, the
-  faint colour on a reply, the ink at 65% on a user block, its right
-  edge on the text edge like every other time. Inside a user block
-  the row sits inside the block's padding (8px 16px), above the
-  text; a reply's row is its first line. *The chip*: "# name" on a
-  tinted pill (the user's choice, 2026-11-21, over an outlined tag,
-  plain text, a dot, a muted label and a bar: header.html's Chip
-  picker keeps them), .8em prose, "#" at 55% of the topic's
-  colour, the name at 600 in it, a 6px gap, 0/8px padding, 999px
-  radius, no edge, the fill the colour at 10% on the page and in
-  the field; on the solid user block the fill is the page
-  background at 22% and the text the block's ink ("#" at 60%), so
-  the pill reads on the accent; the name ellipsizes at 60% of the row, the full name
-  in its `title`. The chip is a control (user, 2026-11-21: it sets
-  the composer's topic, it does not filter; the filter is only the
-  widget's): the hand over the chip only, hover underlines the name
-  at 50%, pressed 100%, a click puts that topic's chip in the
-  composer's header as the composer's topic. *Multi-section
-  replies*: the first section's chip is in the header with the
-  time; each later section starts with a row of its own chip and
-  no time, 10px above (the time belongs to the message, and it is
-  on the first row). *User messages*: the chip when the topic is
-  known (the classifier's label, a filter, a typed marker); none
-  for a message that has none or whose reply spans two topics.
-  *Runs, steps, notices, job lines, the queue dock's rows and the
-  pending prompt*: unchanged, no header and no chip (the queue's
-  row is one line; the composer's chip already names the topic of
-  what the dock holds under a filter). *Narrow*: the row keeps its
-  two ends; the chip ellipsizes first. *The composer's topic*
-  (user, 2026-11-21: two things, the composer's topic and the
-  transcript's filter): the composer has at most one topic, shown
-  as its chip at the top left of the field, above the text, in a
-  row of the same metrics, with an × after the name (14px, the
-  muted colour, 0/3px padding, 4px radius, hover the well2) that
-  drops it; without a topic the row holds the "+ topic" chip
-  ("Starting a topic explicitly"), so the row always exists. It is set by a click on a message's chip, by a typed
-  the "+ topic" chip ("Starting a topic explicitly"), and by the widget: a
-  filter sets the composer's topic to the filtered topic. The
-  message goes to that topic (the marker is written, the
-  classifier is not asked); the chip stays after a send, so the
-  next message goes there too, until the × or another chip. The
-  × drops the composer's topic only: the filter, if any, stays,
-  and the next message is classified. The filter is only the
-  widget's: a name in the line-mode capsule, a panel row, a block
-  row; clearing it is the widget's too: the capsule's × in line
-  mode, "All topics" in the panel and in block mode, a click on
-  the current row (the × of the composer's chip never clears the
-  filter). Clearing the filter also drops the composer's topic
-  when it is the filtered topic (user, 2026-11-22: the filter set
-  it, the clear takes it back); a different composer topic, set
-  after the filter, stays. The placeholder is the
-  plain "Steer @ko…" / "Message @ko…" and the foot's topic cell is
-  removed; under a filter the transcript's messages show the time
-  alone in their header (the name would say the same on every
-  row). Decided by the user (2026-11-21): the foot cell and the "in
-  #name" placeholder go; the queue's rows carry no chip. The
-  reply's pill, the foot cell and the "in #name" placeholder in the
-  bullets above are history, and so is the move of the capsule's ×
-  to the composer (2026-11-21, earlier the same day).
-- **Starting a topic explicitly** (user, 2026-11-21, approved;
-  header.html section 2b). (1) From the composer alone (user: no panel row;
-  the same "+ topic" as on a message, user, 2026-11-21): the
-  composer's header row always exists (so the field is one row
-  taller than before) and holds either the composer's topic as
-  its chip with the ×, or the "+ topic" chip of (2) below, always
-  visible here, not on hover: it is the route. A click on it turns
-  it into the naming chip in place (the tinted pill in the next
-  colour, "#", a text field of at least 6ch with the placeholder
-  "topic name" in the faint colour, the ×, the caret in the
-  field); typing a name and Enter sets the composer's topic (an
-  existing topic's name takes that topic's colour; Tab and Enter
-  move the caret to the text), Escape or the × returns to "+
-  topic". A topic's name is a Zulip topic, with spaces and any
-  text, so there is no `#name` syntax (it would collide with
-  Markdown headings; user, 2026-11-21), and no `/topic` command
-  (user, 2026-11-21: "+ topic" is the only way to name the
-  composer's topic). The chip is the composer's topic ("The composer's
-  topic" above): the message goes to #name, the transcript is not
-  filtered (user, 2026-11-21: the filter is only the widget's), the
-  × drops it and nothing returns to the text. On send the message
-  carries the marker and the classifier is not asked (plan decision
-  6); the transcript stays unfiltered and the chip stays. (2) From
-  an existing message: hovering a message's
-  header row shows a "+ topic" chip only when the message has no
-  topic (user, 2026-11-22; for a multi-section reply: none when
-  any section has a topic); a message with a topic shows no "+
-  topic", and its topic changes by a drag of a topic row from
-  the widget onto the message ("The classifier MVP, reviewed"). The
-  chip's metrics with a 1px dashed edge at 30% of
-  the foreground (45% of the ink on a user block), "+" and "topic"
-  in the muted colour at 500, no fill, the hand cursor; it takes no
-  room when hidden (the row's time keeps its place). A click turns
-  it into a naming chip in that row (the tinted pill in the next
-  colour, "#", then a text field of at least 6ch with the
-  placeholder "topic name" in the faint colour, and the ×); Enter
-  creates the topic and moves the message's turn into it (the
-  MVP's move of a turn, so a reply takes its user message along), a
-  name of an existing topic moves the turn there instead; Escape,
-  the × or a click outside drops it. The row's existing chip stays
-  until the move lands; then it is replaced. No slash command.
-- **Unread counts in the widget** (user, 2026-11-23; header.html
-  section 2e). Each topic row shows its unread count in the
-  right-most place, where the age is: the badge replaces the age
-  (the age is not kept beside it; a row without unread items shows
-  the age as before). What counts: the divider's rule, one unread
-  state per item: the "New items" rule of the auto-scroll section,
-  once at its append, not streaming growth; a topic's count is its own
-  items (a multi-section reply counts once for each of its topics).
-  Clearing: an item is seen when its view reaches the bottom
-  focused or scrolls it into view (the divider's rule), in All
-  topics or in the topic's own view alike: one state, seen in
-  either view clears it in both, so a topic's badge goes when its
-  items are seen anywhere. The badge: 16px high, min 16px wide,
-  0/5px padding, 999px radius, the terminal's red (`--ko-color-1`,
-  both themes) with white text at 600, 10px, tabular numerals,
-  centred; "99+" over 99. On hover of the row the × (archive,
-  restore) takes the slot and the badge hides, as the age does. The
-  active topic's row (the current filter) shows no badge and the
-  age again: its items are the shown transcript, where the divider
-  and "↓ N new" say what is new; "All topics" shows no badge. An
-  archived row keeps its badge at full strength (not dimmed with
-  the row: the one thing a dimmed row must still say). Line mode:
-  the capsule's "# name" entries carry the count as a smaller red
-  circle after the name (14px high, min 14px, 0/4px padding, 9px
-  text, 4px gap), counted in the fit rule like the name; "+N" shows
-  no count; the panel's rows as block mode. A click on a badge is a
-  click on its row (it filters). The count is the page's (the
-  transcript's unread state), not koa's: nothing is written.
-- **Archiving a topic** (user, 2026-11-21, approved; header.html
-  section 2c). Every topic row of the widget
-  (the panel's rows and block mode's rows) has an × at its right,
-  in the age's slot: shown on hover of the row in place of the age,
-  16px square, 4px radius, the muted colour, hover the well2 and the
-  foreground, the hand; a click archives the topic, no
-  confirmation. An archived topic stays in the widget: its row
-  dimmed to 45% (70% on hover), listed after the live topics,
-  each group newest first; its hover control is ↺ ("Restore"),
-  which unarchives it. The line-mode capsule shows live topics
-  only, and "+N" counts live ones; the panel lists both. The
-  classifier is not shown archived topics (they leave
-  `topicContext`) and cannot label into one: an answer that names
-  an archived topic counts as a failure (plan decision 3: the
-  message goes without a marker). Only ↺ restores (user,
-  2026-11-21: not an explicit message): a message sent to an
-  archived topic by its chip in the composer (a click on a
-  message's chip, the naming chip), a filter on it (a
-  click on its dimmed row filters as on a live row), a turn moved
-  or a topic merged into it all leave it archived. Rename works as
-  on a live topic and keeps the archived state; a merge takes the
-  target's state. The quote match (a quoted line of an archived
-  topic's reply) ignores archived topics, as the classifier does,
-  and the message goes to the classifier. The line-mode capsule
-  under a filter on an archived topic shows "# name ×" as for any
-  filter, the name dimmed to 45% and the × at full strength; with
-  every topic archived the capsule stays with the "…" alone, no
-  names and no "+N", so the panel stays reachable (unit B,
-  2026-11-21). The state is koa's, per session, in the session's topic
-  list (`archived: true`), so it survives a reload and a resume.
-- **Older archived topics fold** (user, 2026-11-25). In block mode
-  (koa/page/topics.ts) the live topics all show as today; of the
-  archived ones only the 5 most recent (by last message, the list's
-  order) show, and the rest are behind a fold row at the end of the
-  archived group; no fold row when 5 or fewer are archived. Line
-  mode (the capsule and its panel) is unchanged. The fold row: a row
-  of the panel's metrics (min-height 28px, padding 4px 8px, 6px
-  radius, hover the well, the hand cursor), text "Show older topics"
-  folded and "Hide older topics" open, in the muted colour at 500,
-  .88em prose like the rows, starting at the row's 8px padding (no
-  indent: it aligns with the rows' "#"); no chevron, no age, no ×,
-  no separator above it (the archived group's dimming sets it
-  apart; the fold row itself is not dimmed). The "All topics" row,
-  when a filter is on, keeps its hairline and stays last, after the
-  fold row. Order, top to bottom: live topics, the 5 shown archived,
-  the pinned one (below), the fold row, "All topics". The summed
-  badge: the unread counts of the hidden archived topics, summed, in
-  the fold row's right slot, the badge of "Unread counts in the
-  widget" (16px, `--ko-color-1`, white 600 10px tabular, "99+"), at
-  full strength; shown only when the sum is above 0 and only while
-  folded ("Hide older topics" has no badge: the topics show their
-  own); nothing takes the slot on hover. A selected filter on a
-  hidden archived topic stays visible while folded: its row is
-  pinned as the last row of the archived group, right above the
-  fold row, dimmed as any archived row with the current fill
-  (well2); it is not in the sum, and it folds back when it is no
-  longer the filter. The fold state is per pane and page-local
-  (`history.state`, as the filter is; survives a reload, not in the
-  session). Folding and unfolding redraw at once, no animation
-  (nothing to reduce for Reduce Motion). Light and dark: the tokens
-  above.
-- **The classifier MVP, reviewed** (2026-11-21; the user promoted
-  the MVP of plans/koa-topic-classifier.md; the page's panel
-  gained drag, rename and a pending prompt; header.html section 3
-  shows the drag over a row, the drag over a reply and the rename). What agrees with the
-  design and stays: the panel's rows (28pt, "# name" ellipsized at
-  220pt in line mode and 45% in block mode, the summary muted and
-  ellipsized, the age at the right), a click filters, the current
-  row's well2 fill, "All topics", both modes. Accepted from the
-  MVP, now the rule: a topic name is a topic, 1 to 200 characters
-  of any text (the model is asked for 60 at most), no longer the
-  32-character slug; the name is never cut except by the ellipsis
-  of its box, and every ellipsized name (panel, pill, capsule, the
-  foot's cell) carries the full name in its `title`. The summary is
-  the newest non-empty first line of a user or assistant message of
-  the topic (the "last section" wording above is superseded). The
-  unit of a move is the turn: a drop on a user message or on any
-  section of its reply moves the message and its replies. The rules
-  the MVP lacked:
-  - *Drag.* A press on a row and 5pt of travel start the drag, in
-    both modes; the row dims to 50%, the pointer is the grabbing
-    hand over the whole page, no ghost (the dimmed row and the
-    target's highlight are the feedback). Escape during the drag
-    cancels it. The scroller autoscrolls within 48pt of its edges,
-    as the MVP has it. At rest a row keeps the hand cursor; there is
-    no grab cursor at rest and no handle.
-  - *Drop target.* One highlight for both targets, in the dragged
-    topic's colour (not `--topic-0`): a 2px outline at 50% of the
-    colour and a fill at 6%, with 6pt radius; on a panel row the
-    outline is inset (offset −2px, inside the row's radius, over the
-    hover fill), on a transcript message it is 3px outside the
-    message's box. A row is a target only for another topic; a
-    message only when its turn is not already in the dragged
-    topic. Nothing else highlights; the pointer stays the grabbing
-    hand over a non-target.
-  - *Merge.* A drop on a row merges the dragged topic into it
-    (from → to), no confirmation; the dragged topic leaves the
-    panel in the next state, and a filter on it becomes a filter on
-    the target. A rename to the name of an existing topic is the
-    same merge.
-  - *Rename.* A double-click on a row; a single click filters after
-    250ms, so a double-click does not filter first (needed in line
-    mode, where the click closes the panel; one rule for both
-    modes). The field replaces the name in place and takes the
-    row's whole width (the summary and the age hide while renaming):
-    the row's font (.88em prose) in the foreground, the topic's "#"
-    kept before it in the colour, a 1px edge at the hairline, 4pt
-    radius, 2pt/6pt padding, the row's 28pt height unchanged, the
-    name selected on open. Enter and a click outside commit, Escape
-    cancels; an empty or unchanged name reverts silently; an
-    invalid one (over 200 characters) is cut to 200. No keyboard
-    route to rename or merge yet (a palette command later).
-  - *The pending prompt.* A prompt that waits for the classifier
-    shows at once in the queue dock as a queued row (the user
-    block's style, one ellipsized line, the attachment count): its
-    kind label is the mode word as for a queued row ("sending",
-    "steer", "follow-up"), without working dots (user, 2026-11-25),
-    and it has no remove control; it becomes a transcript item when the
-    label arrives. A prompt whose topic is decided without the
-    classifier (a filter, a typed marker) shows no pending row.
-- **Narrow pane**: the page's existing narrow breakpoint (the
-  transcript's narrow padding rule), not a new one: the panel is the
-  pane's width minus 16pt and the section's edge sits 8pt left of
-  the text; the capsule follows its fit rule, which needs no rule of
-  its own; the mark and the foot cell unchanged.
-- **Colour** (user, 2026-11-18: "color code the different
-  topics"). A topic's colour is its index in the session's topic
-  list (order of first use, stable for the session's life; koa sends
-  the index) modulo six, in a palette of six hues that are none of
-  the sidebar's status green and orange, the error red or the accent
-  blue of the user block:
-
-      index  light     dark
-      0      #6a4fcf   #a99bff   violet
-      1      #11827e   #52d1c2   teal
-      2      #b42d7f   #f27bc0   magenta
-      3      #8c6a12   #d8b85a   ochre
-      4      #4b6a8a   #94b0cc   slate
-      5      #5e7a1e   #b3cf5a   olive
-
-  The light values read on `#FFF9EC` at 4.5:1 or better; the dark
-  on `#171717`. The colour shows on the name wherever the name is:
-  the mark ("#" at 55% of it, the name at 600 in it), the panel
-  row's name, the filtered capsule's name, the composer's foot cell;
-  and as a 2pt edge at the section's left, in the transcript's gutter
-  12pt left of the text (8pt in a narrow pane), 1pt radius, the
-  colour at 45%, one continuous line spanning the section (a reply
-  section, or a run, agent or job line and what follows it in the
-  same topic) to its last line. The summary stays muted; nothing fills, so the user
-  block's accent stays the one filled thing. A seventh topic shares
-  the first's hue: the name tells them apart, the colour is a scan
-  aid, not an identity.
-- **Snapshots** (KoaWebviewTests, light and dark): the eight states
-  above.
+Every message, user or agent, starts with one row that holds only its
+time at the right: a flex row at .8em/1.5 prose (a 15.6px line at the
+13px base), baseline-aligned, 2px to the body, the body's first block
+with no top margin. The time's design stays: the mono at tabular
+numerals, the faint colour on a reply, the ink at 65% on a user
+block, its right edge on the text edge like every other time. Inside
+a user block the row sits inside the block's padding (8px 16px),
+above the text; a reply's row is its first line. Runs, steps,
+notices, job lines, the queue dock's rows and the pending prompt have
+no header row.
 
 ## ⌘O in a koa pane: the selection goes into the composer (2026-11-19, spec)
 
@@ -2694,7 +2253,6 @@ run).
   once when it appears; a step that joins an existing run adds no
   count and moves no divider. So a report while idle is one new
   item (its new run), and a report inside a working run is none.
-- **Topics**: superseded by "Runs split only at prose" below.
 - **Find and copy**: a step's body is in the model like a tool's
   details: counted when folded, opened when current, selected and
   copied with the transcript.
@@ -2754,15 +2312,12 @@ Supersedes "The folded run summary" and the right-hand time of
 
 ## Runs split only at prose (user, 2026-11-20)
 
-The user saw one turn as three adjacent run rows: its tools carried
-no topic, its `async_bash` job carried one, and the run split at
-each change. The decision: a step's topic never splits a run, and
-koa's notices join runs too.
+Only prose and the user's input split runs, and koa's notices join
+runs too.
 
 - **A run splits** only at a user message, assistant text with
   visible content, a `!` command row (the user's input) and a gap of
-  unloaded history. Agent, job and tool steps of any topics stay
-  one run.
+  unloaded history. Agent, job and tool steps stay one run.
 - **A notice in a run.** A notice (a notification, a command
   outcome, koa's note, the reply's error, a history summary) that
   follows a step of the open run is a step of it: its one muted line
@@ -2771,11 +2326,3 @@ koa's notices join runs too.
   "notify", "command", "error", "compacted", "branch". A notice with
   no open run (after prose, after the user's message, at the start)
   stays a row, and a later step starts a new run below it.
-- **Topic marks** stand only on prose: a run, its steps and a
-  notice carry none.
-- **The filter** keeps the unfiltered runs: prose of another topic
-  still ends a run, and two runs never merge because the prose
-  between them is hidden. A run's topic is the first known topic
-  of its steps (a notice has none); the run shows whole under that
-  topic's filter and hides under the others. A run with no known
-  topic shows only unfiltered.

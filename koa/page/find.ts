@@ -1,4 +1,4 @@
-import { runOwner, runOf, sourceKey, visibleText, type RunContext } from '../topic-run.ts';
+import { runOwner, runOf, sourceKey, visibleText, type RunContext } from '../runs.ts';
 import { markdownLine } from '../markdown-line.ts';
 import { markdownPlain } from './markdown.ts';
 import { agentBody, noticeOf, noticeText, sessionFields, stepInfo, stepParts, toolArgs } from './steps.ts';
@@ -6,7 +6,7 @@ import type { WireItem } from '../koa-records.ts';
 
 export type Segment = { text: string; lowered: string; folds: string[]; fences: string[]; lazy?: string; step?: string };
 type Lookup = (seq: number) => WireItem | undefined;
-export type FindContext = { items: Lookup; raw?: Lookup; fold: number; cwd: string; owners: RunContext['owners'] };
+type FindContext = { items: Lookup; fold: number; cwd: string; owners: RunContext['owners'] };
 
 export function lowered(text: string) {
   let result = '';
@@ -14,7 +14,7 @@ export function lowered(text: string) {
   return result;
 }
 
-const contextOf = (context: FindContext): RunContext => ({ raw: context.raw ?? context.items, shown: context.items, owners: context.owners });
+const contextOf = (context: FindContext): RunContext => ({ items: context.items, owners: context.owners });
 
 const makeSegment = (text: string, folds: string[] = [], fences: string[] = [], lazy?: string): Segment => ({ text, lowered: lowered(text), folds, fences, lazy });
 const plainSegments = (text: string, ...folds: string[]): Segment[] => text ? [makeSegment(text, folds)] : [];
@@ -49,7 +49,7 @@ export function findSegments(item: WireItem, context: FindContext): Segment[] {
   }
   switch (item.kind) {
     case 'user': return proseSegments(context, item.text, item.seq + ':user', [], true);
-    case 'annotations': case 'topics': return [];
+    case 'annotations': return [];
     case 'assistant': return [...item.blocks.flatMap((block, index) => blockSegments(item, index, context).map(segment => block.type === 'text' ? segment : { ...segment, step: item.seq + ':' + index })), ...noticeSegments];
     case 'agent': {
       const key = sourceKey({ kind: 'item', seq: item.seq }), run = 'run:' + sourceKey(runOwner(contextOf(context), { kind: 'item', seq: item.seq }));

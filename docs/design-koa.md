@@ -358,7 +358,7 @@ to a reader position loads older content until its anchor is present;
 a missing anchor opens at the end. Selection is not persistent
 session state.
 
-A switch of view, session or topic filter shows once. Until the new
+A switch of view or session shows once. Until the new
 view is placed, the page shows a frozen copy of the old view as an
 opaque cover: the transcript, the bar, the dock and the composer.
 Under the cover, the page applies the new state only when its
@@ -373,17 +373,14 @@ cover shows, input reaches only the view links of the bar and the
 sidebar records; a second switch keeps the cover and starts the
 preparation again. A session replace or resume also sends the new
 session's state before its snapshot; while its life is `switching`,
-the cover stays until the ready or failed state. The topics of a
-`starting`, `reloading` or `switching` state can still be those of
-the old feed, so the page checks a saved filter against the topics
-only at a later state.
+the cover stays until the ready or failed state.
 A history failure ends the preparation through the usual restore
 fallback, so the cover never stays. `pagehide` during a switch saves
 the memory of the view that the cover shows.
 
 A reload of the same document entry keeps this memory: the saved
-positions with the current reader anchor, the non-empty drafts, the
-topic filters and the fold of older archived topics. The page writes
+positions with the current reader anchor and the non-empty drafts.
+The page writes
 them to `history.state` on `pagehide`, so a `reload` record and the app's Reload Page keep them,
 and reads them once at start. `history.state` needs no storage
 permission or origin and ends with its entry. A following view saves
@@ -451,7 +448,7 @@ can only be of that state's view.
 A reconnect sends the epoch and the last final item, not
 Last-Event-ID. Patches change unfinished items, so an event id would
 be the wrong cursor. A current cursor gets the missing items; another
-epoch gets a reset window. A window, and each unfiltered older page, holds the
+epoch gets a reset window. A window, and each older page, holds the
 newest records back to and including the hundredth counted message,
 with every record between them, and back to the start of the run that
 holds the first of them, so a page does not cut a run. A user message and an assistant
@@ -462,17 +459,14 @@ of tool arguments and results bound its records.
 `koa/page/transcript-history.ts` owns the page's older-history
 requests: the cursor, the pending request and the patches that it
 holds. The page's lowest loaded item is a separate fact of the page,
-not this cursor. Without a topic filter, the cursor for the next older
-page is the lowest seq of every record that it received, metadata
-included, so a page of only metadata still moves it; a filtered
-reload's cursor ignores annotation and topic records, which can lie
-outside its message range ("Reply annotations and topics" gives the
-filtered page). The page installs a page as one batch: it adds
-every row, then rebuilds run ownership, the topic index, the
+not this cursor. The cursor for the next older page is the lowest
+seq of every record that it received, metadata included, so a page
+of only metadata still moves it. The page installs a page as one
+batch: it adds every row, then rebuilds run ownership, the
 projections and the order once. A live record keeps its own
 incremental path. The page asks for older history when its top comes into view. After
 the first page (also when the initial state that follows the reset
-moves the scroll), each older page and a topic reload, it asks for the
+moves the scroll) and each older page, it asks for the
 next older page while its top is still in view, so a window that the
 rows do not fill fills itself; a failed page stops this until the next
 scroll. A slow page whose output queue exceeds the feed cap is
@@ -495,12 +489,12 @@ A run is page presentation, not a feed record. It groups consecutive
 thinking, tool, agent and job steps between visible prose or user
 messages. A notice joins an existing run but does not open one.
 Whitespace-only text and hidden metadata do not split a run. A gap of
-unloaded history does. `koa/topic-run.ts` assigns each run one owner
-for rendering, positioning, unread counts, find and topic filtering.
+unloaded history does, and so does a `!` command row.
+`koa/runs.ts` assigns each run one owner for rendering, positioning,
+unread counts and find.
 
 The grouping is independent of turn boundaries. A report received
-while idle can join the last run. Topic filtering does not regroup
-runs: prose hidden by a filter still separates them. Fold state is
+while idle can join the last run. Fold state is
 page-local. `koa/page/steps.ts` supplies labels and detail text to
 both rendering and find; the page never parses model-facing message
 headers to recover agent or job facts. Find matches step labels and
@@ -559,15 +553,13 @@ it is decided. The tail block's clip never decreases: when Markdown
 rewraps lines that were shown, the clip goes up to the next complete
 unit, or else holds its height, with the paint clipped to complete
 units, until the block completes. A block that a landing renders (a
-reset, a history page, a remount, a filter switch) shows all its
+reset, a history page, a remount) shows all its
 complete units at once, so a fresh render shows as much as the live
 one. Remaining accepted reflows, which can make shown lines shorter: a
 setext underline under a paragraph of several
 lines, a reference definition that arrives after its use, a list
 that turns loose, and unmatched syntax at the message's end, which
-the final render does not repair. A row that leaves a filtered view
-(a classification, a move, an archive) moves the rows above it
-down. `koa/page/reveal.ts` and the reveal settings in
+the final render does not repair. `koa/page/reveal.ts` and the reveal settings in
 `koa/page/page.ts` define the units and limits.
 
 Record application schedules a frame rather than rebuilding DOM for
@@ -583,8 +575,7 @@ token. Run rows are patched in place. Keeping the node attached lets
 WebKit's compositor animate it while the main thread is busy. The
 transcript view always ends in one ending row. Under a message it is
 the empty slot `#tail-slot`; when the view's last visible element is a
-run, working or finished (also when a filter hides the prose after
-it), the run is the ending row and the slot is hidden. A folded run's
+run, working or finished, the run is the ending row and the slot is hidden. A folded run's
 line has the slot's height and its ending margin is the slot's
 margin, so a run that replaces the slot changes no height; an open run
 only adds its steps. Prose or a message after the run goes below it,
@@ -608,8 +599,8 @@ stand for absent rows. Mount work is time-bounded per frame.
 
 WebKit keeps scroll positions in whole pixels, while measured and
 estimated extents are fractional. If the content's height had a
-fraction that depends on the estimates of absent rows, a topic filter
-would change that fraction and move every bottom-aligned row by part
+fraction that depends on the estimates of absent rows, a change of
+those estimates would change that fraction and move every bottom-aligned row by part
 of a pixel. So the padding before the mounted rows also takes the
 correction that makes the content, with a visible ending row, a whole
 number of pixels. One function computes it, and layout and every
@@ -632,8 +623,7 @@ embeds or asynchronous highlighting. The first rows mount after
 
 The only later height changes are koa's own: a revised or streaming
 item, a reveal step and its grow animation, a fold, a fence
-expansion, rhythm and working-mark moves, a topic chip edit, a
-change of the transcript's width or line height, and a change of the
+expansion, rhythm and working-mark moves, a change of the transcript's width or line height, and a change of the
 page's font settings. The code that makes such a change marks its row
 (`dirtyExtent` in `koa/page/page.ts`); the frame measures the marked
 rows once and corrects the reader in the same frame, before it
@@ -648,9 +638,7 @@ logs. It is a pure state machine. DOM code supplies events and
 measurements and applies its decisions; the one write of the
 scroller's position is in `applyScroll` in `koa/page/page.ts`.
 Browser scroll anchoring is disabled to avoid a second owner. The
-one exception is the edge scroll of a topic drag
-(`koa/page/topics.ts`), which the state machine reads as reader
-input. The rules below are the contract: what the user sees, and
+rules below are the contract: what the user sees, and
 why.
 
 Each frame reduces its events before it renders, so the frame mounts
@@ -658,8 +646,8 @@ the rows of the new mode, and places after it measures, with one
 write. The state holds one mode: following, a reader, a Latest
 travel, or a landing. A landing is a view that koa is placing: at
 the end, at the first unread message, or at a saved anchor. It
-starts at the page's start, a reset, a resize, a view, session or
-filter switch, a find navigation and the user's send (a reader's
+starts at the page's start, a reset, a resize, a view or session
+switch, a find navigation and the user's send (a reader's
 reset or resize lands at its own anchor), and it writes its target in every
 frame, with or without focus. Reader input cancels it. It ends in
 the first frame that the page reports as settled: the view's
@@ -721,9 +709,9 @@ distance, as "↓ N new". It fades in 120 ms.
 
 **Unread.** Only messages can be unread: a user item with content
 and the visible text blocks of an assistant item (`countedMessage`
-in `koa/topic-run.ts` is the one rule). Runs, agent reports and job
+in `koa/runs.ts` is the one rule). Runs, agent reports and job
 events never are. The page's own send is never unread, and its row
-keeps that status through later filter switches and restorations. A
+keeps that status through later restorations. A
 message becomes unread when it arrives while the view is a reader,
 or without focus. One "new messages" divider stands above the first
 unread message that the view shows. It takes no height: it is a
@@ -732,30 +720,17 @@ scroll decision. Unread state ends when a focused
 follower shows the bottom, when the reader scrolls the message into
 view, on the user's send, and on a view or session switch, a reload,
 a restart and a new session. The state machine's candidates are the
-one store: the divider, the count on Latest and the topic badges all
-read it, so they cannot disagree. The count and the badges count
-messages, not blocks. Unread state belongs to the row, not to the
-filter: a row that the filter hides keeps it and is unread in a
-later view that shows it; the count and the divider cover only the
-shown rows. A topic badge counts an item only when that topic's
-projection shows one of its unread messages. The topics panel keeps
-no count of its own.
+one store: the divider and the count on Latest both read it, so
+they cannot disagree. The count counts messages, not blocks.
 
-**A view or filter switch is atomic** ("Views" gives the cover). The
+**A view switch is atomic** ("Views" gives the cover). The
 old presentation stays until the new one is rendered, measured,
-filled with the history that it needs and placed. Each agent view,
-each topic filter and All topics keep their own position. A view
+filled with the history that it needs and placed. Each agent view
+keeps its own position. A view
 left as a reader restores its anchor without animation, loads the
 anchor's history when it is absent, and shows a divider above the
 first message that arrived while the user was away. A view left
-following opens at the end with no divider and no count. A topic
-filter not visited before opens at the divider above its first
-unread message, or at the bottom when it has none. All topics shows
-at once when its items are loaded. A response for a filter that a
-later switch replaced is dropped. A topic load that fails shows the
-filter over the loaded items, with the error line. A saved topic reader also loads
-the unfiltered history back to its saved last sequence, so the
-badges include replies that arrived while the reader was away. The
+following opens at the end with no divider and no count. The
 saved last sequence decides only for rows that the page did not
 know: a known row keeps its unread state.
 
@@ -764,9 +739,8 @@ state keeps the epoch that its candidates belong to. A reset with
 that epoch (a reconnect, a revision gap, a history refetch) or the
 first reset after a view or session switch keeps the read, unread
 and own status of every candidate, also of rows that are not
-loaded, and the reloaded rows show them again. A reset that
-cleared them would let a topic's saved last sequence mark messages
-that the user read in All topics as unread. A reset with another epoch is a rebuild,
+loaded, and the reloaded rows show them again. A reset with another
+epoch is a rebuild,
 whose sequences can name other messages: it clears the candidates
 and the saved positions of the view's session. The current reader
 anchor stays, and a restoration in progress keeps its anchor without
@@ -777,9 +751,7 @@ view's mode and anchor is in the page's history state; `pagehide`
 saves it before its last scroll update. The start of a page and a
 reset are landings at the view's saved anchor, or at the end, so
 only growth after the landing ends makes an unfocused view a
-reader. A reset during a filter switch lands on the filter that the
-projection shows: the projection's change starts the landing with
-its scope. Unread state is in memory only.
+reader. Unread state is in memory only.
 
 **While following, nothing moves down and no blank space appears at
 the bottom.** A follower's position is the content's bottom in every
@@ -1029,7 +1001,7 @@ default style. Text nodes, not log HTML, reach the page. Job rows use
 byte offsets as scroll anchors under the same scroll owner as the
 transcript.
 
-### Reply annotations and topics
+### Reply annotations
 
 Annotations arrive as custom session entries. The transcript validates
 them against the active branch and projected reply, and drops invalid
@@ -1050,204 +1022,6 @@ every Markdown reader, the composer, the model and pi-infer included,
 ends the quote there. User rendering still does not apply CommonMark
 lazy quote continuation, for quotes that the user types. Assistant Markdown
 keeps its normal rule. koa supplies no annotation-producing model.
-
-Topics belong only to the root. `koa/text.ts` scans markers and
-`koa/records.ts` validates names. A name is a short topic, as in
-Zulip, not a slug: the models are asked for at most 60 characters,
-and validation accepts up to 200 without `]` or control characters,
-with whitespace normalised. Names match exactly, because the agent
-continues a topic by repeating its name. The agent labels its own
-text. Tool and thinking blocks follow the last label in the turn.
-Agent and job details carry the root's assignment. Children do not
-receive that label as a task marker.
-
-A user message to the root gets its marker before pi sees it, so the
-agent starts from the right topic (`Tree.labelPrompt` in
-`koa/koa-agents.ts`). This covers the page's prompts, steers and
-follow-ups, the command-line messages and `ko prompt` to the root;
-not subagents, messages between agents, a resent queue item, a slash
-command, empty text or a text whose topic a filter or a typed marker
-already decides. First, quoted lines that match reply sections of
-exactly one topic among the recent replies select that topic
-without a model call; this works also when the classifier is off.
-Otherwise a small model classifies the message
-(`koa/koa-classify.ts`) from the newest topics and their newest
-messages. The setting `koa.topics.model` in pi's global settings is
-`provider/id` or `off`; the default is on. The call has low reasoning,
-no tools and a 15 s deadline, and the parser accepts the usual
-wrappings of a name. A failure sends the message without a marker
-and shows one warning for each process, with the raw reply in its
-text; there is no retry. The agent still labels its own replies:
-the classifier only gives it the user's topic.
-
-Classification must not delay the user. The prompt is accepted and
-shown as pending in the queue at once (`hold` in `koa/koa-queue.ts`),
-before the model answers, and prompts are submitted in the order the
-user sent them. A pending prompt keeps reload and restart waiting,
-like a running turn. When the submission of an accepted prompt fails,
-its text and attachments return to the composer through the editor
-state, but only while the same pi session is current.
-
-The user corrects topics with two session entries, which
-`koa/topic-list.ts` folds into one derivation of the branch for
-the transcript and the extension. `koa.topic-move` renames or
-merges a topic: its names resolve to the target, and a chain of
-moves resolves to its end. `koa.message-topic` moves a whole turn to
-a topic. It names the turn by its anchor: the pi entry id of the
-turn's user message, or of its first assistant message before the
-first user message. A turn ends at the next user message. The newest
-correction of a turn applies to every user and assistant entry of
-that turn, also to entries that the running turn writes later, and
-it wins over the agent's markers in them. So a drop on a running
-turn holds without a second store, and a replay derives the same
-result. Entry ids, not timestamps, identify messages, because
-timestamps collide. pi emits `message_end` before it persists the
-entry, so the transcript keeps each item's message object and finds
-its entry id by identity when the user acts. When the anchor is not
-persisted yet, the route waits for it outside the view's serial
-queue, for at most 5 s and until the session stops, then appends
-the correction in the queue if the session is still the same; the
-request fails with a specific error otherwise. The transcript keeps the original labels of its items
-and projects them through that derivation, so a live correction and a
-replay agree by construction. A correction keeps the epoch, so open
-pages keep their loaded history and position: the transcript compares
-each item's projection before and after the entry, and sends each
-changed item as a full item record with its next revision, then the
-new topic list in the state record. A correction can change items
-that a reconnect cursor has passed, so the transcript remembers the
-corrected items of the epoch, and a cursor reconnect gets them again
-before the missing items. The page ignores an item record below its
-loaded history, or holds it while a history request is pending; its
-later history page projects the current names. It takes an unloaded
-item inside its loaded history, so an item that a correction moves
-into the filtered topic appears in place. The page that renames a topic moves its own filter
-to the target; another page with a filter on the old name clears it.
-
-The root's prompt requires a marker and reuse of an existing topic
-for related work. The root-only `list_topics` tool recalls active topics in
-most-recent-use order, derived from branch messages and topic entries.
-Its branch stores a name index, not a second copy
-of each text label. Compaction sends the names in a hidden message
-for the next run rather than changing the system prompt cache.
-A missing marker produces a hidden correction for the next turn.
-
-The transcript projects sections without marker syntax and keeps the
-mapping back to pi's content indices. Images, tools and annotations
-use that mapping. An annotation that crosses sections is dropped.
-A partial last line that could become a marker is held until resolved.
-A label learned after an item became final is a separate metadata
-item, for the same cursor reason as annotations.
-
-`koa/page/topics.ts` owns the page's topic state: the filter and
-composer topic of each scope, the naming, rename and drag
-interactions, the chips, the topic panel and the saved topic memory.
-It asks the page for corrections and reloads; it does not change the
-transcript or its history.
-
-The page derives topic colors from order and keeps filtering local.
-The live feed is not filtered. A run's filter membership follows the
-topic of its first step that has a known topic; its notices and its
-steps of other topics follow the run. A filtered older-history read
-counts only text in the topic, so sparse topics can load useful
-history. It does not return the whole range: a sparse topic's range
-can hold thousands of records that the filter hides, and the page
-would parse and project each. The transcript keeps an index of each
-topic's counted messages and member runs, which it updates when a
-record appends or changes, when a label arrives and when a
-correction moves, renames or merges a topic, and which it builds
-again on a rebuild. A filtered page holds the topic's counted
-messages back to the quota, the runs in that range whose membership
-is the topic, the whole run of each assistant record that it holds,
-also a run of another topic that touches a matching message, until
-no new run joins, and the topic and annotation records that they
-depend on. A run is never cut, so the page filters history with the
-same rule as the live feed and gets the same rows. The server and
-the page share that rule, `koa/topic-run.ts`: run ownership, topic
-membership and the counted message.
-
-The page shows topics only in its own rendering: a header row on each
-user and agent message holds the message's time and its topic's
-chip, and a later section of a reply starts with a row of its own
-chip. The feed carries no header, so the native app's feed does not
-change. Under a filter the chips are omitted, because each would name
-the same topic.
-
-The composer's topic and the transcript's filter are two separate
-states of the root view, each kept per session in the page's history
-state, so both survive a reload. A click on a message's chip sets the
-composer's topic; it does not filter. Only the topic widget sets and
-clears the filter, and setting a filter also sets the composer's
-topic. A filter that is active without a composer topic, such as
-one restored from the history state, gives the composer its topic,
-unless the user set or dropped the composer's topic after the filter.
-Clearing the filter also drops the composer's topic when it is the
-filtered topic; a different topic that the user chose after the
-filter stays. The composer's × drops only the composer's topic. The
-composer's topic, not the filter, labels a submitted prompt: the
-prompt gets a marker and the classifier is not asked, except for a
-slash command, because pi needs the slash at the start to expand a
-template or skill. The topic stays after a send, so the next prompt
-goes to the same topic. Take-back hides the inserted marker. Child
-and job views have no composer topic: only the root takes topic
-labels.
-
-The topic panel shows for each topic the first line of its newest
-non-empty user or assistant message. The user drags a topic row onto
-another row to merge it, double-clicks a row to rename it, and drags a
-row onto a message to move its turn. The page and the transcript
-select a turn's messages with one rule, `koa/topic-turn.ts`, in seq
-order. A message is a drop target when its turn has ended and, without
-a filter, when some message of the turn has another topic; under a
-filter the page does not hold whole turns, so the server decides. A
-rename, a naming or a drag acts on the session and view where it
-started; a change of view or session, or a reset, cancels it without
-a commit. Rename to an existing name is a
-merge, and a filter on a merged topic follows to its target. A
-single click filters only after the double-click interval, so a
-rename does not filter. Long names are cut on the page with the whole
-name in the title. The visual rules of these interactions are in
-`app/design/koa/NOTES.md`, "Topics".
-
-The user names a topic with the "+ topic" chip. In the composer it
-sets the composer's topic and writes nothing to the session. A new
-topic exists only when a message carries it. On the header of a
-message without a topic it moves the message's turn through the same
-`koa.message-topic` entry as a drag. A message with a topic, or a
-reply with a topic in any section, has no "+ topic": a drag from the
-widget changes its topic, and a double click on a user message's chip
-opens the same name field, prefilled, so the turn can also move to a
-new topic. A single click sets the composer topic only after the
-double-click window (250 ms) passes without a second click, so a
-double click only opens the field and never touches the composer. Under a topic filter user messages show no chip. A name that no topic has yet creates that topic, so the
-move route accepts any valid name. There is no slash command for
-topics.
-
-Archiving hides a topic from the classifier and from the line-mode
-capsule. The topic stays in the panel. A `koa.topic-archive` entry
-records each archive and restore. `koa/topic-list.ts` folds these
-entries in branch order together with the moves, so a replay and a
-resume agree. A rename keeps the archived state of its source. A
-merge keeps the state of its target, because the source ends there.
-A topic counts as an existing target when the branch before the move
-uses it in a message. A name that only the index holds does not count.
-Only a restore clears the archived state. A message, a move, a merge
-or an agent label that goes into an archived topic leaves it
-archived. The classifier gets no archived topic in its context, and
-the quote match ignores archived topics. An answer that resolves to
-an archived topic is a classification failure, so the message goes
-without a marker. The archive route is serial with the prompt routes,
-so an archive cannot land while a prompt waits for its
-classification. Archived state reaches the page as an optional field
-of the root state's topics. No feed item changes and no reset occurs.
-
-In block mode the panel shows every live topic but only the five most
-recent archived ones. A fold row after the archived group shows or
-hides the older ones; while they are hidden it carries the sum of
-their unread counts. A filter on a hidden topic keeps that row
-visible, last in the archived group and outside the sum, until the
-filter changes. The fold is page state of each scope, as the filter
-is, not session state: a pane's choice does not change another
-pane's panel. The line-mode panel has no fold.
 
 ## Agent extension, subagents and jobs
 
@@ -1638,8 +1412,8 @@ virtualized transcript without giving the app a second transcript
 model. A background page cannot use the focus bridge to select a pane.
 
 A released hidden webview reloads from koa. Durable session and job
-state therefore belongs to the host, not the page. Folds, drafts,
-filters and scroll memories can be page-local only where losing them
+state therefore belongs to the host, not the page. Folds, drafts
+and scroll memories can be page-local only where losing them
 on a page reload is part of the design. A live hidden page uses its
 timer path to keep rendering state current without animation frames.
 

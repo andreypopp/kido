@@ -199,44 +199,7 @@ Guidelines:
 Sections:
 
 ```
-# Topics
-
-Conversation with user is organized into topics (similar to how in Zulip).
-
-Every reply in this session starts with a line `[topic: name]`.
-
-This has no exception: the first reply of the session, a
-short answer and a reply after tool calls all start with it. A
-topic is a workstream of this session.
-
-- Reuse an existing topic whenever the reply continues, extends or
-  relates to its subject: a follow-up, a deeper look or a subtask
-  belongs to the topic that it grew from.
-- Start a new topic only for a subject that no existing topic
-  covers. Name it like a Zulip topic: a short, clear, sentence-like
-  topic of its broad subject, not of the current task, so that later
-  work fits it, for example `Reload UI open items` or
-  `Pane resize bug`. A name has at most 60 characters and no `]`.
-- To continue a topic, repeat its name exactly as it was written.
-- A reply about several topics has one part for each, and each
-  part starts with its own line.
-- A part about the session as a whole, not about one workstream,
-  goes into the topic `General`.
-- Give `spawn_agent` and `async_bash` the `topic` that the agent or
-  job works for: a topic as above, not the agent's or the job's
-  name.
-- A user message that starts with such a line is about that topic.
-- When you need to remind yourself about a list of topics, use `list_topics` tool.
-
 ```
-
-### spawn_agent
-
-- `topic` (string): The topic that this agent or job works for: the exact name of an existing topic when one covers the work, not the name of the agent or job.
-
-### async_bash
-
-- `topic` (string): The topic that this agent or job works for: the exact name of an existing topic when one covers the work, not the name of the agent or job.
 
 ## Messages the extension injects at runtime
 
@@ -283,13 +246,6 @@ delivered as: followUp
 the text verbatim, as the user's own message
 ```
 delivered as: followUp
-
-### a root reply without a topic marker
-
-```
-Your last reply had no `[topic: name]` line. Start every reply with one.
-```
-delivered as: hidden; triggerTurn: false
 
 ### a steer
 

@@ -19,10 +19,7 @@ import { feedbackFixture, settle, shellReply } from "./testdata/completion-fixtu
 import { pathToken } from './path-token.ts';
 import { promptHistory } from './page/history.ts';
 import { ATTACHMENT_LIMITS, pathArg } from "./koa-records.ts";
-import { topicTurn } from './topic-turn.ts';
-import { realFixture } from './koa-program-fixture.ts';
-import { ofType } from './koa-agent-fixture.ts';
-import { jobEndText, parseTopicName } from "./records.ts";
+import { jobEndText } from "./records.ts";
 import type { PromptMode } from "./koa-records.ts";
 import { scrollInitial, scrollMemory, scrollStored, reduce, place, scrollWindow } from "./page/scroll.ts";
 
@@ -152,7 +149,7 @@ test('attachment queue restores chips and separates sent paths', async () => {
     requests.push({ path, body: options?.body ? JSON.parse(options.body) : undefined });
     return { ok: true, json: async () => path === '/queue/clear' ? { steering: [{ text: 'Review', attachments: [file] }], followUp: [] } : { disposition: 'started' } };
   };
-  evaluate('state={...state,sessionId:"s",life:{type:"ready"},queue:{steering:[{text:"Review",attachments:[' + JSON.stringify(file) + ']}],followUp:[],classifying:[]}};refreshComposer();queue()');
+  evaluate('state={...state,sessionId:"s",life:{type:"ready"},queue:{steering:[{text:"Review",attachments:[' + JSON.stringify(file) + ']}],followUp:[]}};refreshComposer();queue()');
   assert.equal(evaluate("element('queue').children[0].querySelector('.att').children.at(-1).textContent"), '1');
   await evaluate('takeBack()');
   assert.equal(app.text(), 'Review');
@@ -215,7 +212,7 @@ async function page() {
       return clone;
     }
     attributes = new Map<string, string>();
-    setAttribute(name: string, value: string) { this.attributes.set(name, value); } getAttribute(name: string) { return this.attributes.get(name) ?? null; } removeAttribute(name: string) { this.attributes.delete(name); } focus() { for (let node: Node | undefined = this; node; node = node.parent) if (node.inert) return; document.activeElement = this; } setSelectionRange() {} handlers = new Map<string, (event?: unknown) => void>(); addEventListener(type: string, handler: (event?: unknown) => void) { this.handlers.set(type, handler); } scrollIntoView() {} getBoundingClientRect(): { left?: number; top: number; bottom?: number; height?: number; width?: number } { return { left: 0, top: this.offsetTop, bottom: this.offsetTop + this.offsetHeight, height: this.offsetHeight, width: this.classes.has('topic-capsule') || this.classes.has('topic-open') ? this.clientWidth : undefined }; } getClientRects() { return this.rects; }
+    setAttribute(name: string, value: string) { this.attributes.set(name, value); } getAttribute(name: string) { return this.attributes.get(name) ?? null; } removeAttribute(name: string) { this.attributes.delete(name); } focus() { for (let node: Node | undefined = this; node; node = node.parent) if (node.inert) return; document.activeElement = this; } setSelectionRange() {} handlers = new Map<string, (event?: unknown) => void>(); addEventListener(type: string, handler: (event?: unknown) => void) { this.handlers.set(type, handler); } scrollIntoView() {} getBoundingClientRect(): { left?: number; top: number; bottom?: number; height?: number; width?: number } { return { left: 0, top: this.offsetTop, bottom: this.offsetTop + this.offsetHeight, height: this.offsetHeight, width: undefined }; } getClientRects() { return this.rects; }
     closest(selector: string): Node | null { if (selector === 'a') return this.tagName === 'A' ? this : this.parent?.closest(selector) ?? null; return ['INPUT', 'TEXTAREA', 'SELECT', ...(selector.includes('button') ? ['BUTTON'] : [])].includes(this.tagName) || (this.attributes.has('role') && selector.includes(`[role=${this.attributes.get('role')}]`)) ? this : null; }
     setRangeText(text: string) { this.value = this.value.slice(0, this.selectionStart) + text + this.value.slice(this.selectionEnd); }
     dispatchEvent() { this.oninput?.(); }
@@ -277,7 +274,7 @@ async function page() {
     };
   };
   const history: { state: unknown; replaceState(state: unknown): void } = { state: null, replaceState(state) { this.state = state; } };
-  const context = { history, topicTurn, parseTopicName, ResizeObserver, matchMedia: () => ({ matches: false, addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::before' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, fetch: async () => ({ ok: true, json: async () => ({}) }) };
+  const context = { history, ResizeObserver, matchMedia: () => ({ matches: false, addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::before' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, fetch: async () => ({ ok: true, json: async () => ({}) }) };
   const answersSource = pageSource('page/answers.ts').replace(/^export /gm, '');
   const annotationsSource = pageSource('page/annotations.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(answersSource + '\n' + annotationsSource + '\n({annotations,update,head,quote})', context));
@@ -294,33 +291,22 @@ async function page() {
   Object.assign(context, runInNewContext(jobSource + '\n({createJobPage})', { ...context, atob, TextDecoder, Uint8Array }));
   const revealSource = pageSource('page/reveal.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(revealSource + '\n({revealHeight,unitsOf})', context));
-  const runSource = pageSource('topic-run.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
-  Object.assign(context, runInNewContext(runSource + '\n({runParts,runOwner,runOf,invalidateRuns,sourceKey,visibleText,projectTopic,countedMessage})', context));
+  const runSource = pageSource('runs.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
+  Object.assign(context, runInNewContext(runSource + '\n({runParts,runOwner,runOf,invalidateRuns,sourceKey,visibleText,countedMessage})', context));
   const extentSource = pageSource('page/extent.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(extentSource + '\n({estimateExtent,windowOf,groupAt,rowKey,sameRow})', context));
   const stepsSource = pageSource('page/steps.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(stepsSource + '\n({stepInfo,stepParts,toolArgs,agentBody,noticeOf,noticeText,sessionFields})', context));
   const findSource = pageSource('page/find.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, { markdownPlain }, runInNewContext(findSource + '\n({findSegments,matchesIn})', context));
-  for (const [name, exports] of [['topics', 'createTopics,topicsMemory'], ['transcript-history', 'createTranscriptHistory']]) {
-    const moduleSource = pageSource('page/' + name + '.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
-    const marker = name === 'topics' ? 'return {\n    update' : 'return { get more()';
-    assert.equal(moduleSource.split(marker).length, 2, name + ' factory return marker');
-    const injected = name === 'topics'
-      ? `return { debug: {
-        scopes, scopeData, interaction, setTopic, setComposerTopic, deps,
-        clickTopic, moveTopic, topicChip, topicMode, topicAge,
-        renameTopic, dragTopic, updateTopicFilter, toggleTopics, fitTopics, topicColour,
-        newTopicChip, startTopicNaming, finishTopicNaming,
-        get topicDragged() { return topicDragged; },
-      }, update`
-      : `return { debug: {
-        get request() { return request; }, set request(value) { request = value; },
-        get before() { return before; }, set before(value) { before = value; },
-        get more() { return more; }, set more(value) { more = value; },
-      }, get more()`;
-    const debugSource = moduleSource.replace(marker, injected);
-    Object.assign(context, runInNewContext(debugSource + '\n({' + exports + '})', context));
+  {
+    const moduleSource = pageSource('page/transcript-history.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
+    const debugSource = moduleSource.replace('return { get more()', `return { debug: {
+      get request() { return request; }, set request(value) { request = value; },
+      get before() { return before; }, set before(value) { before = value; },
+      get more() { return more; }, set more(value) { more = value; },
+    }, get more()`);
+    Object.assign(context, runInNewContext(debugSource + '\n({createTranscriptHistory})', context));
   }
   const workingSource = pageSource('page/working.ts').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(workingSource + '\n({dots})', context));
@@ -330,41 +316,10 @@ async function page() {
   return { observers, repl: (): ((code: string) => unknown) => runInNewContext("(() => {\n" + body + "\nreturn code => eval(code);\n})()", context), context, elements, listeners, captures, windowListeners, completionResets: () => completionResets, handlers: () => handlers, prompt: () => prompt, text: () => text(), run: (code: string) => runInNewContext("{\n" + body + "\n" + code + "\n}", context) };
 }
 
-test('filtered history renders the same mixed-topic run and notices as the live feed', async t => {
-  const fixture = await realFixture(t, {
-    replies: [{ tools: [{ name: 'probe', args: { topic: 'one' } }] }, { tools: [{ name: 'probe', args: { topic: 'two' } }] }, { text: '[topic: two]\nOther-topic prose' }],
-    extensions: { 'probe.ts': `export default function(pi) { pi.registerTool({ name: 'probe', label: 'probe', description: 'probe', parameters: { type: 'object', properties: { topic: { type: 'string' } }, required: ['topic'] }, async execute(_id, args, _signal, _update, ctx) { if (args.topic === 'two') ctx.ui.notify('Joined notice', 'info'); return { content: [{ type: 'text', text: args.topic }], details: { topic: args.topic } }; } }); }` },
-  });
-  const from = fixture.count();
-  assert.equal((await fixture.post('prompt', { text: '[topic: one]\nWork', mode: 'prompt', attachments: [] })).status, 200);
-  await fixture.until(ofType('state', record => record.working === true), from);
-  await fixture.until(ofType('state', record => record.working === false), from);
-  const records = fixture.records();
-  assert.doesNotMatch(JSON.stringify(records), /Tool probe not found/, fixture.stderr());
-  const response = await fetch(fixture.url('items?before=100000&topic=one'));
-  assert.equal(response.status, 200);
-  const history = await response.json();
-  const live = (await page()).repl(), loaded = (await page()).repl();
-  for (const evaluate of [live, loaded]) evaluate("state={...state,view:{id:'root',type:'root',path:[]}};topics.debug.scopeData(topics.scope()).filter='one';");
-  for (const record of records) if (['reset', 'item', 'patch', 'flush'].includes(record.type)) live(`apply(${JSON.stringify(record)});`);
-  loaded(`apply(${JSON.stringify({ type: 'reset', ...history })});`);
-  const snapshot = `refreshTopicItems();renderDirty();JSON.stringify(order.map(seq=>({seq,rows:unitRows(seq,'visible'),item:visible(seq)})))`;
-  const expected = String(live(snapshot));
-  assert.match(expected, /Joined notice/);
-  assert.equal((expected.match(/"name":"probe"/g) ?? []).length, 2);
-  assert.doesNotMatch(expected, /Other-topic prose/);
-  assert.equal(String(loaded(snapshot)), expected);
-  const runs = `[...openers.entries()].filter(([key])=>key.startsWith('run:')).forEach(([,opener])=>opener.open());JSON.stringify([...views.values()].flatMap(entry=>[...entry.slots.values()].filter(slot=>slot.type==='run'&&slot.view.firstElementChild).map(slot=>{const marks=runMarks.get(slot.view.firstElementChild);return marks.steps.map(step=>[step.current.kind,step.current.kind==='block'?step.current.block.topic:undefined,step.label.textContent]);})))`;
-  const steps = JSON.parse(String(live(runs)));
-  assert.equal(steps.length, 1);
-  assert.deepEqual(steps[0].map((step: unknown[]) => step.slice(0, 2)), [['block', 'one'], ['block', 'two'], ['notice', null]]);
-  assert.match(steps[0][2][2], /Joined notice/);
-  assert.equal(String(loaded(runs)), JSON.stringify(steps));
-});
 
 test('quota history keeps the complete leading run like the live feed', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'koa-run-window-'));
-  const view = transcript({ dir, flushMs: 1, kind: 'root', branch: () => [], sessionEntryToContextMessages });
+  const view = transcript({ dir, flushMs: 1, sessionEntryToContextMessages });
   t.after(() => { view.close(); rmSync(dir, { recursive: true, force: true }); });
   const request = (path: string) => {
     const req = new IncomingMessage(new Socket()); req.method = 'GET'; req.url = path;
@@ -377,19 +332,19 @@ test('quota history keeps the complete leading run like the live feed', async t 
   const feed = request('/events');
   const tool = (id: string) => ({ type: 'toolCall' as const, id, name: 'read', arguments: { path: id } });
   const reply = { role: 'assistant' as const, api: 'openai-completions' as const, provider: 'fake', model: 'fake-model', usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
-  view.message({ role: 'user', content: '[topic: two]\nStart', timestamp: 1 }, 'end');
+  view.message({ role: 'user', content: 'Start', timestamp: 1 }, 'end');
   view.message({ ...reply, content: [tool('earlier')], stopReason: 'toolUse', timestamp: 2 }, 'end');
   view.notify('Joined earlier notice', 'info');
-  view.message({ ...reply, stopReason: 'stop', content: [tool('cutoff'), { type: 'text', text: '[topic: one]\nCutoff prose' }], timestamp: 3 }, 'end');
-  view.toolDone('cutoff', [{ type: 'text', text: 'done' }], false, 3, undefined, undefined, { topic: 'one' });
-  for (let index = 0; index < 99; index++) view.message({ role: 'user', content: '[topic: one]\nLater ' + index, timestamp: 4 + index }, 'end');
+  view.message({ ...reply, stopReason: 'stop', content: [tool('cutoff'), { type: 'text', text: 'Cutoff prose' }], timestamp: 3 }, 'end');
+  view.toolDone('cutoff', [{ type: 'text', text: 'done' }], false, 3, undefined, undefined, {});
+  for (let index = 0; index < 99; index++) view.message({ role: 'user', content: 'Later ' + index, timestamp: 4 + index }, 'end');
   request('/events');
   const live = (await page()).repl(), historyPage = await page(), loaded = historyPage.repl();
-  for (const evaluate of [live, loaded]) evaluate("state={...state,view:{id:'root',type:'root',path:[]}};topics.debug.scopeData(topics.scope()).filter='one';");
+
   for (const line of feed) live(`apply(${line.slice(6, -2)});`);
-  const newest = JSON.parse(request('/items?before=100000&topic=one').join(''));
+  const newest = JSON.parse(request('/items?before=100000').join(''));
   loaded(`apply(${JSON.stringify({ type: 'reset', ...newest })});renderDirty();`);
-  const snapshot = "renderDirty();JSON.stringify(order.filter(seq=>visible(seq)?.kind!=='topics').map(seq=>({seq,item:visible(seq),rows:unitRows(seq)})))";
+  const snapshot = "renderDirty();JSON.stringify(order.map(seq=>({seq,item:items.get(seq),rows:unitRows(seq)})))";
   assert.equal(String(loaded(snapshot)), String(live(snapshot)), 'quota page must keep the earlier run owner');
 });
 
@@ -812,414 +767,34 @@ test('busy confirmation submits once and cancelling a held abort prevents the se
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.deepEqual(calls, ['/abort']); assert.equal(saved.closed(), true);
 });
-test('topic rename selects the name and commits Enter and blur but cancels Escape', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const app = await page(), calls: { path: string; body: { from: string; to: string } }[] = [];
-  app.context.fetch = async (path?: string, options?: { body: string }) => { calls.push({ path: path ?? '', body: JSON.parse(options?.body ?? '{}') }); return { ok: true, json: async () => ({}) }; };
-  const controls = app.run(`(()=>{
-    state={...state,life:{type:'ready'},sessionId:'s',view:{id:'root',path:[],type:'root'},topics:[{name:'one',last:{summary:'Summary',at:1}},{name:'two',last:{summary:'Older',at:0}}]};topics.render();
-    const row=()=>element('topics').querySelector('.topic-entry');
-    const open=()=>{row().onclick({detail:1});row().onclick({detail:2});return element('topics').querySelector('.topic-rename')};
-    const input=open();
-    return {selection:[input.selectionStart,input.selectionEnd],filter:()=>topics.filter(),key:(value,key)=>{const field=element('topics').querySelector('.topic-rename')??open();field.value=value;field.onkeydown({key,preventDefault(){},stopPropagation(){}})},blur:value=>{const field=open();field.value=value;field.onblur()},open};
-  })()`);
-  assert.deepEqual([...controls.selection], [0, 3]); t.mock.timers.tick(250); assert.equal(controls.filter(), undefined);
-  controls.key('cancelled', 'Escape'); assert.equal(calls.length, 0);
-  controls.key('two', 'Enter'); await new Promise<void>(resolve => setImmediate(resolve));
-  assert.deepEqual(calls.map(call => [call.path, call.body.from, call.body.to]), [['/topics/move', 'one', 'two']]);
-  const valid = calls.length; controls.blur('x'.repeat(201)); await new Promise<void>(resolve => setImmediate(resolve));
-  assert.equal(calls.length, valid);
-  const before = calls.length; controls.blur('one'); controls.blur(' '); assert.equal(calls.length, before);
-});
 
-test('topic interactions cancel on scope changes and resets without committing', async () => {
-  const app = await page(), calls: string[] = [];
-  app.context.fetch = async (path?: string) => { calls.push(path ?? ''); return { ok: true, json: async () => ({}) }; };
-  for (const transition of ["apply({...state,type:'state',sessionId:'other'});apply({type:'reset',epoch:'other',items:[],more:false})", "apply({type:'reset',epoch:'new',items:[],more:false})"]) {
-    const result = app.run(`(()=>{
-      state={...state,life:{type:'ready'},sessionId:'s',view:{id:'root',path:[],type:'root'},topics:[{name:'one'}]};topics.render();
-      topics.debug.renameTopic(element('topics').querySelector('.topic-entry'),'one');
-      const input=element('topics').querySelector('.topic-rename');input.value='changed';
-      const plus=topics.debug.newTopicChip({kind:'composer'});element('field').append(plus);topics.debug.startTopicNaming(plus,{kind:'composer'});topics.debug.interaction.naming.input.value='named';
-      const handlers=new Map();document.addEventListener=(key,handler)=>handlers.set(key,handler);document.removeEventListener=key=>handlers.delete(key);
-      const source=node('div'), target=node('div');target.dataset.topic='two';target.style.removeProperty=()=>{};
-      element('scroll').getBoundingClientRect=()=>({left:0,right:100,top:0,bottom:100});element('scroll').scrollBy=()=>{};
-      document.elementFromPoint=()=>({closest:selector=>selector.startsWith('.topic-entry')?target:null});
-      topics.debug.dragTopic({button:0,isPrimary:true,clientX:0,clientY:0},source,'one');handlers.get('pointermove')({clientX:10,clientY:50,preventDefault(){}});
-      const drop=handlers.get('pointerup');
-      ${transition};
-      const removed=!element('topics').querySelector('.topic-rename')&&!topics.debug.interaction.naming&&!topics.debug.interaction.drag?.cancel&&!source.classList.contains('dragging');input.onblur();drop({type:'pointerup'});
-      return removed;
-    })()`);
-    assert.equal(result, true);
-  }
-  assert.deepEqual(calls, []);
-});
 
-test('topic drag selects the whole turn in sequence order after older history arrives', async () => {
-  const app = await page();
-  const result = app.run(`(()=>{
-    state={...state,sessionId:'s',view:{id:'root',path:[],type:'root'},topics:[{name:'one'}]};
-    const handlers=new Map();document.addEventListener=(key,handler)=>handlers.set(key,handler);document.removeEventListener=key=>handlers.delete(key);
-    element('scroll').getBoundingClientRect=()=>({left:0,right:100,top:0,bottom:100});element('scroll').scrollBy=()=>{};
-    const source=node('div'), message=node('div');message.dataset.seq='0';message.style.removeProperty=()=>{};
-    document.elementFromPoint=()=>({closest:selector=>selector.startsWith('#items')?message:null});
-    items.clear();
-    accept({kind:'user',seq:10,revision:1,at:1,final:true,text:'next',topic:'one'});
-    accept({kind:'user',seq:0,revision:1,at:1,final:true,text:'first',topic:'one'});
-    accept({kind:'assistant',seq:1,revision:1,at:1,final:true,blocks:[{type:'text',text:'reply',topic:'two'}],stop:'stop',error:''});
-    const eligible=seq=>{message.dataset.seq=String(seq);topics.debug.dragTopic({button:0,isPrimary:true,clientX:0,clientY:0},source,'one');handlers.get('pointermove')({clientX:10,clientY:50,preventDefault(){}});const marked=message.classList.contains('drop-target');handlers.get('pointercancel')();return marked;};
-    const user=eligible(0), reply=eligible(1);items.set(1,{...items.get(1),final:false});
-    const unfinished=eligible(0);items.delete(1);topics.debug.updateTopicFilter('one');
-    return [user,reply,unfinished,eligible(0)];
-  })()`);
-  assert.deepEqual(Array.from(result), [true, true, true, true]);
-});
 
-test('an unedited astral topic rename preserves the name and naming accepts the same length', async () => {
-  const app = await page(), calls: string[] = [];
-  app.context.fetch = async (path?: string) => { calls.push(path ?? ''); return { ok: true, json: async () => ({}) }; };
-  const limit = app.run(`(()=>{
-    const name='😀'.repeat(101);state={...state,sessionId:'s',view:{id:'root',path:[],type:'root'},topics:[{name}]};topics.render();
-    topics.debug.renameTopic(element('topics').querySelector('.topic-entry'),name);element('topics').querySelector('.topic-rename').onblur();
-    const plus=topics.debug.newTopicChip({kind:'composer'});element('field').append(plus);topics.debug.startTopicNaming(plus,{kind:'composer'});
-    const limit=topics.debug.interaction.naming.input.maxLength;topics.debug.interaction.naming.input.value=name;topics.debug.finishTopicNaming(true);
-    return [limit,topics.composer()];
-  })()`);
-  assert.deepEqual(calls, []);
-  assert.notEqual(limit[0], 200);
-  assert.equal(limit[1], '😀'.repeat(101));
-});
 
-test('scope restoration and state reconciliation keep the scroll filter in agreement', async () => {
-  const app = await page();
-  const result = await app.run(`(async()=>{
-    rendered=async()=>{};fetch=async()=>({ok:true,json:async()=>({epoch,items:[],more:false})});
-    state={...state,life:{type:'ready'},sessionId:'s',view:{id:'root',path:[],type:'root'},topics:[{name:'one'}]};
-    topics.debug.updateTopicFilter('one');apply({...state,type:'state',sessionId:'other'});apply({type:'reset',epoch:'other',items:[],more:false});scrollEvents.length=0;
-    apply({...state,type:'state',sessionId:'s'});apply({type:'reset',epoch:'s',items:[],more:false});
-    await transcriptHistory.debug.request?.done;tick();
-    const restored=scrolling.unread.filtered;
-    scrollEvents.length=0;apply({...state,type:'state',topics:[]});
-    await transcriptHistory.debug.request?.done;
-    tick();
-    return [restored,topics.filter(),!scrolling.unread.filtered];
-  })()`);
-  assert.deepEqual(Array.from(result), [true, undefined, true]);
-});
 
-test('a stale destination filter does not erase the outgoing reader anchor', async () => {
-  const app = await page();
-  const saved = app.run(`(()=>{
-    state={...state,life:{type:'ready'},sessionId:'s',view:{id:'root',path:[],type:'root'},topics:[]};
-    scrolling={...scrollInitial({view:'root',sessionId:'s'}),mode:{kind:'reader',anchor:{item:{kind:'message',seq:7},offset:13,edge:'row'}}};
-    topics.debug.scopeData('destination:s').filter='stale';
-    apply({...state,type:'state',view:{id:'destination',path:[],type:'root'}});apply({type:'reset',epoch:'destination',items:[],more:false});
-    return scrolling.saved.get(JSON.stringify(['root',null]))?.anchor;
-  })()`);
-  assert.deepEqual(JSON.parse(JSON.stringify(saved ?? null)), { item: { kind: 'message', seq: 7 }, offset: 13, edge: 'row' });
-});
 
-test('a reconciled destination filter reloads history once per scope transition', async () => {
-  const app = await page(), calls: string[] = [];
-  app.context.fetch = async (path?: string) => { calls.push(path ?? ''); return new Promise(() => {}); };
-  app.run(`state={...state,life:{type:'ready'},sessionId:'s',view:{id:'root',path:[],type:'root'},topics:[]};epoch='loaded';
-    topics.debug.scopeData('destination:s').filter='stale';topics.debug.scopeData('destination:s').move={from:'stale',to:'one'};
-    apply({...state,type:'state',view:{id:'destination',path:[],type:'root'},topics:[{name:'one'}]});apply({type:'reset',epoch:'destination',items:[],more:false});`);
-  assert.equal(calls.filter(path => path.startsWith('/items?')).length, 1);
-});
 
-test('pending prompts show their mode without dots or a remove control', async () => {
-  const app = await page();
-  const result = app.run(`(()=>{state={...state,queue:{steering:[],followUp:[],classifying:[{text:'Pending',attachments:[],mode:'followUp'}]}};queue();return [element('queue').querySelector('.kind').textContent,element('queue').querySelectorAll('button').length,!!element('queue').querySelector('.dots')]})()`);
-  assert.deepEqual([...result], ['follow-up', 0, false]);
-});
 
-test('topic filters project blocks without changing their addresses and apply newest late labels', async () => {
-  const app = await page();
-  const result = app.run(`
-    state = {...state, life:{type:'ready'},view:{id:'root',path:[],type:'root'},sessionId:'session',topics:[{name:'one',last:{summary:'**First**',at:1}},{name:'two'}]};
-    topics.render();
-    const user={kind:'user',seq:0,revision:1,at:1,final:true,text:'request',images:[],attachments:[]};
-    accept(user);
-    accept({kind:'assistant',seq:1,revision:1,at:2,final:true,blocks:[{type:'text',text:'visible one',topic:'one'},{type:'text',text:'hidden two',topic:'two'}],stop:'stop',error:''});
-    topics.debug.setTopic('one');
-    const hiddenUser=!visible(0), indexes=visible(1).blocks.map(block=>block.text), copied=transcriptText();
-    accept({kind:'topics',target:0,topics:['one'],seq:2,revision:1,at:3,final:true});
-    const labelled=!!visible(0);
-    accept({kind:'topics',target:0,topics:['two'],seq:3,revision:1,at:4,final:true});
-    const newest=!visible(0), original=items.get(1).blocks[1].text;
-    const buttons=element('topics').children.length;
-    apply({...state,type:'state',topics:[{name:'two'}]});
-    const cleared=topics.filter()===undefined&&order.includes(0)&&visible(1).blocks[1].text==='hidden two';
-    [hiddenUser,indexes,copied,labelled,newest,original,buttons,cleared];
-  `);
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), [true, ['visible one', ''], 'visible one', true, true, 'hidden two', 2, true]);
-});
 
-test('merge and message corrections fill gaps inside loaded filtered history', async () => {
-  for (const kind of ['assistant', 'user']) {
-    const app = await page();
-    const result = app.run(`
-      state={...state,sessionId:'s',view:{id:'root',path:[],type:'root'},topics:[{name:'A'},{name:'B'}]};
-      accept({kind:'user',seq:10,revision:1,at:1,final:true,text:'start',topic:'B'});
-      accept({kind:'user',seq:20,revision:1,at:1,final:true,text:'end',topic:'B'});
-      topics.debug.setTopic('B');transcriptHistory.debug.request=undefined;transcriptHistory.debug.before=10;after=20;
-      element('scroll').scrollTop=300;
-      const moved=${JSON.stringify(kind)}==='assistant'
-        ? {kind:'assistant',seq:15,revision:2,at:1,final:true,blocks:[{type:'text',text:'merged reply',topic:'B'}],stop:'stop',error:''}
-        : {kind:'user',seq:15,revision:2,at:1,final:true,text:'moved message',topic:'B'};
-      apply({type:'item',item:moved});
-      apply({type:'item',item:{kind:'topics',seq:16,revision:2,at:1,final:true,target:15,topics:['B']}});
-      const entered=!!visible(15),metadata=topicItems.get(15)?.topics[0];
-      apply({type:'item',item:${JSON.stringify(kind)}==='assistant'?{...moved,revision:3,blocks:[{type:'text',text:'merged reply',topic:'A'}]}:{...moved,revision:3,topic:'A'}});
-      apply({type:'item',item:{kind:'topics',seq:16,revision:3,at:1,final:true,target:15,topics:['A']}});
-      [entered,metadata,!visible(15),topics.filter(),element('scroll').scrollTop,transcriptHistory.debug.before];
-    `);
-    assert.deepEqual(JSON.parse(JSON.stringify(result)), [true, 'B', true, 'B', 300, 10], kind);
-  }
-});
 
-test('same-seq topic corrections update inferred prompt visibility', async () => {
-  const app = await page();
-  const result = app.run(`
-    state={...state,sessionId:'s',view:{id:'root',path:[],type:'root'},topics:[{name:'A'},{name:'B'}]};
-    accept({kind:'user',seq:10,revision:1,at:1,final:true,text:'inferred prompt'});
-    accept({kind:'topics',seq:12,revision:1,at:1,final:true,target:10,topics:['A']});
-    topics.debug.setTopic('B');transcriptHistory.debug.request=undefined;transcriptHistory.debug.before=10;
-    const hidden=!visible(10);
-    apply({type:'item',item:{kind:'topics',seq:12,revision:2,at:1,final:true,target:10,topics:['B']}});
-    [hidden,topicItems.get(10).topics,topicItems.get(10).revision,!!visible(10),order.includes(10)];
-  `);
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), [true, ['B'], 2, true, true]);
-});
 
-test('filtered run boundaries keep both tools reachable across hidden prose', async () => {
-  const app = await page();
-  const result = app.run(`
-    state={...state,sessionId:'s',view:{id:'root',path:[],type:'root'},topics:[{name:'one'},{name:'two'}]};
-    const tool=(id)=>({type:'tool',id,name:'bash',topic:'one',args:{text:'{"command":"'+id+'"}',cut:0},state:{type:'done',error:false,result:{text:id,cut:0,images:[]}}});
-    accept({kind:'assistant',seq:0,revision:1,at:1,final:true,stop:'stop',error:'',blocks:[tool('first'),{type:'text',topic:'two',text:'hidden'},tool('second')]});
-    topics.debug.setTopic('one');renderItem(visible(0));reconcileRuns();
-    [...views.get(0).slots.values()].filter(slot=>slot.type==='run').flatMap(slot=>runMarks.get(slot.view.firstElementChild)?.steps.map(step=>step.key)??[]);
-  `);
-  assert.deepEqual(Array.from(result), ['0:0','0:2']);
-});
 
-test('find keeps mixed-topic steps and late labels in one run', async () => {
-  const app = await page();
-  const result = app.run(`
-    state={...state,sessionId:'s',view:{id:'root',path:[],type:'root'},topics:[{name:'one'},{name:'two'}]};
-    const tool=(id,topic)=>({type:'tool',id,name:'bash',...(topic?{topic}:{}),args:{text:'{}',cut:0},state:{type:'done',error:false,result:{text:id,cut:0,images:[]}}});
-    const reply=(seq,blocks)=>({kind:'assistant',seq,revision:1,at:1,final:true,stop:'stop',error:'',blocks});
-    accept(reply(0,[tool('first','one'),tool('second','two')]));
-    accept(reply(1,[tool('late')]));accept({kind:'topics',seq:2,revision:1,at:1,final:true,target:1,topics:['one']});
-    accept(reply(3,[tool('last','two')]));
-    const context={items:visible,fold:5,cwd:'',owners:new Map()};
-    const keys=[findSegments(visible(0),context).find(segment=>segment.text==='second').folds[0],findSegments(visible(1),context).find(segment=>segment.text==='late').folds[0],findSegments(visible(3),context).find(segment=>segment.text==='last').folds[0]];
-    renderItem(visible(0));renderItem(visible(1));reconcileRuns();
-    openers.get(keys[0]).open();
-    [...keys,openers.has('run:0:1'),openers.get('run:0:0').view.classList.contains('open')];
-  `);
-  assert.deepEqual(Array.from(result), ['run:0:0','run:0:0','run:0:0',false,true]);
-});
 
-test('an open topic panel keeps its scroll through state updates and closes by Escape or outside click', async () => {
-  const app = await page();
-  const ui = app.run(`
-    state={...state,sessionId:'s',view:{id:'root',path:[],type:'root'},topics:Array.from({length:20},(_,index)=>({name:'topic-'+index,last:{summary:'Before',at:1}}))};
-    topics.render();topics.debug.toggleTopics();element('topics').querySelector('.topic-panel').scrollTop=80;
-    apply({...state,type:'state',topics:state.topics.map((topic,index)=>index===0?{...topic,last:{summary:'After',at:2}}:topic)});
-    ({values:[!element('topics').querySelector('.topic-panel').hidden,element('topics').querySelector('.topic-panel').scrollTop,element('topics').querySelector('.topic-summary').textContent],panel:()=>element('topics').querySelector('.topic-panel'),toggle:topics.debug.toggleTopics});
-  `);
-  assert.deepEqual(Array.from(ui.values), [true,80,'After']);
-  app.listeners.get('keydown')?.({ key:'Escape',target:app.context.document.body,preventDefault(){} });
-  assert.equal(ui.panel().hidden, true);
-  ui.toggle();
-  app.listeners.get('pointerdown')?.({ target:app.context.document.body });
-  assert.equal(ui.panel().hidden, true);
-});
 
-test('new-message counts and topic badges exclude run steps and count messages once', async () => {
-  const app = await page();
-  const values = app.run(`
-    state={...state,sessionId:'s',topics:[{name:'one'}]};
-    scrolling={...scrolling,mode:{kind:'reader'}};
-    window.koaFocused=false;const measurement={...measure(),focused:false,visible:true,top:0,dock:100,max:1000,lookup:item=>({kind:'unmounted',row:{item,top:800,bottom:900}})};
-    const base={revision:0,at:1,final:true,topic:'one'};
-    const tool={type:'tool',id:'t',name:'bash',topic:'one',args:{text:'{}'},state:{type:'done',error:false,result:{text:'output',images:[]}}};
-    const incoming=[
-      {...base,seq:1,kind:'user',text:'Remote request',images:[],attachments:[]},
-      {...base,seq:2,kind:'assistant',blocks:[{type:'text',text:'First',topic:'one'},tool,{type:'text',text:'Second',topic:'one'},{type:'text',text:'Third',topic:'one'}]},
-      {...base,seq:3,kind:'assistant',blocks:[tool]},
-      {...base,seq:4,kind:'agent',direction:'in',from:{name:'worker'},inbound:{form:'report'},text:{text:'Report',cut:0}},
-      {...base,seq:5,kind:'job',job:{id:'j',name:'build',log:'/tmp/build.log',service:false},event:{type:'stream',batch:{text:'log',cut:0},omitted:0,cut:false}},
-    ];
-    for(const item of incoming) accept(item);
-    scrollEvents.length=0;
-    for(const item of incoming) changedItem(item.seq,true);
-    frame(measurement);
-    const before=[scrollDecision.latest.count,topicUnread().get('one'),scrollDecision.divider?.seq];
-    dispatch({type:'submit'},measurement);frame(measurement);
-    accept({...base,seq:6,kind:'user',text:'Own request',images:[],attachments:[]});
-    changedItem(6,true);frame(measurement);
-    frame(measurement);
-    const own=[scrolling.mode.kind,scrolling.unread.candidates.has(6),topicUnread().get('one')??0];
-    state={...state,topics:[{name:'one'},{name:'two'}]};
-    shownFilter='one';
-    dispatch({type:'scope',filtered:true,scope:{...scrolling.scope,topic:'one'}},measurement);frame(measurement);
-    scrolling={...scrolling,mode:{kind:'reader'}};
-    accept({...base,seq:7,kind:'user',topic:'two',text:'',images:[],attachments:[{kind:'file',path:'/tmp/input'}]});
-    accept({...base,seq:8,kind:'assistant',blocks:[{type:'text',text:'Only in one',topic:'one'},{...tool,topic:'two'}]});
-    changedItem(7,true);changedItem(8,true);frame(measurement);
-    const hidden=[topicUnread().get('one'),topicUnread().get('two'),scrollDecision.latest.count];
-    shownFilter='two';projections.clear();
-    dispatch({type:'scope',filtered:true,scope:{...scrolling.scope,topic:'two'}},measurement);frame(measurement);
-    changedItem(7,false);changedItem(8,false);frame(measurement);
-    [before,own,hidden,[scrollDecision.latest.count,scrollDecision.divider?.seq,topicUnread().get('two')]];
-  `);
-  assert.deepEqual(JSON.parse(JSON.stringify(values)), [[2,2,1],['following',true,0],[1,1,1],[1,7,1]]);
-});
 
-test('topic badges count an unread reply once per topic and clear across filters', async () => {
-  const app = await page();
-  const values = app.run(`
-    state={...state,sessionId:'s',topics:[{name:'one'},{name:'two',archived:true}]};
-    window.koaFocused=false;const measurement={...measure(),focused:false,visible:true};
-    put({seq:1,revision:0,at:1,kind:'assistant',final:false,blocks:[{type:'text',text:'One',topic:'one'},{type:'text',text:'Two',topic:'two'}]});
-    scrollEvents.length=0; changedItem(1,true); frame(measurement);
-    const counts=()=>Array.from(topicUnread().values());
-    const before=counts(), badges=element('topics').querySelectorAll('.topic-panel>.topic-entry>.topic-age>.topic-unread').length;
-    put({...items.get(1),revision:1,blocks:[...items.get(1).blocks,{type:'text',text:'More',topic:'one'}]});
-    frame(measurement); const grown=counts();
-    topics.debug.scopeData(topics.scope()).filter='one'; topics.render();
-    const active=element('topics').querySelector('.topic-panel').children.find(row=>row.dataset.topic==='one').querySelector('.topic-age').children.filter(child=>child.classList.contains('topic-unread')).length;
-    dispatch({type:'latest'},{...measurement,focused:true});frame({...measurement,focused:true});
-    [before,badges,grown,active,counts()];
-  `);
-  assert.deepEqual(JSON.parse(JSON.stringify(values)), [[1,1],2,[1,1],0,[]]);
-  const restored = await app.run(`(async()=>{
-    state={...state,sessionId:'s',view:{id:'root',path:[],type:'root'},topics:[{name:'one'},{name:'two'}]};
-    topics.debug.scopeData(topics.scope()).filter='one';
-    const scope={view:'root',sessionId:'s',topic:'one'};
-    scrolling=scrollInitial({view:'',sessionId:undefined},[{scope,anchor:{item:{kind:'message',seq:2},offset:0,edge:'row'},last:5}]);
-    decide({type:'scope',scope,filtered:true});
-    const reply=(seq,topic)=>({kind:'assistant',seq,revision:1,at:1,final:true,stop:'stop',error:'',blocks:[{type:'text',topic,text:'Reply '+seq}]});
-    rendered=async()=>{frame({...measure(),focused:false,lookup:()=>({kind:'mounted',row:{item:{kind:'message',seq:2},top:0,bottom:20}})});};
-    fetch=async url=>{
-      const pages={
-        '/items?before=9007199254740991&topic=one&sessionId=s':{more:false,items:[reply(2,'one')]},
-        '/items?before=20&sessionId=s':{more:true,items:[reply(8,'two')]},
-        '/items?before=8&sessionId=s':{more:false,items:[reply(4,'two')]},
-      };
-      const result=pages[String(url)];if(!result)throw Error('Unexpected history URL: '+url);
-      return {ok:true,json:async()=>({type:'reset',epoch:'restore',...result})};
-    };
-    const catchUp=transcriptHistory.catchUp;let caught;
-    transcriptHistory.catchUp=last=>(caught=catchUp(last));
-    apply({type:'reset',epoch:'restore',more:true,items:[reply(20,'one')]});
-    await transcriptHistory.reload();
-    await caught;
-    await rendered();
-    await rendered();
-    return [topicUnread().get('two')??0,scrolling.unread.candidates.get(4)?.values().next().value?.status === 'unread',scrolling.mode.kind];
-  })()`);
-  assert.deepEqual(Array.from(restored), [1,false,'reader']);
-  const filtered = await app.run(`(async()=>{
-    state={...state,sessionId:'s',view:{id:'root',path:[],type:'root'},topics:[{name:'one'},{name:'two'}]};
-    const scope={view:'root',sessionId:'s',topic:'one'};
-    scrolling=scrollInitial({view:'root',sessionId:'s'},[{scope,anchor:{item:{kind:'message',seq:2},offset:0,edge:'row'},last:5}]);
-    const reply=(seq,topic)=>({kind:'assistant',seq,revision:1,at:1,final:true,stop:'stop',error:'',blocks:[{type:'text',topic,text:'Reply '+seq}]});
-    rendered=async()=>{frame({...measure(),focused:false,lookup:()=>({kind:'mounted',row:{item:{kind:'message',seq:2},top:0,bottom:20}})});};
-    fetch=async url=>{
-      const pages={
-        '/items?before=9007199254740991&topic=one&sessionId=s':{more:false,items:[reply(2,'one')]},
-        '/items?before=20&sessionId=s':{more:true,items:[reply(8,'two')]},
-        '/items?before=8&sessionId=s':{more:false,items:[reply(4,'two')]},
-      };
-      const result=pages[String(url)];if(!result)throw Error('Unexpected history URL: '+url);
-      return {ok:true,json:async()=>({type:'reset',epoch:'filter-restore',...result})};
-    };
-    const catchUp=transcriptHistory.catchUp;let caught;
-    transcriptHistory.catchUp=last=>(caught=catchUp(last));
-    apply({type:'reset',epoch:'filter-restore',more:true,items:[reply(20,'one')]});
-    await rendered();
-    topics.debug.scopeData(topics.scope()).filter='one';
-    await transcriptHistory.reload('filter');
-    await rendered();
-    await caught;
-    await rendered();
-    await rendered();
-    return [topicUnread().get('two')??0,scrolling.unread.candidates.get(4)?.values().next().value?.status === 'unread',scrolling.mode.kind];
-  })()`);
-  assert.deepEqual(Array.from(filtered), [1,false,'reader']);
-});
 
-test('reply sections carry interactive topic chips or a plain time with no marks or edges', async () => {
-  const app = await page();
-  const result = app.run(`(()=>{
-    const at=Date.now(),reply=(seq,blocks)=>({seq,at,revision:0,final:true,kind:'assistant',stop:'stop',error:'',blocks});
-    state={...state,working:true,view:{id:'root',path:[],type:'root'},sessionId:'headers',topics:[{name:'one'},{name:'two'}]};
-    put(reply(0,[{type:'text',text:'First',topic:'one'},{type:'text',text:'Second',topic:'two'}]));
-    put(reply(1,[{type:'text',text:'Plain'}]));
-    const all=node=>[node,...node.children.filter(child=>child instanceof HTMLElement).flatMap(all)];
-    const headers=all(views.get(0).view).filter(node=>node.classList.contains('message-header')),plain=all(views.get(1).view).find(node=>node.classList.contains('message-header'));
-    const labels=headers.map(header=>[header.querySelector('.topic-name')?.children[1].textContent,header.children.find(node=>node.tagName==='TIME')?.textContent,header.querySelector('.topic-chip')?.getAttribute('role')??null,typeof header.querySelector('.topic-chip')?.onclick==='function']);
-    const plainInfo=[plain?.children.find(node=>node.tagName==='TIME')?.textContent,plain?.getAttribute('role'),typeof plain?.onclick==='function'];
-    const noMarks=all(views.get(0).view).every(node=>!node.classList.contains('topic-mark')&&!node.classList.contains('topic-edge'));
-    headers[0]?.querySelector('.topic-chip')?.onclick?.();
-    const selected=[topics.composer(),topics.filter()];topics.debug.setTopic('one');renderDirty();
-    put({seq:2,at,kind:'user',revision:0,final:true,text:'pending',images:[],attachments:[]});
-    const pending=all(views.get(2).view).some(node=>node.classList.contains('topic-waiting')||node.classList.contains('topic-pending'));
-    const filtered=all(views.get(0).view).filter(node=>node.classList.contains('message-header')).map(header=>[header.children.find(node=>node.tagName==='TIME')?.textContent,!!header.querySelector('.topic-name'),header.querySelector('.topic-name')?.parentNode?.getAttribute('role')??null,typeof header.querySelector('.topic-name')?.parentNode?.onclick==='function']);
-    return [labels,plainInfo,noMarks,topics.filter(),pending,timestamp(at),filtered,selected];
-  })()`);
-  const value=JSON.parse(JSON.stringify(result));
-  assert.deepEqual(value.slice(0,5), [[['one',value[5],'button',true],['two',null,'button',true]],[value[5],null,false],true,'one',false]);
-  assert.deepEqual(value[6], [[value[5],false,null,false]]);
-  assert.deepEqual(value[7], ['one',null]);
-});
 
-test('message headers exclude runs and notices and the composer clear preserves the filter', async () => {
-  const app = await page();
-  const result = app.run(`(()=>{
-    state={...state,life:{type:'ready'},view:{id:'root',path:[],type:'root'},sessionId:'headers',topics:[{name:'one'}]};
-    const base={at:1,revision:0,final:true};
-    const count=(root,name)=>root.children.reduce((sum,child)=>sum+(child instanceof HTMLElement?Number(child.classList.contains(name)&&!(name==='topic-chip'&&child.classList.contains('topic-new')))+count(child,name):0),0);
-    put({...base,seq:0,kind:'user',text:'Question',topic:'one',images:[],attachments:[]});
-    put({...base,seq:1,kind:'assistant',blocks:[{type:'text',text:'Answer',topic:'one'}],stop:'stop',error:''});
-    put({...base,seq:2,kind:'assistant',blocks:[{type:'tool',id:'t',name:'bash',args:{text:'{}'},state:{type:'done',error:false,result:{text:'ok',images:[]}}}],stop:'stop',error:''});
-    put({...base,seq:3,kind:'notice',customType:'note',from:'worker',text:'Note'});
-    put({...base,seq:4,kind:'agent',direction:'in',from:{name:'worker'},text:{text:'Report',cut:0},inbound:{form:'report'}});
-    put({...base,seq:5,kind:'job',job:{id:'j',name:'build',log:'/tmp/build.log'},event:{type:'stream',batch:{text:'output',cut:0},omitted:0,cut:false}});
-    state={...state,queue:{steering:[{text:'Steer',attachments:[],topic:'one'}],followUp:[{text:'Later',attachments:[],topic:'one'}],classifying:[{text:'Pending',attachments:[],mode:'followUp'}]}};queue();
-    const queueCounts=[count(element('queue'),'message-header'),count(element('queue'),'topic-chip')];
-    for (const seq of [6,8,10]) put({...base,seq,kind:'user',text:'Implicit',images:[],attachments:[]});
-    put({...base,seq:7,kind:'topics',target:6,topics:['one']});
-    put({...base,seq:9,kind:'topics',target:8,topics:['one','two']});
-    const implicit=[6,8,10].map(seq=>[count(views.get(seq).view,'message-header'),count(views.get(seq).view,'topic-chip')]);
-    const counts=[0,1,2,3,4,5].map(seq=>[count(views.get(seq).view,'message-header'),count(views.get(seq).view,'topic-chip')]);
-    views.get(0).view.querySelector('.topic-chip').onclick();
-    topics.debug.setTopic('one');renderDirty();
-    const filtered=[topics.filter(),!!element('field').querySelector('.composer-topic')?.querySelector('.topic-chip'),!!element('topics').querySelector('.topic-clear'),count(views.get(0).view,'topic-chip'),count(views.get(1).view,'topic-chip')];
-    element('field').querySelector('.topic-clear').onclick();
-    const dropped=[topics.composer(),topics.filter(),!!element('field').querySelector('.topic-new')];
-    element('topics').querySelector('.topic-clear').onclick();
-    return [counts,filtered,topics.filter(),!!element('field').querySelector('.composer-topic'),queueCounts,implicit,dropped];
-  })()`);
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), [[[1,1],[1,1],[0,0],[0,0],[0,0],[0,0]],['one',true,true,0,0],null,true,[0,0],[[1,1],[1,0],[1,0]],[null,'one',true]]);
-});
 
 test('find ignores message header names and times and export contains only prose', async () => {
   const app = await page();
   const result = app.run(`(()=>{
     const at=Date.now(),results=[];
     for(const text of ['one',timestamp(at)]){
-      const row=node('div'),header=topics.header('one',at),paragraph=node('p'),leaf=document.createTextNode(text); paragraph.append(leaf);row.append(header,paragraph);
+      const row=node('div'),header=messageHeader(at),paragraph=node('p'),leaf=document.createTextNode(text); paragraph.append(leaf);row.append(header,paragraph);
       const found=locate(row,[{text,lowered:text,folds:[],fences:[]}],{seq:0,segment:0,start:0},text.length);
       results.push(found?.start.node===leaf&&found?.end.node===leaf);
     }
-    put({kind:'assistant',seq:0,at,revision:0,final:true,blocks:[{type:'text',topic:'one',text:'Only the reply'}],stop:'stop',error:''});
+    put({kind:'assistant',seq:0,at,revision:0,final:true,blocks:[{type:'text',text:'Only the reply'}],stop:'stop',error:''});
     return [results,transcriptText()];
   })()`);
   assert.deepEqual(JSON.parse(JSON.stringify(result)), [[true,true],'Only the reply']);
@@ -1228,7 +803,7 @@ test('find ignores message header names and times and export contains only prose
 test('whole transcript selection starts at prose rather than an unselectable message header', async () => {
   const app = await page();
   const result = app.run(`(()=>{
-    const row=node('div'),header=topics.header('one',Date.now()),first=document.createTextNode('First'),last=document.createTextNode('Last');
+    const row=node('div'),header=messageHeader(Date.now()),first=document.createTextNode('First'),last=document.createTextNode('Last');
     row.append(header,first,last);element('items').replaceChildren(row);order.push(0);
     getSelection=()=>({rangeCount:1,isCollapsed:false,getRangeAt:()=>({startContainer:first,startOffset:0,endContainer:last,endOffset:4}),containsNode:()=>false});
     return wholeSelection();
@@ -1236,292 +811,25 @@ test('whole transcript selection starts at prose rather than an unselectable mes
   assert.equal(result,true);
 });
 
-test('a message chip labels submissions and stays after send without filtering', async () => {
-  const app = await page();
-  const result = await app.run(`(async()=>{
-    state={...state,life:{type:'ready'},working:true,sessionId:'s',view:{id:'root',path:[],type:'root'},topics:[{name:'one'}]};
-    accept({kind:'user',seq:0,revision:1,at:1,final:true,text:'pending',images:[],attachments:[]});
-    const mark=topics.debug.topicChip('one'),clickable=typeof mark.onclick==='function';mark.onclick?.();renderItem(visible(0));
-    const waiting=views.get(0).view.querySelector('.topic-waiting');
-    const text=node=>node.textContent+node.children.map(text).join('');
-    topics.render();const capsule=text(element('topics').querySelector('.topic-capsule'));
-    let sent;rendered=async()=>{};fetchJSON=async(path,body)=>{sent=body;return {disposition:'queued'}};
-    editor.setText('continue');await send();
-    return [mark.tagName,mark.getAttribute('role'),clickable,topics.filter(),capsule,sent.topic,waiting?.tagName,typeof waiting?.onclick==='function',topics.composer()];
-  })()`);
-  assert.deepEqual(Array.from(result),['SPAN','button',true,undefined,'#one…','one',undefined,false,'one']);
-});
 
-test('filtering selects the composer topic but dropping it submits unlabelled with the filter intact', async () => {
-  const app = await page();
-  const result = await app.run(`(async()=>{
-    state={...state,life:{type:'ready'},sessionId:'s',view:{id:'root',path:[],type:'root'},topics:[{name:'one'},{name:'two'}]};refreshComposer();
-    const initial=!!element('field').querySelector('.topic-new');
-    const sent=[];rendered=async()=>{};fetchJSON=async(path,body)=>{sent.push(body);return {disposition:'queued'}};
-    topics.debug.setTopic('one');const selected=[topics.composer(),topics.filter()];
-    editor.setText('first');await send();const sticky=topics.composer();
-    topics.debug.setComposerTopic('two');editor.setText('second');await send();
-    element('field').querySelector('.topic-clear').onclick();
-    editor.setText('classify this');await send();const filterAfterDrop=topics.filter();
-    topics.debug.setTopic('two');element('topics').querySelector('.topic-clear').onclick();
-    return [initial,selected,sticky,sent.map(body=>body.topic),filterAfterDrop,topics.filter(),topics.composer(),!!element('field').querySelector('.composer-topic')];
-  })()`);
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), [true,['one','one'],'one',['one','two',null],'one',null,null,true]);
-});
 
-test('composer topics stay with their root draft across reload and do not enter child or job views', async () => {
-  const app = await page();
-  const evaluate = app.repl();
-  evaluate(`state={...state,life:{type:'ready'},sessionId:'s',view:{id:'root',path:[],type:'root'},topics:[{name:'one'},{name:'two'}]};topics.debug.setComposerTopic('two');editor.setText('draft');topics.debug.updateTopicFilter('one');topics.debug.setComposerTopic('one');editor.setText('preparing draft');`);
-  app.windowListeners.get('pagehide')?.();
-  evaluate("element('field').replaceChildren()");
-  const restored = app.repl();
-  const result = restored(`(()=>{
-    state={...state,life:{type:'ready'},sessionId:'s',view:{id:'root',path:[],type:'root'}};refreshComposer();
-    const root=[topics.filter(),topics.composer(),drafts.get('root')];
-    const rows=[];
-    for(const type of ['agent','job']){state={...state,view:{id:'child',path:[],type}};refreshComposer();rows.push([!!element('field').querySelector('.composer-topic'),topics.composer()]);}
-    state={...state,sessionId:'other',view:{id:'root',path:[],type:'root'}};refreshComposer();
-    return [root,rows,topics.composer(),!!element('field').querySelector('.topic-new')];
-  })()`);
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), [['one','two','draft'],[[false,null],[false,null]],null,true]);
-});
 
-test('clearing a widget filter drops its matching composer topic but keeps an independent choice', async () => {
-  const app = await page();
-  const result = app.run(`(()=>{
-    state={...state,life:{type:'ready'},sessionId:'s',view:{id:'root',path:[],type:'root'},topics:[{name:'one'},{name:'two'}]};
-    const results=[];
-    for(const control of ['capsule','all','active']) for(const choice of ['same','other','following']) {
-      topics.debug.setTopic('one');
-      if(choice==='other') topics.debug.topicChip('two').onclick();
-      if(choice==='following') delete topics.debug.scopeData(topics.scope()).composer;
-      if(control==='capsule') element('topics').querySelector('.topic-clear').onclick();
-      else if(control==='all') element('topics').querySelector('.topic-all').onclick();
-      else element('topics').querySelector('.current').onclick({detail:0});
-      results.push([topics.filter(),topics.composer()]);
-    }
-    return results;
-  })()`);
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), Array.from({length:3}, () => [[null,null],[null,'two'],[null,null]]).flat());
-});
 
-test('a restored filter supplies only an unset composer topic and preserves an explicit drop', async () => {
-  const app = await page(), evaluate = app.repl();
-  assert.deepEqual(JSON.parse(JSON.stringify(evaluate(`(()=>{state={...state,life:{type:'ready'},sessionId:'s',view:{id:'root',path:[],type:'root'}};topics.debug.scopeData(topics.scope()).filter='one';const derived=topics.composer();topics.debug.setComposerTopic('two');const chosen=topics.composer();topics.debug.setComposerTopic(undefined);return [derived,chosen,topics.composer()]})()`))), ['one','two',null]);
-  app.windowListeners.get('pagehide')?.();
-  const restored = app.repl();
-  assert.equal(restored(`state={...state,life:{type:'ready'},sessionId:'s',view:{id:'root',path:[],type:'root'}};topics.composer()`), undefined);
-  assert.equal(restored('topics.filter()'), 'one');
-});
 
-test('a delayed topic click cannot select a filter after a scope switch or a newer filter action', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const app = await page(), evaluate = app.repl();
-  evaluate(`state={...state,life:{type:'ready'},sessionId:'s',view:{id:'root',path:[],type:'root'},topics:[{name:'one'},{name:'two'}]};topics.debug.clickTopic({detail:1},node('div'),'one');state={...state,sessionId:'other'};`);
-  t.mock.timers.tick(250);
-  assert.equal(evaluate('topics.filter()'), undefined);
-  evaluate(`topics.debug.clickTopic({detail:1},node('div'),'one');topics.debug.setTopic('two');`);
-  t.mock.timers.tick(250);
-  assert.equal(evaluate('topics.filter()'), 'two');
-});
 
-test('a pending topic move updates only its original scope and does not replace a newer filter', async () => {
-  const app = await page(), evaluate = app.repl();
-  evaluate(`state={...state,life:{type:'ready'},sessionId:'s',view:{id:'root',path:[],type:'root'},topics:[{name:'A'},{name:'B'},{name:'C'}]};topics.debug.setTopic('A');fetchJSON=()=>new Promise(resolve=>window.finishMove=resolve);window.moving=topics.debug.moveTopic('A','B',topics.scope(),state.sessionId);state={...state,sessionId:'other'};topics.debug.setTopic('C');window.finishMove({});`);
-  await evaluate('window.moving');
-  assert.deepEqual(JSON.parse(JSON.stringify(evaluate(`[topics.filter(),topics.composer(),topics.debug.scopes.get('root:s')?.filter,topics.debug.scopes.get('root:s')?.composer]`))), ['C','C','B',{type:'topic',name:'B'}]);
-  evaluate(`topics.debug.setTopic('A');window.moving=topics.debug.moveTopic('A','B',topics.scope(),state.sessionId);topics.debug.setTopic('C');window.finishMove({});`);
-  await evaluate('window.moving');
-  assert.deepEqual(JSON.parse(JSON.stringify(evaluate('[topics.filter(),topics.composer()]'))), ['C','C']);
-});
 
-test('a topic move follows its target when state arrives before the response', async () => {
-  const app = await page(), evaluate = app.repl();
-  evaluate(`state={...state,life:{type:'ready'},sessionId:'s',view:{id:'root',path:[],type:'root'},topics:[{name:'A'},{name:'B'}]};topics.debug.setTopic('A');fetchJSON=()=>new Promise(resolve=>window.finishMove=resolve);window.moving=topics.debug.moveTopic('A','B',topics.scope(),state.sessionId);apply({...state,type:'state',topics:[{name:'B'}]});window.finishMove({});`);
-  await evaluate('window.moving');
-  assert.equal(evaluate('topics.filter()'), 'B');
-});
 
-test('moving a topic updates its composer chip without replacing an independent composer topic', async () => {
-  const app = await page();
-  const result = await app.run(`(async()=>{
-    state={...state,life:{type:'ready'},sessionId:'s',view:{id:'root',path:[],type:'root'},topics:[{name:'A'},{name:'B'},{name:'C'}]};
-    fetchJSON=async()=>({});
-    topics.debug.topicChip('A').onclick();await topics.debug.moveTopic('A','B',topics.scope(),state.sessionId);
-    const renamed=[topics.filter(),topics.composer(),element('field').querySelector('.topic-name').title];
-    topics.debug.setTopic('A');topics.debug.topicChip('C').onclick();await topics.debug.moveTopic('A','B',topics.scope(),state.sessionId);
-    return [renamed,[topics.filter(),topics.composer(),element('field').querySelector('.topic-name').title]];
-  })()`);
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), [[null,'B','B'],['B','C','C']]);
-});
 
-test('composer naming commits with Enter or Tab, keeps its input on refresh and cancels without filtering', async () => {
-  const app = await page();
-  const result = app.run(`(()=>{
-    state={...state,life:{type:'ready'},sessionId:'s',view:{id:'root',path:[],type:'root'},topics:[{name:'existing'}]};refreshComposer();
-    const key=value=>({key:value,preventDefault(){},stopPropagation(){}}),open=()=>{element('field').querySelector('.topic-new').onclick();return element('field').querySelector('.topic-input')};
-    let input=open();const initial=[input.placeholder,input.style.width,topics.debug.interaction.naming.chip.style['--topic-color']];input.value='existing';input.oninput();const existing=topics.debug.interaction.naming.chip.style['--topic-color'];refreshComposer();const retained=element('field').querySelector('.topic-input')===input&&document.activeElement===input;
-    input.onkeydown(key('Tab'));const committed=[topics.composer(),topics.filter(),editor.hasFocus()];
-    element('field').querySelector('.topic-clear').onclick();input=open();input.value='New topic';input.onkeydown(key('Enter'));const named=[topics.composer(),editor.hasFocus()];
-    element('field').querySelector('.topic-clear').onclick();input=open();input.value='Cancelled';input.onkeydown(key('Escape'));const escaped=[topics.composer(),!!element('field').querySelector('.topic-new')];
-    input=open();element('field').querySelector('.topic-clear').onclick();
-    return [initial,existing,retained,committed,named,escaped,topics.composer(),!!element('field').querySelector('.topic-new')];
-  })()`);
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), [['topic name','10ch','var(--topic-1)'],'var(--topic-0)',true,['existing',null,true],['New topic',true],[null,true],null,true]);
-});
 
-test('a late topic label cancels reply naming and removes its naming control', async () => {
-  const app = await page();
-  const result = app.run(`(()=>{
-    state={...state,life:{type:'ready'},sessionId:'s',view:{id:'root',path:[],type:'root'},topics:[{name:'one'}]};
-    put({seq:0,at:1,revision:0,kind:'assistant',final:true,blocks:[{type:'text',text:'Reply'}]});
-    views.get(0).view.querySelector('.topic-new').onclick();
-    put({kind:'topics',target:0,topics:['one'],seq:1,revision:0,at:2,final:true});renderDirty();
-    return [topics.debug.interaction.naming,!!views.get(0).view.querySelector('.topic-new'),!!views.get(0).view.querySelector('.topic-input'),views.get(0).view.querySelector('.topic-name')?.title];
-  })()`);
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), [null,false,false,'one']);
-});
 
-test('messages with a topic omit the naming control, including mixed reply sections', async () => {
-  const app = await page();
-  const result = app.run(`(()=>{
-    state={...state,life:{type:'ready'},sessionId:'s',view:{id:'root',path:[],type:'root'},topics:[{name:'one'}]};
-    put({seq:0,at:1,revision:0,kind:'user',final:true,text:'With a topic',topic:'one',images:[],attachments:[]});
-    put({seq:1,at:1,revision:0,kind:'user',final:true,text:'Without a topic',images:[],attachments:[]});
-    put({seq:2,at:1,revision:0,kind:'assistant',final:true,blocks:[{type:'text',text:'First'},{type:'text',text:'Second',topic:'one'}]});
-    return [0,1,2].map(seq=>!!views.get(seq).view.querySelector('.topic-new'));
-  })()`);
-  assert.deepEqual(Array.from(result), [false,true,false]);
-});
 
-test('message naming keeps focus and text through updates and ignores composing Enter and Escape', async () => {
-  const app = await page();
-  const result = app.run(`(()=>{
-    state={...state,life:{type:'ready'},sessionId:'s',view:{id:'root',path:[],type:'root'},topics:[{name:'old'}]};
-    const requests=[];fetchJSON=async(path,body)=>{requests.push(body);return {}};
-    const results=[];
-    for(const kind of ['user','assistant']){
-      const seq=kind==='user'?0:1,item=kind==='user'?{seq,at:1,revision:0,kind,final:true,text:'Question',images:[],attachments:[]}:{seq,at:1,revision:0,kind,final:false,blocks:[{type:'text',text:'Reply'}]};
-      put(item);views.get(seq).view.querySelector('.topic-new').onclick();const input=views.get(seq).view.querySelector('.topic-input');input.value='New topic';
-      const key=(key,isComposing)=>({key,isComposing,preventDefault(){},stopPropagation(){}});
-      input.onkeydown(key('Enter',true));input.onkeydown(key('Escape',true));
-      put({...item,revision:1,...(kind==='user'?{text:'Updated'}:{blocks:[{type:'text',text:'Reply grows'}]})});renderDirty();
-      results.push([document.activeElement===input,input.value,views.get(seq).view.querySelector('.topic-input')===input,requests.length]);input.onkeydown(key('Enter',false));
-    }
-    refreshComposer();element('field').querySelector('.topic-new').onclick();const input=element('field').querySelector('.topic-input');input.value='Composer';input.onkeydown({key:'Enter',isComposing:true,stopPropagation(){}});const composing=topics.composer();input.onkeydown({key:'Enter',isComposing:false,stopPropagation(){},preventDefault(){}});
-    return [results,requests,composing,topics.composer()];
-  })()`);
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), [[[true,'New topic',true,0],[true,'New topic',true,1]],[{sessionId:'s',seq:0,topic:'New topic'},{sessionId:'s',seq:1,topic:'New topic'}],null,'Composer']);
-});
 
-test('assigned user topic chips edit on double click without changing the reply topic', async t => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  const app = await page(), evaluate = app.repl();
-  evaluate(`state={...state,life:{type:'ready'},sessionId:'s',view:{id:'root',path:[],type:'root'},topics:[{name:'one'},{name:'reply'}]};put({seq:0,at:1,revision:0,kind:'user',final:true,text:'Question',topic:'one',images:[],attachments:[]});window.requests=[];fetchJSON=async(path,body)=>{window.requests.push([path,body]);return {}};window.key=value=>({key:value,preventDefault(){},stopPropagation(){}});window.openAssigned=()=>{let chip=views.get(0).view.querySelector('.topic-chip');chip.onclick({detail:1});window.afterFirst=topics.composer();put({...items.get(0),revision:items.get(0).revision+1});renderDirty();chip=views.get(0).view.querySelector('.topic-chip');chip.onclick({detail:2});chip.ondblclick({preventDefault(){},stopPropagation(){}});return views.get(0).view.querySelector('.topic-input')};topics.debug.setComposerTopic('reply');`);
-  assert.deepEqual(JSON.parse(JSON.stringify(evaluate(`(()=>{const input=window.openAssigned();return [input.value,input.selectionStart,input.selectionEnd,topics.composer(),window.afterFirst]})()`))), ['one',0,3,'reply','reply']);
-  t.mock.timers.tick(250);
-  assert.equal(evaluate('topics.composer()'), 'reply');
-  evaluate(`views.get(0).view.querySelector('.topic-input').onkeydown(window.key('Escape'))`);
-  assert.equal(evaluate(`views.get(0).view.querySelector('.topic-chip').dataset.topic`), 'one');
-  evaluate(`window.openAssigned().onkeydown(window.key('Enter'))`);
-  assert.equal(evaluate('window.requests.length'), 0);
-  evaluate(`const input=window.openAssigned();input.value='new';input.onkeydown(window.key('Enter'));`);
-  assert.deepEqual(JSON.parse(JSON.stringify(evaluate('window.requests'))), [['/messages/topic',{sessionId:'s',seq:0,topic:'new'}]]);
-  evaluate(`put({...items.get(0),revision:1,topic:'new'});renderDirty()`);
-  assert.equal(evaluate(`views.get(0).view.querySelector('.topic-chip').dataset.topic`), 'new');
-  evaluate(`views.get(0).view.querySelector('.topic-chip').onclick({detail:1})`);
-  assert.equal(evaluate('topics.composer()'), 'reply');
-  evaluate(`put({...items.get(0),revision:items.get(0).revision+1});renderDirty()`);
-  t.mock.timers.tick(249);
-  assert.equal(evaluate('topics.composer()'), 'reply');
-  t.mock.timers.tick(1);
-  assert.equal(evaluate('topics.composer()'), 'new');
-  evaluate(`window.openAssigned();views.get(0).view.querySelector('.topic-clear').onclick()`);
-  assert.equal(evaluate(`views.get(0).view.querySelector('.topic-chip').dataset.topic`), 'new');
-  evaluate(`topics.debug.scopeData(topics.scope()).filter='new';refreshTopicItems();resetting=true;renderDirty()`);
-  assert.equal(evaluate(`!!views.get(0).view.querySelector('.topic-chip')`), false);
-});
 
-test('message naming sends its turn identity and cancels on Escape, outside click or session change', async () => {
-  const app = await page(), evaluate = app.repl();
-  evaluate(`state={...state,life:{type:'ready'},sessionId:'origin',view:{id:'root',path:[],type:'root'},topics:[{name:'old'}]};put({seq:0,at:1,revision:0,kind:'user',final:true,text:'Question',images:[],attachments:[]});window.requests=[];fetchJSON=async(path,body)=>{window.requests.push([path,body]);return {}};window.openName=()=>{views.get(0).view.querySelector('.topic-new').onclick();return views.get(0).view.querySelector('.topic-input')};window.key=value=>({key:value,preventDefault(){},stopPropagation(){}});`);
-  assert.equal(evaluate(`(()=>{const input=window.openName();input.value='New topic';input.onkeydown(window.key('Enter'));return !!views.get(0).view.querySelector('.topic-name')})()`), false);
-  assert.deepEqual(JSON.parse(JSON.stringify(evaluate('window.requests'))), [['/messages/topic',{sessionId:'origin',seq:0,topic:'New topic'}]]);
-  evaluate(`window.openName().onkeydown(window.key('Escape'));window.openName();views.get(0).view.querySelector('.topic-clear').onclick();window.openName()`);
-  app.listeners.get('pointerdown')?.({ target:app.context.document.body });
-  assert.equal(evaluate("!!views.get(0).view.querySelector('.topic-input')"), false);
-  evaluate(`window.openName();topics.render();element('topics').querySelector('.topic-panel').querySelector('.topic-entry').querySelector('.topic-archive').onpointerdown({stopPropagation(){}})`);
-  assert.equal(evaluate("!!views.get(0).view.querySelector('.topic-input')"), false);
-  evaluate(`window.openName();state={...state,sessionId:'replacement'};refreshComposer()`);
-  assert.deepEqual(JSON.parse(JSON.stringify(evaluate('[window.requests.length,topics.debug.interaction.naming,topics.composer(),topics.filter()]'))), [1,null,null,null]);
-});
 
-test('archive controls do not filter or drag and archived rows follow live rows without entering the capsule counts', async () => {
-  const app = await page();
-  const result = app.run(`(()=>{
-    state={...state,life:{type:'ready'},sessionId:'s',view:{id:'root',path:[],type:'root'},topics:[{name:'archived',archived:true,last:{summary:'Old',at:30}},{name:'live',last:{summary:'Live',at:20}},{name:'older',archived:true,last:{summary:'Older',at:10}}]};topics.render();
-    const text=root=>root.textContent+root.children.map(text).join(''),panel=element('topics').querySelector('.topic-panel'),rows=panel.querySelectorAll('.topic-entry'),order=rows.map(row=>row.dataset.topic),capsule=text(element('topics').querySelector('.topic-capsule'));
-    const requests=[];let stopped=0;fetchJSON=async(path,body)=>{requests.push([path,body]);return {}};
-    const action=rows[0].querySelector('.topic-archive');action.onpointerdown({stopPropagation(){stopped++}});action.onclick({stopPropagation(){stopped++}});
-    rows[1].querySelector('.topic-archive').onclick({stopPropagation(){stopped++}});
-    const actions=[rows[0].tagName,action.tagName,action.textContent,rows[1].querySelector('.topic-archive').textContent,stopped,topics.filter(),topics.debug.topicDragged,!!topics.debug.interaction.rename];
-    topics.debug.setTopic('archived');const selected=element('topics').querySelector('.topic-capsule').querySelector('.topic-name').classList.contains('archived');
-    topics.debug.setTopic(undefined);state={...state,topics:state.topics.map(topic=>({...topic,archived:true}))};topics.render();const empty=text(element('topics').querySelector('.topic-capsule'));
-    return [order,capsule,requests,actions,selected,empty];
-  })()`);
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), [['live','archived','older'],'#live…',[['/topics/archive',{sessionId:'s',name:'live',archived:true}],['/topics/archive',{sessionId:'s',name:'archived',archived:false}]],['DIV','BUTTON','×','↺',3,null,false,false],true,'…']);
-});
 
-test('block archived topics fold, pin the filter and remember the open scope', async () => {
-  const app=await page();
-  const result=app.run(`(()=>{
-    topics.measure.getBoundingClientRect=()=>({width:8});element('transcript').getBoundingClientRect=()=>({width:720});document.documentElement.clientWidth=1100;
-    state={...state,sessionId:'s',view:{id:'root',path:[],type:'root'},topics:Array.from({length:5},(_,i)=>({name:'old-'+i,archived:true,last:{summary:'Old',at:10-i}}))};topics.render();
-    const absent=!element('topics').querySelector('.topic-fold');
-    state={...state,topics:[{name:'live'},...state.topics,{name:'old-5',archived:true,last:{summary:'Old',at:5}},{name:'old-6',archived:true,last:{summary:'Old',at:4}}]};
-    topics.debug.deps.unread=()=>new Map([['old-5',120],['old-6',3]]);topics.render();
-    const rows=()=>element('topics').querySelector('.topic-panel').querySelectorAll('.topic-entry').filter(row=>row.dataset.topic).map(row=>row.dataset.topic),fold=()=>element('topics').querySelector('.topic-fold');
-    const initial=[rows(),fold().textContent,fold().querySelector('.topic-unread').textContent];
-    topics.debug.setTopic('old-5');topics.render();const pinned=[rows(),fold().querySelector('.topic-unread').textContent,element('topics').querySelector('.topic-panel').children.map(row=>row.className)];
-    topics.debug.setTopic(undefined);topics.render();const cleared=rows();fold().onclick();const opened=[rows(),fold().textContent,!!fold().querySelector('.topic-unread')];
-    const memory=JSON.parse(JSON.stringify(topics.memory())),valid=topicsMemory(memory);fold().onclick();
-    state={...state,topics:state.topics.map(topic=>topic.name==='old-6'?{...topic,archived:false}:topic)};topics.render();const restored=rows();
-    return [absent,initial,pinned[0],pinned[1],pinned[2].slice(-3),cleared,opened,valid,memory.expandedArchives,restored];
-  })()`);
-  const five=['live','old-0','old-1','old-2','old-3','old-4'];
-  assert.deepEqual(JSON.parse(JSON.stringify(result)),[true,[five,'Show older topics','99+'],[...five,'old-5'],'3',['topic-entry archived current','topic-entry topic-fold','topic-entry topic-all'],five,[[...five,'old-5','old-6'],'Hide older topics',false],true,['root:s'],['live','old-6',...five.slice(1)]]);
-});
 
-test('fold unread refreshes during rename without replacing the input', async () => {
-  const app=await page();
-  const result=app.run(`(()=>{
-    topics.measure.getBoundingClientRect=()=>({width:8});element('transcript').getBoundingClientRect=()=>({width:720});document.documentElement.clientWidth=1100;
-    state={...state,sessionId:'s',view:{id:'root',path:[],type:'root'},topics:Array.from({length:7},(_,i)=>({name:'old-'+i,archived:true,last:{summary:'Old',at:10-i}}))};
-    let count=1;topics.debug.deps.unread=()=>new Map([['old-6',count]]);topics.render();
-    const panel=element('topics').querySelector('.topic-panel');topics.debug.renameTopic(panel.children.find(row=>row.dataset.topic==='old-0'),'old-0');
-    const input=element('topics').querySelector('.topic-rename');input.value='Draft';count=8;topics.render();
-    const updated=element('topics').querySelector('.topic-fold').querySelector('.topic-unread').textContent;
-    count=0;topics.render();return [updated,!!element('topics').querySelector('.topic-fold').querySelector('.topic-unread'),element('topics').querySelector('.topic-rename')===input,input.value];
-  })()`);
-  assert.deepEqual(Array.from(result),['8',false,true,'Draft']);
-});
 
-test('expanded archives survive page memory reload and stay in their pane scope', async () => {
-  const app=await page(),evaluate=app.repl();
-  const setup=`topics.measure.getBoundingClientRect=()=>({width:8});element('transcript').getBoundingClientRect=()=>({width:720});document.documentElement.clientWidth=1100;state={...state,sessionId:'s',view:{id:'root',path:[],type:'root'},topics:Array.from({length:7},(_,i)=>({name:'old-'+i,archived:true}))};topics.render();`;
-  evaluate(setup+`element('topics').querySelector('.topic-fold').onclick()`);
-  app.windowListeners.get('pagehide')?.();
-  const restored=app.repl();
-  assert.equal(restored(setup+`element('topics').querySelector('.topic-fold').textContent`),'Hide older topics');
-  assert.equal(restored(`state={...state,sessionId:'other'};topics.render();element('topics').querySelector('.topic-fold').textContent`),'Show older topics');
-});
 
-test('block topic updates preserve the scrolled panel position', async () => {
-  const app=await page();
-  const result=app.run(`(()=>{topics.measure.getBoundingClientRect=()=>({width:8});element('transcript').getBoundingClientRect=()=>({width:720});document.documentElement.clientWidth=1100;state={...state,sessionId:'s',view:{id:'root',path:[],type:'root'},topics:Array.from({length:32},(_,index)=>({name:'topic-'+index,last:{summary:'Before',at:index}}))};topics.render();element('topics').querySelector('.topic-panel').scrollTop=140;apply({...state,type:'state',topics:state.topics.map(topic=>({...topic,last:{...topic.last,summary:'After'}}))});return element('topics').querySelector('.topic-panel').scrollTop})()`);
-  assert.equal(result,140);
-});
 
 test('divider decoration movement and removal leave rhythm unchanged across rows and reply sections', async () => {
   const app=await page();
@@ -1529,233 +837,26 @@ test('divider decoration movement and removal leave rhythm unchanged across rows
   assert.deepEqual(JSON.parse(JSON.stringify(result)),[['compact','compact'],['compact','compact'],['compact','compact'],['compact','compact']]);
 });
 
-test('streamed prose in a run follower updates only its preceding rhythm neighbour', async () => {
+test('streamed prose in a run follower does not rewrite a later run', async () => {
   const app=await page();
-  const result=app.run(`(()=>{element('items').hidden=false;state={...state,life:{type:'ready'},sessionId:'s',view:{id:'root',path:[],type:'root'},topics:[{name:'one'},{name:'two'}]};topics.debug.setTopic('one');const tool={type:'tool',topic:'one',id:'tool',name:'bash',args:{text:'{}'},state:{type:'done',error:false,result:{text:'',cut:0,images:[]}}};const reply=(seq,blocks,revision=0)=>({seq,revision,at:1,kind:'assistant',final:true,blocks,stop:'stop',error:''});put({seq:0,revision:0,at:1,kind:'agent',final:true,topic:'one',direction:'in',from:{name:'helper'},inbound:{form:'report',relation:'child'},text:{text:'ready',cut:0}});put(reply(1,[tool]));put(reply(2,[{type:'text',topic:'two',text:'hidden boundary'}]));put(reply(3,[tool]));const previous=views.get(0).view.querySelector('.run'),next=views.get(3).view.querySelector('.run'),before=previous.dataset.rhythm;Object.defineProperty(next.dataset,'rhythm',{get:()=> 'ending',set:()=>{throw Error('Untouched row was rewritten')}});put(reply(1,[tool,{type:'text',topic:'one',text:'Streamed prose'}],1));return [before,previous.dataset.rhythm]})()`);
-  assert.deepEqual(Array.from(result),['compact','block']);
+  const result=app.run(`(()=>{element('items').hidden=false;state={...state,life:{type:'ready'},sessionId:'s',view:{id:'root',path:[],type:'root'},};const tool={type:'tool',id:'tool',name:'bash',args:{text:'{}'},state:{type:'done',error:false,result:{text:'',cut:0,images:[]}}};const reply=(seq,blocks,revision=0)=>({seq,revision,at:1,kind:'assistant',final:true,blocks,stop:'stop',error:''});put({seq:0,revision:0,at:1,kind:'agent',final:true,direction:'in',from:{name:'helper'},inbound:{form:'report',relation:'child'},text:{text:'ready',cut:0}});put(reply(1,[tool]));put(reply(2,[{type:'text',text:'hidden boundary'}]));put(reply(3,[tool]));const previous=views.get(0).view.querySelector('.run'),next=views.get(3).view.querySelector('.run'),before=previous.dataset.rhythm;Object.defineProperty(next.dataset,'rhythm',{get:()=> 'ending',set:()=>{throw Error('Untouched row was rewritten')}});put(reply(1,[tool,{type:'text',text:'Streamed prose'}],1));return [before,previous.dataset.rhythm]})()`);
+  assert.deepEqual(Array.from(result),['block','block']);
 });
 
-test('topic modes switch at thirty measured cells and resize across the threshold', async () => {
-  const app = await page();
-  assert.deepEqual(Array.from(app.run(`[topics.debug.topicMode(720+28+29.9*8,720,8),topics.debug.topicMode(720+28+30*8,720,8)]`)),['line','block']);
-  const result=app.run(`(()=>{topics.measure.getBoundingClientRect=()=>({width:8});element('transcript').getBoundingClientRect=()=>({width:720});state={...state,sessionId:'s',view:{id:'root',path:[],type:'root'},topics:[{name:'one'}]};const modes=[];for(const width of [987.2,988,987.2]){document.documentElement.clientWidth=width;topics.render();resized([{target:element('scroll'),borderBoxSize:[{blockSize:560}]}]);modes.push(element('topics').dataset.mode)}return modes})()`);
-  assert.deepEqual(Array.from(result),['line','block','line']);
-});
 
-test('the permanent topic block does not consume Escape', async () => {
-  const app=await page();
-  const result=app.run(`(()=>{topics.measure.getBoundingClientRect=()=>({width:8});element('transcript').getBoundingClientRect=()=>({width:720});document.documentElement.clientWidth=1100;state={...state,working:true,sessionId:'s',view:{id:'root',path:[],type:'root'},topics:[{name:'one'}]};let stopped=0;stop=async()=>{stopped++};topics.render();return {get stopped(){return stopped},get hidden(){return element('topics').querySelector('.topic-panel').hidden}}})()`);
-  app.listeners.get('keydown')?.({key:'Escape',target:app.context.document.body,preventDefault(){}});
-  assert.equal(result.stopped,1);
-  assert.equal(result.hidden,false);
-});
 
-test('line topic names apply their filter directly', async () => {
-  const app=await page();
-  const result=app.run(`state={...state,sessionId:'s',view:{id:'root',path:[],type:'root'},topics:[{name:'one'}]};topics.render();element('topics').querySelector('.topic-capsule').querySelector('.topic-name').onclick?.();topics.filter()`);
-  assert.equal(result,'one');
-});
 
-test('topic block rows toggle filters and line names filter without opening the panel', async () => {
-  const app=await page();
-  const result=app.run(`(()=>{topics.measure.getBoundingClientRect=()=>({width:8});element('transcript').getBoundingClientRect=()=>({width:720});document.documentElement.clientWidth=1100;state={...state,sessionId:'s',view:{id:'root',path:[],type:'root'},topics:[{name:'one',last:{summary:'Last message',at:1}}]};topics.render();const block=[element('topics').dataset.mode,!element('topics').querySelector('.topic-capsule'),element('topics').querySelector('.topic-panel').hidden];element('topics').querySelector('.topic-entry').onclick({detail:0});block.push(topics.filter(),element('topics').querySelector('.topic-entry').classList.contains('current'));element('topics').querySelector('.topic-entry').onclick({detail:0});block.push(topics.filter());topics.debug.setTopic('one');element('topics').querySelector('.topic-all').onclick();block.push(topics.filter());document.documentElement.clientWidth=600;topics.render();const capsule=element('topics').querySelector('.topic-capsule');capsule.querySelector('.topic-name').onclick();const line=[topics.filter(),element('topics').querySelector('.topic-panel').hidden];topics.debug.setTopic(undefined);element('topics').querySelector('.topic-overflow').onclick();line.push(element('topics').querySelector('.topic-panel').hidden);return [block,line]})()`);
-  assert.deepEqual(JSON.parse(JSON.stringify(result)),[['block',true,false,'one',true,null,null],['one',true,false]]);
-});
 
-test('the capsule shows every name when all measured names fit', async () => {
-  const app = await page();
-  const result = app.run(`
-    state={...state,sessionId:'s',view:{id:'root',path:[],type:'root'},topics:['one','two','three'].map((name,index)=>({name,last:{summary:name,at:3-index}}))};
-    topics.render();
-    element('topics').querySelector('.topic-open').children.filter(node=>node.classList.contains('topic-name')).map(node=>node.dataset.topic);
-  `);
-  assert.deepEqual(Array.from(result),['one','two','three']);
-});
 
-test('measured capsule overflow and resize keep whole names and skip unchanged streaming state', async () => {
-  const app = await page();
-  const result = app.run(`(()=>{
-    state={...state,sessionId:'s',view:{id:'root',path:[],type:'root'},topics:['one','two','three'].map((name,index)=>({name,last:{summary:name,at:3-index}}))};topics.render();
-    const capsule=element('topics').querySelector('.topic-capsule'),button=capsule.querySelector('.topic-open');
-    capsule.getBoundingClientRect=()=>({width:100});button.getBoundingClientRect=()=>({width:80});
-    const nameWidths={one:80,two:90,three:100};
-    const widthOf=child=>{if(child.classList.contains('topic-name'))return nameWidths[child.dataset.topic];if(child.classList.contains('topic-separator'))return 10;if(child.classList.contains('topic-more'))return 25;if(child.classList.contains('topic-overflow'))return 10;throw Error('Unexpected capsule child')};
-    const rect=Node.prototype.getBoundingClientRect,style=getComputedStyle;
-    Node.prototype.getBoundingClientRect=function(){if(this.parent!==button)return rect.call(this);const before=button.children.slice(0,button.children.indexOf(this));return {width:widthOf(this),right:before.reduce((sum,child)=>sum+widthOf(child)+5,0)+widthOf(this)}};
-    getComputedStyle=node=>({...style(node),columnGap:'5px'});
-    let reads=0;
-    Object.defineProperty(button,'scrollWidth',{get(){reads++;return Math.round(button.children.reduce((sum,child)=>sum+widthOf(child),5*(button.children.length-1)))}});
-    const snapshot=()=>[button.children.filter(child=>child.classList.contains('topic-name')).map(child=>child.dataset.topic),button.querySelector('.topic-more')?.textContent??''];
-    topics.debug.fitTopics(500);const all=snapshot();
-    document.documentElement.clientWidth=300;resized([{target:element('scroll'),borderBoxSize:[{blockSize:560}]}]);const overflow=snapshot();
-    document.documentElement.clientWidth=200;resized([{target:element('scroll'),borderBoxSize:[{blockSize:560}]}]);const smaller=snapshot();
-    document.documentElement.clientWidth=400;resized([{target:element('scroll'),borderBoxSize:[{blockSize:560}]}]);const larger=snapshot();
-    const before=reads;apply({...state,type:'state',topics:state.topics.map(topic=>({...topic,last:{...topic.last,summary:'Streaming'}}))});const unchanged=reads===before;
-    document.documentElement.clientWidth=120;resized([{target:element('scroll'),borderBoxSize:[{blockSize:560}]}]);
-    const smallest=snapshot(),single=button.classList.contains('single');
-    Object.assign(nameWidths,{one:80.2,two:90.2,three:100.2});topics.debug.fitTopics(286);const fractionalFit=snapshot();
-    Object.assign(nameWidths,{one:80.1,two:90.2,three:100.1});topics.debug.fitTopics(285.95);const fractionalOverflow=snapshot();
-    return [all,overflow,smaller,larger,unchanged,smallest,single,fractionalFit,fractionalOverflow];
-  })()`);
-  assert.deepEqual(JSON.parse(JSON.stringify(result)),[[['one','two','three'],''],[['one','two'],'+1'],[['one'],'+2'],[['one','two','three'],''],true,[['one'],'+2'],true,[['one','two'],'+1'],[['one'],'+2']]);
-  assert.equal(app.observers.length,1);
-});
 
-test('topic ages use now, minutes, hours and days', async () => {
-  const app = await page();
-  assert.deepEqual(Array.from(app.run(`[topics.debug.topicAge(0,59000),topics.debug.topicAge(0,60000),topics.debug.topicAge(0,3600000),topics.debug.topicAge(0,86400000)]`)), ['now','1m','1h','1d']);
-});
 
-test('topic capsules sort activity, keep palette identity and show the filter controls', async () => {
-  const app = await page();
-  const result = app.run(`
-    const text=node=>node.textContent+node.children.map(text).join('');
-    state={...state,name:'pi',life:{type:'ready'},view:{id:'root',path:[],type:'root'},sessionId:'s',topics:[{name:'one',last:{summary:'**First**',at:1}},{name:'two',last:{summary:'Second',at:2}}]};
-    topics.render();const two=text(element('topics').querySelector('.topic-capsule'));
-    state={...state,topics:[state.topics[0]]};topics.render();const one=text(element('topics').querySelector('.topic-capsule'));
-    state={...state,topics:['one','two','three','four','five','six','seven'].map((name,index)=>({name,last:{summary:name,at:index+1}}))};
-    topics.render();const many=text(element('topics').querySelector('.topic-capsule'));
-    const colours=[topics.debug.topicColour('one'),topics.debug.topicColour('two'),topics.debug.topicColour('seven')];
-    state={...state,topics:[...state.topics,{name:'pending-old'},{name:'pending-new'}]};topics.render();const pendingNames=element('topics').querySelector('.topic-open').children.filter(node=>node.classList.contains('topic-name')).slice(0,2).map(node=>node.dataset.topic);
-    topics.debug.setTopic('two');topics.render();refreshComposer();
-    const filtered=text(element('topics').querySelector('.topic-capsule')),foot=!!element('field').querySelector('.topic-cell'),placeholder=element('prompt').children[0].placeholder;
-    topics.debug.toggleTopics();const panel=!element('topics').querySelector('.topic-panel').hidden;
-    [one,two,many,colours,filtered,foot,placeholder,panel,pendingNames];
-  `);
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), ['#one…','#two·#one…','#seven·#six·#five·#four·#three·#two·#one…',['var(--topic-0)','var(--topic-1)','var(--topic-0)'],'#two×',false,'Message koa…',true,['pending-new','pending-old']]);
-});
 
-test('unfiltered roots keep the original foot and wrap replies without a topic', async () => {
-  const app = await page();
-  const html = await readFile(new URL('page/page.html', import.meta.url), 'utf8');
-  const first = html.match(/<div class="foot"><span id="([^"]+)"/)?.[1];
-  assert.ok(first);
-  const result = app.run(`(()=>{
-    const foot=node('div'),model=element('model-cell'),initial=element(${JSON.stringify(first)});model.id='model-cell';initial.id=${JSON.stringify(first)};foot.append(initial);if(initial!==model)foot.append(model);
-    const cases=[];
-    for(const names of [[],[{name:'work'}]]){
-      state={...state,life:{type:'ready'},view:{id:'root',path:[],type:'root'},sessionId:'old-dom',topics:names};topics.render();
-      const item={kind:'assistant',seq:0,revision:1,at:1,final:true,blocks:[{type:'text',text:'plain reply'}],stop:'stop',error:''};accept(item);renderItem(visible(0));
-      const reply=views.get(0).view;cases.push([foot.children[0].id,foot.children.some(child=>child.className.includes('topic-')),reply.children.map(child=>child.className),reply.querySelectorAll('.topic-section,.topic-mark,.topic-name').length]);
-    }
-    return cases;
-  })()`);
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), [['model-cell',false,['reply-section'],0],['model-cell',false,['reply-section'],0]]);
-});
 
-test('a filtered composer keeps the working and compaction verbs', async () => {
-  const app = await page();
-  const result = app.run(`(()=>{
-    state={...state,name:'ko',life:{type:'ready'},view:{id:'root',path:[],type:'root'},sessionId:'verb',topics:[{name:'work'}]};topics.debug.setTopic('work');
-    const hints=[];
-    for(const [working,compaction] of [[true,'idle'],[true,'running'],[false,'idle']]){state={...state,working,compaction};refreshComposer();hints.push(element('prompt').children[0].placeholder)}
-    return hints;
-  })()`);
-  assert.deepEqual(Array.from(result), ['Steer koa…','Message koa…','Message koa…']);
-});
 
-test('reply sections never draw a topic edge', async () => {
-  const app = await page();
-  const result = app.run(`(()=>{
-    state={...state,life:{type:'ready'},view:{id:'root',path:[],type:'root'},sessionId:'edges',topics:[{name:'work'}]};
-    for(let seq=0;seq<3;seq++)accept({kind:'assistant',seq,revision:1,at:1,final:true,blocks:[{type:'text',text:'part',topic:'work'}],stop:'stop',error:''});
-    accept({kind:'user',seq:3,revision:1,at:1,final:true,text:'break',images:[],attachments:[]});
-    accept({kind:'assistant',seq:4,revision:1,at:1,final:true,blocks:[{type:'text',text:'after',topic:'work'}],stop:'stop',error:''});
-    renderDirty();
-    const sections=[0,1,2,4].map(seq=>views.get(seq).view.children[0]);
-    sections.forEach((section,index)=>section.getBoundingClientRect=()=>({top:[10,40,75,120][index],bottom:[30,60,100,150][index],height:30,width:100,left:0,right:100}));
-    renderDirty();
-    return sections.map(section=>[section.classList.contains('topic-edge'),section.style.getPropertyValue('--topic-edge-height')||null]);
-  })()`);
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), [[false,null],[false,null],[false,null],[false,null]]);
-});
 
-test('only pending implicit users show under a filter and chips stay on reply sections', async () => {
-  const app = await page();
-  const result = app.run(`
-    state={...state,working:true,view:{id:'root',path:[],type:'root'},sessionId:'s',topics:[{name:'one'},{name:'two'}]};
-    const user=seq=>({kind:'user',seq,revision:1,at:1,final:true,text:'request',images:[],attachments:[]});
-    const reply=(seq,blocks)=>({kind:'assistant',seq,revision:1,at:2,final:true,blocks,stop:'stop',error:''});
-    accept(user(0));topics.debug.setTopic('one');const waits=!!visible(0);
-    if(visible(0))renderItem(visible(0));const waiting=views.get(0)?.view.querySelector('.topic-waiting')?.textContent;
-    accept({kind:'topics',seq:1,revision:1,at:2,final:true,target:0,topics:['two']});const removed=!visible(0);
-    accept(user(2));accept({kind:'topics',seq:3,revision:1,at:2,final:true,target:2,topics:['one']});const stayed=!!visible(2);
-    accept(user(4));const waitingAgain=!!visible(4);apply({...state,type:'state',working:false});const settled=!visible(4);
-    topics.debug.setTopic(undefined);
-    accept(reply(5,[{type:'text',topic:'one',text:'First'}]));
-    accept(user(6));accept(reply(7,[{type:'text',topic:'one',text:'Same'},{type:'text',text:'Without a topic'},{type:'text',topic:'two',text:'Other'}]));
-    renderItem(visible(5));renderItem(visible(6));renderItem(visible(7));
-    const marks=seq=>views.get(seq).view.querySelectorAll('.reply-section>.msg>.message-header>.topic-chip').map(mark=>mark.dataset.topic).filter(Boolean);
-    accept({kind:'agent',seq:8,revision:1,at:2,final:true,topic:'two',direction:'in',from:{name:'worker'},inbound:{form:'report',relation:'child'},text:{text:'done',cut:0}});renderItem(visible(8));renderItem(visible(7));
-    accept({kind:'job',seq:9,revision:1,at:2,final:true,topic:'one',job:{id:'j',name:'verify',service:false,command:'true',log:'/tmp/job',place:{type:'mac'},startedAt:1},event:{type:'ended',end:{type:'exit',code:0},tail:{text:'',cut:0}}});renderItem(visible(9));reconcileRuns();
-    [waits,waiting,removed,stayed,waitingAgain,settled,marks(5),marks(6),marks(7),marks(8),marks(9)];
-  `);
-  assert.deepEqual(JSON.parse(JSON.stringify(result)),[true,null,true,true,true,true,['one'],[],['one','two'],[],[]]);
-});
 
-test('a resumed session publishes its scope before reset and commits after ready', async () => {
-  const app = await page();
-  const result = app.run(`
-    state={...state,sessionId:'old',view:{id:'root',path:[],type:'root'},topics:[{name:'one'}]};
-    fetch=async()=>({ok:true,json:async()=>({epoch:'new',more:false,items:[]})});
-    topics.debug.setTopic('one');
-    apply({...state,type:'state',sessionId:'new',life:{type:'switching'},topics:[{name:'two'}]});
-    apply({type:'reset',epoch:'new',more:false,items:[{kind:'user',seq:0,revision:1,at:1,final:true,topic:'two',text:'new session',images:[],attachments:[]}]});
-    for(let frame=0;frame<4;frame++)tick();
-    const waiting=transition?.phase.kind==='state';
-    apply({...state,type:'state',life:{type:'ready'}});
-    for(let frame=0;frame<8;frame++)tick();
-    [waiting,order.includes(0),transcriptHistory.debug.request?.topic===undefined,!transition];
-  `);
-  assert.deepEqual(Array.from(result), [true,true,true,true]);
-});
 
-test('a saved target filter survives preparation until the ready state reconciles topics', async () => {
-  for (const life of ['starting', 'reloading', 'switching']) {
-    const app = await page();
-    app.context.history.replaceState({ scroll: [], drafts: [], filters: [['root:new', 'target']], composerTopics: [], expandedArchives: [] });
-    const result = await app.run(`(async()=>{
-      if('${life}'!=='starting')state={...state,life:{type:'ready'},sessionId:'old',view:{id:'root',path:[],type:'root'},topics:[{name:'old-topic'}]};
-      rendered=async()=>{};fetch=async()=>({ok:true,json:async()=>({epoch:'new',items:[],more:false})});
-      apply({...state,type:'state',view:{id:'root',path:[],type:'root'},sessionId:'new',life:{type:'${life}'},topics:[]});
-      apply({type:'reset',epoch:'new',items:[],more:false});
-      const preparing=topics.filter();
-      apply({...state,type:'state',life:{type:'ready'},topics:[{name:'target'}]});
-      await transcriptHistory.debug.request?.done;
-      return [preparing,topics.filter()];
-    })()`);
-    assert.deepEqual(Array.from(result), ['target', 'target'], life);
-  }
-});
 
-test('topic changes discard in-flight history and composer sends only the active root filter', async () => {
-  const app = await page();
-  const result = await app.run(`(async()=>{
-    state={...state,sessionId:'s',view:{id:'root',path:[],type:'root'},life:{type:'ready'},topics:[{name:'one'},{name:'two'}]};
-    epoch='e';const held=[];rendered=async()=>{};fetch=async()=>new Promise(resolve=>{held.push(resolve)});
-    topics.debug.setTopic('one');const previous=transcriptHistory.debug.request;
-    topics.debug.setTopic('two');const current=transcriptHistory.debug.request;
-    held[1]({ok:true,json:async()=>({epoch:'e',more:false,items:[{kind:'user',seq:2,revision:1,at:1,final:true,topic:'two',text:'two',images:[],attachments:[]}]})});
-    await current.done;
-    held[0]({ok:true,json:async()=>({epoch:'e',more:false,items:[{kind:'user',seq:0,revision:1,at:1,final:true,topic:'one',text:'stale',images:[],attachments:[]}]})});
-    await previous.done;
-    const dropped=!items.has(0);
-    for(let frame=0;frame<8;frame++)tick();
-    const filterCommitted=!transition;
-    let sent;fetchJSON=async(path,body)=>{sent=body;return {disposition:'started'}};
-    editor.setText('hello');await send();
-    const two=sent.topic;
-    const {topics:unused,...childState}=state;
-    apply({...childState,type:'state',sessionId:'child',view:{id:'child',path:[],type:'subagent'}});apply({type:'reset',epoch:'child',items:[],more:false});
-    for(let frame=0;frame<8;frame++)tick();
-    const childCommitted=!transition;
-    editor.setText('child');await send();
-    const child=sent.topic;
-    apply({...state,type:'state',sessionId:'s',view:{id:'root',path:[],type:'root'},topics:[{name:'one'},{name:'two'}]});apply({type:'reset',epoch:'root',items:[],more:false});
-    return [previous!==current,dropped,two,child===undefined,topics.filter(),transcriptHistory.debug.before,filterCommitted,childCommitted];
-  })()`);
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), [true, true, 'two', true, 'two', null, true, true]);
-});
 
 test('annotation map attaches a late reply, hides items and re-renders final text only for a new annotation item', async () => {
   const fixture = await page();
@@ -2281,7 +1382,7 @@ test("Escape takes back queued work before aborting", { timeout: 1000 }, async (
     else throw Error("Unexpected request: " + path);
     return { ok: true, json: async () => data };
   };
-  app.run("state={...state,life:{type:'ready'},working:true,dialogs:[],queue:{steering:[{text:'first queued',attachments:[]}],followUp:[{text:'second queued',attachments:[]}],classifying:[]}}");
+  app.run("state={...state,life:{type:'ready'},working:true,dialogs:[],queue:{steering:[{text:'first queued',attachments:[]}],followUp:[{text:'second queued',attachments:[]}]}}");
   app.listeners.get("keydown")?.({ key: "Escape", preventDefault() {} });
   await done;
   assert.deepEqual(commands, ["clear_queue", "abort"]);
@@ -2317,7 +1418,7 @@ test("a held prompt response prevents duplicate draft submissions", async () => 
 
 test("a startup dialog is visible with an inert composer", async () => {
   const app = await page();
-  assert.equal(app.run("apply({type:'state',view:{id:'v',path:[]},bash:[],cwd:'',home:'',life:{type:'starting'},dialogs:[{id:'trust',method:'select',title:'Trust project?',options:['Yes','No']}],queue:{steering:[],followUp:[],classifying:[]}});!element('composer').hidden&&element('field').inert&&element('dialogs').children[0].className==='dialog'"), true);
+  assert.equal(app.run("apply({type:'state',view:{id:'v',path:[]},bash:[],cwd:'',home:'',life:{type:'starting'},dialogs:[{id:'trust',method:'select',title:'Trust project?',options:['Yes','No']}],queue:{steering:[],followUp:[]}});!element('composer').hidden&&element('field').inert&&element('dialogs').children[0].className==='dialog'"), true);
 });
 
 test("a state record preserves a typed dialog answer", async () => {
@@ -2329,10 +1430,10 @@ test("a queued block's × removes that entry only and leaves the draft alone", a
   const app = await page();
   const requests: { path: string; body: unknown }[] = [];
   app.context.fetch = async (path?: string, options?: { body?: string }) => { requests.push({ path: path ?? '', body: JSON.parse(options?.body ?? '{}') }); return { ok: true, json: async () => ({}) }; };
-  app.run("dialogs=()=>{};exited=()=>{};editor.setText('draft');apply({...state,type:'state',sessionId:'s1',life:{type:'ready'},queue:{steering:[{text:'a',attachments:[]},{text:'b',attachments:[]}],followUp:[{text:'c',attachments:[]}],classifying:[]}})");
+  app.run("dialogs=()=>{};exited=()=>{};editor.setText('draft');apply({...state,type:'state',sessionId:'s1',life:{type:'ready'},queue:{steering:[{text:'a',attachments:[]},{text:'b',attachments:[]}],followUp:[{text:'c',attachments:[]}]}})");
   assert.deepEqual(app.run("element('queue').children.map(row=>row.dataset.kind+':'+row.children[1].textContent)"), ['steer:steer', 'steer:steer', 'follow-up:follow-up']);
-  assert.deepEqual(JSON.parse(String(app.run("apply({...state,type:'state',queue:{steering:[{text:'**bold** first\\nsecond',attachments:[{id:'a',kind:'file'},{id:'b',kind:'file'}]}],followUp:[],classifying:[]}});const row=element('queue').children[0];JSON.stringify([row.children.map(c=>c.className),row.children[0].textContent,row.children[1].children.at(-1).textContent])"))), [['t', 'att', 'kind'], 'bold first', '2']);
-  app.run("apply({...state,type:'state',sessionId:'s1',queue:{steering:[{text:'a',attachments:[]},{text:'b',attachments:[]}],followUp:[{text:'c',attachments:[]}],classifying:[]}})");
+  assert.deepEqual(JSON.parse(String(app.run("apply({...state,type:'state',queue:{steering:[{text:'**bold** first\\nsecond',attachments:[{id:'a',kind:'file'},{id:'b',kind:'file'}]}],followUp:[]}});const row=element('queue').children[0];JSON.stringify([row.children.map(c=>c.className),row.children[0].textContent,row.children[1].children.at(-1).textContent])"))), [['t', 'att', 'kind'], 'bold first', '2']);
+  app.run("apply({...state,type:'state',sessionId:'s1',queue:{steering:[{text:'a',attachments:[]},{text:'b',attachments:[]}],followUp:[{text:'c',attachments:[]}]}})");
   app.run("element('queue').children[2].querySelector('.attach-remove').onclick()");
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(requests, [{ path: '/queue/remove', body: { sessionId: 's1', kind: 'follow-up', index: 0, text: 'c' } }]);
@@ -2358,7 +1459,7 @@ test('a dock that grows or shrinks keeps a bottom view at the bottom and a scrol
 test('a remove that leaves unsent entries puts them into the draft and reports the error', async () => {
   const app = await page();
   app.context.fetch = async () => ({ ok: false, json: async () => ({ error: 'refused', unsent: { steering: [{ text: 'first', attachments: [] }], followUp: [{ text: 'later', attachments: [] }] } }) });
-  app.run("dialogs=()=>{};exited=()=>{};editor.setText('draft');apply({...state,type:'state',sessionId:'s1',life:{type:'ready'},queue:{steering:[{text:'x',attachments:[]}],followUp:[],classifying:[]}});element('queue').children[0].querySelector('.attach-remove').onclick()");
+  app.run("dialogs=()=>{};exited=()=>{};editor.setText('draft');apply({...state,type:'state',sessionId:'s1',life:{type:'ready'},queue:{steering:[{text:'x',attachments:[]}],followUp:[]}});element('queue').children[0].querySelector('.attach-remove').onclick()");
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(app.text(), 'draft\n\nfirst\n\nlater');
   assert.equal(app.run("element('error').textContent"), 'refused');
@@ -2368,7 +1469,7 @@ test("unchanged state keeps queue controls and status nodes and acknowledges edi
   const app = await page();
   const requests: string[] = [];
   app.context.fetch = async (path?: string) => { requests.push(path ?? ''); return {ok:true,json:async()=>({})}; };
-  assert.equal(app.run("dialogs=()=>{};exited=()=>{};const record={...state,type:'state',life:{type:'starting'},queue:{steering:[{text:'queued',attachments:[]}],followUp:[],classifying:[]},statuses:{tests:'ok'},editor:{id:'one',text:'draft'}};apply(record);const deferred=editorId===undefined;record.life={type:'ready'};apply(record);const back=element('queue').children[0].querySelector('.attach-remove');apply({...record});deferred&&back===element('queue').children[0].querySelector('.attach-remove')&&back.title==='Remove from the queue'&&element('queue').children[0].dataset.kind==='steer'&&element('queue').children[0].className==='qmsg user'&&element('status-extras').children.length===1"), true);
+  assert.equal(app.run("dialogs=()=>{};exited=()=>{};const record={...state,type:'state',life:{type:'starting'},queue:{steering:[{text:'queued',attachments:[]}],followUp:[]},statuses:{tests:'ok'},editor:{id:'one',text:'draft'}};apply(record);const deferred=editorId===undefined;record.life={type:'ready'};apply(record);const back=element('queue').children[0].querySelector('.attach-remove');apply({...record});deferred&&back===element('queue').children[0].querySelector('.attach-remove')&&back.title==='Remove from the queue'&&element('queue').children[0].dataset.kind==='steer'&&element('queue').children[0].className==='qmsg user'&&element('status-extras').children.length===1"), true);
   assert.deepEqual(requests, ['/editor/ack']);
 });
 
@@ -2860,66 +1961,25 @@ test('text suffixes and another tool patch retain completed agent and tool DOM',
   assert.equal(link(), name);
 });
 
-test('empty topic labels and whitespace are transparent to one mixed run', async () => {
-  const app = await page();
-  const result = app.run(`(()=>{
-    const topic='koa-design',thinking=()=>({type:'thinking',text:'Plan',topic}),bash=id=>({type:'tool',id,name:'bash',topic,args:{text:'{}'},state:{type:'done',error:false,result:{text:'ok',images:[]}}}),reply=(seq,blocks)=>({seq,at:seq,revision:0,final:true,kind:'assistant',stop:'stop',error:'',blocks});
-    put(reply(0,[thinking()]));
-    put(reply(1,[{type:'text',text:'',topic},bash('one')]));
-    put(reply(2,[bash('two'),thinking()]));
-    put(reply(3,[bash('three'),thinking()]));
-    put(reply(4,[{type:'text',text:' \\n\\t ',topic},bash('four'),{...bash('message'),name:'message_agent',agent:{direction:'out',to:{name:'worker'},text:{text:'Check this',cut:0},call:{tool:'message',mode:'message'},outcome:{ok:true}}}]));
-    const owner=views.get(0).slots.get('0:0').view.firstElementChild,marks=runMarks.get(owner),one=[...openers.keys()].filter(key=>key.startsWith('run:'));
-    const stepKeys=marks.steps.map(step=>step.key),findOwner=findSegments(visible(4),findContext()).find(segment=>segment.text==='Check this').folds[0];
-    put(reply(5,[{type:'text',text:'Visible prose',topic},bash('after')]));
-    put(reply(6,[{type:'text',text:'   ',topic}]));
-    put(reply(7,[bash('last')]));
-    const runs=[...views.values()].flatMap(entry=>[...entry.slots.values()].filter(slot=>slot.type==='run'&&slot.view.firstElementChild));
-    return [one.length,stepKeys,findOwner,runs.length,runMarks.get(views.get(5).slots.get('5:1').view.firstElementChild).steps.length];
-  })()`);
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), [1,['0:0','1:1','2:0','2:1','3:0','3:1','4:1','4:2'],'run:0:0',2,2]);
-});
 
-test('assistant steps without a topic and a job with a topic share one run without step topic marks', async () => {
-  const app = await page();
-  const result = app.run(`(()=>{
-    const tool=name=>({type:'tool',id:name,name,args:{text:'{}'},state:{type:'pending'}}),reply=(seq,blocks)=>({seq,at:seq,revision:0,final:true,kind:'assistant',stop:'stop',error:'',blocks});
-    put(reply(0,[{type:'thinking',text:'Before'},tool('bash')]));
-    put({seq:1,at:1,kind:'job',topic:'topics',final:true,job:{id:'j',name:'koaproxy',service:true,log:''},event:{type:'stream',batch:{text:'Output',cut:0},omitted:0,cut:false}});
-    put(reply(2,[{type:'thinking',text:'After'},tool('codemode')]));
-    put({seq:3,at:3,kind:'agent',topic:'other',final:true,direction:'in',from:{name:'worker'},text:{text:'Report',cut:0},inbound:{form:'report'}});
-    put({seq:4,at:4,kind:'notice',final:true,customType:'notice',from:'worker',text:'Notice'});
-    const unfiltered=[[...openers.keys()].filter(key=>key.startsWith('run:')), [1,3,4].map(seq=>views.get(seq).view.querySelectorAll('.topic-mark,.topic-name').length)];
-    topics.debug.scopeData(topics.scope()).filter='topics'; refreshTopicItems(); renderDirty();
-    const filtered=[visible(0)?.blocks.length,!!visible(1),visible(2)?.blocks.length,!!visible(3)];
-    topics.debug.scopeData(topics.scope()).filter='other'; refreshTopicItems();
-    const other=[0,1,2,3].map(seq=>!!visible(seq));
-    delete topics.debug.scopeData(topics.scope()).filter; refreshTopicItems();
-    put(reply(5,[{type:'text',text:'Boundary'}])); put(reply(6,[tool('read')]));
-    topics.debug.scopeData(topics.scope()).filter='topics'; refreshTopicItems();
-    return [unfiltered,filtered,other,!!visible(6)];
-  })()`);
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), [[['run:0:0'], [0,0,0]], [2,true,2,true], [false,false,false,false], false]);
-});
 
 test('notices join an open run but do not open one after prose', async () => {
   const app = await page();
   const result = app.run(`(()=>{
     const tool=id=>({type:'tool',id,name:'bash',args:{text:'{}'},state:{type:'pending'}}),reply=(seq,blocks,error='')=>({seq,at:seq,revision:0,final:true,kind:'assistant',stop:'stop',error,blocks});
-    put(reply(0,[{...tool('first'),topic:'one'}]));
+    put(reply(0,[{...tool('first')}]));
     put({seq:1,at:1,kind:'notify',final:true,level:'warning',text:{text:'Careful\\nDetails',cut:0}});
     put(reply(2,[tool('second')],'Reply failed'));
     const owner=views.get(0).slots.get('0:0').view.firstElementChild, marks=runMarks.get(owner);
     const steps=marks.steps.map(mark=>[mark.current.kind,mark.label.className,mark.label.textContent]);
-    const find=findSegments(visible(1),findContext()).find(segment=>segment.text==='Careful');
-    const body=findSegments(visible(1),findContext()).find(segment=>segment.text==='Details');
+    const find=findSegments(items.get(1),findContext()).find(segment=>segment.text==='Careful');
+    const body=findSegments(items.get(1),findContext()).find(segment=>segment.text==='Details');
     const copied=transcriptText();
     put(reply(3,[{type:'text',text:'Done'}]));
     put({seq:4,at:4,kind:'notice',final:true,customType:'note',from:'worker',text:'Lone notice'});
     put(reply(5,[tool('third')]));
     const standalone=!!views.get(4).view.querySelector('.nrow'), next=runOwner(runContext(),{kind:'block',seq:5,index:0});
-    topics.debug.scopeData(topics.scope()).filter='one'; refreshTopicItems();
-    return [steps,marks.summary.parentElement.getAttribute('title'),find.folds,find.step,copied.includes('Careful'),standalone,next,!!visible(1),visible(2)?.error,body.folds];
+    return [steps,marks.summary.parentElement.getAttribute('title'),find.folds,find.step,copied.includes('Careful'),standalone,next,!!items.get(1),items.get(2)?.error,body.folds];
   })()`);
   const value = JSON.parse(JSON.stringify(result));
   assert.deepEqual(value[0].map((step: string[]) => step[0]), ['block','notice','block','notice']);
@@ -2928,17 +1988,6 @@ test('notices join an open run but do not open one after prose', async () => {
   assert.deepEqual(value.slice(2), [['run:0:0'],'1:item',true,true,{kind:'block',seq:5,index:0},true,'Reply failed',['run:0:0','1:item']]);
 });
 
-test('each prose reply repeats its topic chip across intervening runs', async () => {
-  const app = await page();
-  const result = app.run(`(()=>{
-    const reply=(seq,blocks)=>({seq,at:seq,revision:0,final:true,kind:'assistant',stop:'stop',error:'',blocks}),prose=(seq,topic)=>reply(seq,[{type:'text',text:'Prose '+seq,topic}]),steps=(seq,topic)=>reply(seq,[{type:'thinking',text:'Plan',topic}]);
-    put(prose(0,'one')); put(steps(1,'two')); put(prose(2,'two'));
-    put(steps(3,'one')); put(prose(4,'two'));
-    put(prose(5,'one')); put(steps(6,'two')); put(prose(7,'one'));
-    return [0,1,2,3,4,5,6,7].map(seq=>views.get(seq).view.querySelectorAll('.reply-section>.msg>.message-header>.topic-chip').map(mark=>mark.dataset.topic).filter(Boolean));
-  })()`);
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), [['one'],[],['two'],[],['two'],['one'],[],['one']]);
-});
 
 test('joined notice find uses rendered Markdown and command detail text', async () => {
   const app = await page();
@@ -2947,22 +1996,12 @@ test('joined notice find uses rendered Markdown and command detail text', async 
     put({seq:1,at:1,kind:'notice',final:true,customType:'note',from:'worker',text:'**Headline**\\n**Body**'});
     const stats={sessionId:'id',sessionFile:'/f',totalMessages:3,userMessages:1,assistantMessages:1,toolResults:1,cost:1.5,tokens:{input:1,output:2,cacheRead:3,cacheWrite:4}};
     put({seq:2,at:2,kind:'command',final:true,result:{type:'session',name:'session',stats}});
-    const note=findSegments(visible(1),findContext()), details=findSegments(visible(2),findContext());
+    const note=findSegments(items.get(1),findContext()), details=findSegments(items.get(2),findContext());
     return [note.map(segment=>segment.text),note.find(segment=>segment.text==='Body').folds,details.find(segment=>segment.text==='file /f').folds,transcriptText().includes('**')];
   })()`);
   assert.deepEqual(JSON.parse(JSON.stringify(result)), [['Headline','Body'],['run:0:0','1:item'],['run:0:0','2:item'],false]);
 });
 
-test('a filtered bang row keeps the runs on either side separate', async () => {
-  const app = await page();
-  const result = app.run(`(()=>{
-    const tool=id=>({type:'tool',id,name:'read',topic:'one',args:{text:'{}'},state:{type:'pending'}}),reply=(seq)=>({seq,at:seq,revision:0,final:true,kind:'assistant',stop:'stop',error:'',blocks:[tool(String(seq))]});
-    put(reply(0)); put({seq:1,at:1,kind:'bash',final:true,command:'true',excludeFromContext:false,result:{output:{text:'',cut:0},cancelled:false,truncated:false}}); put(reply(2));
-    topics.debug.scopeData(topics.scope()).filter='one'; refreshTopicItems();
-    return runOwner(runContext(),{kind:'block',seq:2,index:0});
-  })()`);
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), {kind:'block',seq:2,index:0});
-});
 
 test('notice rendering follows ownership when a history gap is filled and replaced', async () => {
   const app = await page();
@@ -2987,41 +2026,7 @@ test('changing a step into a notice invalidates followers without an earlier run
   assert.deepEqual(JSON.parse(JSON.stringify(result)), [null,{kind:'item',seq:1}]);
 });
 
-test('step-only replies never render a topic mark and streaming keeps active find', async () => {
-  const app = await page();
-  const result = app.run(`(()=>{
-    const reply=(seq,topic,text)=>({seq,at:seq,revision:0,final:false,kind:'assistant',stop:'',error:'',blocks:[{type:'thinking',topic,text}]});
-    put(reply(0,'one','Before')); put(reply(1,undefined,'Late'));
-    put({seq:2,at:2,kind:'topics',final:true,target:1,topics:['one']});
-    const marks=[0,1].map(seq=>views.get(seq).view.querySelectorAll('.topic-section>.topic-mark').length);
-    topics.debug.scopeData(topics.scope()).filter='one'; refreshTopicItems();
-    const active={query:'Before',backwards:false,started:true}; find=active;
-    put(reply(0,'one','Before and after'));
-    return [marks,find===active];
-  })()`);
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), [[0,0],true]);
-});
 
-test('mixed run find keeps hidden prose as a boundary under a topic filter', async () => {
-  const app = await page();
-  const result = app.run(`(()=>{
-    const tool={type:'tool',id:'r',name:'read',topic:'one',args:{text:'{}'},state:{type:'done',error:false,result:{text:'read output',images:[]}}};
-    state={...state,view:{id:'root',type:'root',path:[]},topics:[{name:'one'},{name:'two'}]};
-    put({seq:0,at:0,kind:'assistant',final:true,stop:'stop',error:'',blocks:[tool]});
-    put({seq:1,at:1,kind:'agent',topic:'one',final:true,direction:'in',from:{name:'worker'},text:{text:'**Unique report**',cut:0},inbound:{form:'report'}});
-    const job={id:'j',name:'build',service:false,log:'/tmp/build.log'};
-    put({seq:2,at:2,kind:'job',topic:'one',final:true,job,event:{type:'stream',batch:{text:'Unique output',cut:0},omitted:0,cut:false}});
-    const agent=segmentsOf(1).find(segment=>segment.text.includes('Unique report')), output=segmentsOf(2).find(segment=>segment.text==='Unique output');
-    const copied=transcriptText();
-    agent.folds.forEach(key=>openers.get(key).open());
-    put({seq:3,at:3,kind:'assistant',final:true,stop:'stop',error:'',blocks:[{type:'text',text:'Hidden prose',topic:'two'}]});
-    put({seq:4,at:4,kind:'assistant',final:true,stop:'stop',error:'',blocks:[{...tool,id:'after'}]});
-    topics.debug.scopeData(topics.scope()).filter='one'; refreshTopicItems();
-    const after=findSegments(visible(4),findContext()).find(segment=>segment.text==='read output');
-    return [agent.folds,output.folds,(copied.match(/Unique report/g)||[]).length,copied.includes('Unique output'),after.folds[0]];
-  })()`);
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), [['run:0:0','1:item'],['run:0:0','2:item'],1,true,'run:4:0']);
-});
 
 test('mixed run window groups include metadata and change owner after a history prepend', async () => {
   const app = await page();
@@ -3033,7 +2038,7 @@ test('mixed run window groups include metadata and change owner after a history 
     const first=ensureTable().groups.map(group=>[group.from,group.to]);
     put({seq:0,at:0,kind:'assistant',final:true,stop:'stop',error:'',blocks:[{type:'thinking',text:'Earlier'}]});
     const second=ensureTable().groups.map(group=>[group.from,group.to]);
-    const folds=findSegments(visible(3),findContext()).find(segment=>segment.text==='Report').folds;
+    const folds=findSegments(items.get(3),findContext()).find(segment=>segment.text==='Report').folds;
     return [first,second,folds,runMarks.get(views.get(0).slots.get('0:0').view.firstElementChild).steps.length];
   })()`);
   assert.deepEqual(JSON.parse(JSON.stringify(result)), [[[1,3]],[[0,3]],['run:0:0','3:item'],3]);
@@ -3740,7 +2745,7 @@ async function flowPage(margin = 0) {
   const checkFollowing = followMonitor(), monitor: { exemption?: FollowSample['exemption']; enabled: boolean; samples: FollowSample[] } = { enabled: true, samples: [] };
   let priorFolds = '', priorLive = '';
   page.hooks.frame = () => {
-    const snapshot: FollowSample & { folds: string; live: string } = JSON.parse(String(evaluate(`JSON.stringify({scope:JSON.stringify([state.sessionId,scrolling.scope.view,scrolling.scope.topic]),viewport:element('scroll').clientHeight,width:element('scroll').clientWidth,dock:element('scroll').clientHeight-dockHeight,following:scrolling.mode.kind==='following'&&(window.koaFocused??document.hasFocus()),covered:!!transition,max:Math.max(0,element('scroll').scrollHeight-element('scroll').clientHeight),folds:JSON.stringify([...folds]),live:JSON.stringify([...live]),rows:[...views].flatMap(([seq,{view}])=>unitRows(seq).map(row=>({key:rowKey(row),top:view.getBoundingClientRect().top,bottom:view.getBoundingClientRect().bottom})))})`)));
+    const snapshot: FollowSample & { folds: string; live: string } = JSON.parse(String(evaluate(`JSON.stringify({scope:JSON.stringify([state.sessionId,scrolling.scope.view]),viewport:element('scroll').clientHeight,width:element('scroll').clientWidth,dock:element('scroll').clientHeight-dockHeight,following:scrolling.mode.kind==='following'&&(window.koaFocused??document.hasFocus()),covered:!!transition,max:Math.max(0,element('scroll').scrollHeight-element('scroll').clientHeight),folds:JSON.stringify([...folds]),live:JSON.stringify([...live]),rows:[...views].flatMap(([seq,{view}])=>unitRows(seq).map(row=>({key:rowKey(row),top:view.getBoundingClientRect().top,bottom:view.getBoundingClientRect().bottom})))})`)));
     snapshot.bottomSpace = snapshot.dock - (flow() - top());
     const beforeFolds: [string, boolean][] = priorFolds ? JSON.parse(priorFolds) : [], afterFolds: [string, boolean][] = JSON.parse(snapshot.folds);
     const beforeLive: number[] = priorLive ? JSON.parse(priorLive) : [], afterLive: number[] = JSON.parse(snapshot.live);
@@ -3782,16 +2787,6 @@ test('a folded-fence reset leaves the same bottom space as a fresh short transcr
   assert.equal(page.top(),0,'the short reference transcript fits without scrolling');
 });
 
-test('a topic projection followed by blur before its frame lands at the new bottom', async () => {
-  const page=await flowPage();page.pad.value=96;page.evaluate("element('scroll').clientHeight=400");page.go('r');
-  page.evaluate("state={...state,topics:[{name:'one'},{name:'two'}]}");
-  page.open(Array.from({length:100},(_,seq)=>({...page.text(seq),blocks:[{type:'text',topic:seq<95?'one':'two',text:'row '+seq}]})));page.settle(12);
-  page.evaluate("topics.debug.scopeData(topics.scope()).filter='two';refreshTopicItems();for(const seq of order)changedItem(seq,false)");
-  page.focus(false);page.settle(12);
-  assert.equal(page.top(),page.bottom(),'blur cannot retain the old projection height');
-  const usable=Number(page.evaluate("element('scroll').clientHeight-dockHeight")),endingBottom=Number(page.evaluate("element('transcript').offsetHeight"))-page.pad.value-page.top();
-  assert.equal(endingBottom,usable,'the short topic ends at the dock');
-});
 
 test('a first subagent landing with many folded runs never commits an empty viewport after estimate corrections', async () => {
   const page=await flowPage();
@@ -3811,22 +2806,6 @@ test('a first subagent landing with many folded runs never commits an empty view
   assert.equal(endingBottom,usable,'the ending row reaches the dock without a blank reserve');
 });
 
-test('a completed following view has the same visible rows and ending space after a view or topic round trip', async () => {
-  for (const destination of ['view','topic']) {
-    const page = await flowPage();
-    const rows = Array.from({length: 30}, (_, seq) => ({...page.text(seq),at:seq,blocks:[{type:'text',topic:'one',text:'row '+seq}]}));
-    page.go('r'); page.open(rows); page.evaluate("state={...state,topics:[{name:'one'},{name:'two'}]}"); page.settle(8);
-    const sample = () => { const state=page.monitor.samples.at(-1); assert.ok(state); return {rows:state.rows.filter(row=>row.bottom>0&&row.top<state.dock),bottomSpace:state.bottomSpace}; };
-    const before=sample();
-    if(destination==='view') { page.go('a');page.open([page.text(100)]);page.settle(5);page.go('r');page.open(rows); }
-    else {
-      page.evaluate("topics.debug.scopeData(topics.scope()).filter='two';refreshTopicItems()");page.settle(5);
-      page.evaluate("topics.debug.scopeData(topics.scope()).filter=undefined;refreshTopicItems()");
-    }
-    page.settle(8);
-    assert.deepEqual(sample(),before,destination);
-  }
-});
 
 test('the following monitor covers inline syntax and structural tail decisions in each frame', async () => {
   for (const parts of [
@@ -3964,22 +2943,6 @@ test('a command opens finished output at the tail and preserves an inner reader 
   assert.equal(page.evaluate("views.get(1).view.querySelector('.cmdrun').classList.contains('open')"), true);
 });
 
-test('the ending slot is occupied by a finished run and a filtered run with hidden prose', async () => {
-  const page = await flowPage();
-  page.evaluate("state={...state,sessionId:'ending',view:{id:'root',path:[],type:'root'},topics:[{name:'one'},{name:'two'}]}");
-  page.open([{seq:0,at:0,kind:'assistant',final:true,stop:'stop',error:'',blocks:[{type:'thinking',text:'Checking',topic:'one',started:1,ended:2}]}]);
-  assert.equal(page.evaluate("element('tail-slot').hidden"), true, 'a finished run occupies the ending row');
-  page.evaluate("put({seq:1,at:1,kind:'assistant',final:true,stop:'stop',error:'',blocks:[{type:'text',text:'Other topic',topic:'two'}]});topics.debug.scopeData(topics.scope()).filter='one';refreshTopicItems();resetting=true;renderDirty()");
-  assert.equal(page.evaluate("element('tail-slot').hidden"), true, 'hidden prose leaves the run occupying the ending row');
-  page.evaluate("state={...state,working:true,since:100};reconcileWorking()");
-  assert.equal(page.evaluate("working.place.kind"),'run','hidden prose leaves the working dots on the last visible run');
-  page.evaluate("state={...state,working:false};reconcileWorking()");
-  assert.equal(page.evaluate("element('tail-slot').hidden"),true);
-  page.evaluate("topics.debug.scopeData(topics.scope()).filter=undefined;refreshTopicItems();resetting=true;renderDirty()");
-  assert.equal(page.evaluate("element('tail-slot').hidden"), false);
-  page.evaluate("topics.debug.scopeData(topics.scope()).filter='one';refreshTopicItems();resetting=true;renderDirty()");
-  assert.equal(page.evaluate("element('tail-slot').hidden"), true);
-});
 
 test('the ending slot is occupied when dots move to a run and when a turn ends', async () => {
   const fixture = await flowPage(), { evaluate } = fixture;
@@ -5798,135 +4761,4 @@ test('Select All is derived from the selection at copy time, in the menu and the
   assert.equal(page.copy().prevented, false, 'a keyboard adjustment that drops the first row is a native copy');
   page.collapse();
   assert.equal(page.copy().prevented, false);
-});
-
-test('item corrections keep loaded history and ignore unloaded older rows', async () => {
-  const page = await windowPage();
-  page.open(page.rows(20, 80), true);
-  page.evaluate("element('scroll').scrollTop=300");
-  const before = page.evaluate("({ seqs: [...items.keys()], top: element('scroll').scrollTop, epoch })");
-  page.evaluate("apply({type:'item',item:{kind:'user',seq:3,revision:2,at:1,final:true,text:'unloaded',topic:'renamed'}})");
-  page.evaluate("apply({type:'item',item:{...items.get(25),revision:2,text:'corrected',topic:'renamed'}})");
-  assert.deepEqual(page.evaluate("({ seqs: [...items.keys()], top: element('scroll').scrollTop, epoch })"), before);
-  assert.equal(page.evaluate("items.get(25).topic"), 'renamed');
-});
-
-test('a topic switch keeps its presentation until history arrives and lands once', async () => {
-  const page = await windowPage();
-  page.evaluate("element('scroll').clientHeight=500");
-  const initial = page.rows(300, 400).map(row => ({ ...row, topic: row.seq >= 398 ? 'one' : 'two' }));
-  const older = page.rows(100, 200).map(row => ({ ...row, topic: 'one' }));
-  page.evaluate("state={...state,sessionId:'s',topics:[{name:'one'},{name:'two'}]}");
-  page.open(initial); page.settle(12);
-  const release = page.gate([...older, ...initial.slice(-2)]);
-  const sample = () => { const first = page.seqs().find(seq => page.offset(seq) + 100 > 0); return { top: page.top(), first, offset: first === undefined ? undefined : page.offset(first), mode: page.evaluate('scrolling.mode.kind') }; };
-  const initialPosition = sample();
-  page.evaluate("topics.debug.updateTopicFilter('one'); apply({type:'item',item:{...items.get(395),revision:1}})");
-  const before = []; for (let frame = 0; frame < 12; frame++) { page.step(16); before.push(sample()); }
-  assert.deepEqual(before.map(({ first, offset }) => ({ first, offset })), before.map(() => ({ first: initialPosition.first, offset: initialPosition.offset })));
-  assert.equal(page.evaluate('visible(395)?.seq'), 395);
-  release();
-  const after = []; for (let turn=0;turn<20;turn++) { await page.settled(); page.step(16); after.push(sample()); }
-  assert.deepEqual(after.map(({ first, offset }) => ({ first, offset })), after.map(() => ({ first: 192, offset: -Number(page.evaluate("element('tail-slot').offsetHeight")) })));
-});
-
-test('a reset during a topic switch saves the replacement topic position', async () => {
-  const page = await windowPage();
-  page.evaluate("element('scroll').clientHeight=500; state={...state,sessionId:'s',topics:[{name:'one'},{name:'two'}]}");
-  const rows = page.rows(100, 200).map(row => ({ ...row, topic: 'one' }));
-  page.open(page.rows(300, 400)); page.settle(12);
-  const release = page.gate(rows);
-  page.evaluate("topics.debug.updateTopicFilter('one')");
-  page.evaluate(`apply({type:'reset',epoch:'a',more:false,items:${JSON.stringify(rows)}})`);
-  release();
-  for (let turn = 0; turn < 20; turn++) { await page.settled(); page.step(16); }
-  assert.equal(page.top(), page.bottom());
-  assert.equal(page.evaluate('scrollMemory(scrolling).find(saved=>saved.scope.topic===\'one\')?.scope.topic'), 'one');
-});
-
-test('the first topic frame mounts the saved landing window', async () => {
-  const page = await windowPage();
-  page.evaluate("element('scroll').clientHeight=500; state={...state,sessionId:'s',topics:[{name:'one'}]}");
-  page.open(page.rows(300, 500)); page.settle(12);
-  page.evaluate("element('scroll').scrollTop=10000; decide({type:'input',direction:'up'});frame(); decide({type:'scroll'});frame(); scrolling.saved.set(JSON.stringify(['', 'one']),{scope:{view:'',sessionId:'s',topic:'one'},anchor:{item:{kind:'message',seq:100},offset:0,edge:'row'},last:199})");
-  const release = page.gate(page.rows(100, 200).map(row => ({ ...row, topic: 'one' })));
-  page.evaluate("topics.debug.updateTopicFilter('one')");
-  release(); await page.settled(); page.step(16);
-  assert.ok(page.seqs().includes(100), 'first mounted rows: ' + page.seqs().join(','));
-});
-
-test('filtered history installs 400 summary rows with a linear topic index', async () => {
-  const page = await windowPage();
-  page.open([], false);
-  page.evaluate("topics.debug.scopeData(topics.scope()).filter='one'; globalThis.indexVisits=0; topicContext.items={get:seq=>items.get(seq),keys:function*(){for(const seq of items.keys()){globalThis.indexVisits++;yield seq}}}");
-  Object.assign(page.app.context, { fetch: async () => ({ ok: true, json: async () => ({ epoch: 'a', more: false, items: Array.from({ length: 400 }, (_, seq) => ({ seq, revision: 0, at: 1, final: true, kind: 'summary', source: 'compaction', text: 'Summary ' + seq })) }) }) });
-  const loaded = page.evaluate('transcriptHistory.reload()');
-  for (let turn = 0; turn < 4; turn++) { await page.settled(); page.settle(4); }
-  await loaded;
-  assert.equal(page.evaluate('items.size'), 400);
-  const visits = Number(page.evaluate('indexVisits'));
-  assert.ok(visits < 4000, 'topic index visited ' + visits + ' items');
-  page.evaluate("topics.debug.scopeData(topics.scope()).filter=undefined;refreshTopicItems();put({kind:'assistant',seq:500,revision:0,at:1,final:true,stop:'stop',error:'',blocks:[{type:'text',text:'Pick one?'}]})");
-  page.settle(4);
-  Object.assign(page.app.context, { fetch: async () => ({ ok: true, json: async () => ({ epoch: 'a', more: false, items: [{ kind: 'annotations', seq: 501, revision: 0, at: 2, final: true, reply: { seq: 500, block: 0 }, annotations: [{ type: 'question', range: [0, 9], kind: 'open' }] }] }) }) });
-  const annotated = page.evaluate('transcriptHistory.reload()');
-  for (let turn = 0; turn < 4; turn++) { await page.settled(); page.settle(4); }
-  await annotated;
-  assert.equal(page.evaluate("texts.get('500:0')?.annotationItem?.seq"), 501);
-});
-
-test('metadata-only history advances the cursor and stops requesting after the last page', async () => {
-  const page = await windowPage(), requests: number[] = [];
-  page.evaluate("element('scroll').clientHeight=1000");
-  Object.assign(page.app.context, { fetch: async (path: string) => {
-    const before = Number(path.match(/before=(\d+)/)?.[1]); requests.push(before);
-    return { ok: true, json: async () => ({ epoch: 'a', more: before === 20, items: before === 20 ? [17, 18, 19].map(seq => ({ seq, revision: 0, at: 1, final: true, kind: 'topics', target: seq - 3, topics: ['general'] })) : page.rows(0, 17) }) };
-  } });
-  page.open(page.rows(20, 21), true);
-  for (let turn = 0; turn < 8; turn++) { page.settle(4); await page.settled(); }
-  const auto = [...requests];
-  void page.evaluate('transcriptHistory.earlier()');
-  for (let turn = 0; turn < 4; turn++) { page.settle(4); await page.settled(); }
-  assert.deepEqual({ auto, afterClick: requests }, { auto: [20, 17], afterClick: [20, 17] });
-});
-
-test('topic badges refresh during rename without replacing the draft', async () => {
-  const app = await page();
-  const result = app.run(`(()=>{
-    state={...state,sessionId:'s',topics:[{name:'one',last:{summary:'One',at:1}},{name:'two',last:{summary:'Two',at:1}}]};topics.render();
-    topics.debug.renameTopic(element('topics').querySelector('.topic-panel').children.find(entry=>entry.dataset.topic==='one'),'one');
-    const input=element('topics').querySelector('.topic-rename');input.value='draft';input.selectionStart=1;input.selectionEnd=3;
-    scrolling={...scrolling,mode:{kind:'reader'}};
-    window.koaFocused=false;const measurement={...measure(),focused:false,visible:true};
-    put({seq:1,revision:0,at:1,kind:'assistant',final:false,blocks:[{type:'text',text:'One',topic:'one'},{type:'text',text:'Two',topic:'two'}]});
-    scrollEvents.length=0;changedItem(1,true);frame(measurement);
-    const badges=()=>element('topics').querySelectorAll('.topic-panel>.topic-entry>.topic-age>.topic-unread').length;
-    const capsuleBadges=()=>element('topics').querySelectorAll('.topic-capsule>.topic-open>.topic-name>.topic-unread').length;
-    const before=[badges(),capsuleBadges()];dispatch({type:'latest'},{...measurement,focused:true,reducedMotion:true});frame({...measurement,focused:true,reducedMotion:true});
-    return [before,[badges(),capsuleBadges()],element('topics').querySelector('.topic-rename')===input,input.value,input.selectionStart,input.selectionEnd,element('topics').querySelectorAll('.topic-panel>.topic-entry>.topic-age>time').length];
-  })()`);
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), [[1,2],[0,0],true,'draft',1,3,1]);
-});
-
-test('same transcript reset keeps replies already read in All',async()=>{
- const p=await windowPage();p.go('r');
- p.evaluate("state={...state,view:{...state.view,type:'root'},topics:[{name:'one'},{name:'two'}]};element('scroll').clientHeight=500");
- const rows=p.rows(0,40).map(row=>'blocks' in row?{...row,blocks:row.blocks.map(b=>({...b,topic:'one'}))}:{...row,topic:'one'});
- p.open(rows);p.settle(12);
- const select=(topic: string | undefined)=>p.evaluate(`topics.debug.scopeData(topics.scope()).filter=${JSON.stringify(topic)??'undefined'};projectTopicFilter()`);
- select('one');p.settle(8);p.reader(0);p.settle(8);
- assert.equal(p.evaluate('scrolling.scope.topic'),'one');assert.equal(p.evaluate('scrolling.mode.kind'),'reader');
- select(undefined);p.settle(8);p.reader(p.bottom());p.settle(8);
- const more=p.rows(40,60).map(row=>'blocks' in row?{...row,blocks:row.blocks.map(b=>({...b,topic:'one'}))}:{...row,topic:'one'});
- for(const item of more)p.evaluate(`apply({type:'item',item:${JSON.stringify(item)}})`);
- p.settle(12);
- assert.equal(p.evaluate("[...scrolling.unread.candidates.get(59).values()][0].status"),'read','new reply seen while following All');
- p.evaluate("beginTransition()");select('one');
- {
- Object.assign(p.app.context,{fetch:async()=>({ok:true,json:async()=>({type:'reset',epoch:'a',more:false,items:[...rows,...more]})})});
- p.evaluate(`apply({type:'reset',epoch:'a',more:false,items:${JSON.stringify([...rows,...more])}})`);
- for(let i=0;i<12;i++){await p.settled();p.step(16);}
- }
- p.settle(12);
- assert.equal(p.evaluate("[...scrolling.unread.candidates.get(59).values()][0].status"),'read','reply 59 already seen in All must stay read');
 });

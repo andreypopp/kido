@@ -23,7 +23,7 @@ export const composerLanguage = new Language(markdownLanguage.data, parser.confi
 
 const outsideComposition = (command: Command): Command => view => !view.compositionStarted && command(view);
 
-export function composer(host: HTMLElement, handlers: { input(user: boolean): void; send(mode: PromptMode): void; dropTopic(): boolean; drop(event: DragEvent): boolean; paste(event: ClipboardEvent): boolean }) {
+export function composer(host: HTMLElement, handlers: { input(user: boolean): void; send(mode: PromptMode): void; drop(event: DragEvent): boolean; paste(event: ClipboardEvent): boolean }) {
   const hint = new Compartment(), language = new Compartment(), locked = new Compartment();
   let label = 'Message koa…', running = false;
   const mode = StateField.define<ReturnType<typeof bashCommand>>({
@@ -144,7 +144,6 @@ export function composer(host: HTMLElement, handlers: { input(user: boolean): vo
         { key: 'Shift-Enter', run: outsideComposition(insertNewline) },
         { key: 'Backspace', run: outsideComposition(view => {
           const { state } = view, selection = state.selection.main;
-          if (selection.empty && selection.head === 0 && handlers.dropTopic()) return true;
           if (state.field(mode)) return false;
           if (selection.empty) {
             const line = state.doc.lineAt(selection.head);

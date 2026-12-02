@@ -25,16 +25,16 @@ import { shellComplete } from "./koa-shell.ts";
 import { attachments, stepFile, UPLOAD_IDLE_MS } from "./koa-attach.ts";
 import { commandCatalog, parseCommand, dispatchCommand } from './koa-commands.ts';
 import { installedIdentity } from './koa-identity.ts';
-import { bashCommand, topicPrompt } from "./prompt.ts";
+import { bashCommand } from "./prompt.ts";
 import { koaEditor, openPathEditor } from "./koa-editor.ts";
 import { findOnPath, apiArgs } from "./runtime-exec.ts";
 import { fileSource, jobView, liveSource } from "./koa-job-view.ts";
-import { parseTopicName, type TopicName, type JobSnapshot } from "./records.ts";
+import { type JobSnapshot } from "./records.ts";
 import type { Agent, Selection, Tree } from "./koa-agents.ts";
 import { jobRecord } from "./koa-status.ts";
 import type { AgentView, Own } from "./koa-view.ts";
 import { agentCompletionItems, type AgentRow } from "./agents.ts";
-import { ATTACHMENT_LIMITS, type Topic, type ViewGone, type PromptMode, type PageRecord, type State, type ThinkingLevel, type Dialog, type CompletionCommand, type CompletionQuery, type SessionStats, type Bash, type View, metricsRequest } from "./koa-records.ts";
+import { ATTACHMENT_LIMITS, type ViewGone, type PromptMode, type PageRecord, type State, type ThinkingLevel, type Dialog, type CompletionCommand, type CompletionQuery, type SessionStats, type Bash, type View, metricsRequest } from "./koa-records.ts";
 
 enableCompileCache();
 
@@ -65,8 +65,8 @@ function dialogBody(value: unknown, dialog: Dialog): DialogAnswer | { error: str
   return { error: "A valid dialog answer is required" };
 }
 
-function promptBody(value: unknown): { text: string; topic?: TopicName; mode: PromptMode | "steer"; attachments: string[] } | { error: string } {
-  if (isRecord(value) && (value.topic === undefined || parseTopicName(value.topic)) && typeof value.text === "string" && Array.isArray(value.attachments) && value.attachments.length <= ATTACHMENT_LIMITS.files && value.attachments.every(id => typeof id === "string") && (value.text.trim() || value.attachments.length) && (value.mode === "prompt" || value.mode === "steer" || value.mode === "follow_up")) return { text: value.text, ...(value.topic === undefined ? {} : { topic: parseTopicName(value.topic) }), mode: value.mode, attachments: value.attachments };
+function promptBody(value: unknown): { text: string; mode: PromptMode | "steer"; attachments: string[] } | { error: string } {
+  if (isRecord(value) && typeof value.text === "string" && Array.isArray(value.attachments) && value.attachments.length <= ATTACHMENT_LIMITS.files && value.attachments.every(id => typeof id === "string") && (value.text.trim() || value.attachments.length) && (value.mode === "prompt" || value.mode === "steer" || value.mode === "follow_up")) return { text: value.text, mode: value.mode, attachments: value.attachments };
   return { error: "Text or attachments and prompt, steer or follow_up mode are required" };
 }
 
@@ -266,20 +266,19 @@ Everything after -- is message text.
     };
     const facts = koaAgents.hostFacts(process.env);
     const pathEditor = !!facts.pane && !browser && !facts.runtime;
-    const compose = (agent: Agent) => (own: Own, topics?: Topic[]): State => {
+    const compose = (agent: Agent) => (own: Own): State => {
       const view = agentViewOf(agent);
       const common = { ...own, pathEditor, ...(agent === tree.selected() ? { edit: edits.view() } : {}), agents: agentsFor(agent) };
-      return view.type === 'root' ? { ...common, view: { ...view, type: 'root' }, topics: topics ?? agent.view.feed.topics() } : { ...common, view: { ...view, type: 'subagent' } };
+      return view.type === 'root' ? { ...common, view: { ...view, type: 'root' } } : { ...common, view: { ...view, type: 'subagent' } };
     };
     const makeView = (agentRef: () => Agent, parent: Agent | undefined, name: string | undefined, cwd: string): AgentView => {
       const first = !parent;
       return createView({
         sessionEntryToContextMessages: sdk.pi.sessionEntryToContextMessages,
-        dir: join(dir, randomUUID()), kind: first ? 'root' : 'subagent', metrics: metricsFile !== undefined, attached, name, cwd: first ? process.cwd() : cwd, home: homedir(),
+        dir: join(dir, randomUUID()), metrics: metricsFile !== undefined, attached, name, cwd: first ? process.cwd() : cwd, home: homedir(),
         agent: () => { const agent = agentRef(); if (!agent.runtime) throw new Error("the agent is not started"); return { session: agent.runtime.session, runtime: agent.runtime }; },
-        branch: () => agentRef().runtime?.session.sessionManager.getBranch() ?? [],
-        compose: (own, topics) => {
-          const agent = agentRef(), state = compose(agent)(own, topics);
+        compose: (own) => {
+          const agent = agentRef(), state = compose(agent)(own);
           for (const open of feeds.values()) if (open.selection.agent === agent) open.feed.state({ ...own, pathEditor: state.pathEditor, agents: state.agents, view: jobViewOf(open.selection, state.view.path), type: "state" });
           return state;
         },
@@ -441,28 +440,21 @@ Everything after -- is message text.
       answer();
     };
     const owned = ({ agent, valid }: Req, owner: AgentSession) => { if (agent.session !== owner || agent.torn.has(owner) || !valid()) throw new Error("pi session changed"); };
-    const queuePrompt = async (agent: Agent, session: AgentSession, text: string, requested: PromptMode | "steer", files: Awaited<ReturnType<AgentView["attached"]["prepare"]>>, topic: TopicName | undefined, source: { type: 'user'; validate(): void; label: ReturnType<typeof tree.labelPrompt>; entry: ReturnType<AgentView['prompts']['hold']> | undefined } | { type: 'resend' }) => {
+    const queuePrompt = async (agent: Agent, session: AgentSession, text: string, requested: PromptMode | "steer", files: Awaited<ReturnType<AgentView["attached"]["prepare"]>>, validate: () => void) => {
       const v = agent.view;
-      const mode = () => v.state.working ? requested === "follow_up" ? "followUp" : "steer" : "prompt";
-      const marked = text.startsWith('/') ? text : topicPrompt(text, topic);
-      const label = source.type === 'user' ? source.label : undefined;
-      const held = source.type === 'user' ? source.entry : undefined;
+      validate();
+      const message = [text, ...files.paths].filter(Boolean).join("\n");
+      const typed = unknownMentions(text, agentsFor(agent).map(row => row.name), path => existsSync(resolve(v.state.cwd, path)));
+      const discovered = typed.length ? (await agent.extension?.scope(0, true) ?? []).map(row => row.name) : [];
+      const unknown = typed.filter(name => !discovered.includes(name));
+      validate();
+      const warning = unknown.length ? `${unknown.map(name => `@${name}`).join(", ")} ${unknown.length === 1 ? "matches" : "match"} no agent` : undefined;
+      const sending = v.state.working ? requested === "follow_up" ? "followUp" : "steer" : "prompt";
+      const entry = v.prompts.add(message, sending, files.files, warning);
       try {
-        if (source.type === 'user') source.validate();
-        const message = [typeof label === 'function' ? await label() : label ?? marked, ...files.paths].filter(Boolean).join("\n");
-        const typed = unknownMentions(text, agentsFor(agent).map(row => row.name), path => existsSync(resolve(v.state.cwd, path)));
-        const discovered = typed.length ? (await agent.extension?.scope(0, true) ?? []).map(row => row.name) : [];
-        const unknown = typed.filter(name => !discovered.includes(name));
-        if (source.type === 'user') source.validate();
-        const warning = unknown.length ? `${unknown.map(name => `@${name}`).join(", ")} ${unknown.length === 1 ? "matches" : "match"} no agent` : undefined;
-        const sending = mode();
-        if (held) v.prompts.settle(held, message, sending, warning);
-        const entry = held || v.prompts.add(message, sending, files.files, warning);
-        try {
-          const disposition = await koaAgents.submitPrompt(v.hooks.notify, session, message, { ...(files.images.length ? { images: files.images } : {}), ...(sending !== "prompt" ? { streamingBehavior: sending } : {}) });
-          return { entry, disposition };
-        } catch (error) { v.prompts.reject(entry); throw error; }
-      } catch (error) { if (held) { v.prompts.reject(held); v.publish(); } throw error; }
+        const disposition = await koaAgents.submitPrompt(v.hooks.notify, session, message, { ...(files.images.length ? { images: files.images } : {}), ...(sending !== "prompt" ? { streamingBehavior: sending } : {}) });
+        return { entry, disposition };
+      } catch (error) { v.prompts.reject(entry); throw error; }
     };
     type Req = { address: ViewAddress; selection: Selection; agent: Agent; valid(): boolean };
     const routes: Record<string, { method: "GET" | "POST"; access: Access; scope: "agent" | "view" | "job"; handle(value: unknown, response: ServerResponse, req: Req): void | Promise<void> }> = {
@@ -540,7 +532,6 @@ Everything after -- is message text.
         const builtin = isRecord(value) && typeof value.text === 'string' ? parseCommand(value.text, catalog) : undefined;
         const prompt = promptBody(builtin && isRecord(value) ? { ...value, attachments: [] } : value);
         if ("error" in prompt) { respond(response, 400, JSON.stringify(prompt)); return; }
-        if (agent.parent && prompt.topic) { respond(response, 400, JSON.stringify({ error: 'topics belong only to a root agent' })); return; }
         const bash = bashCommand(prompt.text);
         if (bash) {
           const refusal = prompt.attachments.length ? 'a command takes no attachments' : v.state.bash.some(item => item.phase !== 'completed') ? 'a command is already running' : v.state.bash.length >= MAX_PENDING_BASH ? 'too many commands wait for the turn to end' : !bash.command.trim() ? 'a command is required' : undefined;
@@ -590,26 +581,10 @@ Everything after -- is message text.
         }
         const owner = agent.session;
         const files = await v.attached.prepare(prompt.attachments);
-        const marked = prompt.text.startsWith('/') ? prompt.text : topicPrompt(prompt.text, prompt.topic);
-        const label = tree.labelPrompt(agent, marked);
-        const pending = typeof label === 'function' ? v.prompts.hold([marked, ...files.paths].filter(Boolean).join('\n'), v.state.working ? prompt.mode === 'follow_up' ? 'followUp' : 'steer' : 'prompt', files.files) : undefined;
-        const answered = pending !== undefined;
-        if (pending) { v.attached.consume(prompt.attachments, 'queued'); v.publish(); respond(response, 200, JSON.stringify({ disposition: 'queued' })); }
-        try {
-          const { entry, disposition } = await v.serial(() => queuePrompt(agent, owner, prompt.text, prompt.mode, files, prompt.topic, { type: 'user', validate: () => owned(req, owner), label, entry: pending }));
-          if (disposition === 'handled') { v.prompts.reject(entry); if (!answered) respond(response, 200, JSON.stringify({ disposition: 'handled', action: { type: 'none' } })); return; }
-          if (answered) return;
-          v.attached.consume(prompt.attachments, disposition === "queued" ? "queued" : "used");
-          respond(response, 200, JSON.stringify({ disposition }));
-        } catch (error) {
-          if (!answered) throw error;
-          if (agent.session === owner) {
-            v.attached.restore(prompt.attachments);
-            v.state.editor = { id: randomUUID(), text: prompt.text, attachments: files.files };
-            v.publish();
-          }
-          v.feed.notify(errorText(error), 'error');
-        }
+        const { entry, disposition } = await v.serial(() => queuePrompt(agent, owner, prompt.text, prompt.mode, files, () => owned(req, owner)));
+        if (disposition === 'handled') { v.prompts.reject(entry); respond(response, 200, JSON.stringify({ disposition: 'handled', action: { type: 'none' } })); return; }
+        v.attached.consume(prompt.attachments, disposition === "queued" ? "queued" : "used");
+        respond(response, 200, JSON.stringify({ disposition }));
       } },
       "/abort": { method: "POST", access: "session", scope: "agent", handle: (_value, response, { agent }) => {
         const v = agent.view;
@@ -627,59 +602,12 @@ Everything after -- is message text.
           v.publish(); respond(response, 200, JSON.stringify(restored));
         } finally { v.prompts.endClear(); }
       }); } },
-      "/messages/topic": { method: "POST", access: "session", scope: "agent", handle: async (value, response, req) => { const { agent } = req, v = agent.view, owner = agent.session, signal = v.sessionStop;
-        owned(req, owner);
-        const refuse = (error: string) => respond(response, 400, JSON.stringify({ error }));
-        if (agent.parent) { refuse("Topics belong to the root"); return; }
-        const topic = isRecord(value) ? parseTopicName(value.topic) : undefined;
-        if (!topic) { refuse("A valid topic name is required"); return; }
-        const seq = isRecord(value) && typeof value.seq === "number" && Number.isSafeInteger(value.seq) && value.seq >= 0 ? value.seq : undefined;
-        if (seq === undefined) { refuse("A non-negative message sequence is required"); return; }
-        const validTarget = v.feed.topicScope(seq);
-        const target = await v.waitTopicAnchor(seq);
-        if (target.type === 'missing') { refuse("Message not found"); return; }
-        if (target.type === 'unsupported') { refuse("This row is not a user or assistant message"); return; }
-        if (target.type === 'timeout') { refuse("Message persistence timed out"); return; }
-        if (target.type !== 'ready') { refuse("The session changed before the topic was assigned"); return; }
-        return v.serial(async () => {
-          if (signal.aborted || agent.session !== owner || !validTarget()) { refuse("The session changed before the topic was assigned"); return; }
-          const current = v.feed.topicAnchor(seq);
-          if (current.type !== 'ready') { refuse("The session changed before the topic was assigned"); return; }
-          const entry = owner.sessionManager.getEntry(owner.sessionManager.appendCustomEntry('koa.message-topic', { anchor: current.anchor, topic }));
-          if (entry) v.feed.annotation(entry);
-          v.publish();
-          respond(response, 200, "{}");
-        });
-      } },
-      "/topics/archive": { method: "POST", access: "session", scope: "agent", handle: (value, response, req) => { const { agent } = req, v = agent.view, owner = agent.session; return v.serial(async () => {
-        owned(req, owner);
-        const name = isRecord(value) ? parseTopicName(value.name) : undefined, archived = isRecord(value) && typeof value.archived === 'boolean' ? value.archived : undefined;
-        const topic = v.feed.topics().find(row => row.name === name);
-        if (agent.parent || !name || archived === undefined || !topic) { respond(response, 400, JSON.stringify({ error: "A topic of the root and an archive state are required" })); return; }
-        if (!!topic.archived !== archived) {
-          const entry = owner.sessionManager.getEntry(owner.sessionManager.appendCustomEntry('koa.topic-archive', { name, archived }));
-          if (entry) v.feed.annotation(entry);
-          v.publish();
-        }
-        respond(response, 200, "{}");
-      }); } },
-      "/topics/move": { method: "POST", access: "session", scope: "agent", handle: (value, response, req) => { const { agent } = req, v = agent.view, owner = agent.session; return v.serial(async () => {
-        owned(req, owner);
-        const from = isRecord(value) ? parseTopicName(value.from) : undefined, to = isRecord(value) ? parseTopicName(value.to) : undefined;
-        if (agent.parent || !from || !to || !v.feed.topics().some(topic => topic.name === from) || !v.feed.movable(from, to)) { respond(response, 400, JSON.stringify({ error: "A topic of the root and a different free or live name are required" })); return; }
-        const entry = owner.sessionManager.getEntry(owner.sessionManager.appendCustomEntry('koa.topic-move', { from, to }));
-        if (entry) v.feed.annotation(entry);
-        v.publish();
-        respond(response, 200, "{}");
-      }); } },
       "/queue/remove": { method: "POST", access: "session", scope: "agent", handle: (value, response, req) => { const { agent } = req, v = agent.view, owner = agent.session; return v.serial(async () => {
         owned(req, owner);
         if (!isRecord(value) || value.kind !== "steer" && value.kind !== "follow-up" || typeof value.index !== "number" || !Number.isSafeInteger(value.index) || value.index < 0 || typeof value.text !== "string") { respond(response, 400, JSON.stringify({ error: "A queue kind, index and text are required" })); return; }
         const { kind, index, text } = value;
-        const topic = parseTopicName(value.topic);
-        if (value.topic !== undefined && (!topic || agent.parent)) { respond(response, 400, '{}'); return; }
         const shown = v.queue();
-        if ((kind === "steer" ? shown.steering : shown.followUp)[index]?.text !== text || (kind === 'steer' ? shown.steering : shown.followUp)[index]?.topic !== topic) { respond(response, 409, JSON.stringify({ error: "The queue changed" })); return; }
+        if ((kind === "steer" ? shown.steering : shown.followUp)[index]?.text !== text) { respond(response, 409, JSON.stringify({ error: "The queue changed" })); return; }
         v.prompts.beginClear();
         try {
           const restored = v.prompts.takeBack(owner.clearQueue());
@@ -687,14 +615,14 @@ Everything after -- is message text.
           v.attached.restore(all.flatMap(({ entry }) => entry.attachments.map(file => file.id)));
           const list = kind === "steer" ? restored.steering : restored.followUp;
           const selected = list[index];
-          const stale = selected?.text !== text || (selected?.topic ? v.feed.resolveTopic(selected.topic) : undefined) !== topic;
+          const stale = selected?.text !== text;
           const keep = all.filter(({ entry }) => stale || entry !== list[index]);
           for (const [done, { entry, behavior }] of keep.entries()) {
             const ids = entry.attachments.map(file => file.id);
             let failure: string | undefined;
             try {
               owned(req, owner);
-              const sent = await queuePrompt(agent, owner, entry.text, behavior, await v.attached.prepare(ids), entry.topic, { type: 'resend' });
+              const sent = await queuePrompt(agent, owner, entry.text, behavior, await v.attached.prepare(ids), () => owned(req, owner));
               if (sent.disposition === "handled") v.prompts.reject(sent.entry); else v.attached.consume(ids, "queued");
             } catch (error) { failure = errorText(error); }
             if (failure !== undefined) {
@@ -840,19 +768,7 @@ Everything after -- is message text.
           const v = root().view;
           if (!v.running()) break;
           const done = v.settleWait();
-          const label = tree.labelPrompt(root(), text);
-          const held = typeof label === 'function' ? v.prompts.hold(text, 'prompt', []) : undefined;
-          if (held) v.publish();
-          const disposition = await v.serial(async () => {
-            if (!held || typeof label !== 'function') return koaAgents.submitPrompt(v.hooks.notify, root().session, typeof label === 'string' ? label : text, {});
-            const labelled = await label();
-            v.prompts.settle(held, labelled, 'prompt');
-            try {
-              const disposition = await koaAgents.submitPrompt(v.hooks.notify, root().session, labelled, {});
-              if (disposition === 'handled') { v.prompts.reject(held); v.publish(); }
-              return disposition;
-            } catch (error) { v.prompts.reject(held); throw error; }
-          });
+          const disposition = await v.serial(() => koaAgents.submitPrompt(v.hooks.notify, root().session, text, {}));
           if (disposition === 'handled') v.clearSettleWait();
           else await done;
         }

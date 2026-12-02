@@ -1,5 +1,4 @@
 import { randomBytes } from "node:crypto";
-import { parseTopicName, type TopicName } from './records.ts';
 
 export const isString = (value: unknown): value is string => typeof value === "string";
 
@@ -40,43 +39,6 @@ export function utf8Suffix(text: string, max: number): string {
   let start = bytes.length - max;
   while (start < bytes.length && ((bytes[start] ?? 0) & 0xc0) === 0x80) start++;
   return bytes.subarray(start).toString("utf8");
-}
-
-export function topicSections(source: string, ended: boolean): { text: string; start: number; end: number; topic?: TopicName }[] {
-  const sections: { text: string; start: number; end: number; topic?: TopicName }[] = [];
-  let fence: { char: string; length: number } | undefined;
-  let topic: TopicName | undefined;
-  let start = 0, offset = 0, points = 0, startPoints = 0;
-  const push = (end: number, endPoints: number) => {
-    if (end > start || topic !== undefined) sections.push({ text: source.slice(start, end), start: startPoints, end: endPoints, ...(topic === undefined ? {} : { topic }) });
-  };
-  for (const match of source.matchAll(/[^\n]*(?:\n|$)/g)) {
-    const raw = match[0];
-    if (!raw) break;
-    const line = raw.replace(/\r?\n$/, '');
-    const length = Array.from(raw).length;
-    const last = offset + raw.length === source.length && !raw.endsWith('\n');
-    const marker = !fence && /^\[topic: ([^\]]*)\]$/.exec(line);
-    const name = marker && (!last || ended) ? parseTopicName(marker[1]) : undefined;
-    const partial = !fence && last && !ended ? /^\[topic: ([^\]]*)\]?\r?$/.exec(line)?.[1].replace(/\r$/, '') : undefined;
-    if (name) {
-      push(offset, points);
-      topic = name;
-      start = offset + raw.length; startPoints = points + length;
-    } else if (!fence && last && !ended && (partial === '' || parseTopicName(partial) || '[topic: '.startsWith(line))) {
-      push(offset, points);
-      return sections;
-    } else {
-      const run = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-      if (run) {
-        if (!fence && (run[1][0] !== '`' || !run[2].includes('`'))) fence = { char: run[1][0], length: run[1].length };
-        else if (fence && run[1][0] === fence.char && run[1].length >= fence.length && !run[2].trim()) fence = undefined;
-      }
-    }
-    offset += raw.length; points += length;
-  }
-  push(offset, points);
-  return sections;
 }
 
 export type Content = string | readonly ({ type: "text" | "thinking" | "toolCall"; text?: string } | { type: "image"; data: string; mimeType: string })[];

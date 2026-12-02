@@ -11,9 +11,9 @@ import { followMonitor, type FollowSample } from './testdata/follow-monitor.ts';
 import { markdownLine } from "./markdown-line.ts";
 import { revealHeight, type Unit } from "./page/reveal.ts";
 import { estimateExtent, windowOf } from "./page/extent.ts";
-import { runOwner, runOf, invalidateRuns, type RunContext } from "./topic-run.ts";
+import { runOwner, runOf, invalidateRuns, type RunContext } from "./runs.ts";
 import type { Block, WireItem } from "./koa-records.ts";
-import { parseTopicName, type JobRef } from "./records.ts";
+import { type JobRef } from "./records.ts";
 import { answer, current, quote } from "./page/answers.ts";
 import { composerLanguage } from "./page/composer.ts";
 import { highlightTree, tags } from '@lezer/highlight';
@@ -326,7 +326,7 @@ test('incremental markdown matches a fresh render after random chunks, replaceme
   assert.equal(html(split(before + '\nE', false, [], before.length)), html(markdown()(before + '\nE')));
 });
 
-test('the composer foot keeps the optional topic before the model and has no agent status cell', async () => {
+test('the composer foot keeps has no agent status cell', async () => {
   const html = await readFile(new URL('page/page.html', import.meta.url), 'utf8');
   const css = await readFile(new URL('page/page.css', import.meta.url), 'utf8');
   assert.match(html, /<div class="foot"><span id="model-cell"/);
@@ -378,19 +378,19 @@ test('estimateExtent follows the rule of every item kind', () => {
   ];
   for (const [name, item, expected] of cases) {
     const sources = new Map<number, WireItem>([[0, assistant([step('before')])], [item.seq, item]]);
-    const context = { raw: (seq: number) => sources.get(seq), shown: (seq: number) => sources.get(seq), owners: new Map() };
+    const context = { items: (seq: number) => sources.get(seq), owners: new Map() };
     assert.equal(estimateExtent(item, lh, context), expected, name);
   }
 });
 
-test('run ownership joins steps regardless of topic', () => {
+test('run ownership joins steps across items', () => {
   const sources = new Map<number, WireItem>([
     [0, assistant([{ type: 'thinking', text: 'before' }, step('bash')])],
-    [1, { ...base, seq: 1, kind: 'job', topic: parseTopicName('topics'), job, event: { type: 'stream', batch: body, omitted: 0, cut: false } }],
+    [1, { ...base, seq: 1, kind: 'job', job, event: { type: 'stream', batch: body, omitted: 0, cut: false } }],
     [2, { ...assistant([{ type: 'thinking', text: 'after' }, step('codemode')]), seq: 2 }],
-    [3, { ...assistant([{ ...step('same'), topic: parseTopicName('topics') }, { ...step('different'), topic: parseTopicName('other') }]), seq: 3 }],
+    [3, { ...assistant([{ ...step('same'), }, { ...step('different'), }]), seq: 3 }],
   ]);
-  const context: RunContext = { raw: seq => sources.get(seq), shown: seq => sources.get(seq), owners: new Map() };
+  const context: RunContext = { items: seq => sources.get(seq), owners: new Map() };
   const owner = { kind: 'block', seq: 0, index: 0 };
   assert.deepEqual(runOwner(context, { kind: 'item', seq: 1 }), owner);
   assert.deepEqual(runOwner(context, { kind: 'block', seq: 2, index: 1 }), owner);
@@ -402,7 +402,7 @@ test('run ownership joins steps regardless of topic', () => {
 test('notice ownership joins only an existing run and keeps row extents otherwise', () => {
   const notice = (seq: number): WireItem => ({ ...base, seq, kind: 'notice', customType: '', from: '', text: 'note' });
   const sources = new Map<number, WireItem>([[0, notice(0)], [1, { ...assistant([step('bash')], 'error'), seq: 1 }], [2, notice(2)], [3, { ...assistant([text('done')]), seq: 3 }], [4, notice(4)]]);
-  const context: RunContext = { raw: seq => sources.get(seq), shown: seq => sources.get(seq), owners: new Map() };
+  const context: RunContext = { items: seq => sources.get(seq), owners: new Map() };
   assert.equal(runOf(context, { kind: 'item', seq: 0 }), undefined);
   assert.deepEqual(runOf(context, { kind: 'item', seq: 1 }), { kind: 'block', seq: 1, index: 0 });
   assert.deepEqual(runOf(context, { kind: 'item', seq: 2 }), { kind: 'block', seq: 1, index: 0 });
@@ -421,7 +421,7 @@ test('run ownership scans a cold item once and keeps owners beyond a stable boun
     [2, { ...assistant([step('follower')]), seq: 2 }],
   ]);
   let reads = 0;
-  const context: RunContext = { raw: seq => { reads++; return sources.get(seq); }, shown: seq => sources.get(seq), owners: new Map() };
+  const context: RunContext = { items: seq => { reads++; return sources.get(seq); }, owners: new Map() };
   for (let index = 0; index < blocks.length; index++) assert.deepEqual(runOwner(context, { kind: 'block', seq: 0, index }), { kind: 'block', seq: 0, index: 0 });
   assert.equal(reads, 1, 'the cold item is enumerated once, not once per block');
   assert.deepEqual(runOwner(context, { kind: 'block', seq: 2, index: 0 }), { kind: 'block', seq: 1, index: 1 });
@@ -438,7 +438,7 @@ test('ownership invalidation crosses an uncached transparent item', () => {
     [1, { ...base, seq: 1, kind: 'annotations', reply: { seq: 0, block: 0 }, annotations: [] }],
     [2, { ...assistant([step('last')]), seq: 2 }],
   ]);
-  const context: RunContext = { raw: seq => sources.get(seq), shown: seq => sources.get(seq), owners: new Map() };
+  const context: RunContext = { items: seq => sources.get(seq), owners: new Map() };
   assert.deepEqual(runOwner(context, { kind: 'block', seq: 2, index: 0 }), { kind: 'block', seq: 0, index: 0 });
   context.owners.delete(1);
   sources.set(0, assistant([text('boundary'), step('first')]));

@@ -9,8 +9,7 @@ import { sessionEntryToContextMessages, type SessionEntry } from "@earendil-work
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { transcript, appendBashOutput } from "./koa-transcript.ts";
 import type { WireItem } from "./koa-records.ts";
-import { countedMessage, messageTopics, projectTopic, type TopicContext } from './topic-run.ts';
-import { parseTopicName } from './records.ts';
+import { countedMessage } from './runs.ts';
 
 function directory(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "koa-transcript-test-"));
@@ -36,43 +35,11 @@ function record(line: string | undefined) {
   return JSON.parse(line.slice(6, -2));
 }
 
-test('a running reply uses its persisted user anchor before the reply is saved', t => {
-  const user: AgentMessage = { role: 'user', content: 'Work', timestamp: 1 };
-  const branch: SessionEntry[] = [{ type: 'message', id: 'user', parentId: null, timestamp: new Date(1).toISOString(), message: user }];
-  const view = transcript({ sessionEntryToContextMessages, branch: () => branch, dir: directory(t), flushMs: 1, kind: 'root' }); t.after(() => view.close());
-  view.message(user, 'end');
-  view.message(assistant('Growing'), 'update');
-  assert.deepEqual(view.topicAnchor(1), { type: 'ready', anchor: 'user' });
-  const correction: SessionEntry = { type: 'custom', id: 'correction', parentId: 'user', timestamp: new Date(2).toISOString(), customType: 'koa.message-topic', data: { anchor: 'user', topic: 'chosen' } };
-  branch.push(correction); view.annotation(correction);
-  view.message(assistant('[topic: conflict]\nGrowing more'), 'update');
-  const reply = assistant('[topic: conflict]\nDone'); view.message(reply, 'end');
-  branch.push({ type: 'message', id: 'reply', parentId: 'correction', timestamp: new Date(3).toISOString(), message: reply });
-  const next: AgentMessage = { role: 'user', content: '[topic: next]\nNext', timestamp: 4 }; view.message(next, 'end');
-  const rows: WireItem[] = JSON.parse(request(view, '/items?before=100').join('')).items;
-  assert.ok(rows.some(item => item.kind === 'assistant' && item.blocks.length > 0 && item.blocks.every(block => block.topic === 'chosen')));
-  assert.equal(rows.findLast(item => item.kind === 'user')?.topic, 'next');
-  const valid = view.topicScope(1);
-  assert.equal(valid(), true);
-  view.rebuild(branch, 'session', 'reply');
-  assert.equal(valid(), false);
-});
 
-test('unsaved turns wait for their first member including the pre-user assistant turn', t => {
-  for (const preUser of [false, true]) {
-    const branch: SessionEntry[] = [];
-    const view = transcript({ sessionEntryToContextMessages, branch: () => branch, dir: directory(t), flushMs: 1, kind: 'root' }); t.after(() => view.close());
-    const first: AgentMessage = preUser ? assistant('First') : { role: 'user', content: 'First', timestamp: 1 };
-    view.message(first, 'end'); view.message(assistant('Growing'), 'update');
-    assert.deepEqual(view.topicAnchor(1), { type: 'waiting' });
-    branch.push({ type: 'message', id: 'first', parentId: null, timestamp: new Date(1).toISOString(), message: first });
-    assert.deepEqual(view.topicAnchor(1), { type: 'ready', anchor: 'first' });
-  }
-});
 
 test('large resets keep a stalled stream open until live output exceeds the cap', t => {
-  const parent = transcript({ dir: directory(t), flushMs: 1, branch: () => [], sessionEntryToContextMessages });
-  const child = transcript({ dir: directory(t), flushMs: 1, branch: () => [], sessionEntryToContextMessages });
+  const parent = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages });
+  const child = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages });
   t.after(() => { parent.close(); child.close(); });
   for (let i = 0; i < 80; i++) child.message({ role: 'user', content: 'x'.repeat(16384), timestamp: i }, 'end');
   const incoming = new IncomingMessage(new Socket());
@@ -87,7 +54,7 @@ test('large resets keep a stalled stream open until live output exceeds the cap'
 });
 
 test('large reconnect replays keep a stalled stream open', t => {
-  const view = transcript({ dir: directory(t), flushMs: 1, branch: () => [], sessionEntryToContextMessages });
+  const view = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages });
   t.after(() => view.close());
   view.message({ role: 'user', content: 'initial', timestamp: 0 }, 'end');
   const snapshot = JSON.parse(request(view, '/items?before=1').join(''));
@@ -102,125 +69,14 @@ test('large reconnect replays keep a stalled stream open', t => {
   assert.equal(response.writableEnded, false);
 });
 
-test('message moves use persisted entry identity with equal timestamps', t => {
-  const branch: SessionEntry[] = [
-    { type: 'message', id: 'one', parentId: null, timestamp: new Date(123).toISOString(), message: { role: 'user', content: '[topic: one]\nFirst', timestamp: 123 } },
-    { type: 'message', id: 'two', parentId: 'one', timestamp: new Date(123).toISOString(), message: { role: 'user', content: '[topic: two]\nSecond', timestamp: 123 } },
-  ];
-  const view = transcript({ sessionEntryToContextMessages, branch: () => branch, dir: directory(t), flushMs: 1, kind: 'root' }); t.after(() => view.close());
-  view.rebuild(branch, 'session', 'two');
-  assert.deepEqual(view.topicAnchor(0), { type: 'ready', anchor: 'one' });
-  const before = JSON.parse(request(view, '/items?before=100').join(''));
-  const move: SessionEntry = { type: 'custom', id: 'move', parentId: 'two', timestamp: new Date(124).toISOString(), customType: 'koa.message-topic', data: { anchor: 'one', topic: 'target' } };
-  branch.push(move); view.annotation(move);
-  const after = JSON.parse(request(view, '/items?before=100').join(''));
-  assert.deepEqual(after.items.filter((item: WireItem) => item.kind === 'user').map((item: { topic: string }) => item.topic), ['target', 'two']);
-  assert.equal(after.epoch, before.epoch);
-  view.rebuild(branch, 'session', 'move');
-  assert.deepEqual(JSON.parse(request(view, '/items?before=100').join('')).items.map((item: WireItem) => ({ ...item, revision: 0 })), after.items.map((item: WireItem) => ({ ...item, revision: 0 })));
-});
 
-test('topic windows follow a message move', t => {
-  const branch: SessionEntry[] = [{ type: 'message', id: 'reply', parentId: null, timestamp: new Date(123).toISOString(), message: assistant('[topic: old]\nReply') }];
-  const view = transcript({ sessionEntryToContextMessages, branch: () => branch, dir: directory(t), flushMs: 1, kind: 'root' }); t.after(() => view.close());
-  view.rebuild(branch, 'session', 'reply');
-  const page = (topic: string): WireItem[] => JSON.parse(request(view, '/items?before=100&topic=' + topic).join('')).items;
-  assert.equal(page('old').filter(item => item.kind === 'assistant').length, 1);
-  const move: SessionEntry = { type: 'custom', id: 'move', parentId: 'reply', timestamp: new Date(124).toISOString(), customType: 'koa.message-topic', data: { anchor: 'reply', topic: 'new' } };
-  branch.push(move); view.annotation(move);
-  assert.equal(page('old').filter(item => item.kind === 'assistant').length, 0);
-  assert.equal(page('new').filter(item => item.kind === 'assistant').length, 1);
-});
 
-test('corrections preserve reconnect cursors and replay merges and whole reply turns', t => {
-  const branch: SessionEntry[] = [];
-  const view = transcript({ sessionEntryToContextMessages, branch: () => branch, dir: directory(t), flushMs: 1, kind: 'root' }); t.after(() => view.close());
-  const user: AgentMessage = { role: 'user', content: '[topic: one]\nWork', timestamp: 100 };
-  const reply = assistant('[topic: one]\nReply with a sufficiently long quotation');
-  reply.content.push({ type: 'toolCall', id: 'call', name: 'read', arguments: { path: 'a' } });
-  const later = { ...assistant('[topic: one]\nFinal'), timestamp: 124 };
-  const add = (id: string, message: Extract<AgentMessage, { role: 'user' | 'assistant' }>) => { branch.push({ type: 'message', id, parentId: branch.at(-1)?.id ?? null, timestamp: new Date(message.timestamp).toISOString(), message }); view.message(message, 'end'); };
-  add('user', user); add('reply', reply); add('later', later);
-  assert.deepEqual(view.topicAnchor(0), { type: 'ready', anchor: 'user' });
-  assert.deepEqual(view.topicAnchor(1), { type: 'ready', anchor: 'user' });
-  const unpersisted = { ...assistant('Not saved'), timestamp: 125 }; view.message(unpersisted, 'end');
-  assert.deepEqual(view.topicAnchor(3), { type: 'ready', anchor: 'user' });
-  branch.push({ type: 'message', id: 'unsaved', parentId: 'later', timestamp: new Date(125).toISOString(), message: unpersisted });
-  const before = JSON.parse(request(view, '/items?before=100').join(''));
-  const custom = (id: string, customType: string, data: unknown) => { const entry: SessionEntry = { type: 'custom', id, parentId: branch.at(-1)?.id ?? null, timestamp: new Date(130).toISOString(), customType, data }; branch.push(entry); view.annotation(entry); };
-  const events = request(view, '/events?epoch=' + before.epoch + '&after=100');
-  events.length = 0;
-  custom('move', 'koa.message-topic', { anchor: 'user', topic: 'target' });
-  custom('merge', 'koa.topic-move', { from: 'target', to: 'renamed' });
-  const live = JSON.parse(request(view, '/items?before=100').join(''));
-  assert.ok(live.items.filter((item: WireItem) => item.kind === 'assistant').every((item: { blocks: { topic: string }[] }) => item.blocks.every(block => block.topic === 'renamed')));
-  const reconnect = record(request(view, '/events?epoch=' + before.epoch + '&after=3')[0]);
-  assert.equal(live.epoch, before.epoch);
-  assert.equal(reconnect.type, 'item');
-  assert.equal(reconnect.item.topic, 'renamed');
-  assert.ok(events.length > 0);
-  assert.ok(events.map(record).every(event => event.type === 'item'));
-  const updates = events.map(record).filter(event => event.item.seq === 0);
-  assert.deepEqual(updates.map(event => [event.item.topic, event.item.revision]), [['target', before.items[0].revision + 1], ['renamed', before.items[0].revision + 2]]);
-  assert.equal(view.quotedTopic('> Reply with a sufficiently long quotation'), 'renamed');
-  view.rebuild(branch, 'session', 'merge');
-  const replay = JSON.parse(request(view, '/items?before=100').join(''));
-  assert.deepEqual(replay.items.map((item: WireItem) => item.kind === 'assistant' ? item.blocks.map(block => block.topic) : item.kind === 'user' ? item.topic : item.kind), live.items.map((item: WireItem) => item.kind === 'assistant' ? item.blocks.map(block => block.topic) : item.kind === 'user' ? item.topic : item.kind));
-});
 
-test('a correction of an unfinished reply keeps the next patch revision', t => {
-  const branch: SessionEntry[] = [];
-  const view = transcript({ sessionEntryToContextMessages, branch: () => branch, dir: directory(t), flushMs: 1, kind: 'root' }); t.after(() => view.close());
-  const reply = assistant('[topic: old]\nGrowing');
-  view.message(reply, 'update');
-  const events = request(view, '/events');
-  const initial = record(events[0]);
-  const move: SessionEntry = { type: 'custom', id: 'move', parentId: null, timestamp: new Date(124).toISOString(), customType: 'koa.topic-move', data: { from: 'old', to: 'new' } };
-  branch.push(move); view.annotation(move);
-  const correction = events.map(record).find(event => event.type === 'item');
-  assert.equal(correction.item.revision, initial.items[0].revision + 1);
-  assert.equal(correction.item.blocks[0].topic, 'new');
-  view.message(assistant('[topic: old]\nGrowing more'), 'update');
-  request(view, '/items?before=100');
-  const patch = events.map(record).find(event => event.type === 'patch');
-  assert.equal(patch.baseRevision, correction.item.revision);
-  assert.equal(patch.revision, correction.item.revision + 1);
-});
 
-test('moving the latest persisted reply removes its only old topic', t => {
-  const branch: SessionEntry[] = [];
-  const view = transcript({ sessionEntryToContextMessages, branch: () => branch, dir: directory(t), flushMs: 1, kind: 'root' }); t.after(() => view.close());
-  const reply = assistant('[topic: old]\nThe only reply in the old topic');
-  view.message(reply, 'end');
-  branch.push({ type: 'message', id: 'reply', parentId: null, timestamp: new Date(123).toISOString(), message: reply });
-  const move: SessionEntry = { type: 'custom', id: 'move', parentId: 'reply', timestamp: new Date(124).toISOString(), customType: 'koa.message-topic', data: { anchor: 'reply', topic: 'target' } };
-  branch.push(move); view.annotation(move);
-  assert.deepEqual(view.topics().map(topic => topic.name), ['target']);
-  assert.deepEqual(view.topicContext([]).others, []);
-});
 
-test('archive metadata changes topic state without changing feed items or epoch and survives rebuild', t => {
-  const branch: SessionEntry[] = [];
-  const view = transcript({ sessionEntryToContextMessages, branch: () => branch, dir: directory(t), flushMs: 1, kind: 'root' }); t.after(() => view.close());
-  const reply = assistant('[topic: one]\nReply with a sufficiently long quotation');
-  branch.push({ type: 'message', id: 'reply', parentId: null, timestamp: new Date(123).toISOString(), message: reply }); view.message(reply, 'end');
-  const before = JSON.parse(request(view, '/items?before=100').join(''));
-  const archive: SessionEntry = { type: 'custom', id: 'archive', parentId: 'reply', timestamp: new Date(124).toISOString(), customType: 'koa.topic-archive', data: { name: 'one', archived: true } };
-  branch.push(archive); view.annotation(archive);
-  assert.deepEqual(JSON.parse(request(view, '/items?before=100').join('')), before);
-  assert.equal(view.topics()[0]?.archived, true);
-  assert.deepEqual(view.topicContext([]), { topics: [], others: [] });
-  assert.equal(view.quotedTopic('> Reply with a sufficiently long quotation'), undefined);
-  view.rebuild(branch, 'session', 'archive');
-  assert.equal(view.topics()[0]?.archived, true);
-  const restore: SessionEntry = { ...archive, id: 'restore', parentId: 'archive', data: { name: 'one', archived: false } };
-  branch.push(restore); view.annotation(restore);
-  assert.equal(view.topics()[0]?.archived, undefined);
-  assert.equal(view.quotedTopic('> Reply with a sufficiently long quotation'), 'one');
-});
 
 test('rebuild replays the whole active branch across compactions', t => {
-  const view = transcript({ sessionEntryToContextMessages, branch: () => [], dir: directory(t), flushMs: 1 }); t.after(() => view.close());
+  const view = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1 }); t.after(() => view.close());
   const entries: SessionEntry[] = [
     { type: 'message', id: 'user', parentId: null, timestamp: new Date(1).toISOString(), message: { role: 'user', content: 'before', timestamp: 1 } },
     { type: 'message', id: 'reply', parentId: 'user', timestamp: new Date(123).toISOString(), message: assistant('Proceed?') },
@@ -243,33 +99,9 @@ test('rebuild replays the whole active branch across compactions', t => {
   assert.equal(items[8].blocks[0].text, 'after');
 });
 
-test('selecting a topic loads its items before compaction and outside the live window', t => {
-  let branch: SessionEntry[] = [];
-  const view = transcript({ sessionEntryToContextMessages, branch: () => branch, dir: directory(t), flushMs: 1, kind: 'root' }); t.after(() => view.close());
-  const entries: SessionEntry[] = [
-    { type: 'message', id: 'old', parentId: null, timestamp: new Date(123).toISOString(), message: assistant('[topic: old]\nHistorical reply') },
-    { type: 'custom', id: 'index', parentId: 'old', timestamp: new Date(124).toISOString(), customType: 'koa.topic', data: { name: 'old', at: 123 } },
-    { type: 'message', id: 'recent', parentId: 'index', timestamp: new Date(125).toISOString(), message: { role: 'user', content: 'Recent input', timestamp: 125 } },
-    { type: 'compaction', id: 'compact', parentId: 'recent', timestamp: new Date(126).toISOString(), summary: 'Compacted history', tokensBefore: 100, firstKeptEntryId: 'recent' },
-  ];
-  branch = entries; view.rebuild(entries, 'session', 'compact');
-  assert.ok(view.topics().some(topic => topic.name === 'old'));
-  const selected = () => JSON.parse(request(view, '/items?before=' + Number.MAX_SAFE_INTEGER + '&topic=old').join(''));
-  const historical = selected();
-  assert.deepEqual(historical.items.filter((item: WireItem) => item.kind === 'assistant').map((item: { blocks: { text: string }[] }) => item.blocks[0].text), ['Historical reply']);
-  assert.equal(historical.more, false);
-  for (let index = 0; index < 120; index++) view.message({ ...assistant('[topic: recent]\nRecent reply ' + index), timestamp: 200 + index }, 'end');
-  const live = JSON.parse(request(view, '/items?before=' + Number.MAX_SAFE_INTEGER).join(''));
-  assert.equal(live.more, true);
-  assert.equal(live.items.some((item: WireItem) => item.kind === 'assistant' && item.blocks.some(block => block.topic === 'old')), false);
-  const olderTopic = selected();
-  assert.deepEqual(olderTopic.items.slice(0, historical.items.length), historical.items);
-  assert.equal(olderTopic.items.filter((item: WireItem) => item.kind === 'assistant' && item.blocks.some(block => block.topic === 'recent')).length, 0);
-  assert.equal(olderTopic.more, false);
-});
 
 test('live compaction replaces its command without changing earlier items or epoch', t => {
-  const view = transcript({ sessionEntryToContextMessages, branch: () => [], dir: directory(t), flushMs: 1 }); t.after(() => view.close());
+  const view = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1 }); t.after(() => view.close());
   view.message({ role: 'user', content: 'before', timestamp: 1 }, 'end');
   const before = JSON.parse(request(view, '/items?before=100').join(''));
   view.command({ type: 'compaction', state: { type: 'running' } });
@@ -294,101 +126,11 @@ function assistant(text: string, stopReason: "stop" | "error" = "stop"): Extract
   return { role: "assistant", content: [{ type: "text", text }], api: "openai-responses", provider: "openai", model: "test", usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason, timestamp: 123 };
 }
 
-test('root topic projection splits sections, preserves tool indexes and remaps annotations', t => {
-  const view = transcript({ sessionEntryToContextMessages, branch: () => [], dir: directory(t), flushMs: 1, kind: 'root' }); t.after(() => view.close());
-  const text = '[topic: one]\n😀 Pick one?\n[topic: two]\nNext?';
-  const message = { ...assistant(text), content: [{ type: 'text' as const, text }, { type: 'toolCall' as const, id: 'read', name: 'read', arguments: { path: '/tmp/source' } }] };
-  view.rebuild(...linked([message]));
-  let items = JSON.parse(request(view, '/items?before=100').join('')).items;
-  assert.deepEqual(items[0].blocks.map((block: { type: string; topic?: string; text?: string }) => [block.type, block.topic, block.text]), [['text', 'one', '😀 Pick one?\n'], ['text', 'two', 'Next?'], ['tool', 'two', undefined]]);
-  assert.equal(view.itemFile(0, 2), '/tmp/source');
-  view.toolDone('read', [{ type: 'image', data: Buffer.from('image').toString('base64'), mimeType: 'image/png' }], false, 124);
-  const tool = JSON.parse(request(view, '/items?before=100').join('')).items[0].blocks[2];
-  assert.equal(tool.state.result.images[0].id, '0.1.0');
-  view.annotation({ type: 'custom', id: 'mark', parentId: null, timestamp: new Date(124).toISOString(), customType: 'reply-annotations', data: { reply: { at: 123, block: 0, length: Array.from(text).length }, annotations: [{ type: 'question', kind: 'choice', range: [15, 24], options: [[20, 23]] }, { type: 'question', kind: 'open', range: [15, 41] }] } });
-  items = JSON.parse(request(view, '/items?before=100').join('')).items;
-  assert.deepEqual(items[1].reply, { seq: 0, block: 0 });
-  assert.deepEqual(items[1].annotations, [{ type: 'question', kind: 'choice', range: [2, 11], options: [[7, 10]] }]);
-  const child = transcript({ sessionEntryToContextMessages, branch: () => [], dir: directory(t), flushMs: 1 }); t.after(() => child.close()); child.rebuild(...linked([assistant(text)]));
-  assert.equal(JSON.parse(request(child, '/items?before=100').join('')).items[0].blocks[0].text, text);
-});
 
-test('topic attribution labels final prefixes with metadata without changing them', t => {
-  const view = transcript({ sessionEntryToContextMessages, branch: () => [], dir: directory(t), flushMs: 1, kind: 'root' }); t.after(() => view.close());
-  const user = { role: 'user' as const, content: 'work', timestamp: 100 };
-  const prefix = { ...assistant(''), content: [{ type: 'thinking' as const, thinking: 'Plan' }] };
-  view.message(user, 'end'); view.message(prefix, 'end');
-  const before = JSON.parse(request(view, '/items?before=100').join('')).items;
-  view.message({ ...assistant('[topic: one]\nFirst\n[topic: two]\nSecond'), timestamp: 130 }, 'end');
-  const items = JSON.parse(request(view, '/items?before=100').join('')).items;
-  assert.deepEqual(items[1], before[1]); assert.equal(items[1].final, true);
-  assert.ok(items.some((item: { kind: string; target?: number; topics?: string[] }) => item.kind === 'topics' && item.target === 1 && item.topics?.join() === 'one'));
-  assert.deepEqual(items.filter((item: { kind: string; target?: number }) => item.kind === 'topics' && item.target === 0).at(-1).topics, ['one', 'two']);
-  const filtered = JSON.parse(request(view, '/items?before=100&topic=two').join(''));
-  assert.ok(filtered.items.some((item: { kind: string }) => item.kind === 'user'));
-  assert.equal(filtered.more, false);
-  const prefixPage = JSON.parse(request(view, '/items?before=1&topic=two').join(''));
-  assert.deepEqual(prefixPage.items.map((item: WireItem) => item.kind), ['user', 'topics']);
-  assert.deepEqual(prefixPage.items[1].topics, ['one', 'two']);
-  assert.equal(prefixPage.items[1].target, 0);
-  assert.equal(prefixPage.more, false);
-});
 
-test('streaming markers do not leak and explicit users stay in one topic', t => {
-  const view = transcript({ sessionEntryToContextMessages, branch: () => [], dir: directory(t), flushMs: 1, kind: 'root' }); t.after(() => view.close());
-  view.message({ role: 'user', content: '[topic: selected]\nwork', timestamp: 100 }, 'end');
-  view.message(assistant('[topic: one]\nBody\n[topi'), 'update');
-  let items = JSON.parse(request(view, '/items?before=100').join('')).items;
-  assert.equal(items[0].text, 'work'); assert.equal(items[0].topic, 'selected');
-  assert.deepEqual(items[1].blocks.map((block: { text: string }) => block.text), ['Body\n']);
-  view.message(assistant('[topic: one]\nBody\n[topic: two]\nOther'), 'end');
-  items = JSON.parse(request(view, '/items?before=100&topic=two').join('')).items;
-  assert.equal(items.some((item: WireItem) => item.kind === 'user'), false);
-});
 
-test('topic intervals follow inputs, tools inherit the turn topic and unmarked replies stay unlabelled', t => {
-  const view = transcript({ sessionEntryToContextMessages, branch: () => [], dir: directory(t), flushMs: 1, kind: 'root' }); t.after(() => view.close());
-  const inbound: AgentMessage = { role: 'custom', customType: 'agent-message', display: true, content: 'event', details: { topic: 'agent', agent: { name: 'worker' }, body: 'event', inbound: { form: 'message', relation: 'child' } }, timestamp: 100 };
-  const tool = { ...assistant(''), content: ['read', 'spawn_agent', 'message_agent', 'async_bash'].map(name => ({ type: 'toolCall' as const, id: name, name, arguments: { path: '/tmp/file' } })) };
-  const messages: AgentMessage[] = [
-    { role: 'user', content: 'first', timestamp: 90 }, assistant('[topic: first]\nFirst'),
-    inbound, tool,
-    { role: 'user', content: 'steer', timestamp: 140 }, { ...assistant('[topic: steer]\nSteered'), timestamp: 150 },
-    { role: 'user', content: 'follow-up', timestamp: 160 }, { ...assistant('No marker'), timestamp: 170 },
-  ];
-  view.rebuild(...linked(messages));
-  const items = JSON.parse(request(view, '/items?before=100').join('')).items;
-  assert.equal(items.find((item: { kind: string }) => item.kind === 'agent').topic, 'agent');
-  assert.deepEqual(items.find((item: { kind: string; blocks?: { type: string }[] }) => item.kind === 'assistant' && item.blocks?.[0].type === 'tool').blocks.map((block: { topic?: string }) => block.topic), ['agent', 'agent', 'agent', 'agent']);
-  const users = items.filter((item: { kind: string }) => item.kind === 'user');
-  const names = (seq: number) => items.filter((item: { kind: string; target?: number }) => item.kind === 'topics' && item.target === seq).at(-1)?.topics;
-  assert.deepEqual(names(users[0].seq), ['first']); assert.deepEqual(names(users[1].seq), ['steer']); assert.equal(names(users[2].seq), undefined);
-  const unmarked = items.filter((item: { kind: string }) => item.kind === 'assistant').at(-1);
-  assert.deepEqual(unmarked.blocks.map((block: { topic?: string }) => block.topic), [undefined]);
-});
 
-test('topic state keeps entry order, raw last section and source time through compaction', t => {
-  let branch: SessionEntry[] = [];
-  const view = transcript({ sessionEntryToContextMessages, branch: () => branch, dir: directory(t), flushMs: 1, kind: 'root' }); t.after(() => view.close());
-  const historical = { type: 'message' as const, id: 'old', parentId: null, timestamp: new Date(123).toISOString(), message: assistant('[topic: old]\n**raw summary**\nBody') };
-  const entries = [historical, { type: 'custom' as const, id: 'empty', parentId: 'old', timestamp: new Date(124).toISOString(), customType: 'koa.topic', data: { name: 'empty', at: 124 } }, { type: 'custom' as const, id: 'index', parentId: 'empty', timestamp: new Date(125).toISOString(), customType: 'koa.topic', data: { name: 'old', at: 125 } }];
-  branch = entries; view.rebuild(entries, 'session', 'index');
-  assert.deepEqual(view.topics(), [{ name: 'old', last: { summary: '**raw summary**', at: 123 } }]);
-  view.message({ ...assistant('[topic: fresh]\n# New'), timestamp: 200 }, 'update');
-  request(view, '/items?before=100');
-  assert.deepEqual(view.topics().at(-1), { name: 'fresh', last: { summary: '# New', at: 200 } });
-  view.annotation({ type: 'custom', id: 'promoted', parentId: 'index', timestamp: new Date(201).toISOString(), customType: 'koa.topic', data: { name: 'fresh', at: 200 } });
-  assert.deepEqual(view.topics().map(topic => topic.name), ['old', 'fresh']);
-});
 
-test('topic rebuild emits one final label set per user across several assistant messages', t => {
-  const view = transcript({ sessionEntryToContextMessages, branch: () => [], dir: directory(t), flushMs: 1, kind: 'root' }); t.after(() => view.close());
-  view.rebuild(...linked([{ role: 'user', content: 'both', timestamp: 1 }, { ...assistant('[topic: one]\nOne'), timestamp: 2 }, { ...assistant('[topic: two]\nTwo'), timestamp: 3 }, { role: 'user', content: 'next', timestamp: 4 }]));
-  const items = JSON.parse(request(view, '/items?before=100').join('')).items;
-  const labels = items.filter((item: { kind: string; target?: number }) => item.kind === 'topics' && item.target === 0);
-  assert.equal(labels.length, 1); assert.deepEqual(labels[0].topics, ['one', 'two']);
-  assert.deepEqual(items.filter((item: { kind: string }) => item.kind === 'user').map((item: { text: string }) => item.text), ['both', 'next']);
-});
 
 test('live output bounds keep a UTF-8 tail and count omitted bytes', () => {
   assert.deepEqual(appendBashOutput({ text: 'first', cut: 4 }, '😀' + 'x'.repeat(16383)), { text: 'x'.repeat(16383), cut: 13 });
@@ -396,7 +138,7 @@ test('live output bounds keep a UTF-8 tail and count omitted bytes', () => {
 });
 
 test('stored bash facts survive live conversion and authoritative rebuild', t => {
-  const view = transcript({ sessionEntryToContextMessages, branch: () => [], dir: directory(t), flushMs: 1 }); t.after(() => view.close());
+  const view = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1 }); t.after(() => view.close());
   const message = { role: 'bashExecution' as const, command: 'quiet', output: 'partial', exitCode: 2, cancelled: true, truncated: true, fullOutputPath: '/tmp/full', excludeFromContext: true, timestamp: 42 };
   view.message(message, 'end');
   const live = JSON.parse(request(view, '/items?before=100').join('')).items;
@@ -406,7 +148,7 @@ test('stored bash facts survive live conversion and authoritative rebuild', t =>
 });
 
 test('reply annotations resolve live and replay, validate code points and keep cursor and paging items', t => {
-  const view = transcript({ sessionEntryToContextMessages, branch: () => [], dir: directory(t), flushMs: 1 });
+  const view = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1 });
   t.after(() => view.close());
   const message = assistant('😀 Pick one or two?');
   const question = { type: 'question', kind: 'choice', range: [2, 18], options: [[7, 10], [14, 17], [0, 1], [9, 8], [7, 30]] };
@@ -432,7 +174,7 @@ test('reply annotations resolve live and replay, validate code points and keep c
 });
 
 test('reply annotations keep disjoint questions and options in text order', t => {
-  const view = transcript({ sessionEntryToContextMessages, branch: () => [], dir: directory(t), flushMs: 1 });
+  const view = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1 });
   t.after(() => view.close());
   view.rebuild(...linked([assistant('01234567890123456789')]));
   const question = (range: number[], options: number[][] = []) => ({ type: 'question', kind: 'choice', range, options });
@@ -445,7 +187,7 @@ test('reply annotations keep disjoint questions and options in text order', t =>
 });
 
 test('reply annotation replay follows the active leaf, not another branch with the same reply', t => {
-  const view = transcript({ sessionEntryToContextMessages, branch: () => [], dir: directory(t), flushMs: 1 });
+  const view = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1 });
   t.after(() => view.close());
   const message = assistant('Should I proceed?');
   const root = { type: 'message' as const, id: 'reply', parentId: null, timestamp: new Date(123).toISOString(), message };
@@ -463,7 +205,7 @@ test('reply annotation replay follows the active leaf, not another branch with t
 });
 
 test('reply annotation replay keeps branch message order when timestamps go backward', t => {
-  const view = transcript({ sessionEntryToContextMessages, branch: () => [], dir: directory(t), flushMs: 1 });
+  const view = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1 });
   t.after(() => view.close());
   view.rebuild(...linked([{ ...assistant('first'), timestamp: 200 }, { ...assistant('second'), timestamp: 100 }]));
   const items = JSON.parse(request(view, '/items?before=100').join('')).items;
@@ -471,7 +213,7 @@ test('reply annotation replay keeps branch message order when timestamps go back
 });
 
 test('startup notifications bind to the first session and not to a later session', t => {
-  const view = transcript({ sessionEntryToContextMessages, branch: () => [], dir: directory(t), flushMs: 1 });
+  const view = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1 });
   view.notify('Extension failed to load', 'error');
   view.rebuild(...linked([], 'first-session'));
   const items = JSON.parse(request(view, '/items?before=100').join('')).items;
@@ -481,7 +223,7 @@ test('startup notifications bind to the first session and not to a later session
 });
 
 test('notifications are retained transcript items across reconnect and same-session rebuild', t => {
-  const view = transcript({ sessionEntryToContextMessages, branch: () => [], dir: directory(t), flushMs: 1 }), first = assistant('before');
+  const view = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1 }), first = assistant('before');
   view.rebuild(...linked([first], 'session-one'));
   view.notify('Remember this warning', 'warning');
   const live = JSON.parse(request(view, '/items?before=100').join('')).items;
@@ -500,7 +242,7 @@ test('notifications are retained transcript items across reconnect and same-sess
 });
 
 test('structured agent and job details render identically live and on rebuild', t => {
-  const view = transcript({ sessionEntryToContextMessages, branch: () => [], dir: directory(t), flushMs: 1 }), log = join(directory(t), 'build.log');
+  const view = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1 }), log = join(directory(t), 'build.log');
   writeFileSync(log, '');
   const messages: AgentMessage[] = [
     { role: 'custom', customType: 'ko-message', display: true, timestamp: 1, content: 'Do not parse this header', details: { agent: { name: 'boss', session: 'boss-id', pane: 'pane_2' }, body: 'Review the module', inbound: { form: 'message', relation: 'parent', runtime: 'dev' } } },
@@ -516,7 +258,7 @@ test('structured agent and job details render identically live and on rebuild', 
 });
 
 test('agent forms and every job ending use typed details, capped bodies and strict shape checks', t => {
-  const view = transcript({ sessionEntryToContextMessages, branch: () => [], dir: directory(t), flushMs: 1 }), agent = { name: 'worker' }, job = { id: 'j', name: 'build', service: false, log: '/tmp/log', command: 'make', startedAt: 1, place: { type: 'mac' as const } };
+  const view = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1 }), agent = { name: 'worker' }, job = { id: 'j', name: 'build', service: false, log: '/tmp/log', command: 'make', startedAt: 1, place: { type: 'mac' as const } };
   const forms = [
     { customType: 'ko-steer', details: { agent, body: 'redirect', inbound: { form: 'steer' } }, inbound: { form: 'steer' } },
     { customType: 'ko-notice', details: { agent, inbound: { form: 'report' }, body: 'x'.repeat(20000) }, inbound: { form: 'report' } },
@@ -536,7 +278,7 @@ test('agent forms and every job ending use typed details, capped bodies and stri
 });
 
 test('agent tool cards keep full capped arguments and typed outcomes on live and replay paths', t => {
-  const view = transcript({ sessionEntryToContextMessages, branch: () => [], dir: directory(t), flushMs: 1 }), message = assistant(''), log = join(directory(t), 'build.log');
+  const view = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1 }), message = assistant(''), log = join(directory(t), 'build.log');
   writeFileSync(log, '');
   message.content = [
     { type: 'toolCall', id: 'spawn', name: 'spawn_agent', arguments: { name: 'worker', task: 'x'.repeat(20000), model: 'provider/model' } },
@@ -561,7 +303,7 @@ test('agent tool cards keep full capped arguments and typed outcomes on live and
 });
 
 test("events use SSE framing", t => {
-  const view = transcript({ sessionEntryToContextMessages, branch: () => [], dir: directory(t), flushMs: 10 });
+  const view = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 10 });
   const lines = request(view, "/events");
   assert.ok(lines.length > 0);
   for (const line of lines) {
@@ -572,7 +314,7 @@ test("events use SSE framing", t => {
 });
 
 test("caps preserve UTF-8 and windows retain the newest hundred messages", t => {
-  const view = transcript({ sessionEntryToContextMessages, branch: () => [], dir: directory(t), flushMs: 1 });
+  const view = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1 });
   view.message({ role: "bashExecution", command: "test", output: "a".repeat(16383) + "😀", exitCode: 0, cancelled: false, truncated: false, timestamp: 12 }, "end");
   const item = JSON.parse(request(view, "/items?before=100").join("")).items[0];
   assert.equal(item.kind, "bash");
@@ -588,17 +330,17 @@ test("caps preserve UTF-8 and windows retain the newest hundred messages", t => 
   view.close();
 });
 
-test('tool-heavy reset and older pages count messages, including with a topic filter', t => {
-  const view = transcript({ sessionEntryToContextMessages, branch: () => [], dir: directory(t), flushMs: 1, kind: 'root' }); t.after(() => view.close());
+test('tool-heavy reset and older pages count messages', t => {
+  const view = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1 }); t.after(() => view.close());
   const messages: AgentMessage[] = [];
   for (let turn = 0; turn < 120; turn++) {
-    messages.push({ role: 'user', content: '[topic: one]\nQuestion ' + turn, timestamp: turn });
+    messages.push({ role: 'user', content: 'Question ' + turn, timestamp: turn });
     for (let step = 0; step < 5; step++) {
       const id = turn + '-' + step;
       messages.push({ ...assistant(''), content: [{ type: 'toolCall', id, name: 'bash', arguments: { command: 'x'.repeat(4096) } }] });
       messages.push({ role: 'toolResult', toolCallId: id, toolName: 'bash', content: [{ type: 'text', text: 'y'.repeat(16384) }], isError: false, timestamp: turn });
     }
-    messages.push(assistant('[topic: one]\nAnswer ' + turn));
+    messages.push(assistant('Answer ' + turn));
   }
   view.rebuild(...linked(messages));
   const counted = (item: WireItem) => item.kind === 'user' || item.kind === 'assistant' && item.blocks.some(block => block.type === 'text' && block.text.trim());
@@ -610,7 +352,7 @@ test('tool-heavy reset and older pages count messages, including with a topic fi
   };
   const reset = record(request(view, '/events')[0]);
   check(reset, 'Question 70');
-  for (const suffix of ['', '&topic=one']) {
+  for (const suffix of ['']) {
     const newest = JSON.parse(request(view, '/items?before=' + Number.MAX_SAFE_INTEGER + suffix).join(''));
     check(newest, 'Question 70');
     const older = JSON.parse(request(view, '/items?before=' + newest.items[0].seq + suffix).join(''));
@@ -618,52 +360,9 @@ test('tool-heavy reset and older pages count messages, including with a topic fi
   }
 });
 
-test('sparse topic pages contain only selected messages and their run context', t => {
-  const view = transcript({ sessionEntryToContextMessages, branch: () => [], dir: directory(t), flushMs: 1, kind: 'root' }); t.after(() => view.close());
-  const messages: AgentMessage[] = [
-    { ...assistant(''), content: [{ type: 'toolCall', id: 'mixed-two', name: 'read', arguments: { path: 'two' } }] },
-    { role: 'toolResult', toolCallId: 'mixed-two', toolName: 'read', content: [], details: { topic: 'two' }, isError: false, timestamp: 123 },
-    { ...assistant(''), content: [{ type: 'toolCall', id: 'mixed-one', name: 'read', arguments: { path: 'one' } }, { type: 'text', text: '[topic: one]\nMixed reply' }] },
-    { role: 'toolResult', toolCallId: 'mixed-one', toolName: 'read', content: [], details: { topic: 'one' }, isError: false, timestamp: 123 },
-  ];
-  for (let turn = 0; turn < 105; turn++) {
-    messages.push({ role: 'user', content: '[topic: one]\nQuestion ' + turn, timestamp: turn });
-    for (const topic of ['one', 'two']) {
-      const id = turn + topic;
-      messages.push({ ...assistant(''), content: [{ type: 'toolCall', id, name: 'read', arguments: { path: topic } }] });
-      messages.push({ role: 'toolResult', toolCallId: id, toolName: 'read', content: [{ type: 'text', text: topic }], details: { topic }, isError: false, timestamp: turn });
-    }
-    messages.push(assistant('[topic: two]\nOther ' + turn));
-  }
-  view.rebuild(...linked(messages));
-  view.notify('Trailing boundary notice', 'info');
-  const get = (before: number, topic = 'one'): { items: WireItem[]; more: boolean } => JSON.parse(request(view, '/items?before=' + before + '&topic=' + topic).join(''));
-  const newest = get(Number.MAX_SAFE_INTEGER);
-  assert.equal(newest.items.filter(item => item.kind === 'user').length, 100);
-  assert.equal(newest.items[0].kind === 'user' && newest.items[0].text, 'Question 5');
-  assert.equal(newest.items.filter(item => item.kind === 'assistant' && item.blocks.some(block => block.type === 'tool')).length, 200);
-  assert.ok(newest.items.length < 450, 'sparse page returned ' + newest.items.length + ' rows');
-  assert.equal(newest.items.some(item => item.kind === 'assistant' && item.blocks.some(block => block.type === 'text' && block.text.startsWith('Other '))), false);
-  assert.equal(newest.more, true);
-  assert.equal(new Set(newest.items.map(item => item.seq)).size, newest.items.length);
-  const cursor = Math.min(...newest.items.filter(item => item.kind !== 'topics' && item.kind !== 'annotations').map(item => item.seq));
-  const older = get(cursor);
-  assert.equal(older.items.filter(item => item.kind === 'user').length, 5);
-  assert.deepEqual(older.items.slice(0, 2).map(item => item.kind === 'assistant' ? item.blocks.map(block => block.topic) : []), [['two'], ['one', 'one']]);
-  const raw = new Map(older.items.map(item => [item.seq, item]));
-  const context: TopicContext = { items: raw, labels: () => [], runs: { raw: seq => raw.get(seq), shown: seq => raw.get(seq), owners: new Map() } };
-  assert.equal(projectTopic(context, 0, parseTopicName('one')), undefined);
-  const mixed = projectTopic(context, 1, parseTopicName('one'));
-  assert.deepEqual(mixed?.kind === 'assistant' ? mixed.blocks.map(block => block.type) : [], ['text', 'text']);
-  assert.equal(older.more, false);
-  assert.ok(older.items.every(item => item.kind === 'topics' || item.kind === 'annotations' || item.seq < cursor));
-  const unmatched = get(cursor, 'missing');
-  assert.equal(unmatched.more, false);
-  assert.deepEqual(unmatched.items, []);
-});
 
 test("patches append only unchanged text prefixes and replace changed blocks", t => {
-  const view = transcript({ sessionEntryToContextMessages, branch: () => [], dir: directory(t), flushMs: 1000 });
+  const view = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1000 });
   const lines = request(view, "/events");
   view.message(assistant("hello"), "start");
   view.message(assistant("hello world"), "update");
@@ -689,7 +388,7 @@ test("patches append only unchanged text prefixes and replace changed blocks", t
 });
 
 test("a history snapshot holds only published state and carries the stream's revision", t => {
-  const view = transcript({ sessionEntryToContextMessages, branch: () => [], dir: directory(t), flushMs: 1000 });
+  const view = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1000 });
   const lines = request(view, "/events");
   view.message(assistant("hello"), "start");
   view.message(assistant("hello world"), "update");
@@ -704,7 +403,7 @@ test("a history snapshot holds only published state and carries the stream's rev
 });
 
 test("tool timing survives assistant updates and reaches patches", t => {
-  const view = transcript({ sessionEntryToContextMessages, branch: () => [], dir: directory(t), flushMs: 1000 });
+  const view = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1000 });
   const message = assistant("");
   message.content = [{ type: "toolCall", id: "call", name: "read", arguments: { path: "file" } }];
   const lines = request(view, "/events");
@@ -728,7 +427,7 @@ test("tool timing survives assistant updates and reaches patches", t => {
 });
 
 test("bash exit codes come from structured results or the status footer", t => {
-  const view = transcript({ sessionEntryToContextMessages, branch: () => [], dir: directory(t), flushMs: 1000 });
+  const view = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1000 });
   const message = assistant("");
   message.content = [{ type: "toolCall", id: "call", name: "bash", arguments: { command: "make verify" } }];
   const block = () => JSON.parse(request(view, "/items?before=100").join("")).items[0].blocks[0];
@@ -743,7 +442,7 @@ test("bash exit codes come from structured results or the status footer", t => {
 });
 
 test("delivered attachment paths are data and a rebuild never guesses them", t => {
-  const view = transcript({ sessionEntryToContextMessages, branch: () => [], dir: directory(t), flushMs: 1 });
+  const view = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1 });
   const lines = request(view, "/events");
   const file = { id: "upload", name: "data.txt", size: 4, path: "/tmp/copy/data.txt", kind: "file" as const };
   const message = { role: "user" as const, timestamp: 1, content: "Inspect\n" + file.path };
@@ -761,7 +460,7 @@ test("delivered attachment paths are data and a rebuild never guesses them", t =
 });
 
 test("identical image partials emit no patch and changed bytes advance the wire revision", t => {
-  const view = transcript({ sessionEntryToContextMessages, branch: () => [], dir: directory(t), flushMs: 1000 });
+  const view = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1000 });
   const lines = request(view, "/events");
   view.message({ ...assistant(""), content: [{ type: "toolCall", id: "image", name: "read", arguments: {} }] }, "start");
   const image = { type: "image" as const, mimeType: "image/png", data: Buffer.from("old").toString("base64") }, old = [image];
@@ -779,8 +478,8 @@ test("identical image partials emit no patch and changed bytes advance the wire 
 });
 
 test("rebuild sends reset then exactly one caller-supplied state and keeps the epoch format", t => {
-  const view = transcript({ sessionEntryToContextMessages, branch: () => [], dir: directory(t), flushMs: 1000 });
-  const state = { pathEditor: false, agents: [], bash: [], compaction: 'idle' as const, working: false, name: "before", model: { provider: "test", id: "test" }, aborted: false, levels: [], cwd: "/tmp", home: "/tmp", dialogs: [], statuses: {}, queue: { steering: [], followUp: [], classifying: [] }, view: { id: "root", path: [{ id: "root", name: "pi", type: "agent" as const }], type: 'root' as const }, topics: [], life: { type: "ready" as const } };
+  const view = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1000 });
+  const state = { pathEditor: false, agents: [], bash: [], compaction: 'idle' as const, working: false, name: "before", model: { provider: "test", id: "test" }, aborted: false, levels: [], cwd: "/tmp", home: "/tmp", dialogs: [], statuses: {}, queue: { steering: [], followUp: [] }, view: { id: "root", path: [{ id: "root", name: "pi", type: "agent" as const }], type: 'root' as const }, life: { type: "ready" as const } };
   view.state(state);
   const lines = request(view, "/events");
   assert.deepEqual(lines.map(record).map(record => record.type), ['state', 'reset']);
@@ -802,7 +501,7 @@ const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
 
 test("image references keep disk bytes beyond the feed window and serve missing and unknown images", async t => {
   const dir = directory(t);
-  const view = transcript({ sessionEntryToContextMessages, branch: () => [], dir, flushMs: 1 });
+  const view = transcript({ sessionEntryToContextMessages, dir, flushMs: 1 });
   const server = createServer((request, response) => { if (!view.handle(request, response)) { response.writeHead(404); response.end(); } });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   t.after(() => new Promise<void>(resolve => { view.close(); server.closeAllConnections(); server.close(() => resolve()); }));
@@ -867,7 +566,7 @@ test("image references keep disk bytes beyond the feed window and serve missing 
 });
 
 test("an aborted turn shows no provider error text and a real error still shows", t => {
-  const view = transcript({ sessionEntryToContextMessages, branch: () => [], dir: directory(t), flushMs: 1 });
+  const view = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1 });
   view.message({ ...assistant("partial"), stopReason: "aborted", errorMessage: "Request was aborted" }, "end");
   view.message({ ...assistant("failed", "error"), errorMessage: "provider said no" }, "end");
   const items = JSON.parse(request(view, "/items?before=100").join("")).items;
@@ -876,10 +575,10 @@ test("an aborted turn shows no provider error text and a real error still shows"
 });
 
 test("show moves the open pages to this feed, sends its state before the reset under a fresh epoch", t => {
-  const before = transcript({ sessionEntryToContextMessages, branch: () => [], dir: directory(t), flushMs: 1000 }), after = transcript({ sessionEntryToContextMessages, branch: () => [], dir: directory(t), flushMs: 1000 });
-  const state = { pathEditor: false, agents: [], bash: [], compaction: 'idle' as const, working: false, name: "a", aborted: false, levels: [], cwd: "/tmp", home: "/tmp", dialogs: [], statuses: {}, queue: { steering: [], followUp: [], classifying: [] }, view: { id: "a", path: [{ id: "a", name: "a", type: "agent" as const }], type: 'root' as const }, topics: [], life: { type: "ready" as const } };
+  const before = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1000 }), after = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1000 });
+  const state = { pathEditor: false, agents: [], bash: [], compaction: 'idle' as const, working: false, name: "a", aborted: false, levels: [], cwd: "/tmp", home: "/tmp", dialogs: [], statuses: {}, queue: { steering: [], followUp: [] }, view: { id: "a", path: [{ id: "a", name: "a", type: "agent" as const }], type: 'root' as const }, life: { type: "ready" as const } };
   before.state(state);
-  after.state({ ...state, name: "b", view: { id: "b", path: [{ id: "a", name: "a", type: "agent" as const }, { id: "b", name: "b", type: "agent" as const }], type: 'root' as const }, topics: [] });
+  after.state({ ...state, name: "b", view: { id: "b", path: [{ id: "a", name: "a", type: "agent" as const }, { id: "b", name: "b", type: "agent" as const }], type: 'root' as const } });
   after.message(assistant("from b"), "end");
   const lines = request(before, "/events");
   const firstEpoch = record(lines[0]).epoch;
@@ -898,7 +597,7 @@ test("show moves the open pages to this feed, sends its state before the reset u
 });
 
 test("a page that moved to another feed and then disconnects is held by neither feed", t => {
-  const before = transcript({ sessionEntryToContextMessages, branch: () => [], dir: directory(t), flushMs: 1000, metrics: true }), after = transcript({ sessionEntryToContextMessages, branch: () => [], dir: directory(t), flushMs: 1000, metrics: true });
+  const before = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1000, metrics: true }), after = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1000, metrics: true });
   const incoming = new IncomingMessage(new Socket());
   incoming.method = "GET";
   incoming.url = "/events";
@@ -915,7 +614,7 @@ test("a page that moved to another feed and then disconnects is held by neither 
 });
 
 test("show keeps a named page's epoch and cursor: pending output reaches it first, and only the moved pages get a reset", t => {
-  const before = transcript({ sessionEntryToContextMessages, branch: () => [], dir: directory(t), flushMs: 1000 }), after = transcript({ sessionEntryToContextMessages, branch: () => [], dir: directory(t), flushMs: 1000 });
+  const before = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1000 }), after = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1000 });
   after.message(assistant("a"), "start");
   const moved = request(before, "/events");
   const named = request(after, "/events", { type: "named", id: "b" });
@@ -942,6 +641,4 @@ test('counted messages require user content or assistant text', () => {
     [{ ...base, kind: 'assistant', blocks: [{ type: 'text', text: 'hello' }], stop: 'stop', error: '' }, true],
   ];
   for (const [item, expected] of cases) assert.equal(countedMessage(item), expected);
-  const topic = parseTopicName('one'); assert.ok(topic);
-  assert.deepEqual(messageTopics(user, [topic]), []);
 });

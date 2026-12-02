@@ -1,35 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { prompts } from './koa-queue.ts';
-import { bashCommand, decodePrompt, topicPrompt } from './prompt.ts';
-import { parseTopicName } from './records.ts';
+import { bashCommand } from './prompt.ts';
 
-test('topic prompts hide their marker and retain attachment identity in queues', () => {
-  const one = parseTopicName('one'); assert.ok(one);
-  const two = parseTopicName('two'); assert.ok(two);
-  assert.equal(topicPrompt('[topic: one]\nhello', two), '[topic: two]\nhello');
-  assert.deepEqual(decodePrompt('[topic: one]\nhello\n/tmp/a', [{ id: 'f', name: 'a', path: '/tmp/a', kind: 'file', size: 1 }], 'root'), { text: 'hello', topic: one });
-  assert.deepEqual(decodePrompt('[topic: one]\nhello', [], 'subagent'), { text: '[topic: one]\nhello' });
-  const queue = prompts('root');
-  queue.add(topicPrompt('same', one), 'steer', []); queue.add(topicPrompt('same', two), 'steer', []);
-  queue.update({ steering: [topicPrompt('same', one), topicPrompt('same', two)], followUp: [] });
-  assert.deepEqual(queue.view().steering, [{ text: 'same', topic: one, attachments: [] }, { text: 'same', topic: two, attachments: [] }]);
-  assert.deepEqual(queue.takeBack({ steering: [topicPrompt('same', two)], followUp: [] }).steering, [{ text: 'same', topic: two, attachments: [] }]);
-});
 
-test('held duplicate texts keep attachments through settle, start and rejection', () => {
-  const queue = prompts('root');
-  const first = queue.hold('same', 'prompt', [a]), second = queue.hold('same', 'prompt', [b]);
-  assert.deepEqual(queue.view().classifying.map(entry => entry.attachments), [[a], [b]]);
-  queue.settle(first, '[topic: one]\nsame', 'followUp');
-  queue.update({ steering: [], followUp: ['[topic: one]\nsame'] });
-  assert.deepEqual(queue.view().followUp, [{ text: 'same', topic: 'one', attachments: [a] }]);
-  queue.reject(second);
-  assert.deepEqual(queue.view().classifying, []);
-  queue.update({ steering: [], followUp: [] });
-  assert.deepEqual(queue.start('[topic: one]\nsame')?.attachments, [a]);
-  assert.deepEqual(queue.view(), { steering: [], followUp: [], classifying: [] });
-});
 
 test('bang commands keep shell text and context choice', () => {
   assert.deepEqual(bashCommand('! echo hi'), { command: 'echo hi', excludeFromContext: false, prefixLength: 1 });
@@ -60,9 +34,9 @@ test('delivered empty texts do not remain in the queue or return in take-back', 
   queue.add('', 'followUp', [a]); queue.update({ steering: [], followUp: [''] });
   queue.add('', 'steer', [b]); queue.update({ steering: [''], followUp: [''] });
   assert.deepEqual((queue.start('')?.attachments ?? []), [b]);
-  assert.deepEqual(queue.view(), { steering: [], followUp: [{ text: '', attachments: [a] }], classifying: [] });
+  assert.deepEqual(queue.view(), { steering: [], followUp: [{ text: '', attachments: [a] }] });
   assert.deepEqual((queue.start('')?.attachments ?? []), [a]);
-  assert.deepEqual(queue.view(), { steering: [], followUp: [], classifying: [] });
+  assert.deepEqual(queue.view(), { steering: [], followUp: [] });
   queue.beginClear();
   assert.deepEqual(queue.takeBack({ steering: [''], followUp: [''] }), { steering: [], followUp: [] });
   queue.endClear();
@@ -70,7 +44,7 @@ test('delivered empty texts do not remain in the queue or return in take-back', 
   queue.update({ steering: [], followUp: ['external'] });
   assert.deepEqual((queue.start('')?.attachments ?? []), [a]);
   queue.add('', 'steer', [b]); queue.update({ steering: [''], followUp: ['external'] });
-  assert.deepEqual(queue.view(), { steering: [{ text: '', attachments: [b] }], followUp: [{ text: 'external', attachments: [] }], classifying: [] });
+  assert.deepEqual(queue.view(), { steering: [{ text: '', attachments: [b] }], followUp: [{ text: 'external', attachments: [] }] });
 });
 
 test('a delivering duplicate is not in the visible queue or taken back', () => {
@@ -78,7 +52,7 @@ test('a delivering duplicate is not in the visible queue or taken back', () => {
   queue.add('same', 'steer', [a]); queue.add('same', 'steer', [b]);
   queue.update({ steering: ['same', 'same'], followUp: [] });
   queue.update({ steering: ['same'], followUp: [] });
-  assert.deepEqual(queue.view(), { steering: [{ text: 'same', attachments: [b] }], followUp: [], classifying: [] });
+  assert.deepEqual(queue.view(), { steering: [{ text: 'same', attachments: [b] }], followUp: [] });
   queue.beginClear(); queue.update({ steering: [], followUp: [] });
   assert.deepEqual(queue.takeBack({ steering: ['same'], followUp: [] }), { steering: [{ text: 'same', attachments: [b] }], followUp: [] });
   queue.endClear();

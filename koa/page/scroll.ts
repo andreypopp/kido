@@ -3,8 +3,8 @@ import type { PromptResult } from '../koa-records.ts';
 
 export type ItemId = { kind: 'message'; seq: number; row?: RowId } | { kind: 'job'; byte: number };
 export type Anchor = { item: ItemId; offset: number; edge: 'row' | 'divider' };
-type Scope = { view: string; sessionId: string | undefined; topic?: string };
-const scopeKey = (scope: Scope): string => JSON.stringify([scope.view, scope.topic ?? null]);
+type Scope = { view: string; sessionId: string | undefined };
+const scopeKey = (scope: Scope): string => scope.view;
 export type Saved = { scope: Scope; anchor: Anchor; last: number } | { scope: Scope; last: number };
 type Geometry = { top: number; max: number; viewport: number; width: number; origin: number };
 type Candidate = { row?: RowId; index: number; visible: boolean; status: 'read' | 'unread' | 'own' };
@@ -12,7 +12,7 @@ type Mode =
   | { kind: 'following' }
   | { kind: 'reader'; anchor?: Anchor }
   | { kind: 'travel'; anchor?: Anchor; from: number; start: number }
-  | { kind: 'landing'; target: { at: 'end' } | { at: 'unread' } | { at: 'reader'; anchor: Anchor } | { at: 'anchor'; saved: Saved & { anchor: Anchor } } };
+  | { kind: 'landing'; target: { at: 'end' } | { at: 'reader'; anchor: Anchor } | { at: 'anchor'; saved: Saved & { anchor: Anchor } } };
 export type State = {
   mode: Mode;
   seen?: { top: number; max: number };
@@ -21,7 +21,7 @@ export type State = {
   saved: Map<string, Saved>;
   generation: number;
   transcript?: string;
-  unread: { candidates: Map<number, Map<string, Candidate>>; lastSeq: number; filtered: boolean; pendingSend?: true };
+  unread: { candidates: Map<number, Map<string, Candidate>>; lastSeq: number; pendingSend?: true };
 };
 export type Observation = { top: number; max: number; anchor?: Anchor; now: number; focused: boolean; visible: boolean; reducedMotion: boolean };
 export type ScrollEvent =
@@ -36,7 +36,7 @@ export type ScrollEvent =
   | ({ type: 'resize' } & Observation)
   | { type: 'history' }
   | { type: 'reset'; epoch: string }
-  | { type: 'scope'; scope: Scope; filtered: boolean; anchor?: Anchor }
+  | { type: 'scope'; scope: Scope; anchor?: Anchor }
   | { type: 'load-failed'; generation: number }
   | { type: 'navigate'; anchor: Anchor };
 export type Row = { item: ItemId; top: number; bottom: number; windowTop?: number; leading?: number };
@@ -66,7 +66,7 @@ export function scrollMemory(state: State): Saved[] {
   return [...saved.values()];
 }
 export function scrollInitial(scope: Scope, memory: Saved[] = []): State {
-  return { mode: { kind: 'landing', target: { at: 'end' } }, scope, saved: new Map(memory.map(saved => [scopeKey(saved.scope), saved])), latestShown: false, generation: 0, unread: { candidates: new Map(), lastSeq: -1, filtered: false } };
+  return { mode: { kind: 'landing', target: { at: 'end' } }, scope, saved: new Map(memory.map(saved => [scopeKey(saved.scope), saved])), latestShown: false, generation: 0, unread: { candidates: new Map(), lastSeq: -1 } };
 }
 export function scrollWindow(state: State, position: (item: ItemId, edge: 'row' | 'divider') => number | undefined, top: number, bottom: number): number {
   const mode = state.mode;
@@ -79,7 +79,7 @@ export function scrollWindow(state: State, position: (item: ItemId, edge: 'row' 
 export function scrollStored(state: State, top: number): State {
   return { ...state, seen: state.seen && { ...state.seen, top } };
 }
-function unread(state: State, event: ScrollEvent | { type: 'clear' }, filtering = false, original = state.unread.candidates): State['unread'] {
+function unread(state: State, event: ScrollEvent | { type: 'clear' }, original = state.unread.candidates): State['unread'] {
   const before = state.unread;
   let result = before;
   const changed = new Set<number>();
@@ -103,12 +103,8 @@ function unread(state: State, event: ScrollEvent | { type: 'clear' }, filtering 
       result = { ...result, pendingSend: undefined };
     }
   } else if (event.type === 'scope') {
-    if (state.scope.view === event.scope.view && state.scope.sessionId === event.scope.sessionId && state.scope.topic === event.scope.topic) return before;
-    if (state.scope.view !== event.scope.view || state.scope.sessionId !== event.scope.sessionId) result = { candidates: new Map(), lastSeq: -1, filtered: event.filtered };
-    else {
-      for (const [seq, rows] of before.candidates) for (const [key, candidate] of rows) if (candidate.visible) candidates(seq).set(key, { ...candidate, visible: false });
-      result = { ...result, filtered: event.filtered, pendingSend: undefined };
-    }
+    if (state.scope.view === event.scope.view && state.scope.sessionId === event.scope.sessionId) return before;
+    result = { candidates: new Map(), lastSeq: -1 };
   } else if (event.type === 'item') {
     const own = event.appended && event.kind === 'user' && before.pendingSend;
     if (event.kind !== 'other') {
@@ -117,11 +113,11 @@ function unread(state: State, event: ScrollEvent | { type: 'clear' }, filtering 
       const restoring = state.mode.kind === 'landing' && state.mode.target.at === 'anchor' ? state.mode.target.saved : undefined;
       const baseline = !event.appended && !known && !restoring;
       const keys = new Set(rows.map(({ row }) => row ? rowKey(row) : ''));
-      for (const [key, candidate] of known ?? []) if (!keys.has(key) && (candidate.visible || candidate.status === 'unread')) candidates(event.seq).set(key, { ...candidate, visible: false, status: !before.filtered && candidate.status === 'unread' ? 'read' : candidate.status });
+      for (const [key, candidate] of known ?? []) if (!keys.has(key) && (candidate.visible || candidate.status === 'unread')) candidates(event.seq).set(key, { ...candidate, visible: false, status: candidate.status === 'unread' ? 'read' : candidate.status });
       rows.forEach(({ row, visible }, index) => {
         const key = row ? rowKey(row) : '', prior = known?.get(key);
         const arrived = event.rows?.length ? event.kind === 'user' ? !known?.size : !Array.from(known?.values() ?? []).some(candidate => candidate.row) : !prior?.visible;
-        const isUnread = (prior ? prior.status === 'unread' : Array.from(known?.values() ?? []).some(candidate => candidate.status === 'unread')) && (before.filtered || visible) || (!!event.rows?.length || event.visible) && arrived && !baseline && !filtering && !(state.mode.kind === 'following' && event.focused && visible) && (!restoring || event.seq > restoring.last);
+        const isUnread = (prior ? prior.status === 'unread' : Array.from(known?.values() ?? []).some(candidate => candidate.status === 'unread')) && visible || (!!event.rows?.length || event.visible) && arrived && !baseline && !(state.mode.kind === 'following' && event.focused && visible) && (!restoring || event.seq > restoring.last);
         const status = own || prior?.status === 'own' ? 'own' : isUnread ? 'unread' : 'read';
         if (prior?.visible !== visible || prior?.status !== status || prior?.index !== index) candidates(event.seq).set(key, { row, index, visible, status });
       });
@@ -130,29 +126,22 @@ function unread(state: State, event: ScrollEvent | { type: 'clear' }, filtering 
   }
   return result;
 }
-function firstUnread(state: State): Decision['divider'] {
-  let first: { seq: number; row?: RowId; index: number } | undefined;
-  for (const [seq, rows] of state.unread.candidates) for (const candidate of rows.values()) if (candidate.visible && candidate.status === 'unread' && (!first || seq < first.seq || seq === first.seq && candidate.index < first.index)) first = { seq, row: candidate.row, index: candidate.index };
-  return first && { seq: first.seq, row: first.row };
-}
 export function reduce(previous: State, events: readonly ScrollEvent[]): { state: State; scrolled: boolean } {
   let state = { ...previous }, scrolled = false;
-  const filtering = events.some(event => event.type === 'scope' && event.scope.view === previous.scope.view && event.scope.sessionId === previous.scope.sessionId && event.scope.topic !== previous.scope.topic);
-  const follow = () => { state.mode = { kind: 'landing', target: { at: 'end' } }; state.latestShown = false; state.unread = unread(state, { type: 'clear' }, false, previous.unread.candidates); };
+  const follow = () => { state.mode = { kind: 'landing', target: { at: 'end' } }; state.latestShown = false; state.unread = unread(state, { type: 'clear' }, previous.unread.candidates); };
   for (const event of events) {
     const own = event.type === 'item' && event.appended && event.kind === 'user' && state.unread.pendingSend;
-    const nextUnread = unread(state, event, filtering, previous.unread.candidates);
+    const nextUnread = unread(state, event, previous.unread.candidates);
     if (event.type !== 'scope') state.unread = nextUnread;
     switch (event.type) {
       case 'scope': {
-        if (state.scope.view === event.scope.view && state.scope.sessionId === event.scope.sessionId && state.scope.topic === event.scope.topic) break;
+        if (state.scope.view === event.scope.view && state.scope.sessionId === event.scope.sessionId) break;
         if (state.mode.kind === 'travel') state.mode = { kind: 'reader', anchor: event.anchor };
         state.saved = new Map(scrollMemory(state).map(saved => [scopeKey(saved.scope), saved]));
         const target = state.saved.get(scopeKey(event.scope));
-        const topicChanged = state.scope.view === event.scope.view && state.scope.sessionId === event.scope.sessionId;
-        if (!topicChanged) state.transcript = undefined;
+        state.transcript = undefined;
         state.scope = event.scope; state.seen = undefined; state.generation++; state.latestShown = false; state.unread = nextUnread;
-        state.mode = { kind: 'landing', target: target && 'anchor' in target && target.scope.sessionId === event.scope.sessionId ? { at: 'anchor', saved: target } : topicChanged && !target ? { at: 'unread' } : { at: 'end' } };
+        state.mode = { kind: 'landing', target: target && 'anchor' in target && target.scope.sessionId === event.scope.sessionId ? { at: 'anchor', saved: target } : { at: 'end' } };
         break;
       }
       case 'reset': case 'resize': {
@@ -205,12 +194,7 @@ export function reduce(previous: State, events: readonly ScrollEvent[]): { state
       case 'history': case 'focus': break;
     }
   }
-  const mode = state.mode;
-  if (mode.kind === 'landing' && mode.target.at === 'unread') {
-    const first = firstUnread(state);
-    if (first) state.mode = { kind: 'landing', target: { at: 'reader', anchor: { item: { kind: 'message', ...first }, offset: 0, edge: 'divider' } } };
-  }
-  return { state, scrolled: scrolled && !filtering };
+  return { state, scrolled };
 }
 export function place(previous: State, m: Measure): { state: State; decision: Decision } {
   let state = { ...previous }, mode = state.mode;

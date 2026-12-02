@@ -59,15 +59,6 @@ test('an unfocused landing ends only when settled and then stops following growt
   assert.equal(pending.state.mode.kind, 'landing');
 });
 
-test('a topic landing write echo keeps its unread divider', () => {
-  const f = fixture();
-  const rows = [row(1, 100), row(2, 600)];
-  f.step([intent, item(2)], { top: 100, rows, anchor: { item: { kind: 'message', seq: 1 }, offset: 0, edge: 'row' } });
-  const landed = f.step([{ type: 'scope', scope: { ...scope, topic: 'one' }, filtered: true }, item(2, true, false)], { rows });
-  assert.equal(landed.decision.divider?.seq, 2);
-  const echo = f.step([scroll], { anchor: { item: { kind: 'message', seq: 2 }, offset: 0, edge: 'row' } });
-  assert.equal(echo.decision.divider?.seq, 2);
-});
 
 test('a same-scope reader reset treats snapshot rows as the unread baseline', () => {
   const f = fixture();
@@ -83,34 +74,9 @@ test('a follower is at the content bottom after an estimate or dock shrinks', ()
   assert.equal(page.step([{ type: 'layout', cause: 'layout' }], { max: 700, top: 700 }).decision.scrollTop, 700);
 });
 
-test('scope switches retain the restored topic filter mode', () => {
-  const f = fixture();
-  const event = { type: 'scope' as const, scope: { view: 'other', sessionId: 's' }, filtered: true };
-  assert.equal(f.step([event]).state.unread.filtered, true);
-});
 
-test('filter switches follow the new bottom without keeping the previous reader anchor', () => {
-  const f = fixture();
-  f.step([intent], { top: 400, anchor: { item: { kind: 'message', seq: 1 }, edge: 'row', offset: -300 } });
-  const result = f.step([{type:'scope',filtered:true,scope:{...scope,topic:'new'}}, item(20, true, false)], { max: 1200, rows: [row(20, 1100)], loaded: [{ kind: 'message', seq: 20 }] });
-  assert.deepEqual([result.state.mode.kind,result.decision.scrollTop,result.decision.divider?.seq], ['following',1200,undefined]);
-});
 
-test('filter switches position at the first visible unread row and show its divider', () => {
-  const f = fixture();
-  f.step([intent,item(10)], { top: 100, rows: [row(1,100),row(10,700)], loaded: [{kind:'message',seq:1},{kind:'message',seq:10}], anchor: {item:{kind:'message',seq:1},edge: 'row', offset:0} });
-  const result = f.step([{type:'scope',filtered:true,scope:{...scope,topic:'first'}},item(10,true,false)], { rows: [{...row(10,700),leading:688}] });
-  assert.deepEqual([result.state.mode.kind,result.decision.scrollTop,result.decision.divider?.seq,result.decision.latest], ['reader',688,10,{show:true,count:0}]);
-  assert.equal(result.decision.windowTop,688);
-});
 
-test('seeing a later row under one filter does not mark another filters hidden unread row seen', () => {
-  const f = fixture();
-  f.step([intent,item(10)], {top:100,rows:[row(1,100),row(10,700)],loaded:[{kind:'message',seq:1},{kind:'message',seq:10}],anchor:{item:{kind:'message',seq:1},edge: 'row', offset:0}});
-  f.step([{type:'scope',filtered:true,scope:{...scope,topic:'second'}},item(20,true,false)], {rows:[row(20,800)],loaded:[{kind:'message',seq:20}]});
-  const result = f.step([{type:'scope',filtered:true,scope:{...scope,topic:'first'}},item(10,true,false)], {rows:[row(10,500)],loaded:[{kind:'message',seq:10}]});
-  assert.deepEqual([result.state.mode.kind,result.decision.scrollTop,result.decision.divider?.seq], ['reader',500,10]);
-});
 
 test('scrolling an unread item into a normal view clears it', () => {
   const f = fixture();
@@ -119,16 +85,6 @@ test('scrolling an unread item into a normal view clears it', () => {
   assert.deepEqual([result.decision.divider?.seq,result.decision.latest], [undefined,{show:true,count:0}]);
 });
 
-test('hidden arrivals stay unread across filters but streaming sections do not add unread items', () => {
-  for (const active of [true,false]) for (const section of [false,true]) {
-    const f = fixture();
-    f.step([{type:'scope',filtered:true,scope:{...scope,topic:'initial'}}]);
-    if (section) f.step([{type:'item',seq:10,kind:'assistant',visible:true,appended:false,rows:[{row:{kind:'text' as const,source:{kind:'block' as const,seq:10,index:0}},visible:true}]}]);
-    f.step([{type:'item',seq:10,kind:'assistant',visible:section,appended:!section,rows:[...(section?[{row:{kind:'text' as const,source:{kind:'block' as const,seq:10,index:0}},visible:true}]:[]),{row:{kind:'text' as const,source:{kind:'block' as const,seq:10,index:1}},visible:false}]}]);
-    const result=f.step([{type:'scope',filtered:active,scope:{...scope,topic:active?'other':undefined}},{type:'item',seq:10,kind:'assistant',visible:true,appended:false,rows:[{row:{kind:'text' as const,source:{kind:'block' as const,seq:10,index:1}},visible:true}]}], {rows:[{item:{kind:'message',seq:10,row:{kind:'text',source:{kind:'block',seq:10,index:1}}},top:500,bottom:600}],loaded:[{kind:'message',seq:10}]});
-    assert.deepEqual([result.state.mode.kind,result.decision.divider?.seq,result.decision.divider?.row,result.decision.scrollTop], active && !section ? ['reader',10,{kind:'text',source:{kind:'block',seq:10,index:1}},500] : ['following',undefined,undefined,900]);
-  }
-});
 
 test('view memory restores readers, records following and rejects another session', () => {
   const f = fixture();
@@ -136,26 +92,26 @@ test('view memory restores readers, records following and rejects another sessio
   const memory = scrollMemory(f.state());
   assert.deepEqual(memory, [{ scope, anchor: { item: { kind: 'message' as const, seq: 1 }, edge: 'row' as const, offset: -400 }, last: 7 }]);
   const m: Measure = { now: 1000, top: 0, max: 900, viewport: 300, width: 700, dock: 250, origin: 0, focused: true, visible: true, reducedMotion: true, lookup: () => ({ kind: 'unloaded' }) };
-  const restored = scrollUpdate(scrollInitial({ view: '', sessionId: undefined }, memory), [{ type: 'scope', filtered: false, scope }], m);
+  const restored = scrollUpdate(scrollInitial({ view: '', sessionId: undefined }, memory), [{ type: 'scope', scope }], m);
   assert.equal(restored.state.mode.kind, 'landing');
   if (restored.state.mode.kind === 'landing' && restored.state.mode.target.at === 'anchor') assert.deepEqual(restored.state.mode.target.saved, memory[0]);
   const missing = scrollUpdate(restored.state, [{ type: 'reset', epoch: 'a' }, { type: 'frame' }], { ...m, lookup: () => ({ kind: 'removed' }) });
   assert.equal(missing.state.mode.kind, 'following');
   assert.equal(missing.decision.scrollTop, 900);
-  assert.equal(scrollUpdate(scrollInitial({ view: '', sessionId: undefined }, memory), [{ type: 'scope', filtered: false, scope: { ...scope, sessionId: 'other' } }], m).state.mode.kind, 'following');
+  assert.equal(scrollUpdate(scrollInitial({ view: '', sessionId: undefined }, memory), [{ type: 'scope', scope: { ...scope, sessionId: 'other' } }], m).state.mode.kind, 'following');
   assert.deepEqual(scrollMemory(fixture().state()), [{ scope, last: -1 }]);
   assert.deepEqual(scrollMemory({ ...f.state(), mode: { kind: 'following' } }), [{ scope, last: 7 }]);
   const current = memory[0];
   assert.ok(current && 'anchor' in current);
   const other = { ...current, scope: { view: 'other', sessionId: 's' } };
-  const travelling: State = { ...f.state(), mode: { kind: 'travel', anchor: current.anchor, from: 500, start: 1000 }, saved: new Map([[JSON.stringify([scope.view, null]), current], [JSON.stringify(['other', null]), other]]) };
+  const travelling: State = { ...f.state(), mode: { kind: 'travel', anchor: current.anchor, from: 500, start: 1000 }, saved: new Map([[scope.view, current], ['other', other]]) };
   assert.deepEqual(scrollMemory(travelling), [{ scope, last: 7 }, other]);
 });
 
 test('following memory waits for non-empty positioning before background growth becomes reader', () => {
   const memory = scrollMemory(fixture().state());
   const m: Measure = { now: 1000, top: 0, max: 0, viewport: 300, width: 700, dock: 250, origin: 0, focused: false, visible: true, reducedMotion: true, lookup: () => ({ kind: 'removed' }) };
-  let result = scrollUpdate(scrollInitial({ view: '', sessionId: undefined }, memory), [{ type: 'scope', filtered: false, scope }, { type: 'reset', epoch: 'a' }], { ...m, settled: false });
+  let result = scrollUpdate(scrollInitial({ view: '', sessionId: undefined }, memory), [{ type: 'scope', scope }, { type: 'reset', epoch: 'a' }], { ...m, settled: false });
   result = scrollUpdate(result.state, [layout], { ...m, max: 900, settled: true });
   assert.equal(result.state.mode.kind, 'following');
   assert.equal(result.decision.scrollTop, 900);
@@ -404,7 +360,7 @@ test('queued and started sends follow immediately; handled, failed and switched 
     const f = fixture(); f.step([{ type: 'submit' }, { type: 'send-result', result }, intent]);
     assert.equal(f.step([{ type: 'item', seq: 2, kind: 'user', visible: true, appended: true }]).state.mode.kind, 'reader');
   }
-  const f = fixture(); f.step([{ type: 'submit' }, { type: 'scope', filtered: false, scope: { view: 'other', sessionId: 's' } }]);
+  const f = fixture(); f.step([{ type: 'submit' }, { type: 'scope', scope: { view: 'other', sessionId: 's' } }]);
   assert.equal(f.state().unread.pendingSend, undefined);
 });
 
@@ -459,14 +415,14 @@ test('either input direction cancels Latest at the current measured anchor', () 
 });
 
 test('hiding or leaving Latest saves the anchor at the intermediate position', () => {
-  for (const event of [{ type: 'visibility' }, { type: 'scope', filtered: false, scope: { view: 'child', sessionId: 'c' } }] satisfies ScrollEvent[]) {
+  for (const event of [{ type: 'visibility' }, { type: 'scope', scope: { view: 'child', sessionId: 'c' } }] satisfies ScrollEvent[]) {
     const f = fixture();
     f.step([intent, scroll], { top: 100, anchor: undefined });
     f.step([{ type: 'latest' }]);
     f.step([{ type: 'frame' }], { now: 1125 });
     const current = { item: { kind: 'message', seq: 5 }, edge: 'row', offset: -20 } satisfies import('./page/scroll.ts').Anchor;
     const result = f.step([event], { visible: event.type !== 'visibility', rows: [row(5, 780)], anchor: current });
-    const saved = result.state.saved.get(JSON.stringify(['root', null]));
+    const saved = result.state.saved.get('root');
     assert.deepEqual(event.type === 'scope' ? saved && 'anchor' in saved && saved.anchor : result.state.mode.kind === 'reader' && result.state.mode.anchor, current);
   }
 });
@@ -495,26 +451,26 @@ test('a reader send keeps its force until the actual row is mounted', () => {
 test('view return restores reader instantly with away arrivals, but a followed view returns at bottom', () => {
   const f = fixture();
   f.step([intent, scroll], { top: 100, anchor: { item: { kind: 'message', seq: 1 }, edge: 'row', offset: 0 } });
-  f.step([{ type: 'scope', filtered: false, scope: { view: 'child', sessionId: 'c' } }]);
+  f.step([{ type: 'scope', scope: { view: 'child', sessionId: 'c' } }]);
   f.step([{ type: 'reset', epoch: 'a' }], { top: 0, max: 500, loaded: [], rows: [] });
-  f.step([{ type: 'scope', filtered: false, scope }], { settled: false });
+  f.step([{ type: 'scope', scope }], { settled: false });
   const restored = f.step([{ type: 'reset', epoch: 'a' }, item(2, true, false)], { settled: true, loaded: [{ kind: 'message', seq: 1 }, { kind: 'message', seq: 2 }], rows: [row(1, 100), row(2, 700)], max: 900 });
   assert.deepEqual([restored.state.mode.kind, restored.decision.scrollTop, restored.decision.divider?.seq], ['reader', 100, 2]);
-  f.step([{ type: 'scope', filtered: false, scope: { view: 'child', sessionId: 'c' } }]);
+  f.step([{ type: 'scope', scope: { view: 'child', sessionId: 'c' } }]);
   assert.equal(f.step([{ type: 'reset', epoch: 'a' }], { max: 1500 }).decision.scrollTop, 1500);
 });
 
 test('restore requests unloaded anchors, mounts loaded anchors, rejects stale completions and falls back on failure', () => {
   const f = fixture();
   f.step([intent, scroll], { top: 100, anchor: { item: { kind: 'message', seq: 1 }, edge: 'row', offset: 0 } });
-  f.step([{ type: 'scope', filtered: false, scope: { view: 'child', sessionId: 'c' } }, { type: 'scope', filtered: false, scope }]);
+  f.step([{ type: 'scope', scope: { view: 'child', sessionId: 'c' } }, { type: 'scope', scope }]);
   const waiting = f.step([{ type: 'reset', epoch: 'a' }], { loaded: [], rows: [], more: true });
   assert.deepEqual(waiting.decision.request, { type: 'load', item: { kind: 'message', seq: 1 }, generation: 3 });
   assert.equal(f.step([{ type: 'load-failed', generation: 1 }]).state.mode.kind, 'landing');
   assert.equal(f.step([{ type: 'history' }], { loaded: [{ kind: 'message', seq: 1 }] }).decision.request?.type, 'mount');
   const missing = fixture();
   missing.step([intent, scroll], { top: 100, anchor: { item: { kind: 'message', seq: 1 }, edge: 'row', offset: 0 } });
-  missing.step([{ type: 'scope', filtered: false, scope: { view: 'child', sessionId: 'c' } }, { type: 'scope', filtered: false, scope }]);
+  missing.step([{ type: 'scope', scope: { view: 'child', sessionId: 'c' } }, { type: 'scope', scope }]);
   missing.step([{ type: 'reset', epoch: 'a' }], { loaded: [], rows: [], more: true });
   assert.equal(missing.step([{ type: 'load-failed', generation: 3 }]).state.mode.kind, 'following');
 });
@@ -536,25 +492,11 @@ test('job byte anchors use the same reader corrections and never add unread mess
   assert.deepEqual([prepend.decision.scrollTop, prepend.decision.latest.count], [400, 0]);
 });
 
-for (const own of [false, true]) test(`return to a saved topic preserves ${own ? 'own' : 'read'} candidates`, () => {
-  const f = fixture();
-  f.step([{type:'scope',filtered:true,scope:{...scope,topic:'A'}}, item(5, true, false)]);
-  f.step([{ type: 'navigate', anchor: { item: { kind: 'message', seq: 1 }, edge: 'row', offset: 0 } }], { top: 100 });
-  f.step([{type:'scope',filtered:false,scope:{...scope,topic:undefined}}]);
-  f.step([{ type: own ? 'submit' : 'latest' }], { reducedMotion: true });
-  const rows = [{ row: own ? undefined : { kind: 'text' as const, source: { kind: 'block' as const, seq: 6, index: 0 } }, visible: true }];
-  const received = f.step([{ type: 'item', seq: 6, kind: own ? 'user' : 'assistant', visible: true, rows, appended: true }], { rows: [row(1, 100), row(6, 1200)] });
-  assert.equal(received.state.unread.candidates.get(6)?.values().next().value?.status, own ? 'own' : 'read');
-  f.step([{type:'scope',filtered:true,scope:{...scope,topic:'A'}}]);
-  f.step([{ type: 'item', seq: 6, kind: own ? 'user' : 'assistant', visible: true, rows, appended: false }]);
-  const restored = f.step([{ type: 'history' }]);
-  assert.deepEqual([restored.state.unread.candidates.get(6)?.values().next().value?.status, restored.decision.divider, restored.decision.latest.count], [own ? 'own' : 'read', undefined, 0]);
-});
 
 
 test('replacing a transcript discards candidates and saved sequence boundaries', () => {
   const anchor = { item: { kind: 'message' as const, seq: 39 }, edge: 'row' as const, offset: 0 };
-  let state = scrollInitial(scope, [{ scope, anchor, last: 59 }, { scope: { ...scope, topic: 'one' }, anchor, last: 39 }]);
+  let state = scrollInitial(scope, [{ scope, anchor, last: 59 }, { scope: { ...scope }, anchor, last: 39 }]);
   state = reduce(state, [{ type: 'item', seq: 59, kind: 'assistant', visible: true, appended: false, focused: true }]).state;
   state.mode = { kind: 'landing', target: { at: 'anchor', saved: { scope, anchor, last: 59 } } };
   state.transcript = 'a';

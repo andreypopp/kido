@@ -1,5 +1,5 @@
 import type { WireItem } from '../koa-records.ts';
-import { runParts, runOwner, runOf, sourceKey, visibleText, type Source, type RunContext } from '../topic-run.ts';
+import { runParts, runOwner, runOf, sourceKey, visibleText, type Source, type RunContext } from '../runs.ts';
 
 export type RowId = { kind: 'text'; source: Extract<Source, { kind: 'block' }> } | { kind: 'run'; source: Source };
 export const rowKey = (row: RowId) => (row.kind === 'run' ? 'run:' : '') + sourceKey(row.source);
@@ -10,10 +10,10 @@ export type SeqRange = { from: number; to: number };
 const lineCount = (text: string) => { let count = 1; for (let at = text.indexOf('\n'); at >= 0; at = text.indexOf('\n', at + 1)) count++; return count; };
 
 export function estimateExtent(item: WireItem, lh: number, context: RunContext): number {
-  const runs = runParts(context.raw(item.seq), item).filter(part => part.kind === 'step' && sourceKey(part.source) === sourceKey(runOwner(context, part.source))).length;
+  const runs = runParts(item).filter(part => part.kind === 'step' && sourceKey(part.source) === sourceKey(runOwner(context, part.source))).length;
   switch (item.kind) {
     case 'user': return lineCount(item.text) * lh + 30;
-    case 'annotations': case 'topics': return 0;
+    case 'annotations': return 0;
     case 'assistant': return (runs + (item.error && !runOf(context, { kind: 'item', seq: item.seq }) ? 1 : 0)) * (lh + 16) + item.blocks.reduce((total, block) => total + (block.type === 'text' && visibleText(block) ? lineCount(block.text) * lh : 0), 0);
     case 'agent': case 'job': return runs * (lh + 16);
     case 'notify': case 'command': case 'notice': case 'bash': case 'summary': return runOf(context, { kind: 'item', seq: item.seq }) ? 0 : lh + 16;

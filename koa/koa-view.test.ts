@@ -7,25 +7,6 @@ import { sessionEntryToContextMessages, type AgentSession, type AgentSessionRunt
 import { attachments } from './koa-attach.ts';
 import { createView } from './koa-view.ts';
 
-test('topic anchors wait for post-callback persistence and cancel with their session', async t => {
-  const dir = mkdtempSync('/tmp/koa-view-'), entries: SessionEntry[] = [];
-  const session: AgentSession = Object.assign(Object.create(null), { sessionId: 'session', sessionManager: { getBranch: () => entries } });
-  const runtime: AgentSessionRuntime = Object.assign(Object.create(null), { cwd: dir });
-  const view = createView({ sessionEntryToContextMessages, branch: () => entries, kind: 'root', dir, metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir, agent: () => ({ session, runtime }), compose: () => { throw Error('a starting view does not publish'); }, status() {}, title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, agentsChanged() {}, changed() {} });
-  t.after(() => view.close());
-  const message = { role: 'user' as const, content: 'Work', timestamp: 1 };
-  view.hooks.onEvent({ type: 'message_end', message });
-  const waiting = view.waitTopicAnchor(0);
-  let serialFree = false; await view.serial(async () => { serialFree = true; }); assert.equal(serialFree, true);
-  entries.push({ type: 'message', id: 'user', parentId: null, timestamp: new Date(1).toISOString(), message });
-  assert.deepEqual(await waiting, { type: 'ready', anchor: 'user' });
-  const next = { ...message, content: 'Next', timestamp: 2 }; view.hooks.onEvent({ type: 'message_end', message: next });
-  assert.deepEqual(await view.waitTopicAnchor(1, 1), { type: 'timeout' });
-  const cancelled = view.waitTopicAnchor(1); view.newSessionScope();
-  assert.deepEqual(await cancelled, { type: 'changed' });
-  const disconnected = view.waitTopicAnchor(1); view.close();
-  assert.deepEqual(await disconnected, { type: 'changed' });
-});
 
 test('saved compaction adds one summary without resetting the live transcript', t => {
   const dir = mkdtempSync('/tmp/koa-view-');
@@ -35,8 +16,8 @@ test('saved compaction adds one summary without resetting the live transcript', 
     sessionManager: { getEntries: () => entries, getBranch: () => entries, getLeafId: () => entries.at(-1)?.id ?? null },
   });
   const runtime: AgentSessionRuntime = Object.assign(Object.create(null), { cwd: dir });
-  const view = createView({ sessionEntryToContextMessages, branch: () => [],
-    kind: 'root', dir, metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir,
+  const view = createView({ sessionEntryToContextMessages,
+    dir, metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir,
     agent: () => ({ session, runtime }), compose: () => { throw Error('a starting view does not publish'); },
     status() {}, title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, agentsChanged() {}, changed() {},
   });
@@ -70,7 +51,7 @@ test('a completed command reset arrives before the state that removes its live c
   const dir=mkdtempSync('/tmp/koa-view-'), entries: SessionEntry[]=[];
   const session: AgentSession=Object.assign(Object.create(null),{sessionId:'session',sessionName:'test',getSessionStats:()=>({totalMessages:entries.length}),getAvailableThinkingLevels:()=>[],sessionManager:{getEntries:()=>entries,getBranch:()=>entries,getLeafId:()=>entries.at(-1)?.id??null}});
   const runtime: AgentSessionRuntime=Object.assign(Object.create(null),{cwd:dir});
-  const view=createView({sessionEntryToContextMessages,branch:()=>[],kind:'root',dir,metrics:false,attached:attachments(dir),name:'test',cwd:dir,home:dir,agent:()=>({session,runtime}),compose:own=>({...own,agents:[],pathEditor:false,view:{id:'root',path:[],type:'root'},topics:[]}),status(){},title(){},closed:()=>false,cancelEditor(){},shutdown(){},agentsChanged(){},changed(){}});
+  const view=createView({sessionEntryToContextMessages,dir,metrics:false,attached:attachments(dir),name:'test',cwd:dir,home:dir,agent:()=>({session,runtime}),compose:own=>({...own,agents:[],pathEditor:false,view:{id:'root',path:[],type:'root'}}),status(){},title(){},closed:()=>false,cancelEditor(){},shutdown(){},agentsChanged(){},changed(){}});
   t.after(()=>view.close());view.refresh();
   const req=new IncomingMessage(new Socket());req.method='GET';req.url='/events';
   const res=new ServerResponse(req),records:{type:string;items?:{kind:string}[];bash?:unknown[]}[]=[];
@@ -102,10 +83,10 @@ test('root status keeps the latest visible message through work, errors and resu
   });
   const runtime: AgentSessionRuntime = Object.assign(Object.create(null), { cwd: dir });
   const statuses: [string, string][] = [];
-  const view = createView({ sessionEntryToContextMessages, branch: () => [],
-    kind: 'root', dir, metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir,
+  const view = createView({ sessionEntryToContextMessages,
+    dir, metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir,
     agent: () => ({ session, runtime }),
-    compose: own => ({ ...own, agents: [], pathEditor: false, view: { id: 'root', path: [], type: 'root' }, topics: [] }),
+    compose: own => ({ ...own, agents: [], pathEditor: false, view: { id: 'root', path: [], type: 'root' } }),
     status: (value, message) => { statuses.push([value, message]); },
     title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, agentsChanged() {}, changed() {},
   });
@@ -140,7 +121,7 @@ test('root status keeps the latest visible message through work, errors and resu
   assert.deepEqual(statuses.at(-1), ['error', 'Next request']);
   user('/command arguments');
   assert.deepEqual(statuses.at(-1), ['error', 'Next request']);
-  for (const text of ['[topic: files]\n/tmp/report.txt', '[topic: files]\n \n/tmp/report.txt']) {
+  for (const text of ['/tmp/report.txt', ' \n/tmp/report.txt']) {
     const message = { role: 'user' as const, content: text, timestamp: 0 };
     view.prompts.add(text, 'prompt', [{ id: 'file', name: 'report.txt', size: 1, path: '/tmp/report.txt', kind: 'file' }]);
     view.hooks.onEvent({ type: 'message_start', message });
@@ -150,7 +131,7 @@ test('root status keeps the latest visible message through work, errors and resu
   view.resetSession();
   view.refresh();
   assert.deepEqual(statuses.at(-1), ['idle', 'Next request']);
-  entries.splice(0, entries.length, { type: 'message', id: 'other', parentId: null, timestamp: new Date().toISOString(), message: { role: 'user', content: '[topic: other]\nOther **branch**\nDetails', timestamp: 0 } });
+  entries.splice(0, entries.length, { type: 'message', id: 'other', parentId: null, timestamp: new Date().toISOString(), message: { role: 'user', content: 'Other **branch**\nDetails', timestamp: 0 } });
   view.hooks.treeNavigated(undefined);
   assert.deepEqual(statuses.at(-1), ['idle', 'Other branch']);
 });
