@@ -20,7 +20,8 @@ verify: check visual
 
 build: $(OUT)/bin/koa $(OUT)/share/koa/koa/page.js
 	rm -rf $(OUT)/share/koa/webview
-	cp -R ../webview $(OUT)/share/koa/webview
+	mkdir -p $(OUT)/share/koa/webview
+	cp ../webview/index.ts ../webview/ko-api.d.ts ../webview/package.json $(OUT)/share/koa/webview/
 
 node_modules/.package-lock.json: package-lock.json package.json
 	npm ci --silent

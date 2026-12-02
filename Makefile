@@ -91,7 +91,8 @@ build: $(TERMINFO)/x/xterm-ghostty
 	cp -R share/ko/bin $(KO)/share/ko/bin
 	mkdir -p $(KO)/share/ko/nvim
 	cp -R share/ko/nvim/site $(KO)/share/ko/nvim/site
-	cp -R webview $(KO)/share/ko/webview
+	mkdir -p $(KO)/share/ko/webview
+	cp webview/index.ts webview/ko-api.d.ts webview/package.json $(KO)/share/ko/webview/
 	cp share/ko/shim.sh $(KO)/share/ko/shim.sh
 
 # Static Linux runtimes and host servers: bin/ko, bin/ko-pane and share/ko

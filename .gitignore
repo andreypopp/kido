@@ -1,5 +1,6 @@
 koa/node_modules/
 scripts/openapi/node_modules/
+webview/node_modules/
 koa/.copy-*/
 /build/
 /target/
