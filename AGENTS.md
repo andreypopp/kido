@@ -762,7 +762,10 @@ delegates as its brief says and does not write code.
 - **No git writes.** Do not commit, push, reset, add, checkout or
   stash. Leave work uncommitted. Never use `git stash`. In a
   subagent (its session has its own `koa.edge` entry),
-  `.pi/extensions/no-git-writes` guards bash tool calls.
+  `.pi/extensions/no-git-writes` guards bash tool calls. The one
+  exception is the Ghostty fork stack: `git -C` with the absolute
+  path of a worktree's `third_party/ghostty` may rebase and commit
+  there, but never push or tag.
 - **Other agents' uncommitted changes are expected.** Work runs in
   parallel. The brief identifies your files. Do not revert, clean or
   fix anything outside those files. Report it instead.

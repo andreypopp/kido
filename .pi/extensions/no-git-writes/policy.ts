@@ -71,14 +71,27 @@ function worktreeAllowed(path: string, home: string): boolean {
 
 const worktreeFlags = ["--detach", "-f", "--force", "-q", "--quiet", "--no-checkout", "--checkout"];
 
+function ghosttyFork(path: string | undefined, home: string): boolean {
+  if (path === undefined || !isAbsolute(path)) return false;
+  try {
+    const real = physicalPath(path);
+    return basename(real) === "ghostty" && basename(dirname(real)) === "third_party" && worktreeAllowed(dirname(dirname(real)), home);
+  } catch {
+    return false;
+  }
+}
+
 function gitWrite(args: string[], home: string): boolean {
   let i = 0;
+  let directory: string | undefined;
   while (args[i]?.startsWith("-")) {
     const option = args[i++];
+    if (option === "-C") directory = args[i];
     if (["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env"].includes(option ?? "")) i++;
   }
   const subcommand = args[i++];
   const rest = args.slice(i);
+  if (subcommand !== "push" && subcommand !== "tag" && ghosttyFork(directory, home)) return false;
   if (subcommand === "stash") return !["list", "show"].includes(rest[0] ?? "");
   if (subcommand === "branch") {
     return rest.some((arg) => /^-[^-]*[dDmMcC]/.test(arg) || /^--(?:delete|move|copy|edit-description|set-upstream-to|unset-upstream)(?:=|$)/.test(arg)) ||
