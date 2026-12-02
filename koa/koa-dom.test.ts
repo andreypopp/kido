@@ -280,7 +280,7 @@ async function page() {
   Object.assign(context, runInNewContext(answersSource + '\n' + annotationsSource + '\n({annotations,update,head,quote})', context));
   document.getElementById('scroll').clientHeight = 100000;
   document.getElementById('items').hidden = false;
-  Object.assign(document, { createTreeWalker: () => ({ nextNode: () => false }), createRange: () => { let target: Node | undefined; return { selectNodeContents(node: Node) { target = node; }, getClientRects: () => target?.rects ?? [] }; } });
+  Object.assign(document, { createTreeWalker: () => ({ nextNode: () => false }), createRange: () => { let target: Node | undefined; return { selectNodeContents(node: Node) { target = node; }, setStartAfter(node: Node) { assert.equal(node.parentNode, target); }, getClientRects: () => target?.rects ?? [] }; } });
   Object.assign(context, { NodeFilter: { SHOW_TEXT: 4 }, getSelection: () => context.window.getSelection() });
   const attachSource = pageSource('page/attach.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   const httpSource = pageSource('page/http.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
@@ -813,12 +813,27 @@ test('busy confirmation submits once and cancelling a held abort prevents the se
 
 
 
-test('find ignores message header names and times and export contains only prose', async () => {
+test('message time floats inside the first paragraph and uses a separate row for other blocks', async () => {
+  const app = await page();
+  const result = app.run(`(()=>{
+    const result=[];
+    for(const kind of ['user','assistant']) for(const tag of ['p','pre','ul']) {
+      const message=node('div',undefined,'msg prose'),block=node(tag,'First line');message.append(block);
+      messageTime(message,Date.now());messageTime(message,Date.now());
+      const times=message.querySelectorAll('*').filter(node=>node.classList.contains('message-time')),time=times[0];
+      result.push([times.length,time.parentNode.tagName,time.classList.contains('separate')]);
+    }
+    return result;
+  })()`);
+  assert.deepEqual(JSON.parse(JSON.stringify(result)), [[1,'P',false],[1,'DIV',true],[1,'DIV',true],[1,'P',false],[1,'DIV',true],[1,'DIV',true]]);
+});
+
+test('find ignores message times and export contains only prose', async () => {
   const app = await page();
   const result = app.run(`(()=>{
     const at=Date.now(),results=[];
     for(const text of ['one',timestamp(at)]){
-      const row=node('div'),header=messageHeader(at),paragraph=node('p'),leaf=document.createTextNode(text); paragraph.append(leaf);row.append(header,paragraph);
+      const row=node('div'),paragraph=node('p'),leaf=document.createTextNode(text); paragraph.append(leaf);row.append(paragraph);messageTime(row,at);
       const found=locate(row,[{text,lowered:text,folds:[],fences:[]}],{seq:0,segment:0,start:0},text.length);
       results.push(found?.start.node===leaf&&found?.end.node===leaf);
     }
@@ -828,11 +843,11 @@ test('find ignores message header names and times and export contains only prose
   assert.deepEqual(JSON.parse(JSON.stringify(result)), [[true,true],'Only the reply']);
 });
 
-test('whole transcript selection starts at prose rather than an unselectable message header', async () => {
+test('whole transcript selection starts at prose rather than an unselectable message time', async () => {
   const app = await page();
   const result = app.run(`(()=>{
-    const row=node('div'),header=messageHeader(Date.now()),first=document.createTextNode('First'),last=document.createTextNode('Last');
-    row.append(header,first,last);element('items').replaceChildren(row);order.push(0);
+    const row=node('div'),first=document.createTextNode('First'),last=document.createTextNode('Last');
+    row.append(first,last);messageTime(row,Date.now());element('items').replaceChildren(row);order.push(0);
     getSelection=()=>({rangeCount:1,isCollapsed:false,getRangeAt:()=>({startContainer:first,startOffset:0,endContainer:last,endOffset:4}),containsNode:()=>false});
     return wholeSelection();
   })()`);
@@ -1562,6 +1577,7 @@ async function revealPage(clientHeight = 100) {
       } else child.rects = rects(Math.ceil(text.split(/\s+/).filter(Boolean).length / 3));
       const pieces = value.replace(/<\/?p>/g, '').replace(/\n$/, '').split(/<\/?(?:strong|em|code|a)[^>]*>/);
       if (child.tagName === 'P' && pieces.length > 1) { child.textContent = ''; child.append(...pieces.filter(Boolean).map(piece => Object.assign(create('span'), { textContent: piece }))); }
+      else if (child.tagName === 'P') child.append(app.context.document.createTextNode(text));
       node.content = { childNodes: value.trim() ? [child] : [], querySelectorAll: () => child.tagName === 'PRE' ? [child] : [] };
     } });
     return node;
@@ -1612,6 +1628,17 @@ async function revealPage(clientHeight = 100) {
   step(0); step(0);
   return { app, evaluate, html, bars, pres, queued, timers, step, patch, put, layout, deliver, hooks };
 }
+
+test('stream patches and reveal keep the time attached to the first completed paragraph', async () => {
+  const fixture = await revealPage();
+  fixture.put('First paragraph.\n\nSecond paragraph has enough words for several lines.');
+  fixture.step(16);
+  const retained = fixture.evaluate("(()=>{const message=texts.get('0:0').view,stamp=message.querySelector('.message-time'),paragraph=stamp.parentElement;let moves=0;const prepend=paragraph.prepend.bind(paragraph);paragraph.prepend=(...nodes)=>{moves++;prepend(...nodes)};return ()=>message.querySelector('.message-time')===stamp&&stamp.parentElement===paragraph&&paragraph.tagName==='P'&&moves===0})()");
+  assert.ok(typeof retained === 'function');
+  fixture.patch(1, ' More words arrive after the first paragraph.');
+  fixture.step(16); fixture.step(1500);
+  assert.equal(Reflect.apply(retained, undefined, []), true);
+});
 
 const tailOf = (fixture: Awaited<ReturnType<typeof revealPage>>) => ({
   shown: fixture.evaluate("texts.get('0:0').reveal.tail?.shown"),
@@ -3134,6 +3161,16 @@ test('replacing a running compaction with its summary keeps the reader anchor of
   assert.equal(page.offset(anchorSeq), anchor);
 });
 
+test('pagehide saves the measured reader offset rather than its fractional target', async () => {
+  const page = await flowPage();
+  page.go('r'); page.open(Array.from({ length: 10 }, (_, seq) => page.text(seq))); page.settle();
+  page.reader(250); page.settle(3);
+  const measured = page.evaluate('measure().anchor.offset');
+  page.evaluate('scrolling.mode.anchor.offset+=.774216');
+  page.app.windowListeners.get('pagehide')?.();
+  assert.equal(page.evaluate("history.state.scroll.find(saved=>saved.scope.view===state.view.id).anchor.offset"), measured);
+});
+
 test('a reload restores reader memory when reset arrives before state and accepts later scrolling', async () => {
   const page = await flowPage();
   const items = Array.from({ length: 10 }, (_, seq) => page.text(seq));
@@ -4091,8 +4128,8 @@ test('a new block holds, is measured after layout, grows with its measured heigh
   const page = await revealPage();
   page.evaluate("let content=template.content;Object.defineProperty(template,'content',{get:()=>content,set(value){content=value;for(const child of value.childNodes)Object.assign(child,{scrollHeight:66,offsetHeight:2,clientHeight:0})}})");
   page.deliver({ type: 'item', item: assistant(0, 'First.\n\nSecond.') });
-  const classes = () => String(page.evaluate("texts.get('0:0').view.children.filter(block => !block.classList.contains('message-header')).map(block => block.className).join('|')"));
-  const height = () => page.evaluate("texts.get('0:0').view.children.find(block => !block.classList.contains('message-header')).style['--h']");
+  const classes = () => String(page.evaluate("texts.get('0:0').view.children.filter(block => !block.classList.contains('message-time')).map(block => block.className).join('|')"));
+  const height = () => page.evaluate("texts.get('0:0').view.children.find(block => !block.classList.contains('message-time')).style['--h']");
   page.step(16);
   assert.deepEqual([classes(), height(), page.evaluate('measuredHolds.size')], ['hold|reveal dormant', undefined, 1]);
   page.step(16);
@@ -4106,7 +4143,7 @@ test('reduced motion shows a completed block at full height in its first frame w
   Object.assign(page.app.context, { matchMedia: () => ({ matches: true }) });
   page.deliver({ type: 'item', item: assistant(0, 'First.\n\nSecond.') });
   page.step(16);
-  assert.equal(page.evaluate("texts.get('0:0').view.children.find(block => !block.classList.contains('message-header')).className"), '');
+  assert.equal(page.evaluate("texts.get('0:0').view.children.find(block => !block.classList.contains('message-time')).className"), '');
   assert.equal(page.evaluate('growing.length + measuredHolds.size'), 0);
   assert.equal(page.evaluate('animating.size'), 0);
 });

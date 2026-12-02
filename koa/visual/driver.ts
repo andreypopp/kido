@@ -245,7 +245,7 @@ async function assertCaptureWidth(web: Page, name: string, scenario: Scenario) {
         break;
         case "userMarkdown":
             if (key == "user-markdown") {
-                const markdown = await webviewJS(web, "(()=>{const user=document.querySelector('.user'),plain=Array.from(document.querySelectorAll('.user')).at(-1),assistant=document.querySelector('.assistant .prose'),p=plain.querySelector('.prose p'),u=user.querySelector('.t').getBoundingClientRect(),a=assistant.getBoundingClientRect(),well=plain.getBoundingClientRect(),time=plain.querySelector('time').getBoundingClientRect(),scroll=document.querySelector('#scroll').getBoundingClientRect(),font=parseFloat(getComputedStyle(document.body).fontSize),terminal=parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--ko-font-size')),editor=getComputedStyle(document.querySelector('.cm-content'));return plain.querySelector('time').textContent==='14:32'&&user.querySelectorAll('ul li').length===2&&user.querySelectorAll('code').length===2&&user.querySelector('b')===null&&user.textContent.includes('<b>raw HTML stays text</b>')&&Math.abs(u.left-a.left)<.1&&Math.abs(u.right-a.right)<.1&&well.left>=scroll.left+4&&well.right<=scroll.right-4&&getComputedStyle(p).marginTop==='0px'&&getComputedStyle(p).marginBottom==='0px'&&Math.abs(well.height-p.getBoundingClientRect().height-plain.querySelector('.message-header').getBoundingClientRect().height-18)<.1&&time.bottom<p.getBoundingClientRect().top&&Math.abs(font-terminal*.92)<.01&&Math.abs(parseFloat(editor.fontSize)-font)<.01&&Number.isInteger(parseFloat(editor.minHeight))})()")
+                const markdown = await webviewJS(web, "(()=>{const user=document.querySelector('.user'),plain=Array.from(document.querySelectorAll('.user')).at(-1),assistant=document.querySelector('.assistant .prose'),p=plain.querySelector('.prose p'),u=user.querySelector('.t').getBoundingClientRect(),a=assistant.getBoundingClientRect(),well=plain.getBoundingClientRect(),time=plain.querySelector('time').getBoundingClientRect(),scroll=document.querySelector('#scroll').getBoundingClientRect(),font=parseFloat(getComputedStyle(document.body).fontSize),terminal=parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--ko-font-size')),editor=getComputedStyle(document.querySelector('.cm-content'));return plain.querySelector('time').textContent==='14:32'&&user.querySelectorAll('ul li').length===2&&user.querySelectorAll('code').length===2&&user.querySelector('b')===null&&user.textContent.includes('<b>raw HTML stays text</b>')&&Math.abs(u.left-a.left)<.1&&Math.abs(u.right-a.right)<.1&&well.left>=scroll.left+4&&well.right<=scroll.right-4&&getComputedStyle(p).marginTop==='0px'&&getComputedStyle(p).marginBottom==='0px'&&Math.abs(well.height-p.getBoundingClientRect().height-16)<.1&&Math.abs(time.top-p.getBoundingClientRect().top)<.1&&Math.abs(font-terminal*.92)<.01&&Math.abs(parseFloat(editor.fontSize)-font)<.01&&Number.isInteger(parseFloat(editor.minHeight))})()")
                 equal(markdown, true, "User Markdown geometry follows the current width")
             }
 
@@ -303,6 +303,9 @@ async function prepareCapture(name: string, scenario: Scenario, measured: boolea
         const scrollPosition = latestAtTop ? "0" : scenario == "latest" ? "scroll.scrollTop" : aboveBottom ? "0" : "scroll.scrollHeight"
         const dispatchScroll = scenario == "latest" || aboveBottom ? "scroll.dispatchEvent(new Event('scroll'));" : ""
         const scrollReady = latestAtTop ? "scroll.scrollTop===0" : scenario == "latest" ? "true" : aboveBottom ? "document.querySelector('#latest').classList.contains('show')" : "scroll.scrollHeight-scroll.scrollTop-scroll.clientHeight<1"
+        if (scenario == "latest" && name.endsWith("divider")) {
+            await webviewJS(web, "(()=>{const scroll=document.querySelector('#scroll'),dock=document.querySelector('#dock'),second=document.querySelector('[data-seq=\"13\"]'),third=document.querySelector('[data-seq=\"14\"]');if(!second||!third)throw Error('Missing latest arrivals');const edge=(second.getBoundingClientRect().top+third.getBoundingClientRect().top)/2;scroll.scrollTop+=edge-dock.getBoundingClientRect().top;scroll.dispatchEvent(new Event('scroll'));return true})()")
+        }
         const latestLabel = JSON.stringify(latestText)
         const contentReady = scenario == "latest" ? `document.querySelector('#latest').textContent===${latestLabel}` : scenario == "jobs" ? "document.querySelectorAll('#jobv .ln').length>0&&document.querySelector('#latest').textContent==='↓ Latest'" : "true"
         await webviewUntil(web, `(()=>{const scroll=document.querySelector('#scroll');if(${ordered}){document.querySelectorAll('.assistant')[1].scrollIntoView({block:'start'});return true}scroll.scrollTop=${scrollPosition};${dispatchScroll}return ${scrollReady}})()&&${contentReady}`)
@@ -317,11 +320,11 @@ async function prepareCapture(name: string, scenario: Scenario, measured: boolea
         const columnAligned = await webviewJS(web, "(()=>{const column=document.querySelector('#transcript'),rect=column.getBoundingClientRect(),field=document.querySelector(document.body.classList.contains('jobmode')?'#jobfoot .field':'#field'),box=field.getBoundingClientRect(),style=getComputedStyle(field),edge=box.left+parseFloat(style.borderLeftWidth)+parseFloat(style.paddingLeft);return Math.abs(rect.left)<.5&&rect.width<=720.5&&Math.abs(edge-rect.left-parseFloat(getComputedStyle(column).paddingLeft))<=1.5})()")
         equal(columnAligned, true, "Transcript and composer share the left-aligned column")
         if (name.includes("marks")) {
-            const aligned = await webviewJS(web, "(()=>{const times=['.assistant .message-header time','.user time','.run>.line .time'].map(selector=>document.querySelector(selector));if(times.some(time=>!time))throw Error('Missing transcript time');const edges=times.map(time=>time.getBoundingClientRect().right);return Math.max(...edges)-Math.min(...edges)<1})()")
+            const aligned = await webviewJS(web, "(()=>{const times=['.assistant .message-time','.user time','.run>.line .time'].map(selector=>document.querySelector(selector));if(times.some(time=>!time))throw Error('Missing transcript time');const edges=times.map(time=>time.getBoundingClientRect().right);return Math.max(...edges)-Math.min(...edges)<1})()")
             equal(aligned, true, "Reply, user and run times share the text edge")
-            await assertMessageHeader(web)
+            await assertMessageTime(web)
         } else if (name == "lines") {
-            await assertMessageHeader(web)
+            await assertMessageTime(web)
         }
     }
 async function driveComposer(web: Page, phases: string[], stamp: number, capture: (name: string) => Promise<void>, advance: () => Promise<void>) {
@@ -489,9 +492,9 @@ async function assertBarDock(web: Page) {
         const unchanged = await webviewJS(web, "(()=>{const bar=document.querySelector('#bar'),hidden=bar.hidden,viewing=document.body.classList.contains('viewing'),dock=()=>{const r=document.querySelector('#dock').getBoundingClientRect();return JSON.stringify([r.top,r.bottom,r.height])},before=dock();try{bar.hidden=!hidden;document.body.classList.toggle('viewing',!viewing);return dock()===before}finally{bar.hidden=hidden;document.body.classList.toggle('viewing',viewing)}})()")
         equal(unchanged, true, "The bar does not move the dock within the same view")
     }
-async function assertMessageHeader(web: Page) {
-        const result = await webviewJS<number[]>(web, "(()=>{const header=document.querySelector('.assistant .message-header'),body=header?.nextElementSibling;if(!header||!body)throw Error('Missing reply header or body');const gap=(row,block)=>block.getBoundingClientRect().top-row.getBoundingClientRect().bottom,values=[gap(header,body)],message=header.parentElement.cloneNode(true);for(const child of [...message.children])if(!child.classList.contains('message-header'))child.remove();const heading=document.createElement('h2');heading.textContent='Heading';message.append(heading);header.parentElement.after(message);try{const row=message.querySelector('.message-header');values.push(gap(row,heading));const wrapper=document.createElement('div');wrapper.className='reveal';wrapper.style.maxHeight='none';heading.replaceWith(wrapper);wrapper.append(heading);values.push(gap(row,heading));return values}finally{message.remove()}})()")
-        require(result.every(gap => Math.abs(gap - 2) < 1), `Reply headers keep a 2px gap above prose and final or streaming headings: ${result}`)
+async function assertMessageTime(web: Page) {
+        const result = await webviewJS(web, "(()=>{const times=[...document.querySelectorAll('#items .message-time')];if(!times.length)throw Error('Missing message time');return times.every(time=>{const box=time.getBoundingClientRect(),message=time.closest('.prose'),edge=message.getBoundingClientRect().right;if(Math.abs(box.right-edge)>.5)return false;if(time.classList.contains('separate')){const next=time.nextElementSibling;return !!next&&box.bottom<=next.getBoundingClientRect().top+.5}return time.parentElement.tagName==='P'&&Math.abs(box.top-time.parentElement.getBoundingClientRect().top)<.5})})()")
+        equal(result, true, "Message times share the first prose line or sit above a non-paragraph block without overlap")
     }
 async function pinComposerCaret(web: Page, visible: boolean) {
   await webviewJS(web, `document.querySelector('.cm-cursorLayer').style.setProperty('opacity','${visible ? 1 : 0}','important')`);
@@ -774,7 +777,7 @@ async function testKoaWebviewRunStepsTransitions() {
         await advance("document.querySelectorAll('.step').length===9&&document.querySelectorAll('.dots').length===1")
         await webviewJS(web, "(()=>{window.runBeforeText=document.querySelectorAll('.run')[1];window.heightBeforeText=document.querySelector('#items').getBoundingClientRect().height;return true})()")
         await advance("!!document.querySelector('.run.working')")
-        await webviewUntil(web, "(()=>{const text=document.querySelector('[data-seq=\"9\"] .prose p'),reveal=text?.closest('.reveal');return text?.textContent==='Text grows above a new bare row.'&&text.getBoundingClientRect().height>0&&(!reveal||reveal.getBoundingClientRect().bottom>=text.getBoundingClientRect().bottom-.5)})()")
+        await webviewUntil(web, "(()=>{const text=document.querySelector('[data-seq=\"9\"] .prose p'),reveal=text?.closest('.reveal');return text&&[...text.childNodes].filter(node=>node.nodeName!=='TIME').map(node=>node.textContent).join('')==='Text grows above a new bare row.'&&text.getBoundingClientRect().height>0&&(!reveal||reveal.getBoundingClientRect().bottom>=text.getBoundingClientRect().bottom-.5)})()")
         const growth = await webviewJS(web, "document.querySelectorAll('.run')[1]===window.runBeforeText&&document.querySelector('#items').getBoundingClientRect().height>=window.heightBeforeText")
         equal(growth, true, "Text adds a bare row without removing the preceding run")
         await webviewJS(web, "(()=>{window.nextBare=document.querySelector('.run.working');window.nextHeight=document.querySelector('#items').getBoundingClientRect().height;return true})()")
@@ -790,6 +793,9 @@ async function testKoaWebviewRunStepsTransitions() {
 async function testKoaWebviewQuoteSelection() {
   const web = await scrollPage("scroll-follow", "QuoteSelection");
   await web.locator('#items .assistant').first().waitFor();
+  await assertMessageTime(web);
+  const geometry = await webviewJS(web, "(()=>{const user=document.querySelector('.user'),reply=document.querySelector('.assistant .prose'),code=document.querySelectorAll('.assistant .prose')[1];if(!user||!reply||!code?.querySelector('.message-time.separate'))throw Error('Missing message-time cases');return [user,reply].every(message=>{const before=message.getBoundingClientRect().height,clone=message.cloneNode(true);clone.style.width=message.getBoundingClientRect().width+'px';clone.style.position='absolute';clone.style.visibility='hidden';message.after(clone);try{clone.querySelector('.message-time').remove();return Math.abs(before-clone.getBoundingClientRect().height)<.5}finally{clone.remove()}})})()");
+  equal(geometry, true, 'A first-line time adds no row height to a user block or reply');
   const quoted = await webviewJS<string>(web, `(() => {
     window.composer.setText('');
     window.composer.focus();
@@ -800,6 +806,7 @@ async function testKoaWebviewQuoteSelection() {
     selection.removeAllRanges();
     selection.addRange(range);
     const text = selection.toString();
+    if(text.includes(node.querySelector('.message-time').textContent))throw Error('The quote includes the message time');
     if (!document.querySelector('#prompt').contains(document.activeElement)) throw Error('Composer lost focus before quote');
     window.__koQuoteSelection();
     return text;
@@ -858,7 +865,7 @@ async function testKoaWebviewScrollbarJumpMountsHistory() {
           await until(()=>gap()<=1&&document.querySelector('#items [data-seq="1599"]'));
           await new Promise((resolve,reject)=>{let previous='',stable=0,frame;const timer=setTimeout(()=>{cancelAnimationFrame(frame);reject(Error('History geometry did not settle: '+previous+' gap='+(s.scrollHeight-s.scrollTop-s.clientHeight)+' diagnostics='+JSON.stringify(diagnostics())))},5000);function sample(){const current=JSON.stringify([s.scrollHeight,s.scrollTop,s.clientHeight,document.querySelector('#items').getBoundingClientRect().height]);stable=current===previous&&s.scrollTop>20*s.clientHeight&&gap()<=1?stable+1:0;previous=current;if(stable>=2){clearTimeout(timer);resolve()}else frame=requestAnimationFrame(sample)}frame=requestAnimationFrame(sample)});
           const rows=()=>document.querySelectorAll('#items > [data-seq]').length;
-          const usable=()=>{const box=s.getBoundingClientRect(),limit=dock.getBoundingClientRect().top;return [...document.querySelectorAll('#items > [data-seq]')].some(row=>{const rect=row.getBoundingClientRect();return rect.height>0&&rect.bottom>box.top&&rect.top<limit&&row.querySelector('p')?.textContent.startsWith('Row ')})};
+          const usable=()=>{const box=s.getBoundingClientRect(),limit=dock.getBoundingClientRect().top;return [...document.querySelectorAll('#items > [data-seq]')].some(row=>{const rect=row.getBoundingClientRect();return rect.height>0&&rect.bottom>box.top&&rect.top<limit&&[...row.querySelector('p')?.childNodes??[]].filter(node=>node.nodeName!=='TIME').map(node=>node.textContent).join('').startsWith('Row ')})};
           const start=s.scrollTop,viewport=s.clientHeight,atEnd=rows();
           moveTo(Math.max(0,start-40*viewport));
           await until(()=>usable()&&s.scrollTop<start-20*viewport,20000);
@@ -1244,7 +1251,7 @@ echo release
             await webviewUntil(web, "document.querySelector('#latest').textContent==='↓ 3 new'")
             latestText = "↓ 3 new"
             await capture(prefix + "new")
-            await webviewJS(web, "(()=>{const scroll=document.querySelector('#scroll');scroll.scrollTop=Math.round(document.querySelector('.unread-first').offsetTop-300);scroll.dispatchEvent(new Event('scroll'));return true})()")
+            await webviewJS(web, "(()=>{const scroll=document.querySelector('#scroll');const second=document.querySelector('[data-seq=\"13\"]'),third=document.querySelector('[data-seq=\"14\"]');scroll.scrollTop+=(second.getBoundingClientRect().top+third.getBoundingClientRect().top)/2-document.querySelector('#dock').getBoundingClientRect().top;scroll.dispatchEvent(new Event('scroll'));return true})()")
             await webviewJS(web, "new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))")
             await webviewUntil(web, "document.querySelector('#latest').textContent==='↓ 1 new'")
             latestText = "↓ 1 new"
@@ -1508,7 +1515,7 @@ echo release
         }
         if (scenario == "userMarkdown") {
             await webviewUntil(web, "document.querySelectorAll('.user').length===2&&document.querySelector('.user ul li')&&document.querySelector('.user pre code')&&document.querySelector('.user blockquote')")
-            const markdown = await webviewJS(web, "(()=>{const user=document.querySelector('.user'),plain=Array.from(document.querySelectorAll('.user')).at(-1),assistant=document.querySelector('.assistant .prose'),p=plain.querySelector('.prose p'),u=user.querySelector('.t').getBoundingClientRect(),a=assistant.getBoundingClientRect(),well=plain.getBoundingClientRect(),time=plain.querySelector('time').getBoundingClientRect(),scroll=document.querySelector('#scroll').getBoundingClientRect(),font=parseFloat(getComputedStyle(document.body).fontSize),terminal=parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--ko-font-size')),editor=getComputedStyle(document.querySelector('.cm-content'));return plain.querySelector('time').textContent==='14:32'&&user.querySelectorAll('ul li').length===2&&user.querySelectorAll('code').length===2&&user.querySelector('b')===null&&user.textContent.includes('<b>raw HTML stays text</b>')&&Math.abs(u.left-a.left)<.1&&Math.abs(u.right-a.right)<.1&&well.left>=scroll.left+4&&well.right<=scroll.right-4&&getComputedStyle(p).marginTop==='0px'&&getComputedStyle(p).marginBottom==='0px'&&Math.abs(well.height-p.getBoundingClientRect().height-plain.querySelector('.message-header').getBoundingClientRect().height-18)<.1&&time.bottom<p.getBoundingClientRect().top&&Math.abs(font-terminal*.92)<.01&&Math.abs(parseFloat(editor.fontSize)-font)<.01&&Number.isInteger(parseFloat(editor.minHeight))})()")
+            const markdown = await webviewJS(web, "(()=>{const user=document.querySelector('.user'),plain=Array.from(document.querySelectorAll('.user')).at(-1),assistant=document.querySelector('.assistant .prose'),p=plain.querySelector('.prose p'),u=user.querySelector('.t').getBoundingClientRect(),a=assistant.getBoundingClientRect(),well=plain.getBoundingClientRect(),time=plain.querySelector('time').getBoundingClientRect(),scroll=document.querySelector('#scroll').getBoundingClientRect(),font=parseFloat(getComputedStyle(document.body).fontSize),terminal=parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--ko-font-size')),editor=getComputedStyle(document.querySelector('.cm-content'));return plain.querySelector('time').textContent==='14:32'&&user.querySelectorAll('ul li').length===2&&user.querySelectorAll('code').length===2&&user.querySelector('b')===null&&user.textContent.includes('<b>raw HTML stays text</b>')&&Math.abs(u.left-a.left)<.1&&Math.abs(u.right-a.right)<.1&&well.left>=scroll.left+4&&well.right<=scroll.right-4&&getComputedStyle(p).marginTop==='0px'&&getComputedStyle(p).marginBottom==='0px'&&Math.abs(well.height-p.getBoundingClientRect().height-16)<.1&&Math.abs(time.top-p.getBoundingClientRect().top)<.1&&Math.abs(font-terminal*.92)<.01&&Math.abs(parseFloat(editor.fontSize)-font)<.01&&Number.isInteger(parseFloat(editor.minHeight))})()")
             equal(markdown, true, "Markdown, first-line time, equal text widths, compact spacing and rounded composer size")
             const prefix = width < 750 ? "narrow-user-" : "user-"
             await capture(prefix + "markdown")
@@ -1587,7 +1594,7 @@ echo release
                 await webviewJS(web, "(()=>{document.querySelector('.cm-content').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',bubbles:true}));return true})()")
                 await webviewUntil(web, `document.querySelectorAll('.attach-chip').length===0&&document.querySelector('.user .paths')?.textContent.includes('SidebarRow.swift')&&document.querySelector('.user .thumb img')!==null&&${koaWorking}`)
                 await webviewJS(web, "Promise.all(Array.from(document.querySelectorAll('.user .thumb img'),image=>image.decode())).then(()=>true)")
-                const text = await webviewJS(web, "document.querySelector('.user .t .prose').firstElementChild.textContent")
+                const text = await webviewJS(web, "[...document.querySelector('.user .t .prose').firstElementChild.childNodes].filter(node=>node.nodeName!=='TIME').map(node=>node.textContent).join('')")
                 equal(text, "Attach these to the review", "The appended paths are separate data, not repeated prose")
                 const actualPaths = await webviewJS(web, "document.querySelector('.user .paths').textContent===window.notesPath+'\\n'+window.sourcePath")
                 equal(actualPaths, true, "Sent paths identify the stored copies")
@@ -1636,7 +1643,7 @@ echo release
                 }
                 await capture(prefix + "read-image")
                 await advance()
-                await webviewUntil(web, "document.querySelector('.user .t p')?.textContent==='Make the sidebar look like this'")
+                await webviewUntil(web, "[...document.querySelector('.user .t p')?.childNodes??[]].filter(node=>node.nodeName!=='TIME').map(node=>node.textContent).join('')==='Make the sidebar look like this'")
                 await loaded(2)
                 await webviewJS(web, "(()=>{document.querySelectorAll('.user img').forEach(image=>image.style.opacity='0');return true})()")
                 let retries = 0
@@ -1859,13 +1866,13 @@ echo release
         const caretCount = await webviewJS(web, "document.querySelectorAll('.dots').length")
         equal(caretCount, 1)
         await webviewUntil(web, "(()=>{document.querySelector('#scroll').scrollTop=0;return document.querySelector('.user .t')!==null})()")
-        await webviewJS(web, "(()=>{document.querySelector('#prompt .cm-content').blur();window.savedUser=document.querySelector('.user .t');window.savedText=savedUser.querySelector('p').firstChild;const range=document.createRange();range.setStart(savedText,0);range.setEnd(savedText,4);getSelection().removeAllRanges();getSelection().addRange(range);return true})()")
+        await webviewJS(web, "(()=>{document.querySelector('#prompt .cm-content').blur();window.savedUser=document.querySelector('.user .t');window.savedText=[...savedUser.querySelector('p').childNodes].find(node=>node.nodeType===Node.TEXT_NODE);const range=document.createRange();range.setStart(savedText,0);range.setEnd(savedText,4);getSelection().removeAllRanges();getSelection().addRange(range);return true})()")
         const initialSelection = await webviewJS(web, "getSelection().toString()")
         equal(initialSelection, "Expl")
         await advance()
         await webviewUntil(web, "document.querySelector('#items').textContent.includes('earlier selection')")
         const stableNode = await webviewJS(web, "savedUser===document.querySelector('.user .t')")
-        const stableText = await webviewJS(web, "savedText===savedUser.querySelector('p').firstChild&&savedText.isConnected")
+        const stableText = await webviewJS(web, "savedText===[...savedUser.querySelector('p').childNodes].find(node=>node.nodeType===Node.TEXT_NODE)&&savedText.isConnected")
         const selection = await webviewJS(web, "getSelection().toString()")
         equal(stableNode, true)
         equal(stableText, true)

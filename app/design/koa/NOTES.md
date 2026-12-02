@@ -1914,18 +1914,25 @@ link to the editor float that Control-G already has.
   row; the editor float with the path title (the existing editor
   float snapshot with a new title).
 
-## The message header row (user, 2026-11-21, approved)
+## The message time (user, 2026-12-02)
 
-Every message, user or agent, starts with one row that holds only its
-time at the right: a flex row at .8em/1.5 prose (a 15.6px line at the
-13px base), baseline-aligned, 2px to the body, the body's first block
-with no top margin. The time's design stays: the mono at tabular
-numerals, the faint colour on a reply, the ink at 65% on a user
+A user or agent message has no row of its own for its time. The time
+floats at the right of the message's first line and the text flows
+beside it, 14px from it: the mono at .8em with tabular numerals, on
+the first line's baseline (the float's line box is the prose line,
+1.5 of the body size, so the smaller time shares the text's
+baseline). The faint colour on a reply, the ink at 65% on a user
 block, its right edge on the text edge like every other time. Inside
-a user block the row sits inside the block's padding (8px 16px),
-above the text; a reply's row is its first line. Runs, steps,
-notices, job lines, the queue dock's rows and the pending prompt have
-no header row.
+a user block it sits inside the block's padding (8px 16px), on the
+first text line. The time adds no height to a message.
+
+When the message's first block is not a paragraph (a code block, a
+list, a table, a quote, a heading), the time cannot share its first
+line without overlapping a box or a marker, so it keeps a row of its
+own above the block: right-aligned, .8em, a 1.5em line, 2px to the
+block, the block with no top margin. The time is never selectable
+and never part of find or copy. Runs, steps, notices, job lines, the
+queue dock's rows and the pending prompt have no time of this kind.
 
 ## ⌘O in a koa pane: the selection goes into the composer (2026-11-19, spec)
 
@@ -2132,7 +2139,7 @@ CSS px.
   14px: the divider sits only above an assistant message, whose gap
   above is the group gap (a notice or a job line between it and the
   previous content stays above the rule, as today); a 2px gap does
-  not occur. The message's header row (its time, its chip) sits
+  not occur. The message's first line, with its time, sits
   under the line as any first line. Clearing: the class goes with
   the state (the "Auto-scroll" rules); the divider fades to opacity
   0 over 120ms ease-out (the page's fade duration), then the class

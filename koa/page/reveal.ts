@@ -38,7 +38,7 @@ export function unitsOf(wrapper: HTMLElement, token: Token, frontier: Frontier):
   if (!root) return [];
   const origin = root.getBoundingClientRect().top;
   const relative = (rect: DOMRect): Line => ({ top: rect.top - origin, bottom: rect.bottom - origin });
-  const text = (element: Element) => { const range = document.createRange(); range.selectNodeContents(element); return [...range.getClientRects()].map(relative); };
+  const text = (element: Element) => { const range = document.createRange(); range.selectNodeContents(element); if (element.firstChild instanceof HTMLElement && element.firstChild.classList.contains('message-time')) range.setStartAfter(element.firstChild); return [...range.getClientRects()].map(relative); };
   switch (token.type) {
     case 'paragraph': {
       const result = boxes(text(root), () => true);

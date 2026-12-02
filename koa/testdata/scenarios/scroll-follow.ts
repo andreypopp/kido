@@ -16,7 +16,7 @@ const older = expect({ on: { method: "GET", path: "/items" }, reply: { status: 2
   { seq: 9, revision: 0, at: stamp - 1, final: true, kind: "assistant", blocks: [{ type: "text", text: Array(30).fill("Oldest reply").join("\n\n") }], stop: "stop", error: "" },
 ] } } });
 
-const quoteOpen: PageRecord[] = open.map(record => record.type === 'reset' ? { ...record, items: [{ kind: 'assistant', seq: 0, revision: 0, at: stamp, final: true, blocks: [{ type: 'text', text: 'Keep the composer in this pane.\n\nA second quote follows the text that you type.' }], stop: 'stop', error: '' }] } : record);
+const quoteOpen: PageRecord[] = open.map(record => record.type === 'reset' ? { ...record, items: [{ kind: 'user', seq: 0, revision: 0, at: stamp, final: true, text: 'Keep this pane.', images: [], attachments: [] }, { kind: 'assistant', seq: 1, revision: 0, at: stamp, final: true, blocks: [{ type: 'text', text: 'Keep the composer in this pane.\n\nA second quote follows the text that you type.' }], stop: 'stop', error: '' }, { kind: 'assistant', seq: 2, revision: 0, at: stamp, final: true, blocks: [{ type: 'text', text: '```js\nconst value = 1;\n```' }], stop: 'stop', error: '' }] } : record);
 
 export const scenarios: Scenarios = {
   ReaderImageRemount: () => ({ open, steps: [], files: {} }),

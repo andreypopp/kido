@@ -1064,10 +1064,23 @@ function syncChildren(parent: HTMLElement, children: HTMLElement[]) {
   children.forEach((child, index) => { if (parent.childNodes[index] !== child) parent.insertBefore(child, parent.childNodes[index] ?? null); });
   while (parent.childNodes.length > children.length) { const extra = parent.lastChild; if (extra) unwatch(extra); extra?.remove(); }
 }
-function messageHeader(at: number) {
-  const header = node('div', undefined, 'message-header'), time = node('time', timestamp(at));
-  time.dateTime = new Date(at).toISOString(); header.append(time);
-  return header;
+function messageTime(message: HTMLElement, at: number) {
+  let time = message.querySelector<HTMLElement>('.message-time');
+  if (!time) {
+    const stamp = node('time', undefined, 'message-time');
+    stamp.append(node('span', timestamp(at)));
+    stamp.dateTime = new Date(at).toISOString();
+    time = stamp;
+  }
+  const first = message.firstElementChild === time ? time.nextElementSibling : message.firstElementChild;
+  const block = first?.classList.contains('reveal') ? first.firstElementChild : first;
+  if (block?.tagName === 'P') {
+    time.classList.remove('separate');
+    if (time.parentElement !== block) block.prepend(time);
+  } else {
+    time.classList.add('separate');
+    if (time.parentElement !== message) message.prepend(time);
+  }
 }
 function renderItem(item: WireItem) {
   const previous = views.get(item.seq), warning = pathWarnings.get(item.seq);
@@ -1097,7 +1110,7 @@ function renderItem(item: WireItem) {
       if (block.type === 'text') {
         flush();
         const message = prose(key, block.text, item.final || index < item.blocks.length - 1, annotationItems.get(item.seq)?.get(index), 'assistant', textBirths.has(key) ? 'live' : 'landing');
-        if (!children.some(part => part.classList.contains('msg')) && !message.querySelector('.message-header')) message.prepend(messageHeader(item.at));
+        if (!children.some(part => part.classList.contains('msg'))) messageTime(message, item.at);
         children.push(message);
       }
       else steps.push({ kind: 'block', block, item, key, index, slots });
@@ -1113,12 +1126,13 @@ function renderItem(item: WireItem) {
   } else {
     view.className = 'msg ' + item.kind;
     if (item.kind === 'user') {
-      const header = messageHeader(item.at);
-      const text = node('div', undefined, 't'); text.append(prose(item.seq + ':user', item.text, true, undefined, 'user'));
+      const message = prose(item.seq + ':user', item.text, true, undefined, 'user');
+      messageTime(message, item.at);
+      const text = node('div', undefined, 't'); text.append(message);
       if (item.images.length) { const images = thumbnails(item.images, () => slots); images.load(); text.append(images.view); }
       const paths = item.attachments.filter(file => file.kind === 'file').map(file => file.path);
       if (paths.length) text.append(node('div', paths.join('\n'), 'paths'));
-      children.push(header, text);
+      children.push(text);
     } else if (item.kind === 'agent' || item.kind === 'job' || noticeOf(item) && runOf(runContext(), { kind: 'item', seq: item.seq })) {
       view.className = '';
       const key = sourceKey({ kind: 'item', seq: item.seq }), saved = previous?.slots.get(key);
@@ -1912,7 +1926,7 @@ function allMatches(needle: string) {
 }
 const squash = (text: string) => text.replace(/\s+/g, '');
 function leaves(node: Node, into: Node[] = []) {
-  if (node instanceof HTMLElement && node.classList.contains('message-header')) return into;
+  if (node instanceof HTMLElement && node.classList.contains('message-time')) return into;
   if (!node.childNodes.length) { if (node.textContent) into.push(node); }
   else for (const child of node.childNodes) leaves(child, into);
   return into;
@@ -2240,7 +2254,7 @@ document.addEventListener('click', event => {
 });
 window.addEventListener('pagehide', () => {
   reduceEvents();
-  const scroll = scrollMemory(scrolling);
+  const scroll = scrollMemory(scrolling.mode.kind === 'reader' ? { ...scrolling, mode: { kind: 'reader', anchor: measure().anchor } } : scrolling);
   decide({ type: 'visibility' }); stopFrames();
   const current = new Map(drafts);
   current.set(state.view.id, editor.text());
