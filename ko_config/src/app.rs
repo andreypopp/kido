@@ -236,11 +236,22 @@ impl Default for Clipboard {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct WindowSettings {
     /// The shift of the background of an unfocused pane in percent.
     pub unfocused_shift: UnfocusedShift,
+    /// Show the row of window tabs at the top of the terminal area.
+    pub tab_bar: bool,
+}
+
+impl Default for WindowSettings {
+    fn default() -> WindowSettings {
+        WindowSettings {
+            unfocused_shift: UnfocusedShift::default(),
+            tab_bar: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -307,7 +318,7 @@ mod tests {
                 "keyboard": {"option_as_alt": "off"},
                 "mouse": {"scroll_multiplier": {"precision": 1.0, "discrete": 3.0}, "hide_while_typing": false},
                 "clipboard": {"read": "ask", "write": "allow", "copy_on_select": false, "paste_protection": true, "trim_trailing_spaces": true},
-                "window": {"unfocused_shift": 3.0},
+                "window": {"unfocused_shift": 3.0, "tab_bar": true},
                 "sidebar": {"font_size": 14.0, "detail_font_size": 11.0, "density": "regular", "shade": 5.0},
                 "webview": {"enabled": true, "inspector": false, "keep_hidden": 4, "font_scale": 1.0},
                 "keys": {}
@@ -338,7 +349,7 @@ app:
     copy_on_select: true
     paste_protection: false
     trim_trailing_spaces: false
-  window: {unfocused_shift: 0}
+  window: {unfocused_shift: 0, tab_bar: false}
   sidebar: {shade: -10}
   keys:
     super+e: text:X
@@ -354,7 +365,7 @@ app:
                 "keyboard": {"option_as_alt": "left"},
                 "mouse": {"scroll_multiplier": {"precision": 0.5, "discrete": 10.0}, "hide_while_typing": true},
                 "clipboard": {"read": "deny", "write": "deny", "copy_on_select": true, "paste_protection": false, "trim_trailing_spaces": false},
-                "window": {"unfocused_shift": 0.0},
+                "window": {"unfocused_shift": 0.0, "tab_bar": false},
                 "sidebar": {"font_size": 14.0, "detail_font_size": 11.0, "density": "regular", "shade": -10.0},
                 "webview": {"enabled": true, "inspector": false, "keep_hidden": 4, "font_scale": 1.0},
                 "keys": {"alt+k": "unbind", "ctrl+shift+arrow_up": "csi:1;5A", "super+e": "text:X"}
@@ -594,7 +605,7 @@ app:
             ),
             (
                 "app:\n  window: {sidebar: 1}\n",
-                "app: window: unknown field `sidebar`, expected `unfocused_shift` at line 2 column 12",
+                "app: window: unknown field `sidebar`, expected `unfocused_shift` or `tab_bar` at line 2 column 12",
             ),
             (
                 "app: [a]\n",

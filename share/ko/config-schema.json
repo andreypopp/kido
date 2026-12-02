@@ -51,6 +51,7 @@
           "keep_hidden": 4
         },
         "window": {
+          "tab_bar": true,
           "unfocused_shift": 3.0
         }
       }
@@ -188,6 +189,7 @@
         "window": {
           "$ref": "#/$defs/WindowSettings",
           "default": {
+            "tab_bar": true,
             "unfocused_shift": 3.0
           }
         }
@@ -1189,6 +1191,11 @@
     "WindowSettings": {
       "type": "object",
       "properties": {
+        "tab_bar": {
+          "description": "Show the row of window tabs at the top of the terminal area.",
+          "type": "boolean",
+          "default": true
+        },
         "unfocused_shift": {
           "description": "The shift of the background of an unfocused pane in percent.",
           "$ref": "#/$defs/UnfocusedShift",

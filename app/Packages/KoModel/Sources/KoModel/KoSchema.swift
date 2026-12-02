@@ -2435,11 +2435,14 @@ public enum KoSchema {
     public typealias WindowId = WindowID
 
     public struct WindowSettings: Codable, Equatable, Sendable {
+        public var tabBar: Bool
         public var unfocusedShift: UnfocusedShift
-        public init(unfocusedShift: UnfocusedShift) {
+        public init(tabBar: Bool, unfocusedShift: UnfocusedShift) {
+            self.tabBar = tabBar
             self.unfocusedShift = unfocusedShift
         }
         private enum CodingKeys: String, CodingKey {
+            case tabBar = "tab_bar"
             case unfocusedShift = "unfocused_shift"
         }
     }
