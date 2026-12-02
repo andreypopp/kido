@@ -11,6 +11,20 @@ import XCTest
 import KoModel
 @testable import Kido
 
+private nonisolated func rendererTestWakeup(_: UnsafeMutableRawPointer?) {}
+
+private nonisolated func rendererTestAction(_: ghostty_app_t, _: ghostty_target_s, _: ghostty_action_s) -> Bool { false }
+
+private nonisolated func rendererTestReadClipboard(_: UnsafeMutableRawPointer?, _: ghostty_clipboard_e, _: UnsafeMutableRawPointer, _: UnsafePointer<UnsafePointer<CChar>>, _: Int, _: Bool) -> ghostty_clipboard_read_result_e {
+    GHOSTTY_CLIPBOARD_READ_UNAVAILABLE
+}
+
+private nonisolated func rendererTestConfirmReadClipboard(_: UnsafeMutableRawPointer?, _: UnsafePointer<ghostty_clipboard_confirm_s>, _: UnsafeMutableRawPointer, _: ghostty_clipboard_request_e) {}
+
+private nonisolated func rendererTestWriteClipboard(_: UnsafeMutableRawPointer?, _: ghostty_clipboard_e, _: UnsafePointer<ghostty_clipboard_content_s>, _: Int, _: Bool) -> ghostty_clipboard_write_result_e {
+    GHOSTTY_CLIPBOARD_WRITE_OK
+}
+
 @MainActor final class RendererTests: VisualTestCase {
     private var runtime: GhosttyRuntime!
     private var config: URL!
@@ -375,11 +389,11 @@ import KoModel
             userdata: nil,
             supports_selection_clipboard: false,
             supports_paste_events: false,
-            wakeup_cb: { _ in },
-            action_cb: { _, _, _ in false },
-            read_clipboard_cb: { _, _, _, _, _, _ in GHOSTTY_CLIPBOARD_READ_UNAVAILABLE },
-            confirm_read_clipboard_cb: { _, _, _, _ in },
-            write_clipboard_cb: { _, _, _, _, _ in GHOSTTY_CLIPBOARD_WRITE_OK },
+            wakeup_cb: rendererTestWakeup,
+            action_cb: rendererTestAction,
+            read_clipboard_cb: rendererTestReadClipboard,
+            confirm_read_clipboard_cb: rendererTestConfirmReadClipboard,
+            write_clipboard_cb: rendererTestWriteClipboard,
             close_surface_cb: nil)
         let config = try XCTUnwrap(ghostty_config_clone(runtime.config))
         let initial = "cursor-style-blink = true\nfont-size = 6\n"
@@ -397,12 +411,15 @@ import KoModel
         let allocationBytes = try probe("kido_renderer_allocation_bytes", (@convention(c) (Bool) -> UInt).self)
         let resetAllocations = try probe("kido_renderer_allocation_reset", (@convention(c) () -> Void).self)
         let threadsBeforeFailure = try rendererCPU().count
-        let failures = fault(true)
-        let rejected = ghostty_surface_new(app, &invalid)
-        XCTAssertEqual(fault(false), failures + 1, "IO spawn failed after a live named renderer was started")
-        XCTAssertNil(rejected)
-        XCTAssertEqual(try rendererCPU().count, threadsBeforeFailure, "failed constructor joins renderer before returning")
-        if let rejected { ghostty_surface_free(rejected) }
+        // Warm the shared Metal device's storage pools before measuring surface allocations.
+        for _ in 0..<2 {
+            let failures = fault(true)
+            let rejected = ghostty_surface_new(app, &invalid)
+            XCTAssertEqual(fault(false), failures + 1, "IO spawn failed after a live named renderer was started")
+            XCTAssertNil(rejected)
+            XCTAssertEqual(try rendererCPU().count, threadsBeforeFailure, "failed constructor joins renderer before returning")
+            if let rejected { ghostty_surface_free(rejected) }
+        }
         XCTAssertGreaterThan(allocationBytes(true), 65536, "renderer performed allocating initial work before IO spawn failed")
         try await wait("renderer allocations released after failed constructor") { allocationBytes(false) <= 65536 }
         XCTAssertLessThanOrEqual(allocationBytes(false), 65536, "largest initial renderer allocation freed (64KiB residual allowance)")
