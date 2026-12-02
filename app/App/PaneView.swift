@@ -138,6 +138,7 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
         find?.close()
         webviewView.close()
         self.webviewView = nil
+        webviewInterruptKey = nil
         terminal.isHidden = false
         needsLayout = true
         if focused { window?.makeFirstResponder(self) }
@@ -699,6 +700,7 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
     }
 
     private var markedText = NSMutableAttributedString()
+    private(set) var webviewInterruptKey: UInt16?
     private var keyTextAccumulator: [String]?
     private var lastPerformKeyEvent: TimeInterval?
 
@@ -2213,8 +2215,17 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
         }
     }
 
+    static func isWebviewInterrupt(_ event: NSEvent) -> Bool {
+        event.modifierFlags.intersection([.control, .shift, .option, .command]) == .control &&
+            (event.charactersIgnoringModifiers?.lowercased() == "c" ||
+                event.keyCode == 8 && event.charactersIgnoringModifiers?.unicodeScalars.contains(where: { !$0.isASCII }) == true)
+    }
+
     override func keyDown(with event: NSEvent) {
-        guard webviewView == nil else { return }
+        if webviewView != nil {
+            guard acceptsKeyInput, Self.isWebviewInterrupt(event) else { return }
+            webviewInterruptKey = event.keyCode
+        }
         debug("key route code=\(event.keyCode) pane=\(pane) firstResponder=\(PaneView.owner(window?.firstResponder)?.pane.description ?? (window?.firstResponder).map { String(describing: type(of: $0)) } ?? "none")")
         #if KIDO_VISUAL
         visualKeyEvents += 1
@@ -2283,7 +2294,10 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
     }
 
     override func keyUp(with event: NSEvent) {
-        guard webviewView == nil else { return }
+        if webviewView != nil {
+            guard acceptsKeyInput, webviewInterruptKey == event.keyCode else { return }
+        }
+        if webviewInterruptKey == event.keyCode { webviewInterruptKey = nil }
         #if KIDO_VISUAL
         visualKeyUps += 1
         #endif

@@ -278,6 +278,55 @@ import SidebarFeed
         XCTAssertTrue(destination === web, "A file drag reaches WKWebView, not \(type(of: destination))")
     }
 
+    func testWebviewControlCKeyLayouts() throws {
+        let cases: [(String, UInt16, NSEvent.ModifierFlags, Bool)] = [
+            ("c", 8, .control, true), ("c", 34, .control, true),
+            ("с", 8, .control, true), ("j", 8, .control, false),
+            ("c", 8, [.control, .shift], false), ("c", 8, .command, false),
+            ("c", 8, [.control, .option], false),
+        ]
+        for (characters, code, modifiers, expected) in cases {
+            let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+                windowNumber: 0, context: nil, characters: "\u{03}", charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
+            XCTAssertEqual(PaneView.isWebviewInterrupt(event), expected, "\(characters) code=\(code) modifiers=\(modifiers)")
+        }
+    }
+
+    func testWebviewControlCInterruptsOnlyWhenUnhandled() async throws {
+        let toy = try WebviewToy(path: directory.appendingPathComponent("webview.sock").path)
+        try await toy.start()
+        addTeardownBlock { toy.stop() }
+        let marker = directory.appendingPathComponent("interrupted")
+        try await start(pane: "trap 'printf interrupted > \(SSH.quote(marker.path))' INT; '\(tools.ko)' webview enter; tail -f /dev/null | '\(tools.ko)' webview serve --socket '\(toy.path)' & stty isig -echo; printf '\\033]2;raw-ready\\007'; while :; do read line; done")
+        let pane = try XCTUnwrap(terminal?.displayedPanes.first)
+        try await wait("webview loaded") { pane.webviewView?.browser.isLoading == false && pane.webviewView?.browser.url != nil }
+        let web = try XCTUnwrap(pane.webviewView?.browser)
+        window.makeFirstResponder(web)
+        _ = try await webviewJS(web, "(()=>{document.body.tabIndex=0;document.body.focus();window.blockInterrupt=true;window.interruptKeys=0;document.addEventListener('keydown',e=>{if(e.ctrlKey&&e.key==='c'){window.interruptKeys++;if(window.blockInterrupt)e.preventDefault()}});return true})()")
+        for blocked in [true, false] {
+            let keys = pane.visualKeyEvents, releases = pane.visualKeyUps
+            _ = try await webviewJS(web, "window.blockInterrupt=\(blocked)")
+            for type in [NSEvent.EventType.keyDown, .keyUp] {
+                let event = try XCTUnwrap(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: .control, timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, characters: "\u{03}", charactersIgnoringModifiers: "c", isARepeat: false, keyCode: 8))
+                window.sendEvent(event)
+            }
+            try await webviewUntil(web, "window.interruptKeys === \(blocked ? 1 : 2)")
+            if blocked {
+                try await settle()
+                XCTAssertFalse(FileManager.default.fileExists(atPath: marker.path), "A page can consume Control-C")
+                XCTAssertEqual(pane.visualKeyEvents, keys)
+                XCTAssertEqual(pane.visualKeyUps, releases)
+            } else {
+                try await wait("unhandled Control-C reaches Ghostty") { pane.visualKeyEvents > keys }
+                XCTAssertEqual(pane.visualKeyEvents, keys + 1, "One press reaches Ghostty once")
+                try await wait("matching Control-C release reaches Ghostty") { pane.visualKeyUps == releases + 1 }
+                try await wait("unhandled Control-C interrupts the program") { FileManager.default.fileExists(atPath: marker.path) }
+                XCTAssertEqual(try String(contentsOf: marker, encoding: .utf8), "interrupted")
+            }
+        }
+    }
+
     func testWebviewLeaveRestoresNativeInput() async throws {
         let toy = try WebviewToy(path: directory.appendingPathComponent("webview.sock").path)
         try await toy.start()
@@ -302,13 +351,11 @@ import SidebarFeed
         var written = Data()
         pane.visualInput = { written.append($0) }
         _ = try await webviewJS(web, "(()=>{document.querySelector('textarea').blur();document.body.tabIndex=0;document.body.focus();return true})()")
-        for (characters, code, modifiers) in [("\u{3}", UInt16(8), NSEvent.ModifierFlags.control), ("x", UInt16(7), [])] {
-            let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
-                windowNumber: window.windowNumber, context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
-            window.sendEvent(event)
-        }
+        let dropped = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: "x", charactersIgnoringModifiers: "x", isARepeat: false, keyCode: 7))
+        window.sendEvent(dropped)
         _ = try await webviewJS(web, "true")
-        XCTAssertEqual(written, Data(), "Keys that the page does not handle must not reach the pty")
+        XCTAssertEqual(written, Data(), "Unhandled text must not reach the pty")
         pane.visualInput = nil
         let oldSize = ghostty_surface_size(pane.surface)
         window.setContentSize(NSSize(width: 810, height: 610))

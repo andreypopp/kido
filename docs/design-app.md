@@ -2069,9 +2069,26 @@ with another amount does not act in a page. Then it offers a Command
 key to the main menu before WebKit sees it, so Kido's menu keys win;
 every other key, Escape
 included, goes to the page. A key, text or paste that the page does not
-handle comes back up the responder chain to the pane, which never sends
-it to the terminal while a page is shown, so a Control-C in a page is
-not an interrupt of its program. Copy mode is not available while the page
+handle comes back up the responder chain to the pane, which drops it
+while a page is shown, with one exception: a plain Control-C (Control
+only) that the page did not `preventDefault` goes to the terminal
+through the key path of a terminal pane, so the program gets what
+Control-C sends in the terminal's mode, as in a terminal pane. A page
+that wants Control-C prevents its keydown. WebKit does not pass an
+unhandled Control key up as a keydown: after the DOM dispatch, it
+sends AppKit's `noop:` command. So the web view keeps the last plain
+Control-C press (and its release, when that comes first), and
+`WebviewPaneView` sends it to the pane when the `noop:` arrives. The
+next keydown other than its autorepeat replaces it, so a prevented
+press never reaches the terminal later. The pane takes the release of
+a press that it sent and no other key release. WebKit's `noop:` does
+not name its key, so this is a correlation by order, with an accepted
+race: a key pressed before WebKit has answered the Control-C (one
+round trip to the web process) drops the interrupt, and the late
+`noop:` of another unhandled Control key can send a newer Control-C
+that the page would prevent. Control-C is Control and the key that
+types c, or the C key of the ANSI layout when the layout types no
+ASCII there, as Ghostty decides it for a terminal pane. Command-C stays the menu's Copy. Copy mode is not available while the page
 has focus, and showing a page ends copy mode. Writing Tools is off for
 every page (`writingToolsBehavior` is `.none`), as a terminal pane has
 none. The WebKit of macOS 27 does not consult that setting for its Siri

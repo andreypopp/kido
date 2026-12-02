@@ -3291,6 +3291,50 @@ test("a tool creates its image only when its step first opens", async () => {
   })()`), true);
 });
 
+test('plain Control-C is consumed in every view without clearing an idle draft', async () => {
+  const app = await page();
+  for (const view of ["{type:'root',id:'',path:[]}", "{type:'job',id:'job',path:[]}"]) {
+    app.run(`state={...state,view:${view}}`);
+    for (const modifiers of [{}, { metaKey: true }, { altKey: true }, { shiftKey: true }]) {
+      let prevented = false;
+      app.listeners.get('keydown')?.({ key: 'c', ctrlKey: true, ...modifiers, preventDefault() { prevented = true; } });
+      assert.equal(prevented, Object.keys(modifiers).length === 0);
+    }
+    for (const [key, code, expected] of [['с', 'KeyC', true], ['j', 'KeyC', false], ['с', 'KeyJ', false]] as const) {
+      let prevented = false;
+      app.listeners.get('keydown')?.({ key, code, ctrlKey: true, preventDefault() { prevented = true; } });
+      assert.equal(prevented, expected);
+    }
+    let prevented = false;
+    app.listeners.get('keydown')?.({ key: 'c', metaKey: true, preventDefault() { prevented = true; } });
+    assert.equal(prevented, false);
+  }
+});
+
+test('Control-C stops a turn or bash command outside the job view and keeps an idle draft', async () => {
+  const app = await page(), requests: string[] = [];
+  app.context.fetch = async (path?: string) => { requests.push(path ?? ''); return { ok: true, json: async () => ({ steering: [], followUp: [] }) }; };
+  for (const view of ["{type:'root',id:'',path:[]}", "{type:'job',id:'job',path:[]}"]) {
+    for (const bash of [false, true]) {
+      app.run(`state={...state,view:${view},life:{type:'ready'},working:true,bash:${bash ? "[{id:'run',phase:'running',command:'echo',excludeFromContext:false,started:1,output:{text:'',cut:0}}]" : '[]'}};editor.setText('draft')`);
+      let prevented = false;
+      app.listeners.get('keydown')?.({ key: 'c', ctrlKey: true, preventDefault() { prevented = true; } });
+      await new Promise<void>(resolve => setImmediate(resolve));
+      assert.equal(prevented, true);
+      assert.deepEqual(requests.splice(0), view.includes("type:'job'") ? [] : bash ? ['/abort'] : ['/queue/clear', '/abort']);
+      app.run("state={...state,working:false,bash:[]}");
+      for (let press = 0; press < 2; press++) {
+        prevented = false;
+        app.listeners.get('keydown')?.({ key: 'c', ctrlKey: true, preventDefault() { prevented = true; } });
+        assert.equal(prevented, true);
+      }
+      await new Promise<void>(resolve => setImmediate(resolve));
+      assert.deepEqual(requests, []);
+      assert.equal(app.run('editor.text()'), 'draft');
+    }
+  }
+});
+
 test('C-g sends the draft to the editor route and focuses the float, and a refusal shows as a notice', async () => {
   const app = await page(), requests: { path: string; body: unknown }[] = [], focused: string[] = [];
   Object.assign(app.context, { focused });

@@ -345,6 +345,12 @@ session-local commands act on the viewed agent. Process and root
 session commands remain root-only. A job view refuses agent actions;
 Escape does not abort the job owner's turn.
 
+The page prevents every plain Control-C keydown, so in Kido.app the
+key never reaches koa as an interrupt (koa quits on SIGINT). Where
+Escape would stop work, Control-C stops it the same way: a running
+`!` command first, then the turn. When nothing runs, Control-C does
+nothing; it does not clear a draft as a second Escape does.
+
 The page keeps drafts and scroll positions by view, with session
 identity for a saved scroll position. A switch cancels uploads and
 pending completion/history requests and closes transient UI. Returning

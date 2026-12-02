@@ -19,14 +19,43 @@ import SidebarFeed
 private final class WebviewBrowser: WKWebView {
     #if KIDO_VISUAL
     private(set) var visualKeyEvents = 0
-    override func keyDown(with event: NSEvent) { visualKeyEvents += 1; super.keyDown(with: event) }
     override func performKeyEquivalent(with event: NSEvent) -> Bool { visualKeyEvents += 1; return super.performKeyEquivalent(with: event) }
     #endif
+    var interrupt: (down: NSEvent, up: NSEvent?)?
+
+    override func keyDown(with event: NSEvent) {
+        #if KIDO_VISUAL
+        visualKeyEvents += 1
+        #endif
+        if !event.isARepeat, PaneView.isWebviewInterrupt(event) { interrupt = (event, nil) }
+        else if !event.isARepeat || (interrupt?.down.keyCode != event.keyCode && (nextResponder as? WebviewPaneView)?.pane?.webviewInterruptKey != event.keyCode) { interrupt = nil }
+        super.keyDown(with: event)
+    }
+
+    override func keyUp(with event: NSEvent) {
+        let pane = (nextResponder as? WebviewPaneView)?.pane
+        if pane?.webviewInterruptKey == event.keyCode { pane?.keyUp(with: event) }
+        else if interrupt?.down.keyCode == event.keyCode { interrupt?.up = event }
+        else { pane?.keyUp(with: event) }
+        super.keyUp(with: event)
+    }
+
     // Remove this override when the installed WebKit has https://bugs.webkit.org/show_bug.cgi?id=327446 fixed.
     @objc var allowsWritingToolsAffordance: Bool { false }
 }
 
 final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
+    override func doCommand(by selector: Selector) {
+        // WebViewImpl sends unhandled Control keys as noop: after DOM dispatch, not as keyDown.
+        if selector == NSSelectorFromString("noop:"), let browser = browser as? WebviewBrowser, let interrupt = browser.interrupt {
+            browser.interrupt = nil
+            pane?.keyDown(with: interrupt.down)
+            if let up = interrupt.up { pane?.keyUp(with: up) }
+            return
+        }
+        super.doCommand(by: selector)
+    }
+
     private static var rules: WKContentRuleList?
     private static var ruleWaiters: [(WKContentRuleList?) -> Void] = []
     weak var pane: PaneView?
