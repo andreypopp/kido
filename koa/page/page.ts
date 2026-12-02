@@ -2071,7 +2071,9 @@ let sessionPicker: 'closed' | 'loading' | 'list' | 'filtered' | 'empty' | 'error
 function closeSessions() {
   sessionScan?.abort(); sessionScan = undefined; sessionAction?.abort(); sessionAction = undefined;
   sessionRows = {}; visibleSessions = []; sessionCursor = undefined;
-  sessionPicker = 'closed'; sessionHost.hidden = true; refreshComposer(); focusComposer();
+  sessionPicker = 'closed'; sessionHost.hidden = true;
+  if (document.activeElement instanceof HTMLElement && sessionHost.contains(document.activeElement)) document.activeElement.blur();
+  refreshComposer(); focusComposer();
 }
 function renderSessions(selected?: number) {
   const rows = sessionRows[sessionScope];

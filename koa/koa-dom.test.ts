@@ -212,7 +212,7 @@ async function page() {
       return clone;
     }
     attributes = new Map<string, string>();
-    setAttribute(name: string, value: string) { this.attributes.set(name, value); } getAttribute(name: string) { return this.attributes.get(name) ?? null; } removeAttribute(name: string) { this.attributes.delete(name); } focus() { for (let node: Node | undefined = this; node; node = node.parent) if (node.inert) return; document.activeElement = this; } setSelectionRange() {} handlers = new Map<string, (event?: unknown) => void>(); addEventListener(type: string, handler: (event?: unknown) => void) { this.handlers.set(type, handler); } scrollIntoView() {} getBoundingClientRect(): { left?: number; top: number; bottom?: number; height?: number; width?: number } { return { left: 0, top: this.offsetTop, bottom: this.offsetTop + this.offsetHeight, height: this.offsetHeight, width: undefined }; } getClientRects() { return this.rects; }
+    setAttribute(name: string, value: string) { this.attributes.set(name, value); } getAttribute(name: string) { return this.attributes.get(name) ?? null; } removeAttribute(name: string) { this.attributes.delete(name); } focus() { for (let node: Node | undefined = this; node; node = node.parent) if (node.inert) return; document.activeElement = this; } blur() { if (document.activeElement === this) document.activeElement = undefined; } setSelectionRange() {} handlers = new Map<string, (event?: unknown) => void>(); addEventListener(type: string, handler: (event?: unknown) => void) { this.handlers.set(type, handler); } scrollIntoView() {} getBoundingClientRect(): { left?: number; top: number; bottom?: number; height?: number; width?: number } { return { left: 0, top: this.offsetTop, bottom: this.offsetTop + this.offsetHeight, height: this.offsetHeight, width: undefined }; } getClientRects() { return this.rects; }
     closest(selector: string): Node | null { if (selector === 'a') return this.tagName === 'A' ? this : this.parent?.closest(selector) ?? null; return ['INPUT', 'TEXTAREA', 'SELECT', ...(selector.includes('button') ? ['BUTTON'] : [])].includes(this.tagName) || (this.attributes.has('role') && selector.includes(`[role=${this.attributes.get('role')}]`)) ? this : null; }
     setRangeText(text: string) { this.value = this.value.slice(0, this.selectionStart) + text + this.value.slice(this.selectionEnd); }
     dispatchEvent() { this.oninput?.(); }
@@ -681,6 +681,34 @@ test('command results use notice lines and expandable session information', asyn
     [views.get(0).view.children[0].children[0].children[0].textContent,views.get(1).view.children[0].className,info.className];
   `);
   assert.deepEqual(Array.from(result), ['copied the last reply · 2.1k characters', 'nrow', 'nrow more open']);
+});
+
+test('Escape from session search returns focus to the composer and Enter acts', async () => {
+  const app = await page();
+  await app.run("state={...state,life:{type:'ready'},sessionId:'old'};fetchJSON=async()=>({rows:[]});openSessions()");
+  const host = app.elements.get('session-picker');
+  assert.ok(host?.onkeydown);
+  assert.equal(app.context.document.activeElement?.tagName, 'INPUT');
+  host.onkeydown({ key: 'Escape', preventDefault() {}, stopPropagation() {} });
+  assert.equal(host.hidden, true);
+  assert.equal(app.context.document.activeElement, app.prompt());
+  app.run("globalThis.sent=[];send=async mode=>sent.push(mode)");
+  app.listeners.get('keydown')?.({ key: 'Enter', target: app.context.document.activeElement, preventDefault() {} });
+  assert.deepEqual(Array.from(app.run('sent')), ['prompt']);
+});
+
+test('Escape from session confirmation returns focus to the composer and Enter acts', async () => {
+  const app = await page();
+  await app.run("state={...state,life:{type:'ready'},sessionId:'old',working:true};sessionCommand('resume')");
+  const host = app.elements.get('session-picker');
+  assert.ok(host?.onkeydown);
+  assert.equal(app.context.document.activeElement?.tagName, 'BUTTON');
+  host.onkeydown({ key: 'Escape', preventDefault() {}, stopPropagation() {} });
+  assert.equal(host.hidden, true);
+  assert.equal(app.context.document.activeElement, app.prompt());
+  app.run("globalThis.sent=[];send=async mode=>sent.push(mode)");
+  app.listeners.get('keydown')?.({ key: 'Enter', target: app.context.document.activeElement, preventDefault() {} });
+  assert.deepEqual(Array.from(app.run('sent')), ['prompt']);
 });
 
 test('session picker filters locally and keeps the draft on a switch', async () => {
