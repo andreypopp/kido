@@ -1,3 +1,4 @@
+#!/usr/bin/env node
 import { enableCompileCache } from "node:module";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -374,7 +375,8 @@ Everything after -- is message text.
       return true;
     };
     const restartKoa = (agent: Agent, response: ServerResponse) => {
-      const found = findOnPath("koa");
+      const source = existsSync(new URL("page/page.ts", location));
+      const found = source ? process.execPath : findOnPath("koa");
       if (!found) {
         agent.view.feed.notify("/restart: koa was not found on PATH", "error");
         respond(response, 200, JSON.stringify({ disposition: "handled", action: { type: "none" } }));
@@ -384,7 +386,7 @@ Everything after -- is message text.
         if (reloading) return;
         reloading = true;
         const ended = tree.all().filter(agent => agent.parent).length;
-        void shutdown().then(() => Promise.all([process.stdout, process.stderr].map(stream => new Promise<void>(resolve => { const timer = later(resolve, QUIT_REPLY_MS); stream.write("", () => { clearTimeout(timer); resolve(); }); })))).then(() => { if (!process.execve) throw Error("this node has no process.execve"); process.execve(found, [found, ...restartArgs(parsed, root().view.state.sessionFile, true)], { ...process.env, KOA_RELOAD: String(ended) }); }).catch(error => { process.stderr.write(`koa: reload: ${errorText(error)}\n`); process.exitCode = 1; });
+        void shutdown().then(() => Promise.all([process.stdout, process.stderr].map(stream => new Promise<void>(resolve => { const timer = later(resolve, QUIT_REPLY_MS); stream.write("", () => { clearTimeout(timer); resolve(); }); })))).then(() => { if (!process.execve) throw Error("this node has no process.execve"); process.execve(found, [found, ...(source ? [fileURLToPath(location)] : []), ...restartArgs(parsed, root().view.state.sessionFile, true)], { ...process.env, KOA_RELOAD: String(ended) }); }).catch(error => { process.stderr.write(`koa: reload: ${errorText(error)}\n`); process.exitCode = 1; });
       };
       afterReply(response, QUIT_REPLY_MS, restart);
       respond(response, 200, JSON.stringify({ disposition: "handled", action: { type: "reload" } }));

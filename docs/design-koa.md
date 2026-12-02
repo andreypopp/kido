@@ -277,6 +277,12 @@ document at startup and serves that copy until `/reload` swaps it
 ("Reload, restart and failure"); a page load never reads the files.
 koa also reads the shell-completion script at startup.
 
+`koa/koa.ts` also runs from a checkout, with no install: when
+`page/page.ts` is beside it, koa bundles the page in memory with the
+checkout's esbuild instead of reading the built files, so `/reload`
+serves the edited page. `/restart` then runs the same source file
+again, not the `koa` on PATH.
+
 The document carries an instance identity. It identifies the served
 document, not the process: a swap makes a new instance. Each event
 stream open sends it back. A different identity gets a reload record

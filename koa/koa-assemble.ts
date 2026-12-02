@@ -1,10 +1,24 @@
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import type { MetricsMode } from "./koa-records.ts";
 
 export type PageSource = { document: string; style: string; script: string; hash: string };
 
+async function bundlePage(location: URL): Promise<PageSource> {
+  const { build } = await import("esbuild");
+  const dir = fileURLToPath(new URL("page/", location));
+  const result = await build({ entryPoints: [dir + "page.ts", dir + "page.css"], bundle: true, format: "esm", platform: "browser", target: "safari26", write: false, outdir: dir, logLevel: "silent" });
+  const output = (extension: string) => result.outputFiles.find(file => file.path.endsWith(extension))?.text ?? "";
+  const document = await readFile(dir + "page.html", "utf8"), style = output(".css"), script = output(".js");
+  const hash = createHash("sha256");
+  for (const part of [document, style, script]) hash.update(String(Buffer.byteLength(part)) + ":").update(part);
+  return { document, style, script, hash: hash.digest("hex") };
+}
+
 export async function readPage(location: URL): Promise<PageSource> {
+  if (existsSync(new URL("page/page.ts", location))) return bundlePage(location);
   const read = async (): Promise<PageSource> => {
     const bytes = await Promise.all(["page.html", "page.css", "page.js"].map(name => readFile(new URL(name, location))));
     const hash = createHash("sha256");

@@ -23,7 +23,7 @@ test('startup failures release the view before exiting', { timeout: 5000 }, asyn
 test('page assets stay with the running program', { timeout: 10000 }, async t => {
   const dir = await mkdtemp('/tmp/koa-page-install-');
   t.after(() => rm(dir, { recursive: true, force: true }));
-  await cp(resolve('../koa'), join(dir, 'koa'), { recursive: true, filter: path => !path.includes('node_modules') });
+  await cp(resolve('../koa'), join(dir, 'koa'), { recursive: true, filter: path => !path.includes('node_modules') && path !== resolve('page') });
   await symlink(resolve('../webview'), join(dir, 'webview'));
   await writeFile(join(dir, 'koa/page.html'), '<head><!-- style --></head><body>original<!-- script --></body>');
   await writeFile(join(dir, 'koa/page.css'), 'original-style');
