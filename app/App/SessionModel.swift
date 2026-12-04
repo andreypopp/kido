@@ -31,8 +31,6 @@ struct SessionModel: Equatable {
         let name: String
         let active: Bool
         let status: SidebarRow.Status
-        var messageable = false
-        var displayName: String { sidebarTitle(name, messageable: messageable) }
     }
 
     var sessions: [Session] = []
@@ -51,9 +49,8 @@ struct SessionModel: Equatable {
         var model = self
         model.sessions = arranged(sessions, by: snapshot?.sessions.map(\.id) ?? [], \.id)
         model.windows = arranged(windows, by: projection.order, \.id)
-        return (model, model.windows.map { Tab(id: $0.id, name: projection.labels[$0.id]?.title ?? $0.name, active: $0.id == window,
-                                              status: projection.statuses[$0.id] ?? .quiet,
-                                              messageable: projection.labels[$0.id]?.messageable ?? false) })
+        return (model, model.windows.map { Tab(id: $0.id, name: projection.labels[$0.id] ?? $0.name, active: $0.id == window,
+                                              status: projection.statuses[$0.id] ?? .quiet) })
     }
 
     func select(_ step: WindowStep) -> Navigation? {

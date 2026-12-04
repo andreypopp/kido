@@ -2379,10 +2379,11 @@ different title. The palette does not list it.
 
 Tabs project the current session's windows from the snapshot, and the
 client's current window is the active tab. Each title is
-the composed label of that window's focus pane, or of the client's active
-pane in the shown window. Every tab label is regular, the active tab
-included: its fill and its primary text colour mark it. A tab shows the display-only
-@ prefix when its active pane's sidebar row has one. WindowView's active
+the sidebar row title of that window's focus pane, or of the client's active
+pane in the shown window: one rule (`rowTitle` in SidebarFeed) gives both,
+with its display-only @ prefix and its "Terminal" for a quiet shell. Every tab
+label is regular, the active tab included: its fill and its primary text
+colour mark it. WindowView's active
 pane, from the layout and the client's selection, is shared with terminal
 focus. Each tab combines the panes of its window into one status mark,
 ranked error (including unseen failed outcomes, command exits

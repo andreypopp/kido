@@ -79,10 +79,6 @@ public struct SidebarRow: Equatable, Sendable {
     public var clickTarget: Snapshot.Position? { target ?? pick?.pane }
 }
 
-public func sidebarTitle(_ title: String, messageable: Bool) -> String {
-    messageable && !title.hasPrefix("@") ? "@" + title : title
-}
-
 fileprivate extension KoSchema.Shell {
     var commandTitle: String? {
         guard report == nil, case .running(let running) = phase, !running.fullscreen,
@@ -218,7 +214,8 @@ extension Item {
     }
 
     public var rowTitle: String {
-        quietShell && pane.fixedTitle == nil ? "Terminal" : sidebarTitle(label, messageable: isMessageable)
+        if quietShell && pane.fixedTitle == nil { return "Terminal" }
+        return isMessageable && !label.hasPrefix("@") ? "@" + label : label
     }
 
     public var indicator: (status: SidebarRow.Status, description: String) {

@@ -26,18 +26,6 @@ import KoModel
         button.performClick(nil)
     }
 
-    func testTabDisplayName() {
-        let tabs = WindowTabs()
-        for (messageable, name, display) in [(true, "agent", "@agent"), (true, "@agent", "@agent"), (false, "native", "native"), (false, "shell", "shell")] {
-            let tab = SessionModel.Tab(id: WindowID(number: 7), name: name, active: true, status: .quiet, messageable: messageable)
-            XCTAssertEqual(tab.name, name)
-            XCTAssertEqual(tab.displayName, display)
-            tabs.entries = [tab]
-            tabs.frame = NSRect(x: 0, y: 0, width: 220, height: 36)
-            XCTAssertEqual(tabs.labelRect(0).minX, 28)
-        }
-    }
-
     func testHoverSwapFixedInsetAndRowDoesNotActivate() throws {
         let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 400, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false

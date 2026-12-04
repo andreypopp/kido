@@ -54,19 +54,14 @@ private func windowsFixture(_ state: KoSchema.AgentState = waiting(), mark: KoSc
     }
 }
 
-@Test func tabLabelsShareSidebarMessageableRule() throws {
-    let cases: [(Lifecycle, Bool)] = [(koaAgent(idle()), true),
-        (agent(idle()), false),
-        (remote(.agent(.init(name: "pi", status: report(idle())))), false),
-        (terminal(), false)]
-    for (lifecycle, messageable) in cases {
+@Test func tabLabelsAreSidebarRowTitles() throws {
+    let cases: [Lifecycle] = [koaAgent(idle()), agent(idle()), remote(.agent(.init(name: "pi", status: report(idle())))), terminal(), terminal(.unknown)]
+    for lifecycle in cases {
         for title in ["name", "@name"] {
             let snapshot: Snapshot = makeSnapshot([pane(0, title: title, lifecycle: lifecycle)])
             let label = try #require(sidebarWindows(snapshot, projection: PaneProjection(snapshot), session: SessionID(number: 0), surviving: [WindowID(number: 0)],
                                                    activePanes: [WindowID(number: 0): PaneID(number: 0)]).labels[WindowID(number: 0)])
-            #expect(label.title == title)
-            #expect(label.messageable == messageable)
-            #expect(sidebarTitle(label.title, messageable: label.messageable) == (messageable && title == "name" ? "@name" : title))
+            #expect(label == PaneProjection(snapshot).items[PaneID(number: 0)]?.item.rowTitle)
         }
     }
 }
@@ -77,7 +72,7 @@ private func windowsFixture(_ state: KoSchema.AgentState = waiting(), mark: KoSc
     let rows = sidebarRows(snapshot)
     for pane in [PaneID(number: 0), PaneID(number: 3)] {
         let projection = sidebarWindows(snapshot, projection: PaneProjection(snapshot), session: session, surviving: [window], activePanes: [window: pane])
-        #expect(projection.labels[window]?.title == "Pane \(pane.number)")
+        #expect(projection.labels[window] == "Pane \(pane.number)")
         #expect(rows.first { $0.id == .pane(session, pane) }?.title == "Pane \(pane.number)")
         #expect(projection.labels.count == 1)
     }

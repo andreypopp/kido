@@ -105,7 +105,7 @@ private func fixed(_ node: Node, title: String? = nil, confirm: KoSchema.CloseCo
     #expect(rows.contains { $0.title == "Draft for @ko" })
     #expect(rows.contains { if case .activity("nvim") = $0.second { true } else { false } })
     let windows = sidebarWindows(snapshot, projection: projection, session: SessionID(number: 0), surviving: [WindowID(number: 1)], activePanes: [WindowID(number: 1): PaneID(number: 1)])
-    #expect(windows.labels[WindowID(number: 1)]?.title == "Draft for @ko")
+    #expect(windows.labels[WindowID(number: 1)] == "Draft for @ko")
 }
 
 @Test func closeConfirmNeverClosesWithoutAskingButARunningDescendantAndAnOrdinaryFloatStillAsk() throws {

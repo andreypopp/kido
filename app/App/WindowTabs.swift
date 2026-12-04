@@ -362,7 +362,7 @@ final class WindowTabs: NSView {
                     path.stroke()
                 }
                 let status = visibleStatus(tab.status)
-                (tab.displayName as NSString).draw(in: label(x, tabWidth),
+                (tab.name as NSString).draw(in: label(x, tabWidth),
                     withAttributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: tab.active ? Chrome.ink : Chrome.inkSecondary,
                                      .paragraphStyle: paragraph])
                 if status != .quiet && hovered != index {

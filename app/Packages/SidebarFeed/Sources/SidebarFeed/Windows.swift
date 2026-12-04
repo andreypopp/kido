@@ -41,12 +41,8 @@ public func closeScope(_ projection: PaneProjection, target: CloseTarget) -> Clo
 }
 
 public struct WindowProjection: Equatable, Sendable {
-    public struct Label: Equatable, Sendable {
-        public let title: String
-        public let messageable: Bool
-    }
     public var statuses: [WindowID: SidebarRow.Status] = [:]
-    public var labels: [WindowID: Label] = [:]
+    public var labels: [WindowID: String] = [:]
     public var order: [WindowID] = []
     public init() {}
 }
@@ -57,7 +53,7 @@ public func sidebarWindows(_ snapshot: Snapshot?, projection: PaneProjection, se
     for (id, entry) in projection.items where entry.session == session {
         let item = entry.item
         if activePanes[item.window] == id {
-            result.labels[item.window] = .init(title: item.label, messageable: item.isMessageable)
+            result.labels[item.window] = item.rowTitle
         }
         guard surviving.contains(item.window) else { continue }
         result.statuses[item.window] = (result.statuses[item.window] ?? .quiet).mergingTabStatus(item.indicator.status)

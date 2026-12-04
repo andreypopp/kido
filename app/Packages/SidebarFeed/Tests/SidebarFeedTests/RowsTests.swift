@@ -255,24 +255,25 @@ func paneFocusAndIndentMatrix(_ nested: Bool, _ multi: Bool) throws {
 }
 
 @Test func agentWeightAndDisplayOnlyPrefix() throws {
-    let cases: [(Lifecycle, String, String, String, Bool)] = [
-        (koaAgent(idle()), "Ada", "@Ada", "Ada", true),
-        (agent(idle()), "Ada", "Ada", "Ada", true),
-        (agent(), "@Ada", "@Ada", "@Ada", true),
-        (remote(.agent(.init(name: "pi", status: report(idle())))), "Ada", "Ada", "Ada", true),
-        (.ended(.exited(.init(code: 0))), "Ada", "Ada", "Ada", false),
-        (terminal(.unknown), "zsh", "zsh", "zsh", false),
-        (remote(.terminal(.init(interactive: true, status: shell()))), "ssh", "ssh alice@devbox", "ssh alice@devbox", false),
-        (.live(.ssh(.init(destination: "@host", foreground: 1, pane: .terminal(.init(interactive: true, status: shell()))))), "ssh", "ssh @host", "ssh @host", false),
-        (.ended(.exited(.init(code: 2))), "monitor", "monitor", "monitor", false)
+    let cases: [(Lifecycle, String, String, Bool)] = [
+        (koaAgent(idle()), "Ada", "@Ada", true),
+        (agent(idle()), "Ada", "Ada", true),
+        (agent(), "@Ada", "@Ada", true),
+        (remote(.agent(.init(name: "pi", status: report(idle())))), "Ada", "Ada", true),
+        (.ended(.exited(.init(code: 0))), "Ada", "Ada", false),
+        (terminal(.unknown), "zsh", "zsh", false),
+        (terminal(), "~/src/kido", "Terminal", false),
+        (remote(.terminal(.init(interactive: true, status: shell()))), "ssh", "ssh alice@devbox", false),
+        (.live(.ssh(.init(destination: "@host", foreground: 1, pane: .terminal(.init(interactive: true, status: shell()))))), "ssh", "ssh @host", false),
+        (.ended(.exited(.init(code: 2))), "monitor", "monitor", false)
     ]
-    for (lifecycle, title, expected, tab, agent) in cases {
+    for (lifecycle, title, expected, agent) in cases {
         let snapshot = makeSnapshot([pane(0, title: title, lifecycle: lifecycle)])
         let row = try #require(renderedRows(snapshot).first { $0.target != nil })
         #expect(row.title == expected)
         #expect(row.showsTitleWhenFolded == agent)
         #expect(sidebarWindows(snapshot, projection: PaneProjection(snapshot), session: SessionID(number: 0), surviving: [WindowID(number: 0)],
-                               activePanes: [WindowID(number: 0): PaneID(number: 0)]).labels[WindowID(number: 0)]?.title == tab)
+                               activePanes: [WindowID(number: 0): PaneID(number: 0)]).labels[WindowID(number: 0)] == expected)
     }
 }
 
