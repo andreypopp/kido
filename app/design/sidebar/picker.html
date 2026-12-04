@@ -1,0 +1,126 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Kido sidebar: the session picker</title>
+<style>
+:root{--paper:#FFF9EC;--side:#F3EEE1;--ink:0,0,0;--label:rgba(0,0,0,.85);--sec:rgba(0,0,0,.5);--ter:rgba(0,0,0,.28);
+  --sep:rgba(0,0,0,.1);--fill:rgba(0,0,0,.1);--fill2:rgba(0,0,0,.045);--box:rgba(255,255,255,.55);--boxline:rgba(0,0,0,.08);
+  --green:#34C759;--orange:#FF9500;--red:#FF3B30;--accent:#0A84FF}
+.dark{--paper:#171717;--side:#232323;--ink:255,255,255;--label:rgba(255,255,255,.85);--sec:rgba(255,255,255,.55);--ter:rgba(255,255,255,.3);
+  --sep:rgba(255,255,255,.1);--fill:rgba(255,255,255,.12);--fill2:rgba(255,255,255,.05);--box:rgba(255,255,255,.05);--boxline:rgba(255,255,255,.07);
+  --green:#30D158;--orange:#FF9F0A;--red:#FF453A}
+body{margin:0;font:13px -apple-system,system-ui,sans-serif;background:#8a8a8a;color:#111}
+.controls{padding:10px 16px;background:#eee;display:flex;gap:12px;align-items:center}
+.grid{display:flex;gap:18px;padding:18px;flex-wrap:wrap;align-items:flex-start}
+.col h2{font-size:13px;margin:0 0 2px;color:#fff}.col p{margin:0 0 8px;color:#eee;font-size:11px;width:292px;line-height:1.35;min-height:74px}
+.side{width:292px;height:640px;background:var(--side);color:var(--label);border-radius:10px;overflow:hidden;position:relative;font-size:14px;box-shadow:0 2px 12px rgba(0,0,0,.3)}
+.bar{height:44px;display:flex;align-items:center;padding:0 12px;gap:7px}
+.tl{width:12px;height:12px;border-radius:50%;background:var(--ter)}
+.list{padding:0 0 8px}
+.dot{width:6px;height:6px;border-radius:50%;flex:none;background:var(--ter)}
+.dot.run{background:var(--green)}.dot.wait{background:var(--orange)}.dot.err{background:var(--red)}
+.clock{font-size:11px;color:var(--sec);font-variant-numeric:tabular-nums;margin-right:4px}
+.t{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.quiet{color:var(--sec)}.sub{font-size:11px;color:var(--sec);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row{display:flex;align-items:center;gap:6px;min-height:28px;position:relative}
+.row.two{align-items:flex-start;padding-top:5px;padding-bottom:5px}.row.two .dot{margin-top:7px}.row.two .clock{margin-top:3px}
+.focus .t{font-weight:600}.focus .sub{font-weight:400}
+svg.i{width:15px;height:15px;flex:none;stroke:var(--sec);fill:none;stroke-width:1.3;stroke-linecap:round;stroke-linejoin:round}
+.chev{width:9px;height:9px;flex:none;stroke:var(--sec);fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.plus{color:var(--sec);font-size:15px;line-height:1;width:12px;text-align:center}
+/* A: source list */
+.A .sh{display:flex;align-items:center;padding:14px 17px 4px 18px;font-size:11px;font-weight:600;color:var(--sec)}
+.A .sh span:first-child{flex:1}
+.A .row{margin:0 10px;padding-left:8px;padding-right:7px;border-radius:6px}
+.A .row.pane{padding-left:31px}
+.A .row.sel{background:var(--fill)}
+.A .wname{font-weight:500}
+/* B: numbered windows */
+.B .sh{display:flex;align-items:center;padding:12px 17px 5px 14px;font-size:11px;font-weight:600;color:var(--sec)}.B .sh span:first-child{flex:1}
+.B .win{display:flex;margin:0 10px;border-top:1px solid var(--sep)}
+.B .sh+.win{border-top:0}
+.B .num{width:22px;flex:none;font-size:11px;color:var(--ter);font-variant-numeric:tabular-nums;padding:7px 0 0 6px;font-weight:600}
+.B .win.act .num{color:var(--label)}
+.B .panes{flex:1;min-width:0;padding:1px 0}
+.B .row{padding:0 7px 0 8px;border-radius:6px}
+.B .row.sel{background:var(--fill)}
+.B .win.act .panes{background:var(--fill2);border-radius:6px}
+/* C: session picker */
+.C .pick{margin:0 12px 6px;height:28px;border-radius:7px;background:var(--fill2);border:.5px solid var(--boxline);display:flex;align-items:center;padding:0 8px 0 10px;gap:6px;font-size:13px;font-weight:600}
+.C .pick span{flex:1}.C .badge{font-size:10px;font-weight:600;color:#fff;background:var(--orange);border-radius:8px;padding:0 5px;height:15px;line-height:15px}
+.C .wh{display:flex;align-items:center;gap:6px;padding:11px 17px 3px 18px;font-size:11px;font-weight:600;color:var(--sec)}
+.C .wh .n{color:var(--ter);font-variant-numeric:tabular-nums}.C .wh span.g{flex:1}
+.C .wh.act{color:var(--label)}
+.C .row{margin:0 10px;padding:0 7px 0 8px;border-radius:6px}
+.C .row.sel{background:var(--fill)}
+.C .others{position:absolute;left:0;right:0;bottom:0;border-top:1px solid var(--sep);padding:6px 0 8px}
+.C .others .row{min-height:24px;font-size:12px;color:var(--sec)}
+/* D: grouped boxes */
+.D .sh{display:flex;align-items:center;padding:14px 19px 6px 20px;font-size:11px;font-weight:600;color:var(--sec)}.D .sh span:first-child{flex:1}
+.D .box{margin:0 12px 6px;border-radius:8px;background:var(--box);border:.5px solid var(--boxline);overflow:hidden}
+.D .box.act{background:var(--fill);border-color:transparent}
+.D .row{padding:0 9px 0 10px;min-height:30px}
+.D .row+.row{box-shadow:inset 0 .5px 0 var(--sep)}
+.D .row.sel{background:rgba(var(--ink),.07)}
+
+.side{height:600px}
+.bar{gap:6px;padding:0 8px 0 12px}.bar .lights{display:flex;gap:8px;margin-right:6px}
+.tb{width:26px;height:26px;display:flex;align-items:center;justify-content:center;flex:none}
+.tb svg{width:16px;height:16px;stroke:var(--sec);fill:none;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round}
+.tb.off svg{stroke:var(--ter)}
+.sp{flex:1}
+.pk{display:flex;align-items:center;gap:5px;min-width:0;height:26px;padding:0 7px 0 9px;border-radius:7px;font-size:13px;font-weight:600}
+.pk .n{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pk.btn{background:var(--fill2);box-shadow:inset 0 0 0 .5px var(--boxline)}
+.pk.grow{flex:1}.pk.grow .n{flex:1}
+.pk .o{width:6px;height:6px;border-radius:50%;background:var(--orange);flex:none}
+.big{display:flex;align-items:center;gap:6px;padding:2px 17px 6px 18px;font-size:17px;font-weight:700}
+.big .n{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.big .g{flex:1}
+.wh{display:flex;align-items:center;gap:6px;padding:11px 17px 3px 18px;font-size:11px;font-weight:600;color:var(--sec)}
+.wh .n{color:var(--ter);font-variant-numeric:tabular-nums}.wh .g{flex:1}.wh.act{color:var(--label)}
+.list .row{margin:0 10px;padding:0 7px 0 8px;border-radius:6px}.list .row.sel{background:var(--fill)}
+.menu{position:absolute;left:74px;top:38px;width:206px;border-radius:10px;padding:5px;font-size:13px;z-index:3;
+ background:color-mix(in srgb,var(--side) 82%,white);box-shadow:0 0 0 .5px rgba(0,0,0,.18),0 10px 30px rgba(0,0,0,.28);backdrop-filter:blur(20px)}
+.dark .menu{background:#2e2e2e}
+.mi{display:flex;align-items:center;gap:6px;height:24px;padding:0 8px 0 6px;border-radius:5px}
+.mi .ck{width:12px;font-size:11px;text-align:center}.mi .g{flex:1}.mi .k{color:var(--sec);font-size:12px}
+.mi.hi{background:var(--accent);color:#fff}.mi.hi .k{color:#fff}
+.ms{height:1px;background:var(--sep);margin:5px 8px}
+.mi .w{font-size:11px;color:var(--sec)}
+</style>
+<div class="controls"><b>Sidebar: one session at a time, picker in the header</b> <label><input type="checkbox" id="dk"> Dark</label></div>
+<div class="grid" id="grid"></div>
+<script>
+const S=[{name:'kido',wins:[
+  {name:'ko',panes:[{t:'@ko',k:'agent',sub:'reviewing the sidebar unit',st:'run'}]},
+  {name:'review',act:1,panes:[{t:'@review',k:'agent',sub:'running the visual tests',st:'run',focus:1},{t:'make verify',k:'term',st:'run',clock:'6m08s'},{t:'Terminal',k:'term',quiet:1}]},
+  {name:'zsh',panes:[{t:'Terminal',k:'term',quiet:1}]}]}];
+const ICON={"back": "<path d=\"M9.5 3.5L5 8l4.5 4.5\"/>", "fwd": "<path d=\"M6.5 3.5L11 8l-4.5 4.5\"/>", "side": "<rect x=\"1.8\" y=\"3\" width=\"12.4\" height=\"10\" rx=\"2.4\"/><path d=\"M6 3.2v9.6\"/>", "plus": "<path d=\"M8 3.5v9M3.5 8h9\"/>"};
+const tb=(k,off)=>`<span class="tb ${off?'off':''}"><svg viewBox="0 0 16 16">${ICON[k]}</svg></span>`;
+const upd='<svg class="chev" viewBox="0 0 10 10"><path d="M2.5 4l2.5-2.5L7.5 4M2.5 6l2.5 2.5L7.5 6"/></svg>';
+const lights='<span class="lights"><i class="tl"></i><i class="tl"></i><i class="tl"></i></span>';
+const tail=p=>(p.clock?`<span class="clock">${p.clock}</span>`:'')+`<span class="dot ${p.st||''}"></span>`;
+const body=p=>p.sub?`<div class="t"><div class="t">${p.t}</div><div class="sub">${p.sub}</div></div>`:`<span class="t ${p.quiet?'quiet':''}">${p.t}</span>`;
+const row=p=>`<div class="row ${p.sub?'two':''} ${p.focus?'sel focus':''}">${body(p)}${tail(p)}</div>`;
+const list=()=>S[0].wins.map((w,i)=>`<div class="wh ${w.act?'act':''}"><span class="n">${i+1}</span><span class="g">${w.name}</span></div>`+w.panes.map(row).join('')).join('');
+const pk=(cls,name='kido')=>`<span class="pk ${cls}"><span class="n">${name}</span>${upd}</span>`;
+const menu=`<div class="menu">
+ <div class="mi"><span class="ck">✓</span><span class="g">kido</span><span class="w">3 windows</span></div>
+ <div class="mi hi"><span class="ck"></span><span class="g">website</span><span class="w" style="color:#fff">2 windows</span></div>
+ <div class="mi"><span class="ck"></span><span class="g">notes</span><span class="w">1 window</span></div>
+ <div class="ms"></div>
+ <div class="mi"><span class="ck"></span><span class="g">New Session</span><span class="k">⌘N</span></div>
+ <div class="mi"><span class="ck"></span><span class="g">Rename Session…</span></div>
+ <div class="mi"><span class="ck"></span><span class="g">Close Session</span></div></div>`;
+const V={
+P1:{h:'1 · Pop-up in the toolbar strip',d:'A bordered NSPopUpButton toolbar item right of the traffic lights; it takes the free width. New Session moves into its menu; the toggle stays. Long names truncate.',
+ r:()=>`<div class="bar">${lights}${pk('btn grow')}${tb('side')}</div><div class="list">${list()}</div>`},
+P2:{h:'2 · Borderless title pop-up',d:'The session name is the sidebar\'s title: a borderless pull-down (as Finder\'s and Xcode\'s title menus), only as wide as the name. New Session stays a button. Quieter; the name reads as a heading.',
+ r:()=>`<div class="bar">${lights}${pk('')}<span class="sp"></span>${tb('plus')}${tb('side')}</div><div class="list">${list()}</div>`},
+P3:{h:'3 · Large title under the strip',d:'The toolbar strip keeps today\'s buttons. The session name is a large title row under it (Notes / Reminders style) and is the pop-up; the + at its right makes a window. Room for long names; costs 30 pt of list.',
+ r:()=>`<div class="bar">${lights}<span class="sp"></span>${tb('plus')}${tb('side')}</div><div class="big"><span class="n">kido</span>${upd}<span class="g"></span><span class="plus" style="font-weight:400">+</span></div><div class="list">${list()}</div>`},
+P4:{h:'Open menu (same for all)',d:'A standard NSMenu: sessions with a checkmark, window count and the session\'s rolled-up status; then the session commands.',
+ r:()=>`<div class="bar">${lights}${pk('btn grow')}${tb('side')}</div>${menu}<div class="list">${list()}</div>`}};
+function draw(){const dk=document.getElementById('dk').checked;
+ document.getElementById('grid').innerHTML=Object.entries(V).map(([k,v])=>`<div class="col"><h2>${v.h}</h2><p>${v.d}</p><div class="side ${dk?'dark':''}">${v.r()}</div></div>`).join('');}
+document.getElementById('dk').onchange=draw;if(location.hash=='#dark')document.getElementById('dk').checked=true;draw();
+</script>

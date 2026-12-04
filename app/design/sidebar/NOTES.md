@@ -747,3 +747,78 @@ become title and detail.
   state and failure text 13→11; every glyph size, row height (43), header (26),
   divider (9), gap (10), inset and indent (15) is the same number
   as today. Nothing else changes.
+
+## One session at a time: the session title and the pane list (2026-12-04, handed to implementation)
+
+Mockups: `titlebar.html` (the title bar, sidebar open and closed,
+the menu) and `windows.html` (the list; tick "Alignment guides").
+`structure.html`, `picker.html` and `list.html` are the options the
+user chose from, kept for the record. "The user" marks a decision
+the user made; the rest are the designer's values, which the user
+saw in the mockup and passed on without changing.
+
+**The title bar**
+
+- The user: the sidebar shows one session at a time. The session
+  is picked from a pop-up that is the session's name as a title
+  (15 pt bold, an up/down chevron after it) in the title bar,
+  directly after the traffic lights, at the same x with the sidebar
+  open or closed.
+- The user: the New Session button goes away; New Session is an
+  item of the title's menu (⌘N unchanged). The Back/Forward toolbar
+  buttons are removed for now; the history, its shortcuts and the
+  mouse buttons are not part of that decision. A session has no
+  activity indicator: none on the title, none in the menu.
+- The menu is a standard NSMenu: the sessions, the shown one with
+  a checkmark, each with its window count in the secondary colour;
+  a separator; New Session, Rename Session…, Close Session.
+- The title is as wide as the name, up to 170 pt, then truncates
+  at its end. The sidebar toggle is at the sidebar's right edge
+  when the sidebar is open and directly after the title when it is
+  closed; the tabs follow.
+
+**The list**
+
+- The user: no window rows and no window names; the list is panes
+  only, every pane of every window of the shown session, always. A
+  window is a block of pane rows; its number (the ⌘1–9 index;
+  later windows keep a number without a shortcut) stands in the
+  number column of its first pane, and its other panes leave the
+  column empty. No accordion, no dot cluster, no session header
+  rows, no dividers.
+- The user: a leading icon for the pane's kind: a terminal (SF
+  Symbol `terminal`) for shells, ssh and jobs, a speech bubble
+  (`bubble.left`) for agents. Secondary colour; the label colour on
+  the focused row. This reverses "status leads the row, no kind
+  icons": the status dot is at the right again. An agent keeps its
+  display-only @.
+- A click on a pane row focuses the pane and goes to its window.
+  The focused pane's row has the selection fill and the semibold
+  title; the active window's number is in the label colour, the
+  others in the tertiary colour.
+- A pane has a second line only when it has text for it (an
+  agent's status, a failure cause); otherwise the row is one line.
+  This replaces "every row reserves two lines".
+- **The grid** (checked at 3×): one 20 pt margin on both sides and
+  6 pt between columns. The window number (the detail size,
+  semibold, tabular) at x=20–36, under the first traffic light's
+  left edge; the icon, 14 pt, at x=42–56; every text (the title,
+  the second line) from x=62; the status dot's right edge 20 pt
+  from the right edge, under the right edge of the sidebar
+  toggle's glyph. The number, the title and the clock share one
+  baseline; the icon and the dot are centred on the title's cap
+  height. The clock ends 4 pt before the dot and the title keeps
+  8 pt before the clock. A row is 28 pt (4 + a 20 pt title line +
+  4), or 42 pt with a second line (14 pt); the selection fill is
+  inset 10 pt from both edges, with 10 pt of padding inside on
+  both sides, radius 6. Panes of one window touch; windows are
+  8 pt apart; the list starts 6 pt under the 44 pt title bar.
+  These are the numbers at the default text sizes (14/11); "Two
+  text sizes" still names the two sizes, and its row-height rules
+  need the one-line row added.
+
+**Not designed (ask before building):** nested rows (child panes,
+program records, job rows: the user set them aside for this
+round); a New Window control in the sidebar (today only the tab
+strip's plus and the menu); a stronger mark for the active window
+(a block or hairlines); the runtimes footer is untouched.
