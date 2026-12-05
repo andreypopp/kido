@@ -40,7 +40,7 @@ svg{fill:none;stroke-linecap:round;stroke-linejoin:round;flex:none}
 const upd='<svg class="chev" viewBox="0 0 10 10"><path d="M2.5 4l2.5-2.5L7.5 4M2.5 6l2.5 2.5L7.5 6"/></svg>';
 const NW='<svg viewBox="0 0 16 16"><rect x="1.8" y="4.6" width="9.6" height="8.4" rx="2"/><path d="M5 2.6h7.2a2 2 0 0 1 2 2v6"/></svg>';
 const PL='<svg viewBox="0 0 16 16"><path d="M8 3.5v9M3.5 8h9"/></svg>';
-const WIN='<svg class="ic" style="margin:0 6px 0 0" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2.2"/><path d="M2.2 6.2h11.6"/></svg>';
+const WIN='<svg class="ic" style="margin:0;stroke:var(--sec)" viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2.2"/><path d="M2.2 6.2h11.6"/></svg>';
 const ICN={globe:'<circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2c2.2 2 2.2 10 0 12M8 2c-2.2 2-2.2 10 0 12"/>',
  server:'<rect x="2.4" y="2.8" width="11.2" height="4.6" rx="1.5"/><rect x="2.4" y="8.6" width="11.2" height="4.6" rx="1.5"/><path d="M5 5.1h.01M5 10.9h.01"/>',
  display:'<rect x="2" y="3" width="12" height="8.2" rx="1.7"/><path d="M8 11.2v2.2M5.6 13.4h4.8"/>',
@@ -53,7 +53,7 @@ const bt=(i,hot)=>`<span class="bt ${hot?'hot':''}">${i}</span>`;
 const RT='<svg viewBox="0 0 16 16"><path d="M12.5 8a4.5 4.5 0 1 1-1.4-3.2M12.7 2.8v2.6h-2.6"/></svg>';
 const gh=(n,hot,remote,tail)=>`<div class="gh">${remote?NETS():'<span class="ck"></span>'}<span class="gn">${n}</span>${tail=='busy'?'<span class="bt"><span class="spin" style="margin:0"></span></span>':tail=='retry'?bt(RT,hot):bt(PL,hot)}</div>`;
 // s: name, ck (this window), win (shown in another window), hi, hot
-const mi=s=>`<div class="mi ${s.hi?'hi':''} ${s.dim?'off':''}"><span class="ck">${s.ck?'✓':''}</span><span class="g">${s.n}</span>${s.win?WIN:''}${bt(NW,s.hot)}</div>`;
+const mi=s=>`<div class="mi ${s.hi?'hi':''} ${s.dim?'off':''}"><span class="ck">${s.ck?'✓':''}</span><span class="g">${s.n}</span>${s.win?`<span class="bt">${WIN}</span>`:s.ck?'':bt(NW,s.hot)}</div>`;
 const host=(n,st)=>`<div class="mi off ${st=='hi'?'hi':''}">${NET()}<span class="g">${n}</span>${st=='busy'?'<span class="spin"></span>':st=='hi'?'<span class="w">Connect</span>':''}</div>`;
 const CON='<div class="mi"><span class="ck"></span><span class="g">Connect to Remote Host…</span><span class="k">⇧⌘K</span></div>';
 const cmds=(remote)=>CON+`<div class="ms"></div><div class="mi"><span class="ck"></span><span class="g">Rename Session…</span></div><div class="mi"><span class="ck"></span><span class="g">Close Session</span></div>`;
@@ -66,7 +66,7 @@ const V=[
   r:()=>bar('','kido')+`<div class="menu">${local()}${dev()}<div class="ms"></div>${host('build-vm')}${host('root@staging')}${cmds()}</div>`},
  {h:'2 · Pointing at a session',d:'A click switches this window to the session; it never opens a window. The button at the row\'s right opens the session in a new window instead (also ⌥-click and ⌥↩).',
   r:()=>bar('','kido')+`<div class="menu">${local({hi:2,hot:2})}<span class="tip" style="top:104px">Open in New Window</span>${dev()}<div class="ms"></div>${host('build-vm')}${host('root@staging')}${cmds()}</div>`},
- {h:'3 · A session another window shows',d:'It carries a window mark. A click brings that window to the front and leaves this window as it is. Its new-window button still opens one more window.',
+ {h:'3 · A session another window shows',d:'The window mark takes the place of the new-window button: a session has one window. A click brings that window to the front and leaves this window as it is. The checked row has no button either.',
   r:()=>bar('','kido')+`<div class="menu">${local({hi:1})}${dev()}<div class="ms"></div>${host('build-vm')}${host('root@staging')}${cmds()}</div>`},
  {h:'4 · A host that is not connected',d:'A click connects; the menu stays open and the row shows a spinner.',
   r:()=>bar('','kido')+`<div class="menu">${local()}${dev()}<div class="ms"></div>${host('build-vm','busy')}${host('root@staging')}${cmds()}</div>`},

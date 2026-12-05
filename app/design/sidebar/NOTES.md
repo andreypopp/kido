@@ -983,11 +983,21 @@ the designer's, and the items under **Open** are undecided.
   outside closes; it closes after a session click, not after a
   host click.
 - **A session row:** a 14 pt check column (✓ on this window's
-  session), the name, then a window mark when another window shows
-  it, then the new-window button (22 × 20 pt, always drawn in the
-  tertiary colour, secondary on the pointed row, its own fill when
-  pointed at; "Open in New Window"; also Option-click and
-  Option-Return on the row).
+  session), the name, then the button column. A session that no
+  window shows has the new-window button there (22 × 20 pt, always
+  drawn in the tertiary colour, secondary on the pointed row, its
+  own fill when pointed at; "Open in New Window"; also Option-click
+  and Option-Return on the row).
+- **A session has one window** (the user, 2026-12-05: no new
+  window for a session that a window already shows). A session
+  that another window shows has the window mark in the button
+  column, in the secondary colour, in place of the button; the
+  mark is not a control and has no fill and no tooltip. This
+  window's own session has the ✓ and an empty button column.
+  Option-click and Option-Return on these rows act as the plain
+  click: bring that window to the front, or only close the panel.
+  The palette and the menu bar offer no second window for such a
+  session either.
 - **A group header** has a + at its right, in the button column:
   New Session in that place. It replaces the New Session item
   (the user: the only New Session control in the menu);
@@ -1002,11 +1012,66 @@ the designer's, and the items under **Open** are undecided.
   (⇧⌘K, the palette's Connect mode) is the last row of this group
   (the user, 2026-12-05), with no icon; with no recent host it is
   the group's only row.
+- **Details for the build** (the designer's, 2026-12-05, for the
+  unit's manager):
+  - A group header is 28 pt: 6 pt of space over a 22 pt line. The
+    first header has the same 6 pt.
+  - The pointed row's fill is 8 % of the label colour in light and
+    10 % in dark.
+  - The panel's left edge is 6 pt left of the title text's left
+    edge (a fixed window x, the same with the sidebar open or
+    closed), so the names in the panel are to the right of the
+    title's first letter by the check column. Its top is 2 pt
+    under the title bar's 44 pt band.
+  - Height: the panel grows to the window's content height less
+    8 pt at the bottom, and then the rows between the first header
+    and the commands scroll, with the overlay scroller; the
+    commands group stays at the bottom. The headers scroll with
+    their rows.
+  - Keys: the panel opens with this window's session selected, and
+    with no hover fill until the pointer moves. Up and Down go
+    through the session rows, the host rows and the commands, skip
+    the headers and the separators, and stop at the ends. Typed
+    letters select the first session or host whose name starts
+    with them, without case; the prefix clears after 1 s without a
+    key. The header's + has no key in the panel: ⌘N is New Session
+    in this window's place. Option-Return is the row's new window.
+  - Symbols: the window mark is `macwindow`; Open in New Window is
+    `rectangle.on.rectangle`; + is `plus`. Each at 12 pt regular, drawn in a
+    14 pt box.
+  - Before a remote identity resolves, the header and the title's
+    second line show the host as the user gave it (the alias);
+    they change to the resolved user@host in place. A place with
+    no session yet (the first snapshot is not here) shows its
+    header and no rows. The title then keeps what the app's
+    one-line title shows today before a session, and gets its
+    second line with the first session. The title's chevron stays
+    9 pt semibold, as built.
+  - A click on this window's own session closes the panel and does
+    nothing more, also when another window shows it.
+  - A group whose place is still connecting (no model yet, such as
+    Local at a cold launch) shows its header with the 12 pt spinner
+    in place of the +, and no rows: the look of the outage's first
+    state without sessions. A connected place with no session
+    shows its header with the + and no rows. No "Connecting…" row.
+  - A pointed or keyboard-selected host row shows a word at its
+    right, in the secondary colour (11 pt): "Connect" on an idle
+    row, "Try Again" on a failed row. The word is a hint, not a
+    button: the whole row is the target. While the host connects,
+    the spinner takes its place, pointed or not, and the red
+    reason of the last failure goes away.
+  - A switch to a session of another place changes the title at
+    the click: the target session, and for a remote the place
+    under it. The pane area shows today's "Connecting to HOST…"
+    banner, with its timing as built, until the new model arrives;
+    the sidebar and the tabs are empty meanwhile. If the connect
+    fails, the title stays on the target and the banner has
+    Reconnect (plan D3); the menu still works.
 - **A connected host in an outage** (plans/session-menu.md, D1;
   the designer's, mockup states 10 and 11; the user approved it on
   2026-12-05). The group keeps its place, its header and the sessions it
   had at the loss. The session names take the secondary colour;
-  the ✓, the window mark and the new-window button stay, and a
+  the ✓ and the button column stay as they were, and a
   click still switches or focuses, where the window shows the
   banner. While the link recovers by itself, a spinner (12 pt)
   takes the place of the header's +; there is no New Session
