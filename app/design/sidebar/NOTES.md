@@ -939,3 +939,79 @@ stays, and the mockup's extra point is the bottom padding)
   the 7 pt offset is accepted instead; the dots do not move.
 
 The runtimes footer is untouched.
+
+## The session menu with remote hosts (2026-12-05)
+
+Mockup: `sessions-menu.html` (nine states). Nothing here is built.
+The user approved the menu for planning on 2026-12-05. "The user"
+marks what the user asked for or confirmed; the other details are
+the designer's, and the items under **Open** are undecided.
+
+- The user: the title's menu lists the sessions of every place,
+  grouped by place: Local, then each connected host. A host that is
+  not connected is one row; a click connects it and then shows its
+  sessions. A "Connect to remote" item opens the connect dialog.
+- The user: a click on a session switches this window to it and
+  never opens a window. If another window already shows that
+  session, the click brings that window to the front and does not
+  change this one. A button at the right of each session row opens
+  the session in a new window.
+- The user: the title of a remote session is two lines, the
+  session over the place.
+- So a window is no longer one host's window: it shows any session
+  of any connected place, and a connection belongs to the app, not
+  to a window. This replaces "one window per remote request"
+  (docs/design-app.md).
+- **The component** is the app's own menu-like panel, because an
+  NSMenu item cannot hold a second click target or stay open while
+  a host connects. 300 pt wide, radius 11, 5 pt padding, anchored
+  under the title at its left edge, the standard menu shadow.
+  Rows 26 pt, 13 pt text, radius 6; the pointed or keyboard row has
+  a 8 % label-colour fill (not the accent, so the row's button
+  stays readable). A group header is 22 pt, 11 pt semibold,
+  secondary: "Local", or the resolved user@host. The header's
+  text starts at the session names' x; a remote header has the
+  remote icon in the check column (the user, 2026-12-05: the
+  remote icon for connected hosts too, and more compact there), at
+  the header's text size (11 pt), Local has none. The remote icon
+  is the stock `cloud` symbol (the user's choice over the globe,
+  `server.rack` and `display`). Up/Down move,
+  Return activates, typing selects by prefix, Escape or a click
+  outside closes; it closes after a session click, not after a
+  host click.
+- **A session row:** a 14 pt check column (✓ on this window's
+  session), the name, then a window mark when another window shows
+  it, then the new-window button (22 × 20 pt, always drawn in the
+  tertiary colour, secondary on the pointed row, its own fill when
+  pointed at; "Open in New Window"; also Option-click and
+  Option-Return on the row).
+- **A group header** has a + at its right, in the button column:
+  New Session in that place. It replaces the New Session item
+  (the user: the only New Session control in the menu);
+  ⌘N makes a session where this window's session is.
+- **Hosts that are not connected** (the recent hosts) follow the
+  groups after a separator: the cloud, 14 pt, in the check column and the
+  host in the secondary colour. A click shows a spinner in the
+  button column and keeps the menu open; when connected, the host
+  becomes a group after the other connected hosts. A failure
+  leaves the row, with the reason under it in red (11 pt, two
+  lines at most); a click tries again. Connect to Remote Host…
+  (⇧⌘K, the palette's Connect mode) is the last row of this group
+  (the user, 2026-12-05), with no icon; with no recent host it is
+  the group's only row.
+- **Commands** after a separator: Rename Session…, Close Session
+  (both for this window's session).
+- **The title:** a local session keeps the one-line 15 pt bold
+  title (the user). A remote session has two lines, centred in the 44 pt
+  bar at the same x: the session, 13 pt bold, 16 pt line, the
+  chevron after it; under it the resolved user@host, 10 pt,
+  secondary, 12 pt line. Each line truncates at its end at 170 pt.
+  The user@host label before the tabs goes away.
+- **Open:** when a host disconnects (proposed: it stays connected
+  while the app runs; Disconnect in the host header's context
+  menu); where SSH's interactive prompts and the mismatch and
+  identity sheets appear for a connection that no window shows
+  yet; what a window shows when its host fails (today's banner
+  with Reconnect, proposed unchanged); whether the palette's
+  session rows follow the same switch-or-focus rule (proposed:
+  yes).
