@@ -119,8 +119,11 @@ final class SidebarCell: NSTableCellView {
     private var row: SidebarRow?
     private(set) var clock = ""
     private var clockWidth: CGFloat = 0
+    private var center: CGFloat {
+        gap + metrics.paneHeight / 2
+    }
     var clockRect: NSRect {
-        NSRect(x: bounds.width - 20 - clockWidth, y: gap + metrics.top + metrics.detailBaseline,
+        NSRect(x: bounds.width - 20 - clockWidth, y: center + metrics.clock.capHeight / 2 - metrics.clock.ascender,
                width: clockWidth, height: metrics.clock.boundingRectForFont.height)
     }
     #if KIDO_VISUAL
@@ -168,7 +171,6 @@ final class SidebarCell: NSTableCellView {
         guard let row else { return Geometry() }
         var g = Geometry()
         let y = gap + metrics.top
-        let center = y + metrics.titleLine / 2 + 1
         g.content = NSRect(x: 0, y: gap, width: bounds.width, height: max(0, bounds.height - gap))
         g.dot = NSPoint(x: bounds.width - metrics.indicatorTrailing, y: center)
         g.close = NSRect(x: g.dot.x - 6, y: center - 6, width: 12, height: 12)
@@ -201,7 +203,8 @@ final class SidebarCell: NSTableCellView {
         g.cluster = NSRect(x: g.chevron.maxX + 6, y: center - 6, width: clusterWidth, height: 12)
         g.disclosureHit = NSRect(x: g.chevron.minX, y: center - metrics.titleLine / 2,
                                  width: chevronWidth + (clusterWidth > 0 ? 6 + clusterWidth : 0), height: metrics.titleLine)
-        g.number = NSRect(x: 10, y: y + metrics.detailBaseline, width: metrics.numberWidth, height: metrics.titleLine)
+        let numberFont = NSFont.monospacedDigitSystemFont(ofSize: metrics.detail, weight: .semibold)
+        g.number = NSRect(x: 10, y: center + numberFont.capHeight / 2 - numberFont.ascender, width: metrics.numberWidth, height: metrics.titleLine)
         g.icon = NSRect(x: leading - 6 - metrics.title, y: center - metrics.title / 2, width: metrics.title, height: metrics.title)
         g.second = NSRect(x: leading, y: y + metrics.titleLine, width: max(0, bounds.width - 10 - leading), height: metrics.detailLine)
         return g
@@ -318,8 +321,9 @@ final class SidebarCell: NSTableCellView {
                 (g.titleText as NSString).draw(in: g.title, withAttributes: [.font: font, .foregroundColor: row.quietShell ? Chrome.inkSecondary : Chrome.ink, .paragraphStyle: paragraph])
             }
             let symbol = row.symbol == .agent ? "bubble.left" : "terminal"
-            if dirtyRect.intersects(g.icon), let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: metrics.title, weight: .regular).applying(.init(hierarchicalColor: row.focused ? Chrome.ink : Chrome.inkSecondary))) {
-                image.draw(in: g.icon, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            if dirtyRect.intersects(g.icon), let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: metrics.title * 0.7, weight: .medium).applying(.init(hierarchicalColor: row.focused ? Chrome.ink : Chrome.inkSecondary))) {
+                let size = image.size
+                image.draw(in: NSRect(x: g.icon.minX + (metrics.title - size.width) / 2, y: center - size.height / 2, width: size.width, height: size.height), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
             }
             if dirtyRect.intersects(g.number), case .first(let number) = row.placement {
                 let numberParagraph = NSMutableParagraphStyle()

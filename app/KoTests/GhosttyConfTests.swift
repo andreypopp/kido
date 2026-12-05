@@ -458,7 +458,7 @@ import XCTest
             cell.frame = NSRect(x: 0, y: 0, width: metrics.minimumWidth - 20, height: metrics.height(summarized))
             cell.configure(summarized, now: 0)
             cell.layoutSubtreeIfNeeded()
-            let center: CGFloat = density == .regular ? 14.5 : 11.5
+            let center: CGFloat = density == .regular ? 14 : 11
             XCTAssertEqual(cell.children.circleCount, 6)
             XCTAssertEqual(cell.visualChevronRect.size, NSSize(width: 8, height: 8))
             XCTAssertEqual(cell.visualChevronRect.minX, cell.visualTitleRect.maxX + 5)

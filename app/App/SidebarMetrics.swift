@@ -27,8 +27,8 @@ struct SidebarMetrics: Equatable {
         lhs.title == rhs.title && lhs.detail == rhs.detail && lhs.density == rhs.density
     }
     var titleLine: CGFloat { (title * 1.36).rounded() }
-    var top: CGFloat { density == .compact ? 1 : 4 }
-    var bottom: CGFloat { density == .compact ? 2 : 5 }
+    var top: CGFloat { density == .compact ? 2 : 5 }
+    var bottom: CGFloat { density == .compact ? 1 : 4 }
     var paneHeight: CGFloat { top + titleLine + bottom }
     var indent: CGFloat { title + 8 }
     var numberWidth: CGFloat { detail + 5 }
