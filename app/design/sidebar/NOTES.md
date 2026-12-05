@@ -1064,8 +1064,15 @@ the designer's, and the items under **Open** are undecided.
     key. The header's + has no key in the panel: ⌘N is New Session
     in this window's place. Option-Return is the row's new window.
   - Symbols: the window mark is `macwindow`; Open in New Window is
-    `rectangle.on.rectangle`; + is `plus`. Each at 12 pt regular, drawn in a
-    14 pt box.
+    `rectangle.on.rectangle`; + is `plus`. The two row symbols are 12 pt
+    regular, drawn in a 14 pt box.
+  - The header's + is 9 pt semibold (10 × 10 pt), the size and
+    weight of the title's chevron (the user, 2026-12-05: the
+    12 pt + was too big). Reconnect (`arrow.clockwise`) in the
+    same place has the same size and weight. The hit area stays
+    22 × 20 pt, the hover fill covers it, and the glyph's centre
+    stays on the header label's centre line, in the button
+    column's centre. The spinner stays 12 pt.
   - Before a remote identity resolves, the header and the title's
     second line show the host as the user gave it (the alias);
     they change to the resolved user@host in place. A place with
