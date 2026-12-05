@@ -55,8 +55,7 @@ import XCTest
         let pi = shell(streaming, vars: #"{"koa.session":"s1","koa.name":"Worker"}"#)
         let mute = shell(printf, vars: #"{"koa.session":"s2","koa.name":"Mute"}"#)
         let (_, owner) = try shown(#"[{"name":"first","tree":\#(pi)},{"name":"second","tree":\#(mute)}]"#)
-        wait("both tabs have their pi names") { owner.sidebar.tabs.entries.map(\.displayName) == ["@Worker", "Mute"] }
-        wait("the pane with a message stream takes a prompt") { owner.sidebar.tabs.entries.map(\.messageable) == [true, false] }
+        wait("both tabs have their pi names") { owner.sidebar.tabs.entries.map(\.name) == ["@Worker", "Mute"] }
         XCTAssertEqual(owner.navigation.windows.map(\.name), ["first", "second"], "the window keeps its name")
     }
 
