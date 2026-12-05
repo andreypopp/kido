@@ -9,6 +9,9 @@ extension SessionMenuRow.Command {
 }
 
 final class SessionMenuPanel: NSPanel {
+    private static let textX: CGFloat = 26
+    // AppKit's titleRect and drawingRect do not report the text field's drawing inset.
+    private static let textFieldInset: CGFloat = 2
     struct Anchor: Equatable {
         let bandBottom: CGFloat
         let textX: CGFloat
@@ -55,12 +58,33 @@ final class SessionMenuPanel: NSPanel {
     }
 
     private final class MenuButton: ActionButton {
+        private final class SymbolCell: NSButtonCell {
+            var centerY: CGFloat = 0
+            override func imageRect(forBounds rect: NSRect) -> NSRect {
+                var frame = super.imageRect(forBounds: rect)
+                guard let image, image.size.height > 0 else { return frame }
+                let center = frame.minY + (image.size.height - image.alignmentRect.midY) * frame.height / image.size.height
+                frame.origin.y += centerY - center
+                return frame
+            }
+        }
+        var symbolCenterY: CGFloat {
+            get { (cell as? SymbolCell)?.centerY ?? 0 }
+            set { (cell as? SymbolCell)?.centerY = newValue }
+        }
         var pointed = false { didSet { needsDisplay = true } }
         var rowPointed = false { didSet { needsDisplay = true } }
         var moved: () -> Void = {}
-        init(_ symbol: String, label: String) {
+        init(_ symbol: String, label: String, configuration: NSImage.SymbolConfiguration = .init(pointSize: 12, weight: .regular)) {
             super.init()
-            image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 12, weight: .regular))
+            let target = self.target
+            let action = self.action
+            cell = SymbolCell()
+            self.target = target
+            self.action = action
+            isBordered = false
+            (cell as? NSButtonCell)?.highlightsBy = []
+            image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(configuration)
             imagePosition = .imageOnly
             toolTip = label
             setAccessibilityLabel(label)
@@ -100,7 +124,8 @@ final class SessionMenuPanel: NSPanel {
                 setAccessibilityLabel(name)
                 setAccessibilityValue([presence == .selected ? "Selected" : nil, presence == .elsewhere ? "Open in another window" : nil].compactMap { $0 }.joined(separator: ", "))
                 if presence == .elsewhere {
-                    let mark = NSImageView(frame: NSRect(x: frame.width - 21, y: 6, width: 14, height: 14))
+                    let font = NSFont.systemFont(ofSize: 13)
+                    let mark = NSImageView(frame: NSRect(x: frame.width - 21, y: 5 + font.ascender - font.capHeight / 2 - 7, width: 14, height: 14))
                     mark.image = NSImage(systemSymbolName: "macwindow", accessibilityDescription: "Open in another window")?.withSymbolConfiguration(.init(pointSize: 12, weight: .regular))
                     mark.contentTintColor = Chrome.inkSecondary
                     addSubview(mark)
@@ -117,6 +142,8 @@ final class SessionMenuPanel: NSPanel {
             }
             if let newWindow {
                 newWindow.frame = NSRect(x: frame.width - 25, y: 3, width: 22, height: 20)
+                let font = NSFont.systemFont(ofSize: 13)
+                newWindow.symbolCenterY = 5 + font.ascender - font.capHeight / 2 - newWindow.frame.minY
                 newWindow.invoke = { activate(true) }
                 newWindow.moved = { [weak self] in self?.hover() }
                 addSubview(newWindow)
@@ -156,13 +183,21 @@ final class SessionMenuPanel: NSPanel {
             case .connectRemote:
                 name = "Connect to Remote Host…"
                 trailing = 55
-                ("⇧⌘K" as NSString).draw(in: NSRect(x: bounds.width - 51, y: 5, width: 45, height: 17), withAttributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: Chrome.inkSecondary])
+                let font = NSFont.systemFont(ofSize: 12)
+                let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: Chrome.inkSecondary]
+                let shortcut = "⇧⌘K" as NSString
+                let symbolCell = NSButtonCell()
+                symbolCell.isBordered = false
+                symbolCell.imagePosition = .imageOnly
+                symbolCell.image = NSImage(systemSymbolName: "rectangle.on.rectangle", accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 12, weight: .regular))
+                let right = bounds.width - 25 + symbolCell.imageRect(forBounds: NSRect(x: 0, y: 0, width: 22, height: 20)).maxX
+                shortcut.draw(at: NSPoint(x: right - shortcut.size(withAttributes: attributes).width, y: 5 + NSFont.systemFont(ofSize: 13).ascender - font.ascender), withAttributes: attributes)
             case .command(let command): name = command.title
             default: return
             }
             let style = NSMutableParagraphStyle()
             style.lineBreakMode = .byTruncatingTail
-            (name as NSString).draw(in: NSRect(x: 26, y: 5, width: bounds.width - 26 - trailing, height: 17), withAttributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: isEnabled ? color : Chrome.inkTertiary, .paragraphStyle: style])
+            (name as NSString).draw(in: NSRect(x: SessionMenuPanel.textX, y: 5, width: bounds.width - SessionMenuPanel.textX - trailing, height: 17), withAttributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: isEnabled ? color : Chrome.inkTertiary, .paragraphStyle: style])
         }
     }
 
@@ -238,8 +273,9 @@ final class SessionMenuPanel: NSPanel {
                 label.font = .systemFont(ofSize: 11, weight: .semibold)
                 label.textColor = Chrome.inkSecondary
                 label.lineBreakMode = .byTruncatingTail
-                label.frame = NSRect(x: 26, y: 9, width: 220, height: 16)
+                label.frame = NSRect(x: Self.textX - Self.textFieldInset, y: 9, width: 220 + Self.textFieldInset, height: 16)
                 header.addSubview(label)
+                let centerY = label.frame.minY + label.firstBaselineOffsetFromTop - (label.font?.capHeight ?? 0) / 2
                 if case .remote = place {
                     let cloud = NSImageView(frame: NSRect(x: 9.5, y: 11.5, width: 11, height: 11))
                     cloud.image = NSImage(systemSymbolName: "cloud", accessibilityDescription: "Remote host")
@@ -250,9 +286,10 @@ final class SessionMenuPanel: NSPanel {
                 case .create, .reconnect:
                     let retry: Bool
                     if case .reconnect = control { retry = true } else { retry = false }
-                    let plus = MenuButton(retry ? "arrow.clockwise" : "plus", label: retry ? "Reconnect" : "New Session")
+                    let plus = MenuButton(retry ? "arrow.clockwise" : "plus", label: retry ? "Reconnect" : "New Session", configuration: .init(pointSize: 9, weight: .semibold))
                     plus.rowPointed = true
                     plus.frame = NSRect(x: 265, y: 7, width: 22, height: 20)
+                    plus.symbolCenterY = centerY - plus.frame.minY
                     plus.invoke = { [weak self] in self?.activate(retry ? .reconnect(id) : .create(id)) }
                     header.addSubview(plus)
                 case .connecting:
@@ -337,7 +374,7 @@ final class SessionMenuPanel: NSPanel {
         style.maximumLineHeight = 14
         label.attributedStringValue = NSAttributedString(string: reason, attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: Chrome.errorText, .paragraphStyle: style])
         let height = min(28, label.sizeThatFits(NSSize(width: 234, height: 28)).height)
-        label.frame = NSRect(x: 26, y: y, width: 234, height: height)
+        label.frame = NSRect(x: Self.textX, y: y, width: 260 - Self.textX, height: height)
         group.addSubview(label)
         return height + 4
     }

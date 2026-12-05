@@ -122,7 +122,17 @@ private func sessionMenuRows(place: SessionMenuRow.Place, sessions: [SessionNode
         panel.place(anchor)
         XCTAssertEqual(panel.frame.height, 192)
         let scroll = try XCTUnwrap(panel.contentView?.subviews.first { $0 is NSScrollView } as? NSScrollView)
-        XCTAssertGreaterThan(try XCTUnwrap(scroll.documentView).frame.height, scroll.contentSize.height)
+        let group = try XCTUnwrap(scroll.documentView)
+        XCTAssertGreaterThan(group.frame.height, scroll.contentSize.height)
+        let header = try XCTUnwrap(group.subviews.first)
+        let label = try XCTUnwrap(header.subviews.compactMap { $0 as? NSTextField }.first)
+        let button = try XCTUnwrap(header.subviews.compactMap { $0 as? NSButton }.first)
+        let imageRect = try XCTUnwrap(button.cell as? NSButtonCell).imageRect(forBounds: button.bounds)
+        let font = try XCTUnwrap(label.font)
+        let image = try XCTUnwrap(button.image)
+        let glyphCenter = button.frame.minY + imageRect.maxY - image.alignmentRect.midY * imageRect.height / image.size.height
+        XCTAssertEqual(glyphCenter, label.frame.minY + label.firstBaselineOffsetFromTop - font.capHeight / 2, accuracy: 0.01)
+        XCTAssertEqual(button.frame.size, NSSize(width: 22, height: 20))
         scroll.contentView.scroll(to: NSPoint(x: 0, y: 400))
         scroll.reflectScrolledClipView(scroll.contentView)
         let position = scroll.contentView.bounds.origin
