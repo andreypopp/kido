@@ -599,7 +599,8 @@ palette, URL or intent alike refreshes it, and a pairing that commits an
 identity adds its host. Clear Recent Hosts clears only the list; it
 forgets no identity. There is no remote restore. The off-screen
 `FileMenuTests` create inert window owners without a server.
-Local keeps `SessionModel.title` (session and current window); remote prefixes
+The native window title (the Window menu, Mission Control) is
+`SessionModel.title` (session and current window) locally; remote prefixes
 it with resolved `user@host / `. The original dialing alias is the window
 content's tooltip. Offline titles drop the session/window name.
 
@@ -2369,12 +2370,39 @@ Full screen keeps the toolbar visible by removing `.autoHideToolbar` from
 the presentation options. The toolbar is not customizable. Its first
 item, directly after the traffic lights, is the session title: the shown
 session's name, 15pt bold, with an up/down chevron after it, as wide as
-the name up to 170pt, then truncated at its end. A click opens a
-standard menu (`SessionMenus.picker`): the sessions in the server's
-order, the shown one with a checkmark, each with its window count in
-the secondary colour; a separator; New Session, Rename Session… (the
-palette's Rename session mode, below) and Close Session. Each item acts
-on the window that owns the title, also when a float is key. A session
+the name up to 170pt, then truncated at its end. A remote session's
+title has two lines in the same place: the session, 13pt bold, with the
+chevron, over the host's resolved `user@host` (the alias until it
+resolves), 10pt in the secondary colour; each line truncates at 170pt.
+Before the first session a remote window keeps the one-line title. A
+click opens the session menu (`SessionMenuPanel`), the app's own
+borderless panel, not an `NSMenu`, because a row holds a second button
+and a later unit keeps the menu open while a host connects. Its rows are
+a pure function (`sessionMenuRows` in SidebarFeed) of the window's
+place, its sessions in the server's order, the window's session and the
+sessions that other windows of the same connection and server instance
+show: a header (Local, or the `cloud` symbol and `user@host`) with a +
+(New Session in that place, the menu's only New Session control), the
+session rows, a separator, Rename Session… and Close Session (disabled
+without a session). A session row has a check on the window's session,
+a window mark when another window shows it, and an Open in New Window
+button (also Option-click and Option-Return), which opens a window on the
+same connection that selects that session once the server instance and
+the session are checked; when the session is gone, the window shows the
+first session and a notice. A
+click on a session that another window shows brings the most recently
+key such window to the front and changes nothing here; a click on any
+other session switches this window; a click on the window's own session
+only closes the menu. The app keeps the order in which windows were key
+for that rule. The panel shares the palette's dismissal
+(`PanelLifecycle`: Escape, a click outside, another window becoming key,
+the app's deactivation), takes its window's appearance, and closes the
+palette when it opens and the reverse. It opens with the window's session
+selected; Up and Down skip headers and separators and stop at the ends,
+typed text selects the first session with that prefix (case-insensitive,
+cleared after 1 s), Return activates. The menu bar's Session menu stays.
+Each item acts on the window that owns the title, also when a float is
+key. A session
 has no activity mark, neither on the title nor in the menu. Then
 come a flexible space, the sidebar toggle (a borderless image item
 targeting the split view controller) and the tracking separator, so the
@@ -2385,7 +2413,7 @@ has no New Session, New Window, Back or Forward button; ⌘N, the tab
 strip's plus and the menus stay ([Navigation
 history](#navigation-history)).
 
-Titlebar tabs and the remote user@host label occupy a flexible native
+Titlebar tabs occupy a flexible native
 `NSToolbarItem` after `sidebarTrackingSeparator`, not a content overlay.
 They follow the native separator when the floating sidebar opens.
 `WindowOwner` computes the background and appearance once and assigns them

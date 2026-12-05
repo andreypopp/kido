@@ -772,9 +772,9 @@ saw in the mockup and passed on without changing.
   buttons are removed for now; the history, its shortcuts and the
   mouse buttons are not part of that decision. A session has no
   activity indicator: none on the title, none in the menu.
-- The menu is a standard NSMenu: the sessions, the shown one with
-  a checkmark, each with its window count in the secondary colour;
-  a separator; New Session, Rename Session…, Close Session.
+- Replaced on 2026-12-05 by the app's own session menu panel
+  ("The session menu with remote hosts"); New Session is the +
+  on the group's header.
 - The title is as wide as the name, up to 170 pt, then truncates
   at its end. The sidebar toggle is at the sidebar's right edge
   when the sidebar is open and directly after the title when it is
@@ -942,7 +942,10 @@ The runtimes footer is untouched.
 
 ## The session menu with remote hosts (2026-12-05)
 
-Mockup: `sessions-menu.html` (nine states). Nothing here is built.
+Mockup: `sessions-menu.html` (nine states). Built so far: the panel
+for the window's own place (one group) and the two-line remote title
+(states 2, 3, 7, 8, 9 and state 1 without its other groups); the
+other places, the host rows and the outage look are not built.
 The user approved the menu for planning on 2026-12-05. "The user"
 marks what the user asked for or confirmed; the other details are
 the designer's, and the items under **Open** are undecided.

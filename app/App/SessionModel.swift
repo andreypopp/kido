@@ -21,7 +21,6 @@ struct SessionModel: Equatable {
         let id: SessionID
         let name: String
         var window: WindowID
-        let windowCount: Int
     }
     struct Window: Equatable {
         let id: WindowID
@@ -75,7 +74,7 @@ extension SessionModel {
     init(fixture snapshot: Snapshot) {
         let tiled = snapshot.tiledSessions
         sessions = tiled.compactMap { session in
-            session.nodes.first.map { Session(id: session.id, name: session.name, window: $0.window, windowCount: session.nodes.count) }
+            session.nodes.first.map { Session(id: session.id, name: session.name, window: $0.window) }
         }
         session = snapshot.client.session
         window = snapshot.client.window
@@ -85,7 +84,7 @@ extension SessionModel {
 
     init(_ model: KoModel) {
         sessions = model.layout.layout.sessions.compactMap { session in
-            session.windows.first.map { Session(id: session.id, name: session.name, window: $0.id, windowCount: session.windows.count) }
+            session.windows.first.map { Session(id: session.id, name: session.name, window: $0.id) }
         }
         let current = model.current
         session = current?.session.id

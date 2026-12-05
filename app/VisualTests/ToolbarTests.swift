@@ -80,12 +80,11 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
         }
     }
 
-    func testHostLabel() async throws {
+    func testSessionTitle() async throws {
         let owner = try XCTUnwrap(delegate.open(.remote("buildbox"), start: false))
         defer { owner.close() }
         let tabs = owner.sidebar.tabs
-        XCTAssertEqual(tabs.hostLabel()?.alias, "buildbox")
-        XCTAssertFalse(try XCTUnwrap(tabs.hostLabel()).connected)
+        XCTAssertNil(owner.sidebar.sessionTitle.identity)
         tabs.entries = SessionModel(session: SessionID(number: 0), windows: [.init(id: WindowID(number: 0), name: "Shell"), .init(id: WindowID(number: 1), name: "Editor")], window: WindowID(number: 0)).navigation(nil).tabs
         owner.window.display()
         let root = try XCTUnwrap(owner.window.contentView?.superview)
@@ -93,8 +92,8 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
         tabs.select = { _ in selections += 1 }
         XCTAssertFalse(owner.window(owner.window, willUseFullScreenPresentationOptions: [.fullScreen, .autoHideToolbar]).contains(.autoHideToolbar))
         let record = ProcessInfo.processInfo.environment["KIDO_VISUAL_RECORD"] == "1"
-        for (name, text, connected) in [("connected", "dev@buildbox", true), ("offline", "dev@buildbox", false), ("long", "developer@buildbox.production.eu-west.example.net", true), ("local", "", true)] {
-            tabs.hostLabel = { text.isEmpty ? nil : (text, "buildbox", connected) }
+        for (name, text) in [("remote", "dev@buildbox"), ("long", "developer@buildbox.production.eu-west.example.net"), ("local", "")] {
+            owner.sidebar.updateSession(SessionModel(sessions: [.init(id: SessionID(number: 0), name: "main", window: WindowID(number: 0))], session: SessionID(number: 0)), identity: text.isEmpty ? nil : text)
             for mode in ["docked", "collapsed", "floating"] {
                 owner.sidebar.dismissFloating()
                 owner.sidebar.isCollapsed = mode != "docked"
@@ -112,14 +111,9 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                 tabs.needsLayout = true
                 tabs.layoutSubtreeIfNeeded()
                 tabs.needsDisplay = true
-                if !text.isEmpty {
-                    let point = tabs.convert(NSPoint(x: 4, y: 22), to: nil)
-                    XCTAssertFalse(root.hitTest(root.convert(point, from: nil)) === tabs)
-                    let event = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [], timestamp: 0, windowNumber: owner.window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
-                    tabs.mouseDown(with: event)
-                    XCTAssertEqual(selections, 0)
-                    XCTAssertEqual(tabs.view(tabs, stringForToolTip: 0, point: .zero, userData: nil), "buildbox")
-                }
+                let point = tabs.convert(NSPoint(x: 4, y: 22), to: nil)
+                XCTAssertTrue(root.hitTest(root.convert(point, from: nil)) === tabs)
+                XCTAssertEqual(selections, 0)
                 if let failure = verifySnapshot(of: try headerImage(tabs), as: .pixels, named: "\(name)-\(mode)", record: record),
                    !record || !failure.hasPrefix("Record mode is on.") { XCTFail(failure) }
             }
@@ -185,7 +179,6 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
             try configYAML(at: config, background: hex).write(to: config, atomically: true, encoding: .utf8)
             let runtime = try XCTUnwrap(GhosttyRuntime(configFile: config.path, pasteboard: board))
             let owner = privateOwner(host: .remote("header-\(UUID().uuidString)"), runtime: runtime, start: false)
-            owner.sidebar.tabs.hostLabel = { nil }
             defer { owner.close() }
             owner.sidebar.tabs.entries = SessionModel(session: SessionID(number: 0), windows: [.init(id: WindowID(number: 0), name: "Shell")], window: WindowID(number: 0)).navigation(nil).tabs
             let root = try XCTUnwrap(owner.window.contentView?.superview)

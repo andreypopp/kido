@@ -12,9 +12,9 @@ import SidebarFeed
     private(set) var owners: [WindowOwner] = []
     private(set) var connections: [Host: Connection] = [:]
     private let closingConnections = DispatchGroup()
-    private weak var lastKeyOwner: WindowOwner?
+    private var keyOwners: [String] = []
     var reopenOwner: WindowOwner? {
-        if let lastKeyOwner, lastKeyOwner.alive { return lastKeyOwner }
+        if let owner = keyOwners.lazy.compactMap({ id in self.owners.first { $0.ownerID == id && $0.alive } }).first { return owner }
         return NSApp.orderedWindows.lazy.compactMap { window in
             self.owners.first { $0.alive && $0.owns(window) }
         }.first ?? owners.first(where: \.alive)
@@ -38,15 +38,19 @@ import SidebarFeed
     }
     private var ordinaryLaunchEvent = true
     private var pendingJumps: [Host: (target: NoticeTarget, deadline: Date)] = [:]
+    private(set) var sessionMenuPanel: SessionMenuPanel?
+    private var sessionMenuFocus: (owner: WindowOwner, responder: NSResponder?)?
+    private var sessionMenuAnchor: SessionMenuPanel.Anchor?
+    private let sessionMenuLifecycle = PanelLifecycle()
     private(set) var palettePanel: PalettePanel?
     var promptDrafts: [PromptDraft.Key: PromptDraft] = [:]
     private var pendingPrompt: PalettePrompt?
     private var paletteFocus: (owner: WindowOwner, responder: NSResponder?)?
     var commandInputWindow: NSWindow? {
-        if let paletteFocus { return PaneView.owner(paletteFocus.responder)?.window ?? (paletteFocus.responder as? NSView)?.window ?? paletteFocus.owner.inputWindow }
+        if let focus = sessionMenuFocus ?? paletteFocus { return PaneView.owner(focus.responder)?.window ?? (focus.responder as? NSView)?.window ?? focus.owner.inputWindow }
         return OwnerWindow.inputWindow
     }
-    private var paletteObservers: [NSObjectProtocol] = []
+    private let paletteLifecycle = PanelLifecycle()
     private var paletteBusy = false
     enum CloseReason { case dismiss, choice, moved }
 
@@ -167,15 +171,17 @@ import SidebarFeed
         #endif
     }
 
-    @discardableResult func open(_ host: Host, start: Bool = true, cause: WindowOwner.DialCause = .launch) -> WindowOwner? {
+    @discardableResult func open(_ host: Host, start: Bool = true, cause: WindowOwner.DialCause = .launch, initialTarget: WindowOwner.InitialTarget? = nil) -> WindowOwner? {
         guard let runtime else { return nil }
         let connection = connections[host] ?? Connection(host: host, identities: identities, paths: paths)
         connections[host] = connection
         let owner = WindowOwner(connection: connection, runtime: runtime, cause: cause)
+        if let initialTarget { owner.selectInitially(initialTarget) }
         owners.append(owner)
         connection.changed = { [weak self, weak connection] in
             guard let self, let connection else { return }
             owners.filter { $0.alive && $0.connection === connection }.forEach { $0.connectionChanged() }
+            refreshSessionMenu()
         }
         owner.presentsConnectionSheet = { [weak self, weak owner] in
             guard let self else { return false }
@@ -186,11 +192,15 @@ import SidebarFeed
             guard let self else { return }
             WindowOwner.reconcileFloats(owners)
         }
-        owner.becameKey = { [weak self, weak owner] in self?.lastKeyOwner = owner }
-        if owner.isKeyHost { lastKeyOwner = owner }
+        owner.becameKey = { [weak self, weak owner] in
+            guard let self, let owner else { return }
+            keyOwners.removeAll { $0 == owner.ownerID }
+            keyOwners.insert(owner.ownerID, at: 0)
+        }
+        if owner.isKeyHost { owner.becameKey() }
         owner.snapshotReceived = { [weak self, weak owner] in
             guard let self else { return }
-            defer { paletteStateChanged() }
+            defer { paletteStateChanged(); refreshSessionMenu() }
             if let owner { prunePromptDrafts(owner) }
             guard let owner, let snapshot = owner.snapshot else { return }
             guard let pending = pendingJumps[host] else { return }
@@ -207,10 +217,13 @@ import SidebarFeed
                 endConnection(connection)
             }
             if self?.paletteFocus?.owner === owner { self?.closePalette(.moved) }
+            if self?.sessionMenuFocus?.owner === owner { self?.closeSessionMenu(.moved) }
             if let owner { self?.promptDrafts = self?.promptDrafts.filter { $0.key.host != owner.host } ?? [:] }
             self?.updateMenu(self?.current)
             self?.paletteStateChanged()
             self?.owners.removeAll { $0 === owner }
+            self?.keyOwners.removeAll { $0 == owner?.ownerID }
+            self?.refreshSessionMenu()
         }
         owner.menuChanged = { [weak self, weak owner] in
             guard let self else { return }
@@ -219,6 +232,84 @@ import SidebarFeed
         updateMenu(current)
         if start { owner.begin(cause) }
         return owner
+    }
+
+    func showSessionMenu(in owner: WindowOwner) {
+        guard owner.alive else { return }
+        if sessionMenuFocus?.owner === owner { return closeSessionMenu() }
+        closePalette()
+        closeSessionMenu(.moved)
+        sessionMenuFocus = (owner, owner.inputResponder)
+        let panel = SessionMenuPanel()
+        sessionMenuPanel = panel
+        panel.dismiss = { [weak self] in self?.closeSessionMenu() }
+        panel.moved = { [weak self] in self?.closeSessionMenu(.moved) }
+        panel.activate = { [weak self, weak owner] action in
+            guard let self, let owner, owner.alive else { return }
+            let instance = owner.snapshot?.serverInstance
+            closeSessionMenu()
+            switch action {
+            case .session(let id, let newWindow):
+                guard let instance, owner.snapshot?.sessions.contains(where: { $0.id == id }) == true else { return }
+                activateSession(id, instance: instance, in: owner, newWindow: newWindow)
+            case .create: owner.newSession()
+            case .command(.rename): renameSession(in: owner)
+            case .command(.close): owner.closeCurrentSession()
+            }
+        }
+        refreshSessionMenu()
+        panel.revealSelection()
+        sessionMenuLifecycle.begin(panel: panel) { [weak self] in self?.closeSessionMenu(.moved) }
+        if !background { panel.makeKeyAndOrderFront(nil) }
+    }
+
+    private func refreshSessionMenu() {
+        guard let panel = sessionMenuPanel, let owner = sessionMenuFocus?.owner else { return }
+        let elsewhere = Set(owners.compactMap { other -> SessionID? in
+            guard other !== owner, other.alive, other.connection === owner.connection,
+                  let instance = owner.snapshot?.serverInstance, other.snapshot?.serverInstance == instance else { return nil }
+            return other.navigation.session
+        })
+        let place: SessionMenuRow.Place = owner.host == .local ? .local : .remote(owner.identity ?? owner.host.label)
+        panel.appearance = owner.window.effectiveAppearance
+        let resized = panel.update(sessionMenuRows(place: place, sessions: owner.snapshot?.sessions ?? [], selected: owner.navigation.session, elsewhere: elsewhere))
+        if let anchor = SessionMenuPanel.Anchor(title: owner.sidebar.sessionTitle, contentHeight: owner.window.contentLayoutRect.height), resized || anchor != sessionMenuAnchor {
+            sessionMenuAnchor = anchor
+            panel.place(anchor)
+        }
+    }
+
+    func closeSessionMenu(_ reason: CloseReason = .dismiss) {
+        guard let panel = sessionMenuPanel else { return }
+        sessionMenuPanel = nil
+        sessionMenuAnchor = nil
+        sessionMenuLifecycle.end()
+        let focus = sessionMenuFocus
+        sessionMenuFocus = nil
+        panel.close()
+        if reason == .dismiss { restorePanelFocus(focus) }
+    }
+
+    #if KIDO_VISUAL
+    func visualActivateSession(_ id: SessionID, instance: ServerInstance, in owner: WindowOwner, newWindow: Bool) {
+        activateSession(id, instance: instance, in: owner, newWindow: newWindow)
+    }
+    #endif
+
+    private func activateSession(_ id: SessionID, instance: ServerInstance, in owner: WindowOwner, newWindow: Bool) {
+        guard owner.alive, owner.snapshot?.serverInstance == instance,
+              owner.snapshot?.sessions.contains(where: { $0.id == id }) == true else { return }
+        if !newWindow && owner.navigation.session == id { return }
+        if newWindow {
+            _ = open(owner.host, cause: .newWindow, initialTarget: .init(instance: instance, session: id))
+            return
+        }
+        let candidates = owners.filter {
+            $0 !== owner && $0.alive && $0.connection === owner.connection && $0.snapshot?.serverInstance == instance && $0.navigation.session == id
+        }
+        if let other = keyOwners.lazy.compactMap({ key in candidates.first { $0.ownerID == key } }).first ?? candidates.first {
+            other.window.makeKeyAndOrderFront(nil)
+        } else { owner.perform(.selectSession(id)) }
     }
 
     private func endConnection(_ connection: Connection) {
@@ -505,6 +596,10 @@ import SidebarFeed
     @objc func closeSession() { (paletteFocus?.owner ?? current)?.closeCurrentSession() }
 
     @objc func newSession() {
+        if let owner = sessionMenuFocus?.owner {
+            closeSessionMenu()
+            return owner.newSession()
+        }
         if let current { return current.newSession() }
         if let owner = owners.first(where: { $0.alive && $0.host == .local }) {
             owner.reveal()
@@ -572,6 +667,7 @@ import SidebarFeed
     }
 
     private func showPalette(_ prepared: PalettePrompt? = nil) {
+        closeSessionMenu()
         updateMenu(current, responder: current?.inputResponder)
         let entries = paletteEntries(owner: current, responder: current?.inputResponder)
         guard let runtime = current?.runtime ?? runtime else { return }
@@ -665,15 +761,9 @@ import SidebarFeed
         }
         if let prepared { panel.palette.enter(.prompt(prepared.source), prompt: prepared) }
         panel.place(over: paletteFocus?.owner)
-        let center = NotificationCenter.default
-        for name in [NSWindow.didBecomeKeyNotification, NSApplication.didResignActiveNotification] {
-            paletteObservers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self, weak panel] notification in
-                let window = notification.object as? NSWindow
-                MainActor.assumeIsolated {
-                    guard let self, self.palettePanel != nil, !self.paletteBusy else { return }
-                    if window !== panel { self.closePalette(.moved) }
-                }
-            })
+        paletteLifecycle.begin(panel: panel) { [weak self] in
+            guard let self, palettePanel != nil, !paletteBusy else { return }
+            closePalette(.moved)
         }
         withPaletteBusy {
             if !background { panel.makeKeyAndOrderFront(nil) }
@@ -683,7 +773,7 @@ import SidebarFeed
 
     private func performPalette(_ entry: PaletteEntry, panel: PalettePanel) {
         withPaletteBusy {
-            restorePaletteFocus()
+            restorePanelFocus()
             if let error = entry.check() {
                 panel.palette.reject(error)
                 focusPalette(panel)
@@ -716,13 +806,12 @@ import SidebarFeed
                 prunePromptDrafts(source.owner)
             }
             palettePanel = nil
-            paletteObservers.forEach { NotificationCenter.default.removeObserver($0) }
-            paletteObservers = []
+            paletteLifecycle.end()
             let focus = paletteFocus
             paletteFocus = nil
             panel.palette.field.abortEditing()
             panel.close()
-            if reason == .dismiss { restorePaletteFocus(focus) }
+            if reason == .dismiss { restorePanelFocus(focus) }
         }
     }
 
@@ -769,7 +858,7 @@ import SidebarFeed
         prompt.resolve()
     }
 
-    private func restorePaletteFocus(_ saved: (owner: WindowOwner, responder: NSResponder?)? = nil) {
+    private func restorePanelFocus(_ saved: (owner: WindowOwner, responder: NSResponder?)? = nil) {
         guard let focus = saved ?? paletteFocus, focus.owner.alive else { return }
         if !background { focus.owner.window.makeKeyAndOrderFront(nil) }
         if let view = focus.responder as? NSView, let host = view.window, focus.owner.owns(host), !view.isHiddenOrHasHiddenAncestor {

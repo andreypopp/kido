@@ -62,9 +62,9 @@ final class WindowTabs: NSView {
     override func mouseMoved(with event: NSEvent) {
         guard dragPoint == nil else { return }
         let point = convert(event.locationInWindow, from: nil)
-        let index = Int((point.x - hostWidth + offset) / tabWidth(entries.count, hostWidth: hostWidth))
+        let index = Int((point.x + offset) / tabWidth(entries.count))
         let slot = NSRect(x: origin(index, geometry(nil)) + 9, y: bounds.midY - 8, width: 16, height: 16)
-        hovered = slot.minX >= hostWidth && slot.maxX <= bounds.width - 28 && slot.contains(point) && entries.indices.contains(index) ? index : nil
+        hovered = slot.minX >= 0 && slot.maxX <= bounds.width - 28 && slot.contains(point) && entries.indices.contains(index) ? index : nil
         needsLayout = true; needsDisplay = true
     }
     var entries: [SessionModel.Tab] = [] {
@@ -138,7 +138,6 @@ final class WindowTabs: NSView {
         slide(from: start)
     }
     var select: (WindowStep) -> Void = { _ in }
-    var hostLabel: () -> (text: String, alias: String, connected: Bool)? = { nil }
     var theme: (background: NSColor, appearance: NSAppearance?) = (Chrome.defaultPaper, nil) {
         didSet {
             headerBackground.color = theme.background
@@ -166,72 +165,59 @@ final class WindowTabs: NSView {
         endDrag(commit: false)
         synchronizeHost()
     }
-    private var hostWidth: CGFloat {
-        guard let host = hostLabel() else { return 0 }
-        let width = (host.text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 11, weight: .medium)]).width
-        return min(bounds.width * 0.35, min(166, ceil(width)) + 25)
-    }
-
     override func layout() {
         super.layout()
         addWindow.frame = NSRect(x: bounds.width - 28, y: 0, width: 28, height: bounds.height)
         closeButton.isHidden = dragPoint != nil || hovered == nil || !entries.indices.contains(hovered ?? -1)
         if let hovered, !closeButton.isHidden {
             closeButton.frame = NSRect(x: origin(hovered, geometry(nil)) + 9, y: bounds.midY - 8, width: 16, height: 16)
-            closeButton.isHidden = closeButton.frame.minX < hostWidth || closeButton.frame.maxX > bounds.width - 28
+            closeButton.isHidden = closeButton.frame.minX < 0 || closeButton.frame.maxX > bounds.width - 28
             closeButton.setAccessibilityLabel("Close window: " + entries[hovered].name)
         }
-        removeAllToolTips()
-        if hostLabel() != nil { addToolTip(NSRect(x: 0, y: 0, width: hostWidth, height: bounds.height), owner: self, userData: nil) }
-    }
-
-    @objc func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
-        hostLabel()?.alias ?? ""
     }
     override var mouseDownCanMoveWindow: Bool { false }
 
-    private func tabWidth(_ count: Int, hostWidth: CGFloat) -> CGFloat { max(85, min(220, max(0, bounds.width - hostWidth - 28) / CGFloat(max(1, count)))) }
+    private func tabWidth(_ count: Int) -> CGFloat { max(85, min(220, max(0, bounds.width - 28) / CGFloat(max(1, count)))) }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         let local = convert(point, from: superview)
-        let hostWidth = hostWidth
-        let tabWidth = tabWidth(entries.count, hostWidth: hostWidth)
+        let tabWidth = tabWidth(entries.count)
         guard !isHidden, bounds.contains(local) else { return nil }
         if local.x >= bounds.width - 28 { return addWindow }
         if !closeButton.isHidden, closeButton.frame.contains(local) { return closeButton }
-        guard local.x >= hostWidth, local.x - hostWidth + offset < tabWidth * CGFloat(entries.count) else { return nil }
+        guard local.x + offset < tabWidth * CGFloat(entries.count) else { return nil }
         return self
     }
 
     private struct Geometry {
-        let host: CGFloat, width: CGFloat, strip: NSRect, limit: CGFloat
+        let width: CGFloat, strip: NSRect, limit: CGFloat
         var drop: (from: Int, to: Int, x: CGFloat)?
     }
 
     private func geometry(_ point: NSPoint?) -> Geometry {
-        let host = hostWidth, width = tabWidth(entries.count, hostWidth: host)
-        let strip = NSRect(x: host, y: 0, width: max(0, bounds.width - host - 28), height: bounds.height)
-        var geometry = Geometry(host: host, width: width, strip: strip, limit: max(0, width * CGFloat(entries.count) - strip.width))
+        let width = tabWidth(entries.count)
+        let strip = NSRect(x: 0, y: 0, width: max(0, bounds.width - 28), height: bounds.height)
+        var geometry = Geometry(width: width, strip: strip, limit: max(0, width * CGFloat(entries.count) - strip.width))
         if let press, let point, let from = entries.firstIndex(where: { $0.id == press.id }) {
             let x = max(geometry.strip.minX, min(geometry.strip.maxX - width, point.x - press.grab))
-            let to = geometry.strip.contains(point) ? max(0, min(entries.count - 1, Int(((point.x - press.grab - host + offset) / width).rounded()))) : from
+            let to = geometry.strip.contains(point) ? max(0, min(entries.count - 1, Int(((point.x - press.grab + offset) / width).rounded()))) : from
             geometry.drop = (from, to, x)
         }
         return geometry
     }
 
     private func origin(_ index: Int, _ geometry: Geometry) -> CGFloat {
-        guard let (from, to, x) = geometry.drop else { return geometry.host + CGFloat(index) * geometry.width - offset }
+        guard let (from, to, x) = geometry.drop else { return CGFloat(index) * geometry.width - offset }
         if index == from { return x }
         let rest = index > from ? index - 1 : index
-        return geometry.host + CGFloat(rest >= to ? rest + 1 : rest) * geometry.width - offset
+        return CGFloat(rest >= to ? rest + 1 : rest) * geometry.width - offset
     }
 
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         let geometry = geometry(nil)
         guard geometry.strip.contains(point) else { return }
-        let index = Int((point.x - geometry.host + offset) / geometry.width)
+        let index = Int((point.x + offset) / geometry.width)
         guard entries.indices.contains(index) else { return }
         press = (entries[index].id, point, point.x - origin(index, geometry), scope?.session)
     }
@@ -327,18 +313,7 @@ final class WindowTabs: NSView {
                 offset = geometry.limit
                 geometry = self.geometry(dragPoint)
             }
-            let hostWidth = geometry.host, tabWidth = geometry.width
-            if let host = hostLabel(), hostWidth > 25 {
-                NSGraphicsContext.saveGraphicsState()
-                NSGraphicsContext.current?.cgContext.setAlpha(host.connected ? 1 : Chrome.disconnectedHostAlpha)
-                let style = NSMutableParagraphStyle()
-                style.lineBreakMode = .byTruncatingTail
-                (host.text as NSString).draw(in: NSRect(x: 2, y: bounds.midY - 8, width: hostWidth - 25, height: 16),
-                    withAttributes: [.font: NSFont.systemFont(ofSize: 11, weight: .medium), .foregroundColor: Chrome.inkSecondary, .paragraphStyle: style])
-                Chrome.hairline.setFill()
-                NSRect(x: hostWidth - 11, y: bounds.midY - 8, width: 1, height: 16).fill()
-                NSGraphicsContext.restoreGraphicsState()
-            }
+            let tabWidth = geometry.width
             NSGraphicsContext.saveGraphicsState()
             geometry.strip.clip()
             defer { NSGraphicsContext.restoreGraphicsState() }

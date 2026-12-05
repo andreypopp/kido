@@ -128,23 +128,75 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
         }
     }
     var changed: () -> Void = {}
-    let sessionMenus = SessionMenus()
-    let sessionTitle: MouseButton = {
-        let button = MouseButton(frame: .zero)
+    var showSessionMenu: () -> Void = {}
+    final class SessionTitleButton: MouseButton {
+        // AppKit draws the local title 3 pt right of the cell's reported title rect.
+        private static let localTitleDrawingInset: CGFloat = 3
+        private final class RemoteCell: NSButtonCell {
+            override func draw(withFrame cellFrame: NSRect, in controlView: NSView) {
+                (controlView as? SessionTitleButton)?.drawRemoteTitle()
+            }
+        }
+        var identity: String? { didSet {
+            guard identity != oldValue else { return }
+            if (identity == nil) != (oldValue == nil), let oldCell = cell as? NSButtonCell {
+                let next: NSButtonCell = identity == nil ? NSButtonCell(textCell: title) : RemoteCell(textCell: title)
+                next.attributedTitle = oldCell.attributedTitle
+                next.image = oldCell.image
+                next.imagePosition = oldCell.imagePosition
+                next.isBordered = oldCell.isBordered
+                next.lineBreakMode = oldCell.lineBreakMode
+                next.target = oldCell.target
+                next.action = oldCell.action
+                cell = next
+            }
+            invalidateIntrinsicContentSize()
+            needsDisplay = true
+        } }
+        var textOrigin: NSPoint {
+            let origin = cell?.titleRect(forBounds: bounds).origin ?? bounds.origin
+            return NSPoint(x: origin.x + Self.localTitleDrawingInset, y: origin.y)
+        }
+        override var intrinsicContentSize: NSSize {
+            guard let identity else { return super.intrinsicContentSize }
+            let nameWidth = attributedTitle.size().width + 14
+            let hostWidth = (identity as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 10)]).width
+            return NSSize(width: min(170, ceil(max(nameWidth, hostWidth) + Self.localTitleDrawingInset)), height: 28)
+        }
+        private func drawRemoteTitle() {
+            guard let identity else { return }
+            let style = NSMutableParagraphStyle()
+            style.lineBreakMode = .byTruncatingTail
+            let x = textOrigin.x
+            let nameWidth = min(bounds.width - x - 14, attributedTitle.size().width)
+            (title as NSString).draw(in: NSRect(x: x, y: bounds.minY, width: nameWidth, height: 16), withAttributes: [
+                .font: NSFont.boldSystemFont(ofSize: 13), .foregroundColor: Chrome.ink, .paragraphStyle: style
+            ])
+            if let image {
+                (cell as? NSButtonCell)?.drawImage(image, withFrame: NSRect(x: x + nameWidth + 5, y: bounds.minY + 4, width: 9, height: 9), in: self)
+            }
+            (identity as NSString).draw(in: NSRect(x: x, y: bounds.maxY - 12, width: bounds.width - x, height: 12), withAttributes: [
+                .font: NSFont.systemFont(ofSize: 10), .foregroundColor: Chrome.inkSecondary, .paragraphStyle: style
+            ])
+        }
+    }
+    let sessionTitle: SessionTitleButton = {
+        let button = SessionTitleButton(frame: .zero)
         button.title = ""
         return button
     }()
-    func updateSession(_ model: SessionModel) {
-        sessionMenus.updatePicker(model)
+    func updateSession(_ model: SessionModel, identity: String? = nil) {
         let name = model.sessions.first { $0.id == model.session }?.name ?? ""
-        sessionTitle.attributedTitle = NSAttributedString(string: name, attributes: [.font: NSFont.boldSystemFont(ofSize: 15), .foregroundColor: Chrome.ink])
-        sessionTitle.toolTip = name
+        guard sessionTitle.title != name || sessionTitle.identity != identity else { return }
+        sessionTitle.identity = identity
+        sessionTitle.attributedTitle = NSAttributedString(string: name, attributes: [.font: NSFont.boldSystemFont(ofSize: identity == nil ? 15 : 13), .foregroundColor: Chrome.ink])
+        sessionTitle.toolTip = identity.map { "\(name) — \($0)" } ?? name
         sessionTitle.setAccessibilityLabel(name)
         sessionTitle.invalidateIntrinsicContentSize()
         sessionTitle.superview?.invalidateIntrinsicContentSize()
     }
     @objc private func showSessions() {
-        sessionMenus.picker.popUp(positioning: nil, at: NSPoint(x: 0, y: sessionTitle.bounds.minY - 4), in: sessionTitle)
+        showSessionMenu()
     }
     var listBackground: NSColor? { didSet { view.needsLayout = true } }
 

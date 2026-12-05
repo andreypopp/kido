@@ -583,7 +583,7 @@ import PaneGeometry
         XCTAssertEqual(moves, ["session_1 window_1 after window_3"], "an unchanged scope drops in the session it started in")
     }
 
-    func testRemoteHostLabelAndEmptyTitlebarStillMoveTheWindow() throws {
+    func testRemoteTitleAndEmptyTitlebarHitRegions() throws {
         let owner = try owner(fixture(), host: .remote("buildbox"))
         let tabs = owner.sidebar.tabs, window = owner.window!
         let root = try XCTUnwrap(window.contentView?.superview)
@@ -591,11 +591,11 @@ import PaneGeometry
         root.layoutSubtreeIfNeeded()
         tabs.layoutSubtreeIfNeeded()
         let label = tabs.labelRect(0)
-        for x in [4, label.maxX + 60] {
-            let hit = try XCTUnwrap(root.hitTest(root.convert(tabs.convert(NSPoint(x: x, y: 18), to: nil), from: nil)))
-            XCTAssertFalse(hit === tabs)
-            XCTAssertTrue(hit.mouseDownCanMoveWindow, "\(x): \(hit)")
-        }
+        XCTAssertFalse(owner.sidebar.sessionTitle.mouseDownCanMoveWindow)
+        let empty = NSPoint(x: label.maxX + 60, y: 18)
+        let hit = try XCTUnwrap(root.hitTest(root.convert(tabs.convert(empty, to: nil), from: nil)))
+        XCTAssertFalse(hit === tabs)
+        XCTAssertTrue(hit.mouseDownCanMoveWindow, "\(hit)")
         XCTAssertTrue(root.hitTest(root.convert(tabs.convert(NSPoint(x: label.midX, y: 18), to: nil), from: nil)) === tabs)
     }
 
@@ -618,8 +618,8 @@ import PaneGeometry
     func testNavigationFollowsProjectedRootOrder() throws {
         let snapshot = fixture()
         let main = SessionID(number: 0)
-        let model = SessionModel(sessions: [SessionModel.Session(id: SessionID(number: 1), name: "visa", window: WindowID(number: 11), windowCount: 1),
-                                            SessionModel.Session(id: main, name: "main", window: WindowID(number: 0), windowCount: 4)],
+        let model = SessionModel(sessions: [SessionModel.Session(id: SessionID(number: 1), name: "visa", window: WindowID(number: 11)),
+                                            SessionModel.Session(id: main, name: "main", window: WindowID(number: 0))],
                                  session: main,
                                  windows: [797, 0, 5, 458].map { .init(id: WindowID(number: $0), name: "w\($0)") }, window: WindowID(number: 0))
         let navigation = model.navigation(snapshot).model

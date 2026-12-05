@@ -199,12 +199,11 @@ import KoModel
         await owner.connection.testTask?.value
         XCTAssertEqual(owner.window.title, "First VM")
         try store.commit(identity, for: host, name: PairingName("Second VM"))
-        XCTAssertEqual(owner.sidebar.tabs.hostLabel()?.text, "First VM")
-        XCTAssertEqual(owner.sidebar.tabs.hostLabel()?.alias, host.value)
+        XCTAssertNil(owner.sidebar.sessionTitle.identity)
         owner.start()
         await owner.connection.testTask?.value
         XCTAssertEqual(owner.window.title, "Second VM")
-        XCTAssertEqual(owner.sidebar.tabs.hostLabel()?.text, "Second VM")
+        XCTAssertNil(owner.sidebar.sessionTitle.identity)
     }
 
     func testTLSProbeResultAfterCloseIsIgnored() async throws {

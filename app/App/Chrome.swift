@@ -49,7 +49,18 @@ enum Chrome {
     static var floatShadow: (color: NSColor, blur: CGFloat, offset: CGFloat) { (.black.withAlphaComponent(0.22), 12, -3) }
     static func sidebarShadow(dark: Bool) -> (color: NSColor, blur: CGFloat) { (.black.withAlphaComponent(dark ? 0.4 : 0.18), 14) }
     static var shadowMask: NSColor { .black }
-    static var disconnectedHostAlpha: CGFloat { 0.45 }
+    static var sessionMenuHover: NSColor {
+        NSColor(name: nil) { appearance in
+            NSColor.labelColor.withAlphaComponent(appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? 0.10 : 0.08)
+        }
+    }
+    static var sessionMenuPaper: NSColor {
+        NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+                ? NSColor(srgbRed: 46 / 255, green: 46 / 255, blue: 46 / 255, alpha: 1)
+                : NSColor(srgbRed: 246 / 255, green: 243 / 255, blue: 236 / 255, alpha: 1)
+        }
+    }
     static var disabledIconAlpha: CGFloat { 0.35 }
     static var pickerRing: NSColor { NSColor.controlAccentColor.withAlphaComponent(0.55) }
     static var codeFill: NSColor { NSColor.labelColor.withAlphaComponent(NSColor.labelColor.alphaComponent * 0.08) }

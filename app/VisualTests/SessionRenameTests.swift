@@ -26,30 +26,19 @@ import XCTest
         try await wait("the owner's session menu") { owner.navigation.sessions.count == 2 && owner.testClient != nil }
         owner.window.makeKeyAndOrderFront(nil)
         let sidebar = owner.sidebar
-        let menu = sidebar.sessionMenus.picker
+        delegate.showSessionMenu(in: owner)
+        let menu = try XCTUnwrap(delegate.sessionMenuPanel)
         let sessions = owner.navigation.sessions
-        XCTAssertEqual(menu.items.prefix(sessions.count).map { $0.attributedTitle?.string }, sessions.map { "\($0.name)  \($0.windowCount)" })
-        XCTAssertEqual(menu.items.prefix(sessions.count).map(\.state), sessions.map { $0.id == owner.navigation.session ? .on : .off })
-        XCTAssertEqual(menu.items.suffix(3).map(\.title), ["New Session", "Rename Session…", "Close Session"])
-        XCTAssertTrue(menu.items[sessions.count].isSeparatorItem)
-        for (item, session) in zip(menu.items, sessions) {
-            let count = try XCTUnwrap(item.attributedTitle)
-            XCTAssertTrue(count.string.hasSuffix("\(session.windowCount)"))
-            XCTAssertNotNil(count.attribute(.foregroundColor, at: count.length - 1, effectiveRange: nil))
-        }
-        let otherIndex = try XCTUnwrap(menu.items.firstIndex { $0.state == .off && $0.representedObject is Navigation })
-        let command = try XCTUnwrap(menu.items[otherIndex].representedObject as? Navigation)
-        guard case .selectSession(let target) = command else { return XCTFail("not a session selection") }
+        let target = try XCTUnwrap(sessions.first { $0.id != owner.navigation.session }?.id)
         let targetName = try XCTUnwrap(sessions.first { $0.id == target }?.name)
-        menu.performActionForItem(at: otherIndex)
+        menu.activate(.session(target, newWindow: false))
         try await wait("the accepted session updates scope, title and checkmark") {
             owner.navigation.session == target && owner.sidebarScope?.session == target
                 && sidebar.sessionTitle.title == targetName
-                && menu.items.first { ($0.representedObject as? Navigation) == .selectSession(target) }?.state == .on
         }
-        XCTAssertEqual(menu.items.prefix(sessions.count).filter { $0.state == .on }.count, 1)
-        let rename = try XCTUnwrap(menu.items.firstIndex { $0.title == "Rename Session…" })
-        menu.performActionForItem(at: rename)
+        XCTAssertNil(delegate.sessionMenuPanel)
+        delegate.showSessionMenu(in: owner)
+        try XCTUnwrap(delegate.sessionMenuPanel).activate(.command(.rename))
         let palette = try XCTUnwrap(delegate.palettePanel?.palette)
         guard case .sessionName(let source, _, .rename(let session, let original)) = palette.mode else {
             return XCTFail("the menu must open session rename")

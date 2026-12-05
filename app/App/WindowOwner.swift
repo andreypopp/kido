@@ -16,7 +16,10 @@ class OwnerWindow: NSWindow {
     override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) { ImagePreview.shared.begin(panel) }
     override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {}
 
-    var allowsPaneInput: Bool { isKeyWindow || (NSApp.delegate as? AppDelegate)?.palettePanel == nil }
+    var allowsPaneInput: Bool {
+        guard let app = NSApp.delegate as? AppDelegate else { return true }
+        return isKeyWindow || (app.palettePanel == nil && app.sessionMenuPanel == nil)
+    }
     override func sendEvent(_ event: NSEvent) {
         if CommandScope.consumes(event, menu: NSApp.mainMenu) { return }
         if event.type == .otherMouseDown || event.type == .otherMouseUp, event.buttonNumber == 3 || event.buttonNumber == 4 {
@@ -239,7 +242,25 @@ private class AlertEscape: NSView {
     private var history = NavigationHistory()
     private var editor: LayoutEditor?
     private var welcomed: Bool { if case .welcomed = attachment { true } else { false } }
-    private var selectedFirst = false
+    struct InitialTarget: Equatable {
+        let instance: ServerInstance
+        let session: SessionID
+    }
+    private enum InitialSelection {
+        case automatic
+        case requested(InitialTarget)
+        case awaiting(InitialTarget)
+        case complete
+    }
+    private var initialSelection = InitialSelection.automatic
+    func selectInitially(_ target: InitialTarget) { initialSelection = .requested(target) }
+    private func resetInitialSelection() {
+        switch initialSelection {
+        case .automatic, .requested: break
+        case .awaiting(let target): initialSelection = .requested(target)
+        case .complete: initialSelection = .automatic
+        }
+    }
     private var receiving = false
     private var needsRestart: Bool {
         switch connection.state {
@@ -431,10 +452,6 @@ private class AlertEscape: NSView {
         window.titlebarSeparatorStyle = .none
         updateAppearance()
         window.contentViewController = sidebar
-        sidebar.tabs.hostLabel = { [weak self] in
-            guard let self, self.host != .local else { return nil }
-            return (self.hostTitle, self.host.label, { if self.attachment.client != nil { return true }; return false }())
-        }
         let toolbar = NSToolbar(identifier: "KidoSidebar")
         toolbar.delegate = sidebar
         toolbar.displayMode = .iconOnly
@@ -446,13 +463,9 @@ private class AlertEscape: NSView {
         sidebar.splitView.setPosition(max(sidebar.minSidebarWidth, min(sidebar.maxSidebarWidth, width)), ofDividerAt: 0)
         if !background { sidebar.isCollapsed = UserDefaults.standard.bool(forKey: "sidebarCollapsed") }
         sidebar.changed = { [weak self] in self?.menuChanged() }
-        sidebar.sessionMenus.send = { [weak self] in self?.perform($0) }
-        sidebar.sessionMenus.canSend = { [weak self] in self?.editor != nil }
-        sidebar.sessionMenus.create = { [weak self] in self?.newSession() }
-        sidebar.sessionMenus.close = { [weak self] in self?.closeCurrentSession() }
-        sidebar.sessionMenus.rename = { [weak self] in
+        sidebar.showSessionMenu = { [weak self] in
             guard let self else { return }
-            (NSApp.delegate as? AppDelegate)?.renameSession(in: self)
+            (NSApp.delegate as? AppDelegate)?.showSessionMenu(in: self)
         }
         sidebar.list.selectRecord = { [weak self] pane, id in self?.sendRecord(.select, pane, id) }
         sidebar.list.closeRecord = { [weak self] pane, id in self?.sendRecord(.close, pane, id) }
@@ -634,6 +647,7 @@ private class AlertEscape: NSView {
 
     func connectionChanged() {
         guard alive else { return }
+        sidebar.updateSession(navigationModel, identity: host == .local || navigationModel.session == nil ? nil : identity ?? host.label)
         if case .inactive = attachment { return }
         if connectionGeneration != connection.generation {
             invalidate(keepingSnapshot: snapshot != nil || needsRestart)
@@ -1041,7 +1055,7 @@ private class AlertEscape: NSView {
             observed = nil
             Notifier.shared.connected()
             if session == nil { session = view }
-            selectedFirst = false
+            resetInitialSelection()
             feedFresh = true
             let timeout = DispatchWorkItem { [weak self] in
                 guard let self, accepts(generation) else { return }
@@ -1164,7 +1178,7 @@ private class AlertEscape: NSView {
                 history = NavigationHistory()
                 sidebar.list.resetCaptions()
                 feedFresh = true
-                selectedFirst = false
+                resetInitialSelection()
                 // The new server's revisions start again, so an edit held for the old one never settles.
                 if let editor { makeEditor(editor.perform) }
                 reorder.state.reset()
@@ -1285,9 +1299,29 @@ private class AlertEscape: NSView {
         do { ko = try client.model() } catch {
             return note("unreadable model: \(error)")
         }
-        if ko.selection.session == nil, !selectedFirst, let first = ko.layout.layout.sessions.first {
-            selectedFirst = true
-            try? client.select(KO_SELECT_SESSION, first.id)
+        switch initialSelection {
+        case .requested(let target), .awaiting(let target):
+            if ServerInstance(ko.instance) != target.instance || ko.layout.layout.session(target.session) == nil {
+                initialSelection = .automatic
+                notice("The session is no longer available", "This window will use the first available session.")
+            }
+        case .automatic, .complete: break
+        }
+        switch initialSelection {
+        case .requested(let target):
+            do { try client.select(KO_SELECT_SESSION, target.session) }
+            catch { return failed("Could not select the requested session: \(error)") }
+            initialSelection = .awaiting(target)
+            return
+        case .awaiting(let target):
+            guard ko.selection.session == target.session else { return }
+            initialSelection = .complete
+        case .automatic:
+            if ko.selection.session == nil, let first = ko.layout.layout.sessions.first {
+                initialSelection = .complete
+                try? client.select(KO_SELECT_SESSION, first.id)
+            }
+        case .complete: break
         }
         let marks = ko.runtimeMarks
         let snapshot = Snapshot(model: ko, marks: marks)
@@ -1403,7 +1437,7 @@ private class AlertEscape: NSView {
         sidebar.tabs.scope = next.model.session.map { .init(session: $0, generation: generation, instance: snapshot?.serverInstance) }
         let changed = navigationModel != next.model
         navigationModel = next.model
-        if changed { sidebar.updateSession(next.model) }
+        sidebar.updateSession(next.model, identity: host == .local || next.model.session == nil ? nil : identity ?? host.label)
         sidebar.list.show(shown, scope: sidebarScope, projection: projection)
         if changed { menuChanged() }
     }
