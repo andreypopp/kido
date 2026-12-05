@@ -808,9 +808,9 @@ saw in the mockup and passed on without changing.
   left edge; the icon, 14 pt, at x=42–56; every text (the title,
   the second line) from x=62; the status dot's right edge 20 pt
   from the right edge, under the right edge of the sidebar
-  toggle's glyph. The number, the title and the clock share one
-  baseline; the icon and the dot are centred on the title's cap
-  height. The clock ends 4 pt before the dot and the title keeps
+  toggle's glyph. The number, the icon, the clock and the dot
+  are centred on one line, the middle of the title's capitals
+  ("The row's centre line" below). The clock ends 4 pt before the dot and the title keeps
   8 pt before the clock. A row is 28 pt (4 + a 20 pt title line +
   4), or 42 pt with a second line (14 pt); the selection fill is
   inset 10 pt from both edges, with 10 pt of padding inside on
@@ -882,24 +882,44 @@ the recommended option of each, 2026-12-05; `details.html`)
 mockup's 20 pt title line: `titleLine` = round(title × 1.36) = 19
 stays, and the mockup's extra point is the bottom padding)
 
-- Row: 4 + titleLine + 5 = 28. With a second line: 4 + titleLine
-  + (detail + 3) + 5 = 42; the second line's box is directly under
+- Row: 5 + titleLine + 4 = 28. With a second line: 5 + titleLine
+  + (detail + 3) + 4 = 42; the second line's box is directly under
   the title line. Compact takes 3 pt from the top and 3 pt from
-  the bottom: 1 + titleLine + 2 = 22, and 36.
+  the bottom: 2 + titleLine + 1 = 22, and 36. (Corrected
+  2026-12-05: the first build had 4 above and 5 below, which put
+  the title 1.4 pt above a one-line row's middle.)
 - Fixed at every size and density: the 20 pt side margins, the
   6 pt column gaps, the selection fill's 10 pt inset and radius 6,
   the 8 pt between windows, the 6 pt above the list, the 6 pt
   dots and their 4 pt gaps, the 8 pt chevron and its 5 pt and
   6 pt gaps.
 - Number column: detail + 5 wide (16), the number in the detail
-  size, semibold, tabular, centred in the column, on the title's
-  baseline. Icon: a box of title × title (14). Text starts at
+  size, semibold, tabular, centred in the column. Icon: a column
+  of title (14) wide. Text starts at
   20 + (detail + 5) + 6 + title + 6 = 62.
 - Nesting step: title + 8 (22): the icon and its gap, plus 2 pt,
   so a child's icon starts 2 pt right of its parent's text.
-- The icon, the status dot, the chevron and the cluster are
-  centred at y = top padding + titleLine / 2 + 1 (14.5; compact
-  11.5), the shipped status mark's centre.
+- **The row's centre line** (corrected 2026-12-05, after the user
+  saw the first build: the icon was 1.9 pt under the middle of
+  the capitals and stretched to a square, the number 1 pt under
+  the icon; checked in a 4× AppKit render of the old and the new
+  rule). The title is drawn from the top of its box, so its
+  baseline is at box top + ascender. The centre line is the
+  middle of the title's capitals, on a half point:
+  c = round((top padding + ascender − capHeight / 2) × 2) / 2,
+  with the regular title font's metrics: 13.5 at 14 pt (compact
+  10.5), 0.5 pt above the middle of a one-line row. Everything
+  that is not the title or inline with it is centred on c: the
+  status dot, the chevron, the cluster and its +N, the close
+  control; the icon; the window number and the clock, by the
+  middle of their digits (their baseline at c + their
+  capHeight / 2, so 1 pt above the title's baseline at 14/11).
+  The runtime suffix is inline with the title and keeps the
+  title's baseline.
+- The icon is never stretched: the symbol at point size
+  0.7 × title, weight medium, drawn at its own size, its image
+  centred in the column and on c. At 14 that is a terminal about
+  11 pt wide, the mockup's size.
 - The clock, the minimum width and the footer keep their rules
   from "Two text sizes".
 - The toggle: AppKit ends a toolbar item's glyph 13 pt from the
