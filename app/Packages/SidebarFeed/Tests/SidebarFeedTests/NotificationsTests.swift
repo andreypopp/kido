@@ -5,32 +5,46 @@ import KoModel
 
 private func notifier() throws -> NotifierState {
     var state = NotifierState()
-    _ = state.step(owner: "a", host: "local", snapshot: makeSnapshot([]), fresh: true, shown: [], appActive: false)
+    _ = state.step(connection: "a", host: "local", input: .empty(makeSnapshot([]).serverInstance), shown: [], appActive: false)
     return state
 }
 
-private func step(_ state: inout NotifierState, _ nodes: [Node], owner: String = "a", host: String = "local",
-                  identity: String? = nil, fresh: Bool = false, seen: Bool = false, shown: Set<PaneID> = [], appActive: Bool = false) throws -> NotifierEffects {
+private func step(_ state: inout NotifierState, _ nodes: [Node], connection: String = "a", host: String = "local",
+                  identity: String? = nil, seen: Bool = false, shown: Set<PaneID> = [], appActive: Bool = false) throws -> NotifierEffects {
     let snapshot: Snapshot = makeSnapshot(nodes)
-    return state.step(owner: owner, host: host, identity: identity, snapshot: seen ? markedSeen(snapshot) : snapshot, fresh: fresh, shown: shown, appActive: appActive)
+    return state.step(connection: connection, host: host, identity: identity, input: .snapshot(seen ? markedSeen(snapshot) : snapshot), shown: shown, appActive: appActive)
+}
+
+@Test func notificationEmptyDirectoryRetainsBaseline() throws {
+    var state = try notifier()
+    let nodes = [pane(1, lifecycle: agent(waiting()), mark: .waiting)]
+    let post = try step(&state, nodes).post
+    let instance = makeSnapshot([]).serverInstance
+    let empty = state.step(connection: "a", host: "local", input: .empty(instance), shown: [], appActive: false)
+    #expect(empty.withdraw == post.map(\.key))
+    #expect(state.postedCount == 0)
+    #expect(try step(&state, nodes).post.count == 1)
+    let restarted = state.step(connection: "a", host: "local", input: .empty(ServerInstance("new")), shown: [], appActive: false)
+    #expect(restarted.withdraw.count == 1)
+    let snapshot = makeSnapshot(nodes, instance: "new")
+    #expect(state.step(connection: "a", host: "local", input: .snapshot(snapshot), shown: [], appActive: false).post.count == 1)
 }
 
 @Test func notificationBaselines() throws {
     let nodes = [pane(1, lifecycle: agent(waiting()), mark: .waiting), pane(2, lifecycle: agent(idle(outcome(17, .failure))), mark: .failed)]
     var state = NotifierState()
-    #expect(try step(&state, nodes, fresh: true).post.isEmpty)
+    #expect(try step(&state, nodes).post.isEmpty)
     #expect(try step(&state, nodes).post.isEmpty)
     let changed = [pane(1, lifecycle: agent(idle(outcome(18, .failure))), mark: .failed)]
     #expect(try step(&state, changed).post.count == 1)
-    #expect(try step(&state, nodes, fresh: true).withdraw.count == 1)
+    #expect(try step(&state, nodes).post.count == 2)
     #expect(try step(&state, nodes).post.isEmpty)
-    #expect(try step(&state, changed).post.count == 1)
     let snapshot = makeSnapshot(nodes, instance: "12346/1780000000")
-    let effects = state.step(owner: "a", host: "local", snapshot: snapshot, fresh: false, shown: [], appActive: false)
-    #expect(effects.withdraw.count == 1)
+    let effects = state.step(connection: "a", host: "local", input: .snapshot(snapshot), shown: [], appActive: false)
+    #expect(effects.withdraw.count == 2)
     #expect(effects.post.isEmpty)
     #expect(sidebarRows(snapshot).contains { $0.status == .error })
-    #expect(state.step(owner: "a", host: "local", snapshot: snapshot, fresh: false, shown: [], appActive: false).post.isEmpty)
+    #expect(state.step(connection: "a", host: "local", input: .snapshot(snapshot), shown: [], appActive: false).post.isEmpty)
 }
 
 @Test func notificationAttendanceUsesActualPanesNotTheirWindow() throws {
@@ -95,15 +109,11 @@ func notificationWithdraws(cause: String) throws {
     #expect(try step(&state, next, seen: seen).withdraw.isEmpty)
 }
 
-// The core clears the mark of an outcome that an attended view showed; every owner withdraws it.
-@Test func notificationSeenMarkWithdrawsForEveryOwner() throws {
+@Test func notificationSeenMarkWithdraws() throws {
     let nodes = [pane(1, lifecycle: agent(idle(outcome(17, .failure))), mark: .failed)]
     var state = try notifier()
     #expect(try step(&state, nodes).post.count == 1)
-    _ = try step(&state, [], owner: "b", fresh: true)
-    #expect(try step(&state, nodes, owner: "b").post.count == 1)
-    for owner in ["a", "b"] { #expect(try step(&state, nodes, owner: owner, seen: true).withdraw.count == 1) }
-    #expect(try step(&state, nodes, fresh: true, seen: true).post.isEmpty)
+    #expect(try step(&state, nodes, seen: true).withdraw.count == 1)
     #expect(try step(&state, nodes, seen: true).post.isEmpty)
     #expect(!sidebarRows(markedSeen(makeSnapshot(nodes))).contains { $0.status == .error })
     #expect(sidebarRows(makeSnapshot(nodes)).contains { $0.status == .error })
@@ -157,31 +167,31 @@ func notificationReportsFollowIndicator(phaseName: String) throws {
 
 @Test func notificationOwnersAndForgetAreIndependent() throws {
     var state = try notifier()
-    _ = try step(&state, [], owner: "b", fresh: true)
+    _ = try step(&state, [], connection: "b")
     let nodes = [pane(1, lifecycle: agent(waiting()), mark: .waiting)]
     let a = try step(&state, nodes).post
-    let b = try step(&state, nodes, owner: "b").post
+    let b = try step(&state, nodes, connection: "b").post
     #expect(a.count == 1 && b.count == 1 && a.first?.key != b.first?.key)
-    #expect(state.forget(owner: "a").withdraw == a.map(\.key))
-    #expect(state.forget(owner: "a").withdraw.isEmpty)
-    #expect(try step(&state, nodes, owner: "b").post.isEmpty)
-    #expect(state.forget(owner: "b").withdraw == b.map(\.key))
-    _ = try step(&state, nodes, fresh: true)
-    #expect(state.forget(owner: "a").withdraw.isEmpty)
+    #expect(state.forget(connection: "a").withdraw == a.map(\.key))
+    #expect(state.forget(connection: "a").withdraw.isEmpty)
+    #expect(try step(&state, nodes, connection: "b").post.isEmpty)
+    #expect(state.forget(connection: "b").withdraw == b.map(\.key))
+    _ = try step(&state, nodes)
+    #expect(state.forget(connection: "a").withdraw.isEmpty)
 }
 
 @Test func notificationLinkedPanePrefersClientSession() throws {
     var state = try notifier()
     let nodes = [pane(1, lifecycle: agent(waiting()), mark: .waiting)]
     var snapshot = makeSnapshot(nodes, sessions: [2, 0, 1])
-    var effects = state.step(owner: "a", host: "local", snapshot: snapshot, fresh: false, shown: [], appActive: false)
+    var effects = state.step(connection: "a", host: "local", input: .snapshot(snapshot), shown: [], appActive: false)
     #expect(effects.post.count == 1)
     #expect(effects.post.first?.subtitle == "session-0")
     #expect(effects.post.first?.target.position.session == SessionID(number: 0))
-    _ = state.forget(owner: "a")
-    _ = try step(&state, [], fresh: true)
+    _ = state.forget(connection: "a")
+    _ = try step(&state, [])
     snapshot = makeSnapshot(nodes, client: 9, clientSession: 9, sessions: [2, 0, 1])
-    effects = state.step(owner: "a", host: "local", snapshot: snapshot, fresh: false, shown: [], appActive: false)
+    effects = state.step(connection: "a", host: "local", input: .snapshot(snapshot), shown: [], appActive: false)
     #expect(effects.post.count == 1)
     #expect(effects.post.first?.subtitle == "session-2")
 }
@@ -202,8 +212,8 @@ func notificationReportsFollowIndicator(phaseName: String) throws {
     #expect(posts[4].subtitle == "session-0")
     #expect(posts[5].subtitle == "session-0 · @host")
     #expect(try JSONDecoder().decode(NoticeTarget.self, from: JSONEncoder().encode(posts[0].target)) == posts[0].target)
-    _ = try step(&state, [], owner: "remote", host: "ssh:dev", fresh: true)
-    let remotePosts = try step(&state, nodes, owner: "remote", host: "ssh:dev", identity: "bob@machine").post
+    _ = try step(&state, [], connection: "remote", host: "ssh:dev")
+    let remotePosts = try step(&state, nodes, connection: "remote", host: "ssh:dev", identity: "bob@machine").post
     #expect(remotePosts[0].subtitle == "bob@machine · session-0")
     #expect(remotePosts[0].target.host == "ssh:dev")
 }
@@ -232,6 +242,6 @@ func notificationReportsFollowIndicator(phaseName: String) throws {
     #expect(state.postedCount == 0)
     #expect(try step(&state, waiting).post.isEmpty)
     #expect(try step(&state, failed).post.count == 1)
-    #expect(state.forget(owner: "a").withdraw.count == 1)
+    #expect(state.forget(connection: "a").withdraw.count == 1)
     #expect(state.postedCount == 0)
 }

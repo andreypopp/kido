@@ -174,6 +174,7 @@ import KoModel
             }
             directory = client
             register(client)
+            Notifier.shared.connected()
         } catch {
             if let error = error as? KoError, let failure = TLSFailure(code: error.code, detail: error.detail) { security(failure) }
             else { publish(.down(reason: .unreachable(String(describing: error)), recovery: .stopped)) }
@@ -217,6 +218,7 @@ import KoModel
         let previous = self.model
         let becameGroup = isHostAttempt
         presentation = .listed(model)
+        Notifier.shared.update(host: host)
         if !promptDrafts.isEmpty {
             let valid = validDrafts()
             promptDrafts = promptDrafts.filter { key, _ in valid(key) }
@@ -435,7 +437,7 @@ import KoModel
         }
         ssh = nil
     }
-    func close() { guard alive else { return }; alive = false; reset(); presentation = .loadingGroup; promptDrafts = [:] }
+    func close() { guard alive else { return }; alive = false; Notifier.shared.forget(self); reset(); presentation = .loadingGroup; promptDrafts = [:] }
 
     #if KIDO_VISUAL || KIDO_STRESS
     #if KIDO_VISUAL

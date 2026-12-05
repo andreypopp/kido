@@ -3689,15 +3689,18 @@ is the mark: a changed waiting kind does not repost, and a second failure
 while the mark is still failed posts nothing. Done,
 successes, running, Ended rows and a command exit of 130 never notify.
 
-**One notifier, entries per window.** Every `WindowOwner` has its own
-entries, keyed by owner and pane; there is no primary window per host, and
-two windows on one server may repeat a notification. A window that
-switches to another place leaves the notifier as a close does and
-registers again on the new place. Attendance is
-shared: `shown` is the set of windows currently displayed by the
-host's attended windows (app active, key, not miniaturized, visible).
+**One notifier, entries per connection.** Each connection has its own
+entries, keyed by connection and pane, fed by its directory client's
+model, so a connected host with no window notifies, and two windows of
+one host post a notification once. The windows give only attendance:
+`shown` is the union of the panes that the host's attended windows
+display (app active, key, not miniaturized, visible). A window that
+closes or switches to another place leaves that union and re-steps its
+old host. The seen record stays with each window's own client; the
+directory client never observes, and an acknowledged reason does not
+post again when its window goes away.
 Per entry the states are absent, posted(reason) and acknowledged(reason).
-On every error-free snapshot of an owner, for each wanting pane:
+On every error-free model of the directory client, for each wanting pane:
 
 - a baseline snapshot, a pane whose window is shown, or a reason
   that starts or changes while Kido.app is active, acknowledges it,
@@ -3708,16 +3711,17 @@ On every error-free snapshot of an owner, for each wanting pane:
 
 A pane that stops wanting (seen, new work, success, not waiting,
 or gone from the snapshot) is withdrawn and forgotten. Error snapshots
-produce nothing and keep the baseline pending. Closing a window withdraws
-its entries; quit withdraws everything, so Notification Center never
+produce nothing and keep the baseline pending. Disconnect withdraws the
+connection's entries, and quit withdraws everything, so Notification Center never
 offers a jump that cannot be honoured. Attendance changes (key, active,
 miniaturize, occlusion) re-step the host.
 
-**Baseline.** The first model of a connection in which every live pane
-has a status, and the first after a changed `server_instance`, records
+**Baseline.** The first model of a connection's directory client in which
+every live pane has a status, and the first after a changed `server_instance`, records
 what wants a notification as acknowledged and posts nothing. The server
 sets a pane's status on its first tick, so an earlier model would set the
-baseline too early.
+baseline too early. A model in which a live pane has no status yet changes no
+entry, but attendance still acknowledges and withdraws a posted one.
 
 **Content.** Title is the sidebar row's title. Subtitle is the session
 name; for a remote window `user@host · session`, using the resolved
@@ -3733,7 +3737,7 @@ JSON in `userInfo`. Linked panes take the client's session.
 
 **Frontmost and badge.** `willPresent` returns no options: nothing is
 shown while Kido.app is frontmost. The Dock badge, through
-`setBadgeCount`, is the number of posted entries across all windows, set
+`setBadgeCount`, is the number of posted entries across all connections, set
 after every step and cleared on quit.
 
 **Click.** The delegate decodes the target and calls `route`, which
@@ -3753,7 +3757,8 @@ is installed in `applicationWillFinishLaunching`, because a click that
 launches the app reaches only a handler already in place.
 
 **Authorization and builds.** Alert, sound and badge permission is
-requested once, when the first owner connects, if still undetermined. The
+requested once, when the first directory client connects, if still
+undetermined. The
 first denial or posting failure of a launch writes one log line and shows
 one transient card, "Kido could not post a notification", in the key
 window (or the next window that becomes key); later failures are silent.

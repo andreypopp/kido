@@ -190,6 +190,7 @@ import SidebarFeed
         testConfigureConnection(connection)
         #endif
         connections.append(connection)
+        Notifier.shared.register(connection)
         connection.changed = { [weak self, weak connection] in
             guard let self, let connection else { return }
             owners.filter { $0.alive && $0.connection === connection }.forEach { $0.connectionChanged() }

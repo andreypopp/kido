@@ -6,83 +6,170 @@ import XCTest
 @testable import Kido
 
 @MainActor final class NotificationTests: VisualTestCase {
-    func testPrivateServerNotifications() async throws {
-        XCTAssertTrue(background)
+    func testConnectionNotificationsWithoutWindows() async throws {
         let poster = try XCTUnwrap(Notifier.shared.poster as? RecordedNotifications)
-        let authorizationBefore = poster.authorizeCalls
         let postsBefore = poster.posts.count
         let dir = try koServerDir()
         let feed = dir + "/feed"
         FileManager.default.createFile(atPath: feed, contents: nil)
         let tty = try FileHandle(forWritingTo: URL(fileURLWithPath: feed))
+        let socket = try await KoServer.launch(dir: dir)
+        let blocked = koPane("printf '\\033]2;Builder\\007\\033]7501;state=blocked:app=builder:msg=QXBwcm92ZQ==\\007'; exec tail -f " + SSH.quote(feed))
+        try await koPut(dir, #"[{"name":"main","windows":[{"name":"w","tree":\#(koPane())},{"name":"notice","tree":\#(blocked)}]}]"#)
         let board = NSPasteboard(name: .init("kn-" + UUID().uuidString))
-        let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: board))
-        let app = AppDelegate(runtime: runtime)
-        let owner = try XCTUnwrap(app.open(.local, start: false))
-        owner.testAttended = false
-        owner.connection.testServerDir = dir
-        addTeardownBlock { @MainActor in
-            owner.close()
+        let app = AppDelegate(runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)))
+        app.testConfigureConnection = { $0.testEndpoint = .unix(socket) }
+        defer {
+            app.owners.forEach { $0.close() }
+            app.connections.forEach { $0.close() }
             try? tty.close()
             board.releaseGlobally()
         }
-        _ = try await KoServer.launch(dir: dir)
-        let blocked = koPane("printf '\\033]2;Builder\\007\\033]7501;state=blocked:app=builder:msg=QXBwcm92ZQ==\\007'; exec tail -f " + SSH.quote(feed))
-        try await koPut(dir, #"[{"name":"main","windows":[{"name":"w","tree":\#(koPane())},{"name":"notice","tree":\#(blocked)}]}]"#)
+        let host = Host.remote("notification-host")
+        let seed = try XCTUnwrap(app.open(host, start: false))
+        let connection = seed.connection
+        seed.close()
+        connection.start()
         let pane = PaneID(number: 2)
-        try await koUntil(dir, "/panes", contains: "blocked")
-        owner.start()
-        try await wait("notification baseline") { !owner.feedFresh && SidebarFeed.sidebarRows(owner.snapshot, scope: owner.sidebarScope, expanded: []).contains { $0.target?.pane == pane && $0.status == .waiting } }
+        try await wait("complete directory baseline without windows") {
+            guard let model = connection.model else { return false }
+            return model.panes.allSatisfy { $0.dead != nil || $0.status != nil }
+                && Snapshot(model: model)?.sessions.flatMap { $0.nodes.flatMap(\.items) }.contains { $0.id == pane && $0.pane.mark == .waiting } == true
+        }
+        XCTAssertTrue(app.owners.isEmpty)
         XCTAssertEqual(poster.posts.count, postsBefore)
-        XCTAssertEqual(poster.authorizeCalls, max(1, authorizationBefore))
-        Notifier.shared.connected()
-        XCTAssertEqual(poster.authorizeCalls, max(1, authorizationBefore))
-
+        let first = try XCTUnwrap(app.open(host, start: false))
+        first.testAttended = false
+        first.start()
+        try await wait("late attachment") { first.snapshot != nil }
+        XCTAssertEqual(poster.posts.count, postsBefore)
+        let second = try XCTUnwrap(app.open(host, start: false))
+        second.testAttended = false
+        second.start()
+        try await wait("second attachment") { second.snapshot != nil }
         try tty.write(contentsOf: Data("\u{1b}]7501;state=working:app=builder\u{7}".utf8))
-        try await wait("waiting left") { SidebarFeed.sidebarRows(owner.snapshot, scope: owner.sidebarScope, expanded: []).contains { $0.target?.pane == pane && $0.status == .running } }
+        try await wait("directory running") {
+            connection.model?.pane(pane)?.mark == .running
+        }
         try tty.write(contentsOf: Data("\u{1b}]7501;state=blocked:app=builder:msg=QXBwcm92ZQ==\u{7}".utf8))
-        try await wait("waiting posts") { poster.posts.count == postsBefore + 1 }
-        let notice = try XCTUnwrap(poster.posts.last)
-        XCTAssertEqual(notice.title, "Builder", "the pane's own title, verbatim")
-        XCTAssertEqual(notice.subtitle, owner.snapshot?.sessions.first?.name)
-        XCTAssertEqual(notice.body, "Waiting: Approve")
-        XCTAssertEqual(notice.kind, .waiting)
+        try await wait("one post for two windows") { poster.posts.count == postsBefore + 1 }
         XCTAssertEqual(poster.badgeCount, 1)
-        let snapshot = try XCTUnwrap(owner.snapshot)
-        owner.testReceive(snapshot)
-        XCTAssertEqual(poster.posts.count, postsBefore + 1)
-
-        owner.testAttended = true
+        let notice = try XCTUnwrap(poster.posts.last)
+        XCTAssertEqual(notice.title, "Builder")
+        XCTAssertEqual(notice.body, "Waiting: Approve")
+        first.close()
+        second.close()
+        XCTAssertEqual(poster.badgeCount, 1)
+        app.routes.ready(isDefaultLaunch: false) { host, cause in
+            let owner = app.open(host, start: false, cause: cause)!
+            owner.testAttended = true
+            owner.start()
+        }
         app.route(notice.target)
-        try await wait("client shows notification window and withdraws") {
-            owner.snapshot?.client.window == notice.target.position.window && poster.withdrawals.contains(notice.key)
+        try await wait("notice opens a host window and withdraws") {
+            app.owners.contains { $0.snapshot?.client.pane == pane }
+                && poster.withdrawals.contains(notice.key)
         }
         XCTAssertEqual(poster.badgeCount, 0)
-        owner.testAttended = false
-        try tty.write(contentsOf: Data("\u{1b}]133;A\u{7}\u{1b}]133;C;cmdline_url=make\u{7}\u{1b}]133;D;2\u{7}".utf8))
-        try await wait("command failure posts") { poster.posts.count == postsBefore + 2 }
-        XCTAssertEqual(poster.posts.last?.body, "Exit 2: make")
-        try tty.write(contentsOf: Data("\u{1b}]133;C;cmdline_url=cancel\u{7}\u{1b}]133;D;130\u{7}".utf8))
-        try await wait("interrupted command observed") {
-            let items = owner.snapshot?.sessions.flatMap { $0.nodes.flatMap(\.items) } ?? []
-            for item in items {
-                if item.id == pane,
-                   case .live(let kind) = item.lifecycle, case .terminal(let shell) = kind.local,
-                   case .idle(let idle) = shell.phase, idle.last?.code == 130 { return true }
-            }
-            return false
+        app.owners.forEach { $0.close() }
+        Notifier.shared.update(host: host)
+        XCTAssertEqual(poster.posts.count, postsBefore + 1)
+        try tty.write(contentsOf: Data("\u{1b}]7501;state=working:app=builder\u{7}".utf8))
+        try await wait("background directory running") {
+            connection.model?.pane(pane)?.mark == .running
         }
-        XCTAssertEqual(poster.posts.count, postsBefore + 2)
         try tty.write(contentsOf: Data("\u{1b}]7501;state=blocked:app=builder\u{7}".utf8))
-        try await wait("closing notice posts") { poster.posts.count == postsBefore + 3 }
-        let withdrawalsBefore = poster.withdrawals.count
-        owner.close()
-        XCTAssertGreaterThan(poster.withdrawals.count, withdrawalsBefore)
+        try await wait("background host posts") { poster.posts.count == postsBefore + 2 }
+        XCTAssertEqual(poster.badgeCount, 1)
+        connection.close()
         XCTAssertEqual(poster.withdrawals.last, poster.posts.last?.key)
         XCTAssertEqual(poster.badgeCount, 0)
-        let cleared = poster.withdrawAllCalls
-        Notifier.shared.withdrawAll()
-        XCTAssertEqual(poster.withdrawAllCalls, cleared + 1)
+    }
+
+    func testIncompleteDirectoryDoesNotSetBaseline() async throws {
+        let dir = try koServerDir()
+        let socket = try await KoServer.launch(dir: dir)
+        try await koPut(dir, #"[{"name":"main","windows":[{"name":"w","tree":\#(koPane())}]}]"#)
+        let board = NSPasteboard(name: .init("baseline-" + UUID().uuidString))
+        let app = AppDelegate(runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)))
+        app.testConfigureConnection = { $0.testEndpoint = .unix(socket) }
+        let owner = try XCTUnwrap(app.open(.local, start: false))
+        owner.connection.start()
+        let injected = Connection(host: .remote("incomplete-directory"))
+        Notifier.shared.register(injected)
+        defer {
+            injected.close()
+            app.owners.forEach { $0.close() }
+            app.connections.forEach { $0.close() }
+            board.releaseGlobally()
+        }
+        try await wait("complete source directory") {
+            guard let model = owner.connection.model else { return false }
+            return !model.panes.isEmpty && model.panes.allSatisfy { $0.status != nil }
+        }
+        var complete = try XCTUnwrap(owner.connection.model)
+        complete.panes[0].mark = .waiting
+        var incomplete = complete
+        incomplete.panes[0].status = nil
+        incomplete.panes[0].mark = .running
+        let poster = try XCTUnwrap(Notifier.shared.poster as? RecordedNotifications)
+        let before = poster.posts.count
+        injected.testDirectoryModel = incomplete
+        injected.testDirectoryModel = complete
+        XCTAssertEqual(poster.posts.count, before)
+        var running = complete
+        running.panes[0].mark = .running
+        injected.testDirectoryModel = running
+        injected.testDirectoryModel = complete
+        XCTAssertEqual(poster.posts.count, before + 1)
+        XCTAssertEqual(poster.posts.last?.key.connection, injected.id.uuidString)
+    }
+
+    func testAttendanceDuringIncompleteDirectory() async throws {
+        let dir = try koServerDir()
+        let socket = try await KoServer.launch(dir: dir)
+        try await koPut(dir, #"[{"name":"main","windows":[{"name":"a","tree":\#(koPane())},{"name":"b","tree":\#(koPane())}]}]"#)
+        let board = NSPasteboard(name: .init("attendance-" + UUID().uuidString))
+        let app = AppDelegate(runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)))
+        app.testConfigureConnection = { $0.testEndpoint = .unix(socket) }
+        let owner = try XCTUnwrap(app.open(.local, start: false))
+        owner.testAttended = false
+        owner.start()
+        let injected = Connection(host: .local)
+        Notifier.shared.register(injected)
+        defer {
+            injected.close()
+            app.owners.forEach { $0.close() }
+            app.connections.forEach { $0.close() }
+            board.releaseGlobally()
+        }
+        try await wait("window and complete source directory") {
+            guard owner.snapshot != nil, let model = owner.connection.model else { return false }
+            return model.panes.count == 2 && model.panes.allSatisfy { $0.status != nil }
+        }
+        var complete = try XCTUnwrap(owner.connection.model)
+        let pane = try XCTUnwrap(owner.snapshot?.client.pane)
+        let index = try XCTUnwrap(complete.panes.firstIndex { $0.id == pane })
+        let other = try XCTUnwrap(complete.panes.firstIndex { $0.id != pane })
+        complete.panes[index].mark = .running
+        injected.testDirectoryModel = complete
+        complete.panes[index].mark = .waiting
+        let poster = try XCTUnwrap(Notifier.shared.poster as? RecordedNotifications)
+        let before = poster.posts.count
+        injected.testDirectoryModel = complete
+        let notice = try XCTUnwrap(poster.posts.last)
+        XCTAssertEqual(poster.posts.count, before + 1)
+        XCTAssertEqual(poster.badgeCount, 1)
+        var incomplete = complete
+        incomplete.panes[other].status = nil
+        injected.testDirectoryModel = incomplete
+        owner.testAttended = true
+        XCTAssertTrue(owner.attendedPanes.contains(pane))
+        XCTAssertTrue(poster.withdrawals.contains(notice.key))
+        XCTAssertEqual(poster.badgeCount, 0)
+        owner.close()
+        injected.testDirectoryModel = complete
+        XCTAssertEqual(poster.posts.count, before + 1)
         XCTAssertEqual(poster.badgeCount, 0)
     }
 
@@ -96,6 +183,7 @@ import XCTest
         let apps = [app] + coldApps
         addTeardownBlock { @MainActor in
             apps.flatMap(\.owners).forEach { $0.close() }
+            apps.flatMap(\.connections).forEach { $0.close() }
             board.releaseGlobally()
         }
         let first = try XCTUnwrap(app.open(.local, start: false))
@@ -157,7 +245,7 @@ import XCTest
             let owner = try XCTUnwrap(cold.owners.first)
             cold.route(pending, now: mode == "expired" ? Date().addingTimeInterval(-31) : Date())
             XCTAssertEqual(cold.owners.count, 1)
-            try await wait("pending baseline \(mode)") { owner.snapshot != nil && !owner.feedFresh }
+            try await wait("pending baseline \(mode)") { owner.snapshot != nil }
             let landed = try XCTUnwrap(owner.snapshot?.client)
             if mode == "matching" {
                 try await wait("pending jump lands") { owner.snapshot?.client.pane == childTarget.position.pane }

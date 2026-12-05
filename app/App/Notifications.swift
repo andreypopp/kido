@@ -43,14 +43,14 @@ import UserNotifications
         content.sound = .default
         guard let target = try? JSONEncoder().encode(notice.target) else { return }
         content.userInfo = ["target": target]
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "\(notice.key.owner)|\(notice.key.pane)", content: content, trigger: nil)) { error in
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "\(notice.key.connection)|\(notice.key.pane)", content: content, trigger: nil)) { error in
             if let error { Task { @MainActor in self.failed(error.localizedDescription) } }
         }
     }
 
     func withdraw(_ keys: [NoticeKey]) {
         guard !keys.isEmpty else { return }
-        let identifiers = keys.map { "\($0.owner)|\($0.pane)" }
+        let identifiers = keys.map { "\($0.connection)|\($0.pane)" }
         UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: identifiers)
         UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: identifiers)
     }
@@ -117,6 +117,7 @@ import UserNotifications
     let poster: NotificationPoster
     private var state = NotifierState()
     private let owners = NSHashTable<WindowOwner>.weakObjects()
+    private let connections = NSHashTable<Connection>.weakObjects()
     private var authorized = false
     private var pendingFailure: String?
 
@@ -148,22 +149,25 @@ import UserNotifications
 
     func register(_ owner: WindowOwner) { owners.add(owner) }
 
-    func update(host: Host, snapshotOwner: WindowOwner? = nil) {
+    func register(_ connection: Connection) { connections.add(connection) }
+
+    func update(host: Host) {
         let windows = owners.allObjects.filter { $0.alive && $0.host == host }
         let shown = Set(windows.flatMap(\.attendedPanes))
-        for owner in windows {
-            guard let snapshot = owner.snapshot, !owner.feedFresh || owner === snapshotOwner else { continue }
-            let effects = state.step(owner: owner.notificationID, host: host.clipboardKey, identity: owner.identity,
-                snapshot: snapshot, fresh: owner.feedFresh, shown: shown, appActive: NSApp.isActive)
+        for connection in connections.allObjects where connection.host == host {
+            poster.withdraw(state.acknowledge(connection: connection.id.uuidString, shown: shown).withdraw)
+            guard let model = connection.model,
+                  !model.panes.contains(where: { $0.dead == nil && $0.status == nil }) else { continue }
+            let effects = state.step(connection: connection.id.uuidString, host: host.clipboardKey, identity: connection.identity,
+                input: Snapshot(model: model).map { .snapshot($0) } ?? .empty(ServerInstance(model.instance)), shown: shown, appActive: NSApp.isActive)
             poster.withdraw(effects.withdraw)
             effects.post.forEach { poster.post($0) }
-            owner.feedFresh = false
         }
         poster.setBadgeCount(state.postedCount)
     }
 
     func attendanceChanged() {
-        for host in Set(owners.allObjects.filter(\.alive).map(\.host)) { update(host: host) }
+        for host in Set(connections.allObjects.map(\.host)) { update(host: host) }
     }
 
     struct Seen: Equatable {
@@ -182,9 +186,14 @@ import UserNotifications
     }
 
     func forget(_ owner: WindowOwner) {
-        poster.withdraw(state.forget(owner: owner.notificationID).withdraw)
         owners.remove(owner)
         update(host: owner.host)
+    }
+
+    func forget(_ connection: Connection) {
+        connections.remove(connection)
+        poster.withdraw(state.forget(connection: connection.id.uuidString).withdraw)
+        poster.setBadgeCount(state.postedCount)
     }
 
     func withdrawAll() { poster.withdrawAll(); poster.setBadgeCount(0) }

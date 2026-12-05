@@ -134,8 +134,6 @@ private class AlertEscape: NSView {
     private var changingFullScreen = false
     private var floatAnchorFrame: CGRect?
     let ownerID = String(UUID().uuidString.prefix(8))
-    let notificationID = UUID().uuidString
-    var feedFresh = true
     enum DialCause {
         case launch, newWindow, newSession, reopen, remoteRequest, reconnect, serverRestart
         var label: String {
@@ -1131,10 +1129,8 @@ private class AlertEscape: NSView {
             view.client = client
             makeEditor { try client.edit($0) }
             observed = nil
-            Notifier.shared.connected()
             if session == nil { session = view }
             resetInitialSelection()
-            feedFresh = true
             let timeout = DispatchWorkItem { [weak self] in
                 guard let self, accepts(generation) else { return }
                 failed("The ko server did not welcome the app within \(Int(Self.welcomeTimeout)) seconds")
@@ -1255,7 +1251,6 @@ private class AlertEscape: NSView {
             if fresh {
                 if !firstWelcome { histories[host] = nil }
                 sidebar.list.resetCaptions()
-                feedFresh = true
                 resetInitialSelection()
                 // The new server's revisions start again, so an edit held for the old one never settles.
                 if let editor { makeEditor(editor.perform) }
@@ -1448,6 +1443,8 @@ private class AlertEscape: NSView {
         let instance = ServerInstance(ko.instance)
         if histories[host]?.instance != instance { histories[host] = History(instance: instance, navigation: NavigationHistory()) }
         let previous = self.snapshot
+        let previouslyAttended = Set(attendedPanes)
+        defer { if previouslyAttended != Set(attendedPanes) { Notifier.shared.update(host: host) } }
         let projection = PaneProjection(snapshot)
         let model = SessionModel(ko).navigation(snapshot).model
         let previousMoved = previous.map { projection.placements[$0.client.pane] != $0.client } ?? false
@@ -1520,11 +1517,6 @@ private class AlertEscape: NSView {
     private func adopt(_ snapshot: Snapshot) {
         markAttach("first-layout")
         reorder.state.observe(snapshot)
-        // The core reads a pane's status after its listing: a live pane without one is not known yet,
-        // and the notification baseline waits for it.
-        if koModel?.panes.contains(where: { $0.dead == nil && $0.status == nil }) != true {
-            Notifier.shared.update(host: host, snapshotOwner: self)
-        }
         let projected = reorder.state.project(snapshot)
         updateRuntimeSection()
         if let session { present(session, projected: projected) } else { updateTabs(projected) }
@@ -2199,6 +2191,8 @@ private class AlertEscape: NSView {
             receiving = false
             receive(client)
         }
+        let previouslyAttended = Set(attendedPanes)
+        defer { if previouslyAttended != Set(attendedPanes) { Notifier.shared.update(host: host) } }
         received.snapshot = snapshot
         received.projection = PaneProjection(snapshot)
         received.model = SessionModel(fixture: snapshot)
