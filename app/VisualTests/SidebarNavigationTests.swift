@@ -22,8 +22,8 @@ import XCTest
         let editor = #"{"split":"h","children":[\#(agent),\#(titled("Review changes"))]}"#
         _ = try await KoServer.launch(dir: directory.path)
         try await koPut(directory.path, #"[{"name":"visual","windows":[{"name":"Shell","tree":\#(titled("Shell prompt"))},{"name":"Editor","tree":\#(editor)},{"name":"Logs","tree":\#(titled("koa"))}]}]"#)
-        let owner = WindowOwner(host: .local, runtime: runtime, start: false)
-        owner.testServerDir = directory.path
+        let owner = privateOwner(host: .local, runtime: runtime, start: false)
+        owner.connection.testServerDir = directory.path
         addTeardownBlock { @MainActor in owner.close() }
         owner.start()
         try await wait("three tabs") { owner.sidebar.tabs.entries.count == 3 }
@@ -631,8 +631,8 @@ import XCTest
         let previous = NSApp.mainMenu
         let other = try XCTUnwrap(app.open(.local, start: false))
         defer { app.closePalette(); owner.close(); other.close(); NSApp.mainMenu = previous }
-        owner.testServerDir = directory.path
-        other.testServerDir = directory.path
+        owner.connection.testServerDir = directory.path
+        other.connection.testServerDir = directory.path
         owner.start(); other.start()
         try await wait("both owners ready") {
             owner.currentSession?.name == "original" && owner.testClient != nil
@@ -687,7 +687,7 @@ import XCTest
         let app = AppDelegate(runtime: runtime)
         let owner = try XCTUnwrap(app.open(.local, start: false))
         defer { app.closePalette(); owner.close() }
-        owner.testServerDir = directory.path
+        owner.connection.testServerDir = directory.path
         owner.start()
         try await wait("the owner shows the window") { owner.testClient != nil && owner.testSession?.windows.isEmpty == false }
         let client = try XCTUnwrap(owner.testClient)

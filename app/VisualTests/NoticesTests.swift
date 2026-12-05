@@ -21,8 +21,8 @@ import XCTest
         _ = try await KoServer.launch(dir: dir)
         let pane = koPane("printf 'buildbox ~/src/kido\\r\\n$ make verify\\r\\ncargo build --locked ........... ok\\r\\ncargo test -p ko_server ........ running\\r\\n'; " + rawScript)
         try await koPut(dir, #"[{"name":"main","windows":[{"name":"make verify","tree":{"split":"h","children":[\#(pane),{"split":"v","children":[\#(pane),\#(pane)]}]}}]}]"#)
-        let owner = WindowOwner(host: .local, runtime: runtime, start: false)
-        owner.testServerDir = dir
+        let owner = privateOwner(host: .local, runtime: runtime, start: false)
+        owner.connection.testServerDir = dir
         owner.notices.testTime = 0
         owner.window.setContentSize(NSSize(width: 1100, height: 740))
         owner.sidebar.isCollapsed = false
@@ -71,7 +71,7 @@ import XCTest
                 }
                 let floats = state == "float" ? #", "floats":[{"pane":"\#(leaves[2])","x":50,"y":30,"cols":40,"rows":12}]"# : ""
                 if ["columns", "float", "banner"].contains(state) {
-                    let dir = try XCTUnwrap(owner.testServerDir)
+                    let dir = try XCTUnwrap(owner.connection.testServerDir)
                     let current = try JSONDecoder().decode(KoSchema.Snapshot.self, from: Data(try await ko(["api", "/layout"], dir: dir).utf8))
                     let session = try XCTUnwrap(current.layout.sessions.first)
                     let window = try XCTUnwrap(session.windows.first)

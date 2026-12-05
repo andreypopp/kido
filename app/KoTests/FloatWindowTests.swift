@@ -15,8 +15,8 @@ import XCTest
         let dir = try server()
         try put(#"{"revision":0,"layout":{"sessions":[{"name":"s","windows":\#(windows)}]}}"#, dir: dir)
         let board = NSPasteboard(name: .init("ko-float-" + UUID().uuidString))
-        let owner = WindowOwner(host: .local, runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)), start: false)
-        owner.testServerDir = dir
+        let owner = privateOwner(host: .local, runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)), start: false)
+        owner.connection.testServerDir = dir
         addTeardownBlock { @MainActor in
             owner.close()
             board.releaseGlobally()
@@ -1014,8 +1014,8 @@ import XCTest
         let pane = String(sleep.dropFirst(8).dropLast())
         let (owner, client) = try await shownAsync(#"[{"name":"source","tree":\#(sleep),"floats":[{"pane":\#(pane),"x":2,"y":2,"cols":20,"rows":6}]},{"name":"other","tree":{"split":"h","children":[\#(sleep),\#(sleep)]}}]"#)
         let board = NSPasteboard(name: .init("cross-window-" + UUID().uuidString))
-        let receiver = WindowOwner(host: .local, runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)), start: false)
-        receiver.testServerDir = owner.testServerDir
+        let receiver = privateOwner(host: .local, runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)), start: false)
+        receiver.connection.testServerDir = owner.connection.testServerDir
         addTeardownBlock { @MainActor in receiver.close(); board.releaseGlobally() }
         receiver.start()
         await waitAsync("the second window connects") { receiver.testBanner.isHidden && receiver.testSession != nil }

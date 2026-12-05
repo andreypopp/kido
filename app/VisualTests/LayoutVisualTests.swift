@@ -22,8 +22,8 @@ import XCTest
         // The font of the recorded snapshots, so that only the layout differs.
         let config = dir + "/ghostty.yaml"
         try "app: {font: {size: 13}}\n".write(toFile: config, atomically: true, encoding: .utf8)
-        let owner = WindowOwner(host: .local, runtime: try XCTUnwrap(GhosttyRuntime(configFile: config, pasteboard: board)), start: false)
-        owner.testServerDir = dir
+        let owner = privateOwner(host: .local, runtime: try XCTUnwrap(GhosttyRuntime(configFile: config, pasteboard: board)), start: false)
+        owner.connection.testServerDir = dir
         self.owner = owner
         addTeardownBlock { @MainActor [dir] in
             owner.close()
@@ -485,8 +485,8 @@ import XCTest
         let pane = String(tiled("nvim Draft for @ko").dropFirst(8).dropLast())
         try await put(#"[{"name":"source","tree":{"split":"h","children":[\#(tiled("make checks")),\#(tiled("koa @ko"))]},"floats":[{"pane":\#(pane),"x":20,"y":8,"cols":30,"rows":8}]},{"name":"receiver","tree":{"split":"h","children":[\#(tiled("git log --oneline")),\#(tiled("@review reading the diff"))]}}]"#)
         try await placed("the source float") { $0.floats.count == 1 }
-        let receiver = WindowOwner(host: .local, runtime: owner.runtime, start: false)
-        receiver.testServerDir = dir
+        let receiver = privateOwner(host: .local, runtime: owner.runtime, start: false)
+        receiver.connection.testServerDir = dir
         addTeardownBlock { @MainActor in receiver.close() }
         receiver.start()
         try await wait("the receiver connects", within: 5) { receiver.testSession != nil && receiver.testBanner.isHidden }

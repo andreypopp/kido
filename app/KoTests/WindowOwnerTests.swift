@@ -11,8 +11,8 @@ import KoModel
 @MainActor final class WindowOwnerTests: KoTestCase {
     private func owner(_ dir: String, start: Bool = true) throws -> WindowOwner {
         let board = NSPasteboard(name: .init("ko-owner-" + UUID().uuidString))
-        let owner = WindowOwner(host: .local, runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)), start: false)
-        owner.testServerDir = dir
+        let owner = privateOwner(host: .local, runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)), start: false)
+        owner.connection.testServerDir = dir
         addTeardownBlock { @MainActor in
             owner.close()
             board.releaseGlobally()
@@ -152,13 +152,13 @@ import KoModel
         defer { board.releaseGlobally() }
         let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: board))
         for code in [KO_ERR_IDENTITY, KO_ERR_TLS, KO_ERR_NO_SERVER] {
-            let owner = WindowOwner(host: .tls(host), runtime: runtime, start: false, identities: store, probeTLS: { _, within in
+            let owner = privateOwner(host: .tls(host), identities: store, probeTLS: { _, within in
                 XCTAssertEqual(within, 20)
                 return .unreachable(code: code, detail: "test failure")
-            })
+            }, runtime: runtime, start: false)
             defer { owner.close() }
             owner.start()
-            await owner.testConnection?.value
+            await owner.connection.testTask?.value
             if code == KO_ERR_NO_SERVER {
                 XCTAssertNil(owner.preparedAlert)
                 XCTAssertEqual(owner.testBanner.testText.title, "Kido could not reach Test Server")
@@ -177,7 +177,7 @@ import KoModel
                 }
             }
         }
-        let owner = WindowOwner(host: .tls(host), runtime: runtime, start: false, identities: store)
+        let owner = privateOwner(host: .tls(host), identities: store, runtime: runtime, start: false)
         defer { owner.close() }
         owner.testReceive(.failed(code: KO_ERR_TLS, message: "expired"), client: try KoClient(endpoint: .unix(local + "/socket")) { _ in })
         XCTAssertEqual(owner.preparedAlert?.alert.messageText, "ko.example.com's certificate is not valid: expired")
@@ -192,17 +192,17 @@ import KoModel
         try store.commit(identity, for: host, name: PairingName("First VM"))
         let board = NSPasteboard(name: .init("tls-title-" + UUID().uuidString))
         defer { board.releaseGlobally() }
-        let owner = WindowOwner(host: .tls(host), runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)), start: false, identities: store,
-                                probeTLS: { _, _ in .unreachable(code: KO_ERR_NO_SERVER, detail: "offline") })
+        let owner = privateOwner(host: .tls(host), identities: store,
+                                probeTLS: { _, _ in .unreachable(code: KO_ERR_NO_SERVER, detail: "offline") }, runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)), start: false)
         defer { owner.close() }
         owner.start()
-        await owner.testConnection?.value
+        await owner.connection.testTask?.value
         XCTAssertEqual(owner.window.title, "First VM")
         try store.commit(identity, for: host, name: PairingName("Second VM"))
         XCTAssertEqual(owner.sidebar.tabs.hostLabel()?.text, "First VM")
         XCTAssertEqual(owner.sidebar.tabs.hostLabel()?.alias, host.value)
         owner.start()
-        await owner.testConnection?.value
+        await owner.connection.testTask?.value
         XCTAssertEqual(owner.window.title, "Second VM")
         XCTAssertEqual(owner.sidebar.tabs.hostLabel()?.text, "Second VM")
     }
@@ -216,16 +216,16 @@ import KoModel
         defer { board.releaseGlobally() }
         let started = expectation(description: "Probe started")
         let stream = AsyncStream<KoClient.Probe>.makeStream()
-        let owner = WindowOwner(host: .tls(host), runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)), start: false, identities: store, probeTLS: { _, _ in
+        let owner = privateOwner(host: .tls(host), identities: store, probeTLS: { _, _ in
             await Task.detached {
                 started.fulfill()
                 for await result in stream.stream { return result }
                 return KoClient.Probe.unreachable(code: KO_ERR_CLOSED, detail: "closed")
             }.value
-        })
+        }, runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)), start: false)
         defer { owner.close() }
         owner.start()
-        let connection = owner.testConnection
+        let connection = owner.connection.testTask
         await fulfillment(of: [started], timeout: 5)
         owner.close()
         stream.continuation.yield(.unreachable(code: KO_ERR_TLS, detail: "late"))
@@ -246,8 +246,8 @@ import KoModel
         let dir = try stateDir()
         let frames = WindowFrames(preferences: preferences, serverDir: dir)
         for failedFullscreen in [false, true] {
-            let owner = WindowOwner(host: .local, runtime: runtime, start: false, preferences: preferences)
-            owner.testServerDir = dir
+            let owner = privateOwner(host: .local, runtime: runtime, start: false, preferences: preferences)
+            owner.connection.testServerDir = dir
             let moved = CGRect(x: 100, y: 150, width: 950, height: 650)
             owner.window.setFrame(moved, display: false)
             let notification = Notification(name: NSWindow.didMoveNotification, object: owner.window)
@@ -268,8 +268,8 @@ import KoModel
         defer { board.releaseGlobally() }
         let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: board))
         var opened: [URL] = []
-        let owner = WindowOwner(host: .local, runtime: runtime, start: false, openBrowser: { opened.append($0) })
-        owner.testServerDir = try stateDir()
+        let owner = privateOwner(host: .local, runtime: runtime, start: false, openBrowser: { opened.append($0) })
+        owner.connection.testServerDir = try stateDir()
         defer { owner.close() }
         owner.start()
         wait("the pane") { owner.testSession?.windows.values.first?.displayedPanes.first != nil }
@@ -296,7 +296,7 @@ import KoModel
         wait("the link actions") { delivered }
         XCTAssertEqual(opened, urls.prefix(5).compactMap(URL.init(string:)))
         opened = []
-        let remote = WindowOwner(host: .remote("example"), runtime: runtime, start: false, openBrowser: { opened.append($0) })
+        let remote = privateOwner(host: .remote("example"), runtime: runtime, start: false, openBrowser: { opened.append($0) })
         defer { remote.close() }
         urls.forEach { remote.openLink($0) }
         XCTAssertEqual(opened, urls.prefix(2).compactMap(URL.init(string:)))
@@ -314,6 +314,70 @@ import KoModel
         wait("the server's changed layout") { self.names(owner) == ["main"] }
         XCTAssertTrue(owner.window.title.hasPrefix("main — "))
         XCTAssertEqual(owner.sidebar.tabs.entries.map(\.id), owner.navigation.windows.map(\.id))
+    }
+
+    func testConnectionCoalescesNoServerUntilAllAttachmentsWelcomeAndRejectsStaleReports() async throws {
+        let root = try stateDir()
+        let file = root + "/file"
+        FileManager.default.createFile(atPath: file, contents: Data())
+        let connection = Connection(host: .local)
+        connection.testServerDir = file + "/server"
+        defer { connection.close() }
+        connection.attach("one", generation: 1)
+        connection.attach("two", generation: 2)
+        let token = connection.generation
+        connection.report("one", generation: 1, connectionGeneration: token, code: KO_ERR_NO_SERVER)
+        connection.report("two", generation: 2, connectionGeneration: token, code: KO_ERR_NO_SERVER)
+        await connection.testTask?.value
+        if case .down = connection.state {} else { XCTFail("the start must fail") }
+        connection.report("one", generation: 1, connectionGeneration: token, code: KO_ERR_NO_SERVER)
+        if case .down = connection.state {} else { XCTFail("the failed attempt must not repeat") }
+        connection.report("one", generation: 1, connectionGeneration: token, code: nil)
+        connection.report("two", generation: 2, connectionGeneration: token, code: KO_ERR_NO_SERVER)
+        if case .down = connection.state {} else { XCTFail("one welcome must not reset the attempt") }
+        connection.report("two", generation: 2, connectionGeneration: token, code: nil)
+        connection.report("one", generation: 1, connectionGeneration: token, code: KO_ERR_NO_SERVER)
+        if case .connecting(.start) = connection.state {} else { XCTFail("all welcomes must permit another attempt") }
+        await connection.testTask?.value
+        connection.detach("one")
+        connection.report("two", generation: 2, connectionGeneration: token, code: KO_ERR_NO_SERVER)
+        if case .connecting(.start) = connection.state {} else { XCTFail("detaching the failed attachment must permit the survivor's next attempt") }
+        await connection.testTask?.value
+        connection.start()
+        let task = connection.testTask
+        connection.attach("one", generation: 3)
+        connection.report("one", generation: 1, connectionGeneration: connection.generation, code: KO_ERR_NO_SERVER)
+        connection.report("one", generation: 3, connectionGeneration: token, code: KO_ERR_NO_SERVER)
+        if case .connecting(.connect) = connection.state {} else { XCTFail("stale reports must not start a server") }
+        connection.close()
+        await task?.value
+    }
+
+    func testRestartRedialsBothWindowsOnOneConnection() throws {
+        let dir = try server()
+        try put(#"{"revision":0,"layout":{"sessions":[{"name":"before","windows":[{"name":"w","tree":{"pane":{"new":{"command":{"type":"argv","argv":["/bin/sleep","60"]}}}}}]}]}}"#, dir: dir)
+        let board = NSPasteboard(name: .init("shared-restart-" + UUID().uuidString))
+        let app = AppDelegate(runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)))
+        defer {
+            app.owners.forEach { $0.close() }
+            board.releaseGlobally()
+        }
+        let first = try XCTUnwrap(app.open(.local, start: false))
+        first.connection.testServerDir = dir
+        first.start()
+        let second = try XCTUnwrap(app.open(.local))
+        wait("both windows receive the first server") { self.names(first) == ["before"] && self.names(second) == ["before"] }
+        let clients = (try XCTUnwrap(first.testClient), try XCTUnwrap(second.testClient))
+        let instance = first.snapshot?.serverInstance
+        first.restartServer()
+        wait("both windows receive the new server") {
+            first.testBanner.isHidden && second.testBanner.isHidden
+                && first.snapshot?.serverInstance != instance && second.snapshot?.serverInstance == first.snapshot?.serverInstance
+        }
+        XCTAssertFalse(first.testClient === clients.0)
+        XCTAssertFalse(second.testClient === clients.1)
+        XCTAssertTrue(first.connection === second.connection)
+        XCTAssertEqual(self.names(first), self.names(second))
     }
 
     func testClosingAnOwnerBeforeItsLaunchTaskRunsDoesNotStartAServer() async throws {
@@ -369,12 +433,12 @@ import KoModel
         wait("the first session") { self.names(owner) == ["session"] && owner.testBanner.isHidden }
         let file = dir + "/file"
         FileManager.default.createFile(atPath: file, contents: Data())
-        owner.testServerDir = file + "/server"
+        owner.connection.testServerDir = file + "/server"
         try run(["kill-server"], dir: dir)
         wait("the failed restart") { owner.testBanner.testText.title == "Could not start the ko server" }
         XCTAssertEqual(owner.testBanner.testText.button, "Start")
         XCTAssertFalse(owner.testBanner.testText.detail.isEmpty)
-        owner.testServerDir = dir
+        owner.connection.testServerDir = dir
         owner.start()
         wait("the manual restart") { self.names(owner) == ["session"] && owner.testBanner.isHidden }
     }
@@ -625,7 +689,7 @@ import KoModel
         XCTAssertTrue(local.testBanner.testText.detail.contains(WindowOwner.restartWarning))
         XCTAssertEqual(local.testBanner.testText.button, "Restart Server")
         XCTAssertFalse(local.canNavigate)
-        let remote = WindowOwner(host: .remote("example"), runtime: local.runtime, start: false)
+        let remote = privateOwner(host: .remote("example"), runtime: local.runtime, start: false)
         defer { remote.close() }
         remote.refused("missing field `required_extra`")
         XCTAssertEqual(remote.testBanner.testText.detail, "missing field `required_extra`")

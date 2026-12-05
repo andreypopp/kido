@@ -26,8 +26,8 @@ import XCTest
         }
         let board = NSPasteboard(name: .init("children-" + UUID().uuidString))
         let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: board))
-        let owner = WindowOwner(host: .local, runtime: runtime, start: false)
-        owner.testServerDir = dir
+        let owner = privateOwner(host: .local, runtime: runtime, start: false)
+        owner.connection.testServerDir = dir
         SidebarView.visualNow = 0
         runtime.onConfigChange = { [weak owner] in owner?.updateAppearance() }
         runtime.onConfigReload = { [weak owner] font in owner?.testSession?.reloadConfig(font: font) }
@@ -340,7 +340,7 @@ import XCTest
             let log = fixture.dir + "/log"
             let output = (try? String(contentsOfFile: log, encoding: .utf8)) ?? "No server log"
             let appServer = ProcessInfo.processInfo.environment["KIDO_APP_SERVER"] ?? "unset"
-            XCTFail("Restart did not restore the root: dir=\(fixture.dir) socket=\(fixture.dir)/socket appServer=\(appServer) banner=\(owner.testBanner.testText) launchPending=\(owner.testConnection != nil) stderr=\(log)\n\(output)")
+            XCTFail("Restart did not restore the root: dir=\(fixture.dir) socket=\(fixture.dir)/socket appServer=\(appServer) banner=\(owner.testBanner.testText) launchPending=\(owner.connection.testTask != nil) stderr=\(log)\n\(output)")
             return
         }
         XCTAssertFalse(owner.testSession?.pane(root) === old)

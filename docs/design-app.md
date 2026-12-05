@@ -56,7 +56,21 @@ the same team signing as the release script.
 
 ## One ko client
 
-Each `WindowOwner` has one `KoClient`. `WindowOwner.dial` calls
+The app has one `Connection` (`app/App/Connection.swift`) for each
+host that a window uses; `AppDelegate` keeps them in a registry by
+host. A connection owns the transport (the local launch, the `SSH`
+with its recovery loop, or the TLS identity and probe), the endpoint
+that a client dials, the resolved identity, the state of the server as
+the transport sees it, and the clipboard and upload permissions "for
+this connection", which clear when it starts again. It has no window,
+no view and no sheet: a change of its state goes to the windows that
+use it. It starts with its first window and ends with its last, and
+quit waits until every connection that ends, also one that a window
+close ended just before, has closed its drain and its `SSH`.
+
+Each `WindowOwner` has one `KoClient`, its attachment, because the
+server keeps one selection for each client (docs/protocol.md, section
+3). `WindowOwner.dial` calls
 `ko_client_connect` with a hello (`KoHello`: the owner id as the client
 name, `sizes_windows`), and the core posts its events on the main queue:
 welcome, layout, model, selected, failed, mismatch, clipboard write and
@@ -65,9 +79,9 @@ The model is a snapshot: a layout, model or selected event marks it
 stale, and once per main-queue turn the owner reads it again with
 `ko_client_model`, decodes it into `KoModel` and derives the session view,
 the sidebar `Snapshot` and the tabs from it. The owner keeps only that
-model; the layout editor still gets every layout revision. The owner's link is
-`down`, `starting`, `mismatch`, `refused`, `changed` (the bundle changed on disk) or
-`connected`. There is no second long-lived connection: an image fetch
+model; the layout editor still gets every layout revision. The window's
+banner comes from the connection's state (`Connection.State`) and its
+own attachment (`WindowOwner.Attachment`). There is no second long-lived connection: an image fetch
 (`ko_client_image`) is one request on its own short connection. The
 Webview calls (`ko_client_webview_fetch`, `ko_client_webview_ws_open`) are
 also one connection each, but the core's I/O thread owns them and
@@ -188,15 +202,19 @@ The first welcome must arrive within 20 s (`WindowOwner.welcomeTimeout`),
 else the banner reads "Kido could not reach …" with Start. After that the
 core reconnects by itself; a `failed` event shows "Disconnected from HOST …
 Reconnecting…". A local server that ends while the app runs (killed,
-crashed, `ko kill-server`) is started again: a local owner answers the
-core's `KO_ERR_NO_SERVER` with one `KoServer.launch` ("Starting the ko
-server…"), and the core's next attempt attaches with a fresh welcome.
+crashed, `ko kill-server`) is started again: each window reports its
+client's welcome and failure to its connection, and the connection
+answers the core's `KO_ERR_NO_SERVER` with one `KoServer.launch`
+("Starting the ko server…"), and the core's next attempt attaches with a
+fresh welcome. The connection starts once for each outage of all its
+windows: the next report of that code starts again only after every
+window that remains has a welcome, or after the user's Start.
 The core reports that code at most once for each outage
 (`ko_client/include/ko_client.h`, "Reconnect"), so a server that cannot
 start never loops: a failed start shows "Could not start the ko server",
 and a start that brings no welcome shows "Disconnected", both with Start.
 A launch result that arrives after the welcome changes nothing. A remote
-owner answers the same code with one remote start
+connection answers the same code with one remote start
 ([Remote hosts](#remote-hosts)). Start also
 remains after a failed dial and the welcome deadline.
 
@@ -266,9 +284,10 @@ does the same from a terminal, `ko kill-server --server DIR`. The
 directory is always named, because a terminal's `KO_STATE_DIR` or
 `XDG_STATE_HOME` can select another default than the app's. Restart Server is destructive and has
 no key equivalent; Close is the default and Escape action. Restart stops the
-server with `ko_client_stop_server`, then posts a notification with the
-server directory, and every local owner in the mismatch state on that
-directory dials again. A failed restart is a banner, "Could not restart
+server with `ko_client_stop_server`, then the local connection starts
+again and each of its windows dials again. The sheet opens on one
+window of the connection, the key one if it is, and every other window
+of the connection shows the banner with Reconnect. A failed restart is a banner, "Could not restart
 the ko server", with Reconnect. The bundle's `Resources/ko/BUILD-ID` is
 read at launch; a different value at a later connection means that the app
 was replaced on disk and requires a relaunch.
@@ -277,17 +296,16 @@ was replaced on disk and requires a relaunch.
 is usually another ko build of the same protocol and terminal revision,
 so the version check passes. The core reports `KO_EVENT_FAILED` with
 `KO_ERR_REFUSED` and the server's text, and does not retry
-(`ko_client/include/ko_client.h`, "Reconnect"). The owner's link becomes
-`refused` at once, without the welcome deadline: it keeps its last
+(`ko_client/include/ko_client.h`, "Reconnect"). The connection's state
+becomes `refused` at once, without the welcome deadline: it keeps its last
 snapshot read-only and shows the banner "The ko server refused the
 connection" with the server's text. A local owner adds the mismatch
 sheet's warning that a restart ends the server's sessions, panes, commands
 and agents, and its button Restart Server, which does what the sheet's
 Restart does: it
-stops the server with `ko_client_stop_server`, posts the same
-notification, and every local owner in the `mismatch` or `refused` state
-on that directory dials again, which starts a fresh server through
-`KoServer.launch`. A remote owner shows the text with Reconnect, which
+stops the server with `ko_client_stop_server`, and the local connection
+starts again through `KoServer.launch`, so every local window dials a
+fresh server. A remote window shows the text with Reconnect, which
 dials again as after a remote mismatch: the app never stops a remote
 server.
 
@@ -338,14 +356,15 @@ A remote window reaches the ko server on the host through an SSH forward
 of a unix socket. The app owns the SSH layer; the ko client connects to the
 forward's local socket as to a local server, and its engine does the
 reconnect, the resume by offset and the `instance` gate as for a local
-server. Each remote window has its own `SSH`: one ControlMaster, one 0700
+server. The host's `Connection` has one `SSH`: one ControlMaster, one 0700
 directory `/tmp/ka-<12>` with the control socket `c` and the forward's
-local end `socket`. Two windows to one host have two masters and two
-forwards. When no server runs on the host, the app starts one there with
+local end `socket`. Every window to one host dials the one forward,
+each with its own client; the close of a window leaves the master to
+the others, and the close of the last ends it. When no server runs on the host, the app starts one there with
 the same step as `ko HOST` (docs/design-ko.md, "Remote").
 
 The connect sequence (`open` in `app/App/Remote.swift`) runs on one
-task of the owner, with each ssh child off main:
+task of the connection, with each ssh child off main:
 
 1. `ssh -G` for the resolved `user@host`, then the master (`-M -N -T`),
    ready when `-O check` succeeds, within 10 s.
@@ -374,9 +393,10 @@ app name a failure alike.
 "No ko server is running" remains only for a server that ends between
 the start and the probe.
 
-When the core reports `KO_ERR_NO_SERVER` for a remote owner (the server
-on the host ended), the owner runs `SSH.ensure` once over the live master
-(`WindowOwner.startRemoteServer`), and the core's next attempt attaches
+When the core reports `KO_ERR_NO_SERVER` for a remote window (the server
+on the host ended), the connection runs `SSH.ensure` once over the live
+master (`Connection.startServer`, with the local start's rule for each
+outage), and the core's next attempt attaches
 with a fresh welcome. A failed start shows its banner with Reconnect. The
 recovery after a lost master runs `SSH.ensure` before the forward too;
 there a failed start is a recovery failure, with the detail of the start.
@@ -384,7 +404,7 @@ there a failed start is a recovery failure, with the detail of the start.
 **Outage.** A `failed` event from the core shows "Disconnected from HOST"
 with "The connection to HOST is down." for an absent socket and the
 button Reconnect, which runs the whole sequence again. When the master
-ends, the owner runs a recovery loop: a new master at the same
+ends, the connection runs one recovery loop for all its windows: a new master at the same
 `ControlPath` in the same directory, `-O check` within 15 s, the same
 forward again (`StreamLocalBindUnlink=yes` lets ssh bind over the stale
 socket file) and the agent publication again. The remote socket path is
@@ -396,7 +416,10 @@ control socket and reports nothing. The loop's attempts back off from
 at wake (the master ends through `ServerAliveInterval=15` and
 `ServerAliveCountMax=3`). A loss with `KO_ERR_SILENT` (the wake probe
 or the watchdog, design-ko.md, section 5, "Liveness probe") makes the
-owner stop the master that it spawned, unless a recovery runs: a
+connection stop its master when every window's client has failed and
+at least one with that code, so one window cannot cut a master that
+another window's client still uses; a recovery that runs is not
+stopped: a
 silent forward means a hung master, whose TCP connection can sit in
 its retransmission backoff long after the network is back, and the
 loop then starts a fresh master instead of the engine retrying
@@ -441,16 +464,18 @@ the probe) only connect to `<dir>/socket`.
 HTTPS with mutual TLS (`Host.tls`, a validated DNS name, `ServerName` in
 KidoPairing; the deployment is docs/kow.md). Its
 validation is the core's `HostName` rule, so the two sides refuse the same
-names. There is no SSH layer: the owner loads the server's identity off
+names. There is no SSH layer: the connection loads the server's identity off
 main, probes within 20 s through a TLS endpoint, and dials the same
 endpoint; the engine does the reconnect. The host has no administrative
 step: systemd owns the server, so `KO_ERR_NO_SERVER` is an outage with
 the engine's reconnect, never a start, and no agent is published.
 `KO_ERR_IDENTITY` and `KO_ERR_TLS`, from the probe, the dial or a
-`failed` event, are terminal: the owner closes its client, keeps the
-snapshot and opens a sheet (`Link.security`). The identity sheet offers
+`failed` event, are terminal: each window of the connection closes its
+client and keeps the snapshot, and one of them opens a sheet
+(`Connection.State.security`); the others show the banner with
+Reconnect. The identity sheet offers
 Pair Again (Pair mode with HOST; the window keeps a banner with
-Reconnect, which uses the new identity) and Close (the window closes);
+Reconnect, which uses the new identity) and Close (its window closes);
 the server-certificate sheet
 has only Close, because a reconnect fails in the same way. A mismatch
 opens the remote sheet; when the app is the older side, it asks only for
@@ -579,15 +604,19 @@ it with resolved `user@host / `. The original dialing alias is the window
 content's tooltip. Offline titles drop the session/window name.
 
 `AppDelegate` owns shared Ghostty configuration, app lifecycle and menus.
-Each `WindowOwner` owns its immutable Host, generation, link, `KoClient`,
-`LayoutEditor`, model, snapshot and SessionView/surface cache. Main menu
+Each `WindowOwner` owns its immutable Host's `Connection` (shared with
+the other windows of that host), its generation, attachment, `KoClient`,
+`LayoutEditor`, model, snapshot and SessionView/surface cache. The
+connection's generation guards the transport's late callbacks, and the
+window's generation guards its client's; a window's report to its
+connection carries both. Main menu
 actions target the key owner; source-pane actions stay with that pane's
 owner. Configuration changes broadcast to live owners. Late callbacks
 check liveness and generation. Surface disposal cancels find/gestures,
 denies pending paste exactly once and rejects deferred actions and input.
 Closing a native window closes only its client, never a pane, so it never
 asks for confirmation; reopening dials again. Quit closes every owner and
-replies after that. The terminate-later reply is a common-mode main RunLoop
+connection and replies after the connections' cleanup. The terminate-later reply is a common-mode main RunLoop
 block, not a main DispatchQueue block: AppKit's nested termination event
 loop cannot re-enter a main-dispatch callback that called terminate.
 Closing the last window leaves the app available for another intent.

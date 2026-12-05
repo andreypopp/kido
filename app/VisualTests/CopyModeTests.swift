@@ -233,7 +233,7 @@ import XCTest
         try "app: {clipboard: {copy_on_select: true}}\n".write(to: config, atomically: true, encoding: .utf8)
         defer { try? FileManager.default.removeItem(at: config) }
         let runtime = try XCTUnwrap(GhosttyRuntime(configFile: config.path, pasteboard: board))
-        let owner = WindowOwner(host: .local, runtime: runtime, start: false)
+        let owner = privateOwner(host: .local, runtime: runtime, start: false)
         let pane = try XCTUnwrap(PaneView(runtime: runtime, pane: PaneID(number: 0), font: 13) { _ in })
         owner.window.contentView = pane
         owner.window.setFrameOrigin(NSPoint(x: -10000, y: -10000))
@@ -362,7 +362,7 @@ import XCTest
     func testPendingInputRefusalsAndLateWork() async throws {
         let board = NSPasteboard(name: .init("kido-clipboard-test-\(UUID().uuidString)"))
         let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: board))
-        let owner = WindowOwner(host: .remote("copy-host"), runtime: runtime, start: false)
+        let owner = privateOwner(host: .remote("copy-host"), runtime: runtime, start: false)
         _ = try await KoServer.launch(dir: directory.path)
         try await koMain(directory.path, pane: koPane("exec cat"))
         let uploadClient = try KoClient.connect(endpoint: .unix(directory.path + "/socket")) { _ in }
@@ -414,7 +414,7 @@ import XCTest
         pane.mouseUp(with: try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseUp, location: point, modifierFlags: [], timestamp: 0,
             windowNumber: owner.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 0)))
 
-        owner.clipboardPermission = [.rich: .allow, .clipboard: .allow]
+        owner.connection.clipboardPermission = [.rich: .allow, .clipboard: .allow]
         board.clearContents()
         board.setData(pngData(width: 2, height: 2, type: .tiff), forType: .tiff)
         var convert: CheckedContinuation<Void, Never>?

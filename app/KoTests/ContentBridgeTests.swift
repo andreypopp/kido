@@ -28,8 +28,8 @@ import XCTest
 
     // An owner that shows the server in `dir`, started and closed with the test.
     private func owner(dir: String) throws -> WindowOwner {
-        let owner = WindowOwner(host: .local, runtime: try runtime(), start: false)
-        owner.testServerDir = dir
+        let owner = privateOwner(host: .local, runtime: try runtime(), start: false)
+        owner.connection.testServerDir = dir
         addTeardownBlock { @MainActor in owner.close() }
         owner.start()
         return owner

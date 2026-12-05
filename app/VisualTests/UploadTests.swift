@@ -95,7 +95,7 @@ private final class PromisedFile: NSFilePromiseReceiver, @unchecked Sendable {
         try FileManager.default.createDirectory(atPath: root + "/files", withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let board = NSPasteboard(name: .init("kido-upload-test-\(UUID().uuidString)"))
         let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: board))
-        let owner = WindowOwner(host: host, runtime: runtime, start: false)
+        let owner = privateOwner(host: host, runtime: runtime, start: false)
         if connection != .disconnected {
             let client = try KoClient.connect(endpoint: .unix(root + "/socket")) { _ in }
             owner.testReceive(.viewLink(view: nil, code: KO_OK, message: ""), client: client)

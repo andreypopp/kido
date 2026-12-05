@@ -248,7 +248,7 @@ import XCTest
         let file = try fixture()
         let board = NSPasteboard(name: .init(UUID().uuidString))
         let runtime = try XCTUnwrap(GhosttyRuntime(configFile: file, pasteboard: board))
-        let owner = WindowOwner(host: .local, runtime: runtime, start: false)
+        let owner = privateOwner(host: .local, runtime: runtime, start: false)
         defer { owner.close(); board.releaseGlobally() }
         let list = owner.sidebar.list
         let phase = KoSchema.Phase.running(.init(fullscreen: false, origin: .command(.init(command: "make", startedAt: 0))))
@@ -357,7 +357,7 @@ import XCTest
     func testSidebarDisclosureClicksKeysAndSessionState() throws {
         let board = NSPasteboard(name: .init(UUID().uuidString))
         let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: board))
-        let owner = WindowOwner(host: .local, runtime: runtime, start: false)
+        let owner = privateOwner(host: .local, runtime: runtime, start: false)
         defer { owner.close(); board.releaseGlobally() }
         let list = owner.sidebar.list, table = list.table
         let pane = KoSchema.PaneJson(command: [], cwd: "/tmp", id: .init(number: 0), label: "Parent", mark: .none_, recordsSeen: false, started: 0,
@@ -544,8 +544,8 @@ import XCTest
         let file = try fixture("app: {font: {size: bad}}\n")
         let board = NSPasteboard(name: .init(UUID().uuidString))
         let runtime = try XCTUnwrap(GhosttyRuntime(configFile: file, pasteboard: board))
-        let owner = WindowOwner(host: .local, runtime: runtime, start: false)
-        let other = WindowOwner(host: .local, runtime: runtime, start: false)
+        let owner = privateOwner(host: .local, runtime: runtime, start: false)
+        let other = privateOwner(host: .local, runtime: runtime, start: false)
         addTeardownBlock { @MainActor in owner.close(); other.close(); board.releaseGlobally() }
         owner.window.layoutIfNeeded()
         let frame = owner.sidebar.content.frame
@@ -565,7 +565,7 @@ import XCTest
         runtime.dismissConfigError()
         XCTAssertNil(owner.notices.testConfigCard)
         XCTAssertNil(other.notices.testConfigCard)
-        let newer = WindowOwner(host: .local, runtime: runtime, start: false)
+        let newer = privateOwner(host: .local, runtime: runtime, start: false)
         defer { newer.close() }
         XCTAssertNil(newer.notices.testConfigCard)
         try reload("app: {font: {size: bad}}\n")

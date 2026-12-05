@@ -14,8 +14,8 @@ import WebKit
         try loadRuntime()
         _ = try await KoServer.launch(dir: directory.path)
         try await koPut(directory.path, #"[{"name":"visual","windows":\#(windows)}]"#)
-        let owner = WindowOwner(host: .local, runtime: runtime, start: false)
-        owner.testServerDir = directory.path
+        let owner = privateOwner(host: .local, runtime: runtime, start: false)
+        owner.connection.testServerDir = directory.path
         addTeardownBlock { @MainActor in owner.close() }
         owner.start()
         try await wait("tabs") { owner.sidebar.tabs.entries.count == 3 }
@@ -89,8 +89,8 @@ import WebKit
         owner.go(.back)
         try await wait("back skips the closed window") { self.selected(owner) == a.focus }
 
-        let second = WindowOwner(host: .local, runtime: runtime, start: false)
-        second.testServerDir = directory.path
+        let second = privateOwner(host: .local, runtime: runtime, start: false)
+        second.connection.testServerDir = directory.path
         addTeardownBlock { @MainActor in second.close() }
         second.start()
         try await wait("a second window") { second.sidebar.tabs.entries.count == 3 }
@@ -217,7 +217,7 @@ import WebKit
         defer { board.releaseGlobally() }
         for (theme, hex) in [("light", "fffaf0"), ("dark", "172029")] {
             try configYAML(at: config, background: hex).write(to: config, atomically: true, encoding: .utf8)
-            let owner = WindowOwner(host: .local, runtime: try XCTUnwrap(GhosttyRuntime(configFile: config.path, pasteboard: board)), start: false)
+            let owner = privateOwner(host: .local, runtime: try XCTUnwrap(GhosttyRuntime(configFile: config.path, pasteboard: board)), start: false)
             defer { owner.close() }
             owner.testReceive(sidebarFixture())
             let root = try XCTUnwrap(owner.window.contentView?.superview)

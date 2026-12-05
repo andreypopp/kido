@@ -215,8 +215,8 @@ private func runtimeMark(_ name: String, _ state: KoSchema.LinkState = .up, kind
         _ = try await KoServer.launch(dir: dir)
         try await koPut(dir, #"[{"name":"main","windows":[{"name":"w","tree":\#(runtimePane("deb", "runtime"))}]}]"#)
         let board = NSPasteboard(name: .init("runtime-down-" + UUID().uuidString))
-        let owner = WindowOwner(host: .local, runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)), start: false)
-        owner.testServerDir = dir
+        let owner = privateOwner(host: .local, runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)), start: false)
+        owner.connection.testServerDir = dir
         defer { owner.close(); board.releaseGlobally() }
         owner.window.setFrameOrigin(NSPoint(x: -10000, y: -10000))
         owner.window.orderFront(nil)
@@ -244,8 +244,8 @@ private func runtimeMark(_ name: String, _ state: KoSchema.LinkState = .up, kind
         let config = FileManager.default.temporaryDirectory.appendingPathComponent("runtime-actions-\(getpid()).yaml")
         try "app: {font: {size: 13}}\n".write(to: config, atomically: true, encoding: .utf8)
         let board = NSPasteboard(name: .init("runtime-actions-" + UUID().uuidString))
-        let owner = WindowOwner(host: .local, runtime: try XCTUnwrap(GhosttyRuntime(configFile: config.path, pasteboard: board)), start: false)
-        owner.testServerDir = dir
+        let owner = privateOwner(host: .local, runtime: try XCTUnwrap(GhosttyRuntime(configFile: config.path, pasteboard: board)), start: false)
+        owner.connection.testServerDir = dir
         addTeardownBlock { @MainActor in
             owner.close()
             board.releaseGlobally()

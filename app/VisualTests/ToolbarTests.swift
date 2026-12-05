@@ -37,7 +37,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
         for (name, hex) in [("light", "fffaf0"), ("dark", "172029")] {
             try configYAML(at: config, background: hex).write(to: config, atomically: true, encoding: .utf8)
             let runtime = try XCTUnwrap(GhosttyRuntime(configFile: config.path, pasteboard: board))
-            let owner = WindowOwner(host: .local, runtime: runtime, start: false)
+            let owner = privateOwner(host: .local, runtime: runtime, start: false)
             defer { owner.close() }
             let tabs = owner.sidebar.tabs
             tabs.entries = [.init(id: WindowID(number: 0), name: "Running", active: true, status: .running),
@@ -184,7 +184,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
         for hex in ["fffaf0", "172029"] {
             try configYAML(at: config, background: hex).write(to: config, atomically: true, encoding: .utf8)
             let runtime = try XCTUnwrap(GhosttyRuntime(configFile: config.path, pasteboard: board))
-            let owner = WindowOwner(host: .remote("header-\(UUID().uuidString)"), runtime: runtime, start: false)
+            let owner = privateOwner(host: .remote("header-\(UUID().uuidString)"), runtime: runtime, start: false)
             owner.sidebar.tabs.hostLabel = { nil }
             defer { owner.close() }
             owner.sidebar.tabs.entries = SessionModel(session: SessionID(number: 0), windows: [.init(id: WindowID(number: 0), name: "Shell")], window: WindowID(number: 0)).navigation(nil).tabs
@@ -416,7 +416,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
             for value in [nil, "30%", "20%"] as [String?] {
                 try configYAML(at: config, background: hex, sidebarShade: value).write(to: config, atomically: true, encoding: .utf8)
                 let runtime = try XCTUnwrap(GhosttyRuntime(configFile: config.path, pasteboard: board))
-                let owner = WindowOwner(host: .local, runtime: runtime, start: false)
+                let owner = privateOwner(host: .local, runtime: runtime, start: false)
                 defer { owner.close() }
                 let list = owner.sidebar.list
                 list.showFixture(fixture)
@@ -468,7 +468,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
         let board = NSPasteboard(name: .init("live-config-\(UUID().uuidString)"))
         defer { board.releaseGlobally() }
         let runtime = try XCTUnwrap(GhosttyRuntime(configFile: file.path, pasteboard: board))
-        let owner = WindowOwner(host: .local, runtime: runtime, start: false)
+        let owner = privateOwner(host: .local, runtime: runtime, start: false)
         defer { runtime.onConfigChange = {}; owner.close() }
         func reload(_ edit: () throws -> Void) async throws {
             let changed = expectation(description: "config reload")
@@ -555,7 +555,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
         let board = NSPasteboard(name: .init("contrast-\(UUID().uuidString)"))
         defer { board.releaseGlobally() }
         let runtime = try XCTUnwrap(GhosttyRuntime(configFile: config.path, pasteboard: board))
-        let owner = WindowOwner(host: .local, runtime: runtime, start: false)
+        let owner = privateOwner(host: .local, runtime: runtime, start: false)
         defer { runtime.onConfigChange = {}; owner.close() }
         let terminalAppearance = owner.window.effectiveAppearance.name
         if value != nil { XCTAssertNotEqual(owner.sidebar.list.effectiveAppearance.name, appearance) }
@@ -603,7 +603,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
         let board = NSPasteboard(name: .init("live-header-\(UUID().uuidString)"))
         defer { board.releaseGlobally() }
         let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: board))
-        let owner = WindowOwner(host: .local, runtime: runtime, start: false)
+        let owner = privateOwner(host: .local, runtime: runtime, start: false)
         defer { owner.close() }
         owner.sidebar.isCollapsed = false
         owner.window.display()
@@ -669,7 +669,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
         for hex in ["fffaf0", "172029"] {
             try configYAML(at: config, background: hex).write(to: config, atomically: true, encoding: .utf8)
             let runtime = try XCTUnwrap(GhosttyRuntime(configFile: config.path, pasteboard: board))
-            let owner = WindowOwner(host: .local, runtime: runtime, start: false)
+            let owner = privateOwner(host: .local, runtime: runtime, start: false)
             defer { runtime.onConfigChange = {}; owner.close() }
             for shift in [10, 3] {
                 let changed = expectation(description: "header shift-only reload")

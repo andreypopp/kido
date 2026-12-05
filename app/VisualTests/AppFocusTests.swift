@@ -47,9 +47,9 @@ import XCTest
         try loadRuntime()
         _ = try await KoServer.launch(dir: directory.path)
         try await koPut(directory.path, #"[{"name":"visual","windows":[{"name":"a","tree":\#(koPane())}]}]"#)
-        let owner = WindowOwner(host: .local, runtime: runtime, start: false)
+        let owner = privateOwner(host: .local, runtime: runtime, start: false)
         defer { owner.close() }
-        owner.testServerDir = directory.path
+        owner.connection.testServerDir = directory.path
         owner.start()
         try await wait("owner ready") { owner.testSession?.activePane != nil && owner.testBanner.isHidden }
         let pane = try XCTUnwrap(owner.testSession?.activePane)
@@ -82,9 +82,9 @@ import XCTest
         try loadRuntime()
         _ = try await KoServer.launch(dir: directory.path)
         try await koPut(directory.path, #"[{"name":"visual","windows":[{"name":"a","tree":\#(koPane())}]}]"#)
-        let owner = WindowOwner(host: .local, runtime: runtime, start: false)
+        let owner = privateOwner(host: .local, runtime: runtime, start: false)
         defer { owner.close() }
-        owner.testServerDir = directory.path
+        owner.connection.testServerDir = directory.path
         owner.start()
         try await wait("owner ready") { owner.snapshot != nil && owner.testSession?.activePane != nil && owner.testBanner.isHidden }
         let pane = try XCTUnwrap(owner.testSession?.activePane)
@@ -104,7 +104,7 @@ import XCTest
         let app = AppDelegate(runtime: runtime)
         let owner = try XCTUnwrap(app.open(.local, start: false))
         defer { app.closePalette(); owner.close() }
-        owner.testServerDir = directory.path
+        owner.connection.testServerDir = directory.path
         owner.start()
         try await wait("two windows ready") { owner.testModel?.layout.layout.windows.count == 2 && owner.testSession?.activePane != nil }
         let session = try XCTUnwrap(owner.testSession)
@@ -123,8 +123,8 @@ import XCTest
         try loadRuntime()
         _ = try await KoServer.launch(dir: directory.path)
         try await koPut(directory.path, #"[{"name":"visual","windows":[{"name":"zsh","tree":{"split":"h","children":[\#(koPane()),\#(koPane())]}}]}]"#)
-        let owner = WindowOwner(host: .local, runtime: runtime, start: false)
-        owner.testServerDir = directory.path
+        let owner = privateOwner(host: .local, runtime: runtime, start: false)
+        owner.connection.testServerDir = directory.path
         defer { owner.close() }
         owner.start()
         let split = PaneID(number: 2), first = PaneID(number: 1)
@@ -204,7 +204,7 @@ import XCTest
         """.write(to: script, atomically: true, encoding: .utf8)
         try await start(pane: "while [ ! -e " + SSH.quote(go.path) + " ]; do sleep 0.02; done; printf '\\033]52;c;\(copy)\\007'; exec /usr/bin/python3 " + SSH.quote(script.path))
         XCTAssertNotEqual(runtime.pasteboard.name.rawValue, "NSGeneralPboard")
-        let owner = WindowOwner(host: .local, runtime: runtime, start: false)
+        let owner = privateOwner(host: .local, runtime: runtime, start: false)
         window.contentView = nil
         window.isReleasedWhenClosed = false
         window.close()

@@ -15,7 +15,7 @@ import XCTest
         let config = directory.appendingPathComponent("single-pane-header.yaml")
         try configYAML(at: config, background: "fffaf0").write(to: config, atomically: true, encoding: .utf8)
         try await start(configFile: config.path)
-        let owner = WindowOwner(host: .local, runtime: runtime, start: false)
+        let owner = privateOwner(host: .local, runtime: runtime, start: false)
         defer { owner.close() }
         let content = owner.sidebar.content
         content.addSubview(session)
@@ -145,7 +145,7 @@ import XCTest
             let config = directory.appendingPathComponent("empty-\(side).yaml")
             try "app: {theme: kido-\(side)}\n".write(to: config, atomically: true, encoding: .utf8)
             try loadRuntime(configFile: config.path)
-            let owner = WindowOwner(host: .local, runtime: runtime, start: false)
+            let owner = privateOwner(host: .local, runtime: runtime, start: false)
             owner.window.appearance = NSAppearance(named: side == "dark" ? .darkAqua : .aqua)
             owner.window.colorSpace = .displayP3
             let gate = DispatchSemaphore(value: 0)
@@ -178,7 +178,7 @@ import XCTest
             try "app: {theme: kido-\(side)}\n".write(to: config, atomically: true, encoding: .utf8)
             try loadRuntime(configFile: config.path)
             for host in [Host.local, .remote("example")] {
-                let owner = WindowOwner(host: host, runtime: runtime, start: false)
+                let owner = privateOwner(host: host, runtime: runtime, start: false)
                 owner.window.appearance = NSAppearance(named: side == "dark" ? .darkAqua : .aqua)
                 owner.window.colorSpace = .displayP3
                 owner.refused("missing field `required_extra`")

@@ -10,8 +10,8 @@ import XCTest
 @MainActor final class LayoutGestureTests: KoTestCase {
     private func owner(_ dir: String) throws -> WindowOwner {
         let board = NSPasteboard(name: .init("ko-gesture-" + UUID().uuidString))
-        let owner = WindowOwner(host: .local, runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)), start: false)
-        owner.testServerDir = dir
+        let owner = privateOwner(host: .local, runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)), start: false)
+        owner.connection.testServerDir = dir
         addTeardownBlock { @MainActor in
             owner.close()
             board.releaseGlobally()

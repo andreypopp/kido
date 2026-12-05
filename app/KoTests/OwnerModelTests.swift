@@ -11,8 +11,8 @@ import XCTest
 @MainActor final class OwnerModelTests: KoTestCase {
     private func owner(_ dir: String, cause: WindowOwner.DialCause = .launch, edit: (@Sendable (KoSchema.Edit) throws -> KoSchema.Edited)? = nil) throws -> WindowOwner {
         let board = NSPasteboard(name: .init("ko-model-" + UUID().uuidString))
-        let owner = WindowOwner(host: .local, runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)), start: false, cause: cause)
-        owner.testServerDir = dir
+        let owner = privateOwner(host: .local, runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)), start: false, cause: cause)
+        owner.connection.testServerDir = dir
         owner.testAttended = false
         addTeardownBlock { @MainActor in
             owner.close()

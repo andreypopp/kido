@@ -41,7 +41,7 @@ import XCTest
         let board = NSPasteboard(name: .init(UUID().uuidString))
         defer { board.releaseGlobally() }
         let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: board))
-        let owner = WindowOwner(host: .local, runtime: runtime, start: false)
+        let owner = privateOwner(host: .local, runtime: runtime, start: false)
         defer { owner.close() }
         owner.down("Disconnected", "Retrying", button: nil)
         owner.newSession()

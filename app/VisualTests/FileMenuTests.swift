@@ -84,6 +84,12 @@ import XCTest
         app.connectLocalHost()
         app.connectLocalHost()
         XCTAssertEqual(app.owners.filter(\.alive).map(\.host), [.remote("alias"), .local, .local])
+        let local = app.owners.filter { $0.alive && $0.host == .local }
+        XCTAssertTrue(local[0].connection === local[1].connection)
+        local[0].close()
+        XCTAssertTrue(app.connections[.local] === local[1].connection)
+        local[1].close()
+        XCTAssertNil(app.connections[.local])
     }
 
     func testLocalMenuRespectsColdRemoteGate() {
@@ -139,7 +145,7 @@ import XCTest
         app.routes.ready(isDefaultLaunch: true) { host, cause in
             dialed.append(cause)
             let owner = app.open(host, start: false, cause: cause)
-            owner?.testServerDir = dir
+            owner?.connection.testServerDir = dir
             owner?.start()
         }
         for round in 1...2 {

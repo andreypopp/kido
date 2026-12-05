@@ -281,7 +281,7 @@ import PaneGeometry
         _ = try await KoServer.launch(dir: directory)
         try await koPut(directory, #"[{"name":"main","windows":[{"name":"w","tree":{"split":"h","children":[\#(koPane()),\#(koPane())]}}]}]"#)
         addTeardownBlock { @MainActor in owner.close() }
-        owner.testServerDir = directory
+        owner.connection.testServerDir = directory
         let ready = expectation(description: "two live panes")
         var completed = false
         let menuChanged = owner.menuChanged
@@ -448,7 +448,7 @@ import PaneGeometry
             _ = try await KoServer.launch(dir: dir)
             let tree = panes.count == 1 ? panes[0] : #"{"split":"h","children":[\#(panes.joined(separator: ","))]}"#
             try await test.koPut(dir, #"[{"name":"main","windows":[{"name":"w","tree":\#(tree)}]}]"#)
-            owner.testServerDir = dir
+            owner.connection.testServerDir = dir
             test.addTeardownBlock { @MainActor [owner] in owner.close() }
             return dir
         }
@@ -1590,7 +1590,7 @@ import PaneGeometry
         let owner = try XCTUnwrap(app.open(.local, start: false))
         let previous = NSApp.mainMenu
         defer { NSApp.mainMenu = previous }
-        owner.testServerDir = dir
+        owner.connection.testServerDir = dir
         addTeardownBlock { @MainActor in app.closePalette(); owner.close(); board.releaseGlobally() }
         owner.start()
         let first = SessionID(number: 1), survivor = SessionID(number: 2)
@@ -1677,7 +1677,7 @@ import PaneGeometry
         let app = AppDelegate(runtime: runtime)
         app.routes.ready(isDefaultLaunch: true) { host, cause in
             let owner = app.open(host, start: false, cause: cause)
-            owner?.testServerDir = dir
+            owner?.connection.testServerDir = dir
             owner?.start()
         }
         defer { app.owners.forEach { $0.close() } }

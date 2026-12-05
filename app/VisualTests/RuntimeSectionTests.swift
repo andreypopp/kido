@@ -14,8 +14,8 @@ import KoModel
         let defineOther = "printf '%s' '{\"command\":{}}' | ko api --method PUT --input - /runtimes/other; "
         try await koPut(dir, #"[{"name":"main","windows":[{"name":"host","tree":\#(runtimePane(nil, "host", status: defineDev))}]},{"name":"other","windows":[{"name":"other","tree":\#(runtimePane(nil, "other", status: defineOther))}]}]"#)
         let board = NSPasteboard(name: .init("runtime-section-" + UUID().uuidString))
-        let owner = WindowOwner(host: .local, runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)), start: false)
-        owner.testServerDir = dir
+        let owner = privateOwner(host: .local, runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)), start: false)
+        owner.connection.testServerDir = dir
         defer { owner.close(); board.releaseGlobally() }
         owner.start()
         let section = owner.sidebar.list.runtimeSection

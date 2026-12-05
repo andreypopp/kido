@@ -10,9 +10,18 @@ import XCTest
         let dir = try koServerDir()
         _ = try await KoServer.launch(dir: dir)
         try await koPut(dir, #"[{"name":"main","windows":[{"name":"first","tree":\#(koPane())}]},{"name":"work","windows":[{"name":"second","tree":\#(koPane())},{"name":"third","tree":\#(koPane())}]}]"#)
+        let initialOwners = delegate.owners.filter { $0.alive && $0.host == .local }
+        initialOwners.forEach { $0.close() }
+        addTeardownBlock { @MainActor in
+            delegate.closePalette()
+            if !initialOwners.isEmpty { delegate.open(.local, start: false) }
+        }
         let owner = try XCTUnwrap(delegate.open(.local, start: false))
-        owner.testServerDir = dir
-        addTeardownBlock { @MainActor in delegate.closePalette(); owner.close() }
+        addTeardownBlock { @MainActor in owner.close() }
+        guard case .idle = owner.connection.state else {
+            return XCTFail("the fixture requires an idle Local connection, got \(owner.connection.state)")
+        }
+        owner.connection.testServerDir = dir
         owner.start()
         try await wait("the owner's session menu") { owner.navigation.sessions.count == 2 && owner.testClient != nil }
         owner.window.makeKeyAndOrderFront(nil)

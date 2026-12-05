@@ -77,8 +77,8 @@ import KoModel
         var owners: [WindowOwner] = []
         var stations: [Station] = []
         for index in 0..<count {
-            let owner = WindowOwner(host: .local, runtime: runtime, start: false)
-            owner.testServerDir = dir
+            let owner = privateOwner(host: .local, runtime: runtime, start: false)
+            owner.connection.testServerDir = dir
             owners.append(owner)
             if visible {
                 owner.window.setFrameOrigin(NSPoint(x: -10000, y: -10000))
@@ -139,7 +139,7 @@ import KoModel
         owner.respondToAlert(.alertThirdButtonReturn)
         let denied = try await station.reply(until: "status=EPERM", self)
         XCTAssertFalse(denied.contains("status=DATA"))
-        owner.clipboardPermission = [:]
+        owner.connection.clipboardPermission = [:]
         let stale = try await paste()
         set("changed")
         let changed = try await read(stale, "text/plain")
@@ -167,7 +167,7 @@ import KoModel
         let listed = try await station.reply(until: "status=DONE", self)
         XCTAssertTrue(listed.contains(b64("text/plain image/png\n")), listed)
         XCTAssertNil(owner.preparedAlert)
-        owner.clipboardPermission[.clipboard] = .allow
+        owner.connection.clipboardPermission[.clipboard] = .allow
         station.send(osc("type=read", b64("text/plain")))
         let plain = try await station.reply(until: "status=DONE", self)
         XCTAssertTrue(plain.contains("status=DATA:mime=\(b64("text/plain"));\(b64("text"))"), plain)
@@ -177,7 +177,7 @@ import KoModel
         XCTAssertEqual(owner.preparedAlert?.alert.messageText, "Allow applications on “Local” to read images, HTML and file lists from your Mac clipboard?")
         WindowOwner.resetClipboardPermissions([owner])
         XCTAssertNil(owner.preparedAlert)
-        XCTAssertEqual(owner.clipboardPermission, [:])
+        XCTAssertEqual(owner.connection.clipboardPermission, [:])
         let refused = try await station.reply(until: "status=EPERM", self)
         XCTAssertFalse(refused.contains("status=DATA"), "a text grant does not serve a rich read: \(refused)")
         station.send(osc("type=read", b64("image/png")))
@@ -226,7 +226,7 @@ import KoModel
         let board = NSPasteboard(name: .init("kido-clipboard-test-\(UUID().uuidString)"))
         defer { board.releaseGlobally() }
         let runtime = try XCTUnwrap(GhosttyRuntime(configFile: config.path, pasteboard: board))
-        let owner = WindowOwner(host: .local, runtime: runtime, start: false)
+        let owner = privateOwner(host: .local, runtime: runtime, start: false)
         var replies: [Data] = []
         let pane = try XCTUnwrap(PaneView(runtime: runtime, pane: PaneID(number: 0), font: 13) { replies.append($0) })
         owner.window.contentView = pane
@@ -289,7 +289,7 @@ import KoModel
         XCTAssertEqual(denied, "\u{1b}]52;c;\u{7}")
         XCTAssertTrue(ghostty_surface_binding_action(station.pane.surface, "reload_config", 13))
         try await wait("the reload kept the user's policy") { runtime.clipboard.read == .ask }
-        owner.clipboardPermission = [:]
+        owner.connection.clipboardPermission = [:]
         station.send(query())
         try await wait("the read asks again") { owner.preparedAlert != nil }
         let respond = try XCTUnwrap(owner.preparedAlert?.respond)
@@ -358,8 +358,8 @@ import KoModel
         XCTAssertEqual(denied, "\u{1b}]52;c;\u{7}", "a denial for this connection survives the other's always allow")
         WindowOwner.resetClipboardPermissions([a, b])
         XCTAssertFalse(WindowOwner.clipboardConsent.allows(.local))
-        XCTAssertEqual(a.clipboardPermission, [:])
-        XCTAssertEqual(b.clipboardPermission, [:])
+        XCTAssertEqual(a.connection.clipboardPermission, [:])
+        XCTAssertEqual(b.connection.clipboardPermission, [:])
         first.send(query())
         try await wait("the first window asks again") { a.preparedAlert != nil }
         a.respondToAlert(.alertThirdButtonReturn)

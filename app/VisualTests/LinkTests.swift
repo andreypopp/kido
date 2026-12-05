@@ -13,7 +13,7 @@ import KoModel
         for host in [Host.local, .remote("example")] {
             var opened: [URL] = []
             var handled: [String] = []
-            let owner = WindowOwner(host: host, runtime: runtime, start: false, openBrowser: { opened.append($0) })
+            let owner = privateOwner(host: host, runtime: runtime, start: false, openBrowser: { opened.append($0) })
             defer { owner.close() }
             owner.notices.testTime = 0
             for (text, osc8) in [("https://example.com/osc8?x=1", true), ("file:///tmp/kido-link-test", true), ("https://example.com/regex", false)] {

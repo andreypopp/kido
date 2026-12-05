@@ -10,6 +10,8 @@ import SidebarFeed
     private var runtime: GhosttyRuntime?
     private var lifecycleObservers: [NSObjectProtocol] = []
     private(set) var owners: [WindowOwner] = []
+    private(set) var connections: [Host: Connection] = [:]
+    private let closingConnections = DispatchGroup()
     private weak var lastKeyOwner: WindowOwner?
     var reopenOwner: WindowOwner? {
         if let lastKeyOwner, lastKeyOwner.alive { return lastKeyOwner }
@@ -167,8 +169,19 @@ import SidebarFeed
 
     @discardableResult func open(_ host: Host, start: Bool = true, cause: WindowOwner.DialCause = .launch) -> WindowOwner? {
         guard let runtime else { return nil }
-        let owner = WindowOwner(host: host, runtime: runtime, start: start, cause: cause, identities: identities, paths: paths)
+        let connection = connections[host] ?? Connection(host: host, identities: identities, paths: paths)
+        connections[host] = connection
+        let owner = WindowOwner(connection: connection, runtime: runtime, cause: cause)
         owners.append(owner)
+        connection.changed = { [weak self, weak connection] in
+            guard let self, let connection else { return }
+            owners.filter { $0.alive && $0.connection === connection }.forEach { $0.connectionChanged() }
+        }
+        owner.presentsConnectionSheet = { [weak self, weak owner] in
+            guard let self else { return false }
+            let candidates = owners.filter { $0.alive && $0.connection === connection }
+            return (candidates.first { $0.isKeyHost } ?? candidates.first) === owner
+        }
         owner.reconcileFloats = { [weak self] in
             guard let self else { return }
             WindowOwner.reconcileFloats(owners)
@@ -189,18 +202,29 @@ import SidebarFeed
             }
         }
         owner.onClose = { [weak self, weak owner] in
+            if let self, connections[host] === connection, !owners.contains(where: { $0.alive && $0.connection === connection }) {
+                connections[host] = nil
+                endConnection(connection)
+            }
             if self?.paletteFocus?.owner === owner { self?.closePalette(.moved) }
             if let owner { self?.promptDrafts = self?.promptDrafts.filter { $0.key.host != owner.host } ?? [:] }
             self?.updateMenu(self?.current)
             self?.paletteStateChanged()
-            owner?.ended.notify(queue: .main) { [weak self, weak owner] in self?.owners.removeAll { $0 === owner } }
+            self?.owners.removeAll { $0 === owner }
         }
         owner.menuChanged = { [weak self, weak owner] in
             guard let self else { return }
             if current === owner { updateMenu(current) }
         }
         updateMenu(current)
+        if start { owner.begin(cause) }
         return owner
+    }
+
+    private func endConnection(_ connection: Connection) {
+        closingConnections.enter()
+        connection.close()
+        connection.ended.notify(queue: .global()) { @Sendable [closingConnections] in closingConnections.leave() }
     }
 
     func route(_ target: NoticeTarget, now: Date = Date()) {
@@ -761,11 +785,9 @@ import SidebarFeed
         note("quitting: \(trigger ?? "NSApp.terminate")")
         Notifier.shared.withdrawAll()
         Upload.sweepPromises()
-        let stopped = DispatchGroup()
-        for owner in owners {
-            stopped.enter()
-            owner.ended.notify(queue: .global()) { @Sendable in stopped.leave() }
-        }
+        let stopped = closingConnections
+        connections.values.forEach { endConnection($0) }
+        connections = [:]
         owners.forEach { $0.close() }
         owners = []
         stopped.notify(queue: .global()) { @Sendable in

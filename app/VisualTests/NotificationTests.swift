@@ -20,7 +20,7 @@ import XCTest
         let app = AppDelegate(runtime: runtime)
         let owner = try XCTUnwrap(app.open(.local, start: false))
         owner.testAttended = false
-        owner.testServerDir = dir
+        owner.connection.testServerDir = dir
         addTeardownBlock { @MainActor in
             owner.close()
             try? tty.close()
@@ -99,7 +99,7 @@ import XCTest
             board.releaseGlobally()
         }
         let first = try XCTUnwrap(app.open(.local, start: false))
-        first.testServerDir = dir
+        first.connection.testServerDir = dir
         _ = try await KoServer.launch(dir: dir)
         try await koPut(dir, #"[{"name":"main","windows":[{"name":"w","tree":\#(koPane())}]},{"name":"target","windows":[{"name":"t","tree":\#(koPane())}]}]"#)
         first.start()
@@ -111,7 +111,7 @@ import XCTest
         first.perform(.jump(try XCTUnwrap(PaneProjection(first.snapshot).placements.values.first { $0.session == SessionID(number: 1) })))
         try await wait("first stays in original session") { first.snapshot?.client.session == SessionID(number: 1) }
         let second = try XCTUnwrap(app.open(.local, start: false))
-        second.testServerDir = dir
+        XCTAssertTrue(second.connection === first.connection)
         second.start()
         try await wait("second snapshot") { second.snapshot != nil }
         let client = try XCTUnwrap(second.testClient)
@@ -151,7 +151,7 @@ import XCTest
             XCTAssertTrue(cold.owners.isEmpty)
             cold.routes.ready(isDefaultLaunch: false) { host, cause in
                 let owner = cold.open(host, start: false, cause: cause)!
-                owner.testServerDir = dir
+                owner.connection.testServerDir = dir
                 owner.start()
             }
             let owner = try XCTUnwrap(cold.owners.first)

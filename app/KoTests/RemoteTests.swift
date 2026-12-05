@@ -149,8 +149,8 @@ import XCTest
 
     private func owner(_ host: PrivateHost, _ scope: PrivateHost.Scope, alias: String = "h", path: String? = nil, pasteboard: NSPasteboard? = nil) throws -> WindowOwner {
         let board = pasteboard ?? NSPasteboard(name: .init("ko-remote-" + UUID().uuidString))
-        let owner = WindowOwner(host: .remote(alias), runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)), start: false)
-        owner.testSSH = { [unowned host] ssh in
+        let owner = privateOwner(host: .remote(alias), runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)), start: false)
+        owner.connection.testSSH = { [unowned host] ssh in
             ssh.testConfiguration = host.root + "/ssh_config"
             ssh.testLocalEnvironment = ["PATH": "/usr/bin:/bin", "HOME": scope.home]
             ssh.testEnvironment(["HOME": scope.home, "XDG_STATE_HOME": scope.state, "PATH": path ?? host.path])
@@ -334,13 +334,13 @@ import XCTest
         try send(query)
         wait("the remote clipboard sheet") { owner.preparedAlert != nil }
         let alert = try XCTUnwrap(owner.preparedAlert)
-        XCTAssertEqual(alert.alert.messageText, "Allow applications on “h” to read your Mac clipboard?")
+        XCTAssertEqual(alert.alert.messageText, "Allow applications on “\(try XCTUnwrap(owner.connection.identity))” to read your Mac clipboard?")
         owner.respondToAlert(.alertFirstButtonReturn)
         wait("Allow for this connection answers the far host") { received() == answer }
         try send(query)
         wait("the connection grant answers without a sheet") { received() == answer + answer }
         XCTAssertNil(owner.preparedAlert)
-        owner.clipboardPermission = [:]
+        owner.connection.clipboardPermission = [:]
         try send(query)
         wait("the second consent sheet") { owner.preparedAlert != nil }
         owner.respondToAlert(.alertSecondButtonReturn)
@@ -361,7 +361,7 @@ import XCTest
         let owner = try owner(host, scope)
         connected(owner)
         XCTAssertEqual(owner.window.title, "\(NSUserName())@127.0.0.1 / s — w")
-        let ssh = try XCTUnwrap(owner.ssh)
+        let ssh = try XCTUnwrap(owner.connection.ssh)
         XCTAssertEqual(ssh.remoteSocket, scope.dir + "/socket")
         XCTAssertTrue(FileManager.default.fileExists(atPath: ssh.directory + "/socket"))
         XCTAssertNil(try? FileManager.default.destinationOfSymbolicLink(atPath: scope.dir + "/agent.sock"), "no agent forwarded")
@@ -434,17 +434,18 @@ import XCTest
         let owner = try owner(host, scope)
         connected(owner)
         let client = try XCTUnwrap(owner.testClient)
-        let before = try XCTUnwrap(owner.ssh?.master?.process.processIdentifier)
-        let directory = try XCTUnwrap(owner.ssh?.directory)
+        let before = try XCTUnwrap(owner.connection.ssh?.master?.process.processIdentifier)
+        let directory = try XCTUnwrap(owner.connection.ssh?.directory)
 
         XCTAssertEqual(kill(before, SIGKILL), 0)
-        wait("the outage banner", within: 20) { owner.testBanner.testText.title == "Disconnected from h" }
+        let identity = try XCTUnwrap(owner.connection.identity)
+        wait("the outage banner", within: 20) { owner.testBanner.testText.title == "Disconnected from \(identity)" }
         XCTAssertEqual(owner.testBanner.testText.button, "Reconnect")
         wait("a new master and a hidden banner", within: 30) {
-            owner.testBanner.isHidden && owner.ssh?.master?.process.processIdentifier != before && owner.ssh?.master?.process.isRunning == true
+            owner.testBanner.isHidden && owner.connection.ssh?.master?.process.processIdentifier != before && owner.connection.ssh?.master?.process.isRunning == true
         }
         XCTAssertTrue(owner.testClient === client, "the engine reconnected the same client over the same forward")
-        XCTAssertEqual(owner.ssh?.directory, directory)
+        XCTAssertEqual(owner.connection.ssh?.directory, directory)
         XCTAssertEqual(names(owner), ["s"])
 
         try run(["kill-server"], dir: dir)
@@ -468,37 +469,85 @@ import XCTest
         addTeardownBlock { try? allowed.write(toFile: keys, atomically: true, encoding: .utf8) }
         try "".write(toFile: keys, atomically: true, encoding: .utf8)
 
-        XCTAssertEqual(kill(try XCTUnwrap(owner.ssh?.master?.process.processIdentifier), SIGKILL), 0)
+        XCTAssertEqual(kill(try XCTUnwrap(owner.connection.ssh?.master?.process.processIdentifier), SIGKILL), 0)
         wait("the terminal banner", within: 30) { owner.testBanner.testText.title == "Kido could not reach h" }
         XCTAssertTrue(owner.testBanner.testText.detail.lowercased().contains("permission denied"), owner.testBanner.testText.detail)
         XCTAssertNil(owner.testClient, "the client is closed with the connection")
-        XCTAssertNil(owner.ssh)
+        XCTAssertNil(owner.connection.ssh)
 
         try allowed.write(toFile: keys, atomically: true, encoding: .utf8)
         owner.start()
         connected(owner)
         owner.close()
         wait("every master ended", within: 10) { host.sessions.allSatisfy { $0.ended.wait(timeout: .now()) == .success } }
-        XCTAssertNil(owner.ssh)
+        XCTAssertNil(owner.connection.ssh)
         XCTAssertNil(owner.testClient)
     }
 
-    func testTwoWindowsToOneHostHaveTheirOwnMastersAndOneCloseLeavesTheOther() throws {
+    func testTwoWindowsToOneHostShareOneMasterAndTheLastCloseEndsIt() throws {
         let host = try host(), scope = try host.scope()
-        _ = try serverWithWindows([1], at: scope.dir)
-        let first = try owner(host, scope), second = try owner(host, scope)
+        let dir = try serverWithWindows([1], at: scope.dir)
+        let board = NSPasteboard(name: .init("shared-remote-" + UUID().uuidString))
+        let app = AppDelegate(runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)))
+        defer {
+            app.owners.forEach { $0.close() }
+            board.releaseGlobally()
+        }
+        let count = host.sessions.count
+        let first = try XCTUnwrap(app.open(.remote("h"), start: false))
+        first.connection.testSSH = { [unowned host] ssh in
+            ssh.testConfiguration = host.root + "/ssh_config"
+            ssh.testLocalEnvironment = ["PATH": "/usr/bin:/bin", "HOME": scope.home]
+            ssh.testEnvironment(["HOME": scope.home, "XDG_STATE_HOME": scope.state, "PATH": host.path])
+            host.sessions.append(ssh)
+        }
+        first.start()
+        let second = try XCTUnwrap(app.open(.remote("h")))
         connected(first)
         connected(second)
-        let (one, two) = (try XCTUnwrap(first.ssh), try XCTUnwrap(second.ssh))
-        XCTAssertNotEqual(one.directory, two.directory)
-        XCTAssertNotEqual(one.master?.process.processIdentifier, two.master?.process.processIdentifier)
+        let ssh = try XCTUnwrap(first.connection.ssh)
+        let master = try XCTUnwrap(ssh.master)
+        let client = try XCTUnwrap(second.testClient)
+        XCTAssertTrue(first.connection === second.connection)
+        XCTAssertTrue(second.connection.ssh === ssh)
+        XCTAssertEqual(host.sessions.count, count + 1)
+        XCTAssertFalse(first.testClient === client)
+        XCTAssertEqual(second.connection.ssh?.directory, ssh.directory)
+        XCTAssertEqual(second.connection.ssh?.master?.process.processIdentifier, master.process.processIdentifier)
+
+        let token = first.connection.generation
+        first.connection.report(first.ownerID, generation: first.generation + 1, connectionGeneration: token, code: KO_ERR_SILENT)
+        second.connection.report(second.ownerID, generation: second.generation, connectionGeneration: token, code: KO_ERR_CLOSED)
+        XCTAssertTrue(master.process.isRunning, "a stale SILENT must not stop the master")
+        first.connection.report(first.ownerID, generation: first.generation, connectionGeneration: token, code: KO_ERR_SILENT)
+        first.connection.report(first.ownerID, generation: first.generation, connectionGeneration: token, code: nil)
+        second.connection.report(second.ownerID, generation: second.generation, connectionGeneration: token, code: nil)
+        wait("the shared master recovers", within: 30) {
+            first.connection.ssh?.master?.process.isRunning == true && first.connection.ssh?.master !== master
+                && first.testBanner.isHidden && second.testBanner.isHidden
+        }
+        let recovered = try XCTUnwrap(ssh.master)
+        first.connection.report(first.ownerID, generation: first.generation, connectionGeneration: token, code: KO_ERR_SILENT)
+        XCTAssertTrue(recovered.process.isRunning, "one failed window must not stop a healthy attachment")
+        second.connection.attach(second.ownerID, generation: second.generation)
+        first.connection.report(first.ownerID, generation: first.generation, connectionGeneration: token, code: KO_ERR_SILENT)
+        XCTAssertTrue(recovered.process.isRunning, "an awaiting attachment must prevent stopping the master")
+        first.connection.report(first.ownerID, generation: first.generation, connectionGeneration: token, code: nil)
 
         first.close()
-        wait("the first window's directory goes", within: 10) { !FileManager.default.fileExists(atPath: one.directory) }
-        XCTAssertNotNil(second.testClient)
+        XCTAssertTrue(app.connections[.remote("h")] === second.connection)
+        XCTAssertTrue(recovered.process.isRunning)
         XCTAssertTrue(second.testBanner.isHidden)
-        XCTAssertEqual(names(second), ["s"])
-        XCTAssertTrue(FileManager.default.fileExists(atPath: two.directory + "/socket"))
+        let pane = try XCTUnwrap(second.testModel?.panes.first?.id)
+        let layout = try JSONDecoder().decode(KoSchema.Snapshot.self, from: Data(output(["api", "/layout"], dir: dir).utf8))
+        try put(#"{"revision":\#(layout.revision),"layout":{"sessions":[{"name":"survivor","windows":[{"name":"w","tree":{"pane":"\#(pane)"}}]}]}}"#, dir: dir)
+        wait("the survivor receives the changed layout", within: 20) { self.names(second) == ["survivor"] }
+        XCTAssertTrue(second.testClient === client)
+        XCTAssertTrue(second.connection.ssh?.master === recovered)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: ssh.directory + "/socket"))
+        second.close()
+        XCTAssertNil(app.connections[.remote("h")])
+        wait("the last window's directory goes", within: 10) { !FileManager.default.fileExists(atPath: ssh.directory) }
     }
 
     func testTheAgentOfTheConfigurationIsLinkedAndRelinkedAndAPlainAliasLeavesTheLink() throws {
@@ -529,7 +578,7 @@ import XCTest
         connected(plain)
         XCTAssertEqual(try FileManager.default.destinationOfSymbolicLink(atPath: link), first, "an alias that forwards nothing leaves the link")
 
-        XCTAssertEqual(kill(try XCTUnwrap(forwarding.ssh?.master?.process.processIdentifier), SIGKILL), 0)
+        XCTAssertEqual(kill(try XCTUnwrap(forwarding.connection.ssh?.master?.process.processIdentifier), SIGKILL), 0)
         wait("the link follows the new master's agent", within: 30) {
             (try? FileManager.default.destinationOfSymbolicLink(atPath: link)).map { $0 != first } ?? false
         }

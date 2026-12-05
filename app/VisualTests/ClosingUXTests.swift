@@ -99,8 +99,8 @@ import KoModel
         let dir = try await koLaunched()
         let board = NSPasteboard(name: .init("kux-" + UUID().uuidString))
         let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: board))
-        let owner = WindowOwner(host: .local, runtime: runtime, start: false)
-        owner.testServerDir = dir
+        let owner = privateOwner(host: .local, runtime: runtime, start: false)
+        owner.connection.testServerDir = dir
         addTeardownBlock { @MainActor in owner.close(); board.releaseGlobally() }
         owner.start()
         try await wait("private owner ready") { owner.testClient != nil && owner.snapshot != nil && owner.testSession?.windows.values.first?.displayedPanes.first != nil }

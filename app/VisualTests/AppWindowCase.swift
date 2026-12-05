@@ -131,7 +131,7 @@ import XCTest
 
     func sidebarOwner() throws -> WindowOwner {
         try loadRuntime()
-        let owner = WindowOwner(host: .local, runtime: runtime, start: false)
+        let owner = privateOwner(host: .local, runtime: runtime, start: false)
         addTeardownBlock { @MainActor in owner.close() }
         return owner
     }

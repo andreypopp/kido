@@ -267,7 +267,7 @@ private nonisolated func rendererTestWriteClipboard(_: UnsafeMutableRawPointer?,
     }
 
     func testImagePreviewKeepsItsFileWhenThePaneGoes() async throws {
-        let owner = WindowOwner(host: .local, runtime: runtime, start: false)
+        let owner = privateOwner(host: .local, runtime: runtime, start: false)
         let pane = try XCTUnwrap(PaneView(runtime: runtime, pane: PaneID(number: 0), font: 13) { _ in })
         owner.window.contentView = pane
         owner.window.makeFirstResponder(pane)

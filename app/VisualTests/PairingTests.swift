@@ -14,7 +14,7 @@ import SnapshotTesting
     func testPairingAlerts() async throws {
         let board = NSPasteboard(name: .init("pair-alerts-" + UUID().uuidString))
         defer { board.releaseGlobally() }
-        let owner = WindowOwner(host: .local, runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)), start: false)
+        let owner = privateOwner(host: .local, runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)), start: false)
         defer { owner.close() }
         owner.window.setFrameOrigin(NSPoint(x: -10000, y: -10000))
         owner.window.orderFront(nil)
@@ -136,10 +136,10 @@ import SnapshotTesting
             app.routes.remember(.tls(host))
             palette.enter(.connect)
             image(palette, "\(theme)-recents")
-            let remote = WindowOwner(host: .tls(host), runtime: runtime, start: false, identities: store,
-                                     probeTLS: { _, _ in .unreachable(code: KO_ERR_NO_SERVER, detail: "offline") })
+            let remote = privateOwner(host: .tls(host), identities: store,
+                                     probeTLS: { _, _ in .unreachable(code: KO_ERR_NO_SERVER, detail: "offline") }, runtime: runtime, start: false)
             remote.start()
-            await remote.testConnection?.value
+            await remote.connection.testTask?.value
             remote.testReceive(sidebarFixture())
             XCTAssertEqual(remote.window.title, "Home VM")
             remote.close()

@@ -122,7 +122,8 @@ private class AlertEscape: NSView {
     static let welcomeTimeout: TimeInterval = 20
     #endif
     let runtime: GhosttyRuntime
-    let host: Host
+    let connection: Connection
+    var host: Host { connection.host }
     private let preferences: UserDefaults?
     private var frames: WindowFrames { WindowFrames(preferences: preferences, serverDir: serverDir) }
     private var frameSave: DispatchWorkItem?
@@ -146,16 +147,14 @@ private class AlertEscape: NSView {
             }
         }
     }
-    let ended = DispatchGroup()
     private(set) var alive = true
     private(set) var generation = 0
-    private var task: Task<Void, Never>?
-    private var recovering: Task<Void, Never>?
+    private var connectionGeneration: Int?
+    var presentsConnectionSheet: () -> Bool = { true }
+    private var dialCause: DialCause
     private var attachStart: ContinuousClock.Instant?
-    private var drain: Drain?
     private var initial: DispatchWorkItem?
-    private(set) var ssh: SSH?
-    private(set) var identity: String? { didSet { sidebar.tabs.needsLayout = true; sidebar.tabs.needsDisplay = true } }
+    var identity: String? { connection.identity }
     var menuChanged: () -> Void = {}
     var becameKey: () -> Void = {}
     var onClose: () -> Void = {}
@@ -163,9 +162,11 @@ private class AlertEscape: NSView {
     private(set) var window: NSWindow!
     private var banner: Banner!
     private var session: SessionView?
-    private var link = Link.down { didSet {
-        if case .connected(let client) = oldValue { paths?.unregister(client) }
-        if case .connected(let client) = link { paths?.register(client) }
+    private var attachment = Attachment.inactive { didSet {
+        if oldValue.client !== attachment.client {
+            if let client = oldValue.client { connection.unregister(client) }
+            if let client = attachment.client { connection.register(client) }
+        }
         sidebar.tabs.needsDisplay = true
     } }
     let sidebar: Sidebar
@@ -237,11 +238,11 @@ private class AlertEscape: NSView {
     }
     private var history = NavigationHistory()
     private var editor: LayoutEditor?
-    private var welcomed = false
+    private var welcomed: Bool { if case .welcomed = attachment { true } else { false } }
     private var selectedFirst = false
     private var receiving = false
     private var needsRestart: Bool {
-        switch link {
+        switch connection.state {
         case .mismatch, .refused, .security: true
         default: false
         }
@@ -301,8 +302,6 @@ private class AlertEscape: NSView {
     private(set) var preparedAlert: (alert: NSAlert, host: NSWindow, respond: (NSApplication.ModalResponse) -> Void)?
     var sheet: NSWindow? { window.attachedSheet ?? session?.hostWindows.lazy.compactMap(\.hostedSheet).first }
 
-    private static let localServerRestarted = Notification.Name("KidoLocalServerRestarted")
-
     var attended: Bool {
         var attended = NSApp.isActive && (isKeyHost && !inputWindow.isMiniaturized && inputWindow.occlusionState.contains(.visible) || session?.hostWindows.contains { $0.isVisible && !$0.isMiniaturized && !$0.content.isHidden } == true)
         #if KIDO_VISUAL || KIDO_STRESS
@@ -341,7 +340,7 @@ private class AlertEscape: NSView {
     // the keyboard. The sidebar, a palette and a sheet take it away.
     private var reportedFocus: Bool?
     private func reportFocus() {
-        guard case .connected(let client) = link else { return }
+        guard let client = attachment.client else { return }
         let pane = inputResponder.flatMap(PaneView.owner)
         let focused = NSApp.isActive && isKeyHost && inputWindow.attachedSheet == nil && (inputWindow as? FloatWindow)?.hostedSheet == nil
             && pane.map { !$0.isHiddenOrHasHiddenAncestor && session?.contains($0) == true } == true
@@ -358,33 +357,31 @@ private class AlertEscape: NSView {
 
     // Tells the core what the attended windows of the host show, when that changed.
     func observeSeen() {
-        guard case .connected(let client) = link else { return }
+        guard let client = attachment.client else { return }
         let seen = Notifier.shared.seen(host: host)
         guard seen != observed else { return }
         observed = seen
         try? client.observe(seen.shown, attending: seen.attending)
     }
 
-    @objc private func localServerRestarted(_ notification: Notification) {
-        guard alive, host == .local, needsRestart, notification.object as? String == serverDir else { return }
-        begin(.serverRestart)
-    }
+    private enum Attachment {
+        case inactive
+        case absent
+        case awaiting(KoClient)
+        case welcomed(KoClient)
+        case failed(KoClient)
 
-    private enum Link {
-        case down
-        case refused
-        case security(TLSFailure)
-        case starting
-        case mismatch(code: ko_code, server: KoSchema.Version, own: KoSchema.Version)
-        case changed
-        case connected(KoClient)
+        var client: KoClient? {
+            switch self {
+            case .inactive, .absent: nil
+            case .awaiting(let client), .welcomed(let client), .failed(let client): client
+            }
+        }
     }
 
     private let openBrowser: (URL) -> Void
-    private let identities: IdentityStore?
-    private let paths: PathMonitor?
+    private var identities: IdentityStore? { connection.identities }
     private var hostTitle: String { identity ?? host.label }
-    private let probeTLS: @Sendable (KoEndpoint, TimeInterval) async -> KoClient.Probe
 
     func openLink(_ text: String) {
         let url = URL(string: text)
@@ -403,20 +400,17 @@ private class AlertEscape: NSView {
         openBrowser(url)
     }
 
-    init(host: Host, runtime: GhosttyRuntime, start: Bool = true, cause: DialCause = .launch, preferences: UserDefaults? = background ? nil : .standard, identities: IdentityStore? = nil, paths: PathMonitor? = nil, probeTLS: @escaping @Sendable (KoEndpoint, TimeInterval) async -> KoClient.Probe = { endpoint, timeout in await Task.detached { KoClient.probe(endpoint: endpoint, within: timeout) }.value }, openBrowser: @escaping (URL) -> Void = { if !background { NSWorkspace.shared.open($0) } }) {
+    init(connection: Connection, runtime: GhosttyRuntime, cause: DialCause = .launch, preferences: UserDefaults? = background ? nil : .standard, openBrowser: @escaping (URL) -> Void = { if !background { NSWorkspace.shared.open($0) } }) {
         self.preferences = preferences
-        self.identities = identities
-        self.paths = paths
-        self.probeTLS = probeTLS
         self.openBrowser = openBrowser
-        self.host = host
+        self.connection = connection
+        dialCause = cause
         if case .newSession = cause { pendingNewSession = true }
         self.runtime = runtime
         notices = Notices(runtime: runtime)
         sidebar = Sidebar(metrics: SidebarMetrics(runtime.values.sidebar))
         super.init()
         floatOwner = self
-        NotificationCenter.default.addObserver(self, selector: #selector(localServerRestarted(_:)), name: Self.localServerRestarted, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(screenParametersChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(attend), name: NSApplication.didBecomeActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(attend), name: NSApplication.didResignActiveNotification, object: nil)
@@ -439,7 +433,7 @@ private class AlertEscape: NSView {
         window.contentViewController = sidebar
         sidebar.tabs.hostLabel = { [weak self] in
             guard let self, self.host != .local else { return nil }
-            return (self.hostTitle, self.host.label, { if case .connected = self.link { return true }; return false }())
+            return (self.hostTitle, self.host.label, { if self.attachment.client != nil { return true }; return false }())
         }
         let toolbar = NSToolbar(identifier: "KidoSidebar")
         toolbar.delegate = sidebar
@@ -520,7 +514,6 @@ private class AlertEscape: NSView {
             NSApp.activate(ignoringOtherApps: true)
         }
         menuChanged()
-        if start { begin(cause) }
     }
 
     func updateAppearance() {
@@ -540,9 +533,10 @@ private class AlertEscape: NSView {
         sidebar.updateAppearance(runtime: runtime)
         session?.updateBackground()
         session?.updateWebview()
-        if case .connected(let client) = link, client.rendersWebview != runtime.values.webview.enabled {
+        if let client = attachment.client, client.rendersWebview != runtime.values.webview.enabled {
             invalidate(keepingSnapshot: true)
-            connect(cause: .reconnect)
+            dialCause = .reconnect
+            connectionChanged()
         }
     }
 
@@ -606,56 +600,30 @@ private class AlertEscape: NSView {
     }
 
     @objc func start() {
-        guard case .connected = link else { return begin(.reconnect) }
-        guard host == .local else {
-            invalidate(keepingSnapshot: true)
-            link = .down
-            return connect(cause: .reconnect)
-        }
-        startServer()
-    }
-
-    private func startServer() {
-        let generation = generation
-        down("Starting the ko server…", "", button: nil)
-        task = Task {
-            guard accepts(generation) else { return }
-            do throws(RemoteFailure) {
-                if host == .local {
-                    do throws(Failure) { _ = try await KoServer.launch(dir: serverDir) }
-                    catch { throw .start(error.message) }
-                } else if let ssh, let drain {
-                    try await ssh.ensure(drain: drain)
-                    ssh.publishAgent(drain: drain)
-                }
-                guard accepts(generation), !welcomed else { return }
-                down("Disconnected from \(hostTitle)", "Reconnecting…", button: host == .local ? "Start" : "Reconnect")
-            } catch {
-                guard accepts(generation), !welcomed else { return }
-                if host == .local {
-                    down("Could not start the ko server", error.banner(host.label).detail, button: "Start")
-                } else {
-                    remoteFailed(error)
-                }
-            }
-        }
-    }
-
-    private var serverDir: String {
-        #if KIDO_VISUAL || KIDO_STRESS
-        if let testServerDir { return testServerDir }
-        #endif
-        return tools.serverDir
-    }
-
-    private func begin(_ cause: DialCause) {
         guard alive else { return }
-        switch link {
-        case .starting, .connected, .changed: return
-        case .mismatch, .refused, .security, .down: break
+        dialCause = .reconnect
+        if case .inactive = attachment { attachment = .absent }
+        switch connection.state {
+        case .connecting, .changed: connectionChanged()
+        case .up:
+            if attachment.client == nil { connectionChanged() }
+            else if host == .local { connection.startServer() }
+            else { connection.start() }
+        case .down(_, .retrying):
+            if host == .local { connection.startServer() }
+            else { connection.start() }
+        case .idle, .down(_, .stopped), .mismatch, .refused, .security: connection.start()
         }
-        invalidate(keepingSnapshot: snapshot != nil || needsRestart)
-        connect(cause: cause)
+    }
+
+    private var serverDir: String { connection.serverDir }
+
+    func begin(_ cause: DialCause) {
+        guard alive else { return }
+        dialCause = cause
+        if case .inactive = attachment { attachment = .absent }
+        if case .idle = connection.state { connection.start() }
+        else { connectionChanged() }
     }
 
     private func markAttach(_ step: String) {
@@ -664,148 +632,83 @@ private class AlertEscape: NSView {
         if step == "first-layout" { attachStart = nil }
     }
 
-    private func connect(cause: DialCause) {
-        attachStart = .now
-        let generation = generation
-        link = .starting
-        connecting()
-        switch host {
-        case .remote(let alias): return connectRemote(alias, cause: cause)
-        case .tls(let host): return connectTLS(host, cause: cause)
-        case .local: break
+    func connectionChanged() {
+        guard alive else { return }
+        if case .inactive = attachment { return }
+        if connectionGeneration != connection.generation {
+            invalidate(keepingSnapshot: snapshot != nil || needsRestart)
+            connectionGeneration = connection.generation
         }
-        task = Task { [self] in
-            guard accepts(generation) else { return }
-            do throws(Failure) {
-                let socket = try await KoServer.launch(dir: serverDir)
-                guard accepts(generation) else { return }
-                dial(.unix(socket), cause: cause)
-            } catch {
-                guard accepts(generation) else { return }
-                link = .down
-                down("Kido could not start the ko server", error.message, button: "Start")
+        sidebar.tabs.needsLayout = true
+        sidebar.tabs.needsDisplay = true
+        if attachment.client == nil { window.title = hostTitle }
+        switch connection.state {
+        case .idle: break
+        case .connecting(let operation):
+            switch operation {
+            case .connect: connecting()
+            case .start: down("Starting the ko server…", "", button: nil)
+            case .restart: down("Restarting the ko server…", "", button: nil)
             }
-        }
-    }
-
-    private func connectTLS(_ host: ServerName, cause: DialCause) {
-        let generation = generation
-        guard let identities else { return securityFailed(.identity) }
-        task = Task { [self] in
-            do {
-                let loaded = try await Task.detached {
-                    (try identities.load(host).certificate, try identities.name(for: host)?.value)
-                }.value
-                guard accepts(generation) else { return }
-                identity = loaded.1
-                window.title = hostTitle
-                let endpoint = identities.endpoint(for: host, certificate: loaded.0)
-                let result = await probeTLS(endpoint, 20)
-                guard accepts(generation) else { return }
-                switch result {
-                case .compatible: dial(endpoint, cause: cause)
-                case .mismatch(let code, let server): protocolMismatch(code: code, server: server, own: KoClient.version)
-                case .unreachable(let code, let detail):
-                    if let failure = TLSFailure(code: code, detail: detail) { securityFailed(failure) }
-                    else { link = .down; down("Kido could not reach \(hostTitle)", detail, button: "Reconnect") }
+        case .up(let endpoint):
+            if attachment.client == nil {
+                attachStart = .now
+                dial(endpoint, cause: dialCause)
+            } else if welcomed { ready() }
+        case .down(let reason, let recovery):
+            let button = host == .local ? "Start" : "Reconnect"
+            switch reason {
+            case .launch(let failure): down("Kido could not start the ko server", failure.message, button: "Start")
+            case .unreachable(let message): down("Kido could not reach \(hostTitle)", message, button: button)
+            case .remote(let failure):
+                if case .start = failure, host == .local {
+                    down("Could not start the ko server", failure.banner(host.label).detail, button: "Start")
+                } else {
+                    let text = failure.banner(host.label)
+                    down(text.title, text.detail, button: button)
                 }
-            } catch {
-                guard accepts(generation) else { return }
-                securityFailed(.identity)
+            case .disconnected(let message):
+                down("Disconnected from \(hostTitle)", message + "\nReconnecting…", button: button)
+            case .restart(let failure): down("Could not restart the ko server", failure.message, button: "Reconnect")
             }
-        }
-    }
-
-    private func securityFailed(_ failure: TLSFailure) {
-        guard case .tls(let host) = host else { return }
-        invalidate(keepingSnapshot: true)
-        link = .security(failure)
-        let alert = Self.securityAlert(host: host, failure: failure, identities: identities)
-        down(alert.messageText, alert.informativeText, button: nil)
-        let generation = generation
-        prepareAlert(alert) { [weak self] response in
-            guard let self, accepts(generation) else { return }
-            if case .identity = failure, response == .alertFirstButtonReturn {
-                link = .down
-                down(alert.messageText, alert.informativeText, button: "Reconnect")
-                (NSApp.delegate as? AppDelegate)?.openPair(host)
-            } else { close() }
-        }
-    }
-
-    private func connectRemote(_ alias: String, cause: DialCause) {
-        let generation = generation
-        task = Task { [self] in
-            let session: SSH
-            do throws(Failure) { session = try SSH(alias) } catch { return remoteFailed(.ssh(error)) }
-            ssh = session
-            session.mark = { [weak self] step in self?.markAttach(step) }
-            #if KIDO_VISUAL || KIDO_STRESS
-            session.testConfiguration = ProcessInfo.processInfo.environment["KIDO_APP_SSH_CONFIG"]
-            testSSH?(session)
-            #endif
-            let closing = Drain()
-            drain = closing
-            do throws(RemoteFailure) {
-                let opened = try await session.open(drain: closing) { [weak self] failure in self?.masterLost(failure, generation: generation) }
-                guard accepts(generation) else { return }
-                identity = opened.identity
-                dial(.unix(opened.socket), cause: cause)
-            } catch {
-                guard accepts(generation) else { return }
-                remoteFailed(error)
+            if case .stopped = recovery { invalidate(keepingSnapshot: snapshot != nil) }
+        case .mismatch(let code, let server, let own):
+            invalidate(keepingSnapshot: true)
+            down("Disconnected from \(hostTitle)", "", button: "Reconnect")
+            guard presentsConnectionSheet() else { return }
+            let alert = Self.mismatchAlert(host: host, code: code, server: server, own: own, serverDir: serverDir, identities: identities)
+            let generation = generation
+            prepareAlert(alert) { [weak self] response in
+                guard let self, accepts(generation) else { return }
+                guard response == .alertFirstButtonReturn else { banner.isHidden = false; return }
+                if host != .local { return start() }
+                restartServer()
             }
-        }
-    }
-
-    private func remoteFailed(_ failure: RemoteFailure) {
-        if case .mismatch(let code, let server) = failure { return protocolMismatch(code: code, server: server, own: KoClient.version) }
-        link = .down
-        let text = failure.banner(host.label)
-        down(text.title, text.detail, button: "Reconnect")
-    }
-
-    private func masterLost(_ failure: Failure, generation: Int) {
-        guard accepts(generation), recovering == nil, case .connected = link, let ssh, let drain else { return }
-        var detail = failure.message
-        recovering = Task { [self] in
-            var delay: TimeInterval = 1
-            while accepts(generation), !Task.isCancelled {
-                down("Disconnected from \(hostTitle)", detail + "\nReconnecting…", button: "Reconnect")
-                do throws(Failure) {
-                    try await ssh.recover(drain: drain)
-                    guard accepts(generation) else { return }
-                    if ssh.master?.process.isRunning == true { return recovering = nil }
-                    detail = "The SSH connection to \(host.label) ended again."
-                } catch {
-                    guard accepts(generation) else { return }
-                    detail = error.message
-                    if case .terminal = error {
-                        invalidate()
-                        link = .down
-                        return down("Kido could not reach \(host.label)", error.message, button: "Reconnect")
-                    }
-                }
-                try? await Task.sleep(for: .seconds(delay))
-                delay = min(delay * 2, 30)
+        case .security(let failure):
+            guard case .tls(let host) = host else { return }
+            invalidate(keepingSnapshot: true)
+            let alert = Self.securityAlert(host: host, failure: failure, identities: identities)
+            down(alert.messageText, alert.informativeText, button: "Reconnect")
+            guard presentsConnectionSheet() else { return }
+            down(alert.messageText, alert.informativeText, button: nil)
+            let generation = generation
+            prepareAlert(alert) { [weak self] response in
+                guard let self, accepts(generation) else { return }
+                if case .identity = failure, response == .alertFirstButtonReturn {
+                    down(alert.messageText, alert.informativeText, button: "Reconnect")
+                    (NSApp.delegate as? AppDelegate)?.openPair(host)
+                } else { close() }
             }
+        case .refused(let message):
+            invalidate(keepingSnapshot: true)
+            down("The ko server refused the connection", message + (host == .local ? "\n\n" + Self.restartWarning : ""), button: host == .local ? Self.restartTitle : "Reconnect", action: host == .local ? #selector(restartServer) : #selector(start))
+        case .changed(let failure):
+            invalidate()
+            down("Relaunch Kido.app", failure.message, button: nil)
         }
     }
 
-    enum TLSFailure {
-        case identity
-        case serverCertificate(String)
-
-        init?(code: ko_code, detail: String) {
-            switch code {
-            case KO_ERR_IDENTITY: self = .identity
-            case KO_ERR_TLS: self = .serverCertificate(detail)
-            default: return nil
-            }
-        }
-    }
-
-    static func securityAlert(host: ServerName, failure: TLSFailure, identities: IdentityStore?) -> NSAlert {
+    static func securityAlert(host: ServerName, failure: Connection.TLSFailure, identities: IdentityStore?) -> NSAlert {
         let alert = NSAlert()
         switch failure {
         case .identity:
@@ -873,45 +776,11 @@ private class AlertEscape: NSView {
         return alert
     }
 
-    private func protocolMismatch(code: ko_code, server: KoSchema.Version, own: KoSchema.Version) {
-        invalidate(keepingSnapshot: true)
-        link = .mismatch(code: code, server: server, own: own)
-        down("Disconnected from \(hostTitle)", "", button: "Reconnect")
-        let alert = Self.mismatchAlert(host: host, code: code, server: server, own: own, serverDir: serverDir, identities: identities)
-        let generation = generation
-        prepareAlert(alert) { [weak self] response in
-            guard let self, accepts(generation) else { return }
-            guard response == .alertFirstButtonReturn else { banner.isHidden = false; return }
-            if host != .local { return start() }
-            restartServer()
-        }
-    }
-
-    @objc func restartServer() {
-        guard host == .local else { return }
-        invalidate(keepingSnapshot: true)
-        link = .starting
-        down("Restarting the ko server…", "", button: nil)
-        let generation = generation
-        task = Task {
-            do throws(Failure) {
-                try await KoServer.stop(dir: serverDir)
-                guard accepts(generation) else { return }
-                NotificationCenter.default.post(name: Self.localServerRestarted, object: serverDir)
-                link = .down
-                begin(.serverRestart)
-            } catch {
-                guard accepts(generation) else { return }
-                link = .down
-                down("Could not restart the ko server", error.message, button: "Reconnect")
-            }
-        }
-    }
+    @objc func restartServer() { connection.restartServer() }
 
     func refused(_ message: String) {
-        invalidate(keepingSnapshot: true)
-        link = .refused
-        down("The ko server refused the connection", message + (host == .local ? "\n\n" + Self.restartWarning : ""), button: host == .local ? Self.restartTitle : "Reconnect", action: host == .local ? #selector(restartServer) : #selector(start))
+        if case .inactive = attachment { attachment = .absent }
+        connection.refused(message)
     }
 
     #if KIDO_VISUAL || KIDO_STRESS
@@ -922,8 +791,8 @@ private class AlertEscape: NSView {
     static func resetClipboardPermissions(_ owners: [WindowOwner]) {
         clipboardConsent.reset()
         for owner in owners {
-            owner.clipboardPermission = [:]
-            owner.uploadPermission = .ask
+            owner.connection.clipboardPermission = [:]
+            owner.connection.uploadPermission = .ask
             owner.clipboardPrompt?.pane.finishClipboard(false)
             owner.releaseUploadPrompt()
         }
@@ -932,8 +801,8 @@ private class AlertEscape: NSView {
     private var clipboardPrompt: (pane: PaneView, alert: NSAlert, scope: ClipboardConsent.Capability)?
 
     func requestClipboard(_ pane: PaneView, _ scope: ClipboardConsent.Capability) {
-        if clipboardPermission[scope] == .deny { return pane.finishClipboard(false) }
-        if clipboardPermission[scope] == .allow || Self.clipboardConsent.allows(host, scope) { return pane.finishClipboard(true) }
+        if connection.clipboardPermission[scope] == .deny { return pane.finishClipboard(false) }
+        if connection.clipboardPermission[scope] == .allow || Self.clipboardConsent.allows(host, scope) { return pane.finishClipboard(true) }
         guard !pane.isHiddenOrHasHiddenAncestor, pane.window?.isVisible == true,
               preparedAlert == nil, sheet == nil,
               Self.clipboardConsent.askingHosts.insert("read " + host.clipboardKey).inserted else { return pane.finishClipboard(false) }
@@ -949,8 +818,8 @@ private class AlertEscape: NSView {
             guard let self, let pane, clipboardPrompt?.pane === pane, clipboardPrompt?.alert === alert else { return }
             guard pane.clipboardOnTime else { return pane.finishClipboard(false) }
             let granted = response == .alertFirstButtonReturn || response == .alertSecondButtonReturn
-            if granted { clipboardPermission[scope] = .allow }
-            if response == .alertThirdButtonReturn { clipboardPermission[scope] = .deny }
+            if granted { connection.clipboardPermission[scope] = .allow }
+            if response == .alertThirdButtonReturn { connection.clipboardPermission[scope] = .deny }
             if response == .alertSecondButtonReturn { Self.clipboardConsent.allowAlways(host, scope) }
             pane.finishClipboard(granted)
         }
@@ -969,9 +838,6 @@ private class AlertEscape: NSView {
         _ = runtime.store(items)
     }
 
-    enum ClipboardPermission { case ask, allow, deny }
-    var clipboardPermission: [ClipboardConsent.Capability: ClipboardPermission] = [:]
-    var uploadPermission = ClipboardPermission.ask
     private var uploadPrompt: NSAlert?
     private var uploads: [String: (pane: PaneView, task: Task<Void, Never>)] = [:]
 
@@ -993,10 +859,10 @@ private class AlertEscape: NSView {
             }
         }
         if host == .local, pane.runtimeMark == nil, let paths = plan.originals { return insert(paths, into: pane) }
-        guard case .connected = link else { return notice("Kido did not upload", "\(host.label) is not connected.") }
+        guard attachment.client != nil else { return notice("Kido did not upload", "\(host.label) is not connected.") }
         guard admitsUpload() else { return }
-        if host == .local || uploadPermission == .allow || Self.clipboardConsent.allows(host, .upload) { return transfer(plan, to: pane) }
-        if uploadPermission == .deny { return notice("Kido did not upload", "Uploads to “\(host.label)” are denied for this connection.") }
+        if host == .local || connection.uploadPermission == .allow || Self.clipboardConsent.allows(host, .upload) { return transfer(plan, to: pane) }
+        if connection.uploadPermission == .deny { return notice("Kido did not upload", "Uploads to “\(host.label)” are denied for this connection.") }
         let destination = identity ?? host.label
         let detail = if let runtime = pane.runtimeMark?.name {
             "Kido copies them into the runtime \(runtime) on \(destination) and pastes their paths. The runtime keeps them for about 7 days."
@@ -1007,8 +873,8 @@ private class AlertEscape: NSView {
                   ["Allow for this connection", "Always allow", "Deny"]) { [weak self, weak pane] response in
             guard let self else { return }
             if response == .alertSecondButtonReturn { Self.clipboardConsent.allowAlways(host, .upload) }
-            uploadPermission = response == .alertFirstButtonReturn || response == .alertSecondButtonReturn ? .allow : .deny
-            guard uploadPermission == .allow, let pane else { return }
+            connection.uploadPermission = response == .alertFirstButtonReturn || response == .alertSecondButtonReturn ? .allow : .deny
+            guard connection.uploadPermission == .allow, let pane else { return }
             transfer(plan, to: pane)
         }
     }
@@ -1068,7 +934,7 @@ private class AlertEscape: NSView {
     }
 
     private func transfer(_ plan: Upload, to pane: PaneView, ssh: UInt32? = nil) {
-        guard case .connected(let client) = link else { return notice("Kido did not upload", "\(host.label) is not connected.") }
+        guard let client = attachment.client else { return notice("Kido did not upload", "\(host.label) is not connected.") }
         let id = UUID().uuidString.lowercased(), generation = generation, runtime = pane.runtimeMark?.name
         uploads[id] = (pane, Task { [weak self] in
             let result: Result<[String], Error>
@@ -1152,9 +1018,7 @@ private class AlertEscape: NSView {
 
     func bundleChanged(_ error: Failure) {
         guard alive else { return }
-        invalidate()
-        link = .changed
-        down("Relaunch Kido.app", error.message, button: nil)
+        connection.bundleChanged(error)
     }
 
     private func dial(_ endpoint: KoEndpoint, cause: DialCause) {
@@ -1163,20 +1027,20 @@ private class AlertEscape: NSView {
         do throws(Failure) { try tools.validate() } catch { return bundleChanged(error) }
         note("dialing \(address) (\(cause.label.replacingOccurrences(of: "\n", with: "; "))) [owner \(ownerID)]")
         let view = makeSessionView()
+        connection.attach(ownerID, generation: generation)
         do {
             let hello = KoHello(name: ownerID, viewport: KoSize(cols: 80, rows: 24, cell: nil), webview: runtime.values.webview.enabled)
             let client = try KoClient.connect(endpoint: endpoint, hello: hello, fetches: host.imageFetches) { [weak self] event in
                 guard let self, accepts(generation) else { return }
                 handle(event)
             }
-            link = .connected(client)
+            attachment = .awaiting(client)
             reportedFocus = nil
             view.client = client
             makeEditor { try client.edit($0) }
             observed = nil
             Notifier.shared.connected()
             if session == nil { session = view }
-            welcomed = false
             selectedFirst = false
             feedFresh = true
             let timeout = DispatchWorkItem { [weak self] in
@@ -1187,10 +1051,10 @@ private class AlertEscape: NSView {
             DispatchQueue.main.asyncAfter(deadline: .now() + Self.welcomeTimeout, execute: timeout)
         } catch {
             if case .tls = host, let error = error as? KoError {
-                if let failure = TLSFailure(code: error.code, detail: error.detail) { return securityFailed(failure) }
+                if let failure = Connection.TLSFailure(code: error.code, detail: error.detail) { return connection.security(failure) }
             }
             note("could not connect to \(address): \(error)")
-            link = .down
+            attachment = .absent
             down("Kido could not reach \(hostTitle)", "\(error)", button: host == .local ? "Start" : "Reconnect")
         }
     }
@@ -1215,13 +1079,13 @@ private class AlertEscape: NSView {
                 }
                 guard case .dock(let dock) = edit else { return }
                 if let self, let shown, edited.snapshot.layout.locate(dock.pane)?.window.id != shown,
-                   let source = edited.snapshot.layout.window(shown), case .connected(let client) = link {
+                   let source = edited.snapshot.layout.window(shown), let client = attachment.client {
                     do { _ = try client.select(KO_SELECT_PANE, source.focus) }
                     catch { notice("Could not select the pane", failureText(error)) }
                     showWindow(shown)
                 }
                 guard let receiver = destination?.window?.delegate as? WindowOwner else { return }
-                if case .connected(let client) = receiver.link {
+                if let client = receiver.attachment.client {
                     do { _ = try client.select(KO_SELECT_PANE, dock.pane) }
                     catch { receiver.notice("Could not select the pane", failureText(error)) }
                 }
@@ -1238,7 +1102,7 @@ private class AlertEscape: NSView {
         view.host = host
         view.onURL = { [weak self] in self?.openLink($0) }
         view.webview = { [weak self] in self?.koModel?.pane($0)?.webview }
-        if case .connected(let client) = link { view.client = client }
+        if let client = attachment.client { view.client = client }
         view.sidebarFocused = { [weak sidebar] in sidebar?.list.containsFocus == true }
         view.reorder = reorder
         view.edit = { [weak self] edit, key in self?.editor?.submit(edit, key: key) }
@@ -1246,7 +1110,7 @@ private class AlertEscape: NSView {
         view.floatState = { [weak self] in self?.floatState($0) }
         view.editing = { [weak self] in self?.editor?.holding == true }
         view.selectPane = { [weak self] pane in
-            guard let self, accepts(generation), case .connected = link, koModel?.selection.pane != pane else { return }
+            guard let self, accepts(generation), attachment.client != nil, koModel?.selection.pane != pane else { return }
             if let position = projection.placements[pane] {
                 perform(.jump(position))
             } else {
@@ -1258,7 +1122,7 @@ private class AlertEscape: NSView {
             paneCommand(command, pane)
         }
         view.sizeClient = { [weak self] viewport, windows in
-            guard let self, accepts(generation), case .connected(let client) = link else { return false }
+            guard let self, accepts(generation), let client = attachment.client else { return false }
             do { try client.size(viewport: viewport, windows: windows); return true }
             catch { return false }
         }
@@ -1280,12 +1144,12 @@ private class AlertEscape: NSView {
     private func failed(_ message: String) {
         guard alive else { return }
         invalidate(keepingSnapshot: snapshot != nil)
-        link = .down
+        attachment = .absent
         down("Kido could not reach \(host.label)", message, button: "Start")
     }
 
     private func handle(_ event: KoEvent) {
-        guard case .connected = link else { return }
+        guard attachment.client != nil, let connectionGeneration else { return }
         switch event {
         case .welcome(let id, let fresh):
             navigationPhase = .idle
@@ -1306,7 +1170,8 @@ private class AlertEscape: NSView {
                 reorder.state.reset()
                 if welcomed { resetSession() }
             }
-            welcomed = true
+            if let client = attachment.client { attachment = .welcomed(client) }
+            connection.report(ownerID, generation: generation, connectionGeneration: connectionGeneration, code: nil)
             markAttach("welcome")
             ready()
             if !fresh { session?.retryImages() }
@@ -1319,7 +1184,7 @@ private class AlertEscape: NSView {
             note("selection received session=\(session?.description ?? "none") window=\(window?.description ?? "none") pane=\(pane?.description ?? "none") owner=\(ownerID)")
             receiveSoon()
             guard let request, navigationPhase.request == request else { return }
-            if !navigationPhase.isIdle, case .connected(let client) = link {
+            if !navigationPhase.isIdle, let client = attachment.client {
                 receiving = false
                 receive(client)
             }
@@ -1333,7 +1198,7 @@ private class AlertEscape: NSView {
             case .waiting(let pending): wait = pending
             }
             navigationPhase = .idle
-            if let direction = wait.directions.first, case .connected(let client) = link {
+            if let direction = wait.directions.first, let client = attachment.client {
                 var following = wait
                 following.directions.removeFirst()
                 do {
@@ -1356,24 +1221,22 @@ private class AlertEscape: NSView {
         case .failed(let code, let message):
             note("client lost host=\(host.label) owner=\(ownerID) code=\(code.rawValue): \(message)")
             if case .tls = host {
-                if let failure = TLSFailure(code: code, detail: message) { return securityFailed(failure) }
+                if let failure = Connection.TLSFailure(code: code, detail: message) { return connection.security(failure) }
             }
             if code == KO_ERR_REFUSED { return refused(message) }
             navigationPhase = .idle
-            welcomed = false
-            guard recovering == nil else { return }
-            if code == KO_ERR_SILENT, case .remote = host { ssh?.master?.stop() }
-            if code == KO_ERR_NO_SERVER {
-                switch host { case .local, .remote: return startServer(); case .tls: break }
-            }
+            if let client = attachment.client { attachment = .failed(client) }
+            connection.report(ownerID, generation: generation, connectionGeneration: connectionGeneration, code: code)
+            if code == KO_ERR_NO_SERVER, host == .local || connection.ssh != nil { return }
+            if case .down(_, .retrying) = connection.state { return }
             down("Disconnected from \(hostTitle)", (code == KO_ERR_NO_SERVER ? "The connection to \(hostTitle) is down." : message) + "\nReconnecting…", button: host == .local ? "Start" : "Reconnect")
         case .mismatch(let code, let server, let own):
-            protocolMismatch(code: code, server: server, own: own)
+            connection.mismatch(code: code, server: server, own: own)
         case .clipboardWrite(_, let contents):
             writeClipboard(contents)
         case .clipboardRead(let read):
             guard let pane = session?.pane(read.pane) else {
-                if case .connected(let client) = link { client.answerClipboard(id: read.id, contents: nil) }
+                if let client = attachment.client { client.answerClipboard(id: read.id, contents: nil) }
                 return
             }
             pane.receiveClipboardRead(read)
@@ -1412,7 +1275,7 @@ private class AlertEscape: NSView {
         DispatchQueue.main.async { [weak self] in
             guard let self, receiving else { return }
             receiving = false
-            guard accepts(generation), case .connected(let client) = link else { return }
+            guard accepts(generation), let client = attachment.client else { return }
             receive(client)
         }
     }
@@ -1519,7 +1382,7 @@ private class AlertEscape: NSView {
     var stressModelReceived: (() -> Void)?
     func stressEdit(_ edit: KoSchema.Edit) { editor?.submit(edit) }
     func stressDelete(_ pane: PaneID) {
-        guard case .connected(let client) = link else { return }
+        guard let client = attachment.client else { return }
         DispatchQueue.global(qos: .utility).async { try? client.delete(KO_DELETE_PANE, pane) }
     }
     #endif
@@ -1610,7 +1473,7 @@ private class AlertEscape: NSView {
     }
 
     private var currentWindow: (id: WindowID, name: String)? {
-        guard canNavigate, welcomed, case .connected = link else { return nil }
+        guard canNavigate, welcomed, attachment.client != nil else { return nil }
         return navigation.windows.first { $0.id == navigation.window }.map { ($0.id, $0.name) }
     }
 
@@ -1651,7 +1514,7 @@ private class AlertEscape: NSView {
             switch result {
             case .success(let edited):
                 done?(nil)
-                if case .connected(let client) = link {
+                if let client = attachment.client {
                     let request: UInt64?
                     switch edited.created {
                     case .session(let created)?: request = try? client.select(KO_SELECT_SESSION, created.session)
@@ -1700,7 +1563,7 @@ private class AlertEscape: NSView {
     enum RecordAction { case select, close }
 
     func sendRecord(_ action: RecordAction, _ pane: PaneID, _ id: String) {
-        guard case .connected(let client) = link else { return }
+        guard let client = attachment.client else { return }
         let generation = generation
         recordSelections.async { [weak self] in
             do {
@@ -1732,7 +1595,7 @@ private class AlertEscape: NSView {
         #if KIDO_VISUAL
         if let testPrompt { return testPrompt(request, done) }
         #endif
-        guard case .connected(let client) = link else { return done(.failure(KoError(code: KO_ERR_NO_SERVER, detail: "\(host.label) is not connected"))) }
+        guard let client = attachment.client else { return done(.failure(KoError(code: KO_ERR_NO_SERVER, detail: "\(host.label) is not connected"))) }
         let generation = generation
         Task {
             let result = await Task.detached { () -> Result<PromptReply, Error> in
@@ -1880,7 +1743,7 @@ private class AlertEscape: NSView {
         supersedeIntent()
         let generation = generation
         let perform = { [weak self] in
-            guard let self, accepts(generation), welcomed, snapshot?.serverInstance == instance, case .connected(let client) = link else { return }
+            guard let self, accepts(generation), welcomed, snapshot?.serverInstance == instance, let client = attachment.client else { return }
             sending()
             Task { [weak self] in
                 do {
@@ -1969,7 +1832,7 @@ private class AlertEscape: NSView {
         }
         supersedeIntent()
         if case .releaseSideFocus = navigation { return sidebar.list.leave() }
-        guard case .connected(let client) = link else { return }
+        guard let client = attachment.client else { return }
         if cause == .user { seedHistory() }
         let wait = SelectionWait(focus: focus, cause: cause)
         do {
@@ -2061,7 +1924,7 @@ private class AlertEscape: NSView {
 
     private func ready() {
         floatAnchorFrame = window.frame
-        guard welcomed, model.session != nil, case .connected(let client) = link, session?.client === client else { return }
+        guard welcomed, model.session != nil, let client = attachment.client, session?.client === client else { return }
         if !banner.isHidden {
             banner.isHidden = true
             focusSelected()
@@ -2078,8 +1941,6 @@ private class AlertEscape: NSView {
         generation += 1
         stoppingRuntimes = []
         updateRuntimeSection()
-        clipboardPermission = [:]
-        uploadPermission = .ask
         uploads.values.forEach { $0.task.cancel() }
         Upload.cancelPromises(Array(uploads.keys))
         uploads = [:]
@@ -2087,24 +1948,17 @@ private class AlertEscape: NSView {
         let alertHost: NSWindow = preparedAlert?.host ?? window
         preparedAlert = nil
         if let sheet { alertHost.endSheet(sheet, returnCode: .abort) }
-        task?.cancel()
-        task = nil
-        recovering?.cancel()
-        recovering = nil
         initial?.cancel()
         initial = nil
         reorder.state.reset()
         editor = nil
-        if case .connected(let client) = link { client.close() }
+        connection.detach(ownerID)
+        attachment.client?.close()
+        attachment = .absent
         if !keepingSnapshot {
             session?.close()
             session = nil
         }
-        let closing = drain
-        drain = nil
-        closing?.close()
-        ssh?.stop(after: closing)
-        ssh = nil
         if !keepingSnapshot {
             received = Received()
             updateTabs()
@@ -2125,7 +1979,7 @@ private class AlertEscape: NSView {
         notices.close()
         Notifier.shared.forget(self)
         invalidate()
-        link = .down
+        attachment = .absent
         sidebar.dismissFloating()
         window.delegate = nil
         onClose()
@@ -2151,10 +2005,8 @@ private class AlertEscape: NSView {
     var navigation: SessionModel { navigationModel }
 
     #if KIDO_VISUAL || KIDO_STRESS
-    var testServerDir: String?
     // The runtimes of an owner without a server, and the runtime of its selected pane.
     var testRuntimes: (list: [KoSchema.ClientRuntime], focused: String?)?
-    var testSSH: ((SSH) -> Void)?
     var testBanner: Banner { banner }
     var testSession: SessionView? { session }
     var testModel: KoModel? { koModel }
@@ -2166,17 +2018,20 @@ private class AlertEscape: NSView {
         makeEditor(perform)
     }
     var testEditing: Bool { editor?.holding == true }
-    var testConnection: Task<Void, Never>? { task }
-    var testClient: KoClient? { if case .connected(let client) = link { client } else { nil } }
+    var testClient: KoClient? { attachment.client }
     var testNavigationIdle: Bool { navigationPhase.isIdle }
     var testNavigationRequest: UInt64? { navigationPhase.request }
     func testReceive(_ event: KoEvent, client: KoClient? = nil) {
-        if let client { link = .connected(client) }
+        if let client {
+            connectionGeneration = connection.generation
+            connection.attach(ownerID, generation: generation)
+            attachment = .awaiting(client)
+        }
         handle(event)
     }
     var testAttended: Bool? { didSet { attend() } }
     func testReceive(_ snapshot: Snapshot) {
-        if receiving, case .connected(let client) = link {
+        if receiving, let client = attachment.client {
             receiving = false
             receive(client)
         }

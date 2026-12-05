@@ -99,8 +99,8 @@ import SidebarFeed
     func testWebviewLinks() async throws {
         _ = try await webviewStart()
         var opened: [URL] = []
-        let owner = WindowOwner(host: .local, runtime: runtime, start: false, openBrowser: { opened.append($0) })
-        owner.testServerDir = directory.path; owner.start()
+        let owner = privateOwner(host: .local, runtime: runtime, start: false, openBrowser: { opened.append($0) })
+        owner.connection.testServerDir = directory.path; owner.start()
         defer { owner.close() }
         try await wait("link owner page") { owner.testSession?.activePane?.webviewView?.browser.isLoading == false && owner.testSession?.activePane?.webviewView?.browser.url != nil }
         let pane = try XCTUnwrap(owner.testSession?.activePane), view = try XCTUnwrap(pane.webviewView), web = view.browser
@@ -144,8 +144,8 @@ import SidebarFeed
         let other = directory.appendingPathComponent("other.json")
         try Data(#"{"command":{"type":"shell","command":"exec cat"}}"#.utf8).write(to: other)
         let target = try JSONDecoder().decode(Snapshot.Position.self, from: Data(try await ko(["api", "-X", "POST", "--input", other.path, "/panes"], dir: directory.path).utf8))
-        let owner = WindowOwner(host: .local, runtime: runtime, start: false)
-        owner.testServerDir = directory.path; owner.start()
+        let owner = privateOwner(host: .local, runtime: runtime, start: false)
+        owner.connection.testServerDir = directory.path; owner.start()
         defer { owner.close() }
         try await wait("focus owner page") { owner.testSession?.activePane?.webviewView?.browser.isLoading == false && owner.projection.placements[target.pane] != nil }
         let pane = try XCTUnwrap(owner.testSession?.activePane), view = try XCTUnwrap(pane.webviewView), web = view.browser
@@ -189,8 +189,8 @@ import SidebarFeed
     func testWebviewNativePreview() async throws {
         let toy = try WebviewToy(path: directory.appendingPathComponent("webview.sock").path)
         _ = try await webviewStart(toy: toy)
-        let owner = WindowOwner(host: .local, runtime: runtime, start: false)
-        owner.testServerDir = directory.path; owner.start()
+        let owner = privateOwner(host: .local, runtime: runtime, start: false)
+        owner.connection.testServerDir = directory.path; owner.start()
         defer { owner.close(); ImagePreview.shared.close() }
         try await wait("preview owner page") { owner.testSession?.activePane?.webviewView?.browser.isLoading == false && owner.testSession?.activePane?.webviewView?.browser.url != nil }
         let pane = try XCTUnwrap(owner.testSession?.activePane), view = try XCTUnwrap(pane.webviewView), web = view.browser
@@ -257,8 +257,8 @@ import SidebarFeed
     func testWebviewFileDragReachesWebKit() async throws {
         let toy = try WebviewToy(path: directory.appendingPathComponent("webview.sock").path)
         _ = try await webviewStart(toy: toy)
-        let owner = WindowOwner(host: .local, runtime: runtime, start: false)
-        owner.testServerDir = directory.path
+        let owner = privateOwner(host: .local, runtime: runtime, start: false)
+        owner.connection.testServerDir = directory.path
         addTeardownBlock { @MainActor in owner.close() }
         owner.start()
         try await wait("local owner page loaded") { owner.testSession?.activePane?.webviewView?.browser.isLoading == false && owner.testSession?.activePane?.webviewView?.browser.url != nil }
@@ -660,8 +660,8 @@ import SidebarFeed
         let revision = try XCTUnwrap(koModel?.layout.revision)
         let draft = #"{"revision":\#(revision),"layout":{"sessions":[{"id":"session_1","name":"main","windows":[{"id":"window_1","name":"home","tree":{"split":"h","children":[{"pane":"pane_1"},{"pane":"pane_2"}]},"floats":[\#(floating)]}]}]}}"#
         try await ko(layoutPut(draft, dir: directory.path), dir: directory.path)
-        let owner = WindowOwner(host: .local, runtime: runtime, start: false)
-        owner.testServerDir = directory.path
+        let owner = privateOwner(host: .local, runtime: runtime, start: false)
+        owner.connection.testServerDir = directory.path
         addTeardownBlock { @MainActor in owner.close() }
         owner.start()
         try await wait("owner has float") { owner.testSession?.pane(PaneID(number: 3))?.window is FloatWindow }
@@ -720,8 +720,8 @@ import SidebarFeed
             "printf '\\033[41m'; i=0; while [ $i -lt 60 ]; do printf 'TERMINAL-BEHIND-PAGE %080d\\r\\n' 0; i=$((i+1)); done; '\(tools.ko)' webview enter --path '/?solid=\(color)'; exec '\(tools.ko)' webview serve --socket '\(toy.path)'"
         }
         try await start(configFile: config.path, windows: #"[{"name":"parent","tree":\#(koPane(command("126a42")))}\#(extraWindows)]"#)
-        let owner = WindowOwner(host: .local, runtime: runtime, start: false)
-        owner.testServerDir = directory.path
+        let owner = privateOwner(host: .local, runtime: runtime, start: false)
+        owner.connection.testServerDir = directory.path
         addTeardownBlock { @MainActor in owner.close() }
         owner.start()
         try await wait("parent page loaded") {
