@@ -17,20 +17,20 @@ import KoModel
         .init(id: loading, place: .remote("loading"), directory: nil)
     ], selected: selected, elsewhere: [other]) == [
         .header(local, .local, .create),
-        .session(selected, "work", checked: true, elsewhere: false),
+        .session(selected, "work", presence: .selected),
         .header(remote, .remote("user@host"), .create),
-        .session(other, "work", checked: false, elsewhere: true),
+        .session(other, "work", presence: .elsewhere),
         .header(loading, .remote("loading"), .connecting),
-        .separator, .command(.rename), .command(.close)
+        .hostSeparator, .connectRemote, .separator, .command(.rename), .command(.close)
     ])
 }
 
 @Test func sessionMenuWithoutSessions() {
     let local = UUID()
     #expect(sessionMenuRows(groups: [.init(id: local, place: .local, directory: nil)], selected: nil, elsewhere: []) == [
-        .header(local, .local, .connecting), .separator, .command(.rename), .command(.close)
+        .header(local, .local, .connecting), .hostSeparator, .connectRemote, .separator, .command(.rename), .command(.close)
     ])
     #expect(sessionMenuRows(groups: [.init(id: local, place: .local, directory: .init(instance: ServerInstance("empty"), sessions: []))], selected: nil, elsewhere: []) == [
-        .header(local, .local, .create), .separator, .command(.rename), .command(.close)
+        .header(local, .local, .create), .hostSeparator, .connectRemote, .separator, .command(.rename), .command(.close)
     ])
 }

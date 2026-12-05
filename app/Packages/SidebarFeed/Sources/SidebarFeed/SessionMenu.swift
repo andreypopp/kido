@@ -28,11 +28,13 @@ public enum SessionMenuRow: Equatable, Sendable {
         let id: UUID
         let place: Place
         let directory: Directory?
+        let state: HeaderState
 
-        public init(id: UUID, place: Place, directory: Directory?) {
+        public init(id: UUID, place: Place, directory: Directory?, state: HeaderState = .ready) {
             self.id = id
             self.place = place
             self.directory = directory
+            self.state = state
         }
     }
 
@@ -46,22 +48,49 @@ public enum SessionMenuRow: Equatable, Sendable {
         case close
     }
 
-    public enum HeaderControl: Equatable, Sendable { case create, connecting }
+    public enum HeaderState: Equatable, Sendable { case ready, recovering, needsUser(String) }
+    public enum HostState: Equatable, Sendable { case idle, connecting, failed(String) }
+    public enum Availability: Equatable, Sendable { case ready, outage }
+    public enum Presence: Equatable, Sendable {
+        case unshown, selected, elsewhere
+        public var offersNewWindow: Bool { self == .unshown }
+    }
+    public struct RecentHost: Sendable {
+        let key: String
+        let name: String
+        let state: HostState
+        public init(key: String, name: String, state: HostState) {
+            self.key = key
+            self.name = name
+            self.state = state
+        }
+    }
+    public enum HeaderControl: Equatable, Sendable { case create, connecting, reconnect(String) }
 
     case header(UUID, Place, HeaderControl)
-    case session(Target, String, checked: Bool, elsewhere: Bool)
+    case session(Target, String, presence: Presence, availability: Availability = .ready)
+    case host(String, String, HostState)
+    case connectRemote
+    case hostSeparator
     case separator
     case command(Command)
 }
 
 public func sessionMenuRows(
-    groups: [SessionMenuRow.Group], selected: SessionMenuRow.Target?, elsewhere: Set<SessionMenuRow.Target>
+    groups: [SessionMenuRow.Group], selected: SessionMenuRow.Target?, elsewhere: Set<SessionMenuRow.Target>, recent: [SessionMenuRow.RecentHost] = []
 ) -> [SessionMenuRow] {
     groups.flatMap { group -> [SessionMenuRow] in
-        guard let directory = group.directory else { return [.header(group.id, group.place, .connecting)] }
-        return [.header(group.id, group.place, .create)] + directory.sessions.map { session in
-            let target = SessionMenuRow.Target(place: group.id, instance: directory.instance, session: session.id)
-            return .session(target, session.name, checked: target == selected, elsewhere: elsewhere.contains(target))
+        let control: SessionMenuRow.HeaderControl = switch group.state {
+        case .ready: .create
+        case .recovering: .connecting
+        case .needsUser(let reason): .reconnect(reason)
         }
-    } + [.separator, .command(.rename), .command(.close)]
+        guard let directory = group.directory else {
+            return [.header(group.id, group.place, group.state == .ready ? .connecting : control)]
+        }
+        return [.header(group.id, group.place, control)] + directory.sessions.map { session in
+            let target = SessionMenuRow.Target(place: group.id, instance: directory.instance, session: session.id)
+            return .session(target, session.name, presence: target == selected ? .selected : elsewhere.contains(target) ? .elsewhere : .unshown, availability: group.state == .ready ? .ready : .outage)
+        }
+    } + [.hostSeparator] + recent.map { .host($0.key, $0.name, $0.state) } + [.connectRemote, .separator, .command(.rename), .command(.close)]
 }

@@ -123,7 +123,7 @@ import KoModel
         host.setFrame(frame, display: false)
         first.refused("Reconnect test")
         XCTAssertTrue(host.content.isHidden)
-        first.start()
+        first.connection.start()
         wait("the same native host is adopted after reconnect") { first.testBanner.isHidden && first.testSession?.hostWindows.first === host }
         wait("the reconnected float has attached and its geometry has settled") {
             guard let reconnected = first.testSession?.pane(id) else { return false }
@@ -331,10 +331,11 @@ import KoModel
         connection.testDirectoryEvent(.failed(code: KO_ERR_NO_SERVER, message: "down"), generation: token)
         await connection.testTask?.value
         if case .down = connection.state {} else { XCTFail("the start must fail") }
-        connection.testDirectoryEvent(.failed(code: KO_ERR_NO_SERVER, message: "down"), generation: token)
+        let current = connection.generation
+        connection.testDirectoryEvent(.failed(code: KO_ERR_NO_SERVER, message: "down"), generation: current)
         if case .down = connection.state {} else { XCTFail("the failed attempt must not repeat") }
-        connection.testDirectoryEvent(.welcome(client: "directory", fresh: true), generation: token)
-        connection.testDirectoryEvent(.failed(code: KO_ERR_NO_SERVER, message: "down"), generation: token)
+        connection.testDirectoryEvent(.welcome(client: "directory", fresh: true), generation: current)
+        connection.testDirectoryEvent(.failed(code: KO_ERR_NO_SERVER, message: "down"), generation: current)
         if case .connecting(.start) = connection.state {} else { XCTFail("a directory welcome permits another attempt") }
         await connection.testTask?.value
         connection.start()

@@ -153,7 +153,8 @@ private class AlertEscape: NSView {
     private(set) var alive = true
     private(set) var generation = 0
     private var connectionGeneration: Int?
-    var presentsConnectionSheet: () -> Bool = { true }
+    var requestConnectionSheet: (Connection) -> Bool = { _ in false }
+    private var connectionSheet: (Connection, Connection.SheetClaim)?
     private var dialCause: DialCause
     private var attachStart: ContinuousClock.Instant?
     private var initial: DispatchWorkItem?
@@ -267,6 +268,12 @@ private class AlertEscape: NSView {
     private var initialSelection = InitialSelection.automatic
     private var attachingTitle: String?
     func selectInitially(_ target: InitialTarget) { initialSelection = .requested(target) }
+    func showsOrRequests(_ target: InitialTarget) -> Bool {
+        switch initialSelection {
+        case .requested(let pending), .awaiting(let pending): return pending == target
+        default: return snapshot?.serverInstance == target.instance && navigation.session == target.session
+        }
+    }
     enum SwitchIntent { case session(InitialTarget), create }
     func switchConnection(_ next: Connection, intent: SwitchIntent) {
         guard alive, connection !== next else { return }
@@ -662,22 +669,12 @@ private class AlertEscape: NSView {
 
     @objc func start() {
         guard alive else { return }
+        if requestConnectionSheet(connection) { return }
         dialCause = .reconnect
         if case .inactive = attachment { attachment = .absent }
-        switch connection.state {
-        case .connecting, .changed: connectionChanged()
-        case .up:
-            if attachment.client == nil { connectionChanged() }
-            else if host == .local { connection.startServer() }
-            else { connection.start() }
-        case .down(_, .retrying):
-            if host == .local { connection.startServer() }
-            else { connection.start() }
-        case .idle, .down(_, .stopped), .mismatch, .refused, .security: connection.start()
-        }
+        if case .up = connection.state, attachment.client == nil { connectionChanged() }
+        else { connection.reconnect() }
     }
-
-    private var serverDir: String { connection.serverDir }
 
     func begin(_ cause: DialCause) {
         guard alive else { return }
@@ -710,6 +707,11 @@ private class AlertEscape: NSView {
         case .connecting(let operation):
             switch operation {
             case .connect: connecting()
+            case .directory(let endpoint):
+                if attachment.client == nil {
+                    attachStart = .now
+                    dial(endpoint, cause: dialCause)
+                }
             case .start: down("Starting the ko server…", "", button: nil)
             case .restart: down("Restarting the ko server…", "", button: nil)
             }
@@ -719,55 +721,74 @@ private class AlertEscape: NSView {
                 dial(endpoint, cause: dialCause)
             } else if welcomed { ready() }
         case .down(let reason, let recovery):
-            let button = host == .local ? "Start" : "Reconnect"
-            switch reason {
-            case .launch(let failure): down("Kido could not start the ko server", failure.message, button: "Start")
-            case .unreachable(let message): down("Kido could not reach \(hostTitle)", message, button: button)
-            case .remote(let failure):
-                if case .start = failure, host == .local {
-                    down("Could not start the ko server", failure.banner(host.label).detail, button: "Start")
-                } else {
-                    let text = failure.banner(host.label)
-                    down(text.title, text.detail, button: button)
-                }
-            case .disconnected(let message):
-                down("Disconnected from \(hostTitle)", message + "\nReconnecting…", button: button)
-            case .restart(let failure): down("Could not restart the ko server", failure.message, button: "Reconnect")
+            if let text = connection.failureText {
+                let button: String
+                if case .restart = reason { button = "Reconnect" }
+                else { button = host == .local ? "Start" : "Reconnect" }
+                let suffix: String
+                if case .retrying = recovery { suffix = "\nReconnecting…" } else { suffix = "" }
+                down(text.title, text.detail + suffix, button: button)
             }
             if case .stopped = recovery { invalidate(keepingSnapshot: snapshot != nil) }
-        case .mismatch(let code, let server, let own):
+        case .mismatch:
             invalidate(keepingSnapshot: true)
             down("Disconnected from \(hostTitle)", "", button: "Reconnect")
-            guard presentsConnectionSheet() else { return }
-            let alert = Self.mismatchAlert(host: host, code: code, server: server, own: own, serverDir: serverDir, identities: identities)
-            let generation = generation
-            prepareAlert(alert) { [weak self] response in
-                guard let self, accepts(generation) else { return }
-                guard response == .alertFirstButtonReturn else { banner.isHidden = false; return }
-                if host != .local { return start() }
-                restartServer()
-            }
-        case .security(let failure):
+        case .security(let failure, _):
             guard case .tls(let host) = host else { return }
             invalidate(keepingSnapshot: true)
             let alert = Self.securityAlert(host: host, failure: failure, identities: identities)
             down(alert.messageText, alert.informativeText, button: "Reconnect")
-            guard presentsConnectionSheet() else { return }
-            down(alert.messageText, alert.informativeText, button: nil)
-            let generation = generation
-            prepareAlert(alert) { [weak self] response in
-                guard let self, accepts(generation) else { return }
-                if case .identity = failure, response == .alertFirstButtonReturn {
-                    down(alert.messageText, alert.informativeText, button: "Reconnect")
-                    (NSApp.delegate as? AppDelegate)?.openPair(host)
-                } else { close() }
-            }
+
         case .refused(let message):
             invalidate(keepingSnapshot: true)
-            down("The ko server refused the connection", message + (host == .local ? "\n\n" + Self.restartWarning : ""), button: host == .local ? Self.restartTitle : "Reconnect", action: host == .local ? #selector(restartServer) : #selector(start))
+            down("The ko server refused the connection", message + (host == .local ? "\n\n" + Self.restartWarning : ""), button: host == .local ? Self.restartTitle : "Reconnect", action: #selector(start))
         case .changed(let failure):
             invalidate()
             down("Relaunch Kido.app", failure.message, button: nil)
+        }
+    }
+
+    func forgetHistory(_ host: Host) { histories[host] = nil }
+
+    func cancelConnectionSheet(_ connection: Connection) {
+        guard connectionSheet?.0 === connection else { return }
+        respondToAlert(.abort)
+    }
+
+    func presentConnectionSheet(_ connection: Connection, claim: Connection.SheetClaim) {
+        guard alive, preparedAlert == nil, sheet == nil, connection.accepts(claim) else {
+            connection.finishSheet(claim, dismissed: false)
+            return
+        }
+        let alert: NSAlert
+        switch connection.state {
+        case .mismatch(let code, let server, let own, _):
+            alert = Self.mismatchAlert(host: connection.host, code: code, server: server, own: own, serverDir: connection.serverDir, identities: connection.identities)
+        case .security(let failure, _):
+            guard case .tls(let host) = connection.host else { connection.finishSheet(claim, dismissed: false); return }
+            alert = Self.securityAlert(host: host, failure: failure, identities: connection.identities)
+        default: connection.finishSheet(claim, dismissed: false); return
+        }
+        connectionSheet = (connection, claim)
+        prepareAlert(alert) { [weak self, weak connection] response in
+            guard let connection, connection.accepts(claim) else { return }
+            self?.connectionSheet = nil
+            connection.finishSheet(claim, dismissed: response != .abort)
+            guard let self, alive else { return }
+            connectionChanged()
+            guard response != .abort else { return }
+            switch connection.state {
+            case .mismatch:
+                if response == .alertFirstButtonReturn {
+                    if connection.host == .local { connection.restartServer() }
+                    else { connection.start() }
+                }
+            case .security(let failure, _):
+                if case .identity = failure, response == .alertFirstButtonReturn, case .tls(let host) = connection.host {
+                    (NSApp.delegate as? AppDelegate)?.openPair(host)
+                } else { close() }
+            default: break
+            }
         }
     }
 
@@ -2050,6 +2071,8 @@ private class AlertEscape: NSView {
         Upload.cancelPromises(Array(uploads.keys))
         uploads = [:]
         releaseUploadPrompt()
+        if let (connection, claim) = connectionSheet { connection.finishSheet(claim, dismissed: false) }
+        connectionSheet = nil
         let alertHost: NSWindow = preparedAlert?.host ?? window
         preparedAlert = nil
         if let sheet { alertHost.endSheet(sheet, returnCode: .abort) }

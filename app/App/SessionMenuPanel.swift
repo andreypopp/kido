@@ -25,6 +25,10 @@ final class SessionMenuPanel: NSPanel {
     enum Action {
         case session(SessionMenuRow.Target, newWindow: Bool)
         case create(UUID)
+        case host(String)
+        case connectRemote
+        case reconnect(UUID)
+        case disconnect(UUID)
         case command(SessionMenuRow.Command)
     }
 
@@ -34,6 +38,20 @@ final class SessionMenuPanel: NSPanel {
             Chrome.sessionMenuPaper.setFill()
             NSBezierPath(roundedRect: bounds, xRadius: 11, yRadius: 11).fill()
         }
+    }
+
+    private final class Header: NSView {
+        override var isFlipped: Bool { true }
+        var disconnect: (() -> Void)?
+        override func menu(for event: NSEvent) -> NSMenu? {
+            guard disconnect != nil else { return nil }
+            let menu = NSMenu()
+            let item = NSMenuItem(title: "Disconnect", action: #selector(disconnectHost), keyEquivalent: "")
+            item.target = self
+            menu.addItem(item)
+            return menu
+        }
+        @objc private func disconnectHost() { disconnect?() }
     }
 
     private final class MenuButton: ActionButton {
@@ -65,26 +83,35 @@ final class SessionMenuPanel: NSPanel {
     private final class Row: ActionButton {
         let row: SessionMenuRow
         let newWindow: MenuButton?
+        private let activate: (Bool) -> Void
         var pointed = false { didSet { newWindow?.rowPointed = pointed; needsDisplay = true } }
         var hover: () -> Void = {}
         var unhover: () -> Void = {}
         init(_ row: SessionMenuRow, frame: NSRect, activate: @escaping (Bool) -> Void) {
             self.row = row
-            if case .session = row { newWindow = MenuButton("rectangle.on.rectangle", label: "Open in New Window") }
+            self.activate = activate
+            if case .session(_, _, .unshown, _) = row { newWindow = MenuButton("rectangle.on.rectangle", label: "Open in New Window") }
             else { newWindow = nil }
             super.init()
             self.frame = frame
-            invoke = { activate(NSApp.currentEvent?.modifierFlags.contains(.option) == true) }
+            invoke = { [weak self] in self?.click(modifiers: NSApp.currentEvent?.modifierFlags ?? []) }
             switch row {
-            case .session(_, let name, let checked, let elsewhere):
+            case .session(_, let name, let presence, _):
                 setAccessibilityLabel(name)
-                setAccessibilityValue([checked ? "Selected" : nil, elsewhere ? "Open in another window" : nil].compactMap { $0 }.joined(separator: ", "))
-                if elsewhere {
-                    let mark = NSImageView(frame: NSRect(x: frame.width - 45, y: 6, width: 14, height: 14))
+                setAccessibilityValue([presence == .selected ? "Selected" : nil, presence == .elsewhere ? "Open in another window" : nil].compactMap { $0 }.joined(separator: ", "))
+                if presence == .elsewhere {
+                    let mark = NSImageView(frame: NSRect(x: frame.width - 21, y: 6, width: 14, height: 14))
                     mark.image = NSImage(systemSymbolName: "macwindow", accessibilityDescription: "Open in another window")?.withSymbolConfiguration(.init(pointSize: 12, weight: .regular))
                     mark.contentTintColor = Chrome.inkSecondary
                     addSubview(mark)
                 }
+            case .host(_, let name, _):
+                setAccessibilityLabel(name)
+                let cloud = NSImageView(frame: NSRect(x: 8, y: 6, width: 14, height: 14))
+                cloud.image = NSImage(systemSymbolName: "cloud", accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 14, weight: .regular))
+                cloud.contentTintColor = Chrome.inkSecondary
+                addSubview(cloud)
+            case .connectRemote: setAccessibilityLabel("Connect to Remote Host…")
             case .command(let command): setAccessibilityLabel(command.title)
             default: break
             }
@@ -97,6 +124,7 @@ final class SessionMenuPanel: NSPanel {
             addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
         }
         required init?(coder: NSCoder) { nil }
+        func click(modifiers: NSEvent.ModifierFlags) { activate(newWindow != nil && modifiers.contains(.option)) }
         override func accessibilityChildren() -> [Any]? { newWindow.map { [$0] } ?? [] }
         override func mouseMoved(with event: NSEvent) { hover() }
         override func mouseExited(with event: NSEvent) { unhover() }
@@ -106,20 +134,35 @@ final class SessionMenuPanel: NSPanel {
                 NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
             }
             let name: String
+            var color = Chrome.ink
             var trailing: CGFloat = 8
             switch row {
-            case .session(_, let text, let checked, let elsewhere):
+            case .session(_, let text, let presence, let availability):
                 name = text
-                trailing = elsewhere ? 65 : 45
-                if checked {
+                if availability == .outage { color = Chrome.inkSecondary }
+                trailing = 30
+                if presence == .selected {
                     ("✓" as NSString).draw(in: NSRect(x: 8, y: 6, width: 14, height: 15), withAttributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: Chrome.ink])
                 }
+            case .host(_, let text, let state):
+                name = text
+                color = Chrome.inkSecondary
+                if pointed, state != .connecting {
+                    let hint: String
+                    if case .failed = state { hint = "Try Again" } else { hint = "Connect" }
+                    (hint as NSString).draw(in: NSRect(x: bounds.width - 58, y: 6, width: 50, height: 16), withAttributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: Chrome.inkSecondary])
+                    trailing = 66
+                }
+            case .connectRemote:
+                name = "Connect to Remote Host…"
+                trailing = 55
+                ("⇧⌘K" as NSString).draw(in: NSRect(x: bounds.width - 51, y: 5, width: 45, height: 17), withAttributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: Chrome.inkSecondary])
             case .command(let command): name = command.title
             default: return
             }
             let style = NSMutableParagraphStyle()
             style.lineBreakMode = .byTruncatingTail
-            (name as NSString).draw(in: NSRect(x: 26, y: 5, width: bounds.width - 26 - trailing, height: 17), withAttributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: isEnabled ? Chrome.ink : Chrome.inkTertiary, .paragraphStyle: style])
+            (name as NSString).draw(in: NSRect(x: 26, y: 5, width: bounds.width - 26 - trailing, height: 17), withAttributes: [.font: NSFont.systemFont(ofSize: 13), .foregroundColor: isEnabled ? color : Chrome.inkTertiary, .paragraphStyle: style])
         }
     }
 
@@ -132,6 +175,10 @@ final class SessionMenuPanel: NSPanel {
     #if KIDO_VISUAL
     var visualSelectedIndex: Int? { selectedIndex }
     var visualRows: [SessionMenuRow] { rows }
+    func visualClickSession(_ target: SessionMenuRow.Target, modifiers: NSEvent.ModifierFlags) {
+        guard let index = rows.firstIndex(where: { if case .session(let id, _, _, _) = $0 { id == target } else { false } }) else { return }
+        rowViews[index]?.click(modifiers: modifiers)
+    }
     #endif
     private var highlightsSelection = false
     private var prefix = ""
@@ -175,45 +222,77 @@ final class SessionMenuPanel: NSPanel {
         rowViews = [:]
         var y: CGFloat = 0
         var commandY: CGFloat = 11
-        let hasSession = rows.contains { if case .session(_, _, true, _) = $0 { return true }; return false }
+        let hasSession = rows.contains { if case .session(_, _, .selected, _) = $0 { return true }; return false }
         for (index, row) in rows.enumerated() {
             switch row {
             case .header(let id, let place, let control):
+                let header = Header()
+                if case .remote = place {
+                    header.disconnect = { [weak self] in self?.activate(.disconnect(id)) }
+                }
+                header.frame = NSRect(x: 0, y: y, width: 290, height: 28)
+                group.addSubview(header)
                 let text: String
                 switch place { case .local: text = "Local"; case .remote(let identity): text = identity }
                 let label = NSTextField(labelWithString: text)
                 label.font = .systemFont(ofSize: 11, weight: .semibold)
                 label.textColor = Chrome.inkSecondary
                 label.lineBreakMode = .byTruncatingTail
-                label.frame = NSRect(x: 26, y: y + 9, width: 220, height: 16)
-                group.addSubview(label)
+                label.frame = NSRect(x: 26, y: 9, width: 220, height: 16)
+                header.addSubview(label)
                 if case .remote = place {
-                    let cloud = NSImageView(frame: NSRect(x: 9.5, y: y + 11.5, width: 11, height: 11))
+                    let cloud = NSImageView(frame: NSRect(x: 9.5, y: 11.5, width: 11, height: 11))
                     cloud.image = NSImage(systemSymbolName: "cloud", accessibilityDescription: "Remote host")
                     cloud.contentTintColor = Chrome.inkSecondary
-                    group.addSubview(cloud)
+                    header.addSubview(cloud)
                 }
                 switch control {
-                case .create:
-                    let plus = MenuButton("plus", label: "New Session")
+                case .create, .reconnect:
+                    let retry: Bool
+                    if case .reconnect = control { retry = true } else { retry = false }
+                    let plus = MenuButton(retry ? "arrow.clockwise" : "plus", label: retry ? "Reconnect" : "New Session")
                     plus.rowPointed = true
-                    plus.frame = NSRect(x: 265, y: y + 7, width: 22, height: 20)
-                    plus.invoke = { [weak self] in self?.activate(.create(id)) }
-                    group.addSubview(plus)
+                    plus.frame = NSRect(x: 265, y: 7, width: 22, height: 20)
+                    plus.invoke = { [weak self] in self?.activate(retry ? .reconnect(id) : .create(id)) }
+                    header.addSubview(plus)
                 case .connecting:
-                    let spinner = NSProgressIndicator(frame: NSRect(x: 270, y: y + 11, width: 12, height: 12))
+                    let spinner = NSProgressIndicator(frame: NSRect(x: 270, y: 11, width: 12, height: 12))
                     spinner.style = .spinning
                     spinner.controlSize = .small
                     spinner.startAnimation(nil)
-                    group.addSubview(spinner)
+                    header.addSubview(spinner)
                 }
                 y += 28
+                if case .reconnect(let reason) = control { y += addReason(reason, at: y) }
+            case .hostSeparator:
+                let separator = NSBox(frame: NSRect(x: 8, y: y + 5, width: 274, height: 1))
+                separator.boxType = .separator
+                group.addSubview(separator)
+                y += 11
             case .separator:
                 let separator = NSBox(frame: NSRect(x: 8, y: 5, width: 274, height: 1))
                 separator.boxType = .separator
                 commands.addSubview(separator)
             case .session(let id, _, _, _):
                 let view = Row(row, frame: NSRect(x: 0, y: y, width: 290, height: 26)) { [weak self] in self?.activate(.session(id, newWindow: $0)) }
+                rowViews[index] = view
+                group.addSubview(view)
+                y += 26
+            case .host(let key, _, let state):
+                let view = Row(row, frame: NSRect(x: 0, y: y, width: 290, height: 26)) { [weak self] _ in self?.activate(.host(key)) }
+                rowViews[index] = view
+                group.addSubview(view)
+                if state == .connecting {
+                    let spinner = NSProgressIndicator(frame: NSRect(x: 270, y: y + 7, width: 12, height: 12))
+                    spinner.style = .spinning
+                    spinner.controlSize = .small
+                    spinner.startAnimation(nil)
+                    group.addSubview(spinner)
+                }
+                y += 26
+                if case .failed(let reason) = state { y += addReason(reason, at: y) }
+            case .connectRemote:
+                let view = Row(row, frame: NSRect(x: 0, y: y, width: 290, height: 26)) { [weak self] _ in self?.activate(.connectRemote) }
                 rowViews[index] = view
                 group.addSubview(view)
                 y += 26
@@ -238,13 +317,29 @@ final class SessionMenuPanel: NSPanel {
             rows.firstIndex { row in
                 switch (previous, row) {
                 case (.session(let old, _, _, _), .session(let id, _, _, _)): old == id
+                case (.host(let old, _, _), .host(let key, _, _)): old == key
+                case (.connectRemote, .connectRemote): true
                 case (.command(let old), .command(let command)): old == command
                 default: false
                 }
             }
-        } ?? rows.firstIndex { if case .session(_, _, true, _) = $0 { return true }; return false }
+        } ?? rows.firstIndex { if case .session(_, _, .selected, _) = $0 { return true }; return false }
         if let selectedIndex { rowViews[selectedIndex]?.pointed = highlightsSelection }
         return previousHeights != (group: group.frame.height, commands: commands.frame.height)
+    }
+
+    private func addReason(_ reason: String, at y: CGFloat) -> CGFloat {
+        let label = NSTextField(wrappingLabelWithString: reason)
+        label.maximumNumberOfLines = 2
+        label.lineBreakMode = .byTruncatingTail
+        let style = NSMutableParagraphStyle()
+        style.minimumLineHeight = 14
+        style.maximumLineHeight = 14
+        label.attributedStringValue = NSAttributedString(string: reason, attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: Chrome.errorText, .paragraphStyle: style])
+        let height = min(28, label.sizeThatFits(NSSize(width: 234, height: 28)).height)
+        label.frame = NSRect(x: 26, y: y, width: 234, height: height)
+        group.addSubview(label)
+        return height + 4
     }
 
     private func select(_ index: Int?, highlight: Bool, reveal: Bool = false) {
@@ -272,7 +367,9 @@ final class SessionMenuPanel: NSPanel {
         case 36, 76:
             guard let selectedIndex, rowViews[selectedIndex]?.isEnabled == true else { return }
             switch rows[selectedIndex] {
-            case .session(let id, _, _, _): activate(.session(id, newWindow: event.modifierFlags.contains(.option)))
+            case .session(let id, _, let presence, _): activate(.session(id, newWindow: presence.offersNewWindow && event.modifierFlags.contains(.option)))
+            case .host(let key, _, _): activate(.host(key))
+            case .connectRemote: activate(.connectRemote)
             case .command(let command): activate(.command(command))
             default: break
             }
@@ -283,7 +380,7 @@ final class SessionMenuPanel: NSPanel {
             if event.timestamp - prefixTime >= 1 { prefix = "" }
             prefix += text.lowercased()
             prefixTime = event.timestamp
-            if let index = rows.firstIndex(where: { if case .session(_, let name, _, _) = $0 { return name.lowercased().hasPrefix(prefix) }; return false }) { select(index, highlight: true, reveal: true) }
+            if let index = rows.firstIndex(where: { switch $0 { case .session(_, let name, _, _), .host(_, let name, _): return name.lowercased().hasPrefix(prefix); default: return false } }) { select(index, highlight: true, reveal: true) }
         }
     }
     override func resignKey() { super.resignKey(); moved() }

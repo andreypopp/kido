@@ -5,7 +5,7 @@ import SnapshotTesting
 import XCTest
 @testable import Kido
 
-private func sessionMenuRows(place: SessionMenuRow.Place, sessions: [SessionNodes], selected: SessionID?, elsewhere: Set<SessionID>, allGroups: Bool = false) -> [SessionMenuRow] {
+private func sessionMenuRows(place: SessionMenuRow.Place, sessions: [SessionNodes], selected: SessionID?, elsewhere: Set<SessionID>, allGroups: Bool = false, remoteState: SessionMenuRow.HeaderState = .ready, addedHost: Bool = false, recent: [SessionMenuRow.RecentHost] = []) -> [SessionMenuRow] {
     let local = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
     let remote = UUID(uuidString: "00000000-0000-0000-0000-000000000002")!
     let instance = ServerInstance("fixture")
@@ -16,16 +16,21 @@ private func sessionMenuRows(place: SessionMenuRow.Place, sessions: [SessionNode
     var groups = [SessionMenuRow.Group(id: id, place: place, directory: snapshot(sessions))]
     if allGroups {
         if place == .local {
-            groups.append(.init(id: remote, place: .remote("andrey@devbox"), directory: snapshot([SessionNodes(id: SessionID(number: 0), name: "api", nodes: []), SessionNodes(id: SessionID(number: 1), name: "deploy", nodes: [])])))
+            groups.append(.init(id: remote, place: .remote("andrey@devbox"), directory: snapshot([SessionNodes(id: SessionID(number: 0), name: "api", nodes: []), SessionNodes(id: SessionID(number: 1), name: "deploy", nodes: [])]), state: remoteState))
         } else {
             groups.insert(.init(id: local, place: .local, directory: snapshot(["kido", "website", "notes"].enumerated().map { SessionNodes(id: SessionID(number: UInt32($0.offset)), name: $0.element, nodes: []) })), at: 0)
         }
     }
-    return SidebarFeed.sessionMenuRows(groups: groups, selected: selected.map { .init(place: id, instance: instance, session: $0) }, elsewhere: Set(elsewhere.map { .init(place: id, instance: instance, session: $0) }))
+    if addedHost {
+        groups.append(.init(id: UUID(uuidString: "00000000-0000-0000-0000-000000000003")!, place: .remote("ci@build-vm"), directory: snapshot([.init(id: SessionID(number: 0), name: "main", nodes: []), .init(id: SessionID(number: 1), name: "nightly", nodes: [])])))
+    }
+    var marks = Set(elsewhere.map { SessionMenuRow.Target(place: id, instance: instance, session: $0) })
+    if remoteState != .ready { marks.insert(.init(place: remote, instance: instance, session: SessionID(number: 1))) }
+    return SidebarFeed.sessionMenuRows(groups: groups, selected: selected.map { .init(place: id, instance: instance, session: $0) }, elsewhere: marks, recent: recent)
 }
 
 @MainActor final class SessionMenuTests: VisualTestCase {
-    func testSessionActivationUsesMRUAndNewWindowTarget() async throws {
+    func testShownSessionActivationFocusesWithoutOpeningAWindow() async throws {
         let dir = try koServerDir()
         _ = try await KoServer.launch(dir: dir)
         try await koPut(dir, #"[{"name":"main","windows":[{"name":"first","tree":\#(koPane())}]},{"name":"work","windows":[{"name":"second","tree":\#(koPane())}]}]"#)
@@ -46,7 +51,8 @@ private func sessionMenuRows(place: SessionMenuRow.Place, sessions: [SessionNode
         let initial = WindowOwner.InitialTarget(instance: snapshot.serverInstance, session: target)
         let second = try XCTUnwrap(delegate.open(.local, initialTarget: initial))
         let third = try XCTUnwrap(delegate.open(.local, initialTarget: initial))
-        try await wait("both requested selections") { second.navigation.session == target && third.navigation.session == target }
+        XCTAssertTrue(third === second)
+        try await wait("requested selection") { second.navigation.session == target }
         XCTAssertTrue(second.connection === anchor.connection)
         let policy = NSApp.activationPolicy()
         NSApp.setActivationPolicy(.regular)
@@ -54,8 +60,6 @@ private func sessionMenuRows(place: SessionMenuRow.Place, sessions: [SessionNode
         NSApp.activate(ignoringOtherApps: true)
         second.window.makeKeyAndOrderFront(nil)
         try await wait("second key", within: 5) { NSApp.isActive && second.window.isKeyWindow }
-        third.window.makeKeyAndOrderFront(nil)
-        try await wait("third key", within: 5) { third.window.isKeyWindow }
         anchor.window.makeKeyAndOrderFront(nil)
         try await wait("anchor key", within: 5) { anchor.window.isKeyWindow }
         delegate.showSessionMenu(in: anchor)
@@ -64,26 +68,46 @@ private func sessionMenuRows(place: SessionMenuRow.Place, sessions: [SessionNode
         XCTAssertEqual(anchor.navigation.session, original)
         XCTAssertEqual(try anchor.testClient?.model().selection.session, original)
         XCTAssertEqual(try second.testClient?.model().selection.session, target)
-        third.close()
         delegate.visualActivateSession(target, instance: snapshot.serverInstance, in: anchor, newWindow: false)
         try await wait("the remaining matching window becomes key") { second.window.isKeyWindow }
         let count = delegate.owners.count
         delegate.visualActivateSession(target, instance: snapshot.serverInstance, in: anchor, newWindow: true)
-        XCTAssertEqual(delegate.owners.count, count + 1)
-        let opened = try XCTUnwrap(delegate.owners.last)
-        try await wait("new native window selects the requested session") { opened.navigation.session == target }
+        XCTAssertEqual(delegate.owners.count, count)
+        try await wait("the showing window stays key") { second.window.isKeyWindow }
         XCTAssertEqual(anchor.navigation.session, original)
         delegate.visualActivateSession(target, instance: ServerInstance("stale"), in: anchor, newWindow: true)
-        XCTAssertEqual(delegate.owners.count, count + 1)
-        let missing = try XCTUnwrap(delegate.open(.local, initialTarget: .init(instance: snapshot.serverInstance, session: SessionID(number: .max))))
-        try await wait("the missing target falls back to the first session and reports a notice", within: 5) {
-            missing.navigation.session == snapshot.sessions.first?.id && missing.testClient != nil
-                && (try? missing.testClient?.model().selection.session) == snapshot.sessions.first?.id
-                && missing.notices.testTransients.entries.contains { $0.title == "The session is no longer available" }
-        }
-        XCTAssertEqual(try missing.testClient?.model().selection.session, snapshot.sessions.first?.id)
-        XCTAssertTrue(missing.testBanner.isHidden)
-        XCTAssertTrue(missing.alive)
+        XCTAssertEqual(delegate.owners.count, count)
+        anchor.window.makeKeyAndOrderFront(nil)
+        try await wait("anchor key for Option-Return") { anchor.window.isKeyWindow }
+        delegate.showSessionMenu(in: anchor)
+        let panel = try XCTUnwrap(delegate.sessionMenuPanel)
+        panel.keyDown(with: try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 1, windowNumber: panel.windowNumber, context: nil, characters: "w", charactersIgnoringModifiers: "w", isARepeat: false, keyCode: 13)))
+        panel.keyDown(with: try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .option, timestamp: 2, windowNumber: panel.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)))
+        try await wait("Option-Return focuses the showing window") { second.window.isKeyWindow }
+        XCTAssertEqual(delegate.owners.count, count)
+        anchor.window.makeKeyAndOrderFront(nil)
+        try await wait("anchor key for Option-click") { anchor.window.isKeyWindow }
+        delegate.showSessionMenu(in: anchor)
+        let clickPanel = try XCTUnwrap(delegate.sessionMenuPanel)
+        clickPanel.orderFront(nil)
+        let scroll = try XCTUnwrap(clickPanel.contentView?.subviews.first { $0 is NSScrollView } as? NSScrollView)
+        let row = try XCTUnwrap(scroll.documentView?.subviews.first { $0.accessibilityLabel() == "work" } as? NSButton)
+        XCTAssertTrue(row.accessibilityChildren()?.isEmpty == true)
+        let mark = try XCTUnwrap(row.subviews.first as? NSImageView)
+        XCTAssertEqual(mark.frame.midX, row.bounds.maxX - 14)
+        XCTAssertNil(mark.toolTip)
+        clickPanel.visualClickSession(.init(place: anchor.connection.id, instance: snapshot.serverInstance, session: target), modifiers: .option)
+        try await wait("Option-click focuses the showing window") { second.window.isKeyWindow }
+        XCTAssertEqual(delegate.owners.count, count)
+        anchor.window.makeKeyAndOrderFront(nil)
+        try await wait("anchor key for its own session") { anchor.window.isKeyWindow }
+        delegate.showSessionMenu(in: anchor)
+        let ownPanel = try XCTUnwrap(delegate.sessionMenuPanel)
+        ownPanel.keyDown(with: try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .option, timestamp: 5, windowNumber: ownPanel.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)))
+        XCTAssertNil(delegate.sessionMenuPanel)
+        delegate.visualActivateSession(original, instance: snapshot.serverInstance, in: anchor, newWindow: true)
+        XCTAssertEqual(delegate.owners.count, count)
+        XCTAssertTrue(anchor.window.isKeyWindow)
     }
 
     func testKeysScrollAndEmptyCommands() throws {
@@ -111,6 +135,10 @@ private func sessionMenuRows(place: SessionMenuRow.Place, sessions: [SessionNode
             case .session(let target, let newWindow): actions.append("\(target.session):\(newWindow)")
             case .command(let command): actions.append(command == .rename ? "rename" : "close")
             case .create: actions.append("create")
+            case .connectRemote: actions.append("connect")
+            case .host(let key): actions.append(key)
+            case .reconnect: actions.append("reconnect")
+            case .disconnect: actions.append("disconnect")
             }
         }
         var dismissed = false
@@ -135,7 +163,7 @@ private func sessionMenuRows(place: SessionMenuRow.Place, sessions: [SessionNode
         try key(11, "b", [], 7.3)
         XCTAssertEqual(panel.visualSelectedIndex, 26)
         for number in 0..<33 { try key(125, "", [], Double(number + 7)) }
-        XCTAssertEqual(panel.visualSelectedIndex, 33)
+        XCTAssertEqual(panel.visualSelectedIndex, 35)
         try key(36, "\r", [], 41)
         XCTAssertEqual(actions.last, "close")
         try key(53, "", [], 42)
@@ -144,7 +172,29 @@ private func sessionMenuRows(place: SessionMenuRow.Place, sessions: [SessionNode
         actions = []
         try key(125, "", [], 43)
         try key(36, "\r", [], 44)
-        XCTAssertTrue(actions.isEmpty)
+        XCTAssertEqual(actions, ["connect"])
+        panel.update(sessionMenuRows(place: .local, sessions: [], selected: nil, elsewhere: [], recent: [
+            .init(key: "ssh:build-vm", name: "Build-vm", state: .connecting),
+            .init(key: "ssh:staging", name: "staging", state: .failed("Connection timed out"))
+        ]))
+        try key(11, "b", [], 46)
+        XCTAssertEqual(panel.visualSelectedIndex, 2)
+        try key(36, "\r", [], 46.1)
+        XCTAssertEqual(actions.last, "ssh:build-vm")
+        try key(126, "", [], 46.2)
+        XCTAssertEqual(panel.visualSelectedIndex, 2)
+        panel.update(sessionMenuRows(place: .local, sessions: [], selected: nil, elsewhere: [], recent: [
+            .init(key: "ssh:build-vm", name: "Build-vm", state: .failed("Connection timed out")),
+            .init(key: "ssh:staging", name: "staging", state: .idle)
+        ]))
+        XCTAssertEqual(panel.visualSelectedIndex, 2)
+        try key(125, "", [], 47)
+        XCTAssertEqual(panel.visualSelectedIndex, 3)
+        try key(36, "\r", [], 47.1)
+        XCTAssertEqual(actions.last, "ssh:staging")
+        try key(125, "", [], 48)
+        try key(125, "", [], 49)
+        XCTAssertEqual(panel.visualSelectedIndex, 4)
     }
 
     func testDismissalsAndPanelExclusion() throws {
@@ -186,11 +236,16 @@ private func sessionMenuRows(place: SessionMenuRow.Place, sessions: [SessionNode
     func testState1Open() async throws { try await snapshot(.open) }
     func testState2PointedSession() async throws { try await snapshot(.pointed) }
     func testState3OtherWindow() async throws { try await snapshot(.elsewhere) }
+    func testState4ConnectingHost() async throws { try await snapshot(.connectingHost) }
+    func testState5ConnectedHost() async throws { try await snapshot(.connectedHost) }
+    func testState6FailedHost() async throws { try await snapshot(.failedHost) }
+    func testState10RecoveringHost() async throws { try await snapshot(.recoveringHost) }
+    func testState11NeedsUserHost() async throws { try await snapshot(.needsUserHost) }
     func testState7NewSession() async throws { try await snapshot(.create) }
     func testState8RemoteTitle() async throws { try await snapshot(.remote) }
     func testState9LongRemoteTitle() async throws { try await snapshot(.longTitle) }
 
-    private enum State { case open, pointed, elsewhere, create, remote, longTitle }
+    private enum State { case open, pointed, elsewhere, create, remote, longTitle, connectingHost, connectedHost, failedHost, recoveringHost, needsUserHost }
     private func snapshot(_ state: State, testName: String = #function) async throws {
         let config = FileManager.default.temporaryDirectory.appendingPathComponent("session-menu-\(UUID().uuidString).yaml")
         defer { try? FileManager.default.removeItem(at: config) }
@@ -223,7 +278,10 @@ private func sessionMenuRows(place: SessionMenuRow.Place, sessions: [SessionNode
             let panel = try XCTUnwrap(delegate.sessionMenuPanel)
             defer { delegate.closeSessionMenu(.moved) }
             XCTAssertEqual(panel.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]), appearance)
-            panel.update(sessionMenuRows(place: remote ? .remote(identity) : .local, sessions: sessions, selected: sessions[0].id, elsewhere: remote ? [] : [sessions[1].id], allGroups: state == .open || state == .remote))
+            let hostState: SessionMenuRow.HostState = state == .connectingHost ? .connecting : state == .failedHost ? .failed("ssh: connect to host build-vm port 22: Operation timed out") : .idle
+            let recent: [SessionMenuRow.RecentHost] = (state == .connectedHost ? [] : [.init(key: "ssh:build-vm", name: "build-vm", state: hostState)]) + [.init(key: "ssh:staging", name: "root@staging", state: .idle)]
+            let newState = [.connectingHost, .connectedHost, .failedHost, .recoveringHost, .needsUserHost].contains(state)
+            panel.update(sessionMenuRows(place: remote ? .remote(identity) : .local, sessions: sessions, selected: sessions[0].id, elsewhere: remote ? [] : [sessions[1].id], allGroups: state == .open || state == .remote || newState, remoteState: state == .recoveringHost ? .recovering : state == .needsUserHost ? .needsUser("andrey@devbox refused this Mac's identity") : .ready, addedHost: state == .connectedHost, recent: newState || state == .open || state == .remote ? recent : []))
             panel.place(try XCTUnwrap(SessionMenuPanel.Anchor(title: owner.sidebar.sessionTitle, contentHeight: owner.window.contentLayoutRect.height)))
             XCTAssertEqual(owner.window.frame.maxY - panel.frame.maxY, 46, accuracy: 0.01)
             let titleHost = try XCTUnwrap(title.window)
@@ -233,9 +291,14 @@ private func sessionMenuRows(place: SessionMenuRow.Place, sessions: [SessionNode
             if state != .longTitle {
                 panel.orderFront(nil)
                 let content = try XCTUnwrap(panel.contentView)
-                let all = content.subviews.flatMap { [$0] + $0.subviews.flatMap { [$0] + $0.subviews.flatMap { [$0] + $0.subviews } } }
-                if state == .pointed || state == .elsewhere {
-                    let label = state == .pointed ? "notes" : "website"
+                var all: [NSView] = []
+                var pending = content.subviews
+                while let view = pending.popLast() {
+                    all.append(view)
+                    pending.append(contentsOf: view.subviews)
+                }
+                if state == .pointed || state == .elsewhere || state == .connectedHost {
+                    let label = state == .connectedHost ? "main" : state == .pointed ? "notes" : "website"
                     let row = try XCTUnwrap(all.first { $0.accessibilityLabel() == label })
                     let event = try XCTUnwrap(NSEvent.mouseEvent(with: .mouseMoved, location: row.convert(NSPoint(x: 40, y: 13), to: nil), modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber, context: nil, eventNumber: 1, clickCount: 0, pressure: 0))
                     row.mouseMoved(with: event)

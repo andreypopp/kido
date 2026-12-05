@@ -60,11 +60,15 @@ import XCTest
         var transportEvents = 0
         var sessionEvents = 0
         connection.changed = { transportEvents += 1 }
-        connection.sessionsChanged = { sessionEvents += 1 }
+        connection.sessionsChanged = { _ in sessionEvents += 1 }
         defer { connection.close() }
         connection.start()
-        let transportBaseline = transportEvents
+        if case .connecting(.directory) = connection.state {} else { XCTFail("The directory has not welcomed yet") }
+        let connectingEvents = transportEvents
         wait("directory receives the empty layout") { connection.testDirectoryModel != nil }
+        XCTAssertEqual(transportEvents, connectingEvents + 1)
+        if case .up = connection.state {} else { XCTFail("The directory welcome must make the connection ready") }
+        let transportBaseline = transportEvents
         XCTAssertNil(connection.testDirectoryModel?.selection.session)
         XCTAssertNil(connection.testDirectoryModel?.selection.pane)
         XCTAssertEqual(connection.testDirectoryModel?.layout.layout.sessions.count, 0)
@@ -137,8 +141,9 @@ import XCTest
         XCTAssertTrue(anchor.notices.testTransients.entries.contains { $0.title == "The session is no longer available" })
         try run(["api", "-X", "DELETE", "/sessions/\(target.session)"], dir: remote)
         wait("last remote session closes every remote window") { !anchor.alive && !other.alive }
-        XCTAssertEqual(app.connections.count, 1)
-        XCTAssertTrue(app.connections.first === original)
+        XCTAssertEqual(app.connections.count, 2)
+        XCTAssertTrue(app.connections.contains { $0 === original })
+        XCTAssertTrue(app.connections.contains { $0 === other.connection })
     }
 
     func testSwitchTransfersFloatsAndLastDepartureClosesThem() throws {

@@ -16,7 +16,17 @@ import SidebarFeed
     let connection = shared ?? Connection(host: host, identities: identities, probeTLS: probeTLS)
     let owner = WindowOwner(connection: connection, runtime: runtime, cause: cause, preferences: preferences, openBrowser: openBrowser)
     let changed = connection.changed
-    connection.changed = { [weak owner] in changed(); owner?.connectionChanged() }
+    owner.requestConnectionSheet = { [weak owner] connection in
+        guard let owner, let claim = connection.askForSheet() else { return false }
+        owner.presentConnectionSheet(connection, claim: claim)
+        return true
+    }
+    connection.changed = { [weak owner] in
+        changed()
+        guard let owner else { return }
+        owner.connectionChanged()
+        _ = owner.requestConnectionSheet(connection)
+    }
     owner.onClose = { if shared == nil { connection.close() } }
     if start { owner.begin(cause) }
     return owner

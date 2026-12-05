@@ -66,8 +66,11 @@ this connection", which clear when it starts again. It has no window,
 no view and no sheet: a change of its state goes to the windows that
 show it and to the open session menu. The Local connection starts at
 launch, also when the launch gate opens no Local window, and stays
-until quit; a remote connection starts with its first window and ends
-when no window shows it any more. Quit waits until every connection
+until quit; a remote connection starts when a window or the session
+menu connects its host and stays, also with no window, until the user
+disconnects it in the session menu or quits. Disconnect closes every
+window that shows the host and ends the connection; it never stops the
+remote server. Quit waits until every connection
 that ends, also one that a window close ended just before, has closed
 its drain and its `SSH`; it does not wait for a client's close, which
 only drops the link.
@@ -315,7 +318,16 @@ no key equivalent; Close is the default and Escape action. Restart stops the
 server with `ko_client_stop_server`, then the local connection starts
 again and each of its windows dials again. The sheet opens on one
 window of the connection, the key one if it is, and every other window
-of the connection shows the banner with Reconnect. A failed restart is a banner, "Could not restart
+of the connection shows the banner with Reconnect. A connection has at
+most one pending sheet (the mismatch sheet, or the TLS identity or
+certificate sheet), which a window claims before it presents it. When
+no window shows the connection, the sheet waits: a connect that the
+session menu started closes the menu and opens the sheet on the menu's
+window, and a later failure keeps its state and short reason on the
+menu's host row or group and opens the sheet on the next window that
+clicks it there. The sheet acts on the connection, so its Reconnect
+dials every window of the host; the identity sheet's Close closes only
+its own window. A failed restart is a banner, "Could not restart
 the ko server", with Reconnect. The bundle's `Resources/ko/BUILD-ID` is
 read at launch; a different value at a later connection means that the app
 was replaced on disk and requires a relaunch.
@@ -387,8 +399,8 @@ reconnect, the resume by offset and the `instance` gate as for a local
 server. The host's `Connection` has one `SSH`: one ControlMaster, one 0700
 directory `/tmp/ka-<12>` with the control socket `c` and the forward's
 local end `socket`. The directory client and every window that shows the host dial the one
-forward, each with its own client; when the last window closes or
-switches to another place, the connection ends the master. When no server runs on the host, the app starts one there with
+forward, each with its own client; the connection ends the master at
+Disconnect or quit. When no server runs on the host, the app starts one there with
 the same step as `ko HOST` (docs/design-ko.md, "Remote").
 
 The connect sequence (`open` in `app/App/Remote.swift`) runs on one
@@ -2412,14 +2424,34 @@ session). They are a group for each connected place, Local first, then
 the remote hosts in the order they connected: a header (Local, or the
 `cloud` symbol and `user@host`) with a + (New Session in that place,
 the menu's only New Session control; a spinner instead while the place
-has no model yet), the place's sessions in the server's order, then a
-separator, Rename Session… and Close Session (disabled
-without a session). A session row has a check on the window's session,
-a window mark when another window shows it, and an Open in New Window
-button (also Option-click and Option-Return), which opens a window on the
-same connection that selects that session once the server instance and
-the session are checked; when the session is gone, the window shows the
-first session and a notice. A
+has no model yet), the place's sessions in the server's order; after a
+separator, a row for each recent host that is not connected
+(`WindowRoutes.recent`) and Connect to Remote Host… (the palette's
+Connect mode); then a separator, Rename Session… and Close Session
+(disabled without a session). A click on a host row connects it in
+place: the menu stays open, the row shows a spinner, and when the
+directory client's first model arrives the host becomes a group after
+the other connected hosts. A failure leaves the row with its short
+reason in red; a click tries again. The connected remote header's
+context menu has one item, Disconnect; a host row has none (Forget and
+Clear Recent Hosts stay in the palette). A connected host in an outage
+keeps its group with the sessions of its last model, in the secondary
+colour, and a click on one still switches or focuses (the window then
+shows the banner). While the link recovers by itself (also from the
+transport's return until the directory client's welcome), a spinner
+takes the +'s place; when it needs the user (a refusal, a mismatch, a
+failed start), the short reason is under the header in red and
+Reconnect takes the +'s place, which reconnects for every window of
+the host and keeps the menu open. A session has at most one window. A session row has a
+check on the window's session; a session that another window shows has
+the window mark in the button column, which is not a control; a session
+that no window shows has the Open in New Window button there (also
+Option-click and Option-Return), which opens a window on the same
+connection that selects that session once the server instance and the
+session are checked; when the session is gone, the window shows the
+first session and a notice. On a session that a window shows,
+Option-click and Option-Return act as the plain click, and no other
+path (the palette, the menu bar) opens a second window on it. A
 click on a session that another window shows brings the most recently
 key such window to the front and changes nothing here; a click on any
 other session switches this window, also to another place; a click on the window's own session
@@ -3160,7 +3192,7 @@ The root list is built from live state, in this order:
   `kind · state` at the right, in the shortcut column; a failed
   runtime's detail is `kind · failed · <message>` in red, the message
   cut at 300pt. With an empty query, `Host` is selected.
-- Each recent host that has no open Kido window, newest first, with the
+- Each recent host that is not connected, newest first, with the
   `globe` symbol and the detail "Connect". This holds also when windows are
   open.
 - A fixed list of commands, each read from its menu item (found by action and

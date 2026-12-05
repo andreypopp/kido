@@ -542,6 +542,9 @@ import XCTest
         XCTAssertNil(source.visualPreview.rect)
         XCTAssertNotNil(destination.visualPreview.rect)
         XCTAssertNil(source.visualGhost)
+        let floatPane = try XCTUnwrap(owner.testSession?.pane(PaneID(number: 3)))
+        try await wait("the drag owns keyboard input", within: 5) { !floatPane.visualSurfaceFocused }
+        await presentedFrame(floatPane)
         let parts: [(NSView, CGRect)] = [source, destination, host.content].map { view in
             (view, view.window!.convertToScreen(view.convert(view.bounds, to: nil)))
         }

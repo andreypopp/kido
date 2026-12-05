@@ -13,6 +13,11 @@ import SidebarFeed
     private(set) var connections: [Connection] = []
     private let closingConnections = DispatchGroup()
     private var keyOwners: [String] = []
+    private final class MenuRequester {
+        weak var owner: WindowOwner?
+        init(_ owner: WindowOwner) { self.owner = owner }
+    }
+    private var menuRequesters: [UUID: MenuRequester] = [:]
     var reopenOwner: WindowOwner? {
         if let owner = keyOwners.lazy.compactMap({ id in self.owners.first { $0.ownerID == id && $0.alive } }).first { return owner }
         return NSApp.orderedWindows.lazy.compactMap { window in
@@ -41,6 +46,7 @@ import SidebarFeed
     private(set) var sessionMenuPanel: SessionMenuPanel?
     private var sessionMenuFocus: (owner: WindowOwner, responder: NSResponder?)?
     private var sessionMenuAnchor: SessionMenuPanel.Anchor?
+    private var recentMenuNames: (hosts: [Host], names: [Host: String])?
     private let sessionMenuLifecycle = PanelLifecycle()
     private(set) var palettePanel: PalettePanel?
     private var pendingPrompt: PalettePrompt?
@@ -61,6 +67,7 @@ import SidebarFeed
     }
 
     #if KIDO_VISUAL
+    var testConfigureConnection: (Connection) -> Void = { _ in }
     init(runtime: GhosttyRuntime? = nil, routes: WindowRoutes = WindowRoutes(), identities: IdentityStore? = nil) {
         self.runtime = runtime
         self.routes = routes
@@ -179,15 +186,30 @@ import SidebarFeed
     private func connection(for host: Host) -> Connection {
         if let connection = connections.first(where: { $0.host == host }) { return connection }
         let connection = Connection(host: host, identities: identities, paths: paths)
+        #if KIDO_VISUAL
+        testConfigureConnection(connection)
+        #endif
         connections.append(connection)
         connection.changed = { [weak self, weak connection] in
             guard let self, let connection else { return }
             owners.filter { $0.alive && $0.connection === connection }.forEach { $0.connectionChanged() }
             if current?.connection === connection { updateMenu(current) }
             refreshSessionMenu()
+            dispatchConnectionSheet(connection)
+            switch connection.state {
+            case .down(_, .stopped), .mismatch, .refused, .security, .changed:
+                menuRequesters.removeValue(forKey: connection.id)
+            default: break
+            }
         }
-        connection.sessionsChanged = { [weak self, weak connection] in
+        connection.sessionsChanged = { [weak self, weak connection] becameGroup in
             guard let self, let connection else { return }
+            if becameGroup {
+                connections.removeAll { $0 === connection }
+                connections.append(connection)
+                menuRequesters.removeValue(forKey: connection.id)
+                paletteStateChanged()
+            }
             if current?.connection === connection { updateMenu(current) }
             refreshSessionMenu()
         }
@@ -196,29 +218,65 @@ import SidebarFeed
 
     private func otherWindow(connection: Connection, instance: ServerInstance, session: SessionID, excluding owner: WindowOwner) -> WindowOwner? {
         let candidates = owners.filter {
-            $0 !== owner && $0.alive && $0.connection === connection && $0.snapshot?.serverInstance == instance && $0.navigation.session == session
+            $0 !== owner && $0.alive && $0.connection === connection && $0.showsOrRequests(.init(instance: instance, session: session))
         }
         return keyOwners.lazy.compactMap { key in candidates.first { $0.ownerID == key } }.first ?? candidates.first
     }
 
-    private func releaseUnusedConnections() {
-        let unused = connections.filter { connection in
-            connection.host != .local && !owners.contains { $0.alive && $0.connection === connection }
-        }
-        connections.removeAll { connection in unused.contains { $0 === connection } }
-        unused.forEach { endConnection($0) }
+    @discardableResult private func dispatchConnectionSheet(_ connection: Connection, requester: WindowOwner? = nil) -> Bool {
+        let candidates = owners.filter { $0.alive && $0.connection === connection }
+        let owner = requester ?? candidates.first(where: \.isKeyHost) ?? candidates.first ?? menuRequesters[connection.id]?.owner
+        guard let owner, owner.alive, owner.preparedAlert == nil, owner.sheet == nil,
+              let claim = connection.askForSheet() else { return false }
+        if sessionMenuFocus?.owner === owner { closeSessionMenu() }
+        owner.presentConnectionSheet(connection, claim: claim)
+        menuRequesters.removeValue(forKey: connection.id)
+        return true
+    }
+
+    func connectMenuHost(_ host: Host, in owner: WindowOwner) {
+        routes.remember(host)
+        let connection = connection(for: host)
+        if dispatchConnectionSheet(connection, requester: owner) { return }
+        switch connection.state { case .connecting, .up: return; default: break }
+        connection.markHostAttempt()
+        menuRequesters[connection.id] = MenuRequester(owner)
+        connection.start()
+        paletteStateChanged()
+    }
+
+    private func disconnect(_ connection: Connection) {
+        guard connection.host != .local else { return }
+        let closing = owners.filter { $0.alive && $0.connection === connection }
+        connections.removeAll { $0 === connection }
+        menuRequesters.removeValue(forKey: connection.id)
+        owners.forEach { $0.cancelConnectionSheet(connection) }
+        closing.forEach { $0.close() }
+        endConnection(connection)
+        owners.forEach { $0.forgetHistory(connection.host) }
+        routes.remember(connection.host)
+        refreshSessionMenu()
+        paletteStateChanged()
     }
 
     @discardableResult func open(_ host: Host, start: Bool = true, cause: WindowOwner.DialCause = .launch, initialTarget: WindowOwner.InitialTarget? = nil) -> WindowOwner? {
         guard let runtime else { return nil }
         let connection = connection(for: host)
+        if let initialTarget, let model = connection.model,
+           model.instance != initialTarget.instance.description || !model.layout.layout.sessions.contains(where: { $0.id == initialTarget.session }) {
+            return nil
+        }
+        if let initialTarget,
+           let existing = owners.first(where: { $0.alive && $0.connection === connection && $0.showsOrRequests(initialTarget) }) {
+            existing.window.makeKeyAndOrderFront(nil)
+            return existing
+        }
         let owner = WindowOwner(connection: connection, runtime: runtime, cause: cause)
         if let initialTarget { owner.selectInitially(initialTarget) }
         owners.append(owner)
-        owner.presentsConnectionSheet = { [weak self, weak owner] in
+        owner.requestConnectionSheet = { [weak self, weak owner] connection in
             guard let self, let owner else { return false }
-            let candidates = owners.filter { $0.alive && $0.connection === owner.connection }
-            return (candidates.first { $0.isKeyHost } ?? candidates.first) === owner
+            return dispatchConnectionSheet(connection, requester: owner)
         }
         owner.reconcileFloats = { [weak self] in
             guard let self else { return }
@@ -249,7 +307,6 @@ import SidebarFeed
             }
         }
         owner.onClose = { [weak self, weak owner] in
-            self?.releaseUnusedConnections()
             if self?.paletteFocus?.owner === owner { self?.closePalette(.moved) }
             if self?.sessionMenuFocus?.owner === owner { self?.closeSessionMenu(.moved) }
             self?.updateMenu(self?.current)
@@ -263,7 +320,7 @@ import SidebarFeed
             if current === owner { updateMenu(current) }
         }
         updateMenu(current)
-        if start { owner.begin(cause) }
+        if start { owner.begin(cause); dispatchConnectionSheet(connection) }
         return owner
     }
 
@@ -273,22 +330,39 @@ import SidebarFeed
         closePalette()
         closeSessionMenu(.moved)
         sessionMenuFocus = (owner, owner.inputResponder)
+        recentMenuNames = nil
         let panel = SessionMenuPanel()
         sessionMenuPanel = panel
         panel.dismiss = { [weak self] in self?.closeSessionMenu() }
         panel.moved = { [weak self] in self?.closeSessionMenu(.moved) }
         panel.activate = { [weak self, weak owner] action in
             guard let self, let owner, owner.alive else { return }
-            closeSessionMenu()
             switch action {
+            case .host(let key):
+                guard let host = routes.recent.entries.map(\.host).first(where: { $0.clipboardKey == key }) else { return }
+                connectMenuHost(host, in: owner)
+                return
+            case .connectRemote:
+                closeSessionMenu()
+                connectRemoteHost()
+                return
+            case .reconnect(let id):
+                guard let connection = connections.first(where: { $0.id == id }) else { return }
+                if !dispatchConnectionSheet(connection, requester: owner) { connection.reconnect() }
+                return
+            case .disconnect(let id):
+                if let connection = connections.first(where: { $0.id == id }) { disconnect(connection) }
+                return
             case .session(let target, let newWindow):
+                closeSessionMenu()
                 activateSession(target, in: owner, newWindow: newWindow)
             case .create(let id):
+                closeSessionMenu()
                 guard let connection = connections.first(where: { $0.id == id }) else { return }
                 if owner.connection === connection { owner.newSession() }
-                else { owner.switchConnection(connection, intent: .create); releaseUnusedConnections() }
-            case .command(.rename): renameSession(in: owner)
-            case .command(.close): owner.closeCurrentSession()
+                else { owner.switchConnection(connection, intent: .create) }
+            case .command(.rename): closeSessionMenu(); renameSession(in: owner)
+            case .command(.close): closeSessionMenu(); owner.closeCurrentSession()
             }
         }
         refreshSessionMenu()
@@ -304,14 +378,36 @@ import SidebarFeed
             return .init(place: owner.connection.id, instance: instance, session: session)
         }
         let elsewhere = Set(owners.filter { $0 !== owner && $0.alive }.compactMap(target))
-        let groups = connections.map { connection in
+        let groups = connections.filter { !$0.isHostAttempt }.map { connection in
             let directory = connection.model.map { model in
                 SessionMenuRow.Directory(instance: ServerInstance(model.instance), sessions: model.layout.layout.sessions.map { SessionNodes(id: $0.id, name: $0.name, nodes: []) })
             }
-            return SessionMenuRow.Group(id: connection.id, place: connection.host == .local ? .local : .remote(connection.identity ?? connection.host.label), directory: directory)
+            let state: SessionMenuRow.HeaderState
+            switch connection.state {
+            case .up: state = .ready
+            case .idle, .connecting, .down(_, .retrying): state = .recovering
+            default: state = .needsUser(connection.menuFailureReason ?? "Reconnect to this host.")
+            }
+            return SessionMenuRow.Group(id: connection.id, place: connection.host == .local ? .local : .remote(connection.identity ?? connection.host.label), directory: directory, state: state)
         }
         panel.appearance = owner.window.effectiveAppearance
-        let resized = panel.update(sessionMenuRows(groups: groups, selected: target(owner), elsewhere: elsewhere))
+        let recentHosts = routes.recent.entries.map(\.host)
+        if recentMenuNames?.hosts != recentHosts {
+            recentMenuNames = (recentHosts, Dictionary(uniqueKeysWithValues: recentHosts.map { ($0, $0.title(in: identities)) }))
+        }
+        let recent = routes.recent.entries.compactMap { entry -> SessionMenuRow.RecentHost? in
+            let connection = connections.first { $0.host == entry.host }
+            guard connection == nil || connection?.isHostAttempt == true else { return nil }
+            let state: SessionMenuRow.HostState
+            if let connection {
+                switch connection.state {
+                case .connecting, .up: state = .connecting
+                default: state = .failed(connection.menuFailureReason ?? "Could not connect.")
+                }
+            } else { state = .idle }
+            return .init(key: entry.host.clipboardKey, name: recentMenuNames?.names[entry.host] ?? entry.host.label, state: state)
+        }
+        let resized = panel.update(sessionMenuRows(groups: groups, selected: target(owner), elsewhere: elsewhere, recent: recent))
         if let anchor = SessionMenuPanel.Anchor(title: owner.sidebar.sessionTitle, contentHeight: owner.window.contentLayoutRect.height), resized || anchor != sessionMenuAnchor {
             sessionMenuAnchor = anchor
             panel.place(anchor)
@@ -342,19 +438,23 @@ import SidebarFeed
               connection.model?.layout.layout.sessions.contains(where: { $0.id == target.session }) == true else {
             return owner.notice("The session is no longer available", "This window has not changed.")
         }
+        var presenter = owner
+        defer { dispatchConnectionSheet(connection, requester: presenter) }
         let id = target.session
         let instance = target.instance
-        if !newWindow && owner.connection === connection && owner.navigation.session == id { return }
-        if newWindow {
-            _ = open(connection.host, cause: .newWindow, initialTarget: .init(instance: instance, session: id))
+        if owner.connection === connection && owner.navigation.session == id { return }
+        if let other = otherWindow(connection: connection, instance: instance, session: id, excluding: owner) {
+            presenter = other
+            other.window.makeKeyAndOrderFront(nil)
             return
         }
-        if let other = otherWindow(connection: connection, instance: instance, session: id, excluding: owner) {
-            other.window.makeKeyAndOrderFront(nil)
-        } else if owner.connection === connection { owner.perform(.selectSession(id)) }
+        if newWindow {
+            if let opened = open(connection.host, cause: .newWindow, initialTarget: .init(instance: instance, session: id)) { presenter = opened }
+            return
+        }
+        if owner.connection === connection { owner.perform(.selectSession(id)) }
         else {
             owner.switchConnection(connection, intent: .session(.init(instance: instance, session: id)))
-            releaseUnusedConnections()
         }
     }
 
@@ -438,7 +538,12 @@ import SidebarFeed
     func mainMenu() -> NSMenu {
         menus.rename = { [weak self] in self?.renameSession() }
         menus.close = { [weak self] in self?.closeSession() }
-        menus.send = { [weak self] in (self?.paletteFocus?.owner ?? self?.current)?.perform($0) }
+        menus.send = { [weak self] navigation in
+            guard let self, let owner = paletteFocus?.owner ?? current else { return }
+            if case .selectSession(let session) = navigation, let instance = owner.snapshot?.serverInstance {
+                activateSession(.init(place: owner.connection.id, instance: instance, session: session), in: owner, newWindow: false)
+            } else { owner.perform(navigation) }
+        }
         menus.canSend = { [weak self] in (self?.paletteFocus?.owner ?? self?.current)?.canNavigate == true }
         menus.update(current?.navigation ?? SessionModel(), sessions: current?.connection.model?.layout.layout.sessions ?? [])
         let app = NSMenu(title: "Kido")
@@ -731,7 +836,12 @@ import SidebarFeed
             let session = PairingSession(store: identities, expectedHost: host, defaultDeviceName: Foundation.Host.current().localizedName ?? "Mac",
                                          claim: { [weak self] token in self?.sentPairingTokens.insert(token).inserted ?? false },
                                          release: { [weak self] token in self?.sentPairingTokens.remove(token) })
-            session.committed = { [weak self] name in self?.routes.remember(.tls(name)) }
+            session.committed = { [weak self] name in
+                guard let self else { return }
+                routes.remember(.tls(name))
+                recentMenuNames = nil
+                refreshSessionMenu()
+            }
             let identities = identities
             session.probe = { host, identity, within in
                 let endpoint = identities.endpoint(for: host, certificate: identity.certificate)

@@ -228,8 +228,10 @@ struct PaletteEntry {
 
 extension AppDelegate {
     func paletteEntries(owner: WindowOwner?, responder: NSResponder?) -> [PaletteEntry] {
-        let open = owners.filter(\.alive)
-        let hosts = routes.recent.entries.map(\.host).filter { host in !open.contains { $0.host == host } }
+        let hosts = routes.recent.entries.map(\.host).filter { host in
+            !owners.contains { $0.alive && $0.host == host }
+                && !connections.contains { $0.host == host && $0.model != nil }
+        }
         return (owner.map { PaletteEntry.panes($0) + PaletteEntry.runtimes($0) } ?? [])
             + hosts.map { hostEntry($0, detail: "Connect") }
             + (NSApp.mainMenu.map { PaletteEntry.commands($0, owner: owner, responder: responder) } ?? [])
