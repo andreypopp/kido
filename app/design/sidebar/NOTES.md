@@ -775,6 +775,22 @@ saw in the mockup and passed on without changing.
 - Replaced on 2026-12-05 by the app's own session menu panel
   ("The session menu with remote hosts"); New Session is the +
   on the group's header.
+- **No tabs with the docked sidebar open** (the user, 2026-12-05).
+  While the docked sidebar is open, the tab strip is not shown:
+  the list has every window with its number. The title bar right
+  of the sidebar is then the empty themed band, and drags the
+  window. With the sidebar closed, and with the floating sidebar
+  over the terminal, the tabs show as today, with their own +.
+  The change has no animation of its own; it happens with the
+  sidebar's.
+  - New Window: a + (`plus`, the toggle's size and style, hover
+    brightening only) stands directly left of the sidebar toggle,
+    6 pt before it, only while the docked sidebar is open. A click
+    is New Window; Option-click is New Agent, as on the tabs' +.
+    The title's limit then ends 8 pt before this +.
+  - Close Window has no control in this state: the menu and its
+    shortcut. Reordering windows is the list's drag, as built.
+    ⌘1–9 do not change.
 - **A long name** (the user, 2026-12-05: today the title is
   hidden when it does not fit; it must end in an ellipsis). The
   title item is never hidden and never goes to the toolbar's
@@ -879,8 +895,10 @@ the recommended option of each, 2026-12-05; `details.html`)
   The user kept this place (2026-12-05) over the right of line two
   and a count, after first disliking a misaligned drawing: the
   chevron, the cluster's dots and the status dot share one centre.
-- **New Window:** the sidebar has no control for it. The tab
-  strip's plus, the menu and the shortcut stay.
+- **New Window:** the list has no control for it. The tab
+  strip's plus, the menu and the shortcut stay; while the docked
+  sidebar is open, the + is beside the sidebar toggle ("No tabs
+  with the docked sidebar open").
 - **The active window:** when the active window has more than one
   displayed row (a split, or shown children), a block in
   quaternarySystemFill behind all its rows, inset 10 pt from both
