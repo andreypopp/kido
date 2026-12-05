@@ -102,8 +102,8 @@ pub(crate) fn classify(
                     name: "koa".to_owned(),
                 },
             },
-            Some("claude-code") => LocalKind::SomeAgent {
-                name: "claude-code".to_owned(),
+            Some(name @ ("claude-code" | "pi")) => LocalKind::SomeAgent {
+                name: name.to_owned(),
             },
             _ => LocalKind::Terminal,
         }
@@ -116,7 +116,7 @@ pub(crate) fn classify(
                 .and_then(|foreground| Some((destination(vars)?, foreground.pid)));
             if let Some((destination, foreground)) = ssh {
                 let pane = match root_app {
-                    Some(name @ ("koa" | "claude-code")) => RemoteKind::Agent {
+                    Some(name @ ("koa" | "claude-code" | "pi")) => RemoteKind::Agent {
                         name: name.to_owned(),
                     },
                     _ => RemoteKind::Terminal,
@@ -215,7 +215,7 @@ mod tests {
     }
 
     #[test]
-    fn a_koa_session_variable_needs_a_koa_root_and_a_bare_pi_is_a_terminal() {
+    fn a_koa_session_variable_needs_a_koa_root_and_a_bare_pi_is_an_agent() {
         let koa = telemetry(
             "zsh",
             &[("koa.session", json!("s1")), ("koa.name", json!("Worker"))],
@@ -256,7 +256,9 @@ mod tests {
         assert_eq!(
             koa.kind(Some("pi")),
             Kind::Host {
-                pane: LocalKind::Terminal
+                pane: LocalKind::SomeAgent {
+                    name: "pi".to_owned()
+                }
             }
         );
         assert_eq!(
@@ -286,7 +288,9 @@ mod tests {
             Kind::Ssh {
                 destination: "deploy@realm@next.test".to_owned(),
                 foreground: 1,
-                pane: RemoteKind::Terminal
+                pane: RemoteKind::Agent {
+                    name: "pi".to_owned()
+                }
             }
         );
         assert_eq!(
@@ -314,6 +318,13 @@ mod tests {
         for foreground in ["zsh", "ssh"] {
             for (app, session, expected) in [
                 (None, None, LocalKind::Terminal),
+                (
+                    Some("pi"),
+                    None,
+                    LocalKind::SomeAgent {
+                        name: "pi".to_owned(),
+                    },
+                ),
                 (
                     Some("claude-code"),
                     None,

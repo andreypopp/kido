@@ -737,7 +737,7 @@ fn foreground_on_events() {
 }
 
 #[test]
-fn koa_variables_gate_and_a_bare_pi_root_is_a_terminal() {
+fn koa_variables_gate_and_a_bare_pi_root_is_an_agent() {
     let s = start(&[]);
     let pane = s.echo_pane();
     let mut probe = Probe::new(&s, pane.clone());
@@ -769,6 +769,8 @@ fn koa_variables_gate_and_a_bare_pi_root_is_a_terminal() {
     assert_ne!(status["title"], "Worker");
 
     let status = probe.osc("state=working:app=pi");
-    assert_eq!(status["kind"]["pane"]["type"], "terminal");
+    assert_eq!(status["kind"]["pane"]["type"], "some_agent");
+    assert_eq!(status["kind"]["pane"]["name"], "pi");
+    assert_eq!(status["kind"]["pane"]["status"]["state"]["type"], "running");
     assert_eq!(status["program_status"]["records"][0]["app"], "pi");
 }

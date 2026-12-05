@@ -24,11 +24,13 @@ no whole-second tie and no polling: a report is an event.
 
 ## Sources
 
-Two programs identify agent panes through OSC 7501 root records:
-`koa` (design-koa.md, "Extension boundary and identity") and `claude-code`. koa
-writes the `koa` root for its session. A plain pi's own interactive
-mode writes a root `app=pi`, which identifies no agent: the pane is a
-`Terminal`, and its records show as the report of a program. Claude
+Three programs identify agent panes through OSC 7501 root records:
+`koa` (design-koa.md, "Extension boundary and identity"), `pi` and
+`claude-code`. koa writes the `koa` root for its session. A plain
+pi's own interactive mode writes a root `app=pi`, which makes the pane
+a `SomeAgent` named `pi`, like Claude Code: working during a run and
+compaction, blocked (question, permission or auth) while a dialog
+waits, then done, error or idle. Claude
 Code 2.1.295 queries OSC 7501. Then it emits a root `app=claude-code`
 record: idle, working, done, or blocked with permission/question kind
 and a base64 message. Escape on a permission dialog emits idle
@@ -100,8 +102,8 @@ The records supply:
 
 - `app` of the root record: the program that owns the pane. A record
   without an app takes the app of its nearest ancestor by `/`, else
-  the root's. If the root app is `koa` or `claude-code`, the pane is an
-  agent.
+  the root's. If the root app is `koa`, `pi` or `claude-code`, the pane
+  is an agent.
 - `state`: idle, working, blocked (with an optional kind: permission,
   question or auth), or the final states done and error. Done and
   error produce outcomes (below).
@@ -271,11 +273,11 @@ order. A variable that is not a JSON string counts as absent.
    (design-runtimes.md, "Status").
 2. `ssh.dest` is a non-empty string and the foreground process is
    `ssh`: `Ssh`. Its `pane` is `RemoteKind::Agent` when the root record's
-   app is `koa` or `claude-code`, else `RemoteKind::Terminal`.
+   app is `koa`, `pi` or `claude-code`, else `RemoteKind::Terminal`.
 3. The root app is `koa` and `koa.session` is a non-empty string:
    `KoaAgent`, with its name and activity from `koa.name` and
    `koa.activity`.
-4. The root app is `claude-code`, or `koa` without the session
+4. The root app is `pi` or `claude-code`, or `koa` without the session
    variable: `SomeAgent` with the app as its name.
 5. Anything else: `Terminal`.
 
@@ -284,8 +286,8 @@ binding holds ("The record set").
 
 On the host, steps 3 to 5 give `Host`. A routed koa (`koa
 --runtime`) runs on the host, so it is a `Host` pane. A plain `pi`
-has the root `app=pi`, so it is a `Terminal`, on the host, in a
-runtime and over ssh.
+has the root `app=pi`, so it is an agent, on the host, in a runtime
+and over ssh.
 
 The trust rule is the gate above and nothing else: a stale
 `koa.session` on a shell pane is no agent; a stale `ssh.dest` after ssh
@@ -315,8 +317,8 @@ no runtime name: the row's `runtime` is the one source of it.
 
 ### `SomeAgent`
 
-- Detected: the root record's app: Claude Code (`claude-code`), or a
-  koa root without `koa.session` (`koa`).
+- Detected: the root record's app: Claude Code (`claude-code`), pi
+  (`pi`), or a koa root without `koa.session` (`koa`).
 - Row title: the pane title, or the app name when that is empty.
 - Status: the records' reduction.
 - Supports: `ko prompt`, by paste, when it is the only agent of the

@@ -403,9 +403,8 @@ most easily:
 - The podman kind runs only on Linux; its refusal elsewhere is the
   one platform branch outside `ko_sys` that is not an OS call.
 
-**Native agent status.** Only OSC 7501 root apps `koa` and
-`claude-code` identify agent panes; a bare `pi`'s root `app=pi` is a
-terminal's program report (docs/design-program-status.md,
+**Native agent status.** Only OSC 7501 root apps `koa`, `pi` and
+`claude-code` identify agent panes (docs/design-program-status.md,
 "Sources"), and only while the foreground that reported the root is
 still the foreground ("The record set"). `Kind::is_agent` is the one
 test of an agent pane; `ko prompt` and its routes use it with the

@@ -54,7 +54,7 @@ sends once: a paste has no id, and a prompt that the user did not see
 arrive is the user's to send again.
 
 A paste and a separate Enter key go only to a classified agent
-without an open message stream. A bare pi is not an agent target;
+without an open message stream, such as Claude Code or a plain pi;
 see design-program-status.md.
 
 See [design-koa.md](design-koa.md#addressing-and-messages) for the extension's message-only delivery rule.
