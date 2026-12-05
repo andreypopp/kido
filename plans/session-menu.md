@@ -6,9 +6,10 @@ Input: `app/design/sidebar/NOTES.md`, "The session menu with remote
 hosts", and the mockup `app/design/sidebar/sessions-menu.html` (nine
 states). The user approved that section for planning on 2026-12-05.
 This plan gives the ownership model that the menu needs, the code
-that it changes, the units and the risks. Section 8 holds every
-question that the user has not decided; no unit after unit 2 starts
-before its questions have answers.
+that it changes, the units and the risks. Section 8 holds the
+user's decisions of 2026-12-05 on the questions of the first draft.
+One item is open, for the designer: the look of a connected host in
+an outage (D1).
 
 Line numbers are those of the base commit.
 
@@ -139,6 +140,10 @@ most one `Connection` for each host. A connection owns:
   `uploadPermission`). They clear when the connection dials again,
   as `invalidate` clears them today.
 - Its registration with `PathMonitor`.
+- From unit 6, the notification entries of the host.
+
+The Local connection exists from launch. Any other connection
+exists from its first connect until Disconnect or quit (D1, D12).
 
 A connection has no window, no view and no sheet. It reports a
 state change to the app, which tells the windows that show it and
@@ -172,22 +177,22 @@ stays as it is; the iOS client is not affected.
 | `Link` (373) | server state and client | server state moves to `Connection`; the owner keeps "no client" or its client |
 | `connect`, `connectTLS`, `connectRemote`, `masterLost`, `startServer`, `restartServer` | owner | move to `Connection` |
 | `handle(.failed)` (1287) | owner starts the server, stops the master | owner shows its banner; the connection's client acts |
-| `protocolMismatch`, `securityFailed`, `refused` | owner sets `link`, opens a sheet | connection sets its state; the sheet's window follows question Q2 |
+| `protocolMismatch`, `securityFailed`, `refused` | owner sets `link`, opens a sheet | connection sets its state; the sheet's window follows D2 |
 | `localServerRestarted` (304) | notification between local owners | deleted: one connection restarts and its windows dial again |
 | `invalidate` (2075) | closes client and transport | closes the attachment only |
-| `windowWillClose` (2119) | ends the transport | releases the connection (Q1 gives its lifetime) |
-| `AppDelegate.open` (168), `WindowRoutes` | one window for each request | routes to "show a session of a host" (section 4, Q5) |
-| `AppDelegate.route` (206), `pendingJumps` | owner of the target's host, else a new window | the windows that show the host, else Q5 |
+| `windowWillClose` (2119) | ends the transport | the connection stays (D1) |
+| `AppDelegate.open` (168), `WindowRoutes` | one window for each request | connect the host, bring its most recently key window to the front, else open a window (D5) |
+| `AppDelegate.route` (206), `pendingJumps` | owner of the target's host, else a new window | the windows that show the host, else a new window (D5) |
 | `AppDelegate.newSession` (483) | key owner, else a Local owner | unchanged for Command-N; the header's + names its connection |
 | `paletteEntries` | recent hosts with no window | recent hosts that are not connected |
-| `PaletteEntry.panes` | the anchor's panes | unchanged; Q4 |
-| `Notifier.update`, `seen`, `forget` | owners by `host` | the same grouping; an owner that changes its place is forgotten at the old host and steps the new one (Q7) |
-| `WindowFrames.key` | by host | Q8 |
+| `PaletteEntry.panes` | the anchor's panes | the anchor's place only; a row of a session that another window shows acts in that window (D4) |
+| `Notifier.update`, `seen`, `forget` | owners by `host`; entries of each window | attendance and the seen record stay by window; the entries move to the connection (D7, unit 6) |
+| `WindowFrames.key` | by host | one key for the app; `place` cascades from any open window (D8) |
 | `PromptDraft.Key`, `prunePromptDrafts`, `onClose` | drafts of `owner.host` drop at the window's close | drafts drop when the connection ends |
-| `reconcileFloats` (195) | owners of one instance | unchanged rule; a window that leaves a place leaves the election (Q6) |
-| `NavigationHistory` in the owner | cleared by a fresh welcome | cleared by a change of place (Q9) |
+| `reconcileFloats` (195) | owners of one instance | unchanged rule; a window that leaves a place leaves the election, and floats with no window on their place close (D6) |
+| `NavigationHistory` in the owner | one history, cleared by a fresh welcome | one history for each host that the window showed; a fresh welcome clears that host's (D9) |
 | `Sidebar.sessionTitle`, `showSessions` | `NSMenu` pop-up | the title view with one or two lines; opens the panel |
-| `SessionMenus.picker`, `updatePicker` | the menu | deleted; the Session menu of the menu bar stays (Q10) |
+| `SessionMenus.picker`, `updatePicker` | the menu | deleted; the Session menu of the menu bar stays, with the sessions of the window's place (D10) |
 | `WindowTabs.hostLabel` (141, 170, 185, 189, 331) | label before the tabs | deleted with its width, tooltip and drawing |
 | `SessionModel.Session.windowCount` | the picker's count | deleted with the picker |
 | `window.title` in `present` (1556) and `invalidate` | `user@host / session — window` | unchanged text, from the current connection |
@@ -215,11 +220,8 @@ stays as it is; the iOS client is not affected.
 
 ## 4. The units
 
-Units 1 and 2 need no answer from section 8 and go to `main` one
-after the other. Units 3 to 5 change what a window is; each is
-whole by itself, so each goes to `main` when its checks pass. If
-the answers make unit 3 and unit 4 depend on each other, they go to
-one branch that merges when both are done.
+The units go to `main` in this order, each when its checks pass.
+Each is whole by itself: after each, an install of `main` works.
 
 Every unit is an app unit: the manager follows AGENTS.md, "One
 manager for each unit of work", records the visual snapshots once
@@ -244,45 +246,54 @@ the host's `user@host` with the cloud), the + on its header, the
 session rows with the check, the window mark and Open in New
 Window, then Rename Session… and Close Session. A session click
 follows the user's rule inside the host: it switches this window,
-or brings the window that shows the session to the front. Open in
-New Window makes a window on the same connection and selects the
-session. The remote title has two lines and the host label before
-the tabs goes away. Mockup states 2, 3, 7, 8 and 9, and state 1
-without its other groups. Delete `SessionMenus.picker`,
-`WindowTabs.hostLabel` and `Session.windowCount`. Docs: "Sidebar"
-(the toolbar paragraph), NOTES ("One session at a time", the menu).
+or brings the most recently key window that shows the session to
+the front (D5). Open in New Window makes a window on the same
+connection and selects the session. The remote title has two lines
+and the host label before the tabs goes away. Mockup states 2, 3,
+7, 8 and 9, and state 1 without its other groups. Delete
+`SessionMenus.picker`, `WindowTabs.hostLabel` and
+`Session.windowCount`. Docs: "Sidebar" (the toolbar paragraph),
+NOTES ("One session at a time", the menu).
 
 **Unit 3. A window shows any connected place.** Add the directory
 client and make the owner's host mutable. The menu lists a group
 for each connection; a session click on another place switches the
-window there. The registry, not the window, now keeps the
-`Notifier`, draft, float and history rules of section 3.1. A
-connection still ends with its last window, so a place that no
-window shows becomes a recent-host row again. Mockup state 1 in
-full and state 8 with two groups. Needs Q4, Q6, Q8, Q9 and Q10.
-Docs: "One ko client", "Remote hosts", "Window frame", "Float
-windows", "Navigation history", "Notifications".
+window there. The Local connection starts at launch, with the
+local server when none runs (D12), so the Local group is in every
+menu. The unit applies D6 (floats), D8 (one window frame), D9 (a
+history for each host), D10 (the Session menu) and D13 (the last
+session), and moves the prompt drafts to the connection. A remote
+connection still ends with its last window, so a remote place that
+no window shows becomes a recent-host row again. Mockup state 1 in
+full and state 8 with two groups. Docs: "One ko client", "Remote
+hosts", "Window frame", "Float windows", "Navigation history",
+"Notifications".
 
 **Unit 4. Hosts connect in the menu and stay connected.** The
 recent-host rows connect in place (spinner, group, failure text,
-retry), Connect to Remote Host… is the group's last row, and a
-connection lives by the answer to Q1, with Disconnect. The failure
-of a connection that no window shows follows Q2 and Q3. Mockup
-states 4, 5 and 6. Needs Q1, Q2, Q3, Q11 and Q12. Docs: "Remote
-hosts", "Version mismatch", "Refusal", "TLS servers".
+retry), and Connect to Remote Host… is the group's last row. A
+connection stays until Disconnect or quit (D1); Disconnect, in the
+connected header's context menu, closes the host's windows. The
+sheets of a connection that no window shows follow D2, and a
+window's banner D3. The look of a connected host in an outage
+waits for @kido-app-design (D1); the unit starts when that state is
+in the mockup. Mockup states 4, 5 and 6. Docs: "Remote hosts",
+"Version mismatch", "Refusal", "TLS servers".
 
 **Unit 5. The entry points.** The URL, the App Intent, the
 palette's Connect mode and recent-host rows, Connect to Local Host,
-the Dock menu, the Dock reopen and the notification click route by
-the answer to Q5; the palette's pane rows by Q4. `WindowRoutes`
+the Dock menu and the notification click with no window on the
+host route by D5; the palette's pane rows by D4. `WindowRoutes`
 keeps the launch gate and the recent list and loses the rule "one
 window for each request". Docs: the entry-point paragraphs of
 "Remote hosts", "Command palette", "Notifications" (Click).
 
-**Unit 6, only if Q7 says so. Notifications of a connection.** The
-notification entries move from the window to the connection, fed
-by the directory client, so a connected host with no window
-notifies and two windows do not repeat one notification.
+**Unit 6. Notifications of a connection** (D7). The notification
+entries move from the window to the connection, fed by the
+directory client, so a connected host with no window notifies and
+two windows do not repeat one notification. Attendance and the
+seen record stay with the windows that show the host. A click
+with no window on the host opens one (D5). Docs: "Notifications".
 
 When the last unit is on `main`, the design is in
 docs/design-app.md, the NOTES section says "shipped", and this plan
@@ -298,12 +309,21 @@ is deleted.
   old client is closed (the server lists one client fewer), the new
   one selects the named session, and no pane view of the old host
   stays.
+- The history of each host: after Local, a remote host and Local
+  again, Back goes to the earlier Local pane and never to the
+  remote one; a fresh welcome of one host clears only its history.
 - The click on a session that another window shows moves no
-  client's selection (the server's `selected` count does not grow).
+  client's selection (the server's `selected` count does not grow),
+  and with two such windows the most recently key one is in front.
 - A mismatch of a connection with two windows: one sheet, and
   Reconnect dials for both.
+- Disconnect closes each window of the host and no other, and the
+  host is a recent-host row again.
 - The hosted routing tests (`FileMenuTests`) for each entry point
-  of Q5, cold and warm, with the launch gate unchanged.
+  of D5, cold and warm. A cold URL launch opens no Local window
+  and still has the Local connection.
+- Unit 6: a host with no window posts for a waiting pane, and two
+  windows of one host post once.
 
 ## 6. Risks
 
@@ -326,25 +346,36 @@ is deleted.
 - **Two models of one layout.** A window's client and the
   directory client both hold the host's layout. The rule: a window
   reads its own client for everything that it shows; only the menu
-  reads the directory client. A session that the menu lists can be
-  gone when the click arrives; the switch then fails with a notice
-  and the window stays.
+  and, from unit 6, the notifications read the directory client. A
+  session that the menu lists can be gone when the click arrives;
+  the switch then fails with a notice and the window stays.
 - **The cost of a switch between places.** A switch closes every
   view and surface of the old place and restores the new ones over
   a new client. Over SSH that is the time of an attach today. If
   it is too slow, a later unit keeps the last attachment of a
   window alive; this plan does not.
-- **The seen record and notifications.** `Notifier` reads the
-  owners by host on every attendance change. A window that changes
-  its place between two steps must be forgotten at the old host
-  first, else its posted entries stay in Notification Center.
+- **Connections that stay.** Each host that was connected once
+  keeps a master, a forward and a client until Disconnect or quit,
+  and its recovery loop has no deadline. Until the designer's
+  outage state exists, such a host has no place to show its state.
+- **A history for each host.** An entry is valid only for one
+  server instance. The history of a host that the window does not
+  show gets no model updates, so it is pruned when the window
+  shows the host again, and dropped if the instance changed or the
+  host was disconnected.
+- **The notification baseline.** With the entries on the
+  connection, the baseline is the directory client's first complete
+  model, not a window's. A window that attaches later must not
+  post again what the connection already acknowledged, and the
+  seen record still comes from the windows' clients.
 - **A sheet with no window.** The mismatch and identity sheets
-  carry the only way to act (Restart Server, Pair Again). A rule
-  that shows them late (Q2) must not lose them.
-- **A local server that starts by itself.** If the menu always has
-  the Local group (Q12), a cold launch from a URL starts a local
-  ko server that the user did not ask for; it is a launchd job and
-  outlives the app.
+  carry the only way to act (Restart Server, Pair Again). D2 shows
+  them late; the connection must keep the state until a window
+  asks.
+- **Local at launch.** A cold launch from a URL or a Shortcut now
+  starts a local ko server, which is a launchd job and outlives
+  the app. A local mismatch at such a launch has no window; D2
+  applies.
 - **Tests.** About 17 test files read `owner.host` or `owners`.
   The 15-minute time box for test updates (AGENTS.md) applies to
   each unit; unit 1 is the one at risk.
@@ -357,136 +388,78 @@ is deleted.
 - No change of `ko_client`, the protocol, ko or the iOS client.
 - No activity mark for a session in the menu or on the title.
 
-## 8. Questions for the user
+## 8. Decisions
 
-Each question has the designer's proposal (from the NOTES "Open"
-list) or this plan's recommendation, and its cost.
+The user decided these on 2026-12-05.
 
-**Q1. When does a connection end?** Designer: it stays while the
-app runs; Disconnect is in the host header's context menu. Cost:
-each host that was connected once keeps a master, a forward and a
-client until quit, and its recovery loop runs with no deadline
-while the host is away. The other choice: it ends with the last
-window that shows it (today's rule, and what unit 3 ships); then
-state 5 of the mockup, a connected host that no window shows,
-lasts only while the menu is open. Recommendation: the designer's.
-Two parts need an answer with it:
+**D1. A connection stays while the app runs.** Disconnect is in the
+connected host's header context menu. It ends the connection and
+closes every window that shows the host; the host becomes a
+recent-host row. **Open, for @kido-app-design, not the user:** the
+look of a connected host in an outage. The mockup has no such
+state. This plan's proposal: the group stays with its last sessions
+in the secondary colour and a spinner in the header's button
+column; a click on a session still switches, and the window shows
+the banner.
 
-- What does Disconnect do to the windows that show the host?
-  Recommendation: they close, as when the host's last session ends.
-  The other choice: Disconnect is disabled while a window shows the
-  host.
-- How does a connected host in an outage look in the menu? The
-  mockup has no such state. Recommendation: the group stays with
-  its last sessions in the secondary colour and a spinner in the
-  header's button column; a click on a session still switches, and
-  the window shows the banner. This needs the designer.
+**D2. The sheets of a host that no window shows.** The mismatch
+sheet and the TLS identity and certificate sheets open on a window,
+never app-modal. A connect that the menu started closes the menu
+and opens the sheet on the menu's window; the row keeps the short
+reason in red. A connection that fails later with no window keeps
+its state, shows the reason on its row or group, and opens the
+sheet on the window that next clicks it.
 
-**Q2. Where do the mismatch sheet and the TLS identity and
-certificate sheets appear when no window shows the host?** (SSH has
-no prompts, section 2.) Recommendation: a connect that the menu
-started closes the menu and opens the sheet on the menu's window;
-the row keeps the short reason in red. A connection that fails
-later with no window keeps its state, shows the reason on its row
-or group, and opens the sheet on the window that next clicks it.
-Cost: the user learns of a later failure only in the menu. The
-other choice is an app-modal alert at once, which interrupts work
-in an unrelated window.
+**D3. A window whose host fails** shows today's banner with
+Reconnect. The banner is the same in every window of the host, and
+Reconnect acts for all of them. The title's menu still works, so
+the user can go to another place. The identity sheet's Close closes
+its window; the other windows of the host keep the banner.
 
-**Q3. What does a window show when its host fails?** Designer:
-today's banner with Reconnect, unchanged. With it: the banner is
-the same in every window of the host, Reconnect acts for all of
-them, and the title's menu still works, so the user can leave to
-another place. One part is open: the identity sheet's Close closes
-the window today. Recommendation: it still closes that window; the
-other windows of the host keep the banner.
+**D4. The palette follows switch-or-focus.** A pane row of a session
+that another window shows brings that window to the front and
+selects the pane there. Back and Forward, Next and Previous
+Session, the sidebar and a notification jump move their own window,
+as today. The palette lists the panes of the anchor's place only.
 
-**Q4. Do the palette's rows follow switch-or-focus?** The palette
-has pane rows, not session rows, and today "never jumps to another
-owner". Designer: yes. Then a pane row of a session that another
-window shows brings that window to the front and selects the pane
-there. Cost: it reverses the palette's rule, and the anchor is not
-the window that acts. Two parts:
-
-- Do Back and Forward, Next and Previous Session and a sidebar or
-  notification jump follow it too? Recommendation: no. They move
-  this window, as today; only the menu and the palette look at
-  other windows.
-- Does the palette list the panes of the other connected places?
-  Recommendation: no, only the anchor's place, as today.
-
-**Q5. Where does an outside request go?** Today the URL, the App
-Intent, the Connect mode and Connect to Local Host each open a new
-window on each request. Recommendation, one rule for all: connect
+**D5. An outside request never changes what an open window
+shows.** One rule for the URL, the App Intent, the Connect mode,
+the palette's recent-host row and Connect to Local Host: connect
 the host; if a window shows a session of it, bring the most
-recently used one to the front; else open a new window on its
-first session. A request never changes what an open window shows.
-Then:
+recently key one to the front; else open a new window on its first
+session. Connect to Local Host stays in the File menu, the Dock
+menu and the palette with this rule. A notification click with no
+window on its host opens a new window, as today. When several
+windows show the session of a menu click, the most recently key
+one comes to the front.
 
-- Connect mode and the palette's recent-host row, asked from a
-  window: the same rule, or switch the anchor window?
-  Recommendation: the same rule. Cost: the menu's host row connects
-  in place and opens nothing, so the two controls differ.
-- Connect to Local Host (File menu, Dock menu, palette) loses its
-  reason, "open Local again", because the menu always reaches
-  Local. Recommendation: it stays with the rule above, so it opens
-  a window only when no window shows Local. The other choice:
-  remove it.
-- The notification click with no window on the host: today a new
-  window. Recommendation: unchanged.
-- Which window comes to the front when several show the session
-  (the menu click, state 3)? Recommendation: the most recently key.
+**D6. Floats close when no window shows their place,** as at a
+window close today. They come back when a window shows the place
+again.
 
-**Q6. What happens to a place's floats when its last window
-switches away?** Today a float outlives a session switch and ends
-only with the window's client. Recommendation: the floats close
-when no window shows their place, as at a window close today, and
-come back when a window shows the place again. The other choice,
-floats that stay, needs views on the directory client and is a
-larger design.
+**D7. A connected host with no window posts notifications.** The
+entries belong to the connection (unit 6).
 
-**Q7. Does a connected host with no window post notifications?**
-Today the entries belong to a window, a host with no window posts
-nothing, and two windows of one server can repeat a notification.
-Recommendation: yes, through unit 6, if Q1 keeps hosts connected;
-else no. Cost: one more unit, and a click on such a notification
-needs the rule of Q5.
+**D8. One window frame for the app.** `WindowFrames` has one key; a
+new window cascades from any open window.
 
-**Q8. The window frame.** It is saved for each host. A window now
-changes its host. Recommendation: one frame for the app, with the
-cascade from any open window. Cost: Local and a remote host no
-longer reopen at their own places. The other choice: the frame of
-the host that the window shows when it is saved.
+**D9. A history for each host in each window.** A window keeps a
+separate Back and Forward history for each host that it showed. A
+switch to another host keeps the old host's history, and a switch
+back restores it. Back and Forward never cross hosts.
 
-**Q9. Back and Forward across places.** A history entry has no
-host, and a fresh welcome clears the history. Recommendation: a
-change of place clears the window's history, so Back does not
-return to the other host. The other choice: an entry carries the
-host and the server instance, and Back switches the place again,
-with the cost of an attach for each step.
+**D10. The Session menu of the menu bar** lists the sessions of
+the key window's place only. Next and Previous Session stay in that
+place and do not skip a session that another window shows.
 
-**Q10. The Session menu of the menu bar.** It lists the sessions of
-the key window's server, with Next and Previous Session.
-Recommendation: it keeps the sessions of the window's place only,
-and Next and Previous stay in that place and do not skip a session
-that another window shows. The other choice: the same groups as the
-panel, as plain items.
+**D11. Forget and Clear Recent Hosts** stay in the palette's
+Connect mode only. The menu's host row has no context menu; the
+connected header has only Disconnect.
 
-**Q11. Forget and Clear Recent Hosts.** Today they are in the
-palette's Connect mode only (Forget in the recent row's context
-menu). Recommendation: they stay there; the menu's host row gets no
-context menu, and the connected host's header gets only
-Disconnect.
+**D12. The app connects Local at launch,** and starts the local
+server when none runs, as the first Local window does today. The
+launch gate still decides only whether a Local window opens.
 
-**Q12. When does the app connect Local?** The menu always shows the
-Local group, so a window on a remote host needs Local's sessions.
-Recommendation: at the first Local window or the first open of a
-menu, not at launch, so a cold URL launch that never opens the
-menu starts no local server; the Local group shows a spinner for
-that moment. The other choice: always at launch, which is simpler
-and starts a server on every launch.
-
-**Q13. The last session of a place ends.** Today every window of
-that server closes. Recommendation: unchanged: a window whose place
-has no session closes, and it does not move to another place by
-itself.
+**D13. When the last session of a place ends,** each window that
+shows the place closes, as today. A window does not move to
+another place by itself.
