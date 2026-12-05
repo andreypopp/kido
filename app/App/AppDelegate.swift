@@ -279,6 +279,9 @@ import SidebarFeed
             owner.selectInitially(.init(instance: ServerInstance(model.instance), session: first.id))
         }
         owners.append(owner)
+        owner.isOnlyWindow = { [weak self] in
+            self?.owners.filter(\.alive).count == 1
+        }
         owner.requestConnectionSheet = { [weak self, weak owner] connection in
             guard let self, let owner else { return false }
             return dispatchConnectionSheet(connection, requester: owner)

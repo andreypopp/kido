@@ -261,6 +261,21 @@ connection answers the same code with one remote start
 ([Remote hosts](#remote-hosts)). Start also
 remains after a failed dial and the welcome deadline.
 
+**A gone session.** A session has at most one window, so a window has
+no use after the session that it shows goes away. When a model of the
+same server instance no longer has that session, whoever removed it (a
+Close Session in any window or the session menu, another client, or the
+exit of its last pane's program), the window closes, as its close button
+does, unless it is the app's only open window. The count includes the
+windows of every place and every connection state; float windows do not
+count. The only window stays: the core moves its selection to another
+session of its place, or, when its place has no session left, the empty
+layout rule below applies. The rule applies only after the window has
+shown a session of its current connection: a window that still attaches,
+also after a place switch, keeps the gone-session notice of its initial
+selection ([Remote hosts](#remote-hosts)), and the first model after a
+welcome never closes a window, so a reconnect shows another session.
+
 **The empty layout.** A window never shows an empty layout. When the
 first model after a welcome, of any connection, local or remote, and
 also after a same-instance reconnect, shows no session, the owner sends
@@ -2474,7 +2489,8 @@ the window mark in the button column, which is not a control; a session
 that no window shows has the Open in New Window button there (also
 Option-click and Option-Return), which opens a window on the same
 connection that selects that session once the server instance and the
-session are checked; when the session is gone, the window shows the
+session are checked; when the session is gone before the window shows
+it, the window shows the
 first session and a notice. On a session that a window shows,
 Option-click and Option-Return act as the plain click, and no other
 path (the palette, the menu bar) opens a second window on it. A
@@ -2655,8 +2671,10 @@ session, and asks with "Programs are still running in this session.
 Closing the session will end them." Every close is one `ko_client_delete`
 of the pane, window or session, on a detached task; the server deletes
 the target with its descendants. A failed delete shows the transient
-card "Pane command failed". When the close leaves no session, the window
-closes ("The empty layout" in [One ko client](#one-ko-client)). The native window's close button still only disconnects
+card "Pane command failed". The window of a closed session closes
+unless it is the only window, and when the close leaves no session,
+every window closes ("A gone session" and "The empty layout" in
+[One ko client](#one-ko-client)). The native window's close button still only disconnects
 ([Remote hosts](#remote-hosts)). Close Window closes the native window
 when the owner has no current ko window or is not connected: a
 connecting, down, mismatch or refused window. The Window and Session

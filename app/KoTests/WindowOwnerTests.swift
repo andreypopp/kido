@@ -346,6 +346,34 @@ import KoModel
         await task?.value
     }
 
+    func testDeletingTheShownSessionClosesOnlyAnAdditionalWindow() throws {
+        let dir = try server()
+        let pane = #"{"pane":{"new":{"command":{"type":"argv","argv":["/bin/sleep","60"]}}}}"#
+        try put(#"{"revision":0,"layout":{"sessions":[{"name":"first","windows":[{"name":"w","tree":\#(pane)}]},{"name":"second","windows":[{"name":"w","tree":\#(pane)}]},{"name":"third","windows":[{"name":"w","tree":\#(pane)}]}]}}"#, dir: dir)
+        let board = NSPasteboard(name: .init("session-close-" + UUID().uuidString))
+        let app = AppDelegate(runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)))
+        defer {
+            app.owners.forEach { $0.close() }
+            board.releaseGlobally()
+        }
+        let first = try XCTUnwrap(app.open(.local, start: false))
+        first.connection.testServerDir = dir
+        first.start()
+        let firstID = SessionID(number: 1), secondID = SessionID(number: 2), thirdID = SessionID(number: 3)
+        wait("first session is shown") { first.testBanner.isHidden && first.navigation.session == firstID }
+        let second = try XCTUnwrap(app.open(.local, initialTarget: .init(instance: try XCTUnwrap(first.snapshot).serverInstance, session: secondID)))
+        wait("second session is shown") { second.testBanner.isHidden && second.navigation.session == secondID }
+        try run(["api", "-X", "DELETE", "/sessions/\(firstID)"], dir: dir)
+        wait("the deleted session's window closes") { !first.alive }
+        XCTAssertTrue(second.alive)
+        XCTAssertEqual(second.navigation.session, secondID)
+        XCTAssertEqual(app.owners.count, 1)
+        try run(["api", "-X", "DELETE", "/sessions/\(secondID)"], dir: dir)
+        wait("the only window shows the remaining session") { second.navigation.session == thirdID }
+        XCTAssertTrue(second.alive)
+        XCTAssertEqual(app.owners.count, 1)
+    }
+
     func testRestartRedialsBothWindowsOnOneConnection() throws {
         let dir = try server()
         try put(#"{"revision":0,"layout":{"sessions":[{"name":"before","windows":[{"name":"w","tree":{"pane":{"new":{"command":{"type":"argv","argv":["/bin/sleep","60"]}}}}}]}]}}"#, dir: dir)

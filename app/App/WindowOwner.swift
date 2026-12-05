@@ -162,6 +162,7 @@ private class AlertEscape: NSView {
     var paletteDestination: (Snapshot.Position) -> WindowOwner? = { _ in nil }
     var initialDestination: (InitialTarget) -> WindowOwner? = { _ in nil }
     var onClose: () -> Void = {}
+    var isOnlyWindow: () -> Bool = { true }
     var snapshotReceived: () -> Void = {}
     private(set) var window: NSWindow!
     private var banner: Banner!
@@ -1370,6 +1371,12 @@ private class AlertEscape: NSView {
         do { ko = try client.model() } catch {
             return note("unreadable model: \(error)")
         }
+        if case .complete = initialSelection, case .session = layoutSeen,
+           snapshot?.serverInstance == ServerInstance(ko.instance),
+           let shown = model.session, ko.layout.layout.session(shown) == nil,
+           !isOnlyWindow() {
+            return window.close()
+        }
         switch initialSelection {
         case .requested(let target), .awaiting(let target):
             if ServerInstance(ko.instance) != target.instance || ko.layout.layout.session(target.session) == nil {
@@ -1435,6 +1442,7 @@ private class AlertEscape: NSView {
                 initialSelection = .awaiting(.init(instance: ServerInstance(ko.instance), session: first.id))
                 return
             }
+            if ko.selection.session != nil { initialSelection = .complete }
         case .complete: break
         }
         attachingTitle = nil
