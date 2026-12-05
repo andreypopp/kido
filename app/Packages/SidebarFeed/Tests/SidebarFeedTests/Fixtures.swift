@@ -48,9 +48,17 @@ func pane(_ id: Int, window: Int? = nil, parent: Int? = nil, title: String = "",
                                  title: title, vars: [:]), window: WindowID(number: UInt32(window ?? id))))
 }
 
-func renderedRows(_ snapshot: Snapshot?) -> [SidebarRow] {
+func sidebarRows(_ snapshot: Snapshot?, expanded: Set<SidebarRow.ID> = []) -> [SidebarRow] {
+    let scope = snapshot.map { snapshot in
+        SidebarScope(session: snapshot.client.session, window: snapshot.client.window,
+                     windows: (snapshot.sessions.first { $0.id == snapshot.client.session }?.nodes.map(\.window) ?? []).reduce(into: []) { if !$0.contains($1) { $0.append($1) } })
+    }
+    return SidebarFeed.sidebarRows(snapshot, scope: scope, expanded: expanded)
+}
+
+func renderedRows(_ snapshot: Snapshot?, expanded: Set<SidebarRow.ID> = []) -> [SidebarRow] {
     var captions = SidebarCaptions()
-    return sidebarDividers(captions.apply(sidebarRows(snapshot), now: 0, delay: 0))
+    return captions.apply(sidebarRows(snapshot, expanded: expanded), now: 0, delay: 0)
 }
 
 func group(_ id: Int, _ children: [Node]) -> Node {

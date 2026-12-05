@@ -993,22 +993,9 @@ import PaneGeometry
         try await wait("OSC52 writes the private pasteboard while the palette is open") { fixture.runtime.pasteboard.string(forType: .string) == "palette OSC52" }
     }
 
-    func testStandardEditMenuSupportsSearchAndSidebarRename() throws {
+    func testStandardEditMenuSupportsSearch() throws {
         let fixture = try PromptFixture(self)
         defer { fixture.close() }
-        let list = fixture.owner.sidebar.list
-        list.layoutSubtreeIfNeeded()
-        let cell = try XCTUnwrap(list.visualTable.view(atColumn: 0, row: 0, makeIfNecessary: true) as? SidebarCell)
-        cell.beginRename()
-        let renameEditor = try XCTUnwrap(cell.nameField.currentEditor() as? NSTextView)
-        let original = renameEditor.string
-        try sendKey(fixture.owner.window, "a", code: 0, modifiers: .command)
-        XCTAssertEqual(renameEditor.selectedRange(), NSRange(location: 0, length: original.utf16.count))
-        try sendKey(fixture.owner.window, "x", code: 7)
-        XCTAssertEqual(renameEditor.string, "x")
-        try sendKey(fixture.owner.window, "z", code: 6, modifiers: .command)
-        XCTAssertEqual(renameEditor.string, original, "sidebar rename supports standard Undo")
-        try sendKey(fixture.owner.window, "\u{1b}", code: 53)
         fixture.app.togglePalette()
         let panel = try XCTUnwrap(fixture.app.palettePanel)
         let searchEditor = try XCTUnwrap(panel.firstResponder as? NSTextView)
@@ -1670,7 +1657,7 @@ import PaneGeometry
         let quiet = SessionID(number: 3)
         try await wait("quiet session appears") { owner.snapshot?.sessions.contains { $0.id == quiet } == true }
         var quietSnapshot = try XCTUnwrap(owner.snapshot)
-        let quietPanes = Set(sidebarRows(quietSnapshot).compactMap { $0.target?.session == quiet ? $0.target?.pane : nil })
+        let quietPanes = Set(PaneProjection(quietSnapshot).placements.values.filter { $0.session == quiet }.map(\.pane))
         XCTAssertFalse(quietPanes.isEmpty)
         quietSnapshot.mapItems {
             if quietPanes.contains($0.id) {

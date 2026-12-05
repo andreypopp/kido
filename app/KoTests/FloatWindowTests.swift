@@ -787,7 +787,7 @@ import XCTest
         let child = try XCTUnwrap(owner.projection.items.values.first { $0.item.pane.parent == PaneID(number: 1) }?.item.id)
         session.edit(.float(.init(pane: child)), nil)
         wait("the child floats") { !session.editing() && owner.projection.items[child]?.item.placement == .floating }
-        XCTAssertFalse(sidebarRows(owner.snapshot).contains { $0.target?.pane == child })
+        XCTAssertFalse(SidebarFeed.sidebarRows(owner.snapshot, scope: owner.sidebarScope, expanded: []).contains { $0.target?.pane == child })
         let row = try XCTUnwrap(PaletteEntry.panes(owner).first { if case .pane(let target) = $0.id { target.pane == child } else { false } })
         XCTAssertEqual(row.detail, "s › w")
         XCTAssertNil(row.check())

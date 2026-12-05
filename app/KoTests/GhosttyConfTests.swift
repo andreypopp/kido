@@ -2,7 +2,7 @@ import AppKit
 import CoreText
 import GhosttyKit
 import KoModel
-import SidebarFeed
+@testable import SidebarFeed
 import XCTest
 @testable import Kido
 
@@ -244,7 +244,7 @@ import XCTest
         XCTAssertEqual(list.table.frame.width, 309)
     }
 
-    func testSidebarSizesReloadWithoutReplacingRowsOrTheRenameEditor() throws {
+    func testSidebarSizesReloadWithoutReplacingRows() throws {
         let file = try fixture()
         let board = NSPasteboard(name: .init(UUID().uuidString))
         let runtime = try XCTUnwrap(GhosttyRuntime(configFile: file, pasteboard: board))
@@ -255,7 +255,8 @@ import XCTest
         let pane = KoSchema.PaneJson(command: [], cwd: "/tmp", id: PaneID(number: 1), inbox: false, label: "Building", mark: .running, recordsSeen: false, started: 0,
             status: .init(kind: .host(.init(pane: .terminal(.init(phase: phase)))), programStatus: .init(records: [.working(.init(id: "task", started: 0))], serial: 0), since: 0, title: "Building"), title: "Building", vars: [:])
         let snapshot = Snapshot(clock: .init(now: 0, local: 0), client: .init(session: SessionID(number: 0), window: WindowID(number: 1), pane: PaneID(number: 1)), serverInstance: .init("4242/1791000000"), sessions: [.init(id: SessionID(number: 0), name: "main", nodes: [.item(Item(pane: pane, window: WindowID(number: 1), runtime: .known(.init(kind: .ssh, name: "buildbox", source: .config, state: .up), routed: false)))])])
-        list.show(snapshot)
+        list.showFixture(snapshot)
+        list.setExpanded(.pane(snapshot.client.session, pane.id), true)
         list.runtimeSection.rows = [.init(runtime: .init(kind: .ssh, name: "buildbox", source: .config, state: .down), panes: 0, stopping: false)]
         list.runtimeSection.collapsed = false
         owner.window.layoutIfNeeded()
@@ -264,25 +265,16 @@ import XCTest
         let scroll = try XCTUnwrap(table.enclosingScrollView)
         scroll.contentInsets.top = 12
         scroll.contentInsets.bottom = 7
-        let cell = try XCTUnwrap(table.view(atColumn: 0, row: 1, makeIfNecessary: true) as? SidebarCell)
-        var clockRow = sidebarRows(snapshot)[1]
+        let cell = try XCTUnwrap(table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? SidebarCell)
+        var clockRow = sidebarRows(snapshot)[0]
         clockRow.started = 0
         cell.configure(clockRow, now: 65_000_000_000)
         cell.layoutSubtreeIfNeeded()
         let clock = cell.clock
         let oldWidth = cell.clockRect.width
-        XCTAssertEqual((cell.runtimeText?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.pointSize, 11)
+        XCTAssertEqual(table.rect(ofRow: 0).height, 28)
+        XCTAssertEqual(table.rect(ofRow: 1).height, 42)
         XCTAssertEqual(list.runtimeSection.frame.height, 57 + 1 / owner.window.backingScaleFactor)
-        XCTAssertEqual(table.rect(ofRow: 0).height, 26)
-        XCTAssertEqual(table.rect(ofRow: 1).height, 43)
-        XCTAssertEqual(cell.frame.height, 43)
-        XCTAssertEqual(table.rect(ofRow: 2).height, 43)
-        let header = try XCTUnwrap(table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? SidebarCell)
-        header.beginRename()
-        header.nameField.stringValue = "draft name"
-        let editor = try XCTUnwrap(header.nameField.currentEditor() as? NSTextView)
-        editor.string = "draft name"
-        editor.setSelectedRange(NSRange(location: 2, length: 3))
         func reload(_ text: String) throws {
             let changed = expectation(description: "sidebar config reload")
             runtime.onConfigChange = { owner.updateAppearance(); changed.fulfill() }
@@ -294,57 +286,201 @@ import XCTest
             table.tile()
         }
         try reload("app: {sidebar: {font_size: 18, detail_font_size: 13}}\n")
-        XCTAssertEqual(table.rect(ofRow: 0).height, 30)
+        XCTAssertEqual(table.rect(ofRow: 0).height, 33)
+        XCTAssertEqual(table.rect(ofRow: 1).height, 49)
+        XCTAssertTrue(table.view(atColumn: 0, row: 0, makeIfNecessary: false) === cell)
+        XCTAssertEqual(cell.clock, clock)
         XCTAssertEqual(scroll.contentInsets.top, 12)
         XCTAssertEqual(scroll.contentInsets.bottom, 7)
-        XCTAssertEqual(table.rect(ofRow: 1).height, 52)
-        XCTAssertEqual(cell.frame.height, 52)
-        XCTAssertEqual(table.rect(ofRow: 2).height, 52)
-        XCTAssertTrue(table.view(atColumn: 0, row: 1, makeIfNecessary: false) === cell)
-        XCTAssertEqual(cell.clock, clock)
-        XCTAssertTrue(header.nameField.currentEditor() === editor)
-        XCTAssertEqual(editor.string, "draft name")
-        XCTAssertEqual(editor.selectedRange(), NSRange(location: 2, length: 3))
         XCTAssertGreaterThan(cell.clockRect.width, oldWidth)
-        XCTAssertEqual(cell.clockRect.minY + NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular).ascender, 5 + NSFont.systemFont(ofSize: 18).ascender)
-        XCTAssertEqual(cell.clockRect.width, (clock as NSString).size(withAttributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)]).width)
+        XCTAssertEqual(cell.clockRect.minY + NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular).ascender, 4 + NSFont.systemFont(ofSize: 18).ascender)
         XCTAssertEqual(list.runtimeSection.rowRect(0).height, 33)
         XCTAssertEqual(list.runtimeSection.frame.height, 66 + 1 / owner.window.backingScaleFactor)
         XCTAssertEqual((cell.runtimeText?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.pointSize, 13)
-        XCTAssertEqual(owner.sidebar.minSidebarWidth, 329)
         try reload("app: {sidebar: {font_size: 18, detail_font_size: 13, density: compact}}\n")
-        XCTAssertEqual(table.rect(ofRow: 0).height, 24)
-        XCTAssertEqual(table.rect(ofRow: 1).height, 46)
-        XCTAssertEqual(cell.clockRect.minY + NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular).ascender, 2 + NSFont.systemFont(ofSize: 18).ascender)
+        XCTAssertEqual(table.rect(ofRow: 0).height, 27)
+        XCTAssertEqual(table.rect(ofRow: 1).height, 43)
         XCTAssertEqual(list.runtimeSection.rowRect(0).height, 33)
-        XCTAssertEqual(list.runtimeSection.frame.height, 66 + 1 / owner.window.backingScaleFactor)
         try reload("app: {sidebar: {font_size: bad}}\n")
-        XCTAssertEqual(table.rect(ofRow: 1).height, 46)
+        XCTAssertEqual(table.rect(ofRow: 0).height, 27)
         try reload("app: {sidebar: {font_size: 10, detail_font_size: 16}}\n")
-        XCTAssertEqual(runtime.values.sidebar.detailFontSize, 16)
-        XCTAssertEqual(table.rect(ofRow: 0).height, 24)
+        XCTAssertEqual(table.rect(ofRow: 0).height, 23)
         XCTAssertEqual(table.rect(ofRow: 1).height, 36)
-        XCTAssertEqual(owner.sidebar.minSidebarWidth, 256)
         try reload("app: {sidebar: {font_size: 20, detail_font_size: 16}}\n")
         XCTAssertEqual(table.rect(ofRow: 0).height, 36)
-        XCTAssertEqual(table.rect(ofRow: 1).height, 61)
-        XCTAssertEqual(table.rect(ofRow: 2).height, 61)
-        XCTAssertEqual(owner.sidebar.minSidebarWidth, 366)
-        XCTAssertEqual(owner.sidebar.maxSidebarWidth, 366)
+        XCTAssertEqual(table.rect(ofRow: 1).height, 55)
         try reload("")
-        XCTAssertEqual(table.rect(ofRow: 0).height, 26)
-        XCTAssertEqual(table.rect(ofRow: 1).height, 43)
-        XCTAssertEqual(owner.sidebar.minSidebarWidth, 256)
-        list.renameSession = { _, _, done in done("The session name cannot be saved. Choose another name and try the operation again. The server must accept the new name before the session can change.") }
-        header.nameField.stringValue = "draft"
-        editor.string = "draft"
-        header.finishRename(true)
-        XCTAssertFalse(header.renameError.isHidden)
-        XCTAssertGreaterThan(table.rect(ofRow: 0).height, 26)
-        try reload("app: {sidebar: {font_size: 18, detail_font_size: 13}}\n")
-        XCTAssertEqual(header.renameError.font?.pointSize, 13)
-        XCTAssertEqual(table.rect(ofRow: 0).height, 30 + header.errorHeight)
-        XCTAssertLessThanOrEqual(header.renameError.frame.maxY, header.bounds.maxY)
+        XCTAssertEqual(table.rect(ofRow: 0).height, 28)
+        XCTAssertEqual(table.rect(ofRow: 1).height, 42)
+        var folded = snapshot
+        folded.client = .init(session: snapshot.client.session, window: snapshot.client.window, pane: PaneID(number: 99))
+        var foldedPane = pane
+        foldedPane.fixedTitle = "Sidebar title"
+        foldedPane.label = "Sidebar title"
+        folded.sessions[0].nodes = [.item(Item(pane: foldedPane, window: snapshot.client.window))]
+        list.showFixture(folded)
+        list.setExpanded(.pane(folded.client.session, foldedPane.id), false)
+        let foldedRow = try XCTUnwrap(sidebarRows(folded).first)
+        let foldedCell = try XCTUnwrap(table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? SidebarCell)
+        XCTAssertFalse(foldedRow.hidden.isEmpty)
+        Sidebar.grantFocus(in: owner.window) { owner.window.makeFirstResponder(table) }
+        table.keyboardSelection = true
+        for selected in [false, true, false] {
+            if selected { table.selectRowIndexes([0], byExtendingSelection: false) } else { table.deselectAll(nil) }
+            foldedCell.layoutSubtreeIfNeeded()
+            let font = selected ? list.metrics.selected : list.metrics.regular
+            let width = ceil((foldedRow.title as NSString).size(withAttributes: [.font: font]).width)
+            XCTAssertEqual(foldedCell.children.frame.minX, list.metrics.leading(foldedRow) + width + 19)
+        }
+        table.selectRowIndexes([0], byExtendingSelection: false)
+        table.keyboardSelection = false
+        foldedCell.layoutSubtreeIfNeeded()
+        let width = ceil((foldedRow.title as NSString).size(withAttributes: [.font: list.metrics.regular]).width)
+        XCTAssertEqual(foldedCell.children.frame.minX, list.metrics.leading(foldedRow) + width + 19)
+    }
+
+    func testSidebarDisclosureClicksKeysAndSessionState() throws {
+        let board = NSPasteboard(name: .init(UUID().uuidString))
+        let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: board))
+        let owner = WindowOwner(host: .local, runtime: runtime, start: false)
+        defer { owner.close(); board.releaseGlobally() }
+        let list = owner.sidebar.list, table = list.table
+        let pane = KoSchema.PaneJson(command: [], cwd: "/tmp", id: .init(number: 0), label: "Parent", mark: .none_, recordsSeen: false, started: 0,
+            status: .init(kind: .host(.init(pane: .terminal(.init(phase: .idle(.init()))))), programStatus: .init(records: [.working(.init(id: "a", title: "Display-only parent")), .working(.init(id: "a/b", title: "Child"))], serial: 0), since: 0, title: "Parent"), title: "Parent", vars: [:])
+        var otherPane = pane
+        otherPane.id = .init(number: 1)
+        let snapshot = Snapshot(clock: .init(now: 0, local: 0), client: .init(session: .init(number: 0), window: .init(number: 0), pane: pane.id), serverInstance: .init("4242/1791000000"), sessions: [
+            .init(id: .init(number: 0), name: "main", nodes: [.item(Item(pane: pane, window: .init(number: 0)))]),
+            .init(id: .init(number: 1), name: "other", nodes: [.item(Item(pane: otherPane, window: .init(number: 1)))])
+        ])
+        list.showFixture(snapshot)
+        owner.window.layoutIfNeeded()
+        list.layoutSubtreeIfNeeded()
+        var navigations = 0, selections = 0, intents = 0
+        list.navigate = { _, _ in navigations += 1 }
+        list.selectRecord = { _, _ in selections += 1 }
+        list.onIntent = { intents += 1 }
+        let selected = table.selectedRow
+        let responder = owner.window.firstResponder
+        func cell(_ row: Int = 0) throws -> SidebarCell {
+            let cell = try XCTUnwrap(table.view(atColumn: 0, row: row, makeIfNecessary: true) as? SidebarCell)
+            cell.layoutSubtreeIfNeeded()
+            return cell
+        }
+        func click(cluster: Bool) throws {
+            let cell = try cell()
+            let rect = cluster ? cell.children.frame : cell.disclosure.frame
+            let event = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: cell.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil), modifierFlags: [], timestamp: 0, windowNumber: owner.window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+            table.mouseDown(with: event)
+        }
+        XCTAssertEqual(table.numberOfRows, 1)
+        XCTAssertEqual(try cell().disclosure.accessibilityValue() as? Int, 0)
+        XCTAssertEqual(try cell().disclosure.accessibilityRole(), .disclosureTriangle)
+        XCTAssertEqual(try cell().disclosure.accessibilityCustomActions()?.first?.name, "Expand")
+        try click(cluster: true)
+        XCTAssertEqual(table.numberOfRows, 2)
+        XCTAssertEqual(try cell().disclosure.accessibilityValue() as? Int, 1)
+        XCTAssertEqual(try cell().disclosure.accessibilityCustomActions()?.first?.name, "Collapse")
+        try click(cluster: false)
+        XCTAssertEqual(table.numberOfRows, 1)
+        XCTAssertTrue(try cell().disclosure.accessibilityPerformPress())
+        XCTAssertEqual(table.numberOfRows, 2)
+        XCTAssertEqual(table.selectedRow, selected)
+        XCTAssertTrue(owner.window.firstResponder === responder)
+        XCTAssertEqual(navigations, 0)
+        XCTAssertEqual(selections, 0)
+        XCTAssertEqual(intents, 0)
+        XCTAssertEqual(try cell(1).accessibilityRole(), .group)
+        XCTAssertFalse(try cell(1).accessibilityPerformPress())
+        Sidebar.grantFocus(in: owner.window) { owner.window.makeFirstResponder(table) }
+        table.keyboardSelection = true
+        table.selectRowIndexes([1], byExtendingSelection: false)
+        let beforeKeys = intents
+        func key(_ code: UInt16) throws {
+            table.keyDown(with: try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: owner.window.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code)))
+        }
+        try key(124)
+        try key(124)
+        XCTAssertEqual(table.numberOfRows, 3)
+        XCTAssertEqual(table.selectedRow, 1)
+        try key(123)
+        XCTAssertEqual(table.numberOfRows, 2)
+        try key(36)
+        XCTAssertEqual(navigations, 0)
+        XCTAssertEqual(selections, 0)
+        XCTAssertEqual(intents, beforeKeys)
+        list.runtimeSection.configError = "Runtime configuration unavailable"
+        table.deselectAll(nil)
+        list.runtimeSection.selection = .header
+        Sidebar.grantFocus(in: owner.window) { owner.window.makeFirstResponder(list.runtimeSection) }
+        list.runtimeSection.keyDown(with: try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: owner.window.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 126)))
+        XCTAssertEqual(table.selectedRow, 1, "Up from Runtimes reaches the display-only parent")
+        XCTAssertTrue(owner.window.firstResponder === table)
+        list.runtimeSection.configError = nil
+        try key(124)
+        var other = snapshot
+        other.client = .init(session: .init(number: 1), window: .init(number: 1), pane: otherPane.id)
+        list.showFixture(other)
+        XCTAssertEqual(table.numberOfRows, 1)
+        list.showFixture(snapshot)
+        XCTAssertEqual(table.numberOfRows, 3)
+        XCTAssertEqual(try cell(1).disclosure.accessibilityValue() as? Int, 1)
+        table.selectRowIndexes([1], byExtendingSelection: false)
+        let beforeCollapse = owner.window.firstResponder
+        list.setExpanded(.pane(snapshot.client.session, pane.id), false)
+        XCTAssertEqual(table.selectedRow, 0, "folded descendants select the nearest visible ancestor")
+        XCTAssertTrue(owner.window.firstResponder === beforeCollapse)
+        XCTAssertEqual(navigations, 0)
+        list.setExpanded(.pane(snapshot.client.session, pane.id), true)
+        var removed = snapshot
+        var withoutRecords = pane
+        withoutRecords.status?.programStatus.records = []
+        removed.sessions[0].nodes = [.item(Item(pane: withoutRecords, window: .init(number: 0)))]
+        list.showFixture(removed)
+        list.showFixture(snapshot)
+        XCTAssertEqual(table.numberOfRows, 2)
+        XCTAssertEqual(try cell(1).disclosure.accessibilityValue() as? Int, 0, "a recreated record starts folded")
+        let base = try XCTUnwrap(sidebarRows(snapshot).first)
+        let deep = SidebarRow(disclosure: base.disclosure, id: .program(snapshot.client.session, pane.id, Data("deep".utf8)), kind: .program(nil), indent: 9, title: "Deep parent", second: .none, status: .running, focused: false, symbol: .terminal, root: snapshot.client.window, started: 0)
+        let deepCell = SidebarCell(list.metrics)
+        deepCell.frame = NSRect(x: 0, y: 0, width: list.metrics.minimumWidth - 20, height: list.metrics.height(deep))
+        deepCell.configure(deep, now: 445_500_000_000_000)
+        deepCell.layoutSubtreeIfNeeded()
+        XCTAssertLessThan(deepCell.clockRect.minX - 8 - list.metrics.leading(deep), 13)
+        XCTAssertEqual(deepCell.disclosure.frame.width, 8)
+        XCTAssertLessThanOrEqual(deepCell.disclosure.frame.maxX, deepCell.clockRect.minX - 8)
+        XCTAssertLessThanOrEqual(deepCell.disclosure.frame.maxX, deepCell.bounds.maxX)
+        var summarized = base
+        summarized.disclosure = .branch(expanded: false, hidden: Array(repeating: .init(status: .running), count: 9))
+        for density in [KoSchema.SidebarDensity.regular, .compact] {
+            let metrics = SidebarMetrics(.init(density: density, detailFontSize: 11, fontSize: 14, shade: 5))
+            let cell = SidebarCell(metrics)
+            cell.frame = NSRect(x: 0, y: 0, width: metrics.minimumWidth - 20, height: metrics.height(summarized))
+            cell.configure(summarized, now: 0)
+            cell.layoutSubtreeIfNeeded()
+            let center: CGFloat = density == .regular ? 14.5 : 11.5
+            XCTAssertEqual(cell.children.circleCount, 6)
+            XCTAssertEqual(cell.visualChevronRect.size, NSSize(width: 8, height: 8))
+            XCTAssertEqual(cell.visualChevronRect.minX, cell.visualTitleRect.maxX + 5)
+            XCTAssertEqual(cell.visualChevronRect.midY, center)
+            XCTAssertEqual(cell.children.frame.minX, cell.visualChevronRect.maxX + 6)
+            XCTAssertEqual(cell.disclosure.frame.midY, center)
+            XCTAssertEqual(cell.children.frame.midY, center)
+            XCTAssertEqual(cell.close.frame.midY, center)
+            let glyphCenter = cell.children.countTextOrigin.y + metrics.clock.ascender - metrics.clock.capHeight / 2
+            XCTAssertEqual(cell.children.convert(NSPoint(x: 0, y: glyphCenter), to: cell).y, center)
+        }
+        let narrow = SidebarRow(disclosure: summarized.disclosure, id: deep.id, kind: .program(nil), indent: 3, title: "A long nested record title that truncates before its hidden children", second: .none, status: .running, focused: false, symbol: .terminal, root: base.root, started: 0)
+        let narrowCell = SidebarCell(list.metrics)
+        narrowCell.frame = NSRect(x: 0, y: 0, width: list.metrics.minimumWidth - 20, height: list.metrics.height(narrow))
+        narrowCell.configure(narrow, now: 3_600_000_000_000)
+        narrowCell.layoutSubtreeIfNeeded()
+        XCTAssertEqual(narrowCell.visualTitle, "…")
+        XCTAssertEqual(narrowCell.visualTitleRect.width, ceil(("…" as NSString).size(withAttributes: [.font: list.metrics.regular]).width))
+        XCTAssertEqual(narrowCell.visualChevronRect.size, NSSize(width: 8, height: 8))
+        XCTAssertEqual(narrowCell.visualChevronRect.minX, narrowCell.visualTitleRect.maxX + 5)
+        XCTAssertEqual(narrowCell.disclosure.frame.minX, narrowCell.visualTitleRect.maxX + 5)
+        XCTAssertEqual(narrowCell.children.frame.minX, narrowCell.disclosure.frame.minX + 14)
     }
 
     func testSidebarFooterUsesItsNewHeaderAndActionRectsInBothDensities() throws {

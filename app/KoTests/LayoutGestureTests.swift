@@ -341,11 +341,13 @@ import XCTest
     }
 
     func testAReorderHoldsItsOrderUntilTheLayoutShowsIt() throws {
-        let (owner, client) = try shown(#"[{"name":"a","windows":[{"name":"w","tree":\#(sleep)}]},{"name":"b","windows":[{"name":"w","tree":\#(sleep)}]}]"#)
-        owner.sidebar.list.move(.session(SessionID(number: 2), relativeTo: SessionID(number: 1), .before))
+        let (owner, client) = try shown(#"[{"name":"a","windows":[{"name":"first","tree":\#(sleep)},{"name":"second","tree":\#(sleep)}]}]"#)
+        let session = try XCTUnwrap(owner.navigation.session)
+        let windows = owner.navigation.windows.map(\.id)
+        owner.sidebar.list.move(.window(session, windows[1], relativeTo: windows[0], .before))
         XCTAssertNotNil(owner.reorder.state.pending, "the drop shows its order at once")
-        wait("the server's order") { (try? client.model())?.layout.layout.sessions.map(\.name) == ["b", "a"] }
+        wait("the server's order") { (try? client.model())?.layout.layout.sessions.first?.windows.map(\.name) == ["second", "first"] }
         wait("the order settled") { owner.reorder.state.pending == nil }
-        XCTAssertEqual(owner.snapshot?.sessions.map(\.name), ["b", "a"])
+        XCTAssertEqual(owner.navigation.windows.map(\.id), [windows[1], windows[0]])
     }
 }

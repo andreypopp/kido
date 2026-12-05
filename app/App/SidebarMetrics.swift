@@ -27,16 +27,15 @@ struct SidebarMetrics: Equatable {
         lhs.title == rhs.title && lhs.detail == rhs.detail && lhs.density == rhs.density
     }
     var titleLine: CGFloat { (title * 1.36).rounded() }
-    var top: CGFloat { density == .compact ? 2 : 5 }
-    var paneHeight: CGFloat { titleLine + 2 * detail + 2 - (density == .compact ? 6 : 0) }
-    var headerHeight: CGFloat { 2 * detail + 4 - (density == .compact ? 6 : 0) }
-    var indent: CGFloat { title + 1 }
-    var tailY: CGFloat { titleLine + top }
+    var top: CGFloat { density == .compact ? 1 : 4 }
+    var bottom: CGFloat { density == .compact ? 2 : 5 }
+    var paneHeight: CGFloat { top + titleLine + bottom }
+    var indent: CGFloat { title + 8 }
+    var numberWidth: CGFloat { detail + 5 }
+    var indicatorTrailing: CGFloat { 13 }
     var detailBaseline: CGFloat { regular.ascender - clock.ascender }
     var detailLine: CGFloat { detail + 3 }
-    var renameLine: CGFloat { detail + 7 }
     var radius: CGFloat { detail - 4 }
-    var closeSlot: CGFloat { detail + 1 }
     var closeGlyph: CGFloat { (detail - 3).rounded() }
     var plusGlyph: CGFloat { detail.rounded() }
     var actionGlyph: CGFloat { (detail - 1).rounded() }
@@ -55,13 +54,8 @@ struct SidebarMetrics: Equatable {
     var maximumWidth: CGFloat { max(360, minimumWidth) }
 
     func height(_ row: SidebarRow) -> CGFloat {
-        switch row.kind {
-        case .header: headerHeight
-        case .pane, .program: paneHeight
-        case .divider: 9
-        case .gap: 10
-        }
+        paneHeight + (row.secondText.isEmpty ? 0 : detailLine)
     }
 
-    func leading(_ row: SidebarRow) -> CGFloat { 5 + CGFloat(row.indent) * indent }
+    func leading(_ row: SidebarRow) -> CGFloat { 10 + numberWidth + 6 + title + 6 + CGFloat(row.indent) * indent }
 }

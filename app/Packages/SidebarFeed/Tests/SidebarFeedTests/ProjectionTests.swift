@@ -73,7 +73,7 @@ private func items(_ snapshot: Snapshot) -> [PaneID: Item] {
         .error(.init(id: "job/5", started: model.now - 12_000_000_000)),
     ], serial: 1)
     let snapshot = focusing(7, in: try #require(Snapshot(model: model)))
-    let rows = renderedRows(snapshot)
+    let rows = renderedRows(snapshot, expanded: snapshot.sidebarRowIDs)
     let child = try #require(rows.first { $0.target?.pane.number == 7 })
     let started = try #require(child.started)
     #expect(started == model.now - 12_000_000_000)
@@ -81,7 +81,7 @@ private func items(_ snapshot: Snapshot) -> [PaneID: Item] {
     #expect(snapshot.clock.local > 0)
     model.now += 1_000_000_000
     let advanced = focusing(7, in: try #require(Snapshot(model: model)))
-    #expect(renderedRows(advanced) == rows)
+    #expect(renderedRows(advanced, expanded: advanced.sidebarRowIDs) == rows)
     let jobs = rows.filter { if case .program(_, let pane, _) = $0.id { pane.number == 7 } else { false } }
     #expect(jobs.prefix(5).map { $0.started != nil } == [true, true, false, false, false])
     #expect(rows.first { $0.target?.pane.number == 2 }?.started == nil)
@@ -213,8 +213,8 @@ private func edited(_ number: UInt32, _ edit: (inout KoSchema.PaneJson) -> Void)
 @Test func allPanesStayVisibleWhileRecordsFollowFocus() throws {
     let snapshot = try #require(Snapshot(model: recordedNested()))
     let rows = renderedRows(snapshot)
-    #expect(rows.filter { $0.target != nil }.count == 9)
-    #expect(renderedRows(focusing(8, in: snapshot)).filter { $0.target != nil }.count == 9)
+    #expect(rows.filter { $0.target != nil }.count == 8)
+    #expect(renderedRows(focusing(8, in: snapshot)).filter { $0.target != nil }.count == 8)
     #expect(rows.filter(\.focused).map(\.title) == ["claude-code"])
 }
 

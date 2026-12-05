@@ -3,6 +3,7 @@ import Testing
 import KoModel
 
 private let away = 99
+private let rootID = SidebarRow.ID.pane(SessionID(number: 0), PaneID(number: 0))
 private func numbers(_ rows: [SidebarRow]) -> [UInt32] { rows.compactMap { $0.target?.pane.number } }
 private func programs(_ rows: [SidebarRow]) -> [String] { rows.filter { if case .program = $0.id { true } else { false } }.map(\.title) }
 
@@ -25,22 +26,17 @@ private func programs(_ rows: [SidebarRow]) -> [String] { rows.filter { if case 
 
 
 
-@Test func recordsFollowTheirPaneFocus() {
+@Test func recordsStayFoldedWhenPaneFocusChanges() {
     let records: [KoSchema.ProgramRecord] = [.working(.init(id: "a")), .done(.init(id: "a/b"))]
-    let tree = [pane(0, records: records), pane(1, parent: 0)]
-    #expect(programs(sidebarRows(makeSnapshot(tree, client: away))) == [])
-    #expect(programs(sidebarRows(makeSnapshot(tree, client: 0))) == ["a"])
-    #expect(programs(sidebarRows(makeSnapshot(tree, client: 1))).isEmpty)
-    let blocked = [pane(0, records: [.working(.init(id: "a")), .blocked(.init(id: "a/b"))])]
-    let rows = sidebarRows(makeSnapshot(blocked, client: away))
-    #expect(programs(rows) == ["a", "a/b"])
-    #expect(rows[1].hidden.isEmpty)
+    for focus in [away, 0, 1] {
+        #expect(programs(sidebarRows(makeSnapshot([pane(0, records: records), pane(1)], client: focus))).isEmpty)
+    }
 }
 
 @Test func paneAndProgramRowsKeepTheirIndent() {
     let tree = [pane(0, lifecycle: agent(working(), msg: "busy"), records: [.working(.init(id: "a"))]), pane(1, parent: 0)]
-    let rows = sidebarRows(makeSnapshot(tree, client: 0))
-    let content = rows.filter { switch $0.kind { case .pane, .program: true; default: false } }
+    let rows = sidebarRows(makeSnapshot(tree, client: 0), expanded: [rootID])
+    let content = rows
     #expect(content.count == 3)
     #expect(content.map(\.indent) == [0, 1, 0])
 }
@@ -59,17 +55,17 @@ private func programs(_ rows: [SidebarRow]) -> [String] { rows.filter { if case 
     ]
     for (lifecycle, expected) in cases {
         let rows = sidebarRows(makeSnapshot([pane(0, cwd: "/work", lifecycle: lifecycle)]))
-        #expect(rows[1].second == expected)
+        #expect(rows[0].second == expected)
     }
 }
 
 @Test func recordRowsKeepTheirMessageAfterSeen() {
     let records: [KoSchema.ProgramRecord] = [.error(.init(id: "e", msg: "boom")), .done(.init(id: "d"))]
-    let rows = sidebarRows(makeSnapshot([pane(0, records: records, recordsSeen: true)]))
+    let rows = sidebarRows(makeSnapshot([pane(0, records: records, recordsSeen: true)]), expanded: [rootID])
+    #expect(rows[1].status == .quiet)
+    #expect(rows[2].second == .record(msg: "boom"))
     #expect(rows[2].status == .quiet)
-    #expect(rows[3].second == .record(msg: "boom"))
-    #expect(rows[3].status == .quiet)
-    #expect(rows[2].second == .record(msg: nil))
+    #expect(rows[1].second == .record(msg: nil))
 }
 
 
@@ -82,34 +78,49 @@ private func programs(_ rows: [SidebarRow]) -> [String] { rows.filter { if case 
         .done(.init(id: "a/d")), .working(.init(id: "a/e")), .error(.init(id: "a/e/f")), .blocked(.init(id: "a/x"))
     ])], client: away)
     let rows = sidebarRows(snapshot)
-    let row = rows[2]
+    let row = rows[1]
     #expect(row.status == .done)
     let hidden = row.hidden
     #expect(hidden == [
-        .init(title: "a/e", status: .error),
-        .init(title: "a/b", status: .running),
-        .init(title: "a/d", status: .quiet)
+        .init(status: .error),
+        .init(status: .running),
+        .init(status: .quiet)
     ])
 }
 
-@Test func onlyTheFocusPathOfRecordsIsOpen() {
-    let rootFocused = sidebarRows(makeSnapshot([pane(0, records: [.working(.init(id: "a")), .done(.init(id: "a/b"))])], client: 0))
-    #expect(programs(rootFocused) == ["a"])
-    #expect(rootFocused[2].hidden == [.init(title: "a/b", status: .quiet)])
-
-    let viewed: [KoSchema.ProgramRecord] = [.working(.init(id: "a", selection: .selected)), .working(.init(id: "a/b")), .working(.init(id: "a/b/c"))]
-    let rows = sidebarRows(makeSnapshot([pane(0, records: viewed)], client: 0))
+@Test func markedRecordRevealsOnlyItsPath() {
+    let records: [KoSchema.ProgramRecord] = [
+        .working(.init(id: "a")), .working(.init(id: "a/b", selection: .selected)),
+        .working(.init(id: "a/b/c")), .working(.init(id: "other"))
+    ]
+    let rows = sidebarRows(makeSnapshot([pane(0, records: records)], client: 0))
     #expect(programs(rows) == ["a", "a/b"])
-    #expect(rows[3].hidden == [.init(title: "a/b/c", status: .running)])
+    #expect(rows[0].hidden == [.init(status: .running)])
+    #expect(rows[2].hidden == [.init(status: .running)])
+}
 
-    let blocked = sidebarRows(makeSnapshot([pane(0, records: [.working(.init(id: "a")), .blocked(.init(id: "a/b"))])], client: 0))
-    #expect(programs(blocked) == ["a", "a/b"])
-
-    let nested: [KoSchema.ProgramRecord] = [.working(.init(id: "a", selection: .selected)), .working(.init(id: "a/b")), .working(.init(id: "a/b/c"))]
-    let child = sidebarRows(makeSnapshot([pane(0), pane(1, parent: 0, records: nested)], client: 1))
-    #expect(numbers(child) == [0, 1])
-    #expect(programs(child) == ["a", "a/b"])
-    #expect(child[4].hidden == [.init(title: "a/b/c", status: .running)])
+@Test func explicitFoldsAreIndependentAndForcedPathsDoNotOpenChildren() {
+    let branch = SidebarRow.ID.program(.init(number: 0), .init(number: 0), Data("a".utf8))
+    let tree = [pane(0, records: [.working(.init(id: "a")), .working(.init(id: "a/b")), .working(.init(id: "other"))])]
+    let snapshot = makeSnapshot(tree)
+    #expect(programs(sidebarRows(snapshot, expanded: [branch])).isEmpty)
+    let opened = sidebarRows(snapshot, expanded: [rootID, branch])
+    #expect(programs(opened) == ["a", "a/b", "other"])
+    #expect(opened[0].disclosure == .branch(expanded: true, hidden: []))
+    #expect(opened[2].disclosure == .none)
+    #expect(programs(sidebarRows(snapshot, expanded: [rootID])) == ["a", "other"])
+    #expect(sidebarRows(snapshot, expanded: [rootID, branch]) == opened)
+    let waiting = makeSnapshot([pane(0, records: [.working(.init(id: "a")), .blocked(.init(id: "a/b")), .working(.init(id: "a/b/c")), .working(.init(id: "other"))])])
+    let forced = sidebarRows(waiting)
+    #expect(programs(forced) == ["a", "a/b"])
+    #expect(forced[0].disclosure == .branch(expanded: false, hidden: [.init(status: .running)]))
+    #expect(forced[1].disclosure == .branch(expanded: false, hidden: []))
+    #expect(forced[2].hidden == [.init(status: .running)])
+    #expect(programs(sidebarRows(snapshot)).isEmpty)
+    let marked = makeSnapshot([pane(0, records: [.working(.init(id: "a", selection: .selected)), .working(.init(id: "a/b")), .working(.init(id: "other"))])])
+    #expect(programs(sidebarRows(marked)) == ["a"])
+    #expect(programs(sidebarRows(marked, expanded: [branch])) == ["a", "a/b"])
+    #expect(snapshot.sidebarRowIDs.contains(branch))
 }
 
 @Test func aFoldedRecordSelectionUsesItsNearestVisibleAncestor() {
@@ -118,18 +129,18 @@ private func programs(_ rows: [SidebarRow]) -> [String] { rows.filter { if case 
     let leaf = SidebarRow.ID.program(session, PaneID(number: 0), Data("a/b".utf8))
     let open = makeSnapshot([pane(0, records: [.working(.init(id: "a", selection: .selected)), .working(.init(id: "a/b"))] )], client: 0)
     let viewed = makeSnapshot([pane(0, records: records)], client: 0)
-    #expect(sidebarRows(open).contains { $0.id == leaf })
-    #expect(visibleSidebarRow(replacing: leaf, in: sidebarRows(viewed), projection: PaneProjection(viewed)) == 2)
+    #expect(sidebarRows(open, expanded: [rootID, .program(.init(number: 0), .init(number: 0), Data("a".utf8))]).contains { $0.id == leaf })
+    #expect(visibleSidebarRow(replacing: leaf, in: sidebarRows(viewed, expanded: [rootID]), projection: PaneProjection(viewed)) == 1)
     let elsewhere = makeSnapshot([pane(0, records: records)], client: away)
-    #expect(visibleSidebarRow(replacing: leaf, in: sidebarRows(elsewhere), projection: PaneProjection(elsewhere)) == 1)
+    #expect(visibleSidebarRow(replacing: leaf, in: sidebarRows(elsewhere), projection: PaneProjection(elsewhere)) == 0)
 }
 
 @Test func aPaneSelectionNeverUsesItsLifetimeParent() {
     let snapshot = makeSnapshot([pane(0), pane(1, parent: 0), pane(2, parent: 1)], client: 2)
     let projection = PaneProjection(snapshot)
     let rows = sidebarRows(snapshot)
-    #expect(visibleSidebarRow(for: PaneID(number: 2), in: rows, projection: projection) == 3)
-    #expect(visibleSidebarRow(for: PaneID(number: 2), in: Array(rows.prefix(3)), projection: projection) == nil)
+    #expect(visibleSidebarRow(for: PaneID(number: 2), in: rows, projection: projection) == 2)
+    #expect(visibleSidebarRow(for: PaneID(number: 2), in: Array(rows.prefix(2)), projection: projection) == nil)
     #expect(visibleSidebarRow(for: PaneID(number: 99), in: rows, projection: projection) == nil)
 }
 
@@ -153,7 +164,7 @@ private func fixture(client: Int = 0, sessions: [Int] = [0], grouped: Bool = fal
 
 @Test func visibleWindowBlockSlices() {
     let single = sidebarRows(makeSnapshot([pane(0)]))
-    #expect(single.compactMap(\.block).isEmpty)
+    #expect(single.map(\.block) == [.single])
     let snapshot = fixture(client: 2, grouped: true, descendants: true, records: [.working(.init(id: "task"))])
     let rows = renderedRows(snapshot)
     let block = rows.filter { $0.root == WindowID(number: 0) }
@@ -161,58 +172,63 @@ private func fixture(client: Int = 0, sessions: [Int] = [0], grouped: Bool = fal
     #expect(block.last?.block == .last)
     #expect(block.dropFirst().dropLast().allSatisfy { $0.block == .middle })
     #expect(!block.contains { if case .program = $0.kind { true } else { false } })
-    #expect(rows.filter { $0.root == nil }.allSatisfy { $0.block == nil })
     let parent = makeSnapshot([pane(0), pane(1, parent: 0)], client: 1)
     let folded = sidebarRows(parent)
-    #expect(folded.compactMap(\.block).isEmpty)
-    #expect(renderedRows(parent).compactMap(\.block).isEmpty)
+    #expect(folded.map(\.block) == [nil, .single])
+    #expect(renderedRows(parent).map(\.block) == [nil, .single])
     let sessions = renderedRows(fixture(sessions: [0, 1], grouped: true))
     let current = sessions.filter { $0.id.session == SessionID(number: 0) && $0.root == WindowID(number: 0) }
     #expect(current.compactMap(\.block) == [.first, .last])
     #expect(sessions.filter { $0.id.session != SessionID(number: 0) || $0.root != WindowID(number: 0) }.allSatisfy { $0.block == nil })
 }
 
-@Test func dividerPassAfterWindowRemoval() {
-    let rows = sidebarRows(makeSnapshot([pane(0), pane(1), pane(2)]))
-    for removed in 0...2 {
-        let kept = rows.filter { $0.root != WindowID(number: UInt32(removed)) }
-        let divided = sidebarDividers(kept)
-        #expect(divided.filter { $0.kind == .divider }.map(\.id) == [.divider(SessionID(number: 0), WindowID(number: removed == 2 ? 1 : 2))])
-        #expect(divided.first?.kind == .header)
-        #expect(divided.last?.kind == .gap)
-        let divider = divided.firstIndex { $0.kind == .divider }!
-        #expect(divided[divider - 1].root != nil)
-        #expect(divided[divider + 1].root != nil)
-    }
-}
-
-@Test func dividersSeparateOnlyTopLevelWindows() {
-    let snapshot = fixture(sessions: [0, 1], grouped: true, descendants: true)
-    #expect(sidebarRows(snapshot).filter { $0.kind == .divider }.isEmpty)
-    let separate = fixture(sessions: [0, 1])
-    let rows = renderedRows(separate)
-    #expect(rows.filter { $0.kind == .divider }.count == 10)
-    #expect(rows.filter { $0.kind == .divider }.allSatisfy { $0.target == nil && $0.root == nil })
-}
-
-@Test func layoutWindowsAndExactSpacing() throws {
-    let rows = renderedRows(fixture(client: 2))
-    let panes = rows.filter { $0.target != nil }
-    #expect(panes.map(\.indent) == [0, 0, 0, 0, 0, 0])
-    #expect(rows.filter { $0.kind == .divider }.count == 5)
-    #expect(rows.first?.kind == .header)
-    #expect(rows.last?.kind == .gap)
-    #expect(panes.filter(\.focused).map(\.title) == ["pane-2"])
-    #expect(renderedRows(fixture(client: 1)).filter(\.focused).map(\.title) == ["@pane-1"])
-    #expect(renderedRows(fixture(client: 2)).filter(\.focused).map(\.title) == ["pane-2"])
+@Test func onlyTheShownSessionHasRows() {
+    let rows = renderedRows(fixture(sessions: [0, 1]))
+    #expect(rows.count == 6)
+    #expect(rows.allSatisfy { $0.id.session == SessionID(number: 0) })
+    #expect(rows.allSatisfy { $0.target != nil })
+    #expect(numbers(rows) == [0, 5, 1, 2, 3, 4])
 }
 
 @Test func groupedPanesStayContiguous() throws {
     let rows = renderedRows(fixture(grouped: true))
-    #expect(rows.count == 4)
-    #expect(rows.first?.kind == .header)
-    #expect(rows.last?.kind == .gap)
+    #expect(rows.count == 2)
+    #expect(rows.allSatisfy { $0.target != nil })
     #expect(rows.filter(\.focused).count == 1)
+}
+
+@Test func scopeUsesShownSessionAndShortcutOrderInsteadOfFloatFocus() {
+    guard case .item(var floating) = pane(9) else { return }
+    floating.placement = .floating
+    let snapshot = makeSnapshot([pane(0), group(1, [pane(1), pane(3, window: 1)]), .item(floating)], client: 9, clientSession: 1, sessions: [0, 1])
+    let scope = SidebarScope(session: SessionID(number: 0), window: WindowID(number: 1),
+                             windows: [9, 1, 0].map { WindowID(number: UInt32($0)) })
+    let rows = SidebarFeed.sidebarRows(snapshot, scope: scope, expanded: [])
+    #expect(numbers(rows) == [1, 3, 0])
+    #expect(rows.map(\.placement) == [.first(number: 2), .following, .first(number: 3)])
+    #expect(rows.map(\.block) == [.first, .last, nil])
+    #expect(rows.allSatisfy { $0.id.session == scope.session && !$0.focused })
+    #expect(SidebarFeed.sidebarRows(snapshot, scope: nil, expanded: []).isEmpty)
+}
+
+@Test func koaJobsAndAgentsUseTheirOwnKindSymbols() {
+    let snapshot = makeSnapshot([pane(0, lifecycle: koaAgent(), records: [
+        .working(.init(id: "job")), .working(.init(id: "agent", promptable: true))
+    ])])
+    #expect(sidebarRows(snapshot, expanded: [rootID]).map(\.symbol) == [.agent, .agent, .terminal])
+    let record: [KoSchema.ProgramRecord] = [.working(.init(id: "task"))]
+    #expect(sidebarRows(makeSnapshot([pane(0, lifecycle: agent(), records: record)]), expanded: [rootID]).map(\.symbol) == [.agent, .agent])
+    #expect(sidebarRows(makeSnapshot([pane(0, records: record)]), expanded: [rootID]).map(\.symbol) == [.terminal, .terminal])
+}
+
+@Test func secondLineNormalizesNewlinesAndKeepsRecordFallbacks() {
+    let snapshot = makeSnapshot([pane(0, lifecycle: agent(working(), msg: "one\ntwo"), records: [.working(.init(id: "task"))])])
+    #expect(sidebarRows(snapshot, expanded: [rootID]).map(\.secondText) == ["one two", "working"])
+}
+
+@Test func aDisplayedRecordMakesAnActiveWindowBlock() {
+    let rows = sidebarRows(makeSnapshot([pane(0, records: [.working(.init(id: "task"))])]), expanded: [rootID])
+    #expect(rows.map(\.block) == [.first, .last])
 }
 
 @Test func everyTiledPaneStaysVisibleInLayoutOrder() throws {
@@ -271,7 +287,7 @@ func paneFocusAndIndentMatrix(_ nested: Bool, _ multi: Bool) throws {
         let snapshot = makeSnapshot([pane(0, title: title, lifecycle: lifecycle)])
         let row = try #require(renderedRows(snapshot).first { $0.target != nil })
         #expect(row.title == expected)
-        #expect(row.showsTitleWhenFolded == agent)
+        #expect(row.symbol == (agent ? .agent : .terminal))
         #expect(sidebarWindows(snapshot, projection: PaneProjection(snapshot), session: SessionID(number: 0), surviving: [WindowID(number: 0)],
                                activePanes: [WindowID(number: 0): PaneID(number: 0)]).labels[WindowID(number: 0)] == expected)
     }
@@ -331,7 +347,7 @@ func paneFocusAndIndentMatrix(_ nested: Bool, _ multi: Bool) throws {
 @Test func navigationOrderAndFallback() throws {
     let snapshot = fixture(client: 2, sessions: [0, 1])
     let panes = renderedRows(snapshot).compactMap(\.target)
-    #expect(panes.map(\.pane) == [0, 5, 1, 2, 3, 4, 0, 5, 1, 2, 3, 4].map { PaneID(number: UInt32($0)) })
+    #expect(panes.map(\.pane) == [0, 5, 1, 2, 3, 4].map { PaneID(number: UInt32($0)) })
     #expect(panes.first == Snapshot.Position(session: SessionID(number: 0), window: WindowID(number: 0), pane: PaneID(number: 0)))
     #expect(renderedRows(fixture(sessions: [])).compactMap(\.target).isEmpty)
 }
@@ -347,15 +363,15 @@ func paneFocusAndIndentMatrix(_ nested: Bool, _ multi: Bool) throws {
         .working(.init(id: "", title: "Root"))
     ]
     let snapshot = fixture(grouped: true, descendants: true, records: records)
-    let rows = renderedRows(snapshot)
+    let rows = renderedRows(snapshot, expanded: snapshot.sidebarRowIDs)
     let programs = rows.filter { if case .program = $0.id { true } else { false } }
     #expect(programs.map(\.title) == ["Record-only title", "a/child", "a/missing/leaf", "a-", "é", "z", "é"])
     #expect(programs.map(\.indent) == [1, 2, 2, 1, 1, 1, 1])
-    #expect(programs.allSatisfy { $0.target == nil && $0.showsTitleWhenFolded })
+    #expect(programs.allSatisfy { $0.target == nil && $0.symbol == .agent })
     #expect(programs.allSatisfy { !$0.focused && $0.target == nil })
     #expect(programs.map(\.status) == [.running, .waiting, .waiting, .error, .quiet, .quiet, .quiet])
-    #expect(rows[1].target?.pane == PaneID(number: 0))
-    #expect(rows[9].target?.pane == PaneID(number: 1))
+    #expect(rows[0].target?.pane == PaneID(number: 0))
+    #expect(rows[8].target?.pane == PaneID(number: 1))
     #expect(Set(rows.map(\.id)).count == rows.count)
     #expect(rows.compactMap(\.target).map(\.pane) == [0, 1, 2, 5, 3, 6].map { PaneID(number: UInt32($0)) })
 }
@@ -387,7 +403,7 @@ func paneFocusAndIndentMatrix(_ nested: Bool, _ multi: Bool) throws {
     ]
     let snapshot: Snapshot = makeSnapshot([pane(0, lifecycle: agent(idle(outcome(7, .failure))), records: records, serial: 7, mark: .failed),
                                                         pane(5, lifecycle: terminal(exited(1)), mark: .failed)])
-    func statuses(_ snapshot: Snapshot) -> [SidebarRow.Status] { renderedRows(snapshot).filter { switch $0.kind { case .pane, .program: true; default: false } }.map(\.status) }
+    func statuses(_ snapshot: Snapshot) -> [SidebarRow.Status] { renderedRows(snapshot, expanded: snapshot.sidebarRowIDs).map(\.status) }
     #expect(statuses(snapshot) == [.error, .waiting, .done, .error, .running, .error])
     let seen = markedSeen(snapshot)
     #expect(statuses(seen) == [.quiet, .waiting, .quiet, .quiet, .running, .quiet])
@@ -403,7 +419,7 @@ func paneFocusAndIndentMatrix(_ nested: Bool, _ multi: Bool) throws {
     changed[0] = .done(.init(id: "done", title: "New title"))
     let edited = fixture(records: changed)
     #expect(base != edited)
-    let before = renderedRows(base), after = renderedRows(edited)
+    let before = renderedRows(base, expanded: base.sidebarRowIDs), after = renderedRows(edited, expanded: edited.sidebarRowIDs)
     #expect(before.map(\.id) == after.map(\.id))
     #expect(zip(before, after).filter { $0 != $1 }.count == 1)
     #expect(makeSnapshot([pane(0)]) != makeSnapshot([pane(0)], instance: "1/1780000000"))
@@ -428,7 +444,7 @@ func paneFocusAndIndentMatrix(_ nested: Bool, _ multi: Bool) throws {
 }
 
 private func recordRows(_ records: [KoSchema.ProgramRecord], client: Int, lifecycle: Lifecycle = koaAgent()) -> [SidebarRow] {
-    sidebarRows(makeSnapshot([pane(0, lifecycle: lifecycle, records: records)], client: client)).filter { $0.target != nil || programs([$0]) != [] }
+    sidebarRows(makeSnapshot([pane(0, lifecycle: lifecycle, records: records)], client: client), expanded: client == 0 ? [rootID] : []).filter { $0.target != nil || programs([$0]) != [] }
 }
 
 @Test func recordsWithASelectionOnAnOpenInboxAreClickTargets() {

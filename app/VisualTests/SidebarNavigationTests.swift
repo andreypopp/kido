@@ -158,7 +158,7 @@ import XCTest
         sidebar.viewDidLayout()
         let row = try XCTUnwrap(self.terminal?.displayedPanes.first)
         let shown = try XCTUnwrap(model.window)
-        sidebar.list.show(Snapshot(clock: .init(now: 0, local: 0), client: .init(session: SessionID(number: 0), window: shown, pane: row.pane), serverInstance: ServerInstance("4242/1791000000"),
+        sidebar.list.showFixture(Snapshot(clock: .init(now: 0, local: 0), client: .init(session: SessionID(number: 0), window: shown, pane: row.pane), serverInstance: ServerInstance("4242/1791000000"),
                                      sessions: [SessionNodes(id: SessionID(number: 0), name: "visual",
                                                              nodes: [.item(fixtureItem(row.pane.number, window: shown.number, "Terminal", shellLifecycle()))])]))
         let menu = try XCTUnwrap(NSApp.mainMenu?.items.first { $0.title == "View" }?.submenu)
@@ -174,7 +174,7 @@ import XCTest
         let buttons = try [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton].map { try XCTUnwrap(window.standardWindowButton($0)) }
         let parents = buttons.map(\.superview)
         let buttonFrames = buttons.map { $0.convert($0.bounds, to: root) }
-        let tools = toolbar.items.filter { ["newSession", "toggleSidebar"].contains($0.itemIdentifier.rawValue) }
+        let tools = toolbar.items.filter { ["sessionTitle", "toggleSidebar"].contains($0.itemIdentifier.rawValue) }
         let toolViews = try tools.map { try XCTUnwrap($0.view) }
         let toolParents = toolViews.map(\.superview)
         let toolFrames = toolViews.map { $0.convert($0.bounds, to: root) }
@@ -295,7 +295,7 @@ import XCTest
         chrome("shortcut float to dock")
         try key([.command, .shift])
         try key()
-        let toggleButton = try XCTUnwrap(toolViews.last as? NSButton)
+        let toggleButton = try XCTUnwrap(toolViews.last?.subviews.first as? NSButton)
         toggleButton.performClick(nil)
         root.layoutSubtreeIfNeeded()
         sidebar.viewDidLayout()
@@ -367,33 +367,29 @@ import XCTest
         let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
         window.contentView = list
         list.layoutSubtreeIfNeeded()
-        list.show(initial)
+        list.showFixture(initial)
         XCTAssertEqual(list.captionDelay, 0.2)
         let shownAt = ProcessInfo.processInfo.systemUptime
-        list.show(changed)
+        list.showFixture(changed)
         let index = try XCTUnwrap(list.visualRows.firstIndex { $0.id == id })
         XCTAssertEqual(list.visualRows[index].second, .none)
-        XCTAssertEqual(list.visualTable.rect(ofRow: index).height, 43)
+        XCTAssertEqual(list.visualTable.rect(ofRow: index).height, 28)
         try await wait("caption deadline") { list.visualRows[index].second == .activity("Delayed caption") }
         XCTAssertGreaterThanOrEqual(ProcessInfo.processInfo.systemUptime - shownAt, 0.2)
-        XCTAssertEqual(list.visualTable.rect(ofRow: index).height, 43)
+        XCTAssertEqual(list.visualTable.rect(ofRow: index).height, 42)
         let hiddenAt = ProcessInfo.processInfo.systemUptime
-        list.show(initial)
+        list.showFixture(initial)
         XCTAssertEqual(list.visualRows[index].second, .activity("Delayed caption"))
-        XCTAssertEqual(list.visualTable.rect(ofRow: index).height, 43)
+        XCTAssertEqual(list.visualTable.rect(ofRow: index).height, 42)
         try await wait("caption hide deadline") { list.visualRows[index].second == .none }
         XCTAssertGreaterThanOrEqual(ProcessInfo.processInfo.systemUptime - hiddenAt, 0.2)
-        XCTAssertEqual(list.visualTable.rect(ofRow: index).height, 43)
-        list.show(changed)
+        XCTAssertEqual(list.visualTable.rect(ofRow: index).height, 28)
+        list.showFixture(changed)
         XCTAssertEqual(list.visualRows[index].second, .none)
-        list.show(nil)
-        list.show(changed)
+        list.showFixture(nil)
+        list.showFixture(changed)
         XCTAssertEqual(list.visualRows[index].second, .activity("Delayed caption"), "identical reconnect snapshot must show its caption immediately")
-        XCTAssertEqual(list.visualTable.rect(ofRow: index).height, 43)
-        list.show(nil)
-        list.show(changed, pin: id)
-        list.show(fixture("Reconnected caption"))
-        XCTAssertEqual(list.visualRows[index].second, .activity("Reconnected caption"), "drag during reconnect must not seed old captions")
+        XCTAssertEqual(list.visualTable.rect(ofRow: index).height, 42)
     }
 
     func testFlatSidebarRowHeightsAndNavigation() throws {
@@ -402,7 +398,7 @@ import XCTest
             sibling.pane.id = PaneID(number: 999); sibling.window = WindowID(number: 999)
             snapshot.sessions[0].nodes.append(.item(sibling))
         }
-        let rows = sidebarDividers(sidebarRows(live))
+        let rows = sidebarRows(live)
         XCTAssertTrue(rows.filter { $0.target != nil }.allSatisfy { $0.indent == 0 })
         let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
         let invalid = rows.filter { list.metrics.height($0) <= 0 }
@@ -412,7 +408,7 @@ import XCTest
                           styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = list
         list.layoutSubtreeIfNeeded()
-        list.show(live)
+        list.showFixture(live)
         let table = list.visualTable
         XCTAssertEqual(table.numberOfRows, rows.count)
         for index in rows.indices {
@@ -423,10 +419,10 @@ import XCTest
         let target = try XCTUnwrap(rows[nested].target)
         var changed = live
         changed.client = target
-        list.show(changed)
+        list.showFixture(changed)
         XCTAssertEqual(table.selectedRow, nested)
         let origin = list.visualScroll.contentView.bounds.origin
-        list.show(changed)
+        list.showFixture(changed)
         XCTAssertEqual(table.selectedRow, nested)
         XCTAssertEqual(list.visualScroll.contentView.bounds.origin, origin)
         let previous = try XCTUnwrap(rows[..<nested].lastIndex { $0.target != nil })
@@ -434,12 +430,10 @@ import XCTest
             windowNumber: window.windowNumber, context: nil, characters: "\u{f700}", charactersIgnoringModifiers: "\u{f700}", isARepeat: false, keyCode: 126))
         table.keyDown(with: up)
         XCTAssertEqual(table.selectedRow, previous)
-        let divider = try XCTUnwrap(rows.firstIndex { $0.kind == .divider })
-        let after = try XCTUnwrap(rows.indices.dropFirst(divider + 1).first { rows[$0].target != nil })
-        let before = try XCTUnwrap(rows[..<divider].lastIndex { $0.target != nil })
+        let after = try XCTUnwrap(rows.indices.dropFirst().first { rows[$0 - 1].root != rows[$0].root })
         list.select(try XCTUnwrap(rows[after].target))
         table.keyDown(with: up)
-        XCTAssertEqual(table.selectedRow, before, "navigation skips the divider")
+        XCTAssertEqual(table.selectedRow, after - 1, "navigation crosses a window gap")
         XCTAssertFalse(window.isVisible || window.isKeyWindow || window.isMainWindow || NSApp.isActive)
     }
 
@@ -460,7 +454,7 @@ import XCTest
             }
             snapshot.client = .init(session: session, window: WindowID(number: 2000), pane: PaneID(number: 2000))
         }
-        list.show(fixture)
+        list.showFixture(fixture, expanded: fixture.sidebarRowIDs)
         list.layoutSubtreeIfNeeded()
         let table = try XCTUnwrap(list.visualTable as? Table)
         let record = SidebarRow.ID.program(session, PaneID(number: 2002), Data("record".utf8))
@@ -468,17 +462,18 @@ import XCTest
         let cell = try XCTUnwrap(table.view(atColumn: 0, row: index, makeIfNecessary: false))
         let before = list.visualRows.map(\.id)
         XCTAssertTrue(before.contains(.program(session, PaneID(number: 2000), Data("record".utf8))))
-        XCTAssertFalse(before.contains(.program(session, PaneID(number: 2001), Data("record".utf8))))
+        XCTAssertTrue(before.contains(.program(session, PaneID(number: 2001), Data("record".utf8))))
         let reloads = table.visualReloadCount
         var selected = fixture
         selected.client = .init(session: session, window: WindowID(number: 2001), pane: PaneID(number: 2001))
         list.select(selected.client)
         XCTAssertEqual(list.visualRows.map(\.id), before)
-        list.show(selected)
+        list.showFixture(selected)
         let after = list.visualRows.map(\.id)
-        XCTAssertFalse(after.contains(.program(session, PaneID(number: 2000), Data("record".utf8))))
+        XCTAssertEqual(after, before)
+        XCTAssertTrue(after.contains(.program(session, PaneID(number: 2000), Data("record".utf8))))
         XCTAssertTrue(after.contains(.program(session, PaneID(number: 2001), Data("record".utf8))))
-        list.show(selected)
+        list.showFixture(selected)
         XCTAssertEqual(list.visualRows.map(\.id), after)
         let finalIndex = try XCTUnwrap(list.visualRows.firstIndex { $0.id == record })
         XCTAssertTrue(table.view(atColumn: 0, row: finalIndex, makeIfNecessary: false) === cell)
@@ -504,7 +499,7 @@ import XCTest
         }
         for dark in [false, true] {
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-            list.show(fixture)
+            list.showFixture(fixture, expanded: fixture.sidebarRowIDs)
             sidebarSnapshot(list, dark ? "claude-dark" : "claude-light")
         }
         let programs = list.visualRows.indices.filter { if case .program = list.visualRows[$0].id { true } else { false } }
@@ -512,19 +507,18 @@ import XCTest
         var requests: [Navigation] = []
         list.navigate = { navigation, _ in requests.append(navigation) }
         for index in programs {
-            XCTAssertFalse(list.tableView(list.visualTable, shouldSelectRow: index))
+            XCTAssertEqual(list.tableView(list.visualTable, shouldSelectRow: index), list.visualRows[index].expandable)
             list.visualJump(list.visualRows[index])
             let cell = try XCTUnwrap(list.visualTable.view(atColumn: 0, row: index, makeIfNecessary: true) as? SidebarCell)
-            XCTAssertEqual(cell.accessibilityRole(), .staticText)
+            XCTAssertEqual(cell.accessibilityRole(), list.visualRows[index].expandable ? .group : .staticText)
             XCTAssertTrue(cell.accessibilityLabel()?.contains(list.visualRows[index].indicatorDescription) == true)
-            XCTAssertTrue(cell.addWindow.isHidden)
         }
         XCTAssertTrue(requests.isEmpty)
         list.focus()
         let down = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .shift, timestamp: 0,
             windowNumber: window.windowNumber, context: nil, characters: "\u{f701}", charactersIgnoringModifiers: "\u{f701}", isARepeat: false, keyCode: 125))
         list.visualTable.keyDown(with: down)
-        XCTAssertEqual(list.visualRows[list.visualTable.selectedRow].target?.pane, PaneID(number: 0))
+        XCTAssertEqual(list.visualRows[list.visualTable.selectedRow].id, .program(.init(number: 0), .init(number: 2000), Data("agent-a".utf8)))
     }
 
     func testAKeyFloatHasNoSidebarRowLightAndDark() throws {
@@ -544,7 +538,7 @@ import XCTest
         }
         for dark in [false, true] {
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-            list.show(live)
+            list.showFixture(live)
             XCTAssertTrue(list.visualRows.allSatisfy { !$0.focused })
             XCTAssertEqual(list.visualRows.compactMap { $0.target }.count, 1)
             sidebarSnapshot(list, dark ? "float-key-dark" : "float-key-light")
@@ -561,7 +555,7 @@ import XCTest
         let live = sidebarFixture()
         for dark in [false, true] {
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-            list.show(live)
+            list.showFixture(live)
             sidebarSnapshot(list, dark ? "live-dark" : "live-light")
         }
         let nested = sidebarFixture { snapshot in
@@ -577,14 +571,14 @@ import XCTest
             snapshot.sessions[0].nodes[1].group.children[1].fixtureLifecycle = shellLifecycle(shellExit(0, command: "make -C ../kido-app/app demo"))
             snapshot.sessions[0].nodes[1].group.children[1].pane.mark = .done
         }
-        list.show(nested)
+        list.showFixture(nested)
         sidebarSnapshot(list, "active-parent-dark")
         window.appearance = NSAppearance(named: .aqua)
         sidebarSnapshot(list, "active-parent-light")
         window.setContentSize(NSSize(width: 236, height: 680))
         sidebarSnapshot(list, "narrow-light")
         window.setContentSize(NSSize(width: 292, height: 680))
-        list.show(sidebarFixture { $0.client = .init(session: SessionID(number: 0), window: WindowID(number: 0), pane: PaneID(number: 892)) })
+        list.showFixture(sidebarFixture { $0.client = .init(session: SessionID(number: 0), window: WindowID(number: 0), pane: PaneID(number: 892)) })
         sidebarSnapshot(list, "child-active-light")
         let subtree = sidebarFixture { snapshot in
             let zsh = fixtureNode(1991, "zsh", shellLifecycle(shellExit(0)), mark: .done)
@@ -593,7 +587,7 @@ import XCTest
             snapshot.sessions[0].nodes += [notes, zsh]
             snapshot.client = .init(session: SessionID(number: 0), window: child.window, pane: child.id)
         }
-        list.show(subtree)
+        list.showFixture(subtree)
         sidebarSnapshot(list, "focused-child-subtree-light")
         window.appearance = NSAppearance(named: .darkAqua)
         sidebarSnapshot(list, "focused-child-subtree-dark")
@@ -607,45 +601,19 @@ import XCTest
             snapshot.sessions[0].nodes = [.window(.init(id: first.window, children: [first, second, third]))]
             snapshot.client = .init(session: SessionID(number: 0), window: first.window, pane: first.id)
         }
-        list.show(grouped)
+        list.showFixture(grouped)
         list.focus()
         let down = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
             windowNumber: window.windowNumber, context: nil, characters: "j", charactersIgnoringModifiers: "j", isARepeat: false, keyCode: 38))
         list.visualTable.keyDown(with: down)
         list.visualTable.keyDown(with: down)
         sidebarSnapshot(list, "three-pane-keyboard-light")
-        let header = try XCTUnwrap(list.visualTable.view(atColumn: 0, row: 0, makeIfNecessary: true) as? SidebarCell)
-        let hover = try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: 0,
-            windowNumber: window.windowNumber, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil))
-        header.addWindow.mouseEntered(with: hover)
-        sidebarSnapshot(list, "plus-hover-light")
-        header.addWindow.mouseExited(with: hover)
-        list.show(sidebarFixture { $0.sessions[0].nodes.insert(fixtureNode(3000, "koa", shellLifecycle(.unknown)), at: 1) })
+        list.showFixture(sidebarFixture { $0.sessions[0].nodes.insert(fixtureNode(3000, "koa", shellLifecycle(.unknown)), at: 1) })
         let agent = try XCTUnwrap(list.visualRows.first { $0.id == .pane(SessionID(number: 0), PaneID(number: 3000)) })
         XCTAssertEqual([agent.title, agent.indicatorDescription], ["koa", "idle"], "a new agent's row is its program until koa names itself")
         sidebarSnapshot(list, "new-agent-light")
         window.appearance = NSAppearance(named: .darkAqua)
         sidebarSnapshot(list, "new-agent-dark")
-    }
-
-    func testHeaderCreatesWindowInItsSession() async throws {
-        try loadRuntime()
-        _ = try await KoServer.launch(dir: directory.path)
-        try await koPut(directory.path, #"[{"name":"visual","windows":[{"name":"zsh","tree":\#(koPane())}]},{"name":"other","windows":[{"name":"a","tree":\#(koPane())},{"name":"b","tree":\#(koPane())}]}]"#)
-        let owner = WindowOwner(host: .local, runtime: runtime, start: false)
-        owner.testServerDir = directory.path
-        defer { owner.close() }
-        owner.start()
-        let list = owner.sidebar.list, other = SessionID(number: 2)
-        try await wait("other session header") { list.visualRows.contains { $0.id == .header(other) } }
-        let index = try XCTUnwrap(list.visualRows.firstIndex { $0.id == .header(other) })
-        let header = try XCTUnwrap(list.visualTable.view(atColumn: 0, row: index, makeIfNecessary: true) as? SidebarCell)
-        XCTAssertEqual(header.addWindow.accessibilityLabel(), "New window in other")
-        header.addWindow.performClick(nil)
-        try await wait("the heading's session has the new window") {
-            owner.testModel?.layout.layout.sessions.map(\.windows.count) == [1, 3]
-        }
-        XCTAssertEqual(owner.navigation.session, other, "the new window is selected")
     }
 
     func testPaletteCreatesNamedSessionInAnchorDirectory() async throws {
@@ -727,7 +695,7 @@ import XCTest
         func shown() -> [PaneID] {
             owner.testSession?.windows.values.first { !$0.isHidden }?.displayedPanes.filter { !$0.isHidden }.map(\.pane) ?? []
         }
-        let rows = { sidebarRows(owner.snapshot).filter { $0.topLevel != nil } }
+        let rows = { SidebarFeed.sidebarRows(owner.snapshot, scope: owner.sidebarScope, expanded: []).filter { $0.topLevel != nil } }
         try await wait("the zoomed pane alone is shown") {
             shown() == [first] && rows().contains { $0.target?.pane == second }
         }
@@ -824,13 +792,13 @@ import XCTest
            !record || !failure.hasPrefix("Record mode is on.") { XCTFail(failure) }
     }
 
-    func testSidebarHeadersKeysAndAccessibility() throws {
+    func testSidebarKeysAndAccessibility() throws {
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 292, height: 260),
                           styleMask: [.titled], backing: .buffered, defer: false)
         let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
         window.contentView = list
         let fixture = sidebarFixture()
-        list.show(fixture)
+        list.showFixture(fixture)
         list.focus()
         list.layoutSubtreeIfNeeded()
         let header = try XCTUnwrap(list.visualTable.view(atColumn: 0, row: 0, makeIfNecessary: true) as? SidebarCell)
@@ -840,12 +808,6 @@ import XCTest
         XCTAssertEqual(header.accessibilityRole(), .staticText)
         XCTAssertNil(header.accessibilityValue())
         XCTAssertFalse(header.accessibilityPerformPress())
-        XCTAssertFalse(header.addWindow.isHidden)
-        XCTAssertEqual(header.addWindow.accessibilityLabel(), "New window in " + fixture.sessions[0].name)
-        var created: [SessionID] = []
-        list.newWindow = { session, _ in created.append(session) }
-        header.addWindow.invoke()
-        XCTAssertEqual(created, [fixture.sessions[0].id])
         func key(_ code: UInt16) throws {
             let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
                 windowNumber: window.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code))
@@ -861,11 +823,8 @@ import XCTest
             let cell = SidebarCell(SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
             cell.configure(row, now: 0)
             XCTAssertNil(cell.toolTip)
-            XCTAssertNil(cell.addWindow.toolTip)
             XCTAssertTrue(cell.accessibilityLabel()?.contains(row.indicatorDescription) == true)
             XCTAssertEqual(cell.focusRingType, .none)
-            XCTAssertEqual(cell.addWindow.focusRingType, .none)
-            XCTAssertEqual((cell.addWindow.cell as? NSButtonCell)?.highlightsBy, [])
         }
         XCTAssertFalse(window.isVisible || window.isKeyWindow || window.isMainWindow || NSApp.isActive)
     }
@@ -878,14 +837,14 @@ import XCTest
         window.contentView = list
         let initial = sidebarFixture()
         let destination = sidebarFixture { $0.client = .init(session: SessionID(number: 0), window: WindowID(number: 458), pane: PaneID(number: 502)) }
-        list.show(initial)
+        list.showFixture(initial)
         list.layoutSubtreeIfNeeded()
         let selectedBeforeNil = list.visualTable.selectedRow
         let originBeforeNil = list.visualScroll.contentView.bounds.origin
         owner.perform(.switchWindow(next: true))
         XCTAssertEqual(list.visualTable.selectedRow, selectedBeforeNil)
         XCTAssertEqual(list.visualScroll.contentView.bounds.origin, originBeforeNil)
-        list.show(destination)
+        list.showFixture(destination)
         let selected = list.visualTable.selectedRow
         XCTAssertGreaterThanOrEqual(selected, 0, "feed-first completion must select the destination")
         if selected >= 0 {
@@ -901,24 +860,24 @@ import XCTest
         let list = owner.sidebar.list
         list.frame = NSRect(x: 0, y: 0, width: 292, height: 260)
         window.contentView = list
-        let fixture = sidebarFixture { $0.repeatSession(Array(0..<20)) }
-        list.show(fixture)
+        let fixture = sidebarFixture { $0.repeatWindows(Array(0..<20)) }
+        list.showFixture(fixture)
         list.layoutSubtreeIfNeeded()
         let anchorIndex = 12
         let anchorID = list.visualRows[anchorIndex].id
         list.visualScroll.contentView.scroll(to: NSPoint(x: 0, y: list.visualTable.rect(ofRow: anchorIndex).minY + 7.25))
         let before = list.visualScroll.contentView.bounds.minY - list.visualTable.rect(ofRow: anchorIndex).minY
-        let stable = sidebarFixture { $0.repeatSession([99] + Array(0..<20)) }
-        list.show(stable)
+        let stable = sidebarFixture { $0.repeatWindows([99] + Array(0..<20)) }
+        list.showFixture(stable)
         list.layoutSubtreeIfNeeded()
         let newIndex = try XCTUnwrap(list.visualRows.firstIndex { $0.id == anchorID })
         XCTAssertGreaterThan(before, 0)
         XCTAssertGreaterThan(newIndex, anchorIndex)
         XCTAssertEqual(list.visualScroll.contentView.bounds.minY - list.visualTable.rect(ofRow: newIndex).minY, before, accuracy: 1)
-        list.show(fixture)
+        list.showFixture(fixture)
         XCTAssertTrue(list.visualRows.contains { $0.id == .pane(SessionID(number: 0), PaneID(number: 502)) })
         let navigated = sidebarFixture { $0.client = .init(session: SessionID(number: 0), window: WindowID(number: 458), pane: PaneID(number: 502)) }
-        list.show(navigated)
+        list.showFixture(navigated)
         XCTAssertEqual(list.visualRows[list.visualTable.selectedRow].target?.window, navigated.client.window)
         XCTAssertTrue(list.visualRows.contains { $0.id == .pane(SessionID(number: 0), PaneID(number: 502)) })
         let row = try XCTUnwrap(list.visualRows.first { $0.target != nil })

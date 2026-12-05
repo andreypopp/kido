@@ -7,10 +7,28 @@ import SidebarFeed
     var canSend: () -> Bool = { true }
     var rename: () -> Void = {}
     var close: () -> Void = {}
+    var create: () -> Void = {}
     let window = NSMenu(title: "Window")
     let session = NSMenu(title: "Session")
+    let picker = NSMenu(title: "Sessions")
 
     private let zoom = NSMenuItem(title: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+
+    func updatePicker(_ model: SessionModel) {
+        picker.items = model.sessions.map { s in
+            let entry = item(s.name, "", .selectSession(s.id))
+            let title = NSMutableAttributedString(string: s.name + "  ")
+            title.append(NSAttributedString(string: "\(s.windowCount)", attributes: [.foregroundColor: Chrome.inkSecondary]))
+            entry.attributedTitle = title
+            entry.state = s.id == model.session ? .on : .off
+            return entry
+        }
+        picker.addItem(.separator())
+        for (title, action) in [("New Session", #selector(createItem)), ("Rename Session…", #selector(renameItem)), ("Close Session", #selector(closeItem))] {
+            let item = picker.addItem(withTitle: title, action: action, keyEquivalent: "")
+            item.target = self
+        }
+    }
 
     func update(_ model: SessionModel) {
         window.items = [
@@ -38,6 +56,7 @@ import SidebarFeed
         }
     }
 
+    @objc func createItem() { if CommandScope.mainWindow.isAvailable && canSend() { create() } }
     @objc func renameItem() { if CommandScope.mainWindow.isAvailable && canSend() { rename() } }
     @objc func closeItem() { if CommandScope.mainWindow.isAvailable && canSend() { close() } }
 

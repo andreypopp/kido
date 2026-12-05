@@ -145,14 +145,15 @@ import KoModel
                     fixtureNode(5, "Terminal", shellLifecycle()),
                 ])])
                 snapshot.mapItems { if $0.id.number == 1 { $0.runtime = RuntimeMark.known(runtime, routed: false) } }
-                list.show(snapshot)
+                list.showFixture(snapshot)
                 list.runtimeSection.collapsed = false
                 list.runtimeSection.rows = [
                     .init(runtime: runtime, panes: 3, stopping: false),
                     .init(runtime: .init(kind: .container, name: "python", source: .config, state: .starting), panes: 0, stopping: false),
                 ]
                 list.layoutSubtreeIfNeeded()
-                XCTAssertEqual(list.visualTable.rect(ofRow: 1).height, density == .compact ? 46 : 52)
+                XCTAssertEqual(list.visualRows[1].second, .none)
+                XCTAssertEqual(list.visualTable.rect(ofRow: 1).height, density == .compact ? 27 : 33)
                 XCTAssertTrue(list.visualRows.contains { !$0.hidden.isEmpty })
                 XCTAssertTrue(list.visualRows.contains { $0.started != nil })
                 sidebarSnapshot(list, "\(density.rawValue)-\(dark ? "dark" : "light")", testName: "sidebar-large-compact")
@@ -207,13 +208,13 @@ import KoModel
                 ]
                 if state == "adhoc" { tree.append(fixtureNode(9, "pytest -x", shellLifecycle())) }
                 var sessions: [(name: String, nodes: [Node])] = [("main", tree), ("visa", [fixtureNode(10, "Terminal", shellLifecycle())])]
-                if state == "pinned-long" { for (i, name) in ["website", "tap", "bench", "notes"].enumerated() { sessions.append((name, [fixtureNode(UInt32(20 + i * 2), "@" + name, piLifecycle()), fixtureNode(UInt32(21 + i * 2), "Terminal", shellLifecycle())])) } }
+                if state == "pinned-long" { for (i, name) in ["website", "tap", "bench", "notes"].enumerated() { sessions[0].nodes += [fixtureNode(UInt32(20 + i * 2), "@" + name, piLifecycle()), fixtureNode(UInt32(21 + i * 2), "Terminal", shellLifecycle())] } }
                 var snapshot = fixtureSnapshot(window: 1, pane: 1, sessions)
                 snapshot.mapItems { item in
                     let index: Int? = switch item.id.number { case 1, 3, 4, 5: 0; case 6: 2; case 7: 3; default: nil }
                     if let index { item.runtime = RuntimeMark.known(runtimes[index], routed: item.id.number == 3) }
                 }
-                list.show(snapshot)
+                list.showFixture(snapshot)
                 list.layoutSubtreeIfNeeded()
                 if state == "selected" { section.selection = .runtime(runtimes[0].key) }
                 if state == "hover" || state == "hover-stop" {

@@ -257,8 +257,10 @@ under the pane row (design-koa.md, "Status records and signals").
 
 The terminal client draws the list as session headers and pane rows
 (`ko_tui/src/sidebar.rs`); its chooser (`C-a s`) visits every row
-in that order. Kido.app draws its tree with
-indentation and folded children (design-app.md, "Sidebar").
+in that order. Kido.app shows one session at a time, the session of
+its shown window, as window blocks of pane rows with indented, folded
+record rows, and picks the session from its title bar (design-app.md,
+"Sidebar").
 
 Below the tree, pinned to the bottom of the sidebar, both clients
 list the runtimes of the configuration and of the current session

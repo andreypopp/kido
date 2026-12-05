@@ -68,12 +68,12 @@ import XCTest
         for owner in [first, second] {
             wait("the failure is unseen") { self.items(owner).first?.pane.mark == .failed }
         }
-        XCTAssertEqual(sidebarRows(second.snapshot).first { $0.target != nil }?.status, .error)
+        XCTAssertEqual(SidebarFeed.sidebarRows(second.snapshot, scope: second.sidebarScope, expanded: []).first { $0.target != nil }?.status, .error)
         first.testAttended = true
         for owner in [first, second] {
             wait("the failure is seen") { self.items(owner).first?.pane.mark == KoSchema.Mark.none_ }
         }
-        XCTAssertEqual(sidebarRows(second.snapshot).first { $0.target != nil }?.status, .quiet,
+        XCTAssertEqual(SidebarFeed.sidebarRows(second.snapshot, scope: second.sidebarScope, expanded: []).first { $0.target != nil }?.status, .quiet,
                        "the other window of the host agrees without a shared record")
     }
 
@@ -90,9 +90,10 @@ import XCTest
 
     func testPressingARecordRowFocusesItsPaneAndSendsASelectMessage() throws {
         let (owner, log) = try recordOwner(#"{"type":"set","id":"agents/a-b","state":"idle","selection":"offered"}"#)
-        let row = { sidebarRows(owner.snapshot).first { $0.pick != nil } }
+        let row = { SidebarFeed.sidebarRows(owner.snapshot, scope: owner.sidebarScope, expanded: owner.snapshot?.sidebarRowIDs ?? []).first { $0.pick != nil } }
         wait("the offered record, clickable once the message stream is open") { row() != nil }
         let pick = try XCTUnwrap(row()?.pick)
+        owner.sidebar.list.setExpanded(.pane(pick.pane.session, pick.pane.pane), true)
         owner.sidebar.list.press(try XCTUnwrap(row()).id)
         wait("the record's pane is focused") { owner.testModel?.selection.pane == pick.pane.pane }
         wait("the select message reaches the program") {
@@ -103,7 +104,7 @@ import XCTest
 
     func testPressingThePaneRowOfAShownRecordSendsTheRootSelect() throws {
         let (owner, log) = try recordOwner(#"{"type":"set","id":"agents/a-b","state":"idle","selection":"selected"}"#)
-        let rows = { sidebarRows(owner.snapshot) }
+        let rows = { SidebarFeed.sidebarRows(owner.snapshot, scope: owner.sidebarScope, expanded: []) }
         wait("the shown record, once the message stream is open") { rows().contains { $0.pick != nil } }
         let pane = try XCTUnwrap(rows().first { $0.target != nil })
         owner.sidebar.list.press(pane.id)
@@ -115,7 +116,7 @@ import XCTest
 
     func testClosingARecordRowSendsAClose() throws {
         let (owner, log) = try recordOwner(#"{"type":"set","id":"agents/a-b","state":"idle","selection":"offered","closeable":true}"#)
-        let row = { sidebarRows(owner.snapshot).first { $0.closing != nil } }
+        let row = { SidebarFeed.sidebarRows(owner.snapshot, scope: owner.sidebarScope, expanded: owner.snapshot?.sidebarRowIDs ?? []).first { $0.closing != nil } }
         wait("the closeable record, once the message stream is open") { row() != nil }
         let record = try XCTUnwrap(row())
         owner.sidebar.list.beginClosing(record)
@@ -216,10 +217,12 @@ import XCTest
         let child = try XCTUnwrap(windows.first { !before.contains($0) })
         let others = windows.filter { $0 != child }
         XCTAssertEqual(owner.navigation.window, others[0])
+        let tabs = owner.navigation.windows.map(\.id)
+        XCTAssertEqual(tabs, [others[0], child, others[1]])
         owner.perform(.switchWindow(next: true))
-        wait("the last parent-level window") { owner.navigation.window == windows[1] }
+        wait("the child in tab order, not document order") { owner.testNavigationIdle && owner.navigation.window == tabs[1] }
         owner.perform(.switchWindow(next: true))
-        wait("the child's own window") { owner.navigation.window == windows[2] }
+        wait("the last tab") { owner.testNavigationIdle && owner.navigation.window == tabs[2] }
         let session = try XCTUnwrap(owner.navigation.session)
         let pane = try XCTUnwrap(owner.testModel?.layout.layout.window(child)?.panes.first)
         owner.perform(.jump(.init(session: session, window: child, pane: pane)))

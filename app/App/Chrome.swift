@@ -21,7 +21,6 @@ enum Chrome {
     static var closeHover: NSColor { NSColor.labelColor.withAlphaComponent(0.1) }
     static var windowSelection: NSColor { NSColor.quaternarySystemFill }
     static var sidebarIdleCircle: NSColor { inkSecondary.withAlphaComponent(inkSecondary.alphaComponent * 0.5) }
-    static var sidebarDivider: NSColor { ink.withAlphaComponent(0.1) }
     static var rowSelection: NSColor { NSColor.systemFill }
     static var contextRowRing: NSColor { NSColor.labelColor.withAlphaComponent(0.35) }
     static var rowHover: NSColor { NSColor.labelColor.withAlphaComponent(0.05) }
@@ -39,7 +38,6 @@ enum Chrome {
     static var dropPreview: NSColor { NSColor.controlAccentColor.withAlphaComponent(0.3) }
     static var capsuleRing: NSColor { NSColor.controlAccentColor.withAlphaComponent(0.4) }
     static var insertion: NSColor { .controlAccentColor }
-    static var renameEdge: NSColor { NSColor.controlAccentColor.withAlphaComponent(0.4) }
     static var sendFill: NSColor { .controlAccentColor }
     static var quoteBar: NSColor { NSColor.secondaryLabelColor.withAlphaComponent(NSColor.secondaryLabelColor.alphaComponent * 0.45) }
     static var linkText: NSColor { .controlAccentColor }

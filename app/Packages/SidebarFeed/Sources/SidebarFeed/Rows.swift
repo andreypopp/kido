@@ -1,11 +1,32 @@
 import Foundation
 import KoModel
 
+public struct SidebarScope: Equatable, Sendable {
+    public let session: SessionID
+    public let window: WindowID
+    let windows: [WindowID]
+    public init(session: SessionID, window: WindowID, windows: [WindowID]) {
+        self.session = session
+        self.window = window
+        self.windows = windows
+    }
+}
+
+extension Snapshot {
+    public var sidebarRowIDs: Set<SidebarRow.ID> {
+        Set(sessions.flatMap { session in session.nodes.flatMap(\.items).flatMap { item in
+            [SidebarRow.ID.pane(session.id, item.id)] + (item.pane.status?.programStatus.records ?? []).filter { !$0.id.isEmpty }.map {
+                SidebarRow.ID.program(session.id, item.id, Data($0.id.utf8))
+            }
+        } })
+    }
+}
+
 public struct SidebarRow: Equatable, Sendable {
     public enum ID: Hashable, Sendable {
-        case divider(SessionID, WindowID), header(SessionID), pane(SessionID, PaneID), program(SessionID, PaneID, Data), gap(SessionID)
+        case pane(SessionID, PaneID), program(SessionID, PaneID, Data)
         public var session: SessionID {
-            switch self { case .divider(let s, _), .header(let s), .pane(let s, _), .program(let s, _, _), .gap(let s): s }
+            switch self { case .pane(let s, _), .program(let s, _, _): s }
         }
     }
     public enum Status: Comparable, Sendable {
@@ -21,7 +42,6 @@ public struct SidebarRow: Equatable, Sendable {
         func mergingTabStatus(_ other: Self) -> Self { min(self, other) }
     }
     public struct HiddenChild: Equatable, Sendable {
-        public let title: String?
         public let status: Status
     }
     public enum SecondLine: Equatable, Sendable {
@@ -48,8 +68,14 @@ public struct SidebarRow: Equatable, Sendable {
         case pane, record
     }
     public enum Kind: Equatable, Sendable {
-        case header, pane(Snapshot.Position, Showing, [HiddenChild]), program(Pick?, [HiddenChild]), divider, gap
+        case pane(Snapshot.Position, Showing), program(Pick?)
     }
+    public enum Disclosure: Equatable, Sendable {
+        case none
+        case branch(expanded: Bool, hidden: [HiddenChild])
+    }
+    public var disclosure: Disclosure = .none
+    public var expandable: Bool { if case .branch = disclosure { true } else { false } }
     public let id: ID
     public internal(set) var kind: Kind
     public let indent: Int
@@ -60,22 +86,44 @@ public struct SidebarRow: Equatable, Sendable {
     public let status: Status
     public var indicatorDescription = ""
     public let focused: Bool
-    public enum Block: Equatable, Sendable { case first, middle, last }
+    public enum Block: Equatable, Sendable { case single, first, middle, last }
     public var block: Block?
     public var quietShell = false
-    public var showsTitleWhenFolded = false
-    public var root: WindowID?
+    public enum Symbol: Equatable, Sendable { case terminal, agent }
+    public let symbol: Symbol
+    public enum Placement: Equatable, Sendable { case first(number: Int), following }
+    public internal(set) var placement: Placement = .following
+    public var root: WindowID
     public var started: Int?
+    public var secondText: String {
+        let text: String
+        switch second {
+        case .none: text = ""
+        case .activity(let activity): text = activity
+        case .record(let msg):
+            if let msg, !msg.isEmpty { text = msg }
+            else {
+                text = switch status {
+                case .running: "working"
+                case .waiting: "needs your input"
+                case .error, .endedFailed: "error"
+                case .done, .endedClean: "done"
+                case .quiet: "idle"
+                }
+            }
+        }
+        return text.split(whereSeparator: \.isNewline).joined(separator: " ")
+    }
     public var hidden: [HiddenChild] {
-        switch kind { case .pane(_, _, let hidden), .program(_, let hidden): hidden; default: [] }
+        switch disclosure { case .none: []; case .branch(_, let hidden): hidden }
     }
     public var topLevel: Snapshot.Position? { indent == 0 ? target : nil }
     public var target: Snapshot.Position? {
-        if case .pane(let target, _, _) = kind { return target }; return nil
+        if case .pane(let target, _) = kind { return target }; return nil
     }
-    public var pick: Pick? { if case .program(let pick?, _) = kind, pick.actions.contains(.select) { pick } else { nil } }
-    public var closing: Pick? { if case .program(let pick?, _) = kind, pick.actions.contains(.close) { pick } else { nil } }
-    public var rootPick: Pick? { if case .pane(let target, .record, _) = kind { Pick(pane: target, record: "") } else { nil } }
+    public var pick: Pick? { if case .program(let pick?) = kind, pick.actions.contains(.select) { pick } else { nil } }
+    public var closing: Pick? { if case .program(let pick?) = kind, pick.actions.contains(.close) { pick } else { nil } }
+    public var rootPick: Pick? { if case .pane(let target, .record) = kind { Pick(pane: target, record: "") } else { nil } }
     public var clickTarget: Snapshot.Position? { target ?? pick?.pane }
 }
 
@@ -95,6 +143,15 @@ extension KoSchema.ProgramRecord {
         case .done(let r): r.id
         case .blocked(let r): r.id
         case .error(let r): r.id
+        }
+    }
+    fileprivate var promptable: Bool {
+        switch self {
+        case .idle(let r): r.promptable == true
+        case .working(let r): r.promptable == true
+        case .done(let r): r.promptable == true
+        case .blocked(let r): r.promptable == true
+        case .error(let r): r.promptable == true
         }
     }
     fileprivate var selection: KoSchema.RecordSelection? {
@@ -118,6 +175,10 @@ extension KoSchema.ProgramRecord {
 }
 
 extension Item {
+    fileprivate var isKoa: Bool {
+        if case .live(let kind) = lifecycle, case .koaAgent = kind.local { return true }
+        return false
+    }
     var isAgent: Bool { agent != nil }
     var isMessageable: Bool {
         if case .live(let kind) = lifecycle, case .koaAgent = kind.local { pane.inbox == true } else { false }
@@ -236,24 +297,20 @@ extension Item {
     }
 }
 
-public func sidebarRows(_ snapshot: Snapshot?) -> [SidebarRow] {
-    guard let snapshot else { return [] }
-    let sessions = snapshot.tiledSessions
-    typealias Branch = (row: SidebarRow, following: [SidebarRow], waiting: Bool, summary: SidebarRow.Status, containsFocus: Bool)
-    func finish(_ raw: SidebarRow, children: [Branch], open: Bool) -> Branch {
+public func sidebarRows(_ snapshot: Snapshot?, scope: SidebarScope?, expanded: Set<SidebarRow.ID>) -> [SidebarRow] {
+    guard let snapshot, let scope, let session = snapshot.tiledSessions.first(where: { $0.id == scope.session }) else { return [] }
+    typealias Branch = (row: SidebarRow, following: [SidebarRow], forced: Bool, summary: SidebarRow.Status)
+    func finish(_ raw: SidebarRow, children: [Branch]) -> Branch {
         var row = raw
-        let hidden: [SidebarRow.HiddenChild] = open ? [] : children.filter { !$0.waiting }.enumerated().sorted {
+        let open = expanded.contains(row.id)
+        let hidden: [SidebarRow.HiddenChild] = open ? [] : children.filter { !$0.forced }.enumerated().sorted {
             ($0.element.summary, $0.offset) < ($1.element.summary, $1.offset)
-        }.map { .init(title: $0.element.row.showsTitleWhenFolded ? $0.element.row.title : nil, status: $0.element.summary) }
-        switch row.kind {
-        case .pane(let position, let showing, _): row.kind = .pane(position, showing, hidden)
-        case .program(let pick, _): row.kind = .program(pick, hidden)
-        default: break
-        }
-        let following = children.filter { open || $0.waiting }.flatMap { [$0.row] + $0.following }
+        }.map { .init(status: $0.element.summary) }
+        row.disclosure = children.isEmpty ? .none : .branch(expanded: open, hidden: hidden)
+        let following = children.filter { open || $0.forced }.flatMap { [$0.row] + $0.following }
         let summary = children.reduce(row.status.folded) { min($0, $1.summary) }
-        return (row, following, row.status == .waiting || children.contains { $0.waiting }, summary,
-                row.focused || children.contains { $0.containsFocus })
+        let marked: Bool = if case .program = row.id { row.focused } else { false }
+        return (row, following, row.status == .waiting || marked || children.contains { $0.forced }, summary)
     }
     func windows(_ node: Node, session: SessionID) -> [Branch] {
         let root = node.window
@@ -271,11 +328,11 @@ public func sidebarRows(_ snapshot: Snapshot?) -> [SidebarRow] {
             }
             let shownRecord = records.first { $0.selection == .selected }?.id
             let markedRecord = isClient ? shownRecord : nil
-            let row = SidebarRow(id: .pane(session, item.id), kind: .pane(target, shownRecord != nil && item.pane.inbox == true ? .record : .pane, []), indent: 0,
+            let row = SidebarRow(id: .pane(session, item.id), kind: .pane(target, shownRecord != nil && item.pane.inbox == true ? .record : .pane), indent: 0,
                                  title: item.rowTitle, second: item.second,
                                  runtime: item.runtime,
                                  status: status, indicatorDescription: description, focused: isClient && markedRecord == nil,
-                                 quietShell: item.quietShell, showsTitleWhenFolded: item.isAgent, root: root,
+                                 quietShell: item.quietShell, symbol: item.isAgent ? .agent : .terminal, root: root,
                                  started: { if case .live = item.lifecycle, item.pane.parent != nil { item.pane.started } else { nil } }())
             let recordIDs = Set(records.map { Data($0.id.utf8) })
             var byParent: [Data?: [KoSchema.ProgramRecord]] = [:]
@@ -304,51 +361,33 @@ public func sidebarRows(_ snapshot: Snapshot?) -> [SidebarRow] {
                     case .idle(let r): (.quiet, "idle", r.title, r.msg, nil)
                     }
                     let id = Data(record.id.utf8)
-                    let row = SidebarRow(id: .program(session, item.id, id), kind: .program(item.pane.inbox == true ? offered(record, on: target) : nil, []), indent: depth,
+                    let row = SidebarRow(id: .program(session, item.id, id), kind: .program(item.pane.inbox == true ? offered(record, on: target) : nil), indent: depth,
                                          title: title.flatMap { $0.isEmpty ? nil : $0 } ?? record.id,
                                          second: .record(msg: msg), status: [.done, .error].contains(status) && item.pane.recordsSeen ? .quiet : status,
-                                         indicatorDescription: description, focused: record.id == markedRecord, showsTitleWhenFolded: true, root: root, started: started)
+                                         indicatorDescription: description, focused: record.id == markedRecord,
+                                         symbol: (item.isKoa ? record.promptable : item.isAgent) ? .agent : .terminal, root: root, started: started)
                     let children = recordRows(id, depth: depth + 1)
-                    return finish(row, children: children, open: row.focused || children.contains { $0.containsFocus })
+                    return finish(row, children: children)
                 }
             }
-            return finish(row, children: recordRows(nil, depth: 1), open: isClient)
+            return finish(row, children: recordRows(nil, depth: 1))
         }
     }
+    let nodes = Dictionary(uniqueKeysWithValues: session.nodes.map { ($0.window, $0) })
     var rows: [SidebarRow] = []
-    for session in sessions {
-        let header = SidebarRow(id: .header(session.id), kind: .header, indent: 0, title: session.name, second: .none, status: .quiet, focused: false)
-        let gap = SidebarRow(id: .gap(session.id), kind: .gap, indent: 0, title: "", second: .none, status: .quiet, focused: false)
-        rows.append(header)
-        for node in session.nodes {
-            rows.append(contentsOf: windows(node, session: session.id).flatMap { [$0.row] + $0.following })
+    for (number, window) in scope.windows.enumerated() {
+        guard let node = nodes[window] else { continue }
+        var block = windows(node, session: session.id).flatMap { [$0.row] + $0.following }
+        guard !block.isEmpty else { continue }
+        block[0].placement = .first(number: number + 1)
+        if window == scope.window {
+            for index in block.indices {
+                block[index].block = block.count == 1 ? .single : index == 0 ? .first : index == block.count - 1 ? .last : .middle
+            }
         }
-        rows.append(gap)
-    }
-    let root = snapshot.client.window
-    let block = rows.indices.filter { rows[$0].id.session == snapshot.client.session && rows[$0].root == root }
-    let rootNode = sessions.first { $0.id == snapshot.client.session }?.nodes.first { $0.window == root }
-    if case .window(let window) = rootNode, window.children.count > 1 {
-        for (offset, index) in block.enumerated() {
-            rows[index].block = offset == 0 ? .first : offset == block.count - 1 ? .last : .middle
-        }
+        rows.append(contentsOf: block)
     }
     return rows
-}
-
-public func sidebarDividers(_ rows: [SidebarRow]) -> [SidebarRow] {
-    var result: [SidebarRow] = []
-    var previous: (SessionID, WindowID)?
-    for row in rows {
-        if let root = row.root {
-            if let prior = previous, prior.0 == row.id.session, prior.1 != root {
-                result.append(SidebarRow(id: .divider(row.id.session, root), kind: .divider, indent: 0, title: "", second: .none, status: .quiet, focused: false))
-            }
-            previous = (row.id.session, root)
-        } else { previous = nil }
-        result.append(row)
-    }
-    return result
 }
 
 public func visibleSidebarRow(for pane: PaneID, in rows: [SidebarRow], projection: PaneProjection) -> Int? {
@@ -366,7 +405,6 @@ public func visibleSidebarRow(replacing id: SidebarRow.ID, in rows: [SidebarRow]
             if let index = rows.firstIndex(where: { $0.id == .program(id.session, pane, prefix) }) { return index }
         }
         return visibleSidebarRow(for: pane, in: rows, projection: projection)
-    default: return nil
     }
 }
 
@@ -389,7 +427,6 @@ public struct SidebarCaptions {
         let present = Set(rows.map(\.id))
         captions = captions.filter { present.contains($0.key) }
         let updated = rows.map { raw in
-            switch raw.kind { case .pane, .program: break; default: return raw }
             var caption = captions[raw.id] ?? Caption(shown: raw.second)
             if raw.second == caption.shown { caption.pending = nil }
             else {

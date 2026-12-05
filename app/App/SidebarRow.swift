@@ -34,53 +34,60 @@ func drawStatusMark(_ status: SidebarRow.Status, at center: NSPoint, flipped: Bo
     }
 }
 
+final class SidebarDisclosure: NSControl {
+    var invoke: () -> Void = {}
+    var expanded = false
+    override var acceptsFirstResponder: Bool { false }
+    override func mouseDown(with event: NSEvent) { invoke() }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
+    override func accessibilityRole() -> NSAccessibility.Role? { .disclosureTriangle }
+    override func accessibilityValue() -> Any? { expanded ? 1 : 0 }
+    override func accessibilityPerformPress() -> Bool { invoke(); return true }
+    override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
+        [NSAccessibilityCustomAction(name: expanded ? "Collapse" : "Expand") { [weak self] in self?.invoke(); return true }]
+    }
+}
+
 final class SidebarChildren: NSView {
     var content: [SidebarRow.HiddenChild] = [] { didSet { needsDisplay = true } }
     var metrics: SidebarMetrics { didSet { needsDisplay = true } }
-    private let limit = 6
-    private var name: String? { content.count == 1 ? content[0].title : nil }
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     init(_ metrics: SidebarMetrics) { self.metrics = metrics; super.init(frame: .zero) }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
     private func width(showing count: Int) -> CGFloat {
-        if content.isEmpty { return 0 }
-        if let name, count == 1 { return ceil((name as NSString).size(withAttributes: [.font: metrics.tail]).width) + 12 }
+        guard !content.isEmpty else { return 0 }
         let extra = content.count - count
-        return CGFloat(count * 10) + (extra > 0 ? (count > 0 ? 2 : 0) + ceil(("+\(extra)" as NSString).size(withAttributes: [.font: metrics.clock]).width) + 2 : 0)
+        let dots = CGFloat(max(0, count * 10 - 4))
+        return dots + (extra > 0 ? (count > 0 ? 6 : 0) + ceil(("+\(extra)" as NSString).size(withAttributes: [.font: metrics.clock]).width) : 0)
     }
     func fittingWidth(_ available: CGFloat) -> CGFloat {
         guard !content.isEmpty else { return 0 }
-        if name != nil { return available >= 8 ? min(available, width(showing: 1)) : 0 }
-        for count in stride(from: min(limit, content.count), through: 0, by: -1) {
+        for count in stride(from: min(6, content.count), through: 0, by: -1) {
             let width = width(showing: count)
             if width <= available { return width }
         }
         return 0
     }
     var circleCount: Int {
-        var count = min(limit, content.count)
-        if name == nil { while count > 0 && width(showing: count) > bounds.width { count -= 1 } }
+        var count = min(6, content.count)
+        while count > 0 && width(showing: count) > bounds.width { count -= 1 }
         return count
     }
+    var countTextOrigin: NSPoint {
+        let count = circleCount
+        return NSPoint(x: CGFloat(count > 0 ? count * 10 + 2 : 0),
+                       y: bounds.midY + metrics.clock.capHeight / 2 - metrics.clock.ascender)
+    }
     override func draw(_ dirtyRect: NSRect) {
-        guard !content.isEmpty else { return }
-        let paragraph = NSMutableParagraphStyle()
-        paragraph.lineBreakMode = .byTruncatingTail
-        func caption(_ text: String, x: CGFloat, width: CGFloat, font: NSFont) {
-            guard width >= ceil(("…" as NSString).size(withAttributes: [.font: font]).width) else { return }
-            (text as NSString).draw(in: NSRect(x: x, y: 6 - metrics.detailLine / 2, width: max(0, width), height: metrics.detailLine),
-                                   withAttributes: [.font: font, .foregroundColor: Chrome.inkSecondary, .paragraphStyle: paragraph])
-        }
+        guard !content.isEmpty, fittingWidth(bounds.width) > 0 else { return }
         let count = circleCount
         for (index, child) in content.prefix(count).enumerated() {
-            let center = NSPoint(x: name != nil ? bounds.width - 5 : CGFloat(5 + index * 10), y: 6)
-            drawStatusMark(child.status, at: center, flipped: true)
+            drawStatusMark(child.status, at: NSPoint(x: 3 + CGFloat(index * 10), y: bounds.midY), flipped: true)
         }
-        if let name { caption(name, x: 0, width: bounds.width - 12, font: metrics.tail) }
-        else if content.count > count {
-            let x = CGFloat(count > 0 ? count * 10 + 2 : 0)
-            caption("+\(content.count - count)", x: x, width: bounds.width - x - 2, font: metrics.clock)
+        if content.count > count {
+            ("+\(content.count - count)" as NSString).draw(at: countTextOrigin,
+                withAttributes: [.font: metrics.clock, .foregroundColor: Chrome.inkSecondary])
         }
     }
 }
@@ -91,53 +98,18 @@ final class SidebarSelectionRow: NSTableRowView {
         set { super.frame = superview?.backingAlignedRect(newValue, options: .alignAllEdgesNearest) ?? newValue }
     }
     override func drawSelection(in dirtyRect: NSRect) {}
-    override var isSelected: Bool { didSet { subviews.forEach { $0.needsDisplay = true } } }
+    override var isSelected: Bool { didSet { subviews.forEach { $0.needsLayout = true; $0.needsDisplay = true } } }
 }
 
-final class SidebarCell: NSTableCellView, NSTextFieldDelegate {
-    let nameField = NSTextField()
-    let renameError = NSTextField(wrappingLabelWithString: "")
-    var beginRename: () -> Void = {}
-    var finishRename: (Bool) -> Void = { _ in }
-    var renameChanged: () -> Void = {}
-    var press: () -> Void = {}
-
-    override func accessibilityPerformPress() -> Bool {
-        guard row?.pick != nil else { return false }
-        press()
-        return true
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        if case .header = row?.kind, event.clickCount == 2,
-           NSRect(x: 5, y: metrics.top, width: max(0, bounds.width - 29), height: metrics.renameLine).contains(convert(event.locationInWindow, from: nil)) {
-            beginRename()
-        } else { super.mouseDown(with: event) }
-    }
-
-    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        if selector == #selector(insertNewline(_:)) { finishRename(true); return true }
-        if selector == #selector(cancelOperation(_:)) { finishRename(false); return true }
-        return false
-    }
-    func controlTextDidEndEditing(_ notification: Notification) { finishRename(true) }
-    func controlTextDidChange(_ notification: Notification) { renameChanged() }
-
-    var errorHeight: CGFloat {
-        guard !renameError.isHidden else { return 0 }
-        return ceil((renameError.stringValue as NSString).boundingRect(
-            with: NSSize(width: max(1, bounds.width - 29), height: 1000), options: [.usesLineFragmentOrigin],
-            attributes: [.font: renameError.font!]).height) + 6
-    }
+final class SidebarCell: NSTableCellView {
     static let id = NSUserInterfaceItemIdentifier("cell")
+    var press: () -> Void = {}
+    var gap: CGFloat = 0 { didSet { needsLayout = true; needsDisplay = true } }
     var metrics: SidebarMetrics {
         didSet {
             guard metrics != oldValue else { return }
             children.metrics = metrics
-            nameField.font = metrics.section
-            renameError.font = metrics.tail
             close.image = NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: metrics.closeGlyph, weight: .regular, scale: .medium))
-            addWindow.image = NSImage(systemSymbolName: "plus", accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: metrics.plusGlyph, weight: .regular, scale: .medium))
             clockWidth = (clock as NSString).size(withAttributes: [.font: metrics.clock]).width
             runtimeText = row?.runtime.map(suffixText)
             needsLayout = true
@@ -147,87 +119,141 @@ final class SidebarCell: NSTableCellView, NSTextFieldDelegate {
     private var row: SidebarRow?
     private(set) var clock = ""
     private var clockWidth: CGFloat = 0
-    private var trailing: CGFloat { 18 }
     var clockRect: NSRect {
-        guard row != nil else { return .zero }
-        return NSRect(x: bounds.width - trailing - clockWidth, y: metrics.top + metrics.detailBaseline, width: clockWidth, height: metrics.clock.boundingRectForFont.height)
+        NSRect(x: bounds.width - 20 - clockWidth, y: gap + metrics.top + metrics.detailBaseline,
+               width: clockWidth, height: metrics.clock.boundingRectForFont.height)
     }
     #if KIDO_VISUAL
     private(set) var visualClockDirtyRect = NSRect.zero
     #endif
     var terminalDark = false
-    private var second = ""
     private var pending = false
     private var closable: Bool { row?.target != nil || row?.closing != nil }
     private(set) var runtimeText: NSAttributedString?
     let close: IconButton
     let children: SidebarChildren
+    let disclosure = SidebarDisclosure(frame: .zero)
     private var hovered = false
+    override var isFlipped: Bool { true }
     override func mouseEntered(with event: NSEvent) { hovered = close.frame.contains(convert(event.locationInWindow, from: nil)); updateClose() }
     override func mouseExited(with event: NSEvent) { hovered = false; updateClose() }
     private func updateClose() { close.isHidden = !hovered || !closable || pending; needsDisplay = true }
-    let addWindow: IconButton
-    override var isFlipped: Bool { true }
+    private var selected: Bool {
+        row.map { $0.clickTarget != nil || $0.expandable } == true && (superview as? NSTableRowView)?.isSelected == true
+            && (enclosingScrollView?.documentView as? Table)?.keyboardSelection == true
+            && window?.firstResponder === enclosingScrollView?.documentView
+    }
+    private struct Geometry {
+        var content = NSRect.zero
+        var number = NSRect.zero
+        var icon = NSRect.zero
+        var title = NSRect.zero
+        var titleText = ""
+        var suffix = NSRect.zero
+        var cluster = NSRect.zero
+        var chevron = NSRect.zero
+        var disclosureHit = NSRect.zero
+        var clock = NSRect.zero
+        var close = NSRect.zero
+        var second = NSRect.zero
+        var dot = NSPoint.zero
+    }
+    private var geometry = Geometry()
+    #if KIDO_VISUAL
+    var visualTitleRect: NSRect { geometry.title }
+    var visualTitle: String { geometry.titleText }
+    var visualChevronRect: NSRect { geometry.chevron }
+    #endif
+    private func rowGeometry() -> Geometry {
+        guard let row else { return Geometry() }
+        var g = Geometry()
+        let y = gap + metrics.top
+        let center = y + metrics.titleLine / 2 + 1
+        g.content = NSRect(x: 0, y: gap, width: bounds.width, height: max(0, bounds.height - gap))
+        g.dot = NSPoint(x: bounds.width - metrics.indicatorTrailing, y: center)
+        g.close = NSRect(x: g.dot.x - 6, y: center - 6, width: 12, height: 12)
+        g.clock = clockRect
+        let end = (clock.isEmpty ? g.dot.x - 3 : g.clock.minX) - 8
+        let leading = metrics.leading(row)
+        let available = max(0, end - leading)
+        let font = row.focused || selected ? metrics.selected : metrics.regular
+        let natural = ceil((row.title as NSString).size(withAttributes: [.font: font]).width)
+        let disclosureWidth: CGFloat = row.expandable ? 13 : 0
+        let suffixWidth = min(max(0, available - disclosureWidth), runtimeText.map { 16 + ceil($0.size().width) } ?? 0)
+        let clusterWidth = children.fittingWidth(max(0, available - disclosureWidth - suffixWidth - metrics.title - 6))
+        let titleWidth = min(natural, max(0, available - disclosureWidth - suffixWidth - (clusterWidth > 0 ? clusterWidth + 6 : 0)))
+        g.titleText = row.title
+        if natural > titleWidth {
+            let letters = Array(row.title)
+            var lower = 0, upper = letters.count
+            while lower < upper {
+                let middle = (lower + upper + 1) / 2
+                let text = String(letters.prefix(middle)) + "…"
+                if ceil((text as NSString).size(withAttributes: [.font: font]).width) <= titleWidth { lower = middle } else { upper = middle - 1 }
+            }
+            g.titleText = ceil(("…" as NSString).size(withAttributes: [.font: font]).width) <= titleWidth ? String(letters.prefix(lower)) + "…" : ""
+        }
+        let drawnWidth = ceil((g.titleText as NSString).size(withAttributes: [.font: font]).width)
+        g.title = NSRect(x: leading, y: y, width: drawnWidth, height: metrics.titleLine)
+        g.suffix = NSRect(x: g.title.maxX, y: y, width: suffixWidth, height: metrics.titleLine)
+        let chevronWidth: CGFloat = row.expandable ? min(8, max(0, end)) : 0
+        g.chevron = NSRect(x: max(0, min(g.suffix.maxX + 5, end - chevronWidth)), y: center - 4, width: chevronWidth, height: 8)
+        g.cluster = NSRect(x: g.chevron.maxX + 6, y: center - 6, width: clusterWidth, height: 12)
+        g.disclosureHit = NSRect(x: g.chevron.minX, y: center - metrics.titleLine / 2,
+                                 width: chevronWidth + (clusterWidth > 0 ? 6 + clusterWidth : 0), height: metrics.titleLine)
+        g.number = NSRect(x: 10, y: y + metrics.detailBaseline, width: metrics.numberWidth, height: metrics.titleLine)
+        g.icon = NSRect(x: leading - 6 - metrics.title, y: center - metrics.title / 2, width: metrics.title, height: metrics.title)
+        g.second = NSRect(x: leading, y: y + metrics.titleLine, width: max(0, bounds.width - 10 - leading), height: metrics.detailLine)
+        return g
+    }
 
     init(_ metrics: SidebarMetrics) {
         self.metrics = metrics
         children = SidebarChildren(metrics)
         close = IconButton("xmark", "Close pane", size: metrics.closeGlyph, hoverStyle: .close)
-        addWindow = IconButton("plus", "New window", size: metrics.plusGlyph, hoverStyle: .iconOnly)
         super.init(frame: .zero)
         identifier = Self.id
         autoresizingMask = [.width, .height]
         focusRingType = .none
-        addSubview(addWindow)
         addSubview(close)
         addSubview(children)
-        nameField.cell = SessionNameCell(textCell: "")
-        nameField.isEditable = true
-        nameField.isSelectable = true
-        nameField.font = metrics.section
-        nameField.textColor = Chrome.ink
-        nameField.isBezeled = true
-        nameField.bezelStyle = .roundedBezel
-        nameField.focusRingType = .none
-        nameField.drawsBackground = false
-        nameField.delegate = self
-        nameField.setAccessibilityLabel("Session name")
-        nameField.isHidden = true
-        renameError.font = metrics.tail
-        renameError.textColor = Chrome.errorText
-        renameError.setAccessibilityRole(.group)
-        renameError.setAccessibilitySubrole(.init(rawValue: "AXApplicationAlert"))
-        renameError.isHidden = true
-        addSubview(nameField)
-        addSubview(renameError)
+        children.setAccessibilityElement(false)
+        addSubview(disclosure)
+        disclosure.setAccessibilityElement(true)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
+    override func accessibilityPerformPress() -> Bool {
+        guard row?.pick != nil else { return false }
+        press()
+        return true
+    }
+    func disclosureContains(_ point: NSPoint, from view: NSView) -> Bool {
+        layoutSubtreeIfNeeded()
+        return !disclosure.isHidden && geometry.disclosureHit.contains(convert(point, from: view))
+    }
     func configure(_ row: SidebarRow, now: Int, closing: Bool = false) {
         self.row = row
         pending = closing
         children.content = row.hidden
-        children.isHidden = row.hidden.isEmpty
-        let folded = row.hidden.isEmpty ? "" : "\(row.hidden.count) folded children"
-        second = secondLine(row.second, status: row.status)
+        disclosure.isHidden = !row.expandable
+        if case .branch(let expanded, _) = row.disclosure { disclosure.expanded = expanded }
+        disclosure.setAccessibilityLabel(row.title)
         updateClose()
         close.setAccessibilityLabel(row.target != nil ? "Close pane: " + row.title : row.title)
         close.toolTip = row.target != nil ? "Close pane" : nil
         close.setAccessibilityCustomActions(row.target != nil ? [] : [NSAccessibilityCustomAction(name: "Close") { [weak self] in self?.close.invoke(); return true }])
-        addWindow.isHidden = { if case .header = row.kind { return false }; return true }()
-        addWindow.toolTip = nil
-        addWindow.setAccessibilityLabel("New window in " + row.title)
-        setAccessibilityElement(row.kind != .divider && row.kind != .gap)
-        setAccessibilityRole(row.pick == nil ? .staticText : .button)
+        setAccessibilityElement(true)
+        setAccessibilityRole(row.expandable ? .group : row.pick == nil ? .staticText : .button)
+        setAccessibilityChildren(row.expandable ? [disclosure, close] : [close])
         toolTip = row.runtime?.failure
         runtimeText = row.runtime.map(suffixText)
-        setAccessibilityLabel([row.title, row.runtime.map { "runtime " + $0.name }, second, folded, row.indicatorDescription].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
+        let folded = row.hidden.isEmpty ? "" : "\(row.hidden.count) folded children"
+        setAccessibilityLabel([row.title, row.runtime.map { "runtime " + $0.name }, row.secondText, folded, row.indicatorDescription].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
         setAccessibilityValue(nil)
         updateClock(now: now)
         needsLayout = true
         needsDisplay = true
     }
-
     func updateClock(now: Int) {
         guard let row else { return }
         let next = row.started.map { sidebarElapsed(started: $0, now: now) } ?? ""
@@ -235,154 +261,103 @@ final class SidebarCell: NSTableCellView, NSTextFieldDelegate {
         let oldWidth = clockWidth
         clockWidth = (next as NSString).size(withAttributes: [.font: metrics.clock]).width
         clock = next
-        let leading = metrics.leading(row)
-        let dirtyRect = oldWidth == clockWidth
-            ? clockRect
-            : NSRect(x: leading, y: metrics.top, width: max(0, bounds.width - 12 - leading), height: metrics.titleLine)
+        let dirty = oldWidth == clockWidth ? clockRect : NSRect(x: metrics.leading(row), y: gap + metrics.top, width: max(0, bounds.width - metrics.leading(row)), height: metrics.titleLine)
         #if KIDO_VISUAL
-        visualClockDirtyRect = dirtyRect
+        visualClockDirtyRect = dirty
         #endif
-        setNeedsDisplay(dirtyRect)
+        if oldWidth != clockWidth { needsLayout = true }
+        setNeedsDisplay(dirty)
     }
-
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         trackingAreas.forEach(removeTrackingArea)
-        if closable {
-            addTrackingArea(NSTrackingArea(rect: close.frame, options: [.mouseEnteredAndExited, .activeAlways], owner: self))
-        }
+        if closable { addTrackingArea(NSTrackingArea(rect: close.frame, options: [.mouseEnteredAndExited, .activeAlways], owner: self)) }
     }
-
     override func layout() {
         super.layout()
-        close.frame = NSRect(x: bounds.width - 11 - metrics.closeSlot / 2, y: metrics.top + (metrics.titleLine - metrics.closeSlot) / 2 - 0.5, width: metrics.closeSlot, height: metrics.closeSlot)
-        if let row {
-            let width = children.fittingWidth(max(0, bounds.width - metrics.leading(row) - 6))
-            children.isHidden = children.content.isEmpty || width == 0
-            children.frame = NSRect(x: bounds.width - 6 - width, y: metrics.tailY, width: width, height: 12)
-        }
-        addWindow.frame = NSRect(x: bounds.width - 22, y: 0, width: 22, height: metrics.headerHeight + 2)
-        nameField.frame = NSRect(x: 3, y: metrics.top, width: max(0, bounds.width - 27), height: metrics.renameLine)
-        renameError.frame = NSRect(x: 5, y: metrics.headerHeight + 0.5, width: max(0, bounds.width - 29), height: max(1, errorHeight - 6))
+        geometry = rowGeometry()
+        let g = geometry
+        close.frame = g.close
+        children.frame = g.cluster
+        disclosure.frame = g.disclosureHit
+        children.isHidden = children.content.isEmpty || g.cluster.width == 0
         updateTrackingAreas()
     }
-
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        needsLayout = true
+    }
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         needsDisplay = true
     }
-
     override func draw(_ dirtyRect: NSRect) {
-        guard let row else { return }
+        layoutSubtreeIfNeeded()
+        guard let row, dirtyRect.intersects(geometry.content) else { return }
         effectiveAppearance.performAsCurrentDrawingAppearance {
             NSGraphicsContext.saveGraphicsState()
             defer { NSGraphicsContext.restoreGraphicsState() }
-            NSBezierPath(rect: bounds).addClip()
-            let selected = row.clickTarget != nil && (superview as? NSTableRowView)?.isSelected == true
-                && (enclosingScrollView?.documentView as? Table)?.keyboardSelection == true
-                && window?.firstResponder === enclosingScrollView?.documentView
-            let rowFill = NSBezierPath(roundedRect: NSRect(x: CGFloat(row.indent) * metrics.indent, y: 0,
-                                                         width: bounds.width - CGFloat(row.indent) * metrics.indent, height: bounds.height),
-                                       xRadius: metrics.radius, yRadius: metrics.radius)
-            if let block = row.block {
-                let top: CGFloat = block == .last || block == .middle ? -metrics.radius : 0
-                let bottom: CGFloat = block == .first || block == .middle ? metrics.radius : 0
-                let slice = NSBezierPath(roundedRect: NSRect(x: 0, y: top, width: bounds.width, height: bounds.height - top + bottom), xRadius: metrics.radius, yRadius: metrics.radius)
-                slice.addClip()
-                NSGraphicsContext.saveGraphicsState()
-                if row.focused || selected {
-                    let outside = NSBezierPath(rect: bounds)
-                    outside.append(rowFill)
-                    outside.windingRule = .evenOdd
-                    outside.addClip()
-                }
+            let g = geometry
+            NSBezierPath(rect: g.content).addClip()
+            if let block = row.block, block != .single {
+                let top: CGFloat = block == .last || block == .middle ? -6 : 0
+                let bottom: CGFloat = block == .first || block == .middle ? 6 : 0
                 Chrome.windowSelection.setFill()
-                bounds.fill()
-                NSGraphicsContext.restoreGraphicsState()
+                NSBezierPath(roundedRect: NSRect(x: 0, y: gap + top, width: bounds.width, height: g.content.height - top + bottom), xRadius: 6, yRadius: 6).fill()
             }
-            if case .divider = row.kind {
-                Chrome.sidebarDivider.setFill()
-                NSRect(x: 5, y: 4, width: max(0, bounds.width - 10), height: 1).fill()
-                return
-            }
-            let pane: Bool = switch row.kind { case .pane, .program: true; default: false }
-            let leading: CGFloat = pane ? metrics.leading(row) : 5
             if row.focused || selected {
                 Chrome.rowSelection.setFill()
-                rowFill.fill()
+                NSBezierPath(roundedRect: g.content, xRadius: 6, yRadius: 6).fill()
             }
-            if case .gap = row.kind { return }
-            let header = { if case .header = row.kind { return true }; return false }()
-            let y = metrics.top
-            let line = header ? metrics.renameLine : metrics.titleLine
-            let dotX = bounds.width - 11
-            let end = header ? addWindow.frame.minX : bounds.width - (clock.isEmpty ? 23 : trailing + clockWidth + 6)
             let paragraph = NSMutableParagraphStyle()
             paragraph.lineBreakMode = .byTruncatingTail
             let context = NSGraphicsContext.current?.cgContext
-            let dim: CGFloat = pending ? 0.5 : 1
-            context?.setAlpha(dim)
-            var titleRect = NSRect(x: leading, y: y, width: max(0, end - leading), height: line)
-            let titleFont = header ? metrics.section : (row.focused || selected) ? metrics.selected : metrics.regular
-            var suffix = NSRect.zero
-            if let text = runtimeText, !header {
-                // The title gives way first; the suffix is cut only when the row has no room for it alone.
-                let natural = 16 + ceil(text.size().width)
-                let titleNatural = ceil((row.title as NSString).size(withAttributes: [.font: titleFont]).width)
-                let width = min(natural, titleRect.width)
-                titleRect.size.width = max(0, min(titleNatural, titleRect.width - width))
-                suffix = NSRect(x: titleRect.maxX, y: y, width: width, height: line)
+            context?.setAlpha(pending ? 0.5 : 1)
+            let font = row.focused || selected ? metrics.selected : metrics.regular
+            if dirtyRect.intersects(g.title), g.title.width >= ceil(("…" as NSString).size(withAttributes: [.font: font]).width) {
+                (g.titleText as NSString).draw(in: g.title, withAttributes: [.font: font, .foregroundColor: row.quietShell ? Chrome.inkSecondary : Chrome.ink, .paragraphStyle: paragraph])
             }
-            if titleRect.width >= ceil(("…" as NSString).size(withAttributes: [.font: titleFont]).width),
-               dirtyRect.intersects(titleRect), !header || nameField.isHidden {
-                (row.title as NSString).draw(in: titleRect,
-                                       withAttributes: [.font: titleFont,
-                                                        .foregroundColor: header || row.quietShell ? Chrome.inkSecondary : Chrome.ink,
-                                                        .paragraphStyle: paragraph])
+            let symbol = row.symbol == .agent ? "bubble.left" : "terminal"
+            if dirtyRect.intersects(g.icon), let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: metrics.title, weight: .regular).applying(.init(hierarchicalColor: row.focused ? Chrome.ink : Chrome.inkSecondary))) {
+                image.draw(in: g.icon, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
             }
-            if let mark = row.runtime, let text = runtimeText, !header, suffix.width > 6 {
-                Chrome.drawRuntimeSwatch(mark, at: NSPoint(x: suffix.minX + 9, y: y + line / 2), dark: terminalDark)
-                text.draw(in: NSRect(x: suffix.minX + 16, y: y + metrics.detailBaseline, width: max(0, suffix.width - 16), height: line))
+            if dirtyRect.intersects(g.number), case .first(let number) = row.placement {
+                let numberParagraph = NSMutableParagraphStyle()
+                numberParagraph.alignment = .center
+                ("\(number)" as NSString).draw(in: g.number, withAttributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: metrics.detail, weight: .semibold), .foregroundColor: row.block != nil ? Chrome.ink : Chrome.inkTertiary, .paragraphStyle: numberParagraph])
             }
-            let tailEnd = children.isHidden ? bounds.width - 5 : children.frame.minX - 6
-            let tailRect = NSRect(x: leading, y: metrics.tailY, width: max(0, tailEnd - leading), height: metrics.detailLine)
-            if tailRect.width >= metrics.detail + 5, dirtyRect.intersects(tailRect) {
-                (second as NSString).draw(in: tailRect,
-                                          withAttributes: [.font: metrics.tail, .foregroundColor: Chrome.inkSecondary, .paragraphStyle: paragraph])
+            if dirtyRect.intersects(g.suffix), let mark = row.runtime, let text = runtimeText, g.suffix.width > 6 {
+                Chrome.drawRuntimeSwatch(mark, at: NSPoint(x: g.suffix.minX + 9, y: g.dot.y), dark: terminalDark)
+                text.draw(in: NSRect(x: g.suffix.minX + 16, y: g.suffix.minY + metrics.detailBaseline, width: max(0, g.suffix.width - 16), height: metrics.titleLine))
+            }
+            if row.expandable, dirtyRect.intersects(g.chevron) {
+                let points: [NSPoint] = disclosure.expanded
+                    ? [.init(x: 2, y: 3.5), .init(x: 5, y: 6.5), .init(x: 8, y: 3.5)]
+                    : [.init(x: 3.5, y: 2), .init(x: 6.5, y: 5), .init(x: 3.5, y: 8)]
+                let path = NSBezierPath()
+                for (index, point) in points.enumerated() {
+                    let point = NSPoint(x: g.chevron.minX + point.x * 0.8, y: g.chevron.minY + point.y * 0.8)
+                    if index == 0 { path.move(to: point) } else { path.line(to: point) }
+                }
+                path.lineWidth = 1.36
+                path.lineCapStyle = .round
+                path.lineJoinStyle = .round
+                Chrome.inkSecondary.setStroke()
+                path.stroke()
+            }
+            if dirtyRect.intersects(g.second) {
+                (row.secondText as NSString).draw(in: g.second, withAttributes: [.font: metrics.tail, .foregroundColor: Chrome.inkSecondary, .paragraphStyle: paragraph])
             }
             context?.setAlpha(1)
-            (clock as NSString).draw(at: clockRect.origin,
-                                     withAttributes: [.font: metrics.clock, .foregroundColor: Chrome.inkSecondary])
-            if pane && close.isHidden {
-                context?.setAlpha(dim)
-                drawStatusMark(row.status, at: NSPoint(x: dotX, y: y + line / 2), flipped: true)
+            if dirtyRect.intersects(g.clock) {
+                (clock as NSString).draw(at: g.clock.origin, withAttributes: [.font: metrics.clock, .foregroundColor: Chrome.inkSecondary])
+            }
+            if close.isHidden, dirtyRect.intersects(g.close) {
+                context?.setAlpha(pending ? 0.5 : 1)
+                drawStatusMark(row.status, at: g.dot, flipped: true)
             }
         }
     }
-}
-
-extension SidebarRow.Status {
-    var recordWord: String {
-        switch self {
-        case .running: "working"
-        case .waiting: "needs your input"
-        case .error, .endedFailed: "error"
-        case .done, .endedClean: "done"
-        case .quiet: "idle"
-        }
-    }
-}
-
-extension SidebarCell {
-    fileprivate func secondLine(_ line: SidebarRow.SecondLine, status: SidebarRow.Status) -> String {
-        let text: String = switch line {
-        case .none: ""
-        case .activity(let text): text
-        case .record(let msg): msg.flatMap { $0.isEmpty ? nil : $0 } ?? status.recordWord
-        }
-        return text.split(whereSeparator: \.isNewline).joined(separator: " ")
-    }
-
     // The runtime's name after the title, with its state when it is not up.
     fileprivate func suffixText(_ mark: RuntimeMark) -> NSAttributedString {
         let paragraph = NSMutableParagraphStyle()
@@ -393,22 +368,5 @@ extension SidebarCell {
             text.append(NSAttributedString(string: " · " + mark.stateWord, attributes: attributes.merging([.foregroundColor: Chrome.errorText]) { $1 }))
         }
         return text
-    }
-}
-
-final class SessionNameCell: NSTextFieldCell {
-    override func drawingRect(forBounds rect: NSRect) -> NSRect { rect }
-    override func titleRect(forBounds rect: NSRect) -> NSRect { drawingRect(forBounds: rect) }
-    override func draw(withFrame rect: NSRect, in view: NSView) {
-        view.effectiveAppearance.performAsCurrentDrawingAppearance {
-            let edge = NSBezierPath(roundedRect: rect.insetBy(dx: 0.75, dy: 0.75), xRadius: 3, yRadius: 3)
-            Chrome.renameEdge.setStroke()
-            edge.lineWidth = 3
-            edge.stroke()
-            Chrome.hairline.setStroke()
-            edge.lineWidth = 0.5
-            edge.stroke()
-        }
-        drawInterior(withFrame: rect, in: view)
     }
 }

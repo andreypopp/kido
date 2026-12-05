@@ -3,7 +3,6 @@ import KoModel
 public enum ReorderPlacement: String, Sendable { case before, after }
 
 public enum ReorderMove: Equatable, Sendable {
-    case session(SessionID, relativeTo: SessionID, ReorderPlacement)
     case window(SessionID, WindowID, relativeTo: WindowID, ReorderPlacement)
 
     public static func placing<ID: Equatable>(_ source: ID, at slot: Int, in ids: [ID]) -> (anchor: ID, placement: ReorderPlacement)? {
@@ -30,9 +29,6 @@ extension Snapshot {
         }
         var result = self
         switch move {
-        case .session(let source, let anchor, let placement):
-            guard let sessions = moved(sessions, \.id, source, anchor, placement) else { return nil }
-            result.sessions = sessions
         case .window(let session, let source, let anchor, let placement):
             guard let index = sessions.firstIndex(where: { $0.id == session }),
                   let nodes = moved(sessions[index].nodes, \.window, source, anchor, placement) else { return nil }
@@ -47,7 +43,6 @@ extension Snapshot {
     public func reorderEdit(_ move: ReorderMove) -> KoSchema.Edit? {
         guard let moved = reordered(move) else { return nil }
         switch move {
-        case .session: return .reorderSessions(KoSchema.EditReorderSessions(order: moved.sessions.map(\.id)))
         case .window(let session, _, _, _):
             guard let nodes = moved.sessions.first(where: { $0.id == session })?.nodes else { return nil }
             return .reorderWindows(KoSchema.EditReorderWindows(order: nodes.map(\.window), session: session))

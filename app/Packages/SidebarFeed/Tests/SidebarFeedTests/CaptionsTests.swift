@@ -6,17 +6,17 @@ import Testing
         sidebarRows(makeSnapshot([group(0, [pane(0, cwd: "/work", lifecycle: agent(working(), msg: text), mark: .running), pane(1, window: 0, parent: 0), pane(2, window: 0)])], client: 99))
     }
     var captions = SidebarCaptions()
-    #expect(captions.apply(rows("busy"), now: 0, delay: 1)[1].second == .activity("busy"))
-    #expect(captions.apply(rows(""), now: 0.1, delay: 1)[1].second == .activity("busy"))
-    #expect(captions.apply(rows(""), now: 1.2, delay: 1)[1].second == .none)
+    #expect(captions.apply(rows("busy"), now: 0, delay: 1)[0].second == .activity("busy"))
+    #expect(captions.apply(rows(""), now: 0.1, delay: 1)[0].second == .activity("busy"))
+    #expect(captions.apply(rows(""), now: 1.2, delay: 1)[0].second == .none)
 }
 
 @Test func captionTransitions() {
     var captions = SidebarCaptions()
     func rows(_ text: String) -> [SidebarRow] {
-        [SidebarRow(id: .pane(.init(number: 0), .init(number: 0)), kind: .program(nil, []), indent: 0,
+        [SidebarRow(id: .pane(.init(number: 0), .init(number: 0)), kind: .program(nil), indent: 0,
                     title: "Title", second: .activity(text),
-                    status: .running, focused: false)]
+                    status: .running, focused: false, symbol: .terminal, root: .init(number: 0))]
     }
     func check(_ raw: String, _ time: Double, _ shown: String) {
         let row = captions.apply(rows(raw), now: time, delay: 0.2)[0]

@@ -58,11 +58,11 @@ import PaneGeometry
         try await super.tearDown()
     }
 
-    private func shownRows(_ snapshot: Snapshot) -> [SidebarRow] { sidebarDividers(sidebarRows(snapshot)) }
+    private func shownRows(_ snapshot: Snapshot) -> [SidebarRow] { sidebarRows(snapshot) }
 
     private func fixture(sessions count: UInt32? = nil) -> Snapshot {
         sidebarFixture { snapshot in
-            if let count { snapshot.repeatSession(Array(0..<count)) }
+            if let count { snapshot.repeatWindows(Array(0..<count)) }
         }
     }
 
@@ -136,82 +136,6 @@ import PaneGeometry
         return Drop(board, point, table.window)
     }
 
-    private func viewportY(_ list: SidebarView, _ id: SidebarRow.ID) -> CGFloat? {
-        list.visualRows.firstIndex { $0.id == id }.map { list.visualTable.rect(ofRow: $0).minY - list.visualScroll.contentView.bounds.minY }
-    }
-
-    func testHeadingDragCollapsesToHeadingsAndReorders() async throws {
-        let snapshot = fixture(sessions: 20)
-        let owner = try owner(snapshot)
-        let list = owner.sidebar.list, table = list.visualTable as! Table
-        let source = SessionID(number: 4), anchor = SessionID(number: 8)
-        let selected = try XCTUnwrap(list.visualRows.firstIndex { $0.id == .pane(SessionID(number: 13), PaneID(number: 905)) })
-        table.selectRowIndexes([selected], byExtendingSelection: false)
-        let header = try XCTUnwrap(list.visualRows.firstIndex { $0.id == .header(source) })
-        XCTAssertFalse(list.tableView(table, shouldSelectRow: header), "headings stay nonselectable")
-        list.visualScroll.contentView.scroll(to: NSPoint(x: 0, y: table.rect(ofRow: header).minY - 60))
-        let pinned = try XCTUnwrap(viewportY(list, .header(source)))
-        XCTAssertEqual(pinned, 60, accuracy: 0.5)
-
-        try press(table, header, drag: true)
-        let drag = try XCTUnwrap(table.visualDrag, "AppKit's own row drag starts from a nonselectable heading")
-        XCTAssertEqual(drag.items.count, 1)
-        let payload = try XCTUnwrap((drag.items[0].item as? NSPasteboardItem)?.data(forType: .kidoReorder))
-        let object = try XCTUnwrap(JSONSerialization.jsonObject(with: payload) as? [String: Any])
-        XCTAssertEqual(object["session"] as? String, "session_4")
-        XCTAssertNil(object["window"] as? String)
-        XCTAssertNil(object["row"], "the pasteboard carries ids, not row indexes")
-
-        let rows = list.visualRows.map(\.id)
-        table.draggingSession(drag.session, willBeginAt: .zero)
-        XCTAssertEqual(list.visualRows.map(\.id), rows, "the table is untouched while AppKit starts the session")
-        XCTAssertNotNil(drag.items[0].imageComponents?.first?.contents, "the drag image is fixed before any row changes")
-        let grabbed = try drop(list, at: center(table, header))
-        _ = list.visualScroll.draggingUpdated(grabbed)
-        XCTAssertEqual(list.visualRows.map(\.id), snapshot.sessions.map { .header($0.id) }, "only headings remain once the drag moves")
-        for row in 0..<table.numberOfRows { XCTAssertEqual(list.tableView(table, heightOfRow: row), 26) }
-        XCTAssertEqual(try XCTUnwrap(viewportY(list, .header(source))), pinned, accuracy: 0.5, "the dragged heading stays where it was grabbed")
-        XCTAssertFalse(owner.reorder.claim(.tab))
-        XCTAssertFalse(owner.reorder.claim(.pane))
-
-        let target = try XCTUnwrap(list.visualRows.firstIndex { $0.id == .header(anchor) })
-        let info = try drop(list, at: center(table, target - 1, dy: 6))
-        XCTAssertEqual(list.visualScroll.draggingUpdated(info), .move)
-        let line = try XCTUnwrap(list.visualInsertion)
-        XCTAssertEqual(line.midY, table.rect(ofRow: target).minY, accuracy: 0.5)
-        XCTAssertEqual(line.width, table.bounds.width)
-        XCTAssertTrue(list.visualScroll.performDragOperation(info))
-        let move = ReorderMove.session(source, relativeTo: anchor, .before)
-        XCTAssertEqual(requests, [.reorder(move)])
-        let moved = try XCTUnwrap(snapshot.reordered(move))
-        XCTAssertEqual(list.visualRows.map(\.id), moved.sessions.map { .header($0.id) }, "the drop reorders the headings before children return")
-        let dropped = try XCTUnwrap(viewportY(list, .header(source)))
-
-        list.tableView(table, draggingSession: drag.session, endedAt: .zero, operation: .move)
-        XCTAssertNil(list.visualDragging)
-        XCTAssertNil(list.visualInsertion)
-        XCTAssertEqual(list.visualRows.map(\.id), shownRows(moved).map(\.id))
-        XCTAssertEqual(try XCTUnwrap(viewportY(list, .header(source))), dropped, accuracy: 0.5, "children return around the dropped heading")
-        XCTAssertEqual(list.visualRows[table.selectedRow].id, .pane(SessionID(number: 13), PaneID(number: 905)), "selection survives by id")
-        XCTAssertEqual(requests.count, 1, "no activation from the drag")
-        XCTAssertFalse(owner.reorder.claim(.tab), "no new reorder gesture while a drop is pending")
-        XCTAssertTrue(owner.reorder.claim(.pane))
-        owner.reorder.release(.pane)
-
-        let row = try XCTUnwrap(list.visualRows.firstIndex { $0.id == .header(anchor) })
-        XCTAssertNil(list.tableView(table, pasteboardWriterForRow: row), "no new drag while a drop is pending")
-        sent[0].reply(.reordered)
-        try await wait("the reply", within: 5) { owner.reorder.state.pending?.replied == true }
-        owner.testReceive(snapshot)
-        XCTAssertEqual(list.visualRows.map(\.id), shownRows(moved).map(\.id), "a stale snapshot keeps the optimistic order")
-        owner.testReceive(moved)
-        XCTAssertNil(owner.reorder.state.pending)
-        XCTAssertEqual(list.visualRows.map(\.id), shownRows(moved).map(\.id))
-        XCTAssertNotNil(list.tableView(table, pasteboardWriterForRow: row))
-        XCTAssertTrue(owner.reorder.claim(.tab))
-        XCTAssertTrue(owner.notices.testTransients.entries.isEmpty)
-    }
-
     private func destination(_ window: NSWindow, at point: NSPoint) -> NSView? {
         let root = window.contentView!.superview!
         var view = root.hitTest(root.convert(point, from: nil))
@@ -249,41 +173,6 @@ import PaneGeometry
         return (operation, accepted)
     }
 
-    func testTopDropZoneAboveTheFirstHeading() async throws {
-        let snapshot = fixture(sessions: 3)
-        let owner = try owner(snapshot)
-        owner.window.setContentSize(NSSize(width: 900, height: 700))
-        owner.window.contentView?.superview?.layoutSubtreeIfNeeded()
-        let list = owner.sidebar.list, table = list.visualTable
-        let first = SessionID(number: 0), last = SessionID(number: 2)
-        func header() -> Int { list.visualRows.firstIndex { $0.id == .header(last) }! }
-        let inset = try await nativeDrop(list, start: header()) {
-            XCTAssertGreaterThan(list.visualScroll.contentInsets.top, 40, "the collapse leaves room above the first heading: rows=\(list.visualRows.count) dragging=\(list.visualDragging ?? "nil") grabbed=\(header())")
-            return table.convert(NSPoint(x: table.bounds.midX, y: -30), to: nil)
-        }
-        XCTAssertEqual(inset.0, .move, "the space above the first heading takes the drop")
-        XCTAssertTrue(inset.1)
-        XCTAssertEqual(requests, [.reorder(.session(last, relativeTo: first, .before))])
-        sent.forEach { $0.reply(.failure("revert")) }; sent.removeAll()
-        try await wait("the revert", within: 5) { owner.reorder.state.pending == nil }
-
-        let upper = try await nativeDrop(list, start: header()) {
-            table.scrollRowToVisible(0)
-            return table.convert(NSPoint(x: table.bounds.midX, y: table.rect(ofRow: 0).minY + 4), to: nil)
-        }
-        XCTAssertEqual(upper.0, .move)
-        XCTAssertTrue(upper.1, "the first heading's upper half means before it")
-        XCTAssertEqual(requests, [.reorder(.session(last, relativeTo: first, .before))])
-        sent.forEach { $0.reply(.failure("revert")) }; sent.removeAll()
-        try await wait("the revert", within: 5) { owner.reorder.state.pending == nil }
-
-        let bottom = try await nativeDrop(list, start: 0) {
-            table.convert(NSPoint(x: table.bounds.midX, y: table.rect(ofRow: list.visualRows.count - 1).maxY + 40), to: nil)
-        }
-        XCTAssertTrue(bottom.1, "the space under the last heading means after it")
-        XCTAssertEqual(requests, [.reorder(.session(first, relativeTo: last, .after))])
-    }
-
     func testWindowDragCarriesAndHidesItsWholeGroup() async throws {
         let snapshot = sidebarFixture { snapshot in
             var extra = snapshot.sessions[0].nodes[1].group.children[1]
@@ -300,7 +189,8 @@ import PaneGeometry
         let grabbed = try XCTUnwrap(block.dropFirst().first { rows[$0].indent == 0 })
         try press(table, grabbed, drag: true)
         let item = try XCTUnwrap(table.visualDrag?.items.first)
-        let span = table.rect(ofRow: block.first!).union(table.rect(ofRow: block.last!))
+        var span = table.rect(ofRow: block.first!).union(table.rect(ofRow: block.last!))
+        if block.first! > 0 { span.origin.y += 8; span.size.height -= 8 }
         XCTAssertEqual(item.draggingFrame.minY, span.minY, accuracy: 0.5, "the image starts at the window's first row")
         XCTAssertEqual(item.draggingFrame.height, span.height, accuracy: 0.5, "the image covers every row of the window")
         XCTAssertEqual(item.imageComponents?.first?.frame.height ?? 0, span.height, accuracy: 0.5)
@@ -311,23 +201,12 @@ import PaneGeometry
         let live = Drop(try drop(list, at: center(table, grabbed, dy: -20)).draggingPasteboard, center(table, grabbed, dy: -20), table.window, source: table)
         let scroll = list.visualScroll
         _ = scroll.draggingEntered(live)
-        XCTAssertEqual(list.visualRows.map(\.id), rows.indices.filter { !block.contains($0) && rows[$0].id != .divider(main, group) }.map { rows[$0].id }, "the dragged window leaves the list")
+        XCTAssertEqual(list.visualRows.map(\.id), rows.indices.filter { !block.contains($0) }.map { rows[$0].id }, "the dragged window leaves the list")
         XCTAssertFalse(list.visualRows.contains { $0.id.session == main && $0.root == group }, "every pane and descendant of the dragged window is hidden")
-        let remaining = list.visualRows.filter { $0.id.session == main }
-        for index in remaining.indices where remaining[index].kind == .divider {
-            XCTAssertGreaterThan(index, 0)
-            XCTAssertLessThan(index + 1, remaining.count)
-            XCTAssertNotNil(remaining[index - 1].root)
-            if case .divider(_, let following) = remaining[index].id { XCTAssertEqual(remaining[index + 1].root, following) }
-        }
-        let gap = try XCTUnwrap(list.visualRows.firstIndex { $0.id == .gap(main) })
-        live.draggingLocation = center(table, gap)
+        let lastRow = list.visualRows.count - 1
+        live.draggingLocation = center(table, lastRow, dy: table.rect(ofRow: lastRow).height / 2 - 1)
         XCTAssertEqual(scroll.draggingUpdated(live), .move)
-        XCTAssertEqual(try XCTUnwrap(list.visualInsertion).midY, table.rect(ofRow: gap).minY, accuracy: 0.5)
-        live.draggingLocation = center(table, list.visualRows.firstIndex { $0.id == .header(main) }!)
-        XCTAssertEqual(scroll.draggingUpdated(live), .move)
-        live.draggingLocation = center(table, gap)
-        XCTAssertEqual(scroll.draggingUpdated(live), .move)
+        XCTAssertEqual(try XCTUnwrap(list.visualInsertion).midY, table.rect(ofRow: lastRow).maxY, accuracy: 0.5)
         XCTAssertTrue(scroll.prepareForDragOperation(live) && scroll.performDragOperation(live))
         table.draggingSession(session, endedAt: .zero, operation: .move)
         XCTAssertEqual(requests, [.reorder(.window(main, group, relativeTo: last, .after))])
@@ -342,7 +221,7 @@ import PaneGeometry
         XCTAssertEqual(requests.count, 1)
     }
 
-    func testWindowDividersRemainValidDuringDrag() async throws {
+    func testWindowBlocksRemainContiguousDuringDrag() async throws {
         let snapshot = sidebarFixture()
         let owner = try owner(snapshot)
         let list = owner.sidebar.list, table = list.visualTable
@@ -351,18 +230,17 @@ import PaneGeometry
             let row = try XCTUnwrap(list.visualRows.firstIndex { $0.id.session == main && $0.root == root })
             _ = try await nativeDrop(list, start: row, cancel: true, midway: {
                 let rows = list.visualRows.filter { $0.id.session == main }
-                XCTAssertEqual(rows.filter { $0.kind == .divider }.count, 1)
-                for index in rows.indices where rows[index].kind == .divider {
-                    XCTAssertNotNil(rows[index - 1].root)
-                    XCTAssertNotNil(rows[index + 1].root)
-                }
+                XCTAssertFalse(rows.contains { $0.root == root })
+                var roots: [WindowID] = []
+                for row in rows where roots.last != row.root { roots.append(row.root) }
+                XCTAssertEqual(Set(roots).count, roots.count)
             }) { self.center(table, 0) }
         }
         let first = snapshot.sessions[0].nodes[0].window
         let last = snapshot.sessions[0].nodes[2].window
         let row = try XCTUnwrap(list.visualRows.firstIndex { $0.root == first && $0.id.session == main })
         let result = try await nativeDrop(list, start: row) {
-            self.center(table, list.visualRows.firstIndex { $0.id == .divider(main, last) }!)
+            self.center(table, list.visualRows.firstIndex { $0.root == last }!, dy: -10)
         }
         XCTAssertTrue(result.1)
         XCTAssertEqual(requests, [.reorder(.window(main, first, relativeTo: last, .before))])
@@ -387,152 +265,18 @@ import PaneGeometry
         selectPane()
         let start = list.visualRows.firstIndex { $0.id == id }!
         let dropped = try await nativeDrop(list, start: start) {
-            self.center(table, list.visualRows.firstIndex { $0.id == .gap(main) }!)
+            self.center(table, list.visualRows.count - 1, dy: 10)
         }
         XCTAssertTrue(dropped.1)
         XCTAssertEqual(list.visualRows.indices.contains(table.selectedRow) ? list.visualRows[table.selectedRow].id : nil, id, "a dropped window drag keeps the selection")
         let selected = table.selectedRow
-        let next = try XCTUnwrap(list.visualRows.indices.first { $0 > selected && list.visualRows[$0].target != nil })
+        let next = try XCTUnwrap(list.visualRows.indices.last { $0 < selected && list.visualRows[$0].target != nil })
         table.keyDown(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: table.window!.windowNumber,
-                                             context: nil, characters: "j", charactersIgnoringModifiers: "j", isARepeat: false, keyCode: 38)!)
-        XCTAssertEqual(table.selectedRow, next, "Down moves on from the restored selection")
+                                             context: nil, characters: "k", charactersIgnoringModifiers: "k", isARepeat: false, keyCode: 40)!)
+        XCTAssertEqual(table.selectedRow, next, "Up moves on from the restored selection")
         table.keyDown(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: table.window!.windowNumber,
                                              context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)!)
         XCTAssertEqual(requests.last, .jump(list.visualRows[next].target!), "Enter activates from it")
-    }
-
-    func testHeadingStaysUnderThePointerWhenFewSessionsCollapse() async throws {
-        let snapshot = fixture(sessions: 3)
-        let owner = try owner(snapshot)
-        owner.window.setContentSize(NSSize(width: 900, height: 700))
-        owner.window.contentView?.superview?.layoutSubtreeIfNeeded()
-        let list = owner.sidebar.list, table = list.visualTable
-        let last = SessionID(number: 2), middle = SessionID(number: 1)
-        let header = try XCTUnwrap(list.visualRows.firstIndex { $0.id == .header(last) })
-        table.scrollRowToVisible(header)
-        let grab = center(table, header)
-        XCTAssertGreaterThan(table.convert(grab, from: nil).y, 3 * 29, "the heading starts below where three headings collapse to")
-        var under: SidebarRow.ID?
-        let (operation, accepted) = try await nativeDrop(list, start: header, midway: {
-            let row = table.row(at: table.convert(grab, from: nil))
-            under = list.visualRows.indices.contains(row) ? list.visualRows[row].id : nil
-        }) { NSPoint(x: grab.x, y: grab.y + 29 + 8) }
-        XCTAssertEqual(under, .header(last), "the dragged heading stays under the pointer")
-        XCTAssertEqual(operation, .move)
-        XCTAssertTrue(accepted, "a drop on the heading above is accepted")
-        XCTAssertEqual(requests, [.reorder(.session(last, relativeTo: middle, .before))])
-        XCTAssertEqual(list.visualScroll.contentInsets.top, 0, "the drag leaves no inset behind")
-    }
-
-    func testNativeTableDropReordersSessionsAndWindows() async throws {
-        let snapshot = fixture()
-        let owner = try owner(snapshot)
-        let list = owner.sidebar.list, table = list.visualTable
-        let header = try XCTUnwrap(list.visualRows.firstIndex { $0.id == .header(SessionID(number: 3)) })
-        let busy = sidebarFixture { $0.sessions[1].name = "renamed while dragging" }
-        let cancelled = try await nativeDrop(list, start: header, cancel: true) { self.center(table, 0, dy: -6) }
-        XCTAssertEqual(cancelled.0, .move)
-        XCTAssertEqual(requests, [], "a cancelled heading drag sends nothing")
-        XCTAssertEqual(list.visualRows.map(\.id), shownRows(snapshot).map(\.id), "a cancelled drag restores every row")
-        let (operation, accepted) = try await nativeDrop(list, start: header, midway: { owner.testReceive(busy) }) {
-            let first = list.visualRows.firstIndex { $0.id == .header(SessionID(number: 0)) }!
-            return self.center(table, first, dy: -6)
-        }
-        XCTAssertEqual(operation, .move, "AppKit's own drag update must allow the heading drop")
-        XCTAssertTrue(accepted, "AppKit's own perform must accept the heading drop")
-        XCTAssertEqual(requests, [.reorder(.session(SessionID(number: 3), relativeTo: SessionID(number: 0), .before))])
-        sent.first?.reply(.reordered)
-        try await wait("the reply", within: 5) { owner.reorder.state.pending?.replied == true }
-        owner.testReceive(try XCTUnwrap(snapshot.reordered(.session(SessionID(number: 3), relativeTo: SessionID(number: 0), .before))))
-        XCTAssertNil(owner.reorder.state.pending)
-
-        let rows = list.visualRows
-        let pane = try XCTUnwrap(rows.firstIndex { $0.id == .pane(SessionID(number: 0), PaneID(number: 905)) })
-        let window = try await nativeDrop(list, start: pane) {
-            let first = list.visualRows.firstIndex { $0.id == .header(SessionID(number: 0)) }!
-            return self.center(table, first)
-        }
-        XCTAssertEqual(window.0, .move)
-        XCTAssertTrue(window.1)
-        XCTAssertEqual(requests.last, .reorder(.window(SessionID(number: 0), WindowID(number: 797), relativeTo: WindowID(number: 0), .before)))
-    }
-
-    func testWindowDragStaysInItsSessionAndRevertsOnFailure() async throws {
-        let snapshot = sidebarFixture { snapshot in
-            snapshot.sessions[0].nodes[2].group.children[0] = fixtureItem(905, window: 797, "pi-ui", piLifecycle(session: "session-905"), records: [
-                .working(.init(app: "koa", id: "")),
-                .blocked(.init(id: "review", kind: .permission, msg: "May I review the sidebar?", title: "Review sidebar")),
-            ], serial: 1)
-        }
-        let owner = try owner(snapshot)
-        let list = owner.sidebar.list, table = list.visualTable as! Table
-        let main = SessionID(number: 0), group = WindowID(number: 458), last = WindowID(number: 797)
-        let rows = list.visualRows
-        let block = rows.indices.filter { rows[$0].id.session == main && rows[$0].root == group }
-        XCTAssertEqual(block.map { rows[$0].target?.pane.number }, [502, 937, 936])
-        XCTAssertEqual(block.map { rows[$0].indent }, [0, 0, 0], "all panes of the window stay top-level")
-        let pane = try XCTUnwrap(block.last { rows[$0].indent == 0 })
-        XCTAssertNotEqual(pane, block.first, "any top-level pane row moves its whole window")
-        for row in block {
-            XCTAssertNotNil(list.tableView(table, pasteboardWriterForRow: row), "every pane row can drag its window")
-        }
-        let record = try XCTUnwrap(rows.indices.first { rows[$0].target == nil && rows[$0].root != nil })
-        XCTAssertNil(list.tableView(table, pasteboardWriterForRow: record), "program records do not start a drag")
-
-        try press(table, pane, drag: true)
-        let drag = try XCTUnwrap(table.visualDrag)
-        list.tableView(table, draggingSession: drag.session, willBeginAt: .zero, forRowIndexes: [pane])
-        XCTAssertEqual(list.visualRows, rows, "AppKit starts the session on unchanged rows")
-        XCTAssertEqual(list.visualDragging, "window(session_0, window_458)")
-        let other = try XCTUnwrap(rows.firstIndex { $0.id == .header(SessionID(number: 3)) })
-        XCTAssertEqual(list.visualScroll.draggingUpdated(try drop(list, at: center(table, other + 1))), [],
-                       "another session refuses the drop")
-        XCTAssertFalse(list.visualRows.contains { $0.root == group }, "the dragged window leaves the list")
-        XCTAssertNil(list.visualInsertion)
-        var hidden = list.visualRows
-        let first = try XCTUnwrap(hidden.firstIndex { $0.id.session == main && $0.root != nil })
-        XCTAssertEqual(list.visualScroll.draggingUpdated(try drop(list, at: center(table, 0))), .move)
-        XCTAssertEqual(try XCTUnwrap(list.visualInsertion).midY, table.rect(ofRow: first).minY, accuracy: 0.5, "a heading drop goes before the first window")
-        let inside = try XCTUnwrap(hidden.lastIndex { $0.id.session == main && $0.root == WindowID(number: 0) })
-        let noop = try drop(list, at: center(table, inside))
-        XCTAssertEqual(list.visualScroll.draggingUpdated(noop), .move)
-        XCTAssertEqual(try XCTUnwrap(list.visualInsertion).midY, table.rect(ofRow: inside + 1).minY, accuracy: 0.5, "the line snaps to a window boundary")
-        XCTAssertFalse(list.visualScroll.performDragOperation(noop), "dropping where the window was sends nothing")
-        XCTAssertEqual(requests, [])
-        hidden = list.visualRows
-        let gap = try XCTUnwrap(hidden.firstIndex { $0.id == .gap(main) })
-        let info = try drop(list, at: center(table, gap))
-        XCTAssertEqual(list.visualScroll.draggingUpdated(info), .move)
-        XCTAssertEqual(try XCTUnwrap(list.visualInsertion).midY, table.rect(ofRow: gap).minY, accuracy: 0.5)
-        XCTAssertTrue(list.visualScroll.performDragOperation(info))
-        let move = ReorderMove.window(main, group, relativeTo: last, .after)
-        XCTAssertEqual(requests, [.reorder(move)])
-        let moved = try XCTUnwrap(snapshot.reordered(move))
-        list.tableView(table, draggingSession: drag.session, endedAt: .zero, operation: .move)
-        XCTAssertEqual(list.visualRows.map(\.id), shownRows(moved).map(\.id), "the whole block moves, children included")
-
-        sent[0].reply(.failure("no such top-level window in session"))
-
-        try await wait("the failure", within: 5) { owner.reorder.state.pending == nil }
-        XCTAssertEqual(list.visualRows.map(\.id), rows.map(\.id), "a failure reverts to the latest snapshot")
-        XCTAssertEqual(owner.notices.testTransients.entries.map(\.detail), ["no such top-level window in session"])
-        XCTAssertNil(owner.reorder.state.pending)
-
-        try press(table, pane, drag: true)
-        let again = try XCTUnwrap(table.visualDrag)
-        list.tableView(table, draggingSession: again.session, willBeginAt: .zero, forRowIndexes: [pane])
-        _ = list.visualScroll.draggingUpdated(try drop(list, at: center(table, 0)))
-        let retry = try drop(list, at: center(table, gap))
-        XCTAssertEqual(list.visualScroll.draggingUpdated(retry), .move)
-        XCTAssertTrue(list.visualScroll.performDragOperation(retry))
-        list.tableView(table, draggingSession: again.session, endedAt: .zero, operation: .move)
-        XCTAssertEqual(owner.notices.testTransients.entries.count, 1, "the failure stays on its own clock")
-        XCTAssertEqual(list.visualRows.map(\.id), shownRows(moved).map(\.id))
-        sent[1].reply(.reordered)
-        try await wait("the reply", within: 5) { owner.reorder.state.pending?.replied == true }
-        owner.testReceive(moved)
-        XCTAssertNil(owner.reorder.state.pending, "the layout that shows the order ends the hold")
-        XCTAssertEqual(requests.count, 2)
     }
 
     func testSidebarResizeStartsOnSeparator() async throws {
@@ -571,7 +315,7 @@ import PaneGeometry
         let sidebar = Sidebar(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
         window.contentViewController = sidebar
         let list = sidebar.list, table = list.visualTable as! Table
-        list.show(fixture())
+        list.showFixture(fixture())
         window.display()
         window.contentView?.superview?.layoutSubtreeIfNeeded()
         let row = try XCTUnwrap(list.visualRows.firstIndex { $0.target != nil })
@@ -624,14 +368,7 @@ import PaneGeometry
         try press(table, row, drag: true)
         drag = try XCTUnwrap(table.visualDrag)
         list.tableView(table, draggingSession: drag.session, willBeginAt: .zero, forRowIndexes: [row])
-        let header = try XCTUnwrap(list.visualRows.firstIndex { $0.id == .header(SessionID(number: 0)) })
-        let info = try drop(list, at: center(table, header))
-        XCTAssertEqual(list.visualScroll.draggingUpdated(info), .move)
-        XCTAssertTrue(list.visualScroll.performDragOperation(info))
-        list.tableView(table, draggingSession: drag.session, endedAt: .zero, operation: .move)
-        try await Task.sleep(for: .milliseconds(100))
-        XCTAssertEqual(jumps(), 1, "a successful drag activates nothing")
-        XCTAssertEqual(requests.last, .reorder(.window(SessionID(number: 0), WindowID(number: 797), relativeTo: WindowID(number: 0), .before)))
+
     }
 
     func testTabDragReflowsAndCommitsOnce() async throws {
@@ -656,7 +393,7 @@ import PaneGeometry
         let tabs = sidebar.tabs, reorder = Reorder()
         tabs.reorder = reorder
         sidebar.list.reorder = reorder
-        sidebar.list.show(fixture())
+        sidebar.list.showFixture(fixture())
         let ids = (1...4).map { WindowID(number: $0) }
         tabs.entries = ids.map { SessionModel.Tab(id: $0, name: "Window \($0.number)", active: $0.number == 1, status: .quiet) }
         root.layoutSubtreeIfNeeded()
@@ -881,8 +618,8 @@ import PaneGeometry
     func testNavigationFollowsProjectedRootOrder() throws {
         let snapshot = fixture()
         let main = SessionID(number: 0)
-        let model = SessionModel(sessions: [SessionModel.Session(id: SessionID(number: 1), name: "visa", window: WindowID(number: 11)),
-                                            SessionModel.Session(id: main, name: "main", window: WindowID(number: 0))],
+        let model = SessionModel(sessions: [SessionModel.Session(id: SessionID(number: 1), name: "visa", window: WindowID(number: 11), windowCount: 1),
+                                            SessionModel.Session(id: main, name: "main", window: WindowID(number: 0), windowCount: 4)],
                                  session: main,
                                  windows: [797, 0, 5, 458].map { .init(id: WindowID(number: $0), name: "w\($0)") }, window: WindowID(number: 0))
         let navigation = model.navigation(snapshot).model

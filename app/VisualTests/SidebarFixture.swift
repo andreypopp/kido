@@ -161,9 +161,21 @@ extension Snapshot {
     }
 
     // Copies of the first session under the given numbers.
-    mutating func repeatSession(_ numbers: [UInt32]) {
-        let original = sessions[0]
-        sessions = numbers.map { var session = original; session.id = SessionID(number: $0); session.name = "session-\($0)"; return session }
+    mutating func repeatWindows(_ numbers: [UInt32]) {
+        let original = sessions[0].nodes
+        sessions[0].nodes = numbers.flatMap { number in
+            original.map { node in
+                let window = WindowID(number: node.window.number + number * 10_000)
+                let children = node.items.map { item in
+                    var item = item
+                    item.window = window
+                    item.pane.id = PaneID(number: item.id.number + number * 10_000)
+                    if let parent = item.pane.parent { item.pane.parent = PaneID(number: parent.number + number * 10_000) }
+                    return item
+                }
+                return .window(.init(id: window, children: children))
+            }
+        }
     }
 }
 

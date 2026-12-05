@@ -8,16 +8,16 @@ extension NSPasteboard.PasteboardType {
 }
 
 final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMenuItemValidation {
-    private enum Source {
-        case session(SessionID), window(SessionID, WindowID)
-        var session: SessionID { switch self { case .session(let session), .window(let session, _): session } }
+    private struct Source {
+        let session: SessionID
+        let window: WindowID
     }
     private struct DragItem: Codable, Equatable {
         var v = 1
         let owner: String
         let instance: String
         let session: String
-        let window: String?
+        let window: String
     }
     private final class DropScroll: NSScrollView {
         weak var list: SidebarView?
@@ -44,6 +44,11 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
     private var validated: DropTarget??
     private var collapsed = false
     private var renderedCollapsed = false
+    private struct Folds {
+        let instance: ServerInstance
+        var expanded: Set<SidebarRow.ID> = []
+    }
+    private var folds: Folds?
     private var heldSelection: SidebarRow.ID?
     private let insertion = Insertion()
     private var insertionRow: Int? {
@@ -90,41 +95,7 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
     var terminalDark = false { didSet { if terminalDark != oldValue { table.reloadData() } } }
     private func entry(_ row: Int) -> SidebarRow? { items.indices.contains(row) ? items[row] : nil }
 
-    var newSession: () -> Void = {}
-    var newWindow: (SessionID, NewPaneProgram) -> Void = { _, _ in }
     var closePane: (SidebarRow) -> Void = { _ in }
-    var renameSession: (SessionID, String, @escaping @MainActor @Sendable (String?) -> Void) -> Void = { _, _, done in done("The control client is not ready.") }
-    private var editing: (id: SidebarRow.ID, cell: SidebarCell, original: String, responder: NSResponder?)?
-    private var renaming = false
-
-    private func beginRename(_ item: SidebarRow, cell: SidebarCell) {
-        guard editing == nil else { return }
-        onIntent()
-        editing = (item.id, cell, item.title, window?.firstResponder)
-        renaming = true
-        defer { renaming = false }
-        cell.nameField.stringValue = item.title
-        cell.nameField.isHidden = false
-        cell.needsDisplay = true
-        Sidebar.grantFocus(in: window) {
-            window?.makeFirstResponder(cell.nameField)
-            cell.nameField.selectText(nil)
-        }
-    }
-
-    private func endRename() {
-        guard let edit = editing else { return }
-        editing = nil
-        renaming = false
-        edit.cell.nameField.isHidden = true
-        edit.cell.renameError.isHidden = true
-        edit.cell.needsDisplay = true
-        if let row = items.firstIndex(where: { $0.id == edit.id }) {
-            edit.cell.configure(items[row], now: clockNow, closing: isClosing(edit.id))
-            resizeRows([row])
-        }
-        Sidebar.grantFocus(in: window) { window?.makeFirstResponder(edit.responder) }
-    }
 
     private func resizeRows(_ rows: IndexSet) {
         NSAnimationContext.runAnimationGroup { context in
@@ -133,59 +104,25 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         }
     }
 
-    private func rejectRename(_ message: String) {
-        guard let edit = editing else { return }
-        renaming = true
-        defer { renaming = false }
-        edit.cell.renameError.stringValue = message
-        edit.cell.renameError.isHidden = false
-        edit.cell.needsLayout = true
-        if let row = items.firstIndex(where: { $0.id == edit.id }) {
-            resizeRows([row])
-        }
-        edit.cell.needsDisplay = true
-        window?.makeFirstResponder(edit.cell.nameField)
-        edit.cell.nameField.selectText(nil)
-        NSAccessibility.post(element: edit.cell.renameError, notification: .announcementRequested,
-                             userInfo: [.announcement: message, .priority: NSAccessibilityPriorityLevel.high.rawValue])
-    }
-
-    private func finishRename(_ commit: Bool) {
-        guard let edit = editing, !renaming, !rendering else { return }
-        guard commit else { endRename(); return }
-        switch SessionName(edit.cell.nameField.stringValue, operation: .rename(edit.id.session, original: edit.original), sessions: snapshot?.sessions ?? []) {
-        case .revert: endRename()
-        case .reject(let message): rejectRename(message)
-        case .accept(let name):
-            renaming = true
-            renameSession(edit.id.session, name) { [weak self, weak cell = edit.cell] error in
-                guard let self, editing?.cell === cell else { return }
-                if let error { rejectRename(error) } else { endRename() }
-            }
-        }
-    }
     let runtimeSection: RuntimeSection
     let table = Table()
     private let scroll = DropScroll()
     private var snapshot: Snapshot?
+    private var scope: SidebarScope?
     private var projection = PaneProjection(nil)
     var metrics: SidebarMetrics {
         didSet {
             guard metrics != oldValue else { return }
-            let editor = editing?.cell.nameField.currentEditor() as? NSTextView
-            let selection = editor?.selectedRange()
             let first = table.rows(in: table.visibleRect).location
             let offset = first != NSNotFound && first < items.count ? scroll.contentView.bounds.minY - table.rect(ofRow: first).minY : nil
             for index in items.indices {
                 (table.view(atColumn: 0, row: index, makeIfNecessary: false) as? SidebarCell)?.metrics = metrics
             }
-            editing?.cell.metrics = metrics
             runtimeSection.metrics = metrics
-            scroll.contentInsets.left = metrics.inset
-            scroll.contentInsets.right = metrics.inset
-            scroll.scrollerInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: -metrics.inset)
+            scroll.contentInsets.left = 10
+            scroll.contentInsets.right = 10
+            scroll.scrollerInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: -10)
             resizeRows(IndexSet(items.indices))
-            if let selection { editor?.setSelectedRange(selection) }
             if let offset {
                 table.tile()
                 scroll.contentView.scroll(to: NSPoint(x: scroll.contentView.bounds.minX, y: table.rect(ofRow: first).minY + offset))
@@ -255,15 +192,15 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
         scroll.automaticallyAdjustsContentInsets = false
-        scroll.contentInsets = NSEdgeInsets(top: 0, left: metrics.inset, bottom: 0, right: metrics.inset)
-        scroll.scrollerInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: -metrics.inset)
+        scroll.contentInsets = NSEdgeInsets(top: 0, left: 10, bottom: 0, right: 10)
+        scroll.scrollerInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: -10)
         for view in [scroll, runtimeSection] { addSubview(view) }
         runtimeSection.changed = { [weak self] in self?.needsLayout = true }
         runtimeSection.selected = { [weak self] in self?.table.deselectAll(nil) }
         runtimeSection.previous = { [weak self] in
             guard let self else { return }
             focus()
-            if let last = items.lastIndex(where: { $0.clickTarget != nil }) {
+            if let last = items.lastIndex(where: { $0.clickTarget != nil || $0.expandable }) {
                 table.selectRowIndexes([last], byExtendingSelection: false)
                 table.scrollRowToVisible(last)
             }
@@ -294,16 +231,15 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
 
     override func layout() {
         super.layout()
-        let top = safeAreaInsets.top + 2
+        let top = safeAreaInsets.top + 6
         let footer = runtimeSection.height
         runtimeSection.isHidden = footer == 0
         runtimeSection.frame = CGRect(x: 0, y: max(top, bounds.height - footer - metrics.footerBottom), width: bounds.width, height: footer)
         runtimeSection.dark = terminalDark
         scroll.frame = CGRect(x: 0, y: top, width: bounds.width, height: max(0, bounds.height - top - metrics.footerBottom - footer))
-        let width = max(0, scroll.contentSize.width - 2 * metrics.inset)
+        let width = max(0, scroll.contentSize.width - 20)
         let resized = width != table.frame.width
         table.setFrameSize(NSSize(width: width, height: table.frame.height))
-        if resized, let editing, let index = items.firstIndex(where: { $0.id == editing.id }) { resizeRows([index]) }
         if resized { positionInsertion() }
     }
 
@@ -313,30 +249,34 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         Sidebar.focusView(window?.firstResponder)?.isDescendant(of: self) == true
     }
 
-    func show(_ next: Snapshot?, projection supplied: PaneProjection? = nil, pin: SidebarRow.ID? = nil, captionTick: Bool = false) {
-        if !captionTick, pin == nil, renderedCollapsed == collapsed, next == snapshot, seededCaptions != nil || next == nil {
+    func show(_ next: Snapshot?, scope nextScope: SidebarScope?, projection supplied: PaneProjection? = nil, captionTick: Bool = false, foldChanged: Bool = false) {
+        if let next {
+            if folds?.instance != next.serverInstance { folds = Folds(instance: next.serverInstance) }
+            folds?.expanded.formIntersection(next.sidebarRowIDs)
+        }
+        if !captionTick, !foldChanged, renderedCollapsed == collapsed, nextScope == scope, next == snapshot, seededCaptions != nil || next == nil {
             snapshot = next
             return
         }
         renderedCollapsed = collapsed
         rendering = true
         defer { rendering = false }
-        let editor = editing?.cell.nameField.currentEditor() as? NSTextView
-        let selection = editor?.selectedRange()
         let selected = entry(table.selectedRow)?.id ?? heldSelection
         let origin = scroll.contentView.bounds.origin
-        let first = pin.flatMap { id in items.firstIndex { $0.id == id } } ?? table.rows(in: table.visibleRect).location
+        let first = table.rows(in: table.visibleRect).location
         let anchor = first == NSNotFound ? nil : entry(first).map { ($0.id, origin.y - table.rect(ofRow: first).minY) }
         projection = supplied ?? (next == snapshot ? projection : PaneProjection(next))
-        let recenter = dragging == nil && next.map { $0.client != snapshot?.client && projection.items[$0.client.pane]?.item.placement == .tiled } ?? false
+        let sessionChanged = scope?.session != nextScope?.session
+        scope = nextScope
+        let recenter = sessionChanged || dragging == nil && next.map { $0.client != snapshot?.client && projection.items[$0.client.pane]?.item.placement == .tiled } ?? false
         let previousInstance = snapshot?.serverInstance
         snapshot = next
         clockNow = serverNow
         let previous = items
         if next == nil || next?.serverInstance != previousInstance { seededCaptions = nil }
         var renderedCaptions = seededCaptions ?? SidebarCaptions()
-        items = renderedCaptions.apply(sidebarRows(snapshot), now: ProcessInfo.processInfo.systemUptime, delay: captionDelay)
-        if next != nil, pin == nil || seededCaptions != nil { seededCaptions = renderedCaptions }
+        items = renderedCaptions.apply(sidebarRows(snapshot, scope: scope, expanded: folds?.expanded ?? []), now: ProcessInfo.processInfo.systemUptime, delay: captionDelay)
+        if next != nil { seededCaptions = renderedCaptions }
         captionTimer?.invalidate()
         captionTimer = nil
         if let deadline = renderedCaptions.deadline {
@@ -345,24 +285,13 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
             captionTimer = timer
             RunLoop.main.add(timer, forMode: .common)
         }
-        if collapsed {
-            switch dragging {
-            case .session: items = items.filter { $0.kind == .header }
-            case .window(let session, let window): items.removeAll { $0.id.session == session && $0.root == window }
-            case nil: break
-            }
+        if collapsed, let dragging {
+            items.removeAll { $0.id.session == dragging.session && $0.root == dragging.window }
         }
-        items = sidebarDividers(items)
         if !closing.isEmpty {
             let present = Set(items.map(\.id))
             closing = closing.filter { present.contains($0.key) }
             scheduleClosingTimer()
-        }
-        if let edit = editing, !items.contains(where: { $0.id == edit.id }) { endRename() }
-        if let edit = editing {
-            if let row = items.first(where: { $0.id == edit.id }) {
-                edit.cell.configure(row, now: clockNow, closing: isClosing(row.id))
-            }
         }
         let changes = items.map(\.id).difference(from: previous.map(\.id))
         table.beginUpdates()
@@ -373,38 +302,29 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
             }
         }
         table.endUpdates()
-        let previousRows = Dictionary(uniqueKeysWithValues: previous.map { ($0.id, $0) })
+        let previousRows = Dictionary(uniqueKeysWithValues: previous.enumerated().map { index, row in
+            (row.id, (row: row, gap: gap(before: index, in: previous)))
+        })
         table.reloadData(forRowIndexes: IndexSet(items.indices.filter { index in
-            items[index].id != editing?.id && previousRows[items[index].id].map { $0 != items[index] } == true
+            let row = items[index]
+            return previousRows[row.id].map { $0.row != row || $0.gap != gap(before: index, in: items) } == true
         }), columnIndexes: [0])
-        resizeRows(IndexSet(items.indices.filter { previousRows[items[$0].id].map { metrics.height($0) } != metrics.height(items[$0]) }))
-        if let edit = editing, let selection, window?.firstResponder !== editor {
-            window?.makeFirstResponder(edit.cell.nameField)
-            (edit.cell.nameField.currentEditor() as? NSTextView)?.setSelectedRange(selection)
-        }
+        resizeRows(IndexSet(items.indices.filter { previousRows[items[$0].id].map { metrics.height($0.row) + $0.gap } != metrics.height(items[$0]) + gap(before: $0, in: items) }))
         if let row = items.firstIndex(where: { recenter ? $0.target == next?.client : $0.id == selected }) {
             table.selectRowIndexes([row], byExtendingSelection: false)
             if recenter { table.scrollRowToVisible(row) }
         } else if let row = recenter ? next.flatMap({ visibleSidebarRow(for: $0.client.pane, in: items, projection: projection) }) : selected.flatMap({ visibleSidebarRow(replacing: $0, in: items, projection: projection) }) {
             table.selectRowIndexes([row], byExtendingSelection: false)
         } else { table.deselectAll(nil) }
-        if !recenter {
-            var y = anchor.flatMap { key, offset in items.firstIndex { $0.id == key }.map { table.rect(ofRow: $0).minY + offset } } ?? origin.y
-            if pin != nil {
-                let top = dragging == nil ? 0 : max(0, -y)
-                if dragging != nil {
-                    table.setFrameSize(NSSize(width: table.frame.width, height: max(table.frame.height, y + scroll.contentView.bounds.height)))
-                }
-                scroll.contentInsets.top = top
-                y = min(max(y, -top), max(-top, table.frame.height - scroll.contentView.bounds.height))
-            }
+        if !recenter && !sessionChanged {
+            let y = anchor.flatMap { key, offset in items.firstIndex { $0.id == key }.map { table.rect(ofRow: $0).minY + offset } } ?? origin.y
             scroll.contentView.scroll(to: NSPoint(x: origin.x, y: y))
             scroll.reflectScrolledClipView(scroll.contentView)
         }
         updateTick()
     }
 
-    @objc private func captionsChanged() { show(snapshot, captionTick: true) }
+    @objc private func captionsChanged() { show(snapshot, scope: scope, captionTick: true) }
 
     private var serverNow: Int {
         #if KIDO_VISUAL
@@ -453,7 +373,7 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
 
     private func move(_ delta: Int) {
         var i = table.selectedRow
-        repeat { i += delta } while i >= 0 && i < table.numberOfRows && entry(i)?.clickTarget == nil
+        repeat { i += delta } while i >= 0 && i < table.numberOfRows && entry(i).map { $0.clickTarget == nil && !$0.expandable } == true
         if i >= table.numberOfRows, runtimeSection.height > 0 {
             table.deselectAll(nil)
             runtimeSection.selection = .header
@@ -546,11 +466,22 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         }
     }
 
-    func refresh() { show(snapshot) }
+    func refresh() { show(snapshot, scope: scope) }
     func resetCaptions() { seededCaptions = nil }
 
+    func setExpanded(_ id: SidebarRow.ID, _ expanded: Bool) {
+        guard let row = items.first(where: { $0.id == id }), row.expandable,
+              folds != nil, folds?.expanded.contains(id) != expanded else { return }
+        if expanded { folds?.expanded.insert(id) } else { folds?.expanded.remove(id) }
+        show(snapshot, scope: scope, foldChanged: true)
+    }
+
     fileprivate func key(_ event: NSEvent) -> Bool {
-        guard editing == nil else { return true }
+        if event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+           [123, 124].contains(event.keyCode), let row = entry(table.selectedRow), row.expandable {
+            setExpanded(row.id, event.keyCode == 124)
+            return true
+        }
         let mods = event.modifierFlags.intersection([.command, .control, .option])
         switch (Int(event.keyCode), event.charactersIgnoringModifiers ?? "", mods) {
         case (125, _, []), (_, "j", []), (_, "n", .control): move(1)
@@ -570,16 +501,14 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
 
     private func source(_ row: SidebarRow) -> Source? {
         switch row.kind {
-        case .header: .session(row.id.session)
-        case .pane where row.topLevel != nil: row.root.map { .window(row.id.session, $0) }
+        case .pane where row.topLevel != nil: Source(session: row.id.session, window: row.root)
         default: nil
         }
     }
 
     private func dragItem(_ source: Source) -> DragItem? {
         guard let instance = snapshot?.serverInstance else { return nil }
-        let window: String? = if case .window(_, let window) = source { window.description } else { nil }
-        return DragItem(owner: dragOwner, instance: instance.description, session: source.session.description, window: window)
+        return DragItem(owner: dragOwner, instance: instance.description, session: source.session.description, window: source.window.description)
     }
 
     private func blockRows(_ session: SessionID, _ root: WindowID) -> Range<Int> {
@@ -592,35 +521,27 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
               let item = try? JSONDecoder().decode(DragItem.self, from: data), item == dragItem(dragging) else { return nil }
         let y = table.convert(info.draggingLocation, from: nil).y
         let hit = table.row(at: NSPoint(x: table.bounds.midX, y: y)), above = y < table.rect(ofRow: 0).minY
-        switch dragging {
-        case .session(let source):
-            let slot = hit >= 0 ? (y < table.rect(ofRow: hit).midY ? hit : hit + 1) : above ? 0 : items.count
-            return DropTarget(row: slot, move: ReorderMove.placing(source, at: slot, in: items.map(\.id.session)).map { .session(source, relativeTo: $0.anchor, $0.placement) })
-        case .window(let session, let source):
-            let below = hit >= 0 ? hit : above ? 0 : items.count - 1
-            guard items[below].id.session == session else { return nil }
-            var roots: [WindowID] = []
-            for item in items where item.id.session == session {
-                if let root = item.root, roots.last != root { roots.append(root) }
-            }
-            let row: Int, slot: Int
-            if let root = items[below].root, let at = roots.firstIndex(of: root) {
-                let block = blockRows(session, root)
-                let above = y < (table.rect(ofRow: block.lowerBound).minY + table.rect(ofRow: block.upperBound - 1).maxY) / 2
-                (row, slot) = above ? (block.lowerBound, at) : (block.upperBound, at + 1)
-            } else if case .divider(_, let following) = items[below].id, let at = roots.firstIndex(of: following) {
-                (row, slot) = (below, at)
-            } else if case .header = items[below].kind {
-                (row, slot) = (roots.first.map { blockRows(session, $0).lowerBound } ?? below + 1, 0)
-            } else { (row, slot) = (roots.last.map { blockRows(session, $0).upperBound } ?? below, roots.count) }
-            let all = snapshot?.sessions.first { $0.id == session }?.nodes.map(\.window) ?? roots
-            let at = slot < roots.count ? all.firstIndex(of: roots[slot]) ?? all.count : all.count
-            return DropTarget(row: row, move: ReorderMove.placing(source, at: at, in: all).map { .window(session, source, relativeTo: $0.anchor, $0.placement) })
+        let session = dragging.session, source = dragging.window
+        let below = hit >= 0 ? hit : above ? 0 : items.count - 1
+        guard items[below].id.session == session else { return nil }
+        var roots: [WindowID] = []
+        for item in items where item.id.session == session {
+            if roots.last != item.root { roots.append(item.root) }
         }
+        let row: Int, slot: Int
+        let root = items[below].root
+        if let at = roots.firstIndex(of: root) {
+            let block = blockRows(session, root)
+            let above = y < (table.rect(ofRow: block.lowerBound).minY + gap(before: block.lowerBound, in: items) + table.rect(ofRow: block.upperBound - 1).maxY) / 2
+            (row, slot) = above ? (block.lowerBound, at) : (block.upperBound, at + 1)
+        } else { return nil }
+        let all = snapshot?.sessions.first { $0.id == session }?.nodes.map(\.window) ?? roots
+        let at = slot < roots.count ? all.firstIndex(of: roots[slot]) ?? all.count : all.count
+        return DropTarget(row: row, move: ReorderMove.placing(source, at: at, in: all).map { .window(session, source, relativeTo: $0.anchor, $0.placement) })
     }
 
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
-        guard editing == nil, reorder.gesture == nil, reorder.state.pending == nil, let source = entry(row).flatMap(source),
+        guard reorder.gesture == nil, reorder.state.pending == nil, let source = entry(row).flatMap(source),
               let data = try? JSONEncoder().encode(dragItem(source)) else { return nil }
         let item = NSPasteboardItem()
         item.setData(data, forType: .kidoReorder)
@@ -641,11 +562,11 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         for item in items {
             let row = table.row(at: NSPoint(x: item.draggingFrame.midX, y: item.draggingFrame.midY))
             guard let source = entry(row).flatMap(source) else { continue }
-            let rows = switch source {
-            case .session: row..<row + 1
-            case .window(let session, let window): blockRows(session, window)
-            }
-            let frame = table.rect(ofRow: rows.lowerBound).union(table.rect(ofRow: rows.upperBound - 1))
+            let rows = blockRows(source.session, source.window)
+            var frame = table.rect(ofRow: rows.lowerBound).union(table.rect(ofRow: rows.upperBound - 1))
+            let gap = gap(before: rows.lowerBound, in: self.items)
+            frame.origin.y += gap
+            frame.size.height -= gap
             guard let bitmap = table.bitmapImageRepForCachingDisplay(in: frame) else { continue }
             table.cacheDisplay(in: frame, to: bitmap)
             let image = NSImage(size: frame.size)
@@ -656,21 +577,21 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
 
     func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
         insertionRow = nil
-        guard let source = dragging else { return debug("drag end operation=\(operation.rawValue) without a drag") }
+        guard dragging != nil else { return debug("drag end operation=\(operation.rawValue) without a drag") }
         dragging = nil
         reorder.release(.sidebar)
         if collapsed {
             collapsed = false
-            if case .session(let session) = source { show(snapshot, pin: .header(session)) } else { show(snapshot) }
+            show(snapshot, scope: scope)
         }
         heldSelection = nil
         debug("drag end operation=\(operation.rawValue) restored rows=\(items.count)")
     }
 
     private func dropUpdated(_ info: any NSDraggingInfo) -> NSDragOperation {
-        if !collapsed, let dragging {
+        if !collapsed, dragging != nil {
             collapsed = true
-            if case .session(let session) = dragging { show(snapshot, pin: .header(session)) } else { show(snapshot) }
+            show(snapshot, scope: scope)
             debug("drag collapsed rows=\(items.count) inset=\(scroll.contentInsets.top)")
         }
         let clip = scroll.contentView, point = clip.convert(info.draggingLocation, from: nil)
@@ -711,11 +632,18 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         return true
     }
 
+    fileprivate func contentRow(at point: NSPoint) -> Int {
+        let row = table.row(at: point)
+        return row >= 0 && point.y >= table.rect(ofRow: row).minY + gap(before: row, in: items) ? row : -1
+    }
+
+    private func gap(before row: Int, in rows: [SidebarRow]) -> CGFloat { row > 0 && rows[row - 1].root != rows[row].root ? 8 : 0 }
+
     func numberOfRows(in tableView: NSTableView) -> Int { items.count }
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        metrics.height(items[row]) + (items[row].id == editing?.id ? editing!.cell.errorHeight : 0)
+        metrics.height(items[row]) + gap(before: row, in: items)
     }
-    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { items[row].clickTarget != nil }
+    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { items[row].clickTarget != nil || items[row].expandable }
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
         let id = NSUserInterfaceItemIdentifier("row")
         let view = tableView.makeView(withIdentifier: id, owner: nil) as? SidebarSelectionRow ?? SidebarSelectionRow()
@@ -724,27 +652,16 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
     }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let item = items[row]
-        if item.id == editing?.id { return editing?.cell }
-        let reused = tableView.makeView(withIdentifier: SidebarCell.id, owner: nil) as? SidebarCell
-        let cell = reused === editing?.cell ? SidebarCell(metrics) : reused ?? SidebarCell(metrics)
+        let cell = tableView.makeView(withIdentifier: SidebarCell.id, owner: nil) as? SidebarCell ?? SidebarCell(metrics)
         cell.metrics = metrics
-        cell.beginRename = { [weak self, weak cell] in
-            guard let self, let cell, let current = items.first(where: { $0.id == item.id }) else { return }
-            beginRename(current, cell: cell)
-        }
+        cell.gap = gap(before: row, in: items)
         cell.press = { [weak self] in self?.press(item.id) }
-        cell.finishRename = { [weak self] in self?.finishRename($0) }
-        cell.renameChanged = { [weak self, weak cell] in
-            guard let self, let cell, editing?.cell === cell else { return }
-            cell.renameError.isHidden = true
-            if let index = items.firstIndex(where: { $0.id == editing?.id }) {
-                resizeRows([index])
-            }
+        cell.disclosure.invoke = { [weak self] in
+            if case .branch(let expanded, _) = item.disclosure { self?.setExpanded(item.id, !expanded) }
         }
         cell.terminalDark = terminalDark
         cell.configure(item, now: clockNow, closing: isClosing(item.id))
         cell.close.invoke = { [weak self] in if item.target != nil { self?.closePane(item) } else { self?.beginClosing(item) } }
-        cell.addWindow.invoke = { [weak self] in self?.newWindow(item.id.session, .clicked(NSApp.currentEvent)) }
         return cell
     }
 
@@ -754,6 +671,11 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
 
     #if KIDO_VISUAL
     static var visualNow: Int?
+    func visualExpand(_ ids: Set<SidebarRow.ID>) {
+        guard let snapshot, !ids.isEmpty else { return }
+        folds?.expanded.formUnion(ids.intersection(snapshot.sidebarRowIDs))
+        show(snapshot, scope: scope, foldChanged: true)
+    }
     var visualTable: NSTableView { table }
     var visualScroll: NSScrollView { scroll }
     var visualRows: [SidebarRow] { items }
@@ -790,16 +712,22 @@ final class Table: NSTableView {
         didSet { redrawCells() }
     }
     private func redrawCells() {
-        enumerateAvailableRowViews { row, _ in row.subviews.forEach { $0.needsDisplay = true } }
+        enumerateAvailableRowViews { row, _ in row.subviews.forEach { $0.needsLayout = true; $0.needsDisplay = true } }
     }
     override var acceptsFirstResponder: Bool { Sidebar.allowsFirstResponder(self, in: window) && super.acceptsFirstResponder }
     override func mouseDown(with event: NSEvent) {
+        guard let sidebar = delegate as? SidebarView, sidebar.contentRow(at: convert(event.locationInWindow, from: nil)) >= 0 else { return }
+        let row = sidebar.contentRow(at: convert(event.locationInWindow, from: nil))
+        if let cell = view(atColumn: 0, row: row, makeIfNecessary: true) as? SidebarCell,
+           cell.disclosureContains(convert(event.locationInWindow, from: nil), from: self) {
+            cell.disclosure.invoke()
+            return
+        }
         keyboardSelection = false
         super.mouseDown(with: event)
         guard let up = NSApp.currentEvent, up.type == .leftMouseUp,
               hypot(up.locationInWindow.x - event.locationInWindow.x, up.locationInWindow.y - event.locationInWindow.y) < 4 else { return }
-        guard let sidebar = delegate as? SidebarView else { return }
-        sidebar.activate(row(at: convert(event.locationInWindow, from: nil)), focus: sidebar.containsFocus ? .sidebar : .pane)
+        sidebar.activate(sidebar.contentRow(at: convert(event.locationInWindow, from: nil)), focus: sidebar.containsFocus ? .sidebar : .pane)
     }
     override func beginDraggingSession(with items: [NSDraggingItem], event: NSEvent, source: any NSDraggingSource) -> NSDraggingSession {
         (delegate as? SidebarView)?.dragImage(items)
@@ -817,7 +745,7 @@ final class Table: NSTableView {
     #endif
     override func frameOfCell(atColumn column: Int, row: Int) -> NSRect { rect(ofRow: row) }
     override func menu(for event: NSEvent) -> NSMenu? {
-        (delegate as? SidebarView)?.menu(forRowAt: row(at: convert(event.locationInWindow, from: nil))) ?? super.menu(for: event)
+        (delegate as? SidebarView).flatMap { $0.menu(forRowAt: $0.contentRow(at: convert(event.locationInWindow, from: nil))) } ?? super.menu(for: event)
     }
     override func keyDown(with event: NSEvent) {
         keyboardSelection = true

@@ -167,7 +167,6 @@ private class AlertEscape: NSView {
         if case .connected(let client) = oldValue { paths?.unregister(client) }
         if case .connected(let client) = link { paths?.register(client) }
         sidebar.tabs.needsDisplay = true
-        sidebar.refreshHistory()
     } }
     let sidebar: Sidebar
     let notices: Notices
@@ -236,7 +235,7 @@ private class AlertEscape: NSView {
     func jumpWhenPlaced(_ pane: PaneID) {
         pendingJump = (pane, Date().addingTimeInterval(2))
     }
-    private var history = NavigationHistory() { didSet { sidebar.refreshHistory() } }
+    private var history = NavigationHistory()
     private var editor: LayoutEditor?
     private var welcomed = false
     private var selectedFirst = false
@@ -258,7 +257,6 @@ private class AlertEscape: NSView {
     private enum WindowDirection {
         case next, previous
         init(next: Bool) { self = next ? .next : .previous }
-        var raw: Int { switch self { case .next: KO_DIRECTION_NEXT; case .previous: KO_DIRECTION_PREVIOUS } }
     }
     enum VisitCause: Equatable {
         case user, automatic
@@ -454,7 +452,14 @@ private class AlertEscape: NSView {
         sidebar.splitView.setPosition(max(sidebar.minSidebarWidth, min(sidebar.maxSidebarWidth, width)), ofDividerAt: 0)
         if !background { sidebar.isCollapsed = UserDefaults.standard.bool(forKey: "sidebarCollapsed") }
         sidebar.changed = { [weak self] in self?.menuChanged() }
-        sidebar.canGo = { [weak self] in self?.canGo($0) == true }
+        sidebar.sessionMenus.send = { [weak self] in self?.perform($0) }
+        sidebar.sessionMenus.canSend = { [weak self] in self?.editor != nil }
+        sidebar.sessionMenus.create = { [weak self] in self?.newSession() }
+        sidebar.sessionMenus.close = { [weak self] in self?.closeCurrentSession() }
+        sidebar.sessionMenus.rename = { [weak self] in
+            guard let self else { return }
+            (NSApp.delegate as? AppDelegate)?.renameSession(in: self)
+        }
         sidebar.list.selectRecord = { [weak self] pane, id in self?.sendRecord(.select, pane, id) }
         sidebar.list.closeRecord = { [weak self] pane, id in self?.sendRecord(.close, pane, id) }
         sidebar.list.navigate = { [weak self] navigation, focus in self?.perform(navigation, focus: focus) }
@@ -467,12 +472,6 @@ private class AlertEscape: NSView {
             guard let self, let runtime = self.runtime(key) else { return }
             sidebar.list.leave()
             (NSApp.delegate as? AppDelegate)?.showRuntimePalette(RuntimeMark.known(runtime, routed: false))
-        }
-        sidebar.list.newSession = { [weak self] in self?.newSession() }
-        sidebar.list.newWindow = { [weak self] session, program in self?.newWindow(in: session, running: program) }
-        sidebar.list.renameSession = { [weak self] id, name, done in
-            guard let self else { return done("The client is not ready.") }
-            renameSession(id, name, done: done)
         }
         sidebar.list.reorder = reorder
         sidebar.tabs.reorder = reorder
@@ -599,7 +598,7 @@ private class AlertEscape: NSView {
         guard alive else { return }
         sidebar.list.leave()
         banner.show(title, detail, button: button, action: action)
-        sidebar.list.show(nil)
+        sidebar.list.show(nil, scope: nil)
     }
 
     @objc private func showConfigError() {
@@ -1337,9 +1336,13 @@ private class AlertEscape: NSView {
             if let direction = wait.directions.first, case .connected(let client) = link {
                 var following = wait
                 following.directions.removeFirst()
-                do { try beginWindowSwitch(direction, waiting: following, client: client) }
-                catch { navigationPhase = .idle; notice("Could not select the window", String(describing: error)) }
-                return
+                do {
+                    if try beginWindowSwitch(direction, from: window, waiting: following, client: client) { return }
+                } catch {
+                    navigationPhase = .idle
+                    notice("Could not select the window", String(describing: error))
+                    return
+                }
             }
             switch wait.cause {
             case .user: if let position = pane.flatMap({ projection.placements[$0] }) { history.push(position) }
@@ -1398,7 +1401,7 @@ private class AlertEscape: NSView {
         session?.close()
         session = view
         received = Received()
-        sidebar.list.show(nil)
+        sidebar.list.show(nil, scope: nil)
         present(view)
     }
 
@@ -1496,7 +1499,6 @@ private class AlertEscape: NSView {
     }
 
     private func adopt(_ snapshot: Snapshot) {
-        sidebar.refreshHistory()
         markAttach("first-layout")
         reorder.state.observe(snapshot)
         // The core reads a pane's status after its listing: a live pane without one is not known yet,
@@ -1505,7 +1507,6 @@ private class AlertEscape: NSView {
             Notifier.shared.update(host: host, snapshotOwner: self)
         }
         let projected = reorder.state.project(snapshot)
-        sidebar.list.show(projected, projection: projection)
         updateRuntimeSection()
         if let session { present(session, projected: projected) } else { updateTabs(projected) }
         menuChanged()
@@ -1523,18 +1524,25 @@ private class AlertEscape: NSView {
     }
     #endif
 
+    var sidebarScope: SidebarScope? {
+        guard let session = model.session, let window = model.window else { return nil }
+        return SidebarScope(session: session, window: window, windows: navigationModel.windows.map(\.id))
+    }
+
     private func updateTabs(_ projected: Snapshot?? = nil) {
         let selected = koModel?.selection.pane
         let activePanes = Dictionary(uniqueKeysWithValues: (koModel?.layout.layout.windows ?? []).map { window in
             (window.id, selected.flatMap { window.panes.contains($0) ? $0 : nil } ?? window.focus)
         })
-        let next = model.navigation(projected ?? snapshot.map(reorder.state.project), activePanes: activePanes)
+        let shown = projected ?? snapshot.map(reorder.state.project)
+        let next = model.navigation(shown, activePanes: activePanes)
         if sidebar.tabs.entries != next.tabs { sidebar.tabs.entries = next.tabs }
         sidebar.tabs.scope = next.model.session.map { .init(session: $0, generation: generation, instance: snapshot?.serverInstance) }
-        if navigationModel != next.model {
-            navigationModel = next.model
-            menuChanged()
-        }
+        let changed = navigationModel != next.model
+        navigationModel = next.model
+        if changed { sidebar.updateSession(next.model) }
+        sidebar.list.show(shown, scope: sidebarScope, projection: projection)
+        if changed { menuChanged() }
     }
 
     func showWindow(_ window: WindowID) {
@@ -1620,7 +1628,7 @@ private class AlertEscape: NSView {
         guard alive else { return }
         sidebar.list.leave()
         banner.show("Connecting to \(hostTitle)…", "", button: nil, action: #selector(start))
-        sidebar.list.show(nil)
+        sidebar.list.show(nil, scope: nil)
     }
 
     @objc func ensureSession() {
@@ -1900,9 +1908,21 @@ private class AlertEscape: NSView {
         window.makeKeyAndOrderFront(nil)
     }
 
-    private func beginWindowSwitch(_ direction: WindowDirection, waiting: SelectionWait, client: KoClient) throws {
-        navigationPhase = .waiting(waiting)
-        navigationPhase.sent(try client.switchOver(KO_OVER_WINDOW, direction.raw))
+    @discardableResult private func selectTab(_ id: WindowID, waiting: SelectionWait, client: KoClient) throws -> Bool {
+        guard let window = koModel?.layout.layout.window(id) else { return false }
+        navigationPhase = .selecting(window.focus, waiting)
+        navigationPhase.sent(try client.select(KO_SELECT_PANE, window.focus))
+        return true
+    }
+
+    @discardableResult private func beginWindowSwitch(_ direction: WindowDirection, from current: WindowID?, waiting: SelectionWait, client: KoClient) throws -> Bool {
+        let windows = navigationModel.windows
+        guard windows.count > 1, let index = windows.firstIndex(where: { $0.id == current }) else { return false }
+        let next = switch direction {
+        case .next: (index + 1) % windows.count
+        case .previous: (index + windows.count - 1) % windows.count
+        }
+        return try selectTab(windows[next].id, waiting: waiting, client: client)
     }
 
     private func seedHistory() {
@@ -1952,11 +1972,6 @@ private class AlertEscape: NSView {
         guard case .connected(let client) = link else { return }
         if cause == .user { seedHistory() }
         let wait = SelectionWait(focus: focus, cause: cause)
-        func selectTab(_ id: WindowID) throws {
-            guard let window = koModel?.layout.layout.window(id) else { return }
-            navigationPhase = .selecting(window.focus, wait)
-            navigationPhase.sent(try client.select(KO_SELECT_PANE, window.focus))
-        }
         do {
             switch navigation {
             case .jump(let target):
@@ -1967,7 +1982,7 @@ private class AlertEscape: NSView {
                 }
                 navigationPhase.sent(try client.select(KO_SELECT_PANE, target.pane))
             case .selectWindow(_, let window):
-                try selectTab(window)
+                try selectTab(window, waiting: wait, client: client)
             case .selectSession(let session):
                 navigationPhase = .waiting(wait)
                 navigationPhase.sent(try client.select(KO_SELECT_SESSION, session))
@@ -1975,7 +1990,7 @@ private class AlertEscape: NSView {
                 navigationPhase = .waiting(wait)
                 navigationPhase.sent(try client.switchOver(KO_OVER_SESSION, next ? KO_DIRECTION_NEXT : KO_DIRECTION_PREVIOUS))
             case .switchWindow(let next):
-                try beginWindowSwitch(WindowDirection(next: next), waiting: wait, client: client)
+                try beginWindowSwitch(WindowDirection(next: next), from: navigationModel.window, waiting: wait, client: client)
             case .releaseSideFocus: break
             }
         } catch {
@@ -2012,7 +2027,6 @@ private class AlertEscape: NSView {
 
     private func showOrder() {
         let projected = snapshot.map(reorder.state.project)
-        sidebar.list.show(projected, projection: projection)
         sidebar.tabs.animated { updateTabs(projected) }
     }
 
@@ -2168,6 +2182,7 @@ private class AlertEscape: NSView {
         }
         received.snapshot = snapshot
         received.projection = PaneProjection(snapshot)
+        received.model = SessionModel(fixture: snapshot)
         adopt(snapshot)
     }
     #endif

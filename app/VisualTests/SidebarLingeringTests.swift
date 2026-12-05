@@ -13,14 +13,14 @@ import XCTest
         defer { window.close() }
         let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
         window.contentView = list
-        list.show(fixtureSnapshot(window: 1, pane: 1, [("main", [
+        list.showFixture(fixtureSnapshot(window: 1, pane: 1, [("main", [
             .item(fixtureItem(1, "parent", piLifecycle(.running(.init())), records: [
                 .working(.init(id: "job/42", started: 3535_000_000_000, title: "Build app")),
                 .done(.init(id: "job/43", started: 0, title: "Run tests")),
                 .blocked(.init(id: "review", started: 0, title: "Review")),
                 .blocked(.init(id: "review/missing/check", started: 3710_000_000_000, title: "Check guides")),
             ], serial: 1, mark: .running)),
-        ])]))
+        ])]), expanded: [.pane(.init(number: 0), .init(number: 1))])
         for dark in [false, true] {
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             sidebarSnapshot(list, dark ? "dark" : "light")
@@ -43,15 +43,15 @@ import XCTest
             cell.configure(row, now: SidebarView.visualNow!)
             SidebarView.visualNow = after * 1_000_000_000
             cell.updateClock(now: SidebarView.visualNow!)
-            XCTAssertEqual(cell.visualClockDirtyRect.minX, 5)
-            XCTAssertEqual(cell.visualClockDirtyRect.minY, 5)
+            XCTAssertEqual(cell.visualClockDirtyRect.minX, cell.metrics.leading(row))
+            XCTAssertEqual(cell.visualClockDirtyRect.minY, cell.metrics.top)
         }
         SidebarView.visualNow = 11_000_000_000
         cell.configure(row, now: SidebarView.visualNow!)
         SidebarView.visualNow = 12_000_000_000
         cell.updateClock(now: SidebarView.visualNow!)
         XCTAssertGreaterThan(cell.visualClockDirtyRect.minX, 200)
-        XCTAssertFalse(cell.visualClockDirtyRect.intersects(NSRect(x: cell.metrics.leading(row), y: cell.metrics.tailY, width: 200, height: 15)))
+        XCTAssertFalse(cell.visualClockDirtyRect.intersects(NSRect(x: cell.metrics.leading(row), y: cell.metrics.top + cell.metrics.titleLine, width: 200, height: 15)))
     }
 
     func testNestedWindowAndLingeringRows() throws {
@@ -60,7 +60,7 @@ import XCTest
         defer { window.close() }
         let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
         window.contentView = list
-        list.show(fixtureSnapshot(window: 1, pane: 1, [("main", [
+        list.showFixture(fixtureSnapshot(window: 1, pane: 1, [("main", [
             fixtureNode(1, "parent", piLifecycle()), fixtureNode(2, "helper", shellLifecycle()),
             fixtureNode(3, "exit 0, on_exit", .lingering(.exited(.init(code: 0)))),
             fixtureNode(4, "exit 2, on_exit", .lingering(.exited(.init(code: 2)))),

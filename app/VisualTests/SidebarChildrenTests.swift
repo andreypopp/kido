@@ -73,7 +73,7 @@ import XCTest
                 case .directoryNarrow: ("directory-narrow-circles", false, 150)
                 case .singleLong: ("single-long-name", false, 236)
                 case .narrowNine: ("narrow-nine-hidden", false, 80)
-                case .countOnly: ("root-count-only", false, 52)
+                case .countOnly: ("root-count-only", false, 140)
                 case .summaryAbsent: ("root-summary-absent", false, 20)
                 case .paneWaitFolded: ("pane-wait-folded", false, 292)
                 case .paneWaitExpanded: ("pane-wait-expanded", false, 292)
@@ -93,11 +93,12 @@ import XCTest
             defer { board.releaseGlobally() }
             for scenario in Scenario.allCases {
                 let (name, records, width) = scenario.configuration
-                let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: width, height: 780), styleMask: [.titled], backing: .buffered, defer: false)
+                let metrics = SidebarMetrics(try AppConfig.defaults().config.app.sidebar)
+                let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: max(CGFloat(width), metrics.minimumWidth), height: 780), styleMask: [.titled], backing: .buffered, defer: false)
                 window.isReleasedWhenClosed = false
                 window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
                 window.colorSpace = .displayP3
-                let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
+                let list = SidebarView(metrics: metrics)
                 list.captionDelay = 0
                 window.contentView = list
                 list.layer?.backgroundColor = colors.background.shifted(colors.sidebarShade).cgColor
@@ -113,10 +114,23 @@ import XCTest
                         index == 1 ? .idle(.init(id: "child-\(index)", title: "child-\(index)")) : .working(.init(id: "child-\(index)", title: "child-\(index)"))
                     }
                     snapshot = fixtureSnapshot(window: 99, pane: 99, [("main", [.item(fixtureItem(0, "Parent", piLifecycle(), records: records))])])
-                case .singleLong, .narrowNine, .countOnly, .summaryAbsent:
+                case .singleLong, .narrowNine:
                     let count = scenario == .singleLong ? 1 : 9
                     let records: [KoSchema.ProgramRecord] = (1...count).map { .working(.init(id: "child-\($0)", title: "A very long hidden child name that must ellipsize")) }
                     snapshot = fixtureSnapshot(window: 99, pane: 99, [("main", [.item(fixtureItem(0, "Parent", piLifecycle(.running(.init()), msg: "A very long activity caption that must ellipsize before the circles"), records: records, mark: .running))])])
+                case .countOnly, .summaryAbsent:
+                    let depth = scenario == .countOnly ? 3 : 4
+                    var path = ""
+                    var records: [KoSchema.ProgramRecord] = []
+                    for level in 1..<depth {
+                        path += path.isEmpty ? "branch" : "/branch"
+                        records.append(.working(.init(id: "\(path)", title: "Branch \(level)")))
+                    }
+                    records.append(.working(.init(id: "\(path)/selected", selection: .selected, title: "Selected record")))
+                    path += "/folded"
+                    records.append(.working(.init(id: "\(path)", started: sidebarChildrenNow - (scenario == .countOnly ? 3_600_000_000_000 : 445_500_000_000_000), title: "A long nested record title that truncates before its hidden children")))
+                    records += (1...9).map { .working(.init(id: "\(path)/child-\($0)", title: "Hidden child \($0)")) }
+                    snapshot = fixtureSnapshot(window: 0, pane: 0, [("main", [.item(fixtureItem(0, "Parent", piLifecycle(), records: records))])])
                 case .directories:
                     let ssh = Lifecycle.live(.ssh(.init(destination: "dev@devbox", foreground: 1, pane: .terminal(.init(interactive: true, status: .init(phase: .idle(.init())))))))
                     snapshot = fixtureSnapshot(window: 99, pane: 99, [("main", [
@@ -150,7 +164,23 @@ import XCTest
                     snapshot.client = .init(session: .init(number: 0), window: .init(number: 458), pane: .init(number: 937))
                 case .collapsed, .narrow, .recordsExpanded, .closeHover: break
                 }
-                list.show(snapshot)
+                if [.narrow, .directoryNarrow, .singleLong, .narrowNine, .countOnly, .summaryAbsent].contains(scenario) {
+                    snapshot.mapItems { item in
+                        if item.id.number == 0 {
+                            item.pane.fixedTitle = "A long sidebar title that truncates before the hidden record indicators"
+                            item.pane.label = "A long sidebar title that truncates before the hidden record indicators"
+                        }
+                    }
+                }
+                var expanded: Set<SidebarRow.ID> = []
+                if scenario == .expanded || scenario == .recordsExpanded || scenario == .recordWaitExpanded { expanded = snapshot.sidebarRowIDs }
+                if scenario == .countOnly || scenario == .summaryAbsent {
+                    expanded = Set(snapshot.sidebarRowIDs.filter { id in
+                        if case .program(_, _, let record) = id { return !String(decoding: record, as: UTF8.self).contains("folded") }
+                        return true
+                    })
+                }
+                list.showFixture(snapshot, expanded: expanded)
                 if scenario == .recordsCollapsed {
                     XCTAssertEqual(list.visualRows.compactMap { if case .program = $0.id { $0.title } else { nil } }, ["Investigate sidebar layout", "Approve test command"])
                 }
@@ -160,12 +190,17 @@ import XCTest
                     list.layoutSubtreeIfNeeded()
                     list.visualTable.tile()
                     list.visualTable.layoutSubtreeIfNeeded()
-                    let index = try XCTUnwrap(list.visualRows.firstIndex { $0.target?.pane.number == 0 })
+                    let index = try XCTUnwrap(list.visualRows.firstIndex { $0.title == "A long nested record title that truncates before its hidden children" })
                     let cell = try XCTUnwrap(list.visualTable.view(atColumn: 0, row: index, makeIfNecessary: true) as? SidebarCell)
                     cell.layoutSubtreeIfNeeded()
+                    XCTAssertEqual(window.frame.width, metrics.minimumWidth)
+                    XCTAssertFalse(cell.clock.isEmpty)
+                    XCTAssertFalse(cell.disclosure.isHidden)
+                    XCTAssertEqual(cell.disclosure.frame.width, scenario == .summaryAbsent ? 8 : 14 + cell.children.frame.width)
+                    XCTAssertEqual(list.visualRows[index].hidden.count, 9)
                     XCTAssertEqual(cell.children.isHidden, scenario == .summaryAbsent, "row width \(cell.bounds.width), leading \(list.metrics.leading(list.visualRows[index])), children \(cell.children.frame)")
                     if scenario == .countOnly { XCTAssertEqual(cell.children.circleCount, 0) }
-                    XCTAssertLessThanOrEqual(cell.children.frame.maxX, cell.bounds.width - 5)
+                    if !cell.children.isHidden { XCTAssertLessThanOrEqual(cell.children.frame.maxX, cell.bounds.width - 5) }
                 default: break
                 }
                 if scenario == .closeHover,
@@ -269,7 +304,7 @@ import XCTest
                 }
                 if name == "records-and-children" { snapshot.client = .init(session: .init(number: 0), window: .init(number: 3000), pane: .init(number: 3000)) }
                 if name == "scroll-clipped" { snapshot.client = .init(session: .init(number: 0), window: .init(number: 458), pane: .init(number: 936)) }
-                list.show(snapshot)
+                list.showFixture(snapshot, expanded: name == "records-and-children" ? snapshot.sidebarRowIDs : [])
                 if name.hasPrefix("keyboard") {
                     list.focus()
                     let row = try XCTUnwrap(list.visualRows.firstIndex { name == "keyboard-focused" ? $0.focused : $0.target?.pane.number == 905 })
@@ -359,7 +394,7 @@ import XCTest
             .done(.init(id: "seen")), .error(.init(id: "failed", msg: "boom")),
         ]))])])
         snapshot.mapItems { $0.pane.recordsSeen = true }
-        list.show(snapshot)
+        list.showFixture(snapshot, expanded: snapshot.sidebarRowIDs)
         let labels = list.visualRows.filter { if case .program = $0.id { true } else { false } }.map { row in
             let cell = SidebarCell(list.metrics)
             cell.configure(row, now: 0)
@@ -379,24 +414,23 @@ import XCTest
         var snapshot = sidebarChildrenFixture(records: true)
         snapshot.client = .init(session: .init(number: 0), window: .init(number: 3000), pane: .init(number: 3000))
         snapshot.mapItems { if $0.id.number == 3000 { $0.pane.status?.programStatus.records.append(.blocked(.init(id: "agent-b/nested", title: "Nested record"))) } }
-        list.show(snapshot)
+        list.showFixture(snapshot)
         var navigations = 0
         list.navigate = { _, _ in navigations += 1 }
         let record = try XCTUnwrap(list.visualRows.firstIndex { if case .program(_, _, let id) = $0.id { id == Data("agent-b".utf8) } else { false } })
         let recordCell = try XCTUnwrap(list.visualTable.view(atColumn: 0, row: record, makeIfNecessary: true) as? SidebarCell)
-        XCTAssertFalse(list.tableView(list.visualTable, shouldSelectRow: record))
+        XCTAssertTrue(list.tableView(list.visualTable, shouldSelectRow: record))
         XCTAssertTrue(recordCell.close.isHidden)
-        XCTAssertEqual(recordCell.accessibilityRole(), .staticText)
+        XCTAssertEqual(recordCell.accessibilityRole(), .group)
         XCTAssertTrue(list.visualRows.contains { $0.title == "Nested record" })
         list.visualJump(list.visualRows[record])
         XCTAssertEqual(navigations, 0)
         list.focus()
-        list.select(snapshot.client)
+        list.visualTable.selectRowIndexes([record], byExtendingSelection: false)
         for code: UInt16 in [123, 124] {
             let key = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code))
-            let rows = list.visualRows
             list.visualTable.keyDown(with: key)
-            XCTAssertEqual(list.visualRows, rows, "Left and Right do nothing")
+            if case .branch(let expanded, _) = list.visualRows[record].disclosure { XCTAssertEqual(expanded, code == 124) } else { XCTFail("missing disclosure") }
         }
         let rows = list.visualRows
         list.paneCommand = { _, _ in XCTFail("⌘↑ and ⌘↓ command nothing") }

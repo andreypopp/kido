@@ -80,7 +80,7 @@ import XCTest
         window.setFrameOrigin(NSPoint(x: -10000, y: -10000))
         window.orderBack(nil)
         sidebar.isCollapsed = false
-        sidebar.list.show(sidebarFixture())
+        sidebar.list.showFixture(sidebarFixture())
         let section = sidebar.list.runtimeSection
         let key = RuntimeKey(name: "box", source: .config)
         section.rows = [.init(runtime: .init(kind: .ssh, name: key.name, source: .config, state: .down), panes: 0, stopping: false)]
@@ -164,13 +164,6 @@ import XCTest
                 }
                 XCTAssertTrue(window.firstResponder === pane, "row \(index), floating \(floating)")
             }
-            let header = try XCTUnwrap(table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? SidebarCell)
-            var programs: [NewPaneProgram] = []
-            sidebar.list.newWindow = { _, program in programs.append(program) }
-            try mouse(header.addWindow, NSPoint(x: header.addWindow.bounds.midX, y: header.addWindow.bounds.midY))
-            try mouse(header.addWindow, NSPoint(x: header.addWindow.bounds.midX, y: header.addWindow.bounds.midY), modifiers: .option)
-            XCTAssertEqual(programs, [.shell, .agent], "an Option-click makes an agent window")
-            XCTAssertTrue(window.firstResponder === pane)
             table.scrollRowToVisible(0)
             let first = table.rect(ofRow: 0)
             try drag(table, from: NSPoint(x: first.midX, y: first.midY), by: NSPoint(x: 0, y: -20))

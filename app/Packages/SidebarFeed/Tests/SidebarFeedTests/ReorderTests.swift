@@ -27,30 +27,24 @@ private func tree(instance: Int = 12345, sessions: [Int] = [0, 1], client: Int =
 
 @Test func windowMovesWithItsPaneRecords() throws {
     let snapshot = tree(client: 0)
-    let rows = renderedRows(snapshot).filter { $0.id.session == s0 }
+    let rows = renderedRows(snapshot, expanded: snapshot.sidebarRowIDs).filter { $0.id.session == s0 }
     let moved = try #require(snapshot.reordered(.window(s0, w(0), relativeTo: w(6), .after)))
-    let after = renderedRows(moved).filter { $0.id.session == s0 }
+    let after = renderedRows(moved, expanded: moved.sidebarRowIDs).filter { $0.id.session == s0 }
     func block(_ rows: [SidebarRow], _ root: UInt32) -> [SidebarRow] { rows.filter { $0.root == w(root) } }
     #expect(block(rows, 0).count == 2, "pane and its program record")
     #expect(block(rows, 3).count == 2, "both group panes")
     #expect(after.count == rows.count)
-    #expect(after.first == rows.first)
-    #expect(after.last == rows.last)
-    #expect(after.filter { $0.root != nil } == block(rows, 3) + block(rows, 6) + block(rows, 0), "records and runs travel unchanged")
-    #expect(after.filter { $0.kind == .divider }.map(\.id) == [.divider(s0, w(6)), .divider(s0, w(0))])
+    #expect(after.map(\.id) == (block(rows, 3) + block(rows, 6) + block(rows, 0)).map(\.id), "records and runs travel together")
     #expect(moved.sessions[1] == snapshot.sessions[1], "only the named session reorders")
     let group = try #require(snapshot.reordered(.window(s0, w(3), relativeTo: w(0), .before)))
     #expect(group.sessions[0].nodes.map(\.window) == [w(3), w(0), w(6)])
-    let sessions = try #require(snapshot.reordered(.session(s0, relativeTo: s1, .after)))
-    #expect(sessions.sessions.map(\.id) == [s1, s0])
-    #expect(sessions.sessions[1] == snapshot.sessions[0])
 }
 
 @Test func staleMovesDoNotApply() throws {
     let snapshot = tree()
     for move in [ReorderMove.window(s0, w(1), relativeTo: w(6), .after), .window(s0, w(0), relativeTo: w(5), .before),
                  .window(s0, w(9), relativeTo: w(6), .after), .window(SessionID(number: 7), w(0), relativeTo: w(6), .after),
-                 .window(s0, w(6), relativeTo: w(6), .after), .session(s0, relativeTo: SessionID(number: 7), .before)] {
+                 .window(s0, w(6), relativeTo: w(6), .after)] {
         #expect(snapshot.reordered(move) == nil, "\(move)")
     }
 }
@@ -63,7 +57,7 @@ private func tree(instance: Int = 12345, sessions: [Int] = [0, 1], client: Int =
     let submitted = state.submit(move, to: snapshot)
     let token = try #require(submitted)
     #expect(state.project(snapshot) == applied)
-    #expect(state.submit(.session(s0, relativeTo: s1, .after), to: snapshot) == nil, "one drop at a time")
+    #expect(state.submit(.window(s0, w(3), relativeTo: w(6), .after), to: snapshot) == nil, "one drop at a time")
     #expect(state.complete(token, error: nil) == nil)
     #expect(state.project(snapshot) == applied, "success alone keeps the optimistic order")
     state.observe(snapshot)
@@ -75,7 +69,7 @@ private func tree(instance: Int = 12345, sessions: [Int] = [0, 1], client: Int =
 
 @Test func snapshotBeforeSuccess() throws {
     let snapshot = tree()
-    let move = ReorderMove.session(s1, relativeTo: s0, .before)
+    let move = ReorderMove.window(s0, w(6), relativeTo: w(0), .before)
     let applied = try #require(snapshot.reordered(move))
     var state = ReorderState()
     let submitted = state.submit(move, to: snapshot)
@@ -140,10 +134,7 @@ private func tree(instance: Int = 12345, sessions: [Int] = [0, 1], client: Int =
 
 @Test func aReorderIsTheEditOfTheMovedTopLevelOrder() throws {
     let snapshot = tree()
-    let sessions = snapshot.sessions.map(\.id)
-    guard case .reorderSessions(let edit)? = snapshot.reorderEdit(.session(sessions[1], relativeTo: sessions[0], .before)) else { Issue.record("no session edit"); return }
-    #expect(edit.order == [sessions[1], sessions[0]] + sessions.dropFirst(2))
-    let session = sessions[0], windows = snapshot.sessions[0].nodes.map(\.window)
+    let session = snapshot.sessions[0].id, windows = snapshot.sessions[0].nodes.map(\.window)
     guard case .reorderWindows(let windowEdit)? = snapshot.reorderEdit(.window(session, windows[0], relativeTo: windows[1], .after)) else { Issue.record("no window edit"); return }
     #expect(windowEdit.session == session)
     #expect(windowEdit.order == [windows[1], windows[0]] + windows.dropFirst(2))

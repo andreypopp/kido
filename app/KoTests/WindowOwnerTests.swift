@@ -404,19 +404,37 @@ import KoModel
     func testNavigationSelectsAndSwitchesThroughTheCore() throws {
         let dir = try server()
         let sleep = #"{"pane":{"new":{"command":{"type":"argv","argv":["/bin/sleep","60"]}}}}"#
-        try put(#"{"revision":0,"layout":{"sessions":[{"name":"one","windows":[{"name":"a","tree":\#(sleep)},{"name":"b","tree":\#(sleep)}]},{"name":"two","windows":[{"name":"c","tree":\#(sleep)}]}]}}"#, dir: dir)
+        try put(#"{"revision":0,"layout":{"sessions":[{"name":"one","windows":[{"name":"a","tree":\#(sleep)},{"name":"b","tree":\#(sleep)},{"name":"c","tree":\#(sleep)}]},{"name":"two","windows":[{"name":"solo","tree":\#(sleep)}]}]}}"#, dir: dir)
         let owner = try owner(dir)
-        wait("the windows of the first session") { owner.navigation.windows.map(\.name) == ["a", "b"] }
+        wait("the windows of the first session") { owner.navigation.windows.map(\.name) == ["a", "b", "c"] }
         XCTAssertEqual(owner.navigation.window, WindowID(number: 1))
 
         owner.perform(.selectWindow(SessionID(number: 1), WindowID(number: 2)))
         wait("window b") { owner.navigation.window == WindowID(number: 2) }
         owner.perform(.switchWindow(next: true))
-        wait("the next window, in the next session") { owner.navigation.window == WindowID(number: 3) && owner.navigation.session == SessionID(number: 2) }
+        wait("the next tab in the same session") { owner.testNavigationIdle && owner.navigation.window == WindowID(number: 3) }
+        XCTAssertEqual(owner.navigation.session, SessionID(number: 1))
         owner.perform(.switchWindow(next: true))
-        wait("the first window again") { owner.navigation.window == WindowID(number: 1) }
+        wait("wrap to the first tab, not another session") { owner.testNavigationIdle && owner.navigation.window == WindowID(number: 1) }
+        owner.perform(.switchWindow(next: false))
+        wait("wrap back to the last tab") { owner.testNavigationIdle && owner.navigation.window == WindowID(number: 3) }
+        XCTAssertEqual(owner.navigation.session, SessionID(number: 1))
+        owner.perform(.selectWindow(SessionID(number: 1), WindowID(number: 1)))
+        wait("first tab before queued presses") { owner.testNavigationIdle && owner.navigation.window == WindowID(number: 1) }
+        owner.perform(.switchWindow(next: true))
+        owner.perform(.switchWindow(next: true))
+        wait("queued presses each advance a tab") { owner.testNavigationIdle && owner.navigation.window == WindowID(number: 3) }
+        XCTAssertEqual(owner.navigation.session, SessionID(number: 1))
         owner.perform(.switchSession(next: true))
-        wait("the second session") { owner.navigation.session == SessionID(number: 2) }
+        wait("the second session") { owner.testNavigationIdle && owner.navigation.session == SessionID(number: 2) }
+        let singleton = owner.navigation.window
+        for next in [true, false] {
+            owner.perform(.switchWindow(next: next))
+            XCTAssertTrue(owner.testNavigationIdle)
+            XCTAssertNil(owner.testNavigationRequest)
+            XCTAssertEqual(owner.navigation.window, singleton)
+            XCTAssertEqual(owner.navigation.session, SessionID(number: 2))
+        }
         owner.perform(.selectSession(SessionID(number: 1)))
         wait("the first session") { owner.navigation.session == SessionID(number: 1) }
     }

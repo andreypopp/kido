@@ -462,8 +462,12 @@ import SidebarFeed
     }
 
     @objc func renameSession() {
-        guard let owner = paletteFocus?.owner ?? current, let session = owner.currentSession,
-              let instance = owner.snapshot?.serverInstance else { return }
+        guard let owner = paletteFocus?.owner ?? current else { return }
+        renameSession(in: owner)
+    }
+
+    func renameSession(in owner: WindowOwner) {
+        guard let session = owner.currentSession, let instance = owner.snapshot?.serverInstance else { return }
         if palettePanel == nil { togglePalette() }
         palettePanel?.palette.enter(.sessionName(owner, instance, .rename(session.id, original: session.name)))
     }

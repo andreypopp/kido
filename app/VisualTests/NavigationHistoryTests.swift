@@ -127,19 +127,6 @@ import WebKit
         try await wait("mouse button 4 goes back") { self.selected(owner) == windows[0].focus }
     }
 
-    func testToolbarBackReceivesAWindowMouseClick() async throws {
-        let one = koPane()
-        let owner = try await launch(#"[{"name":"A","tree":\#(one)},{"name":"B","tree":\#(one)},{"name":"C","tree":\#(one)}]"#)
-        let windows = try XCTUnwrap(owner.testModel?.layout.layout.windows)
-        let session = try XCTUnwrap(owner.navigation.session)
-        try await wait("A") { self.selected(owner) == windows[0].focus }
-        owner.perform(.selectWindow(session, windows[1].id))
-        try await wait("B") { self.selected(owner) == windows[1].focus && owner.canGo(.back) }
-        try clickToolbarBack(owner)
-        let forward = try XCTUnwrap(historyButtons(owner).last)
-        try await wait("toolbar Back selects A and enables Forward") { self.selected(owner) == windows[0].focus && forward.isEnabled }
-    }
-
     func testHistoryBackWithWebviewFirstResponder() async throws {
         let toy = try WebviewToy(path: directory.appendingPathComponent("history-webview.sock").path)
         try await toy.start()
@@ -155,7 +142,7 @@ import WebKit
         owner.window.makeKeyAndOrderFront(nil)
         try await wait("the key command reaches the test window", within: 5) { NSApp.keyWindow === owner.window && NSApp.isActive }
         try await wait("A") { self.selected(owner) == windows[0].focus }
-        for input in ["toolbar", "key"] {
+        for input in ["menu", "key"] {
             owner.perform(.selectWindow(session, windows[1].id))
             try await wait("B webview") {
                 self.selected(owner) == windows[1].focus && owner.testSession?.activePane?.webviewView?.browser.isLoading == false && owner.testSession?.activePane?.webviewView?.browser.url != nil
@@ -163,8 +150,10 @@ import WebKit
             let web = try XCTUnwrap(owner.testSession?.activePane?.webviewView?.browser)
             XCTAssertTrue(owner.window.makeFirstResponder(web))
             XCTAssertTrue(owner.canGo(.back))
-            if input == "toolbar" {
-                try clickToolbarBack(owner)
+            if input == "menu" {
+                let shell = try XCTUnwrap(NSApp.mainMenu?.items.first { $0.title == "Shell" }?.submenu)
+                let back = try XCTUnwrap(shell.items.first { $0.title == "Back" })
+                XCTAssertTrue(owner.window.tryToPerform(try XCTUnwrap(back.action), with: back))
             } else {
                 for type in [NSEvent.EventType.keyDown, .keyUp] {
                     let event = try XCTUnwrap(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: [.control, .command], timestamp: ProcessInfo.processInfo.systemUptime,
@@ -176,26 +165,6 @@ import WebKit
             }
             try await wait("\(input) Back from webview selects A", within: 5) { self.selected(owner) == windows[0].focus && owner.canGo(.forward) }
         }
-    }
-
-    private func historyButtons(_ owner: WindowOwner) throws -> [NSButton] {
-        let host = try XCTUnwrap(owner.window.toolbar?.items.first { $0.itemIdentifier.rawValue == "history" }?.view)
-        return host.subviews.compactMap { $0 as? NSButton }
-    }
-
-    private func clickToolbarBack(_ owner: WindowOwner) throws {
-        let back = try XCTUnwrap(historyButtons(owner).first)
-        XCTAssertTrue(back.isEnabled)
-        owner.window.makeKeyAndOrderFront(nil)
-        owner.window.display()
-        let screen = owner.window.convertPoint(toScreen: back.convert(NSPoint(x: back.bounds.midX, y: back.bounds.midY), to: nil))
-        let point = owner.window.convertPoint(fromScreen: screen)
-        let up = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseUp, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                                windowNumber: owner.window.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 0))
-        let down = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                                  windowNumber: owner.window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
-        NSApp.postEvent(up, atStart: true)
-        owner.window.sendEvent(down)
     }
 
     func testQueuedWindowSwitchSupersedesAPendingHistoryMove() async throws {
@@ -241,78 +210,47 @@ import WebKit
         XCTAssertEqual(selected(owner), windows[1].focus)
     }
 
-    func testHeaderFitsAtTheMinimumSidebarWidth() async throws {
-        let config = FileManager.default.temporaryDirectory.appendingPathComponent("history-\(UUID().uuidString).yaml")
+    func testSessionTitleAtTheMinimumSidebarWidth() async throws {
+        let config = FileManager.default.temporaryDirectory.appendingPathComponent("title-\(UUID().uuidString).yaml")
         defer { try? FileManager.default.removeItem(at: config) }
-        let board = NSPasteboard(name: .init("history-" + UUID().uuidString))
+        let board = NSPasteboard(name: .init("title-" + UUID().uuidString))
         defer { board.releaseGlobally() }
         for (theme, hex) in [("light", "fffaf0"), ("dark", "172029")] {
-        try configYAML(at: config, background: hex).write(to: config, atomically: true, encoding: .utf8)
-        let owner = WindowOwner(host: .local, runtime: try XCTUnwrap(GhosttyRuntime(configFile: config.path, pasteboard: board)), start: false)
-        defer { owner.close() }
-        let root = try XCTUnwrap(owner.window.contentView?.superview)
-        owner.window.orderFront(nil)
-        defer { owner.window.orderOut(nil) }
-        func item(_ id: String) throws -> NSView { try XCTUnwrap(owner.window.toolbar?.items.first { $0.itemIdentifier.rawValue == id }?.view) }
-        func frame(_ id: String) throws -> NSRect {
-            let view = try item(id)
-            XCTAssertTrue(view.window === owner.window, "\(id) is in the toolbar, not its overflow menu")
-            return view.convert(view.bounds, to: nil)
-        }
-        let record = ProcessInfo.processInfo.environment["KIDO_VISUAL_RECORD"] == "1"
-        for mode in ["docked", "collapsed", "floating"] {
-            owner.sidebar.dismissFloating()
-            owner.sidebar.isCollapsed = mode != "docked"
-            if mode == "docked" { owner.sidebar.splitView.setPosition(owner.sidebar.minSidebarWidth, ofDividerAt: 0) }
-            root.layoutSubtreeIfNeeded()
-            if mode == "floating" { owner.sidebar.focusSidebar(nil) }
-            root.layoutSubtreeIfNeeded()
-            owner.sidebar.viewDidLayout()
-            owner.window.display()
-            await mainQueueFence()
-            let tabsX = { owner.sidebar.tabs.convert(owner.sidebar.tabs.bounds, to: nil).minX }
-            try await wait("the toolbar follows the sidebar") { mode != "docked" || tabsX() >= owner.sidebar.minSidebarWidth }
-            let history = try frame("history"), toggle = try frame("toggleSidebar")
-            let lights = try XCTUnwrap(owner.window.standardWindowButton(.zoomButton)).convert(try XCTUnwrap(owner.window.standardWindowButton(.zoomButton)).bounds, to: nil)
-            XCTAssertGreaterThanOrEqual(history.minX, lights.maxX, mode)
-            XCTAssertLessThanOrEqual(history.minX - lights.maxX, 16, mode)
-            XCTAssertEqual(history.width, 64, mode)
-            XCTAssertGreaterThanOrEqual(toggle.minX, history.maxX, mode)
-            if mode != "docked" {
-                XCTAssertGreaterThanOrEqual(owner.sidebar.tabs.convert(owner.sidebar.tabs.bounds, to: nil).minX, toggle.maxX, mode)
-            }
-            if mode == "docked" {
-                let session = try frame("newSession")
-                XCTAssertGreaterThanOrEqual(session.minX, history.maxX, mode)
-                XCTAssertGreaterThanOrEqual(toggle.minX, session.maxX, mode)
-                XCTAssertGreaterThanOrEqual(owner.sidebar.tabs.convert(owner.sidebar.tabs.bounds, to: nil).minX, owner.sidebar.minSidebarWidth, mode)
-                XCTAssertLessThanOrEqual(toggle.maxX, owner.sidebar.minSidebarWidth + 1, mode)
-            }
-            let buttons = try item("history").subviews.compactMap { $0 as? NSButton }
-            XCTAssertEqual(buttons.map(\.toolTip), ["Back ⌃⌘[", "Forward ⌃⌘]"])
-            XCTAssertEqual(buttons.map(\.alphaValue), [0.35, 0.35])
-            XCTAssertEqual(buttons.map(\.isEnabled), [false, false])
-            for button in buttons {
-                let center = root.convert(button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil), from: nil)
-                XCTAssertTrue(root.hitTest(center) === button || button.isEnabled == false, mode)
-            }
-            owner.sidebar.canGo = { $0 == .back }
-            owner.sidebar.refreshHistory()
-            XCTAssertEqual(buttons.map(\.alphaValue), [1, 0.35])
-            XCTAssertEqual(buttons.map(\.isEnabled), [true, false])
-            owner.sidebar.canGo = { _ in true }
-            owner.sidebar.refreshHistory()
-            XCTAssertEqual(buttons.map(\.alphaValue), [1, 1])
-            let strip = root.convert(NSRect(x: 0, y: history.minY - 4, width: owner.window.frame.width, height: 36), from: nil)
-            if let failure = verifySnapshot(of: try croppedImage(root, to: strip), as: .pixels, named: "enabled-\(theme)-" + mode, record: record),
-               !record || !failure.hasPrefix("Record mode is on.") { XCTFail(failure) }
-            owner.sidebar.canGo = { $0 == .forward }
-            owner.sidebar.refreshHistory()
-            await mainQueueFence()
-            if let failure = verifySnapshot(of: try croppedImage(root, to: strip), as: .pixels, named: "back-disabled-\(theme)-" + mode, record: record),
-               !record || !failure.hasPrefix("Record mode is on.") { XCTFail(failure) }
-            owner.sidebar.canGo = { _ in false }
-            owner.sidebar.refreshHistory()
+            try configYAML(at: config, background: hex).write(to: config, atomically: true, encoding: .utf8)
+            let owner = WindowOwner(host: .local, runtime: try XCTUnwrap(GhosttyRuntime(configFile: config.path, pasteboard: board)), start: false)
+            defer { owner.close() }
+            owner.testReceive(sidebarFixture())
+            let root = try XCTUnwrap(owner.window.contentView?.superview)
+            owner.window.orderFront(nil)
+            defer { owner.window.orderOut(nil) }
+            var titleX: CGFloat?
+            for mode in ["docked", "collapsed", "floating"] {
+                owner.sidebar.dismissFloating()
+                owner.sidebar.isCollapsed = mode != "docked"
+                if mode == "docked" { owner.sidebar.splitView.setPosition(owner.sidebar.minSidebarWidth, ofDividerAt: 0) }
+                root.layoutSubtreeIfNeeded()
+                if mode == "floating" { owner.sidebar.focusSidebar(nil) }
+                root.layoutSubtreeIfNeeded()
+                owner.sidebar.viewDidLayout()
+                owner.window.display()
+                await mainQueueFence()
+                let title = owner.sidebar.sessionTitle
+                let frame = title.convert(title.bounds, to: nil)
+                XCTAssertLessThanOrEqual(frame.width, 170)
+                if let titleX { XCTAssertEqual(frame.minX, titleX, accuracy: 0.5) } else { titleX = frame.minX }
+                let titleCell = try XCTUnwrap(title.cell)
+                let titleContent = title.convert(titleCell.titleRect(forBounds: title.bounds).union(titleCell.imageRect(forBounds: title.bounds)), to: nil)
+                let toggleHost = try XCTUnwrap(owner.window.toolbar?.items.first { $0.itemIdentifier.rawValue == "toggleSidebar" }?.view)
+                let toggle = try XCTUnwrap(toggleHost.subviews.compactMap { $0 as? NSButton }.first)
+                let toggleCell = try XCTUnwrap(toggle.cell)
+                let toggleGlyph = toggle.convert(toggleCell.imageRect(forBounds: toggle.bounds), to: nil)
+                XCTAssertGreaterThanOrEqual(toggleGlyph.minX, titleContent.maxX)
+                XCTAssertTrue(root.hitTest(root.convert(NSPoint(x: frame.midX, y: frame.midY), from: nil)) === title.superview)
+                if mode == "collapsed" { XCTAssertLessThanOrEqual(toggleGlyph.minX - titleContent.maxX, 20) }
+                let record = ProcessInfo.processInfo.environment["KIDO_VISUAL_RECORD"] == "1"
+                let strip = root.convert(NSRect(x: 0, y: frame.minY - 4, width: owner.window.frame.width, height: 36), from: nil)
+                if let failure = verifySnapshot(of: try croppedImage(root, to: strip), as: .pixels, named: "\(theme)-\(mode)", record: record),
+                   !record || !failure.hasPrefix("Record mode is on.") { XCTFail(failure) }
             }
         }
     }

@@ -419,7 +419,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                 let owner = WindowOwner(host: .local, runtime: runtime, start: false)
                 defer { owner.close() }
                 let list = owner.sidebar.list
-                list.show(fixture)
+                list.showFixture(fixture)
                 let root = try XCTUnwrap(owner.window.contentView?.superview)
                 let channels: [Double]
                 switch (hex, value) {
@@ -571,7 +571,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
             XCTAssertEqual(rgb, hex == "fff9ec" ? [242, 237, 224] : [35, 35, 35])
         }
         let list = owner.sidebar.list
-        list.show(sidebarFixture())
+        list.showFixture(sidebarFixture())
         for floating in [false, true] {
             owner.sidebar.dismissFloating()
             owner.sidebar.isCollapsed = floating
@@ -583,7 +583,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
             owner.window.display()
             await mainQueueFence()
             XCTAssertEqual(list.visualTable.effectiveAppearance.name, appearance)
-            for item in owner.window.toolbar?.items ?? [] where ["newSession", "toggleSidebar"].contains(item.itemIdentifier.rawValue) {
+            for item in owner.window.toolbar?.items ?? [] where ["sessionTitle", "toggleSidebar"].contains(item.itemIdentifier.rawValue) {
                 XCTAssertEqual(item.view?.effectiveAppearance.name, appearance)
             }
             XCTAssertEqual(owner.sidebar.tabs.effectiveAppearance.name, terminalAppearance)
@@ -767,6 +767,11 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
     }
 
     func testToolbarHitRegions() throws {
+        @MainActor final class Counter: NSObject {
+            var presses = 0
+            @objc func press(_ sender: Any?) { presses += 1 }
+        }
+        let counter = Counter()
         let sidebar = Sidebar(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 560),
                               styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
@@ -790,14 +795,18 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                 root.layoutSubtreeIfNeeded()
                 sidebar.viewDidLayout()
                 root.layoutSubtreeIfNeeded()
-                for id in ["newSession", "toggleSidebar"] {
+                for id in ["sessionTitle", "toggleSidebar"] {
                     let item = try XCTUnwrap(toolbar.items.first { $0.itemIdentifier.rawValue == id })
-                    XCTAssertEqual(item.isHidden, id == "newSession" && collapsed)
+                    XCTAssertFalse(item.isHidden)
                     if item.isHidden { continue }
-                    let button = try XCTUnwrap(item.view as? NSButton)
+                    let button = try XCTUnwrap(item.view?.subviews.first { $0 is NSButton } as? NSButton)
                     let cell = try XCTUnwrap(button.cell)
                     XCTAssertFalse(button.isBordered)
-                    let frame = button.convert(button.bounds, to: nil)
+                    let host = try XCTUnwrap(item.view)
+                    let buttonFrame = button.convert(button.bounds, to: nil)
+                    let frame = id == "sessionTitle" ? host.convert(host.bounds, to: nil) : buttonFrame
+                    var testedClick = false
+                    if id == "sessionTitle" { XCTAssertEqual(host.bounds.width, min(170, button.intrinsicContentSize.width), accuracy: 1) }
                     XCTAssertGreaterThanOrEqual(frame.height, 28)
                     for y in stride(from: frame.minY + 0.5, through: frame.maxY - 0.5, by: 1) {
                         for x in stride(from: frame.minX + 0.5, through: frame.maxX - 0.5, by: 1) {
@@ -807,7 +816,22 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                             let event = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: point,
                                 modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
                                 eventNumber: 1, clickCount: 1, pressure: 1))
-                            XCTAssertEqual(cell.hitTest(for: event, in: button.bounds, of: button), [.contentArea, .trackableArea])
+                            if id == "sessionTitle" {
+                                XCTAssertTrue(target === host)
+                                if !testedClick, target === host {
+                                    let action = button.action, oldTarget = button.target
+                                    let before = counter.presses
+                                    button.target = counter
+                                    button.action = #selector(Counter.press(_:))
+                                    target.mouseDown(with: event)
+                                    button.target = oldTarget
+                                    button.action = action
+                                    XCTAssertEqual(counter.presses, before + 1)
+                                    testedClick = true
+                                }
+                            } else {
+                                XCTAssertEqual(cell.hitTest(for: event, in: button.bounds, of: button), [.contentArea, .trackableArea])
+                            }
                         }
                     }
                 }
