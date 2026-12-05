@@ -72,7 +72,10 @@ import KoModel
         try put(#"{"revision":0,"layout":{"sessions":[{"name":"s","windows":[{"name":"w","tree":{"pane":\#(pane)},"floats":[{"pane":\#(pane),"x":2,"y":2,"cols":30,"rows":8}]}]}]}}"#, dir: dir)
         let first = try owner(dir)
         wait("the first owner is ready") { first.testBanner.isHidden && first.testSession?.hostWindows.count == 1 }
-        let second = try owner(dir, start: false)
+        let second = WindowOwner(connection: first.connection, runtime: first.runtime)
+        first.onClose = {}
+        second.onClose = { first.connection.close() }
+        addTeardownBlock { @MainActor in second.close() }
         let owners = [first, second]
         for owner in owners { owner.reconcileFloats = { [weak first, weak second] in WindowOwner.reconcileFloats([first, second].compactMap { $0 }) } }
         second.start()
@@ -180,6 +183,8 @@ import KoModel
         let owner = privateOwner(host: .tls(host), identities: store, runtime: runtime, start: false)
         defer { owner.close() }
         owner.testReceive(.failed(code: KO_ERR_TLS, message: "expired"), client: try KoClient(endpoint: .unix(local + "/socket")) { _ in })
+        XCTAssertNil(owner.preparedAlert, "an attachment failure cannot change shared transport state")
+        owner.connection.testDirectoryEvent(.failed(code: KO_ERR_TLS, message: "expired"), generation: owner.connection.generation)
         XCTAssertEqual(owner.preparedAlert?.alert.messageText, "ko.example.com's certificate is not valid: expired")
         XCTAssertNil(owner.testClient)
     }
@@ -243,7 +248,7 @@ import KoModel
         defer { board.releaseGlobally() }
         let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: board))
         let dir = try stateDir()
-        let frames = WindowFrames(preferences: preferences, serverDir: dir)
+        let frames = WindowFrames(preferences: preferences)
         for failedFullscreen in [false, true] {
             let owner = privateOwner(host: .local, runtime: runtime, start: false, preferences: preferences)
             owner.connection.testServerDir = dir
@@ -258,7 +263,7 @@ import KoModel
             owner.windowDidMove(notification)
             let expected = owner.window.frame
             owner.close()
-            XCTAssertEqual(frames.frame(for: .local), expected)
+            XCTAssertEqual(frames.frame(), expected)
         }
     }
 
@@ -315,39 +320,27 @@ import KoModel
         XCTAssertEqual(owner.sidebar.tabs.entries.map(\.id), owner.navigation.windows.map(\.id))
     }
 
-    func testConnectionCoalescesNoServerUntilAllAttachmentsWelcomeAndRejectsStaleReports() async throws {
+    func testDirectoryCoalescesNoServerAndRejectsStaleEvents() async throws {
         let root = try stateDir()
         let file = root + "/file"
         FileManager.default.createFile(atPath: file, contents: Data())
         let connection = Connection(host: .local)
         connection.testServerDir = file + "/server"
         defer { connection.close() }
-        connection.attach("one", generation: 1)
-        connection.attach("two", generation: 2)
         let token = connection.generation
-        connection.report("one", generation: 1, connectionGeneration: token, code: KO_ERR_NO_SERVER)
-        connection.report("two", generation: 2, connectionGeneration: token, code: KO_ERR_NO_SERVER)
+        connection.testDirectoryEvent(.failed(code: KO_ERR_NO_SERVER, message: "down"), generation: token)
         await connection.testTask?.value
         if case .down = connection.state {} else { XCTFail("the start must fail") }
-        connection.report("one", generation: 1, connectionGeneration: token, code: KO_ERR_NO_SERVER)
+        connection.testDirectoryEvent(.failed(code: KO_ERR_NO_SERVER, message: "down"), generation: token)
         if case .down = connection.state {} else { XCTFail("the failed attempt must not repeat") }
-        connection.report("one", generation: 1, connectionGeneration: token, code: nil)
-        connection.report("two", generation: 2, connectionGeneration: token, code: KO_ERR_NO_SERVER)
-        if case .down = connection.state {} else { XCTFail("one welcome must not reset the attempt") }
-        connection.report("two", generation: 2, connectionGeneration: token, code: nil)
-        connection.report("one", generation: 1, connectionGeneration: token, code: KO_ERR_NO_SERVER)
-        if case .connecting(.start) = connection.state {} else { XCTFail("all welcomes must permit another attempt") }
-        await connection.testTask?.value
-        connection.detach("one")
-        connection.report("two", generation: 2, connectionGeneration: token, code: KO_ERR_NO_SERVER)
-        if case .connecting(.start) = connection.state {} else { XCTFail("detaching the failed attachment must permit the survivor's next attempt") }
+        connection.testDirectoryEvent(.welcome(client: "directory", fresh: true), generation: token)
+        connection.testDirectoryEvent(.failed(code: KO_ERR_NO_SERVER, message: "down"), generation: token)
+        if case .connecting(.start) = connection.state {} else { XCTFail("a directory welcome permits another attempt") }
         await connection.testTask?.value
         connection.start()
         let task = connection.testTask
-        connection.attach("one", generation: 3)
-        connection.report("one", generation: 1, connectionGeneration: connection.generation, code: KO_ERR_NO_SERVER)
-        connection.report("one", generation: 3, connectionGeneration: token, code: KO_ERR_NO_SERVER)
-        if case .connecting(.connect) = connection.state {} else { XCTFail("stale reports must not start a server") }
+        connection.testDirectoryEvent(.failed(code: KO_ERR_NO_SERVER, message: "down"), generation: token)
+        if case .connecting(.connect) = connection.state {} else { XCTFail("stale events must not start a server") }
         connection.close()
         await task?.value
     }

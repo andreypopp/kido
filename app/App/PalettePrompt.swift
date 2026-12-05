@@ -10,6 +10,7 @@ import PromptMarkdown
 
 struct PromptSource: Equatable {
     let owner: WindowOwner
+    let connection: Connection
     let instance: ServerInstance
     let session: SessionID
     let window: WindowID
@@ -17,33 +18,21 @@ struct PromptSource: Equatable {
     let windowName: String
     var quote: String?
     var preselect: KoSchema.PromptTarget?
-    @MainActor var current: Bool { Self.current(in: owner)(instance) }
-    @MainActor var paneExists: Bool { Self.paneExists(in: owner, session: session)(pane) }
+    @MainActor var current: Bool { owner.alive && owner.connection === connection && owner.snapshot?.serverInstance == instance }
+    @MainActor var paneExists: Bool { owner.snapshot?.promptPanes.contains { $0.session == session && $0.pane == pane } == true }
     @MainActor var valid: Bool { current && paneExists }
 
-    @MainActor static func current(in owner: WindowOwner) -> (ServerInstance) -> Bool {
-        let instance = owner.snapshot?.serverInstance
-        return { owner.alive && $0 == instance }
-    }
-
-    @MainActor static func paneExists(in owner: WindowOwner, session: SessionID? = nil) -> (PaneID) -> Bool {
-        let panes = Set(owner.snapshot?.promptPanes.filter { session == nil || $0.session == session }.map(\.pane) ?? [])
-        return { panes.contains($0) }
-    }
-
     static func == (a: Self, b: Self) -> Bool {
-        a.owner === b.owner && a.instance == b.instance && a.pane == b.pane
+        a.owner === b.owner && a.connection === b.connection && a.instance == b.instance && a.pane == b.pane
     }
 }
 
 struct PromptDraft {
     struct Key: Hashable {
-        let host: Host
         let instance: ServerInstance
         let target: KoSchema.PromptTarget
 
         func hash(into hasher: inout Hasher) {
-            hasher.combine(host)
             hasher.combine(instance)
             hasher.combine(target.pane)
             hasher.combine(target.record)
@@ -125,7 +114,7 @@ final class PalettePrompt: NSView, NSTextViewDelegate {
     private var resolving: UUID?
     private var resolveTimer: DispatchWorkItem?
 
-    var key: PromptDraft.Key? { target.map { PromptDraft.Key(host: source.owner.host, instance: source.instance, target: $0.target) } }
+    var key: PromptDraft.Key? { target.map { PromptDraft.Key(instance: source.instance, target: $0.target) } }
     private var statusHeight: CGFloat { status.isHidden ? 0 : 30 }
     var preferredHeight: CGFloat { 21 + textHeight + 1 + statusHeight + 40 }
     private var hasPrompt: Bool { !textView.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }

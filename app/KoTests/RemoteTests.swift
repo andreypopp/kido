@@ -516,26 +516,19 @@ import XCTest
         XCTAssertEqual(second.connection.ssh?.master?.process.processIdentifier, master.process.processIdentifier)
 
         let token = first.connection.generation
-        first.connection.report(first.ownerID, generation: first.generation + 1, connectionGeneration: token, code: KO_ERR_SILENT)
-        second.connection.report(second.ownerID, generation: second.generation, connectionGeneration: token, code: KO_ERR_CLOSED)
-        XCTAssertTrue(master.process.isRunning, "a stale SILENT must not stop the master")
-        first.connection.report(first.ownerID, generation: first.generation, connectionGeneration: token, code: KO_ERR_SILENT)
-        first.connection.report(first.ownerID, generation: first.generation, connectionGeneration: token, code: nil)
-        second.connection.report(second.ownerID, generation: second.generation, connectionGeneration: token, code: nil)
+        first.testReceive(.failed(code: KO_ERR_SILENT, message: "isolated attachment"))
+        XCTAssertTrue(master.process.isRunning, "one attachment cannot stop the shared master")
+        first.connection.testDirectoryEvent(.failed(code: KO_ERR_SILENT, message: "stale"), generation: token - 1)
+        XCTAssertTrue(master.process.isRunning, "a stale directory event cannot stop the master")
+        first.connection.testDirectoryEvent(.failed(code: KO_ERR_SILENT, message: "directory"), generation: token)
         wait("the shared master recovers", within: 30) {
             first.connection.ssh?.master?.process.isRunning == true && first.connection.ssh?.master !== master
                 && first.testBanner.isHidden && second.testBanner.isHidden
         }
         let recovered = try XCTUnwrap(ssh.master)
-        first.connection.report(first.ownerID, generation: first.generation, connectionGeneration: token, code: KO_ERR_SILENT)
-        XCTAssertTrue(recovered.process.isRunning, "one failed window must not stop a healthy attachment")
-        second.connection.attach(second.ownerID, generation: second.generation)
-        first.connection.report(first.ownerID, generation: first.generation, connectionGeneration: token, code: KO_ERR_SILENT)
-        XCTAssertTrue(recovered.process.isRunning, "an awaiting attachment must prevent stopping the master")
-        first.connection.report(first.ownerID, generation: first.generation, connectionGeneration: token, code: nil)
 
         first.close()
-        XCTAssertTrue(app.connections[.remote("h")] === second.connection)
+        XCTAssertTrue(app.connections.first { $0.host == .remote("h") } === second.connection)
         XCTAssertTrue(recovered.process.isRunning)
         XCTAssertTrue(second.testBanner.isHidden)
         let pane = try XCTUnwrap(second.testModel?.panes.first?.id)
@@ -546,7 +539,7 @@ import XCTest
         XCTAssertTrue(second.connection.ssh?.master === recovered)
         XCTAssertTrue(FileManager.default.fileExists(atPath: ssh.directory + "/socket"))
         second.close()
-        XCTAssertNil(app.connections[.remote("h")])
+        XCTAssertNil(app.connections.first { $0.host == .remote("h") })
         wait("the last window's directory goes", within: 10) { !FileManager.default.fileExists(atPath: ssh.directory) }
     }
 

@@ -1,31 +1,36 @@
+import Foundation
 import Testing
 import KoModel
 @testable import SidebarFeed
 
 @Test func sessionMenuOrderAndMarks() {
-    let first = SessionID(number: 7), second = SessionID(number: 2), third = SessionID(number: 9)
-    let sessions = [SessionNodes(id: first, name: "work", nodes: []),
-                    SessionNodes(id: second, name: "main", nodes: []),
-                    SessionNodes(id: third, name: "other", nodes: [])]
-    let owners = [first, first, third]
-    #expect(sessionMenuRows(place: .local, sessions: sessions, selected: first, elsewhere: Set(owners)) == [
-        .header(.local),
-        .session(first, "work", checked: true, elsewhere: true),
-        .session(second, "main", checked: false, elsewhere: false),
-        .session(third, "other", checked: false, elsewhere: true),
-        .separator, .command(.rename), .command(.close)
-    ])
-    #expect(sessionMenuRows(place: .remote("user@host"), sessions: sessions, selected: second, elsewhere: []) == [
-        .header(.remote("user@host")),
-        .session(first, "work", checked: false, elsewhere: false),
-        .session(second, "main", checked: true, elsewhere: false),
-        .session(third, "other", checked: false, elsewhere: false),
+    let local = UUID(), remote = UUID(), loading = UUID()
+    let instance = ServerInstance("same-instance")
+    let id = SessionID(number: 7)
+    let sessions = [SessionNodes(id: id, name: "work", nodes: [])]
+    let directory = SessionMenuRow.Directory(instance: instance, sessions: sessions)
+    let selected = SessionMenuRow.Target(place: local, instance: instance, session: id)
+    let other = SessionMenuRow.Target(place: remote, instance: instance, session: id)
+    #expect(sessionMenuRows(groups: [
+        .init(id: local, place: .local, directory: directory),
+        .init(id: remote, place: .remote("user@host"), directory: directory),
+        .init(id: loading, place: .remote("loading"), directory: nil)
+    ], selected: selected, elsewhere: [other]) == [
+        .header(local, .local, .create),
+        .session(selected, "work", checked: true, elsewhere: false),
+        .header(remote, .remote("user@host"), .create),
+        .session(other, "work", checked: false, elsewhere: true),
+        .header(loading, .remote("loading"), .connecting),
         .separator, .command(.rename), .command(.close)
     ])
 }
 
 @Test func sessionMenuWithoutSessions() {
-    #expect(sessionMenuRows(place: .local, sessions: [], selected: nil, elsewhere: []) == [
-        .header(.local), .separator, .command(.rename), .command(.close)
+    let local = UUID()
+    #expect(sessionMenuRows(groups: [.init(id: local, place: .local, directory: nil)], selected: nil, elsewhere: []) == [
+        .header(local, .local, .connecting), .separator, .command(.rename), .command(.close)
+    ])
+    #expect(sessionMenuRows(groups: [.init(id: local, place: .local, directory: .init(instance: ServerInstance("empty"), sessions: []))], selected: nil, elsewhere: []) == [
+        .header(local, .local, .create), .separator, .command(.rename), .command(.close)
     ])
 }

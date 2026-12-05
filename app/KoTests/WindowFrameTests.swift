@@ -3,22 +3,17 @@ import KidoPairing
 @testable import Kido
 
 final class WindowFrameTests: XCTestCase {
-    func testSavedFramesAreIndependentByServer() throws {
+    func testSavedFramesAreSharedByAllPlaces() throws {
         let name = "WindowFrameTests-" + UUID().uuidString
         let preferences = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { preferences.removePersistentDomain(forName: name) }
-        let frames = WindowFrames(preferences: preferences, serverDir: "/tmp/server")
-        let local = CGRect(x: 120, y: 140, width: 900, height: 600)
-        let remote = CGRect(x: 240, y: 160, width: 800, height: 500)
-        frames.save(local, for: .local)
-        frames.save(remote, for: .remote("host"))
-        XCTAssertEqual(frames.frame(for: .local), local)
-        XCTAssertEqual(frames.frame(for: .remote("host")), remote)
-        let tls = Host.tls(try ServerName("ko.example.com"))
-        frames.save(local, for: tls)
-        frames.save(remote, for: .remote("ko.example.com"))
-        XCTAssertEqual(frames.frame(for: tls), local)
-        XCTAssertEqual(frames.frame(for: .remote("ko.example.com")), remote)
+        let frames = WindowFrames(preferences: preferences)
+        let first = CGRect(x: 120, y: 140, width: 900, height: 600)
+        let last = CGRect(x: 240, y: 160, width: 800, height: 500)
+        frames.save(first)
+        XCTAssertEqual(frames.frame(), first)
+        frames.save(last)
+        XCTAssertEqual(WindowFrames(preferences: preferences).frame(), last)
     }
 
     func testRestoreClampShrinkCascadeAndCenter() {

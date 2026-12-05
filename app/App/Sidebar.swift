@@ -186,7 +186,9 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
         return button
     }()
     func updateSession(_ model: SessionModel, identity: String? = nil) {
-        let name = model.sessions.first { $0.id == model.session }?.name ?? ""
+        updateSessionTitle(model.sessions.first { $0.id == model.session }?.name ?? "", identity: identity)
+    }
+    func updateSessionTitle(_ name: String, identity: String?) {
         guard sessionTitle.title != name || sessionTitle.identity != identity else { return }
         sessionTitle.identity = identity
         sessionTitle.attributedTitle = NSAttributedString(string: name, attributes: [.font: NSFont.boldSystemFont(ofSize: identity == nil ? 15 : 13), .foregroundColor: Chrome.ink])

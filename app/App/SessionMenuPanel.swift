@@ -23,8 +23,8 @@ final class SessionMenuPanel: NSPanel {
         }
     }
     enum Action {
-        case session(SessionID, newWindow: Bool)
-        case create
+        case session(SessionMenuRow.Target, newWindow: Bool)
+        case create(UUID)
         case command(SessionMenuRow.Command)
     }
 
@@ -131,6 +131,7 @@ final class SessionMenuPanel: NSPanel {
     private var selectedIndex: Int?
     #if KIDO_VISUAL
     var visualSelectedIndex: Int? { selectedIndex }
+    var visualRows: [SessionMenuRow] { rows }
     #endif
     private var highlightsSelection = false
     private var prefix = ""
@@ -174,10 +175,10 @@ final class SessionMenuPanel: NSPanel {
         rowViews = [:]
         var y: CGFloat = 0
         var commandY: CGFloat = 11
-        let hasSession = rows.contains { if case .session = $0 { return true }; return false }
+        let hasSession = rows.contains { if case .session(_, _, true, _) = $0 { return true }; return false }
         for (index, row) in rows.enumerated() {
             switch row {
-            case .header(let place):
+            case .header(let id, let place, let control):
                 let text: String
                 switch place { case .local: text = "Local"; case .remote(let identity): text = identity }
                 let label = NSTextField(labelWithString: text)
@@ -192,11 +193,20 @@ final class SessionMenuPanel: NSPanel {
                     cloud.contentTintColor = Chrome.inkSecondary
                     group.addSubview(cloud)
                 }
-                let plus = MenuButton("plus", label: "New Session")
-                plus.rowPointed = true
-                plus.frame = NSRect(x: 265, y: y + 7, width: 22, height: 20)
-                plus.invoke = { [weak self] in self?.activate(.create) }
-                group.addSubview(plus)
+                switch control {
+                case .create:
+                    let plus = MenuButton("plus", label: "New Session")
+                    plus.rowPointed = true
+                    plus.frame = NSRect(x: 265, y: y + 7, width: 22, height: 20)
+                    plus.invoke = { [weak self] in self?.activate(.create(id)) }
+                    group.addSubview(plus)
+                case .connecting:
+                    let spinner = NSProgressIndicator(frame: NSRect(x: 270, y: y + 11, width: 12, height: 12))
+                    spinner.style = .spinning
+                    spinner.controlSize = .small
+                    spinner.startAnimation(nil)
+                    group.addSubview(spinner)
+                }
                 y += 28
             case .separator:
                 let separator = NSBox(frame: NSRect(x: 8, y: 5, width: 274, height: 1))

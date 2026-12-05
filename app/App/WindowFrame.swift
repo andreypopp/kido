@@ -2,25 +2,16 @@ import Foundation
 
 struct WindowFrames {
     let preferences: UserDefaults?
-    let serverDir: String
 
-    private func key(_ host: Host) -> String {
-        switch host {
-        case .local: "windowFrame:local:" + serverDir
-        case .remote(let alias): "windowFrame:remote:" + alias
-        case .tls(let name): "windowFrame:tls:" + name.value
-        }
-    }
-
-    func frame(for host: Host) -> CGRect? {
-        guard let data = preferences?.data(forKey: key(host)),
+    func frame() -> CGRect? {
+        guard let data = preferences?.data(forKey: "windowFrame"),
               let frame = try? JSONDecoder().decode(CGRect.self, from: data),
               frame.width > 0, frame.height > 0 else { return nil }
         return frame
     }
 
-    func save(_ frame: CGRect, for host: Host) {
-        preferences?.set(try? JSONEncoder().encode(frame), forKey: key(host))
+    func save(_ frame: CGRect) {
+        preferences?.set(try? JSONEncoder().encode(frame), forKey: "windowFrame")
     }
 
     static func place(saved: CGRect?, centered: CGRect, screens: [CGRect], main: CGRect, open: [CGRect]) -> CGRect {

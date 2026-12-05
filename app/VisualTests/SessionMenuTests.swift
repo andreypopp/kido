@@ -5,6 +5,25 @@ import SnapshotTesting
 import XCTest
 @testable import Kido
 
+private func sessionMenuRows(place: SessionMenuRow.Place, sessions: [SessionNodes], selected: SessionID?, elsewhere: Set<SessionID>, allGroups: Bool = false) -> [SessionMenuRow] {
+    let local = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
+    let remote = UUID(uuidString: "00000000-0000-0000-0000-000000000002")!
+    let instance = ServerInstance("fixture")
+    let id = place == .local ? local : remote
+    func snapshot(_ sessions: [SessionNodes]) -> SessionMenuRow.Directory {
+        .init(instance: instance, sessions: sessions)
+    }
+    var groups = [SessionMenuRow.Group(id: id, place: place, directory: snapshot(sessions))]
+    if allGroups {
+        if place == .local {
+            groups.append(.init(id: remote, place: .remote("andrey@devbox"), directory: snapshot([SessionNodes(id: SessionID(number: 0), name: "api", nodes: []), SessionNodes(id: SessionID(number: 1), name: "deploy", nodes: [])])))
+        } else {
+            groups.insert(.init(id: local, place: .local, directory: snapshot(["kido", "website", "notes"].enumerated().map { SessionNodes(id: SessionID(number: UInt32($0.offset)), name: $0.element, nodes: []) })), at: 0)
+        }
+    }
+    return SidebarFeed.sessionMenuRows(groups: groups, selected: selected.map { .init(place: id, instance: instance, session: $0) }, elsewhere: Set(elsewhere.map { .init(place: id, instance: instance, session: $0) }))
+}
+
 @MainActor final class SessionMenuTests: VisualTestCase {
     func testSessionActivationUsesMRUAndNewWindowTarget() async throws {
         let dir = try koServerDir()
@@ -40,7 +59,7 @@ import XCTest
         anchor.window.makeKeyAndOrderFront(nil)
         try await wait("anchor key", within: 5) { anchor.window.isKeyWindow }
         delegate.showSessionMenu(in: anchor)
-        try XCTUnwrap(delegate.sessionMenuPanel).activate(.session(target, newWindow: false))
+        try XCTUnwrap(delegate.sessionMenuPanel).activate(.session(.init(place: anchor.connection.id, instance: snapshot.serverInstance, session: target), newWindow: false))
         try await wait("the most recent matching window becomes key") { third.window.isKeyWindow }
         XCTAssertEqual(anchor.navigation.session, original)
         XCTAssertEqual(try anchor.testClient?.model().selection.session, original)
@@ -89,7 +108,7 @@ import XCTest
         var actions: [String] = []
         panel.activate = {
             switch $0 {
-            case .session(let id, let newWindow): actions.append("\(id):\(newWindow)")
+            case .session(let target, let newWindow): actions.append("\(target.session):\(newWindow)")
             case .command(let command): actions.append(command == .rename ? "rename" : "close")
             case .create: actions.append("create")
             }
@@ -204,7 +223,7 @@ import XCTest
             let panel = try XCTUnwrap(delegate.sessionMenuPanel)
             defer { delegate.closeSessionMenu(.moved) }
             XCTAssertEqual(panel.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]), appearance)
-            panel.update(sessionMenuRows(place: remote ? .remote(identity) : .local, sessions: sessions, selected: sessions[0].id, elsewhere: remote ? [] : [sessions[1].id]))
+            panel.update(sessionMenuRows(place: remote ? .remote(identity) : .local, sessions: sessions, selected: sessions[0].id, elsewhere: remote ? [] : [sessions[1].id], allGroups: state == .open || state == .remote))
             panel.place(try XCTUnwrap(SessionMenuPanel.Anchor(title: owner.sidebar.sessionTitle, contentHeight: owner.window.contentLayoutRect.height)))
             XCTAssertEqual(owner.window.frame.maxY - panel.frame.maxY, 46, accuracy: 0.01)
             let titleHost = try XCTUnwrap(title.window)

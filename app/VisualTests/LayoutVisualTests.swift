@@ -485,7 +485,7 @@ import XCTest
         let pane = String(tiled("nvim Draft for @ko").dropFirst(8).dropLast())
         try await put(#"[{"name":"source","tree":{"split":"h","children":[\#(tiled("make checks")),\#(tiled("koa @ko"))]},"floats":[{"pane":\#(pane),"x":20,"y":8,"cols":30,"rows":8}]},{"name":"receiver","tree":{"split":"h","children":[\#(tiled("git log --oneline")),\#(tiled("@review reading the diff"))]}}]"#)
         try await placed("the source float") { $0.floats.count == 1 }
-        let receiver = privateOwner(host: .local, runtime: owner.runtime, start: false)
+        let receiver = privateOwner(host: .local, connection: owner.connection, runtime: owner.runtime, start: false)
         receiver.connection.testServerDir = dir
         addTeardownBlock { @MainActor in receiver.close() }
         receiver.start()

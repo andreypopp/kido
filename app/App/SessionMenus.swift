@@ -1,4 +1,5 @@
 import AppKit
+import KoModel
 import PaneGeometry
 import SidebarFeed
 
@@ -12,7 +13,7 @@ import SidebarFeed
 
     private let zoom = NSMenuItem(title: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
 
-    func update(_ model: SessionModel) {
+    func update(_ model: SessionModel, sessions: [KoSchema.Session] = []) {
         window.items = [
             item("Next Window", "}", .switchWindow(next: true)),
             item("Previous Window", "{", .switchWindow(next: false)),
@@ -26,7 +27,7 @@ import SidebarFeed
             item("Next Session", "]", .switchSession(next: true), [.command, .option]),
             item("Previous Session", "[", .switchSession(next: false), [.command, .option]),
             .separator(),
-        ] + model.sessions.map { s in
+        ] + sessions.map { s in
             let entry = item(s.name, "", .selectSession(s.id))
             entry.state = s.id == model.session ? .on : .off
             return entry

@@ -1014,7 +1014,7 @@ import XCTest
         let pane = String(sleep.dropFirst(8).dropLast())
         let (owner, client) = try await shownAsync(#"[{"name":"source","tree":\#(sleep),"floats":[{"pane":\#(pane),"x":2,"y":2,"cols":20,"rows":6}]},{"name":"other","tree":{"split":"h","children":[\#(sleep),\#(sleep)]}}]"#)
         let board = NSPasteboard(name: .init("cross-window-" + UUID().uuidString))
-        let receiver = privateOwner(host: .local, runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)), start: false)
+        let receiver = privateOwner(host: .local, connection: owner.connection, runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)), start: false)
         receiver.connection.testServerDir = owner.connection.testServerDir
         addTeardownBlock { @MainActor in receiver.close(); board.releaseGlobally() }
         receiver.start()

@@ -57,20 +57,49 @@ the same team signing as the release script.
 ## One ko client
 
 The app has one `Connection` (`app/App/Connection.swift`) for each
-host that a window uses; `AppDelegate` keeps them in a registry by
-host. A connection owns the transport (the local launch, the `SSH`
+connected place; `AppDelegate` keeps them in an ordered registry, Local
+first, then the remote hosts in the order they connected. A connection owns the transport (the local launch, the `SSH`
 with its recovery loop, or the TLS identity and probe), the endpoint
 that a client dials, the resolved identity, the state of the server as
 the transport sees it, and the clipboard and upload permissions "for
 this connection", which clear when it starts again. It has no window,
 no view and no sheet: a change of its state goes to the windows that
-use it. It starts with its first window and ends with its last, and
-quit waits until every connection that ends, also one that a window
-close ended just before, has closed its drain and its `SSH`.
+show it and to the open session menu. The Local connection starts at
+launch, also when the launch gate opens no Local window, and stays
+until quit; a remote connection starts with its first window and ends
+when no window shows it any more. Quit waits until every connection
+that ends, also one that a window close ended just before, has closed
+its drain and its `SSH`; it does not wait for a client's close, which
+only drops the link.
+
+Each connection has its own `KoClient`, the directory client: a hello
+with no viewport (`sizes_windows` false) and the name `directory`,
+never focused, which sends no selection, no size, no seen record and no
+edit, so it changes no pane's size or focus (docs/protocol.md, section
+3). Its `KoModel` is the one source of the place's session list for
+the session menu and the menu bar's Session menu, and of the panes
+against which the place's prompt drafts are pruned. Only the directory
+client drives the transport: its `KO_ERR_NO_SERVER` starts the server
+once for each outage (a welcome arms the start again), its
+`KO_ERR_SILENT` stops the SSH master, and its mismatch, refusal and TLS
+failures set the connection's state. A window's client that fails only
+shows that window's banner, so one window cannot cut a master that the
+others use. The prompt drafts belong to the connection and end with
+it.
 
 Each `WindowOwner` has one `KoClient`, its attachment, because the
 server keeps one selection for each client (docs/protocol.md, section
-3). `WindowOwner.dial` calls
+3). A window shows one session of one connection, and can show any
+connected place: a session click in the session menu on another place
+switches the window there ("Sidebar"). The switch invalidates the
+attachment (its client, views, editor and uploads; the old connection
+keeps running), takes the other connection, dials, and selects the
+session after the first model. The title shows the target at the
+click; the pane area shows "Connecting to HOST…" and the sidebar and
+the tabs are empty until the model has the session. A session that the
+directory no longer lists at the click is a notice and no switch; one
+that ends while the window attaches gives the first session and a
+notice. `WindowOwner.dial` calls
 `ko_client_connect` with a hello (`KoHello`: the owner id as the client
 name, `sizes_windows`), and the core posts its events on the main queue:
 welcome, layout, model, selected, failed, mismatch, clipboard write and
@@ -202,13 +231,12 @@ The first welcome must arrive within 20 s (`WindowOwner.welcomeTimeout`),
 else the banner reads "Kido could not reach …" with Start. After that the
 core reconnects by itself; a `failed` event shows "Disconnected from HOST …
 Reconnecting…". A local server that ends while the app runs (killed,
-crashed, `ko kill-server`) is started again: each window reports its
-client's welcome and failure to its connection, and the connection
-answers the core's `KO_ERR_NO_SERVER` with one `KoServer.launch`
-("Starting the ko server…"), and the core's next attempt attaches with a
-fresh welcome. The connection starts once for each outage of all its
-windows: the next report of that code starts again only after every
-window that remains has a welcome, or after the user's Start.
+crashed, `ko kill-server`) is started again: the connection answers
+its directory client's `KO_ERR_NO_SERVER` with one `KoServer.launch`
+("Starting the ko server…"), and the next attempt of every client
+attaches with a fresh welcome. The connection starts once for each
+outage: the code starts again only after a welcome of the directory
+client, or after the user's Start.
 The core reports that code at most once for each outage
 (`ko_client/include/ko_client.h`, "Reconnect"), so a server that cannot
 start never loops: a failed start shows "Could not start the ko server",
@@ -335,32 +363,32 @@ the window's first responder. No line holds key content or pane text.
 
 ### Window frame
 
-The app keeps one window frame for each server, in its UserDefaults: it is
-local UI state, not the server's or the configuration file's. The key is
-the local server's directory or the remote host as the app names it. A
+The app keeps one window frame, in its UserDefaults: it is local UI
+state, not the server's or the configuration file's, and a window can
+show any place, so the frame has one key for the app. A
 move or resize saves the frame after a short pause without another
 change; a miniaturize and a close save it at once. A fullscreen or
 miniaturized window, or one in a fullscreen transition, never overwrites
 it. A new window for a server with a frame gets it back, clamped onto the
 visible frame of the screen that it overlaps most, else of the main
-screen, and shrunk only when it does not fit; when an open window of the
-same server already has that frame, the new one cascades from it
+screen, and shrunk only when it does not fit; when an open window already has
+that frame, the new one cascades from it
 (`WindowFrames.place`). Without a frame, the window is centered.
 Fullscreen, tabs and panes are not restored. NSWindow's frame autosave is
 not used: an autosave name belongs to one window at a time, so two windows
-of one server cannot share it, and it does not cascade.
+cannot share it, and it does not cascade.
 
 ## Remote hosts
 
-A remote window reaches the ko server on the host through an SSH forward
+A remote connection reaches the ko server on the host through an SSH forward
 of a unix socket. The app owns the SSH layer; the ko client connects to the
 forward's local socket as to a local server, and its engine does the
 reconnect, the resume by offset and the `instance` gate as for a local
 server. The host's `Connection` has one `SSH`: one ControlMaster, one 0700
 directory `/tmp/ka-<12>` with the control socket `c` and the forward's
-local end `socket`. Every window to one host dials the one forward,
-each with its own client; the close of a window leaves the master to
-the others, and the close of the last ends it. When no server runs on the host, the app starts one there with
+local end `socket`. The directory client and every window that shows the host dial the one
+forward, each with its own client; when the last window closes or
+switches to another place, the connection ends the master. When no server runs on the host, the app starts one there with
 the same step as `ko HOST` (docs/design-ko.md, "Remote").
 
 The connect sequence (`open` in `app/App/Remote.swift`) runs on one
@@ -393,7 +421,7 @@ app name a failure alike.
 "No ko server is running" remains only for a server that ends between
 the start and the probe.
 
-When the core reports `KO_ERR_NO_SERVER` for a remote window (the server
+When the directory client reports `KO_ERR_NO_SERVER` (the server
 on the host ended), the connection runs `SSH.ensure` once over the live
 master (`Connection.startServer`, with the local start's rule for each
 outage), and the core's next attempt attaches
@@ -415,11 +443,8 @@ control socket and reports nothing. The loop's attempts back off from
 1 s to 30 s with no deadline, so a Mac that slept for hours connects again
 at wake (the master ends through `ServerAliveInterval=15` and
 `ServerAliveCountMax=3`). A loss with `KO_ERR_SILENT` (the wake probe
-or the watchdog, design-ko.md, section 5, "Liveness probe") makes the
-connection stop its master when every window's client has failed and
-at least one with that code, so one window cannot cut a master that
-another window's client still uses; a recovery that runs is not
-stopped: a
+or the watchdog, design-ko.md, section 5, "Liveness probe") on the directory client makes the
+connection stop its master, unless a recovery runs: a
 silent forward means a hung master, whose TCP connection can sit in
 its retransmission backoff long after the network is back, and the
 loop then starts a fresh master instead of the engine retrying
@@ -1782,15 +1807,17 @@ owner is down and the banner veils the panes, the float windows hide.
 **The owner of the floats.** Of the Kido windows connected to one
 server instance, the first in `owners` order (creation order, not the
 AppKit order) shows the floats; the others show none
-(`WindowOwner.reconcileFloats`, which runs on every snapshot and on a
-close). When the owner closes, the next window on that server takes its
+(`WindowOwner.reconcileFloats`, which runs on every snapshot, on a
+close and on a switch to another place). When the owner closes or
+switches away, the next window on that server takes its
 float windows with their frames (`takeFloatHosts` and
 `adoptFloatHosts`): the native windows move, and the destination makes
 its own pane views and chrome, because the old ones belong to a client
 that closes. A reconnect keeps the old SessionView until the new model
 arrives and adopts its floats only when the server instance is the
-same. The last window on the server closes the float windows; the panes
-live on. A relaunch starts with no local frames.
+same. When the last window on the server closes or switches to another
+place, the float windows close; the panes live on, and the floats come
+back when a window shows the place again. A relaunch starts with no local frames.
 
 **Order.** A focus route that lands on a float orders that float front
 (`FloatWindow.raise`), and the layout pass that applies the shown focus
@@ -2378,12 +2405,15 @@ Before the first session a remote window keeps the one-line title. A
 click opens the session menu (`SessionMenuPanel`), the app's own
 borderless panel, not an `NSMenu`, because a row holds a second button
 and a later unit keeps the menu open while a host connects. Its rows are
-a pure function (`sessionMenuRows` in SidebarFeed) of the window's
-place, its sessions in the server's order, the window's session and the
-sessions that other windows of the same connection and server instance
-show: a header (Local, or the `cloud` symbol and `user@host`) with a +
-(New Session in that place, the menu's only New Session control), the
-session rows, a separator, Rename Session… and Close Session (disabled
+a pure function (`sessionMenuRows` in SidebarFeed) of the connections
+with their directory models, the window's place and session, and the
+sessions that other windows show (by connection, server instance and
+session). They are a group for each connected place, Local first, then
+the remote hosts in the order they connected: a header (Local, or the
+`cloud` symbol and `user@host`) with a + (New Session in that place,
+the menu's only New Session control; a spinner instead while the place
+has no model yet), the place's sessions in the server's order, then a
+separator, Rename Session… and Close Session (disabled
 without a session). A session row has a check on the window's session,
 a window mark when another window shows it, and an Open in New Window
 button (also Option-click and Option-Return), which opens a window on the
@@ -2392,7 +2422,7 @@ the session are checked; when the session is gone, the window shows the
 first session and a notice. A
 click on a session that another window shows brings the most recently
 key such window to the front and changes nothing here; a click on any
-other session switches this window; a click on the window's own session
+other session switches this window, also to another place; a click on the window's own session
 only closes the menu. The app keeps the order in which windows were key
 for that rule. The panel shares the palette's dismissal
 (`PanelLifecycle`: Escape, a click outside, another window becoming key,
@@ -2400,7 +2430,9 @@ the app's deactivation), takes its window's appearance, and closes the
 palette when it opens and the reverse. It opens with the window's session
 selected; Up and Down skip headers and separators and stop at the ends,
 typed text selects the first session with that prefix (case-insensitive,
-cleared after 1 s), Return activates. The menu bar's Session menu stays.
+cleared after 1 s), Return activates. The menu bar's Session menu stays,
+with the sessions of the key window's place only; Next and Previous
+Session stay in that place.
 Each item acts on the window that owns the title, also when a float is
 key. A session
 has no activity mark, neither on the title nor in the menu. Then
@@ -3013,9 +3045,14 @@ ancestor.
 ### Navigation history
 
 Each window has a history of the panes that the user went to, for Back
-and Forward (`SidebarFeed/NavigationHistory.swift`). It is client state:
-ko knows nothing of it, and a fresh welcome (a new server instance)
-clears it; a reconnect to the same instance keeps it. An entry is the
+and Forward (`SidebarFeed/NavigationHistory.swift`), for each place
+that it showed. A switch to another place keeps the old place's
+history, and a switch back restores it, so Back and Forward never
+cross places. It is client state: ko knows nothing of it, and a
+welcome of another server instance clears that place's history; a
+reconnect to the same instance keeps it. Every new client's first
+welcome is fresh, so a switch back compares the instance instead of
+clearing on that first welcome. An entry is the
 position of the pane that the window shows.
 
 The history records only a selection that the user asked for and that
@@ -3608,7 +3645,9 @@ successes, running, Ended rows and a command exit of 130 never notify.
 
 **One notifier, entries per window.** Every `WindowOwner` has its own
 entries, keyed by owner and pane; there is no primary window per host, and
-two windows on one server may repeat a notification. Attendance is
+two windows on one server may repeat a notification. A window that
+switches to another place leaves the notifier as a close does and
+registers again on the new place. Attendance is
 shared: `shown` is the set of windows currently displayed by the
 host's attended windows (app active, key, not miniaturized, visible).
 Per entry the states are absent, posted(reason) and acknowledged(reason).

@@ -18,11 +18,9 @@ import XCTest
         }
         let owner = try XCTUnwrap(delegate.open(.local, start: false))
         addTeardownBlock { @MainActor in owner.close() }
-        guard case .idle = owner.connection.state else {
-            return XCTFail("the fixture requires an idle Local connection, got \(owner.connection.state)")
-        }
         owner.connection.testServerDir = dir
-        owner.start()
+        owner.connection.start()
+        owner.begin(.launch)
         try await wait("the owner's session menu") { owner.navigation.sessions.count == 2 && owner.testClient != nil }
         owner.window.makeKeyAndOrderFront(nil)
         let sidebar = owner.sidebar
@@ -31,7 +29,7 @@ import XCTest
         let sessions = owner.navigation.sessions
         let target = try XCTUnwrap(sessions.first { $0.id != owner.navigation.session }?.id)
         let targetName = try XCTUnwrap(sessions.first { $0.id == target }?.name)
-        menu.activate(.session(target, newWindow: false))
+        menu.activate(.session(.init(place: owner.connection.id, instance: try XCTUnwrap(owner.snapshot).serverInstance, session: target), newWindow: false))
         try await wait("the accepted session updates scope, title and checkmark") {
             owner.navigation.session == target && owner.sidebarScope?.session == target
                 && sidebar.sessionTitle.title == targetName

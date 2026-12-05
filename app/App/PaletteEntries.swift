@@ -40,9 +40,10 @@ struct PaletteEntry {
     @MainActor static func panes(_ owner: WindowOwner) -> [PaletteEntry] {
         guard owner.canNavigate, let snapshot = owner.snapshot else { return [] }
         let instance = snapshot.serverInstance
+        let connection = owner.connection
         let host = owner.host == .local ? [] : [owner.host.label]
         let resolve: @MainActor (PaneID) -> WindowOwner? = { [weak owner] pane in
-            guard let owner, owner.canNavigate, owner.snapshot?.serverInstance == instance,
+            guard let owner, owner.connection === connection, owner.canNavigate, owner.snapshot?.serverInstance == instance,
                   owner.projection.placements[pane] != nil else { return nil }
             return owner
         }
@@ -56,7 +57,7 @@ struct PaletteEntry {
                         let pane = target.pane
                         let window = owner.windowName(item.window)
                         let detail = host + [session.name] + (item.placement == .floating ? [window] : [])
-                        entries.append(PaletteEntry(id: .pane(target), title: item.rowTitle, detail: detail.joined(separator: " › "), status: item.indicator.0, agent: reachable.contains(item.id), promptable: reachable.contains(item.id), check: { resolve(pane) == nil ? "That pane is gone" : nil }, operation: .run { guard let owner = resolve(pane), let target = owner.projection.placements[pane] else { return }; owner.reveal(); owner.perform(.jump(target)) }))
+                        entries.append(PaletteEntry(id: .pane(target), title: item.rowTitle, detail: detail.joined(separator: " › "), status: item.indicator.0, agent: reachable.contains(item.id), promptable: reachable.contains(item.id), check: { resolve(pane) == nil ? "That pane is gone" : nil }, operation: .run { guard let owner = resolve(pane), let target = owner.projection.placements[pane] else { return }; let destination = owner.paletteDestination(target) ?? owner; destination.reveal(); destination.perform(.jump(target)) }))
                     }
                 }
             }

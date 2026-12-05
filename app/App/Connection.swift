@@ -34,12 +34,8 @@ import KoModel
     }
 
     enum Permission { case ask, allow, deny }
-    private enum Report { case awaiting, welcomed, failed(ko_code) }
-    private struct Attachment {
-        let generation: Int
-        var report: Report
-    }
 
+    let id = UUID()
     let host: Host
     let identities: IdentityStore?
     private let paths: PathMonitor?
@@ -52,9 +48,13 @@ import KoModel
     private var recovering: Task<Void, Never>?
     private var drain: Drain?
     private var alive = true
-    private var attachments: [String: Attachment] = [:]
+    private var directory: KoClient?
+    private(set) var model: KoModel?
+    private var promptDrafts: [PromptDraft.Key: PromptDraft] = [:]
+    private var pendingRead: Int?
     private var attemptedStart = false
     var changed: () -> Void = {}
+    var sessionsChanged: () -> Void = {}
     var clipboardPermission: [ClipboardConsent.Capability: Permission] = [:]
     var uploadPermission = Permission.ask
     let ended = DispatchGroup()
@@ -81,39 +81,76 @@ import KoModel
     }
 
     private func accepts(_ token: Int) -> Bool { alive && generation == token }
-    private func publish(_ state: State) { self.state = state; changed() }
+    private func publish(_ state: State) {
+        self.state = state
+        if case .up(let endpoint) = state, directory == nil { dialDirectory(endpoint) }
+        changed()
+    }
     func register(_ client: KoClient) { paths?.register(client) }
     func unregister(_ client: KoClient) { paths?.unregister(client) }
 
-    func attach(_ id: String, generation: Int) {
-        attachments[id] = Attachment(generation: generation, report: .awaiting)
-    }
-    func detach(_ id: String) {
-        attachments[id] = nil
-        if allWelcomed { attemptedStart = false }
-        evaluateSilent()
-    }
-    private var allWelcomed: Bool {
-        !attachments.isEmpty && attachments.values.allSatisfy { if case .welcomed = $0.report { true } else { false } }
-    }
-    func report(_ id: String, generation: Int, connectionGeneration: Int, code: ko_code?) {
-        guard accepts(connectionGeneration), var attachment = attachments[id], attachment.generation == generation else { return }
-        attachment.report = code.map(Report.failed) ?? .welcomed
-        attachments[id] = attachment
-        if code == nil {
-            if allWelcomed { attemptedStart = false }
-            if case .down(_, .retrying(let endpoint)) = state { publish(.up(endpoint)) }
-        } else if code == KO_ERR_NO_SERVER {
-            if case .tls = host { return }
-            if !attemptedStart { startServer() }
+    private func dialDirectory(_ endpoint: KoEndpoint) {
+        let token = generation
+        do {
+            let client = try KoClient.connect(endpoint: endpoint, hello: KoHello(name: "directory", focused: false)) { [weak self] event in
+                guard let self, accepts(token) else { return }
+                directoryEvent(event)
+            }
+            directory = client
+            register(client)
+        } catch {
+            if let error = error as? KoError, let failure = TLSFailure(code: error.code, detail: error.detail) { security(failure) }
+            else { publish(.down(reason: .unreachable(String(describing: error)), recovery: .stopped)) }
         }
-        evaluateSilent()
     }
-    private func evaluateSilent() {
-        guard alive, !attachments.isEmpty, endpoint != nil,
-              attachments.values.allSatisfy({ if case .failed = $0.report { true } else { false } }),
-              attachments.values.contains(where: { if case .failed(let code) = $0.report { code == KO_ERR_SILENT } else { false } }) else { return }
-        ssh?.master?.stop()
+
+    private func directoryEvent(_ event: KoEvent) {
+        switch event {
+        case .welcome:
+            attemptedStart = false
+            if case .down(_, .retrying(let endpoint)) = state { publish(.up(endpoint)) }
+        case .layout, .model:
+            guard pendingRead == nil else { return }
+            let token = generation
+            pendingRead = token
+            DispatchQueue.main.async { [weak self] in
+                guard let self, accepts(token), pendingRead == token else { return }
+                pendingRead = nil
+                #if KIDO_VISUAL
+                testDirectoryReads += 1
+                #endif
+                guard let model = try? directory?.model() else { return }
+                receiveDirectoryModel(model)
+            }
+        case .failed(let code, let message):
+            if let failure = TLSFailure(code: code, detail: message) { return security(failure) }
+            if code == KO_ERR_REFUSED { return refused(message) }
+            if code == KO_ERR_NO_SERVER, !attemptedStart { startServer() }
+            if code == KO_ERR_SILENT { ssh?.master?.stop() }
+        case .mismatch(let code, let server, let own): mismatch(code: code, server: server, own: own)
+        default: break
+        }
+    }
+
+    private func receiveDirectoryModel(_ model: KoModel) {
+        let previous = self.model
+        self.model = model
+        if !promptDrafts.isEmpty {
+            let valid = validDrafts()
+            promptDrafts = promptDrafts.filter { key, _ in valid(key) }
+        }
+        if previous?.instance != model.instance || previous?.layout.layout.sessions.map(\.id) != model.layout.layout.sessions.map(\.id) || previous?.layout.layout.sessions.map(\.name) != model.layout.layout.sessions.map(\.name) { sessionsChanged() }
+    }
+
+    private func validDrafts() -> (PromptDraft.Key) -> Bool {
+        guard let model else { return { _ in false } }
+        let instance = model.instance
+        let panes = Set(model.panes.map(\.id))
+        return { $0.instance.description == instance && panes.contains($0.target.pane) }
+    }
+    func loadDraft(_ key: PromptDraft.Key) -> PromptDraft? { promptDrafts[key] }
+    func saveDraft(_ key: PromptDraft.Key, _ draft: PromptDraft?) {
+        promptDrafts[key] = validDrafts()(key) ? draft : nil
     }
 
     func start() {
@@ -121,6 +158,9 @@ import KoModel
         reset()
         let token = generation
         publish(.connecting(.connect))
+        #if KIDO_VISUAL
+        if let testEndpoint { publish(.up(testEndpoint)); return }
+        #endif
         task = Task { [self] in
             guard accepts(token) else { return }
             switch host {
@@ -225,12 +265,12 @@ import KoModel
         if case .mismatch(let code, let server) = failure { return mismatch(code: code, server: server, own: KoClient.version) }
         publish(.down(reason: .remote(failure), recovery: .stopped))
     }
-    func mismatch(code: ko_code, server: KoSchema.Version, own: KoSchema.Version) {
+    private func mismatch(code: ko_code, server: KoSchema.Version, own: KoSchema.Version) {
         reset()
         publish(.mismatch(code: code, server: server, own: own))
     }
-    func security(_ failure: TLSFailure) { reset(); publish(.security(failure)) }
-    func refused(_ message: String) { reset(); publish(.refused(message)) }
+    private func security(_ failure: TLSFailure) { reset(); publish(.security(failure)) }
+    private func refused(_ message: String) { reset(); publish(.refused(message)) }
     func bundleChanged(_ failure: Failure) { reset(); publish(.changed(failure)) }
 
     private func masterLost(_ failure: Failure, generation token: Int) {
@@ -261,7 +301,10 @@ import KoModel
 
     private func reset() {
         generation += 1
-        attachments = [:]
+        pendingRead = nil
+        if let directory { unregister(directory); directory.close() }
+        directory = nil
+        model = nil
         attemptedStart = false
         clipboardPermission = [:]
         uploadPermission = .ask
@@ -283,9 +326,25 @@ import KoModel
         }
         ssh = nil
     }
-    func close() { guard alive else { return }; alive = false; reset() }
+    func close() { guard alive else { return }; alive = false; reset(); promptDrafts = [:] }
 
     #if KIDO_VISUAL || KIDO_STRESS
+    #if KIDO_VISUAL
+    var testPromptDrafts: [PromptDraft.Key: PromptDraft] {
+        get { promptDrafts }
+        set { promptDrafts = newValue }
+    }
+    var testDirectoryReads = 0
+    var testEndpoint: KoEndpoint?
+    var testDirectoryModel: KoModel? {
+        get { model }
+        set { if let newValue { receiveDirectoryModel(newValue) } }
+    }
+    func testDirectoryEvent(_ event: KoEvent, generation token: Int) {
+        guard accepts(token) else { return }
+        directoryEvent(event)
+    }
+    #endif
     var testTask: Task<Void, Never>? { task }
     var testServerDir: String?
     var testSSH: ((SSH) -> Void)?

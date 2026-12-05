@@ -87,9 +87,9 @@ import XCTest
         let local = app.owners.filter { $0.alive && $0.host == .local }
         XCTAssertTrue(local[0].connection === local[1].connection)
         local[0].close()
-        XCTAssertTrue(app.connections[.local] === local[1].connection)
+        XCTAssertTrue(app.connections.first { $0.host == .local } === local[1].connection)
         local[1].close()
-        XCTAssertNil(app.connections[.local])
+        XCTAssertNotNil(app.connections.first { $0.host == .local })
     }
 
     func testLocalMenuRespectsColdRemoteGate() {

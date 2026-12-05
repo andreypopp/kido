@@ -432,9 +432,9 @@ import PaneGeometry
             app = AppDelegate(runtime: runtime)
             owner = try XCTUnwrap(app.open(.local, start: false))
             snapshot = sidebarFixture()
-            owner.testReceive(snapshot)
+            owner.testReceiveDirectoryAndWindow(snapshot)
             let session = try XCTUnwrap(snapshot.sessions.first)
-            source = PromptSource(owner: owner, instance: snapshot.serverInstance, session: session.id, window: WindowID(number: 0), pane: PaneID(number: 0), windowName: "app")
+            source = PromptSource(owner: owner, connection: owner.connection, instance: snapshot.serverInstance, session: session.id, window: WindowID(number: 0), pane: PaneID(number: 0), windowName: "app")
             probe.candidates = [
                 KoSchema.Candidate(session: session.id, target: .init(pane: PaneID(number: 0), record: ""), title: "near", window: source.window),
                 KoSchema.Candidate(session: session.id, target: .init(pane: PaneID(number: 502), record: ""), title: "far", window: WindowID(number: 2)),
@@ -498,7 +498,7 @@ import PaneGeometry
                 snapshot.mapItems { if $0.pane.label == "pi-ui" { $0.fixtureLifecycle = piLifecycle(.waiting(.init()), session: "session-905"); $0.pane.mark = .waiting } }
                 snapshot.sessions = [snapshot.sessions[0]]
             }
-            owner.testReceive(initialSnapshot)
+            owner.testReceiveDirectoryAndWindow(initialSnapshot)
             owner.sidebar.focusSidebar(nil)
             NSApp.mainMenu = app.mainMenu()
             // AppKit does not add its automatic full-screen item to an unordered test window's menu.
@@ -533,13 +533,13 @@ import PaneGeometry
             palette.enter(.sessionName(owner, try XCTUnwrap(owner.snapshot).serverInstance, .create)); image(palette, "\(theme)-new-session")
             palette.sessionName(""); image(palette, "\(theme)-new-session-error")
             palette.enter(.sessionName(owner, try XCTUnwrap(owner.snapshot).serverInstance, .rename(session.id, original: session.name))); image(palette, "\(theme)-rename")
-            owner.testReceive(sidebarFixture())
+            owner.testReceiveDirectoryAndWindow(sidebarFixture())
             query("visa"); palette.sessionName("visa"); image(palette, "\(theme)-rename-error")
             query("umbrella"); palette.sessionName("umbrella"); image(palette, "\(theme)-rename-error2")
             app.routes.connect(.remote("devbox-old"))
             app.routes.connect(.remote("dev@buildbox"))
             app.routes.connect(.remote("devbox"))
-            owner.testReceive(initialSnapshot)
+            owner.testReceiveDirectoryAndWindow(initialSnapshot)
             palette.enter(.root)
             query("")
             let selectedAgent = try XCTUnwrap(palette.shown.firstIndex { $0.entry.title == "@kido-app" })
@@ -551,16 +551,16 @@ import PaneGeometry
                 KoSchema.Candidate(session: session.id, target: .init(pane: PaneID(number: 3), record: ""), title: "sidebar-mockup", window: WindowID(number: 2)),
                 KoSchema.Candidate(session: session.id, target: .init(pane: PaneID(number: 4), record: ""), title: "pi-ui", window: WindowID(number: 3))]
             probe.install(owner)
-            let source = PromptSource(owner: owner, instance: try XCTUnwrap(owner.snapshot).serverInstance, session: session.id, window: near.window, pane: PaneID(number: 0), windowName: "app")
+            let source = PromptSource(owner: owner, connection: owner.connection, instance: try XCTUnwrap(owner.snapshot).serverInstance, session: session.id, window: near.window, pane: PaneID(number: 0), windowName: "app")
             let typed = "Look at the failing e2e test in the build log.\nIt reports failed where completed is expected.\nFind the cause and propose a fix."
             let q1 = "--- FAIL: TestRunChildOutcome (2.03s)\n    run_test.go:88: outcome = \"failed\", want \"completed\""
             let q2 = "M lib/run.ml\nM lib/reap.ml"
             for state in ["prompt", "prompt-typing", "prompt-quote", "prompt-markdown", "prompt-twoquotes", "prompt-picker", "prompt-draft", "prompt-sending", "prompt-refused", "prompt-unknown", "prompt-invalid", "prompt-paneclosed"] {
                 palette.enter(.root)
-                app.promptDrafts = [:]
+                owner.connection.testPromptDrafts = [:]
                 var source = source
                 if state == "prompt-quote" { source.quote = q1 }
-                if state == "prompt-draft" { app.promptDrafts[PromptDraft.Key(host: owner.host, instance: source.instance, target: near.target)] = PromptDraft(text: typed) }
+                if state == "prompt-draft" { owner.connection.testPromptDrafts[PromptDraft.Key(instance: source.instance, target: near.target)] = PromptDraft(text: typed) }
                 palette.enter(.prompt(source))
                 let prompt = try XCTUnwrap(palette.prompt)
                 XCTAssertNotNil(prompt.target, "the first visible prompt already has its resolved target")
@@ -626,8 +626,8 @@ import PaneGeometry
             prompt.type("Review the failing test.")
             image(palette, "\(theme)-job-owner")
             fixture.app.closePalette()
-            XCTAssertEqual(fixture.app.promptDrafts[PromptDraft.Key(host: fixture.owner.host, instance: fixture.source.instance, target: child.target)]?.text, "Review the failing test.")
-            XCTAssertNil(fixture.app.promptDrafts[PromptDraft.Key(host: fixture.owner.host, instance: fixture.source.instance, target: root.target)])
+            XCTAssertEqual(fixture.owner.connection.testPromptDrafts[PromptDraft.Key(instance: fixture.source.instance, target: child.target)]?.text, "Review the failing test.")
+            XCTAssertNil(fixture.owner.connection.testPromptDrafts[PromptDraft.Key(instance: fixture.source.instance, target: root.target)])
             let restored = try fixture.open()
             XCTAssertEqual(restored.target, child)
             XCTAssertEqual(restored.textView.string, "Review the failing test.")
@@ -670,7 +670,7 @@ import PaneGeometry
         XCTAssertTrue(panel.firstResponder === prompt.targetButton)
         try sendKey(panel, String(UnicodeScalar(NSRightArrowFunctionKey)!), code: 124)
         XCTAssertEqual(prompt.target, b)
-        XCTAssertTrue(app.promptDrafts.isEmpty, "without B's draft the text transfers, not duplicates")
+        XCTAssertTrue(owner.connection.testPromptDrafts.isEmpty, "without B's draft the text transfers, not duplicates")
         try sendKey(panel, String(UnicodeScalar(NSLeftArrowFunctionKey)!), code: 123)
         XCTAssertEqual(prompt.target, a)
         try sendKey(panel, "\u{19}", code: 48, modifiers: .shift)
@@ -701,11 +701,11 @@ import PaneGeometry
         app.closePalette()
         prompt = try fixture.open()
         XCTAssertEqual(prompt.textView.string, twice)
-        let keyB = PromptDraft.Key(host: owner.host, instance: snapshot.serverInstance, target: b.target)
-        app.promptDrafts[keyB] = PromptDraft(text: "B's saved text\n\n> B quote")
+        let keyB = PromptDraft.Key(instance: snapshot.serverInstance, target: b.target)
+        owner.connection.testPromptDrafts[keyB] = PromptDraft(text: "B's saved text\n\n> B quote")
         prompt.chooseTarget(0)
         XCTAssertEqual(prompt.textView.string, "B's saved text\n\n> B quote")
-        XCTAssertEqual(app.promptDrafts.count, 2)
+        XCTAssertEqual(owner.connection.testPromptDrafts.count, 2)
         prompt.chooseTarget(1)
         XCTAssertEqual(prompt.textView.string, twice)
         probe.reply = .success(.sent)
@@ -713,7 +713,7 @@ import PaneGeometry
         try sendKey(sending, "\r", code: 36)
         XCTAssertEqual(probe.sends.last, .send(from: fixture.source.pane, to: a.target, text: twice))
         XCTAssertNil(app.palettePanel)
-        XCTAssertNil(app.promptDrafts[PromptDraft.Key(host: owner.host, instance: snapshot.serverInstance, target: a.target)])
+        XCTAssertNil(owner.connection.testPromptDrafts[PromptDraft.Key(instance: snapshot.serverInstance, target: a.target)])
     }
 
     func testPromptFailuresNoCandidateAndSourceClosed() throws {
@@ -759,7 +759,7 @@ import PaneGeometry
         prompt.sendComposed()
         XCTAssertEqual(probe.sends.last, .send(from: a.target.pane, to: a.target, text: "Explain"))
         app.closePalette()
-        app.promptDrafts = [:]
+        owner.connection.testPromptDrafts = [:]
         probe.candidates = []
         prompt = try fixture.open()
         XCTAssertEqual(prompt.targetButton.label.string, "No agent in this window or session")
@@ -769,7 +769,7 @@ import PaneGeometry
         let panel = try XCTUnwrap(app.palettePanel)
         try sendKey(panel, "\u{1b}", code: 53)
         XCTAssertNil(app.palettePanel)
-        XCTAssertTrue(app.promptDrafts.isEmpty)
+        XCTAssertTrue(owner.connection.testPromptDrafts.isEmpty)
         probe.candidates = [a]
         prompt = try fixture.open()
         prompt.type("late")
@@ -781,7 +781,7 @@ import PaneGeometry
         late?(.success(.sent))
         XCTAssertTrue(app.palettePanel === savedPanel, "a late delivery cannot close another mode")
         XCTAssertEqual(savedPanel.palette.mode, .connect)
-        XCTAssertEqual(app.promptDrafts[prompt.key!]?.text, "late", "a late reply cannot clear the kept draft")
+        XCTAssertEqual(owner.connection.testPromptDrafts[prompt.key!]?.text, "late", "a late reply cannot clear the kept draft")
     }
 
     func testPromptQuoteReachesFieldWithCaret() throws {
@@ -899,7 +899,7 @@ import PaneGeometry
         }
         for index in 0..<paneCount() {
             let pane = try XCTUnwrap(owner.testSession?.activePane).pane
-            owner.testReceive(withLifecycle(try XCTUnwrap(owner.snapshot), pane: pane,
+            owner.testReceiveDirectoryAndWindow(withLifecycle(try XCTUnwrap(owner.snapshot), pane: pane,
                 .live(.host(.init(pane: .terminal(KoSchema.Shell(phase: .unknown, report: nil))))), mark: .none_))
             try focusSidebar(index.isMultiple(of: 2))
             try sendKey(owner.window, "w", code: 13, modifiers: .command)
@@ -1019,8 +1019,8 @@ import PaneGeometry
         let result: Result<WindowOwner.PromptReply, Error> = .success(.candidates(candidates))
         var source = fixture.source
         source.quote = "selected text"
-        let draftKey = PromptDraft.Key(host: owner.host, instance: source.instance, target: candidates[0].target)
-        app.promptDrafts[draftKey] = PromptDraft(text: "one\ntwo\nthree")
+        let draftKey = PromptDraft.Key(instance: source.instance, target: candidates[0].target)
+        owner.connection.testPromptDrafts[draftKey] = PromptDraft(text: "one\ntwo\nthree")
         app.togglePalette()
         var panel = try XCTUnwrap(app.palettePanel)
         let height = panel.frame.height
@@ -1036,7 +1036,7 @@ import PaneGeometry
         XCTAssertEqual(prepared.preferredHeight, 170, accuracy: 0.5)
         app.closePalette()
         for cancellation in ["mode", "closed", "instance"] {
-            owner.testReceive(fixture.snapshot)
+            owner.testReceiveDirectoryAndWindow(fixture.snapshot)
             app.togglePalette()
             panel = try XCTUnwrap(app.palettePanel)
             panel.palette.enter(.prompt(source))
@@ -1044,7 +1044,7 @@ import PaneGeometry
             switch cancellation {
             case "mode": panel.palette.enter(.connect)
             case "closed": app.closePalette()
-            default: owner.testReceive(sidebarFixture { $0.serverInstance = ServerInstance("77777/1") })
+            default: owner.testReceiveDirectoryAndWindow(sidebarFixture { $0.serverInstance = ServerInstance("77777/1") })
             }
             reply(result)
             XCTAssertNil(app.palettePanel?.palette.prompt, cancellation)
@@ -1052,8 +1052,8 @@ import PaneGeometry
             if cancellation == "closed" { XCTAssertNil(app.palettePanel) }
             app.closePalette()
         }
-        owner.testReceive(fixture.snapshot)
-        app.promptDrafts[draftKey] = PromptDraft(text: "one\ntwo\nthree")
+        owner.testReceiveDirectoryAndWindow(fixture.snapshot)
+        owner.connection.testPromptDrafts[draftKey] = PromptDraft(text: "one\ntwo\nthree")
         let timeout = PalettePrompt.resolveTimeout
         PalettePrompt.resolveTimeout = 0.05
         defer { PalettePrompt.resolveTimeout = timeout }
@@ -1197,7 +1197,7 @@ import PaneGeometry
         XCTAssertEqual(promptItem.title, "Prompt with Selection…")
         prompt.type("draft")
         app.closePalette()
-        app.promptDrafts[PromptDraft.Key(host: owner.host, instance: try XCTUnwrap(owner.snapshot).serverInstance, target: second.target)] = PromptDraft(text: "second draft")
+        owner.connection.testPromptDrafts[PromptDraft.Key(instance: try XCTUnwrap(owner.snapshot).serverInstance, target: second.target)] = PromptDraft(text: "second draft")
         let agentPane = try XCTUnwrap(owner.testSession?.pane(second.target.pane))
         owner.window.makeFirstResponder(agentPane)
         try commandO()
@@ -1247,10 +1247,10 @@ import PaneGeometry
         XCTAssertNil(pane.copyMode)
         XCTAssertFalse(pane.hasSelection)
         XCTAssertTrue(owner.window.firstResponder === pane)
-        app.promptDrafts = [:]
+        owner.connection.testPromptDrafts = [:]
         probe.recorded = []
         let liveSnapshot = try XCTUnwrap(owner.snapshot)
-        owner.testReceive(sidebarFixture { $0.sessions = [] })
+        owner.testReceiveDirectoryAndWindow(sidebarFixture { $0.sessions = [] })
         owner.window.makeFirstResponder(pane)
         try commandO()
         XCTAssertNil(app.palettePanel)
@@ -1279,7 +1279,7 @@ import PaneGeometry
         XCTAssertEqual(noAgentPanel.palette.mode, .root)
         XCTAssertTrue(probe.recorded.isEmpty)
         app.closePalette()
-        owner.testReceive(liveSnapshot)
+        owner.testReceiveDirectoryAndWindow(liveSnapshot)
         pane.endCopy()
         owner.window.makeFirstResponder(pane)
         try commandO()
@@ -1304,43 +1304,45 @@ import PaneGeometry
         var prompt = try fixture.open()
         prompt.type("saved")
         app.palettePanel?.palette.mouseDown(with: try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)))
-        XCTAssertEqual(app.promptDrafts.count, 1, "click outside keeps the draft")
+        XCTAssertEqual(owner.connection.testPromptDrafts.count, 1, "click outside keeps the draft")
         prompt = try fixture.open()
         XCTAssertEqual(prompt.textView.string, "saved")
         prompt.textView.selectAll(nil)
         prompt.textView.insertText("", replacementRange: prompt.textView.selectedRange())
         app.closePalette()
-        XCTAssertTrue(app.promptDrafts.isEmpty, "deleting the text removes the draft")
+        XCTAssertTrue(owner.connection.testPromptDrafts.isEmpty, "deleting the text removes the draft")
         prompt = try fixture.open()
         prompt.type("server")
-        owner.testReceive(sidebarFixture { $0.serverInstance = ServerInstance("4243/1791000001") })
+        owner.testReceiveDirectoryAndWindow(sidebarFixture { $0.serverInstance = ServerInstance("4243/1791000001") })
         XCTAssertNil(app.palettePanel)
-        XCTAssertTrue(app.promptDrafts.isEmpty, "an instance change removes even the open draft")
-        owner.testReceive(snapshot)
+        XCTAssertTrue(owner.connection.testPromptDrafts.isEmpty, "an instance change removes even the open draft")
+        owner.testReceiveDirectoryAndWindow(snapshot)
         prompt = try fixture.open()
         prompt.type("agent")
         app.closePalette(.moved)
-        XCTAssertEqual(app.promptDrafts.count, 1)
+        XCTAssertEqual(owner.connection.testPromptDrafts.count, 1)
         let editor = sidebarFixture { snapshot in
             snapshot.sessions[0].nodes[0].group.children[0].fixtureLifecycle = snapshot.sessions[0].nodes[1].group.children[1].lifecycle
             snapshot.sessions[0].nodes[0].group.children[0].pane.mark = snapshot.sessions[0].nodes[1].group.children[1].pane.mark
         }
-        owner.testReceive(editor)
+        owner.testReceiveDirectoryAndWindow(editor)
         XCTAssertFalse(editor.promptPanes.first { $0.pane == candidate.target.pane }!.agent)
-        XCTAssertEqual(app.promptDrafts.count, 1, "an external editor keeps the draft while its pane exists")
-        owner.testReceive(snapshot)
+        XCTAssertEqual(owner.connection.testPromptDrafts.count, 1, "an external editor keeps the draft while its pane exists")
+        owner.testReceiveDirectoryAndWindow(snapshot)
         prompt = try fixture.open()
         XCTAssertEqual(prompt.textView.string, "agent", "the draft returns when the same pane reports an agent again")
         app.closePalette()
         var removed = snapshot
         removed.sessions[0].nodes[0].group.children.removeAll { $0.id == candidate.target.pane }
-        owner.testReceive(removed)
-        XCTAssertTrue(app.promptDrafts.isEmpty, "a killed agent pane drops its draft")
-        owner.testReceive(snapshot)
+        owner.testReceiveDirectoryAndWindow(removed)
+        XCTAssertTrue(owner.connection.testPromptDrafts.isEmpty, "a killed agent pane drops its draft")
+        owner.testReceiveDirectoryAndWindow(snapshot)
         prompt = try fixture.open()
         prompt.type("owner")
         owner.close()
-        XCTAssertTrue(app.promptDrafts.isEmpty, "owner close drops its host's drafts")
+        XCTAssertFalse(owner.connection.testPromptDrafts.isEmpty, "Local drafts remain without a window")
+        owner.connection.close()
+        XCTAssertTrue(owner.connection.testPromptDrafts.isEmpty, "connection end drops its drafts")
     }
 
     func testPromptMenuTitles() throws {
@@ -1371,7 +1373,7 @@ import PaneGeometry
         XCTAssertTrue(sidebarRows(snapshot).contains { $0.title == "main-watch" })
         XCTAssertNotNil(PaneProjection(snapshot).placements[PaneID(number: 936)])
         local.testReceive(snapshot)
-        remote.testReceive(sidebarFixture { snapshot in
+        remote.testReceiveDirectoryAndWindow(sidebarFixture { snapshot in
             snapshot.sessions[0].name = "remote-main"
             snapshot.sessions = [snapshot.sessions[0]]
         })
@@ -1394,7 +1396,7 @@ import PaneGeometry
         XCTAssertNil(pane.check())
         if case .run(let jump) = pane.operation { jump() }
         XCTAssertTrue(remote.notices.testTransients.entries.isEmpty)
-        remote.testReceive(sidebarFixture { $0.sessions = [] })
+        remote.testReceiveDirectoryAndWindow(sidebarFixture { $0.sessions = [] })
         XCTAssertEqual(pane.check(), "That pane is gone")
         XCTAssertEqual(panes(remote).map(\.title), [])
 
@@ -1476,15 +1478,15 @@ import PaneGeometry
         let app = AppDelegate(runtime: runtime)
         let owner = try XCTUnwrap(app.open(.local, start: false))
         defer { app.closePalette(); owner.close() }
-        owner.testReceive(sidebarFixture())
+        owner.testReceiveDirectoryAndWindow(sidebarFixture())
         app.togglePalette()
         let palette = try XCTUnwrap(app.palettePanel?.palette)
         let stale = try XCTUnwrap(palette.shown.first { $0.entry.title == "@kido-app" }?.entry)
-        owner.testReceive(sidebarFixture { $0.serverInstance = ServerInstance("4243/1791000001") })
+        owner.testReceiveDirectoryAndWindow(sidebarFixture { $0.serverInstance = ServerInstance("4243/1791000001") })
         XCTAssertEqual(stale.check(), "That pane is gone")
         let rebuilt = try XCTUnwrap(palette.shown.first { $0.entry.title == "@kido-app" }?.entry)
         XCTAssertNil(rebuilt.check())
-        owner.testReceive(sidebarFixture { $0.sessions = [] })
+        owner.testReceiveDirectoryAndWindow(sidebarFixture { $0.sessions = [] })
         XCTAssertFalse(palette.shown.contains { $0.entry.title == "@kido-app" })
         XCTAssertEqual(stale.check(), "That pane is gone")
         palette.chooseEntry(stale)
@@ -1615,10 +1617,10 @@ import PaneGeometry
         let originalSnapshot = try XCTUnwrap(owner.snapshot)
         app.renameSession()
         let stalePanel = try XCTUnwrap(app.palettePanel)
-        owner.testReceive(sidebarFixture { $0.serverInstance = ServerInstance("77777/1") })
+        owner.testReceiveDirectoryAndWindow(sidebarFixture { $0.serverInstance = ServerInstance("77777/1") })
         stalePanel.palette.sessionName("must-not-rename")
         XCTAssertEqual(stalePanel.palette.error, "That session is gone")
-        owner.testReceive(originalSnapshot)
+        owner.testReceiveDirectoryAndWindow(originalSnapshot)
         XCTAssertEqual(try XCTUnwrap(owner.testClient).model().layout.layout.sessions.first?.name, originalSnapshot.sessions.first { $0.id == first }?.name)
         app.closePalette()
         app.renameSession()
@@ -1665,7 +1667,7 @@ import PaneGeometry
                 $0.pane.mark = .none_
             }
         }
-        owner.testReceive(quietSnapshot)
+        owner.testReceiveDirectoryAndWindow(quietSnapshot)
         owner.confirmClose(.session(quiet), name: "quiet")
         XCTAssertNil(owner.preparedAlert)
         try await wait("quiet session closes without a sheet") { owner.snapshot?.sessions.contains { $0.id == quiet } == false }
