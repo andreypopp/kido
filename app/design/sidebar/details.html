@@ -1,0 +1,194 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Kido sidebar: nested rows, New Window, the active window</title>
+<style>
+:root{--paper:#FFF9EC;--side:#F3EEE1;--ink:0,0,0;--label:rgba(0,0,0,.85);--sec:rgba(0,0,0,.5);--ter:rgba(0,0,0,.28);
+  --sep:rgba(0,0,0,.1);--fill:rgba(0,0,0,.1);--fill2:rgba(0,0,0,.045);--box:rgba(255,255,255,.55);--boxline:rgba(0,0,0,.08);
+  --green:#34C759;--orange:#FF9500;--red:#FF3B30;--accent:#0A84FF}
+.dark{--paper:#171717;--side:#232323;--ink:255,255,255;--label:rgba(255,255,255,.85);--sec:rgba(255,255,255,.55);--ter:rgba(255,255,255,.3);
+  --sep:rgba(255,255,255,.1);--fill:rgba(255,255,255,.12);--fill2:rgba(255,255,255,.05);--box:rgba(255,255,255,.05);--boxline:rgba(255,255,255,.07);
+  --green:#30D158;--orange:#FF9F0A;--red:#FF453A}
+body{margin:0;font:13px -apple-system,system-ui,sans-serif;background:#8a8a8a;color:#111}
+.controls{padding:10px 16px;background:#eee;display:flex;gap:12px;align-items:center}
+.grid{display:flex;gap:18px;padding:18px;flex-wrap:wrap;align-items:flex-start}
+.col h2{font-size:13px;margin:0 0 2px;color:#fff}.col p{margin:0 0 8px;color:#eee;font-size:11px;width:292px;line-height:1.35;min-height:74px}
+.side{width:292px;height:640px;background:var(--side);color:var(--label);border-radius:10px;overflow:hidden;position:relative;font-size:14px;box-shadow:0 2px 12px rgba(0,0,0,.3)}
+.bar{height:44px;display:flex;align-items:center;padding:0 12px;gap:7px}
+.tl{width:12px;height:12px;border-radius:50%;background:var(--ter)}
+.list{padding:0 0 8px}
+.dot{width:6px;height:6px;border-radius:50%;flex:none;background:var(--ter)}
+.dot.run{background:var(--green)}.dot.wait{background:var(--orange)}.dot.err{background:var(--red)}
+.clock{font-size:11px;color:var(--sec);font-variant-numeric:tabular-nums;margin-right:4px}
+.t{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.quiet{color:var(--sec)}.sub{font-size:11px;color:var(--sec);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row{display:flex;align-items:center;gap:6px;min-height:28px;position:relative}
+.row.two{align-items:flex-start;padding-top:5px;padding-bottom:5px}.row.two .dot{margin-top:7px}.row.two .clock{margin-top:3px}
+.focus .t{font-weight:600}.focus .sub{font-weight:400}
+svg.i{width:15px;height:15px;flex:none;stroke:var(--sec);fill:none;stroke-width:1.3;stroke-linecap:round;stroke-linejoin:round}
+.chev{width:9px;height:9px;flex:none;stroke:var(--sec);fill:none;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.plus{color:var(--sec);font-size:15px;line-height:1;width:12px;text-align:center}
+/* A: source list */
+.A .sh{display:flex;align-items:center;padding:14px 17px 4px 18px;font-size:11px;font-weight:600;color:var(--sec)}
+.A .sh span:first-child{flex:1}
+.A .row{margin:0 10px;padding-left:8px;padding-right:7px;border-radius:6px}
+.A .row.pane{padding-left:31px}
+.A .row.sel{background:var(--fill)}
+.A .wname{font-weight:500}
+/* B: numbered windows */
+.B .sh{display:flex;align-items:center;padding:12px 17px 5px 14px;font-size:11px;font-weight:600;color:var(--sec)}.B .sh span:first-child{flex:1}
+.B .win{display:flex;margin:0 10px;border-top:1px solid var(--sep)}
+.B .sh+.win{border-top:0}
+.B .num{width:22px;flex:none;font-size:11px;color:var(--ter);font-variant-numeric:tabular-nums;padding:7px 0 0 6px;font-weight:600}
+.B .win.act .num{color:var(--label)}
+.B .panes{flex:1;min-width:0;padding:1px 0}
+.B .row{padding:0 7px 0 8px;border-radius:6px}
+.B .row.sel{background:var(--fill)}
+.B .win.act .panes{background:var(--fill2);border-radius:6px}
+/* C: session picker */
+.C .pick{margin:0 12px 6px;height:28px;border-radius:7px;background:var(--fill2);border:.5px solid var(--boxline);display:flex;align-items:center;padding:0 8px 0 10px;gap:6px;font-size:13px;font-weight:600}
+.C .pick span{flex:1}.C .badge{font-size:10px;font-weight:600;color:#fff;background:var(--orange);border-radius:8px;padding:0 5px;height:15px;line-height:15px}
+.C .wh{display:flex;align-items:center;gap:6px;padding:11px 17px 3px 18px;font-size:11px;font-weight:600;color:var(--sec)}
+.C .wh .n{color:var(--ter);font-variant-numeric:tabular-nums}.C .wh span.g{flex:1}
+.C .wh.act{color:var(--label)}
+.C .row{margin:0 10px;padding:0 7px 0 8px;border-radius:6px}
+.C .row.sel{background:var(--fill)}
+.C .others{position:absolute;left:0;right:0;bottom:0;border-top:1px solid var(--sep);padding:6px 0 8px}
+.C .others .row{min-height:24px;font-size:12px;color:var(--sec)}
+/* D: grouped boxes */
+.D .sh{display:flex;align-items:center;padding:14px 19px 6px 20px;font-size:11px;font-weight:600;color:var(--sec)}.D .sh span:first-child{flex:1}
+.D .box{margin:0 12px 6px;border-radius:8px;background:var(--box);border:.5px solid var(--boxline);overflow:hidden}
+.D .box.act{background:var(--fill);border-color:transparent}
+.D .row{padding:0 9px 0 10px;min-height:30px}
+.D .row+.row{box-shadow:inset 0 .5px 0 var(--sep)}
+.D .row.sel{background:rgba(var(--ink),.07)}
+
+.side{height:600px}
+.bar{gap:6px;padding:0 8px 0 12px}.bar .lights{display:flex;gap:8px;margin-right:6px}
+.tb{width:26px;height:26px;display:flex;align-items:center;justify-content:center;flex:none}
+.tb svg{width:16px;height:16px;stroke:var(--sec);fill:none;stroke-width:1.4;stroke-linecap:round;stroke-linejoin:round}
+.tb.off svg{stroke:var(--ter)}
+.sp{flex:1}
+.pk{display:flex;align-items:center;gap:5px;min-width:0;height:26px;padding:0 7px 0 9px;border-radius:7px;font-size:13px;font-weight:600}
+.pk .n{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pk.btn{background:var(--fill2);box-shadow:inset 0 0 0 .5px var(--boxline)}
+.pk.grow{flex:1}.pk.grow .n{flex:1}
+.pk .o{width:6px;height:6px;border-radius:50%;background:var(--orange);flex:none}
+.big{display:flex;align-items:center;gap:6px;padding:2px 17px 6px 18px;font-size:17px;font-weight:700}
+.big .n{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.big .g{flex:1}
+.wh{display:flex;align-items:center;gap:6px;padding:11px 17px 3px 18px;font-size:11px;font-weight:600;color:var(--sec)}
+.wh .n{color:var(--ter);font-variant-numeric:tabular-nums}.wh .g{flex:1}.wh.act{color:var(--label)}
+.list .row{margin:0 10px;padding:0 7px 0 8px;border-radius:6px}.list .row.sel{background:var(--fill)}
+.menu{position:absolute;left:74px;top:38px;width:206px;border-radius:10px;padding:5px;font-size:13px;z-index:3;
+ background:color-mix(in srgb,var(--side) 82%,white);box-shadow:0 0 0 .5px rgba(0,0,0,.18),0 10px 30px rgba(0,0,0,.28);backdrop-filter:blur(20px)}
+.dark .menu{background:#2e2e2e}
+.mi{display:flex;align-items:center;gap:6px;height:24px;padding:0 8px 0 6px;border-radius:5px}
+.mi .ck{width:12px;font-size:11px;text-align:center}.mi .g{flex:1}.mi .k{color:var(--sec);font-size:12px}
+.mi.hi{background:var(--accent);color:#fff}.mi.hi .k{color:#fff}
+.ms{height:1px;background:var(--sep);margin:5px 8px}
+.mi .w{font-size:11px;color:var(--sec)}
+
+.lights{display:flex;gap:8px;margin-right:6px}
+.title{display:flex;align-items:center;gap:5px;font-size:15px;font-weight:700;height:28px;padding:0 6px;margin-left:2px}
+.side{height:560px}.list{padding-top:4px}
+.num{font-size:11px;font-weight:600;color:var(--ter);font-variant-numeric:tabular-nums;flex:none;width:14px}
+/* L2 gutter */
+.L2 .w{display:flex;margin:0 10px;border-top:1px solid var(--sep);padding:2px 0}.L2 .w:first-child{border-top:0}
+.L2 .num{padding:8px 0 0 6px;width:20px}.L2 .w.act .num{color:var(--label)}
+.L2 .ps{flex:1;min-width:0;border-radius:6px}.L2 .w.act .ps{background:var(--fill2)}
+.L2 .row{margin:0;}
+/* L3 accordion */
+.L3 .row{margin:0 10px}.L3 .wrow .t{font-weight:500}.L3 .wrow.open .t{font-weight:600}
+.L3 .row.pane{padding-left:28px}
+.L3 .cl{display:flex;gap:4px}
+.L3 .grp{margin:2px 0}
+/* L4 boxes */
+.L4 .box{margin:0 12px 6px;border-radius:8px;background:var(--box);border:.5px solid var(--boxline);overflow:hidden}
+.L4 .box.act{background:var(--fill);border-color:transparent}
+.L4 .row{margin:0;padding:0 9px 0 10px;min-height:30px;border-radius:0}.L4 .row+.row{box-shadow:inset 0 .5px 0 var(--sep)}
+.L4 .row.sel{background:rgba(var(--ink),.07)}
+
+.side{height:520px}.row{cursor:default}
+.L3 .row.wait-only{padding-left:28px}
+.col p{min-height:62px}
+.hint{color:#eee;font-size:11px;margin:6px 0 0}
+
+svg.ic{width:14px;height:14px;flex:none;margin-right:6px;align-self:center;stroke:var(--sec);fill:none;stroke-width:1.25;stroke-linecap:round;stroke-linejoin:round}
+.L3 .r.focus svg.ic,.L3 .r.wname.on svg.ic{stroke:var(--label)}
+.L3 .l2{padding-left:42px !important}
+/* aligned grid: 20 pt margins both sides; number 20–36, icon 42–56, text from 62; the dot's right edge 20 from the right */
+.bar{padding:0 15px 0 20px}.bar .lights{margin-right:4px}
+.L3 .list{padding:6px 0 8px}
+.L3 .wb{margin-bottom:8px}.L3 .wb.on .num{color:var(--label)}
+.L3 .r{margin:0 10px;padding:4px 10px;border-radius:6px;cursor:default}
+.L3 .r.sel{background:var(--fill)}
+.L3 .l1{display:flex;align-items:baseline;height:20px;line-height:20px}
+.L3 .l1 .num{width:16px;margin-right:6px;padding:0;text-align:left}
+.L3 .l1 .t{flex:1}
+.L3 .l1 .clock{margin:0 0 0 8px}
+.L3 .l1 .dot{margin-left:4px;align-self:center;position:relative;top:1px}
+.L3 svg.ic{position:relative;top:1px}
+.L3 .l2{padding:0 10px 0 22px;font-size:11px;line-height:14px;color:var(--sec);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.L3 .r.focus .t{font-weight:600}
+.L3 .r.wname .t{font-weight:500}.L3 .r.wname.on .t{font-weight:600}
+.L3 .r.on .num,.L3 .r.focus .num{color:var(--label)}
+.grid.show .side{background-image:linear-gradient(90deg,transparent 19.5px,rgba(255,0,80,.5) 19.5px,rgba(255,0,80,.5) 20.5px,transparent 20.5px,transparent 41.5px,rgba(255,0,80,.5) 41.5px,rgba(255,0,80,.5) 42.5px,transparent 42.5px,transparent 61.5px,rgba(255,0,80,.5) 61.5px,rgba(255,0,80,.5) 62.5px,transparent 62.5px,transparent 271.5px,rgba(255,0,80,.5) 271.5px,rgba(255,0,80,.5) 272.5px,transparent 272.5px)}
+
+.sec{padding:14px 18px 0;color:#fff;font-size:15px;font-weight:700;width:100%}
+.sec small{display:block;font-weight:400;font-size:12px;color:#eee;margin-top:2px}
+.grid{padding-top:8px}.side{height:400px}.col p{min-height:74px}
+.L3 .wb.blk{background:var(--fill2);border-radius:6px;margin-left:10px;margin-right:10px}
+.L3 .wb.blk .r{margin:0}
+.L3 .wb.line{border-top:1px solid var(--sep);margin:0 20px 0;padding-top:4px;margin-top:-4px}
+.L3 .wb.line .r{margin:0 -10px}
+.L3 .wb.acc{position:relative}.L3 .wb.acc:before{content:"";position:absolute;left:10px;top:4px;bottom:4px;width:3px;border-radius:2px;background:var(--accent)}
+.cv{width:8px;height:8px;flex:none;margin-left:5px;align-self:center;position:relative;top:1px;stroke:var(--sec);fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.cl{display:flex;gap:4px;margin-left:6px;align-self:center;position:relative;top:1px}.cl b{font-size:10px;font-weight:400;color:var(--sec);line-height:6px}
+.L3 .l1 .t{flex:0 1 auto}.L3 .l1 .fx{flex:1}
+.L3 .r.d1{padding-left:32px}.L3 .r.d1 .l2{padding-left:20px !important}
+.L3 .r.d2{padding-left:54px}.L3 .r.d2 .l2{padding-left:20px !important}
+.L3 .r.d1 .num,.L3 .r.d2 .num{display:none}
+.nw{display:flex;align-items:center;margin:4px 10px 0;padding:0 10px;height:28px;color:var(--sec);font-size:13px}
+.nw .num{width:16px;margin-right:6px;font-size:14px;font-weight:400;color:var(--sec);text-align:center}
+</style>
+<div class="controls"><b>Sidebar: the three open parts</b> <label><input type="checkbox" id="dk"> Dark</label></div>
+<div class="grid" id="grid"></div>
+<script>
+const upd='<svg class="chev" viewBox="0 0 10 10"><path d="M2.5 4l2.5-2.5L7.5 4M2.5 6l2.5 2.5L7.5 6"/></svg>';
+const tbi=(d)=>`<span class="tb"><svg viewBox="0 0 16 16">${d}</svg></span>`;
+const side=tbi('<rect x="1.8" y="3" width="12.4" height="10" rx="2.4"/><path d="M6 3.2v9.6"/>'),plus=tbi('<path d="M8 3.5v9M3.5 8h9"/>');
+const bar=(p)=>`<div class="bar"><span class="lights"><i class="tl"></i><i class="tl"></i><i class="tl"></i></span><span class="title">kido ${upd}</span><span class="sp"></span>${p?plus:''}${side}</div>`;
+const IC={term:'<rect x="1.5" y="2.5" width="13" height="11" rx="2.5"/><path d="M4.5 6.2l2 1.8-2 1.8M8.5 10h3"/>',
+ agent:'<path d="M4 2.8h8a2.5 2.5 0 0 1 2.5 2.5v4A2.5 2.5 0 0 1 12 11.8H7.6L4.4 14v-2.2H4a2.5 2.5 0 0 1-2.5-2.5v-4A2.5 2.5 0 0 1 4 2.8z"/>'};
+const cv=o=>`<svg class="cv" viewBox="0 0 10 10"><path d="${o?'M2 3.5l3 3 3-3':'M3.5 2l3 3-3 3'}"/></svg>`;
+const rank={err:0,run:1};
+const cluster=ks=>{const s=[...ks].sort((a,b)=>(rank[a.st]??2)-(rank[b.st]??2));return `<span class="cl">${s.slice(0,6).map(k=>`<span class="dot ${k.st=='wait'?'':k.st||''}"></span>`).join('')}${s.length>6?`<b>+${s.length-6}</b>`:''}</span>`};
+// p: {t, agent, sub, st, clock, quiet, focus, kids:[], open}
+function R(p,n,d=0){
+ const kids=p.kids||[],forced=kids.filter(k=>k.st=='wait'),shown=p.open?kids:forced,hid=kids.filter(k=>!shown.includes(k));
+ return `<div class="r d${d} ${p.focus?'sel focus':''}"><div class="l1"><span class="num">${n}</span><svg class="ic" viewBox="0 0 16 16">${IC[p.agent?'agent':'term']}</svg><span class="t ${p.quiet?'quiet':''}">${p.t}</span>${kids.length?cv(p.open):''}${hid.length?cluster(hid):''}<span class="fx"></span>${p.clock?`<span class="clock">${p.clock}</span>`:''}<span class="dot ${p.st||''}"></span></div>${p.sub?`<div class="l2">${p.sub}</div>`:''}</div>`+shown.map(k=>R(k,'',d+1)).join('');}
+const win=(panes,i,on,cls='')=>`<div class="wb ${on?'on '+cls:''}">${panes.map((p,j)=>R(p,j?'':i+1)).join('')}</div>`;
+const kids=[{t:'@lint',agent:1,st:'run',sub:'checking Rows.swift'},{t:'make test',st:'run',clock:'2m10s'},{t:'@docs',agent:1},{t:'cargo build',st:'err',sub:'exit 101'}];
+const base=(o={})=>[
+ [{t:'@ko',agent:1,sub:'reviewing the sidebar unit',st:'run',...o.ko}],
+ [{t:'@review',agent:1,sub:'running the visual tests',st:'run',focus:1},{t:'make verify',st:'run',clock:'6m08s'},{t:'Terminal',quiet:1}],
+ [{t:'Terminal',quiet:1}]];
+const lst=(ws,act=1,cls='')=>ws.map((w,i)=>win(w,i,i==act,cls)).join('');
+const SECS=[
+ ['1 · Nested rows','A pane\'s children: subagents, jobs and Claude Code records. Same grid; a child steps in by one icon column (22 pt) and has no number.',[
+  {h:'Folded (the default)',d:'A pane with children gets a small chevron after its title, then one dot per hidden child (errors first, then running, then idle; six, then +N). No extra line.',r:()=>lst(base({ko:{kids}}))},
+  {h:'Open',d:'A click on the chevron or the dots opens the pane: the chevron points down, the dots go, each child is a row with its own icon, second line, clock and status.',r:()=>lst(base({ko:{kids,open:1}}))},
+  {h:'A child waits',d:'As today: a waiting child is shown as a row while the rest stay folded; it leaves the dots. The chevron keeps the fold state.',r:()=>lst(base({ko:{kids:[...kids.slice(0,3),{t:'@plan',agent:1,st:'wait',sub:'waiting for your answer'}]}}))},
+  {h:'Two levels',d:'A child with its own children folds the same way, one more step in. Claude Code records are rows like any child, display-only as today.',r:()=>lst(base({ko:{open:1,kids:[{t:'@lint',agent:1,st:'run',sub:'checking Rows.swift',open:1,kids:[{t:'explore',agent:1,st:'run',sub:'reading SidebarRow.swift'},{t:'rg metrics',st:'run',clock:'4s'}]},{t:'make test',st:'run',clock:'2m10s'}]}}))}]],
+ ['2 · New Window','Where a window is made from the sidebar.',[
+  {h:'A · None (recommended)',d:'The tab strip\'s + is beside the sidebar in both states, and ⌘T and the menu stay. The sidebar has no control of its own; nothing to align or explain.',r:()=>lst(base())},
+  {h:'B · + in the title bar',d:'A toolbar + left of the toggle. Standard, always visible; but it reads as "new session" beside the session title, and repeats the tab strip\'s +.',plus:1,r:()=>lst(base())},
+  {h:'C · A last row',d:'"New Window" as the list\'s last row, + in the number column (Reminders\' "Add List"). Sits where the new window appears; scrolls away in a long list.',r:()=>lst(base())+`<div class="nw"><span class="num">+</span>New Window</div>`}]],
+ ['3 · The active window','How the window you are in stands out, beyond its dark number.',[
+  {h:'A · Number only',d:'As handed over: the number turns dark, the focused pane has the fill. Quietest; with many windows the active block is hard to find when its first pane is not the focused one.',r:()=>lst(base())},
+  {h:'B · Light block (recommended)',d:'A split active window gets a faint block behind all its rows (the shipped design\'s quaternary fill); the focused pane keeps the stronger fill on top. A one-pane window needs nothing more than its selection.',r:()=>lst(base(),1,'blk')},
+  {h:'C · Hairlines between windows',d:'Every window is separated by a hairline, active or not. Shows all window borders, but adds lines to a list that no longer has any.',r:()=>base().map((w,i)=>win(w,i,i==1).replace('class="wb','class="wb '+(i?'line':''))).join('')},
+  {h:'D · Accent bar',d:'A 3 pt accent bar down the active window\'s left edge. Strong; competes with the selection fill and is not a stock list treatment.',r:()=>lst(base(),1,'acc')}]]];
+function draw(){const dk=document.getElementById('dk').checked;
+ document.getElementById('grid').innerHTML=SECS.map(([h,s,vs])=>`<div class="sec">${h}<small>${s}</small></div>`+vs.map(v=>`<div class="col"><h2>${v.h}</h2><p>${v.d}</p><div class="side L3 ${dk?'dark':''}">${bar(v.plus)}<div class="list">${v.r()}</div></div></div>`).join('')).join('');}
+document.getElementById('dk').onchange=draw;if(location.hash=='#dark')document.getElementById('dk').checked=true;draw();
+</script>

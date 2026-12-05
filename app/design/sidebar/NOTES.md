@@ -817,8 +817,37 @@ saw in the mockup and passed on without changing.
   text sizes" still names the two sizes, and its row-height rules
   need the one-line row added.
 
-**Not designed (ask before building):** nested rows (child panes,
-program records, job rows: the user set them aside for this
-round); a New Window control in the sidebar (today only the tab
-strip's plus and the menu); a stronger mark for the active window
-(a block or hairlines); the runtimes footer is untouched.
+**Nested rows, New Window, the active window** (the user approved
+the recommended option of each, 2026-12-05; `details.html`)
+
+- **Nested rows** (child panes, job rows, program records): a
+  child is a pane row on the same grid, one icon column (22 pt)
+  further in per level (icon at x=64–78, text from 84, and so on),
+  with no window number. Its second line, clock and status dot
+  are as on any row, and the dot stays in the one right column.
+  A parent's children belong to the parent's window block: no gap
+  before or between them.
+- **Folding** keeps the shipped rules (folded by default, fold
+  state per row or record ID, a waiting descendant forces its path
+  open and leaves the cluster, the chevron shows the explicit
+  state, program records display-only but for the chevron and the
+  cluster, the cluster reduces each hidden child's subtree to
+  error > running > idle, sorted by that, six then +N, never
+  clipped: +N alone, then nothing). What changes is the place: the
+  chevron (8 pt, secondary colour, right when folded, down when
+  open) stands 5 pt after the title, and the cluster follows it
+  6 pt on, on the title line: 6 pt dots 4 pt apart, centred as
+  the status dot. The title truncates before them; they keep 8 pt
+  before the clock. The cluster no longer has its own line, and a
+  lone hidden child is not named. A click on the chevron or the
+  cluster toggles the fold.
+- **New Window:** the sidebar has no control for it. The tab
+  strip's plus, the menu and the shortcut stay.
+- **The active window:** when the active window has more than one
+  displayed row (a split, or shown children), a block in
+  quaternarySystemFill behind all its rows, inset 10 pt from both
+  edges, radius 6: the selection fill's frame, so the focused
+  row's fill sits on it with the same edges. A one-row active
+  window has no block. The number stays in the label colour.
+
+The runtimes footer is untouched.
