@@ -2611,11 +2611,24 @@ order when a program writes two), that record row is the focused row
 and the pane row is not; with no selected record the pane row is, as
 for every pane, and the path to the marked record shows ([Folded
 children](#folded-children)). The pane stays the focused pane: the tab
-and the title do not change. While one of a pane's records is
+and the title do not change. The program's mark arrives only after its
+round trip, so an activation first records a pending pick in
+`SidebarView` (`PendingRecordPick` in `SidebarFeed/Rows.swift`), before
+the pane is selected: while the pane is the focused pane, the picked
+row is marked as if the program had selected it, so the window switch
+and the mark show in the same frame. The pick is only an overlay on the
+program's mark and never outlives the round trip: it ends when the
+program selects the picked record, when the program's selected record
+changes from its value at the click (the program decided otherwise, and
+its mark wins), when the pane, the record or the server instance goes,
+when the send fails, at the next activation, and 1 s after the click,
+after which the program's mark governs. A snapshot that still shows
+another focused pane does not end it, because it can arrive before the
+window switch. While one of a pane's records is
 `selected` and its `inbox` is open, focused or not, a click or Return on
 the pane row selects the pane and then sends the select of the root
 record (the empty id), so the program shows the pane's own view again;
-the mark moves only with the program's next status.
+its pending pick marks the pane row until the program's next status.
 
 A record with `closeable` on a pane whose `inbox` is open has the pane
 row's close button: hovering its status-indicator slot replaces the

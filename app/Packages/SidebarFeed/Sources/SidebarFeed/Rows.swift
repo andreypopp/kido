@@ -297,7 +297,47 @@ extension Item {
     }
 }
 
-public func sidebarRows(_ snapshot: Snapshot?, scope: SidebarScope?, expanded: Set<SidebarRow.ID>) -> [SidebarRow] {
+private func orderedRecords(_ records: [KoSchema.ProgramRecord]) -> [KoSchema.ProgramRecord] {
+    records.filter { !$0.id.isEmpty }.sorted { a, b in
+        let left = a.id.split(separator: "/", omittingEmptySubsequences: false)
+        let right = b.id.split(separator: "/", omittingEmptySubsequences: false)
+        for (a, b) in zip(left, right) {
+            if !a.utf8.elementsEqual(b.utf8) { return a.utf8.lexicographicallyPrecedes(b.utf8) }
+        }
+        return left.count < right.count
+    }
+}
+
+private func selectedRecord(_ records: [KoSchema.ProgramRecord]) -> String? {
+    orderedRecords(records).first { $0.selection == .selected }?.id
+}
+
+public struct PendingRecordPick: Equatable, Sendable {
+    public let pick: SidebarRow.Pick
+    private let before: String?
+    private let serverInstance: ServerInstance?
+
+    public init(pick: SidebarRow.Pick, snapshot: Snapshot?) {
+        self.pick = pick
+        serverInstance = snapshot?.serverInstance
+        before = selectedRecord(Self.item(for: pick, in: snapshot)?.pane.status?.programStatus.records ?? [])
+    }
+
+    private static func item(for pick: SidebarRow.Pick, in snapshot: Snapshot?) -> Item? {
+        snapshot?.sessions.first { $0.id == pick.pane.session }?.nodes.flatMap(\.items).first { $0.id == pick.pane.pane }
+    }
+
+    public func isLive(in snapshot: Snapshot?) -> Bool {
+        guard let snapshot, snapshot.serverInstance == serverInstance,
+              let item = Self.item(for: pick, in: snapshot) else { return false }
+        let records = item.pane.status?.programStatus.records ?? []
+        guard pick.record.isEmpty || records.contains(where: { $0.id == pick.record }) else { return false }
+        let selected = selectedRecord(records)
+        return selected != (pick.record.isEmpty ? nil : pick.record) && selected == before
+    }
+}
+
+public func sidebarRows(_ snapshot: Snapshot?, scope: SidebarScope?, expanded: Set<SidebarRow.ID>, pending: PendingRecordPick? = nil) -> [SidebarRow] {
     guard let snapshot, let scope, let session = snapshot.tiledSessions.first(where: { $0.id == scope.session }) else { return [] }
     typealias Branch = (row: SidebarRow, following: [SidebarRow], forced: Bool, summary: SidebarRow.Status)
     func finish(_ raw: SidebarRow, children: [Branch]) -> Branch {
@@ -318,15 +358,12 @@ public func sidebarRows(_ snapshot: Snapshot?, scope: SidebarScope?, expanded: S
             let (status, description) = item.indicator
             let target = Snapshot.Position(session: session, window: item.window, pane: item.id)
             let isClient = target == snapshot.client
-            let records = (item.pane.status?.programStatus.records ?? []).filter { !$0.id.isEmpty }.sorted { a, b in
-                let left = a.id.split(separator: "/", omittingEmptySubsequences: false)
-                let right = b.id.split(separator: "/", omittingEmptySubsequences: false)
-                for (a, b) in zip(left, right) {
-                    if !a.utf8.elementsEqual(b.utf8) { return a.utf8.lexicographicallyPrecedes(b.utf8) }
-                }
-                return left.count < right.count
+            let records = orderedRecords(item.pane.status?.programStatus.records ?? [])
+            let shownRecord: String? = if isClient, let pending, pending.pick.pane == target, pending.isLive(in: snapshot) {
+                pending.pick.record.isEmpty ? nil : pending.pick.record
+            } else {
+                selectedRecord(records)
             }
-            let shownRecord = records.first { $0.selection == .selected }?.id
             let markedRecord = isClient ? shownRecord : nil
             let row = SidebarRow(id: .pane(session, item.id), kind: .pane(target, shownRecord != nil && item.pane.inbox == true ? .record : .pane), indent: 0,
                                  title: item.rowTitle, second: item.second,

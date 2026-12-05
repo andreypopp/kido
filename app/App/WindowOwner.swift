@@ -1722,7 +1722,10 @@ private class AlertEscape: NSView {
     enum RecordAction { case select, close }
 
     func sendRecord(_ action: RecordAction, _ pane: PaneID, _ id: String) {
-        guard let client = attachment.client else { return }
+        guard let client = attachment.client else {
+            if action == .select { sidebar.list.recordSelectionFailed(pane, id) }
+            return
+        }
         let generation = generation
         recordSelections.async { [weak self] in
             do {
@@ -1733,6 +1736,7 @@ private class AlertEscape: NSView {
             } catch {
                 Task { @MainActor in
                     guard let self, self.accepts(generation) else { return }
+                    if action == .select { self.sidebar.list.recordSelectionFailed(pane, id) }
                     self.notice("Could not \(action == .select ? "select" : "close") \(id)", failureText(error))
                 }
             }

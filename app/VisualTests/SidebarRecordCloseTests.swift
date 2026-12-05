@@ -43,6 +43,39 @@ import XCTest
         list.visualTable.keyDown(with: event)
     }
 
+    func testRecordPickFocusBeforeSnapshot() throws {
+        let (_, list) = try shown(records: records)
+        let nodes: [SidebarFeed.Node] = [
+            .item(fixtureItem(1, "parent", piLifecycle(), records: records, serial: 1)),
+            fixtureNode(2, "other", shellLifecycle())
+        ]
+        let away = fixtureSnapshot(window: 2, pane: 2, [("main", nodes)])
+        list.showFixture(away, expanded: [.pane(.init(number: 0), .init(number: 1))])
+        let record = try XCTUnwrap(list.visualRows.first { $0.title == "reviewer" })
+        list.navigate = { [weak list] _, _ in
+            guard let list else { return }
+            var unrelated = away
+            unrelated.clock = .init(now: 1, local: 1)
+            list.showFixture(unrelated)
+            XCTAssertTrue(list.visualRows.contains { $0.id == .pane(.init(number: 0), .init(number: 2)) && $0.focused })
+            var focused = unrelated
+            focused.client = .init(session: .init(number: 0), window: .init(number: 1), pane: .init(number: 1))
+            list.showFixture(focused)
+            XCTAssertTrue(list.visualRows.contains { $0.id == record.id && $0.focused })
+            XCTAssertFalse(list.visualRows.contains { $0.id == .pane(.init(number: 0), .init(number: 1)) && $0.focused })
+        }
+        var selected: [String] = []
+        list.selectRecord = { selected.append($1) }
+        list.press(record.id)
+        XCTAssertEqual(selected, ["agents/reviewer"])
+        XCTAssertTrue(try XCTUnwrap(list.visualRows.first { $0.id == record.id }).focused)
+        XCTAssertFalse(try XCTUnwrap(list.visualRows.first { $0.id == .pane(.init(number: 0), .init(number: 1)) }).focused)
+        list.navigate = { _, _ in }
+        list.press(.pane(.init(number: 0), .init(number: 1)))
+        XCTAssertEqual(selected, ["agents/reviewer", ""])
+        XCTAssertTrue(try XCTUnwrap(list.visualRows.first { $0.id == .pane(.init(number: 0), .init(number: 1)) }).focused)
+    }
+
     func testCloseButtonPendingAndTimeout() throws {
         let (window, list) = try shown(records: records)
         var closed: [String] = []

@@ -65,6 +65,8 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
     var closeTimeout: TimeInterval = 5
     private var closing: [SidebarRow.ID: TimeInterval] = [:]
     private var closingTimer: Timer?
+    private var pendingPick: PendingRecordPick?
+    private var pendingPickTimer: Timer?
     var paneCommand: (PaneCommand, PaneID) -> Void = { _, _ in }
     var onIntent: () -> Void = {}
     var commandTarget: () -> PaneView? = { nil }
@@ -258,6 +260,11 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
             snapshot = next
             return
         }
+        if pendingPick?.isLive(in: next) == false {
+            pendingPick = nil
+            pendingPickTimer?.invalidate()
+            pendingPickTimer = nil
+        }
         renderedCollapsed = collapsed
         rendering = true
         defer { rendering = false }
@@ -275,7 +282,7 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         let previous = items
         if next == nil || next?.serverInstance != previousInstance { seededCaptions = nil }
         var renderedCaptions = seededCaptions ?? SidebarCaptions()
-        items = renderedCaptions.apply(sidebarRows(snapshot, scope: scope, expanded: folds?.expanded ?? []), now: ProcessInfo.processInfo.systemUptime, delay: captionDelay)
+        items = renderedCaptions.apply(sidebarRows(snapshot, scope: scope, expanded: folds?.expanded ?? [], pending: pendingPick), now: ProcessInfo.processInfo.systemUptime, delay: captionDelay)
         if next != nil { seededCaptions = renderedCaptions }
         captionTimer?.invalidate()
         captionTimer = nil
@@ -391,8 +398,31 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
 
     fileprivate func activate(_ index: Int, focus: SelectionFocus) {
         guard let row = entry(index), let target = row.clickTarget else { return }
+        let pick = row.rootPick ?? row.pick
+        if let pick {
+            pendingPick = PendingRecordPick(pick: pick, snapshot: snapshot)
+            pendingPickTimer?.invalidate()
+            let timer = Timer(timeInterval: 1, repeats: false) { [weak self] _ in
+                MainActor.assumeIsolated { self?.clearPendingPick() }
+            }
+            pendingPickTimer = timer
+            RunLoop.main.add(timer, forMode: .common)
+        }
         navigate(.jump(target), focus)
-        if let pick = row.rootPick ?? row.pick { selectRecord(pick.pane.pane, pick.record) }
+        show(snapshot, scope: scope, foldChanged: true)
+        if let pick { selectRecord(pick.pane.pane, pick.record) }
+    }
+
+    func recordSelectionFailed(_ pane: PaneID, _ record: String) {
+        guard let pendingPick, pendingPick.pick.pane.pane == pane, pendingPick.pick.record == record else { return }
+        clearPendingPick()
+    }
+
+    private func clearPendingPick() {
+        pendingPick = nil
+        pendingPickTimer?.invalidate()
+        pendingPickTimer = nil
+        show(snapshot, scope: scope, foldChanged: true)
     }
 
     func isClosing(_ id: SidebarRow.ID) -> Bool { closing[id] != nil }
