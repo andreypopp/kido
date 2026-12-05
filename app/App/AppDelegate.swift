@@ -216,9 +216,9 @@ import SidebarFeed
         return connection
     }
 
-    private func otherWindow(connection: Connection, instance: ServerInstance, session: SessionID, excluding owner: WindowOwner) -> WindowOwner? {
+    private func otherWindow(connection: Connection, target: WindowOwner.InitialTarget? = nil, excluding owner: WindowOwner? = nil) -> WindowOwner? {
         let candidates = owners.filter {
-            $0 !== owner && $0.alive && $0.connection === connection && $0.showsOrRequests(.init(instance: instance, session: session))
+            $0 !== owner && $0.alive && $0.connection === connection && (target.map($0.showsOrRequests) ?? true)
         }
         return keyOwners.lazy.compactMap { key in candidates.first { $0.ownerID == key } }.first ?? candidates.first
     }
@@ -266,13 +266,17 @@ import SidebarFeed
            model.instance != initialTarget.instance.description || !model.layout.layout.sessions.contains(where: { $0.id == initialTarget.session }) {
             return nil
         }
-        if let initialTarget,
-           let existing = owners.first(where: { $0.alive && $0.connection === connection && $0.showsOrRequests(initialTarget) }) {
-            existing.window.makeKeyAndOrderFront(nil)
+        if start, case .down(_, .stopped) = connection.state { connection.start() }
+        if let existing = otherWindow(connection: connection, target: initialTarget) {
+            existing.reveal()
+            dispatchConnectionSheet(connection, requester: existing)
             return existing
         }
         let owner = WindowOwner(connection: connection, runtime: runtime, cause: cause)
         if let initialTarget { owner.selectInitially(initialTarget) }
+        else if let model = connection.model, let first = model.layout.layout.sessions.first {
+            owner.selectInitially(.init(instance: ServerInstance(model.instance), session: first.id))
+        }
         owners.append(owner)
         owner.requestConnectionSheet = { [weak self, weak owner] connection in
             guard let self, let owner else { return false }
@@ -290,7 +294,11 @@ import SidebarFeed
         owner.paletteDestination = { [weak self, weak owner] position in
             guard let self, let owner else { return nil }
             guard let instance = owner.snapshot?.serverInstance else { return nil }
-            return otherWindow(connection: owner.connection, instance: instance, session: position.session, excluding: owner) ?? owner
+            return otherWindow(connection: owner.connection, target: .init(instance: instance, session: position.session), excluding: owner) ?? owner
+        }
+        owner.initialDestination = { [weak self, weak owner] target in
+            guard let self, let owner else { return nil }
+            return otherWindow(connection: owner.connection, target: target, excluding: owner)
         }
         if owner.isKeyHost { owner.becameKey() }
         owner.snapshotReceived = { [weak self, weak owner] in
@@ -443,7 +451,7 @@ import SidebarFeed
         let id = target.session
         let instance = target.instance
         if owner.connection === connection && owner.navigation.session == id { return }
-        if let other = otherWindow(connection: connection, instance: instance, session: id, excluding: owner) {
+        if let other = otherWindow(connection: connection, target: .init(instance: instance, session: id), excluding: owner) {
             presenter = other
             other.window.makeKeyAndOrderFront(nil)
             return

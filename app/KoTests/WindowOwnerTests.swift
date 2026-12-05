@@ -358,8 +358,12 @@ import KoModel
         let first = try XCTUnwrap(app.open(.local, start: false))
         first.connection.testServerDir = dir
         first.start()
-        let second = try XCTUnwrap(app.open(.local))
-        wait("both windows receive the first server") { self.names(first) == ["before"] && self.names(second) == ["before"] }
+        wait("first restart attachment") { first.testBanner.isHidden }
+        let client = try XCTUnwrap(first.testClient)
+        _ = try client.edit(try client.model().newSession("other"))
+        wait("second restart session") { first.connection.model?.layout.layout.sessions.count == 2 }
+        let second = try XCTUnwrap(app.open(.local, initialTarget: .init(instance: try XCTUnwrap(first.snapshot).serverInstance, session: SessionID(number: 2))))
+        wait("both windows receive the first server") { self.names(first) == ["before", "other"] && self.names(second) == ["before", "other"] }
         let clients = (try XCTUnwrap(first.testClient), try XCTUnwrap(second.testClient))
         let instance = first.snapshot?.serverInstance
         first.restartServer()
@@ -369,6 +373,7 @@ import KoModel
         }
         XCTAssertFalse(first.testClient === clients.0)
         XCTAssertFalse(second.testClient === clients.1)
+        XCTAssertTrue(first.alive && second.alive)
         XCTAssertTrue(first.connection === second.connection)
         XCTAssertEqual(self.names(first), self.names(second))
     }

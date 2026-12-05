@@ -162,6 +162,7 @@ private class AlertEscape: NSView {
     var menuChanged: () -> Void = {}
     var becameKey: () -> Void = {}
     var paletteDestination: (Snapshot.Position) -> WindowOwner? = { _ in nil }
+    var initialDestination: (InitialTarget) -> WindowOwner? = { _ in nil }
     var onClose: () -> Void = {}
     var snapshotReceived: () -> Void = {}
     private(set) var window: NSWindow!
@@ -263,6 +264,7 @@ private class AlertEscape: NSView {
         case create, creating
         case requested(InitialTarget)
         case awaiting(InitialTarget)
+        case restoring(InitialTarget), awaitingRestore(InitialTarget)
         case complete
     }
     private var initialSelection = InitialSelection.automatic
@@ -270,8 +272,8 @@ private class AlertEscape: NSView {
     func selectInitially(_ target: InitialTarget) { initialSelection = .requested(target) }
     func showsOrRequests(_ target: InitialTarget) -> Bool {
         switch initialSelection {
-        case .requested(let pending), .awaiting(let pending): return pending == target
-        default: return snapshot?.serverInstance == target.instance && navigation.session == target.session
+        case .requested(let pending), .awaiting(let pending), .restoring(let pending), .awaitingRestore(let pending): return pending == target
+        default: return snapshot?.serverInstance == target.instance && snapshot?.client.session == target.session
         }
     }
     enum SwitchIntent { case session(InitialTarget), create }
@@ -296,7 +298,7 @@ private class AlertEscape: NSView {
         initialSelection = .automatic
         switch intent {
         case .session(let target):
-            initialSelection = .requested(target)
+            initialSelection = .restoring(target)
             attachingTitle = next.model?.layout.layout.sessions.first { $0.id == target.session }?.name
         case .create:
             attachingTitle = nil
@@ -310,10 +312,14 @@ private class AlertEscape: NSView {
     }
     private func resetInitialSelection() {
         switch initialSelection {
-        case .automatic, .create, .requested: break
+        case .automatic, .create, .requested, .restoring: break
         case .creating: initialSelection = .create
         case .awaiting(let target): initialSelection = .requested(target)
-        case .complete: initialSelection = .automatic
+        case .awaitingRestore(let target): initialSelection = .restoring(target)
+        case .complete:
+            if let snapshot {
+                initialSelection = .restoring(.init(instance: snapshot.serverInstance, session: snapshot.client.session))
+            } else { initialSelection = .automatic }
         }
     }
     private var receiving = false
@@ -1372,8 +1378,22 @@ private class AlertEscape: NSView {
         switch initialSelection {
         case .requested(let target), .awaiting(let target):
             if ServerInstance(ko.instance) != target.instance || ko.layout.layout.session(target.session) == nil {
-                initialSelection = .automatic
+                if let first = ko.layout.layout.sessions.first {
+                    let fallback = InitialTarget(instance: ServerInstance(ko.instance), session: first.id)
+                    if let existing = initialDestination(fallback) {
+                        existing.reveal()
+                        existing.notice("The session is no longer available", "This window shows the first available session.")
+                        close()
+                        return
+                    }
+                    initialSelection = .requested(fallback)
+                } else { initialSelection = .automatic }
                 notice("The session is no longer available", "This window will use the first available session.")
+            }
+        case .restoring(let target), .awaitingRestore(let target):
+            if ServerInstance(ko.instance) != target.instance || ko.layout.layout.session(target.session) == nil {
+                guard let first = ko.layout.layout.sessions.first else { break }
+                initialSelection = .restoring(.init(instance: ServerInstance(ko.instance), session: first.id))
             }
         case .automatic, .create, .creating, .complete: break
         }
@@ -1399,13 +1419,26 @@ private class AlertEscape: NSView {
             catch { return failed("Could not select the requested session: \(error)") }
             initialSelection = .awaiting(target)
             return
-        case .awaiting(let target):
+        case .restoring(let target):
+            if ko.layout.layout.sessions.isEmpty { break }
+            do { try client.select(KO_SELECT_SESSION, target.session) }
+            catch { return failed("Could not restore the session: \(error)") }
+            initialSelection = .awaitingRestore(target)
+            return
+        case .awaiting(let target), .awaitingRestore(let target):
             guard ko.selection.session == target.session else { return }
             initialSelection = .complete
         case .automatic:
             if ko.selection.session == nil, let first = ko.layout.layout.sessions.first {
-                initialSelection = .complete
-                try? client.select(KO_SELECT_SESSION, first.id)
+                if let existing = initialDestination(.init(instance: ServerInstance(ko.instance), session: first.id)) {
+                    existing.reveal()
+                    close()
+                    return
+                }
+                do { try client.select(KO_SELECT_SESSION, first.id) }
+                catch { return failed("Could not select the first session: \(error)") }
+                initialSelection = .awaiting(.init(instance: ServerInstance(ko.instance), session: first.id))
+                return
             }
         case .complete: break
         }

@@ -22,12 +22,16 @@ import XCTest
         let anchor = try XCTUnwrap(app.open(.local, start: false))
         anchor.connection.testEndpoint = .unix(dir + "/socket")
         anchor.begin(.launch)
-        let other = try XCTUnwrap(app.open(.local))
+        wait("anchor attaches") { anchor.testClient != nil && anchor.snapshot != nil }
+        let client = try XCTUnwrap(anchor.testClient)
+        _ = try client.edit(try client.model().newSession("other"))
+        wait("second palette session") { anchor.connection.model?.layout.layout.sessions.count == 2 }
+        let other = try XCTUnwrap(app.open(.local, initialTarget: .init(instance: try XCTUnwrap(anchor.snapshot).serverInstance, session: SessionID(number: 2))))
         defer { app.owners.forEach { $0.close() } }
         wait("both palette windows") { anchor.testBanner.isHidden && other.testBanner.isHidden }
         let snapshot = try XCTUnwrap(anchor.snapshot)
         let original = snapshot.client.pane
-        let pane = try XCTUnwrap(anchor.projection.placements.keys.first { $0 != original })
+        let pane = try XCTUnwrap(anchor.projection.placements.values.first { $0.session == SessionID(number: 2) }?.pane)
         let position = try XCTUnwrap(anchor.projection.placements[pane])
         other.perform(.jump(position))
         wait("other window shows the palette target") { other.testNavigationIdle && other.snapshot?.client.pane == pane }
@@ -157,7 +161,10 @@ import XCTest
         first.connection.testEndpoint = .unix(local + "/socket")
         first.begin(.launch)
         wait("first owns its float") { first.testBanner.isHidden && first.testSession?.hostWindows.count == 1 }
-        let second = try XCTUnwrap(app.open(.local))
+        let client = try XCTUnwrap(first.testClient)
+        _ = try client.edit(try client.model().newSession("other"))
+        wait("second float session") { first.connection.model?.layout.layout.sessions.count == 2 }
+        let second = try XCTUnwrap(app.open(.local, initialTarget: .init(instance: try XCTUnwrap(first.snapshot).serverInstance, session: SessionID(number: 2))))
         defer { app.owners.forEach { $0.close() } }
         wait("second follows first float owner") { second.testBanner.isHidden && second.floatOwner === first }
         let floating = try XCTUnwrap(first.testSession?.hostWindows.first)

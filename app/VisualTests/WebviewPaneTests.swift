@@ -1096,7 +1096,11 @@ import SidebarFeed
         app.closePalette()
         window.makeFirstResponder(pane.inputResponder)
         let sidebarItem = try XCTUnwrap(entry(realMenu, action: #selector(Sidebar.toggleSidebar(_:))))
-        let sidebar = try XCTUnwrap(sidebarItem.target as? Sidebar)
+        let sidebarOwner = privateOwner(host: .local, runtime: runtime, start: false)
+        let sidebarTarget = sidebarItem.target
+        defer { sidebarItem.target = sidebarTarget; sidebarOwner.close() }
+        let sidebar = sidebarOwner.sidebar
+        sidebarItem.target = sidebar
         let collapsed = sidebar.isCollapsed
         XCTAssertTrue(window.performKeyEquivalent(with: try command("S", 1, mods: [.command, .shift])))
         XCTAssertNotEqual(sidebar.isCollapsed, collapsed)

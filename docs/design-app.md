@@ -591,7 +591,22 @@ until the new one is committed. Forget (the recent row's context menu)
 deletes the server's directory off main and removes the row; it does not
 revoke the device on the server (`ko-revoke` does).
 
-The entry points below route every remote request to a remote owner.
+The entry points below follow one rule (`AppDelegate.open`): an outside
+request never changes what an open window shows. It connects the host;
+if a window shows a session of the host, the most recently key one
+comes to the front; else a new window opens on the first session. A
+repeated request while that window still attaches reuses it, and a
+request for a host whose connection stopped after a failure connects it
+again. A new window reserves its session from the start (the
+directory's first session, or the session it was opened for), so no
+other route opens a second window on it; when that session is gone, it
+takes the first session, or, if a window shows that one, the new window
+closes and the other comes to the front with a notice. An existing
+window is never closed by this rule: after a reconnect it asks for its
+own session again, and when a fresh server no longer has it, it shows
+the first session.
+`WindowRoutes` (`app/App/RemoteIntent.swift`) keeps the launch gate and
+the recent list and hands each request to that rule.
 
 The Shortcuts action **Connect to Remote Host in Kido**
 (`app/App/RemoteIntent.swift`) has a required Host string in its parameter
@@ -606,8 +621,7 @@ authority is the SSH destination: `kido-app://localhost` or
 session. A non-empty path is refused. Ports, passwords, queries, fragments,
 empty hosts, whitespace, controls, SSH options and shell syntax are refused
 with one stderr line (`app/App/Host.swift`).
-URL delivery and the App Intent share Host validation and window routing. Each request
-creates a new native window, including repeated requests for one alias.
+URL delivery and the App Intent share Host validation and window routing.
 Host is trimmed and accepts an SSH alias or user@hostname, not options,
 whitespace, controls or shell syntax. Ports and jump hosts belong in SSH
 config. File → **Connect to Remote Host…** (Shift-Command-K) opens the
@@ -615,9 +629,9 @@ config. File → **Connect to Remote Host…** (Shift-Command-K) opens the
 Server…**, below it with no key equivalent and not in the Dock menu, opens
 its Pair mode. The Connect mode uses the same
 remote routing as URLs and the App Intent. File → **Connect to Local Host**,
-directly above it and with no key equivalent, opens a new Local window on each
-request, also when other windows are open. Use it to open Local again after
-you close the Local window while a remote window stays open. The Dock menu has
+directly above it and with no key equivalent, follows the same rule for
+Local: it brings the most recently key Local window to the front, or
+opens one when no window shows Local. The Dock menu has
 the same two items, with the same actions, and the root palette has the same
 two rows. A Dock menu item does not activate the app, so Connect to Remote
 Host… activates it before it opens the palette. The cold remote-launch gate

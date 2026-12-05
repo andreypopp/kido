@@ -110,7 +110,7 @@ import XCTest
         let target = try JSONDecoder().decode(NoticeTarget.self, from: data)
         first.perform(.jump(try XCTUnwrap(PaneProjection(first.snapshot).placements.values.first { $0.session == SessionID(number: 1) })))
         try await wait("first stays in original session") { first.snapshot?.client.session == SessionID(number: 1) }
-        let second = try XCTUnwrap(app.open(.local, start: false))
+        let second = try XCTUnwrap(app.open(.local, start: false, initialTarget: .init(instance: instance, session: target.position.session)))
         XCTAssertTrue(second.connection === first.connection)
         second.start()
         try await wait("second snapshot") { second.snapshot != nil }
@@ -155,6 +155,8 @@ import XCTest
                 owner.start()
             }
             let owner = try XCTUnwrap(cold.owners.first)
+            cold.route(pending, now: mode == "expired" ? Date().addingTimeInterval(-31) : Date())
+            XCTAssertEqual(cold.owners.count, 1)
             try await wait("pending baseline \(mode)") { owner.snapshot != nil && !owner.feedFresh }
             let landed = try XCTUnwrap(owner.snapshot?.client)
             if mode == "matching" {

@@ -1400,9 +1400,11 @@ import PaneGeometry
         XCTAssertEqual(pane.check(), "That pane is gone")
         XCTAssertEqual(panes(remote).map(\.title), [])
 
-        let second = try XCTUnwrap(app.open(.local, start: false))
+        let second = try XCTUnwrap(app.open(.local, start: false, initialTarget: .init(instance: snapshot.serverInstance, session: try XCTUnwrap(snapshot.sessions.last).id)))
         defer { second.close() }
-        second.testReceive(snapshot)
+        var secondSnapshot = snapshot
+        secondSnapshot.client = try XCTUnwrap(PaneProjection(snapshot).placements.values.first { $0.session == snapshot.sessions.last?.id })
+        second.testReceive(secondSnapshot)
         let secondPane = try XCTUnwrap(panes(second).first)
         if case .run(let jump) = secondPane.operation { jump() }
         XCTAssertTrue(local.notices.testTransients.entries.isEmpty)

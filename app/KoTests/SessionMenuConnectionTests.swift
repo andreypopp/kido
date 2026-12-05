@@ -66,7 +66,11 @@ import XCTest
         XCTAssertEqual(headers, [anchor.connection.id, existingConnection.id, connection.id])
         XCTAssertFalse(panel.visualRows.contains { if case .host("ssh:build-vm", _, _) = $0 { true } else { false } })
         let first = try XCTUnwrap(app.open(connection.host))
-        let second = try XCTUnwrap(app.open(connection.host))
+        wait("first disconnect attachment") { first.testBanner.isHidden }
+        let client = try XCTUnwrap(first.testClient)
+        _ = try client.edit(try client.model().newSession("other"))
+        wait("second disconnect session") { connection.model?.layout.layout.sessions.count == 2 }
+        let second = try XCTUnwrap(app.open(connection.host, initialTarget: .init(instance: try XCTUnwrap(first.snapshot).serverInstance, session: SessionID(number: 2))))
         wait("both host attachments") { first.testBanner.isHidden && second.testBanner.isHidden }
         panel.activate(.disconnect(connection.id))
         XCTAssertFalse(first.alive)
@@ -144,7 +148,12 @@ import XCTest
         let app = AppDelegate(runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)))
         app.testConfigureConnection = { $0.testEndpoint = .unix(dir + "/socket") }
         let host = Host.tls(try ServerName("example.com"))
-        let first = try XCTUnwrap(app.open(host)), second = try XCTUnwrap(app.open(host))
+        let first = try XCTUnwrap(app.open(host))
+        wait("first identity attachment") { first.testBanner.isHidden }
+        let client = try XCTUnwrap(first.testClient)
+        _ = try client.edit(try client.model().newSession("other"))
+        wait("second identity session") { first.connection.model?.layout.layout.sessions.count == 2 }
+        let second = try XCTUnwrap(app.open(host, initialTarget: .init(instance: try XCTUnwrap(first.snapshot).serverInstance, session: SessionID(number: 2))))
         defer { app.owners.forEach { $0.close() }; app.connections.forEach { $0.close() } }
         wait("both TLS test attachments") { first.testBanner.isHidden && second.testBanner.isHidden }
         first.connection.testDirectoryEvent(.failed(code: KO_ERR_IDENTITY, message: "Revoked"), generation: first.connection.generation)
@@ -168,7 +177,11 @@ import XCTest
         app.testConfigureConnection = { $0.testEndpoint = .unix(($0.host == .local ? local : remote) + "/socket") }
         let anchor = try XCTUnwrap(app.open(.local))
         let first = try XCTUnwrap(app.open(.remote("devbox")))
-        let second = try XCTUnwrap(app.open(.remote("devbox")))
+        wait("first mismatch attachment") { first.testBanner.isHidden }
+        let client = try XCTUnwrap(first.testClient)
+        _ = try client.edit(try client.model().newSession("other"))
+        wait("second mismatch session") { first.connection.model?.layout.layout.sessions.count == 2 }
+        let second = try XCTUnwrap(app.open(.remote("devbox"), initialTarget: .init(instance: try XCTUnwrap(first.snapshot).serverInstance, session: SessionID(number: 2))))
         defer { app.closeSessionMenu(.moved); app.owners.forEach { $0.close() }; app.connections.forEach { $0.close() } }
         wait("three attachments") { anchor.testBanner.isHidden && first.testBanner.isHidden && second.testBanner.isHidden && first.connection.model != nil }
         let connection = first.connection
@@ -179,6 +192,7 @@ import XCTest
         presenting.respondToAlert(.alertFirstButtonReturn)
         wait("Reconnect attaches both clients") {
             first.testBanner.isHidden && second.testBanner.isHidden && first.testClient !== before.0 && second.testClient !== before.1
+                && first.snapshot?.client.session == SessionID(number: 1) && second.snapshot?.client.session == SessionID(number: 2)
         }
         XCTAssertNotNil(connection.model)
         first.close(); second.close()

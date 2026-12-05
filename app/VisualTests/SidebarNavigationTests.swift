@@ -629,14 +629,18 @@ import XCTest
         let app = AppDelegate(runtime: runtime)
         let owner = try XCTUnwrap(app.open(.local, start: false))
         let previous = NSApp.mainMenu
-        let other = try XCTUnwrap(app.open(.local, start: false))
-        defer { app.closePalette(); owner.close(); other.close(); NSApp.mainMenu = previous }
         owner.connection.testServerDir = directory.path
-        other.connection.testServerDir = directory.path
-        owner.start(); other.start()
+        owner.start()
+        try await wait("anchor attaches") { owner.snapshot != nil && owner.testClient != nil }
+        let client = try XCTUnwrap(owner.testClient)
+        let edit = try client.model().newSession("other")
+        _ = try await Task.detached { try client.edit(edit) }.value
+        try await wait("second named session") { owner.connection.model?.layout.layout.sessions.count == 2 }
+        let other = try XCTUnwrap(app.open(.local, initialTarget: .init(instance: try XCTUnwrap(owner.snapshot).serverInstance, session: SessionID(number: 2))))
+        defer { app.closePalette(); owner.close(); other.close(); NSApp.mainMenu = previous }
         try await wait("both owners ready") {
             owner.currentSession?.name == "original" && owner.testClient != nil
-                && other.currentSession?.name == "original" && other.testClient != nil
+                && other.currentSession?.name == "other" && other.testClient != nil
         }
         NSApp.mainMenu = app.mainMenu()
         XCTAssertEqual(NSApp.mainMenu?.items.first { $0.title == "File" }?.submenu?.items.first?.title, "New Session")
@@ -673,7 +677,7 @@ import XCTest
         let window = try XCTUnwrap(owner.testModel?.layout.layout.session(created.id)?.windows.first)
         try await wait("the new pane's directory") { owner.testModel?.panes.first { $0.id == window.focus }?.cwd == cwd }
         XCTAssertEqual(owner.navigation.session, created.id)
-        XCTAssertEqual(other.currentSession?.name, "original")
+        XCTAssertEqual(other.currentSession?.name, "other")
     }
 
     func testPaletteJumpToAPaneHiddenByZoomShowsAndFocusesIt() async throws {

@@ -4,6 +4,7 @@ import GhosttyKit
 import KoClient
 import KoClientKit
 import KoModel
+import SidebarFeed
 import XCTest
 @testable import Kido
 
@@ -502,8 +503,11 @@ import XCTest
             host.sessions.append(ssh)
         }
         first.start()
-        let second = try XCTUnwrap(app.open(.remote("h")))
         connected(first)
+        let firstClient = try XCTUnwrap(first.testClient)
+        _ = try firstClient.edit(try firstClient.model().newSession("other"))
+        wait("second shared-host session") { first.connection.model?.layout.layout.sessions.count == 2 }
+        let second = try XCTUnwrap(app.open(.remote("h"), initialTarget: .init(instance: try XCTUnwrap(first.snapshot).serverInstance, session: SessionID(number: 2))))
         connected(second)
         let ssh = try XCTUnwrap(first.connection.ssh)
         let master = try XCTUnwrap(ssh.master)

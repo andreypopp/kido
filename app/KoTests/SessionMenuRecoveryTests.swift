@@ -1,6 +1,8 @@
 import AppKit
 import KoClient
 import KoClientKit
+import KoModel
+import SidebarFeed
 import XCTest
 @testable import Kido
 
@@ -34,7 +36,12 @@ import XCTest
         defer { board.releaseGlobally() }
         let app = AppDelegate(runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)))
         app.testConfigureConnection = { $0.testEndpoint = .unix(dir + "/socket") }
-        let local = try XCTUnwrap(app.open(.local)), otherLocal = try XCTUnwrap(app.open(.local))
+        let local = try XCTUnwrap(app.open(.local))
+        wait("first Local attachment") { local.testBanner.isHidden }
+        let client = try XCTUnwrap(local.testClient)
+        _ = try client.edit(try client.model().newSession("other"))
+        wait("second Local session") { local.connection.model?.layout.layout.sessions.count == 2 }
+        let otherLocal = try XCTUnwrap(app.open(.local, initialTarget: .init(instance: try XCTUnwrap(local.snapshot).serverInstance, session: SessionID(number: 2))))
         let remote = try XCTUnwrap(app.open(.remote("devbox")))
         defer { app.closeSessionMenu(.moved); app.owners.forEach { $0.close() }; app.connections.forEach { $0.close() } }
         wait("all three attachments") { local.testBanner.isHidden && otherLocal.testBanner.isHidden && remote.testBanner.isHidden && remote.connection.model != nil }
