@@ -1083,6 +1083,19 @@ the designer's, and the items under **Open** are undecided.
     9 pt semibold, as built.
   - A click on this window's own session closes the panel and does
     nothing more, also when another window shows it.
+  - Alignment (measured on the installed app's panel at 2×, the
+    user's screenshot of 2026-12-05). One rule: a row's centre
+    line is the middle of its text's capital height, and every
+    glyph of the row is centred on it; a second text of the row
+    shares the first text's baseline. Faults against it:
+    the header's + is 1.25 pt under the label's centre line; the
+    ⇧⌘K shortcut's baseline is 1.5 pt over the row text's
+    baseline; the new-window symbol is 0.75 pt over its row's
+    centre line. The ✓ and the cloud are right. Horizontal: the
+    header label starts 2 pt right of the session names (a text
+    field's inset), and must start at their x; the shortcut ends
+    13.5 pt left of the button column's right edge, and must end
+    at it (the right edge of the new-window symbol).
   - A group whose place is still connecting (no model yet, such as
     Local at a cold launch) shows its header with the 12 pt spinner
     in place of the +, and no rows: the look of the outage's first
