@@ -23,7 +23,7 @@ svg{fill:none;stroke-linecap:round;stroke-linejoin:round;flex:none}
 .ck{width:14px;margin-right:4px;font-size:11px;font-weight:600;text-align:center;flex:none}
 .g{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .k{color:var(--sec);font-size:12px;margin-right:6px}.w{font-size:11px;color:var(--sec);margin-right:6px}
-.err{color:var(--red);font-size:11px;padding:0 8px 4px 26px;line-height:14px}
+.err{color:var(--red);font-size:11px;padding:0 30px 4px 26px;line-height:14px}
 .bt{width:22px;height:20px;border-radius:5px;display:flex;align-items:center;justify-content:center}
 .bt svg{width:14px;height:14px;stroke:var(--ter);stroke-width:1.25}
 .mi.hi .bt svg,.gh .bt svg{stroke:var(--sec)}.bt.hot{background:var(--hi)}.bt.hot svg{stroke:var(--label)}
@@ -50,14 +50,15 @@ let cur='cloud';
 const NET=()=>`<svg class="ic" viewBox="0 0 16 16">${ICN[cur]}</svg>`;
 const NETS=()=>`<svg class="ic sm" viewBox="0 0 16 16">${ICN[cur]}</svg>`;
 const bt=(i,hot)=>`<span class="bt ${hot?'hot':''}">${i}</span>`;
-const gh=(n,hot,remote)=>`<div class="gh">${remote?NETS():'<span class="ck"></span>'}<span class="gn">${n}</span>${bt(PL,hot)}</div>`;
+const RT='<svg viewBox="0 0 16 16"><path d="M12.5 8a4.5 4.5 0 1 1-1.4-3.2M12.7 2.8v2.6h-2.6"/></svg>';
+const gh=(n,hot,remote,tail)=>`<div class="gh">${remote?NETS():'<span class="ck"></span>'}<span class="gn">${n}</span>${tail=='busy'?'<span class="bt"><span class="spin" style="margin:0"></span></span>':tail=='retry'?bt(RT,hot):bt(PL,hot)}</div>`;
 // s: name, ck (this window), win (shown in another window), hi, hot
-const mi=s=>`<div class="mi ${s.hi?'hi':''}"><span class="ck">${s.ck?'✓':''}</span><span class="g">${s.n}</span>${s.win?WIN:''}${bt(NW,s.hot)}</div>`;
+const mi=s=>`<div class="mi ${s.hi?'hi':''} ${s.dim?'off':''}"><span class="ck">${s.ck?'✓':''}</span><span class="g">${s.n}</span>${s.win?WIN:''}${bt(NW,s.hot)}</div>`;
 const host=(n,st)=>`<div class="mi off ${st=='hi'?'hi':''}">${NET()}<span class="g">${n}</span>${st=='busy'?'<span class="spin"></span>':st=='hi'?'<span class="w">Connect</span>':''}</div>`;
 const CON='<div class="mi"><span class="ck"></span><span class="g">Connect to Remote Host…</span><span class="k">⇧⌘K</span></div>';
 const cmds=(remote)=>CON+`<div class="ms"></div><div class="mi"><span class="ck"></span><span class="g">Rename Session…</span></div><div class="mi"><span class="ck"></span><span class="g">Close Session</span></div>`;
 const local=(o={})=>gh('Local',o.plus)+mi({n:'kido',ck:!o.remote,hi:o.hi==0,hot:o.hot==0})+mi({n:'website',win:1,hi:o.hi==1,hot:o.hot==1})+mi({n:'notes',hi:o.hi==2,hot:o.hot==2});
-const dev=(o={})=>gh('andrey@devbox',0,1)+mi({n:'api',ck:o.remote})+mi({n:'deploy'});
+const dev=(o={})=>gh('andrey@devbox',o.hot,1,o.out)+(o.err?`<div class="err">${o.err}</div>`:'')+mi({n:'api',ck:o.remote,dim:o.out})+mi({n:'deploy',dim:o.out,win:o.out?1:0});
 const title=(h,n)=>h?`<span class="title2"><span class="n"><span>${n}</span>${upd}</span><span class="h">${h}</span></span>`:`<span class="title"><span>${n}</span>${upd}</span>`;
 const bar=(h,n)=>`<div class="bar"><span class="lights"><i class="tl"></i><i class="tl"></i><i class="tl"></i></span>${title(h,n)}</div>`;
 const V=[
@@ -77,6 +78,10 @@ const V=[
   r:()=>bar('','kido')+`<div class="menu">${local({plus:1})}<span class="tip" style="top:30px">New Session</span>${dev()}<div class="ms"></div>${host('build-vm')}${host('root@staging')}${cmds()}</div>`},
  {h:'8 · The title of a remote session',d:'Two lines: the session (13 pt bold, the chevron after it), under it the place (10 pt, secondary). A local session keeps the one-line 15 pt title. This replaces the user@host label before the tabs.',
   r:()=>bar('andrey@devbox','api')+`<div class="menu">${local({remote:1})}${dev({remote:1})}<div class="ms"></div>${host('build-vm')}${host('root@staging')}${cmds()}</div>`},
+ {h:'10 · A connected host loses its link',d:'The group stays with the sessions it had, in the secondary colour. A spinner takes the place of its +. A click on a session still switches or focuses; that window shows the Reconnecting banner.',
+  r:()=>bar('','kido')+`<div class="menu">${local()}${dev({out:'busy'})}<div class="ms"></div>${host('build-vm')}${host('root@staging')}${cmds()}</div>`},
+ {h:'11 · A connected host that cannot come back',d:'The reason is under the header in red, as on a host row. Reconnect takes the place of the + and acts for every window of the host. Disconnect stays in the header\'s context menu.',
+  r:()=>bar('','kido')+`<div class="menu">${local()}${dev({out:'retry',err:'andrey@devbox refused this Mac\'s identity'})}<div class="ms"></div>${host('build-vm')}${host('root@staging')}${cmds()}</div>`},
  {h:'9 · Remote title, menu closed; a long host',d:'The two lines are centred in the 44 pt bar and start at the title\'s fixed x. Each line truncates at its end at 170 pt.',
   r:()=>bar('deploy@build-runner-eu-west-1.internal.example.com','nightly-integration-tests')}];
 const sel=document.getElementById('ic');sel.innerHTML=Object.keys(ICN).map(k=>`<option value="${k}">${NAMES[k]}</option>`).join('');sel.value=cur;

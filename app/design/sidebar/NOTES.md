@@ -999,6 +999,23 @@ the designer's, and the items under **Open** are undecided.
   (⇧⌘K, the palette's Connect mode) is the last row of this group
   (the user, 2026-12-05), with no icon; with no recent host it is
   the group's only row.
+- **A connected host in an outage** (plans/session-menu.md, D1;
+  the designer's, mockup states 10 and 11; the user approved it on
+  2026-12-05). The group keeps its place, its header and the sessions it
+  had at the loss. The session names take the secondary colour;
+  the ✓, the window mark and the new-window button stay, and a
+  click still switches or focuses, where the window shows the
+  banner. While the link recovers by itself, a spinner (12 pt)
+  takes the place of the header's +; there is no New Session
+  there. When it needs the user (a refusal, a mismatch, a failed
+  start), the reason is under the header in red, as under a host
+  row (11 pt, two lines at most, from the session names' x), and
+  Reconnect (the stock `arrow.clockwise`, "Reconnect") takes the
+  place of the +; it acts as the banner's Reconnect, for every
+  window of the host, and keeps the menu open. When the link is
+  back, the names take the label colour and the + returns, with no
+  animation. Disconnect stays in the header's context menu in
+  every state.
 - **Commands** after a separator: Rename Session…, Close Session
   (both for this window's session).
 - **The title:** a local session keeps the one-line 15 pt bold
