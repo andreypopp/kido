@@ -775,8 +775,18 @@ saw in the mockup and passed on without changing.
 - Replaced on 2026-12-05 by the app's own session menu panel
   ("The session menu with remote hosts"); New Session is the +
   on the group's header.
-- The title is as wide as the name, up to 170 pt, then truncates
-  at its end. The sidebar toggle is at the sidebar's right edge
+- **A long name** (the user, 2026-12-05: today the title is
+  hidden when it does not fit; it must end in an ellipsis). The
+  title item is never hidden and never goes to the toolbar's
+  overflow. It is as wide as the name. With the sidebar open, its
+  limit is the room that is there: it ends 8 pt before the sidebar
+  toggle, so it grows and shrinks with the sidebar's width. With
+  the sidebar closed, its limit is 200 pt (the designer's value),
+  text and chevron together. Past the limit the name ends in an
+  ellipsis; the chevron stays, after the ellipsis. A remote
+  title's two lines have the same limit, and each ends in its own
+  ellipsis. The tooltip has the full name, as built. The title's
+  x does not change. The sidebar toggle is at the sidebar's right edge
   when the sidebar is open and directly after the title when it is
   closed; the tabs follow.
 
@@ -1090,7 +1100,8 @@ the designer's, and the items under **Open** are undecided.
   title (the user). A remote session has two lines, centred in the 44 pt
   bar at the same x: the session, 13 pt bold, 16 pt line, the
   chevron after it; under it the resolved user@host, 10 pt,
-  secondary, 12 pt line. Each line truncates at its end at 170 pt.
+  secondary, 12 pt line. Each line truncates at its end, at the
+  limit of "A long name" under the title bar's notes.
   The user@host label before the tabs goes away.
 - **Open:** when a host disconnects (proposed: it stays connected
   while the app runs; Disconnect in the host header's context
