@@ -904,16 +904,19 @@ stays, and the mockup's extra point is the bottom padding)
   the capitals and stretched to a square, the number 1 pt under
   the icon; checked in a 4× AppKit render of the old and the new
   rule). The title is drawn from the top of its box, so its
-  baseline is at box top + ascender. The centre line is the
-  middle of the title's capitals, on a half point:
-  c = round((top padding + ascender − capHeight / 2) × 2) / 2,
-  with the regular title font's metrics: 13.5 at 14 pt (compact
-  10.5), 0.5 pt above the middle of a one-line row. Everything
+  baseline is at box top + ascender. The user (2026-12-05):
+  centred visually. So the centre line is the middle of the
+  one-line row, c = (top padding + titleLine + bottom padding) / 2
+  from the row's top: 14 (compact 11), also in a two-line row.
+  With 5 pt above the title, the title's optical middle (between
+  the middle of its capitals and of its lowercase:
+  (capHeight + xHeight) / 4 above the baseline) is within 0.25 pt
+  of c at 14. Everything
   that is not the title or inline with it is centred on c: the
   status dot, the chevron, the cluster and its +N, the close
   control; the icon; the window number and the clock, by the
   middle of their digits (their baseline at c + their
-  capHeight / 2, so 1 pt above the title's baseline at 14/11).
+  capHeight / 2, so 0.6 pt above the title's baseline at 14/11).
   The runtime suffix is inline with the title and keeps the
   title's baseline.
 - The icon is never stretched: the symbol at point size
