@@ -895,8 +895,9 @@ stays, and the mockup's extra point is the bottom padding)
   6 pt gaps.
 - Number column (the user, 2026-12-05: "more compact and
   consistent with the right side", replacing detail + 5 = 16):
-  one digit wide, ceil of the width of "0" in the number's font
-  (7 at 11), from x=20. The number is in the detail size,
+  one digit wide, the width of "0" in the number's font rounded
+  to the nearest point (7.28 → 7 at 11; not ceil, which gives 8),
+  from x=20. The number is in the detail size,
   semibold, tabular, right-aligned to the column's right edge
   (x=27), so a one-digit number starts on the 20 pt margin as the
   dot ends on it, and a number of two digits grows left into the
