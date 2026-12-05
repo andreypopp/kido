@@ -128,7 +128,7 @@ import XCTest
                     }
                     records.append(.working(.init(id: "\(path)/selected", selection: .selected, title: "Selected record")))
                     path += "/folded"
-                    records.append(.working(.init(id: "\(path)", started: sidebarChildrenNow - (scenario == .countOnly ? 3_600_000_000_000 : 445_500_000_000_000), title: "A long nested record title that truncates before its hidden children")))
+                    records.append(.working(.init(id: "\(path)", started: sidebarChildrenNow - (scenario == .countOnly ? 360_000_000_000_000 : 445_500_000_000_000), title: "A long nested record title that truncates before its hidden children")))
                     records += (1...9).map { .working(.init(id: "\(path)/child-\($0)", title: "Hidden child \($0)")) }
                     snapshot = fixtureSnapshot(window: 0, pane: 0, [("main", [.item(fixtureItem(0, "Parent", piLifecycle(), records: records))])])
                 case .directories:

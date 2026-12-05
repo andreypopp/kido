@@ -31,7 +31,7 @@ struct SidebarMetrics: Equatable {
     var bottom: CGFloat { density == .compact ? 1 : 4 }
     var paneHeight: CGFloat { top + titleLine + bottom }
     var indent: CGFloat { title + 8 }
-    var numberWidth: CGFloat { detail + 5 }
+    var numberWidth: CGFloat { ("0" as NSString).size(withAttributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: detail, weight: .semibold)]).width.rounded() }
     var indicatorTrailing: CGFloat { 13 }
     var detailBaseline: CGFloat { regular.ascender - clock.ascender }
     var detailLine: CGFloat { detail + 3 }

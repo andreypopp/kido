@@ -164,6 +164,7 @@ final class SidebarCell: NSTableCellView {
     private var geometry = Geometry()
     #if KIDO_VISUAL
     var visualTitleRect: NSRect { geometry.title }
+    var visualNumberRect: NSRect { geometry.number }
     var visualTitle: String { geometry.titleText }
     var visualChevronRect: NSRect { geometry.chevron }
     #endif
@@ -204,7 +205,10 @@ final class SidebarCell: NSTableCellView {
         g.disclosureHit = NSRect(x: g.chevron.minX, y: center - metrics.titleLine / 2,
                                  width: chevronWidth + (clusterWidth > 0 ? 6 + clusterWidth : 0), height: metrics.titleLine)
         let numberFont = NSFont.monospacedDigitSystemFont(ofSize: metrics.detail, weight: .semibold)
-        g.number = NSRect(x: 10, y: center + numberFont.capHeight / 2 - numberFont.ascender, width: metrics.numberWidth, height: metrics.titleLine)
+        if case .first(let number) = row.placement {
+            let width = ("\(number)" as NSString).size(withAttributes: [.font: numberFont]).width
+            g.number = NSRect(x: 10 + metrics.numberWidth - width, y: center + numberFont.capHeight / 2 - numberFont.ascender, width: width, height: metrics.titleLine)
+        }
         g.icon = NSRect(x: leading - 6 - metrics.title, y: center - metrics.title / 2, width: metrics.title, height: metrics.title)
         g.second = NSRect(x: leading, y: y + metrics.titleLine, width: max(0, bounds.width - 10 - leading), height: metrics.detailLine)
         return g
@@ -327,7 +331,7 @@ final class SidebarCell: NSTableCellView {
             }
             if dirtyRect.intersects(g.number), case .first(let number) = row.placement {
                 let numberParagraph = NSMutableParagraphStyle()
-                numberParagraph.alignment = .center
+                numberParagraph.alignment = .right
                 ("\(number)" as NSString).draw(in: g.number, withAttributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: metrics.detail, weight: .semibold), .foregroundColor: row.block != nil ? Chrome.ink : Chrome.inkTertiary, .paragraphStyle: numberParagraph])
             }
             if dirtyRect.intersects(g.suffix), let mark = row.runtime, let text = runtimeText, g.suffix.width > 6 {

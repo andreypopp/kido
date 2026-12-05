@@ -266,6 +266,21 @@ import XCTest
         scroll.contentInsets.top = 12
         scroll.contentInsets.bottom = 7
         let cell = try XCTUnwrap(table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? SidebarCell)
+        var numbered = snapshot
+        numbered.sessions[0].nodes = (1...10).map { number in
+            var numberedPane = pane
+            numberedPane.id = PaneID(number: UInt32(number))
+            return .item(Item(pane: numberedPane, window: WindowID(number: UInt32(number))))
+        }
+        let numberedRows = sidebarRows(numbered)
+        XCTAssertEqual(list.metrics.numberWidth, 7)
+        cell.configure(numberedRows[0], now: 0)
+        cell.layoutSubtreeIfNeeded()
+        XCTAssertEqual(cell.visualNumberRect.minX, 10, accuracy: 0.5)
+        cell.configure(numberedRows[9], now: 0)
+        cell.layoutSubtreeIfNeeded()
+        XCTAssertLessThan(cell.visualNumberRect.minX, 10)
+        XCTAssertEqual(cell.visualNumberRect.maxX, 17)
         var clockRow = sidebarRows(snapshot)[0]
         clockRow.started = 0
         cell.configure(clockRow, now: 65_000_000_000)
@@ -293,7 +308,7 @@ import XCTest
         XCTAssertEqual(scroll.contentInsets.top, 12)
         XCTAssertEqual(scroll.contentInsets.bottom, 7)
         XCTAssertGreaterThan(cell.clockRect.width, oldWidth)
-        XCTAssertEqual(cell.clockRect.minY + NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular).ascender, 4 + NSFont.systemFont(ofSize: 18).ascender)
+        XCTAssertEqual(cell.clockRect.minY + NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular).ascender - NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular).capHeight / 2, 16.5)
         XCTAssertEqual(list.runtimeSection.rowRect(0).height, 33)
         XCTAssertEqual(list.runtimeSection.frame.height, 66 + 1 / owner.window.backingScaleFactor)
         XCTAssertEqual((cell.runtimeText?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.pointSize, 13)
