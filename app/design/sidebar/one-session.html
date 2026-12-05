@@ -150,6 +150,9 @@ svg.ic{width:14px;height:14px;flex:none;margin-right:6px;align-self:center;strok
 .tg{display:flex;align-items:center;align-self:center;position:relative;top:1px;cursor:pointer;height:20px;padding-right:4px}
 .L3 .l2{display:flex;align-items:center}.L3 .l2 .tx{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.L3 .l2 .cl{margin:0 -10px 0 8px;cursor:pointer}
 .cnt{font-size:11px;font-weight:400;color:var(--sec);margin-left:4px;font-variant-numeric:tabular-nums}.cnt.err{color:var(--red)}.col p{min-height:60px}.side{height:520px}
+.grid.tight .L3 .l1 .num{width:7px;display:flex;justify-content:flex-end;white-space:nowrap}
+.grid.tight .L3 .l2{padding-left:33px !important}
+.grid.tight.show .side{background-image:linear-gradient(90deg,transparent 19.5px,rgba(255,0,80,.5) 19.5px,rgba(255,0,80,.5) 20.5px,transparent 20.5px,transparent 32.5px,rgba(255,0,80,.5) 32.5px,rgba(255,0,80,.5) 33.5px,transparent 33.5px,transparent 52.5px,rgba(255,0,80,.5) 52.5px,rgba(255,0,80,.5) 53.5px,transparent 53.5px,transparent 271.5px,rgba(255,0,80,.5) 271.5px,rgba(255,0,80,.5) 272.5px,transparent 272.5px)}
 </style>
 <div class="controls"><b>Sidebar: one session, the pane list</b> <label><input type="checkbox" id="dk"> Dark</label> <label><input type="checkbox" id="gd"> Alignment guides</label> <span>The title bar, open and closed, and its menu: <a href="titlebar.html">titlebar.html</a>. The options this came from: <a href="details.html">details.html</a>.</span></div>
 <div class="grid" id="grid"></div>
@@ -187,7 +190,7 @@ const V=[
  {h:'Two levels',d:'A child with children folds the same way, one more step in.',ws:base({open:1,kids:[{t:'@lint',agent:1,st:'run',sub:'checking Rows.swift',open:1,kids:[{t:'explore',agent:1,st:'run',sub:'reading SidebarRow.swift'},{t:'rg metrics',st:'run',clock:'4s'}]},{t:'make test',st:'run',clock:'2m10s'}]},[2,0])},
  {h:'One-pane active window',d:'No block: the selection is enough.',ws:base({},[2,0])},
  {h:'Twelve windows',d:'Numbers past 9 have no shortcut. Nine hidden children: six dots, then +3, errors first.',ws:many()}];
-function draw(){const dk=document.getElementById('dk').checked;document.getElementById('grid').classList.toggle('show',document.getElementById('gd').checked);
+function draw(){const dk=document.getElementById('dk').checked;document.getElementById('grid').classList.toggle('show',document.getElementById('gd').checked);document.getElementById('grid').classList.add('tight');
  document.getElementById('grid').innerHTML=V.map((v,k)=>`<div class="col"><h2>${v.h}</h2><p>${v.d}</p><div class="side L3 ${dk?'dark':''}" data-k="${k}">${bar()}<div class="list">${lst(v.ws)}</div></div></div>`).join('');}
 document.getElementById('grid').onclick=e=>{const o=e.target.closest('[data-o]'),f=e.target.closest('[data-f]');
  if(o){const p=reg[o.dataset.o];p.open=!p.open}else if(f){const k=f.closest('.side').dataset.k;const clr=p=>{p.focus=0;(p.kids||[]).forEach(clr)};V[k].ws.forEach(w=>w.forEach(clr));reg[f.dataset.f].focus=1}else return;draw()};

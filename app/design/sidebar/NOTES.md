@@ -804,9 +804,9 @@ saw in the mockup and passed on without changing.
   This replaces "every row reserves two lines".
 - **The grid** (checked at 3×): one 20 pt margin on both sides and
   6 pt between columns. The window number (the detail size,
-  semibold, tabular) at x=20–36, under the first traffic light's
-  left edge; the icon, 14 pt, at x=42–56; every text (the title,
-  the second line) from x=62; the status dot's right edge 20 pt
+  semibold, tabular) at x=20–27, under the first traffic light's
+  left edge; the icon, 14 pt, at x=33–47; every text (the title,
+  the second line) from x=53; the status dot's right edge 20 pt
   from the right edge, under the right edge of the sidebar
   toggle's glyph. The number, the icon, the clock and the dot
   are centred on one line, the middle of the title's capitals
@@ -827,7 +827,7 @@ the recommended option of each, 2026-12-05; `details.html`)
   jobs, Claude Code records), as shipped. A pane's `parent` is a
   lifetime edge: a child pane is a row of its own window, like
   any pane. A record is a row on the same grid, one icon column
-  (22 pt) further in per level (icon at x=64–78, text from 84,
+  (22 pt) further in per level (icon at x=55–69, text from 75,
   and so on), with no window number. Its second line, clock and
   status dot are as on any row, and the dot stays in the one
   right column. A pane's records belong to the pane's window
@@ -893,10 +893,16 @@ stays, and the mockup's extra point is the bottom padding)
   the 8 pt between windows, the 6 pt above the list, the 6 pt
   dots and their 4 pt gaps, the 8 pt chevron and its 5 pt and
   6 pt gaps.
-- Number column: detail + 5 wide (16), the number in the detail
-  size, semibold, tabular, centred in the column. Icon: a column
-  of title (14) wide. Text starts at
-  20 + (detail + 5) + 6 + title + 6 = 62.
+- Number column (the user, 2026-12-05: "more compact and
+  consistent with the right side", replacing detail + 5 = 16):
+  one digit wide, ceil of the width of "0" in the number's font
+  (7 at 11), from x=20. The number is in the detail size,
+  semibold, tabular, right-aligned to the column's right edge
+  (x=27), so a one-digit number starts on the 20 pt margin as the
+  dot ends on it, and a number of two digits grows left into the
+  margin (to about x=14, inside the selection fill). Icon: a
+  column of title (14) wide. Text starts at
+  20 + 7 + 6 + title + 6 = 53.
 - Nesting step: title + 8 (22): the icon and its gap, plus 2 pt,
   so a child's icon starts 2 pt right of its parent's text.
 - **The row's centre line** (corrected 2026-12-05, after the user
