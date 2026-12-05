@@ -750,10 +750,13 @@ become title and detail.
 
 ## One session at a time: the session title and the pane list (2026-12-04, handed to implementation)
 
-Mockups: `titlebar.html` (the title bar, sidebar open and closed,
-the menu) and `windows.html` (the list; tick "Alignment guides").
-`structure.html`, `picker.html` and `list.html` are the options the
-user chose from, kept for the record. "The user" marks a decision
+Mockups: `one-session.html` is the reference for the list (every
+decision below, interactive; tick "Alignment guides") and
+`titlebar.html` for the title bar (sidebar open and closed, the
+menu). `structure.html`, `picker.html`, `list.html`, `windows.html`
+and `details.html` are the options the user chose from, kept for
+the record; `mockup.html` is still the design that ships until
+this one lands. "The user" marks a decision
 the user made; the rest are the designer's values, which the user
 saw in the mockup and passed on without changing.
 
@@ -820,27 +823,51 @@ saw in the mockup and passed on without changing.
 **Nested rows, New Window, the active window** (the user approved
 the recommended option of each, 2026-12-05; `details.html`)
 
-- **Nested rows** (child panes, job rows, program records): a
-  child is a pane row on the same grid, one icon column (22 pt)
-  further in per level (icon at x=64–78, text from 84, and so on),
-  with no window number. Its second line, clock and status dot
-  are as on any row, and the dot stays in the one right column.
-  A parent's children belong to the parent's window block: no gap
-  before or between them.
-- **Folding** keeps the shipped rules (folded by default, fold
-  state per row or record ID, a waiting descendant forces its path
-  open and leaves the cluster, the chevron shows the explicit
-  state, program records display-only but for the chevron and the
-  cluster, the cluster reduces each hidden child's subtree to
-  error > running > idle, sorted by that, six then +N, never
-  clipped: +N alone, then nothing). What changes is the place: the
-  chevron (8 pt, secondary colour, right when folded, down when
-  open) stands 5 pt after the title, and the cluster follows it
-  6 pt on, on the title line: 6 pt dots 4 pt apart, centred as
-  the status dot. The title truncates before them; they keep 8 pt
-  before the clock. The cluster no longer has its own line, and a
-  lone hidden child is not named. A click on the chevron or the
-  cluster toggles the fold.
+- **Nested rows are program records only** (koa's subagents and
+  jobs, Claude Code records), as shipped. A pane's `parent` is a
+  lifetime edge: a child pane is a row of its own window, like
+  any pane. A record is a row on the same grid, one icon column
+  (22 pt) further in per level (icon at x=64–78, text from 84,
+  and so on), with no window number. Its second line, clock and
+  status dot are as on any row, and the dot stays in the one
+  right column. A pane's records belong to the pane's window
+  block: no gap before or between them. A record is clickable as
+  shipped (docs/design-app.md, the record with a `selection` on a
+  pane whose inbox is open: koa's subagents and jobs): a click or
+  Return selects its pane and shows the record in it, and the
+  record's row then has the focus fill and the semibold title
+  in place of the pane row's. Every other record (Claude Code's)
+  is display-only: no click, no selection, skipped by the arrows.
+  A record without a `msg` keeps its state word on the second
+  line, as shipped. Floating panes have no rows, as shipped:
+  "every pane" means every tiled pane.
+- **Folding: a click-to-open chevron** (the user, 2026-12-05,
+  knowing that main ships the focus rule of 2026-11-11; this
+  replaces it: focus no longer opens or folds anything). A pane
+  or a record with child records has an 8 pt chevron 5 pt after
+  its title, in the secondary colour, pointing right when folded
+  and down when open, with no hover or selection styling and a
+  pointing-hand cursor. Each has its own explicit fold state,
+  keyed by pane or record ID, folded by default, kept by the
+  window while the app runs. A click on the chevron or on the
+  cluster toggles it; on a keyboard-selected pane row, Right
+  opens and Left folds. A waiting record forces its path open and
+  leaves the cluster without changing the fold state, so the
+  chevron still shows the explicit state.
+  The marked record (the one whose view the focused pane shows)
+  forces its path open in the same way, so the focus mark is
+  never hidden. Left and Right work on every keyboard-selected
+  row that has a chevron, a record row included.
+- **The cluster** stands for the hidden children: each hidden
+  child's subtree reduced to error > running > idle, sorted by
+  that, six then +N, never clipped (+N alone, then nothing). It
+  is on the title line, 6 pt after the chevron: 6 pt dots 4 pt
+  apart, centred as the status dot. The title truncates before
+  the chevron; the cluster keeps 8 pt before the clock. No
+  cluster line, and a lone hidden child is not named.
+  The user kept this place (2026-12-05) over the right of line two
+  and a count, after first disliking a misaligned drawing: the
+  chevron, the cluster's dots and the status dot share one centre.
 - **New Window:** the sidebar has no control for it. The tab
   strip's plus, the menu and the shortcut stay.
 - **The active window:** when the active window has more than one
@@ -849,5 +876,36 @@ the recommended option of each, 2026-12-05; `details.html`)
   edges, radius 6: the selection fill's frame, so the focused
   row's fill sits on it with the same edges. A one-row active
   window has no block. The number stays in the label colour.
+
+**The grid in the two text sizes** (the designer's rules,
+2026-12-05; they give the numbers above at 14/11, but for the
+mockup's 20 pt title line: `titleLine` = round(title × 1.36) = 19
+stays, and the mockup's extra point is the bottom padding)
+
+- Row: 4 + titleLine + 5 = 28. With a second line: 4 + titleLine
+  + (detail + 3) + 5 = 42; the second line's box is directly under
+  the title line. Compact takes 3 pt from the top and 3 pt from
+  the bottom: 1 + titleLine + 2 = 22, and 36.
+- Fixed at every size and density: the 20 pt side margins, the
+  6 pt column gaps, the selection fill's 10 pt inset and radius 6,
+  the 8 pt between windows, the 6 pt above the list, the 6 pt
+  dots and their 4 pt gaps, the 8 pt chevron and its 5 pt and
+  6 pt gaps.
+- Number column: detail + 5 wide (16), the number in the detail
+  size, semibold, tabular, centred in the column, on the title's
+  baseline. Icon: a box of title × title (14). Text starts at
+  20 + (detail + 5) + 6 + title + 6 = 62.
+- Nesting step: title + 8 (22): the icon and its gap, plus 2 pt,
+  so a child's icon starts 2 pt right of its parent's text.
+- The icon, the status dot, the chevron and the cluster are
+  centred at y = top padding + titleLine / 2 + 1 (14.5; compact
+  11.5), the shipped status mark's centre.
+- The clock, the minimum width and the footer keep their rules
+  from "Two text sizes".
+- The toggle: AppKit ends a toolbar item's glyph 13 pt from the
+  docked sidebar's edge. The item's own view gets a 7 pt trailing
+  inset, so the glyph ends at the 20 pt margin, over the dots. If
+  that needs more than a constant inside the app's own item view,
+  the 7 pt offset is accepted instead; the dots do not move.
 
 The runtimes footer is untouched.
