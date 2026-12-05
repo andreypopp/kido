@@ -1096,6 +1096,11 @@ the designer's, and the items under **Open** are undecided.
     field's inset), and must start at their x; the shortcut ends
     13.5 pt left of the button column's right edge, and must end
     at it (the right edge of the new-window symbol).
+    "The right edge" is the ink: the symbol's image has about 2 pt
+    of empty margin at each side (its `alignmentRect` does not
+    report it), so the shortcut ends 2 pt left of the image box,
+    by one constant for that symbol at 12 pt regular. No
+    render-and-scan at run time.
   - A group whose place is still connecting (no model yet, such as
     Local at a cold launch) shows its header with the 12 pt spinner
     in place of the +, and no rows: the look of the outage's first
