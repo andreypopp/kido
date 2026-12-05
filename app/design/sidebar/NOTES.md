@@ -971,10 +971,8 @@ The runtimes footer is untouched.
 
 ## The session menu with remote hosts (2026-12-05)
 
-Mockup: `sessions-menu.html` (nine states). Built so far: the panel
-for the window's own place (one group) and the two-line remote title
-(states 2, 3, 7, 8, 9 and state 1 without its other groups); the
-other places, the host rows and the outage look are not built.
+Mockup: `sessions-menu.html`. Shipped on 2026-12-05 in six units; docs/design-app.md ("One ko client", "Remote hosts",
+"Sidebar", "Notifications") holds the built design.
 The user approved the menu for planning on 2026-12-05. "The user"
 marks what the user asked for or confirmed; the other details are
 the designer's, and the items under **Open** are undecided.
@@ -1096,7 +1094,7 @@ the designer's, and the items under **Open** are undecided.
     the sidebar and the tabs are empty meanwhile. If the connect
     fails, the title stays on the target and the banner has
     Reconnect (plan D3); the menu still works.
-- **A connected host in an outage** (plans/session-menu.md, D1;
+- **A connected host in an outage** (decision D1 of the session-menu plan;
   the designer's, mockup states 10 and 11; the user approved it on
   2026-12-05). The group keeps its place, its header and the sessions it
   had at the loss. The session names take the secondary colour;

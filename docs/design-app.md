@@ -90,6 +90,18 @@ shows that window's banner, so one window cannot cut a master that the
 others use. The prompt drafts belong to the connection and end with
 it.
 
+The split of connection and window has two reasons. A client is one
+selection: the server keeps the session, window, focus and sizes of each
+`/client` connection, so two windows on one host need two clients and
+cannot share one; the transport, the server's state and the session list,
+however, belong to the host, so one SSH master serves every window and
+one directory client answers the transport's events, and a host can stay
+connected with no window. A window therefore shows one session of one
+connection at a time and can move between places, and the app keeps the
+user's rule that a session has at most one window: every route that
+would open a second window on a session brings the window that shows it
+to the front instead ("Sidebar", "Remote hosts").
+
 Each `WindowOwner` has one `KoClient`, its attachment, because the
 server keeps one selection for each client (docs/protocol.md, section
 3). A window shows one session of one connection, and can show any
@@ -3184,10 +3196,11 @@ open palette draws a hollow cursor ([Focus treatment](#focus-treatment)).
 
 The root list is built from live state, in this order:
 
-- The panes of the anchor only: its tiled panes in sidebar order, and every
-  float of the anchor. Thus, the palette
-  never jumps to another owner: not from Local to a remote host, not between
-  hosts, and not to another window of the same host. With no anchor, there are
+- The panes of the anchor's place only: its tiled panes in sidebar order, and
+  every float of the anchor. Thus, the palette never jumps to another place.
+  A row of a pane whose session another window shows brings that window to
+  the front (the most recently key one) and selects the pane there; the
+  anchor does not change, because a session has one window. With no anchor, there are
   no pane rows. The tiled panes are those of `Snapshot.tiledSessions`
   ([Sidebar rows of floats](#sidebar-rows-of-floats)), child panes too;
   an OSC 7501 program record row is not in the list. The
