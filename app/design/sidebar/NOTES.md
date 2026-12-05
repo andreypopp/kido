@@ -781,8 +781,9 @@ saw in the mockup and passed on without changing.
   overflow. It is as wide as the name. With the sidebar open, its
   limit is the room that is there: it ends 8 pt before the sidebar
   toggle, so it grows and shrinks with the sidebar's width. With
-  the sidebar closed, its limit is 200 pt (the designer's value),
-  text and chevron together. Past the limit the name ends in an
+  the sidebar closed, its limit is 200 pt (the user confirmed the
+  value), text and chevron together: about 22 lowercase characters
+  of a local title, about 25 of a remote one. Past the limit the name ends in an
   ellipsis; the chevron stays, after the ellipsis. A remote
   title's two lines have the same limit, and each ends in its own
   ellipsis. The tooltip has the full name, as built. The title's
