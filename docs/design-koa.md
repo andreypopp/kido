@@ -941,6 +941,23 @@ unsaved-change check. Path floats use the default exit policy, with
 an error wrapper that keeps an editor's failed exit readable.
 Browser mode and inside-runtime koa do not offer path-editor links.
 
+A regular file opens in the editor only when it is text: empty, or
+its first 8 KiB has no NUL byte and is UTF-8, where a multibyte
+sequence cut at the end counts. The content decides, not the
+extension. Any other regular file opens in the page's file preview
+(Quick Look in Kido.app). A directory or a special file, such as a
+FIFO, opens the editor without a read, so a click never blocks on
+it. The click's resolution, in the host or in
+the runtime, also produces the preview: the answer carries a URL with
+an unguessable token for the resolved path (a host symlink's
+target, with the clicked name), its context, the agent and the
+session. The URL carries the originating view, and a job view is
+refused. The token lives 60 s, and koa keeps at most eight. The
+preview route takes no path, so the page cannot read an arbitrary
+file through it. A routed file streams through the runtime's exec
+with no deadline on the whole transfer; a closed response stops it.
+The file limit is the attachment limit.
+
 ### Images, attachments and previews
 
 `koa/koa-image.ts` recognizes image bytes; a claimed MIME type is not

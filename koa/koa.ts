@@ -27,6 +27,7 @@ import { commandCatalog, parseCommand, dispatchCommand } from './koa-commands.ts
 import { installedIdentity } from './koa-identity.ts';
 import { bashCommand } from "./prompt.ts";
 import { koaEditor, openPathEditor } from "./koa-editor.ts";
+import { pathPreviews } from './koa-path-preview.ts';
 import { findOnPath, apiArgs } from "./runtime-exec.ts";
 import { fileSource, jobView, liveSource } from "./koa-job-view.ts";
 import { type JobSnapshot } from "./records.ts";
@@ -223,6 +224,7 @@ Everything after -- is message text.
     teardown.push(() => { stopping = true; });
     const background = (work: Promise<unknown>) => { void work.catch(error => { if (!stopping) process.stderr.write(`koa: ${errorText(error)}\n`); }); };
     const attached = attachments(join(dir, "attachments"), uploadIdleMs);
+    const previews = pathPreviews();
     teardown.push(() => attached.close());
     const root = () => tree.root;
     let editorOwner: Agent | undefined;
@@ -664,7 +666,7 @@ Everything after -- is message text.
         if (!pathEditor || !self) { respond(response, 200, JSON.stringify({ type: "warning", text: `${value.text}: cannot open an editor here` })); return; }
         const context = await agent.extension?.completionContext(AbortSignal.timeout(5000)) ?? { type: 'unavailable' as const };
         if (!valid()) { respond(response, 409, JSON.stringify({ error: "the session changed" })); return; }
-        const result = await openPathEditor(value.text, context, agentDir, self, valid);
+        const result = await openPathEditor(value.text, context, agentDir, self, valid, (path, place, name) => previews.add(path, place, agent.view.state.sessionId, name, agent));
         respond(response, 200, JSON.stringify(result));
       } },
       "/editor/open": { method: "POST", access: "session", scope: "agent", handle: async (value, response, { agent }) => {
@@ -733,6 +735,10 @@ Everything after -- is message text.
         const { agent } = selection, entrySession = address.type === "selected" ? initialSession : agent.view.state.sessionId;
         const valid = () => agent.view.state.sessionId === entrySession && (address.type === "selected" ? tree.view() === selection : !agent.stopping && tree.all().includes(agent));
         const accessScoped = () => access(agent, "alive", url.searchParams.get("sessionId") ?? undefined);
+        if (request.method === 'GET' && url.pathname.startsWith('/path-previews/')) {
+          if (selection.type !== 'agent') { respond(response, 409, '{}'); return; }
+          accessScoped(); await previews.serve(url.pathname.slice('/path-previews/'.length), agent.view.state.sessionId, response, agent); return;
+        }
         if (await stepFile(request, response, agent.view.feed.itemFile, agent.view.state.cwd, agent.view.state.home, accessScoped)) return;
         if (request.method === "GET" && ["/images/", "/history", "/items"].some(path => url.pathname.startsWith(path))) access(agent, "any", url.searchParams.get("sessionId") ?? undefined);
         if (selection.type === "agent" ? agent.view.feed.handle(request, response, address) : request.method === "GET" && url.pathname === "/events" && jobFeed(selection).handle(request, response, address)) {

@@ -262,6 +262,7 @@ function decoratePaths(fragment: DocumentFragment) {
         const result = await fetchJSON('/editor/path', { sessionId, view: origin, text: code.textContent ?? '' });
         if (state.view.id !== origin || state.sessionId !== sessionId || generation !== pathWarningEpoch) return;
         if (result.type === 'opened') window.ko?.focus?.(result.pane);
+        else if (result.type === 'preview') preview(scoped(result.url + '?view=' + encodeURIComponent(origin), sessionId), code, 'file', composerFocus);
         else {
           pathWarnings.set(seq, result.text);
           dirty.add(seq); schedule();

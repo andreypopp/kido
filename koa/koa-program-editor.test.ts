@@ -31,7 +31,7 @@ async function editing(t: TestContext, env: NodeJS.ProcessEnv = {}, args: string
   };
   const open = async (text: string) => { const response = await app.post("editor/open", { text }); return { status: response.status, body: await response.json() }; };
   const path = async (text: string, context: CompletionContext = { type: 'host', cwd: app.cwd }): Promise<Routes['/editor/path']['response']> => {
-    const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `import { openPathEditor } from ${JSON.stringify(new URL('./koa-editor.ts', import.meta.url).href)}; console.log(JSON.stringify(await openPathEditor(process.argv[1], JSON.parse(process.argv[2]), process.argv[3], 'pane_1', () => true)));`, text, JSON.stringify(context), app.agentDir], { env: { ...process.env, KO_PANE: 'pane_1', KO_SOCKET: '', KO_PANE_TOKEN: '', KO_RUNTIME: '', KO_FAKE_PANES: panes, KO_FAKE_API_LOG: apiLog, ...env, PATH: `${dir}:${process.env.PATH}`, VISUAL: '', EDITOR: 'myeditor --flag' }, timeout: 10000 });
+    const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `import { openPathEditor } from ${JSON.stringify(new URL('./koa-editor.ts', import.meta.url).href)}; console.log(JSON.stringify(await openPathEditor(process.argv[1], JSON.parse(process.argv[2]), process.argv[3], 'pane_1', () => true, () => '/path-previews/test'))) ;`, text, JSON.stringify(context), app.agentDir], { env: { ...process.env, KO_PANE: 'pane_1', KO_SOCKET: '', KO_PANE_TOKEN: '', KO_RUNTIME: '', KO_FAKE_PANES: panes, KO_FAKE_API_LOG: apiLog, ...env, PATH: `${dir}:${process.env.PATH}`, VISUAL: '', EDITOR: 'myeditor --flag' }, timeout: 10000 });
     return JSON.parse(stdout);
   };
   const dead = (pane: string, cause: object) => appendFile(feed, JSON.stringify({ type: "dead", pane, dead: { at: 1, cause } }) + "\n");
@@ -61,6 +61,8 @@ test('a routed path uses the runtime editor, home and cwd and opens a runtime pa
   assert.equal(row?.fixed_title, '~/review.ts:12:3');
   const execs: { request: { argv: string[] } }[] = (await readFile(log, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
   assert.equal(execs.filter(call => call.request.argv.includes('~/review.ts')).length, 1);
+  await writeFile(join(dir, 'binary.pdf'), Buffer.from([0, 1, 2]));
+  assert.deepEqual(await f.path('binary.pdf', { type: 'runtime', name: 'dev', cwd: dir }), { type: 'preview', url: '/path-previews/test' });
   await writeFile(runtimes, JSON.stringify({ dev: { cwd: dir, state: { type: 'failed', message: 'offline' } } }));
   const failed = await f.path('~/review.ts', { type: 'runtime', name: 'dev', cwd: dir });
   assert.deepEqual(failed, { type: 'warning', text: '~/review.ts: the runtime is not up' });
@@ -72,6 +74,8 @@ test('each path click opens a new float beside the draft; missing paths warn and
   const file = join(f.app.cwd, 'review.ts');
   await writeFile(file, 'review');
   const open = f.path;
+  await writeFile(join(f.app.cwd, 'binary.pdf'), Buffer.from([0, 1, 2]));
+  assert.deepEqual(await open('binary.pdf'), { type: 'preview', url: '/path-previews/test' });
   const browser = await f.app.post('editor/path', { text: 'review.ts' });
   assert.deepEqual(await browser.json(), { type: 'warning', text: 'review.ts: cannot open an editor here' });
   assert.equal((await f.rows()).filter(row => row.float).length, 0);

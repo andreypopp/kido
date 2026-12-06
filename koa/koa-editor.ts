@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { constants, readFileSync } from "node:fs";
+import { mkdtemp, open, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import type { NotifyLevel } from "./koa-records.ts";
@@ -8,6 +8,7 @@ import { findOnPath, KO_TIMEOUT_MS, runtimeExec } from "./runtime-exec.ts";
 import type { Routes } from "./page/http.ts";
 import type { CompletionContext } from "./completion-context.ts";
 import { pathToken } from "./path-token.ts";
+import { textual } from './koa-path-preview.ts';
 import { errorText, isRecord } from "./text.ts";
 
 type Open = { dir: string; file: string; text: string; session: string | undefined; editor: string };
@@ -38,7 +39,7 @@ export function pathEditorCommand(argv: string[], path: string, line?: number): 
 
 const keepFailedPath = 's=$?; if [ "$s" -ne 0 ] && [ "$s" -le 128 ]; then printf \'{"close":"keep"}\' | "$k" api -X PATCH --input - "/panes/$KO_PANE" >/dev/null; fi; exit "$s"';
 
-export async function openPathEditor(text: string, context: CompletionContext, agentDir: string, self: string, valid: () => boolean): Promise<Routes['/editor/path']['response']> {
+export async function openPathEditor(text: string, context: CompletionContext, agentDir: string, self: string, valid: () => boolean, preview: (path: string, context: Exclude<CompletionContext, { type: 'unavailable' }>, name: string) => string): Promise<Routes['/editor/path']['response']> {
   const warn = (reason: string) => ({ type: 'warning' as const, text: `${text}: ${reason}` });
   const token = pathToken(text), ko = findOnPath("ko");
   if (!token || !ko) return warn('cannot open the editor');
@@ -48,7 +49,17 @@ export async function openPathEditor(text: string, context: CompletionContext, a
     case 'host': {
       cwd = context.cwd;
       const path = resolvePath(token.path, cwd, homedir());
-      try { await stat(path); } catch (error) { return warn(isRecord(error) && error.code === 'ENOENT' ? 'no such file' : errorText(error)); }
+      try {
+        const info = await stat(path);
+        if (info.isFile()) {
+          const target = await realpath(path);
+          const file = await open(target, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+          let head = Buffer.alloc(0);
+          try { if ((await file.stat()).isFile()) { const buffer = Buffer.alloc(8192); const { bytesRead } = await file.read(buffer, 0, buffer.length, 0); head = buffer.subarray(0, bytesRead); } } finally { await file.close(); }
+          if (!valid()) return warn('the session changed');
+          if (!textual(head)) return { type: 'preview', url: preview(target, context, basename(token.path)) };
+        }
+      } catch (error) { return warn(isRecord(error) && error.code === 'ENOENT' ? 'no such file' : errorText(error)); }
       if (!valid()) return warn('the session changed');
       argv = [ko, 'shell', '--', 'sh', '-c', 'k=$1; shift; "$@"; ' + keepFailedPath, 'sh', ko, ...pathEditorCommand(editorCommand(agentDir, cwd, process.env), path, token.line)];
       break;
@@ -59,15 +70,17 @@ export async function openPathEditor(text: string, context: CompletionContext, a
       let bytes = 0;
       try {
         const result = await runtimeExec(ko, runtime, {
-          argv: ['sh', '-lc', 'cd -- "$2" || exit 2; p=$1; case "$p" in "~") p=$HOME;; "~/"*) p=$HOME/${p#??};; esac; case "$p" in /*) ;; *) p=$PWD/$p;; esac; printf "%s\\000%s\\000" "${EDITOR:-vi}" "$p"; test -e "$p"', 'sh', token.path, cwd],
+          argv: ['sh', '-lc', 'cd -- "$2" || exit 2; p=$1; case "$p" in "~") p=$HOME;; "~/"*) p=$HOME/${p#??};; esac; case "$p" in /*) ;; *) p=$PWD/$p;; esac; printf "%s\\000%s\\000" "${EDITOR:-vi}" "$p"; test -e "$p" || exit 1; if test -d "$p"; then printf "d\\000"; elif test -f "$p"; then printf "f\\000"; head -c 8192 -- "$p"; else printf "d\\000"; fi', 'sh', token.path, cwd],
           signal: AbortSignal.any([AbortSignal.timeout(KO_TIMEOUT_MS), stop.signal]),
           onStdout(data) { bytes += data.length; if (bytes > 65536) stop.abort(); else chunks.push(data); },
         });
         if (!valid()) return warn('the session changed');
         if (result.end.type !== 'exit' || ![0, 1].includes(result.end.code)) return warn('the runtime is not up');
         if (result.end.code === 1) return warn('no such file');
-        const [editor, path] = Buffer.concat(chunks).toString('utf8').split('\0');
-        if (!editor || !path) return warn('the runtime is not up');
+        const output = Buffer.concat(chunks), first = output.indexOf(0), second = output.indexOf(0, first + 1), third = output.indexOf(0, second + 1);
+        const editor = output.subarray(0, first).toString('utf8'), path = output.subarray(first + 1, second).toString('utf8');
+        if (!editor || !path || third < 0) return warn('the runtime is not up');
+        if (output.subarray(second + 1, third).toString() === 'f' && !textual(output.subarray(third + 1))) return { type: 'preview', url: preview(path, context, basename(token.path)) };
         const command = editor.split(' ');
         argv = ['sh', '-c', 's=$1; shift; exec sh -lc "$s" sh "$(command -v ko)" "$@"', 'sh', 'k=$1; cd -- "$2" && { shift 2; ${EDITOR:-vi} "$@"; }; ' + keepFailedPath, cwd, ...pathEditorCommand(command, path, token.line).slice(command.length)];
       } catch { return warn('the runtime is not up'); }

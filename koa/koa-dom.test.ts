@@ -2315,6 +2315,13 @@ test('path links keep code paths interactive and literal text plain', async () =
   assert.equal(app.run(`(()=>{const fragment=document.createElement('div'),codes=['koa/koa.ts:120','koa.ts','git add koa.ts'].map(text=>{const code=document.createElement('code');code.textContent=text;fragment.append(code);return code});decoratePaths(fragment);return JSON.stringify(codes.map(code=>code.classList.contains('path-open')))})()`), '[true,true,false]');
 });
 
+test('path preview answers retain their originating view when native preview switches selection', async () => {
+  const app = await page();
+  app.context.fetch = async () => ({ ok: true, json: async () => ({ type: 'preview', url: '/path-previews/token' }) });
+  await app.run(`(async()=>{state.view.id='original';window.ko={preview:url=>{state.view.id='other';window.pathPreview=url}};const fragment=document.createElement('div'),row=document.createElement('div'),code=document.createElement('code');row.dataset.seq='7';code.textContent='file.pdf';fragment.append(code);decoratePaths(fragment);code.closest=()=>row;code.getBoundingClientRect=()=>({x:0,y:0,width:20,height:10});const event={button:0,clientX:0,clientY:0,preventDefault(){},stopPropagation(){}};code.onmousedown(event);await code.onclick(event)})()`);
+  assert.equal(app.run('window.pathPreview'), '/path-previews/token?view=original');
+});
+
 test('thumbnails call native preview with their resource and rectangle', async () => {
   const app = await page();
   assert.equal(app.run(`(()=>{window.ko={preview:(url,rect)=>{window.lastPreview={url,rect}}};const images=thumbnails([{id:'0.0',revision:0,mimeType:'image/png',bytes:10}],()=>new Map());images.load();const button=images.view.children[0];button.getBoundingClientRect=()=>({x:1,y:2,width:30,height:40});button.onclick();return window.lastPreview.url==='/images/0.0?e=&r=0'&&window.lastPreview.rect.width===30})()`), true);

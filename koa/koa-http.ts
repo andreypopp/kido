@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { constants } from 'node:fs';
 import { open } from 'node:fs/promises';
-import { basename } from 'node:path';
+import { basename, extname } from 'node:path';
 import { imageInfo } from './koa-image.ts';
 import { ATTACHMENT_LIMITS } from './koa-records.ts';
 import { later } from './koa-timer.ts';
@@ -31,6 +31,11 @@ export function afterReply(response: ServerResponse, timeoutMs: number, stop: ()
   const finish = () => { clearTimeout(timer); socket?.off('close', finish); stop(); };
   const timer = later(finish, timeoutMs);
   socket?.once('close', finish);
+}
+
+export function fileHeaders(name: string): Record<string, string> {
+  const types: Record<string, string> = { pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', heic: 'image/heic', mp4: 'video/mp4', mov: 'video/quicktime', mp3: 'audio/mpeg', m4a: 'audio/mp4', wav: 'audio/wav', zip: 'application/zip', docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' };
+  return { 'Content-Type': types[extname(name).slice(1).toLowerCase()] ?? 'application/octet-stream', 'Content-Disposition': fileDisposition(name), 'X-Content-Type-Options': 'nosniff', 'Content-Security-Policy': "sandbox; default-src 'none'", 'Cache-Control': 'no-store' };
 }
 
 function fileDisposition(name: string): string {
@@ -65,7 +70,7 @@ export async function serveFile(response: ServerResponse, path: string, name: st
     const source = await openFile(path);
     try {
       if (response.destroyed) { await source.file.close(); return; }
-      response.writeHead(200, { 'Content-Type': source.image?.mimeType ?? 'application/octet-stream', 'Content-Disposition': fileDisposition(name), 'Content-Length': source.size });
+      response.writeHead(200, { ...fileHeaders(name), ...(source.image ? { 'Content-Type': source.image.mimeType } : {}), 'Content-Length': source.size });
       if (!source.size) { await source.file.close(); response.end(); return; }
       const stream = source.file.createReadStream({ start: 0, end: source.size - 1 });
       stream.once('error', () => response.destroy()); response.once('close', () => stream.destroy()); stream.pipe(response);
