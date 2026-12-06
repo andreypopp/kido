@@ -1178,3 +1178,60 @@ the designer's, and the items under **Open** are undecided.
   with Reconnect, proposed unchanged); whether the palette's
   session rows follow the same switch-or-focus rule (proposed:
   yes).
+
+## All sessions in the list (proposal, 2026-12-06, not approved)
+
+The user asked for a mode where the sidebar shows every session,
+with "the same design for session names". The mockup is
+`all-sessions.html`. Everything below is the designer's reading and
+proposal until the user confirms it.
+
+- Each session is a section of the one-session list under its
+  name. The name has the title's type: 15 pt bold on one line for a
+  local session; 13 pt bold over `user@host` at 10 pt for a remote
+  one. It has no chevron: the chevron is the title's menu.
+- The session that this window shows has its name in the label
+  colour; the others are secondary. Its windows' numbers follow the
+  one-session rule; the other sessions' numbers are tertiary,
+  because ⌘1–9 act on this window's session only.
+- Order: the title's menu order. Local sessions, then each
+  connected host's. Hosts that are not connected are not in the
+  list; the menu has them.
+- A click on a pane of another session shows that session in this
+  window, or goes to the window that already shows it (the menu's
+  rule). Such a session has the `macwindow` mark in its header.
+- A click on a name folds the session to its name and one dot for
+  each pane: error, waiting, running, idle; six, then +N.
+- Pointing at a header shows a + at its right: New Window in that
+  session.
+- The user, 2026-12-06: the reading of "same design" is right;
+  the mode is a setting; with all sessions shown, the sidebar's
+  top band has no session title and no session menu; a session
+  that is not this window's has a button on hover that opens it in
+  a new window.
+- The top band, docked sidebar open: the traffic lights, a + and
+  the sidebar toggle only. The + is New Session (the user,
+  2026-12-06: an always-visible control), at the place and in the
+  style of the one-session mode's New Window +. It makes the
+  session on the place of this window's session; Option-click has
+  no second meaning. New Window is each header's + on hover.
+- Sidebar closed, or floating over the terminal: the title bar is
+  the one-session mode's, with the title and its menu (the user,
+  2026-12-06: "when sidebar is closed we show same design in both
+  modes").
+- Hover on a header: + (New Window in that session), then, for a
+  session that is not this window's, `rectangle.on.rectangle`
+  (Open in New Window), the menu's symbol at the menu's size. The
+  hover controls stand in place of the window mark.
+- Approved by the user, 2026-12-06: Rename Session… and Close
+  Session are a context menu on a session's name, for that
+  session, and stay in the app's menus. Connect to Remote Host is
+  the menu, its shortcut and the palette. Hosts that are not
+  connected have no place in the list.
+- The same context menu is in the one-session mode (the user,
+  2026-12-06): a secondary click on the title bar's session title
+  shows Rename Session… and Close Session for the current session.
+  The primary click still opens the session menu, which keeps both
+  commands.
+- The designer's, not confirmed: the setting is
+  `app.sidebar.sessions: current | all`, default `current`.
