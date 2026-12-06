@@ -1179,7 +1179,7 @@ the designer's, and the items under **Open** are undecided.
   session rows follow the same switch-or-focus rule (proposed:
   yes).
 
-## All sessions in the list (proposal, 2026-12-06, not approved)
+## All sessions in the list (approved by the user, 2026-12-06)
 
 The user asked for a mode where the sidebar shows every session,
 with "the same design for session names". The mockup is
@@ -1233,5 +1233,21 @@ proposal until the user confirms it.
   shows Rename Session… and Close Session for the current session.
   The primary click still opens the session menu, which keeps both
   commands.
-- The designer's, not confirmed: the setting is
-  `app.sidebar.sessions: current | all`, default `current`.
+- The setting is `app.sidebar.sessions: current | all`, default
+  `current` (the user, 2026-12-06).
+- The user, 2026-12-06: keyboard movement does not change; a
+  window cannot be dragged to another session; the mode has no
+  runtimes footer.
+- A connected host's outage (the designer's, approved by the
+  user; after the menu's outage; states in `all-sessions.html`): while it
+  reconnects, the host's sessions stay with names and titles
+  secondary and dots at 45%, and a 12 pt spinner stands in each
+  header's right column; a click on a pane switches to it and
+  shows the connection banner. When it needs the user, the reason
+  is under each of the host's session names, 11 pt red, and
+  Reconnect (`arrow.clockwise`, 9 pt semibold) stands in the right
+  column. The hover controls are absent in both states.
+- An outage does not change a session's fold.
+- Fold state (the designer's, approved by the user): for each window, for the app's run;
+  a new session starts open. Folding this window's session does
+  not change its focus.

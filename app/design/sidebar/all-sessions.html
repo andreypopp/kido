@@ -171,14 +171,25 @@ svg.ic{width:14px;height:14px;flex:none;margin-right:6px;align-self:center;strok
 .sh2.show .hp{visibility:visible}.sh2.show .nwb{display:block}
 .L3 .ss:not(.cur) .wb.on .num{color:var(--ter)}
 .side{height:640px;overflow:hidden}.col p{min-height:88px}
+.sh2{position:relative}.bar{position:relative}
+.menu.cm{left:14px;top:26px;width:170px;font-weight:400;color:var(--label)}.sh2.rem .menu.cm{top:32px}.bar .menu.cm{left:70px;top:36px}
+.ss.out .t,.ss.out .n1{color:var(--sec)}.ss.out .dot{opacity:.45}
+.spin{width:12px;height:12px;border-radius:50%;border:1.5px solid var(--ter);border-top-color:var(--sec);margin-left:8px;box-sizing:border-box}
+.why{margin:-2px 20px 4px;font-size:11px;line-height:14px;color:var(--red)}
+.rc{width:11px;height:11px;stroke:var(--sec);fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;margin-left:8px}
+.closed{width:292px;height:44px;border-radius:10px 10px 0 0;background:var(--paper);display:flex;align-items:center;padding:0 10px 0 20px;gap:6px;color:var(--label);box-shadow:0 2px 12px rgba(0,0,0,.3);box-sizing:border-box}
+.closed .tab{font-size:11px;height:26px;line-height:26px;padding:0 10px;border-radius:7px;color:var(--sec)}.closed .tab.on{background:var(--fill2);color:var(--label)}
+.closed+.side{border-radius:0 0 10px 10px;height:300px;background:var(--paper)}
 </style>
-<div class="controls"><b>Sidebar: all sessions in the list (proposal, not approved)</b> <label><input type="checkbox" id="dk"> Dark</label> <label><input type="checkbox" id="gd"> Alignment guides</label> <span>The one-session list: <a href="one-session.html">one-session.html</a>. The title's menu: <a href="sessions-menu.html">sessions-menu.html</a>.</span></div>
+<div class="controls"><b>Sidebar: all sessions in the list (approved 2026-12-06)</b> <label><input type="checkbox" id="dk"> Dark</label> <label><input type="checkbox" id="gd"> Alignment guides</label> <span>The one-session list: <a href="one-session.html">one-session.html</a>. The title's menu: <a href="sessions-menu.html">sessions-menu.html</a>.</span></div>
 <div class="grid" id="grid"></div>
 <script>
 const upd='<svg class="chev" viewBox="0 0 10 10"><path d="M2.5 4l2.5-2.5L7.5 4M2.5 6l2.5 2.5L7.5 6"/></svg>';
 const tbi=(d)=>`<span class="tb"><svg viewBox="0 0 16 16">${d}</svg></span>`;
 const side=tbi('<rect x="1.8" y="3" width="12.4" height="10" rx="2.4"/><path d="M6 3.2v9.6"/>'),plus=tbi('<path d="M8 3.5v9M3.5 8h9"/>');
-const bar=(p)=>`<div class="bar"><span class="lights"><i class="tl"></i><i class="tl"></i><i class="tl"></i></span><span class="sp"></span>${p?plus:''}${side}</div>`;
+const cm='<div class="menu cm"><div class="mi hi">Rename Session…</div><div class="mi">Close Session</div></div>';
+const rc='<svg class="rc" viewBox="0 0 12 12"><path d="M10 6a4 4 0 1 1-1.2-2.9M10 1.5v2.3H7.7"/></svg>';
+const bar=(p,t,m)=>`<div class="bar"><span class="lights"><i class="tl"></i><i class="tl"></i><i class="tl"></i></span>${t?`<span class="title">kido ${upd}</span>`:''}${m?cm:''}<span class="sp"></span>${p?plus:''}${side}</div>`;
 const IC={term:'<rect x="1.5" y="2.5" width="13" height="11" rx="2.5"/><path d="M4.5 6.2l2 1.8-2 1.8M8.5 10h3"/>',
  agent:'<path d="M4 2.8h8a2.5 2.5 0 0 1 2.5 2.5v4A2.5 2.5 0 0 1 12 11.8H7.6L4.4 14v-2.2H4a2.5 2.5 0 0 1-2.5-2.5v-4A2.5 2.5 0 0 1 4 2.8z"/>'};
 const cv=o=>`<svg class="cv" viewBox="0 0 10 10"><path d="${o?'M2 3.5l3 3 3-3':'M3.5 2l3 3-3 3'}"/></svg>`;
@@ -213,17 +224,22 @@ const nwb='<svg class="nwb" viewBox="0 0 18 14"><rect x="1" y="3.5" width="11.5"
 const hp='<svg class="hp" viewBox="0 0 10 10"><path d="M5 1v8M1 5h8"/></svg>';
 let sid=0;const sreg={};
 const sess=ss=>ss.map(x=>{x.sid=++sid;sreg[x.sid]=x;const cur=x.ws.some(w=>w.some(has));
- return `<div class="ss ${cur?'cur':''}"><div class="sh2 ${x.host?'rem':''} ${cur?'cur':''} ${x.show?'show':''}" data-s="${x.sid}"><span class="nm"><div class="n1">${x.n}</div>${x.host?`<div class="n2">${x.host}</div>`:''}</span>${x.fold?scl(x.ws):''}<span class="fx"></span>${hp}${cur?'':nwb}${x.other?mw:''}</div>${x.fold?'':lst(x.ws)}</div>`}).join('');
+ return `<div class="ss ${cur?'cur':''} ${x.out?'out':''}"><div class="sh2 ${x.host?'rem':''} ${cur?'cur':''} ${x.show?'show':''}" data-s="${x.sid}"><span class="nm"><div class="n1">${x.n}</div>${x.host?`<div class="n2">${x.host}</div>`:''}</span>${x.fold?scl(x.ws):''}<span class="fx"></span>${x.out=='re'?'<i class="spin"></i>':x.out?rc:hp+(cur?'':nwb)+(x.other?mw:'')}${x.menu?cm:''}</div>${x.out&&x.out!='re'?`<div class="why">${x.out}</div>`:''}${x.fold?'':lst(x.ws)}</div>`}).join('');
 const V=[
  {h:'Default (click it)',d:'Every session is a section under its name, in the title\'s type: 15 pt bold. The session of this window has the name in the label colour; the others are secondary. Click a pane of another session: this window shows that session. Click a name: it folds. The top band has no session title and no menu; its + is New Session. Point at another session\'s name: + (New Window there) and Open in New Window; they are drawn on “website” here.',ss:[S('kido',base()),S('website',web(),{show:1}),S('notes',notes())]},
  {h:'Remote sessions',d:'A remote session\'s name has the title\'s two lines: the name at 13 pt bold over user@host at 10 pt. Local sessions are first, then each connected host\'s.',ss:[S('kido',base({},[1,0])),S('api',api(),{host:'andrey@devbox'}),S('ingest',notes(),{host:'andrey@devbox'})]},
  {h:'Folded sessions',d:'A folded session is its name and one dot for each pane: errors first, then waiting, running, idle; six dots, then +N. The session of this window can fold too.',ss:[S('kido',base({},[2,0])),S('website',web(),{fold:1}),S('api',api(),{host:'andrey@devbox',fold:1}),S('notes',notes(),{fold:1})]},
  {h:'Long names, another window',d:'A name ends in an ellipsis before the right column. A session that another Kido window shows has the window mark; a click on its pane goes to that window.',ss:[S('payments-service-migration-2026',base()),S('customer-dashboard-v2-staging',web(),{host:'deploy@ahrefs-devbox-uk.internal',other:1}),S('notes',notes(),{other:1,fold:1})]},
+ {h:'Right-click a name',d:'A secondary click on a session\'s name: Rename Session… and Close Session, for that session. The stock context menu. Rename opens the palette\'s Rename Session, as the menu command does.',ss:[S('kido',base()),S('website',web(),{menu:1}),S('notes',notes())]},
+ {h:'One-session mode: right-click the title',d:'The same two commands on the title bar\'s session title, for the current session. A primary click still opens the session menu.',one:1},
+ {h:'A host reconnects',d:'The host\'s sessions stay, with names and titles secondary and dots dim; a spinner stands in the header\'s right column. A click on a pane still switches to it and shows the connection banner.',ss:[S('kido',base()),S('api',api(),{host:'andrey@devbox',out:'re'}),S('ingest',notes(),{host:'andrey@devbox',out:'re'})]},
+ {h:'A host needs you',d:'The reason is under each of the host\'s session names, in red; Reconnect stands in the right column. On recovery the names and the hover controls come back with no animation.',ss:[S('kido',base()),S('api',api(),{host:'andrey@devbox',out:'Permission denied (publickey)',fold:1}),S('ingest',notes(),{host:'andrey@devbox',out:'Permission denied (publickey)',fold:1})]},
+ {h:'Sidebar closed',d:'The title bar of the one-session mode, in both modes: the title with its menu, the toggle, the tabs of this window\'s session and their +.',closed:1},
  {h:'Many sessions',d:'The list scrolls as one. Window numbers start at 1 in each session; ⌘1–9 act on this window\'s session only, so the other sessions\' numbers are dim.',ss:[S('kido',base()),S('website',web()),S('api',api(),{host:'andrey@devbox'}),S('notes',notes()),S('scratch',notes())]}];
 function draw(){const dk=document.getElementById('dk').checked;document.getElementById('grid').classList.toggle('show',document.getElementById('gd').checked);document.getElementById('grid').classList.add('tight');
- document.getElementById('grid').innerHTML=V.map((v,k)=>`<div class="col"><h2>${v.h}</h2><p>${v.d}</p><div class="side L3 ${dk?'dark':''}" data-k="${k}">${bar(1)}<div class="list">${sess(v.ss)}</div></div></div>`).join('');}
+ document.getElementById('grid').innerHTML=V.map((v,k)=>`<div class="col"><h2>${v.h}</h2><p>${v.d}</p><div class="side L3 ${dk?'dark':''}" data-k="${k}">${v.closed?`<div class="closed ${dk?'dark':''}"><span class="lights"><i class="tl"></i><i class="tl"></i><i class="tl"></i></span>${side}<span class="title">kido ${upd}</span><span class="tab on">@review</span><span class="tab">Terminal</span>${plus}</div>`:''}${v.closed?'':v.one?bar(1,1,1):bar(1)}<div class="list">${v.closed?'':v.one?lst(v.ws||(v.ws=base())):sess(v.ss)}</div></div></div>`).join('');}
 document.getElementById('grid').onclick=e=>{const o=e.target.closest('[data-o]'),f=e.target.closest('[data-f]'),h=e.target.closest('[data-s]');
- if(o){const p=reg[o.dataset.o];p.open=!p.open}else if(f){const k=f.closest('.side').dataset.k;V[k].ss.forEach(x=>strip(x.ws));reg[f.dataset.f].focus=1}else if(h){const x=sreg[h.dataset.s];x.fold=!x.fold}else return;draw()};
+ if(o){const p=reg[o.dataset.o];p.open=!p.open}else if(f){const k=f.closest('.side').dataset.k;(V[k].ss||[{ws:V[k].ws}]).forEach(x=>strip(x.ws));reg[f.dataset.f].focus=1}else if(h){const x=sreg[h.dataset.s];x.fold=!x.fold}else return;draw()};
 document.getElementById('dk').onchange=draw;document.getElementById('gd').onchange=draw;
 if(location.hash.includes('dark'))document.getElementById('dk').checked=true;if(location.hash.includes('guides'))document.getElementById('gd').checked=true;draw();
 </script>
