@@ -1628,7 +1628,10 @@ lines up with no surplus. Around the whole terminal area only, the
 horizontal remainder is balanced over a 4pt minimum. Client rows are
 floor((height - separator pixel - 12pt) / cell height), with device-pixel
 rounding, reserving a 12pt bottom grid gap. The terminal area's top follows
-the native safe area; PaneLayout reserves no fixed titlebar height.
+the native safe area while the window has its band (sidebar closed or
+floating), and is the window's top edge while the docked sidebar is
+open, so the top panes resize on each toggle; PaneLayout reserves no
+fixed titlebar height.
 The tiled grid bottom is 12pt above the terminal area bottom, rounded upward
 onto a whole device pixel if necessary: the gap is at least 12pt and less
 than 12pt plus one device pixel. Left, right and bottom edge panes extend their chrome to the terminal
@@ -2438,7 +2441,7 @@ supplies the floating glass, collapse animation and saved width
 [Sidebar metrics](#sidebar-metrics)). The minimum grows with the title
 size, so that a large title keeps its rows readable, and its floor is
 fixed, because the toolbar does not scale: at the floor the session
-title compresses and truncates before the toggle leaves the flow. The maximum grows only when the minimum
+title truncates, and no toolbar item leaves the flow. The maximum grows only when the minimum
 reaches it. The default width does not change with the sizes. The window has an icon-only unified toolbar only because the
 sidebar's glass reaches the top of the window, traffic lights inside it,
 when there is one; without it AppKit adds a plain titlebar strip. The
@@ -2450,10 +2453,26 @@ Full screen keeps the toolbar visible by removing `.autoHideToolbar` from
 the presentation options. The toolbar is not customizable. Its first
 item, directly after the traffic lights, is the session title: the shown
 session's name, 15pt bold, with an up/down chevron after it, as wide as
-the name up to 170pt, then truncated at its end. A remote session's
+the name up to a limit, then truncated at its end with the chevron after
+the ellipsis. The title, the New Window + and the sidebar toggle are one
+toolbar item (`ToolbarSectionHost`) that lays out its views by hand:
+the controls (the +, 6pt, the toggle, and the toggle's old 7pt trailing
+inset) at its trailing edge, and the title at its natural width, as
+before, until the drawn chevron would come nearer than its gap to the
+controls; only then the title truncates. Auto Layout compression
+priorities gave other widths after a toggle, so they set no width
+inside it. NSToolbar overflows an item as a whole, decides
+the overflow from the item views' current frames, never takes a dropped
+item back, and spaces its items differently between macOS releases;
+with separate items it dropped the controls behind a long title. With
+the sidebar open (docked or floating) the item is flexible, so NSToolbar
+gives it the room up to the tracking separator, and the title takes
+what the controls leave. With the sidebar closed the item is as wide as
+the title, at most 200pt with the chevron, plus the toggle. A remote session's
 title has two lines in the same place: the session, 13pt bold, with the
 chevron, over the host's resolved `user@host` (the alias until it
-resolves), 10pt in the secondary colour; each line truncates at 170pt.
+resolves), 10pt in the secondary colour; each line truncates at the
+same limit. The tooltip has the full name.
 Before the first session a remote window keeps the one-line title. A
 click opens the session menu (`SessionMenuPanel`), the app's own
 borderless panel, not an `NSMenu`, because a row holds a second button
@@ -2501,7 +2520,10 @@ only closes the menu. The app keeps the order in which windows were key
 for that rule. The panel shares the palette's dismissal
 (`PanelLifecycle`: Escape, a click outside, another window becoming key,
 the app's deactivation), takes its window's appearance, and closes the
-palette when it opens and the reverse. It opens with the window's session
+palette when it opens and the reverse. A click on the title while the
+menu is open closes it: the outside-click monitor passes that click to
+the title's toggle instead of closing first, so the click does not
+open the menu again. It opens with the window's session
 selected; Up and Down skip headers and separators and stop at the ends,
 typed text selects the first session with that prefix (case-insensitive,
 cleared after 1 s), Return activates. The menu bar's Session menu stays,
@@ -2510,14 +2532,28 @@ Session stay in that place.
 Each item acts on the window that owns the title, also when a float is
 key. A session
 has no activity mark, neither on the title nor in the menu. Then
-come a flexible space, the sidebar toggle (a borderless image item
-targeting the split view controller) and the tracking separator, so the
-toggle stands at the sidebar's right edge. With the docked sidebar
-collapsed the flexible space leaves the toolbar, so the toggle follows
-the title directly; the title keeps its x in both states. The toolbar
-has no New Session, New Window, Back or Forward button; ⌘N, the tab
-strip's plus and the menus stay ([Navigation
-history](#navigation-history)).
+comes the tracking separator, so the toggle (a borderless image button
+targeting the split view controller) stands at the sidebar's right
+edge. The toolbar's items are a function of the sidebar's state, and
+`Sidebar` brings the toolbar to that list on each layout. Each window's
+toolbar has its own identifier, because AppKit mirrors item inserts and
+removals between toolbars that share one. With the docked sidebar
+collapsed the tracking separator leaves the toolbar, so the toggle
+follows the title directly; the title keeps its x in all states. While the
+docked sidebar is open, also in full screen, the window has no band
+over the panes: the list shows every window, the tabs item leaves the
+toolbar, the terminal area starts at the window's top edge, and the
+title bar region ends at the sidebar's edge, so clicks, drags and
+selections in the panes' first rows reach the terminal. The window then
+drags only by the sidebar's top band; a drag that starts on the title
+moves the window, and a click opens the session menu. Only then the +
+shows; it acts as the tab strip's + (Option-click: New Agent). The
+title bar region's children keep the window's width while their
+container clips at the sidebar, because AppKit does not resize them
+while the container's autoresizing is off. With the sidebar closed or
+floating, the band and the tabs with their own + come back. The
+toolbar has no New Session, Back or Forward button; ⌘N and the menus
+stay ([Navigation history](#navigation-history)).
 
 Titlebar tabs occupy a flexible native
 `NSToolbarItem` after `sidebarTrackingSeparator`, not a content overlay.

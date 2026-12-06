@@ -69,7 +69,7 @@ import XCTest
                 case "float": #"{"split":"h","children":[\#(pane[0]),\#(pane[1])]}"#
                 default: #"{"split":"h","children":[\#(pane[0]),{"split":"v","children":[\#(pane[1]),\#(pane[2])]}]}"#
                 }
-                let floats = state == "float" ? #", "floats":[{"pane":"\#(leaves[2])","x":50,"y":30,"cols":40,"rows":12}]"# : ""
+                let floats = state == "float" ? #", "floats":[{"pane":"\#(leaves[2])","x":50,"y":33,"cols":40,"rows":12}]"# : ""
                 if ["columns", "float", "banner"].contains(state) {
                     let dir = try XCTUnwrap(owner.connection.testServerDir)
                     let current = try JSONDecoder().decode(KoSchema.Snapshot.self, from: Data(try await ko(["api", "/layout"], dir: dir).utf8))
@@ -104,7 +104,7 @@ import XCTest
                     let card = try XCTUnwrap(cards.first)
                     let floatScreen = try XCTUnwrap(float.window).convertToScreen(float.convert(float.bounds, to: nil))
                     let cardScreen = try XCTUnwrap(card.window).convertToScreen(card.convert(card.bounds, to: nil))
-                    XCTAssertFalse(floatScreen.intersection(cardScreen).isEmpty)
+                    XCTAssertFalse(floatScreen.intersection(cardScreen).isEmpty, "\(side): float=\(floatScreen) card=\(cardScreen) paneArea=\(owner.sidebar.content.bounds)")
                 }
                 try await ready(owner)
                 let root = try XCTUnwrap(owner.window.contentView?.superview)

@@ -55,6 +55,11 @@ import XCTest
         XCTAssertEqual(sidebar.tabs.entries.first { $0.active }?.id, child, "a child window has a tab of its own, after its parent's")
         root.layoutSubtreeIfNeeded()
         sidebar.viewDidLayout()
+        XCTAssertNil(owner.window.toolbar?.items.first { $0.itemIdentifier.rawValue == "windowTabs" })
+        sidebar.isCollapsed = true
+        sidebar.focusSidebar(nil)
+        root.layoutSubtreeIfNeeded()
+        sidebar.viewDidLayout()
         try await wait("native tabs layout") { sidebar.tabs.frame.width > 300 && sidebar.tabs.frame.height == 36 }
         owner.perform(.selectWindow(try XCTUnwrap(owner.navigation.session), shell))
         try await wait("first window selected") { owner.navigation.window == shell }
@@ -89,6 +94,7 @@ import XCTest
         let record = ProcessInfo.processInfo.environment["KIDO_VISUAL_RECORD"] == "1"
         if let failure = verifySnapshot(of: try headerImage(sidebar.tabs), as: .pixels, named: "middle", record: record),
            !record || !failure.hasPrefix("Record mode is on.") { XCTFail(failure) }
+        sidebar.dismissFloating()
         sidebar.isCollapsed = true
         root.layoutSubtreeIfNeeded()
         sidebar.viewDidLayout()

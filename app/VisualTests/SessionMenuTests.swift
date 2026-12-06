@@ -30,6 +30,77 @@ private func sessionMenuRows(place: SessionMenuRow.Place, sessions: [SessionNode
 }
 
 @MainActor final class SessionMenuTests: VisualTestCase {
+    func testTitleClickTogglesSessionMenu() async throws {
+        let policy = NSApp.activationPolicy()
+        NSApp.setActivationPolicy(.regular)
+        defer { NSApp.setActivationPolicy(policy) }
+        let owner = try XCTUnwrap(delegate.open(.local, start: false))
+        defer { delegate.closeSessionMenu(.moved); owner.close() }
+        owner.sidebar.updateSessionTitle("main", identity: nil)
+        if let screen = NSScreen.main { owner.window.setFrameOrigin(NSPoint(x: screen.visibleFrame.minX + 40, y: screen.visibleFrame.minY + 40)) }
+        NSApp.activate(ignoringOtherApps: true)
+        owner.window.makeKeyAndOrderFront(nil)
+        try await wait("title owner key", within: 5) { NSApp.isActive && owner.window.isKeyWindow }
+        let root = try XCTUnwrap(owner.window.contentView?.superview)
+        func clickTitle() async throws {
+        root.layoutSubtreeIfNeeded()
+        owner.window.display()
+        let title = owner.sidebar.sessionTitle
+        let frame = title.convert(title.bounds, to: nil)
+        let point = NSPoint(x: frame.midX, y: frame.midY)
+        XCTAssertTrue(root.hitTest(root.convert(point, from: nil)) === title.superview)
+        try click(window: owner.window, point: point)
+        await mainQueueFence()
+        }
+        let other = try XCTUnwrap(delegate.open(.remote("inactive-title-\(UUID().uuidString)"), start: false))
+        defer { other.close() }
+        other.window.makeKeyAndOrderFront(nil)
+        try await wait("other window key", within: 5) { other.window.isKeyWindow }
+        XCTAssertFalse(delegate.sessionMenuIsOpen(in: owner.sidebar))
+        try await clickTitle()
+        XCTAssertNil(delegate.sessionMenuPanel, "first inactive-window click only activates")
+        XCTAssertTrue(owner.window.isKeyWindow)
+        for (index, opens) in [true, false, true].enumerated() {
+            try await clickTitle()
+            if opens {
+                let panel = try XCTUnwrap(delegate.sessionMenuPanel, "title click \(index + 1) must open")
+                panel.makeKeyAndOrderFront(nil)
+                try await wait("session menu key", within: 5) { panel.isKeyWindow }
+            } else {
+                XCTAssertNil(delegate.sessionMenuPanel, "second title click must close without reopening")
+            }
+        }
+        let title = owner.sidebar.sessionTitle
+        let frame = title.convert(title.bounds, to: nil)
+        let point = NSPoint(x: frame.midX, y: frame.midY)
+        let dragged = NSPoint(x: point.x + 20, y: point.y)
+        let moving = expectation(description: "menu-open title drag moves the window")
+        let observer = NotificationCenter.default.addObserver(forName: NSWindow.didMoveNotification, object: owner.window, queue: .main) { _ in moving.fulfill() }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        let down = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: owner.window.windowNumber, context: nil, eventNumber: 4, clickCount: 1, pressure: 1))
+        var drags = 0
+        let dragWindow = try XCTUnwrap(owner.window as? OwnerWindow)
+        dragWindow.visualDrag = { [weak window = owner.window] event in
+            XCTAssertTrue(event === down)
+            drags += 1
+            if let window { window.setFrameOrigin(NSPoint(x: window.frame.minX + 20, y: window.frame.minY)) }
+        }
+        defer { dragWindow.visualDrag = nil }
+        XCTAssertTrue(delegate.sessionMenuIsOpen(in: owner.sidebar))
+        NSApp.sendEvent(down)
+        let up = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseUp, location: dragged, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: owner.window.windowNumber, context: nil, eventNumber: 6, clickCount: 1, pressure: 0))
+        let drag = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDragged, location: dragged, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: owner.window.windowNumber, context: nil, eventNumber: 5, clickCount: 1, pressure: 1))
+        NSApp.postEvent(up, atStart: true)
+        NSApp.sendEvent(drag)
+        if let release = NSApp.nextEvent(matching: .leftMouseUp, until: Date(), inMode: .default, dequeue: true) { NSApp.sendEvent(release) }
+        await fulfillment(of: [moving], timeout: 5)
+        XCTAssertEqual(drags, 1, "the mouse gesture must reach NSWindow.performDrag once")
+        XCTAssertNil(delegate.sessionMenuPanel, "title drag must close without reopening the menu")
+    }
+
     func testShownSessionActivationFocusesWithoutOpeningAWindow() async throws {
         let dir = try koServerDir()
         _ = try await KoServer.launch(dir: dir)

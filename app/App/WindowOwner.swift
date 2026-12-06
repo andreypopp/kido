@@ -12,6 +12,13 @@ extension NSScreen {
 }
 
 class OwnerWindow: NSWindow {
+    #if KIDO_VISUAL
+    var visualDrag: ((NSEvent) -> Void)?
+    override func performDrag(with event: NSEvent) {
+        if let visualDrag { visualDrag(event) }
+        else { super.performDrag(with: event) }
+    }
+    #endif
     override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool { ImagePreview.shared.ready }
     override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) { ImagePreview.shared.begin(panel) }
     override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {}
@@ -512,7 +519,7 @@ private class AlertEscape: NSView {
         window.titlebarSeparatorStyle = .none
         updateAppearance()
         window.contentViewController = sidebar
-        let toolbar = NSToolbar(identifier: "KidoSidebar")
+        let toolbar = NSToolbar(identifier: "KidoSidebar-\(ownerID)")
         toolbar.delegate = sidebar
         toolbar.displayMode = .iconOnly
         toolbar.allowsUserCustomization = false
@@ -523,6 +530,10 @@ private class AlertEscape: NSView {
         sidebar.splitView.setPosition(max(sidebar.minSidebarWidth, min(sidebar.maxSidebarWidth, width)), ofDividerAt: 0)
         if !background { sidebar.isCollapsed = UserDefaults.standard.bool(forKey: "sidebarCollapsed") }
         sidebar.changed = { [weak self] in self?.menuChanged() }
+        sidebar.sessionMenuIsOpen = { [weak self] in
+            guard let self else { return false }
+            return (NSApp.delegate as? AppDelegate)?.sessionMenuIsOpen(in: self.sidebar) ?? false
+        }
         sidebar.showSessionMenu = { [weak self] in
             guard let self else { return }
             (NSApp.delegate as? AppDelegate)?.showSessionMenu(in: self)

@@ -240,8 +240,10 @@ import WebKit
                 if let titleX { XCTAssertEqual(frame.minX, titleX, accuracy: 0.5) } else { titleX = frame.minX }
                 let titleCell = try XCTUnwrap(title.cell)
                 let titleContent = title.convert(titleCell.titleRect(forBounds: title.bounds).union(titleCell.imageRect(forBounds: title.bounds)), to: nil)
-                let toggleHost = try XCTUnwrap(owner.window.toolbar?.items.first { $0.itemIdentifier.rawValue == "toggleSidebar" }?.view)
-                let toggle = try XCTUnwrap(toggleHost.subviews.compactMap { $0 as? NSButton }.first)
+                let section = try XCTUnwrap(owner.window.toolbar?.items.first { $0.itemIdentifier.rawValue == "sessionTitle" }?.view)
+                let toggleHost = try XCTUnwrap(owner.sidebar.visualNewWindow.superview)
+                XCTAssertTrue(toggleHost.isDescendant(of: section))
+                let toggle = try XCTUnwrap(toggleHost.subviews.compactMap { $0 as? NSButton }.first { $0.toolTip == "Toggle Sidebar" })
                 let toggleCell = try XCTUnwrap(toggle.cell)
                 let toggleGlyph = toggle.convert(toggleCell.imageRect(forBounds: toggle.bounds), to: nil)
                 XCTAssertGreaterThanOrEqual(toggleGlyph.minX, titleContent.maxX)

@@ -13,8 +13,6 @@ final class WindowTabs: NSView {
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
     }
     private let headerBackground = HeaderBackground()
-    private let headerShadow = SidebarShadow()
-    private let headerSeparator = SidebarSeparator()
     weak var sidebar: Sidebar?
     func refreshHeader() {
         guard let window, let content = headerBackground.superview else { return }
@@ -24,19 +22,7 @@ final class WindowTabs: NSView {
             headerBackground.frame = frame
             content.needsDisplay = true
         }
-        let separatorWidth = sidebar?.separatorWidth ?? 0
-        headerSeparator.frame = NSRect(x: 0, y: 0, width: separatorWidth, height: frame.height)
-        headerSeparator.color = sidebar?.separatorColor ?? Chrome.hairline
-        headerSeparator.isHidden = sidebar == nil || showsActivity
-        headerShadow.frame = NSRect(x: separatorWidth, y: 0,
-                                    width: SidebarShadow.dockedWidth, height: frame.height).insetBy(dx: 0, dy: -32)
-        headerShadow.isHidden = sidebar == nil || showsActivity
         headerBackground.needsDisplay = true
-    }
-
-    var showsActivity: Bool { sidebar.map { $0.isCollapsed || $0.isFloating } ?? false }
-    private func visibleStatus(_ status: SidebarRow.Status) -> SidebarRow.Status {
-        !showsActivity && (status == .running || status == .done) ? .quiet : status
     }
 
     let addWindow = IconButton("plus", "New window", size: 11, hoverStyle: .iconOnly)
@@ -45,8 +31,6 @@ final class WindowTabs: NSView {
     private var hovered: Int?
     override init(frame: NSRect) {
         super.init(frame: frame)
-        headerBackground.addSubview(headerShadow)
-        headerBackground.addSubview(headerSeparator)
         addSubview(addWindow)
         addSubview(closeButton)
         closeButton.isHidden = true
@@ -336,7 +320,7 @@ final class WindowTabs: NSView {
                     path.lineWidth = 1
                     path.stroke()
                 }
-                let status = visibleStatus(tab.status)
+                let status = tab.status
                 (tab.name as NSString).draw(in: label(x, tabWidth),
                     withAttributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: tab.active ? Chrome.ink : Chrome.inkSecondary,
                                      .paragraphStyle: paragraph])
@@ -357,7 +341,7 @@ final class WindowTabs: NSView {
             element.setAccessibilityRole(.button)
             element.setAccessibilityParent(self)
             element.setAccessibilityFrameInParentSpace(NSRect(x: origin(index, geometry), y: bounds.midY - 14, width: tabWidth, height: 28))
-            let suffix = visibleStatus(tab.status).accessibilitySuffix
+            let suffix = tab.status.accessibilitySuffix
             element.setAccessibilityLabel("Window: " + tab.name + suffix)
             element.setAccessibilityValue(tab.active ? "selected" : "")
             return element

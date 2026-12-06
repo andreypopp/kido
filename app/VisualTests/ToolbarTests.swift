@@ -28,7 +28,110 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
     }
 }
 
+@MainActor private func toolbarOverflowViews(in root: NSView) -> [NSView] {
+    var descendants = root.subviews
+    var result: [NSView] = []
+    while let view = descendants.popLast() {
+        descendants.append(contentsOf: view.subviews)
+        let name = String(describing: type(of: view))
+        if !view.isHiddenOrHasHiddenAncestor, !view.visibleRect.isEmpty,
+           name.localizedCaseInsensitiveContains("clippeditems") || name.localizedCaseInsensitiveContains("overflow") || (view as? NSButton)?.title == "»" {
+            result.append(view)
+        }
+    }
+    return result
+}
+
+@MainActor private func checkToolbarControls(_ sidebar: Sidebar, in window: NSWindow, _ context: String,
+                                            file: StaticString = #filePath, line: UInt = #line) throws -> NSButton {
+    let toolbar = try XCTUnwrap(window.toolbar, file: file, line: line)
+    let item = try XCTUnwrap(toolbar.visibleItems?.first { $0.itemIdentifier.rawValue == "sessionTitle" }, context, file: file, line: line)
+    let host = try XCTUnwrap(item.view, file: file, line: line)
+    let controls = try XCTUnwrap(sidebar.visualNewWindow.superview, file: file, line: line)
+    let toggle = try XCTUnwrap(controls.subviews.compactMap { $0 as? NSButton }.first { $0.toolTip == "Toggle Sidebar" }, file: file, line: line)
+    XCTAssertTrue(sidebar.sessionTitle.isDescendant(of: host), context, file: file, line: line)
+    XCTAssertTrue(toggle.isDescendant(of: host), context, file: file, line: line)
+    XCTAssertTrue(sidebar.visualNewWindow.isDescendant(of: host), context, file: file, line: line)
+    XCTAssertFalse(toolbar.items.contains { $0.itemIdentifier.rawValue == "toggleSidebar" || $0.itemIdentifier == .flexibleSpace }, context, file: file, line: line)
+    let docked = !sidebar.isCollapsed && !sidebar.isFloating
+    XCTAssertFalse(host.isHiddenOrHasHiddenAncestor, context, file: file, line: line)
+    XCTAssertEqual(toggle.convert(toggle.bounds, to: nil).maxX + 7, host.convert(host.bounds, to: nil).maxX, accuracy: 0.5, context, file: file, line: line)
+    if docked {
+        XCTAssertGreaterThan(host.bounds.width, controls.bounds.width + ceil(sidebar.sessionTitle.image?.size.width ?? 0), context, file: file, line: line)
+        XCTAssertGreaterThan(sidebar.sessionTitle.cell?.titleRect(forBounds: sidebar.sessionTitle.bounds).width ?? 0, 0, context, file: file, line: line)
+    }
+    XCTAssertEqual(sidebar.visualNewWindow.isHidden, !docked, context, file: file, line: line)
+    let chevron = try XCTUnwrap(sidebar.sessionTitle.cell).imageRect(forBounds: sidebar.sessionTitle.bounds)
+    let next = docked ? sidebar.visualNewWindow as NSButton : toggle
+    let gap = next.convert(next.bounds, to: nil).minX - sidebar.sessionTitle.convert(chevron, to: nil).maxX
+    XCTAssertGreaterThanOrEqual(gap, -0.5, "HEAD's image-frame gap is zero: \(context)", file: file, line: line)
+    for button in docked ? [toggle, sidebar.visualNewWindow as NSButton] : [toggle] {
+        let owner = try XCTUnwrap(button.window, file: file, line: line)
+        XCTAssertTrue(owner === window || window.styleMask.contains(.fullScreen), context, file: file, line: line)
+        XCTAssertFalse(button.isHiddenOrHasHiddenAncestor, context, file: file, line: line)
+        let frame = button.convert(button.bounds, to: nil)
+        XCTAssertGreaterThan(frame.width, 0, context, file: file, line: line)
+        XCTAssertGreaterThan(frame.height, 0, context, file: file, line: line)
+        XCTAssertTrue(NSRect(origin: .zero, size: owner.frame.size).contains(frame), context, file: file, line: line)
+        let root = try XCTUnwrap(owner.contentView?.superview, file: file, line: line)
+        let hit = root.hitTest(root.convert(NSPoint(x: frame.midX, y: frame.midY), from: nil))
+        XCTAssertTrue(hit === button || hit?.isDescendant(of: button) == true, context, file: file, line: line)
+        if docked {
+            let dock = window.convertToScreen(sidebar.list.convert(sidebar.list.bounds, to: nil))
+            let actual = owner.convertToScreen(frame)
+            XCTAssertGreaterThanOrEqual(actual.minX, dock.minX, context, file: file, line: line)
+            XCTAssertLessThanOrEqual(actual.maxX, dock.maxX + 0.5, context, file: file, line: line)
+        }
+    }
+    return toggle
+}
+
 @MainActor final class ToolbarTests: VisualTestCase {
+    func testOverflowFinder() async throws {
+        final class Delegate: NSObject, NSToolbarDelegate {
+            func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [.init("oversized")] }
+            func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [.init("oversized")] }
+            func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+                guard id.rawValue == "oversized" else { return nil }
+                let item = NSToolbarItem(itemIdentifier: id)
+                item.label = "Oversized"
+                item.menuFormRepresentation = NSMenuItem(title: item.label, action: nil, keyEquivalent: "")
+                let view = NSView()
+                view.translatesAutoresizingMaskIntoConstraints = false
+                NSLayoutConstraint.activate([
+                    view.widthAnchor.constraint(equalToConstant: 800),
+                    view.heightAnchor.constraint(equalToConstant: 28),
+                ])
+                item.view = view
+                return item
+            }
+        }
+        let delegate = Delegate()
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 220, height: 180), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let toolbar = NSToolbar(identifier: "OverflowFinder")
+        toolbar.delegate = delegate
+        toolbar.displayMode = .iconOnly
+        window.toolbar = toolbar
+        window.setFrameOrigin(NSPoint(x: -10000, y: -10000))
+        window.orderFront(nil)
+        let root = try XCTUnwrap(window.contentView?.superview)
+        root.layoutSubtreeIfNeeded()
+        window.display()
+        await mainQueueFence()
+        withExtendedLifetime(delegate) {
+            XCTAssertFalse(toolbar.items.first?.isVisible ?? true)
+            let overflow = toolbarOverflowViews(in: root)
+            XCTAssertFalse(overflow.isEmpty)
+            for view in overflow {
+                let frame = view.convert(view.bounds, to: root)
+                let hit = root.hitTest(NSPoint(x: frame.midX, y: frame.midY))
+                XCTAssertTrue(hit === view || hit?.isDescendant(of: view) == true)
+            }
+        }
+    }
+
     func testTabActivityMarks() throws {
         let config = FileManager.default.temporaryDirectory.appendingPathComponent("tab-marks-\(UUID().uuidString).yaml")
         defer { try? FileManager.default.removeItem(at: config) }
@@ -53,11 +156,10 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                 owner.window.display()
                 let activity = mode != "docked"
                 XCTAssertEqual(owner.sidebar.isFloating, mode == "floating")
-                XCTAssertEqual(tabs.showsActivity, activity)
                 XCTAssertEqual(tabs.labelRect(0).minX, 28)
                 let labels = tabs.accessibilityChildren()?.compactMap { ($0 as? NSAccessibilityElement)?.accessibilityLabel() } ?? []
-                XCTAssertTrue(labels.contains("Window: Running" + (activity ? " — running" : "")))
-                XCTAssertTrue(labels.contains("Window: Done" + (activity ? " — done" : "")))
+                XCTAssertTrue(labels.contains("Window: Running — running"))
+                XCTAssertTrue(labels.contains("Window: Done — done"))
                 let image = try headerImage(tabs)
                 let pixels = try XCTUnwrap(image.cgImage(forProposedRect: nil, context: nil, hints: nil))
                 var data = [UInt8](repeating: 0, count: pixels.width * pixels.height * 4)
@@ -76,6 +178,557 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                     if let failure = verifySnapshot(of: image, as: .pixels, named: "\(name)-\(mode)", record: record),
                        !record || !failure.hasPrefix("Record mode is on.") { XCTFail(failure) }
                 }
+            }
+        }
+    }
+
+    func testReopenKeepsTitleAndControlsInOneItem() async throws {
+        let policy = NSApp.activationPolicy()
+        NSApp.setActivationPolicy(.regular)
+        defer { NSApp.setActivationPolicy(policy) }
+        let owner = try XCTUnwrap(delegate.open(.remote("toolbar-order-\(UUID().uuidString)"), start: false))
+        defer { owner.close() }
+        let sidebar = owner.sidebar
+        if let screen = NSScreen.main { owner.window.setFrameOrigin(NSPoint(x: screen.visibleFrame.minX + 40, y: screen.visibleFrame.minY + 40)) }
+        NSApp.activate(ignoringOtherApps: true)
+        owner.window.makeKeyAndOrderFront(nil)
+        try await wait("order window key", within: 5) { NSApp.isActive && owner.window.isKeyWindow }
+        let root = try XCTUnwrap(owner.window.contentView?.superview)
+        func click() throws {
+            let toggle = try checkToolbarControls(sidebar, in: owner.window, "before order click")
+            let rect = toggle.convert(toggle.bounds, to: nil)
+            let point = NSPoint(x: rect.midX, y: rect.midY)
+            try self.click(window: owner.window, point: point)
+        }
+        for width in [sidebar.minSidebarWidth, max(306, sidebar.minSidebarWidth)] {
+            for name in ["main", "customer-onboarding-pipeline-refactor-experiment"] {
+                sidebar.isCollapsed = false
+                sidebar.splitView.setPosition(width, ofDividerAt: 0)
+                sidebar.updateSession(SessionModel(sessions: [.init(id: SessionID(number: 0), name: name, window: WindowID(number: 0))], session: SessionID(number: 0)), identity: nil)
+                root.layoutSubtreeIfNeeded()
+                owner.window.display()
+                try click()
+                try await wait("combined fixture collapsed", within: 5) { sidebar.isCollapsed && sidebar.list.isHiddenOrHasHiddenAncestor }
+                try click()
+                try await wait("order fixture reopened", within: 5) { !sidebar.isCollapsed && sidebar.list.visibleRect.width >= width - 0.5 }
+                _ = try checkToolbarControls(sidebar, in: owner.window, "settled reopen dock=\(width) long=\(name != "main")")
+                XCTAssertTrue(toolbarOverflowViews(in: root).isEmpty)
+                if width == 306, name != "main" {
+                    for draggedWidth in [CGFloat(360), 288] {
+                        sidebar.splitView.setPosition(draggedWidth, ofDividerAt: 0)
+                        root.layoutSubtreeIfNeeded()
+                        owner.window.display()
+                        await mainQueueFence()
+                        _ = try checkToolbarControls(sidebar, in: owner.window, "resized dock=\(draggedWidth)")
+                        XCTAssertTrue(toolbarOverflowViews(in: root).isEmpty)
+                    }
+                }
+            }
+        }
+    }
+
+    func testDockedToolbarAfterRestoredFrame() async throws {
+        let suite = "restored-toolbar-\(UUID().uuidString)"
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let board = NSPasteboard(name: .init(suite))
+        defer { board.releaseGlobally() }
+        let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: board))
+        let screen = try XCTUnwrap(NSScreen.main)
+        let saved = NSRect(x: screen.visibleFrame.minX + 40, y: screen.visibleFrame.minY + 40,
+                           width: min(1440, screen.visibleFrame.width - 80), height: min(700, screen.visibleFrame.height - 80))
+        WindowFrames(preferences: preferences).save(saved)
+        let owner = privateOwner(host: .local, runtime: runtime, start: false, preferences: preferences)
+        defer { owner.close() }
+        let sidebar = owner.sidebar
+        XCTAssertFalse(owner.window.isKeyWindow)
+        XCTAssertEqual(owner.window.frame.size, saved.size)
+        sidebar.updateSession(SessionModel(sessions: [.init(id: SessionID(number: 0), name: "customer-onboarding-pipeline-refactor-experiment", window: WindowID(number: 0))], session: SessionID(number: 0)), identity: nil)
+        owner.window.orderFront(nil)
+        for mode in ["docked", "closed", "floating"] {
+            sidebar.dismissFloating()
+            sidebar.isCollapsed = mode != "docked"
+            if mode == "floating" { sidebar.focusSidebar(nil) }
+            for (index, width) in [CGFloat(800), saved.width, 900, saved.width, 800, saved.width].enumerated() {
+                owner.window.setFrame(NSRect(x: saved.minX, y: saved.minY, width: width, height: saved.height), display: false)
+                sidebar.splitView.setPosition(sidebar.minSidebarWidth, ofDividerAt: 0)
+                let root = try XCTUnwrap(owner.window.contentView?.superview)
+                root.layoutSubtreeIfNeeded()
+                owner.window.display()
+                await mainQueueFence()
+                root.layoutSubtreeIfNeeded()
+                var descendants = root.subviews
+                while let view = descendants.popLast() {
+                    descendants.append(contentsOf: view.subviews)
+                    let name = String(describing: type(of: view))
+                    if name == "NSTitlebarView" || name == "NSToolbarView" {
+                        XCTAssertEqual(view.frame.width, owner.window.frame.width, accuracy: 0.5,
+                            "\(mode) step=\(index): \(name) must follow the window")
+                    }
+                }
+                XCTAssertFalse(owner.window.isKeyWindow)
+                XCTAssertTrue(toolbarOverflowViews(in: root).isEmpty)
+                _ = try checkToolbarControls(sidebar, in: owner.window, "\(mode) restored step=\(index) width=\(width)")
+            }
+        }
+    }
+
+    func testShownRenameAndToolbarToggles() async throws {
+        let policy = NSApp.activationPolicy()
+        NSApp.setActivationPolicy(.regular)
+        defer { NSApp.setActivationPolicy(policy) }
+        let screen = try XCTUnwrap(NSScreen.main)
+        let owners = try (0..<2).map { index in
+            try XCTUnwrap(delegate.open(.remote("shown-toolbar-\(index)-\(UUID().uuidString)"), start: false))
+        }
+        defer { owners.forEach { $0.close() } }
+        for (index, owner) in owners.enumerated() {
+            owner.window.setFrame(NSRect(x: screen.visibleFrame.minX + 20 + CGFloat(index * 24),
+                y: screen.visibleFrame.minY + 20 + CGFloat(index * 24), width: 900, height: 560), display: false)
+            owner.sidebar.isCollapsed = false
+            owner.sidebar.updateSession(SessionModel(sessions: [.init(id: SessionID(number: 0), name: "main", window: WindowID(number: 0))], session: SessionID(number: 0)), identity: nil)
+            owner.sidebar.splitView.setPosition(owner.sidebar.minSidebarWidth, ofDividerAt: 0)
+            owner.window.orderFront(nil)
+        }
+        let owner = owners[0], sidebar = owner.sidebar
+        NSApp.activate(ignoringOtherApps: true)
+        owner.window.makeKeyAndOrderFront(nil)
+        try await wait("shown rename window key", within: 5) { NSApp.isActive && owner.window.isKeyWindow }
+        sidebar.splitView.setPosition(sidebar.minSidebarWidth, ofDividerAt: 0)
+        owner.window.display()
+        func check(_ phase: String) throws {
+            let fullscreen = owner.window.styleMask.contains(.fullScreen)
+            for owner in owners where !fullscreen || owner === owners[0] {
+                let sidebar = owner.sidebar
+                let root = try XCTUnwrap(owner.window.contentView?.superview)
+                root.layoutSubtreeIfNeeded()
+                let toolbar = try XCTUnwrap(owner.window.toolbar)
+                let overflow = toolbarOverflowViews(in: root)
+                XCTAssertTrue(owner.window.isVisible)
+                XCTAssertTrue(screen.frame.intersects(owner.window.frame))
+                XCTAssertTrue(overflow.isEmpty, "\(phase): no » overflow")
+                _ = try checkToolbarControls(sidebar, in: owner.window, phase)
+                let title = try XCTUnwrap(toolbar.visibleItems?.first { $0.itemIdentifier.rawValue == "sessionTitle" })
+                XCTAssertTrue(title.isVisible, phase)
+                XCTAssertTrue(sidebar.sessionTitle.window === title.view?.window, phase)
+                XCTAssertNotNil(sidebar.sessionTitle.window, phase)
+            }
+        }
+        try check("shown-short")
+        sidebar.updateSession(SessionModel(sessions: [.init(id: SessionID(number: 0), name: "customer-onboarding-pipeline-refactor-experiment", window: WindowID(number: 0))], session: SessionID(number: 0)), identity: nil)
+        owner.window.display()
+        try check("shown-rename")
+        for cycle in 0..<3 {
+            for keyboard in [false, true] {
+                for closed in [true, false] {
+                    let phase = "cycle-\(cycle)-\(keyboard ? "shortcut" : "click")-\(closed ? "closed" : "open")"
+                    owner.window.makeMain()
+                    owner.window.makeKeyAndOrderFront(nil)
+                    XCTAssertTrue(owner.window.isMainWindow, phase)
+                    XCTAssertTrue(owner.window.isKeyWindow, phase)
+                    let toggle = try checkToolbarControls(sidebar, in: owner.window, phase + " before")
+                    let frame = toggle.convert(toggle.bounds, to: nil)
+                    let point = NSPoint(x: frame.midX, y: frame.midY)
+                    if keyboard {
+                        let down = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .shift], timestamp: ProcessInfo.processInfo.systemUptime,
+                            windowNumber: owner.window.windowNumber, context: nil, characters: "S", charactersIgnoringModifiers: "S", isARepeat: false, keyCode: 1))
+                        let up = try XCTUnwrap(NSEvent.keyEvent(with: .keyUp, location: .zero, modifierFlags: [.command, .shift], timestamp: ProcessInfo.processInfo.systemUptime,
+                            windowNumber: owner.window.windowNumber, context: nil, characters: "S", charactersIgnoringModifiers: "S", isARepeat: false, keyCode: 1))
+                        NSApp.sendEvent(down)
+                        NSApp.sendEvent(up)
+                    } else { try click(window: try XCTUnwrap(toggle.window), point: point) }
+                    try await wait(phase + " final geometry", within: 5) {
+                        sidebar.isCollapsed == closed && (closed ? sidebar.list.isHiddenOrHasHiddenAncestor || sidebar.list.visibleRect.isEmpty
+                            : abs(sidebar.list.bounds.width - sidebar.minSidebarWidth) < 0.5 && sidebar.list.visibleRect.width >= sidebar.minSidebarWidth - 0.5)
+                    }
+                    try check(phase)
+                }
+            }
+        }
+        for entering in [true, false] {
+            let notification: NSNotification.Name = entering ? NSWindow.didEnterFullScreenNotification : NSWindow.didExitFullScreenNotification
+            let finished = expectation(description: notification.rawValue)
+            let observer = NotificationCenter.default.addObserver(forName: notification, object: owner.window, queue: .main) { _ in finished.fulfill() }
+            owner.window.toggleFullScreen(nil)
+            await fulfillment(of: [finished], timeout: 5)
+            NotificationCenter.default.removeObserver(observer)
+            try check(entering ? "fullscreen" : "windowed")
+        }
+    }
+
+    func testTopPaneClickAndSelectionReachTerminal() async throws {
+        let board = NSPasteboard(name: .init("top-pane-\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: board))
+        let owner = privateOwner(host: .local, runtime: runtime, start: false)
+        var input = Data()
+        let pane = try XCTUnwrap(PaneView(runtime: runtime, pane: PaneID(number: 0), font: 13) { input.append($0) })
+        defer { pane.dispose(); owner.close() }
+        let policy = NSApp.activationPolicy()
+        NSApp.setActivationPolicy(.regular)
+        defer { NSApp.setActivationPolicy(policy) }
+        let sidebar = owner.sidebar
+        sidebar.isCollapsed = false
+        sidebar.updateSessionTitle("main", identity: nil)
+        let chrome = PaneChrome(pane: pane.pane, runtime: runtime)
+        chrome.frame = sidebar.content.bounds
+        chrome.autoresizingMask = [.width, .height]
+        sidebar.content.addSubview(chrome)
+        pane.frame = chrome.bounds
+        pane.autoresizingMask = [.width, .height]
+        chrome.addSubview(pane)
+        pane.chromeViews.forEach { chrome.addSubview($0) }
+        pane.onFindChange = { [weak pane, weak chrome] in
+            if let find = pane?.find, let chrome { chrome.addSubview(find) }
+        }
+        owner.window.setFrameOrigin(NSPoint(x: -10000, y: -10000))
+        NSApp.activate(ignoringOtherApps: true)
+        owner.window.makeKeyAndOrderFront(nil)
+        try await wait("top pane window key", within: 5) { NSApp.isActive && owner.window.isKeyWindow }
+        let root = try XCTUnwrap(owner.window.contentView?.superview)
+        root.layoutSubtreeIfNeeded()
+        sidebar.viewDidLayout()
+        root.layoutSubtreeIfNeeded()
+        chrome.content = chrome.bounds
+        pane.layoutSubtreeIfNeeded()
+        let openedHeight = pane.bounds.height
+        XCTAssertEqual(pane.convert(pane.bounds, to: root).maxY, root.bounds.maxY, accuracy: 0.5)
+        sidebar.toggleSidebar(nil)
+        root.layoutSubtreeIfNeeded()
+        sidebar.viewDidLayout()
+        root.layoutSubtreeIfNeeded()
+        XCTAssertEqual(openedHeight - pane.bounds.height, root.bounds.maxY - owner.window.contentLayoutRect.maxY, accuracy: 0.5)
+        sidebar.toggleSidebar(nil)
+        root.layoutSubtreeIfNeeded()
+        sidebar.viewDidLayout()
+        root.layoutSubtreeIfNeeded()
+        XCTAssertEqual(pane.bounds.height, openedHeight, accuracy: 0.5)
+        chrome.content = chrome.bounds
+        pane.visualFeed(Data("\u{1b}[?1000h\u{1b}[?1006h\u{1b}[2J\u{1b}[Halpha beta\r\ngamma delta".utf8))
+        func point(_ column: Int) -> NSPoint {
+            pane.convert(NSPoint(x: pane.cell.width * (CGFloat(column) + 0.5),
+                                 y: pane.bounds.height - pane.renderInsets.top - pane.cell.height * 0.5), to: nil)
+        }
+        func send(_ type: NSEvent.EventType, _ location: NSPoint) throws {
+            let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: owner.window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1))
+            NSApp.sendEvent(event)
+        }
+        XCTAssertGreaterThan(point(2).y, root.bounds.maxY - 44)
+        XCTAssertTrue(root.hitTest(root.convert(point(2), from: nil)) === pane)
+        let windowFrame = owner.window.frame
+        try send(.leftMouseDown, point(2))
+        try send(.leftMouseUp, point(2))
+        try await wait("top-row mouse report", within: 5) { String(decoding: input, as: UTF8.self).contains("\u{1b}[<0;3;1M") }
+        XCTAssertTrue(String(decoding: input, as: UTF8.self).contains("\u{1b}[<0;3;1m"))
+        pane.visualFeed(Data("\u{1b}[?1000l\u{1b}[?1006l".utf8))
+        try send(.leftMouseDown, point(0))
+        try send(.leftMouseDragged, point(5))
+        try send(.leftMouseUp, point(5))
+        XCTAssertEqual(pane.readSelection(), "alpha")
+        XCTAssertEqual(owner.window.frame, windowFrame, "terminal selection must not drag the window")
+        pane.runtimeMark = .unavailable(.init(name: "buildbox", source: .config), routed: true)
+        pane.needsLayout = true
+        pane.layoutSubtreeIfNeeded()
+        let pill = try XCTUnwrap(chrome.subviews.first { $0 is RuntimePill })
+        XCTAssertFalse(pill.isHidden)
+        XCTAssertEqual(pill.frame.minY, 8, accuracy: 0.5)
+        let pillPoint = pill.convert(NSPoint(x: pill.bounds.midX, y: pill.bounds.midY), to: root)
+        let pillHit = root.hitTest(pillPoint)
+        XCTAssertTrue(pill.toolTip == nil ? pillHit === pane : pillHit === pill || pillHit?.isDescendant(of: pill) == true)
+        pane.toggleCopyMode(nil)
+        XCTAssertNotNil(pane.copyMode)
+        pane.needsLayout = true
+        pane.layoutSubtreeIfNeeded()
+        let copy = try XCTUnwrap(chrome.subviews.first { ($0.subviews.first as? NSTextField)?.stringValue == "COPY" })
+        XCTAssertEqual(copy.frame.minY, 8, accuracy: 0.5)
+        XCTAssertTrue(root.hitTest(copy.convert(NSPoint(x: copy.bounds.midX, y: copy.bounds.midY), to: root)) === pane)
+        pane.endCopy()
+        pane.showFind()
+        let find = try XCTUnwrap(pane.find)
+        chrome.addSubview(find)
+        pane.needsLayout = true
+        pane.layoutSubtreeIfNeeded()
+        find.layoutSubtreeIfNeeded()
+        XCTAssertEqual(find.frame.minY, 8, accuracy: 0.5)
+        let fieldPoint = find.field.convert(NSPoint(x: find.field.bounds.midX, y: find.field.bounds.midY), to: root)
+        let fieldHit = root.hitTest(fieldPoint)
+        XCTAssertTrue(fieldHit === find.field || fieldHit?.isDescendant(of: find.field) == true)
+        XCTAssertTrue(owner.window.makeFirstResponder(find.field))
+        find.close()
+        let toolbar = PaneToolbar(runtime: runtime)
+        chrome.addSubview(toolbar)
+        toolbar.frame = chrome.toolbarFrame
+        toolbar.alphaValue = 1
+        var commands: [PaneCommand] = []
+        toolbar.update(command: { commands.append($0) }, zoomed: false, floatState: nil, drag: { _ in })
+        let split = try XCTUnwrap(toolbar.subviews.compactMap { $0 as? IconButton }.first { $0.toolTip == "Split right" })
+        let splitPoint = split.convert(NSPoint(x: split.bounds.midX, y: split.bounds.midY), to: nil)
+        XCTAssertTrue(root.hitTest(root.convert(splitPoint, from: nil)) === split)
+        let up = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseUp, location: splitPoint, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: owner.window.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 0))
+        NSApp.postEvent(up, atStart: true)
+        try send(.leftMouseDown, splitPoint)
+        XCTAssertEqual(commands.count, 1)
+        guard case .split(.right)? = commands.first else { return XCTFail("top-row toolbar click must split right") }
+        let entered = expectation(description: "fullscreen entered")
+        let enterObserver = NotificationCenter.default.addObserver(forName: NSWindow.didEnterFullScreenNotification, object: owner.window, queue: .main) { _ in entered.fulfill() }
+        defer { NotificationCenter.default.removeObserver(enterObserver) }
+        if let screen = NSScreen.main { owner.window.setFrameOrigin(NSPoint(x: screen.visibleFrame.minX + 40, y: screen.visibleFrame.minY + 40)) }
+        owner.window.toggleFullScreen(nil)
+        await fulfillment(of: [entered], timeout: 5)
+        let fullRoot = try XCTUnwrap(owner.window.contentView?.superview)
+        fullRoot.layoutSubtreeIfNeeded()
+        sidebar.viewDidLayout()
+        fullRoot.layoutSubtreeIfNeeded()
+        XCTAssertEqual(pane.convert(pane.bounds, to: fullRoot).maxY, fullRoot.bounds.maxY, accuracy: 0.5)
+        XCTAssertNil(owner.window.toolbar?.items.first { $0.itemIdentifier.rawValue == "windowTabs" })
+        if let host = sidebar.sessionTitle.window, host !== owner.window {
+            let paneLeft = owner.window.convertPoint(toScreen: pane.convert(NSPoint(x: pane.bounds.minX, y: pane.bounds.maxY), to: nil)).x
+            XCTAssertLessThanOrEqual(host.frame.maxX, paneLeft + 0.5)
+        }
+        func checkFullscreenTitle(_ phase: String) throws {
+            fullRoot.layoutSubtreeIfNeeded()
+            sidebar.viewDidLayout()
+            fullRoot.layoutSubtreeIfNeeded()
+            _ = try checkToolbarControls(sidebar, in: owner.window, phase)
+            let title = sidebar.sessionTitle
+            let host = try XCTUnwrap(title.window)
+            let frame = title.convert(title.bounds, to: nil)
+            XCTAssertTrue(NSRect(origin: .zero, size: host.frame.size).contains(frame), phase)
+            let hostRoot = try XCTUnwrap(host.contentView?.superview)
+            let center = hostRoot.convert(NSPoint(x: frame.midX, y: frame.midY), from: nil)
+            XCTAssertTrue(hostRoot.hitTest(center) === title.superview, phase)
+        }
+        try checkFullscreenTitle("fullscreen docked")
+        sidebar.toggleSidebar(nil)
+        try await wait("fullscreen closed", within: 5) { sidebar.isCollapsed && sidebar.list.isHiddenOrHasHiddenAncestor }
+        try checkFullscreenTitle("fullscreen closed")
+        sidebar.focusSidebar(nil)
+        try await wait("fullscreen floating", within: 5) { sidebar.isFloating }
+        try checkFullscreenTitle("fullscreen floating")
+        sidebar.toggleSidebar(nil)
+        try await wait("fullscreen dock restored", within: 5) { !sidebar.isCollapsed && !sidebar.isFloating }
+        try checkFullscreenTitle("fullscreen restored")
+        XCTAssertEqual(pane.convert(pane.bounds, to: fullRoot).maxY, fullRoot.bounds.maxY, accuracy: 0.5)
+        pane.visualFeed(Data("\u{1b}[?1000h\u{1b}[?1006h\u{1b}[2J\u{1b}[Halpha beta".utf8))
+        input.removeAll()
+        XCTAssertTrue(fullRoot.hitTest(fullRoot.convert(point(2), from: nil)) === pane)
+        try send(.leftMouseDown, point(2))
+        try send(.leftMouseUp, point(2))
+        try await wait("fullscreen top-row mouse report", within: 5) { String(decoding: input, as: UTF8.self).contains("\u{1b}[<0;3;1M") }
+        pane.visualFeed(Data("\u{1b}[?1000l\u{1b}[?1006l".utf8))
+        try send(.leftMouseDown, point(0))
+        try send(.leftMouseDragged, point(5))
+        try send(.leftMouseUp, point(5))
+        XCTAssertEqual(pane.readSelection(), "alpha")
+        let exited = expectation(description: "fullscreen exited")
+        let exitObserver = NotificationCenter.default.addObserver(forName: NSWindow.didExitFullScreenNotification, object: owner.window, queue: .main) { _ in exited.fulfill() }
+        defer { NotificationCenter.default.removeObserver(exitObserver) }
+        owner.window.toggleFullScreen(nil)
+        await fulfillment(of: [exited], timeout: 5)
+    }
+
+    func testLongSessionTitleStartsVisible() async throws {
+        let sidebar = Sidebar(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
+        sidebar.updateSessionTitle("customer-onboarding-pipeline-refactor-experiment", identity: nil)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 560),
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.contentViewController = nil; window.close() }
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.contentViewController = sidebar
+        let root = try XCTUnwrap(window.contentView?.superview)
+        root.layoutSubtreeIfNeeded()
+        sidebar.splitView.setPosition(292, ofDividerAt: 0)
+        let toolbar = NSToolbar(identifier: "LongTitleStartsVisible")
+        toolbar.delegate = sidebar
+        toolbar.displayMode = .iconOnly
+        window.toolbar = toolbar
+        window.toolbarStyle = .unified
+        window.setFrameOrigin(NSPoint(x: -10000, y: -10000))
+        window.orderFront(nil)
+        for width in [CGFloat(292), sidebar.minSidebarWidth, sidebar.minSidebarWidth + 0.5, 320] {
+            sidebar.splitView.setPosition(width, ofDividerAt: 0)
+            root.layoutSubtreeIfNeeded()
+            window.display()
+            await mainQueueFence()
+            root.layoutSubtreeIfNeeded()
+            _ = try checkToolbarControls(sidebar, in: window, "cold width=\(width)")
+            let title = try XCTUnwrap(toolbar.visibleItems?.first { $0.itemIdentifier.rawValue == "sessionTitle" })
+            XCTAssertTrue(title.isVisible)
+            XCTAssertTrue(sidebar.sessionTitle.window === window)
+        }
+    }
+
+    func testLongSessionTitle() async throws {
+        let config = FileManager.default.temporaryDirectory.appendingPathComponent("long-title-\(UUID().uuidString).yaml")
+        defer { try? FileManager.default.removeItem(at: config) }
+        let board = NSPasteboard(name: .init("long-title-" + UUID().uuidString))
+        defer { board.releaseGlobally() }
+        let name = "customer-onboarding-pipeline-refactor-experiment"
+        let record = ProcessInfo.processInfo.environment["KIDO_VISUAL_RECORD"] == "1"
+        for (theme, hex) in [("light", "fffaf0"), ("dark", "172029")] {
+            try configYAML(at: config, background: hex).write(to: config, atomically: true, encoding: .utf8)
+            let runtime = try XCTUnwrap(GhosttyRuntime(configFile: config.path, pasteboard: board))
+            let owner = privateOwner(host: .remote("buildbox"), runtime: runtime, start: false)
+            defer { owner.close() }
+            owner.window.setFrameOrigin(NSPoint(x: -10000, y: -10000))
+            owner.window.orderFront(nil)
+            let sidebar = owner.sidebar
+            let root = try XCTUnwrap(owner.window.contentView?.superview)
+            var localOrigin: NSPoint?
+            var programs: [NewPaneProgram] = []
+            sidebar.tabs.addWindow.invoke = { programs.append(.clicked(NSApp.currentEvent)) }
+            for (index, identity) in ([nil, "developer@buildbox.production.eu-west.example.net", nil] as [String?]).enumerated() {
+                let origin: NSPoint
+                if index == 2 {
+                    origin = try XCTUnwrap(localOrigin)
+                } else {
+                    sidebar.dismissFloating()
+                    sidebar.isCollapsed = false
+                    sidebar.splitView.setPosition(320, ofDividerAt: 0)
+                    sidebar.updateSessionTitle("main", identity: identity)
+                    root.layoutSubtreeIfNeeded()
+                    owner.window.display()
+                    await mainQueueFence()
+                    origin = sidebar.sessionTitle.convert(sidebar.sessionTitle.textOrigin, to: nil)
+                    if identity == nil { localOrigin = origin }
+                }
+                sidebar.updateSessionTitle(name, identity: identity)
+                let modes = index == 2 ? ["minimum-after-identity"] : ["wide", "minimum", "toggle-closed", "toggle-reopened", "collapsed", "floating", "collapsed-after-floating", "minimum-after-floating"]
+                for mode in modes {
+                    if mode == "toggle-closed" || mode == "toggle-reopened" {
+                        sidebar.toggleSidebar(nil)
+                        try await wait("\(mode) state", within: 5) {
+                            root.layoutSubtreeIfNeeded()
+                            owner.window.display()
+                            return mode == "toggle-closed" ? sidebar.isCollapsed : !sidebar.isCollapsed && !sidebar.isFloating
+                        }
+                    } else {
+                        sidebar.dismissFloating()
+                        sidebar.isCollapsed = mode.hasPrefix("collapsed") || mode == "floating"
+                        if mode == "floating" { sidebar.focusSidebar(nil) }
+                        else if !sidebar.isCollapsed { sidebar.splitView.setPosition(mode == "wide" ? 320 : sidebar.minSidebarWidth, ofDividerAt: 0) }
+                    }
+                    XCTAssertTrue(owner.window.isVisible)
+                    if mode == "toggle-closed" { XCTAssertTrue(sidebar.isCollapsed) }
+                    if mode == "toggle-reopened" {
+                        XCTAssertFalse(sidebar.isCollapsed)
+                        XCTAssertFalse(sidebar.isFloating)
+                    }
+                    let toolbar = try XCTUnwrap(owner.window.toolbar)
+                    let item = try XCTUnwrap(toolbar.items.first { $0.itemIdentifier.rawValue == "sessionTitle" })
+                    let toggle = try XCTUnwrap(sidebar.visualNewWindow.superview?.subviews.compactMap { $0 as? NSButton }.first { $0.toolTip == "Toggle Sidebar" })
+                    let plus = sidebar.visualNewWindow
+                    let docked = !sidebar.isCollapsed && !sidebar.isFloating
+                    try await wait("title layout \(theme)-\(index)-\(mode)", within: 5) {
+                        root.layoutSubtreeIfNeeded()
+                        owner.window.display()
+                        guard item.isVisible, sidebar.sessionTitle.window === owner.window else { return false }
+                        let title = sidebar.sessionTitle.convert(sidebar.sessionTitle.bounds, to: nil)
+                        return title.width > 20 && (!sidebar.isCollapsed || title.width <= 200)
+                    }
+                    _ = try checkToolbarControls(sidebar, in: owner.window, mode)
+                    let overflow = toolbarOverflowViews(in: root)
+                    XCTAssertTrue(overflow.isEmpty, "no » overflow button: \(mode), \(overflow)")
+                    if mode == "toggle-reopened" {
+                        XCTAssertEqual(sidebar.list.bounds.width, sidebar.minSidebarWidth, accuracy: 0.5)
+                    }
+                    XCTAssertTrue(item.isVisible, "title must stay out of overflow: \(mode)")
+                    XCTAssertTrue(sidebar.sessionTitle.window === owner.window)
+                    let text = sidebar.sessionTitle.convert(sidebar.sessionTitle.textOrigin, to: nil)
+                    XCTAssertEqual(text.x, origin.x, accuracy: 0.5, mode)
+                    XCTAssertEqual(text.y, origin.y, accuracy: 0.5, mode)
+                    XCTAssertEqual(sidebar.sessionTitle.toolTip, identity.map { "\(name) — \($0)" } ?? name)
+                    XCTAssertEqual(sidebar.tabs.isHidden, docked)
+                    XCTAssertEqual(plus.isHidden, !docked)
+                    let title = sidebar.sessionTitle.convert(sidebar.sessionTitle.bounds, to: nil)
+                    let titleHit = root.hitTest(root.convert(NSPoint(x: title.midX, y: title.midY), from: nil))
+                    XCTAssertTrue(titleHit === sidebar.sessionTitle.superview)
+                    let toggleRect = toggle.convert(toggle.bounds, to: nil)
+                    if sidebar.isCollapsed {
+                        XCTAssertLessThanOrEqual(title.width, 200)
+                    } else {
+                        let anchor = docked ? plus : toggle
+                        let image = try XCTUnwrap(sidebar.sessionTitle.cell?.imageRect(forBounds: sidebar.sessionTitle.bounds))
+                        let chevron = sidebar.sessionTitle.convert(image, to: nil)
+                        XCTAssertGreaterThanOrEqual(anchor.convert(anchor.bounds, to: nil).minX - chevron.maxX, -0.5, mode)
+                    }
+                    if docked {
+                        let plusRect = plus.convert(plus.bounds, to: nil)
+                        XCTAssertEqual(plusRect.maxX + 6, toggleRect.minX, accuracy: 0.5)
+                        XCTAssertNil(toolbar.items.first { $0.itemIdentifier.rawValue == "windowTabs" })
+                        let pane = sidebar.content.convert(sidebar.content.bounds, to: root)
+                        XCTAssertEqual(pane.maxY, root.bounds.maxY, accuracy: 0.5)
+                        let titlebar = try XCTUnwrap(root.subviews.first { String(describing: type(of: $0)) == "NSTitlebarContainerView" })
+                        XCTAssertLessThanOrEqual(titlebar.frame.maxX, sidebar.list.convert(sidebar.list.bounds, to: root).maxX + 0.5)
+                        if index == 0, mode == "wide" {
+                            for flags in [NSEvent.ModifierFlags(), .option] {
+                                let point = NSPoint(x: plusRect.midX, y: plusRect.midY)
+                                try click(window: owner.window, point: point, modifiers: flags)
+                            }
+                            XCTAssertEqual(programs, [.shell, .agent])
+                        }
+                    }
+                    if identity != nil {
+                        let titleCell = try XCTUnwrap(sidebar.sessionTitle.cell)
+                        let drawnName = titleCell.titleRect(forBounds: sidebar.sessionTitle.bounds)
+                        let chevron = titleCell.imageRect(forBounds: sidebar.sessionTitle.bounds)
+                        XCTAssertLessThan(drawnName.width, sidebar.sessionTitle.attributedTitle.size().width, "remote name must truncate")
+                        XCTAssertEqual(chevron.minX - drawnName.maxX, 5, accuracy: 0.01, "chevron follows the drawn ellipsis")
+                    }
+                    if identity == nil {
+                        let image = try XCTUnwrap(sidebar.sessionTitle.cell?.imageRect(forBounds: sidebar.sessionTitle.bounds))
+                        XCTAssertGreaterThan(image.width, 0)
+                        XCTAssertGreaterThanOrEqual(image.minX, sidebar.sessionTitle.bounds.minX)
+                        XCTAssertLessThanOrEqual(image.maxX, sidebar.sessionTitle.bounds.maxX)
+                    }
+                    if index < 2, ["wide", "minimum", "collapsed", "floating"].contains(mode) {
+                        let image = try croppedImage(root, to: NSRect(x: root.bounds.minX, y: root.bounds.maxY - 44, width: root.bounds.width, height: 44))
+                        let failure = withSnapshotTesting(record: record ? .all : .never) {
+                            verifySnapshot(of: image, as: .pixels, named: "\(theme)-\(identity == nil ? "local" : "remote")-\(mode)")
+                        }
+                        if let failure, !record || !failure.hasPrefix("Record mode is on.") { XCTFail(failure) }
+                    }
+                }
+            }
+        }
+    }
+
+    func testShortSessionTitleAfterIdentityChanges() async throws {
+        let board = NSPasteboard(name: .init("short-title-\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: board))
+        let owner = privateOwner(host: .local, runtime: runtime, start: false)
+        defer { owner.close() }
+        owner.window.orderFront(nil)
+        let sidebar = owner.sidebar
+        sidebar.isCollapsed = false
+        sidebar.splitView.setPosition(320, ofDividerAt: 0)
+        let root = try XCTUnwrap(owner.window.contentView?.superview)
+        sidebar.isCollapsed = true
+        var localX: CGFloat?
+        var localGap: CGFloat?
+        for identity in [nil, "developer@buildbox", nil] as [String?] {
+            sidebar.updateSessionTitle("main", identity: identity)
+            root.layoutSubtreeIfNeeded()
+            owner.window.display()
+            await mainQueueFence()
+            let title = sidebar.sessionTitle
+            _ = try checkToolbarControls(sidebar, in: owner.window, identity ?? "local")
+            if identity == nil {
+                let x = title.convert(title.textOrigin, to: nil).x
+                if let localX { XCTAssertEqual(x, localX, accuracy: 0.5) }
+                else { localX = x }
+                let image = try XCTUnwrap(title.cell).imageRect(forBounds: title.bounds)
+                let gap = image.minX - title.textOrigin.x - title.attributedTitle.size().width
+                let toggle = try XCTUnwrap(sidebar.visualNewWindow.superview?.subviews.first { ($0 as? NSButton)?.toolTip == "Toggle Sidebar" })
+                XCTAssertEqual(toggle.convert(toggle.bounds, to: nil).minX - title.convert(image, to: nil).maxX, 0, accuracy: 0.5, "short local title matches HEAD gap")
+                XCTAssertLessThanOrEqual(abs(gap), try XCTUnwrap(title.image).size.width, "chevron must follow the short title")
+                if let localGap { XCTAssertEqual(gap, localGap, accuracy: 0.5) }
+                else { localGap = gap }
             }
         }
     }
@@ -103,17 +756,24 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                 root.layoutSubtreeIfNeeded()
                 owner.window.display()
                 await mainQueueFence()
-                XCTAssertTrue(owner.window.toolbar?.items.first { $0.itemIdentifier.rawValue == "windowTabs" }?.view === tabs.superview)
+                if mode == "docked" {
+                    XCTAssertNil(owner.window.toolbar?.items.first { $0.itemIdentifier.rawValue == "windowTabs" })
+                    XCTAssertNil(tabs.window)
+                } else {
+                    XCTAssertTrue(owner.window.toolbar?.items.first { $0.itemIdentifier.rawValue == "windowTabs" }?.view === tabs.superview)
+                    XCTAssertEqual(tabs.frame.height, 36)
+                    XCTAssertGreaterThan(tabs.frame.width, 85)
+                }
                 XCTAssertEqual(tabs.theme.background, owner.window.backgroundColor)
-                XCTAssertEqual(tabs.frame.height, 36)
-                XCTAssertGreaterThan(tabs.frame.width, 85)
-                XCTAssertEqual(owner.sidebar.content.convert(owner.sidebar.content.bounds, to: nil).maxY, owner.window.contentLayoutRect.maxY)
+                XCTAssertEqual(owner.sidebar.content.convert(owner.sidebar.content.bounds, to: nil).maxY,
+                               mode == "docked" ? root.bounds.maxY : owner.window.contentLayoutRect.maxY)
                 tabs.needsLayout = true
                 tabs.layoutSubtreeIfNeeded()
                 tabs.needsDisplay = true
                 let point = tabs.convert(NSPoint(x: 4, y: 22), to: nil)
-                XCTAssertTrue(root.hitTest(root.convert(point, from: nil)) === tabs)
+                if mode != "docked" { XCTAssertTrue(root.hitTest(root.convert(point, from: nil)) === tabs) }
                 XCTAssertEqual(selections, 0)
+                XCTAssertEqual(tabs.isHidden, mode == "docked")
                 if let failure = verifySnapshot(of: try headerImage(tabs), as: .pixels, named: "\(name)-\(mode)", record: record),
                    !record || !failure.hasPrefix("Record mode is on.") { XCTFail(failure) }
             }
@@ -158,6 +818,9 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                 }
                 let image = NSImage(size: shadow.frame.size)
                 image.addRepresentation(bitmap)
+                let titlebar = try XCTUnwrap(root.subviews.first { String(describing: type(of: $0)) == "NSTitlebarContainerView" })
+                XCTAssertEqual(titlebar.frame.maxX, sidebar.list.convert(sidebar.list.bounds, to: root).maxX, accuracy: 0.5,
+                    "titlebar must remain clipped after \(mode)")
                 let record = ProcessInfo.processInfo.environment["KIDO_VISUAL_RECORD"] == "1"
                 if let failure = verifySnapshot(of: image, as: .pixels, named: "\(appearance.rawValue)-\(mode == "shrunk" || mode == "wide" ? "expanded" : mode)", record: record),
                    !record || !failure.hasPrefix("Record mode is on.") { XCTFail(failure) }
@@ -215,8 +878,13 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                     XCTAssertEqual(terminal.minX, 0)
                     XCTAssertEqual(terminal.width, owner.sidebar.splitView.bounds.width)
                 }
-                let tabsRect = owner.sidebar.tabs.convert(owner.sidebar.tabs.bounds, to: root)
                 let sidebarEdge = owner.sidebar.list.convert(owner.sidebar.list.bounds, to: root).maxX
+                let tabsRect = mode.hasPrefix("docked")
+                    ? NSRect(x: sidebarEdge + 8, y: root.bounds.maxY - 44, width: root.bounds.maxX - sidebarEdge - 8, height: 36)
+                    : owner.sidebar.tabs.convert(owner.sidebar.tabs.bounds, to: root)
+                header.setFrame(NSRect(x: owner.window.frame.minX, y: owner.window.frame.maxY - 52,
+                    width: owner.sidebar.hasPaneHeader ? root.bounds.width : sidebarEdge, height: 52), display: false)
+                transferredTabs.isHidden = !owner.sidebar.hasPaneHeader
                 windowedShadow.frame = NSRect(x: sidebarEdge, y: 0, width: 12, height: owner.window.contentView!.bounds.height)
                 transferredTabs.frame = NSRect(x: tabsRect.minX, y: 8, width: tabsRect.width, height: 36)
                 transferredShadow.frame = NSRect(x: sidebarEdge, y: 0, width: 12, height: headerContent.bounds.height)
@@ -315,21 +983,9 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                 headerContent.cacheDisplay(in: headerContent.bounds, to: hostImage)
                 let hostPixels = try XCTUnwrap(hostImage.converting(to: .sRGB, renderingIntent: .default))
                 if mode.hasPrefix("docked") {
-                    let shadow = try XCTUnwrap(paintedBackground.subviews.first as? SidebarShadow)
-                    let mainShadow = try XCTUnwrap(root.subviews.compactMap { $0 as? SidebarShadow }.first)
-                    let mainEdge = owner.window.convertPoint(toScreen: mainShadow.convert(.zero, to: nil)).x
-                    let headerEdge = header.convertPoint(toScreen: shadow.convert(NSPoint(x: 0, y: 32), to: nil)).x
-                    XCTAssertEqual(headerEdge, mainEdge, accuracy: 0.01, "fullscreen shadow continues the main-window shadow column")
-                    let scale = CGFloat(hostPixels.pixelsWide) / headerContent.bounds.width
-                    let x = Int((paintedBackground.frame.minX + 2) * scale)
-                    let separator = try XCTUnwrap(owner.sidebar.separatorColor.usingColorSpace(.sRGB))
-                    for y in [2, hostPixels.pixelsHigh / 2, hostPixels.pixelsHigh - 3] {
-                        try assertPaperPixel(hostPixels, x: Int(paintedBackground.frame.minX * scale), y: y,
-                                             expected: [separator.redComponent * 255, separator.greenComponent * 255, separator.blueComponent * 255], "fullscreen band separator")
-                        let edge = try XCTUnwrap(hostPixels.colorAt(x: x, y: y))
-                        let paper = try XCTUnwrap(hostPixels.colorAt(x: x + Int(36 * scale), y: y))
-                        XCTAssertLessThan(edge.redComponent, paper.redComponent - 2 / 255, "\(hex) shadow covers the full fullscreen band at y=\(y)")
-                    }
+                    XCTAssertEqual(headerContent.bounds.width, sidebarEdge, accuracy: 0.5)
+                    XCTAssertTrue(transferredTabs.isHidden)
+                    XCTAssertEqual(paintedBackground.bounds.width, 0, accuracy: 0.5, "no fullscreen band beyond the sidebar")
                 }
                 if mode == "collapsed" { XCTAssertEqual(paintedBackground.frame, headerContent.bounds) }
                 try assertPaperPixel(hostPixels, x: 20, y: 10, expected: mode == "collapsed" ? rgb : headerPaperRGB["white"]!, "fullscreen sidebar region must remain uncovered")
@@ -357,7 +1013,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                 let record = ProcessInfo.processInfo.environment["KIDO_VISUAL_RECORD"] == "1"
                 if let failure = verifySnapshot(of: snapshot, as: .pixels, named: "fullscreen-\(hex)-\(mode)", record: record),
                    !record || !failure.hasPrefix("Record mode is on.") { XCTFail(failure) }
-                for (name, view, tabs) in [("windowed", root, owner.sidebar.tabs), ("transferred", headerContent, transferredTabs)] {
+                for (name, view, tabs) in [("windowed", root, owner.sidebar.tabs), ("transferred", headerContent, transferredTabs)] where tabs.window != nil && !tabs.isHidden {
                     let image = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
                     view.cacheDisplay(in: view.bounds, to: image)
                     let scale = CGFloat(image.pixelsHigh) / view.bounds.height
@@ -381,7 +1037,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                     let scale = CGFloat(pixels.pixelsHigh) / view.bounds.height
                     // The trailing 28pt tab-strip slot contains the new-window plus.
                     for y in [CGFloat(3), 26, 49] {
-                        try assertPaperPixel(pixels, x: pixels.pixelsWide - Int(40 * scale), y: Int(y * scale), expected: rgb, "\(hex) \(mode) header")
+                        try assertPaperPixel(pixels, x: pixels.pixelsWide - Int(40 * scale), y: Int(y * scale), expected: mode.hasPrefix("docked") ? (view.window === header ? headerPaperRGB["white"]! : headerPaperRGB[hex]!) : rgb, "\(hex) \(mode) header")
                     }
                 }
                 let paper = owner.sidebar.content
@@ -576,10 +1232,11 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
             owner.window.display()
             await mainQueueFence()
             XCTAssertEqual(list.visualTable.effectiveAppearance.name, appearance)
-            for item in owner.window.toolbar?.items ?? [] where ["sessionTitle", "toggleSidebar"].contains(item.itemIdentifier.rawValue) {
+            for item in owner.window.toolbar?.items ?? [] where item.itemIdentifier.rawValue == "sessionTitle" {
                 XCTAssertEqual(item.view?.effectiveAppearance.name, appearance)
             }
-            XCTAssertEqual(owner.sidebar.tabs.effectiveAppearance.name, terminalAppearance)
+            if floating { XCTAssertEqual(owner.sidebar.tabs.effectiveAppearance.name, terminalAppearance) }
+            else { XCTAssertNil(owner.window.toolbar?.items.first { $0.itemIdentifier.rawValue == "windowTabs" }) }
             let rect = list.convert(list.bounds, to: root)
             let bitmap = try XCTUnwrap(root.bitmapImageRepForCachingDisplay(in: rect))
             root.cacheDisplay(in: rect, to: bitmap)
@@ -599,6 +1256,10 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
         let owner = privateOwner(host: .local, runtime: runtime, start: false)
         defer { owner.close() }
         owner.sidebar.isCollapsed = false
+        owner.window.display()
+        await mainQueueFence()
+        XCTAssertNil(owner.window.toolbar?.items.first { $0.itemIdentifier.rawValue == "windowTabs" })
+        owner.sidebar.isCollapsed = true
         owner.window.display()
         await mainQueueFence()
         let tabs = owner.sidebar.tabs
@@ -629,15 +1290,8 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                 view.cacheDisplay(in: view.bounds, to: image)
                 let expected = headerPaperRGB["\(hex)-shifted"]!
                 if transferred {
-                    let pixels = try XCTUnwrap(image.converting(to: .sRGB, renderingIntent: .default))
-                    let scale = CGFloat(pixels.pixelsWide) / view.bounds.width
-                    let edge = try XCTUnwrap(owner.sidebar.headerDivider(in: header))
-                    let separator = try XCTUnwrap(owner.sidebar.separatorColor.usingColorSpace(.sRGB))
-                    for y in [2, pixels.pixelsHigh / 2, pixels.pixelsHigh - 3] {
-                        try assertPaperPixel(pixels, x: Int(edge * scale), y: y,
-                                             expected: [separator.redComponent * 255, separator.greenComponent * 255, separator.blueComponent * 255], "live fullscreen band separator")
-                    }
-                    try assertPaperPixel(image, x: 20, y: 10, expected: headerPaperRGB["white"]!)
+                    XCTAssertNil(owner.sidebar.headerDivider(in: header))
+                    try assertPaperPixel(image, x: 20, y: 10, expected: expected)
                     let snapshot = NSImage(size: view.bounds.size)
                     snapshot.addRepresentation(image)
                     let record = ProcessInfo.processInfo.environment["KIDO_VISUAL_RECORD"] == "1"
@@ -664,6 +1318,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
             let runtime = try XCTUnwrap(GhosttyRuntime(configFile: config.path, pasteboard: board))
             let owner = privateOwner(host: .local, runtime: runtime, start: false)
             defer { runtime.onConfigChange = {}; owner.close() }
+            owner.sidebar.isCollapsed = true
             for shift in [10, 3] {
                 let changed = expectation(description: "header shift-only reload")
                 runtime.onConfigChange = { owner.updateAppearance(); changed.fulfill() }
@@ -760,14 +1415,18 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
     }
 
     func testToolbarHitRegions() throws {
+        final class DragWindow: NSWindow {
+            var drags: [NSEvent] = []
+            override func performDrag(with event: NSEvent) { drags.append(event) }
+        }
         @MainActor final class Counter: NSObject {
             var presses = 0
             @objc func press(_ sender: Any?) { presses += 1 }
         }
         let counter = Counter()
         let sidebar = Sidebar(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 560),
-                              styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        let window = DragWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 560),
+                                  styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.contentViewController = nil; window.close() }
         window.titleVisibility = .hidden
@@ -789,23 +1448,24 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                 sidebar.viewDidLayout()
                 root.layoutSubtreeIfNeeded()
                 for id in ["sessionTitle", "toggleSidebar"] {
-                    let item = try XCTUnwrap(toolbar.items.first { $0.itemIdentifier.rawValue == id })
+                    let item = try XCTUnwrap(toolbar.items.first { $0.itemIdentifier.rawValue == "sessionTitle" })
                     XCTAssertFalse(item.isHidden)
                     if item.isHidden { continue }
-                    let button = try XCTUnwrap(item.view?.subviews.first { $0 is NSButton } as? NSButton)
+                    let button = id == "sessionTitle" ? sidebar.sessionTitle : try XCTUnwrap(sidebar.visualNewWindow.superview?.subviews.first { ($0 as? NSButton)?.toolTip == "Toggle Sidebar" } as? NSButton)
                     let cell = try XCTUnwrap(button.cell)
                     XCTAssertFalse(button.isBordered)
-                    let host = try XCTUnwrap(item.view)
+                    let host = try XCTUnwrap(button.superview)
+                    XCTAssertTrue(button.isDescendant(of: try XCTUnwrap(item.view)))
                     let buttonFrame = button.convert(button.bounds, to: nil)
                     let frame = id == "sessionTitle" ? host.convert(host.bounds, to: nil) : buttonFrame
                     var testedClick = false
-                    if id == "sessionTitle" { XCTAssertEqual(host.bounds.width, min(170, button.intrinsicContentSize.width), accuracy: 1) }
                     XCTAssertGreaterThanOrEqual(frame.height, 28)
                     for y in stride(from: frame.minY + 0.5, through: frame.maxY - 0.5, by: 1) {
                         for x in stride(from: frame.minX + 0.5, through: frame.maxX - 0.5, by: 1) {
                             let point = NSPoint(x: x, y: y)
                             let target = try XCTUnwrap(root.hitTest(root.convert(point, from: nil)))
-                            XCTAssertTrue(target === button || target.isDescendant(of: button) || target === button.superview)
+                            XCTAssertTrue(target === button || target.isDescendant(of: button) || target === button.superview,
+                                          "\(id) collapsed=\(collapsed) point=\(point) target=\(type(of: target)) button=\(button.frame) host=\(host.frame) visible=\(item.isVisible)")
                             let event = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: point,
                                 modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
                                 eventNumber: 1, clickCount: 1, pressure: 1))
@@ -817,9 +1477,24 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                                     button.target = counter
                                     button.action = #selector(Counter.press(_:))
                                     target.mouseDown(with: event)
+                                    target.mouseUp(with: try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseUp, location: point,
+                                        modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                        eventNumber: 2, clickCount: 1, pressure: 0)))
+                                    XCTAssertEqual(counter.presses, before + 1)
+                                    let drags = window.drags.count
+                                    let dragged = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDragged, location: NSPoint(x: point.x + 10, y: point.y),
+                                        modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                        eventNumber: 3, clickCount: 1, pressure: 1))
+                                    target.mouseDown(with: event)
+                                    target.mouseDragged(with: dragged)
+                                    target.mouseUp(with: try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseUp, location: dragged.locationInWindow,
+                                        modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                        eventNumber: 4, clickCount: 1, pressure: 0)))
+                                    XCTAssertEqual(window.drags.count, drags + 1)
+                                    XCTAssertTrue(window.drags.last === event)
+                                    XCTAssertEqual(counter.presses, before + 1, "a title drag must not open the menu")
                                     button.target = oldTarget
                                     button.action = action
-                                    XCTAssertEqual(counter.presses, before + 1)
                                     testedClick = true
                                 }
                             } else {

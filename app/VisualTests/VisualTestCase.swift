@@ -216,6 +216,18 @@ let rawEchoScript = "while IFS= read -r -k 1 -u 0 byte; do printf '%s' \"$byte\"
         return image
     }
 
+    func click(window: NSWindow, point: NSPoint, modifiers: NSEvent.ModifierFlags = []) throws {
+        let up = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseUp, location: point, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 2, clickCount: 1, pressure: 0))
+        let down = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        NSApp.postEvent(up, atStart: true)
+        NSApp.postEvent(down, atStart: true)
+        let event = try XCTUnwrap(NSApp.nextEvent(matching: .leftMouseDown, until: Date(timeIntervalSinceNow: 1), inMode: .default, dequeue: true))
+        NSApp.sendEvent(event)
+        if let release = NSApp.nextEvent(matching: .leftMouseUp, until: Date(), inMode: .default, dequeue: true) { window.sendEvent(release) }
+    }
+
     func drain(_ runtime: GhosttyRuntime) async throws {
         var quiet = 0
         for _ in 0..<20 where quiet < 3 {
@@ -301,8 +313,14 @@ let rawEchoScript = "while IFS= read -r -k 1 -u 0 byte; do printf '%s' \"$byte\"
     }
 
     func headerImage(_ tabs: WindowTabs) throws -> NSImage {
-        let root = try XCTUnwrap(tabs.window?.contentView?.superview)
-        return try croppedImage(root, to: tabs.convert(tabs.bounds, to: root))
+        if let window = tabs.window {
+            let root = try XCTUnwrap(window.contentView?.superview)
+            return try croppedImage(root, to: tabs.convert(tabs.bounds, to: root))
+        }
+        let sidebar = try XCTUnwrap(tabs.sidebar)
+        let root = try XCTUnwrap(sidebar.view.window?.contentView?.superview)
+        let pane = sidebar.content.convert(sidebar.content.bounds, to: root)
+        return try croppedImage(root, to: NSRect(x: pane.minX, y: pane.maxY - 36, width: pane.width, height: 36))
     }
 
     // A float's window or a drag's ghost that outlives its test sits over the windows of the tests after it.

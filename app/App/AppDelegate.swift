@@ -336,6 +336,8 @@ import SidebarFeed
         return owner
     }
 
+    func sessionMenuIsOpen(in sidebar: Sidebar) -> Bool { sessionMenuFocus?.owner.sidebar === sidebar }
+
     func showSessionMenu(in owner: WindowOwner) {
         guard owner.alive else { return }
         if sessionMenuFocus?.owner === owner { return closeSessionMenu() }
@@ -346,7 +348,6 @@ import SidebarFeed
         let panel = SessionMenuPanel()
         sessionMenuPanel = panel
         panel.dismiss = { [weak self] in self?.closeSessionMenu() }
-        panel.moved = { [weak self] in self?.closeSessionMenu(.moved) }
         panel.activate = { [weak self, weak owner] action in
             guard let self, let owner, owner.alive else { return }
             switch action {
@@ -379,7 +380,7 @@ import SidebarFeed
         }
         refreshSessionMenu()
         panel.revealSelection()
-        sessionMenuLifecycle.begin(panel: panel) { [weak self] in self?.closeSessionMenu(.moved) }
+        panel.moved = sessionMenuLifecycle.begin(panel: panel, anchor: owner.sidebar.sessionTitle) { [weak self] in self?.closeSessionMenu(.moved) }
         if !background { panel.makeKeyAndOrderFront(nil) }
     }
 
@@ -917,7 +918,7 @@ import SidebarFeed
         }
         if let prepared { panel.palette.enter(.prompt(prepared.source), prompt: prepared) }
         panel.place(over: paletteFocus?.owner)
-        paletteLifecycle.begin(panel: panel) { [weak self] in
+        _ = paletteLifecycle.begin(panel: panel) { [weak self] in
             guard let self, palettePanel != nil, !paletteBusy else { return }
             closePalette(.moved)
         }
