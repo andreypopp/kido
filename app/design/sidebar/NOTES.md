@@ -791,6 +791,31 @@ saw in the mockup and passed on without changing.
   - Close Window has no control in this state: the menu and its
     shortcut. Reordering windows is the list's drag, as built.
     ⌘1–9 do not change.
+- **No band over the panes with the docked sidebar open** (the
+  user, 2026-12-06: "we shouldn't render tabbar strip at all while
+  sidebar is open, outside of sidebar"; the rule below approved).
+  - With the docked sidebar open, the pane area starts at the
+    window's top edge, right of the sidebar. Nothing is drawn
+    there: no band, no line. The sidebar's divider runs to the
+    window's top.
+  - The traffic lights, the session title, the + and the sidebar
+    toggle stay in the sidebar's own 44 pt top band, at their
+    places.
+  - Sidebar closed, or floating over the terminal: the band is
+    back across the window with the title, the toggle, the tabs
+    and their +, and the pane area starts below it, as before.
+  - Fullscreen: the same rule.
+  - No extra top padding: a pane keeps its own inner padding. The
+    window's rounded top-right corner clips the pane.
+  - Accepted by the user: the top panes get 44 pt more height when
+    the sidebar opens and lose it when it closes, so their
+    programs get a resize on each toggle. This replaces the fixed
+    44 pt top margin of both sidebar states.
+  - Accepted by the user: the window drags only by the sidebar's
+    top band. A drag that starts on the session title moves the
+    window; a click there still opens the menu. The area over the
+    panes belongs to the panes: clicks and drags there go to the
+    terminal, and AppKit's title-bar handling must not take them.
 - **A long name** (the user, 2026-12-05: today the title is
   hidden when it does not fit; it must end in an ellipsis). The
   title item is never hidden and never goes to the toolbar's
