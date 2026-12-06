@@ -1311,3 +1311,51 @@ proposal until the user confirms it.
   - Narrow sidebar: the right column's controls never give way.
     The name shortens first, to 40 pt at least. Then the dots
     become +N alone. Then the dots go.
+  - A folded remote header: the dots start 8 pt after the name and
+    are centred on the name's line, not on the two-line block. The
+    mockup draws them after the wider line; the rule here wins.
+
+## All sessions, grouped by location (proposal, 2026-12-07, not approved)
+
+Mockup: `locations.html`. The user's request: local sessions
+first, as now; each location has its name, a line across the whole
+sidebar, then its sessions; connected locations and recent ones
+that are not connected; the latter show the name only; a click on
+one connects, as in the session menu. The rest is the designer's.
+
+- Local sessions have no location name.
+- A location's header: the cloud (the menu's symbol) and the
+  place's identity label, D semibold, secondary, 26 pt high, 16 pt
+  above it. Under it a 1 pt separator line from edge to edge.
+- A remote session's name under a location keeps its two lines,
+  the name over `user@host`, as in the ungrouped design (the user,
+  2026-12-07, after a one-line variant). The order name, line,
+  sessions is confirmed too.
+- Recent locations that are not connected are last, one 26 pt row
+  each, with one separator line over the first. Hover: the row's
+  fill and "Connect". A click connects: a spinner; then the line
+  and the sessions appear and the location keeps its place. A
+  failure: the reason under the name in red, and Reconnect.
+- A connected location's header shows + on hover: New Session on
+  that host. The top band's + stays New Session on this window's
+  place.
+- An outage is on the location, not on each session: one spinner,
+  or one reason and one Reconnect. The sessions stay, dim.
+- A connected location with no session: its name and line only.
+- A location's context menu, on its whole header row (the
+  designer's, 2026-12-07; the stock context menu):
+  - Connected: New Session; a separator; Disconnect. Disconnect is
+    the session menu's command, with its rule for a window that
+    shows a session of that host. The location then stays in the
+    list as a recent one.
+  - Reconnecting, or needing the user: Reconnect; a separator;
+    Disconnect.
+  - Not connected: Connect (Reconnect after a failure); a
+    separator; Remove from Recent Hosts.
+- Removing a recent location is that command only: no control on
+  hover, no confirmation. The row goes at once. It removes the
+  host from the recent hosts that the palette's Connect mode
+  shows, the one list; Clear Recent Hosts there empties the
+  sidebar's recent locations too. A connected location cannot be
+  removed; disconnect it first.
+- With no location, the list is the ungrouped one.
