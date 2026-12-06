@@ -1251,3 +1251,63 @@ proposal until the user confirms it.
 - Fold state (the designer's, approved by the user): for each window, for the app's run;
   a new session starts open. Folding this window's session does
   not change its focus.
+- Metrics for the build (the designer's, 2026-12-06; T is the
+  title size, D the detail size, defaults 14 and 11):
+  - Local name: T + 1 bold, one line. Header height: the pane
+    row's height + 2 (30 pt regular, 24 pt compact), the name
+    centred.
+  - Remote name: T − 1 bold on a 16 pt line over `user@host` at
+    D − 1 regular on a 12 pt line. Header height: the local
+    header's + 6 (36 pt, 30 pt compact), the two lines centred as
+    one block.
+  - Gap above a section that is not the first: 10 pt. The first
+    header starts at the list's top inset, as the first row does.
+  - The name starts at the window number column's left edge
+    (20 pt from the sidebar's edge). The right column ends at the
+    status dot's right edge (20 pt from the right).
+  - Right column, from the right: the window mark (`macwindow`,
+    D + 1 regular) at rest; on hover Open in New Window
+    (`rectangle.on.rectangle`, D + 1 regular), then 8 pt, then +
+    (`plus`, D − 2 semibold). Spinner 12 pt; Reconnect D − 2
+    semibold. Each control's hit area is 22 × 20 pt, centred on
+    its glyph. The name ends in its ellipsis 8 pt before the
+    leftmost thing shown; the folded dots start 8 pt after the
+    name and use the hidden-child cluster's sizes.
+  - The reason line: D regular on a D + 3 line, at the name's x,
+    under the header, ending 20 pt from the right, one line with
+    an ellipsis.
+- Colours: system semantic colours in both appearances, through
+  `Chrome`. This window's session name: `labelColor`. Other
+  names, `user@host`, an outage's names and titles:
+  `secondaryLabelColor`. Other sessions' window numbers and the
+  window mark: `tertiaryLabelColor`. Hover controls and
+  Reconnect: secondary, label while pointed, no fill. Outage
+  dots: each dot's own colour at 45% of its alpha. Reason:
+  `systemRed`. Spinner: the stock small `NSProgressIndicator`.
+- Behaviour for the build (the designer's, 2026-12-06, answers to
+  the unit's planner):
+  - Keyboard: arrows move over pane and record rows only, through
+    all open sessions in list order; a header is never selected.
+    Left and Right keep their row meaning. With this window's
+    session folded, the list shows no selection; the first arrow
+    selects the first or last shown row.
+  - The whole header row folds on a click, except its controls.
+    The context menu is on the whole header row too.
+  - Folded dots: one for each pane that the list shows as a row
+    (tiled panes). Floats and program records do not count.
+  - A header's +: the new window is made in that session, and this
+    window shows that session with the new pane focused, or the
+    window that already shows it comes forward. Option-click is
+    New Agent. Its directory and runtime come from the active pane
+    of that session's active window; without one, the home
+    directory on the host.
+  - Outage: Rename Session… and Close Session are shown, disabled.
+  - A connected place with no session, or with no model yet, has
+    nothing in the list.
+  - A TLS remote session's second line is the place's identity
+    label, the one that the menu's group header shows.
+  - The reason line is under the identity line; both name lines
+    stay.
+  - Narrow sidebar: the right column's controls never give way.
+    The name shortens first, to 40 pt at least. Then the dots
+    become +N alone. Then the dots go.
