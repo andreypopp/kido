@@ -737,7 +737,13 @@ import SidebarFeed
             "command": ["type": "argv", "argv": ["/bin/sh", "-c", command("234b91")]]
         ]).write(to: request)
         try await ko(["api", "-X", "POST", "--input", request.path, "/panes"], dir: directory.path)
-        try await wait("child page serving") { owner.testModel?.panes.contains { $0.parent == parent && $0.webview?.page != nil && $0.webview?.serving == true } == true }
+        try await wait("child page serving") {
+            owner.testModel?.panes.contains { row in
+                switch row.surface {
+                case .terminal(let terminal): return row.parent == parent && terminal.webview?.page != nil && terminal.webview?.serving == true
+                }
+            } == true
+        }
         let child = try XCTUnwrap(owner.testModel?.panes.first { $0.parent == parent }?.id)
         return (owner, slot, parent, child)
     }
@@ -1157,7 +1163,9 @@ import SidebarFeed
     func testWebviewHiddenPagesAreEvictedAndLeaveShowsTerminal() async throws {
         let pane = try await webviewStart()
         let webview = try XCTUnwrap(pane.webviewView)
-        let page = try XCTUnwrap(koModel?.pane(pane.pane)?.webview)
+        let row = try XCTUnwrap(koModel?.pane(pane.pane))
+        let page: KoSchema.Webview
+        switch row.surface { case .terminal(let terminal): page = try XCTUnwrap(terminal.webview) }
         let marker = "kido-marker-" + UUID().uuidString
         try await webviewEqual(webview.browser, "(()=>{localStorage.setItem('\(marker)','present');return localStorage.getItem('\(marker)')})()", "\"present\"")
         let second = WebviewPaneView(pane: pane, client: try XCTUnwrap(client))

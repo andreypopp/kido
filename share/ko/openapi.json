@@ -272,17 +272,18 @@
               "pane": {
                 "$ref": "#/components/schemas/PaneId"
               },
-              "type": {
-                "const": "webview",
-                "type": "string"
+              "surface": {
+                "$ref": "#/components/schemas/Surface"
               },
-              "webview": {
-                "$ref": "#/components/schemas/Webview"
+              "type": {
+                "const": "surface",
+                "type": "string"
               }
             },
             "required": [
               "type",
-              "pane"
+              "pane",
+              "surface"
             ],
             "type": "object"
           },
@@ -2438,6 +2439,9 @@
           "status": {
             "$ref": "#/components/schemas/PaneStatus"
           },
+          "surface": {
+            "$ref": "#/components/schemas/Surface"
+          },
           "title": {
             "type": "string"
           },
@@ -2445,12 +2449,10 @@
             "additionalProperties": true,
             "default": {},
             "type": "object"
-          },
-          "webview": {
-            "$ref": "#/components/schemas/Webview"
           }
         },
         "required": [
+          "surface",
           "id",
           "started",
           "command",
@@ -5001,6 +5003,25 @@
             "required": [
               "type",
               "id"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "Surface": {
+        "oneOf": [
+          {
+            "properties": {
+              "type": {
+                "const": "terminal",
+                "type": "string"
+              },
+              "webview": {
+                "$ref": "#/components/schemas/Webview"
+              }
+            },
+            "required": [
+              "type"
             ],
             "type": "object"
           }

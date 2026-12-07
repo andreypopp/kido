@@ -1544,10 +1544,10 @@ public enum KoSchema {
         public var runtime: RuntimeName?
         public var started: Int
         public var status: PaneStatus?
+        public var surface: Surface
         public var title: String
         public var vars: [String: JSONValue]
-        public var webview: Webview?
-        public init(close: Close? = nil, closeConfirm: CloseConfirm? = nil, command: [String], cwd: String, dead: Dead? = nil, fixedTitle: Name? = nil, foreground: Foreground? = nil, id: PaneId, inbox: Bool? = nil, label: String, mark: Mark, parent: PaneId? = nil, pid: Int? = nil, place: Place? = nil, progress: Progress? = nil, recordsSeen: Bool, runtime: RuntimeName? = nil, started: Int, status: PaneStatus? = nil, title: String, vars: [String: JSONValue], webview: Webview? = nil) {
+        public init(close: Close? = nil, closeConfirm: CloseConfirm? = nil, command: [String], cwd: String, dead: Dead? = nil, fixedTitle: Name? = nil, foreground: Foreground? = nil, id: PaneId, inbox: Bool? = nil, label: String, mark: Mark, parent: PaneId? = nil, pid: Int? = nil, place: Place? = nil, progress: Progress? = nil, recordsSeen: Bool, runtime: RuntimeName? = nil, started: Int, status: PaneStatus? = nil, surface: Surface, title: String, vars: [String: JSONValue]) {
             self.close = close
             self.closeConfirm = closeConfirm
             self.command = command
@@ -1567,9 +1567,9 @@ public enum KoSchema {
             self.runtime = runtime
             self.started = started
             self.status = status
+            self.surface = surface
             self.title = title
             self.vars = vars
-            self.webview = webview
         }
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
@@ -1592,9 +1592,9 @@ public enum KoSchema {
             self.runtime = try container.decodeIfPresent(RuntimeName.self, forKey: .runtime)
             self.started = try container.decode(Int.self, forKey: .started)
             self.status = try container.decodeIfPresent(PaneStatus.self, forKey: .status)
+            self.surface = try container.decode(Surface.self, forKey: .surface)
             self.title = try container.decode(String.self, forKey: .title)
             self.vars = try container.decode([String: JSONValue].self, forKey: .vars)
-            self.webview = try container.decodeIfPresent(Webview.self, forKey: .webview)
             guard 0 <= self.started else { throw DecodingError.dataCorruptedError(forKey: .started, in: container, debugDescription: "started is at least 0, not \(self.started)") }
         }
         private enum CodingKeys: String, CodingKey {
@@ -1617,9 +1617,9 @@ public enum KoSchema {
             case runtime
             case started
             case status
+            case surface
             case title
             case vars
-            case webview
         }
     }
 
@@ -2300,6 +2300,33 @@ public enum KoSchema {
     public typealias StatusId = String
 
     public typealias StatusProgress = Int
+
+    public enum Surface: Codable, Equatable, Sendable {
+        case terminal(SurfaceTerminal)
+        private enum Tag: String, CodingKey { case type = "type" }
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: Tag.self)
+            switch try container.decode(String.self, forKey: .type) {
+            case "terminal": self = .terminal(try SurfaceTerminal(from: decoder))
+            case let other: throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown Surface \(other)")
+            }
+        }
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: Tag.self)
+            switch self {
+            case .terminal(let value):
+                try container.encode("terminal", forKey: .type)
+                try value.encode(to: encoder)
+            }
+        }
+    }
+
+    public struct SurfaceTerminal: Codable, Equatable, Sendable {
+        public var webview: Webview?
+        public init(webview: Webview? = nil) {
+            self.webview = webview
+        }
+    }
 
     public enum Theme: Codable, Equatable, Sendable {
         case themeName(ThemeName)

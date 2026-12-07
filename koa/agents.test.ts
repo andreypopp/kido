@@ -24,7 +24,7 @@ test("layout relationships follow parent chains and the session boundary", () =>
 
 test("a pane's task comes from its koa.task variable", () => {
   const task = { text: "build it", from: { session: "boss-session" } };
-  const row = (vars: Record<string, unknown>): components["schemas"]["Listing"] => ({ id: "pane_1", vars, command: [], cwd: "/tmp", title: "", dead: null, started: 0 });
+  const row = (vars: Record<string, unknown>): components["schemas"]["Listing"] => ({ surface: { type: "terminal" }, id: "pane_1", vars, command: [], cwd: "/tmp", title: "", dead: null, started: 0 });
   const [withTask, withOld] = parsePanes({ layout: { sessions: [] }, panes: [row({ "koa.task": task }), row({ "ko-pi.task": task })], revision: 0 });
   assert.deepEqual(withTask.task, task);
   assert.equal(withOld.task, undefined);

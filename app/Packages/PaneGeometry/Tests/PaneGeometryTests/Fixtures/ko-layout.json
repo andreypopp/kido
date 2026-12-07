@@ -165,6 +165,7 @@
         "pid" : 64670
       },
       "id" : "pane_1",
+      "surface" : {"type" : "terminal"},
       "started" : 1000000000,
       "label" : "sh",
       "mark" : "none",
@@ -206,6 +207,7 @@
         "pid" : 64671
       },
       "id" : "pane_2",
+      "surface" : {"type" : "terminal"},
       "started" : 1000000000,
       "label" : "sh",
       "mark" : "none",
@@ -247,6 +249,7 @@
         "pid" : 64673
       },
       "id" : "pane_3",
+      "surface" : {"type" : "terminal"},
       "started" : 1000000000,
       "label" : "sh",
       "mark" : "none",
@@ -288,6 +291,7 @@
         "pid" : 64674
       },
       "id" : "pane_4",
+      "surface" : {"type" : "terminal"},
       "started" : 1000000000,
       "label" : "sh",
       "mark" : "none",
@@ -329,6 +333,7 @@
         "pid" : 64672
       },
       "id" : "pane_5",
+      "surface" : {"type" : "terminal"},
       "started" : 1000000000,
       "label" : "sh",
       "mark" : "none",
@@ -370,6 +375,7 @@
         "pid" : 64675
       },
       "id" : "pane_6",
+      "surface" : {"type" : "terminal"},
       "started" : 1000000000,
       "label" : "sh",
       "mark" : "none",
@@ -411,6 +417,7 @@
         "pid" : 64676
       },
       "id" : "pane_7",
+      "surface" : {"type" : "terminal"},
       "started" : 1000000000,
       "label" : "sh",
       "mark" : "none",

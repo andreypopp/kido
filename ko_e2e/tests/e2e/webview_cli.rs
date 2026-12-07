@@ -69,7 +69,7 @@ fn webview_cli_streams_irregular_chunks_without_a_later_write() {
         quote(text_of(&output))
     ));
     s.wait_row(&pane, "webview bridge", |row| {
-        row["webview"]["serving"] == true
+        row["surface"]["webview"]["serving"] == true
     });
     let (_client, welcome) = s.client(None);
     let headers = s.client_headers(welcome["client"].as_str().unwrap());
@@ -142,7 +142,7 @@ fn webview_cli_streams_irregular_chunks_without_a_later_write() {
                     "{before}{{\"type\":\"supported\",\"supported\":true}}\n{{\"type\":\"supported\",\"supported\":false}}\n"
                 )
         });
-        assert_eq!(s.row(&pane)["webview"]["serving"], true);
+        assert_eq!(s.row(&pane)["surface"]["webview"]["serving"], true);
     }
     let mut response = s.send_request(
         "GET",
@@ -222,7 +222,7 @@ fn webview_cli_closing_socket_drains_a_blocked_program_writer() {
         quote(text_of(&socket))
     ));
     s.wait_row(&pane, "webview bridge", |row| {
-        row["webview"]["serving"] == true
+        row["surface"]["webview"]["serving"] == true
     });
     let (_client, welcome) = s.client(None);
     let plain = s.client_headers(welcome["client"].as_str().unwrap());
@@ -275,7 +275,7 @@ fn webview_cli_closing_socket_drains_a_blocked_program_writer() {
         }
         other => panic!("{other:?}"),
     }
-    assert_eq!(s.row(&pane)["webview"]["serving"], true);
+    assert_eq!(s.row(&pane)["surface"]["webview"]["serving"], true);
 }
 
 #[test]
@@ -427,9 +427,9 @@ fn webview_cli_escapes_and_unix_http_websocket_bridge() {
         quote(text_of(&output))
     ));
     s.wait_row(&pane, "webview bridge", |row| {
-        row["webview"]["serving"] == true
+        row["surface"]["webview"]["serving"] == true
     });
-    assert_eq!(s.row(&pane)["webview"]["page"]["path"], "/page");
+    assert_eq!(s.row(&pane)["surface"]["webview"]["page"]["path"], "/page");
     let unsupported = "{\"type\":\"supported\",\"supported\":false}\n";
     let supported = "{\"type\":\"supported\",\"supported\":true}\n";
     poll("bridge's initial supported line", || {
@@ -562,7 +562,7 @@ fn webview_cli_escapes_and_unix_http_websocket_bridge() {
         .0,
         502
     );
-    assert_eq!(s.row(&pane)["webview"]["serving"], true);
+    assert_eq!(s.row(&pane)["surface"]["webview"]["serving"], true);
     let caller = s.token_pane("exec cat");
     webview(
         &s,
@@ -576,7 +576,7 @@ fn webview_cli_escapes_and_unix_http_websocket_bridge() {
     )
     .ok();
     s.wait_row(&caller, "bridge ends with stdin", |row| {
-        row["webview"].is_null()
+        row["surface"]["webview"].is_null()
     });
     s.request(
         "POST",

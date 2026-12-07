@@ -609,7 +609,7 @@ change, with the rows of the panes that the change adds (section 7);
 a window's new `focus` when only the focus changed (section 7); a
 pane's title, pwd, pid, foreground, status, variable, death, bell,
 notification, progress, message stream (`inbox`, section 7), runtime
-(`pane_runtime`, section 15) and webview record (`webview`, section 16);
+(`pane_runtime`, section 15) and surface (`surface`, section 16);
 a pane's clipboard write and clipboard
 read (section 9), a runtime's entry and
 its removal (section 15), and this client's
@@ -673,8 +673,8 @@ Pane state and pane events:
 - A pane's row (`Listing` in `ko_wire/src/protocol.rs`) carries
   its title, pwd, foreground process, death, status, variables,
   progress (OSC 9;4), `inbox` while its message stream is open
-  (section 7) and `webview` while it has a page or a serve stream
-  (section 16). The pid is
+  (section 7) and its `surface`: `terminal`, which carries `webview`
+  while the pane has a page or a serve stream (section 16). The pid is
   absent until the coordinator accepts the `ready` pid (section 14),
   and absent when that pid had no process. The status is
   absent until the model has run once for the pane; the progress is
@@ -1576,9 +1576,9 @@ the query.
 **The record.** `PaneWebview` in `ko_server/src/webview.rs` keeps a
 pane's page, its serve stream and its requests in flight. The wire
 form is `Webview` in `ko_wire/src/protocol/webview.rs`: the page, if the
-program entered one, and `serving`, derived from the open stream. The row carries it as `webview`, absent when there is no page and
-no stream, and a `webview` event carries the pane's whole record on each
-change (section 6). `leave`, the pane's death, RIS and a primary
+program entered one, and `serving`, derived from the open stream. The row's surface (`Surface`) is `terminal`, which carries it as
+`webview`, absent when there is no page and no stream. A `surface`
+event carries the pane's whole surface on each change (section 6). `leave`, the pane's death, RIS and a primary
 prompt start (OSC 133 `A`) remove the page; the death also closes the
 serve stream. The alternate screen does not touch it. Nothing
 persists. The status model does not read it.

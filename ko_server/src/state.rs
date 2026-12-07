@@ -168,7 +168,9 @@ fn pane_listing(pane: &Pane) -> Listing {
     let telemetry = pane.telemetry();
     Listing {
         row: Row {
-            webview: pane.webview().row(),
+            surface: protocol::Surface::Terminal {
+                webview: pane.webview().row(),
+            },
             id: pane.id(),
             started: pane.started().nanos(),
             pid: proc.child_pid().map(|pid| pid.get()),

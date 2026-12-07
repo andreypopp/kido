@@ -698,21 +698,22 @@
           "status": {
             "$ref": "#/components/schemas/PaneStatus"
           },
+          "surface": {
+            "$ref": "#/components/schemas/Surface"
+          },
           "title": {
             "type": "string"
           },
           "vars": {
             "additionalProperties": true,
             "type": "object"
-          },
-          "webview": {
-            "$ref": "#/components/schemas/Webview"
           }
         },
         "required": [
           "label",
           "mark",
           "records_seen",
+          "surface",
           "id",
           "started",
           "command",

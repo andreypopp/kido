@@ -45,7 +45,7 @@ func pane(_ id: Int, window: Int? = nil, parent: Int? = nil, title: String = "",
     return .item(Item(pane: .init(close: close, command: [], cwd: cwd, dead: dead, id: PaneID(number: UInt32(id)), inbox: pi,
                                  label: title, mark: mark, parent: parent.map { PaneID(number: UInt32($0)) }, recordsSeen: recordsSeen, started: 0,
                                  status: live.map { .init(kind: $0, programStatus: .init(records: records, serial: serial), since: 0, title: title) },
-                                 title: title, vars: [:]), window: WindowID(number: UInt32(window ?? id))))
+                                 surface: .terminal(.init()), title: title, vars: [:]), window: WindowID(number: UInt32(window ?? id))))
 }
 
 func sidebarRows(_ snapshot: Snapshot?, expanded: Set<SidebarRow.ID> = []) -> [SidebarRow] {

@@ -52,7 +52,10 @@ impl State {
 
     fn webview_event(&mut self, pane: PaneId) {
         let webview = self.panes.find(pane).and_then(|pane| pane.webview().row());
-        self.broadcast(&ClientEvent::Webview { pane, webview });
+        self.broadcast(&ClientEvent::Surface {
+            pane,
+            surface: protocol::Surface::Terminal { webview },
+        });
     }
 
     pub(super) fn webview_page(&mut self, id: PaneId, page: Option<Page>) {

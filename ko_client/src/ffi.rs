@@ -3291,7 +3291,7 @@ mod tests {
 
     fn pane_row(number: u64, status: Option<PaneStatus>) -> Listing {
         let row = Row {
-            webview: None,
+            surface: ko_wire::protocol::Surface::Terminal { webview: None },
             id: format!("pane_{number}").parse().unwrap(),
             started: 0,
             pid: Some(100),

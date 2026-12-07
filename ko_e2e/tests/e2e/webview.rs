@@ -12,25 +12,31 @@ fn webview_page_lifecycle() {
     let enter = |path: &str| format!("\x1b]7502;a=enter:p={}\x07", base64(path.as_bytes()));
     for clear in ["\x1b]7502;a=leave\x07", "\x1bc", "\x1b]133;A\x07"] {
         s.text(&pane, &enter("/page?x=1"));
-        let event = watcher.event("webview");
+        let event = watcher.event("surface");
         assert_eq!(event["pane"], pane);
         assert_eq!(
-            event["webview"],
+            event["surface"]["webview"],
             json!({"page":{"path":"/page?x=1"},"serving":false})
         );
-        assert_eq!(s.row(&pane)["webview"], event["webview"]);
+        assert_eq!(
+            s.row(&pane)["surface"]["webview"],
+            event["surface"]["webview"]
+        );
         s.text(&pane, clear);
-        assert_eq!(watcher.event("webview")["webview"], json!(null));
+        assert_eq!(watcher.event("surface")["surface"]["webview"], json!(null));
     }
     s.text(&pane, &format!("{}\x1b[?1049h", enter("/alternate")));
     assert_eq!(
-        watcher.event("webview")["webview"]["page"]["path"],
+        watcher.event("surface")["surface"]["webview"]["page"]["path"],
         "/alternate"
     );
     s.text(&pane, "\x1b[?1049l\x1b]7502;a=enter:p=cmVsYXRpdmU=\x07");
     s.text(&pane, "marker");
     s.screen_has(&pane, "marker");
-    assert_eq!(s.row(&pane)["webview"]["page"]["path"], "/alternate");
+    assert_eq!(
+        s.row(&pane)["surface"]["webview"]["page"]["path"],
+        "/alternate"
+    );
     for path in [format!("/{}", "x".repeat(2048)), "/\n".into()] {
         s.text(&pane, &enter(&path));
     }
@@ -39,12 +45,18 @@ fn webview_page_lifecycle() {
         &format!("\x1b]7502;a=leave:x={}\x07tail", "x".repeat(4096)),
     );
     s.screen_has(&pane, "tail");
-    assert_eq!(s.row(&pane)["webview"]["page"]["path"], "/alternate");
+    assert_eq!(
+        s.row(&pane)["surface"]["webview"]["page"]["path"],
+        "/alternate"
+    );
     let ending = s.pane("stty raw -echo; printf ready; dd bs=1 count=15 2>/dev/null");
     s.screen_has(&ending, "ready");
     s.text(&ending, "\x1b]7502;a=enter\x07");
-    assert_eq!(watcher.event("webview")["webview"]["page"]["path"], "/");
-    assert_eq!(watcher.event("webview")["webview"], json!(null));
+    assert_eq!(
+        watcher.event("surface")["surface"]["webview"]["page"]["path"],
+        "/"
+    );
+    assert_eq!(watcher.event("surface")["surface"]["webview"], json!(null));
 }
 
 #[test]

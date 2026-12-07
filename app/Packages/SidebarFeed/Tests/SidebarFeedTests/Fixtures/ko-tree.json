@@ -254,6 +254,7 @@
       "mark" : "running",
       "pid" : 18246,
       "records_seen" : false,
+      "surface" : {"type" : "terminal"},
       "started" : 2635781077784041,
       "status" : {
         "kind" : {
@@ -303,6 +304,7 @@
       "mark" : "waiting",
       "pid" : 18247,
       "records_seen" : false,
+      "surface" : {"type" : "terminal"},
       "started" : 2635781078348541,
       "status" : {
         "kind" : {
@@ -355,6 +357,7 @@
       "mark" : "running",
       "pid" : 18250,
       "records_seen" : false,
+      "surface" : {"type" : "terminal"},
       "started" : 2635781078711583,
       "status" : {
         "kind" : {
@@ -402,6 +405,7 @@
       "mark" : "none",
       "pid" : 18251,
       "records_seen" : false,
+      "surface" : {"type" : "terminal"},
       "started" : 2635781079160333,
       "status" : {
         "kind" : {
@@ -449,6 +453,7 @@
       "mark" : "running",
       "pid" : 18252,
       "records_seen" : false,
+      "surface" : {"type" : "terminal"},
       "started" : 2635781079584416,
       "status" : {
         "kind" : {
@@ -499,6 +504,7 @@
       "mark" : "none",
       "pid" : 18253,
       "records_seen" : false,
+      "surface" : {"type" : "terminal"},
       "started" : 2635781079937416,
       "status" : {
         "kind" : {
@@ -541,6 +547,7 @@
       "parent" : "pane_5",
       "pid" : 18267,
       "records_seen" : false,
+      "surface" : {"type" : "terminal"},
       "started" : 2635781334899875,
       "status" : {
         "kind" : {
@@ -583,6 +590,7 @@
       "parent" : "pane_7",
       "pid" : 18272,
       "records_seen" : false,
+      "surface" : {"type" : "terminal"},
       "started" : 2635781347976583,
       "status" : {
         "kind" : {
@@ -632,6 +640,7 @@
       "mark" : "none",
       "pid" : 18274,
       "records_seen" : false,
+      "surface" : {"type" : "terminal"},
       "started" : 2635781352992666,
       "status" : {
         "kind" : {

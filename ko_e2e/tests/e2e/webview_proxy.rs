@@ -20,7 +20,7 @@ fn serving(s: &Server) -> (String, Ws, Ws, Headers) {
     assert_eq!(stream.event("supported")["supported"], false);
     s.text(&pane, "\x1b]7502;a=enter\x07");
     s.wait_row(&pane, "webview page", |row| {
-        row["webview"]["page"]["path"] == "/"
+        row["surface"]["webview"]["page"]["path"] == "/"
     });
     (pane, stream, client, headers)
 }
@@ -166,7 +166,7 @@ fn webview_proxy_http_auth_streaming_and_failures() {
     drop(stream);
     assert_eq!(s.read_reply(waiting).0, 502);
     s.wait_row(&pane, "serve stream closed", |row| {
-        row["webview"]["serving"] == false
+        row["surface"]["webview"]["serving"] == false
     });
     assert_eq!(s.exchange("GET", &path, &headers, b"").0, 503);
     let mut stream = s.dial_ws(&serve_path, Some(s.as_pane(&pane)), 101).unwrap();
@@ -248,7 +248,9 @@ fn webview_proxy_inflight_limit_cancel_and_body_limit() {
         assert_eq!(s.read_reply(request).0, 502);
     }
     s.text(&pane, "\x1b]7502;a=leave\x07");
-    s.wait_row(&pane, "webview page left", |row| row["webview"].is_null());
+    s.wait_row(&pane, "webview page left", |row| {
+        row["surface"]["webview"].is_null()
+    });
     assert_eq!(s.exchange("GET", &path, &headers, b"").0, 404);
 }
 

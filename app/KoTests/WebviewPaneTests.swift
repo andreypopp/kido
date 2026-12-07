@@ -28,7 +28,10 @@ import XCTest
         defer { toy.stop() }
         _ = try serverWithPane("'\(tools.ko)' webview enter; exec '\(tools.ko)' webview serve --socket '\(socket)'", at: dir)
         let client = try connect(dir, hello: KoHello(webview: true)) { _ in }
-        wait("the bridge serves") { (try? client.model())?.pane(PaneID(number: 1))?.webview?.serving == true }
+        wait("the bridge serves") {
+            guard let row = (try? client.model())?.pane(PaneID(number: 1)) else { return false }
+            switch row.surface { case .terminal(let terminal): return terminal.webview?.serving == true }
+        }
         let board = NSPasteboard(name: .init("webview-error-" + UUID().uuidString))
         defer { board.releaseGlobally() }
         let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: board))

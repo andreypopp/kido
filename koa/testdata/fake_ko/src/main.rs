@@ -169,7 +169,10 @@ fn listing(row: &Value) -> Listing {
     });
     Listing {
         row: Row {
-            webview: row.get("webview").map(fixture).unwrap_or(None),
+            surface: row
+                .get("surface")
+                .map(fixture)
+                .unwrap_or(protocol::Surface::Terminal { webview: None }),
             id: fixture(&row["id"]),
             started: row["started"].as_u64().unwrap_or(0),
             pid: row.get("pid").map(fixture).unwrap_or(Some(1)),

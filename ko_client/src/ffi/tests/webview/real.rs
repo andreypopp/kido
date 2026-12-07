@@ -107,7 +107,10 @@ fn webview_ffi_uses_the_real_proxy_and_cancels_the_program_request() {
     let client = fixture.connect(&server);
     assert!(matches!(fixture.next(), Seen::Welcome(..)));
     assert!(matches!(fixture.next(), Seen::Layout(..)));
-    assert_eq!(model_of(client)["panes"][0]["webview"]["page"]["path"], "/");
+    assert_eq!(
+        model_of(client)["panes"][0]["surface"]["webview"]["page"]["path"],
+        "/"
+    );
     let (probe, events) = webview_probe(&fixture, || {});
     let callbacks = WebviewFetchCallbacks {
         response: Some(super::response),

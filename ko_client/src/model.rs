@@ -526,9 +526,9 @@ impl Model {
                 self.runtimes.retain(|known| !known.is(&name, source));
                 return Applied::State;
             }
-            ClientEvent::Webview { pane, webview } => {
+            ClientEvent::Surface { pane, surface } => {
                 if let Some(pane) = self.pane_mut(pane) {
-                    pane.row.webview = webview;
+                    pane.row.surface = surface;
                     return Applied::State;
                 }
             }
@@ -785,7 +785,7 @@ mod tests {
 
     fn row(id: PaneId) -> Row {
         serde_json::from_value(json!({
-            "id": id, "started": 0, "pid": 1, "command": [], "cwd": "/", "title": "", "dead": null
+            "surface": {"type": "terminal"}, "id": id, "started": 0, "pid": 1, "command": [], "cwd": "/", "title": "", "dead": null
         }))
         .unwrap()
     }
@@ -1383,36 +1383,46 @@ mod tests {
             serving: true,
         };
         assert_eq!(
-            model.apply(ClientEvent::Webview {
+            model.apply(ClientEvent::Surface {
                 pane: pane(1),
-                webview: Some(webview.clone())
+                surface: protocol::Surface::Terminal {
+                    webview: Some(webview.clone())
+                }
             }),
             Applied::State
         );
-        assert_eq!(model.panes[0].row.webview, Some(webview));
+        assert_eq!(
+            model.panes[0].row.surface,
+            protocol::Surface::Terminal {
+                webview: Some(webview)
+            }
+        );
         #[cfg(all(target_vendor = "apple", feature = "tls"))]
         assert_eq!(
-            serde_json::to_value(model.json()).unwrap()["panes"][0]["webview"]["page"]["path"],
+            serde_json::to_value(model.json()).unwrap()["panes"][0]["surface"]["webview"]["page"]["path"],
             "/page?q=1"
         );
         assert_eq!(
-            model.apply(ClientEvent::Webview {
+            model.apply(ClientEvent::Surface {
                 pane: pane(1),
-                webview: None
+                surface: protocol::Surface::Terminal { webview: None }
             }),
             Applied::State
         );
-        assert_eq!(model.panes[0].row.webview, None);
+        assert_eq!(
+            model.panes[0].row.surface,
+            protocol::Surface::Terminal { webview: None }
+        );
         #[cfg(all(target_vendor = "apple", feature = "tls"))]
         assert!(
-            serde_json::to_value(model.json()).unwrap()["panes"][0]
+            serde_json::to_value(model.json()).unwrap()["panes"][0]["surface"]
                 .get("webview")
                 .is_none()
         );
         assert_eq!(
-            model.apply(ClientEvent::Webview {
+            model.apply(ClientEvent::Surface {
                 pane: pane(99),
-                webview: None
+                surface: protocol::Surface::Terminal { webview: None }
             }),
             Applied::Nothing
         );

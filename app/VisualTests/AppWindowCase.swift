@@ -166,7 +166,10 @@ import XCTest
         editor.onSettled = { [weak self] in self?.session?.editsSettled() }
         self.editor = editor
         session.client = client
-        session.webview = { [weak self] in self?.koModel?.pane($0)?.webview }
+        session.webview = { [weak self] in
+            guard let row = self?.koModel?.pane($0) else { return nil }
+            switch row.surface { case .terminal(let terminal): return terminal.webview }
+        }
         session.edit = { edit, key in editor.submit(edit, key: key) }
         session.editing = { editor.holding }
         session.floatState = { [weak self] pane in self?.koModel?.layout.layout.locate(pane)?.window.floatState(pane) }

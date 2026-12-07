@@ -535,7 +535,9 @@ impl Client {
             } else if self
                 .pane()
                 .and_then(|id| self.row(id))
-                .and_then(|row| row.webview.as_ref())
+                .and_then(|row| match &row.surface {
+                    ko_wire::protocol::Surface::Terminal { webview } => webview.as_ref(),
+                })
                 .is_some_and(|webview| webview.page.is_some())
             {
                 RightNotice::Webview

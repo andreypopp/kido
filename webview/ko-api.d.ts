@@ -600,9 +600,9 @@ export interface components {
             type: "refused";
         } | {
             pane: components["schemas"]["PaneId"];
+            surface: components["schemas"]["Surface"];
             /** @constant */
-            type: "webview";
-            webview?: components["schemas"]["Webview"];
+            type: "surface";
         } | ({
             /** @constant */
             type: "welcome";
@@ -1187,12 +1187,12 @@ export interface components {
             /** @description The pane's creation time in server monotonic nanoseconds. */
             started: number;
             status?: components["schemas"]["PaneStatus"];
+            surface: components["schemas"]["Surface"];
             title: string;
             /** @default {} */
             vars: {
                 [key: string]: unknown;
             };
-            webview?: components["schemas"]["Webview"];
         };
         Live: {
             pane: components["schemas"]["Local"];
@@ -1900,6 +1900,11 @@ export interface components {
             id: components["schemas"]["MessageId"];
             /** @constant */
             type: "refuse";
+        };
+        Surface: {
+            /** @constant */
+            type: "terminal";
+            webview?: components["schemas"]["Webview"];
         };
         Terminal: {
             apc_max_bytes: number;
