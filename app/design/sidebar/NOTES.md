@@ -1024,7 +1024,8 @@ the designer's, and the items under **Open** are undecided.
   Rows 26 pt, 13 pt text, radius 6; the pointed or keyboard row has
   a 8 % label-colour fill (not the accent, so the row's button
   stays readable). A group header is 22 pt, 11 pt semibold,
-  secondary: "Local", or the resolved user@host. The header's
+  secondary: "Local", or the host as the user gave it ("How a remote
+  host is named"). The header's
   text starts at the session names' x; a remote header has the
   remote icon in the check column (the user, 2026-12-05: the
   remote icon for connected hosts too, and more compact there), at
@@ -1098,9 +1099,9 @@ the designer's, and the items under **Open** are undecided.
     22 × 20 pt, the hover fill covers it, and the glyph's centre
     stays on the header label's centre line, in the button
     column's centre. The spinner stays 12 pt.
-  - Before a remote identity resolves, the header and the title's
-    second line show the host as the user gave it (the alias);
-    they change to the resolved user@host in place. A place with
+  - The header and the title's second line show the host as the
+    user gave it, always ("How a remote host is named"); they do
+    not change when the connection resolves. A place with
     no session yet (the first snapshot is not here) shows its
     header and no rows. The title then keeps what the app's
     one-line title shows today before a session, and gets its
@@ -1166,7 +1167,7 @@ the designer's, and the items under **Open** are undecided.
 - **The title:** a local session keeps the one-line 15 pt bold
   title (the user). A remote session has two lines, centred in the 44 pt
   bar at the same x: the session, 13 pt bold, 16 pt line, the
-  chevron after it; under it the resolved user@host, 10 pt,
+  chevron after it; under it the host as the user gave it, 10 pt,
   secondary, 12 pt line. Each line truncates at its end, at the
   limit of "A long name" under the title bar's notes.
   The user@host label before the tabs goes away.
@@ -1188,8 +1189,8 @@ proposal until the user confirms it.
 
 - Each session is a section of the one-session list under its
   name. The name has the title's type: 15 pt bold on one line for a
-  local session; 13 pt bold over `user@host` at 10 pt for a remote
-  one. It has no chevron: the chevron is the title's menu.
+  local session; 13 pt bold over the host, as the user gave it, at
+  10 pt for a remote one. It has no chevron: the chevron is the title's menu.
 - The session that this window shows has its name in the label
   colour; the others are secondary. Its windows' numbers follow the
   one-session rule; the other sessions' numbers are tertiary,
@@ -1328,7 +1329,8 @@ one connects, as in the session menu. The rest is the designer's.
   place's identity label, D semibold, secondary, 26 pt high, 16 pt
   above it. Under it a 1 pt separator line from edge to edge.
 - A remote session's name under a location keeps its two lines,
-  the name over `user@host`, as in the ungrouped design (the user,
+  the name over the host as the user gave it, as in the ungrouped
+  design (the user,
   2026-12-07, after a one-line variant). The order name, line,
   sessions is confirmed too.
 - Recent locations that are not connected are last, one 26 pt row
@@ -1393,3 +1395,21 @@ one connects, as in the session menu. The rest is the designer's.
   Hosts, stop the attempt; the row goes and no location appears.
 - The menus are stock AppKit context menus; the mockup fixes
   their items and their anchor row only.
+
+## How a remote host is named (the user, 2026-12-07)
+
+A remote host is shown everywhere by the connection string that
+the user gave: the ssh alias (`ahrefs-devbox-uk`), the
+`user@hostname` that they typed, or the https destination
+(`ko.popp.works`). It is never the resolved identity
+(`me@61.16.25.151`), and it does not change when the connection
+resolves. This is the label of: the session menu's group headers
+and host rows; a location's header and a recent row in the
+sidebar; the second line of a remote session's name, in the title
+bar and in the all-sessions list; the palette's hosts; the
+connection banner and the outage texts.
+
+Where these notes and the mockups write `user@host` or "identity
+label" for a remote place, read this string. The mockups'
+`andrey@devbox` stands for a host that the user typed that way.
+Two places with the same string are one place.

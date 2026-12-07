@@ -44,3 +44,5 @@ HTML approximation: 440pt sheet, 24pt padding, 64pt placeholder app icon with wa
 - Initial-attach/no-snapshot appearance is not separately mocked yet.
 
 Native implementation: `App/WindowOwner.swift`. Hosted off-screen VisualTests drive the actual NSAlert buttons for single-window Restart, Close and two-window restart/reconnect. Snapshot references do not change.
+
+A remote host in these titles and texts ("user@host", HOST) is the connection string that the user gave, never the resolved identity: sidebar/NOTES.md, "How a remote host is named" (the user, 2026-12-07).
