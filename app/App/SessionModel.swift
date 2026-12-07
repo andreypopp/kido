@@ -9,7 +9,7 @@ enum Navigation: Equatable {
     case releaseSideFocus
 }
 
-enum SelectionFocus { case pane, sidebar }
+enum SelectionFocus: Equatable { case pane, sidebar }
 
 enum WindowStep {
     case next, previous, last

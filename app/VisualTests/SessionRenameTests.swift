@@ -38,11 +38,11 @@ import XCTest
         delegate.showSessionMenu(in: owner)
         try XCTUnwrap(delegate.sessionMenuPanel).activate(.command(.rename))
         let palette = try XCTUnwrap(delegate.palettePanel?.palette)
-        guard case .sessionName(let source, _, .rename(let session, let original)) = palette.mode else {
+        guard case .sessionName(.rename(let source, let original)) = palette.mode else {
             return XCTFail("the menu must open session rename")
         }
-        XCTAssertTrue(source === owner)
-        XCTAssertEqual(session, target)
+        XCTAssertEqual(source.place, owner.connection.id)
+        XCTAssertEqual(source.session, target)
         XCTAssertEqual(original, targetName)
         XCTAssertEqual((sidebar.sessionTitle.attributedTitle.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.pointSize, 15)
     }

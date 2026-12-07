@@ -77,9 +77,16 @@ only drops the link.
 
 Each connection has its own `KoClient`, the directory client: a hello
 with no viewport (`sizes_windows` false) and the name `directory`,
-never focused, which sends no selection, no size, no seen record and no
-edit, so it changes no pane's size or focus (docs/protocol.md, section
-3). Its `KoModel` is the one source of the place's session list for
+never focused, which sends no selection, no size and no seen record,
+so it changes no pane's size or focus (docs/protocol.md, section 3).
+It sends an edit or a delete only for a direct action of the user on a
+session that no window of this connection must show: a rename, a close
+or a reorder from the all-sessions list ([All sessions](#all-sessions)).
+It never sends one by itself: no repair, no selection and no creation
+of a session; the session on an empty server stays with the window's
+client. Each such command names its connection, server instance and
+session, and the connection refuses it when the instance or the
+session has changed or the connection is not up. Its `KoModel` is the one source of the place's session list for
 the session menu and the menu bar's Session menu, and of the panes
 against which the place's prompt drafts are pruned. Only the directory
 client drives the transport: its `KO_ERR_NO_SERVER` starts the server
@@ -2395,8 +2402,9 @@ the renderer stay.
 ## Sidebar
 
 The sidebar tree is a projection of the core's model:
-`Snapshot(model:)` in `SidebarFeed/Projection.swift`. The sidebar shows
-one session at a time: the session of the window that the main window
+`Snapshot(model:)` in `SidebarFeed/Projection.swift`. In `current`
+mode ([All sessions](#all-sessions)) the sidebar shows one session at a
+time: the session of the window that the main window
 shows (`WindowOwner.model`), which the title bar names (below). A
 float of another window or session that has the input does not change
 it; the client's selection only marks the focused row. A window with one pane is a pane item, a window with
@@ -2472,7 +2480,10 @@ the title, at most 200pt with the chevron, plus the toggle. A remote session's
 title has two lines in the same place: the session, 13pt bold, with the
 chevron, over the host's resolved `user@host` (the alias until it
 resolves), 10pt in the secondary colour; each line truncates at the
-same limit. The tooltip has the full name.
+same limit. The tooltip has the full name. A secondary click or a
+Control-click on the title shows the stock context menu with Rename
+Session… and Close Session for the window's session; it does not open
+the session menu, and it does not move the window.
 Before the first session a remote window keeps the one-line title. A
 click opens the session menu (`SessionMenuPanel`), the app's own
 borderless panel, not an `NSMenu`, because a row holds a second button
@@ -2958,6 +2969,56 @@ done or error outcome becomes quiet when its pane's outcome is seen
 (the core's `records_seen`). Seen is not persisted across launches. The sidebar is visible by
 default; it does not automatically collapse at narrow widths.
 
+### All sessions
+
+`app.sidebar.sessions` (`current`, the default, or `all`) selects what
+the list shows. The approved design, with its states, is "All sessions
+in the list" in `app/design/sidebar/NOTES.md`. In `all` mode each
+session of each connected place is a section of the list under its
+name, in the session menu's order: Local, then the remote hosts in the
+order they connected. The list reads only the connections of the
+registry and their directory models; it never starts a connection or a
+client, so a recent host that is not connected is not in the list and
+nothing dials it. A place without a model shows nothing.
+
+The window's own session is a projection of its owner's snapshot, as
+in `current` mode; every other session is a projection of its
+connection's directory model with an unselected scope
+(`SidebarScope` in `SidebarFeed/Rows.swift`), so the directory's
+fallback selection never marks a row. The entries
+(`SidebarEntry` in `app/App/SidebarSessions.swift`) are a session
+header or a pane row, each with the session's target (connection,
+server instance and session); the folds, the record disclosures, the
+pending picks and the closes are keyed by that target, because two
+places can have the same ids. A connection reports every model read of
+its directory client, so a status or a title of another session
+changes the list at once.
+
+A click on a header row, except on its controls, folds the session to
+its name and one dot for each pane row of a tiled pane. The folds
+belong to the window and last for the app's run; a new session starts
+open, and an outage does not change a fold. Folding the window's
+session does not change its focus. Arrow keys move over the pane and
+record rows of all open sessions; a header is never selected, and the
+keyboard commands of the window's session do not change. A click on a
+pane of another session shows that session in this window, or brings
+forward the window that shows it, and then selects that pane; the
+target waits through an outage until the place is up again. The
+header's + selects the session in its window the same way, waits for
+the server's answer to that selection, then runs that window's New
+Window (Option: New Agent), so the new window takes the directory and
+the runtime of its active pane. Open in New Window is the session
+menu's. The header's context menu has Rename Session… and Close
+Session for its session, disabled during an outage. A rename and a
+close of a session that the window does not show go through the
+session's connection ([One ko client](#one-ko-client)).
+
+In `all` mode, with the docked sidebar open, the toolbar item
+(`ToolbarSectionHost`) has no title and no session menu: its + is New
+Session on the window's connection, with no Option meaning. With the
+sidebar closed or floating, the title bar is the one of `current`
+mode. The mode has no runtimes footer.
+
 ### Sidebar metrics
 
 The sidebar has two text sizes, `app.sidebar.font_size` (the title)
@@ -3049,7 +3110,8 @@ does not move the keyboard selection.
 ### Runtimes section
 
 `RuntimeSection` (`app/App/RuntimeSection.swift`) is a footer of
-`SidebarView` below the table, not rows of the table: the sessions
+`SidebarView` below the table in `current` mode only
+([All sessions](#all-sessions)), not rows of the table: the sessions
 scroll above it and it never scrolls, so the state of the runtimes and
 the start and stop actions stay one click away in a long tree. The
 approved design, with its geometry and strings, is

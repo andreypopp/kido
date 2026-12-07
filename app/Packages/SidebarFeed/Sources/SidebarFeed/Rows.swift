@@ -3,11 +3,18 @@ import KoModel
 
 public struct SidebarScope: Equatable, Sendable {
     public let session: SessionID
-    public let window: WindowID
+    public enum Presentation: Equatable, Sendable {
+        case selected(window: WindowID, pane: Snapshot.Position?)
+        case unselected
+    }
+    fileprivate let presentation: Presentation
     let windows: [WindowID]
-    public init(session: SessionID, window: WindowID, windows: [WindowID]) {
+    var window: WindowID? {
+        if case .selected(let window, _) = presentation { window } else { nil }
+    }
+    public init(session: SessionID, presentation: Presentation, windows: [WindowID]) {
         self.session = session
-        self.window = window
+        self.presentation = presentation
         self.windows = windows
     }
 }
@@ -43,6 +50,7 @@ public struct SidebarRow: Equatable, Sendable {
     }
     public struct HiddenChild: Equatable, Sendable {
         public let status: Status
+        public init(status: Status) { self.status = status }
     }
     public enum SecondLine: Equatable, Sendable {
         case none
@@ -357,7 +365,11 @@ public func sidebarRows(_ snapshot: Snapshot?, scope: SidebarScope?, expanded: S
         return node.items.map { item -> Branch in
             let (status, description) = item.indicator
             let target = Snapshot.Position(session: session, window: item.window, pane: item.id)
-            let isClient = target == snapshot.client
+            let isClient: Bool
+            switch scope.presentation {
+            case .selected(_, let pane): isClient = target == pane
+            case .unselected: isClient = false
+            }
             let records = orderedRecords(item.pane.status?.programStatus.records ?? [])
             let shownRecord: String? = if isClient, let pending, pending.pick.pane == target, pending.isLive(in: snapshot) {
                 pending.pick.record.isEmpty ? nil : pending.pick.record
@@ -425,6 +437,13 @@ public func sidebarRows(_ snapshot: Snapshot?, scope: SidebarScope?, expanded: S
         rows.append(contentsOf: block)
     }
     return rows
+}
+
+public func sidebarSessionSummary(_ snapshot: Snapshot, session: SessionID) -> [SidebarRow.HiddenChild] {
+    guard let session = snapshot.tiledSessions.first(where: { $0.id == session }) else { return [] }
+    return session.nodes.flatMap(\.items).enumerated().map { index, item in
+        (index, item.indicator.0.folded)
+    }.sorted { ($0.1, $0.0) < ($1.1, $1.0) }.map { .init(status: $0.1) }
 }
 
 public func visibleSidebarRow(for pane: PaneID, in rows: [SidebarRow], projection: PaneProjection) -> Int? {

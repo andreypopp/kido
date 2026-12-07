@@ -314,7 +314,7 @@ import KoModel
         wait("the first session") { self.names(owner) == ["session"] && owner.testBanner.isHidden }
         XCTAssertNotNil(owner.snapshot)
         XCTAssertTrue(owner.canNavigate)
-        owner.renameSession(SessionID(number: 1), "main") { error in XCTAssertNil(error) }
+        _ = try XCTUnwrap(owner.testClient).edit(.renameSession(.init(name: "main", session: SessionID(number: 1))))
         wait("the server's changed layout") { self.names(owner) == ["main"] }
         XCTAssertTrue(owner.window.title.hasPrefix("main — "))
         XCTAssertEqual(owner.sidebar.tabs.entries.map(\.id), owner.navigation.windows.map(\.id))
@@ -434,20 +434,20 @@ import KoModel
         let client = try XCTUnwrap(owner.testClient)
         owner.testEditor { edit in
             var done = try client.edit(edit)
-            if case .renameSession(let rename) = edit, rename.name == "held" {
+            if case .addSession(let session) = edit, session.name == "held" {
                 done.snapshot.revision = 99
             }
             return done
         }
-        owner.renameSession(SessionID(number: 1), "held") { _ in }
-        wait("an edit held for a revision that the old server never reaches") { self.names(owner) == ["held"] }
+        owner.createSession("held")
+        wait("an edit held for a revision that the old server never reaches") { self.names(owner) == ["before", "held"] }
         XCTAssertTrue(owner.testEditing)
 
         try run(["kill-server"], dir: dir)
         wait("the owner starts a replacement server and its first session") {
             FileManager.default.fileExists(atPath: dir + "/socket") && self.names(owner) == ["session"] && !owner.testEditing
         }
-        owner.renameSession(SessionID(number: 1), "after") { error in XCTAssertNil(error) }
+        _ = try XCTUnwrap(owner.testClient).edit(.renameSession(.init(name: "after", session: SessionID(number: 1))))
         wait("the layout of the new server") { self.names(owner) == ["after"] }
         XCTAssertTrue(owner.window.title.hasPrefix("after — "))
         XCTAssertFalse(owner.testEditing, "the fresh welcome ended the hold")
@@ -698,7 +698,7 @@ import KoModel
         let dir = try stateDir()
         let owner = try owner(dir)
         wait("the first session") { self.names(owner) == ["session"] && owner.testBanner.isHidden }
-        owner.renameSession(SessionID(number: 1), "before-restart") { error in XCTAssertNil(error) }
+        _ = try XCTUnwrap(owner.testClient).edit(.renameSession(.init(name: "before-restart", session: SessionID(number: 1))))
         wait("the old session") { self.names(owner) == ["before-restart"] }
         owner.refused("hello refused")
         let stack = try XCTUnwrap(owner.testBanner.subviews.first as? NSStackView)

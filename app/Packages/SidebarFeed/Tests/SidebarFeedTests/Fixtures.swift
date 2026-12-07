@@ -50,7 +50,7 @@ func pane(_ id: Int, window: Int? = nil, parent: Int? = nil, title: String = "",
 
 func sidebarRows(_ snapshot: Snapshot?, expanded: Set<SidebarRow.ID> = []) -> [SidebarRow] {
     let scope = snapshot.map { snapshot in
-        SidebarScope(session: snapshot.client.session, window: snapshot.client.window,
+        SidebarScope(session: snapshot.client.session, presentation: .selected(window: snapshot.client.window, pane: snapshot.client),
                      windows: (snapshot.sessions.first { $0.id == snapshot.client.session }?.nodes.map(\.window) ?? []).reduce(into: []) { if !$0.contains($1) { $0.append($1) } })
     }
     return SidebarFeed.sidebarRows(snapshot, scope: scope, expanded: expanded)

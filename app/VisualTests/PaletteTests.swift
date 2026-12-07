@@ -449,6 +449,7 @@ import PaneGeometry
             let tree = panes.count == 1 ? panes[0] : #"{"split":"h","children":[\#(panes.joined(separator: ","))]}"#
             try await test.koPut(dir, #"[{"name":"main","windows":[{"name":"w","tree":\#(tree)}]}]"#)
             owner.connection.testServerDir = dir
+            owner.connection.start()
             test.addTeardownBlock { @MainActor [owner] in owner.close() }
             return dir
         }
@@ -530,9 +531,9 @@ import PaneGeometry
             palette.enter(.root); palette.enter(.connect)
             image(palette, "\(theme)-connect-none")
             let session = try XCTUnwrap(owner.snapshot?.sessions.first)
-            palette.enter(.sessionName(owner, try XCTUnwrap(owner.snapshot).serverInstance, .create)); image(palette, "\(theme)-new-session")
+            palette.enter(.sessionName(.create(owner, try XCTUnwrap(owner.snapshot).serverInstance))); image(palette, "\(theme)-new-session")
             palette.sessionName(""); image(palette, "\(theme)-new-session-error")
-            palette.enter(.sessionName(owner, try XCTUnwrap(owner.snapshot).serverInstance, .rename(session.id, original: session.name))); image(palette, "\(theme)-rename")
+            palette.enter(.sessionName(.rename(.init(place: owner.connection.id, instance: try XCTUnwrap(owner.snapshot).serverInstance, session: session.id), original: session.name))); image(palette, "\(theme)-rename")
             owner.testReceiveDirectoryAndWindow(sidebarFixture())
             query("visa"); palette.sessionName("visa"); image(palette, "\(theme)-rename-error")
             query("umbrella"); palette.sessionName("umbrella"); image(palette, "\(theme)-rename-error2")
@@ -962,7 +963,7 @@ import PaneGeometry
         let beforeMonitor = pane.visualKeyUps
         _ = pane.visualEventMonitor?(keyUp)
         XCTAssertEqual(pane.visualKeyUps, beforeMonitor + 1, "the registered monitor works while the palette is closed")
-        for mode in [PaletteMode.root, .connect, .sessionName(owner, source.instance, .rename(session.id, original: session.name)), .prompt(source)] {
+        for mode in [PaletteMode.root, .connect, .sessionName(.rename(.init(place: owner.connection.id, instance: source.instance, session: session.id), original: session.name)), .prompt(source)] {
             fixture.app.togglePalette()
             let panel = try XCTUnwrap(fixture.app.palettePanel)
             panel.palette.enter(mode)

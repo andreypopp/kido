@@ -33,6 +33,7 @@ struct SidebarMetrics: Equatable {
     var indent: CGFloat { title + 8 }
     var numberWidth: CGFloat { ("0" as NSString).size(withAttributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: detail, weight: .semibold)]).width.rounded() }
     var indicatorTrailing: CGFloat { 13 }
+    func capitalBaseline(_ font: NSFont, center: CGFloat) -> CGFloat { center + font.capHeight / 2 }
     var detailBaseline: CGFloat { regular.ascender - clock.ascender }
     var detailLine: CGFloat { detail + 3 }
     var radius: CGFloat { detail - 4 }
@@ -52,6 +53,28 @@ struct SidebarMetrics: Equatable {
     var spinnerSlot: CGFloat { detail + 3 }
     var minimumWidth: CGFloat { min(400, max(256, (title * 18.3).rounded())) }
     var maximumWidth: CGFloat { max(360, minimumWidth) }
+
+    var sessionLocalFont: NSFont { .systemFont(ofSize: title + 1, weight: .bold) }
+    var sessionRemoteFont: NSFont { .systemFont(ofSize: title - 1, weight: .bold) }
+    var sessionIdentityFont: NSFont { .systemFont(ofSize: detail - 1) }
+    var sessionLocalHeight: CGFloat { paneHeight + 2 }
+    var sessionRemoteHeight: CGFloat { sessionLocalHeight + 6 }
+    var sessionGap: CGFloat { 10 }
+    var sessionInset: CGFloat { 10 }
+    var sessionControlSize: NSSize { NSSize(width: 22, height: 20) }
+    var sessionControlGap: CGFloat { 8 }
+    var sessionControlOverhang: CGFloat { 4 }
+    var sessionPlusGlyph: CGFloat { detail - 2 }
+    var sessionWindowGlyph: CGFloat { detail + 1 }
+    var sessionSpinner: CGFloat { 12 }
+    var sessionNameLine: CGFloat { 16 }
+    var sessionIdentityLine: CGFloat { 12 }
+    var sessionMinimumName: CGFloat { 40 }
+    func sessionHeight(_ header: SessionHeader) -> CGFloat {
+        let base: CGFloat = switch header.place { case .local: sessionLocalHeight; case .remote: sessionRemoteHeight }
+        if case .needsUser = header.availability { return base + detailLine }
+        return base
+    }
 
     func height(_ row: SidebarRow) -> CGFloat {
         paneHeight + (row.secondText.isEmpty ? 0 : detailLine)

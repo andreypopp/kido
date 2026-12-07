@@ -121,12 +121,12 @@ struct PaletteEntry {
             else if action == #selector(AppDelegate.pairServer) { operation = .enter(.pair(nil)) }
             else if action == #selector(AppDelegate.newSession), let owner {
                 title = "New Session…"
-                if let instance = owner.snapshot?.serverInstance { operation = .enter(.sessionName(owner, instance, .create)) }
+                if let instance = owner.snapshot?.serverInstance { operation = .enter(.sessionName(.create(owner, instance))) }
                 else { operation = .run {} }
             }
             else if action == #selector(AppDelegate.showThemes) { operation = .enter(.theme(.pick)) }
             else if action == #selector(SessionMenus.renameItem), let owner, let session = owner.currentSession, let instance = owner.snapshot?.serverInstance {
-                operation = .enter(.sessionName(owner, instance, .rename(session.id, original: session.name)))
+                operation = .enter(.sessionName(.rename(.init(place: owner.connection.id, instance: instance, session: session.id), original: session.name)))
             } else if action == #selector(PaneView.promptSelectionItem(_:)), let owner, let pane = livePane(owner, responder), pane.webviewView?.composerAction == nil,
                       let position = owner.projection.placements[pane.pane],
                       let source = owner.promptSource(position, quote: pane.selectionQuote) {

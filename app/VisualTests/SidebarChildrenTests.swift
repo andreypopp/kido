@@ -416,7 +416,7 @@ import XCTest
         snapshot.mapItems { if $0.id.number == 3000 { $0.pane.status?.programStatus.records.append(.blocked(.init(id: "agent-b/nested", title: "Nested record"))) } }
         list.showFixture(snapshot)
         var navigations = 0
-        list.navigate = { _, _ in navigations += 1 }
+        list.activateDestination = { _, _ in navigations += 1 }
         let record = try XCTUnwrap(list.visualRows.firstIndex { if case .program(_, _, let id) = $0.id { id == Data("agent-b".utf8) } else { false } })
         let recordCell = try XCTUnwrap(list.visualTable.view(atColumn: 0, row: record, makeIfNecessary: true) as? SidebarCell)
         XCTAssertTrue(list.tableView(list.visualTable, shouldSelectRow: record))
@@ -433,7 +433,6 @@ import XCTest
             if case .branch(let expanded, _) = list.visualRows[record].disclosure { XCTAssertEqual(expanded, code == 124) } else { XCTFail("missing disclosure") }
         }
         let rows = list.visualRows
-        list.paneCommand = { _, _ in XCTFail("⌘↑ and ⌘↓ command nothing") }
         for code: UInt16 in [125, 126] {
             let key = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code))
             list.visualTable.keyDown(with: key)

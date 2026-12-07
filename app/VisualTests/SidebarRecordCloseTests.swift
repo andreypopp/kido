@@ -52,7 +52,9 @@ import XCTest
         let away = fixtureSnapshot(window: 2, pane: 2, [("main", nodes)])
         list.showFixture(away, expanded: [.pane(.init(number: 0), .init(number: 1))])
         let record = try XCTUnwrap(list.visualRows.first { $0.title == "reviewer" })
-        list.navigate = { [weak list] _, _ in
+        var selected: [String] = []
+        list.activateDestination = { [weak list] destination, _ in
+            if case .pane(_, let record?) = destination.selection { selected.append(record) }
             guard let list else { return }
             var unrelated = away
             unrelated.clock = .init(now: 1, local: 1)
@@ -64,13 +66,11 @@ import XCTest
             XCTAssertTrue(list.visualRows.contains { $0.id == record.id && $0.focused })
             XCTAssertFalse(list.visualRows.contains { $0.id == .pane(.init(number: 0), .init(number: 1)) && $0.focused })
         }
-        var selected: [String] = []
-        list.selectRecord = { selected.append($1) }
         list.press(record.id)
         XCTAssertEqual(selected, ["agents/reviewer"])
         XCTAssertTrue(try XCTUnwrap(list.visualRows.first { $0.id == record.id }).focused)
         XCTAssertFalse(try XCTUnwrap(list.visualRows.first { $0.id == .pane(.init(number: 0), .init(number: 1)) }).focused)
-        list.navigate = { _, _ in }
+        list.activateDestination = { destination, _ in if case .pane(_, let record?) = destination.selection { selected.append(record) } }
         list.press(.pane(.init(number: 0), .init(number: 1)))
         XCTAssertEqual(selected, ["agents/reviewer", ""])
         XCTAssertTrue(try XCTUnwrap(list.visualRows.first { $0.id == .pane(.init(number: 0), .init(number: 1)) }).focused)
@@ -79,7 +79,7 @@ import XCTest
     func testCloseButtonPendingAndTimeout() throws {
         let (window, list) = try shown(records: records)
         var closed: [String] = []
-        list.closeRecord = { closed.append($1) }
+        list.closeRecord = { _, _, record in closed.append(record) }
         var clock: TimeInterval = 100
         list.uptime = { clock }
         let reviewer = try cell(list, "reviewer")
@@ -119,7 +119,7 @@ import XCTest
     func testDeleteClosesASelectedClosableRecordOnly() throws {
         let (window, list) = try shown(records: records)
         var closed: [String] = []
-        list.closeRecord = { closed.append($1) }
+        list.closeRecord = { _, _, record in closed.append(record) }
         for (title, expected) in [("planner", []), ("reviewer", ["agents/reviewer"])] {
             list.visualTable.selectRowIndexes([try XCTUnwrap(list.visualRows.firstIndex { $0.title == title })], byExtendingSelection: false)
             try key(51, in: list, window: window)
@@ -130,8 +130,8 @@ import XCTest
     func testRecordContextMenu() throws {
         let (window, list) = try shown(records: records)
         var selected: [String] = [], closed: [String] = []
-        list.selectRecord = { selected.append($1) }
-        list.closeRecord = { closed.append($1) }
+        list.activateDestination = { destination, _ in if case .pane(_, let record?) = destination.selection { selected.append(record) } }
+        list.closeRecord = { _, _, record in closed.append(record) }
         func menu(_ title: String) throws -> NSMenu? {
             let index = try XCTUnwrap(list.visualRows.firstIndex { $0.title == title })
             let rect = list.visualTable.rect(ofRow: index)
@@ -167,7 +167,7 @@ import XCTest
 
     func testRecordPendingClose() throws {
         let (window, list) = try shown(records: records)
-        list.closeRecord = { _, _ in }
+        list.closeRecord = { _, _, _ in }
         list.beginClosing(try XCTUnwrap(list.visualRows.first { $0.title == "reviewer" }))
         for dark in [false, true] {
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)

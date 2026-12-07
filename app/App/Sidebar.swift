@@ -1,5 +1,6 @@
 import AppKit
 import SidebarFeed
+import KoModel
 
 final class SidebarSeparator: NSView {
     var color = Chrome.hairline { didSet { needsDisplay = true } }
@@ -67,10 +68,15 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
         static func contentWidth(docked: Bool) -> CGFloat {
             (docked ? Sidebar.toolbarButtonWidth + Sidebar.newWindowGap : 0) + Sidebar.toolbarButtonWidth + Sidebar.toolbarTrailingInset
         }
-        var docked = false { didSet {
-            newWindow.isHidden = !docked
+        enum Mode { case hidden, session, allSessions }
+        var mode = Mode.hidden { didSet {
+            newWindow.isHidden = mode == .hidden
+            let label = mode == .allSessions ? "New Session" : "New Window"
+            newWindow.toolTip = label
+            newWindow.setAccessibilityLabel(label)
             needsLayout = true
         } }
+        private var docked: Bool { mode != .hidden }
         override var intrinsicContentSize: NSSize { NSSize(width: Self.contentWidth(docked: docked), height: Sidebar.toolbarButtonHeight) }
         override func layout() {
             super.layout()
@@ -89,7 +95,14 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
             toggle.toolTip = "Toggle Sidebar"
             toggle.setAccessibilityLabel("Toggle Sidebar")
             newWindow.isHidden = true
-            newWindow.invoke = { [weak sidebar] in sidebar?.tabs.addWindow.invoke() }
+            newWindow.invoke = { [weak self, weak sidebar] in
+                guard let self, let sidebar else { return }
+                switch mode {
+                case .allSessions: sidebar.newSession()
+                case .session: sidebar.tabs.addWindow.invoke()
+                case .hidden: break
+                }
+            }
             addSubview(toggle)
             addSubview(newWindow)
         }
@@ -117,7 +130,16 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
             return sidebar.sessionMenuIsOpen()
         }
         override var mouseDownCanMoveWindow: Bool { false }
-        override func mouseDown(with event: NSEvent) { press = event }
+        override func menu(for event: NSEvent) -> NSMenu? {
+            press = nil
+            return sidebar?.sessionContextMenu()
+        }
+        override func mouseDown(with event: NSEvent) {
+            if event.modifierFlags.contains(.control) {
+                press = nil
+                if let menu = sidebar?.sessionContextMenu() { NSMenu.popUpContextMenu(menu, with: event, for: self) }
+            } else { press = event }
+        }
         override func mouseDragged(with event: NSEvent) {
             guard let press, hypot(event.locationInWindow.x - press.locationInWindow.x, event.locationInWindow.y - press.locationInWindow.y) >= 4 else { return }
             self.press = nil
@@ -131,14 +153,14 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
     }
 
     private final class ToolbarSectionHost: NSView {
-        enum Mode { case docked, closed, floating }
+        enum Mode: Equatable { case docked(KoSchema.SidebarSessions), closed, floating }
         private static let chevronGap: CGFloat = 0
         private let title = ToolbarTitleHost()
         private let button: SessionTitleButton
         private let controls: ToolbarControlsHost
         private lazy var fixedWidth = widthAnchor.constraint(equalToConstant: 0)
         private lazy var minimumWidth = widthAnchor.constraint(greaterThanOrEqualToConstant: 0)
-        var mode: Mode = .docked { didSet { if mode != oldValue { refreshSize() } } }
+        var mode: Mode = .docked(.current) { didSet { if mode != oldValue { refreshSize() } } }
         private var closedWidth: CGFloat { occupiedWidth(button.width(limitedTo: 200)) + controls.intrinsicContentSize.width }
         override var intrinsicContentSize: NSSize {
             NSSize(width: mode == .closed ? closedWidth : 10000, height: Sidebar.toolbarButtonHeight)
@@ -177,6 +199,7 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
             let size = controls.intrinsicContentSize
             controls.frame = NSRect(x: bounds.maxX - size.width, y: bounds.midY - size.height / 2, width: size.width, height: size.height)
             controls.needsLayout = true
+            if mode == .docked(.all) { title.frame = .zero; return }
             let available = max(0, controls.frame.minX - bounds.minX)
             var width = min(mode == .closed ? button.width(limitedTo: 200) : button.intrinsicContentSize.width, available)
             if occupiedWidth(width) > available {
@@ -194,8 +217,14 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
             button.frame = buttonFrame(width: width)
         }
         func refreshSize() {
-            controls.docked = mode == .docked
-            minimumWidth.constant = ceil(button.image?.size.width ?? 0) + Self.chevronGap + controls.intrinsicContentSize.width
+            switch mode {
+            case .docked(.current): controls.mode = .session
+            case .docked(.all): controls.mode = .allSessions
+            case .closed, .floating: controls.mode = .hidden
+            }
+            title.isHidden = mode == .docked(.all)
+            button.setAccessibilityElement(!title.isHidden)
+            minimumWidth.constant = (title.isHidden ? 0 : ceil(button.image?.size.width ?? 0) + Self.chevronGap) + controls.intrinsicContentSize.width
             fixedWidth.constant = closedWidth
             fixedWidth.isActive = mode == .closed
             invalidateIntrinsicContentSize()
@@ -277,8 +306,13 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
             }
         }
     }
-    var changed: () -> Void = {}
+    enum Change { case layout, sessions }
+    var changed: (Change) -> Void = { _ in }
     var showSessionMenu: () -> Void = {}
+    var sessionContextMenu: () -> NSMenu? = { nil }
+    var newSession: () -> Void = {}
+    var sessionPresentationChanged: () -> Void = {}
+    private(set) var sessions = KoSchema.SidebarSessions.current
     var sessionMenuIsOpen: () -> Bool = { false }
     final class SessionTitleButton: MouseButton {
         // AppKit draws the local title 3 pt right of the cell's reported title rect.
@@ -380,6 +414,11 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
     var listBackground: NSColor? { didSet { view.needsLayout = true } }
 
     func updateAppearance(runtime: GhosttyRuntime) {
+        if sessions != runtime.values.sidebar.sessions {
+            sessions = runtime.values.sidebar.sessions
+            view.needsLayout = true
+            changed(.sessions)
+        }
         list.metrics = SidebarMetrics(runtime.values.sidebar)
         sidebarItem.maximumThickness = maxSidebarWidth
         sidebarItem.minimumThickness = minSidebarWidth
@@ -440,7 +479,7 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
                 if !background, !self.isFloating { UserDefaults.standard.set(self.isCollapsed, forKey: "sidebarCollapsed") }
                 if self.isCollapsed, self.list.containsFocus { self.list.leave() }
                 self.view.needsLayout = true
-                self.changed()
+                self.changed(.layout)
             }
         }
     }
@@ -462,7 +501,11 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
 
     override func viewDidLayout() {
         super.viewDidLayout()
-        toolbarSection.mode = isFloating ? .floating : isCollapsed ? .closed : .docked
+        let mode: ToolbarSectionHost.Mode = isFloating ? .floating : isCollapsed ? .closed : .docked(sessions)
+        if toolbarSection.mode != mode {
+            toolbarSection.mode = mode
+            if mode == .docked(.all) { sessionPresentationChanged() }
+        }
         tabs.refreshHeader()
         if let root = view.window?.contentView?.superview, let glass = dockedGlass {
             if focusEdge.superview !== root { root.addSubview(focusEdge, positioned: .above, relativeTo: nil) }

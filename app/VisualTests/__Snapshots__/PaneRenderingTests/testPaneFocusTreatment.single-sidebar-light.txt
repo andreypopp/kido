@@ -1,3 +1,3 @@
-bounds=0.00,0.00,744.00,588.00 separator=0.00,0.00,744.00,0.50 banner=false
-pane_1 cells=Geometry(x: 0, y: 0, width: 91, height: 37) layer=tiled grid=7.50,2.50,728.00,573.50 content=7.50,0.50,728.00,587.50 chrome=0.00,0.50,744.00,587.50 insets=2.0,12.0 find=false alternate=false scroll=nil
+bounds=0.00,0.00,744.00,640.00 separator=0.00,0.00,744.00,0.50 banner=false
+pane_1 cells=Geometry(x: 0, y: 0, width: 91, height: 40) layer=tiled grid=7.50,8.00,728.00,620.00 content=7.50,0.50,728.00,639.50 chrome=0.00,0.50,744.00,639.50 insets=7.5,12.0 find=false alternate=false scroll=nil
 divider=0.00,0.00,744.00,0.50

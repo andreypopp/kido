@@ -36,7 +36,7 @@ import KoModel
     let root = PendingRecordPick(pick: .init(pane: before.client, record: ""), snapshot: before)
     #expect(root.isLive(in: before))
     #expect(!root.isLive(in: snapshot(nil)))
-    let rows = SidebarFeed.sidebarRows(before, scope: .init(session: before.client.session, window: before.client.window, windows: [before.client.window]), expanded: [], pending: root)
+    let rows = SidebarFeed.sidebarRows(before, scope: .init(session: before.client.session, presentation: .selected(window: before.client.window, pane: before.client), windows: [before.client.window]), expanded: [], pending: root)
     #expect(rows.first?.focused == true)
     #expect(rows.first?.rootPick == nil)
     #expect(rows.count == 1)

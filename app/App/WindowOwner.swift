@@ -264,21 +264,47 @@ private class AlertEscape: NSView {
     struct InitialTarget: Equatable {
         let instance: ServerInstance
         let session: SessionID
+        enum Intent: Equatable { case session(focus: SelectionFocus?), pane(Snapshot.Position, record: String?, focus: SelectionFocus?), newWindow(NewPaneProgram) }
+        let intent: Intent
+        init(instance: ServerInstance, session: SessionID, selection: SessionDestination.Selection = .session, focus: SelectionFocus? = .pane) {
+            self.instance = instance; self.session = session
+            intent = switch selection { case .session: .session(focus: focus); case .pane(let position, let record): .pane(position, record: record, focus: focus) }
+        }
+        init(instance: ServerInstance, session: SessionID, newWindow: NewPaneProgram) {
+            self.instance = instance; self.session = session; intent = .newWindow(newWindow)
+        }
+        func withoutFocus() -> Self {
+            switch intent {
+            case .session: .init(instance: instance, session: session, focus: nil)
+            case .pane(let position, let record, _): .init(instance: instance, session: session, selection: .pane(position, record: record), focus: nil)
+            case .newWindow: self
+            }
+        }
+        func matches(_ selection: KoSchema.Selection) -> Bool {
+            guard selection.session == session else { return false }
+            switch intent { case .session, .newWindow: return true; case .pane(let position, _, _): return selection.pane == position.pane }
+        }
     }
     private enum InitialSelection {
         case automatic
         case create, creating
         case requested(InitialTarget)
-        case awaiting(InitialTarget)
-        case restoring(InitialTarget), awaitingRestore(InitialTarget)
+        case awaiting(InitialTarget, request: UInt64)
+        case restoring(InitialTarget), awaitingRestore(InitialTarget, request: UInt64)
+        case selected(InitialTarget, VisitCause)
         case complete
     }
     private var initialSelection = InitialSelection.automatic
     private var attachingTitle: String?
-    func selectInitially(_ target: InitialTarget) { initialSelection = .requested(target) }
+    func selectInitially(_ target: InitialTarget) {
+        if welcomed { seedHistory() }
+        supersedeIntent()
+        initialSelection = .requested(target)
+        if attachment.client != nil { receiveSoon() }
+    }
     func showsOrRequests(_ target: InitialTarget) -> Bool {
         switch initialSelection {
-        case .requested(let pending), .awaiting(let pending), .restoring(let pending), .awaitingRestore(let pending): return pending == target
+        case .requested(let pending), .awaiting(let pending, _), .restoring(let pending), .awaitingRestore(let pending, _), .selected(let pending, _): return pending.instance == target.instance && pending.session == target.session
         default: return snapshot?.serverInstance == target.instance && snapshot?.client.session == target.session
         }
     }
@@ -298,13 +324,14 @@ private class AlertEscape: NSView {
         lastTiled = [:]
         pendingJump = nil
         navigationModel = SessionModel()
-        sidebar.list.show(nil, scope: nil)
+        refreshSidebar()
         layoutSeen = .none
         pendingNewSession = false
         initialSelection = .automatic
         switch intent {
         case .session(let target):
-            initialSelection = .restoring(target)
+            if case .pane = target.intent { initialSelection = .requested(target) }
+            else { initialSelection = .restoring(target) }
             attachingTitle = next.model?.layout.layout.sessions.first { $0.id == target.session }?.name
         case .create:
             attachingTitle = nil
@@ -320,8 +347,10 @@ private class AlertEscape: NSView {
         switch initialSelection {
         case .automatic, .create, .requested, .restoring: break
         case .creating: initialSelection = .create
-        case .awaiting(let target): initialSelection = .requested(target)
-        case .awaitingRestore(let target): initialSelection = .restoring(target)
+        case .awaiting(let target, _): initialSelection = .requested(target)
+        case .selected(let target, let cause):
+            initialSelection = cause == .automatic ? .restoring(target) : .requested(target)
+        case .awaitingRestore(let target, _): initialSelection = .restoring(target)
         case .complete:
             if let snapshot {
                 initialSelection = .restoring(.init(instance: snapshot.serverInstance, session: snapshot.client.session))
@@ -529,20 +558,13 @@ private class AlertEscape: NSView {
         window.contentView?.layoutSubtreeIfNeeded()
         sidebar.splitView.setPosition(max(sidebar.minSidebarWidth, min(sidebar.maxSidebarWidth, width)), ofDividerAt: 0)
         if !background { sidebar.isCollapsed = UserDefaults.standard.bool(forKey: "sidebarCollapsed") }
-        sidebar.changed = { [weak self] in self?.menuChanged() }
-        sidebar.sessionMenuIsOpen = { [weak self] in
-            guard let self else { return false }
-            return (NSApp.delegate as? AppDelegate)?.sessionMenuIsOpen(in: self.sidebar) ?? false
+        sidebar.changed = { [weak self] change in
+            self?.menuChanged()
+            if case .sessions = change { self?.refreshSidebar() }
         }
-        sidebar.showSessionMenu = { [weak self] in
-            guard let self else { return }
-            (NSApp.delegate as? AppDelegate)?.showSessionMenu(in: self)
-        }
-        sidebar.list.selectRecord = { [weak self] pane, id in self?.sendRecord(.select, pane, id) }
-        sidebar.list.closeRecord = { [weak self] pane, id in self?.sendRecord(.close, pane, id) }
-        sidebar.list.navigate = { [weak self] navigation, focus in self?.perform(navigation, focus: focus) }
-        sidebar.list.paneCommand = { [weak self] command, pane in self?.paneCommand(command, pane) }
-        sidebar.list.onIntent = { [weak self] in self?.supersedeIntent() }
+        sidebar.newSession = { [weak self] in self?.newSession() }
+        sidebar.list.releaseFocus = { [weak self] in self?.perform(.releaseSideFocus, focus: .pane) }
+        sidebar.list.onIntent = { [weak self] in self?.cancelInitialFocus(); self?.supersedeIntent() }
         sidebar.list.commandTarget = { [weak self] in self?.session?.activePane }
         sidebar.list.runtimeSection.start = { [weak self] in self?.startRuntime($0) }
         sidebar.list.runtimeSection.stop = { [weak self] in self?.shutDownRuntime($0) }
@@ -553,15 +575,10 @@ private class AlertEscape: NSView {
         }
         sidebar.list.reorder = reorder
         sidebar.tabs.reorder = reorder
-        sidebar.list.move = { [weak self] in self?.submit($0) }
-        sidebar.tabs.move = sidebar.list.move
+        sidebar.tabs.move = { [weak self] in self?.submit($0) }
         sidebar.tabs.select = { [weak self] in self?.selectWindow($0) }
         sidebar.tabs.close = { [weak self] tab in self?.confirmClose(.window(tab.id), name: tab.name) }
         sidebar.tabs.addWindow.invoke = { [weak self] in self?.newWindow(running: .clicked(NSApp.currentEvent)) }
-        sidebar.list.closePane = { [weak self] row in
-            guard let pane = row.target?.pane else { return }
-            self?.confirmClose(.pane(pane), name: row.title)
-        }
         sidebar.focusTerminal = { [weak self] in self?.focusSelected() }
         let focusChanged: (NSResponder?, NSResponder?) -> Void = { [weak self] old, next in
             guard let self else { return }
@@ -676,7 +693,7 @@ private class AlertEscape: NSView {
         guard alive else { return }
         sidebar.list.leave()
         banner.show(title, detail, button: button, action: action)
-        sidebar.list.show(nil, scope: nil)
+        refreshSidebar()
     }
 
     @objc private func showConfigError() {
@@ -737,7 +754,7 @@ private class AlertEscape: NSView {
                 dial(endpoint, cause: dialCause)
             } else if welcomed { ready() }
         case .down(let reason, let recovery):
-            if let text = connection.failureText {
+            if let text = connection.failurePresentation {
                 let button: String
                 if case .restart = reason { button = "Reconnect" }
                 else { button = host == .local ? "Start" : "Reconnect" }
@@ -1280,6 +1297,13 @@ private class AlertEscape: NSView {
         case .model:
             receiveSoon()
         case .selected(let request, let session, let window, let pane):
+            switch initialSelection {
+            case .awaiting(let target, let expected):
+                if request == expected, target.matches(.init(pane: pane, session: session, window: window)) { initialSelection = .selected(target, .user) }
+            case .awaitingRestore(let target, let expected):
+                if request == expected, target.matches(.init(pane: pane, session: session, window: window)) { initialSelection = .selected(target, .automatic) }
+            default: break
+            }
             #if KIDO_VISUAL
             testSelectedEvents += 1
             testSelectedRequest = request
@@ -1361,7 +1385,7 @@ private class AlertEscape: NSView {
         session?.close()
         session = view
         received = Received()
-        sidebar.list.show(nil, scope: nil)
+        refreshSidebar()
         present(view)
     }
 
@@ -1388,8 +1412,9 @@ private class AlertEscape: NSView {
            !isOnlyWindow() {
             return window.close()
         }
+        var completedInitial: (target: InitialTarget, cause: VisitCause)?
         switch initialSelection {
-        case .requested(let target), .awaiting(let target):
+        case .requested(let target), .awaiting(let target, _), .selected(let target, _):
             if ServerInstance(ko.instance) != target.instance || ko.layout.layout.session(target.session) == nil {
                 if let first = ko.layout.layout.sessions.first {
                     let fallback = InitialTarget(instance: ServerInstance(ko.instance), session: first.id)
@@ -1402,11 +1427,17 @@ private class AlertEscape: NSView {
                     initialSelection = .requested(fallback)
                 } else { initialSelection = .automatic }
                 notice("The session is no longer available", "This window will use the first available session.")
+            } else if case .pane(let position, _, _) = target.intent, ko.layout.layout.locate(position.pane)?.session.id != target.session {
+                notice("The pane is no longer available", "This window shows the session.")
+                initialSelection = .requested(.init(instance: target.instance, session: target.session))
             }
-        case .restoring(let target), .awaitingRestore(let target):
+        case .restoring(let target), .awaitingRestore(let target, _):
             if ServerInstance(ko.instance) != target.instance || ko.layout.layout.session(target.session) == nil {
                 guard let first = ko.layout.layout.sessions.first else { break }
                 initialSelection = .restoring(.init(instance: ServerInstance(ko.instance), session: first.id))
+            } else if case .pane(let position, _, _) = target.intent, ko.layout.layout.locate(position.pane)?.session.id != target.session {
+                notice("The pane is no longer available", "This window shows the session.")
+                initialSelection = .restoring(.init(instance: target.instance, session: target.session))
             }
         case .automatic, .create, .creating, .complete: break
         }
@@ -1427,19 +1458,31 @@ private class AlertEscape: NSView {
             }
             return
         case .creating: return
-        case .requested(let target):
-            do { try client.select(KO_SELECT_SESSION, target.session) }
-            catch { return failed("Could not select the requested session: \(error)") }
-            initialSelection = .awaiting(target)
-            return
-        case .restoring(let target):
+        case .requested(let target), .restoring(let target):
+            let cause: VisitCause = if case .restoring = initialSelection { .automatic } else { .user }
             if ko.layout.layout.sessions.isEmpty { break }
-            do { try client.select(KO_SELECT_SESSION, target.session) }
-            catch { return failed("Could not restore the session: \(error)") }
-            initialSelection = .awaitingRestore(target)
+            if case .session = target.intent, target.matches(ko.selection) {
+                completedInitial = (target, cause)
+                initialSelection = .complete
+                break
+            }
+            let restoring: Bool = if case .restoring = initialSelection { true } else { false }
+            let request: UInt64
+            do {
+                switch target.intent {
+                case .session, .newWindow: request = try client.select(KO_SELECT_SESSION, target.session)
+                case .pane(let position, _, _):
+                    if let window = ko.layout.layout.locate(position.pane)?.window, let zoom = window.zoom, zoom != position.pane,
+                       !window.floats.contains(where: { $0.pane == position.pane }) { editor?.submit(.zoom(.init(pane: nil, window: window.id))) }
+                    request = try client.select(KO_SELECT_PANE, position.pane)
+                }
+            } catch { return failed("Could not select the requested session: \(error)") }
+            initialSelection = restoring ? .awaitingRestore(target, request: request) : .awaiting(target, request: request)
             return
-        case .awaiting(let target), .awaitingRestore(let target):
-            guard ko.selection.session == target.session else { return }
+        case .awaiting, .awaitingRestore: return
+        case .selected(let target, let cause):
+            guard target.matches(ko.selection) else { return }
+            completedInitial = (target, cause)
             initialSelection = .complete
         case .automatic:
             if ko.selection.session == nil, let first = ko.layout.layout.sessions.first {
@@ -1448,9 +1491,8 @@ private class AlertEscape: NSView {
                     close()
                     return
                 }
-                do { try client.select(KO_SELECT_SESSION, first.id) }
+                do { initialSelection = .awaiting(.init(instance: ServerInstance(ko.instance), session: first.id), request: try client.select(KO_SELECT_SESSION, first.id)) }
                 catch { return failed("Could not select the first session: \(error)") }
-                initialSelection = .awaiting(.init(instance: ServerInstance(ko.instance), session: first.id))
                 return
             }
             if ko.selection.session != nil { initialSelection = .complete }
@@ -1528,6 +1570,21 @@ private class AlertEscape: NSView {
             return
         }
         adopt(snapshot)
+        if let completedInitial {
+            if completedInitial.cause == .user { history.push(snapshot.client) }
+            switch completedInitial.target.intent {
+            case .session(let focus):
+                if focus == .pane { focusSelected() }
+                else if focus == .sidebar { sidebar.list.focus() }
+            case .pane(let position, let record, let focus):
+                if let record { sendRecord(.select, position.pane, record) }
+                if focus == .pane {
+                    if let current = projection.placements[position.pane] { focusTarget = .pane(current) }
+                    sidebar.list.leave()
+                } else if focus == .sidebar { sidebar.list.focus() }
+            case .newWindow(let program): newWindow(in: completedInitial.target.session, from: ko.selection.pane, running: program)
+            }
+        }
         #if KIDO_STRESS
         stressModelReceived?()
         #endif
@@ -1556,7 +1613,16 @@ private class AlertEscape: NSView {
 
     var sidebarScope: SidebarScope? {
         guard let session = model.session, let window = model.window else { return nil }
-        return SidebarScope(session: session, window: window, windows: navigationModel.windows.map(\.id))
+        return SidebarScope(session: session, presentation: .selected(window: window, pane: snapshot?.client), windows: navigationModel.windows.map(\.id))
+    }
+
+    var sidebarContents: (SidebarContent.Current) -> SidebarContent? = { .current($0) }
+    var currentSidebarContent: SidebarContent.Current {
+        let target = snapshot.flatMap { snapshot in navigation.session.map { SessionMenuRow.Target(place: connection.id, instance: snapshot.serverInstance, session: $0) } }
+        return SidebarContent.Current(target: target, snapshot: snapshot.map(reorder.state.project), scope: sidebarScope, projection: projection)
+    }
+    func refreshSidebar() {
+        if let content = sidebarContents(currentSidebarContent) { sidebar.list.show(content) }
     }
 
     private func updateTabs(_ projected: Snapshot?? = nil) {
@@ -1572,7 +1638,7 @@ private class AlertEscape: NSView {
         navigationModel = next.model
         if let attachingTitle { sidebar.updateSessionTitle(attachingTitle, identity: host == .local ? nil : identity ?? host.label) }
         else { sidebar.updateSession(next.model, identity: host == .local || next.model.session == nil ? nil : identity ?? host.label) }
-        sidebar.list.show(shown, scope: sidebarScope, projection: projection)
+        refreshSidebar()
         if changed { menuChanged() }
     }
 
@@ -1650,16 +1716,11 @@ private class AlertEscape: NSView {
         confirmClose(.window(current.id), name: current.name)
     }
 
-    func closeCurrentSession() {
-        guard let session = currentSession else { return }
-        confirmClose(.session(session.id), name: session.name)
-    }
-
     private func connecting() {
         guard alive else { return }
         sidebar.list.leave()
         banner.show("Connecting to \(hostTitle)…", "", button: nil, action: #selector(start))
-        sidebar.list.show(nil, scope: nil)
+        refreshSidebar()
     }
 
     @objc func ensureSession() {
@@ -1672,6 +1733,7 @@ private class AlertEscape: NSView {
 
     // An edit that makes a session or a window selects it.
     private func create(_ edit: KoSchema.Edit, visit: VisitCause = .user, done: ((String?) -> Void)? = nil) {
+        if visit == .user { cancelInitialAction() }
         guard let editor else {
             done?("\(host.label) is not connected.")
             return
@@ -1702,10 +1764,6 @@ private class AlertEscape: NSView {
         }
     }
 
-    func renameSession(_ id: SessionID, _ name: String, done: @escaping (String?) -> Void) {
-        create(.renameSession(KoSchema.EditRenameSession(name: name, session: id)), done: done)
-    }
-
     func createSession(_ name: String, done: ((String?) -> Void)? = nil) {
         guard let koModel else { return create(.addSession(.init(name: name, new: .init())), done: done) }
         create(koModel.newSession(name), done: done)
@@ -1716,11 +1774,13 @@ private class AlertEscape: NSView {
         return (1...).lazy.map { $0 == 1 ? "session" : "session \($0)" }.first { !names.contains($0) }!
     }
     @objc func newSession() {
+        cancelInitialAction()
         guard editor != nil else { return }
         createSession(newSessionName(koModel))
     }
 
     func newWindow(in target: SessionID? = nil, _ runtime: NewPaneRuntime = .inherit, from pane: PaneID? = nil, running program: NewPaneProgram = .shell) {
+        cancelInitialAction()
         let placement = pane.flatMap { projection.placements[$0] }
         guard let id = target ?? placement?.session ?? model.session,
               let edit = koModel?.newWindow(in: id, after: placement?.window ?? model.window, runtime, from: pane ?? koModel?.selection.pane,
@@ -1733,8 +1793,9 @@ private class AlertEscape: NSView {
     enum RecordAction { case select, close }
 
     func sendRecord(_ action: RecordAction, _ pane: PaneID, _ id: String) {
+        let target = snapshot.flatMap { snapshot in projection.placements[pane].map { SessionMenuRow.Target(place: connection.id, instance: snapshot.serverInstance, session: $0.session) } }
         guard let client = attachment.client else {
-            if action == .select { sidebar.list.recordSelectionFailed(pane, id) }
+            if action == .select, let target { sidebar.list.recordSelectionFailed(target, pane, id) }
             return
         }
         let generation = generation
@@ -1747,7 +1808,7 @@ private class AlertEscape: NSView {
             } catch {
                 Task { @MainActor in
                     guard let self, self.accepts(generation) else { return }
-                    if action == .select { self.sidebar.list.recordSelectionFailed(pane, id) }
+                    if action == .select, let target { self.sidebar.list.recordSelectionFailed(target, pane, id) }
                     self.notice("Could not \(action == .select ? "select" : "close") \(id)", failureText(error))
                 }
             }
@@ -1825,6 +1886,25 @@ private class AlertEscape: NSView {
         if let navigation = navigationModel.select(step) { perform(navigation) }
     }
 
+    private func cancelInitialFocus() {
+        switch initialSelection {
+        case .requested(let target): initialSelection = .requested(target.withoutFocus())
+        case .restoring(let target): initialSelection = .restoring(target.withoutFocus())
+        case .awaiting(let target, let request): initialSelection = .awaiting(target.withoutFocus(), request: request)
+        case .awaitingRestore(let target, let request): initialSelection = .awaitingRestore(target.withoutFocus(), request: request)
+        case .selected(let target, let cause): initialSelection = .selected(target.withoutFocus(), cause)
+        case .automatic, .create, .creating, .complete: break
+        }
+    }
+
+    private func cancelInitialAction() {
+        switch initialSelection {
+        case .requested(let target), .restoring(let target), .awaiting(let target, _), .awaitingRestore(let target, _), .selected(let target, _):
+            initialSelection = attachment.client == nil ? .requested(.init(instance: target.instance, session: target.session)) : .complete
+        case .automatic, .create, .creating, .complete: break
+        }
+    }
+
     func supersedeIntent() {
         navigationPhase = .idle
         intent += 1
@@ -1896,20 +1976,35 @@ private class AlertEscape: NSView {
     }
 
     func confirmClose(_ target: CloseTarget, name: String) {
-        let scope = closeScope(projection, target: target)
-        let noun = switch target { case .pane: "pane"; case .window: "window"; case .session: "session" }
-        let warning = scope.panes == 1
-            ? "A program is still running in this \(noun). Closing the \(noun) will end it."
-            : "Closing will end \(scope.panes) panes, including all child panes. Programs are still running in \(scope.running) of these panes."
-        if scope.ask { note("close asked \(target)") }
+        let generation = generation, instance = snapshot?.serverInstance
         let host: FloatWindow? = if case .pane(let id) = target { session?.pane(id)?.window as? FloatWindow } else { nil }
-        confirmCommand("Close", title: closeTitle(name), host: host, warning: scope.ask ? warning : nil, failure: "Pane command failed", sending: { note("close sent \(target)") }) { client in
-            switch target {
-            case .pane(let id): try client.delete(KO_DELETE_PANE, id)
-            case .window(let id): try client.delete(KO_DELETE_WINDOW, id)
-            case .session(let id): try client.delete(KO_DELETE_SESSION, id)
+        confirmClose(target, name: name, scope: closeScope(projection, target: target), host: host) { [weak self] in
+            guard let self, accepts(generation), snapshot?.serverInstance == instance else { return }
+            confirmCommand("Close", title: closeTitle(name), warning: nil, failure: "Pane command failed", sending: { note("close sent \(target)") }) { client in
+                switch target {
+                case .pane(let id): try client.delete(KO_DELETE_PANE, id)
+                case .window(let id): try client.delete(KO_DELETE_WINDOW, id)
+                case .session(let id): try client.delete(KO_DELETE_SESSION, id)
+                }
             }
         }
+    }
+
+    func confirmClose(_ target: CloseTarget, name: String, scope: CloseScope, host: FloatWindow? = nil, perform: @escaping () -> Void) {
+        guard alive, preparedAlert == nil, sheet == nil else { return }
+        supersedeIntent()
+        guard scope.ask else { perform(); return }
+        note("close asked \(target)")
+        let noun = switch target { case .pane: "pane"; case .window: "window"; case .session: "session" }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = closeTitle(name)
+        alert.informativeText = scope.panes == 1
+            ? "A program is still running in this \(noun). Closing the \(noun) will end it."
+            : "Closing will end \(scope.panes) panes, including all child panes. Programs are still running in \(scope.running) of these panes."
+        alert.addButton(withTitle: "Close").keyEquivalent = "\r"
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        prepareAlert(alert, on: host) { response in if response == .alertFirstButtonReturn { perform() } }
     }
 
     private func confirmCommand(_ verb: String, title: String, host: FloatWindow? = nil, warning: String?, failure: String, sending: @escaping () -> Void = {}, completed: @escaping () -> Void = {}, send: @escaping @Sendable (KoClient) throws -> Void) {
@@ -1994,6 +2089,7 @@ private class AlertEscape: NSView {
     @objc func navigateHistoryForward(_ sender: Any?) { go(.forward) }
 
     func perform(_ navigation: Navigation, focus: SelectionFocus = .pane, cause: VisitCause = .user) {
+        cancelInitialAction()
         pendingJump = nil
         if case .switchWindow(let next) = navigation,
            navigationPhase.enqueue(WindowDirection(next: next), focus: focus, cause: cause) { return }
@@ -2042,7 +2138,7 @@ private class AlertEscape: NSView {
         }
     }
 
-    private func submit(_ move: ReorderMove) {
+    func submit(_ move: ReorderMove) {
         guard let snapshot, let editor, let edit = snapshot.reorderEdit(move), let token = reorder.state.submit(move, to: snapshot) else { return }
         supersedeIntent()
         showOrder()

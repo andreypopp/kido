@@ -313,7 +313,7 @@ import XCTest
         wait("the new session is selected") { owner.navigation.session.flatMap { id in owner.navigation.sessions.first { $0.id == id }?.name } == "other" }
         wait("the result") { result != nil }
         XCTAssertEqual(result, .some(nil))
-        owner.renameSession(try XCTUnwrap(owner.navigation.session), "renamed") { _ in }
+        _ = try client.edit(.renameSession(.init(name: "renamed", session: try XCTUnwrap(owner.navigation.session))))
         wait("renamed") { (try? client.model())?.layout.layout.sessions.last?.name == "renamed" }
     }
 
@@ -344,7 +344,7 @@ import XCTest
         let (owner, client) = try shown(#"[{"name":"a","windows":[{"name":"first","tree":\#(sleep)},{"name":"second","tree":\#(sleep)}]}]"#)
         let session = try XCTUnwrap(owner.navigation.session)
         let windows = owner.navigation.windows.map(\.id)
-        owner.sidebar.list.move(.window(session, windows[1], relativeTo: windows[0], .before))
+        owner.sidebar.list.move(try XCTUnwrap(owner.sidebar.list.visualTarget), .window(session, windows[1], relativeTo: windows[0], .before))
         XCTAssertNotNil(owner.reorder.state.pending, "the drop shows its order at once")
         wait("the server's order") { (try? client.model())?.layout.layout.sessions.first?.windows.map(\.name) == ["second", "first"] }
         wait("the order settled") { owner.reorder.state.pending == nil }

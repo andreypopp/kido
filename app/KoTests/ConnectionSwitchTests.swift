@@ -57,14 +57,280 @@ import XCTest
         XCTAssertEqual(anchor.testSelectedEvents, before + 1)
     }
 
+    private var contextMenuTimers: [Timer] = []
+    @objc private func contextMenuBegan(_ notification: Notification) {
+        guard let menu = notification.object as? NSMenu else { return }
+        contextMenuTimers = [0.0, 1.0].map { Timer(timeInterval: $0, target: menu, selector: #selector(NSMenu.cancelTracking), userInfo: nil, repeats: false) }
+        for timer in contextMenuTimers { RunLoop.main.add(timer, forMode: .common) }
+    }
+
+    func testStaleSessionActionsDoNotMutateReplacementInstance() throws {
+        let local = try serverWithWindows([1]), remote = try serverWithWindows([1])
+        let board = NSPasteboard(name: .init("stale-session-" + UUID().uuidString))
+        defer { board.releaseGlobally() }
+        let app = AppDelegate(runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)))
+        app.testConfigureConnection = { $0.testEndpoint = .unix(($0.host == .local ? local : remote) + "/socket") }
+        let owner = try XCTUnwrap(app.open(.local))
+        defer { app.closePalette(.moved); owner.close(); app.connections.forEach { $0.close() } }
+        wait("anchor ready") { owner.snapshot != nil }
+        app.connectMenuHost(.remote("stale-actions"), in: owner)
+        wait("target directory ready") { app.connections.last?.model != nil && app.connections.count == 2 }
+        let connection = try XCTUnwrap(app.connections.last), model = try XCTUnwrap(connection.model)
+        let target = SessionMenuRow.Target(place: connection.id, instance: ServerInstance(model.instance), session: try XCTUnwrap(model.layout.layout.sessions.first?.id))
+        app.sessionContextMenu(target, in: owner).performActionForItem(at: 0)
+        let palette = try XCTUnwrap(app.palettePanel?.palette)
+        app.sessionContextMenu(target, in: owner).performActionForItem(at: 1)
+        XCTAssertNotNil(owner.preparedAlert)
+        try run(["kill-server"], dir: remote)
+        wait("target disconnects") { connection.sessionPresentation != .ready }
+        _ = try serverWithWindows([1], at: remote)
+        connection.reconnect()
+        wait("replacement directory ready") { connection.sessionPresentation == .ready && connection.model?.instance != model.instance }
+        palette.sessionName("stale rename")
+        XCTAssertEqual(palette.error, "That session is gone")
+        owner.respondToAlert(.alertFirstButtonReturn)
+        mainQueueDrained()
+        let fresh = try XCTUnwrap(connection.model)
+        let replacement = SessionMenuRow.Target(place: connection.id, instance: ServerInstance(fresh.instance), session: try XCTUnwrap(fresh.layout.layout.sessions.first?.id))
+        var result: Result<KoSchema.Edited, Error>?
+        connection.editSession(replacement, .renameSession(.init(name: "replacement", session: replacement.session))) { result = $0 }
+        wait("replacement accepts a fresh edit") { result != nil }
+        if case .failure(let error) = result { XCTFail("Fresh edit failed: \(error)") }
+        wait("replacement survives stale actions") { connection.model?.layout.layout.sessions.first?.name == "replacement" }
+        XCTAssertTrue(owner.connection.host == .local)
+    }
+
+    func testDirectoryRenameAfterSameInstanceReconnect() throws {
+        let dir = try serverWithWindows([1])
+        let connection = Connection(host: .remote("reconnect-test"))
+        connection.testEndpoint = .unix(dir + "/socket")
+        connection.start()
+        defer { connection.close() }
+        wait("initial directory") { connection.model != nil && connection.sessionPresentation == .ready }
+        let model = try XCTUnwrap(connection.model)
+        let target = SessionMenuRow.Target(place: connection.id, instance: ServerInstance(model.instance), session: try XCTUnwrap(model.layout.layout.sessions.first?.id))
+        connection.reconnect()
+        wait("same instance reconnects") { connection.sessionPresentation == .ready }
+        var result: Result<KoSchema.Edited, Error>?
+        connection.editSession(target, .renameSession(.init(name: "renamed", session: target.session))) { result = $0 }
+        wait("rename answers") { result != nil }
+        if case .failure(let error) = result { XCTFail("Directory rename failed: \(error)") }
+        wait("directory rename is published") { connection.model?.layout.layout.sessions.first?.name == "renamed" }
+    }
+
+    func testNewSessionCancelsADeferredHeaderWindow() throws {
+        let dir = try serverWithWindows([1])
+        let board = NSPasteboard(name: .init("deferred-window-" + UUID().uuidString))
+        defer { board.releaseGlobally() }
+        let app = AppDelegate(runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)))
+        app.testConfigureConnection = { $0.testEndpoint = .unix(dir + "/socket") }
+        let owner = try XCTUnwrap(app.open(.local))
+        defer { owner.close() }
+        wait("owner ready for deferred action") { owner.snapshot != nil && owner.testBanner.isHidden }
+        let snapshot = try XCTUnwrap(owner.snapshot), client = try XCTUnwrap(owner.testClient)
+        let target = SessionMenuRow.Target(place: owner.connection.id, instance: snapshot.serverInstance, session: snapshot.client.session)
+        let gate = DispatchSemaphore(value: 0)
+        let entered = expectation(description: "new session edit is held")
+        owner.testEditor { edit in
+            if case .addSession(let session) = edit, session.name == "replacement" {
+                entered.fulfill()
+                XCTAssertEqual(gate.wait(timeout: .now() + 5), .success)
+            }
+            return try client.edit(edit)
+        }
+        app.sessionAction(target, .newWindow, in: owner)
+        owner.createSession("replacement")
+        wait(for: [entered], timeout: 5)
+        try selectionBarrier(owner)
+        gate.signal()
+        wait("all user edits settle") { !owner.testEditing && owner.connection.model?.layout.layout.sessions.count == 2 }
+        try selectionBarrier(owner)
+        XCTAssertEqual(try client.model().layout.layout.session(target.session)?.windows.count, 1)
+    }
+
+    func testAllModeToolbarReloadKeepsFontsAndRestoresTitle() throws {
+        let dir = try serverWithWindows([1])
+        let config = try stateDir() + "/toolbar.yaml"
+        try "app: {sidebar: {sessions: current}}\n".write(toFile: config, atomically: true, encoding: .utf8)
+        let board = NSPasteboard(name: .init("toolbar-mode-" + UUID().uuidString))
+        defer { board.releaseGlobally() }
+        let app = AppDelegate(runtime: try XCTUnwrap(GhosttyRuntime(configFile: config, pasteboard: board)))
+        app.testConfigureConnection = { $0.testEndpoint = .unix(dir + "/socket") }
+        let owner = try XCTUnwrap(app.open(.local))
+        defer { app.closeSessionMenu(.moved); owner.close() }
+        wait("toolbar attached") { owner.snapshot != nil && owner.testBanner.isHidden }
+        let sidebar = owner.sidebar
+        sidebar.isCollapsed = false
+        let root = try XCTUnwrap(owner.window.contentView?.superview)
+        root.layoutSubtreeIfNeeded()
+        let metrics = sidebar.list.metrics
+        app.showSessionMenu(in: owner)
+        XCTAssertNotNil(app.sessionMenuPanel)
+        try "app: {sidebar: {sessions: all}}\n".write(toFile: config, atomically: true, encoding: .utf8)
+        wait("all mode reload") { sidebar.sessions == .all }
+        root.layoutSubtreeIfNeeded()
+        sidebar.viewDidLayout()
+        XCTAssertEqual(sidebar.list.metrics, metrics)
+        XCTAssertTrue(sidebar.sessionTitle.isHiddenOrHasHiddenAncestor)
+        XCTAssertNil(app.sessionMenuPanel)
+        XCTAssertEqual(sidebar.visualNewWindow.toolTip, "New Session")
+        var sessions = 0, windows = 0
+        sidebar.newSession = { sessions += 1 }
+        sidebar.tabs.addWindow.invoke = { windows += 1 }
+        sidebar.visualNewWindow.invoke()
+        XCTAssertEqual(sessions, 1)
+        XCTAssertEqual(windows, 0)
+        sidebar.isCollapsed = true
+        root.layoutSubtreeIfNeeded()
+        XCTAssertFalse(sidebar.sessionTitle.isHiddenOrHasHiddenAncestor)
+        sidebar.focusSidebar(nil)
+        root.layoutSubtreeIfNeeded()
+        XCTAssertTrue(sidebar.isFloating)
+        XCTAssertFalse(sidebar.sessionTitle.isHiddenOrHasHiddenAncestor)
+        sidebar.dismissFloating()
+        sidebar.isCollapsed = false
+        try "app: {sidebar: {sessions: current}}\n".write(toFile: config, atomically: true, encoding: .utf8)
+        wait("current mode reload") { sidebar.sessions == .current }
+        root.layoutSubtreeIfNeeded()
+        sidebar.viewDidLayout()
+        XCTAssertEqual(sidebar.list.metrics, metrics)
+        XCTAssertFalse(sidebar.sessionTitle.isHiddenOrHasHiddenAncestor)
+        XCTAssertEqual(sidebar.visualNewWindow.toolTip, "New Window")
+        sidebar.visualNewWindow.invoke()
+        XCTAssertEqual(windows, 1)
+    }
+
+    func testTitleContextMenuCapturesSessionAndDoesNotRunPrimaryClick() throws {
+        let dir = try serverWithWindows([1])
+        let board = NSPasteboard(name: .init("title-context-" + UUID().uuidString))
+        defer { board.releaseGlobally() }
+        let app = AppDelegate(runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)))
+        app.testConfigureConnection = { $0.testEndpoint = .unix(dir + "/socket") }
+        let owner = try XCTUnwrap(app.open(.local))
+        defer { app.closePalette(.moved); app.closeSessionMenu(.moved); owner.close() }
+        wait("title session") { owner.snapshot != nil && owner.testBanner.isHidden }
+        let original = try XCTUnwrap(owner.snapshot)
+        let host = try XCTUnwrap(owner.sidebar.sessionTitle.superview)
+        func event(_ type: NSEvent.EventType, _ flags: NSEvent.ModifierFlags = []) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: host.convert(NSPoint(x: 10, y: 10), to: nil), modifierFlags: flags, timestamp: 0, windowNumber: owner.window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        }
+        let down = try event(.leftMouseDown), up = try event(.leftMouseUp), right = try event(.rightMouseDown)
+        host.mouseDown(with: down)
+        let captured = try XCTUnwrap(host.menu(for: right))
+        host.mouseUp(with: up)
+        XCTAssertNil(app.sessionMenuPanel)
+        XCTAssertEqual(captured.items.map(\.title), ["Rename Session…", "Close Session"])
+        host.mouseDown(with: down); host.mouseUp(with: up)
+        XCTAssertNotNil(app.sessionMenuPanel)
+        _ = host.menu(for: right)
+        XCTAssertNil(app.sessionMenuPanel)
+        NotificationCenter.default.addObserver(self, selector: #selector(contextMenuBegan(_:)), name: NSMenu.didBeginTrackingNotification, object: nil)
+        defer {
+            NotificationCenter.default.removeObserver(self, name: NSMenu.didBeginTrackingNotification, object: nil)
+            contextMenuTimers.forEach { $0.invalidate() }
+        }
+        host.mouseDown(with: try event(.leftMouseDown, .control))
+        host.mouseUp(with: try event(.leftMouseUp, .control))
+        XCTAssertNil(app.sessionMenuPanel)
+        let client = try XCTUnwrap(owner.testClient)
+        let edited = try client.edit(try client.model().newSession("another"))
+        guard case .session(let created)? = edited.created else { return XCTFail("Expected new session") }
+        wait("second session admitted") { owner.connection.model?.layout.layout.session(created.session) != nil }
+        owner.perform(.selectSession(created.session))
+        wait("owner moves after the context menu opened") { owner.snapshot?.client.session == created.session }
+        captured.performActionForItem(at: 0)
+        guard case .sessionName(.rename(let target, _)) = app.palettePanel?.palette.mode else { return XCTFail("Expected captured rename") }
+        XCTAssertEqual(target.session, original.client.session)
+        XCTAssertEqual(target.instance, original.serverInstance)
+    }
+
+    func testAllSessionsReadsDirectoriesAndRoutesExactPane() throws {
+        let local = try serverWithWindows([2]), remote = try serverWithWindows([2])
+        let config = try stateDir() + "/all.yaml"
+        try "app: {sidebar: {sessions: all}}\n".write(toFile: config, atomically: true, encoding: .utf8)
+        let board = NSPasteboard(name: .init("all-sessions-" + UUID().uuidString))
+        defer { board.releaseGlobally() }
+        let app = AppDelegate(runtime: try XCTUnwrap(GhosttyRuntime(configFile: config, pasteboard: board)))
+        app.testConfigureConnection = { connection in connection.testEndpoint = .unix((connection.host == .local ? local : remote) + "/socket") }
+        let owner = try XCTUnwrap(app.open(.local))
+        defer { app.closePalette(.moved); app.owners.forEach { $0.close() } }
+        wait("local all-session list") { owner.snapshot != nil && owner.sidebar.list.visualEntries.count == 3 }
+        app.connectMenuHost(.remote("directory-only"), in: owner)
+        wait("remote directory appears without an owner") { app.connections.count == 2 && owner.sidebar.list.visualEntries.count == 6 }
+        XCTAssertEqual(app.owners.count, 1)
+        let directory = try XCTUnwrap(app.connections.first { $0.host != .local })
+        let model = try XCTUnwrap(directory.model)
+        XCTAssertNil(model.selection.pane)
+        XCTAssertNil(model.selection.session)
+        let session = try XCTUnwrap(model.layout.layout.sessions.first)
+        let target = SessionMenuRow.Target(place: directory.id, instance: ServerInstance(model.instance), session: session.id)
+        let pane = try XCTUnwrap(session.windows.last?.panes.last)
+        let window = try XCTUnwrap(model.layout.layout.locate(pane)?.window.id)
+        var changed = model
+        let index = try XCTUnwrap(changed.panes.firstIndex { $0.id == pane })
+        changed.panes[index].label = "Changed remote pane"
+        directory.testDirectoryModel = changed
+        mainQueueDrained()
+        XCTAssertTrue(owner.sidebar.list.visualEntries.contains { if case .pane(let key, let row) = $0 { key == target && row.title == "Changed remote pane" && !row.focused && row.block == nil } else { false } })
+        XCTAssertNil(directory.model?.selection.pane)
+        owner.sidebar.list.toggleSession(target)
+        directory.testDirectoryModel = changed
+        mainQueueDrained()
+        XCTAssertFalse(owner.sidebar.list.visualEntries.contains { if case .pane(let key, _) = $0 { key == target } else { false } })
+        owner.sidebar.list.toggleSession(target)
+        let original = owner.connection
+        let menu = app.sessionContextMenu(target, in: owner)
+        menu.performActionForItem(at: 0)
+        guard case .sessionName(.rename(let captured, _)) = app.palettePanel?.palette.mode else { return XCTFail("Expected target rename") }
+        XCTAssertEqual(captured, target)
+        app.palettePanel?.palette.sessionName("remote-renamed")
+        wait("directory rename without attachment") { directory.model?.layout.layout.session(target.session)?.name == "remote-renamed" }
+        XCTAssertTrue(owner.connection === original)
+        XCTAssertNil(directory.model?.selection.pane)
+        directory.testDirectoryEvent(.failed(code: KO_ERR_REFUSED, message: "Blocked by test"), generation: directory.generation)
+        XCTAssertEqual(app.sessionContextMenu(target, in: owner).items.map(\.isEnabled), [false, false])
+        app.activateSession(.init(target: target, selection: .pane(.init(session: session.id, window: window, pane: pane), record: nil)), in: owner)
+        XCTAssertTrue(owner.connection === directory)
+        XCTAssertFalse(owner.testBanner.isHidden)
+        app.sessionAction(target, .reconnect, in: owner)
+        wait("exact remote pane selected") { owner.connection === directory && owner.snapshot?.client.pane == pane && owner.testBanner.isHidden }
+        XCTAssertEqual(app.connections.count, 2)
+        XCTAssertEqual(app.owners.count, 1)
+        let localModel = try XCTUnwrap(original.model)
+        let localSession = try XCTUnwrap(localModel.layout.layout.sessions.first)
+        let localTarget = SessionMenuRow.Target(place: original.id, instance: ServerInstance(localModel.instance), session: localSession.id)
+        let existing = try XCTUnwrap(app.open(.local, initialTarget: .init(instance: localTarget.instance, session: localTarget.session)))
+        wait("existing local owner") { existing.snapshot != nil && existing.testBanner.isHidden }
+        let localPane = try XCTUnwrap(localSession.windows.last?.panes.last)
+        let localWindow = try XCTUnwrap(localModel.layout.layout.locate(localPane)?.window.id)
+        app.activateSession(.init(target: localTarget, selection: .pane(.init(session: localSession.id, window: localWindow, pane: localPane), record: nil)), in: owner)
+        wait("other owner selects exact pane") { existing.snapshot?.client.pane == localPane }
+        XCTAssertTrue(owner.connection === directory)
+        XCTAssertEqual(owner.snapshot?.client.pane, pane)
+        XCTAssertEqual(app.owners.count, 2)
+        let windows = directory.model?.layout.layout.session(target.session)?.windows.count
+        app.sessionAction(target, .newWindow, in: owner)
+        wait("new window selected in its session") { directory.model?.layout.layout.session(target.session)?.windows.count == (windows ?? 0) + 1 && owner.snapshot?.client.pane != pane && owner.testBanner.isHidden }
+        app.sessionContextMenu(localTarget, in: owner).performActionForItem(at: 1)
+        XCTAssertNotNil(owner.preparedAlert)
+        XCTAssertTrue(owner.connection === directory)
+        owner.respondToAlert(.alertFirstButtonReturn)
+        wait("close targets the other host") { original.model?.layout.layout.sessions.isEmpty == true && !existing.alive }
+        XCTAssertTrue(owner.alive)
+        XCTAssertTrue(owner.connection === directory)
+        XCTAssertEqual(directory.model?.layout.layout.session(target.session)?.windows.count, (windows ?? 0) + 1)
+    }
+
     func testDirectoryWithoutAWindowDoesNotSelectOrCreate() throws {
         let dir = try server()
         let connection = Connection(host: .local)
         connection.testEndpoint = .unix(dir + "/socket")
         var transportEvents = 0
-        var sessionEvents = 0
+        var sessionEvents = 0, contentEvents = 0
         connection.changed = { transportEvents += 1 }
-        connection.sessionsChanged = { _ in sessionEvents += 1 }
+        connection.directoryChanged = { change in
+            switch change { case .sessions: sessionEvents += 1; case .content: contentEvents += 1 }
+        }
         defer { connection.close() }
         connection.start()
         if case .connecting(.directory) = connection.state {} else { XCTFail("The directory has not welcomed yet") }
@@ -83,11 +349,12 @@ import XCTest
         connection.testDirectoryEvent(.layout(revision: 0), generation: token)
         mainQueueDrained()
         XCTAssertEqual(connection.testDirectoryReads, before + 1)
-        let unchanged = sessionEvents
+        let unchanged = sessionEvents, contentBaseline = contentEvents
         var paneOnly = try XCTUnwrap(connection.model)
         paneOnly.now += 1
         connection.testDirectoryModel = paneOnly
         XCTAssertEqual(sessionEvents, unchanged)
+        XCTAssertEqual(contentEvents, contentBaseline + 1)
         XCTAssertEqual(transportEvents, transportBaseline)
         let pane = #"{"pane":{"new":{"command":{"type":"argv","argv":["/bin/sleep","60"]}}}}"#
         try put(#"{"revision":0,"layout":{"sessions":[{"name":"directory-only","windows":[{"name":"w","tree":\#(pane)}]}]}}"#, dir: dir)

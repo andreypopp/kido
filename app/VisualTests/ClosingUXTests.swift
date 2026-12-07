@@ -69,8 +69,8 @@ import KoModel
         let index = try XCTUnwrap(list.visualRows.firstIndex { $0.target != nil })
         let cell = try XCTUnwrap(list.visualTable.view(atColumn: 0, row: index, makeIfNecessary: true) as? SidebarCell)
         var paneCloses: [PaneID] = [], activations = 0
-        list.closePane = { if let pane = $0.target?.pane { paneCloses.append(pane) } }
-        list.navigate = { _, _ in activations += 1 }
+        list.closePane = { _, row in if let pane = row.target?.pane { paneCloses.append(pane) } }
+        list.activateDestination = { _, _ in activations += 1 }
         cell.layoutSubtreeIfNeeded()
         cell.updateTrackingAreas()
         XCTAssertEqual(cell.trackingAreas.first?.rect, cell.close.frame)
@@ -106,7 +106,7 @@ import KoModel
         try await wait("private owner ready") { owner.testClient != nil && owner.snapshot != nil && owner.testSession?.windows.values.first?.displayedPanes.first != nil }
         let original = try XCTUnwrap(owner.stressState.0.window)
         owner.window.display()
-        try click(owner.sidebar.tabs.addWindow)
+        try click(owner.sidebar.visualNewWindow)
         try await wait("plus creates and selects another window") { owner.stressState.0.windows.count == 2 && owner.stressState.0.window != original }
         let created = try XCTUnwrap(owner.stressState.0.window)
         let pane = try XCTUnwrap(owner.testSession?.windows[created]?.displayedPanes.first)
@@ -120,6 +120,8 @@ import KoModel
         }
         try await status(true, pane: pane, created: created)
         let tabs = owner.sidebar.tabs
+        owner.sidebar.isCollapsed = true
+        owner.window.contentView?.superview?.layoutSubtreeIfNeeded()
         let tabIndex = try XCTUnwrap(tabs.entries.firstIndex { $0.id == created })
         let tabPoint = tabs.convert(NSPoint(x: tabs.labelRect(tabIndex).minX - 11, y: 18), to: nil)
         tabs.mouseEntered(with: mouse(.mouseEntered, at: tabPoint, in: owner.window))
@@ -129,6 +131,8 @@ import KoModel
         owner.respondToAlert(.alertSecondButtonReturn)
         try await wait("window confirmation dismissed") { owner.window.attachedSheet == nil }
         try await status(true, pane: pane, created: created)
+        owner.sidebar.isCollapsed = false
+        owner.window.contentView?.superview?.layoutSubtreeIfNeeded()
         let list = owner.sidebar.list
         let row = try XCTUnwrap(list.visualRows.firstIndex { $0.target?.pane == pane.pane })
         let cell = try XCTUnwrap(list.visualTable.view(atColumn: 0, row: row, makeIfNecessary: true) as? SidebarCell)
@@ -161,18 +165,22 @@ import KoModel
         XCTAssertNil(owner.preparedAlert)
         try await wait("quiet Cmd-W kills originating pane, not original window") { owner.stressState.0.windows.count == 1 }
         XCTAssertEqual(owner.stressState.0.window, original)
-        owner.sidebar.tabs.addWindow.performClick(nil)
+        owner.sidebar.visualNewWindow.performClick(nil)
         try await wait("another close target created") { owner.stressState.0.windows.count == 2 && owner.stressState.0.window != original && owner.stressState.0.window.flatMap { owner.testSession?.windows[$0]?.displayedPanes.first } != nil }
         let tab = try XCTUnwrap(owner.sidebar.tabs.entries.first { $0.id != original })
         let nextPane = try XCTUnwrap(owner.testSession?.windows[tab.id]?.displayedPanes.first)
         try await status(false, pane: nextPane, created: tab.id)
+        owner.sidebar.isCollapsed = true
+        owner.window.contentView?.superview?.layoutSubtreeIfNeeded()
         let nextIndex = try XCTUnwrap(tabs.entries.firstIndex { $0.id == tab.id })
         tabs.mouseEntered(with: mouse(.mouseEntered, at: tabs.convert(NSPoint(x: tabs.labelRect(nextIndex).minX - 11, y: 18), to: nil), in: owner.window))
         tabs.layoutSubtreeIfNeeded()
         try click(tabs.closeButton)
         try await wait("quiet window close kills right target") { owner.stressState.0.windows.count == 1 }
         XCTAssertEqual(owner.stressState.0.windows.first?.id, original)
-        owner.sidebar.tabs.addWindow.performClick(nil)
+        owner.sidebar.isCollapsed = false
+        owner.window.contentView?.superview?.layoutSubtreeIfNeeded()
+        owner.sidebar.visualNewWindow.performClick(nil)
         try await wait("quiet row target created") { owner.stressState.0.windows.count == 2 && owner.stressState.0.window != original && owner.stressState.0.window.flatMap { owner.testSession?.windows[$0]?.displayedPanes.first } != nil }
         let rowWindow = try XCTUnwrap(owner.stressState.0.window)
         let rowPane = try XCTUnwrap(owner.testSession?.windows[rowWindow]?.displayedPanes.first)
@@ -186,11 +194,13 @@ import KoModel
         XCTAssertNil(owner.preparedAlert)
         try await wait("quiet row close kills right pane") { owner.stressState.0.windows.count == 1 }
         XCTAssertEqual(owner.stressState.0.windows.first?.id, original)
-        owner.sidebar.tabs.addWindow.performClick(nil)
+        owner.sidebar.visualNewWindow.performClick(nil)
         try await wait("confirmed window target created") { owner.stressState.0.windows.count == 2 && owner.stressState.0.window != original && owner.stressState.0.window.flatMap { owner.testSession?.windows[$0]?.displayedPanes.first } != nil }
         let confirmedWindow = try XCTUnwrap(owner.stressState.0.window)
         let confirmedPane = try XCTUnwrap(owner.testSession?.windows[confirmedWindow]?.displayedPanes.first)
         try await status(true, pane: confirmedPane, created: confirmedWindow)
+        owner.sidebar.isCollapsed = true
+        owner.window.contentView?.superview?.layoutSubtreeIfNeeded()
         let confirmedIndex = try XCTUnwrap(tabs.entries.firstIndex { $0.id == confirmedWindow })
         tabs.mouseEntered(with: mouse(.mouseEntered, at: tabs.convert(NSPoint(x: tabs.labelRect(confirmedIndex).minX - 11, y: 18), to: nil), in: owner.window))
         tabs.layoutSubtreeIfNeeded()

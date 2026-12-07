@@ -3,6 +3,7 @@ import KidoPairing
 import KoClient
 import KoClientKit
 import KoModel
+import SidebarFeed
 
 @MainActor final class Connection {
     enum Operation { case connect, directory(KoEndpoint), start(KoEndpoint?), restart }
@@ -33,7 +34,7 @@ import KoModel
         }
     }
 
-    var failureText: (title: String, detail: String)? {
+    var failurePresentation: (title: String, detail: String)? {
         let title = identity ?? host.label
         switch state {
         case .down(let reason, _):
@@ -58,9 +59,17 @@ import KoModel
         }
     }
     var menuFailureReason: String? {
-        guard let text = failureText else { return nil }
+        guard let text = failurePresentation else { return nil }
         if case .security(.identity, _) = state { return text.title }
         return text.detail.isEmpty ? text.title : text.detail
+    }
+    var sessionPresentation: SessionMenuRow.HeaderState {
+        switch state {
+        case .up: .ready
+        case .idle, .connecting, .down(_, .retrying): .recovering
+        case .down(_, .stopped), .mismatch, .refused, .security, .changed:
+            .needsUser(menuFailureReason ?? "Reconnect to this host.")
+        }
     }
     enum Permission { case ask, allow, deny }
     private enum DirectoryPresentation {
@@ -119,6 +128,56 @@ import KoModel
     private var drain: Drain?
     private var alive = true
     private var directory: KoClient?
+    private var sessionEditor: LayoutEditor?
+    func validates(_ target: SessionMenuRow.Target) -> Bool {
+        id == target.place && sessionPresentation == .ready && model?.instance == target.instance.description
+            && model?.layout.layout.session(target.session) != nil
+    }
+    func editSession(_ target: SessionMenuRow.Target, _ edit: KoSchema.Edit, done: @escaping LayoutEditor.Done) {
+        guard validates(target), let sessionEditor else { return done(.failure(Failure(message: "The session is no longer available"))) }
+        let token = generation
+        sessionEditor.submit(edit) { [weak self] result in
+            guard let self, accepts(token), model?.instance == target.instance.description else { return }
+            done(result)
+        }
+    }
+    func delete(_ object: CloseTarget, in target: SessionMenuRow.Target, done: @escaping (String?) -> Void) {
+        guard validates(target), let directory, let session = model?.layout.layout.session(target.session) else { return done("The session is no longer available") }
+        let exists: Bool = switch object {
+        case .session(let id): id == target.session
+        case .window(let id): session.windows.contains { $0.id == id }
+        case .pane(let id): session.windows.contains { $0.panes.contains(id) }
+        }
+        guard exists else { return done("The item is no longer available") }
+        let token = generation
+        Task { [weak self] in
+            let error = await Task.detached { () -> String? in
+                do {
+                    switch object {
+                    case .session(let id): try directory.delete(KO_DELETE_SESSION, id)
+                    case .window(let id): try directory.delete(KO_DELETE_WINDOW, id)
+                    case .pane(let id): try directory.delete(KO_DELETE_PANE, id)
+                    }
+                    return nil
+                }
+                catch { return failureText(error) }
+            }.value
+            guard let self, accepts(token), model?.instance == target.instance.description else { return }
+            done(error)
+        }
+    }
+    func closeRecord(_ target: SessionMenuRow.Target, pane: PaneID, record: String, done: @escaping (String?) -> Void) {
+        guard validates(target), model?.layout.layout.locate(pane)?.session.id == target.session, let directory else { return done("The pane is no longer available") }
+        let token = generation
+        Task { [weak self] in
+            let error = await Task.detached { () -> String? in
+                do { try directory.closeRecord(pane: pane, id: record); return nil }
+                catch { return failureText(error) }
+            }.value
+            guard let self, accepts(token), model?.instance == target.instance.description else { return }
+            done(error)
+        }
+    }
     private var presentation = DirectoryPresentation.loadingGroup
     var model: KoModel? {
         if case .listed(let model) = presentation { return model }
@@ -130,7 +189,8 @@ import KoModel
     private var pendingRead: Int?
     private var attemptedStart = false
     var changed: () -> Void = {}
-    var sessionsChanged: (_ becameGroup: Bool) -> Void = { _ in }
+    enum DirectoryChange { case sessions(becameGroup: Bool), content }
+    var directoryChanged: (DirectoryChange) -> Void = { _ in }
     var clipboardPermission: [ClipboardConsent.Capability: Permission] = [:]
     var uploadPermission = Permission.ask
     let ended = DispatchGroup()
@@ -218,12 +278,15 @@ import KoModel
         let previous = self.model
         let becameGroup = isHostAttempt
         presentation = .listed(model)
+        if previous?.instance != model.instance || sessionEditor == nil, let directory { sessionEditor = LayoutEditor(perform: { try directory.edit($0) }) }
+        sessionEditor?.layoutChanged(revision: model.layout.revision)
         Notifier.shared.update(host: host)
         if !promptDrafts.isEmpty {
             let valid = validDrafts()
             promptDrafts = promptDrafts.filter { key, _ in valid(key) }
         }
-        if previous?.instance != model.instance || previous?.layout.layout.sessions.map(\.id) != model.layout.layout.sessions.map(\.id) || previous?.layout.layout.sessions.map(\.name) != model.layout.layout.sessions.map(\.name) { sessionsChanged(becameGroup) }
+        if previous?.instance != model.instance || previous?.layout.layout.sessions.map(\.id) != model.layout.layout.sessions.map(\.id) || previous?.layout.layout.sessions.map(\.name) != model.layout.layout.sessions.map(\.name) { directoryChanged(.sessions(becameGroup: becameGroup)) }
+        else { directoryChanged(.content) }
     }
 
     private func validDrafts() -> (PromptDraft.Key) -> Bool {
@@ -416,6 +479,7 @@ import KoModel
         pendingRead = nil
         if let directory { unregister(directory); directory.close() }
         directory = nil
+        sessionEditor = nil
         attemptedStart = false
         clipboardPermission = [:]
         uploadPermission = .ask
@@ -452,6 +516,10 @@ import KoModel
     var testDirectoryModel: KoModel? {
         get { model }
         set { if let newValue { receiveDirectoryModel(newValue) } }
+    }
+    func testReadyDirectory(_ model: KoModel) {
+        if case .up = state {} else { state = .up(.unix(serverDir + "/socket")) }
+        receiveDirectoryModel(model)
     }
     func testDirectoryEvent(_ event: KoEvent, generation token: Int) {
         guard accepts(token) else { return }

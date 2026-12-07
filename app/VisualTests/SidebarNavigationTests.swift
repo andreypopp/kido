@@ -511,7 +511,7 @@ import XCTest
         let programs = list.visualRows.indices.filter { if case .program = list.visualRows[$0].id { true } else { false } }
         XCTAssertEqual(programs.count, 4)
         var requests: [Navigation] = []
-        list.navigate = { navigation, _ in requests.append(navigation) }
+        list.activateDestination = { destination, _ in if case .pane(let position, _) = destination.selection { requests.append(.jump(position)) } }
         for index in programs {
             XCTAssertEqual(list.tableView(list.visualTable, shouldSelectRow: index), list.visualRows[index].expandable)
             list.visualJump(list.visualRows[index])
@@ -656,7 +656,7 @@ import XCTest
         func enter() throws {
             let entry = try XCTUnwrap(palette.shown.first { $0.entry.title == "New Session…" }?.entry)
             palette.chooseEntry(entry)
-            XCTAssertEqual(palette.mode, .sessionName(owner, try XCTUnwrap(owner.snapshot).serverInstance, .create))
+            XCTAssertEqual(palette.mode, .sessionName(.create(owner, try XCTUnwrap(owner.snapshot).serverInstance)))
         }
         func submit(_ name: String) {
             palette.field.stringValue = name

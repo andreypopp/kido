@@ -5,6 +5,18 @@ import KoModel
 import SidebarFeed
 import PaneGeometry
 
+enum SessionNameTarget: Equatable {
+    case create(WindowOwner, ServerInstance)
+    case rename(SessionMenuRow.Target, original: String)
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        switch (lhs, rhs) {
+        case let (.create(a, ai), .create(b, bi)): a === b && ai == bi
+        case let (.rename(a, an), .rename(b, bn)): a == b && an == bn
+        default: false
+        }
+    }
+}
+
 enum PaletteMode: Equatable {
     case root, connect
     case pair(ServerName?)
@@ -12,7 +24,7 @@ enum PaletteMode: Equatable {
     case runtime(RuntimeMark?)
     case theme(ThemeStep)
     case prompt(PromptSource)
-    case sessionName(WindowOwner, ServerInstance, SessionName.Operation)
+    case sessionName(SessionNameTarget)
     static func == (lhs: Self, rhs: Self) -> Bool {
         switch (lhs, rhs) {
         case (.root, .root), (.connect, .connect): true
@@ -20,7 +32,7 @@ enum PaletteMode: Equatable {
         case let (.runtime(a), .runtime(b)): a == b
         case let (.prompt(a), .prompt(b)): a == b
         case let (.theme(a), .theme(b)): a == b
-        case let (.sessionName(a, ai, action), .sessionName(b, bi, other)): a === b && ai == bi && action == other
+        case let (.sessionName(a), .sessionName(b)): a == b
         default: false
         }
     }
@@ -29,8 +41,8 @@ enum PaletteMode: Equatable {
 private final class PaletteChip: NSView {
     var mode: PaletteMode = .root
     var dark = false
-    var title: String { switch mode { case .prompt: "Prompt"; case .pair: "Pair"; case .connect: "Connect"; case .theme: "Theme"; case .runtime(let mark): mark?.name ?? "Host"; case .sessionName(_, _, .create): "New session"; default: "Rename session" } }
-    private var symbol: String { switch mode { case .prompt: "bubble.left"; case .pair: "key"; case .connect: "globe"; case .theme: "paintpalette"; case .sessionName(_, _, .create): "plus"; default: "pencil" } }
+    var title: String { switch mode { case .prompt: "Prompt"; case .pair: "Pair"; case .connect: "Connect"; case .theme: "Theme"; case .runtime(let mark): mark?.name ?? "Host"; case .sessionName(.create): "New session"; default: "Rename session" } }
+    private var symbol: String { switch mode { case .prompt: "bubble.left"; case .pair: "key"; case .connect: "globe"; case .theme: "paintpalette"; case .sessionName(.create): "plus"; default: "pencil" } }
     private var swatch: RuntimeMark? { if case .runtime(let mark) = mode { mark } else { nil } }
     private var inset: CGFloat { if case .runtime = mode { swatch == nil ? 8 : 20 } else { 25 } }
     var width: CGFloat { inset + 8 + (title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium)]).width }
@@ -83,8 +95,8 @@ private final class PaletteFoot: NSView {
             return
         }
         let (keys, session): ([String], String?) = switch mode {
-        case .sessionName(_, _, .create): (["↩ create", "esc back"], nil)
-        case .sessionName(_, _, .rename(_, let original)): (["↩ rename", "esc back"], original)
+        case .sessionName(.create): (["↩ create", "esc back"], nil)
+        case .sessionName(.rename(_, let original)): (["↩ rename", "esc back"], original)
         default: (["↩ connect", "⌫ on empty field back", "esc back"], nil)
         }
         for text in keys {
@@ -671,9 +683,9 @@ final class PaletteView: NSView, NSTextFieldDelegate {
         case .connect:
             field.placeholderString = "user@hostname or SSH alias"
             field.setAccessibilityLabel("Connect to remote host")
-        case .sessionName(_, _, .create):
+        case .sessionName(.create):
             field.placeholderString = "Session name"
-        case .sessionName(_, _, .rename(_, let original)):
+        case .sessionName(.rename(_, let original)):
             field.placeholderString = ""
             field.stringValue = original
         }

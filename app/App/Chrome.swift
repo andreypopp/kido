@@ -20,6 +20,9 @@ enum Chrome {
     static var defaultPaper: NSColor { .windowBackgroundColor }
     static var closeHover: NSColor { NSColor.labelColor.withAlphaComponent(0.1) }
     static var windowSelection: NSColor { NSColor.quaternarySystemFill }
+    static var sidebarOutageAlpha: CGFloat { 0.45 }
+    static func sidebarStatus(_ color: NSColor, alpha: CGFloat) -> NSColor { color.withAlphaComponent(color.alphaComponent * alpha) }
+    static func sessionName(selected: Bool, available: Bool) -> NSColor { selected && available ? ink : inkSecondary }
     static var sidebarIdleCircle: NSColor { inkSecondary.withAlphaComponent(inkSecondary.alphaComponent * 0.5) }
     static var rowSelection: NSColor { NSColor.systemFill }
     static var contextRowRing: NSColor { NSColor.labelColor.withAlphaComponent(0.35) }

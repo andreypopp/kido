@@ -142,7 +142,7 @@ import XCTest
         XCTAssertEqual(sidebarTransitions, 0)
         let table = try XCTUnwrap(sidebar.list.visualTable as? Table)
         var jumps: [Snapshot.Position] = []
-        sidebar.list.navigate = { navigation, _ in if case .jump(let target) = navigation { jumps.append(target) } }
+        sidebar.list.activateDestination = { destination, _ in if case .pane(let target, _) = destination.selection { jumps.append(target) } }
         for floating in [false, true] {
             if floating {
                 sidebar.isCollapsed = true

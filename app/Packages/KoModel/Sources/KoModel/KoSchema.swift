@@ -2249,21 +2249,29 @@ public enum KoSchema {
 
     public typealias SidebarFontSize = Double
 
+    public enum SidebarSessions: String, Codable, Equatable, Sendable {
+        case current
+        case all
+    }
+
     public struct SidebarSettings: Codable, Equatable, Sendable {
         public var density: SidebarDensity
         public var detailFontSize: SidebarDetailFontSize
         public var fontSize: SidebarFontSize
+        public var sessions: SidebarSessions
         public var shade: SidebarShade
-        public init(density: SidebarDensity, detailFontSize: SidebarDetailFontSize, fontSize: SidebarFontSize, shade: SidebarShade) {
+        public init(density: SidebarDensity, detailFontSize: SidebarDetailFontSize, fontSize: SidebarFontSize, sessions: SidebarSessions, shade: SidebarShade) {
             self.density = density
             self.detailFontSize = detailFontSize
             self.fontSize = fontSize
+            self.sessions = sessions
             self.shade = shade
         }
         private enum CodingKeys: String, CodingKey {
             case density
             case detailFontSize = "detail_font_size"
             case fontSize = "font_size"
+            case sessions
             case shade
         }
     }

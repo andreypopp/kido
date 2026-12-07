@@ -8,16 +8,16 @@ extension NSPasteboard.PasteboardType {
 }
 
 final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMenuItemValidation {
-    private struct Source {
-        let session: SessionID
+    private struct Source: Equatable {
+        let target: SessionMenuRow.Target
         let window: WindowID
     }
     private struct DragItem: Codable, Equatable {
-        var v = 1
         let owner: String
-        let instance: String
-        let session: String
-        let window: String
+        let place: UUID
+        let instance: ServerInstance
+        let session: SessionID
+        let window: WindowID
     }
     private final class DropScroll: NSScrollView {
         weak var list: SidebarView?
@@ -37,129 +37,71 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
             NSRect(x: 8.5, y: bounds.midY - 1, width: max(0, bounds.width - 10.5), height: 2).fill()
         }
     }
-    var reorder = Reorder()
-    var move: (ReorderMove) -> Void = { _ in }
-    private var dragging: Source?
-    private struct DropTarget: Equatable { let row: Int; let move: ReorderMove? }
-    private var validated: DropTarget??
-    private var collapsed = false
-    private var renderedCollapsed = false
-    private struct Folds {
-        let instance: ServerInstance
+    private struct Pending {
+        let selection: PendingRecordPick
+        let until: TimeInterval
+    }
+    private struct State {
         var expanded: Set<SidebarRow.ID> = []
+        var captions = SidebarCaptions()
+        var pending: Pending?
+        var closing: [SidebarRow.ID: TimeInterval] = [:]
     }
-    private var folds: Folds?
-    private var heldSelection: SidebarRow.ID?
-    private let insertion = Insertion()
-    private var insertionRow: Int? {
-        didSet {
-            insertion.isHidden = insertionRow == nil
-            needsLayout = true
-        }
-    }
+    private var states: [SessionMenuRow.Target: State] = [:]
+    private var folded: Set<SessionMenuRow.Target> = []
+    private var content = SidebarContent.current(.init(target: nil, snapshot: nil, scope: nil, projection: PaneProjection(nil)))
+    private var items: [SidebarEntry] = []
+    private var dragging: Source?
+    private var collapsed = false
+    private var heldSelection: SidebarEntry.ID?
     private let dragOwner = UUID().uuidString
-    var navigate: (Navigation, SelectionFocus) -> Void = { _, _ in }
-    var selectRecord: (PaneID, String) -> Void = { _, _ in }
-    var closeRecord: (PaneID, String) -> Void = { _, _ in }
-    var uptime: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
-    var closeTimeout: TimeInterval = 5
-    private var closing: [SidebarRow.ID: TimeInterval] = [:]
-    private var closingTimer: Timer?
-    private var pendingPick: PendingRecordPick?
-    private var pendingPickTimer: Timer?
-    var paneCommand: (PaneCommand, PaneID) -> Void = { _, _ in }
+    private let insertion = Insertion()
+    private var insertionRow: Int? { didSet { insertion.isHidden = insertionRow == nil; needsLayout = true } }
+    private var timer: Timer?
+    private var tick: Timer?
+    private var rendering = false
+    var reorder = Reorder()
+    var move: (SessionMenuRow.Target, ReorderMove) -> Void = { _, _ in }
+    var activateDestination: (SessionDestination, SelectionFocus) -> Void = { _, _ in }
+    var sessionAction: (SessionMenuRow.Target, SessionAction) -> Void = { _, _ in }
+    var sessionMenu: (SessionMenuRow.Target) -> NSMenu? = { _ in nil }
+    var closeRecord: (SessionMenuRow.Target, PaneID, String) -> Void = { _, _, _ in }
+    var closePane: (SessionMenuRow.Target, SidebarRow) -> Void = { _, _ in }
+    var releaseFocus: () -> Void = {}
     var onIntent: () -> Void = {}
     var commandTarget: () -> PaneView? = { nil }
-    func validateMenuItem(_ item: NSMenuItem) -> Bool {
-        guard CommandScope(item).isAvailable else { return false }
-        return switch item.action {
-        case #selector(showRecord(_:)): recordRow(item)?.pick != nil
-        case #selector(closeRecordItem(_:)): recordRow(item).map { $0.closing != nil && closing[$0.id] == nil } ?? false
-        case #selector(runCommand(_:)):
-            (window?.firstResponder === table || window?.firstResponder === runtimeSection) && commandTarget()?.validateMenuItem(item) == true
-        default: false
-        }
-    }
-    private func recordRow(_ item: NSMenuItem) -> SidebarRow? {
-        (item.representedObject as? SidebarRow.ID).flatMap { id in items.first { $0.id == id } }
-    }
-    @objc func runCommand(_ sender: NSMenuItem) {
-        guard window?.firstResponder === table || window?.firstResponder === runtimeSection, let pane = commandTarget() else { return }
-        if case .close? = sender.representedObject as? PaneCommand, window?.firstResponder === table, closeSelectedRecord() { return }
-        leave()
-        pane.runCommand(sender)
-    }
     var leave: () -> Void = {}
-    private var rendering = false
-
-    private var items: [SidebarRow] = []
-    // A runtime's swatch takes its colour for the terminal's light or dark theme, not the sidebar's own.
+    var uptime: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    var closeTimeout: TimeInterval = 5
+    var captionDelay: TimeInterval = 0.2
     var terminalDark = false { didSet { if terminalDark != oldValue { table.reloadData() } } }
-    private func entry(_ row: Int) -> SidebarRow? { items.indices.contains(row) ? items[row] : nil }
-
-    var closePane: (SidebarRow) -> Void = { _ in }
-
-    private func resizeRows(_ rows: IndexSet) {
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0
-            table.noteHeightOfRows(withIndexesChanged: rows)
-        }
-    }
-
     let runtimeSection: RuntimeSection
     let table = Table()
     private let scroll = DropScroll()
-    private var snapshot: Snapshot?
-    private var scope: SidebarScope?
-    private var projection = PaneProjection(nil)
     var metrics: SidebarMetrics {
         didSet {
             guard metrics != oldValue else { return }
             let first = table.rows(in: table.visibleRect).location
-            let offset = first != NSNotFound && first < items.count ? scroll.contentView.bounds.minY - table.rect(ofRow: first).minY : nil
-            for index in items.indices {
-                (table.view(atColumn: 0, row: index, makeIfNecessary: false) as? SidebarCell)?.metrics = metrics
-            }
+            let offset = items.indices.contains(first) ? scroll.contentView.bounds.minY - table.rect(ofRow: first).minY : nil
             runtimeSection.metrics = metrics
-            scroll.contentInsets.left = 10
-            scroll.contentInsets.right = 10
-            scroll.scrollerInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: -10)
+            for index in items.indices {
+                switch items[index] {
+                case .pane: (table.view(atColumn: 0, row: index, makeIfNecessary: false) as? SidebarCell)?.metrics = metrics
+                case .session: (table.view(atColumn: 0, row: index, makeIfNecessary: false) as? SessionHeaderCell)?.metrics = metrics
+                }
+            }
             resizeRows(IndexSet(items.indices))
             if let offset {
                 table.tile()
                 scroll.contentView.scroll(to: NSPoint(x: scroll.contentView.bounds.minX, y: table.rect(ofRow: first).minY + offset))
                 scroll.reflectScrolledClipView(scroll.contentView)
             }
-            positionInsertion()
             needsLayout = true
         }
     }
-    private var captionTimer: Timer?
-    private var tick: Timer?
-    private var clockNow = 0
-
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: nil)
-        if let window {
-            NotificationCenter.default.addObserver(self, selector: #selector(windowClosed), name: NSWindow.willCloseNotification, object: window)
-        }
-        updateTick()
-    }
-
-    @objc private func windowClosed() {
-        tick?.invalidate()
-        tick = nil
-    }
-    private var seededCaptions: SidebarCaptions?
-    var captionDelay: TimeInterval = 0.2
-
     override var isFlipped: Bool { true }
-
-    override func mouseDown(with event: NSEvent) {
-        runtimeSection.selection = nil
-        super.mouseDown(with: event)
-    }
+    var position: Snapshot.Position? { content.selected.flatMap { content.snapshot(for: $0)?.client } }
+    var containsFocus: Bool { Sidebar.focusView(window?.firstResponder)?.isDescendant(of: self) == true }
 
     init(metrics: SidebarMetrics) {
         self.metrics = metrics
@@ -202,7 +144,7 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         runtimeSection.previous = { [weak self] in
             guard let self else { return }
             focus()
-            if let last = items.lastIndex(where: { $0.clickTarget != nil || $0.expandable }) {
+            if let last = items.indices.last(where: selectable) {
                 table.selectRowIndexes([last], byExtendingSelection: false)
                 table.scrollRowToVisible(last)
             }
@@ -210,506 +152,409 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         runtimeSection.leave = { [weak self] in self?.leave() }
         wantsLayer = true
     }
-
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        needsDisplay = true
-        table.needsDisplay = true
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: nil)
+        if let window { NotificationCenter.default.addObserver(self, selector: #selector(windowClosed), name: NSWindow.willCloseNotification, object: window) }
+        updateTick()
     }
-
+    @objc private func windowClosed() { tick?.invalidate(); tick = nil; timer?.invalidate(); timer = nil }
+    override func mouseDown(with event: NSEvent) { runtimeSection.selection = nil; super.mouseDown(with: event) }
+    override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true; table.needsDisplay = true }
     override func viewWillDraw() {
         super.viewWillDraw()
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.borderColor = Chrome.floatingListHairline.cgColor
-        }
+        effectiveAppearance.performAsCurrentDrawingAppearance { layer?.borderColor = Chrome.floatingListHairline.cgColor }
     }
-
-    override func setFrameSize(_ newSize: NSSize) {
-        super.setFrameSize(newSize)
-        needsLayout = true
-    }
-
+    override func setFrameSize(_ newSize: NSSize) { super.setFrameSize(newSize); needsLayout = true }
     override func layout() {
         super.layout()
         let top = safeAreaInsets.top + 6
-        let footer = runtimeSection.height
+        let footer = content.showsRuntimes ? runtimeSection.height : 0
+        let bottom = content.showsRuntimes ? metrics.footerBottom : 0
         runtimeSection.isHidden = footer == 0
-        runtimeSection.frame = CGRect(x: 0, y: max(top, bounds.height - footer - metrics.footerBottom), width: bounds.width, height: footer)
+        runtimeSection.frame = CGRect(x: 0, y: max(top, bounds.height - footer - bottom), width: bounds.width, height: footer)
         runtimeSection.dark = terminalDark
-        scroll.frame = CGRect(x: 0, y: top, width: bounds.width, height: max(0, bounds.height - top - metrics.footerBottom - footer))
-        let width = max(0, scroll.contentSize.width - 20)
-        let resized = width != table.frame.width
-        table.setFrameSize(NSSize(width: width, height: table.frame.height))
-        if resized { positionInsertion() }
+        scroll.frame = CGRect(x: 0, y: top, width: bounds.width, height: max(0, bounds.height - top - bottom - footer))
+        table.setFrameSize(NSSize(width: max(0, scroll.contentSize.width - 20), height: table.frame.height))
+        positionInsertion()
     }
-
-    var position: Snapshot.Position? { snapshot?.client }
-
-    var containsFocus: Bool {
-        Sidebar.focusView(window?.firstResponder)?.isDescendant(of: self) == true
+    private func entry(_ index: Int) -> SidebarEntry? { items.indices.contains(index) ? items[index] : nil }
+    private func pane(_ index: Int) -> (SessionMenuRow.Target, SidebarRow)? {
+        if case .pane(let target, let row) = entry(index) { (target, row) } else { nil }
     }
-
-    func show(_ next: Snapshot?, scope nextScope: SidebarScope?, projection supplied: PaneProjection? = nil, captionTick: Bool = false, foldChanged: Bool = false) {
-        if let next {
-            if folds?.instance != next.serverInstance { folds = Folds(instance: next.serverInstance) }
-            folds?.expanded.formIntersection(next.sidebarRowIDs)
+    private func selectable(_ index: Int) -> Bool {
+        guard let (_, row) = pane(index) else { return false }
+        return row.clickTarget != nil || row.expandable
+    }
+    private func height(_ entry: SidebarEntry) -> CGFloat {
+        switch entry { case .session(let header): metrics.sessionHeight(header); case .pane(_, let row): metrics.height(row) }
+    }
+    private func gap(before index: Int, in rows: [SidebarEntry]) -> CGFloat {
+        guard index > 0 else { return 0 }
+        switch (rows[index - 1], rows[index]) {
+        case (_, .session): return metrics.sessionGap
+        case (.pane(_, let before), .pane(_, let after)): return before.root == after.root ? 0 : 8
+        case (.session, .pane): return 0
         }
-        if !captionTick, !foldChanged, renderedCollapsed == collapsed, nextScope == scope, next == snapshot, seededCaptions != nil || next == nil {
-            snapshot = next
-            return
+    }
+    private func resizeRows(_ rows: IndexSet) {
+        guard !rows.isEmpty else { return }
+        NSAnimationContext.runAnimationGroup { context in context.duration = 0; table.noteHeightOfRows(withIndexesChanged: rows) }
+    }
+    func pruneSessions(place: UUID, instance: ServerInstance, sessions: Set<SessionID>) {
+        let valid: (SessionMenuRow.Target) -> Bool = { $0.place != place || $0.instance == instance && sessions.contains($0.session) }
+        folded = folded.filter(valid)
+        states = states.filter { valid($0.key) }
+    }
+    func show(_ next: SidebarContent) {
+        let footerHadFocus = window?.firstResponder === runtimeSection
+        let recenter = content.selected != next.selected || content.selected.flatMap { content.snapshot(for: $0)?.client } != next.selected.flatMap { next.snapshot(for: $0)?.client }
+        content = next
+        if !next.showsRuntimes {
+            runtimeSection.selection = nil
+            if footerHadFocus { window?.makeFirstResponder(table) }
         }
-        if pendingPick?.isLive(in: next) == false {
-            pendingPick = nil
-            pendingPickTimer?.invalidate()
-            pendingPickTimer = nil
-        }
-        renderedCollapsed = collapsed
+        render(recenter: recenter)
+        needsLayout = true
+    }
+    private func render(recenter: Bool = false) {
         rendering = true
         defer { rendering = false }
+        let previous = items
         let selected = entry(table.selectedRow)?.id ?? heldSelection
         let origin = scroll.contentView.bounds.origin
         let first = table.rows(in: table.visibleRect).location
-        let anchor = first == NSNotFound ? nil : entry(first).map { ($0.id, origin.y - table.rect(ofRow: first).minY) }
-        projection = supplied ?? (next == snapshot ? projection : PaneProjection(next))
-        let sessionChanged = scope?.session != nextScope?.session
-        scope = nextScope
-        let recenter = sessionChanged || dragging == nil && next.map { $0.client != snapshot?.client && projection.items[$0.client.pane]?.item.placement == .tiled } ?? false
-        let previousInstance = snapshot?.serverInstance
-        snapshot = next
-        clockNow = serverNow
-        let previous = items
-        if next == nil || next?.serverInstance != previousInstance { seededCaptions = nil }
-        var renderedCaptions = seededCaptions ?? SidebarCaptions()
-        items = renderedCaptions.apply(sidebarRows(snapshot, scope: scope, expanded: folds?.expanded ?? [], pending: pendingPick), now: ProcessInfo.processInfo.systemUptime, delay: captionDelay)
-        if next != nil { seededCaptions = renderedCaptions }
-        captionTimer?.invalidate()
-        captionTimer = nil
-        if let deadline = renderedCaptions.deadline {
-            let timer = Timer(timeInterval: max(0, deadline - ProcessInfo.processInfo.systemUptime), target: self,
-                              selector: #selector(captionsChanged), userInfo: nil, repeats: false)
-            captionTimer = timer
-            RunLoop.main.add(timer, forMode: .common)
+        let anchor = origin.y > 0 ? entry(first).map { ($0.id, origin.y - table.rect(ofRow: first).minY) } : nil
+        let targets = content.targets
+        var directoryIDs: [UUID: Set<SidebarRow.ID>] = [:]
+        for target in targets {
+            guard let snapshot = content.snapshot(for: target) else { continue }
+            let valid: Set<SidebarRow.ID>
+            if target == content.selected { valid = snapshot.sidebarRowIDs }
+            else if let cached = directoryIDs[target.place] { valid = cached }
+            else { valid = snapshot.sidebarRowIDs; directoryIDs[target.place] = valid }
+            var state = states[target] ?? State()
+            state.expanded.formIntersection(valid)
+            if state.pending?.selection.isLive(in: snapshot) == false { state.pending = nil }
+            state.closing = state.closing.filter { valid.contains($0.key) }
+            states[target] = state
+        }
+        items = content.entries(folded: folded, expanded: states.mapValues(\.expanded), pending: states.compactMapValues { $0.pending?.selection }) { target, rows in
+            var state = states[target] ?? State()
+            let rendered = state.captions.apply(rows, now: uptime(), delay: captionDelay)
+            states[target] = state
+            return rendered
+        }
+        let visible = Set(items.compactMap { entry -> SessionMenuRow.Target? in if case .pane(let target, _) = entry { target } else { nil } })
+        for target in states.keys where !visible.contains(target) {
+            _ = states[target]?.captions.apply([], now: uptime(), delay: captionDelay)
         }
         if collapsed, let dragging {
-            items.removeAll { $0.id.session == dragging.session && $0.root == dragging.window }
-        }
-        if !closing.isEmpty {
-            let present = Set(items.map(\.id))
-            closing = closing.filter { present.contains($0.key) }
-            scheduleClosingTimer()
+            items.removeAll { if case .pane(let target, let row) = $0 { target == dragging.target && row.root == dragging.window } else { false } }
         }
         let changes = items.map(\.id).difference(from: previous.map(\.id))
         table.beginUpdates()
         for change in changes {
-            switch change {
-            case .remove(let index, _, _): table.removeRows(at: [index], withAnimation: [])
-            case .insert(let index, _, _): table.insertRows(at: [index], withAnimation: [])
-            }
+            switch change { case .remove(let index, _, _): table.removeRows(at: [index], withAnimation: []); case .insert(let index, _, _): table.insertRows(at: [index], withAnimation: []) }
         }
         table.endUpdates()
-        let previousRows = Dictionary(uniqueKeysWithValues: previous.enumerated().map { index, row in
-            (row.id, (row: row, gap: gap(before: index, in: previous)))
-        })
-        table.reloadData(forRowIndexes: IndexSet(items.indices.filter { index in
-            let row = items[index]
-            return previousRows[row.id].map { $0.row != row || $0.gap != gap(before: index, in: items) } == true
-        }), columnIndexes: [0])
-        resizeRows(IndexSet(items.indices.filter { previousRows[items[$0].id].map { metrics.height($0.row) + $0.gap } != metrics.height(items[$0]) + gap(before: $0, in: items) }))
-        if let row = items.firstIndex(where: { recenter ? $0.target == next?.client : $0.id == selected }) {
-            table.selectRowIndexes([row], byExtendingSelection: false)
-            if recenter { table.scrollRowToVisible(row) }
-        } else if let row = recenter ? next.flatMap({ visibleSidebarRow(for: $0.client.pane, in: items, projection: projection) }) : selected.flatMap({ visibleSidebarRow(replacing: $0, in: items, projection: projection) }) {
-            table.selectRowIndexes([row], byExtendingSelection: false)
+        let old = Dictionary(uniqueKeysWithValues: previous.enumerated().map { ($0.element.id, ($0.element, gap(before: $0.offset, in: previous))) })
+        let changed = IndexSet(items.indices.filter { index in old[items[index].id].map { $0.0 != items[index] || $0.1 != gap(before: index, in: items) } ?? false })
+        table.reloadData(forRowIndexes: changed, columnIndexes: [0])
+        resizeRows(IndexSet(items.indices.filter { index in old[items[index].id].map { height($0.0) + $0.1 } != height(items[index]) + gap(before: index, in: items) }))
+        if !recenter, let selected, let index = items.firstIndex(where: { $0.id == selected }), selectable(index) {
+            table.selectRowIndexes([index], byExtendingSelection: false)
+        } else if let index = items.firstIndex(where: { if case .pane(_, let row) = $0 { row.focused } else { false } }) {
+            table.selectRowIndexes([index], byExtendingSelection: false)
         } else { table.deselectAll(nil) }
-        if !recenter && !sessionChanged {
-            let y = anchor.flatMap { key, offset in items.firstIndex { $0.id == key }.map { table.rect(ofRow: $0).minY + offset } } ?? origin.y
+        if recenter, let target = content.selected,
+           let index = items.firstIndex(where: { if case .pane(let key, let row) = $0 { key == target && row.focused } else { false } }) ?? items.firstIndex(where: { $0.id == .session(target) }) {
+            let row = table.rect(ofRow: index)
+            if !table.visibleRect.isEmpty, !table.visibleRect.contains(row) { table.scrollRowToVisible(index) }
+        } else {
+            let y = anchor.flatMap { key, offset -> CGFloat? in
+                if let index = items.firstIndex(where: { $0.id == key }) { return table.rect(ofRow: index).minY + offset }
+                if case .pane(let target, _) = key, folded.contains(target), let index = items.firstIndex(where: { $0.id == .session(target) }) { return table.rect(ofRow: index).minY }
+                return nil
+            } ?? origin.y
             scroll.contentView.scroll(to: NSPoint(x: origin.x, y: y))
-            scroll.reflectScrolledClipView(scroll.contentView)
         }
+        scroll.reflectScrolledClipView(scroll.contentView)
+        scheduleTimer()
         updateTick()
     }
-
-    @objc private func captionsChanged() { show(snapshot, scope: scope, captionTick: true) }
-
-    private var serverNow: Int {
+    private func scheduleTimer() {
+        timer?.invalidate()
+        let targets = content.targets
+        let deadlines = states.map { target, state in [targets.contains(target) ? state.captions.deadline : nil, state.pending?.until] + state.closing.values.map(Optional.some) }.flatMap { $0 }.compactMap { $0 }
+        guard let next = deadlines.min() else { timer = nil; return }
+        timer = Timer(timeInterval: max(0, next - uptime()), repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.expireClosing()
+                for key in self.states.keys {
+                    if let until = self.states[key]?.pending?.until, until <= self.uptime() { self.states[key]?.pending = nil }
+                }
+                self.render()
+            }
+        }
+        if let timer { RunLoop.main.add(timer, forMode: .common) }
+    }
+    private func now(_ target: SessionMenuRow.Target) -> Int {
         #if KIDO_VISUAL
         if let now = Self.visualNow { return now }
         #endif
-        guard let clock = snapshot?.clock else { return 0 }
+        guard let clock = content.snapshot(for: target)?.clock else { return 0 }
         return clock.now + Int(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) - clock.local
     }
-
     private func updateTick() {
-        guard window != nil, !isHidden, items.contains(where: { $0.started != nil }) else {
-            tick?.invalidate()
-            tick = nil
-            return
-        }
+        guard window != nil, !isHidden, items.contains(where: { if case .pane(_, let row) = $0 { row.started != nil } else { false } }) else { tick?.invalidate(); tick = nil; return }
         guard tick == nil else { return }
-        let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.ticked() }
-        }
-        let delay = 1 - Double(serverNow % 1_000_000_000) / 1e9
-        RunLoop.main.add(timer, forMode: .common)
-        timer.fireDate = Date(timeIntervalSinceNow: delay)
-        tick = timer
+        tick = Timer(timeInterval: 1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.ticked() } }
+        if let tick { RunLoop.main.add(tick, forMode: .common) }
     }
-
     private func ticked() {
         guard !isHiddenOrHasHiddenAncestor else { return }
         let visible = table.rows(in: table.visibleRect)
         guard visible.location != NSNotFound else { return }
-        clockNow = serverNow
-        for row in visible.location..<min(table.numberOfRows, NSMaxRange(visible)) where entry(row)?.started != nil {
-            (table.view(atColumn: 0, row: row, makeIfNecessary: false) as? SidebarCell)?.updateClock(now: clockNow)
+        for index in visible.location..<min(table.numberOfRows, NSMaxRange(visible)) {
+            if let (target, row) = pane(index), row.started != nil { (table.view(atColumn: 0, row: index, makeIfNecessary: false) as? SidebarCell)?.updateClock(now: now(target)) }
         }
     }
     func focus() {
         onIntent()
         table.keyboardSelection = true
-        if table.selectedRow < 0, let pane = snapshot?.client.pane,
-            let index = visibleSidebarRow(for: pane, in: items, projection: projection)
-        {
-            table.selectRowIndexes([index], byExtendingSelection: false)
-        }
+        if table.selectedRow < 0, let index = items.firstIndex(where: { if case .pane(_, let row) = $0 { row.focused } else { false } }) { table.selectRowIndexes([index], byExtendingSelection: false) }
         window?.makeFirstResponder(table)
-        table.scrollRowToVisible(table.selectedRow)
+        if table.selectedRow >= 0 { table.scrollRowToVisible(table.selectedRow) }
     }
-
-    private func move(_ delta: Int) {
-        var i = table.selectedRow
-        repeat { i += delta } while i >= 0 && i < table.numberOfRows && entry(i).map { $0.clickTarget == nil && !$0.expandable } == true
-        if i >= table.numberOfRows, runtimeSection.height > 0 {
-            table.deselectAll(nil)
-            runtimeSection.selection = .header
-            window?.makeFirstResponder(runtimeSection)
-            return
+    private func step(_ delta: Int) {
+        var index = table.selectedRow < 0 ? (delta > 0 ? -1 : items.count) : table.selectedRow
+        repeat { index += delta } while items.indices.contains(index) && !selectable(index)
+        if index >= items.count, content.showsRuntimes, runtimeSection.height > 0 {
+            table.deselectAll(nil); runtimeSection.selection = .header; window?.makeFirstResponder(runtimeSection); return
         }
-        guard i >= 0, i < table.numberOfRows else { return }
-        table.selectRowIndexes([i], byExtendingSelection: false)
-        table.scrollRowToVisible(i)
+        guard items.indices.contains(index) else { return }
+        table.selectRowIndexes([index], byExtendingSelection: false)
+        table.scrollRowToVisible(index)
     }
-
-    func press(_ id: SidebarRow.ID) {
-        if let index = items.firstIndex(where: { $0.id == id }) { activate(index, focus: .pane) }
-    }
-
     fileprivate func activate(_ index: Int, focus: SelectionFocus) {
-        guard let row = entry(index), let target = row.clickTarget else { return }
+        guard let (target, row) = pane(index), let position = row.clickTarget else { return }
         let pick = row.rootPick ?? row.pick
         if let pick {
-            pendingPick = PendingRecordPick(pick: pick, snapshot: snapshot)
-            pendingPickTimer?.invalidate()
-            let timer = Timer(timeInterval: 1, repeats: false) { [weak self] _ in
-                MainActor.assumeIsolated { self?.clearPendingPick() }
-            }
-            pendingPickTimer = timer
-            RunLoop.main.add(timer, forMode: .common)
+            states[target, default: State()].pending = Pending(selection: PendingRecordPick(pick: pick, snapshot: content.snapshot(for: target)), until: uptime() + 1)
         }
-        navigate(.jump(target), focus)
-        show(snapshot, scope: scope, foldChanged: true)
-        if let pick { selectRecord(pick.pane.pane, pick.record) }
+        activateDestination(.init(target: target, selection: .pane(position, record: pick?.record)), focus)
+        render()
     }
-
-    func recordSelectionFailed(_ pane: PaneID, _ record: String) {
-        guard let pendingPick, pendingPick.pick.pane.pane == pane, pendingPick.pick.record == record else { return }
-        clearPendingPick()
+    func recordSelectionFailed(_ target: SessionMenuRow.Target, _ pane: PaneID, _ record: String) {
+        guard let pending = states[target]?.pending, pending.selection.pick.pane.pane == pane, pending.selection.pick.record == record else { return }
+        states[target]?.pending = nil
+        render()
     }
-
-    private func clearPendingPick() {
-        pendingPick = nil
-        pendingPickTimer?.invalidate()
-        pendingPickTimer = nil
-        show(snapshot, scope: scope, foldChanged: true)
+    func isClosing(_ target: SessionMenuRow.Target, _ id: SidebarRow.ID) -> Bool { states[target]?.closing[id] != nil }
+    func beginClosing(_ target: SessionMenuRow.Target, _ row: SidebarRow) {
+        guard let pick = row.closing, !isClosing(target, row.id), content.availability(for: target) == .ready else { return }
+        states[target, default: State()].closing[row.id] = uptime() + closeTimeout
+        closeRecord(target, pick.pane.pane, pick.record)
+        reload(.pane(target, row.id))
+        scheduleTimer()
     }
-
-    func isClosing(_ id: SidebarRow.ID) -> Bool { closing[id] != nil }
-
-    func beginClosing(_ row: SidebarRow) {
-        guard let pick = row.closing, closing[row.id] == nil else { return }
-        closing[row.id] = uptime() + closeTimeout
-        reloadRow(row.id)
-        scheduleClosingTimer()
-        closeRecord(pick.pane.pane, pick.record)
-    }
-
-    func expireClosing() {
-        let now = uptime()
-        let expired = closing.filter { $0.value <= now }.keys
-        for id in expired { closing[id] = nil }
-        for id in expired { reloadRow(id) }
-        scheduleClosingTimer()
-    }
-
-    private func scheduleClosingTimer() {
-        closingTimer?.invalidate()
-        closingTimer = nil
-        guard let deadline = closing.values.min() else { return }
-        let timer = Timer(timeInterval: max(0, deadline - uptime()), repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated { self?.expireClosing() }
-        }
-        closingTimer = timer
-        RunLoop.main.add(timer, forMode: .common)
-    }
-
-    private func reloadRow(_ id: SidebarRow.ID) {
+    private func reload(_ id: SidebarEntry.ID) {
         if let index = items.firstIndex(where: { $0.id == id }) { table.reloadData(forRowIndexes: [index], columnIndexes: [0]) }
     }
-
-    // True when the selected row is a record row, which swallows the key whether or not the record closes.
+    func expireClosing() {
+        for target in states.keys {
+            let expired = states[target]?.closing.filter { $0.value <= uptime() }.keys.map { $0 } ?? []
+            for id in expired { states[target]?.closing[id] = nil; reload(.pane(target, id)) }
+        }
+        scheduleTimer()
+    }
     private func closeSelectedRecord() -> Bool {
-        guard let row = entry(table.selectedRow), case .program = row.kind else { return false }
-        beginClosing(row)
+        guard let (target, row) = pane(table.selectedRow), case .program = row.kind else { return false }
+        beginClosing(target, row)
         return true
     }
-
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        guard CommandScope(item).isAvailable else { return false }
+        switch item.action {
+        case #selector(showRecord(_:)): return recordRow(item)?.1.pick != nil
+        case #selector(closeRecordItem(_:)): return recordRow(item).map { $0.1.closing != nil && !isClosing($0.0, $0.1.id) && content.availability(for: $0.0) == .ready } ?? false
+        case #selector(runCommand(_:)): return (window?.firstResponder === table || window?.firstResponder === runtimeSection) && commandTarget()?.validateMenuItem(item) == true
+        default: return false
+        }
+    }
+    private func recordRow(_ item: NSMenuItem) -> (SessionMenuRow.Target, SidebarRow)? {
+        guard let id = item.representedObject as? SidebarEntry.ID, let index = items.firstIndex(where: { $0.id == id }) else { return nil }
+        return pane(index)
+    }
+    @objc func runCommand(_ sender: NSMenuItem) {
+        guard window?.firstResponder === table || window?.firstResponder === runtimeSection, let pane = commandTarget() else { return }
+        if case .close? = sender.representedObject as? PaneCommand, window?.firstResponder === table, closeSelectedRecord() { return }
+        leave(); pane.runCommand(sender)
+    }
     fileprivate func menu(forRowAt index: Int) -> NSMenu? {
-        guard let row = entry(index), case .program = row.kind, row.pick != nil || row.closing != nil else { return nil }
-        let menu = NSMenu()
-        if row.pick != nil {
-            let item = menu.addItem(withTitle: "Show", action: #selector(showRecord(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = row.id
-        }
-        if row.closing != nil {
-            let item = menu.addItem(withTitle: "Close", action: #selector(closeRecordItem(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = row.id
-        }
-        return menu
-    }
-
-    @objc private func showRecord(_ item: NSMenuItem) {
-        if let row = recordRow(item), let index = items.firstIndex(where: { $0.id == row.id }) { activate(index, focus: .pane) }
-    }
-
-    @objc private func closeRecordItem(_ item: NSMenuItem) {
-        if let row = recordRow(item) { beginClosing(row) }
-    }
-
-    func select(_ target: Snapshot.Position) {
-        if let index = visibleSidebarRow(for: target.pane, in: items, projection: projection) {
-            table.selectRowIndexes([index], byExtendingSelection: false)
-            table.scrollRowToVisible(index)
+        switch entry(index) {
+        case .session(let header): return sessionMenu(header.target)
+        case .pane(_, let row):
+            guard case .program = row.kind, row.pick != nil || row.closing != nil else { return nil }
+            let menu = NSMenu()
+            if row.pick != nil { let item = menu.addItem(withTitle: "Show", action: #selector(showRecord(_:)), keyEquivalent: ""); item.target = self; item.representedObject = items[index].id }
+            if row.closing != nil { let item = menu.addItem(withTitle: "Close", action: #selector(closeRecordItem(_:)), keyEquivalent: ""); item.target = self; item.representedObject = items[index].id }
+            return menu
+        case nil: return nil
         }
     }
-
-    func refresh() { show(snapshot, scope: scope) }
-    func resetCaptions() { seededCaptions = nil }
-
-    func setExpanded(_ id: SidebarRow.ID, _ expanded: Bool) {
-        guard let row = items.first(where: { $0.id == id }), row.expandable,
-              folds != nil, folds?.expanded.contains(id) != expanded else { return }
-        if expanded { folds?.expanded.insert(id) } else { folds?.expanded.remove(id) }
-        show(snapshot, scope: scope, foldChanged: true)
+    @objc private func showRecord(_ item: NSMenuItem) { if let id = item.representedObject as? SidebarEntry.ID, let index = items.firstIndex(where: { $0.id == id }) { activate(index, focus: .pane) } }
+    @objc private func closeRecordItem(_ item: NSMenuItem) { if let (target, row) = recordRow(item) { beginClosing(target, row) } }
+    func select(_ position: Snapshot.Position) {
+        guard let target = content.selected else { return }
+        let rows = items.compactMap { if case .pane(let key, let row) = $0, key == target { row } else { nil } }
+        guard let row = visibleSidebarRow(for: position.pane, in: rows, projection: content.projection(for: target)), let index = items.firstIndex(where: { $0.id == .pane(target, rows[row].id) }) else { return }
+        table.selectRowIndexes([index], byExtendingSelection: false); table.scrollRowToVisible(index)
     }
-
+    func refresh() { render() }
+    func resetCaptions() { for target in states.keys { states[target]?.captions = SidebarCaptions() } }
+    func setExpanded(_ target: SessionMenuRow.Target, _ id: SidebarRow.ID, _ expanded: Bool) {
+        if expanded { states[target, default: State()].expanded.insert(id) } else { states[target]?.expanded.remove(id) }
+        render()
+    }
+    func toggleSession(_ target: SessionMenuRow.Target) {
+        if folded.contains(target) { folded.remove(target) } else { folded.insert(target) }
+        render()
+    }
     fileprivate func key(_ event: NSEvent) -> Bool {
         if event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
-           [123, 124].contains(event.keyCode), let row = entry(table.selectedRow), row.expandable {
-            setExpanded(row.id, event.keyCode == 124)
-            return true
-        }
+           [123, 124].contains(event.keyCode), let (target, row) = pane(table.selectedRow), row.expandable { setExpanded(target, row.id, event.keyCode == 124); return true }
         let mods = event.modifierFlags.intersection([.command, .control, .option])
         switch (Int(event.keyCode), event.charactersIgnoringModifiers ?? "", mods) {
-        case (125, _, []), (_, "j", []), (_, "n", .control): move(1)
-        case (126, _, []), (_, "k", []), (_, "p", .control): move(-1)
+        case (125, _, []), (_, "j", []), (_, "n", .control): step(1)
+        case (126, _, []), (_, "k", []), (_, "p", .control): step(-1)
         case (36, _, []), (76, _, []): activate(table.selectedRow, focus: .pane)
         case (51, _, []), (117, _, []): return closeSelectedRecord()
-        case (53, _, []):
-            navigate(.releaseSideFocus, .pane)
+        case (53, _, []): releaseFocus()
         default: return false
         }
         return true
     }
-
-    func tableViewSelectionDidChange(_ notification: Notification) {
-        if !rendering { runtimeSection.selection = nil; onIntent() }
+    func tableViewSelectionDidChange(_ notification: Notification) { if !rendering { runtimeSection.selection = nil; onIntent() } }
+    private func source(_ index: Int) -> Source? {
+        guard let (target, row) = pane(index), row.topLevel != nil, content.availability(for: target) == .ready else { return nil }
+        return Source(target: target, window: row.root)
     }
-
-    private func source(_ row: SidebarRow) -> Source? {
-        switch row.kind {
-        case .pane where row.topLevel != nil: Source(session: row.id.session, window: row.root)
-        default: nil
-        }
+    private func dragItem(_ source: Source) -> DragItem { .init(owner: dragOwner, place: source.target.place, instance: source.target.instance, session: source.target.session, window: source.window) }
+    private func blockRows(_ source: Source) -> Range<Int>? {
+        let indices = items.indices.filter { if case .pane(let target, let row) = items[$0] { target == source.target && row.root == source.window } else { false } }
+        guard let first = indices.first, let last = indices.last else { return nil }
+        return first..<(last + 1)
     }
-
-    private func dragItem(_ source: Source) -> DragItem? {
-        guard let instance = snapshot?.serverInstance else { return nil }
-        return DragItem(owner: dragOwner, instance: instance.description, session: source.session.description, window: source.window.description)
-    }
-
-    private func blockRows(_ session: SessionID, _ root: WindowID) -> Range<Int> {
-        let start = items.firstIndex { $0.id.session == session && $0.root == root } ?? 0
-        return start..<(items.lastIndex { $0.id.session == session && $0.root == root }.map { $0 + 1 } ?? start)
-    }
-
+    private struct DropTarget { let row: Int; let move: ReorderMove? }
     private func dropTarget(_ info: any NSDraggingInfo) -> DropTarget? {
         guard let dragging, !items.isEmpty, let data = info.draggingPasteboard.data(forType: .kidoReorder),
               let item = try? JSONDecoder().decode(DragItem.self, from: data), item == dragItem(dragging) else { return nil }
         let y = table.convert(info.draggingLocation, from: nil).y
-        let hit = table.row(at: NSPoint(x: table.bounds.midX, y: y)), above = y < table.rect(ofRow: 0).minY
-        let session = dragging.session, source = dragging.window
-        let below = hit >= 0 ? hit : above ? 0 : items.count - 1
-        guard items[below].id.session == session else { return nil }
+        let hit = table.row(at: NSPoint(x: table.bounds.midX, y: y))
+        let index = hit >= 0 ? hit : y < table.rect(ofRow: 0).minY ? 0 : items.count - 1
+        guard let (target, row) = pane(index), target == dragging.target,
+              let block = blockRows(.init(target: target, window: row.root)) else { return nil }
         var roots: [WindowID] = []
-        for item in items where item.id.session == session {
-            if roots.last != item.root { roots.append(item.root) }
-        }
-        let row: Int, slot: Int
-        let root = items[below].root
-        if let at = roots.firstIndex(of: root) {
-            let block = blockRows(session, root)
-            let above = y < (table.rect(ofRow: block.lowerBound).minY + gap(before: block.lowerBound, in: items) + table.rect(ofRow: block.upperBound - 1).maxY) / 2
-            (row, slot) = above ? (block.lowerBound, at) : (block.upperBound, at + 1)
-        } else { return nil }
-        let all = snapshot?.sessions.first { $0.id == session }?.nodes.map(\.window) ?? roots
-        let at = slot < roots.count ? all.firstIndex(of: roots[slot]) ?? all.count : all.count
-        return DropTarget(row: row, move: ReorderMove.placing(source, at: at, in: all).map { .window(session, source, relativeTo: $0.anchor, $0.placement) })
+        for item in items { if case .pane(let key, let row) = item, key == target, roots.last != row.root { roots.append(row.root) } }
+        guard let at = roots.firstIndex(of: row.root) else { return nil }
+        let above = y < (table.rect(ofRow: block.lowerBound).minY + gap(before: block.lowerBound, in: items) + table.rect(ofRow: block.upperBound - 1).maxY) / 2
+        let slot = above ? at : at + 1
+        let all = content.snapshot(for: target)?.sessions.first { $0.id == target.session }?.nodes.map(\.window) ?? roots
+        let destination = slot < roots.count ? all.firstIndex(of: roots[slot]) ?? all.count : all.count
+        return .init(row: above ? block.lowerBound : block.upperBound, move: ReorderMove.placing(dragging.window, at: destination, in: all).map { .window(target.session, dragging.window, relativeTo: $0.anchor, $0.placement) })
     }
-
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
-        guard reorder.gesture == nil, reorder.state.pending == nil, let source = entry(row).flatMap(source),
-              let data = try? JSONEncoder().encode(dragItem(source)) else { return nil }
-        let item = NSPasteboardItem()
-        item.setData(data, forType: .kidoReorder)
-        return item
+        guard reorder.gesture == nil, reorder.state.pending == nil, let source = source(row), let data = try? JSONEncoder().encode(dragItem(source)) else { return nil }
+        let item = NSPasteboardItem(); item.setData(data, forType: .kidoReorder); return item
     }
-
     func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession, willBeginAt screenPoint: NSPoint, forRowIndexes rowIndexes: IndexSet) {
-        guard let row = rowIndexes.first.flatMap(entry), let source = source(row), reorder.claim(.sidebar) else {
-            return debug("drag begin refused rows=\(Array(rowIndexes)) row=\(rowIndexes.first.flatMap(entry).map { "\($0.id)" } ?? "-") gesture=\(String(describing: reorder.gesture))")
-        }
-        dragging = source
-        validated = nil
-        heldSelection = entry(table.selectedRow)?.id
-        debug("drag begin row=\(rowIndexes.first!) \(row.id)")
+        guard let index = rowIndexes.first, let source = source(index), reorder.claim(.sidebar) else { return }
+        dragging = source; heldSelection = entry(table.selectedRow)?.id
     }
-
     fileprivate func dragImage(_ items: [NSDraggingItem]) {
         for item in items {
             let row = table.row(at: NSPoint(x: item.draggingFrame.midX, y: item.draggingFrame.midY))
-            guard let source = entry(row).flatMap(source) else { continue }
-            let rows = blockRows(source.session, source.window)
+            guard let source = source(row), let rows = blockRows(source) else { continue }
             var frame = table.rect(ofRow: rows.lowerBound).union(table.rect(ofRow: rows.upperBound - 1))
             let gap = gap(before: rows.lowerBound, in: self.items)
-            frame.origin.y += gap
-            frame.size.height -= gap
+            frame.origin.y += gap; frame.size.height -= gap
             guard let bitmap = table.bitmapImageRepForCachingDisplay(in: frame) else { continue }
             table.cacheDisplay(in: frame, to: bitmap)
-            let image = NSImage(size: frame.size)
-            image.addRepresentation(bitmap)
-            item.setDraggingFrame(frame, contents: image)
+            let image = NSImage(size: frame.size); image.addRepresentation(bitmap); item.setDraggingFrame(frame, contents: image)
         }
     }
-
     func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
-        insertionRow = nil
-        guard dragging != nil else { return debug("drag end operation=\(operation.rawValue) without a drag") }
-        dragging = nil
-        reorder.release(.sidebar)
-        if collapsed {
-            collapsed = false
-            show(snapshot, scope: scope)
-        }
-        heldSelection = nil
-        debug("drag end operation=\(operation.rawValue) restored rows=\(items.count)")
+        insertionRow = nil; dragging = nil; reorder.release(.sidebar); collapsed = false; render(); heldSelection = nil
     }
-
     private func dropUpdated(_ info: any NSDraggingInfo) -> NSDragOperation {
-        if !collapsed, dragging != nil {
-            collapsed = true
-            show(snapshot, scope: scope)
-            debug("drag collapsed rows=\(items.count) inset=\(scroll.contentInsets.top)")
-        }
+        if !collapsed, dragging != nil { collapsed = true; render() }
         let clip = scroll.contentView, point = clip.convert(info.draggingLocation, from: nil)
         let step: CGFloat = point.y < clip.bounds.minY + 24 ? -8 : point.y > clip.bounds.maxY - 24 ? 8 : 0
         let y = min(max(clip.bounds.minY + step, -scroll.contentInsets.top), max(-scroll.contentInsets.top, table.frame.height - clip.bounds.height))
-        if dragging != nil, y != clip.bounds.minY {
-            clip.scroll(to: NSPoint(x: clip.bounds.minX, y: y))
-            scroll.reflectScrolledClipView(clip)
-        }
-        let target = dropTarget(info)
-        if debugging, validated != .some(target) {
-            validated = target
-            debug("drag validate y=\(Int(table.convert(info.draggingLocation, from: nil).y)) -> \(target.map { "move row=\($0.row) \($0.move.map { "\($0)" } ?? "no-op")" } ?? "none")")
-        }
-        guard let target else {
-            insertionRow = nil
-            if dragging != nil { NSCursor.operationNotAllowed.set() }
-            return []
-        }
-        insertionRow = target.row
-        table.addSubview(insertion, positioned: .above, relativeTo: nil)
-        positionInsertion()
-        return .move
+        if dragging != nil, y != clip.bounds.minY { clip.scroll(to: NSPoint(x: clip.bounds.minX, y: y)); scroll.reflectScrolledClipView(clip) }
+        guard let target = dropTarget(info) else { insertionRow = nil; if dragging != nil { NSCursor.operationNotAllowed.set() }; return [] }
+        insertionRow = target.row; table.addSubview(insertion, positioned: .above, relativeTo: nil); positionInsertion(); return .move
     }
-
     private func positionInsertion() {
-        guard let row = insertionRow else { return }
+        guard let row = insertionRow, !items.isEmpty else { return }
         let line = row < items.count ? table.rect(ofRow: row).minY : table.rect(ofRow: items.count - 1).maxY
         insertion.frame = NSRect(x: 0, y: line - 4, width: table.bounds.width, height: 8)
     }
-
     private func dropPerformed(_ info: any NSDraggingInfo) -> Bool {
         insertionRow = nil
-        let target = dropTarget(info)
-        debug("drag accept y=\(Int(table.convert(info.draggingLocation, from: nil).y)) -> \(target.map { "row=\($0.row) \($0.move.map { "\($0)" } ?? "no-op")" } ?? "none")")
-        guard let move = target?.move else { return false }
-        self.move(move)
-        return true
+        guard let target = dragging?.target, let move = dropTarget(info)?.move else { return false }
+        self.move(target, move); return true
     }
-
     fileprivate func contentRow(at point: NSPoint) -> Int {
         let row = table.row(at: point)
         return row >= 0 && point.y >= table.rect(ofRow: row).minY + gap(before: row, in: items) ? row : -1
     }
-
-    private func gap(before row: Int, in rows: [SidebarRow]) -> CGFloat { row > 0 && rows[row - 1].root != rows[row].root ? 8 : 0 }
-
     func numberOfRows(in tableView: NSTableView) -> Int { items.count }
-    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        metrics.height(items[row]) + gap(before: row, in: items)
-    }
-    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { items[row].clickTarget != nil || items[row].expandable }
+    func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat { height(items[row]) + gap(before: row, in: items) }
+    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { selectable(row) }
     func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
         let id = NSUserInterfaceItemIdentifier("row")
         let view = tableView.makeView(withIdentifier: id, owner: nil) as? SidebarSelectionRow ?? SidebarSelectionRow()
-        view.identifier = id
-        return view
+        view.identifier = id; return view
     }
-    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-        let item = items[row]
-        let cell = tableView.makeView(withIdentifier: SidebarCell.id, owner: nil) as? SidebarCell ?? SidebarCell(metrics)
-        cell.metrics = metrics
-        cell.gap = gap(before: row, in: items)
-        cell.press = { [weak self] in self?.press(item.id) }
-        cell.disclosure.invoke = { [weak self] in
-            if case .branch(let expanded, _) = item.disclosure { self?.setExpanded(item.id, !expanded) }
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row index: Int) -> NSView? {
+        switch items[index] {
+        case .session(let header):
+            let cell = tableView.makeView(withIdentifier: SessionHeaderCell.id, owner: nil) as? SessionHeaderCell ?? SessionHeaderCell(metrics)
+            cell.metrics = metrics; cell.gap = gap(before: index, in: items); cell.configure(header)
+            cell.fold = { [weak self] in self?.toggleSession($0) }
+            cell.contextMenu = { [weak self] target in self?.sessionMenu(target) }
+            cell.action = { [weak self] target, action in self?.sessionAction(target, action) }
+            return cell
+        case .pane(let target, let row):
+            let cell = tableView.makeView(withIdentifier: SidebarCell.id, owner: nil) as? SidebarCell ?? SidebarCell(metrics)
+            cell.metrics = metrics; cell.gap = gap(before: index, in: items); cell.terminalDark = terminalDark
+            cell.appearanceState = content.availability(for: target) == .ready ? .ready : .outage
+            cell.configure(row, now: now(target), closing: isClosing(target, row.id))
+            cell.press = { [weak self] in if let index = self?.items.firstIndex(where: { $0.id == .pane(target, row.id) }) { self?.activate(index, focus: .pane) } }
+            cell.disclosure.invoke = { [weak self] in if case .branch(let expanded, _) = row.disclosure { self?.setExpanded(target, row.id, !expanded) } }
+            cell.close.invoke = { [weak self] in if row.target != nil { self?.closePane(target, row) } else { self?.beginClosing(target, row) } }
+            return cell
         }
-        cell.terminalDark = terminalDark
-        cell.configure(item, now: clockNow, closing: isClosing(item.id))
-        cell.close.invoke = { [weak self] in if item.target != nil { self?.closePane(item) } else { self?.beginClosing(item) } }
-        return cell
     }
-
     #if KIDO_STRESS
-    var stressRows: [SidebarRow] { items }
+    var stressRows: [SidebarRow] { items.compactMap { if case .pane(_, let row) = $0 { row } else { nil } } }
     #endif
-
     #if KIDO_VISUAL
     static var visualNow: Int?
-    func visualExpand(_ ids: Set<SidebarRow.ID>) {
-        guard let snapshot, !ids.isEmpty else { return }
-        folds?.expanded.formUnion(ids.intersection(snapshot.sidebarRowIDs))
-        show(snapshot, scope: scope, foldChanged: true)
-    }
+    var visualContent: SidebarContent { content }
+    var visualEntries: [SidebarEntry] { items }
+    var visualTarget: SessionMenuRow.Target? { content.selected }
+    func visualExpand(_ ids: Set<SidebarRow.ID>) { if let target = content.selected { states[target, default: State()].expanded.formUnion(ids); render() } }
     var visualTable: NSTableView { table }
     var visualScroll: NSScrollView { scroll }
-    var visualRows: [SidebarRow] { items }
-    func visualJump(_ row: SidebarRow) { activate(items.firstIndex { $0.id == row.id } ?? -1, focus: .pane) }
+    var visualCaptionDeadline: TimeInterval? { states.values.compactMap { $0.captions.deadline }.min() }
+    var visualRows: [SidebarRow] { items.compactMap { if case .pane(_, let row) = $0 { row } else { nil } } }
+    func visualJump(_ row: SidebarRow) { if let target = content.selected, let index = items.firstIndex(where: { $0.id == .pane(target, row.id) }) { activate(index, focus: .pane) } }
     var visualDragging: String? { dragging.map { "\($0)" } }
     var visualInsertion: NSRect? { insertion.isHidden ? nil : insertion.frame }
     override func draw(_ dirtyRect: NSRect) {
@@ -748,6 +593,7 @@ final class Table: NSTableView {
     override func mouseDown(with event: NSEvent) {
         guard let sidebar = delegate as? SidebarView, sidebar.contentRow(at: convert(event.locationInWindow, from: nil)) >= 0 else { return }
         let row = sidebar.contentRow(at: convert(event.locationInWindow, from: nil))
+        if let header = view(atColumn: 0, row: row, makeIfNecessary: true) as? SessionHeaderCell { header.handleMouseDown(event); return }
         if let cell = view(atColumn: 0, row: row, makeIfNecessary: true) as? SidebarCell,
            cell.disclosureContains(convert(event.locationInWindow, from: nil), from: self) {
             cell.disclosure.invoke()

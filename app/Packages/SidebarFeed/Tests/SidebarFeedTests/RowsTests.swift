@@ -201,7 +201,7 @@ private func fixture(client: Int = 0, sessions: [Int] = [0], grouped: Bool = fal
     guard case .item(var floating) = pane(9) else { return }
     floating.placement = .floating
     let snapshot = makeSnapshot([pane(0), group(1, [pane(1), pane(3, window: 1)]), .item(floating)], client: 9, clientSession: 1, sessions: [0, 1])
-    let scope = SidebarScope(session: SessionID(number: 0), window: WindowID(number: 1),
+    let scope = SidebarScope(session: SessionID(number: 0), presentation: .selected(window: WindowID(number: 1), pane: snapshot.client),
                              windows: [9, 1, 0].map { WindowID(number: UInt32($0)) })
     let rows = SidebarFeed.sidebarRows(snapshot, scope: scope, expanded: [])
     #expect(numbers(rows) == [1, 3, 0])
@@ -209,6 +209,36 @@ private func fixture(client: Int = 0, sessions: [Int] = [0], grouped: Bool = fal
     #expect(rows.map(\.block) == [.first, .last, nil])
     #expect(rows.allSatisfy { $0.id.session == scope.session && !$0.focused })
     #expect(SidebarFeed.sidebarRows(snapshot, scope: nil, expanded: []).isEmpty)
+}
+
+@Test func unselectedSessionHasNoFocusOrBlock() {
+    let snapshot = makeSnapshot([pane(0, lifecycle: koaAgent(), records: [.working(.init(id: "job"))]), pane(1)])
+    let scope = SidebarScope(session: snapshot.client.session, presentation: .unselected,
+                             windows: [WindowID(number: 0), WindowID(number: 1)])
+    let rows = SidebarFeed.sidebarRows(snapshot, scope: scope, expanded: [])
+    #expect(rows.allSatisfy { !$0.focused && $0.block == nil })
+    #expect(rows.filter { $0.indent == 0 }.map(\.placement) == [.first(number: 1), .first(number: 2)])
+}
+
+@Test func selectedScopeOwnsPaneFocusInsteadOfDirectoryClient() {
+    let snapshot = makeSnapshot([pane(0), pane(1)], client: 0)
+    let scope = SidebarScope(session: snapshot.client.session,
+                             presentation: .selected(window: WindowID(number: 1), pane: .init(session: snapshot.client.session, window: WindowID(number: 1), pane: PaneID(number: 1))),
+                             windows: [WindowID(number: 0), WindowID(number: 1)])
+    let rows = SidebarFeed.sidebarRows(snapshot, scope: scope, expanded: [])
+    #expect(rows.map(\.focused) == [false, true])
+    #expect(rows.map(\.block) == [nil, .single])
+}
+
+@Test func sessionSummaryCountsPanesNotRecordsAndSortsStatuses() {
+    let snapshot = makeSnapshot([
+        pane(0, lifecycle: terminal()),
+        pane(1, lifecycle: agent(working()), mark: .running),
+        pane(2, lifecycle: agent(waiting()), mark: .waiting),
+        pane(3, lifecycle: .ended(.exited(.init(code: 1)))),
+        pane(4, lifecycle: koaAgent(), records: [.working(.init(id: "a")), .blocked(.init(id: "b"))])
+    ])
+    #expect(sidebarSessionSummary(snapshot, session: snapshot.client.session).map(\.status) == [.error, .waiting, .running, .quiet, .quiet])
 }
 
 @Test func koaJobsAndAgentsUseTheirOwnKindSymbols() {

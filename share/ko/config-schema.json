@@ -38,6 +38,7 @@
           "density": "regular",
           "detail_font_size": 11.0,
           "font_size": 14.0,
+          "sessions": "current",
           "shade": 5.0
         },
         "theme": {
@@ -164,6 +165,7 @@
             "density": "regular",
             "detail_font_size": 11.0,
             "font_size": 14.0,
+            "sessions": "current",
             "shade": 5.0
           }
         },
@@ -980,6 +982,13 @@
       "maximum": 20.0,
       "minimum": 10.0
     },
+    "SidebarSessions": {
+      "type": "string",
+      "enum": [
+        "current",
+        "all"
+      ]
+    },
     "SidebarSettings": {
       "type": "object",
       "properties": {
@@ -997,6 +1006,10 @@
           "description": "The size of pane titles and runtime names in points.",
           "$ref": "#/$defs/SidebarFontSize",
           "default": 14.0
+        },
+        "sessions": {
+          "$ref": "#/$defs/SidebarSessions",
+          "default": "current"
         },
         "shade": {
           "description": "The shade of the sidebar in percent. The sign follows the theme.",

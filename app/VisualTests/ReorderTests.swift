@@ -67,10 +67,10 @@ import PaneGeometry
     }
 
     private func owner(_ snapshot: Snapshot, host: Kido.Host = .local) throws -> WindowOwner {
-        let owner = try XCTUnwrap(delegate.open(host, start: false))
+        let owner = privateOwner(host: host, runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)), start: false)
         addTeardownBlock { @MainActor in owner.close() }
         // The moves and jumps that the sidebar and the tabs ask the owner for; a move's edit waits for the test.
-        let move = owner.sidebar.list.move
+        let move = owner.sidebar.tabs.move
         let probe = { [weak self] (moved: ReorderMove) in
             guard let self else { return }
             let edit = Pending()
@@ -78,12 +78,12 @@ import PaneGeometry
             sent.append((.reorder(moved), { edit.answer($0) }))
             move(moved)
         }
-        owner.sidebar.list.move = probe
+        owner.sidebar.list.move = { _, moved in probe(moved) }
         owner.sidebar.tabs.move = probe
-        let navigate = owner.sidebar.list.navigate
-        owner.sidebar.list.navigate = { [weak self] navigation, focus in
-            if case .jump(let target) = navigation { self?.sent.append((.jump(target), { _ in })) }
-            navigate(navigation, focus)
+        let activate = owner.sidebar.list.activateDestination
+        owner.sidebar.list.activateDestination = { [weak self] destination, focus in
+            if case .pane(let target, _) = destination.selection { self?.sent.append((.jump(target), { _ in })) }
+            activate(destination, focus)
         }
         let queue = pending
         owner.testEditor { _ in
@@ -390,6 +390,8 @@ import PaneGeometry
         root.layoutSubtreeIfNeeded()
         sidebar.splitView.setPosition(256, ofDividerAt: 0)
         sidebar.viewDidLayout()
+        sidebar.isCollapsed = true
+        root.layoutSubtreeIfNeeded()
         let tabs = sidebar.tabs, reorder = Reorder()
         tabs.reorder = reorder
         sidebar.list.reorder = reorder
@@ -587,6 +589,7 @@ import PaneGeometry
         let owner = try owner(fixture(), host: .remote("buildbox"))
         let tabs = owner.sidebar.tabs, window = owner.window!
         let root = try XCTUnwrap(window.contentView?.superview)
+        owner.sidebar.isCollapsed = true
         tabs.entries = [SessionModel.Tab(id: WindowID(number: 1), name: "Only", active: true, status: .quiet)]
         root.layoutSubtreeIfNeeded()
         tabs.layoutSubtreeIfNeeded()

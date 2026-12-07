@@ -213,6 +213,7 @@ import XCTest
         let runtime = try XCTUnwrap(GhosttyRuntime(configFile: file, pasteboard: board))
         XCTAssertEqual(runtime.values.font.size, 13)
         XCTAssertTrue(runtime.configError?.problem.message.contains("size") == true)
+        XCTAssertEqual(runtime.values.sidebar.sessions, .current)
         func reload(_ text: String) {
             let done = expectation(description: "reload")
             runtime.onConfigChange = { done.fulfill() }
@@ -220,10 +221,13 @@ import XCTest
             wait(for: [done], timeout: 5)
             runtime.onConfigChange = {}
         }
-        reload("app: {font: {size: 20}, sidebar: {shade: 30}}\n")
+        reload("app: {font: {size: 20}, sidebar: {shade: 30, sessions: all}}\n")
         XCTAssertEqual(runtime.values.font.size, 20)
         XCTAssertEqual(runtime.sidebarShade, 0.3)
         XCTAssertNil(runtime.configError)
+        XCTAssertEqual(runtime.values.sidebar.sessions, .all)
+        reload("app: {sidebar: {sessions: invalid}}\n")
+        XCTAssertEqual(runtime.values.sidebar.sessions, .all)
         reload("app: {font: {size: wrong}}\n")
         XCTAssertEqual(runtime.values.font.size, 20)
         XCTAssertEqual(runtime.sidebarShade, 0.3)
@@ -231,10 +235,11 @@ import XCTest
         reload("")
         XCTAssertNil(runtime.configError)
         XCTAssertEqual(runtime.values.font.size, 13)
+        XCTAssertEqual(runtime.values.sidebar.sessions, .current)
     }
 
     func testSidebarLaunchUsesConfiguredInsetsWithoutAMetricsUpdate() throws {
-        let list = SidebarView(metrics: SidebarMetrics(.init(density: .compact, detailFontSize: 13, fontSize: 18, shade: 5)))
+        let list = SidebarView(metrics: SidebarMetrics(.init(density: .compact, detailFontSize: 13, fontSize: 18, sessions: .current, shade: 5)))
         list.frame = NSRect(x: 0, y: 0, width: 329, height: 500)
         list.layoutSubtreeIfNeeded()
         let scroll = try XCTUnwrap(list.table.enclosingScrollView)
@@ -372,8 +377,10 @@ import XCTest
         owner.window.layoutIfNeeded()
         list.layoutSubtreeIfNeeded()
         var navigations = 0, selections = 0, intents = 0
-        list.navigate = { _, _ in navigations += 1 }
-        list.selectRecord = { _, _ in selections += 1 }
+        list.activateDestination = { destination, _ in
+            navigations += 1
+            if case .pane(_, let record?) = destination.selection { _ = record; selections += 1 }
+        }
         list.onIntent = { intents += 1 }
         let selected = table.selectedRow
         let responder = owner.window.firstResponder
@@ -468,7 +475,7 @@ import XCTest
         var summarized = base
         summarized.disclosure = .branch(expanded: false, hidden: Array(repeating: .init(status: .running), count: 9))
         for density in [KoSchema.SidebarDensity.regular, .compact] {
-            let metrics = SidebarMetrics(.init(density: density, detailFontSize: 11, fontSize: 14, shade: 5))
+            let metrics = SidebarMetrics(.init(density: density, detailFontSize: 11, fontSize: 14, sessions: .current, shade: 5))
             let cell = SidebarCell(metrics)
             cell.frame = NSRect(x: 0, y: 0, width: metrics.minimumWidth - 20, height: metrics.height(summarized))
             cell.configure(summarized, now: 0)
@@ -518,7 +525,7 @@ import XCTest
             section.mouseDown(with: event)
         }
         for density in [KoSchema.SidebarDensity.regular, .compact] {
-            section.metrics = SidebarMetrics(.init(density: density, detailFontSize: 13, fontSize: 18, shade: 5))
+            section.metrics = SidebarMetrics(.init(density: density, detailFontSize: 13, fontSize: 18, sessions: .current, shade: 5))
             section.collapsed = false
             section.layoutSubtreeIfNeeded()
             XCTAssertEqual(section.rowRect(0).height, 33)

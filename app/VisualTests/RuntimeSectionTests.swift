@@ -124,7 +124,7 @@ import KoModel
                 window.colorSpace = .displayP3
                 window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
                 let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
-                list.metrics = SidebarMetrics(.init(density: density, detailFontSize: 13, fontSize: 18, shade: 5))
+                list.metrics = SidebarMetrics(.init(density: density, detailFontSize: 13, fontSize: 18, sessions: .current, shade: 5))
                 list.captionDelay = 0
                 list.terminalDark = dark
                 window.contentView = list

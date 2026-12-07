@@ -246,6 +246,7 @@ pub struct WindowSettings {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct SidebarSettings {
+    pub sessions: SidebarSessions,
     /// The size of pane titles and runtime names in points.
     pub font_size: SidebarFontSize,
     /// The size of the sidebar's other text in points; at most font_size where it is used.
@@ -254,6 +255,14 @@ pub struct SidebarSettings {
     pub density: SidebarDensity,
     /// The shade of the sidebar in percent. The sign follows the theme.
     pub shade: SidebarShade,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SidebarSessions {
+    #[default]
+    Current,
+    All,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -308,7 +317,7 @@ mod tests {
                 "mouse": {"scroll_multiplier": {"precision": 1.0, "discrete": 3.0}, "hide_while_typing": false},
                 "clipboard": {"read": "ask", "write": "allow", "copy_on_select": false, "paste_protection": true, "trim_trailing_spaces": true},
                 "window": {"unfocused_shift": 3.0},
-                "sidebar": {"font_size": 14.0, "detail_font_size": 11.0, "density": "regular", "shade": 5.0},
+                "sidebar": {"sessions": "current", "font_size": 14.0, "detail_font_size": 11.0, "density": "regular", "shade": 5.0},
                 "webview": {"enabled": true, "inspector": false, "keep_hidden": 4, "font_scale": 1.0},
                 "keys": {}
             })
@@ -355,7 +364,7 @@ app:
                 "mouse": {"scroll_multiplier": {"precision": 0.5, "discrete": 10.0}, "hide_while_typing": true},
                 "clipboard": {"read": "deny", "write": "deny", "copy_on_select": true, "paste_protection": false, "trim_trailing_spaces": false},
                 "window": {"unfocused_shift": 0.0},
-                "sidebar": {"font_size": 14.0, "detail_font_size": 11.0, "density": "regular", "shade": -10.0},
+                "sidebar": {"sessions": "current", "font_size": 14.0, "detail_font_size": 11.0, "density": "regular", "shade": -10.0},
                 "webview": {"enabled": true, "inspector": false, "keep_hidden": 4, "font_scale": 1.0},
                 "keys": {"alt+k": "unbind", "ctrl+shift+arrow_up": "csi:1;5A", "super+e": "text:X"}
             })
@@ -502,6 +511,25 @@ app:
                 "app: font: features: invalid type: string \"ss01\", expected a list at line 2 column 20",
             ),
         ]);
+    }
+
+    #[test]
+    fn sidebar_sessions_are_checked() {
+        assert_eq!(app("").sidebar.sessions, super::SidebarSessions::Current);
+        for (text, expected) in [
+            ("current", super::SidebarSessions::Current),
+            ("all", super::SidebarSessions::All),
+        ] {
+            assert_eq!(
+                app(&format!("app: {{sidebar: {{sessions: {text}}}}}\n"))
+                    .sidebar
+                    .sessions,
+                expected
+            );
+        }
+        for text in ["Current", "other", "true", "12"] {
+            assert!(parse(&format!("app: {{sidebar: {{sessions: {text}}}}}\n")).is_err());
+        }
     }
 
     #[test]

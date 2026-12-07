@@ -273,7 +273,7 @@ let rawEchoScript = "while IFS= read -r -k 1 -u 0 byte; do printf '%s' \"$byte\"
         tabs.sidebar = owner.sidebar
         tabs.theme = owner.sidebar.tabs.theme
         tabs.entries = owner.sidebar.tabs.entries
-        host.addSubview(tabs)
+        if owner.sidebar.hasPaneHeader { host.addSubview(tabs) }
         host.layoutSubtreeIfNeeded()
         header.display()
         let body = try croppedImage(root, to: root.bounds)
@@ -282,7 +282,8 @@ let rawEchoScript = "while IFS= read -r -k 1 -u 0 byte; do printf '%s' \"$byte\"
         return NSImage(size: area.size, flipped: false) { _ in
             NSGraphicsContext.current?.cgContext.translateBy(x: -area.minX, y: -area.minY)
             body.draw(in: NSRect(origin: .zero, size: size))
-            band.draw(in: NSRect(x: 0, y: size.height - 52, width: size.width, height: 52))
+            let width = owner.sidebar.hasPaneHeader ? size.width : owner.sidebar.headerDivider(in: owner.window) ?? 0
+            band.draw(in: NSRect(x: 0, y: size.height - 52, width: width, height: 52), from: NSRect(x: 0, y: 0, width: width, height: 52), operation: .sourceOver, fraction: 1)
             return true
         }
     }
