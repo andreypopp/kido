@@ -136,3 +136,88 @@ shell.
   title and its `app=pi` record replace that within its start, and
   then the row is a `PiAgent` as any koa pane. No placeholder text
   such as "New Agent".
+
+## Switch to session, and Stop Server (2026-12-07)
+
+Asked by the user through the top-level session. The user decided
+the five points under "The user's decisions"; the other details
+are the designer's and the user has not reviewed each. No mockup:
+the rows, the banner and the alert are the ones built.
+
+### Sessions in the palette
+
+- The root list has one row for each session of every connected
+  place, as the session menu has: Local first, then each connected
+  host. They stand before the pane rows.
+- A row: symbol `rectangle.stack`, title the session's name,
+  detail "Session · Local" or "Session · HOST" (HOST as the user
+  gave it). The fuzzy filter matches the name, the host and the
+  word "session".
+- The window's own session: the detail ends with "· this window";
+  Return closes the palette.
+- A session that another window shows: the detail ends with "· in
+  another window"; Return brings that window forward (the menu's
+  rule).
+- Any other session: Return shows it in this window.
+- Command-Return on a session row opens it in a new window (the
+  menu's row button).
+- A command row "Switch to Session…" opens a step that lists only
+  the sessions, in the same order, with the same rows; the chip is
+  "Session", the placeholder "Session name".
+- Hosts that are not connected have no session rows; Connect is
+  the way to them.
+
+### Stop Server
+
+- One palette command, for the server of the key window's session:
+  "Stop Local Server", or "Stop Server on HOST". Its place is after
+  Close Session. With no window it is "Stop Local Server", shown
+  only while the local server runs.
+- It asks first, with a sheet on the window (an app-modal alert
+  when there is no window): "Stop the local ko server?" or "Stop
+  the ko server on HOST?"; the text of
+  `WindowOwner.restartWarning` (it ends every session, pane,
+  command and agent there and disconnects other clients); buttons
+  Cancel (default, Escape) and Stop Server (destructive). Return
+  does not stop.
+- After the stop the windows of that server stay open (the user).
+  Each shows the pane area's connection banner, in its state that
+  needs the user: the text "The local server is stopped." or "The
+  server on HOST is stopped.", and one button: Start for the local
+  server, Reconnect for a host. The floats are hidden, as under
+  any connection banner. In the sidebar and the session menu the
+  place has the outage look that needs the user (its reason is
+  "Stopped"), with the same action.
+- The app does not start or reconnect that server by itself while
+  it is "stopped by the user": no automatic reconnect, in any
+  window. The state ends with Start or Reconnect in any of its
+  windows, or with another action of the user that opens that
+  place (New Local Window, Connect to Local Host, Connect to
+  Remote Host, a recent host's row); then every window of the
+  place connects again. A new server has no sessions of before:
+  a window shows the server's first session.
+- A stop by another client, or a server that dies, is not this
+  state: the automatic reconnect runs as today.
+- A failure of the stop is the pane area's transient notice, and
+  the windows stay.
+- A host with no stop path (TLS, ko as a service) has no Stop
+  Server command (the user).
+
+### The Dock menu
+
+- After the two Connect items, a separator, then "Stop Local
+  Server", only while the local server runs. No item for a host
+  (the user).
+- The question is an app-modal alert with the same text and
+  buttons; the app comes forward for it. Never a sheet: the Dock
+  menu has no window.
+
+### The user's decisions (2026-12-07)
+
+1. Sessions: rows in the root list, and the "Switch to Session…"
+   step. Both.
+2. After a stop the windows stay open, with a "server is stopped"
+   banner and a Start or Reconnect button.
+3. A host with no stop path: the command is hidden.
+4. The Dock menu: the local server only.
+5. No Stop Server in the File menu, and no shortcut.
