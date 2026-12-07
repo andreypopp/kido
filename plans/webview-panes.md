@@ -1,9 +1,11 @@
 # Page panes: a pane with a webview and no terminal
 
-Status: design only. No code exists. The shapes below are proposals
-until the code defines them. "D" marks a decision of this plan; the
-user's decisions of 2026-12-07 are marked "(user)"; "Q" marks a
-decision that is still open ("Open questions").
+Status: approved by the user (2026-12-07). No code exists. The
+shapes below are proposals until the code defines them. "D" marks a
+decision of this plan; the user's own decisions are marked "(user)".
+No question is open. The look of every native state is in
+app/design/page-panes/NOTES.md, with its mockup; this plan gives the
+behaviour.
 
 Today a page exists only over a terminal: a program in a terminal
 pane enters webview mode with OSC 7502 (docs/design-webview.md). A
@@ -160,8 +162,8 @@ serve stream's first message is the pane's `Surface`
 (`ServeOut::Surface`), which `ko webview serve` prints as a line; the
 SDK then makes `show()` and `hide()` do nothing in a page pane,
 exposes `view.surface`, and reports the end of stdin (D3). A pane
-that is alive and not serving shows the client's "not serving"
-state.
+that is alive and not serving shows nothing for 400 ms, then a
+spinner alone, with no text (user).
 
 **D6. Status and identity.** No OSC exists, so the status route is
 the only edge.
@@ -219,11 +221,19 @@ ends a close:
 - `queued`, `delivered` or an `io` failure: the intent is pending.
   The app shows no alert and sends nothing. The message can still
   reach the program, also a new process of it, which handles it as
-  any close: it asks when it has something to lose (Q11).
-- **Force Close Pane**, a separate command of the Pane menu for a
-  pane with a `closeable` root: the normal alert, then `DELETE`,
-  which drops the queue. Close Pane on a pane with a pending intent
-  offers it. Its look is Q7.
+  any close: it asks when it has something to lose. A close that
+  was not settled may thus act later (user): it is a close that the
+  user asked for. The app shows no hint while an intent is pending
+  (user).
+- **Force Close Pane** (user), only for a pane with a `closeable`
+  root: the Option alternate of Close Pane (Option-Command-W), a
+  palette entry, and an Option-click on a close control. It always
+  asks, because the program can hold a draft that the app cannot
+  see, then sends `DELETE`, which drops the queue.
+- Close Pane on a pane with a pending intent sends no second
+  message. It asks with Force Close as the default button and Wait
+  on Escape (user); Force Close there sends `DELETE` with no second
+  question.
 
 **D8. A program that fails** (user). No dead pane shows an error,
 so the failure travels with the removal. When a page pane's program
@@ -252,7 +262,9 @@ pub enum ProgramExit { Exited { code: i32 }, Signaled { signal: i32 } }
   character but the line feed and the tab (C0 with ESC and CR, DEL,
   C1) by U+FFFD. No client parses it or writes it to a terminal.
 - Kido.app shows a notice for the pane: its title, the exit and the
-  text (its look is Q7). A missing `koa` or `konfigure` on the
+  last line of the text. The notice stays until the user closes it,
+  and Show Output opens the whole text in a sheet, with the row's
+  command line and the mark of `cut` (user). A missing `koa` or `konfigure` on the
   login PATH is an exit 1 of `ko shell` with its line, and a koa
   crash is its stack. `ko_tui` ignores the event: it is a mirror
   and has no notices.
@@ -326,8 +338,9 @@ stream. The program continues to serve.
   "This pane shows a page. Open it in Kido.app." Keys other than the
   prefix commands do nothing. The `[webview]` notice stays for
   terminal webview mode.
-- **Kido.app with `app.webview.enabled: false`:** the same
-  placeholder, native (Q7). Command-, then opens the local file with
+- **Kido.app with `app.webview.enabled: false`:** a native
+  placeholder with the title, one line and a button that opens the
+  configuration file (user). Command-, then opens the local file with
   the existing `open()` of `app/App/Notices.swift`, and does nothing
   but a notice for a remote session.
 - **iOS:** the core's model and proxy fetch build for iOS. The iOS
@@ -587,13 +600,3 @@ Risks:
    the SDK must do the same.
 4. A program that takes the close and then hangs keeps its pane
    until the user chooses Force Close Pane.
-
-## Open questions
-
-- **Q7. The placeholder, the "not serving" state, the failure
-  notice and Force Close Pane** need a design from @kido-app-design before unit 4.
-- **Q11. May a close that was not settled act later?**
-  Recommendation: yes. The app sends it once and never again, a
-  program with something to lose asks, and Force Close Pane is the
-  recovery. Alternative: a retraction message, which needs a new
-  message kind and has the same race.
