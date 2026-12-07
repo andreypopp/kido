@@ -26,13 +26,17 @@ struct RemoteShortcuts: AppShortcutsProvider {
 @MainActor final class WindowRoutes {
     private let preferences: UserDefaults?
     private(set) var recent: RecentHosts
+    var recentChanged: () -> Void = {}
     init(preferences: UserDefaults? = background ? nil : .standard) {
         self.preferences = preferences
         recent = preferences?.data(forKey: "recentHosts").flatMap { try? JSONDecoder().decode(RecentHosts.self, from: $0) } ?? RecentHosts()
     }
     func clearRecent() { recent.clear(); saveRecent() }
     func removeRecent(_ host: Host) { recent.remove(host); saveRecent() }
-    private func saveRecent() { preferences?.set(try? JSONEncoder().encode(recent), forKey: "recentHosts") }
+    private func saveRecent() {
+        preferences?.set(try? JSONEncoder().encode(recent), forKey: "recentHosts")
+        recentChanged()
+    }
     private var queued: [(Host, WindowOwner.DialCause)] = []
     private var open: ((Host, WindowOwner.DialCause) -> Void)?
     private var ordinaryAllowed = true

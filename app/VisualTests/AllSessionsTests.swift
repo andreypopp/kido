@@ -6,7 +6,7 @@ import XCTest
 @testable import Kido
 
 @MainActor final class AllSessionsTests: VisualTestCase {
-    private enum State { case standard, remote, folded, longNames, recovering, needsUser, closed, many }
+    private enum State { case standard, remote, folded, longNames, recovering, needsUser, closed, many, locations, hover, connecting, failed, empty, remoteSelected, noLocations }
     private func render(_ state: State, file: StaticString = #filePath, testName: String = #function) async throws {
         let board = NSPasteboard(name: .init("all-session-visual-" + UUID().uuidString))
         defer { board.releaseGlobally() }
@@ -16,7 +16,7 @@ import XCTest
         let runtime = try XCTUnwrap(GhosttyRuntime(configFile: config, pasteboard: board))
         let owner = privateOwner(host: .local, runtime: runtime, start: false)
         defer { owner.close() }
-        owner.window.setContentSize(NSSize(width: 940, height: 720))
+        owner.window.setContentSize(NSSize(width: 940, height: state == .locations || state == .remoteSelected ? 780 : 720))
         owner.sidebar.isCollapsed = false
         owner.sidebar.splitView.setPosition(300, ofDividerAt: 0)
         let instance = ServerInstance("visual")
@@ -52,8 +52,15 @@ import XCTest
         if state == .folded { names = ["kido", "website", "api", "notes"]; nodes = [base, web, api, notes]; remote = [2] }
         if state == .longNames { remote = [1] }
         if state == .many { names = ["kido", "website", "api", "notes", "scratch"]; nodes = [base, web, api, notes, [node(40, "nvim todo.md", .running)]]; remote = [2] }
-        let focus: UInt32 = state == .folded ? 4 : 1
-        var snapshot = Snapshot(clock: .init(now: fixtureSince, local: Int(clock_gettime_nsec_np(CLOCK_UPTIME_RAW))), client: .init(session: SessionID(number: 0), window: WindowID(number: focus), pane: PaneID(number: focus)), serverInstance: instance,
+        let locationStates: Set<State> = [.locations, .hover, .connecting, .failed, .empty, .remoteSelected]
+        if locationStates.contains(state) { names = ["kido", "api", "ingest"]; nodes = [base, api, notes]; remote = [1, 2] }
+        if state == .locations || state == .remoteSelected { names = ["kido", "website", "api", "ingest"]; nodes = [base, web, api, notes]; remote = [2, 3] }
+        if [.connecting, .failed].contains(state) { names = ["kido", "api"]; nodes = [base, api]; remote = [1] }
+        if state == .empty { names = ["kido"]; nodes = [base]; remote = [] }
+        let selectedIndex = state == .remoteSelected ? 2 : 0
+        let remoteID = UUID()
+        let focus: UInt32 = state == .remoteSelected ? 30 : state == .folded ? 4 : 1
+        var snapshot = Snapshot(clock: .init(now: fixtureSince, local: Int(clock_gettime_nsec_np(CLOCK_UPTIME_RAW))), client: .init(session: SessionID(number: UInt32(selectedIndex)), window: WindowID(number: focus), pane: PaneID(number: focus)), serverInstance: instance,
                                 sessions: names.indices.map { .init(id: SessionID(number: UInt32($0)), name: names[$0], nodes: nodes[$0]) })
         snapshot.mapItems { item in
             let seconds: Int? = switch item.id.number { case 2: 368; case 5, 10: 2472; default: nil }
@@ -66,15 +73,28 @@ import XCTest
         list.captionDelay = 0
         let sections = names.indices.map { index -> SessionSection in
             let session = snapshot.sessions[index]
-            let target = SessionMenuRow.Target(place: owner.connection.id, instance: instance, session: session.id)
-            let availability: SessionMenuRow.HeaderState = remote.contains(index) && state == .recovering ? .recovering : remote.contains(index) && state == .needsUser ? .needsUser("Permission denied (publickey)") : .ready
+            let target = SessionMenuRow.Target(place: remote.contains(index) ? remoteID : owner.connection.id, instance: instance, session: session.id)
             return .init(target: target, name: names[index], place: remote.contains(index) ? .remote(state == .longNames ? "deploy@ahrefs-devbox-uk.internal" : "andrey@devbox") : .local,
-                         presence: index == 0 ? .selected : state == .longNames ? .elsewhere : .unshown, availability: availability, snapshot: snapshot,
-                         scope: SidebarScope(session: session.id, presentation: index == 0 ? .selected(window: snapshot.client.window, pane: snapshot.client) : .unselected, windows: session.nodes.map(\.window)),
+                         presence: index == selectedIndex ? .selected : state == .longNames ? .elsewhere : .unshown, snapshot: snapshot,
+                         scope: SidebarScope(session: session.id, presentation: index == selectedIndex ? .selected(window: snapshot.client.window, pane: snapshot.client) : .unselected, windows: session.nodes.map(\.window)),
                          projection: PaneProjection(snapshot))
         }
-        owner.sidebarContents = { _ in .all(sections) }
-        list.show(.all(sections))
+        let host = Host.remote("andrey@devbox")
+        let recentHost = Host.remote("andrey@buildbox")
+        let remoteSections = sections.filter { if case .remote = $0.place { true } else { false } }
+        let localSections = sections.filter { if case .local = $0.place { true } else { false } }
+        let header = LocationHeader(host: host, connection: remoteID, name: state == .longNames ? "deploy@ahrefs-devbox-uk.internal" : "andrey@devbox", state: state == .recovering ? .recovering : state == .needsUser ? .needsUser("Permission denied (publickey)") : .ready)
+        let recent = RecentLocation(host: recentHost, name: "andrey@buildbox", state: state == .connecting ? .connecting : state == .failed ? .failed("Connection timed out") : .idle)
+        var groups: [SidebarSection] = [.local(.ready, localSections)]
+        if !remoteSections.isEmpty || state == .empty { groups.append(.location(header, remoteSections)) }
+        if locationStates.contains(state) || state == .recovering || state == .needsUser {
+            if state != .empty { groups.append(.recent(recent)) }
+            groups.append(.recent(.init(host: .remote("ahrefs-devbox-uk"), name: "ahrefs-devbox-uk", state: .idle)))
+        }
+        owner.sidebarContents = { _ in .all(groups) }
+        list.show(.all(groups))
+        if [.hover, .connecting, .failed].contains(state) { for section in remoteSections { list.toggleSession(section.target) } }
+        if state == .locations || state == .remoteSelected, let website = sections.first(where: { $0.name == "website" }) { list.toggleSession(website.target) }
         for section in sections where state == .folded && section.target != sections[0].target || state == .needsUser && section.target != sections[0].target || state == .longNames && section.name == "notes" { list.toggleSession(section.target) }
         let root = try XCTUnwrap(owner.window.contentView?.superview)
         for dark in [false, true] {
@@ -101,11 +121,70 @@ import XCTest
             if state == .standard, let index = list.visualEntries.firstIndex(where: { $0.id == .session(sections[1].target) }),
                let header = list.table.view(atColumn: 0, row: index, makeIfNecessary: true) as? SessionHeaderCell,
                let event = NSEvent.enterExitEvent(with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: owner.window.windowNumber, context: nil, eventNumber: 1, trackingNumber: 0, userData: nil) { header.mouseEntered(with: event); header.layoutSubtreeIfNeeded() }
+            if state == .hover || state == .empty {
+                for index in list.visualEntries.indices {
+                    let id = list.visualEntries[index].id
+                    guard id == .location(host) || state == .hover && id == .location(recentHost),
+                          let cell = list.table.view(atColumn: 0, row: index, makeIfNecessary: true) as? LocationCell else { continue }
+                    let point = cell.convert(NSPoint(x: cell.metrics.locationNameX, y: cell.gap + cell.metrics.locationHeight / 2), to: nil)
+                    let event = try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseEntered, location: point, modifierFlags: [], timestamp: 0, windowNumber: owner.window.windowNumber, context: nil, eventNumber: 1, trackingNumber: 0, userData: nil))
+                    cell.mouseEntered(with: event)
+                    cell.layoutSubtreeIfNeeded()
+                }
+            }
             let width: CGFloat = state == .closed ? root.bounds.width : list.convert(list.bounds, to: root).maxX
             let image = familyImage(of: root, in: NSRect(x: 0, y: state == .closed ? root.bounds.maxY - 64 : 0, width: width, height: state == .closed ? 64 : root.bounds.height), hosts: [])
             checkSnapshot(file: file) { verifySnapshot(of: image, as: .pixels, named: dark ? "dark" : "light", record: $0, file: file, testName: testName) }
         }
     }
+    func testLocationsDefault() async throws { try await render(.locations) }
+    func testLocationsHover() async throws { try await render(.hover) }
+    func testLocationsConnecting() async throws { try await render(.connecting) }
+    func testLocationsFailed() async throws { try await render(.failed) }
+    func testLocationsEmpty() async throws { try await render(.empty) }
+    private func checkLocationMenus(connected: Bool) throws {
+        let board = NSPasteboard(name: .init("location-menu-" + UUID().uuidString))
+        defer { board.releaseGlobally() }
+        let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: board))
+        let owner = privateOwner(host: .local, runtime: runtime, start: false)
+        defer { owner.close() }
+        let app = AppDelegate(runtime: runtime)
+        let list = owner.sidebar.list
+        list.frame = NSRect(x: 0, y: 0, width: 300, height: 300)
+        let connection = UUID()
+        let devbox = Host.remote("andrey@devbox"), buildbox = Host.remote("andrey@buildbox")
+        let cases: [(SessionMenuRow.HeaderState, SessionMenuRow.HostState, String, Bool)] = connected
+            ? [(.ready, .idle, "New Session", true), (.recovering, .idle, "Reconnect", true), (.needsUser("Denied"), .idle, "Reconnect", true)]
+            : [(.ready, .idle, "Connect", true), (.ready, .connecting, "Connect", false), (.ready, .failed("Timed out"), "Reconnect", true)]
+        for (state, recentState, title, enabled) in cases {
+            let header = LocationHeader(host: devbox, connection: connection, name: "andrey@devbox", state: state)
+            let recent = RecentLocation(host: buildbox, name: "andrey@buildbox", state: recentState)
+            let expected: LocationCell.Content = connected ? .connected(header) : .recent(recent)
+            var requests: [LocationCell.Content] = []
+            list.locationMenu = {
+                requests.append($0)
+                return app.locationContextMenu($0, in: owner)
+            }
+            list.show(.all([.location(header, []), .recent(recent)]))
+            list.layoutSubtreeIfNeeded()
+            list.table.tile()
+            let row = try XCTUnwrap(list.visualEntries.firstIndex { $0.id == .location(connected ? devbox : buildbox) })
+            let cell = try XCTUnwrap(list.table.view(atColumn: 0, row: row, makeIfNecessary: true) as? LocationCell)
+            let point = cell.convert(NSPoint(x: cell.metrics.locationNameX, y: cell.gap + cell.metrics.locationHeight / 2), to: nil)
+            let event = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: point, modifierFlags: [], timestamp: 0, windowNumber: owner.window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+            let menu = try XCTUnwrap(cell.menu(for: event))
+            XCTAssertEqual(requests, [expected])
+            XCTAssertFalse(menu.autoenablesItems)
+            XCTAssertEqual(menu.items.map(\.title), [title, "", connected ? "Disconnect" : "Remove from Recent Hosts"])
+            XCTAssertEqual(menu.items.map(\.isSeparatorItem), [false, true, false])
+            XCTAssertEqual(menu.items[0].isEnabled, enabled)
+            XCTAssertTrue(menu.items[2].isEnabled)
+        }
+    }
+    func testLocationsConnectedMenu() throws { try checkLocationMenus(connected: true) }
+    func testLocationsRecentMenu() throws { try checkLocationMenus(connected: false) }
+    func testLocationsRemoteSelected() async throws { try await render(.remoteSelected) }
+    func testLocationsNone() async throws { try await render(.noLocations) }
     func testState1Default() async throws { try await render(.standard) }
     func testState2RemoteSessions() async throws { try await render(.remote) }
     func testState3FoldedSessions() async throws { try await render(.folded) }

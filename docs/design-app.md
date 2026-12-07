@@ -682,7 +682,9 @@ preferences (`recentHosts`, `RecentHosts` in `app/App/RecentHosts.swift`):
 typed hosts, SSH and TLS, each with its last use. Every remote path,
 palette, URL or intent alike refreshes it, and a pairing that commits an
 identity adds its host. Clear Recent Hosts clears only the list; it
-forgets no identity. There is no remote restore. The off-screen
+forgets no identity, and it ends a host attempt in flight
+([All sessions](#all-sessions)). The session menu and the all-sessions
+list show the same list. There is no remote restore. The off-screen
 `FileMenuTests` create inert window owners without a server.
 The native window title (the Window menu, Mission Control) is
 `SessionModel.title` (session and current window) locally; remote prefixes
@@ -2973,13 +2975,40 @@ default; it does not automatically collapse at narrow widths.
 
 `app.sidebar.sessions` (`current`, the default, or `all`) selects what
 the list shows. The approved design, with its states, is "All sessions
-in the list" in `app/design/sidebar/NOTES.md`. In `all` mode each
-session of each connected place is a section of the list under its
-name, in the session menu's order: Local, then the remote hosts in the
-order they connected. The list reads only the connections of the
-registry and their directory models; it never starts a connection or a
-client, so a recent host that is not connected is not in the list and
-nothing dials it. A place without a model shows nothing.
+in the list" and "All sessions, grouped by location" in
+`app/design/sidebar/NOTES.md`. In `all` mode the list is a sequence of
+sections (`SidebarSection` in `app/App/SidebarSessions.swift`), in the
+session menu's order: Local's sessions first, with no location name;
+then each connected remote host, in the order it connected, as a
+location header (the `cloud` symbol and the place's identity label)
+with a full-width line under it, then its sessions; last, one row for
+each recent host that is not connected (`WindowRoutes.recent`). With
+no location the list is the ungrouped one. A connected location with no
+session shows its header and line only; without a model yet, its header
+shows a spinner.
+
+The list reads the connections of the registry, their directory models
+and the recent list, and it never connects a host by itself: only a
+direct click on a recent row, or its Connect or Reconnect, does, and it
+goes through the session menu's host connect (`connectMenuHost`: the
+app-owned host attempt, its sheets and the recent list). The session
+menu and the sidebar take their places and recent hosts from one
+presentation (`AppDelegate.sessionPresentation`), and their host
+commands run through one dispatch (`AppDelegate.locationAction`). A
+recent row keeps its place while it connects and after a failure (its
+reason in red, and Reconnect); a click does not move it in the recent
+list, and the host's last use is refreshed when the attempt becomes a
+connected location, which then follows the other connected locations.
+A connected location's header shows + on hover, New Session on that
+host. Its context menu, on the whole header row: New Session and
+Disconnect; Reconnect and Disconnect during an outage. A recent row's:
+Connect (Reconnect after a failure, disabled while it connects) and
+Remove from Recent Hosts. Remove from Recent Hosts and the palette's
+Clear Recent Hosts change the one recent list; each change reaches
+every sidebar, the session menu and the palette
+(`WindowRoutes.recentChanged`), and ends a host attempt whose host left
+the list, so the row goes and no location appears. Disconnect is the
+session menu's; the host then returns as a recent row.
 
 The window's own session is a projection of its owner's snapshot, as
 in `current` mode; every other session is a projection of its
@@ -2997,12 +3026,18 @@ changes the list at once.
 A click on a header row, except on its controls, folds the session to
 its name and one dot for each pane row of a tiled pane. The folds
 belong to the window and last for the app's run; a new session starts
-open, and an outage does not change a fold. Folding the window's
+open, and an outage does not change a fold. A remote outage shows once,
+on the location header: a spinner while the link recovers, or the reason
+under the name and Reconnect when it needs the user; the location's
+sessions stay, dimmed, without hover controls. Local has no header, so
+each Local session header keeps its own spinner, or reason and
+Reconnect. Folding the window's
 session does not change its focus. Arrow keys move over the pane and
 record rows of all open sessions; a header is never selected, and the
 keyboard commands of the window's session do not change. A click on a
 pane of another session shows that session in this window, or brings
-forward the window that shows it, and then selects that pane; the
+forward the window that shows it, and then selects that pane; location
+headers and recent rows are never selected and take no drag; the
 target waits through an outage until the place is up again. The
 header's + selects the session in its window the same way, waits for
 the server's answer to that selection, then runs that window's New

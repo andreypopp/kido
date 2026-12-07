@@ -72,8 +72,28 @@ struct SidebarMetrics: Equatable {
     var sessionMinimumName: CGFloat { 40 }
     func sessionHeight(_ header: SessionHeader) -> CGFloat {
         let base: CGFloat = switch header.place { case .local: sessionLocalHeight; case .remote: sessionRemoteHeight }
-        if case .needsUser = header.availability { return base + detailLine }
+        if case .local = header.place, case .needsUser = header.availability { return base + detailLine }
         return base
+    }
+
+    var locationHeight: CGFloat { 2 * detail + 4 }
+    var locationGap: CGFloat { 16 }
+    var locationLine: CGFloat { 1 }
+    var locationLineGap: CGFloat { 4 }
+    var locationInset: CGFloat { 20 }
+    var locationCloud: CGFloat { detail + 2 }
+    var locationNameGap: CGFloat { 6 }
+    var locationNameX: CGFloat { locationInset + locationCloud + locationNameGap }
+    var locationHoverInset: CGFloat { 10 }
+    var locationControl: NSSize { sessionControlSize }
+    var locationConnectWidth: CGFloat { ("Connect" as NSString).size(withAttributes: [.font: tail]).width.rounded(.up) + 8 }
+    func locationHeight(_ state: SessionMenuRow.HeaderState) -> CGFloat {
+        let reason: CGFloat = if case .needsUser = state { detailLine } else { 0 }
+        return locationHeight + reason + locationLine + locationLineGap
+    }
+    func recentHeight(_ state: SessionMenuRow.HostState) -> CGFloat {
+        let reason: CGFloat = if case .failed = state { detailLine } else { 0 }
+        return locationHeight + reason
     }
 
     func height(_ row: SidebarRow) -> CGFloat {

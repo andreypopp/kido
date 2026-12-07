@@ -244,6 +244,94 @@ import XCTest
         XCTAssertEqual(target.instance, original.serverInstance)
     }
 
+    func testRecentLocationsRenderWithoutConnecting() throws {
+        let dir = try serverWithWindows([1])
+        let config = try stateDir() + "/locations.yaml"
+        try "app: {sidebar: {sessions: all}}\n".write(toFile: config, atomically: true, encoding: .utf8)
+        let board = NSPasteboard(name: .init("locations-" + UUID().uuidString))
+        defer { board.releaseGlobally() }
+        let app = AppDelegate(runtime: try XCTUnwrap(GhosttyRuntime(configFile: config, pasteboard: board)))
+        app.testConfigureConnection = { $0.testEndpoint = .unix(dir + "/socket") }
+        let owner = try XCTUnwrap(app.open(.local))
+        defer { app.owners.forEach { $0.close() } }
+        wait("local directory") { owner.snapshot != nil && owner.sidebar.list.visualEntries.count == 2 }
+        app.routes.remember(.remote("recent-only"))
+        mainQueueDrained()
+        XCTAssertEqual(app.connections.count, 1)
+        XCTAssertEqual(owner.sidebar.list.visualEntries.count, 3, "A recent location appears without a directory connection")
+        app.routes.remember(.remote("second-recent"))
+        mainQueueDrained()
+        let order = app.routes.recent.entries.map(\.host)
+        let host = try XCTUnwrap(order.last)
+        let original = owner.connection
+        app.locationAction(.connect(host), in: owner)
+        app.locationAction(.connect(host), in: owner)
+        XCTAssertEqual(app.connections.count, 2)
+        XCTAssertTrue(owner.connection === original)
+        XCTAssertEqual(app.routes.recent.entries.map(\.host), order)
+        XCTAssertEqual(owner.sidebar.list.visualEntries.suffix(2).map(\.id), order.map { .location($0) })
+        wait("explicit recent connection is promoted") { app.connections.last?.model != nil && owner.sidebar.list.visualEntries.contains { if case .location(let header) = $0 { header.host == host } else { false } } }
+        XCTAssertEqual(app.routes.recent.entries.first?.host, host)
+        let remote = try XCTUnwrap(app.connections.first { $0.host == host })
+        let header = LocationHeader(host: host, connection: remote.id, name: host.label, state: .ready)
+        let menu = app.locationContextMenu(.connected(header), in: owner)
+        XCTAssertEqual(menu.items.map(\.title), ["New Session", "", "Disconnect"])
+        menu.performActionForItem(at: 2)
+        mainQueueDrained()
+        XCTAssertTrue(owner.alive)
+        XCTAssertTrue(owner.connection === original)
+        XCTAssertEqual(app.connections.count, 1)
+        menu.performActionForItem(at: 0)
+        XCTAssertTrue(owner.connection === original)
+        XCTAssertTrue(owner.sidebar.list.visualEntries.contains { if case .recent(let recent) = $0 { recent.host == host } else { false } })
+        app.locationAction(.removeRecent(host), in: owner)
+        mainQueueDrained()
+        XCTAssertFalse(app.routes.recent.entries.contains { $0.host == host })
+        app.routes.clearRecent()
+        mainQueueDrained()
+        XCTAssertEqual(owner.sidebar.list.visualEntries.count, 2)
+        app.routes.remember(host)
+        app.locationAction(.connect(host), in: owner)
+        let attempt = try XCTUnwrap(app.connections.first { $0.host == host })
+        XCTAssertTrue(attempt.isHostAttempt)
+        let pendingMenu = app.locationContextMenu(.recent(.init(host: host, name: host.label, state: .connecting)), in: owner)
+        XCTAssertEqual(pendingMenu.items.map(\.title), ["Connect", "", "Remove from Recent Hosts"])
+        XCTAssertFalse(pendingMenu.items[0].isEnabled)
+        app.routes.clearRecent()
+        XCTAssertFalse(app.connections.contains { $0 === attempt })
+        attempt.testDirectoryEvent(.model, generation: attempt.generation)
+        mainQueueDrained()
+        XCTAssertEqual(owner.sidebar.list.visualEntries.count, 2)
+    }
+
+    func testLocationCreateUsesAnEmptyDirectoryAndKeepsLocalFirst() throws {
+        let local = try serverWithWindows([1]), remote = try server()
+        let config = try stateDir() + "/empty-location.yaml"
+        try "app: {sidebar: {sessions: all}}\n".write(toFile: config, atomically: true, encoding: .utf8)
+        let board = NSPasteboard(name: .init("empty-location-" + UUID().uuidString))
+        defer { board.releaseGlobally() }
+        let app = AppDelegate(runtime: try XCTUnwrap(GhosttyRuntime(configFile: config, pasteboard: board)))
+        app.testConfigureConnection = { $0.testEndpoint = .unix(($0.host == .local ? local : remote) + "/socket") }
+        let owner = try XCTUnwrap(app.open(.local))
+        defer { app.owners.forEach { $0.close() } }
+        wait("local owner") { owner.snapshot != nil }
+        let original = owner.connection
+        app.routes.remember(.remote("empty"))
+        app.locationAction(.connect(.remote("empty")), in: owner)
+        wait("empty location") { app.connections.last?.model?.layout.layout.sessions.isEmpty == true && owner.sidebar.list.visualEntries.count == 3 }
+        let connection = try XCTUnwrap(app.connections.first { $0.host != .local })
+        guard case .location(let header) = owner.sidebar.list.visualEntries[2] else { return XCTFail("Expected empty remote location") }
+        app.locationContextMenu(.connected(header), in: owner).performActionForItem(at: 0)
+        wait("first remote session is created") { owner.connection === connection && owner.snapshot != nil && owner.testBanner.isHidden }
+        XCTAssertEqual(connection.model?.layout.layout.sessions.count, 1)
+        XCTAssertEqual(original.model?.layout.layout.sessions.count, 1)
+        wait("local remains first for a remote owner") { if case .session(let header) = owner.sidebar.list.visualEntries.first { header.target.place == original.id } else { false } }
+        let outage = LocationHeader(host: connection.host, connection: connection.id, name: "empty", state: .recovering)
+        XCTAssertEqual(app.locationContextMenu(.connected(outage), in: owner).items.map(\.title), ["Reconnect", "", "Disconnect"])
+        let failed = RecentLocation(host: .remote("failed"), name: "failed", state: .failed("Denied"))
+        XCTAssertEqual(app.locationContextMenu(.recent(failed), in: owner).items.map(\.title), ["Reconnect", "", "Remove from Recent Hosts"])
+    }
+
     func testAllSessionsReadsDirectoriesAndRoutesExactPane() throws {
         let local = try serverWithWindows([2]), remote = try serverWithWindows([2])
         let config = try stateDir() + "/all.yaml"
@@ -256,7 +344,7 @@ import XCTest
         defer { app.closePalette(.moved); app.owners.forEach { $0.close() } }
         wait("local all-session list") { owner.snapshot != nil && owner.sidebar.list.visualEntries.count == 3 }
         app.connectMenuHost(.remote("directory-only"), in: owner)
-        wait("remote directory appears without an owner") { app.connections.count == 2 && owner.sidebar.list.visualEntries.count == 6 }
+        wait("remote directory appears without an owner") { app.connections.count == 2 && owner.sidebar.list.visualEntries.count == 7 }
         XCTAssertEqual(app.owners.count, 1)
         let directory = try XCTUnwrap(app.connections.first { $0.host != .local })
         let model = try XCTUnwrap(directory.model)
@@ -292,7 +380,7 @@ import XCTest
         app.activateSession(.init(target: target, selection: .pane(.init(session: session.id, window: window, pane: pane), record: nil)), in: owner)
         XCTAssertTrue(owner.connection === directory)
         XCTAssertFalse(owner.testBanner.isHidden)
-        app.sessionAction(target, .reconnect, in: owner)
+        app.locationAction(.reconnect(directory.id), in: owner)
         wait("exact remote pane selected") { owner.connection === directory && owner.snapshot?.client.pane == pane && owner.testBanner.isHidden }
         XCTAssertEqual(app.connections.count, 2)
         XCTAssertEqual(app.owners.count, 1)

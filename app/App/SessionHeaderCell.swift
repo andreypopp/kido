@@ -86,7 +86,7 @@ final class SessionHeaderCell: NSTableCellView {
         identity.isHidden = identity.stringValue.isEmpty
         reason.font = metrics.tail
         reason.textColor = Chrome.errorText
-        if case .needsUser(let text) = header.availability { reason.stringValue = text; reason.isHidden = false }
+        if case .local = header.place, case .needsUser(let text) = header.availability { reason.stringValue = text; reason.isHidden = false }
         else { reason.stringValue = ""; reason.isHidden = true }
         toolTip = ([header.name, identity.stringValue, reason.stringValue].filter { !$0.isEmpty }).joined(separator: "\n")
         setAccessibilityLabel(toolTip)
@@ -107,10 +107,13 @@ final class SessionHeaderCell: NSTableCellView {
         reconnect.isHidden = true
         spinner.isHidden = true
         mark.isHidden = !available || hovered || header.presence != .elsewhere
-        switch header.availability {
-        case .ready: spinner.stopAnimation(nil)
-        case .recovering: spinner.isHidden = false; spinner.startAnimation(nil)
-        case .needsUser: spinner.stopAnimation(nil); reconnect.isHidden = false
+        spinner.stopAnimation(nil)
+        if case .local = header.place {
+            switch header.availability {
+            case .ready: break
+            case .recovering: spinner.isHidden = false; spinner.startAnimation(nil)
+            case .needsUser: reconnect.isHidden = false
+            }
         }
     }
 
