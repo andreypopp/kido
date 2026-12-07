@@ -1359,3 +1359,37 @@ one connects, as in the session menu. The rest is the designer's.
   sidebar's recent locations too. A connected location cannot be
   removed; disconnect it first.
 - With no location, the list is the ungrouped one.
+
+### Grouped by location: details for the build (the designer, 2026-12-07)
+
+- Order: a recent row keeps its place while it connects and when
+  it fails. On success it becomes a connected location at the end
+  of the connected ones. A click does not reorder the idle recent
+  rows.
+- Local has no location header, so a Local outage keeps the
+  ungrouped design: the spinner, or the reason and Reconnect, on
+  each Local session header.
+- Metrics (D is the detail size): a location header and a recent
+  row are 2 × D + 4 high (26 pt), in both densities. 16 pt above a
+  location header. 4 pt under a connected location's line. Before
+  the first recent row: 16 pt, the 1 pt line, 4 pt. Session
+  headers under a location keep the 10 pt section gap; the
+  mockup's 6 pt is not the rule.
+- The cloud is D + 2 (13 pt) in both states, at the 20 pt margin;
+  6 pt to the name; the right column ends 20 pt from the right.
+  The reason is one line with an ellipsis, D on a D + 3 line, at
+  the name's x. Reconnect is the icon alone (`arrow.clockwise`,
+  D − 2 semibold); "Connect" is text, D regular, secondary.
+- Colours, both appearances, through `Chrome`: the line is
+  `separatorColor`; a recent row's hover fill is the session
+  menu's (8% light, 10% dark), inset 10 pt from each side with the
+  row selection's radius. A connected header has no hover fill.
+  Its + is hidden during an outage: the spinner or Reconnect is
+  there.
+- A connected location with no model yet: the header with a
+  spinner in the right column, and the line; no rows.
+- A recent row that connects: its menu has Connect, disabled, a
+  separator, Remove from Recent Hosts. Remove, and Clear Recent
+  Hosts, stop the attempt; the row goes and no location appears.
+- The menus are stock AppKit context menus; the mockup fixes
+  their items and their anchor row only.
