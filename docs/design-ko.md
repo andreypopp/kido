@@ -1054,9 +1054,17 @@ key, so `<<` is an unknown field. An error is a `Problem`: the path of
 keys and items to the value with its fault, and the value's line and
 column. The CLI prints it after the file's path: `runtimes: dev: ssh:
 ssh_args: -N is not a connection option; ko owns the rest of the ssh
-command at line 5 column 17`. The file is valid or invalid as a
-whole: a wrong `app:` key also fails the server's runtime requests,
-and a wrong runtime fails the app's load.
+command at line 5 column 17`.
+
+**Each host decodes its own sections.** The server decodes
+`runtimes:` and `server:` (`ServerConfig` in `config.rs`), and
+Kido.app decodes `app:` (`AppConfig`). Each skips the other owner's
+sections unread: an unknown key, a wrong value or any shape there
+fails neither host. Thus a newer app's key does not stop an older
+server, and a wrong runtime does not stop the app. The rest applies
+to the whole file on both hosts: the YAML syntax, the duplicate keys,
+the caps and the unknown top-level key. The schema still describes
+the whole file, so an editor checks every section.
 
 **`server:`.** The server reads the file again at each use of a
 `server:` key, as it does for `runtimes:` (design-runtimes.md, "The
@@ -1117,22 +1125,21 @@ size, and the app clamps it to the title size where it uses it, so a
 later change of the title size does not invalidate the file.
 `sidebar.density` is an enum, and `sidebar.shade` is the sidebar's
 shade. A removed key, such as the old `window.sidebar_shade`, is the
-plain unknown-field error. The server decodes `app:` and does not use
-it.
+plain unknown-field error. The server does not decode `app:`.
 
 **The C ABI.** Kido.app reads the file through `ko_client`, because
 the app must work without a server. `ko_config_defaults` returns the
-default path and the default `Config`, which the app uses at a launch
-with a bad file. `ko_config_load` returns the whole
-decoded `Config` as JSON, with every default filled in, or the
+default path and the default `AppConfig`, which the app uses at a
+launch with a bad file. `ko_config_load` returns the decoded
+`AppConfig` as JSON, with every default filled in, or the
 `Problem` with its line and column. The app decodes the JSON with the
 Swift types that `app/scripts/gen-ko-model.py` generates from the
 schema. `ko_config_set_theme` is the theme picker's writer. It edits
 the lines of `app.theme`: it replaces the block, else adds the block
 at the end of `app:`, else appends an `app:` block. It keeps every
 other byte, and writes each name as a double-quoted scalar. It decodes
-the result before it writes and refuses a result that does not decode
-or whose `app.theme` is not the requested pair. Thus a line-based edit
+the result as `AppConfig` before it writes and refuses a result that
+does not decode or whose `app.theme` is not the requested pair. Thus a line-based edit
 never leaves a broken file: a `theme:` in a flow mapping or a block
 scalar is refused, not corrupted. It writes a temporary file beside
 the target of a symbolic link. Just before it renames that file over

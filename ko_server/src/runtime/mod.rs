@@ -599,8 +599,8 @@ impl Registry {
 
     fn adopt<'a>(
         &mut self,
-        loaded: &'a Result<settings::Config, LoadError>,
-    ) -> Result<&'a settings::Config, Error> {
+        loaded: &'a Result<settings::ServerConfig, LoadError>,
+    ) -> Result<&'a settings::ServerConfig, Error> {
         let result = (|| {
             let config = loaded.as_ref().map_err(|error| match error {
                 LoadError::Invalid(problem) => Error::new(
@@ -650,7 +650,7 @@ impl Registry {
         &mut self,
         name: &RuntimeName,
         session: Option<SessionId>,
-        loaded: &Result<settings::Config, LoadError>,
+        loaded: &Result<settings::ServerConfig, LoadError>,
     ) -> Result<RuntimeKey, Error> {
         self.adopt(loaded)?;
         if let Some(id) = session {
@@ -676,7 +676,7 @@ impl Registry {
         name: RuntimeName,
         id: SessionId,
         runtime: Runtime,
-        loaded: &Result<settings::Config, LoadError>,
+        loaded: &Result<settings::ServerConfig, LoadError>,
     ) -> Result<RuntimeKey, Error> {
         let key = RuntimeKey::session(name, id);
         if self.adopt(loaded)?.runtimes.contains_key(&key.name) {
@@ -746,7 +746,7 @@ impl Registry {
     pub(crate) fn settings_in(
         &mut self,
         key: &RuntimeKey,
-        loaded: &Result<settings::Config, LoadError>,
+        loaded: &Result<settings::ServerConfig, LoadError>,
     ) -> Result<Runtime, Error> {
         if let Some(link) = self.links.get(key)
             && link.live()
@@ -858,7 +858,7 @@ impl Registry {
 
     pub(crate) fn listed(
         &mut self,
-        loaded: &Result<settings::Config, LoadError>,
+        loaded: &Result<settings::ServerConfig, LoadError>,
     ) -> Vec<ClientRuntime> {
         let _ = self.adopt(loaded);
         self.sync();

@@ -101,7 +101,7 @@ pub(crate) fn server_settings(file: &Path) -> Server {
 #[derive(Debug)]
 pub(crate) struct Read {
     file: PathBuf,
-    loaded: OnceCell<Result<ko_config::config::Config, LoadError>>,
+    loaded: OnceCell<Result<ko_config::config::ServerConfig, LoadError>>,
 }
 
 impl Read {
@@ -112,7 +112,7 @@ impl Read {
         }
     }
 
-    pub(crate) fn get(&self) -> &Result<ko_config::config::Config, LoadError> {
+    pub(crate) fn get(&self) -> &Result<ko_config::config::ServerConfig, LoadError> {
         self.loaded
             .get_or_init(|| ko_config::config::load(&self.file))
     }

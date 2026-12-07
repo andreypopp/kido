@@ -424,7 +424,7 @@ mod tests {
         let file =
             std::env::temp_dir().join(format!("ko-run-definition-{}.yaml", std::process::id()));
         std::fs::write(&file, "runtimes:\n  dev:\n    container:\n      from: {image: I}\n      volumes: [{host: /a, runtime: /b, options: ro}]\n").unwrap();
-        let config = ko_config::config::load(&file).unwrap();
+        let config = ko_config::config::load::<ko_config::config::ServerConfig>(&file).unwrap();
         std::fs::remove_file(file).unwrap();
         assert_eq!(
             actual.unwrap(),

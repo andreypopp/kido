@@ -4672,7 +4672,7 @@ mod tests {
         assert!(Path::new(value["path"].as_str().unwrap()).ends_with("ko/config.yaml"));
         assert_eq!(
             value["config"],
-            serde_json::to_value(ko_config::config::Config::default()).unwrap()
+            serde_json::to_value(ko_config::config::AppConfig::default()).unwrap()
         );
         // SAFETY: out owns a core allocation that is not freed yet.
         unsafe { freed_once(&mut out) };
@@ -4690,12 +4690,11 @@ mod tests {
             value["config"]["app"]["theme"],
             json!({"light": "kido-light", "dark": "kido-dark"})
         );
-        assert_eq!(value["config"]["server"]["linger_seconds"], json!(30.0));
-        assert_eq!(value["config"]["runtimes"], json!({}));
+        assert_eq!(value["config"].as_object().unwrap().len(), 1);
 
         std::fs::write(
             &file,
-            "app:\n  font: {size: 16, family: Menlo}\nserver: {runtime_idle_seconds: none}\n",
+            "app:\n  font: {size: 16, family: Menlo}\nserver: [junk]\nruntimes: invalid\n",
         )
         .unwrap();
         let (code, value) = load(&file);
@@ -4704,10 +4703,7 @@ mod tests {
             value["config"]["app"]["font"],
             json!({"family": "Menlo", "size": 16.0, "features": [], "thicken": false, "line_height": 0.0, "style": {}, "blending": "linear"})
         );
-        assert_eq!(
-            value["config"]["server"]["runtime_idle_seconds"],
-            json!("none")
-        );
+        assert_eq!(value["config"].as_object().unwrap().len(), 1);
 
         std::fs::write(&file, "app:\n  font: {size: 3}\n").unwrap();
         let (code, value) = load(&file);

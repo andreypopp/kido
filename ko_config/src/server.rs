@@ -225,10 +225,10 @@ impl Default for Server {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{Config, parse};
+    use crate::config::{ServerConfig, parse};
 
     fn server(text: &str) -> Server {
-        parse(text).unwrap().server
+        parse::<ServerConfig>(text).unwrap().server
     }
 
     #[test]
@@ -302,7 +302,7 @@ server:
 
     #[test]
     fn a_limit_a_count_or_a_duration_outside_its_range_is_refused() {
-        crate::config::refusals(&[
+        crate::config::refusals::<crate::config::ServerConfig>(&[
             (
                 "server:\n  scrollback: off\n",
                 "server: scrollback: invalid value: string \"off\", expected none or a map of bytes and lines at line 2 column 15",
@@ -373,12 +373,9 @@ server:
             server("server:\n  runtime_idle_seconds: none\n").runtime_idle_seconds,
             Idle::Never
         );
-        let never = Config {
-            server: server("server:\n  runtime_idle_seconds: none\n"),
-            ..Config::default()
-        };
+        let never = server("server:\n  runtime_idle_seconds: none\n");
         let json = serde_json::to_string(&never).unwrap();
-        assert_eq!(serde_json::from_str::<Config>(&json).unwrap(), never);
+        assert_eq!(serde_json::from_str::<Server>(&json).unwrap(), never);
     }
 
     #[test]
@@ -394,7 +391,7 @@ server:
             })
         );
         assert_eq!(found.runtime_idle_seconds, Idle::After(Seconds(16.0)));
-        crate::config::refusals(&[
+        crate::config::refusals::<crate::config::ServerConfig>(&[
             (
                 "server:\n  scrollback: {bytes: '600'}\n",
                 "server: scrollback: bytes: invalid value: string \"600\", expected a positive integer or unlimited at line 2 column 23",

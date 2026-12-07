@@ -518,7 +518,10 @@ impl<'de> de::Deserializer<'de> for &Node {
         deserialize_tuple_struct(_name: &'static str, _len: usize) => Want::Seq;
         deserialize_map() => Want::Map;
         deserialize_identifier() => Want::Str;
-        deserialize_ignored_any() => Want::Any;
+    }
+
+    fn deserialize_ignored_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+        visitor.visit_unit()
     }
 
     fn deserialize_struct<V: Visitor<'de>>(

@@ -196,12 +196,12 @@ pub fn set_theme(path: &Path, light: &str, dark: &str) -> Result<bool, SetError>
             .map_err(io_error)?;
     }
     let (text, existing) = read_existing(&target).map_err(io_error)?;
-    let current = config::parse(&text).map_err(SetError::Invalid)?;
+    let current = config::parse::<config::AppConfig>(&text).map_err(SetError::Invalid)?;
     if current.app.theme.pair() == pair {
         return Ok(false);
     }
     let edited = replace_theme(&text, &pair);
-    let decoded = config::parse(&edited).map_err(SetError::Invalid)?;
+    let decoded = config::parse::<config::AppConfig>(&edited).map_err(SetError::Invalid)?;
     if decoded.app.theme.pair() != pair {
         return Err(SetError::Invalid(Problem {
             line: 1,
@@ -463,7 +463,7 @@ mod tests {
             assert!(problem.message.starts_with(message), "{text}: {problem}");
             assert_eq!(fs::read_to_string(&file).unwrap(), text);
         }
-        fs::write(&file, "runtimes: [a]\n").unwrap();
+        fs::write(&file, "app: {font: {size: 3}}\n").unwrap();
         assert!(matches!(
             set_theme(&file, "A", "B"),
             Err(SetError::Invalid(_))
@@ -488,7 +488,11 @@ mod tests {
             ("true", "123"),
         ] {
             assert_eq!(set_theme(&file, light, dark), Ok(true), "{light} {dark}");
-            let found = config::load(&file).unwrap().app.theme.pair();
+            let found = config::load::<config::AppConfig>(&file)
+                .unwrap()
+                .app
+                .theme
+                .pair();
             assert_eq!((found.light.as_str(), found.dark.as_str()), (light, dark));
         }
         fs::remove_dir_all(dir).unwrap();

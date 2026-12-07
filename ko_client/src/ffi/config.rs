@@ -43,7 +43,7 @@ pub unsafe extern "C" fn ko_config_defaults(out: *mut Buffer) -> Code {
     let (code, bytes) = match path.to_str() {
         Some(path) => (
             Code::Ok,
-            json!({ "path": path, "config": config::Config::default() })
+            json!({ "path": path, "config": config::AppConfig::default() })
                 .to_string()
                 .into_bytes(),
         ),
@@ -67,7 +67,7 @@ pub unsafe extern "C" fn ko_config_load(path: *const c_char, out: *mut Buffer) -
         return Code::Argument;
     }
     let (code, bytes) = match path_text {
-        Some(path) => match config::load(Path::new(path)) {
+        Some(path) => match config::load::<config::AppConfig>(Path::new(path)) {
             Ok(config) => (
                 Code::Ok,
                 json!({ "config": config }).to_string().into_bytes(),

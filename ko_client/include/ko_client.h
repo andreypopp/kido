@@ -575,8 +575,8 @@ ko_code ko_config_defaults(ko_buffer *out);
  * Reads and decodes the configuration file `path` (config.yaml, docs/design-ko.md "The
  * configuration file"). A file that does not exist is the default configuration. It reads one
  * file and blocks briefly; it starts nothing. `out` is filled in every case and the caller frees it:
- *   KO_OK: {"config": Config}, the whole decoded configuration with every default filled in, as
- *     share/ko/config-schema.json describes it.
+ *   KO_OK: {"config": {"app": App}}, the app settings with every default filled in, as
+ *     share/ko/config-schema.json describes them. The server and runtimes sections are ignored.
  *   KO_ERR_INVALID: {"error": {"line": N, "column": N, "message": "..."}}: the file does not decode.
  *     `line` and `column` count from 1. `message` names the key path and the fault, without the file
  *     and without the position.
@@ -589,7 +589,7 @@ ko_code ko_config_load(const char *path, ko_buffer *out);
  * Sets app.theme of the configuration file `path` to the pair `light` and `dark`, by editing the
  * file's lines: every other byte stays, comments and line endings included. A symbolic link is
  * followed, a missing file or directory is created (0600, 0700), and the target keeps its mode. The
- * result is decoded before it is written; a file that would not decode stays unchanged. `out` is
+ * app section is decoded before it is written; a file with an invalid app section stays unchanged. `out` is
  * filled in every case and the caller frees it:
  *   KO_OK: {"written": true} or {"written": false} when the file already has this pair.
  *   KO_ERR_INVALID: {"error": {"line": N, "column": N, "message": "..."}} as for ko_config_load;

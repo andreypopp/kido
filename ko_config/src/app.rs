@@ -275,7 +275,11 @@ pub enum SidebarDensity {
 
 #[cfg(test)]
 mod tests {
-    use crate::config::parse;
+    use crate::config::AppConfig;
+
+    fn parse(text: &str) -> Result<AppConfig, crate::yaml::Problem> {
+        crate::config::parse(text)
+    }
 
     fn app(text: &str) -> super::App {
         parse(text).unwrap().app
@@ -385,7 +389,7 @@ app:
             serde_json::from_str::<super::Theme>("\"x\"").unwrap(),
             app("app:\n  theme: x\n").theme
         );
-        crate::config::refusals(&[
+        crate::config::refusals::<AppConfig>(&[
             (
                 "app:\n  theme: {light: a}\n",
                 "app: theme: missing field `dark` at line 2 column 10",
@@ -442,7 +446,7 @@ app:
                 "{key}"
             );
         }
-        crate::config::refusals(&[
+        crate::config::refusals::<AppConfig>(&[
             (
                 "app:\n  font: {size: 3}\n",
                 "app: font: size: 3 is not at least 4 and at most 72 at line 2 column 16",
@@ -501,7 +505,7 @@ app:
                 "{bad:?}"
             );
         }
-        crate::config::refusals(&[
+        crate::config::refusals::<AppConfig>(&[
             (
                 "app:\n  font: {features: [ss01, x]}\n",
                 "app: font: features: [1]: \"x\" is not an OpenType feature tag with an optional + or - at line 2 column 27",
@@ -549,7 +553,7 @@ app:
             assert!(parse(&format!("app: {{sidebar: {{density: {value}}}}}\n")).is_err());
         }
         assert!(parse("app: {sidebar: {unknown: 1}}\n").is_err());
-        crate::config::refusals(&[(
+        crate::config::refusals::<AppConfig>(&[(
             "app:\n  window: {sidebar_shade: 5}\n",
             "app: window: unknown field `sidebar_shade`, expected `unfocused_shift` at line 2 column 12",
         )]);
@@ -589,7 +593,7 @@ app:
         ] {
             assert!(parse(&format!("app: {{{text}}}\n")).is_err(), "{text}");
         }
-        crate::config::refusals(&[
+        crate::config::refusals::<AppConfig>(&[
             (
                 "app:\n  cursor: {style: beam}\n",
                 "app: unknown field `cursor`, expected one of `theme`, `font`, `keyboard`, `mouse`, `clipboard`, `window`, `sidebar`, `webview`, `keys` at line 2 column 3",
@@ -603,7 +607,7 @@ app:
 
     #[test]
     fn a_value_of_the_wrong_type_or_an_unknown_key_names_the_key_and_the_place() {
-        crate::config::refusals(&[
+        crate::config::refusals::<AppConfig>(&[
             (
                 "app:\n  font: {thicken: 1}\n",
                 "app: font: thicken: invalid type: string \"1\", expected a boolean at line 2 column 19",
@@ -647,7 +651,7 @@ app:
                 ("super+alt+e".to_owned(), "esc:b".to_owned()),
             ]
         );
-        crate::config::refusals(&[
+        crate::config::refusals::<AppConfig>(&[
             (
                 "app:\n  keys:\n    super+d: unbind\n",
                 "app: keys: \"super+d\" belongs to a menu of the app at line 3 column 5",

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use schemars::JsonSchema;
 use schemars::generate::SchemaSettings;
+use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
 
 use crate::app::App;
@@ -14,18 +15,40 @@ use crate::values::RuntimeName;
 use crate::yaml::{self, Problem};
 
 /// The ko configuration file, `config.yaml`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct Config {
+struct Config {
     /// The runtimes that panes can run in, by name.
     #[serde(default)]
-    pub runtimes: BTreeMap<RuntimeName, Runtime>,
+    runtimes: BTreeMap<RuntimeName, Runtime>,
     /// The settings of Kido.app.
     #[serde(default)]
-    pub app: App,
+    app: App,
     /// The settings of ko server.
     #[serde(default)]
+    server: Server,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServerConfig {
+    #[serde(default)]
+    pub runtimes: BTreeMap<RuntimeName, Runtime>,
+    #[serde(default, rename = "app")]
+    _app: IgnoredAny,
+    #[serde(default)]
     pub server: Server,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppConfig {
+    #[serde(default, skip_serializing, rename = "runtimes")]
+    _runtimes: IgnoredAny,
+    #[serde(default)]
+    pub app: App,
+    #[serde(default, skip_serializing, rename = "server")]
+    _server: IgnoredAny,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,7 +64,7 @@ pub fn default_path(xdg_config_home: Option<&Path>, home: &Path) -> PathBuf {
     }
 }
 
-pub(crate) fn parse(text: &str) -> Result<Config, Problem> {
+pub(crate) fn parse<T: DeserializeOwned>(text: &str) -> Result<T, Problem> {
     yaml::from_str(text)
 }
 
@@ -59,21 +82,21 @@ pub(crate) fn read_text(source: impl Read) -> io::Result<String> {
     Ok(text)
 }
 
-pub fn load(file: &Path) -> Result<Config, LoadError> {
+pub fn load<T: DeserializeOwned + Default>(file: &Path) -> Result<T, LoadError> {
     let text = match fs::File::open(file).and_then(read_text) {
         Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Config::default()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(T::default()),
         Err(error) => return Err(LoadError::Io(format!("{}: {error}", file.display()))),
     };
     parse(&text).map_err(LoadError::Invalid)
 }
 
 #[cfg(test)]
-pub(crate) fn refusals(cases: &[(&str, &str)]) {
+pub(crate) fn refusals<T: DeserializeOwned>(cases: &[(&str, &str)]) {
     let failures: Vec<String> = cases
         .iter()
         .filter_map(|(text, message)| {
-            let error = parse(text)
+            let error = parse::<T>(text)
                 .map(|_| "no error".to_owned())
                 .unwrap_or_else(|p| p.to_string());
             (!error.starts_with(message))
@@ -96,8 +119,53 @@ mod tests {
     use crate::runtime::{Kind, Ko, SshAgent};
     use crate::values::AbsPath;
 
-    fn runtime(config: &Config, name: &str) -> Runtime {
+    fn parse(text: &str) -> Result<ServerConfig, Problem> {
+        super::parse(text)
+    }
+
+    fn runtime(config: &ServerConfig, name: &str) -> Runtime {
         config.runtimes[&name.parse().unwrap()].clone()
+    }
+
+    #[test]
+    fn hosts_ignore_the_other_hosts_sections() {
+        let server = "runtimes: {dev: {ssh: {destination: host}}}\nserver: {shell: /bin/sh}\n";
+        let expected = parse(server).unwrap();
+        for app in [
+            "{unknown: yes, sidebar: {sessions: broken}}",
+            "{unused: 18446744073709551616}",
+            "[one, {two: three}]",
+            "wrong",
+            "null",
+        ] {
+            let found = parse(&format!("{server}app: {app}\n")).unwrap();
+            assert_eq!(found.runtimes, expected.runtimes);
+            assert_eq!(found.server, expected.server);
+        }
+        assert!(parse("server: {unknown: true}").is_err());
+        assert!(parse("unknown: true").is_err());
+    }
+
+    #[test]
+    fn app_ignores_server_sections() {
+        let expected = super::parse::<AppConfig>("app: {font: {size: 17}}")
+            .unwrap()
+            .app;
+        for junk in [
+            "{unknown: yes}",
+            "{unused: 18446744073709551616}",
+            "[one, {two: three}]",
+            "wrong",
+            "null",
+        ] {
+            let found = super::parse::<AppConfig>(&format!(
+                "app: {{font: {{size: 17}}}}\nserver: {junk}\nruntimes: {junk}\n"
+            ))
+            .unwrap();
+            assert_eq!(found.app, expected);
+        }
+        assert!(super::parse::<AppConfig>("app: {unknown: true}").is_err());
+        assert!(super::parse::<AppConfig>("unknown: true").is_err());
     }
 
     #[test]
@@ -245,7 +313,7 @@ runtimes:
                 "duplicate key \"dev\" at line 4 column 3",
             ),
         ];
-        refusals(&cases);
+        refusals::<ServerConfig>(&cases);
     }
 
     #[test]
@@ -391,12 +459,13 @@ runtimes:
     #[test]
     fn an_empty_file_comments_and_a_file_without_runtimes_are_an_empty_config() {
         for text in ["", "# one\n# two\n", "runtimes:\n", "runtimes: {}\n"] {
-            assert_eq!(parse(text), Ok(Config::default()), "{text:?}");
+            let found = parse(text).unwrap();
+            assert_eq!(found.runtimes, BTreeMap::new(), "{text:?}");
+            assert_eq!(found.server, Server::default(), "{text:?}");
         }
-        assert_eq!(
-            load(Path::new("/nonexistent/config.yaml")),
-            Ok(Config::default())
-        );
+        let found = load::<ServerConfig>(Path::new("/nonexistent/config.yaml")).unwrap();
+        assert_eq!(found.runtimes, BTreeMap::new());
+        assert_eq!(found.server, Server::default());
     }
 
     #[test]
