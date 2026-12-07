@@ -1,0 +1,41 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Page panes: placeholders and Force Close Pane </title>
+<style>
+body{margin:0;background:#8a8a8a;font:13px system-ui,system-ui,sans-serif}
+.controls{padding:10px 16px;background:#eee;display:flex;gap:14px;align-items:center;position:sticky;top:0}
+.stage{padding:18px;display:grid;grid-template-columns:repeat(auto-fill,460px);gap:18px}
+.cap{color:#fff;font-size:12px;margin:0 0 6px;line-height:1.4;min-height:34px}.cap b{font-size:13px}
+.p{--bg:#FFF9EC;--fg:#424242;--red:#a4002e;--acc:#014ca6;width:460px;height:300px;border-radius:10px;background:var(--bg);color:var(--fg);box-shadow:0 2px 14px rgba(0,0,0,.35);display:flex;align-items:center;justify-content:center;position:relative;overflow:hidden}
+.dark .p{--bg:#171717;--fg:#C9C9C9;--red:#e0355f;--acc:#4f8fe0}
+.c{width:340px;text-align:center}
+.t{font:600 13px/18px system-ui}.l{font:12px/17px system-ui;color:color-mix(in srgb,var(--fg) 55%,var(--bg));margin-top:3px}
+.l.r{color:var(--red)}
+.tail{margin-top:12px;text-align:left;font:11px/15px "SF Mono",Menlo,monospace;color:color-mix(in srgb,var(--fg) 55%,var(--bg));background:color-mix(in srgb,var(--fg) 4%,var(--bg));border:.5px solid color-mix(in srgb,var(--fg) 14%,var(--bg));border-radius:8px;padding:7px 9px;white-space:pre;overflow:hidden}
+.b{display:inline-block;margin-top:12px;font:12px/22px system-ui;padding:0 12px;border-radius:6px;border:.5px solid color-mix(in srgb,var(--fg) 22%,var(--bg));background:color-mix(in srgb,var(--fg) 5%,var(--bg))}
+.sp{width:16px;height:16px;border-radius:50%;border:2px solid color-mix(in srgb,var(--fg) 18%,var(--bg));border-top-color:color-mix(in srgb,var(--fg) 55%,var(--bg));margin:0 auto}
+.tui{display:block;font:12px/17px "SF Mono",Menlo,monospace;padding:6px 8px;white-space:pre}
+.tui b{font-weight:700}.tui i{font-style:normal;color:color-mix(in srgb,var(--fg) 55%,var(--bg))}
+.nt{position:absolute;bottom:14px;left:50%;transform:translateX(-50%);display:flex;gap:14px;align-items:center;text-align:left;padding:9px 12px 10px 14px;border-radius:12px;white-space:nowrap;background:color-mix(in srgb,var(--fg) 8%,var(--bg));border:.5px solid color-mix(in srgb,var(--fg) 16%,var(--bg));box-shadow:0 1px 2px rgba(0,0,0,.08)}
+.out{margin-top:10px;font:11px/15px "SF Mono",Menlo,monospace;white-space:pre;overflow:hidden;background:var(--bg);border:.5px solid color-mix(in srgb,var(--fg) 16%,var(--bg));border-radius:8px;padding:7px 9px;height:150px}
+.ios{width:300px;height:420px;border-radius:28px}.ios .c{width:250px}.ios .t{font-size:17px;line-height:22px}.ios .l{font-size:15px;line-height:20px}
+.al{width:260px;border-radius:14px;background:color-mix(in srgb,var(--bg) 92%,var(--fg));box-shadow:0 10px 40px rgba(0,0,0,.35);padding:18px 16px 14px;text-align:center}
+.al .t{font-size:13px}.al .l{font-size:11px;line-height:14px;margin-top:6px}
+.al .k{margin-top:12px;display:flex;flex-direction:column;gap:6px}.al .k span{font:13px/26px system-ui;border-radius:6px;background:color-mix(in srgb,var(--fg) 10%,var(--bg))}.al .k .d{background:var(--acc);color:#fff}
+</style>
+<div class="controls"><b>Page panes: placeholders and Force Close Pane (the user's decisions, 2026-12-07)</b><label><input type="checkbox" id="dk"> Dark</label><span>Rules: NOTES.md beside this file.</span></div>
+<div class="stage" id="st"></div>
+<script>
+const T=[
+['1. Kido.app: the page is not ready, after 400 ms','Before 400 ms the pane is its plain background. Then a 16 pt spinner, alone, with no text, for as long as it takes.','<div class="c"><div class="sp"></div></div>'],
+['3. Kido.app: the page did not load','The reason from the web view, and Reload.','<div class="c"><div class="t">konfigure</div><div class="l r">The page did not load.</div><div class="l">The server closed the connection.</div><span class="b">Reload</span></div>'],
+['4. Kido.app: pages are off','app.webview.enabled is false.','<div class="c"><div class="t">konfigure</div><div class="l">This pane shows a page, and pages are off in Kido\'s configuration.</div><span class="b">Open Configuration</span></div>'],
+['5. A program that failed: the notice','The pane is gone. The card stays until it is closed; its line is the output\'s last line.','<div class="nt"><div><div class="t">koa exited with status 127</div><div class="l">sh: koa: command not found</div></div><span class="b" style="margin:0">Show Output</span><span class="l" style="margin:0">✕</span></div>'],
+['5b. The output sheet','Show Output. The output is selectable and at its end; Copy takes all of it.','<div class="al" style="width:400px;text-align:left"><div class="t">koa exited with status 1</div><div class="l" style="margin-top:2px">koa --resume · 14:02</div><div class="out">koa 0.9.2\nError: Cannot find module \'@earendil-works/pi-coding-agent\'\nRequire stack:\n- /opt/homebrew/lib/koa/koa.js\n    at Module._resolveFilename (node:internal/modules/cjs/loader:1401:15)\n    at node:internal/main/run_main_module:36:49 {\n  code: \'MODULE_NOT_FOUND\'\n}\nNode.js v24.3.0</div><div class="k" style="flex-direction:row-reverse"><span class="d" style="padding:0 14px">Close</span><span style="padding:0 14px">Copy</span><span style="padding:0 14px;margin-right:auto">Show ko\'s Log</span></div></div>'],
+['6. ko_tui','Text only, from the pane\'s first cell: the title bold, the line dim.','<b>konfigure</b>\n<i>This pane shows a page. Open it in Kido.app.</i>','tui'],
+['7. Force Close Pane: the question','Always asked, also for a quiet program.','<div class="al"><div class="t">Force close “konfigure”?</div><div class="l">The program gets no chance to save or to ask. Changes that it has not saved are lost.</div><div class="k"><span class="d">Force Close</span><span>Cancel</span></div></div>'],
+['8. Close Pane while a close has no answer','The program got the close and did not answer.','<div class="al"><div class="t">“konfigure” has not answered</div><div class="l">Kido asked the program to close. It can be busy, or it can be stuck. A forced close loses changes that it has not saved.</div><div class="k"><span class="d">Force Close</span><span>Wait</span></div></div>'],
+['9. iOS','The same text, at the system\'s sizes.','<div class="c"><div class="t">konfigure</div><div class="l">This pane shows a page. Open it in Kido on a Mac.</div></div>','ios']];
+st.innerHTML=T.map(t=>`<div><p class="cap"><b>${t[0]}.</b> ${t[1]}</p><div class="p ${t[3]||''}">${t[2]}</div></div>`).join('');
+dk.onchange=()=>document.body.classList.toggle('dark',dk.checked);
+</script>
