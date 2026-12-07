@@ -193,6 +193,7 @@ extension NSColor {
                 GhosttyRuntime.action(app, target, action)
             },
             read_clipboard_cb: { @Sendable userdata, location, state, mimes, count, list in
+                guard userdata != nil else { return GHOSTTY_CLIPBOARD_READ_UNAVAILABLE }
                 nonisolated(unsafe) let (userdata, state) = (userdata, state)
                 return MainActor.assumeIsolated {
                     let view = Unmanaged<PaneView>.fromOpaque(userdata!).takeUnretainedValue()
@@ -212,6 +213,7 @@ extension NSColor {
             // Ghostty asks from the main thread: from a paste binding, or from
             // a deferred paste.
             confirm_read_clipboard_cb: { @Sendable userdata, payload, state, request in
+                guard userdata != nil else { return }
                 nonisolated(unsafe) let (userdata, state) = (userdata, state)
                 var text: String?
                 if request == GHOSTTY_CLIPBOARD_REQUEST_PASTE, let contents = payload.pointee.contents,
@@ -472,6 +474,9 @@ extension NSColor {
     }
 
     nonisolated static func action(_ app: ghostty_app_t, _ target: ghostty_target_s, _ action: ghostty_action_s) -> Bool {
+        if target.tag == GHOSTTY_TARGET_SURFACE {
+            guard let surface = target.target.surface, ghostty_surface_userdata(surface) != nil else { return false }
+        }
         let runtime = Unmanaged<GhosttyRuntime>.fromOpaque(ghostty_app_userdata(app)!).takeUnretainedValue()
         if action.tag == GHOSTTY_ACTION_CONFIG_CHANGE {
             guard target.tag == GHOSTTY_TARGET_APP,
@@ -657,6 +662,7 @@ extension NSColor {
         _ count: Int,
         _ confirm: Bool
     ) -> ghostty_clipboard_write_result_e {
+        guard userdata != nil else { return GHOSTTY_CLIPBOARD_WRITE_EIO }
         guard !confirm, let content else { return GHOSTTY_CLIPBOARD_WRITE_EINVAL }
         let contents = (0..<count).map { i in
             KoClipboardContent(mime: String(cString: content[i].mime), data: content[i].len == 0 ? Data() : Data(bytes: content[i].data, count: content[i].len))

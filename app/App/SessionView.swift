@@ -84,6 +84,7 @@ final class SessionView: NSView {
     var sidebarFocused: () -> Bool = { false }
     private(set) var updating = false
     let runtime: GhosttyRuntime
+    private let metric: SessionMetric?
     var canPrompt: () -> Bool = { false }
     var onURL: (String) -> Void = { _ in }
     var onPrompt: (PaneView, String?, KoSchema.PromptTarget?) -> Void = { _, _, _ in }
@@ -95,6 +96,7 @@ final class SessionView: NSView {
 
     init(runtime: GhosttyRuntime) {
         self.runtime = runtime
+        metric = SessionMetric(runtime: runtime, scale: NSScreen.main?.backingScaleFactor ?? 2)
         super.init(frame: .zero)
         wantsLayer = true
         clipsToBounds = true
@@ -116,7 +118,10 @@ final class SessionView: NSView {
     }
 
     func reloadConfig(font: Float?) {
+        syncMetricScale()
+        metric?.reloadConfig(runtime.config, font: font)
         forEachPane { $0.reloadConfig(font: font) }
+        cellChanged()
         updateWebview()
     }
 
@@ -253,21 +258,45 @@ final class SessionView: NSView {
 
     private func forEachPane(_ body: (PaneView) -> Void) { retainedPanes.forEach(body) }
 
+    private func syncMetricScale() {
+        let pane = windows.values.lazy.flatMap(\.retainedPanes).min { $0.pane.number < $1.pane.number }
+        metric?.setScale(pane?.contentScale ?? window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2)
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        cellChanged()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        cellChanged()
+    }
+
     var cell: CGSize? {
-        guard let cell = retainedPanes.first?.cell, cell.width > 0, cell.height > 0 else { return nil }
-        return cell
+        syncMetricScale()
+        return metric?.cell
     }
 
     var cellPixels: KoSchema.CellPixels? {
-        guard let pane = retainedPanes.first else { return nil }
-        let size = ghostty_surface_size(pane.surface)
-        guard size.cell_width_px > 0, size.cell_height_px > 0 else { return nil }
-        return KoSchema.CellPixels(height: Int(size.cell_height_px), width: Int(size.cell_width_px))
+        syncMetricScale()
+        return metric?.cellPixels
     }
 
-    var font: Float { retainedPanes.first?.font ?? 0 }
+    var font: Float {
+        syncMetricScale()
+        return metric?.font ?? 0
+    }
+
+    func changeFont(_ action: SessionMetric.FontAction) -> Bool {
+        syncMetricScale()
+        guard let metric, metric.changeFont(action) else { return false }
+        fontChanged(metric.font)
+        return true
+    }
 
     func fontChanged(_ points: Float) {
+        if metric?.font != points { metric?.setFontSize(points) }
         forEachPane { pane in
             guard pane.font != points else { return }
             pane.reflow { pane.setFontSize(points) }

@@ -326,8 +326,8 @@ shows leaves the report, and the server stops sizing it for this
 client (docs/protocol.md, section 3). After every
 `Welcome` the owner forgets the last report and sends it again once
 the new model is applied, never earlier, because window ids belong to
-one server instance. A size carries the cell size in pixels from a shown pane, so
-the server answers `CSI 14t`/`16t` and `TIOCGWINSZ` with real values; 0 and 0 mean unknown.
+one server instance. A size carries the cell size in pixels from the
+session's metric (below), so the server answers `CSI 14t`/`16t` and `TIOCGWINSZ` with real values; 0 and 0 mean unknown.
 The cell's pixels are part of the size that is compared: a font or
 backing-scale change (a display move) that keeps the grid still sends a size.
 A floating sidebar changes no size.
@@ -1002,6 +1002,24 @@ included, after the pane gets the new config. The runtime compares the new
 current size with the same action, so Ghostty also keeps its size. Thus a
 reload that does not change `font.size` keeps one adjusted size in all
 panes.
+
+**The session's metric.** The cell and the font of a session do not come
+from a pane: a session can show windows with no pane surface, and the
+first attach, a cold window and a page need a cell to lay out and to
+report a size. Each `SessionView` owns a `SessionMetric`
+(`app/App/SessionMetric.swift`): one Ghostty surface in manual mirror
+mode on an unattached view, which gets no bytes, no input, no pane
+callbacks and no userdata, and whose renderer is not realized. Ghostty
+gives its cell from the font and the scale alone, so the metric equals
+the cell of a pane surface at the same font and scale. A font step,
+`fontChanged` and a config reload act on the metric before the panes.
+Its scale is the scale of the lowest-numbered retained pane (a detached
+float included), else the session window's backing scale, else the
+main screen's; the session reads it again before each read of the
+metric and on a backing or window change. Ghostty calls back with nil
+userdata for this surface, so the runtime's callbacks refuse a surface
+action or a clipboard request with no pane. If the surface cannot be
+made, the session has no cell and lays out nothing, as before.
 
 ### Content
 
@@ -2220,8 +2238,8 @@ passes the focus to it, so the hidden terminal never takes the keys of
 a page. While the page has focus,
 `OwnerWindow.performKeyEquivalent` first offers the key to the pane,
 which runs a chord of the Ghostty triggers of `increase_font_size:1`,
-`decrease_font_size:1` and `reset_font_size` on its own surface (only
-when the chord is a Ghostty binding), so the font keys change the
+`decrease_font_size:1` and `reset_font_size` on the session's metric
+(only when the chord is a Ghostty binding), so the font keys change the
 session's font and the page's `--ko-font-size` as in a terminal pane
 (`--ko-font-size`, `--ko-cell-width`, `--ko-cell-height` and
 `window.ko.cell` are the pane's font and cell size times

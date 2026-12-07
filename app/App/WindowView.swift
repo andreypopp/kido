@@ -326,7 +326,7 @@ final class WindowView: NSView {
             retainedPaneViews[gone.pane]?.host.window?.detach()
             if !shown.layout.root.panes.contains(where: { $0.id == gone.pane }) { retainedPaneViews[gone.pane]?.host = .tiled }
         }
-        let cell = session?.cell ?? views.values.lazy.map(\.cell).first { $0.width > 0 && $0.height > 0 } ?? .zero
+        let cell = session?.cell ?? .zero
         guard cell.width > 0, cell.height > 0 else { return }
         let placement = PaneLayout(root: shown.visible.root, bounds: bounds, cell: cell, pixel: pixel)
         let seen = Dictionary(uniqueKeysWithValues: shown.visible.root.panes.map { ($0.id, $0) })
@@ -608,8 +608,8 @@ final class WindowView: NSView {
     }
 
     func cellChanged() {
-        guard hot, !isHidden else { return }
-        place()
+        guard !isHidden else { return }
+        if hot { place() }
         sizeClient()
     }
 
@@ -630,6 +630,7 @@ final class WindowView: NSView {
         view.onFindChange = { [weak self] in self?.place(); self?.invalidateCursorRects() }
         view.onCellChange = { [weak self] in self?.session?.cellChanged() }
         view.onFontChange = { [weak self] in self?.session?.fontChanged($0) }
+        view.onFontAction = { [weak self] in self?.session?.changeFont($0) ?? false }
         return view
     }
 

@@ -90,6 +90,7 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
     var onSelect: () -> Void = {}
     var onCellChange: () -> Void = {}
     var onFontChange: (Float) -> Void = { _ in }
+    var onFontAction: (SessionMetric.FontAction) -> Bool = { _ in false }
     var onCommand: (PaneCommand) -> Void = { _ in }
     var floatState: () -> PaneFloatState? = { nil }
     var onFindChange: () -> Void = {}
@@ -707,7 +708,8 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
     // Ghostty calls back on its renderer and IO threads too, where a strong
     // reference to the view could be its last.
     nonisolated static func onMain(_ userdata: UnsafeMutableRawPointer?, _ body: @escaping @MainActor (PaneView) -> Void) {
-        Unmanaged<PaneView>.fromOpaque(userdata!)._withUnsafeGuaranteedRef { view in
+        guard let userdata else { return }
+        Unmanaged<PaneView>.fromOpaque(userdata)._withUnsafeGuaranteedRef { view in
             DispatchQueue.main.async { [weak view] in guard let view, !view.disposed else { return }; body(view) }
         }
     }
@@ -1022,7 +1024,7 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
 
     var font: Float { ghostty_surface_font_size(surface) }
 
-    private var contentScale: CGFloat {
+    var contentScale: CGFloat {
         #if KIDO_VISUAL
         if let visualScale { return visualScale }
         #endif
@@ -2360,11 +2362,12 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
                 guard event.modifierFlags.contains(.shift), bindingFlags(event, mods: event.modifierFlags.subtracting(.shift)) != nil else { return false }
                 shiftFree = true
             }
-            for action in ["increase_font_size:1", "decrease_font_size:1", "reset_font_size"] {
-                let trigger = ghostty_config_trigger(runtime.config, action, UInt(action.utf8.count))
+            for action in SessionMetric.FontAction.allCases {
+                let binding = action.binding
+                let trigger = ghostty_config_trigger(runtime.config, binding, UInt(binding.utf8.count))
                 if trigger.matches(keyCode: event.keyCode, mods: event.modifierFlags, text: event.characters,
                                    unshifted: Self.characters(event, modifiers: []), shifted: Self.characters(event, modifiers: [.shift]), shiftFree: shiftFree) {
-                    return ghostty_surface_binding_action(surface, action, UInt(action.utf8.count))
+                    return onFontAction(action)
                 }
             }
             return false
