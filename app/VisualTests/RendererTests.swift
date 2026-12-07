@@ -116,9 +116,10 @@ private nonisolated func rendererTestWriteClipboard(_: UnsafeMutableRawPointer?,
         ghostty_config_free(changed)
     }
 
-    private func flow(_ panes: [PaneView]) async throws {
-        for step in 0..<12 {
-            for pane in panes { XCTAssertTrue(pane.feed(Data("\u{1b}[?25lordinary output \(step)\r\n".utf8))) }
+    private func flow(_ panes: [PaneView], steps: Int = 12) async throws {
+        for step in 0..<steps {
+            let screen = String(repeating: String(repeating: "ordinary output \(step) ", count: 4) + "\r\n", count: 24)
+            for pane in panes { XCTAssertTrue(pane.feed(Data("\u{1b}[?25l\(screen)".utf8))) }
             try await Task.sleep(for: .milliseconds(20))
         }
     }
@@ -448,7 +449,7 @@ private nonisolated func rendererTestWriteClipboard(_: UnsafeMutableRawPointer?,
         XCTAssertNotEqual(renderer, 0)
         let activeCPU = try rendererCPU(only: [renderer])
         XCTAssertEqual(activeCPU.count, 1, "sampling this pane's renderer thread")
-        try await flow([pane])
+        try await flow([pane], steps: 36)
         try await drainAnimation(runtime)
         XCTAssertGreaterThan(frames, 0, "ordinary output installs IOSurfaces without token requests")
         XCTAssertGreaterThan(try rendererCPU(only: [renderer]).cpu - activeCPU.cpu, 0.003, "active renderer CPU exceeds idle tolerance")
@@ -676,7 +677,7 @@ private nonisolated func rendererTestWriteClipboard(_: UnsafeMutableRawPointer?,
         let activeCPU = try rendererCPU(only: ids)
         XCTAssertEqual(activeCPU.count, panes.count)
         let activeFrames = frames
-        try await flow(panes)
+        try await flow(panes, steps: 36)
         try await drainAnimation(runtime)
         XCTAssertGreaterThan(frames, activeFrames)
         XCTAssertGreaterThan(try rendererCPU(only: ids).cpu - activeCPU.cpu, 0.003, "active renderer CPU exceeds idle tolerance")

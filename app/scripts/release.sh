@@ -11,7 +11,7 @@ action() {
   printf '+'; printf ' %q' "$@"; printf '\n'
   if ! $dry; then "$@"; fi
 }
-[[ $(git branch --show-current) == main && -z $(git status --porcelain) ]] || { echo 'Repository must be clean and on main' >&2; exit 1; }
+[[ -z $(git status --porcelain) ]] || { echo 'Repository must be clean' >&2; exit 1; }
 echo '+ git fetch origin main'
 git fetch origin main
 [[ $(git rev-parse HEAD) == $(git rev-parse origin/main) ]] || { echo 'HEAD must equal origin/main' >&2; exit 1; }
