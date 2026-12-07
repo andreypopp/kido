@@ -47,7 +47,6 @@ import SidebarFeed
     private(set) var sessionMenuPanel: SessionMenuPanel?
     private var sessionMenuFocus: (owner: WindowOwner, responder: NSResponder?)?
     private var sessionMenuAnchor: SessionMenuPanel.Anchor?
-    private var recentMenuNames: (hosts: [Host], names: [Host: String])?
     private let sessionMenuLifecycle = PanelLifecycle()
     private(set) var palettePanel: PalettePanel?
     private var pendingPrompt: PalettePrompt?
@@ -397,7 +396,7 @@ import SidebarFeed
             let projection: PaneProjection
             let place: SessionMenuRow.Place
             var group: SessionMenuRow.Group {
-                .init(id: connection.id, place: place, directory: snapshot.map { .init(instance: $0.serverInstance, sessions: $0.sessions) }, state: connection.sessionPresentation)
+                .init(id: connection.id, place: place, directory: connection.model.map { .init(instance: ServerInstance($0.instance), sessions: snapshot?.sessions ?? []) }, state: connection.sessionPresentation)
             }
         }
         let places: [Place]
@@ -409,16 +408,13 @@ import SidebarFeed
         let places = (connections.filter { $0.host == .local } + connections.filter { $0.host != .local && !$0.isHostAttempt }).map { connection -> SessionPresentation.Place in
             let snapshot = connection.model.flatMap { Snapshot(model: $0) }
             return .init(connection: connection, snapshot: snapshot, projection: PaneProjection(snapshot),
-                         place: connection.host == .local ? .local : .remote(connection.identity ?? connection.host.label))
+                         place: connection.host == .local ? .local : .remote(connection.host.label))
         }
         let targets = Dictionary(uniqueKeysWithValues: owners.filter(\.alive).compactMap { owner -> (String, SessionMenuRow.Target)? in
             guard let snapshot = owner.snapshot, let session = owner.navigation.session else { return nil }
             return (owner.ownerID, .init(place: owner.connection.id, instance: snapshot.serverInstance, session: session))
         })
         let recentHosts = routes.recent.entries.map(\.host)
-        if recentMenuNames?.hosts != recentHosts {
-            recentMenuNames = (recentHosts, Dictionary(uniqueKeysWithValues: recentHosts.map { ($0, $0.title(in: identities)) }))
-        }
         let recent = recentHosts.compactMap { host -> RecentLocation? in
             let connection = connections.first { $0.host == host }
             guard connection == nil || connection?.isHostAttempt == true else { return nil }
@@ -429,7 +425,7 @@ import SidebarFeed
                 default: state = .failed(connection.menuFailureReason ?? "Could not connect.")
                 }
             } else { state = .idle }
-            return .init(host: host, name: recentMenuNames?.names[host] ?? host.label, state: state)
+            return .init(host: host, name: host.label, state: state)
         }
         return .init(places: places, recent: recent, targets: targets)
     }
@@ -454,7 +450,7 @@ import SidebarFeed
         let elsewhere = presentation.elsewhere(owner)
         let sections = presentation.places.map { place -> SidebarSection in
             let connection = place.connection
-            let header = LocationHeader(host: connection.host, connection: connection.id, name: connection.identity ?? connection.host.label, state: connection.model == nil && connection.sessionPresentation == .ready ? .recovering : connection.sessionPresentation)
+            let header = LocationHeader(host: connection.host, connection: connection.id, name: connection.host.label, state: connection.model == nil && connection.sessionPresentation == .ready ? .recovering : connection.sessionPresentation)
             guard let directory = place.snapshot else { return connection.host == .local ? .local(header.state, []) : .location(header, []) }
             let instance = directory.serverInstance
             let projection = place.projection
@@ -607,7 +603,6 @@ import SidebarFeed
         closePalette()
         closeSessionMenu(.moved)
         sessionMenuFocus = (owner, owner.inputResponder)
-        recentMenuNames = nil
         let panel = SessionMenuPanel()
         sessionMenuPanel = panel
         panel.dismiss = { [weak self] in self?.closeSessionMenu() }
@@ -928,12 +923,11 @@ import SidebarFeed
         palettePanel?.palette.enter(.connect)
     }
 
-    static func forgetAlert(_ host: ServerName, identities: IdentityStore?) -> NSAlert {
+    static func forgetAlert(_ host: ServerName) -> NSAlert {
         let alert = NSAlert()
-        let name = Host.tls(host).title(in: identities)
-        let server = name == host.value ? name : "\(name) (\(host.value))"
+        let name = Host.tls(host).label
         alert.messageText = "Forget \(name)?"
-        alert.informativeText = "This Mac's key and certificate for \(server) are deleted. Pair again to connect."
+        alert.informativeText = "This Mac's key and certificate for \(name) are deleted. Pair again to connect."
         alert.addButton(withTitle: "Forget")
         alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
         return alert
@@ -947,7 +941,7 @@ import SidebarFeed
         }
         let owner = paletteFocus?.owner ?? current
         closePalette()
-        let alert = Self.forgetAlert(name, identities: identities)
+        let alert = Self.forgetAlert(name)
         let complete: (NSApplication.ModalResponse) -> Void = { [weak self] response in
             guard let self, response == .alertFirstButtonReturn else { return }
             Task {
@@ -957,7 +951,7 @@ import SidebarFeed
                     routes.removeRecent(host)
                 } catch {
                     let failure = NSAlert()
-                    failure.messageText = "Kido could not forget \(host.title(in: identities))"
+                    failure.messageText = "Kido could not forget \(host.label)"
                     failure.informativeText = error.localizedDescription
                     if let owner, owner.alive { owner.prepareAlert(failure) { _ in } }
                     else { failure.runModal() }
@@ -1109,7 +1103,6 @@ import SidebarFeed
                 pane.openPrompt()
             }
         }
-        panel.palette.identities = identities
         panel.palette.removeHost = { [weak self] host in self?.removeRecent(host) }
         panel.palette.makePair = { [weak self] host in
             guard let self else { return nil }
@@ -1119,7 +1112,6 @@ import SidebarFeed
             session.committed = { [weak self] name in
                 guard let self else { return }
                 routes.remember(.tls(name))
-                recentMenuNames = nil
                 refreshSessionMenu()
             }
             let identities = identities

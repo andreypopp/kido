@@ -158,7 +158,7 @@ import UserNotifications
             poster.withdraw(state.acknowledge(connection: connection.id.uuidString, shown: shown).withdraw)
             guard let model = connection.model,
                   !model.panes.contains(where: { $0.dead == nil && $0.status == nil }) else { continue }
-            let effects = state.step(connection: connection.id.uuidString, host: host.clipboardKey, identity: connection.identity,
+            let effects = state.step(connection: connection.id.uuidString, host: host.clipboardKey,
                 input: Snapshot(model: model).map { .snapshot($0) } ?? .empty(ServerInstance(model.instance)), shown: shown, appActive: NSApp.isActive)
             poster.withdraw(effects.withdraw)
             effects.post.forEach { poster.post($0) }

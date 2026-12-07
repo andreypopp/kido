@@ -84,18 +84,14 @@ import PaneGeometry
         return Launch("/usr/bin/ssh", options + ["-o", "ClearAllForwardings=yes"] + agent + ["-S", directory + "/c", "-o", "ControlMaster=no", "-T", "--", destination, "exec " + command], environment: environment)
     }
 
-    @discardableResult func start(drain: Drain? = nil, onLoss: @escaping (Failure) -> Void) async throws(Failure) -> String {
-        var identity = destination
+    func start(drain: Drain? = nil, onLoss: @escaping (Failure) -> Void) async throws(Failure) {
         let config = try await Child.run("/usr/bin/ssh", probeArguments, env: environment, drain: drain)
         guard config.status == 0 else { throw Failure.ssh(destination + ": " + config.err) }
         let fields = config.out.split(separator: "\n").map { $0.split(separator: " ", maxSplits: 1).map(String.init) }
-        if let user = fields.first(where: { $0.first == "user" })?.last,
-           let host = fields.first(where: { $0.first == "hostname" })?.last { identity = user + "@" + host }
         forwardsAgent = fields.first { $0.first == "forwardagent" }?.last != "no"
         mark("identity")
         lost = onLoss
         try await launchMaster(within: 10, drain: drain)
-        return identity
     }
 
     // A killed master leaves its control socket behind, and ssh then starts a master without one. A master of an

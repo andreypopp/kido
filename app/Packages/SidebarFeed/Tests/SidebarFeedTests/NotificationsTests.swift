@@ -10,9 +10,9 @@ private func notifier() throws -> NotifierState {
 }
 
 private func step(_ state: inout NotifierState, _ nodes: [Node], connection: String = "a", host: String = "local",
-                  identity: String? = nil, seen: Bool = false, shown: Set<PaneID> = [], appActive: Bool = false) throws -> NotifierEffects {
+                  seen: Bool = false, shown: Set<PaneID> = [], appActive: Bool = false) throws -> NotifierEffects {
     let snapshot: Snapshot = makeSnapshot(nodes)
-    return state.step(connection: connection, host: host, identity: identity, input: .snapshot(seen ? markedSeen(snapshot) : snapshot), shown: shown, appActive: appActive)
+    return state.step(connection: connection, host: host, input: .snapshot(seen ? markedSeen(snapshot) : snapshot), shown: shown, appActive: appActive)
 }
 
 @Test func notificationEmptyDirectoryRetainsBaseline() throws {
@@ -213,8 +213,8 @@ func notificationReportsFollowIndicator(phaseName: String) throws {
     #expect(posts[5].subtitle == "session-0 · @host")
     #expect(try JSONDecoder().decode(NoticeTarget.self, from: JSONEncoder().encode(posts[0].target)) == posts[0].target)
     _ = try step(&state, [], connection: "remote", host: "ssh:dev")
-    let remotePosts = try step(&state, nodes, connection: "remote", host: "ssh:dev", identity: "bob@machine").post
-    #expect(remotePosts[0].subtitle == "bob@machine · session-0")
+    let remotePosts = try step(&state, nodes, connection: "remote", host: "ssh:dev").post
+    #expect(remotePosts[0].subtitle == "dev · session-0")
     #expect(remotePosts[0].target.host == "ssh:dev")
 }
 

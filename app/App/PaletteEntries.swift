@@ -237,7 +237,7 @@ extension AppDelegate {
             + (NSApp.mainMenu.map { PaletteEntry.commands($0, owner: owner, responder: responder) } ?? [])
     }
     private func hostEntry(_ host: Host, detail: String = "", shortcut: String = "") -> PaletteEntry {
-        PaletteEntry(id: .host(host), title: host.title(in: identities), detail: detail, shortcut: shortcut, symbol: "globe",
+        PaletteEntry(id: .host(host), title: host.label, detail: detail, shortcut: shortcut, symbol: "globe",
                      operation: .run { [routes] in routes.connect(host) })
     }
 

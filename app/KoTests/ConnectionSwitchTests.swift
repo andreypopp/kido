@@ -348,7 +348,12 @@ import XCTest
         let original = owner.connection
         app.routes.remember(.remote("empty"))
         app.locationAction(.connect(.remote("empty")), in: owner)
-        wait("empty location") { app.connections.last?.model?.layout.layout.sessions.isEmpty == true && owner.sidebar.list.visualEntries.count == 3 }
+        wait("empty location") {
+            guard app.connections.last?.model?.layout.layout.sessions.isEmpty == true,
+                  owner.sidebar.list.visualEntries.count == 3,
+                  case .location(let header) = owner.sidebar.list.visualEntries[2] else { return false }
+            return header.host == .remote("empty") && header.state == .ready
+        }
         let connection = try XCTUnwrap(app.connections.first { $0.host != .local })
         guard case .location(let header) = owner.sidebar.list.visualEntries[2] else { return XCTFail("Expected empty remote location") }
         app.locationContextMenu(.connected(header), in: owner).performActionForItem(at: 0)
@@ -609,7 +614,7 @@ import XCTest
         connection.testPromptDrafts[remoteDraft] = PromptDraft(text: "remote draft")
         owner.switchConnection(connection, intent: .session(target))
         XCTAssertEqual(owner.sidebar.sessionTitle.title, "remote")
-        XCTAssertEqual(owner.sidebar.sessionTitle.identity, "logical-remote")
+        XCTAssertEqual(owner.sidebar.sessionTitle.hostLabel, "logical-remote")
         XCTAssertTrue(owner.sidebar.tabs.entries.isEmpty)
         XCTAssertFalse(owner.testBanner.isHidden)
         wait("named remote session") { owner.testBanner.isHidden && owner.host == connection.host && owner.navigation.session == target.session }

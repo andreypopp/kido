@@ -37,10 +37,8 @@ extension SSH {
         return try await sshFailing { () async throws(Failure) -> Child.Finished in try await Child.run(launch, deadline: 20, drain: drain) }
     }
 
-    // The connect sequence of a remote host: the master, the remote socket, the forward, the agent link and the
-    // version probe. Returns the resolved user@host and the local socket of the forward.
-    func open(drain: Drain, onLoss: @escaping (Failure) -> Void) async throws(RemoteFailure) -> (identity: String, socket: String) {
-        let identity = try await sshFailing { () async throws(Failure) -> String in try await start(drain: drain, onLoss: onLoss) }
+    func open(drain: Drain, onLoss: @escaping (Failure) -> Void) async throws(RemoteFailure) -> String {
+        try await sshFailing { () async throws(Failure) -> Void in try await start(drain: drain, onLoss: onLoss) }
         try await ensure(drain: drain)
         mark("query")
         publishAgent(drain: drain)
@@ -48,7 +46,7 @@ extension SSH {
         let probe = await Task.detached { KoClient.probe(endpoint: .unix(socket), within: 20) }.value
         mark("probe")
         switch probe {
-        case .compatible: return (identity, socket)
+        case .compatible: return socket
         case .mismatch(let code, let server): throw .mismatch(code: code, server: server)
         case .unreachable:
             let api = try await passed(["ko", "api", "--server", remoteDir ?? "", "/version"], drain: drain)

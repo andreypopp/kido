@@ -164,9 +164,9 @@ import KoModel
             await owner.connection.testTask?.value
             if code == KO_ERR_NO_SERVER {
                 XCTAssertNil(owner.preparedAlert)
-                XCTAssertEqual(owner.testBanner.testText.title, "Kido could not reach Test Server")
+                XCTAssertEqual(owner.testBanner.testText.title, "Kido could not reach ko.example.com")
                 owner.testReceive(.failed(code: KO_ERR_NO_SERVER, message: "down"), client: try KoClient(endpoint: .unix(local + "/socket")) { _ in })
-                XCTAssertEqual(owner.testBanner.testText.title, "Disconnected from Test Server")
+                XCTAssertEqual(owner.testBanner.testText.title, "Disconnected from ko.example.com")
                 XCTAssertNotNil(owner.testClient)
             } else {
                 let alert = try XCTUnwrap(owner.preparedAlert?.alert)
@@ -175,7 +175,7 @@ import KoModel
                 XCTAssertNil(owner.testClient)
                 if code == KO_ERR_IDENTITY {
                     owner.respondToAlert(.alertFirstButtonReturn)
-                    XCTAssertEqual(owner.testBanner.testText.title, "Test Server does not accept this Mac's certificate")
+                    XCTAssertEqual(owner.testBanner.testText.title, "ko.example.com does not accept this Mac's certificate")
                     XCTAssertEqual(owner.testBanner.testText.button, "Reconnect")
                 }
             }
@@ -189,7 +189,7 @@ import KoModel
         XCTAssertNil(owner.testClient)
     }
 
-    func testTLSNameLoadsWithIdentity() async throws {
+    func testTLSNameDoesNotChangeWithIdentity() async throws {
         let root = URL(fileURLWithPath: try stateDir()).appendingPathComponent("identities")
         let store = IdentityStore(root: root)
         let host = try ServerName("ko.example.com")
@@ -202,13 +202,13 @@ import KoModel
         defer { owner.close() }
         owner.start()
         await owner.connection.testTask?.value
-        XCTAssertEqual(owner.window.title, "First VM")
+        XCTAssertEqual(owner.window.title, host.value)
         try store.commit(identity, for: host, name: PairingName("Second VM"))
-        XCTAssertNil(owner.sidebar.sessionTitle.identity)
+        XCTAssertNil(owner.sidebar.sessionTitle.hostLabel)
         owner.start()
         await owner.connection.testTask?.value
-        XCTAssertEqual(owner.window.title, "Second VM")
-        XCTAssertNil(owner.sidebar.sessionTitle.identity)
+        XCTAssertEqual(owner.window.title, host.value)
+        XCTAssertNil(owner.sidebar.sessionTitle.hostLabel)
     }
 
     func testTLSProbeResultAfterCloseIsIgnored() async throws {

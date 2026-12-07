@@ -7,7 +7,6 @@ import KidoPairing
     private let status = NSTextField(wrappingLabelWithString: "")
     private let retryButton = NSButton(title: "Retry", target: nil, action: nil)
     private let spinner = NSProgressIndicator()
-    var identities: IdentityStore?
     var session: PairingSession?
     weak var codeField: NSTextField?
     var cancel: () -> Void = {}
@@ -55,7 +54,7 @@ import KidoPairing
         case .editing:
             if let parsed { line = .hint(hint(name: parsed.name.value, host: parsed.host, again: false)) }
             else if let expectedHost {
-                let name = Host.tls(expectedHost).title(in: identities)
+                let name = Host.tls(expectedHost).label
                 line = .hint(hint(name: name, host: expectedHost, again: true))
             }
         case .submitting(let code): line = .progress("Pairing with \(code.name.value)…")

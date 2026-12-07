@@ -163,7 +163,6 @@ private class AlertEscape: NSView {
     private var dialCause: DialCause
     private var attachStart: ContinuousClock.Instant?
     private var initial: DispatchWorkItem?
-    var identity: String? { connection.identity }
     var menuChanged: () -> Void = {}
     var becameKey: () -> Void = {}
     var paletteDestination: (Snapshot.Position) -> WindowOwner? = { _ in nil }
@@ -497,8 +496,7 @@ private class AlertEscape: NSView {
     }
 
     private let openBrowser: (URL) -> Void
-    private var identities: IdentityStore? { connection.identities }
-    private var hostTitle: String { identity ?? host.label }
+    private var hostTitle: String { host.label }
 
     func openLink(_ text: String) {
         let url = URL(string: text)
@@ -725,8 +723,8 @@ private class AlertEscape: NSView {
 
     func connectionChanged() {
         guard alive else { return }
-        if let attachingTitle { sidebar.updateSessionTitle(attachingTitle, identity: host == .local ? nil : identity ?? host.label) }
-        else { sidebar.updateSession(navigationModel, identity: host == .local || navigationModel.session == nil ? nil : identity ?? host.label) }
+        if let attachingTitle { sidebar.updateSessionTitle(attachingTitle, hostLabel: host == .local ? nil : host.label) }
+        else { sidebar.updateSession(navigationModel, hostLabel: host == .local || navigationModel.session == nil ? nil : host.label) }
         if case .inactive = attachment { return }
         if connectionGeneration != connection.generation {
             invalidate(keepingSnapshot: snapshot != nil || needsRestart)
@@ -769,7 +767,7 @@ private class AlertEscape: NSView {
         case .security(let failure, _):
             guard case .tls(let host) = host else { return }
             invalidate(keepingSnapshot: true)
-            let alert = Self.securityAlert(host: host, failure: failure, identities: identities)
+            let alert = Self.securityAlert(host: host, failure: failure)
             down(alert.messageText, alert.informativeText, button: "Reconnect")
 
         case .refused(let message):
@@ -796,10 +794,10 @@ private class AlertEscape: NSView {
         let alert: NSAlert
         switch connection.state {
         case .mismatch(let code, let server, let own, _):
-            alert = Self.mismatchAlert(host: connection.host, code: code, server: server, own: own, serverDir: connection.serverDir, identities: connection.identities)
+            alert = Self.mismatchAlert(host: connection.host, code: code, server: server, own: own, serverDir: connection.serverDir)
         case .security(let failure, _):
             guard case .tls(let host) = connection.host else { connection.finishSheet(claim, dismissed: false); return }
-            alert = Self.securityAlert(host: host, failure: failure, identities: connection.identities)
+            alert = Self.securityAlert(host: host, failure: failure)
         default: connection.finishSheet(claim, dismissed: false); return
         }
         connectionSheet = (connection, claim)
@@ -825,11 +823,11 @@ private class AlertEscape: NSView {
         }
     }
 
-    static func securityAlert(host: ServerName, failure: Connection.TLSFailure, identities: IdentityStore?) -> NSAlert {
+    static func securityAlert(host: ServerName, failure: Connection.TLSFailure) -> NSAlert {
         let alert = NSAlert()
         switch failure {
         case .identity:
-            alert.messageText = "\(Host.tls(host).title(in: identities)) does not accept this Mac's certificate"
+            alert.messageText = "\(Host.tls(host).label) does not accept this Mac's certificate"
             alert.informativeText = "The server has revoked this Mac, or has not activated it yet. Pair again with a new code from the server, or close this window."
             alert.addButton(withTitle: "Pair Again")
             alert.addButton(withTitle: "Close").keyEquivalent = "\u{1b}"
@@ -844,16 +842,16 @@ private class AlertEscape: NSView {
     static let restartTitle = "Restart Server"
     static let restartWarning = "Restarting ends all sessions and panes on this local ko server. Running commands and agents will stop. Other clients attached to this server will disconnect."
 
-    static func mismatchAlert(host: Host, code: ko_code, server: KoSchema.Version, own: KoSchema.Version, serverDir: String, identities: IdentityStore? = nil) -> NSAlert {
+    static func mismatchAlert(host: Host, code: ko_code, server: KoSchema.Version, own: KoSchema.Version, serverDir: String) -> NSAlert {
         let alert = NSAlert()
         let local = host == .local
         let builds = "The server is build \(server.build); this app is build \(own.build)."
         let newer = code == KO_ERR_PROTOCOL_MISMATCH && server.major.map { major in own.major.map { major > $0 } ?? false } == true
         let (instructions, command): (String, String?) = switch host {
         case .local: ("", "ko kill-server --server '\(serverDir.replacingOccurrences(of: "'", with: "'\"'\"'"))'")
-        case .remote: ("\n\nOn \(host.title(in: identities)), stop the server with the command below, then run ko server. All sessions and panes on that server will end.", "ko kill-server")
+        case .remote: ("\n\nOn \(host.label), stop the server with the command below, then run ko server. All sessions and panes on that server will end.", "ko kill-server")
         case .tls:
-            newer ? ("", nil) : ("\n\nUpdate kow to the release of this Kido.app, then run the command below in the folder that holds the workspace of \(host.title(in: identities)). It installs ko on \(host.title(in: identities)) and restarts its service. All sessions and panes on that server will end.", "kow NAME install")
+            newer ? ("", nil) : ("\n\nUpdate kow to the release of this Kido.app, then run the command below in the folder that holds the workspace of \(host.label). It installs ko on \(host.label) and restarts its service. All sessions and panes on that server will end.", "kow NAME install")
         }
         let protocols = "This app speaks ko protocol \(own.`protocol`). The server speaks \(server.`protocol`)."
         let revisions = "This app runs terminal revision \(own.vt.prefix(9)); the server runs \(server.vt.prefix(9))."
@@ -863,13 +861,13 @@ private class AlertEscape: NSView {
             alert.informativeText = "The running server is a different version and must be restarted to upgrade. \(detail) \(builds)"
                 + "\n\n" + restartWarning
         } else if newer {
-            alert.messageText = "Update Kido.app to connect to \(host.title(in: identities))"
+            alert.messageText = "Update Kido.app to connect to \(host.label)"
             alert.informativeText = "The server speaks ko protocol \(server.`protocol`); this app speaks \(own.`protocol`). Update Kido.app on this Mac. \(builds)"
         } else if code == KO_ERR_PROTOCOL_MISMATCH {
-            alert.messageText = "Update ko on \(host.title(in: identities))"
+            alert.messageText = "Update ko on \(host.label)"
             alert.informativeText = "\(protocols) Update ko on the host, then reconnect. \(builds)"
         } else {
-            alert.messageText = "Kido.app and ko on \(host.title(in: identities)) are from different releases"
+            alert.messageText = "Kido.app and ko on \(host.label) are from different releases"
             alert.informativeText = "\(revisions) Install the ko release of this Kido.app on the host, or update Kido.app. \(builds)"
         }
         alert.informativeText += instructions
@@ -982,7 +980,7 @@ private class AlertEscape: NSView {
         guard admitsUpload() else { return }
         if host == .local || connection.uploadPermission == .allow || Self.clipboardConsent.allows(host, .upload) { return transfer(plan, to: pane) }
         if connection.uploadPermission == .deny { return notice("Kido did not upload", "Uploads to “\(host.label)” are denied for this connection.") }
-        let destination = identity ?? host.label
+        let destination = host.label
         let detail = if let runtime = pane.runtimeMark?.name {
             "Kido copies them into the runtime \(runtime) on \(destination) and pastes their paths. The runtime keeps them for about 7 days."
         } else {
@@ -1640,8 +1638,8 @@ private class AlertEscape: NSView {
         sidebar.tabs.scope = next.model.session.map { .init(session: $0, generation: generation, instance: snapshot?.serverInstance) }
         let changed = navigationModel != next.model
         navigationModel = next.model
-        if let attachingTitle { sidebar.updateSessionTitle(attachingTitle, identity: host == .local ? nil : identity ?? host.label) }
-        else { sidebar.updateSession(next.model, identity: host == .local || next.model.session == nil ? nil : identity ?? host.label) }
+        if let attachingTitle { sidebar.updateSessionTitle(attachingTitle, hostLabel: host == .local ? nil : host.label) }
+        else { sidebar.updateSession(next.model, hostLabel: host == .local || next.model.session == nil ? nil : host.label) }
         refreshSidebar()
         if changed { menuChanged() }
     }

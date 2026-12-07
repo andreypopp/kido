@@ -73,7 +73,7 @@ public struct NotifierState: Equatable, Sendable {
         return effects
     }
 
-    public mutating func step(connection: String, host: String, identity: String? = nil, input: Input, shown: Set<PaneID>, appActive: Bool) -> NotifierEffects {
+    public mutating func step(connection: String, host: String, input: Input, shown: Set<PaneID>, appActive: Bool) -> NotifierEffects {
         let instance: ServerInstance
         let snapshot: Snapshot?
         switch input {
@@ -117,7 +117,7 @@ public struct NotifierState: Equatable, Sendable {
             case (.failed, nil): body = caption.isEmpty ? "Failed" : "Failed: " + caption
             }
             var subtitle = session.name
-            if host != "local" { subtitle = "\(identity ?? String(host.dropFirst(4))) · \(subtitle)" }
+            if host != "local" { subtitle = "\(String(host.dropFirst(4))) · \(subtitle)" }
             else if case .live(.ssh(let ssh)) = item.lifecycle, case .agent = ssh.pane { subtitle += " · \(ssh.destination)" }
             effects.post.append(Notice(kind: status == .waiting ? .waiting : .failed, key: key, target: NoticeTarget(host: host, instance: instance,
                 position: Snapshot.Position(session: session.id, window: item.window, pane: item.id)),

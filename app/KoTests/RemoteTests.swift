@@ -284,13 +284,13 @@ import XCTest
         let newer = WindowOwner.mismatchAlert(host: .tls(host), code: KO_ERR_PROTOCOL_MISMATCH, server: .init(build: "theirs", protocol: "2.0", vt: own.vt), own: own, serverDir: "unused")
         XCTAssertNil(newer.accessoryView)
         XCTAssertFalse(newer.informativeText.contains("checkout"))
-        let refused = WindowOwner.securityAlert(host: host, failure: .identity, identities: nil)
+        let refused = WindowOwner.securityAlert(host: host, failure: .identity)
         XCTAssertEqual(refused.messageText, "ko.example.com does not accept this Mac's certificate")
         XCTAssertEqual(refused.buttons.map(\.title), ["Pair Again", "Close"])
-        let tls = WindowOwner.securityAlert(host: host, failure: .serverCertificate("expired"), identities: nil)
+        let tls = WindowOwner.securityAlert(host: host, failure: .serverCertificate("expired"))
         XCTAssertEqual(tls.messageText, "ko.example.com's certificate is not valid: expired")
         XCTAssertEqual(tls.buttons.map(\.title), ["Close"])
-        let forget = AppDelegate.forgetAlert(host, identities: nil)
+        let forget = AppDelegate.forgetAlert(host)
         XCTAssertEqual(forget.messageText, "Forget ko.example.com?")
         XCTAssertEqual(forget.buttons.map(\.title), ["Forget", "Cancel"])
     }
@@ -335,7 +335,7 @@ import XCTest
         try send(query)
         wait("the remote clipboard sheet") { owner.preparedAlert != nil }
         let alert = try XCTUnwrap(owner.preparedAlert)
-        XCTAssertEqual(alert.alert.messageText, "Allow applications on “\(try XCTUnwrap(owner.connection.identity))” to read your Mac clipboard?")
+        XCTAssertEqual(alert.alert.messageText, "Allow applications on “\(owner.host.label)” to read your Mac clipboard?")
         owner.respondToAlert(.alertFirstButtonReturn)
         wait("Allow for this connection answers the far host") { received() == answer }
         try send(query)
@@ -361,7 +361,7 @@ import XCTest
         _ = try serverWithPane("echo remote-ok; exec sleep 60", at: scope.dir)
         let owner = try owner(host, scope)
         connected(owner)
-        XCTAssertEqual(owner.window.title, "\(NSUserName())@127.0.0.1 / s — w")
+        XCTAssertEqual(owner.window.title, "\(owner.host.label) / s — w")
         let ssh = try XCTUnwrap(owner.connection.ssh)
         XCTAssertEqual(ssh.remoteSocket, scope.dir + "/socket")
         XCTAssertTrue(FileManager.default.fileExists(atPath: ssh.directory + "/socket"))
@@ -439,8 +439,7 @@ import XCTest
         let directory = try XCTUnwrap(owner.connection.ssh?.directory)
 
         XCTAssertEqual(kill(before, SIGKILL), 0)
-        let identity = try XCTUnwrap(owner.connection.identity)
-        wait("the outage banner", within: 20) { owner.testBanner.testText.title == "Disconnected from \(identity)" }
+        wait("the outage banner", within: 20) { owner.testBanner.testText.title == "Disconnected from \(owner.host.label)" }
         XCTAssertEqual(owner.testBanner.testText.button, "Reconnect")
         wait("a new master and a hidden banner", within: 30) {
             owner.testBanner.isHidden && owner.connection.ssh?.master?.process.processIdentifier != before && owner.connection.ssh?.master?.process.isRunning == true

@@ -348,10 +348,10 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
                 button.drawRemoteIdentity()
             }
         }
-        var identity: String? { didSet {
-            guard identity != oldValue else { return }
-            if (identity == nil) != (oldValue == nil), let oldCell = cell as? NSButtonCell {
-                let next: NSButtonCell = identity == nil ? NSButtonCell(textCell: title) : RemoteCell(textCell: title)
+        var hostLabel: String? { didSet {
+            guard hostLabel != oldValue else { return }
+            if (hostLabel == nil) != (oldValue == nil), let oldCell = cell as? NSButtonCell {
+                let next: NSButtonCell = hostLabel == nil ? NSButtonCell(textCell: title) : RemoteCell(textCell: title)
                 next.attributedTitle = oldCell.attributedTitle
                 next.image = oldCell.image
                 next.imagePosition = oldCell.imagePosition
@@ -366,7 +366,7 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
         } }
         var textOrigin: NSPoint {
             let origin = cell?.titleRect(forBounds: bounds).origin ?? bounds.origin
-            return NSPoint(x: origin.x + (identity == nil ? Self.localTitleDrawingInset : 0), y: origin.y)
+            return NSPoint(x: origin.x + (hostLabel == nil ? Self.localTitleDrawingInset : 0), y: origin.y)
         }
         override var intrinsicContentSize: NSSize { NSSize(width: ceil(naturalContentSize.width), height: 28) }
         fileprivate func width(limitedTo maximum: CGFloat) -> CGFloat {
@@ -374,17 +374,17 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
             return min(max(0, maximum - insets.left - insets.right), ceil(naturalContentSize.width))
         }
         private var naturalContentSize: NSSize {
-            guard let identity else { return super.intrinsicContentSize }
+            guard let hostLabel else { return super.intrinsicContentSize }
             let nameWidth = attributedTitle.size().width + 14
-            let hostWidth = (identity as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 10)]).width
+            let hostWidth = (hostLabel as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 10)]).width
             return NSSize(width: ceil(max(nameWidth, hostWidth) + Self.localTitleDrawingInset), height: 28)
         }
         private func drawRemoteIdentity() {
-            guard let identity else { return }
+            guard let hostLabel else { return }
             let style = NSMutableParagraphStyle()
             style.lineBreakMode = .byTruncatingTail
             let x = textOrigin.x
-            (identity as NSString).draw(in: NSRect(x: x, y: bounds.maxY - 12, width: bounds.width - x, height: 12), withAttributes: [
+            (hostLabel as NSString).draw(in: NSRect(x: x, y: bounds.maxY - 12, width: bounds.width - x, height: 12), withAttributes: [
                 .font: NSFont.systemFont(ofSize: 10), .foregroundColor: Chrome.inkSecondary, .paragraphStyle: style
             ])
         }
@@ -392,14 +392,14 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
     private lazy var toolbarSection = ToolbarSectionHost(sidebar: self)
     private var toolbarControls: ToolbarControlsHost { toolbarSection.controls }
     var sessionTitle: SessionTitleButton { toolbarSection.button }
-    func updateSession(_ model: SessionModel, identity: String? = nil) {
-        updateSessionTitle(model.sessions.first { $0.id == model.session }?.name ?? "", identity: identity)
+    func updateSession(_ model: SessionModel, hostLabel: String? = nil) {
+        updateSessionTitle(model.sessions.first { $0.id == model.session }?.name ?? "", hostLabel: hostLabel)
     }
-    func updateSessionTitle(_ name: String, identity: String?) {
-        guard sessionTitle.title != name || sessionTitle.identity != identity else { return }
-        sessionTitle.identity = identity
-        sessionTitle.attributedTitle = NSAttributedString(string: name, attributes: [.font: NSFont.boldSystemFont(ofSize: identity == nil ? 15 : 13), .foregroundColor: Chrome.ink])
-        sessionTitle.toolTip = identity.map { "\(name) — \($0)" } ?? name
+    func updateSessionTitle(_ name: String, hostLabel: String?) {
+        guard sessionTitle.title != name || sessionTitle.hostLabel != hostLabel else { return }
+        sessionTitle.hostLabel = hostLabel
+        sessionTitle.attributedTitle = NSAttributedString(string: name, attributes: [.font: NSFont.boldSystemFont(ofSize: hostLabel == nil ? 15 : 13), .foregroundColor: Chrome.ink])
+        sessionTitle.toolTip = hostLabel.map { "\(name) — \($0)" } ?? name
         sessionTitle.setAccessibilityLabel(name)
         sessionTitle.invalidateIntrinsicContentSize()
         toolbarSection.refreshSize()
@@ -634,7 +634,7 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
             item.visibilityPriority = .user
             let host = ToolbarSectionHost(sidebar: self)
             let button = host.button
-            button.identity = sessionTitle.identity
+            button.hostLabel = sessionTitle.hostLabel
             button.attributedTitle = sessionTitle.attributedTitle
             button.toolTip = sessionTitle.toolTip
             button.setAccessibilityLabel(sessionTitle.accessibilityLabel())

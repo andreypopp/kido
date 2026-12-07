@@ -25,9 +25,9 @@ import SnapshotTesting
         try store.commit(store.create(), for: host, name: PairingName("Home VM"))
         for (theme, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
             owner.window.appearance = NSAppearance(named: appearance)
-            for (name, alert) in [("refused", WindowOwner.securityAlert(host: host, failure: .identity, identities: store)),
-                                  ("tls", WindowOwner.securityAlert(host: host, failure: .serverCertificate("the certificate expired on 10 November 2026"), identities: store)),
-                                  ("forget", AppDelegate.forgetAlert(host, identities: store))] {
+            for (name, alert) in [("refused", WindowOwner.securityAlert(host: host, failure: .identity)),
+                                  ("tls", WindowOwner.securityAlert(host: host, failure: .serverCertificate("the certificate expired on 10 November 2026"))),
+                                  ("forget", AppDelegate.forgetAlert(host))] {
                 owner.prepareAlert(alert) { _ in }
                 alert.window.appearance = NSAppearance(named: appearance)
                 let image = try await sheetImage(alert, attachedTo: owner.window)
@@ -141,7 +141,7 @@ import SnapshotTesting
             remote.start()
             await remote.connection.testTask?.value
             remote.testReceive(sidebarFixture())
-            XCTAssertEqual(remote.window.title, "Home VM")
+            XCTAssertEqual(remote.window.title, host.value)
             remote.close()
         }
     }

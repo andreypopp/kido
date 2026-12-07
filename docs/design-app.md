@@ -60,7 +60,7 @@ The app has one `Connection` (`app/App/Connection.swift`) for each
 connected place; `AppDelegate` keeps them in an ordered registry, Local
 first, then the remote hosts in the order they connected. A connection owns the transport (the local launch, the `SSH`
 with its recovery loop, or the TLS identity and probe), the endpoint
-that a client dials, the resolved identity, the state of the server as
+that a client dials, the state of the server as
 the transport sees it, and the clipboard and upload permissions "for
 this connection", which clear when it starts again. It has no window,
 no view and no sheet: a change of its state goes to the windows that
@@ -588,16 +588,14 @@ code is the line that `sudo ko-pair` prints: JSON after an optional
 server's friendly name, with the rules of the device name; a code
 without a valid one is not a pairing code.
 
-The store's `name` is the one source of a TLS host's title
-(`Host.title(in:)`; a window reads it with the identity at each
-connect, the palette when it builds its rows; the recent list keeps
-only the DNS name). The title stands wherever the host's name stands:
-the window title, the host chip (with the DNS host as its second
-value, as an SSH host's destination), the banners, the sheets, Forget
-and the pairing lines, which take it from the code. The palette's host
-rows show the DNS host after the kind word, and the server-certificate
-sheet names only the DNS host, because the certificate is the DNS
-name's. A host with no stored identity shows its DNS name.
+A remote host is named everywhere by the string that the user gave
+(`Host.label`): the SSH destination as typed (an alias or
+`user@hostname`) or the TLS host's DNS name, never the resolved SSH
+`user@host` or the store's friendly `name`, and the name does not
+change when the connection resolves (the user, 2026-12-07;
+`app/design/sidebar/NOTES.md`, "How a remote host is named"). Only the
+pairing lines show the friendly name, which they take from the code
+being paired.
 The session makes a new key and certificate (the profile of
 `ko-pair`'s checks, in kow's payload), signs the enrollment message, and sends one
 POST through an ephemeral `URLSession` with the system's trust, a
@@ -688,8 +686,7 @@ list show the same list. There is no remote restore. The off-screen
 `FileMenuTests` create inert window owners without a server.
 The native window title (the Window menu, Mission Control) is
 `SessionModel.title` (session and current window) locally; remote prefixes
-it with resolved `user@host / `. The original dialing alias is the window
-content's tooltip. Offline titles drop the session/window name.
+it with the host's label and ` / `. Offline titles drop the session/window name.
 
 `AppDelegate` owns shared Ghostty configuration, app lifecycle and menus.
 Each `WindowOwner` owns its immutable Host's `Connection` (shared with
@@ -2983,7 +2980,7 @@ in the list" and "All sessions, grouped by location" in
 sections (`SidebarSection` in `app/App/SidebarSessions.swift`), in the
 session menu's order: Local's sessions first, with no location name;
 then each connected remote host, in the order it connected, as a
-location header (the `cloud` symbol and the place's identity label)
+location header (the `cloud` symbol and the host's label)
 with a full-width line under it, then its sessions; last, one row for
 each recent host that is not connected (`WindowRoutes.recent`). With
 no location the list is the ungrouped one. A connected location with no
@@ -3904,8 +3901,7 @@ baseline too early. A model in which a live pane has no status yet changes no
 entry, but attendance still acknowledges and withdraws a posted one.
 
 **Content.** Title is the sidebar row's title. Subtitle is the session
-name; for a remote window `user@host · session`, using the resolved
-identity the window title shows; for a `ko ssh` remote agent in a Local
+name; for a remote window `host · session`, with the host's label; for a `ko ssh` remote agent in a Local
 window, `session · destination`. Body: `Waiting` or
 `Waiting: <caption>`, else `Exit <code>: <command>` for a command, else
 `Failed` or `Failed: <caption>`. Nothing is truncated by the app.

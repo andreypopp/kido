@@ -204,7 +204,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
             for name in ["main", "customer-onboarding-pipeline-refactor-experiment"] {
                 sidebar.isCollapsed = false
                 sidebar.splitView.setPosition(width, ofDividerAt: 0)
-                sidebar.updateSession(SessionModel(sessions: [.init(id: SessionID(number: 0), name: name, window: WindowID(number: 0))], session: SessionID(number: 0)), identity: nil)
+                sidebar.updateSession(SessionModel(sessions: [.init(id: SessionID(number: 0), name: name, window: WindowID(number: 0))], session: SessionID(number: 0)), hostLabel: nil)
                 root.layoutSubtreeIfNeeded()
                 owner.window.display()
                 try click()
@@ -243,7 +243,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
         let sidebar = owner.sidebar
         XCTAssertFalse(owner.window.isKeyWindow)
         XCTAssertEqual(owner.window.frame.size, saved.size)
-        sidebar.updateSession(SessionModel(sessions: [.init(id: SessionID(number: 0), name: "customer-onboarding-pipeline-refactor-experiment", window: WindowID(number: 0))], session: SessionID(number: 0)), identity: nil)
+        sidebar.updateSession(SessionModel(sessions: [.init(id: SessionID(number: 0), name: "customer-onboarding-pipeline-refactor-experiment", window: WindowID(number: 0))], session: SessionID(number: 0)), hostLabel: nil)
         owner.window.orderFront(nil)
         for mode in ["docked", "closed", "floating"] {
             sidebar.dismissFloating()
@@ -305,7 +305,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
             XCTAssertTrue(sidebar.sessionTitle.isDescendant(of: titleView))
             XCTAssertTrue(title.view === titleView)
             for name in ["main", "customer-onboarding-pipeline-refactor-experiment"] {
-                sidebar.updateSessionTitle(name, identity: nil)
+                sidebar.updateSessionTitle(name, hostLabel: nil)
                 sidebar.isCollapsed = true
                 let width = owner.window.frame.width
                 sidebar.focusSidebar(nil)
@@ -334,7 +334,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
             owner.window.setFrame(NSRect(x: screen.visibleFrame.minX + 20 + CGFloat(index * 24),
                 y: screen.visibleFrame.minY + 20 + CGFloat(index * 24), width: 900, height: 560), display: false)
             owner.sidebar.isCollapsed = false
-            owner.sidebar.updateSession(SessionModel(sessions: [.init(id: SessionID(number: 0), name: "main", window: WindowID(number: 0))], session: SessionID(number: 0)), identity: nil)
+            owner.sidebar.updateSession(SessionModel(sessions: [.init(id: SessionID(number: 0), name: "main", window: WindowID(number: 0))], session: SessionID(number: 0)), hostLabel: nil)
             owner.sidebar.splitView.setPosition(owner.sidebar.minSidebarWidth, ofDividerAt: 0)
             owner.window.orderFront(nil)
         }
@@ -363,7 +363,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
             }
         }
         try check("shown-short")
-        sidebar.updateSession(SessionModel(sessions: [.init(id: SessionID(number: 0), name: "customer-onboarding-pipeline-refactor-experiment", window: WindowID(number: 0))], session: SessionID(number: 0)), identity: nil)
+        sidebar.updateSession(SessionModel(sessions: [.init(id: SessionID(number: 0), name: "customer-onboarding-pipeline-refactor-experiment", window: WindowID(number: 0))], session: SessionID(number: 0)), hostLabel: nil)
         owner.window.display()
         try check("shown-rename")
         for cycle in 0..<3 {
@@ -417,7 +417,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
         defer { NSApp.setActivationPolicy(policy) }
         let sidebar = owner.sidebar
         sidebar.isCollapsed = false
-        sidebar.updateSessionTitle("main", identity: nil)
+        sidebar.updateSessionTitle("main", hostLabel: nil)
         let chrome = PaneChrome(pane: pane.pane, runtime: runtime)
         chrome.frame = sidebar.content.bounds
         chrome.autoresizingMask = [.width, .height]
@@ -579,7 +579,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
 
     func testLongSessionTitleStartsVisible() async throws {
         let sidebar = Sidebar(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
-        sidebar.updateSessionTitle("customer-onboarding-pipeline-refactor-experiment", identity: nil)
+        sidebar.updateSessionTitle("customer-onboarding-pipeline-refactor-experiment", hostLabel: nil)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 560),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -637,14 +637,14 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                     sidebar.dismissFloating()
                     sidebar.isCollapsed = false
                     sidebar.splitView.setPosition(320, ofDividerAt: 0)
-                    sidebar.updateSessionTitle("main", identity: identity)
+                    sidebar.updateSessionTitle("main", hostLabel: identity)
                     root.layoutSubtreeIfNeeded()
                     owner.window.display()
                     await mainQueueFence()
                     origin = sidebar.sessionTitle.convert(sidebar.sessionTitle.textOrigin, to: nil)
                     if identity == nil { localOrigin = origin }
                 }
-                sidebar.updateSessionTitle(name, identity: identity)
+                sidebar.updateSessionTitle(name, hostLabel: identity)
                 let modes = index == 2 ? ["minimum-after-identity"] : ["wide", "minimum", "toggle-closed", "toggle-reopened", "collapsed", "floating", "collapsed-after-floating", "minimum-after-floating"]
                 for mode in modes {
                     if mode == "toggle-closed" || mode == "toggle-reopened" {
@@ -760,7 +760,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
         var localX: CGFloat?
         var localGap: CGFloat?
         for identity in [nil, "developer@buildbox", nil] as [String?] {
-            sidebar.updateSessionTitle("main", identity: identity)
+            sidebar.updateSessionTitle("main", hostLabel: identity)
             root.layoutSubtreeIfNeeded()
             owner.window.display()
             await mainQueueFence()
@@ -785,7 +785,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
         let owner = try XCTUnwrap(delegate.open(.remote("buildbox"), start: false))
         defer { owner.close() }
         let tabs = owner.sidebar.tabs
-        XCTAssertNil(owner.sidebar.sessionTitle.identity)
+        XCTAssertNil(owner.sidebar.sessionTitle.hostLabel)
         tabs.entries = SessionModel(session: SessionID(number: 0), windows: [.init(id: WindowID(number: 0), name: "Shell"), .init(id: WindowID(number: 1), name: "Editor")], window: WindowID(number: 0)).navigation(nil).tabs
         owner.window.display()
         let root = try XCTUnwrap(owner.window.contentView?.superview)
@@ -794,7 +794,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
         XCTAssertFalse(owner.window(owner.window, willUseFullScreenPresentationOptions: [.fullScreen, .autoHideToolbar]).contains(.autoHideToolbar))
         let record = ProcessInfo.processInfo.environment["KIDO_VISUAL_RECORD"] == "1"
         for (name, text) in [("remote", "dev@buildbox"), ("long", "developer@buildbox.production.eu-west.example.net"), ("local", "")] {
-            owner.sidebar.updateSession(SessionModel(sessions: [.init(id: SessionID(number: 0), name: "main", window: WindowID(number: 0))], session: SessionID(number: 0)), identity: text.isEmpty ? nil : text)
+            owner.sidebar.updateSession(SessionModel(sessions: [.init(id: SessionID(number: 0), name: "main", window: WindowID(number: 0))], session: SessionID(number: 0)), hostLabel: text.isEmpty ? nil : text)
             for mode in ["docked", "collapsed", "floating"] {
                 owner.sidebar.dismissFloating()
                 owner.sidebar.isCollapsed = mode != "docked"

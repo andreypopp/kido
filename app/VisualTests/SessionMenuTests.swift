@@ -30,13 +30,26 @@ private func sessionMenuRows(place: SessionMenuRow.Place, sessions: [SessionNode
 }
 
 @MainActor final class SessionMenuTests: VisualTestCase {
+    func testConnectedEmptyPlaceOffersNewSession() throws {
+        let owner = try XCTUnwrap(delegate.open(.remote("empty-host"), start: false))
+        defer { delegate.closeSessionMenu(.moved); owner.close() }
+        let model = KoModel(instance: "empty", layout: .init(layout: .init(sessions: []), revision: 0), now: 0,
+                            outline: [], panes: [], runtimes: [], selection: .init())
+        owner.connection.testReadyDirectory(model)
+        XCTAssertNil(model.current)
+        delegate.showSessionMenu(in: owner)
+        let panel = try XCTUnwrap(delegate.sessionMenuPanel)
+        let header = try XCTUnwrap(panel.visualRows.first { if case .header(let id, _, _) = $0 { return id == owner.connection.id }; return false })
+        XCTAssertEqual(header, .header(owner.connection.id, .remote("empty-host"), .create))
+    }
+
     func testTitleClickTogglesSessionMenu() async throws {
         let policy = NSApp.activationPolicy()
         NSApp.setActivationPolicy(.regular)
         defer { NSApp.setActivationPolicy(policy) }
         let owner = try XCTUnwrap(delegate.open(.local, start: false))
         defer { delegate.closeSessionMenu(.moved); owner.close() }
-        owner.sidebar.updateSessionTitle("main", identity: nil)
+        owner.sidebar.updateSessionTitle("main", hostLabel: nil)
         if let screen = NSScreen.main { owner.window.setFrameOrigin(NSPoint(x: screen.visibleFrame.minX + 40, y: screen.visibleFrame.minY + 40)) }
         NSApp.activate(ignoringOtherApps: true)
         owner.window.makeKeyAndOrderFront(nil)
@@ -350,7 +363,7 @@ private func sessionMenuRows(place: SessionMenuRow.Place, sessions: [SessionNode
             let title = owner.sidebar.sessionTitle
             let localTextX = title.convert(title.textOrigin, to: nil).x
             if remote {
-                owner.sidebar.updateSession(model, identity: identity)
+                owner.sidebar.updateSession(model, hostLabel: identity)
                 root.layoutSubtreeIfNeeded()
                 owner.window.display()
                 XCTAssertEqual(title.convert(title.textOrigin, to: nil).x, localTextX, accuracy: 0.01)

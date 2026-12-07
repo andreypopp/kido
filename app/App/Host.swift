@@ -79,11 +79,6 @@ enum Host: Hashable, Sendable, Codable {
 
     var imageFetches: Int { switch self { case .local: 8; case .remote, .tls: 4 } }
 
-    func title(in identities: IdentityStore?) -> String {
-        if case .tls(let host) = self, let name = try? identities?.name(for: host) { return name.value }
-        return label
-    }
-
     var label: String {
         switch self { case .local: "Local"; case .remote(let destination): destination; case .tls(let name): name.value }
     }

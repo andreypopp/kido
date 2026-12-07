@@ -463,7 +463,6 @@ final class PaletteView: NSView, NSTextFieldDelegate {
     }
     private(set) var prompt: PalettePrompt?
     private(set) var pair: PalettePair?
-    var identities: IdentityStore?
     var makePair: (ServerName?) -> PairingSession? = { _ in nil }
     var makePrompt: (PromptSource) -> Void = { _ in }
     var modeChanged: () -> Void = {}
@@ -629,10 +628,9 @@ final class PaletteView: NSView, NSTextFieldDelegate {
             field.placeholderString = host == nil ? "Paste the pairing code" : ""
             field.setAccessibilityLabel("Pairing code")
             field.font = .monospacedSystemFont(ofSize: 14, weight: .regular)
-            field.stringValue = host.map { Host.tls($0).title(in: identities) } ?? ""
+            field.stringValue = host.map { Host.tls($0).label } ?? ""
             let view = PalettePair(frame: .zero)
             pair = view
-            view.identities = identities
             view.session = makePair(host)
             view.codeField = field
             view.cancel = { [weak self] in self?.enter(.root) }

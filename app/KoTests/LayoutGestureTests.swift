@@ -89,6 +89,7 @@ import XCTest
         ownerCaughtUp(owner, client)
         session.paneCommand(.select(.right), first)
         wait("the pane on the right") { (try? client.model())?.selection.pane == PaneID(number: 2) }
+        ownerCaughtUp(owner, client)
         session.paneCommand(.next, second)
         wait("the next pane wraps") { (try? client.model())?.selection.pane == PaneID(number: 1) }
 

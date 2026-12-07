@@ -35,7 +35,7 @@ import SidebarFeed
     }
 
     var failurePresentation: (title: String, detail: String)? {
-        let title = identity ?? host.label
+        let title = host.label
         switch state {
         case .down(let reason, _):
             switch reason {
@@ -121,7 +121,6 @@ import SidebarFeed
     private let probeTLS: @Sendable (KoEndpoint, TimeInterval) async -> KoClient.Probe
     private(set) var state = State.idle
     private(set) var generation = 0
-    private(set) var identity: String?
     private(set) var ssh: SSH?
     private var task: Task<Void, Never>?
     private var recovering: Task<Void, Never>?
@@ -337,11 +336,10 @@ import SidebarFeed
                 guard let identities else { return publish(.security(.identity)) }
                 do {
                     let loaded = try await Task.detached {
-                        (try identities.load(host).certificate, try identities.name(for: host)?.value)
+                        try identities.load(host).certificate
                     }.value
                     guard accepts(token) else { return }
-                    identity = loaded.1
-                    let endpoint = identities.endpoint(for: host, certificate: loaded.0)
+                    let endpoint = identities.endpoint(for: host, certificate: loaded)
                     let result = await probeTLS(endpoint, 20)
                     guard accepts(token) else { return }
                     switch result {
@@ -368,8 +366,7 @@ import SidebarFeed
                 do throws(RemoteFailure) {
                     let opened = try await session.open(drain: closing) { [weak self] failure in self?.masterLost(failure, generation: token) }
                     guard accepts(token) else { return }
-                    identity = opened.identity
-                    publish(.connecting(.directory(.unix(opened.socket))))
+                    publish(.connecting(.directory(.unix(opened))))
                 } catch {
                     guard accepts(token) else { return }
                     remoteFailed(error)
