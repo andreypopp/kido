@@ -359,7 +359,7 @@ private class AlertEscape: NSView {
     private var receiving = false
     private var needsRestart: Bool {
         switch connection.state {
-        case .mismatch, .refused, .security: true
+        case .mismatch, .refused, .security, .stopping, .stoppedByUser: true
         default: false
         }
     }
@@ -735,6 +735,9 @@ private class AlertEscape: NSView {
         if attachment.client == nil { window.title = attachingTitle.map { host == .local ? $0 : "\(hostTitle) / \($0)" } ?? hostTitle }
         switch connection.state {
         case .idle: break
+        case .stopping: down("Stopping the ko server…", "", button: nil)
+        case .stoppedByUser:
+            down(host == .local ? "The local server is stopped." : "The server on \(host.label) is stopped.", "", button: host == .local ? "Start" : "Reconnect")
         case .connecting(let operation):
             switch operation {
             case .connect: connecting()

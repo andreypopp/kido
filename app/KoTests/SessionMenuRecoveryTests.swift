@@ -7,6 +7,139 @@ import XCTest
 @testable import Kido
 
 @MainActor final class SessionMenuRecoveryTests: KoTestCase {
+    func testUserStopAndExplicitReopen() throws {
+        let dir = try serverWithWindows([1])
+        let board = NSPasteboard(name: .init(UUID().uuidString))
+        defer { board.releaseGlobally() }
+        let app = AppDelegate(runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)))
+        app.testConfigureConnection = { $0.testEndpoint = .unix(dir + "/socket"); $0.testServerDir = dir }
+        let owner = try XCTUnwrap(app.open(.local))
+        defer { app.owners.forEach { $0.close() }; app.connections.forEach { $0.close() } }
+        wait("directory ready") { owner.connection.canStop && owner.connection.model != nil && owner.testBanner.isHidden }
+        let connection = owner.connection
+        let client = try XCTUnwrap(owner.testClient)
+        _ = try client.edit(try client.model().newSession("other"))
+        wait("second session") { connection.model?.layout.layout.sessions.count == 2 }
+        let other = try XCTUnwrap(app.open(.local, initialTarget: .init(instance: try XCTUnwrap(owner.snapshot).serverInstance, session: SessionID(number: 2))))
+        wait("second window") { other.testBanner.isHidden }
+        let token = connection.generation
+        var release: (() -> Void)?
+        connection.testStopServer = { () async throws(Failure) in
+            await withCheckedContinuation { continuation in release = { continuation.resume() } }
+            try await KoServer.stop(dir: dir)
+        }
+        var completed = false
+        connection.stopServer { failure in XCTAssertNil(failure); completed = true }
+        wait("stop gate") { release != nil }
+        if case .stopping = connection.state {} else { XCTFail("Stop must invalidate clients before the passenger completes") }
+        connection.testDirectoryEvent(.failed(code: KO_ERR_NO_SERVER, message: "Ended"), generation: token)
+        connection.startServer()
+        if case .stopping = connection.state {} else { XCTFail("Automatic start must not interrupt a stop") }
+        release?()
+        wait("stop completed") { completed }
+        XCTAssertFalse(serverHasListener(dir))
+        XCTAssertEqual(connection.sessionPresentation, .needsUser("Stopped"))
+        XCTAssertEqual(owner.testBanner.testText.title, "The local server is stopped.")
+        XCTAssertEqual(owner.testBanner.testText.button, "Start")
+        XCTAssertTrue(owner.alive)
+        XCTAssertTrue(other.alive)
+        XCTAssertEqual(other.testBanner.testText.title, "The local server is stopped.")
+        XCTAssertTrue(app.open(.local) === owner)
+        wait("explicit reopen") { connection.canStop && owner.testBanner.isHidden && other.testBanner.isHidden }
+    }
+
+    func testStopCompletionAfterCloseIsIgnored() throws {
+        let dir = try serverWithWindows([1])
+        let connection = Connection(host: .local)
+        connection.testServerDir = dir
+        connection.testEndpoint = .unix(dir + "/socket")
+        connection.start()
+        wait("ready") { connection.canStop }
+        var release: (() -> Void)?
+        connection.testStopServer = { () async throws(Failure) in
+            await withCheckedContinuation { continuation in release = { continuation.resume() } }
+        }
+        var callback = false
+        connection.stopServer { _ in callback = true }
+        wait("stop gate") { release != nil }
+        let task = connection.testTask
+        connection.close()
+        release?()
+        var completed = false
+        Task { await task?.value; completed = true }
+        wait("abandoned stop ends") { completed }
+        XCTAssertFalse(callback)
+        XCTAssertTrue(serverHasListener(dir))
+    }
+
+    func testOtherClientStopStillRecoversAutomatically() throws {
+        let dir = try serverWithWindows([1])
+        let connection = Connection(host: .local)
+        connection.testServerDir = dir
+        connection.testEndpoint = .unix(dir + "/socket")
+        defer { connection.close() }
+        connection.start()
+        wait("directory ready") { connection.model != nil && connection.canStop }
+        let instance = connection.model?.instance
+        var stopped = false
+        Task {
+            do throws(Failure) { try await KoServer.stop(dir: dir) }
+            catch { XCTFail(error.message) }
+            stopped = true
+        }
+        wait("other client stop") { stopped }
+        wait("fresh server without user action") { connection.canStop && connection.model?.instance != nil && connection.model?.instance != instance }
+    }
+
+    func testWindowlessStopFailureShowsModalAlert() throws {
+        let dir = try serverWithWindows([1])
+        let board = NSPasteboard(name: .init(UUID().uuidString))
+        defer { board.releaseGlobally() }
+        let app = AppDelegate(runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)))
+        app.testConfigureConnection = { $0.testEndpoint = .unix(dir + "/socket"); $0.testServerDir = dir }
+        let owner = try XCTUnwrap(app.open(.local))
+        let connection = owner.connection
+        defer { app.owners.forEach { $0.close() }; app.connections.forEach { $0.close() } }
+        wait("ready") { connection.canStop && owner.testBanner.isHidden }
+        owner.close()
+        connection.testStopServer = { () async throws(Failure) in throw Failure(message: "Stop refused") }
+        var alerts: [(String, String)] = []
+        app.testStopAlert = { alert in
+            alerts.append((alert.messageText, alert.informativeText))
+            if alerts.count == 1 {
+                XCTAssertEqual(alert.buttons.map(\.title), ["Cancel", "Stop Server"])
+                XCTAssertEqual(alert.buttons[0].keyEquivalent, "\r")
+                XCTAssertEqual(alert.buttons[1].keyEquivalent, "")
+                return .alertSecondButtonReturn
+            }
+            return .alertFirstButtonReturn
+        }
+        app.confirmStopServer(connection, owner: nil)
+        wait("failure alert") { alerts.count == 2 }
+        XCTAssertEqual(alerts[0].0, "Stop the local ko server?")
+        XCTAssertEqual(alerts[0].1, WindowOwner.restartWarning)
+        XCTAssertEqual(alerts[1].0, "Could not stop the ko server")
+        XCTAssertEqual(alerts[1].1, "Stop refused")
+        XCTAssertTrue(serverHasListener(dir))
+    }
+
+    func testStopFailureResumesConnection() throws {
+        let dir = try serverWithWindows([1])
+        let connection = Connection(host: .local)
+        connection.testServerDir = dir
+        connection.testEndpoint = .unix(dir + "/socket")
+        defer { connection.close() }
+        connection.start()
+        wait("ready") { connection.canStop }
+        connection.testStopServer = { () async throws(Failure) in throw Failure(message: "Stop refused") }
+        var failure: Failure?
+        connection.stopServer { failure = $0 }
+        wait("failure delivered") { failure != nil }
+        XCTAssertEqual(failure?.message, "Stop refused")
+        wait("connection resumed") { connection.canStop }
+        XCTAssertTrue(serverHasListener(dir))
+    }
+
     func testWelcomeBeforeStartCompletionStaysReady() throws {
         let dir = try serverWithWindows([1])
         let connection = Connection(host: .local)

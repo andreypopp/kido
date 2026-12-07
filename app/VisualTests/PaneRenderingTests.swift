@@ -172,6 +172,26 @@ import XCTest
         }
     }
 
+    func testStoppedServerBanner() async throws {
+        for side in ["light", "dark"] {
+            let config = directory.appendingPathComponent("stopped-\(side).yaml")
+            try "app: {theme: kido-\(side)}\n".write(to: config, atomically: true, encoding: .utf8)
+            try loadRuntime(configFile: config.path)
+            for host in [Host.local, .remote("example")] {
+                let owner = privateOwner(host: host, runtime: runtime, start: false)
+                owner.window.appearance = NSAppearance(named: side == "dark" ? .darkAqua : .aqua)
+                owner.window.colorSpace = .displayP3
+                owner.connection.testStoppedByUser()
+                owner.begin(.launch)
+                owner.window.layoutIfNeeded()
+                owner.testBanner.layoutSubtreeIfNeeded()
+                XCTAssertEqual(owner.testBanner.testText.button, host == .local ? "Start" : "Reconnect")
+                checkSnapshot { verifySnapshot(of: owner.testBanner, as: .pixels, named: "\(side)-\(host == .local ? "local" : "remote")", record: $0) }
+                owner.close()
+            }
+        }
+    }
+
     func testClientRefusalBanner() async throws {
         for side in ["light", "dark"] {
             let config = directory.appendingPathComponent("refusal-\(side).yaml")

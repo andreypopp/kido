@@ -656,7 +656,7 @@ import XCTest
         let palette = panel.palette
         func enter() throws {
             let entry = try XCTUnwrap(palette.shown.first { $0.entry.title == "New Session…" }?.entry)
-            palette.chooseEntry(entry)
+            palette.chooseEntry(entry, false)
             XCTAssertEqual(palette.mode, .sessionName(.create(owner, try XCTUnwrap(owner.snapshot).serverInstance)))
         }
         func submit(_ name: String) {
@@ -714,8 +714,8 @@ import XCTest
         let panel = try XCTUnwrap(app.palettePanel)
         let palette = panel.palette
         let field = try XCTUnwrap(panel.firstResponder as? NSTextView)
-        let index = try XCTUnwrap(rows().firstIndex { $0.target?.pane == second })
-        XCTAssertEqual(palette.shown.prefix(rows().count).map(\.entry.title), rows().map(\.title))
+        let index = try XCTUnwrap(palette.shown.firstIndex { if case .pane(let target) = $0.entry.id { target.pane == second } else { false } })
+        XCTAssertEqual(palette.shown.filter { if case .pane = $0.entry.id { true } else { false } }.map(\.entry.title), rows().map(\.title))
         for _ in 0..<index { field.doCommand(by: #selector(NSResponder.moveDown(_:))) }
         field.doCommand(by: #selector(NSResponder.insertNewline(_:)))
         XCTAssertNil(app.palettePanel)

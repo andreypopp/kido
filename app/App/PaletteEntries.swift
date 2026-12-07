@@ -7,6 +7,7 @@ struct PaletteEntry {
     enum ID: Equatable {
         case pane(Snapshot.Position), host(Host), command(Int), connectTyped, pairHint, clearRecent, theme(String), themeUse(Int)
         case runtime(RuntimeKey), hostRuntime, runtimeOpen(Int), runtimeDown
+        case session(SessionMenuRow.Target), switchSession, stopServer
     }
     let id: ID
     var order = 0
@@ -33,6 +34,7 @@ struct PaletteEntry {
     var promptable = false
     var check: @MainActor () -> String? = { nil }
     enum Operation {
+        case session(SessionMenuRow.Target)
         case run(@MainActor () -> Void), enter(PaletteMode), connectTyped(String), clearRecent, themeChoose, themeUse
     }
     let operation: Operation
@@ -108,6 +110,13 @@ struct PaletteEntry {
     }
 
     private enum Scope { case always, window, pane }
+    fileprivate enum CommandOrder: Int {
+        case newSession, switchSession, renameSession, closeSession, stopServer
+        case newWindow, newAgent, closeWindow, historyBack, historyForward
+        case splitRight, splitDown, closePane, zoom, float
+        case connectLocal, connectRemote, sidebar, focusSidebar, fullscreen
+        case find, copyMode, prompt, resetClipboard, themes
+    }
 
     @MainActor static func commands(_ menu: NSMenu, owner: WindowOwner?, responder: NSResponder?, path: [String] = []) -> [PaletteEntry] {
         return menu.items.flatMap { item -> [PaletteEntry] in
@@ -132,7 +141,7 @@ struct PaletteEntry {
                       let source = owner.promptSource(position, quote: pane.selectionQuote) {
                 operation = .enter(.prompt(source))
             } else { operation = .run { NSApp.sendAction(action, to: item.target, from: item) } }
-            return [PaletteEntry(id: .command(order), order: order, title: title, detail: path.joined(separator: " › "), shortcut: shortcut(item),
+            return [PaletteEntry(id: .command(order.rawValue), order: order.rawValue, title: title, detail: path.joined(separator: " › "), shortcut: shortcut(item),
                                  check: { [weak owner] in
                 if action == #selector(AppDelegate.newSession), let owner, owner.snapshot == nil { return "Not available now" }
                 if scope == .pane, livePane(owner, owner?.inputResponder) == nil { return "Not available now" }
@@ -167,36 +176,36 @@ struct PaletteEntry {
         return target != nil
     }
 
-    private static func commandOrder(_ item: NSMenuItem) -> (Int, Scope)? {
+    private static func commandOrder(_ item: NSMenuItem) -> (CommandOrder, Scope)? {
         switch item.action {
-        case #selector(AppDelegate.newSession): (0, .always)
-        case #selector(SessionMenus.renameItem): (1, .window)
-        case #selector(SessionMenus.closeItem): (2, .window)
-        case #selector(AppDelegate.closeWindow): (5, .window)
-        case #selector(WindowOwner.navigateHistoryBack(_:)): (6, .window)
-        case #selector(WindowOwner.navigateHistoryForward(_:)): (7, .window)
+        case #selector(AppDelegate.newSession): (.newSession, .always)
+        case #selector(SessionMenus.renameItem): (.renameSession, .window)
+        case #selector(SessionMenus.closeItem): (.closeSession, .window)
+        case #selector(AppDelegate.closeWindow): (.closeWindow, .window)
+        case #selector(WindowOwner.navigateHistoryBack(_:)): (.historyBack, .window)
+        case #selector(WindowOwner.navigateHistoryForward(_:)): (.historyForward, .window)
         case #selector(PaneView.runCommand(_:)):
             switch item.representedObject as? PaneCommand {
-            case .newWindow(.shell): (3, .pane)
-            case .newWindow(.agent): (4, .pane)
-            case .split(.right): (8, .pane)
-            case .split(.down): (9, .pane)
-            case .close: (10, .pane)
-            case .zoom: (11, .pane)
-            case .float: (12, .pane)
+            case .newWindow(.shell): (.newWindow, .pane)
+            case .newWindow(.agent): (.newAgent, .pane)
+            case .split(.right): (.splitRight, .pane)
+            case .split(.down): (.splitDown, .pane)
+            case .close: (.closePane, .pane)
+            case .zoom: (.zoom, .pane)
+            case .float: (.float, .pane)
             default: nil
             }
-        case #selector(AppDelegate.connectLocalHost): (13, .always)
-        case #selector(AppDelegate.connectRemoteHost): (14, .always)
-        case #selector(AppDelegate.pairServer): (14, .always)
-        case #selector(Sidebar.toggleSidebar(_:)): (15, .window)
-        case #selector(Sidebar.focusSidebar(_:)): (16, .window)
-        case NSSelectorFromString("toggleFullScreen:"): (17, .window)
-        case #selector(PaneView.showFind(_:)): (18, .pane)
-        case #selector(PaneView.toggleCopyMode(_:)): (19, .pane)
-        case #selector(PaneView.promptSelectionItem(_:)): (20, .pane)
-        case #selector(AppDelegate.resetClipboardPermissions): (21, .window)
-        case #selector(AppDelegate.showThemes): (22, .always)
+        case #selector(AppDelegate.connectLocalHost): (.connectLocal, .always)
+        case #selector(AppDelegate.connectRemoteHost): (.connectRemote, .always)
+        case #selector(AppDelegate.pairServer): (.connectRemote, .always)
+        case #selector(Sidebar.toggleSidebar(_:)): (.sidebar, .window)
+        case #selector(Sidebar.focusSidebar(_:)): (.focusSidebar, .window)
+        case NSSelectorFromString("toggleFullScreen:"): (.fullscreen, .window)
+        case #selector(PaneView.showFind(_:)): (.find, .pane)
+        case #selector(PaneView.toggleCopyMode(_:)): (.copyMode, .pane)
+        case #selector(PaneView.promptSelectionItem(_:)): (.prompt, .pane)
+        case #selector(AppDelegate.resetClipboardPermissions): (.resetClipboard, .window)
+        case #selector(AppDelegate.showThemes): (.themes, .always)
         default: nil
         }
     }
@@ -232,9 +241,17 @@ extension AppDelegate {
             !owners.contains { $0.alive && $0.host == host }
                 && !connections.contains { $0.host == host && $0.model != nil }
         }
-        return (owner.map { PaletteEntry.panes($0) + PaletteEntry.runtimes($0) } ?? [])
+        var commands = NSApp.mainMenu.map { PaletteEntry.commands($0, owner: owner, responder: responder) } ?? []
+        commands.append(PaletteEntry(id: .switchSession, order: PaletteEntry.CommandOrder.switchSession.rawValue, title: "Switch to Session…", detail: "", symbol: "rectangle.stack", operation: .enter(.sessions)))
+        if let connection = owner?.connection ?? connections.first(where: { $0.host == .local }), connection.canStop {
+            commands.append(PaletteEntry(id: .stopServer, order: PaletteEntry.CommandOrder.stopServer.rawValue, title: connection.host == .local ? "Stop Local Server" : "Stop Server on \(connection.host.label)", detail: "", operation: .run { [weak self, weak owner, weak connection] in
+                guard let self, let connection else { return }
+                confirmStopServer(connection, owner: owner)
+            }))
+        }
+        return sessionEntries(owner: owner) + (owner.map { PaletteEntry.panes($0) + PaletteEntry.runtimes($0) } ?? [])
             + hosts.map { hostEntry($0, detail: "Connect") }
-            + (NSApp.mainMenu.map { PaletteEntry.commands($0, owner: owner, responder: responder) } ?? [])
+            + commands.sorted { $0.order < $1.order }
     }
     private func hostEntry(_ host: Host, detail: String = "", shortcut: String = "") -> PaletteEntry {
         PaletteEntry(id: .host(host), title: host.label, detail: detail, shortcut: shortcut, symbol: "globe",

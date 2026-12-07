@@ -1227,7 +1227,7 @@ import PaneGeometry
         try sendKey(app.palettePanel, "o", code: 31, modifiers: .command)
         XCTAssertEqual(app.palettePanel?.palette.prompt?.source.pane, pane.pane, "root ⌘O on a non-agent uses the anchor pane")
         root.enter(.root)
-        root.chooseEntry(row)
+        root.chooseEntry(row, false)
         XCTAssertEqual(app.palettePanel?.palette.prompt?.source.pane, pane.pane)
         app.closePalette()
         owner.window.makeFirstResponder(pane)
@@ -1492,7 +1492,7 @@ import PaneGeometry
         owner.testReceiveDirectoryAndWindow(sidebarFixture { $0.sessions = [] })
         XCTAssertFalse(palette.shown.contains { $0.entry.title == "@kido-app" })
         XCTAssertEqual(stale.check(), "That pane is gone")
-        palette.chooseEntry(stale)
+        palette.chooseEntry(stale, false)
         XCTAssertEqual(palette.error, "That pane is gone")
         XCTAssertTrue(owner.notices.testTransients.entries.isEmpty, "a gone pane sends no jump")
     }

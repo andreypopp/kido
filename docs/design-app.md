@@ -214,7 +214,8 @@ Finder or the Dock opens gets launchd's environment, not the shell's: a
 `KO_STATE_DIR` or `XDG_STATE_HOME` that only the shell sets selects another
 server for `ko`. `KIDO_APP_SERVER` overrides the directory, in VISUAL and STRESS
 builds only. The app never stops the server on quit; only the local
-mismatch sheet's Restart and the refusal banner's Restart Server stop it. When no local server runs, the app
+mismatch sheet's Restart, the refusal banner's Restart Server and Stop
+Server ([Stopping a server](#stopping-a-server)) stop it. When no local server runs, the app
 starts one: every local connection (at launch, for each new local window
 and on Reconnect) runs `KoServer.launch`, which calls
 `ko_client_launch(dir, bundled ko)` on a detached task. It starts a server
@@ -380,8 +381,49 @@ Restart does: it
 stops the server with `ko_client_stop_server`, and the local connection
 starts again through `KoServer.launch`, so every local window dials a
 fresh server. A remote window shows the text with Reconnect, which
-dials again as after a remote mismatch: the app never stops a remote
+dials again as after a remote mismatch: only Stop Server stops a remote
 server.
+
+### Stopping a server
+
+The palette's Stop Local Server or Stop Server on HOST and the Dock
+menu's Stop Local Server ([Command palette](#command-palette)) stop the
+server of one place. `Connection.canStop` decides when they show: the
+connection is up, and it is Local, or an SSH host whose master runs and
+whose server directory is known. A TLS host has no stop path, because a
+service such as kow owns its server, so it has no command. The app asks
+first (`AppDelegate.confirmStopServer`): a sheet on the anchor window,
+else an app-modal alert after the app activates. Its text is
+`WindowOwner.restartWarning`, Cancel is the default button, and Stop
+Server is destructive with no key, so Return does not stop. The answer
+runs only when the connection's generation did not change while the
+question was open.
+
+`Connection.stopServer` first ends the connection's clients and tasks
+and advances its generation, then sets the state `stopping`. Thus no
+event of the dying server starts it again: the restart after
+`KO_ERR_NO_SERVER` and the remote master's recovery belong to the old
+generation. Local stops through `KoServer.stop`; an SSH host runs `ko
+kill-server --server DIR` as one passenger of the existing master, which
+the connection keeps until the command ends. A success sets
+`stoppedByUser`; a failure starts the connection again and shows "Could
+not stop the ko server" with the error: the transient notice of the
+requesting window, else of another window of the place, else an
+app-modal alert.
+
+`stoppedByUser` is the one record of a stop by the user. Every window of
+the place stays open, shows the banner "The local server is stopped." or
+"The server on HOST is stopped." with Start or Reconnect, and hides its
+floats; the sidebar and the session menu show the place's outage that
+needs the user, with the reason "Stopped". `startServer` refuses the
+state, so nothing starts the server by itself. The state ends only with
+an action of the user that opens the place: the banner's button in any
+window, New Local Window, Connect to Local Host, Connect to Remote Host,
+a recent host's row (`AppDelegate.open` starts the connection before it
+brings an existing window forward). Then every window of the place
+attaches again, and the fresh welcome selects the new server's first
+session. A server that another client stops or that dies is an outage of
+the old kind, with the automatic start.
 
 ### The log
 
@@ -665,7 +707,9 @@ directly above it and with no key equivalent, follows the same rule for
 Local: it brings the most recently key Local window to the front, or
 opens one when no window shows Local. The Dock menu has
 the same two items, with the same actions, and the root palette has the same
-two rows. A Dock menu item does not activate the app, so Connect to Remote
+two rows. While the local server runs, the Dock menu adds a separator and
+Stop Local Server ([Stopping a server](#stopping-a-server)); a host has no
+Dock item. A Dock menu item does not activate the app, so Connect to Remote
 Host… activates it before it opens the palette. The cold remote-launch gate
 holds back ordinary Local opens (launch, reopen, New Session); Connect
 to Local Host is a new-window request, which the gate does not hold back. Dock
@@ -3360,6 +3404,19 @@ open palette draws a hollow cursor ([Focus treatment](#focus-treatment)).
 
 The root list is built from live state, in this order:
 
+- One row for each session of every ready place, in the session menu's
+  order: Local, then each connected host
+  (`AppDelegate.sessionEntries`). A row has the symbol `rectangle.stack`,
+  the session's name and the detail "Session · Local" or "Session ·
+  HOST", with " · this window" for the anchor's own session and " · in
+  another window" for a session that another window shows. Return on
+  the own session only closes the palette; on a session of another
+  window it brings that window forward, as the session menu does, because
+  a session has one window; on any other session it shows it in the
+  anchor, or opens a window with no anchor. Command-Return opens the
+  session in a new window, as the menu's row button does. The row is
+  checked again when it runs ("That session is gone"). A host that is not
+  connected has no session rows.
 - The panes of the anchor's place only: its tiled panes in sidebar order, and
   every float of the anchor. Thus, the palette never jumps to another place.
   A row of a pane whose session another window shows brings that window to
@@ -3371,7 +3428,7 @@ The root list is built from live state, in this order:
   entries come from the snapshot, not from the sidebar's rows, and resolve
   their pane's current position when they run. A float's detail adds its
   window's name.
-  There are no session rows; the session commands below stay. A pane row has
+  A pane row has
   its status mark and jumps through one `ko_client_select`, as a sidebar row does. The
   anchor's window comes to the front first. The detail is the session name,
   after the host for a remote owner. An anchor that is offline or
@@ -3392,7 +3449,11 @@ The root list is built from live state, in this order:
   New Agent, Close Window, Back, Forward, Split Right, Split Down, Close Pane, Zoom Pane, Float Pane or Dock Pane, Connect to
   Local Host, Connect to Remote Host…, Hide/Show Sidebar, Focus Sidebar,
   Enter Full Screen, Find…, Copy Mode, Prompt…, Reset Clipboard and Upload
-  Permissions and Theme…. A command that `CommandScope` makes unavailable
+  Permissions and Theme…. Two commands have no menu item: Switch to
+  Session… enters the Sessions mode, and Stop Local Server or Stop Server
+  on HOST, after Close Session, stops the server of the anchor's place, or
+  the local server with no anchor, when `Connection.canStop` allows it
+  ([Stopping a server](#stopping-a-server)). A command that `CommandScope` makes unavailable
   for the saved responder is not in the list, so the palette over a float
   has no window, session, sidebar, split or zoom commands
   ([Float windows](#float-windows)). The window
@@ -3426,7 +3487,7 @@ characters gets a fill of the terminal foreground at 14% with a 3pt radius;
 the text keeps its colour and weight. With no match, the list shows "No
 matches".
 
-The palette has seven modes besides the root (`PaletteMode` in
+The palette has eight modes besides the root (`PaletteMode` in
 `app/App/Palette.swift`). A mode shows a chip left of the
 field (22pt, the mode's symbol and name) and a foot that names its keys.
 Entering a mode clears the query and the error. An error is a red line between
@@ -3449,6 +3510,9 @@ the field and the list; an edit clears it.
   together. While the runtime is starting or up, a last row "Shut
   Down Runtime" shuts it down
   ([Shutting down a runtime](#shutting-down-a-runtime)).
+- **Sessions** (`rectangle.stack`, chip "Session", "Session name"). Switch
+  to Session… enters it. It lists only the root's session rows, built by
+  the same function, with the same filter, Return and Command-Return.
 - **Connect** (`globe`, "user@hostname or SSH alias"). The root row Connect
   to Remote Host…, File → Connect to Remote Host… and Shift-Command-K enter it.
   With text, the first row is "Connect to <text>", selected. The recent hosts

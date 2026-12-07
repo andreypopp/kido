@@ -13,6 +13,7 @@ import SidebarFeed
     enum Recovery { case stopped, retrying(KoEndpoint) }
     enum State {
         case idle
+        case stopping, stoppedByUser
         case connecting(Operation)
         case up(KoEndpoint)
         case down(reason: FailureReason, recovery: Recovery)
@@ -66,7 +67,8 @@ import SidebarFeed
     var sessionPresentation: SessionMenuRow.HeaderState {
         switch state {
         case .up: .ready
-        case .idle, .connecting, .down(_, .retrying): .recovering
+        case .idle, .connecting, .stopping, .down(_, .retrying): .recovering
+        case .stoppedByUser: .needsUser("Stopped")
         case .down(_, .stopped), .mismatch, .refused, .security, .changed:
             .needsUser(menuFailureReason ?? "Reconnect to this host.")
         }
@@ -375,9 +377,50 @@ import SidebarFeed
         }
     }
 
+    var canStop: Bool {
+        guard case .up = state else { return false }
+        switch host {
+        case .local: return true
+        case .remote: return ssh?.master?.process.isRunning == true && ssh?.remoteDir != nil
+        case .tls: return false
+        }
+    }
+
+    func stopServer(done: @escaping (Failure?) -> Void) {
+        guard alive, canStop else { return }
+        invalidateClients()
+        let token = generation
+        publish(.stopping)
+        task = Task { [self] in
+            do throws(Failure) {
+                #if KIDO_VISUAL
+                if let testStopServer { try await testStopServer() }
+                else { try await performStop() }
+                #else
+                try await performStop()
+                #endif
+                guard accepts(token) else { return }
+                cleanupTransport()
+                presentation = .loadingGroup
+                publish(.stoppedByUser)
+                done(nil)
+            } catch {
+                guard accepts(token) else { return }
+                start()
+                done(error)
+            }
+        }
+    }
+
+    private func performStop() async throws(Failure) {
+        if host == .local { try await KoServer.stop(dir: serverDir) }
+        else if let ssh, let drain { try await ssh.stopServer(drain: drain) }
+        else { throw Failure(message: "The server is no longer available") }
+    }
+
     func reconnect() {
         switch state {
-        case .connecting, .changed: break
+        case .connecting, .stopping, .changed: break
         case .refused where host == .local: restartServer()
         case .up, .down(_, .retrying):
             if host == .local { startServer() } else { start() }
@@ -387,6 +430,7 @@ import SidebarFeed
 
     func startServer() {
         guard alive, host == .local || ssh != nil else { return }
+        switch state { case .stopping, .stoppedByUser: return; default: break }
         attemptedStart = true
         let token = generation
         let endpoint = endpoint
@@ -472,6 +516,11 @@ import SidebarFeed
     }
 
     private func reset() {
+        invalidateClients()
+        cleanupTransport()
+    }
+
+    private func invalidateClients() {
         generation += 1
         pendingRead = nil
         if let directory { unregister(directory); directory.close() }
@@ -484,6 +533,9 @@ import SidebarFeed
         task = nil
         recovering?.cancel()
         recovering = nil
+    }
+
+    private func cleanupTransport() {
         let closing = drain
         drain = nil
         if let closing {
@@ -509,6 +561,8 @@ import SidebarFeed
     var testDirectoryReads = 0
     var testEndpoint: KoEndpoint?
     var testConnect: (() async throws(Failure) -> KoEndpoint)?
+    func testStoppedByUser() { invalidateClients(); publish(.stoppedByUser) }
+    var testStopServer: (() async throws(Failure) -> Void)?
     var testStartServerGate: (() async -> Void)?
     var testDirectoryModel: KoModel? {
         get { model }

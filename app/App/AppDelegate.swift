@@ -68,6 +68,7 @@ import SidebarFeed
 
     #if KIDO_VISUAL
     var testConfigureConnection: (Connection) -> Void = { _ in }
+    var testStopAlert: ((NSAlert) -> NSApplication.ModalResponse)?
     init(runtime: GhosttyRuntime? = nil, routes: WindowRoutes = WindowRoutes(), identities: IdentityStore? = nil) {
         self.runtime = runtime
         self.routes = routes
@@ -216,6 +217,7 @@ import SidebarFeed
             if current?.connection === connection { updateMenu(current) }
             refreshSessionMenu()
             refreshSidebars()
+            paletteStateChanged()
             dispatchConnectionSheet(connection)
             switch connection.state {
             case .down(_, .stopped), .mismatch, .refused, .security, .changed:
@@ -225,6 +227,7 @@ import SidebarFeed
         }
         connection.directoryChanged = { [weak self, weak connection] change in
             guard let self, let connection else { return }
+            defer { paletteStateChanged() }
             refreshSidebars()
             guard case .sessions(let becameGroup) = change else { return }
             if becameGroup {
@@ -233,7 +236,6 @@ import SidebarFeed
                 routes.remember(connection.host)
                 refreshSidebars()
                 menuRequesters.removeValue(forKey: connection.id)
-                paletteStateChanged()
             }
             if current?.connection === connection { updateMenu(current) }
             refreshSessionMenu()
@@ -292,7 +294,12 @@ import SidebarFeed
            model.instance != initialTarget.instance.description || !model.layout.layout.sessions.contains(where: { $0.id == initialTarget.session }) {
             return nil
         }
-        if start, case .down(_, .stopped) = connection.state { connection.start() }
+        if start {
+            switch connection.state {
+            case .down(_, .stopped), .stoppedByUser: connection.start()
+            default: break
+            }
+        }
         if let existing = otherWindow(connection: connection, target: initialTarget) {
             existing.reveal()
             dispatchConnectionSheet(connection, requester: existing)
@@ -404,6 +411,25 @@ import SidebarFeed
         let targets: [String: SessionMenuRow.Target]
         func elsewhere(_ owner: WindowOwner) -> Set<SessionMenuRow.Target> { Set(targets.filter { $0.key != owner.ownerID }.map(\.value)) }
     }
+    func sessionEntries(owner: WindowOwner?) -> [PaletteEntry] {
+        let targets = Dictionary(uniqueKeysWithValues: owners.filter(\.alive).compactMap { owner -> (String, SessionMenuRow.Target)? in
+            guard let snapshot = owner.snapshot, let session = owner.navigation.session else { return nil }
+            return (owner.ownerID, .init(place: owner.connection.id, instance: snapshot.serverInstance, session: session))
+        })
+        let selected = owner.flatMap { targets[$0.ownerID] }
+        let shown = Set(targets.values)
+        let places = connections.filter { $0.host == .local } + connections.filter { $0.host != .local && !$0.isHostAttempt }
+        return places.flatMap { connection -> [PaletteEntry] in
+            guard connection.sessionPresentation == .ready, let model = connection.model else { return [] }
+            let instance = ServerInstance(model.instance)
+            return model.layout.layout.sessions.map { session in
+                let target = SessionMenuRow.Target(place: connection.id, instance: instance, session: session.id)
+                let suffix = selected == target ? " · this window" : shown.contains(target) ? " · in another window" : ""
+                return PaletteEntry(id: .session(target), title: session.name, detail: "Session · " + connection.host.label + suffix, symbol: "rectangle.stack", check: { [weak connection] in connection?.validates(target) == true ? nil : "That session is gone" }, operation: .session(target))
+            }
+        }
+    }
+
     private func sessionPresentation() -> SessionPresentation {
         let places = (connections.filter { $0.host == .local } + connections.filter { $0.host != .local && !$0.isHostAttempt }).map { connection -> SessionPresentation.Place in
             let snapshot = connection.model.flatMap { Snapshot(model: $0) }
@@ -778,7 +804,55 @@ import SidebarFeed
             let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
             item.target = self
         }
+        if let local = connections.first(where: { $0.host == .local }), local.canStop {
+            menu.addItem(.separator())
+            menu.addItem(withTitle: "Stop Local Server", action: #selector(stopLocalServerFromDock), keyEquivalent: "").target = self
+        }
         return menu
+    }
+
+    @objc private func stopLocalServerFromDock() {
+        guard let local = connections.first(where: { $0.host == .local }) else { return }
+        confirmStopServer(local, owner: nil)
+    }
+
+    func confirmStopServer(_ connection: Connection, owner: WindowOwner?) {
+        guard connection.canStop else { return }
+        let generation = connection.generation
+        let alert = NSAlert()
+        alert.messageText = connection.host == .local ? "Stop the local ko server?" : "Stop the ko server on \(connection.host.label)?"
+        alert.informativeText = WindowOwner.restartWarning
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\r"
+        alert.buttons[0].keyEquivalentModifierMask = []
+        let stop = alert.addButton(withTitle: "Stop Server")
+        stop.hasDestructiveAction = true
+        stop.keyEquivalent = ""
+        let respond: (NSApplication.ModalResponse) -> Void = { [weak self, weak connection, weak owner] response in
+            guard response == .alertSecondButtonReturn, let connection, connection.generation == generation, connection.canStop else { return }
+            connection.stopServer { [weak self, weak owner] failure in
+                guard let self, let failure else { return }
+                let presenter = owner.flatMap { $0.alive && $0.connection === connection ? $0 : nil }
+                    ?? owners.first { $0.alive && $0.connection === connection }
+                if let presenter { presenter.notice("Could not stop the ko server", failure.message) }
+                else {
+                    let alert = NSAlert()
+                    alert.messageText = "Could not stop the ko server"
+                    alert.informativeText = failure.message
+                    alert.addButton(withTitle: "OK")
+                    _ = runStopAlert(alert)
+                }
+            }
+        }
+        if let owner { owner.prepareAlert(alert, respond: respond) }
+        else { respond(runStopAlert(alert)) }
+    }
+
+    private func runStopAlert(_ alert: NSAlert) -> NSApplication.ModalResponse {
+        #if KIDO_VISUAL
+        if let testStopAlert { return testStopAlert(alert) }
+        #endif
+        NSApp.activate(ignoringOtherApps: true)
+        return alert.runModal()
     }
 
     func mainMenu() -> NSMenu {
@@ -1051,6 +1125,7 @@ import SidebarFeed
             }
             return
         }
+        if panel.palette.mode == .sessions { panel.palette.refresh(sessionEntries(owner: paletteFocus?.owner)); return }
         guard panel.palette.mode == .root else { return }
         withPaletteBusy {
             updateMenu(paletteFocus?.owner, responder: paletteFocus?.responder)
@@ -1138,15 +1213,16 @@ import SidebarFeed
         }
         panel.palette.modeChanged = { [weak self] in self?.pendingPrompt = nil }
         panel.palette.dismiss = { [weak self] in self?.closePalette() }
-        panel.palette.chooseEntry = { [weak self, weak panel] entry in
+        panel.palette.chooseEntry = { [weak self, weak panel] entry, openWindow in
             guard let self, let panel else { return }
-            performPalette(entry, panel: panel)
+            performPalette(entry, panel: panel, openWindow: openWindow)
         }
         panel.palette.rootEntries = { [weak self] in
             guard let self else { return [] }
             updateMenu(paletteFocus?.owner, responder: paletteFocus?.responder)
             return paletteEntries(owner: paletteFocus?.owner, responder: paletteFocus?.responder)
         }
+        panel.palette.sessionEntries = { [weak self] in self?.sessionEntries(owner: self?.paletteFocus?.owner) ?? [] }
         panel.palette.runtimeEntries = { [weak self] mark in
             PaletteEntry.runtimeStep(mark, owner: self?.paletteFocus?.owner, responder: self?.paletteFocus?.responder)
         }
@@ -1198,7 +1274,7 @@ import SidebarFeed
         }
     }
 
-    private func performPalette(_ entry: PaletteEntry, panel: PalettePanel) {
+    private func performPalette(_ entry: PaletteEntry, panel: PalettePanel, openWindow: Bool) {
         withPaletteBusy {
             restorePanelFocus()
             if let error = entry.check() {
@@ -1207,6 +1283,15 @@ import SidebarFeed
                 return
             }
             switch entry.operation {
+            case .session(let target):
+                guard let connection = connections.first(where: { $0.validates(target) }) else { return panel.palette.reject("That session is gone") }
+                let owner = paletteFocus?.owner
+                closePalette(.choice)
+                if let owner {
+                    if owner.connection === connection, owner.snapshot?.serverInstance == target.instance, owner.navigation.session == target.session { return }
+                    activateSession(.init(target: target, selection: .session), in: owner, openWindow: openWindow)
+                }
+                else { open(connection.host, initialTarget: .init(instance: target.instance, session: target.session)) }
             case .run(let action): closePalette(.choice); action()
             case .enter(let mode): panel.palette.enter(mode); focusPalette(panel)
             case .connectTyped(let text):

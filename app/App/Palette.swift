@@ -18,7 +18,7 @@ enum SessionNameTarget: Equatable {
 }
 
 enum PaletteMode: Equatable {
-    case root, connect
+    case root, connect, sessions
     case pair(ServerName?)
     // The step that opens a pane in a runtime; nil is the host.
     case runtime(RuntimeMark?)
@@ -27,7 +27,7 @@ enum PaletteMode: Equatable {
     case sessionName(SessionNameTarget)
     static func == (lhs: Self, rhs: Self) -> Bool {
         switch (lhs, rhs) {
-        case (.root, .root), (.connect, .connect): true
+        case (.root, .root), (.connect, .connect), (.sessions, .sessions): true
         case let (.pair(a), .pair(b)): a == b
         case let (.runtime(a), .runtime(b)): a == b
         case let (.prompt(a), .prompt(b)): a == b
@@ -41,8 +41,8 @@ enum PaletteMode: Equatable {
 private final class PaletteChip: NSView {
     var mode: PaletteMode = .root
     var dark = false
-    var title: String { switch mode { case .prompt: "Prompt"; case .pair: "Pair"; case .connect: "Connect"; case .theme: "Theme"; case .runtime(let mark): mark?.name ?? "Host"; case .sessionName(.create): "New session"; default: "Rename session" } }
-    private var symbol: String { switch mode { case .prompt: "bubble.left"; case .pair: "key"; case .connect: "globe"; case .theme: "paintpalette"; case .sessionName(.create): "plus"; default: "pencil" } }
+    var title: String { switch mode { case .sessions: "Session"; case .prompt: "Prompt"; case .pair: "Pair"; case .connect: "Connect"; case .theme: "Theme"; case .runtime(let mark): mark?.name ?? "Host"; case .sessionName(.create): "New session"; default: "Rename session" } }
+    private var symbol: String { switch mode { case .sessions: "rectangle.stack"; case .prompt: "bubble.left"; case .pair: "key"; case .connect: "globe"; case .theme: "paintpalette"; case .sessionName(.create): "plus"; default: "pencil" } }
     private var swatch: RuntimeMark? { if case .runtime(let mark) = mode { mark } else { nil } }
     private var inset: CGFloat { if case .runtime = mode { swatch == nil ? 8 : 20 } else { 25 } }
     var width: CGFloat { inset + 8 + (title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium)]).width }
@@ -475,6 +475,7 @@ final class PaletteView: NSView, NSTextFieldDelegate {
     private(set) var error: String?
     var modeEntries: (String, Bool) -> [(entry: PaletteEntry, offsets: [[Int]])] = { _, _ in [] }
     var rootEntries: () -> [PaletteEntry] = { [] }
+    var sessionEntries: () -> [PaletteEntry] = { [] }
     var runtimeEntries: (RuntimeMark?) -> [PaletteEntry] = { _ in [] }
     var sessionName: (String) -> Void = { _ in }
     var removeHost: (Host) -> Void = { _ in }
@@ -489,7 +490,7 @@ final class PaletteView: NSView, NSTextFieldDelegate {
         set { table.shown = newValue }
     }
     var dismiss: () -> Void = {}
-    var chooseEntry: (PaletteEntry) -> Void = { _ in }
+    var chooseEntry: (PaletteEntry, Bool) -> Void = { _, _ in }
     override var isFlipped: Bool { true }
 
     init(runtime: GhosttyRuntime, entries: [PaletteEntry]) {
@@ -674,6 +675,10 @@ final class PaletteView: NSView, NSTextFieldDelegate {
             field.placeholderString = "Open as…"
             field.setAccessibilityLabel("Open as")
             showRuntimeFailure(mark)
+        case .sessions:
+            entries = sessionEntries()
+            field.placeholderString = "Session name"
+            field.setAccessibilityLabel("Session")
         case .root:
             entries = rootEntries()
             field.placeholderString = "Search panes and commands"
@@ -758,7 +763,7 @@ final class PaletteView: NSView, NSTextFieldDelegate {
 
     private func filter() {
         switch mode {
-        case .root: shown = PaletteEntry.ranked(entries, query: field.stringValue)
+        case .root, .sessions: shown = PaletteEntry.ranked(entries, query: field.stringValue)
         case .connect:
             shown = modeEntries(field.stringValue, error != nil)
         case .runtime(let mark): shown = PaletteEntry.ranked(runtimeEntries(mark), query: field.stringValue)
@@ -821,9 +826,11 @@ final class PaletteView: NSView, NSTextFieldDelegate {
         (window as? PalettePanel)?.resizeCard()
     }
 
-    func choose(_ row: Int) {
+    func choose(_ row: Int? = nil, openWindow: Bool = false) {
+        let row = row ?? table.selectedRow
         guard shown.indices.contains(row) else { return }
         let entry = shown[row].entry
+        if openWindow { guard case .session = entry.operation else { return } }
         if case .theme(let step) = mode, let theme {
             switch step {
             case .pick:
@@ -837,7 +844,7 @@ final class PaletteView: NSView, NSTextFieldDelegate {
                 if theme.write(choice) { dismiss() }
                 else { enter(.theme(.pick)); themeStatus() }
             }
-        } else { chooseEntry(entry) }
+        } else { chooseEntry(entry, openWindow) }
     }
 
     func controlTextDidChange(_ notification: Notification) {
@@ -887,6 +894,10 @@ final class PalettePanel: NSPanel {
     var prompt: () -> Void = {}
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection([.command, .shift, .control, .option])
+        if event.keyCode == 36, modifiers == .command {
+            palette.choose(openWindow: true)
+            return true
+        }
         if event.charactersIgnoringModifiers?.lowercased() == "o", modifiers == .command {
             if palette.mode == .root { prompt() }
             return true

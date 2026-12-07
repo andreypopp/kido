@@ -55,6 +55,14 @@ extension SSH {
         }
     }
 
+    func stopServer(drain: Drain) async throws(Failure) {
+        guard let remoteDir else { throw Failure(message: "The remote server directory is not known") }
+        do throws(RemoteFailure) {
+            let result = try await passed(["ko", "kill-server", "--server", remoteDir], drain: drain)
+            guard result.status == 0, !result.signaled else { throw .ssh(Failure(message: result.err)) }
+        } catch { throw Failure(message: error.banner(destination).detail) }
+    }
+
     func ensure(drain: Drain) async throws(RemoteFailure) {
         let query = try await passed(["ko", "server", "--print-socket", "--ensure"], drain: drain)
         switch KoClient.remoteSocket(host: destination, status: query.status, signaled: query.signaled, stdout: query.out, stderr: query.err) {
