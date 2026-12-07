@@ -692,7 +692,7 @@ import SidebarFeed
     private func routeSession(_ target: WindowOwner.InitialTarget, connection: Connection, in owner: WindowOwner, openWindow: Bool = false) {
         var presenter = owner
         defer {
-            if !background {
+            if !background || presenter.window.isVisible {
                 presenter.window.deminiaturize(nil)
                 presenter.window.makeKeyAndOrderFront(nil)
             }
