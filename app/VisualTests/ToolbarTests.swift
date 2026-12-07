@@ -273,6 +273,54 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
         }
     }
 
+    func testFloatingTitleItemOwnership() async throws {
+        let config = FileManager.default.temporaryDirectory.appendingPathComponent("floating-title-\(UUID().uuidString).yaml")
+        defer { try? FileManager.default.removeItem(at: config) }
+        let board = NSPasteboard(name: .init("floating-title-\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        for mode in ["current", "all"] {
+            try "app: {sidebar: {sessions: \(mode)}}\n".write(to: config, atomically: true, encoding: .utf8)
+            let runtime = try XCTUnwrap(GhosttyRuntime(configFile: config.path, pasteboard: board))
+            let owner = privateOwner(host: .local, runtime: runtime, start: false)
+            defer { owner.close() }
+            let sidebar = owner.sidebar
+            owner.window.setContentSize(NSSize(width: 900, height: 560))
+            sidebar.isCollapsed = false
+            sidebar.splitView.setPosition(292, ofDividerAt: 0)
+            owner.window.display()
+            let reopenWidth = owner.window.frame.width
+            sidebar.toggleSidebar(nil)
+            XCTAssertTrue(sidebar.isCollapsed)
+            sidebar.toggleSidebar(nil)
+            XCTAssertFalse(sidebar.isCollapsed)
+            owner.window.display()
+            owner.window.contentView?.superview?.layoutSubtreeIfNeeded()
+            XCTAssertEqual(owner.window.frame.width, reopenWidth, "\(mode): reopening preserves window width")
+            let toolbar = try XCTUnwrap(owner.window.toolbar)
+            let title = try XCTUnwrap(toolbar.items.first { $0.itemIdentifier.rawValue == "sessionTitle" })
+            let titleView = try XCTUnwrap(title.view)
+            let other = NSToolbar(identifier: "other-\(mode)")
+            let item = try XCTUnwrap(sidebar.toolbar(other, itemForItemIdentifier: title.itemIdentifier, willBeInsertedIntoToolbar: false))
+            XCTAssertFalse(item.view === titleView)
+            XCTAssertTrue(sidebar.sessionTitle.isDescendant(of: titleView))
+            XCTAssertTrue(title.view === titleView)
+            for name in ["main", "customer-onboarding-pipeline-refactor-experiment"] {
+                sidebar.updateSessionTitle(name, identity: nil)
+                sidebar.isCollapsed = true
+                let width = owner.window.frame.width
+                sidebar.focusSidebar(nil)
+                XCTAssertTrue(sidebar.isFloating)
+                owner.window.display()
+                owner.window.contentView?.superview?.layoutSubtreeIfNeeded()
+                XCTAssertEqual(owner.window.frame.width, width)
+                XCTAssertEqual(sidebar.sessionTitle.title, name)
+                XCTAssertFalse(sidebar.sessionTitle.isHiddenOrHasHiddenAncestor)
+                XCTAssertTrue(sidebar.sessionTitle.window === owner.window)
+                sidebar.dismissFloating()
+            }
+        }
+    }
+
     func testShownRenameAndToolbarToggles() async throws {
         let policy = NSApp.activationPolicy()
         NSApp.setActivationPolicy(.regular)

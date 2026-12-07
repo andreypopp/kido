@@ -156,8 +156,8 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
         enum Mode: Equatable { case docked(KoSchema.SidebarSessions), closed, floating }
         private static let chevronGap: CGFloat = 0
         private let title = ToolbarTitleHost()
-        private let button: SessionTitleButton
-        private let controls: ToolbarControlsHost
+        let button = SessionTitleButton(frame: .zero)
+        let controls: ToolbarControlsHost
         private lazy var fixedWidth = widthAnchor.constraint(equalToConstant: 0)
         private lazy var minimumWidth = widthAnchor.constraint(greaterThanOrEqualToConstant: 0)
         var mode: Mode = .docked(.current) { didSet { if mode != oldValue { refreshSize() } } }
@@ -166,9 +166,9 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
             NSSize(width: mode == .closed ? closedWidth : 10000, height: Sidebar.toolbarButtonHeight)
         }
         override var mouseDownCanMoveWindow: Bool { true }
-        init(sidebar: Sidebar, controls: ToolbarControlsHost) {
-            button = sidebar.sessionTitle
-            self.controls = controls
+        init(sidebar: Sidebar) {
+            controls = ToolbarControlsHost(sidebar: sidebar)
+            button.title = ""
             super.init(frame: NSRect(x: 0, y: 0, width: 0, height: Sidebar.toolbarButtonHeight))
             translatesAutoresizingMaskIntoConstraints = false
             setContentHuggingPriority(.init(1), for: .horizontal)
@@ -389,13 +389,9 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
             ])
         }
     }
-    private lazy var toolbarControls = ToolbarControlsHost(sidebar: self)
-    private lazy var toolbarSection = ToolbarSectionHost(sidebar: self, controls: toolbarControls)
-    let sessionTitle: SessionTitleButton = {
-        let button = SessionTitleButton(frame: .zero)
-        button.title = ""
-        return button
-    }()
+    private lazy var toolbarSection = ToolbarSectionHost(sidebar: self)
+    private var toolbarControls: ToolbarControlsHost { toolbarSection.controls }
+    var sessionTitle: SessionTitleButton { toolbarSection.button }
     func updateSession(_ model: SessionModel, identity: String? = nil) {
         updateSessionTitle(model.sessions.first { $0.id == model.session }?.name ?? "", identity: identity)
     }
@@ -636,14 +632,22 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
             item.label = "Session"
             item.isBordered = false
             item.visibilityPriority = .user
-            sessionTitle.image = NSImage(systemSymbolName: "chevron.up.chevron.down", accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 9, weight: .semibold))
-            sessionTitle.imagePosition = .imageTrailing
-            sessionTitle.isBordered = false
-            sessionTitle.target = self
-            sessionTitle.action = #selector(showSessions)
-            sessionTitle.cell?.lineBreakMode = .byTruncatingTail
-            item.view = toolbarSection
-            toolbarSection.refreshSize()
+            let host = ToolbarSectionHost(sidebar: self)
+            let button = host.button
+            button.identity = sessionTitle.identity
+            button.attributedTitle = sessionTitle.attributedTitle
+            button.toolTip = sessionTitle.toolTip
+            button.setAccessibilityLabel(sessionTitle.accessibilityLabel())
+            button.image = NSImage(systemSymbolName: "chevron.up.chevron.down", accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 9, weight: .semibold))
+            button.imagePosition = .imageTrailing
+            button.isBordered = false
+            button.target = self
+            button.action = #selector(showSessions)
+            button.cell?.lineBreakMode = .byTruncatingTail
+            host.mode = toolbarSection.mode
+            host.refreshSize()
+            if flag { toolbarSection = host }
+            item.view = host
             return item
         }
         if id == .sidebarTrackingSeparator { return NSTrackingSeparatorToolbarItem(identifier: id, splitView: splitView, dividerIndex: 0) }

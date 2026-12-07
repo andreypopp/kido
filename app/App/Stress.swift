@@ -297,10 +297,11 @@ typealias AppWindow = StressWindow
         check("displayed-window", matched)
         check("tab-order", app.sidebar.tabs.entries.map(\.id) == navigation.windows.map(\.id))
         let menu = NSApp.mainMenu?.items.first { $0.title == "Window" }?.submenu
-        check("shortcut-order", menu?.items.dropFirst(3).enumerated().allSatisfy { index, item in
+        let prefixCount = 3, suffixCount = 2
+        check("shortcut-order", menu?.items.dropFirst(prefixCount).dropLast(suffixCount).enumerated().allSatisfy { index, item in
             (item.representedObject as? Navigation) == navigation.select(.number(index + 1))
                 && item.keyEquivalent == (index < 9 ? "\(index + 1)" : "")
-        } == true && menu?.items.count == navigation.windows.count + 3)
+        } == true && menu?.items.count == prefixCount + navigation.windows.count + suffixCount)
     }
 
     // Holds the external actions until the client selected `pane`, with a deadline.

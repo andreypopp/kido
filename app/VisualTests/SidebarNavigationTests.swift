@@ -138,23 +138,24 @@ import XCTest
 
     func testFloatingSidebar() async throws {
         try await start()
-        window.styleMask.insert([.closable, .miniaturizable])
         let owner = try sidebarOwner()
+        let appearance = window.appearance
+        window.contentView = NSView()
+        window.isReleasedWhenClosed = false
+        window.close()
+        window = owner.window
+        window.appearance = appearance
+        window.colorSpace = .displayP3
         let sidebar = owner.sidebar
         (window as? OwnerWindow)?.focusChanged = { [weak self] _, _ in self?.terminal?.updateFocusTreatment() }
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
         window.backgroundColor = runtime.background
-        window.contentViewController = sidebar
         session.frame = sidebar.content.bounds
         session.autoresizingMask = [.width, .height]
         sidebar.content.addSubview(session)
         sidebar.focusTerminal = { [weak self] in self?.session.focusActive() }
-        let toolbar = NSToolbar(identifier: "FloatingSidebar")
-        toolbar.delegate = sidebar
-        toolbar.displayMode = .iconOnly
-        window.toolbar = toolbar
-        window.toolbarStyle = .unified
+        let toolbar = try XCTUnwrap(window.toolbar)
         window.setContentSize(NSSize(width: 900, height: 560))
         sidebar.tabs.theme = (runtime.background, window.appearance)
         window.display()
@@ -301,7 +302,7 @@ import XCTest
         chrome("shortcut float to dock")
         try key([.command, .shift])
         try key()
-        let toggleButton = try XCTUnwrap(toolViews.last?.subviews.first as? NSButton)
+        let toggleButton = try XCTUnwrap(sidebar.visualNewWindow.superview?.subviews.compactMap { $0 as? NSButton }.first { $0.toolTip == "Toggle Sidebar" })
         toggleButton.performClick(nil)
         root.layoutSubtreeIfNeeded()
         sidebar.viewDidLayout()

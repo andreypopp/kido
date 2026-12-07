@@ -692,8 +692,10 @@ import SidebarFeed
     private func routeSession(_ target: WindowOwner.InitialTarget, connection: Connection, in owner: WindowOwner, openWindow: Bool = false) {
         var presenter = owner
         defer {
-            presenter.window.deminiaturize(nil)
-            presenter.window.makeKeyAndOrderFront(nil)
+            if !background {
+                presenter.window.deminiaturize(nil)
+                presenter.window.makeKeyAndOrderFront(nil)
+            }
             dispatchConnectionSheet(connection, requester: presenter)
             refreshSidebars()
         }

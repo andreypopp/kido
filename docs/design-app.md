@@ -2471,7 +2471,10 @@ inset) at its trailing edge, and the title at its natural width, as
 before, until the drawn chevron would come nearer than its gap to the
 controls; only then the title truncates. Auto Layout compression
 priorities gave other widths after a toggle, so they set no width
-inside it. NSToolbar overflows an item as a whole, decides
+inside it. Each request for the item gets its own host, title and
+controls, and the sidebar updates only the item in the toolbar: AppKit
+asserts when one item view, with its constraints, moves to a second
+toolbar item. NSToolbar overflows an item as a whole, decides
 the overflow from the item views' current frames, never takes a dropped
 item back, and spaces its items differently between macOS releases;
 with separate items it dropped the controls behind a long title. With
