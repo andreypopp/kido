@@ -1571,14 +1571,14 @@ import PaneGeometry
         NSApp.mainMenu = menu
         target.enabled = false
         app.togglePalette()
-        XCTAssertTrue(app.palettePanel?.palette.shown.isEmpty == true)
+        XCTAssertEqual(app.palettePanel?.palette.shown.map(\.entry.title), ["Switch to Session…"])
         app.closePalette()
         target.enabled = true
         app.togglePalette()
         let palette = try XCTUnwrap(app.palettePanel?.palette)
-        XCTAssertEqual(palette.shown.map(\.entry.title), ["Close Window"])
+        XCTAssertEqual(palette.shown.map(\.entry.title), ["Switch to Session…", "Close Window"])
         target.enabled = false
-        palette.choose(0)
+        palette.choose(1)
         XCTAssertEqual(palette.error, "Not available now")
         XCTAssertEqual(target.calls, 0)
         XCTAssertNotNil(app.palettePanel)
