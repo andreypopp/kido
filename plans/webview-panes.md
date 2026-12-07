@@ -1,41 +1,40 @@
 # Page panes: a pane with a webview and no terminal
 
 Status: design only. No code exists. The shapes below are proposals
-until the code defines them. "D" marks a decision of this plan; "Q"
-marks a decision of the user ("Open questions").
+until the code defines them. "D" marks a decision of this plan; the
+user's decisions of 2026-12-07 are marked "(user)"; "Q" marks a
+decision that is still open ("Open questions").
 
 Today a page exists only over a terminal: a program in a terminal
 pane enters webview mode with OSC 7502 (docs/design-webview.md). A
-**page pane** is a pane that has only the page: no pty, no terminal
-in `ko-pane`, no ring, no view stream and no libghostty-vt mirror in
-a client. Its first users are koa's agent panes and konfigure
-(plans/konfigure.md).
+**page pane** is a pane that has only the page: no pty, no `ko-pane`,
+no ring, no view stream and no libghostty-vt mirror in a client. Its
+first users are koa's agent panes and konfigure (plans/konfigure.md).
 
 ## Goals
 
 - A pane's surface is a typed fact of the pane for its life:
   terminal or page. Every dispatch on it is a `match`.
 - A page pane uses the pane model unchanged: the layout document,
-  floats, `parent`, `close`, the sweep, variables, messages, status
-  records, the pane token, the serve stream and the proxy route.
+  floats, `parent`, variables, messages, status records, the pane
+  token, the serve stream and the proxy route.
 - A client opens one with a typed `Command`. No client builds an
   argv for koa or for the configuration editor.
-- A client that cannot show pages shows a clear placeholder and the
-  program's output.
-- No new route. One new C ABI function, which is new `unsafe` and
-  needs approval before it is written (Q9).
+- A page pane lives as long as its program. When the program ends,
+  the pane goes (user).
+- No new route, no new `unsafe`, no new C ABI function.
 
 ## Non-goals
 
-- Removal of terminal webview mode (Q1). A program that the user
+- Removal of terminal webview mode (user). A program that the user
   types in a shell (`koa`, `konfigure FILE`, `webview/example/hello.ts`)
   keeps it.
-- A page pane with no program, whose page a parent pane serves (for
-  example one koa process with several panes). The model permits it
-  later: it is a third case of the pane's body.
+- A dead page pane, its screen or its output in any client (user).
+- A page pane with no program, whose page a parent pane serves. The
+  model permits it later: it is a third case of the pane's body.
 - A page that the server serves itself. The server stays a proxy.
 - A page path other than `/`, and navigation by the program.
-- A browser-side message bus to ko. `window.ko` stays the app bridge.
+- A floating form of New Agent (user).
 - Webview rendering in `ko_tui`. An iOS page host is a later unit of
   the iOS client; the core supports it.
 - Conversion of a live pane between the two surfaces.
@@ -54,12 +53,12 @@ pub enum Surface {
 // Row.surface: Surface. ClientEvent::Surface { pane, surface } replaces ClientEvent::Webview.
 ```
 
-`pid`, `cwd`, `command`, `dead`, `status`, `parent`, `close`,
-`fixed_title`, `close_confirm`, `inbox` and `runtime` keep their
-meaning. A page pane's `title` is empty, its `cwd` is its launch
-directory for its life (on the host; "Runtimes and remote" gives
-the runtime rule), and `foreground` and `progress` are never
-present: no pty reports them.
+`pid`, `cwd`, `command`, `status`, `parent`, `fixed_title`,
+`close_confirm`, `inbox` and `runtime` keep their meaning. A page
+pane's `title` is empty, its `cwd` is its launch directory for its
+life (on the host; "Runtimes" gives the runtime rule), `foreground`
+and `progress` are never present, and no client sees it with a
+`dead`: its death is its removal.
 
 **D2. The command decides the surface.** `Command` gets two cases,
 and `CreatePane` gets no field, so a koa command with a terminal
@@ -77,67 +76,63 @@ pub enum Command {
 `program` in `ko_server/src/panes.rs` stays the one place that makes
 an argv. `Config` gives `<its ko> shell -- konfigure --schema
 <installed share/ko/config-schema.json> <the server's config file>`
-(Q5), with the path that `ko_server/src/config.rs` resolved. A
+(user), with the path that `ko_server/src/config.rs` resolved. A
 `Config` with a `runtime`, or from a runtime connection, is
-`refused`: the file is the host's.
+`refused`: the file is the server host's.
 
-First use: ko accepts an absent file and an absent directory (`load`
-in `ko_config/src/config.rs`), but konfigure needs the file's
-directory. The server creates that directory (`0700`) before it
-starts the pane (Q12). A save must give a file that ko reads: the
-types of `ko_config` deny unknown keys, so `ko_config` accepts and
-ignores a top-level `$schema` string, which konfigure writes into a
-JSON file. Unit 7 tests a first save, as YAML and as a `--config`
-file with a `.json` name, against the real loader.
+A page pane has no `close` choice: a page command with a `close`
+other than `exit` is `invalid`, and a `PATCH` of `close` on a page
+pane is `refused`.
 
-**D3. `ko-pane` supervises the program, without a pty and without a
-terminal** (Q2). `Init` (`ko_pane_wire/src/frame.rs`) becomes two
-cases: `Terminal` with today's size, limits, media and
-`webview_supported`, and `Page` with only cwd, argv, env and id. In
-the page case `ko_pane` runs a new module, not `pane.rs`:
+**D3. The coordinator starts and supervises the program** (user).
+There is no `ko-pane` for a page pane.
 
-- It starts the program with `ko_sys::spawn::grouped`: a new session
-  and group, stdout and stderr one pipe. It gets the `Program`, so
-  the group signals have their one owner (AGENTS.md, "Signals").
-  The `Page` case of `Init` names the launch as a typed case: on
-  the host the program's stdin is `/dev/null`; for a runtime it is
-  the lifetime pipe ("Runtimes and remote").
-- It keeps the last 64 KiB of the pipe as bytes. This tail is the
-  page pane's screen: it answers the existing `Screen` frame with
-  it, as text.
-- **The tail's text.** The bytes are a program's output, not
-  terminal input: no client feeds them to a terminal parser or
-  writes them to a terminal. One function of the page module makes
-  the text: it drops the bytes before the first line break when the
-  tail is cut, decodes UTF-8 with U+FFFD for each invalid or cut
-  sequence, and replaces each control character but the line feed
-  and the tab (C0 with ESC and CR, DEL, C1) by U+FFFD. So an OSC 52
-  or a cursor sequence in the output is visible text and has no
-  effect in `ko_tui`, whose cell path writes cell text to the outer
-  terminal. The unit test has OSC 52, a cursor sequence, a sequence
-  cut by the 64 KiB bound and a cut UTF-8 character.
-- It sends the existing pid, `Dead` and `Error` frames, and on
-  `Exit` or a closed control channel it hangs the group up, then
-  kills it after 250 ms, as for a terminal pane.
-- Any other frame is a protocol fault. The coordinator cannot send
-  one: its `PageProc` has no method for it.
-- **Death order.** A terminal pane's death waits for the exit and
-  for the pty's end (`dead` in `ko_pane/src/pane.rs`). A pipe has no
-  such end: a descendant that keeps stdout holds it open. So the
-  page module, when it sees the program's exit, reads the pipe until
-  its end or for 250 ms at most, then closes its read end, and only
-  then hangs the group up and kills it, and only then sends `Dead`.
-  The tail is complete before `Dead`, and no descendant delays the
-  death or the sweep. A page program whose leader ended serves no
-  page, so its group has no reason to live. `ko-pane` keeps the
-  program's zombie until the pane's removal, as today.
-
-Reasons: a coordinator crash ends the program (macOS has no parent
-death signal, and the SDK reconnects forever); the coordinator
-signals nothing new; start failure, death, stop, escalation and reap
-stay one path; a dead pane keeps its output, as a dead terminal
-keeps its screen. The coordinator creates no ring: `ko_sys::spawn::pane`
-takes the mapping as an option.
+- **Start.** `ko_sys::spawn::grouped`: a new session and group, with
+  the pane's environment and launch directory. It returns the
+  `Program`, which the pane's body owns. A spawn failure is the
+  failure of the request: `io`, with the old document kept
+  (docs/design.md, "Failure leaves no pane").
+- **Signals.** The coordinator signals this group only through that
+  `Program`, which it spawned (AGENTS.md, "Signals": "The server
+  signals only an exec helper or a step that it spawned" gets the
+  third case). No pid from a row or a request reaches a signal call.
+- **Stdio.** stdout and stderr are one pipe, which the coordinator
+  reads in its loop, without blocking, into a buffer of the last
+  16 KiB. It always reads, so the program never blocks on the pipe.
+  The output goes nowhere else: not to the server's log, which has
+  no bound. stdin is the read end of the
+  **lifetime pipe**: the coordinator keeps the write end, writes
+  nothing and closes it when the pane goes; the OS closes it when
+  the coordinator ends. In a page pane the SDK reports the end of
+  stdin as an event, and the program then shuts down as a whole,
+  not only its view: koa runs `quit`, its one teardown, which also
+  ends its jobs' groups. This is the only link that ends a host
+  program after a coordinator crash (risk 3).
+- **Death.** On `SIGCHLD` the coordinator reads `Program::peek_exit`
+  for each page pane. For one that ended it reads the pipe until
+  the pipe is empty or ended, with no wait: what the program wrote
+  before its exit is in the pipe by then. It closes the read end,
+  kills the rest of the group, reaps the leader, whose exit
+  `peek_exit` confirmed (`reap` consumes the `Program`, so no signal
+  follows it), and removes the pane with its descendants through
+  `State::delete`. `State::reap` walks the panes by index today, and
+  a removal with descendants moves the indices, so a second dead
+  page of the same coalesced `SIGCHLD` could be missed: the pass
+  first collects the ids of every page pane that ended, then
+  handles each id that still exists. The removal follows the exit,
+  never the pipe's end, so a descendant that holds the pipe delays
+  nothing; its later write fails with `EPIPE`.
+- **Removal** (`DELETE`, the stop, the cascade, a session's end, the
+  server's shutdown, the rollback of a failed `PUT`). The pane
+  leaves the document at once, and its `Program` moves to a record
+  of ending programs, on every one of these paths; today only the
+  stop arms an escalation. The record is a small state machine on
+  the loop, with no blocking call: close the lifetime pipe and hang
+  the group up; after 250 ms kill the group; at each `SIGCHLD` read
+  `peek_exit`, and reap only when it shows the exit, because
+  `Program::reap` blocks in `waitpid` and a `SIGKILL` that was sent
+  is not an exit. The server's shutdown waits for these records
+  with a bound.
 
 **D4. The server's pane has a body.** In `ko_server/src/pane.rs`,
 `proc: PaneProc` and `webview: PaneWebview` become:
@@ -145,18 +140,15 @@ takes the mapping as an option.
 ```rust
 enum Body {
     Terminal { proc: PaneProc, page: Option<Page> },
-    Page { proc: PageProc },
+    Page { program: Program, lifetime: OwnedFd },
 }
 ```
 
-`PaneWebview` keeps `serving` and `serial`, for both cases. `PageProc`
-(new, in `pane_proc.rs`) holds the control link, pid, death and the
-`Screen` request. The link code that both use (socket, queue, flush,
-`shutdown`, `kill`, `reap`) moves into one struct inside
-`pane_proc.rs`. `Pane` exports the facts of every pane (`dead`,
-`life`, `child_pid`, `directory`, `shutdown`, `kill`, `reap`) and
-`terminal()`, an option of the terminal's `PaneProc`, for the rest.
-Each of the 58 `proc()` uses moves to one of the two.
+`PaneWebview` keeps `serving` and `serial`, for both cases. `Pane`
+exports the facts of every pane (`child_pid`, `directory`, the
+removal) and `terminal()`, an option of the terminal's `PaneProc`,
+for the rest. Each of the 58 `proc()` uses moves to one of the two.
+`Launch`, the ring and `Birth.webview_supported` are terminal-only.
 
 **D5. The program's contract.** The environment is a host pane's
 without the terminal variables (`TERM`, `TERMINFO_DIRS`): `KO_SOCKET`,
@@ -166,9 +158,10 @@ through the pane's serve stream, as today; `ko webview serve` and
 there is no `enter`, no `leave` and no way to remove the page. The
 serve stream's first message is the pane's `Surface`
 (`ServeOut::Surface`), which `ko webview serve` prints as a line; the
-SDK then makes `show()` and `hide()` do nothing in a page pane and
-exposes `view.surface`. A pane that is alive and not serving shows
-the client's "not serving" state.
+SDK then makes `show()` and `hide()` do nothing in a page pane,
+exposes `view.surface`, and reports the end of stdin (D3). A pane
+that is alive and not serving shows the client's "not serving"
+state.
 
 **D6. Status and identity.** No OSC exists, so the status route is
 the only edge.
@@ -191,64 +184,78 @@ the only edge.
 - OSC 133, RIS, the foreground, the alternate screen and the ssh
   mark do not occur. A page pane is never `Ssh`.
 
-**D7. Closing.** The sweep is unchanged: it reads `dead`, `close`
-and `parent`. A program that exits removes its pane (`close: exit`);
-a start failure (`failed`) and a wrapper's `keep` retain it, and the
-client shows the death and the tail. A client's close decision
-(`Rows.swift` of SidebarFeed) asks for `Program` as for every pane
-that is not an idle shell, unless `close_confirm: never`.
+**D7. Closing.** The sweep has nothing to do for a page pane's own
+death (D3); the orphan rule on `parent` applies as to every pane. A
+client's close decision (`Rows.swift` of SidebarFeed) asks for
+`Program` as for every pane that is not an idle shell, unless
+`close_confirm: never`.
 
-A program can take the close itself (Q3): a root record with
+A program can take the close itself (user): a root record with
 `closeable: true`, which the route already carries, and an open
 inbox. The program decides only for itself. `closeScope`
 (`Windows.swift` of SidebarFeed) counts such a target as quiet and
 still counts each of its descendants, in any window, because the
-program's exit removes them through the sweep. So the app first
-shows its alert when a descendant runs (koa's live editor float),
-and only after that sends the existing `close` message with the
-empty record id. konfigure uses it to ask Discard or Save; koa can
-ask while a turn runs. Close Window and Close Session keep the
+program's exit removes them. So the app first shows its alert when a
+descendant runs (koa's live editor float), and only after that sends
+the existing `close` message with the empty record id through
+`ko_client_close_record`. Close Window and Close Session keep the
 alert.
 
 A `close` message that is not settled can still arrive later
-(docs/protocol.md, section 7, "The reply"), so only a settled
-answer ends a close:
+(docs/protocol.md, section 7, "The reply"), so only a settled answer
+ends a close:
 
 - One close intent is one message, sent once and only while the
   row's `inbox` is true. The app never sends it again: the server
   keeps a settled id only in a ring of 4096, and a program that
-  replaced its process has lost its own record of ids, so a resend
-  can be a second close. Today the Swift wrapper of
-  `ko_client_close_record` drops the reply: the call returns the
-  typed `MessageState` (Q9).
-- `acked`: the program took the close. The program acks when it
-  accepts the message, before it asks the user. The intent ends; the
-  app does nothing more. A Cancel in the program's own question
-  keeps the pane, and the next Close Pane is a new intent.
-- `refused`: the program does not take it. The intent ends with the
-  normal confirmation of the target and `DELETE`.
-- `queued` or `delivered`, and an `io` failure: the intent is
-  pending. The app shows no alert, sends no `DELETE` and sends
-  nothing more. The message can still reach the program, also a new
-  process of it after a restart, which then handles it as any
-  close: it asks when it has something to lose. The guarantee is
-  only this: the app deletes nothing without the user, and a late
-  close is a close that the user asked for (Q11). The recovery
-  enqueues nothing: Force Close Pane.
-- `gone`: nothing to close.
-- **Force Close Pane** is a separate, explicit command of the Pane
-  menu, for a pane with a `closeable` root: the normal alert, then
-  `DELETE`. Close Pane on a pane with a pending intent offers it.
-  It is the user's way out when the program does not answer or
-  hangs after its ack. The `DELETE` drops the queue, so a pending
-  close cannot act after it.
+  replaced its process has lost its own record of ids. The Swift
+  wrapper drops the call's reply today; it decodes it as the typed
+  `Posted`.
+- `acked`: the program took the close. It acks when it accepts the
+  message, before it asks the user. The app does nothing more. A
+  Cancel in the program's own question keeps the pane, and the next
+  Close Pane is a new intent.
+- `refused`: the normal confirmation of the target, then `DELETE`.
+- `queued`, `delivered` or an `io` failure: the intent is pending.
+  The app shows no alert and sends nothing. The message can still
+  reach the program, also a new process of it, which handles it as
+  any close: it asks when it has something to lose (Q11).
+- **Force Close Pane**, a separate command of the Pane menu for a
+  pane with a `closeable` root: the normal alert, then `DELETE`,
+  which drops the queue. Close Pane on a pane with a pending intent
+  offers it. Its look is Q7.
 
-Tests: an ack that comes after the reply's deadline; a stream that
-closes while the message is written, then a new stream (the program
-drops the repeat by its id); a restarted program that gets the
-queued close; a Cancel in the app's alert
-with an intent pending, after which the pane stays unless the
-program closes it.
+**D8. A program that fails** (user). No dead pane shows an error,
+so the failure travels with the removal. When a page pane's program
+ends by itself with a status that is not 0, or by a signal, the
+server sends one client event to every `/client`, before the layout
+event that removes the pane, so the client still has the row for
+the title:
+
+```rust
+ClientEvent::Failed { pane: PaneId, exit: ProgramExit, output: String, cut: bool }
+pub enum ProgramExit { Exited { code: i32 }, Signaled { signal: i32 } }
+```
+
+- An exit with 0, and an end that a removal caused (`DELETE`, the
+  stop, the cascade, the shutdown), send nothing, and the buffer is
+  dropped. The event has no replay: a client that connects later
+  does not get it.
+- `cut` is true when the program wrote more than the buffer keeps,
+  so `output` is only the end; the text carries no mark of it. The
+  event has no command line: the client reads `command` and the
+  title from the row that it still holds.
+- `output` is text, never terminal input. One function of the
+  server makes it from the buffer: it drops the bytes before the
+  first line break when the buffer was cut, decodes UTF-8 with
+  U+FFFD for each invalid or cut sequence, and replaces each control
+  character but the line feed and the tab (C0 with ESC and CR, DEL,
+  C1) by U+FFFD. No client parses it or writes it to a terminal.
+- Kido.app shows a notice for the pane: its title, the exit and the
+  text (its look is Q7). A missing `koa` or `konfigure` on the
+  login PATH is an exit 1 of `ko shell` with its line, and a koa
+  crash is its stack. `ko_tui` ignores the event: it is a mirror
+  and has no notices.
 
 ## Every dispatch on what a pane is
 
@@ -256,28 +263,28 @@ program closes it.
 | --- | --- |
 | `Row.webview`, `ClientEvent::Webview`, `Model::apply` (`ko_client/src/model.rs`) | Replace with `Surface` (D1). |
 | `Command`, `program` (`panes.rs`), window default name | Extend (D2). Names: `koa`, `konfigure`, the basename of a `Page` argv. |
-| `Init`, `ko_pane/src/main.rs` | Extend: two cases (D3). |
-| `Pane`, `PaneProc`, `Launch`, `Birth.webview_supported` | Replace by `Body` (D4); the last two are terminal-only. |
+| `Pane`, `PaneProc`, `Launch`, `Birth.webview_supported` | Replace by `Body` (D4). |
+| `ko-pane`, the frames, the ring | Unchanged: terminal only. |
+| The coordinator's `SIGCHLD` path and the removed-pane escalation | Extend with the page program (D3). |
 | `PaneWebview.page`, the `webview` frame, `leave`, RIS and prompt rules | Terminal case only. A page pane's page never goes. |
-| Serve stream and proxy (`state/webview.rs`) | Unchanged. "No page" (`not_found`) cannot occur for a page pane. `supported` goes to `ko-pane` only for terminals. |
-| `/view`, `/input`, `/search`, `/images`, `/clear_history`, `/drops` | `refused`, "pane_N has no terminal", from one check in `Pane::terminal()`'s callers. |
-| `/screen` | Extend: the output tail as the text of D3; `format` and `history` select nothing. Same access rules. |
+| `ClientEvent`, `Model::apply`, the app's notices | Extend with `Failed` (D8). `Dead`, `PaneDead` and `Cause` stay terminal-only. |
+| Serve stream and proxy (`state/webview.rs`) | Unchanged. "No page" (`not_found`) cannot occur for a page pane. |
+| `/view`, `/input`, `/screen`, `/search`, `/images`, `/clear_history`, `/drops` | `refused`, "pane_N has no terminal", from one check in `Pane::terminal()`'s callers. |
 | `ko prompt`, `state/prompt.rs` | An agent page pane with an open inbox gets the message. A paste to a page pane is `refused`. |
 | A visit (`ko run`, `begin_visit`) | `refused`: a visit needs a terminal. |
 | Resize, focus in and out, clipboard, bell, notify, progress, title, pwd events | Not sent. Layout cells stay the geometry of every pane. |
-| `Cwd::Pane` of a page pane | On the host: its launch directory. In a runtime: see "Runtimes and remote". |
+| `Cwd::Pane` of a page pane | On the host: its launch directory. In a runtime: see "Runtimes". |
 | `classify`, `Kind`, `Live`, `Local`, `pane_status.rs`, `ko_client/src/status.rs` | Extend with `Program`; the owner rule (D6). |
-| The sweep, stop, `DELETE`, cascade, `PATCH` | Unchanged. |
-| `runtime` | See "Runtimes and remote". |
+| `close`, `PATCH`, the sweep's `close` rules | Not for a page pane (D2). The orphan rule and the cascade are unchanged. |
 | `outline`, the sidebar tree, `Model::place` | Unchanged: a page pane is a row. `Program` rows have no shell glyph. |
-| `ko_tui` (`client.rs`, `mirror.rs`, `renderer.rs`) | No mirror and no view. See "Clients without a webview". |
-| `ko_client::ffi` `ko_view_open` | Refuses a page pane with an error code; the header says so. A new function `ko_client_screen` reads `/screen` (Q9): header, `ffi`, `exports.txt` together. |
+| `ko_tui` (`client.rs`, `mirror.rs`, `renderer.rs`) | No mirror and no view; a placeholder. |
+| `ko_client::ffi` `ko_view_open` | Refuses a page pane with an error code; the header says so. |
 | Kido.app `PaneView` | Replace the stored surface by a content case: `terminal(surface, page?)` or `page`. Every `surface` use moves under the first. |
-| App cell and font metrics (`SessionView.cell`, `cellPixels`, `font`) | Replace. Today they come from the first retained terminal pane's surface, the layout's `cell_px` is an option that the app itself supplies, and `WindowView` lays out nothing without a cell. A session of only page panes has no source. The session owns the metric: see unit 1b. |
+| App cell and font metrics (`SessionView.cell`, `cellPixels`, `font`) | Replace. Today they come from the first retained terminal pane's surface, the layout's `cell_px` is an option that the app itself supplies, and `WindowView` lays out nothing without a cell. The session owns the metric: unit 1b. |
 | App theme for a page | From the pane's effective config, not from a surface. |
-| App keys | The page is the pane's input for its life. An unhandled Control-C is dropped: no terminal takes it. Copy mode and paste to a pty are unavailable. The font keys act on the pane's surface today, so they need a path without one (risk 1). |
+| App keys | The page is the pane's input for its life. An unhandled Control-C is dropped. Copy mode and paste to a pty are unavailable. The font keys act on the pane's surface today, so they need a path without one (risk 1). |
 | App close decision, float title, tab title | D7; the titles use the status title. |
-| `ko` CLI and completion (`ko/src/complete.rs`, pane listings) | Match on `Surface` and `Program`. `ko webview enter` and `leave` have no tty to write to in a page pane; the SDK does not call them there. |
+| `ko` CLI and completion (`ko/src/complete.rs`, pane listings) | Match on `Surface` and `Program`. The SDK does not call `ko webview enter` and `leave` in a page pane. |
 | Schemas | `make schemas`; `webview/ko-api.d.ts` gives koa and the SDK the types. |
 
 ## Opening a page pane
@@ -287,100 +294,116 @@ program closes it.
   of a new pane apply unchanged.
 - **New Agent** (Kido.app, exists): unchanged request, a new window
   with `Command::Koa`. After unit 6 the pane is a page pane.
-- **Command-,** (Kido.app, new "Settings…" item of the app menu, an
-  app-wide command in `CommandScope`): `Edit` (`ko_client/src/edit.rs`)
-  gets `AddFloat`, beside `AddWindow`. The app adds a float to the
-  shown ko window with `Command::Config`, no `fixed_title` (konfigure's
-  root record gives the file path as the title), about 840 pt wide and 80% of the pane area high in the window's
-  cells, centred. The server clamps it. It is a normal float: not
-  modal, movable, dockable. A new page pane that the app opens gets
-  the keyboard focus when its page shows.
-- **One editor** (Q4): the app remembers the pane that it opened for
-  each server instance and focuses it while it lives.
-- The app sends Command-, only to a local server (Q6). For a remote
-  place, and with `app.webview.enabled: false`, it opens the file
-  with the existing `open()` of `app/App/Notices.swift`.
+- **Command-,** (Kido.app, new "Settings…" item of the app menu):
+  `Edit` (`ko_client/src/edit.rs`) gets `AddFloat`, beside
+  `AddWindow`. The app adds a float to the shown ko window of the
+  active session with `Command::Config` and no `fixed_title`
+  (konfigure's root record gives the file path as the title), about
+  840 pt wide and 80% of the pane area high in the window's cells,
+  centred. The server clamps it. It is a normal float: not modal,
+  movable, dockable. It gets the keyboard focus when its page shows.
+- **Which file** (user): the configuration of the server whose
+  session is active. A local session edits the local file; a remote
+  session edits that server's file, and konfigure runs on that
+  server ("Remote servers").
+- **One editor** (user): the app remembers the pane that it opened
+  for each server instance and focuses it while it lives. A second
+  client or a relaunch can open a second editor; concurrent edits
+  are konfigure's to handle (plans/konfigure.md).
+- **First use** (user): the server creates the directory of its
+  configuration file (`0700`) before it starts the pane; ko accepts
+  an absent file and directory (`load` in `ko_config/src/config.rs`),
+  konfigure needs the directory. `ko_config` accepts and ignores a
+  top-level `$schema` string, which konfigure writes into a JSON
+  file and the types' `deny_unknown_fields` would refuse.
 
 ## Clients without a webview
 
 `supported` keeps its meaning and reaches the program on the serve
 stream. The program continues to serve.
 
-- **`ko_tui`:** the pane's area shows the row title, the line "This
-  pane shows a page. Open it in Kido.app.", and the output tail from
-  `/screen`, read at attach, at the pane's death and on a redraw
-  key. It draws the text through its cells and never parses it. Keys other than the prefix commands do nothing. The
-  `[webview]` notice stays for terminal webview mode.
-- **Kido.app with webviews off, and a dead page pane in any client:**
-  the same placeholder, native. A dead pane shows its death line and
-  the tail. The design needs a mockup (Q7).
+- **`ko_tui`:** the pane's area shows the row title and the line
+  "This pane shows a page. Open it in Kido.app." Keys other than the
+  prefix commands do nothing. The `[webview]` notice stays for
+  terminal webview mode.
+- **Kido.app with `app.webview.enabled: false`:** the same
+  placeholder, native (Q7). Command-, then opens the local file with
+  the existing `open()` of `app/App/Notices.swift`, and does nothing
+  but a notice for a remote session.
 - **iOS:** the core's model and proxy fetch build for iOS. The iOS
   client declares `webview: false` and shows the placeholder until
   it has a page host.
 
-## Runtimes and remote
+## Remote servers
 
-- **A remote server** needs nothing new: the page uses the client's
-  existing ko connection, and the program runs on the server's host.
+A page pane on a remote server needs no new transport: the page uses
+the client's existing ko connection for the proxy, over ssh and over
+TLS alike (docs/design-webview.md, "Reverse transport"), and the
+program runs on the server's host.
+
+Command-, in a remote session therefore works when that host can run
+the command:
+
+- `konfigure` and Node 24 are on the login PATH of the server's
+  user. An ssh host gets them from the user. A kow host
+  (docs/kow.md) gets them from kow: `kow install` copies konfigure
+  beside ko and koa, kow pins its release, and a kow release follows
+  konfigure's (docs/release.md). kow needs a published konfigure
+  release, and both of its PATH sources (the service's `PATH` and
+  the login PATH of `kow/kow`) name konfigure's directory, as they
+  name koa's. kow's smoke test runs `ko shell -- konfigure --help`
+  as the deployed user. Without konfigure the pane goes and D8's
+  notice shows.
+- The server passes its own installed schema, so the form matches
+  that server's version.
+- The remote file's `app:` key is not this Mac's: Kido.app reads
+  only the local file. The float's title names the session, as every
+  float's does. No other mark is planned.
+
+## Runtimes
+
 - **Routed koa** (`koa: host`) is a host pane: a page pane from unit
   6.
-- **A page pane inside a runtime** is its own unit (8). The wrapper
-  argv of `ko_server/src/runtime/pane.rs` stays; `ko-pane` starts it
-  without a pty, and the program inside serves over the runtime
-  listener, which the gate already permits.
-- **Supervision inside the runtime.** For a terminal pane `ko enter`
-  replaces itself with the program (`exec` in
-  `ko_shell/src/enter.rs`), and the pty's hangup ends it. Without a
-  pty nothing inside sees the pane's end: the end of an ssh
-  transport sends no signal (docs/design-runtimes.md, "The ssh
-  kind"), and a quiet program that reads no stdin lives on. So for a
-  page pane `ko enter` stays as the supervisor, with the model of
-  `ko enter --exec`: it starts the program in its own group through
-  `spawn::grouped` and keeps the `Program`; its own stdin is the
-  transport's lifetime channel and nothing else, while the program's
-  stdin is `/dev/null`; at the end of that channel it hangs the
-  group up, then kills it; it passes the output through plain and
-  exits with the program's status. It extends the session code of
-  `ko_shell/src/session.rs`, not a second implementation.
-- **The lifetime channel has a writer.** `ko runtime-exec` keeps its
-  stdin through its `exec` (`ko/src/runtime.rs`), so a wrapper with
-  `/dev/null` would see the end at once. For the runtime launch
-  `ko-pane` makes a pipe, gives the wrapper the read end as stdin,
-  keeps the write end and writes nothing. It closes the write end at
-  `Exit`, and the OS closes it when `ko-pane` ends. The transport
-  carries that end to `ko enter`.
-- **The death order inside.** `ko enter --exec` waits for both output
-  pipes to end (`settle` in `session.rs`), so a descendant that
-  holds stdout would keep the supervisor, and the host's drain would
-  never start. The page supervisor has the host's rule: after the
-  leader's exit it reads the pipe to its end or for 250 ms at most,
-  hangs the group up and kills it, reaps the leader, and exits with
-  its status. The cleanup is before the exit, because no owner of
-  the group remains after it.
-- Tests, under `KO_E2E_HOST_SSH=1` and `KO_E2E_CONTAINER=1`, in this
-  order: a page program that reads no stdin and writes nothing
-  stays alive and serves; a pane delete, and a server kill, end its
-  group inside; a leader that exits while its child holds stdout
-  gives the pane's death within the bound, and the child ends. Each kind's transport
-  must work without a tty (`ssh` without `-t`, `container exec` and
-  `podman exec` without `-t`), and `ko enter` and `ko shell` must not
-  need one.
-- **The directory of a runtime page pane.** Today `Program.cwd` of a
-  runtime pane is the coordinator's own directory
-  (`ko_server/src/panes.rs`), the runtime directory exists only in
-  the wrapper's `--cwd`, and `PaneProc::directory` gives a runtime
-  pane only a reported OSC 7 directory. A page pane reports none. So
-  unit 8 stores the launch directory with its place when the pane is
-  made: a host path, a runtime path (the mapped `--cwd`), or none
-  when `ko enter` gets no `--cwd`. `Cwd::Pane` of a runtime page
-  pane gives the stored runtime path, which maps back to the host
-  through `paths` as a reported one does; with none, the new pane
-  starts in the default directory, as from an unprimed runtime pane
-  today. The row's `cwd` is the same value, empty with none. No host
-  path is ever read as a runtime path. Tests: a new pane from a
-  runtime page pane in the same runtime, and one on the host. Until that unit, a `Page` command with a `runtime` is
-  `invalid`, and `Command::Koa` for a runtime with `koa: runtime`
-  stays a terminal pane.
+- **A page pane inside a runtime** is unit 8. Until then a `Page`
+  command with a `runtime` is `invalid`, and `Command::Koa` for a
+  runtime with `koa: runtime` stays a terminal pane.
+- **Start.** The wrapper argv of `ko_server/src/runtime/pane.rs`
+  stays, and the coordinator spawns it as the pane's `Program`. Each
+  kind's transport must work without a tty (`ssh` without `-t`,
+  `container exec` and `podman exec` without `-t`), and `ko enter`
+  and `ko shell` must not need one.
+- **Supervision inside.** For a terminal pane `ko enter` replaces
+  itself with the program (`exec` in `ko_shell/src/enter.rs`), and
+  the pty's hangup ends it. Without a pty nothing inside sees the
+  pane's end: the end of an ssh transport sends no signal
+  (docs/design-runtimes.md, "The ssh kind"). So for a page pane `ko
+  enter` stays as the supervisor, an extension of the session code
+  of `ko_shell/src/session.rs`: it starts the program in its own
+  group through `spawn::grouped` and keeps the `Program`; the
+  program inherits its stdout and stderr. The program's stdin is a
+  second lifetime pipe, because the SDK shuts its program down at
+  the end of stdin (D3) and `/dev/null` ends at once: `ko enter`
+  keeps the write end and closes it when its own stdin ends. Its
+  own stdin is the lifetime pipe of D3, which `ko
+  runtime-exec` keeps through its `exec` (`ko/src/runtime.rs`) and
+  the transport carries. At the end of that pipe it hangs the group
+  up, then kills it. At the program's exit it kills the group, reaps
+  and exits with the status; the cleanup is before the exit, because
+  no owner of the group remains after it.
+- **The directory.** Today `Program.cwd` of a runtime pane is the
+  coordinator's own directory (`ko_server/src/panes.rs`), the runtime
+  directory exists only in the wrapper's `--cwd`, and
+  `PaneProc::directory` gives a runtime pane only a reported OSC 7
+  directory. A page pane reports none. So the pane stores its launch
+  directory with its place: a host path, a runtime path (the mapped
+  `--cwd`), or none when `ko enter` gets no `--cwd`. `Cwd::Pane` of a
+  runtime page pane gives the stored runtime path, which maps back
+  to the host through `paths`; with none, the new pane starts in the
+  default directory. The row's `cwd` is the same value, empty with
+  none.
+- Known limit: a process inside that left the group and holds the
+  transport's output keeps the wrapper, thus the pane, until the
+  user closes it.
 
 ## Security
 
@@ -396,10 +419,12 @@ stream. The program continues to serve.
   pane.
 - A route root identifies an agent only in a page pane (D6). Every
   process with the pane's token is a descendant of the pane's one
-  program, so the writer is the program or a process that it
-  started.
-- The output tail can hold secrets that the program printed. It has
-  the access rule of a terminal's screen.
+  program.
+- The program's last output can hold secrets that it printed. It
+  goes only into the `Failed` event, to the clients of the server's
+  user, as escaped text (D8). No route returns it, and no log keeps
+  it.
+- The coordinator signals only the `Program` that it spawned (D3).
 - The token is in the program's environment only, as for a host
   pane. A page pane in a runtime uses the token file rules unchanged.
 
@@ -413,24 +438,23 @@ webview mode. It reads `view.surface` and changes only these edges:
   a tty.
 - `/copy` (`koa/koa-commands.ts`): the page writes the clipboard in
   the click's gesture, not OSC 52.
-- The no-webview notice and the crash stack go to the pipe, thus to
-  the tail. The crash path's `close: keep` is unchanged.
-- `koa --resume`'s terminal picker cannot run and is not reached:
+- The no-webview notice and the crash stack go to the pipe; a crash
+  exits with a status that is not 0, so the stack reaches the user
+  (D8). The crash path does not set `close: keep` in a page pane.
+- `koa --resume`'s terminal picker is not reached:
   `KoaStart::Resume` names the session.
 - The Control-G editor float, the variables and the status subtrees
   are unchanged.
-- **The root close** (unit 5). koa has one message stream, and a
-  pane has at most one, so koa uses its own inbox, not the SDK's
-  helper. Today `koa/koa-inbox.ts` acks every `close` of the user,
-  and the handler in `koa/koa-agents.ts` finds no agent or job for
-  the empty record and does nothing: the app would end its intent
-  with nothing closed. So koa sets `closeable` on its root only in a
-  page pane and with this handler: an empty record is the root. An
-  idle koa quits. A koa with a running turn, user shell command or
-  job opens a dialog that the host owns, as its other dialogs, so a
-  page reload shows it again; Close quits, Cancel keeps koa and ends
-  the dialog. A second root close while the dialog is open changes
-  nothing. A `close` from a sender that is not the user is refused.
+- **The root close.** koa has the pane's one message stream, so it
+  uses its own inbox, not the SDK's helper. Today `koa/koa-inbox.ts`
+  acks every `close` of the user, and the handler in
+  `koa/koa-agents.ts` does nothing for the empty record. So koa sets
+  `closeable` on its root only in a page pane and with this handler:
+  an idle koa quits; a koa with a running turn, user shell command
+  or job opens a dialog that the host owns, so a page reload shows
+  it again; Close quits, Cancel keeps koa. A second root close while
+  the dialog is open changes nothing. A `close` from a sender that
+  is not the user is refused.
 - `Koa { browser: true }` stays a terminal pane: browser mode opens
   no serve stream, and the terminal shows the URL.
 
@@ -439,52 +463,64 @@ an older koa in a page pane reports no root and is no agent.
 
 ## konfigure
 
-plans/konfigure.md is unchanged in its user decisions. It needs from
-this plan: `Command::Config`; the SDK's page surface (its `show()`
-needs a tty today); the root record with a title; the close request
-(Q3). Its command line, its `--browser` target and its use in a
-terminal pane stay.
+plans/konfigure.md is unchanged in its user decisions. Unit 7
+depends on these parts of konfigure, which that plan and its owner
+define:
 
-Unit 7 depends on these parts of konfigure, which plans/konfigure.md
-and its owner must define; this plan does not:
-
-- **The root close.** konfigure has no message stream and no close
-  state. It needs the SDK's close event (unit 3, the pane's one
-  stream), a close state in the program that `State` reports, so a
-  page that loads again shows the Discard or Save card, an answer
-  route, Cancel, and the root's `closeable`.
-- **The draft** (Q10). The program's draft is the last `/check`
-  value, and checks wait while the user types. A reload or a close
-  before that request loses the edit, and two pages write one draft
-  with no revision. The close cannot keep its promise until the
-  draft update is separate from the delayed validation, has a
-  revision and an owner, and the close reads the current draft.
-- **First use.** The directory and the `$schema` key (D2).
+- The SDK's page surface, and a root record with the file path as
+  its title.
+- **The root close:** the SDK's close event (unit 3), a close state
+  in the program that `State` reports, so a page that loads again
+  shows the Discard or Save card, an answer route, Cancel, and the
+  root's `closeable`.
+- **The draft** (user): the program owns the draft with a revision,
+  apart from the delayed validation, so a close or a reload loses
+  no edit and two editors do not overwrite each other silently.
 
 ## Testing
 
-- **Unit:** the `Init` codec with both cases, with the fuzz corpus
-  merged; `classify` and the owner rule (a route root is an agent in
-  a page pane and none in a terminal pane); `Surface` and `Program`
-  in `ko_client`'s model and status; `AddFloat`.
+- **Unit:** the output's text function (OSC 52, a cursor sequence, a
+  sequence cut by the 16 KiB bound, a cut UTF-8 character);
+  `classify` and the owner rule (a route root is an agent
+  in a page pane and none in a terminal pane); `Surface` and
+  `Program` in `ko_client`'s model and status; `AddFloat`; the
+  `$schema` key in `ko_config`.
 - **e2e** (`ko_e2e`, one server for the cases): a `Page` command with
   a fixture program gives a `page` row; a client's proxy request
-  reaches it; `/view` and `/input` are `refused`;
-  `/screen` gives the program's output; an exit removes the pane; an
-  exec failure keeps it with `failed`; a stop hangs the group up; a
-  server kill ends the program; a `closeable` root gets the `close`
-  message; a program that exits while its child keeps stdout open
-  dies within the drain bound, with its last line in `/screen`. `ko shell -- CMD` without a tty under bash and zsh starts
-  CMD and leaves a clean tail: write this test first (risk 2).
-  `ko_tui` shows the placeholder.
+  reaches it; `/view`, `/input` and `/screen` are `refused`; the
+  program's exit removes the pane and its child pane, and a child
+  process of its group ends; an exit 3 with output gives one
+  `Failed` event with the exit and the text, before the removal,
+  and an exit 0 and a delete give none; a program that exits while
+  its child holds the pipe is removed at once, with its last line
+  in the event; a spawn failure answers `io` with the old document; a delete hangs the group up, and a program that ignores the hangup
+  is killed and reaped with no blocked loop; two page panes that
+  end in one pass, one with a child pane, both go; a server kill
+  ends a program that follows stdin; a `closeable` root gets the `close`
+  message. `ko shell -- CMD` without a tty under bash and zsh starts
+  CMD: write this test first (risk 2). `ko_tui` shows the
+  placeholder.
+- **Runtimes** (unit 8, under `KO_E2E_HOST_SSH=1` and
+  `KO_E2E_CONTAINER=1`), in this order: a page of the real SDK, and
+  a page program that reads no stdin and writes nothing, stay alive
+  and serve; a pane delete,
+  and a server kill, end its group inside; a new pane from a runtime
+  page pane, in the same runtime and on the host, gets the
+  directory.
 - **App:** `WebviewPaneTests` for a page pane (focus, keys, no
   surface, reload). A session with only page panes and no `cell_px`
-  in the layout lays out. A close of a `closeable` pane with a live
-  child in another window shows the alert before the `close`
-  message. Visual snapshots after the mockup: tiled, float,
-  not serving, dead with tail, webviews off; light and dark.
-- **koa:** docs/dev-koa.md's checks; a fixture run with a page
-  surface asserts the route root and no OSC.
+  lays out. A close of a `closeable` pane with a live child in
+  another window shows the alert before the `close` message. The
+  close intent: a late ack, a `queued` answer, a Cancel with an
+  intent pending. The D8 notice. Visual snapshots after the mockup:
+  tiled, float, not serving, webviews off; light and dark.
+- **koa:** docs/dev-koa.md's checks; the end of stdin with a live
+  job runs the whole teardown and ends the job's group, and a new
+  server starts clean; a fixture run with a page
+  surface asserts the route root and no OSC; the root close with and
+  without a running turn, and after a page reload.
+- **Settings** (unit 7): a first save through the real loader, as
+  YAML and as a `--config` file with a `.json` name.
 
 ## Units
 
@@ -500,33 +536,34 @@ and its owner must define; this plan does not:
    app sends `cell_px` from it. It is test-first, changes nothing
    that the user sees, and lands on `main` alone.
 2. **Page panes in the server.** D2 (`Page` only), D3, D4, D5, D6,
-   the refusals, `/screen`, e2e. `ServeOut::Surface` is one change
-   with its consumers, because `ko webview serve`
-   (`ko_client/src/webview.rs`) decodes `ServeOut` strictly and
-   matches it exhaustively: the codec, the server's first message,
-   the bridge's printed line and the SDK's `view.surface` with its
-   `show()` rule all land here. `ko_tui` shows the placeholder.
-   Risk: the size of the `Body` move; it lands as one change.
+   the refusals, e2e. `ServeOut::Surface` is one change with its
+   consumers, because `ko webview serve` (`ko_client/src/webview.rs`)
+   decodes `ServeOut` strictly: the codec, the server's first
+   message, the bridge's printed line and the SDK's `view.surface`
+   with its `show()` and stdin rules all land here. `ko_tui` shows
+   the placeholder. Risk: the size of the `Body` move.
 3. **SDK helpers.** A root-status call and a close event, over `ko
    api`. Additive; no wire change. The close event opens the pane's
    one message stream, so only a program without its own inbox uses
    it.
-4. **Kido.app page panes.** `PaneView`'s content case, the states,
-   the close intent with Force Close Pane, `ko_client_screen`, the
-   changed `ko_client_close_record`, `AddFloat`, tests and
-   snapshots.
+4. **Kido.app page panes.** `PaneView`'s content case, the "not
+   serving" state, the placeholder, the close intent with Force
+   Close Pane, the D8 notice, `AddFloat`, tests and snapshots.
 5. **koa on a page surface.** The koa unit, dormant until unit 6,
    with the root close handler and its dialog.
 6. **`Command::Koa` is a page pane** on the host. Coordinated
    release.
 7. **`Command::Config` and Command-,.** After konfigure's unit 5
-   and the dependencies of "konfigure" above; the directory, the
-   `$schema` key in `ko_config` and the first-save tests.
+   and its dependencies above; the directory and the `$schema` key.
+   kow's install of konfigure is a separate step after konfigure's
+   unit 7, its release.
 8. **Page panes in a runtime;** then inside koa moves.
 9. **Docs.** docs/design-webview.md gets the model; docs/protocol.md
-   (sections 6, 7, 14, 16), docs/design-ko.md (4.1, 4.2),
-   docs/design-program-status.md, docs/design-app.md,
-   docs/design-koa.md and AGENTS.md follow; this plan goes.
+   (sections 6, 7, 16), docs/design-ko.md (4.1, 4.2),
+   docs/design.md, docs/design-program-status.md,
+   docs/design-runtimes.md, docs/design-app.md, docs/design-koa.md,
+   docs/kow.md and AGENTS.md ("Signals", "Runtimes") follow; this
+   plan goes.
 
 Units 2, 3 and 4 are one branch, which the top-level session pushes
 for CI and merges into `main` when all three work together: a
@@ -542,68 +579,21 @@ Risks:
    surface, unit 1b stops and the question returns to the user,
    before any page pane code exists.
 2. A login shell with `-i` and no tty prints job-control warnings,
-   and dotfiles can call `stty`. If the tail is not clean, `ko
-   shell --` needs a no-tty form.
-3. Between units 2 and 6 two page paths exist in koa. The typed
-   `koa` keeps the second for good unless Q1 changes.
+   and dotfiles can call `stty`. The warnings are the first lines of
+   a failure's text. If a shell does not start CMD, `ko shell --`
+   needs a no-tty form.
+3. After a coordinator crash, a host page program that does not
+   follow its stdin lives on. The SDK follows it; a program without
+   the SDK must do the same.
 4. A program that takes the close and then hangs keeps its pane
    until the user chooses Force Close Pane.
 
 ## Open questions
 
-- **Q1. Does terminal webview mode stay?** Recommendation: yes, for
-  programs that start from a shell and return to it. The cost is two
-  page paths in the SDK and koa. The alternative, later: a typed
-  `koa` asks ko for a page pane, and OSC 7502 goes.
-- **Q2. Who supervises the program?** Recommendation: `ko-pane`
-  without a terminal (D3). Alternative: the coordinator spawns it
-  directly: one process less for each pane, but a new signal owner
-  in the coordinator, and a crashed coordinator leaves the program
-  alive.
-- **Q3. Does a program take its pane's close?** Recommendation: yes,
-  through the root's `closeable` (D7). konfigure requires that a
-  close never loses a draft silently. Alternative: only the app's
-  alert, which cannot know about a draft.
-- **Q4. One settings editor for each server: who enforces it?**
-  Recommendation: the app's memory of its pane; a second client or a
-  relaunch can open a second editor, and konfigure's revision check
-  covers the two writers. Alternative: the row names the pane's
-  typed command, and every client finds the one editor.
-- **Q5. Does the server pass `--schema`?** Recommendation: yes, the
-  installed schema, so the form matches the running server and works
-  offline. The cost: konfigure's decision 7 then writes the link
-  into a file that has none, as a relative path. Alternative: no
-  `--schema`; the file's own link decides, and a file without one is
-  a `schema_error`.
-- **Q6. What does Command-, do in a window of a remote server?**
-  Recommendation: it opens the Mac's file with `open()`; the app
-  reads only that file. Alternatives: edit the remote server's file
-  in a page pane there, which changes no app setting; or, as
-  konfigure proposes for a client without webviews, `$EDITOR` on the
-  file in a terminal float.
-- **Q7. The placeholder and death states** need a mockup from the
-  user's design before unit 4.
-- **Q8. Does New Agent also get a floating form?** Recommendation:
-  no; a float is one Float Pane away.
-- **Q9. How does the app read the output tail?** Recommendation: one
-  new C ABI function, `ko_client_screen`, a new `unsafe extern` that
-  needs approval (AGENTS.md, "Approval for new unsafe code and new
-  routes"). The same approval covers the changed signature of
-  `ko_client_close_record` (D7): a message id in, the delivery state
-  out. Alternative with no new `unsafe`: the row carries the
-  tail of a dead page pane, up to 64 KiB in every welcome while the
-  pane stays.
-- **Q10. Who owns konfigure's draft?** It is a decision of
-  plans/konfigure.md. Recommendation: the program owns one draft
-  with a revision, each edit updates it at once, apart from the
-  delayed validation, and a stale revision is refused. Without it, a
-  close or a reload can lose the last edit.
+- **Q7. The placeholder, the "not serving" state, the failure
+  notice and Force Close Pane** need a design from @kido-app-design before unit 4.
 - **Q11. May a close that was not settled act later?**
   Recommendation: yes. The app sends it once and never again, a
   program with something to lose asks, and Force Close Pane is the
   recovery. Alternative: a retraction message, which needs a new
   message kind and has the same race.
-- **Q12. Who creates the directory of the configuration file on
-  first use?** Recommendation: the server, when it starts the
-  `config` pane. Alternative: konfigure creates a missing parent,
-  which changes its "Command line" decision.
