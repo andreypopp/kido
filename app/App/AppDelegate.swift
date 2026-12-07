@@ -997,12 +997,17 @@ import SidebarFeed
     }
 
     private func closeSidebarTarget(_ target: SessionMenuRow.Target, object: CloseTarget, name: String, in owner: WindowOwner) {
-        guard owner.alive, owner.preparedAlert == nil, owner.sheet == nil,
-              let connection = connections.first(where: { $0.validates(target) }), let model = connection.model,
-              model.layout.layout.session(target.session) != nil else { return }
+        guard owner.alive else { note("close dropped \(object): owner closed"); return }
+        guard owner.preparedAlert == nil else { note("close dropped \(object): alert prepared"); return }
+        guard owner.sheet == nil else { note("close dropped \(object): sheet attached"); return }
+        guard let connection = connections.first(where: { $0.validates(target) }), let model = connection.model,
+              model.layout.layout.session(target.session) != nil else { note("close dropped \(object): target unavailable"); return }
         let scope = closeScope(PaneProjection(Snapshot(model: model, marks: model.runtimeMarks)), target: object)
         let perform = { [weak owner, weak connection] in
-            guard let owner, owner.alive, let connection, connection.validates(target) else { return }
+            guard let owner else { note("close dropped \(object): owner released"); return }
+            guard owner.alive else { note("close dropped \(object): owner closed"); return }
+            guard let connection, connection.validates(target) else { note("close dropped \(object): target changed"); return }
+            note("close sent \(object)")
             connection.delete(object, in: target) { error in if let error { owner.notice("Could not close the item", error) } }
         }
         owner.confirmClose(object, name: name, scope: scope, perform: perform)

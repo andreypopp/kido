@@ -624,6 +624,22 @@ import KoModel
         }
     }
 
+    func testConfirmedBusyPaneCloseDeletesPane() throws {
+        let dir = try server()
+        let owner = try owner(dir)
+        wait("the initial session") { owner.canNavigate }
+        let pane = try createPane(#"{"command":{"type":"shell","command":"printf '\\033]133;C\\007'; exec /bin/sleep 60"}}"#, dir: dir)
+        let id = try XCTUnwrap(PaneID(ko: pane))
+        wait("the busy pane") { owner.testModel?.pane(id)?.mark == .running }
+        owner.window.setFrameOrigin(NSPoint(x: -10000, y: -10000))
+        owner.window.orderFront(nil)
+        owner.confirmClose(.pane(id), name: "busy")
+        let pending = try XCTUnwrap(owner.preparedAlert)
+        wait("the close sheet") { pending.host.attachedSheet === pending.alert.window }
+        pending.host.endSheet(pending.alert.window, returnCode: .alertFirstButtonReturn)
+        wait("the confirmed pane is deleted") { owner.testModel?.pane(id) == nil }
+    }
+
     func testClosingAWindowDeletesItOnTheServer() throws {
         let dir = try server()
         let sleep = #"{"pane":{"new":{"command":{"type":"argv","argv":["/bin/sleep","60"]}}}}"#

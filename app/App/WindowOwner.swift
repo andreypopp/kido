@@ -1118,10 +1118,14 @@ private class AlertEscape: NSView {
     }
 
     private func presentAlert() {
-        guard alive, let preparedAlert, preparedAlert.host.isVisible, self.sheet == nil else { return }
+        guard alive else { note("alert dropped: owner closed"); return }
+        guard let preparedAlert else { return }
+        guard preparedAlert.host.isVisible else { note("alert deferred: host not visible"); return }
+        guard self.sheet == nil else { note("alert deferred: sheet attached"); return }
         let alert = preparedAlert.alert, host = preparedAlert.host
         alert.beginSheetModal(for: host) { [weak self, weak alert] response in
-            guard let self, self.preparedAlert?.alert === alert else { return }
+            guard let self else { note("alert dropped: owner released"); return }
+            guard self.preparedAlert?.alert === alert else { note("alert dropped: alert changed"); return }
             respondToAlert(response)
         }
         (host as? OwnerWindow)?.focusChanged(nil, nil)
@@ -1976,11 +1980,12 @@ private class AlertEscape: NSView {
     }
 
     func confirmClose(_ target: CloseTarget, name: String) {
-        let generation = generation, instance = snapshot?.serverInstance
+        guard let instance = snapshot?.serverInstance else { note("close dropped \(target): no server"); return }
+        let generation = generation
         let host: FloatWindow? = if case .pane(let id) = target { session?.pane(id)?.window as? FloatWindow } else { nil }
         confirmClose(target, name: name, scope: closeScope(projection, target: target), host: host) { [weak self] in
-            guard let self, accepts(generation), snapshot?.serverInstance == instance else { return }
-            confirmCommand("Close", title: closeTitle(name), warning: nil, failure: "Pane command failed", sending: { note("close sent \(target)") }) { client in
+            guard let self else { note("close dropped \(target): owner released"); return }
+            sendCommand("Close", generation: generation, instance: instance, failure: "Pane command failed", sending: { note("close sent \(target)") }) { client in
                 switch target {
                 case .pane(let id): try client.delete(KO_DELETE_PANE, id)
                 case .window(let id): try client.delete(KO_DELETE_WINDOW, id)
@@ -1991,7 +1996,9 @@ private class AlertEscape: NSView {
     }
 
     func confirmClose(_ target: CloseTarget, name: String, scope: CloseScope, host: FloatWindow? = nil, perform: @escaping () -> Void) {
-        guard alive, preparedAlert == nil, sheet == nil else { return }
+        guard alive else { note("close dropped \(target): owner closed"); return }
+        guard preparedAlert == nil else { note("close dropped \(target): alert prepared"); return }
+        guard sheet == nil else { note("close dropped \(target): sheet attached"); return }
         supersedeIntent()
         guard scope.ask else { perform(); return }
         note("close asked \(target)")
@@ -2008,20 +2015,14 @@ private class AlertEscape: NSView {
     }
 
     private func confirmCommand(_ verb: String, title: String, host: FloatWindow? = nil, warning: String?, failure: String, sending: @escaping () -> Void = {}, completed: @escaping () -> Void = {}, send: @escaping @Sendable (KoClient) throws -> Void) {
-        guard preparedAlert == nil, sheet == nil, let instance = snapshot?.serverInstance else { return }
+        guard preparedAlert == nil else { note("command \(verb) dropped: alert prepared"); return }
+        guard sheet == nil else { note("command \(verb) dropped: sheet attached"); return }
+        guard let instance = snapshot?.serverInstance else { note("command \(verb) dropped: no server"); return }
         supersedeIntent()
         let generation = generation
         let perform = { [weak self] in
-            guard let self, accepts(generation), welcomed, snapshot?.serverInstance == instance, let client = attachment.client else { return }
-            sending()
-            Task { [weak self] in
-                do {
-                    try await Task.detached { try send(client) }.value
-                } catch {
-                    if self?.accepts(generation) == true { self?.notice(failure, failureText(error)) }
-                }
-                if self?.accepts(generation) == true { completed() }
-            }
+            guard let self else { note("command \(verb) dropped: owner released"); return }
+            sendCommand(verb, generation: generation, instance: instance, failure: failure, sending: sending, completed: completed, send: send)
         }
         guard let warning else { perform(); return }
         let alert = NSAlert()
@@ -2031,6 +2032,22 @@ private class AlertEscape: NSView {
         alert.addButton(withTitle: verb).keyEquivalent = "\r"
         alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
         prepareAlert(alert, on: host) { response in if response == .alertFirstButtonReturn { perform() } }
+    }
+
+    private func sendCommand(_ verb: String, generation: Int, instance: ServerInstance, failure: String, sending: () -> Void, completed: @escaping () -> Void = {}, send: @escaping @Sendable (KoClient) throws -> Void) {
+        guard accepts(generation) else { note("command \(verb) dropped: generation changed or owner closed"); return }
+        guard welcomed else { note("command \(verb) dropped: not welcomed"); return }
+        guard snapshot?.serverInstance == instance else { note("command \(verb) dropped: server changed"); return }
+        guard let client = attachment.client else { note("command \(verb) dropped: no client"); return }
+        sending()
+        Task { [weak self] in
+            do {
+                try await Task.detached { try send(client) }.value
+            } catch {
+                if self?.accepts(generation) == true { self?.notice(failure, failureText(error)) }
+            }
+            if self?.accepts(generation) == true { completed() }
+        }
     }
 
     func reveal() {

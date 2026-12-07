@@ -244,6 +244,36 @@ import XCTest
         XCTAssertEqual(target.instance, original.serverInstance)
     }
 
+    func testConfirmedBusyPaneCloseInAnotherSidebarSession() throws {
+        let dir = try server()
+        let pane = #"{"pane":{"new":{"command":{"type":"shell","command":"printf '\\033]133;C\\007'; exec /bin/sleep 60"}}}}"#
+        try put(#"{"revision":0,"layout":{"sessions":[{"name":"first","windows":[{"name":"one","tree":\#(pane)}]},{"name":"second","windows":[{"name":"two","tree":\#(pane)}]}]}}"#, dir: dir)
+        let config = try stateDir() + "/close-all.yaml"
+        try "app: {sidebar: {sessions: all}}\n".write(toFile: config, atomically: true, encoding: .utf8)
+        let board = NSPasteboard(name: .init("close-all-" + UUID().uuidString))
+        defer { board.releaseGlobally() }
+        let app = AppDelegate(runtime: try XCTUnwrap(GhosttyRuntime(configFile: config, pasteboard: board)))
+        app.testConfigureConnection = { $0.testEndpoint = .unix(dir + "/socket") }
+        let owner = try XCTUnwrap(app.open(.local))
+        defer { owner.close() }
+        wait("both sidebar sessions") { owner.snapshot != nil && owner.sidebar.list.visualRows.count == 2 }
+        let original = try XCTUnwrap(owner.snapshot?.client.session)
+        let entry = try XCTUnwrap(owner.sidebar.list.visualEntries.first {
+            if case .pane(let target, _) = $0 { target.session != original } else { false }
+        })
+        guard case .pane(let target, let row) = entry else { return XCTFail("Expected other session pane") }
+        let id = try XCTUnwrap(row.target?.pane)
+        wait("the other busy pane") { owner.testModel?.pane(id)?.mark == .running }
+        owner.window.setFrameOrigin(NSPoint(x: -10000, y: -10000))
+        owner.window.orderFront(nil)
+        owner.sidebar.list.closePane(target, row)
+        let pending = try XCTUnwrap(owner.preparedAlert)
+        wait("the other session close sheet") { pending.host.attachedSheet === pending.alert.window }
+        pending.host.endSheet(pending.alert.window, returnCode: .alertFirstButtonReturn)
+        wait("the other session pane is deleted") { owner.testModel?.pane(id) == nil }
+        XCTAssertEqual(owner.snapshot?.client.session, original)
+    }
+
     func testRecentLocationsRenderWithoutConnecting() throws {
         let dir = try serverWithWindows([1])
         let config = try stateDir() + "/locations.yaml"
