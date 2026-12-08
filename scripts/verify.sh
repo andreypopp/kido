@@ -59,7 +59,7 @@ for name in $for_stages; do
     visual) stage visual make -C app visual ONLY="${VISUAL_ONLY:-}" ;;
     koa-visual) stage koa-visual make -C koa visual ;;
     kodiff-page) stage kodiff-page make -C kodiff page ;;
-    ts) stage ts bash -c 'make -C koa typecheck test && make -C kodiff typecheck test build && scripts/test-pi.sh' ;;
+    ts) stage ts bash -c 'make -C koa typecheck test && make -C kodiff typecheck test && scripts/test-pi.sh' ;;
     verus) stage verus verus ;;
     *) echo "Unknown stage: $name" >&2; status=1 ;;
   esac

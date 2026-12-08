@@ -11,7 +11,6 @@ const page = await pageBundle();
 await writeFile(join(output, "page-meta.json"), JSON.stringify(page.metafile, null, 2));
 for (const file of page.outputFiles) await writeFile(join(share, file.path.split("/").at(-1) ?? ""), file.contents);
 await copyFile("page/page.html", join(share, "page.html"));
-await copyFile("testdata/fixture.patch", join(share, "fixture.patch"));
 await copyFile("bin/kodiff", join(output, "bin/kodiff"));
 await build({ entryPoints: ["kodiff.ts"], outfile: join(share, "kodiff.js"), bundle: true, platform: "node", format: "esm", target: "node24" });
 const packages = new Set<string>();

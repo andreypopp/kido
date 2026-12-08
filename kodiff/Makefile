@@ -7,7 +7,7 @@ node_modules/.package-lock.json: package-lock.json package.json
 	@touch $@
 typecheck lint:
 	./scripts/test.sh $@
-test:
+test: build
 	./scripts/test.sh test $(FILE)
 check: typecheck lint test
 page: build

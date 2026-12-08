@@ -12,7 +12,7 @@ const files = parsePatchFiles(patch, { throwOnError: true, disableLineMatching: 
 const items: CodeViewDiffItem<string>[] = files.map((fileDiff, index) => ({
   id: String(index), type: "diff", fileDiff, version: 0,
   annotations: [{ side: fileDiff.type === "deleted" ? "deletions" : "additions", lineNumber: 0, metadata: `File notice: ${fileDiff.name}` },
-    ...(index === 0 ? [{ side: "additions" as const, lineNumber: 50, metadata: "Line notice" }] : [])],
+    ...(fileDiff.name === "src/block.ts" ? [{ side: "additions" as const, lineNumber: 50, metadata: "Line notice" }] : [])],
 }));
 const loads: string[] = [];
 const renders: { id: string; phase: string; rows: number }[] = [];
@@ -26,7 +26,7 @@ const options: CodeViewOptions<string, undefined> = {
   async loadDiffFiles(fileDiff) {
     loads.push(fileDiff.name);
     const index = files.indexOf(fileDiff);
-    const contents: { old?: string; new?: string } = await fetch(`/file?entry=${index}`).then(response => response.json());
+    const contents: { old?: string; new?: string } = await fetch(`/file?entry=${index}`).then(response => response.ok ? response.json() : {});
     return { oldFile: { name: fileDiff.prevName ?? fileDiff.name, contents: contents.old ?? "" }, newFile: { name: fileDiff.name, contents: contents.new ?? "" } };
   },
   renderAnnotation(annotation) {

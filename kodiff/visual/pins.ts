@@ -1,7 +1,9 @@
 import { spawn } from "node:child_process";
 import { mkdtemp, writeFile, rm, readFile } from "node:fs/promises";
 import { once } from "node:events";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { repository } from "../testdata/repository.ts";
+import fixtures from "../testdata/files.json" with { type: "json" };
 import { webkit, type Page, type Browser } from "playwright";
 import assert from "node:assert/strict";
 import { deadline } from "../../koa/visual/deadline.ts";
@@ -12,7 +14,10 @@ const deferredResize = "ResizeObserver loop completed with undelivered notificat
 
 const scratch = await mkdtemp("/tmp/kodiff-pins-");
 for (const name of ["open", "xdg-open"]) await writeFile(join(scratch, name), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-const child = spawn(process.execPath, ["build/kodiff/share/kodiff/kodiff.js", "--browser"], { cwd: "..", env: { PATH: `${scratch}:${process.env.PATH}`, HOME: scratch }, stdio: ["ignore", "pipe", "pipe"] });
+const env = { PATH: `${scratch}:${process.env.PATH}`, HOME: scratch, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
+const directory = join(scratch, "repo");
+await repository(directory, env);
+const child = spawn(process.execPath, [resolve("../build/kodiff/share/kodiff/kodiff.js"), "--browser", "HEAD"], { cwd: directory, env, stdio: ["ignore", "pipe", "pipe"] });
 let browser: Browser | undefined;
 try {
 let output = "", errors = "";
@@ -48,6 +53,8 @@ async function pin(name: string, task: (page: Page) => Promise<unknown>): Promis
     });
     await page.goto(url);
     await until(page, "document.documentElement.dataset.ready === 'true'");
+    await js(page, `window.pinIds = ${JSON.stringify(fixtures.map(file => file.name))}.map(name=>window.kodiff.items.find(item=>item.fileDiff.name===name).id)`);
+    await until(page, "window.kodiff.view.getRenderedItems().some(item=>item.id===window.pinIds[0])", "window.kodiff.view.scrollTo({type:'item',id:window.pinIds[0],align:'start'})");
     await until(page, "window.kodiff.view.getRenderedItems().some(item=>item.element.shadowRoot?.querySelector('[data-line]'))");
     const evidence = await deadline(name, 20, task(page));
     assert.deepEqual(consoleErrors, [], "no console errors or stub failures");
@@ -56,17 +63,17 @@ async function pin(name: string, task: (page: Page) => Promise<unknown>): Promis
   } catch (error) {
     await writeFile(`../build/kodiff/failure-${name.replaceAll(/[^a-z0-9]+/g, "-")}.json`, JSON.stringify(await js(page, `({tree:[...document.querySelector("file-tree-container")?.shadowRoot?.querySelectorAll("[data-item-path]")??[]].map(n=>({path:n.dataset.itemPath,tabindex:n.getAttribute("tabindex"),focused:n.hasAttribute("data-item-focused")})),lines:window.kodiff.view.getRenderedItems().slice(0,1).map(item=>[...item.element.shadowRoot.querySelectorAll("[data-line]")].map(n=>n.dataset.line))})`), null, 2));
     results.push({ name, result: "FAIL", evidence: `${error instanceof Error ? error.message : String(error)}; page errors: ${pageErrors.join('; ')}` });
-  } finally { await page.close(); }
+  } finally { await page.unrouteAll({ behavior: "ignoreErrors" }); await page.close(); }
   process.stdout.write(`${JSON.stringify(results.at(-1))}\n`);
 }
-const root = "window.kodiff.view.getRenderedItems().find(item=>item.id==='0').element.shadowRoot";
+const root = "window.kodiff.view.getRenderedItems().find(item=>item.id===window.pinIds[0]).element.shadowRoot";
   await pin("onPostRender after row patches", async page => {
     const before = await js<number>(page, "window.kodiff.renders.length");
     await changed(page, "window.kodiff.view.setOptions({...window.kodiff.options,diffStyle:'unified'});");
     const value = await js<{ count: number; unmarked: number }>(page, `({count:window.kodiff.renders.length,unmarked:[...${root}.querySelectorAll('[data-line]')].filter(row=>!row.hasAttribute('data-kodiff-mark')).length})`);
     assert.ok(value.count > before, `callback count ${value.count} > ${before}`);
     assert.equal(value.unmarked, 0, "all patched rows marked");
-    await changed(page, "const item=window.kodiff.items[0],lines=[...item.fileDiff.additionLines];lines[3]='export const patched = 7;\\n';window.kodiff.view.updateItem({...item,fileDiff:{...item.fileDiff,additionLines:lines},version:1});");
+    await changed(page, "const item=window.kodiff.items.find(item=>item.id===window.pinIds[0]),lines=[...item.fileDiff.additionLines];lines[3]='export const patched = 7;\\n';window.kodiff.view.updateItem({...item,fileDiff:{...item.fileDiff,additionLines:lines},version:1});");
     const patch = await js<{ count: number; unmarked: number; text: string }>(page, `({count:window.kodiff.renders.length,unmarked:[...${root}.querySelectorAll('[data-line]')].filter(row=>!row.hasAttribute('data-kodiff-mark')).length,text:${root}.querySelector('[data-line="50"][data-line-type="change-addition"]').textContent})`);
     assert.ok(patch.count > value.count, `item patch callback count ${patch.count} > ${value.count}`);
     assert.equal(patch.unmarked, 0, "keyed item patch marks every row");
@@ -94,20 +101,20 @@ const root = "window.kodiff.view.getRenderedItems().find(item=>item.id==='0').el
   });
   await pin("loadDiffFiles call timing", async page => {
     const mounted = await js<string[]>(page, "window.kodiff.loads.slice()");
-    await changed(page, "window.kodiff.view.getRenderedItems().find(item=>item.id==='0').instance.expandHunk(0,'up',5);");
+    await changed(page, "window.kodiff.view.getRenderedItems().find(item=>item.id===window.pinIds[0]).instance.expandHunk(0,'up',5);");
     const after = await js<string[]>(page, "window.kodiff.loads.slice()");
     assert.ok(after.includes("src/block.ts"), `loader calls after Show: ${JSON.stringify(after)}`);
     return { mounted, after };
   });
   await pin("expanded context survives unmount", async page => {
-    await changed(page, "window.kodiff.view.getRenderedItems().find(item=>item.id==='0').instance.expandHunk(0,'up',5);");
+    await changed(page, "window.kodiff.view.getRenderedItems().find(item=>item.id===window.pinIds[0]).instance.expandHunk(0,'up',5);");
     await until(page, `${root}.querySelector('[data-line="1"]') !== null`);
-    const before = await js<boolean>(page, "window.kodiff.view.getRenderedItems().find(item=>item.id==='0').element.shadowRoot.querySelector('[data-line=\\\"1\\\"]') !== null");
+    const before = await js<boolean>(page, "window.kodiff.view.getRenderedItems().find(item=>item.id===window.pinIds[0]).element.shadowRoot.querySelector('[data-line=\\\"1\\\"]') !== null");
     assert.equal(before, true, "line 1 expanded");
-    await changed(page, "window.kodiff.view.scrollTo({type:'item',id:'46',align:'start'});");
-    await until(page, "!window.kodiff.view.getRenderedItems().some(item=>item.id==='0')");
-    await changed(page, "window.kodiff.view.scrollTo({type:'item',id:'0',align:'start'});");
-    const after = await js<boolean>(page, "window.kodiff.view.getRenderedItems().find(item=>item.id==='0').element.shadowRoot.querySelector('[data-line=\\\"1\\\"]') !== null");
+    await changed(page, "window.kodiff.view.scrollTo({type:'item',id:window.pinIds[5],align:'start'});");
+    await until(page, "!window.kodiff.view.getRenderedItems().some(item=>item.id===window.pinIds[0])");
+    await changed(page, "window.kodiff.view.scrollTo({type:'item',id:window.pinIds[0],align:'start'});");
+    const after = await js<boolean>(page, "window.kodiff.view.getRenderedItems().find(item=>item.id===window.pinIds[0]).element.shadowRoot.querySelector('[data-line=\\\"1\\\"]') !== null");
     assert.equal(after, true, "line 1 retained after remount");
     return { before, after };
   });
@@ -119,8 +126,8 @@ const root = "window.kodiff.view.getRenderedItems().find(item=>item.id==='0').el
   await pin("file annotations on rename and binary without hunks", async page => {
     const values = [];
     for (const id of ["3", "4"]) {
-      await until(page, `window.kodiff.view.getRenderedItems().some(item=>item.id==='${id}')`, `window.kodiff.view.scrollTo({type:'item',id:'${id}',align:'start'});`);
-      const notice = await js<{ text: string; width: number; height: number }>(page, `(()=>{const node=window.kodiff.view.getRenderedItems().find(item=>item.id==='${id}').element.querySelector(".notice");if(!node)throw Error("notice missing");const rect=node.getBoundingClientRect();return {text:node.textContent,width:rect.width,height:rect.height}})()`);
+      await until(page, `window.kodiff.view.getRenderedItems().some(item=>item.id===window.pinIds[${id}])`, `window.kodiff.view.scrollTo({type:'item',id:window.pinIds[${id}],align:'start'});`);
+      const notice = await js<{ text: string; width: number; height: number }>(page, `(()=>{const node=window.kodiff.view.getRenderedItems().find(item=>item.id===window.pinIds[${id}]).element.querySelector(".notice");if(!node)throw Error("notice missing");const rect=node.getBoundingClientRect();return {text:node.textContent,width:rect.width,height:rect.height}})()`);
       assert.ok(notice.text.includes("File notice:") && notice.width > 0 && notice.height > 0, `${id}: visible annotation: ${JSON.stringify(notice)}`);
       values.push({ id, ...notice });
     }
@@ -129,8 +136,8 @@ const root = "window.kodiff.view.getRenderedItems().find(item=>item.id==='0').el
   await pin("add-only and delete-only have one split column", async page => {
     const values = [];
     for (const id of ["1", "2"]) {
-      await until(page, `window.kodiff.view.getRenderedItems().some(item=>item.id==='${id}')`, `window.kodiff.view.scrollTo({type:'item',id:'${id}',align:'start'});`);
-      const count = await js<number>(page, `window.kodiff.view.getRenderedItems().find(item=>item.id==='${id}').element.shadowRoot.querySelectorAll('[data-code]:not([data-diffs-scrollbar-measure])').length`);
+      await until(page, `window.kodiff.view.getRenderedItems().some(item=>item.id===window.pinIds[${id}])`, `window.kodiff.view.scrollTo({type:'item',id:window.pinIds[${id}],align:'start'});`);
+      const count = await js<number>(page, `window.kodiff.view.getRenderedItems().find(item=>item.id===window.pinIds[${id}]).element.shadowRoot.querySelectorAll('[data-code]:not([data-diffs-scrollbar-measure])').length`);
       assert.equal(count, 1, `${id}: code columns`);
       values.push({ id, count });
     }
@@ -187,12 +194,12 @@ const root = "window.kodiff.view.getRenderedItems().find(item=>item.id==='0').el
       const unknownTheme = await js<string>(page, "window.kodiff.resolveTheme('kodiff-unregistered').then(()=>'resolved',error=>error.message)");
       assert.equal(unknownTheme, 'No valid theme loader registered for "kodiff-unregistered"', "library error for unregistered theme");
       for (const id of ["47", "3", "4"]) {
-        await until(page, `window.kodiff.view.getRenderedItems().some(item=>item.id==='${id}')`, `window.kodiff.view.scrollTo({type:'item',id:'${id}',align:'start'});`);
-        const rendered = await js<{ text: string; language?: string; noticeHeight: number }>(page, `(()=>{const item=window.kodiff.view.getRenderedItems().find(item=>item.id==='${id}');return {text:item.element.shadowRoot.textContent,language:item.item.fileDiff.lang,noticeHeight:item.element.querySelector('.notice')?.getBoundingClientRect().height??0}})()`);
+        await until(page, `window.kodiff.view.getRenderedItems().some(item=>item.id===window.pinIds[${id}])`, `window.kodiff.view.scrollTo({type:'item',id:window.pinIds[${id}],align:'start'});`);
+        const rendered = await js<{ text: string; language?: string; noticeHeight: number }>(page, `(()=>{const item=window.kodiff.view.getRenderedItems().find(item=>item.id===window.pinIds[${id}]);return {text:item.element.shadowRoot.textContent,language:item.item.fileDiff.lang,noticeHeight:item.element.querySelector('.notice')?.getBoundingClientRect().height??0}})()`);
         if (id === "47") { assert.equal(rendered.language, "text", "unlisted Elixir renders as text"); assert.ok(rendered.text.includes("def next"), "unlisted source rendered"); }
         else assert.ok(rendered.noticeHeight > 0, `${id}: visible no-hunk notice`);
       }
-      await until(page, "window.kodiff.view.getRenderedItems().some(item=>item.id==='0')", "window.kodiff.view.scrollTo({type:'item',id:'0',align:'start'});");
+      await until(page, "window.kodiff.view.getRenderedItems().some(item=>item.id===window.pinIds[0])", "window.kodiff.view.scrollTo({type:'item',id:window.pinIds[0],align:'start'});");
       values.push({ appearance, colours: value.colours, prefix: "--diffs-token-", unknownTheme, violations: value.violations });
     }
     return values;
