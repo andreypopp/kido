@@ -9,7 +9,7 @@ make --no-print-directory node_modules/.package-lock.json
 case "$mode" in
   typecheck) ./node_modules/.bin/tsc -p page; exec ./node_modules/.bin/tsc -p . ;;
   lint) exec python3 ../koa/scripts/lint.py ;;
-  page) ./node_modules/.bin/playwright install webkit; exec node visual/pins.ts "$@" ;;
+  page) ./node_modules/.bin/playwright install webkit; node visual/pins.ts "$@"; exec node visual/comments.ts "$@" ;;
   test) if [ "$#" = 0 ]; then set -- *.test.ts; fi; exec node --test --test-timeout=10000 "$@" ;;
   *) echo "unknown check: $mode" >&2; exit 1 ;;
 esac

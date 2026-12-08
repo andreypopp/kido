@@ -1,4 +1,6 @@
-import { createServer } from "node:http";
+import { createServer, type ServerResponse } from "node:http";
+import { initial } from "./review.ts";
+import { reviewPut } from "./records.ts";
 import { readFile } from "node:fs/promises";
 import { webview } from "../webview/index.ts";
 import { readGit, contents, type GitInput } from "./git.ts";
@@ -37,6 +39,9 @@ const html = await readFile(new URL(checkout ? "page/page.html" : "page.html", r
 const script = assets ? assets.outputFiles.find((file: { path: string }) => file.path.endsWith("page.js")).text : await readFile(new URL("page.js", root), "utf8");
 const style = assets ? assets.outputFiles.find((file: { path: string }) => file.path.endsWith("page.css")).text : await readFile(new URL("page.css", root), "utf8");
 const document = `${html}<style>${style}</style><script type="module">${script.replaceAll("</script", "<\\/script")}</script>`;
+let review = initial, revision = 0;
+const subscribers = new Set<ServerResponse>();
+function broadcast() { for (const response of subscribers) response.write(`event: review\ndata: ${revision}\n\n`); }
 const server = createServer(async (request, response) => {
   const url = new URL(request.url ?? "/", "http://kodiff");
   if (request.method === "GET" && url.pathname === "/") {
@@ -44,7 +49,31 @@ const server = createServer(async (request, response) => {
     response.end(document);
   } else if (request.method === "GET" && url.pathname === "/state") {
     response.writeHead(200, { "content-type": "application/json" });
-    response.end(JSON.stringify({ input: data.input }));
+    response.end(JSON.stringify({ input: data.input, review, revision }));
+  } else if (request.method === "GET" && url.pathname === "/events") {
+    response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+    response.flushHeaders();
+    subscribers.add(response);
+    response.write(`event: review\ndata: ${revision}\n\n`);
+    response.on("close", () => subscribers.delete(response));
+  } else if (request.method === "PUT" && url.pathname === "/review") {
+    let body;
+    try {
+      const chunks: Buffer[] = [];
+      let bytes = 0;
+      for await (const chunk of request) {
+        bytes += chunk.length;
+        if (bytes > 1024 * 1024) throw Error("Review too large");
+        chunks.push(chunk);
+      }
+      body = reviewPut(JSON.parse(Buffer.concat(chunks).toString()));
+    } catch { body = undefined; }
+    if (!body) { response.writeHead(400); response.end(); return; }
+    const stale = body.revision !== revision;
+    if (!stale) { review = body.review; revision += 1; }
+    response.writeHead(stale ? 409 : 200, { "content-type": "application/json" });
+    response.end(JSON.stringify(stale ? { revision, review } : { revision }));
+    broadcast();
   } else if (request.method === "GET" && url.pathname === "/patch") {
     if (data.input.type === "failed") { response.writeHead(404); response.end(); return; }
     response.writeHead(200, { "content-type": "text/plain; charset=utf-8" });
@@ -65,7 +94,7 @@ if (!view) {
   process.exit(1);
 }
 let closing = false;
-async function quit(): Promise<void> { closing = true; await view?.close(); process.exit(0); }
+async function quit(): Promise<void> { closing = true; for (const response of subscribers) response.end(); subscribers.clear(); await view?.close(); process.exit(0); }
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, () => { void quit(); });
 if (view.url) process.stdout.write(`${view.url}\n`);
 if (view.supported) await view.show().catch(error => { if (!closing) throw error; });

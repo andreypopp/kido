@@ -8,6 +8,7 @@ import { webkit, type Page } from "playwright";
 import { deadline } from "../../koa/visual/deadline.ts";
 import { parsePatchFiles } from "@pierre/diffs";
 import type { Input } from "../records.ts";
+import { initial, type Review } from "../review.ts";
 
 export const mockup = await readFile(new URL("../testdata/mockup.patch", import.meta.url), "utf8");
 export const source = { type: "git" as const, label: "HEAD~3..", directory: "~/Workspace/kido", entries: JSON.parse(await readFile(new URL("../testdata/mockup-entries.json", import.meta.url), "utf8")), untrackedLeftOut: 0 };
@@ -32,8 +33,14 @@ export async function harness() {
     await rm(scratch, { recursive: true, force: true });
   } };
 }
-export async function routeInput(page: Page, input: Input, patch = mockup) {
-  await page.route("**/state", route => route.fulfill({ json: { input } }));
+export async function routeInput(page: Page, input: Input, patch = mockup, review: Review = initial) {
+  let revision = 0;
+  await page.route("**/state", route => route.fulfill({ json: { input, review, revision } }));
+  await page.route("**/review", route => {
+    const body = route.request().postDataJSON();
+    review = body.review; revision += 1;
+    return route.fulfill({ json: { revision } });
+  });
   await page.route("**/patch", route => route.fulfill({ contentType: "text/plain", body: patch }));
   const files = parsePatchFiles(patch, { throwOnError: false }).flatMap(patch => patch.files);
   await page.route("**/file?*", route => {

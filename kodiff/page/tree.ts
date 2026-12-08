@@ -1,7 +1,9 @@
 import { FileTree } from "@pierre/trees";
 import type { File } from "./files.ts";
+import { initial, type Review } from "../review.ts";
 
 export function createTree(host: HTMLElement, files: File[], onFile: (index: number) => void) {
+  let review = initial;
   const indices = new Map<string, number>();
   for (const file of files) {
     let path = file.path;
@@ -36,7 +38,10 @@ ${deletedRules.join("\n")}
       const index = indices.get(row.path);
       if (index === undefined) return null;
       const file = files[index];
+      const count = review.comments.filter(comment => comment.file === index).length;
       const parts = [
+        ...(review.viewed.includes(index) ? [{ text: "✓ ", color: "var(--muted)" }] : []),
+        ...(count ? [{ text: `${count} `, color: "var(--ko-color-4)" }] : []),
         ...(file.additions ? [{ text: `+${file.additions}`, color: "var(--ko-color-2)" }] : []),
         ...(file.deletions ? [{ text: `${file.additions ? " " : ""}−${file.deletions}`, color: "var(--ko-color-1)" }] : []),
       ];
@@ -66,7 +71,14 @@ ${deletedRules.join("\n")}
       }
     }).observe(shadow, { childList: true, subtree: true });
   }
+  const viewedStyle = document.createElement("style");
+  shadow?.append(viewedStyle);
   return {
+    setReview(next: Review) {
+      review = next;
+      viewedStyle.textContent = [...indices].filter(([, index]) => review.viewed.includes(index)).map(([path]) => `[data-item-path=${JSON.stringify(path)}] [data-item-section="content"],[data-item-path=${JSON.stringify(path)}] [data-item-section="git"]{opacity:.5}`).join("\n");
+      tree.setComposition();
+    },
     filter(query: string) {
       tree.setSearch(query || null);
     },

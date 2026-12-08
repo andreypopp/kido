@@ -339,7 +339,23 @@ type Review = {
 - The layout under 700 px is stacked and is not stored; `layout` is
   the choice for a wide pane.
 - A deleted comment leaves the review. The page keeps the last one
-  for the 5 s of its toast; `u` adds it back with its id and place.
+  and its index for the 5 s of its toast; Undo (and `u`) adds it back
+  with its id, place, text and `sent`, at its old index, clamped to
+  the list, because another page can change the list meanwhile.
+- An edit that changes the text of a sent comment removes `sent`:
+  the agent has the old text, so the comment goes with the next Send.
+  An edit with the same text keeps `sent`. `review.edit` holds the
+  rule (user, item 15).
+- A range stays in its anchor's side and region. A file's regions are
+  its hunks and the gaps between them; a range never goes from a hunk
+  into a gap, and in a gap it stays in the lines shown without a
+  break. A drag that crosses to the other side takes the anchor side's
+  line of the pointer's row (in a row with none, the nearest row
+  toward the anchor that has one). `page/files.ts` holds the one
+  pairing of rows, which `rows.ts` reuses for `h` and `l`. Line
+  comments in shown context outside the hunks are allowed; unit 6's
+  `markdown.ts` and `excerpt.ts` then need that file's `/file`
+  contents, also after a page reload.
 
 `page/files.ts` makes the page's file model from the library's
 `FileDiffMetadata` and the source's entries: the status (A, M, D, R),
@@ -505,11 +521,13 @@ Read on 2026-12-07 from `pierrecomputer/pierre` (`packages/diffs`,
 - `renderCustomHeader` returns kodiff's own header element.
 - `enableLineSelection` with `controlledSelection`, the
   `onLineSelection*` callbacks and `setSelectedLines` give the range:
-  a drag over the numbers and a Shift-click. `enableGutterUtility`,
-  `renderGutterUtility` and `onGutterUtilityClick` give the + button.
+  a drag over the numbers and a Shift-click. `enableGutterUtility`
+  and `onGutterUtilityClick` give the + button, which kodiff styles
+  through `unsafeCSS`; the library throws when `renderGutterUtility`
+  is set with `onGutterUtilityClick`.
 - `loadDiffFiles` gives the library both sides of a file, so "N
   unchanged lines · Show" can show them; `expandHunk`, `revealLine`,
-  `isLineRenderable` and `getNearestRenderableLine` are on the item's
+  `isLineInCollapsedContext` and `getNearestRenderableLine` are on the item's
   instance.
 - `openSearch({ query })`, `navigateSearch` and
   `onSearchStateChange` search every item, also those that are not
@@ -538,7 +556,7 @@ alternative before the later units start.
 | `V`, Shift-arrows, `c`, Return | No keyboard selection. | kodiff's cursor makes the range and calls `setSelectedLines`. |
 | `h`, `l` between the sides of one row | The split pairing is internal. | `disableLineMatching` keeps the patch's order, so a change block pairs its lines by index. `rows.ts` uses the same rule. Pin: a block of 3 deleted and 5 added lines has 5 rows, the first 3 paired. |
 | "N unchanged lines · Show" for each diff | A patch has only its own lines. Expansion needs both files. | A git source loads them through `/file`. A patch from stdin shows "N unchanged lines" with no Show. Pin: when the library calls `loadDiffFiles`; a call for each mounted file, not for each Show, is accepted. |
-| The cursor's moves over hidden context | The library owns which context shows, with no event for its own Show button. | kodiff keeps no copy. `rows.ts` asks the mounted instance (`isLineRenderable`, `getNearestRenderableLine`). Pin: an item that leaves the window and comes back keeps its shown context; if not, `view.ts` keeps the shown regions and applies them on mount. |
+| The cursor's moves over hidden context | The library owns which context shows, with no event for its own Show button. | kodiff keeps no copy. `rows.ts` asks the mounted instance (`isLineInCollapsedContext`, `getNearestRenderableLine`). Pin: an item that leaves the window and comes back keeps its shown context; if not, `view.ts` keeps the shown regions and applies them on mount. |
 | A file comment at the full width in split | A file annotation belongs to one side's column. | It is on the new side (the old side of a deleted file), with the width of its column: an accepted difference (user). Unit 1 found that the annotation's grid is the column's own subgrid. Pin: the width equals the column's width. |
 | "Renamed with no change", "Binary file, 184 KB" | A diff with no hunk shows a header only. | A file annotation with kodiff's notice element. Pin: a file annotation shows for an item with no hunk; else the text goes into the header. |
 | A file that is only added or deleted is one column in split | Not confirmed. | Pin. If not, accepted: `diffStyle` is one option of the whole list. |

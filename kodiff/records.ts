@@ -1,6 +1,37 @@
+import type { Review, Comment, Place, Delivery } from "./review.ts";
+
 export type Source = { type: "stdin" } | { type: "git"; label: string; directory: string; entries: Entry[]; untrackedLeftOut: number };
 export type Entry = { path: string; binary?: { bytes: number } };
 export type Failure = { type: "empty" } | { type: "bad_range"; message: string } | { type: "no_repository"; message: string; directory: string } | { type: "not_a_patch"; message: string } | { type: "too_large"; bytes: number } | { type: "git"; message: string };
 export type Input = { type: "diff"; source: Source } | { type: "failed"; label: string; failure: Failure };
-export type State = { input: Input };
+export type State = { input: Input; review: Review; revision: number };
+type ReviewPut = { revision: number; review: Review };
+export type ReviewAnswer = { revision: number; review?: Review };
 export type Contents = { old?: string; new?: string };
+
+export function reviewPut(value: unknown): ReviewPut | undefined {
+  const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+  const integer = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0;
+  if (!record(value) || !integer(value.revision) || !record(value.review)) return;
+  const review = value.review;
+  if (review.layout !== "split" && review.layout !== "stacked" || review.agent !== undefined && typeof review.agent !== "string") return;
+  if (!Array.isArray(review.viewed) || !review.viewed.every(integer) || new Set(review.viewed).size !== review.viewed.length || !Array.isArray(review.comments)) return;
+  const ids = new Set<string>();
+  const comments: Comment[] = [];
+  for (const comment of review.comments) {
+    if (!record(comment) || typeof comment.id !== "string" || !comment.id || ids.has(comment.id) || !integer(comment.file) || typeof comment.text !== "string" || !record(comment.place)) return;
+    ids.add(comment.id);
+    const place = comment.place;
+    let checked: Place;
+    if (place.type === "file") checked = { type: "file" };
+    else if (place.type === "lines" && (place.side === "old" || place.side === "new") && integer(place.first) && place.first > 0 && integer(place.last) && place.last >= place.first) checked = { type: "lines", side: place.side, first: place.first, last: place.last };
+    else return;
+    let sent: Delivery | undefined;
+    if (comment.sent !== undefined) {
+      if (!(record(comment.sent) && integer(comment.sent.at) && typeof comment.sent.target === "string" && typeof comment.sent.title === "string")) return;
+      sent = { at: comment.sent.at, target: comment.sent.target, title: comment.sent.title };
+    }
+    comments.push({ id: comment.id, file: comment.file, place: checked, text: comment.text, ...(sent ? { sent } : {}) });
+  }
+  return { revision: value.revision, review: { comments, viewed: review.viewed, layout: review.layout, ...(typeof review.agent === "string" ? { agent: review.agent } : {}) } };
+}

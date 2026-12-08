@@ -50,6 +50,26 @@ footer{display:flex;justify-content:flex-end;padding:8px;border-top:1px solid va
 .comment{border:0;background:none;padding:0 7px;height:22px;color:var(--muted)}
 .bubble{display:block;position:relative;width:12px;height:10px;border:1px solid currentColor;border-radius:3px}
 .bubble::after{content:"";position:absolute;left:2px;bottom:-4px;border:2px solid transparent;border-top-color:currentColor;border-left-color:currentColor}
+.viewed input:checked{background:var(--ko-color-4);border-color:var(--ko-color-4)}
+.viewed input:checked::after{content:"✓";display:block;color:var(--ko-bg);font:10px/10px -apple-system,system-ui,sans-serif;text-align:center}
+.comment{display:flex;align-items:center;gap:5px}
+.comment-band{display:flex;align-items:flex-start;gap:12px;padding:5px 10px 6px 18px;background:color-mix(in srgb,var(--ko-color-4) 8%,var(--ko-bg));font:12.5px/1.45 -apple-system,system-ui,sans-serif}
+.comment-text{flex:1;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.comment-controls{display:flex;align-items:center;gap:7px;flex:none;white-space:nowrap;color:var(--muted);font:10.5px/18px -apple-system,system-ui,sans-serif}
+.comment-controls button{border:0;background:none;color:inherit;padding:0;text-decoration:underline;text-decoration-color:var(--hair2);text-underline-offset:2px;font:inherit}
+.comment-controls button:last-child:hover{color:var(--ko-color-1)}
+.composer{padding:7px 10px 8px 18px;border-block:1px solid var(--ko-color-4);background:var(--ko-bg);font:12.5px/1.45 -apple-system,system-ui,sans-serif}
+.composer-label{font-size:11px;line-height:18px;color:var(--muted)}
+.composer textarea{display:block;width:100%;min-height:38px;resize:none;border:0;padding:0;outline:none;background:none;color:var(--ko-fg);font:inherit}
+.composer textarea::placeholder{color:var(--faint)}
+.composer .primary kbd{font:10px var(--ko-font-family);opacity:.65;margin-left:10px}
+.composer-footer{display:flex;align-items:center;justify-content:flex-end;gap:8px}
+.discard-warning{flex:1;font-size:10.5px;color:var(--muted)}
+.btn.primary{background:var(--ko-color-4);border-color:var(--ko-color-4);color:var(--ko-bg)}
+.btn:disabled{opacity:.5}
+#toast{position:fixed;left:50%;transform:translateX(-50%);bottom:14px;z-index:10;padding:5px 12px;border-radius:999px;background:var(--ko-fg);color:var(--ko-bg);font-size:11px;white-space:nowrap}
+#toast:empty{display:none}
+#toast button{background:none;border:0;color:inherit;padding:0;text-decoration:underline;font:inherit}
 .notice{padding:14px 12px;font:12px/1.5 -apple-system,system-ui,sans-serif;color:var(--muted);text-align:center}
 .bar{height:36px;flex:none;display:flex;align-items:center;gap:8px;padding:0 207px 0 8px;border-bottom:1px solid var(--hair)}
 .btn{white-space:nowrap;border:1px solid var(--hair2);border-radius:7px;background:var(--ko-bg);padding:3px 11px;font:12px/1.5 -apple-system,system-ui,sans-serif}
