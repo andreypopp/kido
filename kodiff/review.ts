@@ -1,4 +1,4 @@
-type Side = "old" | "new";
+export type Side = "old" | "new";
 export type Place = { type: "file" } | { type: "lines"; side: Side; first: number; last: number };
 export type Delivery = { at: number; target: string; title: string };
 export type Comment = { id: string; file: number; place: Place; text: string; sent?: Delivery };

@@ -30,6 +30,7 @@ export function createTree(host: HTMLElement, files: File[], onFile: (index: num
 [data-item-type="file"] [data-item-section="icon"]{display:none}
 [data-item-type="folder"] [data-item-section="git"]{visibility:hidden}
 [data-item-selected="true"]{font-weight:600;background:var(--well2)}
+[data-item-focused="true"]{background:color-mix(in srgb,var(--ko-color-4) 8%,var(--ko-bg));outline:1px solid var(--ko-color-4);outline-offset:-1px}
 [data-item-section="decoration"] > span > span{white-space:pre}
 ${deletedRules.join("\n")}
 `,
@@ -76,7 +77,8 @@ ${deletedRules.join("\n")}
   return {
     setReview(next: Review) {
       review = next;
-      viewedStyle.textContent = [...indices].filter(([, index]) => review.viewed.includes(index)).map(([path]) => `[data-item-path=${JSON.stringify(path)}] [data-item-section="content"],[data-item-path=${JSON.stringify(path)}] [data-item-section="git"]{opacity:.5}`).join("\n");
+      viewedStyle.textContent = [...indices].filter(([, index]) => review.viewed.includes(index)).map(([path]) =>
+        `[data-item-path=${JSON.stringify(path)}] :is([data-item-section="content"],[data-item-section="git"]){opacity:.5}`).join("\n");
       tree.setComposition();
     },
     filter(query: string) {
@@ -91,6 +93,23 @@ ${deletedRules.join("\n")}
         break;
       }
     },
+    focus(index?: number) {
+      const path = index === undefined ? tree.getSearchMatchingPaths().find(path => indices.has(path)) : [...indices].find(([, file]) => file === index)?.[0];
+      if (path) { tree.focusPath(path); tree.scrollToPath(path); }
+      else tree.focusFirstItem();
+      tree.getFileTreeContainer()?.shadowRoot?.querySelector<HTMLElement>('[role="tree"]')?.focus();
+    },
+    move(direction: number) { if (direction > 0) tree.focusNextItem(); else tree.focusPreviousItem(); },
+    expand(value: boolean) { const item = tree.getFocusedItem(); if (item && "expand" in item) { if (value) item.expand(); else item.collapse(); } },
+    activate() {
+      const item = tree.getFocusedItem();
+      if (item && "toggle" in item) item.toggle();
+      else {
+        const index = indices.get(item?.getPath() ?? "");
+        if (index !== undefined) onFile(index);
+      }
+    },
+    focusedFile() { return indices.get(tree.getFocusedItem()?.getPath() ?? ""); },
     debug: { tree },
   };
 }

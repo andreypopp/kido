@@ -635,6 +635,32 @@ The composer and the filter are the only text fields. In the
 composer no letter is a command. Tab's order of regions and the
 screen reader's texts are in NOTES.md.
 
+Unit 5 decided these points (the manager):
+
+- **Order.** A key changes the mode and the cursor at once, from the
+  data; the view renders and scrolls after. There is no queue of
+  keys. A key that arrives in composer mode before the textarea
+  exists is dropped, never run as a command.
+- **Visibility.** A context line of a file that the view rendered
+  once is shown or not as the library's `FileDiff` of that file
+  says, also after the row leaves the DOM. In a file that was never
+  rendered, only the hunks' lines are shown.
+- **Space** moves by the rows that fit in the pane, with the
+  measured height of each row and 19 px for a row not measured.
+- **The `?` card** has no state in the mockup. It is a dialog on
+  the paper with a hairline border, in two columns: the diff's keys,
+  then the composer's, the filter's, the tree's, the card's and the
+  keys that act the same everywhere. It shows only bound keys.
+- **Unit 6** binds `r`, `S` and `y`, adds the `send_menu` mode and
+  puts the Comments switch and the Send button in Tab's order. `q`
+  quits at once until unit 6 adds the rule for comments that are
+  not sent.
+- **Find** is `page/find.ts`. The library's search gives counts,
+  not places, so the module also scans the code with the library's
+  scan and merges the comments' matches in row order. After a
+  layout change the library can have matches with no current one;
+  the module then selects the first or the last once.
+
 ## Performance
 
 - The diff and the tree are virtual lists: the DOM holds the rows

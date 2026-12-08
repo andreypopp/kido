@@ -1,21 +1,68 @@
-import { CodeView, i18n, parsePatchFiles, registerCustomCSSVariableTheme, setLanguageOverride, getFiletypeFromFileName, type CodeViewDiffItem, type CodeViewOptions, type SelectedLineRange, type DiffLineAnnotation } from "@pierre/diffs";
+import {
+  CodeView, i18n, parsePatchFiles, registerCustomCSSVariableTheme, setLanguageOverride, getFiletypeFromFileName,
+  type CodeViewDiffItem, type CodeViewOptions, type SelectedLineRange, type FileDiff,
+} from "@pierre/diffs";
 import { bundledLanguages } from "./langs.ts";
 import { makeFiles, selectionRegions } from "./files.ts";
-import { initial, cutRange, type Review, type Comment, type Place } from "../review.ts";
+import { initial, cutRange, type Review, type Comment, type Place, type Region } from "../review.ts";
 import { createComments, type Draft, type CommentActions } from "./comments.ts";
 import type { Contents, Source } from "../records.ts";
+import { first, normalize, move, cursorFile, type Cursor, type Context, type Motion } from "./rows.ts";
+import { draftLocation } from "./keys.ts";
+import { createFind } from "./find.ts";
 
-type Annotation = { content: { type: "notice"; text: string } | { type: "comment"; comment: Comment } | { type: "composer"; draft: Draft; missing: boolean } };
+type Annotation = { content:
+  | { type: "notice"; text: string }
+  | { type: "comment"; comment: Comment }
+  | { type: "composer"; draft: Draft; missing: boolean }
+};
 
-export function createView(host: HTMLElement, patch: string, source: Source, themeType: "light" | "dark", onFold: (index: number, folded: boolean) => void, onFileInView: (index: number) => void, actions: CommentActions) {
+export function createView(
+  host: HTMLElement, patch: string, source: Source, themeType: "light" | "dark",
+  onFold: (index: number, folded: boolean) => void, onFileInView: (index: number) => void,
+  onRowClick: (cursor: Cursor) => void, actions: CommentActions,
+) {
   const comments = createComments(actions);
   let review = initial;
   let draft: Draft | undefined;
   const loaded = new Map<number, Contents>();
-  i18n.set({ messages: { unmodifiedLines: `{count, plural, one {# unchanged line} other {# unchanged lines}}${source.type === "git" ? " · Show" : ""}`, unknownUnmodifiedLines: `Unchanged lines below${source.type === "git" ? " · Show" : ""}` } });
+  const instances = new Map<number, FileDiff<Annotation, undefined>>();
+  let cursor: Cursor;
+  const regions = new Map<number, Region[]>();
+  const context: Context = {
+    files: [], folded: new Set(), comments: [], layout: "split",
+    regions(file) {
+      let cached = regions.get(file);
+      if (!cached) {
+        cached = selectionRegions(files[file], context.layout, loaded.get(file));
+        if (!loaded.has(file) && files[file].hunks.length
+          && (metadata[file].type === "change" || metadata[file].type === "rename-changed")) cached.push({ type: "gap", rows: [] });
+        regions.set(file, cached);
+      }
+      return cached;
+    },
+    shown(file, side, line) {
+      const instance = instances.get(file);
+      if (instance && loaded.has(file)) {
+        return !instance.isLineInCollapsedContext(line, side === "old" ? "deletions" : "additions");
+      }
+      return files[file].hunks.some(hunk => {
+        const start = side === "old" ? hunk.deletionStart : hunk.additionStart;
+        return line >= start && line < start + (side === "old" ? hunk.deletionCount : hunk.additionCount);
+      });
+    },
+  };
+  i18n.set({ messages: {
+    unmodifiedLines: `{count, plural, one {# unchanged line} other {# unchanged lines}}${source.type === "git" ? " · Show" : ""}`,
+    unknownUnmodifiedLines: `Unchanged lines below${source.type === "git" ? " · Show" : ""}`,
+  } });
   registerCustomCSSVariableTheme("kodiff", {});
-  const metadata = parsePatchFiles(patch, { throwOnError: true, disableLineMatching: true }).flatMap(patch => patch.files).map(file => file.unifiedLineCount <= 20_000 && getFiletypeFromFileName(file.name) in bundledLanguages ? file : setLanguageOverride(file, "text"));
+  const metadata = parsePatchFiles(patch, { throwOnError: true, disableLineMatching: true }).flatMap(patch => patch.files)
+    .map(file => file.unifiedLineCount <= 20_000 && getFiletypeFromFileName(file.name) in bundledLanguages
+      ? file : setLanguageOverride(file, "text"));
   const files = makeFiles(metadata, source.type === "git" ? source.entries : undefined, patch);
+  context.files = files;
+  cursor = first(context);
   const items: CodeViewDiffItem<Annotation>[] = metadata.map((fileDiff, index) => {
     const file = files[index];
     let text: string | undefined;
@@ -29,6 +76,7 @@ export function createView(host: HTMLElement, patch: string, source: Source, the
   });
   const options: CodeViewOptions<Annotation, undefined> = {
     enableLineSelection: true, controlledSelection: true, enableGutterUtility: true,
+    onSearchStateChange(state) { find.onSearchStateChange(state); },
     onLineSelectionStart(range, context) { select(range, Number(context.item.id), false); },
     onLineSelectionChange(range, context) { select(range, Number(context.item.id), false); },
     onLineSelectionEnd(range, context) { select(range, Number(context.item.id), true); },
@@ -43,16 +91,30 @@ export function createView(host: HTMLElement, patch: string, source: Source, the
 :host{border-bottom:1px solid var(--hair)}
 [data-utility-button] svg{display:none}
 [data-utility-button]::after{content:"+"}
-[data-utility-button]{width:16px!important;height:16px!important;border-radius:4px!important;background:var(--ko-color-4)!important;color:var(--ko-bg)!important;font:600 13px/15px -apple-system,system-ui,sans-serif!important}
-[data-column-number][data-kodiff-comment],[data-column-number][data-kodiff-draft],[data-gutter-buffer="annotation"][data-kodiff-comment]{box-shadow:inset 2px 0 var(--ko-color-4)}
+[data-utility-button]{width:16px!important;height:16px!important;border-radius:4px!important;
+background:var(--ko-color-4)!important;color:var(--ko-bg)!important;
+font:600 13px/15px -apple-system,system-ui,sans-serif!important}
+[data-column-number][data-kodiff-comment],[data-column-number][data-kodiff-draft],
+[data-gutter-buffer="annotation"][data-kodiff-comment]{box-shadow:inset 2px 0 var(--ko-color-4)}
 [data-gutter-buffer="annotation"][data-kodiff-comment]{background:var(--ko-bg)!important}
 [data-gutter-buffer="annotation"][data-kodiff-composer]{border-block:1px solid var(--ko-color-4)}
 [data-gutter-buffer="annotation"][data-kodiff-band]{background:color-mix(in srgb,var(--ko-color-4) 8%,var(--ko-bg))!important}
-[data-kodiff-draft]{background:color-mix(in srgb,var(--ko-color-4) 14%,var(--ko-bg))!important}
+[data-kodiff-draft],[data-kodiff-range],[data-selected-line]{background-color:color-mix(in srgb,var(--ko-color-4) 14%,var(--ko-bg))!important}
+[data-kodiff-cursor="line"]{
+background-image:linear-gradient(var(--ko-color-4),var(--ko-color-4)),linear-gradient(var(--ko-color-4),var(--ko-color-4));
+background-size:100% 1px;background-position:top,bottom;background-repeat:no-repeat}
+[data-line-annotation][data-kodiff-cursor="comment"]{position:relative;z-index:4}
+[data-line-annotation][data-kodiff-cursor="comment"]::after{content:"";position:absolute;z-index:3;
+inset:0 0 0 calc(-1 * var(--kodiff-band-gutter));outline:1.5px solid var(--ko-color-4);outline-offset:-1.5px;pointer-events:none}
+[data-column-number][data-kodiff-cursor="line"]{box-shadow:inset 2px 0 var(--ko-color-4)}
+:host([data-kodiff-keyboard]) [data-utility-button]{display:none!important}
+[data-column-number][data-kodiff-cursor="line"],[data-kodiff-cursor="line"] [data-line-number-content]{color:var(--ko-fg)!important;font-weight:600!important}
+[data-kodiff-cursor="gap"]{background:color-mix(in srgb,var(--ko-color-4) 8%,var(--ko-bg))!important}
 [data-separator]{font:11px/24px -apple-system,system-ui,sans-serif;height:24px!important;background:var(--well);border-block:1px solid var(--hair)}
 [data-separator-wrapper],[data-separator-content]{background:var(--well)!important}
 [data-expand-button]{display:none!important}
-[data-deletions] [data-gutter] [data-separator-wrapper],[data-unified] [data-gutter] [data-separator-wrapper]{display:flex!important;justify-content:center;width:100cqi}
+[data-deletions] [data-gutter] [data-separator-wrapper],[data-unified] [data-gutter] [data-separator-wrapper]{
+display:flex!important;justify-content:center;width:100cqi}
 [data-separator-content]{justify-content:center!important}
 [data-deletions] [data-gutter]{z-index:4}
 [data-indicators]{--diffs-gap-style:0}
@@ -73,13 +135,20 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
       if (!response.ok) throw Error(`kodiff: no contents for entry ${index}`);
       const contents: Contents = await response.json();
       loaded.set(index, contents);
-      return { oldFile: { name: fileDiff.prevName ?? fileDiff.name, contents: contents.old ?? "" }, newFile: { name: fileDiff.name, contents: contents.new ?? "" } };
+      regions.delete(index);
+      return { oldFile: { name: fileDiff.prevName ?? fileDiff.name, contents: contents.old ?? "" },
+        newFile: { name: fileDiff.name, contents: contents.new ?? "" } };
     } } : {}),
     renderCustomHeader(_diff, context) {
       const item = context.item;
       const file = files[Number(item.id)];
       const header = document.createElement("div");
       header.className = "fh";
+      header.onclick = event => {
+        if (!(event.target instanceof HTMLElement) || !event.target.closest("button,input,label")) {
+          onRowClick({ type: "header", file: file.index });
+        }
+      };
       header.dataset.file = item.id;
       const fold = document.createElement("button");
       fold.className = "fold";
@@ -142,6 +211,7 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
       const count = review.comments.filter(comment => comment.file === file.index).length;
       if (count) comment.append(String(count));
       header.append(viewed, comment);
+      for (const control of header.querySelectorAll<HTMLElement>("button,input")) control.tabIndex = -1;
       return header;
     },
     renderAnnotation(annotation) {
@@ -152,14 +222,30 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
           element.textContent = data.text; element.className = "notice";
           return element;
         }
-        case "comment": return comments.comment(data.comment);
-        case "composer": return comments.composer(data.draft, data.missing);
+        case "comment": {
+          const band = comments.comment(data.comment);
+          band.addEventListener("click", () => onRowClick({ type: "comment", id: data.comment.id }));
+          return band;
+        }
+        case "composer": return comments.composer(data.draft, draftLocation(data.draft, review.comments).place, data.missing);
         default: { const unreachable: never = data; return unreachable; }
       }
     },
-    onPostRender(node, _instance, _phase, context) {
+    onPostRender(node, instance, phase, itemContext) {
+      const file = Number(itemContext.item.id);
+      if ("isLineInCollapsedContext" in instance) instances.set(file, instance);
+      if (phase === "unmount") return;
       synchronizeSelection();
-      markRows(node, Number(context.item.id));
+      markRows(node, file);
+      const value = mounted(file)?.instance.getLineCutsForSearch();
+      if (value) find.onPostRender(file, value);
+      for (const button of node.shadowRoot?.querySelectorAll<HTMLElement>("button,[tabindex]") ?? []) button.tabIndex = -1;
+      if (cursorFile(context, cursor) === file && mounted(file)) {
+        const next = normalize(context, cursor);
+        if (next !== cursor) { cursor = next; synchronizeRange(); }
+        markCursor(file);
+      }
+      node.toggleAttribute("data-kodiff-keyboard", keyboard);
       window.dispatchEvent(new Event("kodiff-render"));
     },
     onItemCollapsedChange(_item, next) {
@@ -169,26 +255,44 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
     },
   };
   const view = new CodeView<Annotation>(options);
+  const find = createFind(host, { code: view, context, options, lineNodes, lineText, cursorElements, onFold, setCursor });
+  if (Reflect.get(window, "ko")) Object.assign(window, { __koFind: find.__koFind, __koFindCancel: find.__koFindCancel });
   function select(range: SelectedLineRange | null, file: number, open: boolean) {
     if (!range) return;
     const side = range.side === "deletions" ? "old" : "new";
+    cursor = { type: "line", file, side, line: range.end, ...(range.start !== range.end ? { anchor: range.start } : {}) };
+    markCursor();
     const focusSide = (range.endSide ?? range.side) === "deletions" ? "old" : "new";
     const mounted = view.getRenderedItems().find(item => Number(item.id) === file);
     const instance = mounted?.type === "diff" ? mounted.instance : undefined;
-    const place = cutRange(selectionRegions(files[file], options.diffStyle === "split" ? "split" : "stacked", loaded.get(file)), { side, line: range.start }, { side: focusSide, line: range.end }, point => !instance?.isLineInCollapsedContext(point.line, point.side === "old" ? "deletions" : "additions"));
+    const place = cutRange(context.regions(file), { side, line: range.start }, { side: focusSide, line: range.end },
+      point => !instance?.isLineInCollapsedContext(point.line, point.side === "old" ? "deletions" : "additions"));
     if (!place || place.type !== "lines") return;
-    view.setSelectedLines({ id: String(file), range: { start: place.first, end: place.last, side: place.side === "old" ? "deletions" : "additions" } }, { notify: false });
+    view.setSelectedLines({ id: String(file), range: {
+      start: place.first, end: place.last, side: place.side === "old" ? "deletions" : "additions",
+    } }, { notify: false });
     if (open) actions.start(file, place);
   }
   function update(index: number, open = false) {
-    if (draft?.file === index) comments.prepare(open);
+    const location = draft ? draftLocation(draft, review.comments) : undefined;
+    if (location?.file === index) comments.prepare(open);
     const item = items[index];
-    const annotations: DiffLineAnnotation<Annotation>[] = (item.annotations ?? []).filter(annotation => annotation.metadata.content.type === "notice");
+    const annotations = (item.annotations ?? []).filter(annotation => annotation.metadata.content.type === "notice");
     function append(place: Place, content: Annotation["content"]) {
-      annotations.push({ side: place.type === "lines" ? place.side === "old" ? "deletions" : "additions" : files[index].status === "D" ? "deletions" : "additions", lineNumber: place.type === "lines" ? place.last : 0, metadata: { content } });
+      const side = place.type === "lines" ? place.side === "old" ? "deletions" : "additions"
+        : files[index].status === "D" ? "deletions" : "additions";
+      annotations.push({ side, lineNumber: place.type === "lines" ? place.last : 0, metadata: { content } });
     }
-    for (const comment of review.comments) if (comment.file === index && !(draft?.target.type === "edit" && draft.target.id === comment.id)) append(comment.place, { type: "comment", comment });
-    if (draft?.file === index) append(draft.place, { type: "composer", draft, missing: draft.target.type === "edit" && !review.comments.some(comment => draft?.target.type === "edit" && comment.id === draft.target.id) });
+    const target = draft?.target;
+    for (const comment of review.comments) {
+      if (comment.file === index && !(target?.type === "edit" && target.id === comment.id)) {
+        append(comment.place, { type: "comment", comment });
+      }
+    }
+    if (draft && location?.file === index) {
+      const missing = target?.type === "edit" && !review.comments.some(comment => comment.id === target.id);
+      append(location.place, { type: "composer", draft, missing });
+    }
     items[index] = { ...item, annotations, version: Number(item.version) + 1 };
     view.updateItem(items[index]);
   }
@@ -199,12 +303,15 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
       delete marked.dataset.kodiffComment; delete marked.dataset.kodiffDraft; delete marked.dataset.kodiffBand; delete marked.dataset.kodiffComposer;
     }
     const notes = review.comments.filter(comment => comment.file === index);
-    const place = draft?.file === index ? draft.place : undefined;
+    const location = draft ? draftLocation(draft, review.comments) : undefined;
+    const place = location?.file === index ? location.place : undefined;
     if (!notes.length && !place) return;
     const ranges = notes.flatMap(comment => comment.place.type === "lines" ? [comment.place] : []);
     const oldByNew = new Map<number, number>();
     if (options.diffStyle !== "split" && (ranges.some(place => place.side === "old") || place?.type === "lines" && place.side === "old")) {
-      for (const region of selectionRegions(files[index], "stacked", loaded.get(index))) for (const row of region.rows) if (row.old !== undefined && row.new !== undefined) oldByNew.set(row.new, row.old);
+      for (const region of context.regions(index)) for (const row of region.rows) {
+        if (row.old !== undefined && row.new !== undefined) oldByNew.set(row.new, row.old);
+      }
     }
     for (const column of root.querySelectorAll<HTMLElement>("[data-code]")) {
       const gutters = column.querySelector("[data-gutter]")?.children;
@@ -226,13 +333,232 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
           if (place && matches(place)) { gutter.dataset.kodiffDraft = ""; content.dataset.kodiffDraft = ""; }
         } else if (gutter.matches('[data-gutter-buffer="annotation"]') && content.matches("[data-line-annotation]")) {
           const elements = [...content.querySelectorAll("slot")].flatMap(slot => slot.assignedElements());
-          if (elements.some(element => element.matches(".comment-band,.composer") || element.querySelector(".comment-band,.composer"))) gutter.dataset.kodiffComment = "";
+          if (elements.some(element => element.matches(".comment-band,.composer") || element.querySelector(".comment-band,.composer"))) {
+            gutter.dataset.kodiffComment = "";
+          }
           if (elements.some(element => element.matches(".comment-band") || element.querySelector(".comment-band"))) gutter.dataset.kodiffBand = "";
           if (elements.some(element => element.matches(".composer") || element.querySelector(".composer"))) gutter.dataset.kodiffComposer = "";
         }
       }
     }
   }
+  const marked: { element: HTMLElement; type: "cursor" | "range" }[] = [];
+  let keyboard = true;
+  function mounted(file: number) { return view.getRenderedItems().find(item => Number(item.id) === file); }
+  function lineNodes(selected: Extract<Cursor, { type: "line" }>) {
+    const root = mounted(selected.file)?.element.shadowRoot;
+    if (!root) return [];
+    let line = selected.line;
+    let side = selected.side;
+    const split = root.querySelector(`[data-code][data-${side === "old" ? "deletions" : "additions"}]`);
+    const column = split ?? root.querySelector("[data-code][data-unified]");
+    if (!column) return [];
+    if (!split && side === "old"
+      && !column.querySelector(`[data-line="${line}"][data-line-type="change-deletion"]`)) {
+      const pair = context.regions(selected.file).flatMap(region => region.rows).find(row => row.old === selected.line);
+      if (pair?.new === undefined) return [];
+      line = pair.new;
+      side = "new";
+    }
+    const type = !split ? side === "old" ? '[data-line-type="change-deletion"]' : ':not([data-line-type="change-deletion"])' : "";
+    return [column.querySelector(`[data-column-number="${line}"]${type}`), column.querySelector(`[data-line="${line}"]${type}`)]
+      .filter((element): element is HTMLElement => element instanceof HTMLElement);
+  }
+  function cursorElements(selected: Cursor): HTMLElement[] {
+    const file = cursorFile(context, selected);
+    switch (selected.type) {
+      case "line": return lineNodes(selected);
+      case "header": {
+        const element = mounted(file)?.element.querySelector<HTMLElement>(`.fh[data-file="${file}"]`);
+        return element ? [element] : [];
+      }
+      case "gap": return [...mounted(file)?.element.shadowRoot
+        ?.querySelectorAll<HTMLElement>(`[data-separator][data-expand-index="${selected.before}"]`) ?? []];
+      case "comment": return [...host.querySelectorAll<HTMLElement>(".comment-band")].filter(band => band.dataset.commentId === selected.id);
+    }
+  }
+  function lineText(selected: Extract<Cursor, { type: "line" }>) {
+    const item = view.getItem(String(selected.file));
+    if (item?.type !== "diff") return { text: "", kind: "unchanged" };
+    let text = "", kind = "unchanged";
+    for (const hunk of item.fileDiff.hunks) {
+      const start = selected.side === "old" ? hunk.deletionStart : hunk.additionStart;
+      const count = selected.side === "old" ? hunk.deletionCount : hunk.additionCount;
+      const offset = selected.line - start;
+      if (offset >= 0 && offset < count) {
+        const lines = selected.side === "old" ? item.fileDiff.deletionLines : item.fileDiff.additionLines;
+        text = lines[(selected.side === "old" ? hunk.deletionLineIndex : hunk.additionLineIndex) + offset] ?? "";
+      }
+      let position = start;
+      for (const block of hunk.hunkContent) {
+        const count = block.type === "context" ? block.lines : selected.side === "old" ? block.deletions : block.additions;
+        if (block.type === "change" && selected.line >= position && selected.line < position + count) {
+          kind = selected.side === "old" ? "deleted" : "added";
+        }
+        position += count;
+      }
+    }
+    if (!text) text = loaded.get(selected.file)?.[selected.side]?.split("\n")[selected.line - 1] ?? "";
+    return { text, kind };
+  }
+  function markCursor(file = cursorFile(context, cursor)) {
+    if (file !== cursorFile(context, cursor)) return;
+    for (const { element, type } of marked) {
+      if (type === "cursor") delete element.dataset.kodiffCursor;
+      else delete element.dataset.kodiffRange;
+    }
+    marked.length = 0;
+    const selected = cursor;
+    let elements = cursorElements(selected);
+    if (selected.type === "comment") {
+      let band: HTMLElement | undefined = elements[0];
+      while (band && !band.assignedSlot) band = band.parentElement ?? undefined;
+      const outer = band?.assignedSlot?.closest("[data-line-annotation]");
+      if (outer instanceof HTMLElement) {
+        const index = [...outer.parentElement?.children ?? []].indexOf(outer);
+        const gutter = outer.closest("[data-code]")?.querySelector("[data-gutter]")?.children[index];
+        if (gutter instanceof HTMLElement) {
+          outer.style.setProperty("--kodiff-band-gutter", `${gutter.getBoundingClientRect().width}px`);
+          elements = [outer];
+        }
+      }
+    }
+    for (const element of elements) {
+      element.dataset.kodiffCursor = selected.type;
+      marked.push({ element, type: "cursor" });
+    }
+    if (selected.type === "line" && selected.anchor !== undefined) {
+      const low = Math.min(selected.anchor, selected.line), high = Math.max(selected.anchor, selected.line);
+      for (let line = low; line <= high; line++) for (const element of lineNodes({ ...selected, line })) {
+        element.dataset.kodiffRange = "";
+        marked.push({ element, type: "range" });
+      }
+    }
+    let speech = "";
+    switch (selected.type) {
+      case "header": speech = `${files[selected.file].path}, file header`; break;
+      case "gap": speech = `${files[selected.file].path}, unchanged lines`; break;
+      case "comment": {
+        const comment = review.comments.find(comment => comment.id === selected.id);
+        if (comment) {
+          const place = comment.place.type === "file" ? "comment on file"
+            : `comment on lines ${comment.place.first} to ${comment.place.last}`;
+          speech = `${place}, ${comment.text}${comment.sent ? ", sent" : ""}`;
+        }
+        break;
+      }
+      case "line": {
+        const { text, kind } = lineText(selected);
+        speech = `${selected.side}, ${selected.line}, ${kind}, ${text.trimEnd()}`;
+        break;
+      }
+      default: { const unreachable: never = selected; return unreachable; }
+    }
+    const active = document.getElementById("cursor-description");
+    if (active) active.textContent = speech;
+  }
+  function synchronizeRange() {
+    const selected = cursor;
+    const side: "deletions" | "additions" = selected.type === "line" && selected.side === "old" ? "deletions" : "additions";
+    const selection = selected.type === "line" && selected.anchor !== undefined ? {
+      id: String(selected.file), range: { start: selected.anchor, end: selected.line, side },
+    } : null;
+    view.setSelectedLines(selection, { notify: false, activeLineSide: side });
+  }
+  function scrollCursor(selected: Cursor) {
+    const file = cursorFile(context, selected);
+    if (selected.type === "line") {
+      view.scrollTo({ type: "line", id: String(file), lineNumber: selected.line,
+        side: selected.side === "old" ? "deletions" : "additions", align: "nearest", offset: 57 });
+    } else if (selected.type === "header") view.scrollTo({ type: "item", id: String(file), align: "start" });
+    else {
+      const comment = selected.type === "comment" ? review.comments.find(comment => comment.id === selected.id) : undefined;
+      const hunks = context.regions(file).filter(region => region.type === "hunk");
+      const gap = selected.type === "gap" ? hunks[selected.before]?.rows[0] ?? hunks.at(-1)?.rows.at(-1) : undefined;
+      const line = comment?.place.type === "lines" ? comment.place.last : gap?.new ?? gap?.old;
+      if (line === undefined) view.scrollTo({ type: "item", id: String(file), align: "start" });
+      else view.scrollTo({ type: "line", id: String(file), lineNumber: line,
+        side: comment?.place.type === "lines" && comment.place.side === "old" ? "deletions" : "additions", align: "nearest", offset: 57 });
+      requestAnimationFrame(() => {
+        if (cursor !== selected) return;
+        markCursor();
+        cursorElements(selected)[0]?.scrollIntoView({ block: "nearest" });
+      });
+    }
+    view.render(true);
+  }
+  function setCursor(next: Cursor, scroll = true) {
+    cursor = next;
+    synchronizeRange();
+    if (scroll) scrollCursor(next);
+    markCursor();
+  }
+  function setKeyboard(value: boolean) {
+    if (keyboard === value) return;
+    keyboard = value;
+    for (const item of view.getRenderedItems()) item.element.toggleAttribute("data-kodiff-keyboard", value);
+  }
+  host.addEventListener("pointermove", () => setKeyboard(false));
+  host.addEventListener("pointerdown", () => setKeyboard(false));
+  window.addEventListener("keydown", event => {
+    if (event.composedPath().includes(host)) setKeyboard(true);
+  }, { capture: true });
+  function moveCursor(motion: Motion) {
+    setKeyboard(true);
+    const selected = cursor;
+    if (motion.type !== "page") {
+      setCursor(normalize(context, move(context, selected, motion)));
+      return;
+    }
+    let next = selected, used = 0;
+    const budget = Math.max(19, host.clientHeight - 28 - 57);
+    while (used < budget) {
+      const elements = cursorElements(next);
+      const bounds = elements.map(element => element.getBoundingClientRect());
+      let height = bounds.length ? Math.max(...bounds.map(rect => rect.height)) : 19;
+      if (next.type === "line" && context.layout === "split") {
+        const opposite = move(context, next, { type: "side", side: next.side === "old" ? "new" : "old" });
+        height = Math.max(height, ...cursorElements(opposite).map(element => element.getBoundingClientRect().height));
+      }
+      if (next === selected && bounds.length) {
+        const viewport = host.getBoundingClientRect();
+        const remaining = motion.direction > 0 ? Math.max(...bounds.map(rect => rect.bottom)) - viewport.top - 28
+          : viewport.bottom - Math.min(...bounds.map(rect => rect.top));
+        height = Math.max(1, Math.min(height, remaining));
+      }
+      if (used + height > budget) {
+        if (next === selected) {
+          view.scrollTo({ type: "position", position: view.getScrollTop() + motion.direction * budget });
+          markCursor();
+          return;
+        }
+        break;
+      }
+      used += Math.max(1, height);
+      const candidate = move(context, next, { type: "row", direction: motion.direction });
+      if (JSON.stringify(candidate) === JSON.stringify(next)) break;
+      next = candidate;
+    }
+    setCursor(next);
+  }
+  host.addEventListener("click", event => {
+    const gap = event.composedPath().find(node => node instanceof HTMLElement && node.hasAttribute("data-expand-index"));
+    if (gap instanceof HTMLElement) {
+      const item = view.getRenderedItems().find(item => item.element.shadowRoot?.contains(gap));
+      if (item) onRowClick({ type: "gap", file: Number(item.id), before: Number(gap.dataset.expandIndex) });
+      return;
+    }
+    const row = event.composedPath().find(node => node instanceof HTMLElement && (node.hasAttribute("data-column-number") || node.hasAttribute("data-line")));
+    if (!(row instanceof HTMLElement)) return;
+    const mounted = view.getRenderedItems().find(item => item.element.shadowRoot?.contains(row));
+    const column = row.closest("[data-code]");
+    if (mounted && view.getSelectedLines()?.id !== mounted.id) {
+      cursor = { type: "line", file: Number(mounted.id),
+        side: column?.hasAttribute("data-deletions") || row.dataset.lineType === "change-deletion" ? "old" : "new",
+        line: Number(row.dataset.columnNumber ?? row.dataset.line) };
+      markCursor();
+    }
+  });
   function synchronizeSelection() {
     const anchor = view.getScrollAnchor(view.getScrollTop());
     const id = anchor?.id ?? view.getRenderedItems()[0]?.id;
@@ -242,36 +568,72 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
   view.setItems(items);
   view.subscribeToScroll(synchronizeSelection);
   return {
-    files,
+    files, context, getCursor: () => cursor, setCursor, moveCursor,
+    updateComposer() {
+      if (!draft) return;
+      const target = draft.target;
+      comments.updateWarning(draft, target.type === "edit" && !review.comments.some(comment => comment.id === target.id));
+    },
+    expandGap() {
+      const selected = cursor;
+      if (selected.type !== "gap" || source.type !== "git") return;
+      const item = mounted(selected.file);
+      if (item?.type === "diff") item.instance.expandHunk(selected.before,
+        selected.before === 0 ? "down" : selected.before === files[selected.file].hunks.length ? "up" : "both");
+    },
     setReview(next: Review) {
-      const previous = review; review = next;
-      for (let index = 0; index < items.length; index++) if (previous.viewed.includes(index) !== next.viewed.includes(index) || JSON.stringify(previous.comments.filter(comment => comment.file === index)) !== JSON.stringify(next.comments.filter(comment => comment.file === index))) update(index);
+      const selected = cursor;
+      if (selected.type === "comment" && !next.comments.some(comment => comment.id === selected.id)) {
+        const previous = review.comments.find(comment => comment.id === selected.id);
+        if (previous) cursor = previous.place.type === "file" ? { type: "header", file: previous.file }
+          : { type: "line", file: previous.file, side: previous.place.side, line: previous.place.last };
+      }
+      const previous = review;
+      review = next;
+      context.comments = next.comments;
+      if (JSON.stringify(previous.comments) !== JSON.stringify(next.comments)) find.invalidate();
+      for (let index = 0; index < items.length; index++) {
+        if (previous.viewed.includes(index) !== next.viewed.includes(index)
+          || JSON.stringify(previous.comments.filter(comment => comment.file === index))
+          !== JSON.stringify(next.comments.filter(comment => comment.file === index))) update(index);
+      }
     },
     setDraft(next: Draft | undefined) {
-      const previous = draft; draft = next;
+      const previous = draft;
+      draft = next;
       if (previous === next) return;
-      if (previous && previous.file !== next?.file) update(previous.file);
-      if (next) update(next.file, true);
+      const before = previous ? draftLocation(previous, review.comments).file : undefined;
+      const after = next ? draftLocation(next, review.comments).file : undefined;
+      if (before !== undefined && before !== after) update(before);
+      if (after !== undefined) update(after, true);
       if (!next) view.clearSelectedLines({ notify: false });
     },
     setFolded(folded: ReadonlySet<number>) {
-      for (let index = 0; index < items.length; index += 1) {
+      context.folded = folded;
+      const next = normalize(context, cursor);
+      if (next !== cursor) { cursor = next; synchronizeRange(); }
+      for (let index = 0; index < items.length; index++) {
         const item = items[index];
         if (item.collapsed === folded.has(index)) continue;
         items[index] = { ...item, collapsed: folded.has(index), version: Number(item.version) + 1 };
-        if (draft?.file === index) comments.prepare();
+        if (draft && draftLocation(draft, review.comments).file === index) comments.prepare();
         view.updateItem(items[index]);
       }
+      markCursor();
     },
-    scrollToFile(index: number) {
-      view.scrollTo({ type: "item", id: String(index), align: "start" });
-    },
+    scrollToFile(index: number) { view.scrollTo({ type: "item", id: String(index), align: "start" }); },
     setLayout(layout: "split" | "stacked") {
       const diffStyle = layout === "stacked" ? "unified" : "split";
       if (options.diffStyle === diffStyle) return;
+      context.layout = layout;
+      regions.clear();
+      find.invalidate();
+      cursor = normalize(context, cursor);
       comments.prepare();
       view.setOptions({ ...options, diffStyle });
       options.diffStyle = diffStyle;
+      synchronizeRange();
+      markCursor();
     },
     setThemeType(themeType: "light" | "dark") {
       comments.prepare();

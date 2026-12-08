@@ -3,7 +3,9 @@ import { createTree } from "./tree.ts";
 import { totals } from "./files.ts";
 import type { Failure, Source, State, ReviewAnswer } from "../records.ts";
 import { add, edit, remove, restore, markViewed, type Review, type Comment, type Place } from "../review.ts";
-import type { Draft, CommentActions } from "./comments.ts";
+import type { CommentActions } from "./comments.ts";
+import { binding, bindings, draftLocation, type Mode, type Action } from "./keys.ts";
+import { move, cursorFile, type Cursor } from "./rows.ts";
 
 let accepted: State;
 let queue = Promise.resolve();
@@ -12,7 +14,8 @@ let applyReview = () => {};
 function mutate(operation: (review: Review) => Review) {
   serialize(async () => {
     const review = operation(accepted.review);
-    const response = await fetch("/review", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ revision: accepted.revision, review }) });
+    const response = await fetch("/review", { method: "PUT", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ revision: accepted.revision, review }) });
     if (!response.ok && response.status !== 409) throw Error(`kodiff: review ${response.status}`);
     const answer: ReviewAnswer = await response.json();
     accepted = { ...accepted, revision: answer.revision, review: answer.review ?? review };
@@ -118,13 +121,18 @@ function showFailure(source: string, failure: Failure) {
 }
 const state: State = await fetch("/state").then(response => response.json());
 accepted = state;
-let draft: Draft | undefined;
+let mode: Mode = { type: "diff" };
+let origin: Cursor | undefined;
 function start(file: number, place: Place, id?: string) {
-  if (draft?.text) return;
+  if (mode.type === "composer" && mode.text) return;
   const comment = id ? accepted.review.comments.find(comment => comment.id === id) : undefined;
-  foldedFiles.delete(file); diff?.setFolded(foldedFiles);
-  draft = { target: id ? { type: "edit", id } : { type: "new" }, file, place, text: comment?.text ?? "", discard: false, caret: [comment?.text.length ?? 0, comment?.text.length ?? 0] };
-  diff?.setDraft(draft);
+  setFileFolded(file, false);
+  origin = diff?.getCursor();
+  mode = {
+    type: "composer", target: id ? { type: "edit", id, saved: { file, place } } : { type: "new", file, place },
+    text: comment?.text ?? "", discard: "idle", caret: [comment?.text.length ?? 0, comment?.text.length ?? 0],
+  };
+  diff?.setDraft(mode);
   if (place.type === "file") diff?.scrollToFile(file);
 }
 const actions: CommentActions = {
@@ -141,19 +149,48 @@ const actions: CommentActions = {
     clearTimeout(expiry);
     expiry = setTimeout(() => { deleted = undefined; toast.replaceChildren(); }, 5000);
   },
-  viewed(file, value) { if (value) foldedFiles.add(file); else foldedFiles.delete(file); diff?.setFolded(foldedFiles); mutate(review => markViewed(review, file, value)); },
-  input(text, caret) { if (draft) { draft.text = text; draft.caret = caret; } },
-  cancel() { draft = undefined; diff?.setDraft(undefined); },
-  discard(value) { if (draft) draft.discard = value; },
+  viewed(file, value) { setFileFolded(file, value); mutate(review => markViewed(review, file, value)); },
+  input(text, caret) { if (mode.type === "composer") { mode.text = text; mode.caret = caret; } },
+  cancel() {
+    const current = mode;
+    const previous = origin;
+    if (previous?.type === "comment" && current.type === "composer"
+      && !accepted.review.comments.some(comment => comment.id === previous.id)) {
+      const { file, place } = draftLocation(current, accepted.review.comments);
+      origin = place.type === "file" ? { type: "header", file }
+        : { type: "line", file, side: place.side, line: place.last };
+    }
+    mode = { type: "diff" };
+    diff?.setDraft(undefined);
+    if (origin) diff?.setCursor(origin);
+    host.focus({ preventScroll: true });
+  },
   submit() {
-    const current = draft;
-    if (!current?.text.trim()) return;
-    if (current.target.type === "edit" && !accepted.review.comments.some(comment => current.target.type === "edit" && comment.id === current.target.id)) return;
-    mutate(review => current.target.type === "edit" ? edit(review, current.target.id, current.text) : add(review, { id: crypto.randomUUID(), file: current.file, place: current.place, text: current.text }));
-    actions.cancel();
+    if (mode.type !== "composer") return;
+    const current = mode;
+    if (!current.text.trim()) return;
+    const target = current.target;
+    if (target.type === "edit" && !accepted.review.comments.some(comment => comment.id === target.id)) return;
+    const id = target.type === "edit" ? target.id : crypto.randomUUID();
+    const { file, place } = draftLocation(current, accepted.review.comments);
+    const previous: Cursor | undefined = origin?.type !== "comment" ? origin
+      : place.type === "file" ? { type: "header", file }
+      : { type: "line", file, side: place.side, line: place.last };
+    mutate(review => target.type === "edit" ? edit(review, target.id, current.text)
+      : add(review, { id, file, place, text: current.text }));
+    mode = { type: "diff" }; diff?.setDraft(undefined); host.focus({ preventScroll: true });
+    void queue.then(() => {
+      if (accepted.review.comments.some(comment => comment.id === id)) diff?.setCursor({ type: "comment", id });
+      else if (previous) diff?.setCursor(previous);
+    });
   },
 };
 const foldedFiles = new Set<number>();
+function setFileFolded(index: number, collapsed: boolean) {
+  if (collapsed) foldedFiles.add(index);
+  else foldedFiles.delete(index);
+  diff?.setFolded(foldedFiles);
+}
 if (state.input.type === "failed") showFailure(state.input.label, state.input.failure);
 else {
   const source = state.input.source;
@@ -161,11 +198,12 @@ else {
   const folded = foldedFiles;
   let tree: ReturnType<typeof createTree> | undefined;
   try {
-    diff = createView(host, patch, source, appearance(), (index, collapsed) => {
-      if (collapsed) folded.add(index);
-      else folded.delete(index);
-      diff?.setFolded(folded);
-    }, index => tree?.selectFile(index), actions);
+    diff = createView(host, patch, source, appearance(), setFileFolded, index => tree?.selectFile(index), cursor => {
+      if (mode.type === "composer") return;
+      mode = { type: "diff" };
+      diff?.setCursor(cursor, false);
+      host.focus({ preventScroll: true });
+    }, actions);
   } catch (error) {
     showFailure(label(source), { type: "not_a_patch", message: error instanceof Error ? error.message : String(error) });
   }
@@ -188,7 +226,11 @@ else {
     element("totals").append(`${directory}${files.length} files `, added, " ", deleted, leftOut);
     filesButton.textContent = `Files ${files.length}`;
     tree = createTree(element("tree"), files, index => {
-      view.scrollToFile(index);
+      view.setCursor({ type: "header", file: index });
+      if (mode.type !== "composer") {
+        mode = { type: "diff" };
+        host.focus({ preventScroll: true });
+      }
       sidebar.classList.remove("over");
       filesButton.setAttribute("aria-expanded", "false");
     });
@@ -208,7 +250,9 @@ else {
       view.setReview(accepted.review);
       navigation.setReview(accepted.review);
       viewedTotal.textContent = accepted.review.viewed.length ? ` · ${accepted.review.viewed.length} viewed` : "";
-      for (const button of document.querySelectorAll<HTMLButtonElement>("[data-layout]")) button.setAttribute("aria-pressed", String(button.dataset.layout === accepted.review.layout));
+      for (const button of document.querySelectorAll<HTMLButtonElement>("[data-layout]")) {
+        button.setAttribute("aria-pressed", String(button.dataset.layout === accepted.review.layout));
+      }
       resize();
       window.dispatchEvent(new Event("kodiff-review"));
     };
@@ -236,6 +280,202 @@ else {
     };
     new ResizeObserver(resize).observe(document.body);
     applyReview();
+    view.setCursor(view.getCursor());
+    host.focus({ preventScroll: true });
+    const input = element("filter");
+    if (!(input instanceof HTMLInputElement)) throw Error("Missing filter input");
+    const filter = input;
+    const treeHost = element("tree");
+    let returnFocus: HTMLElement = host;
+    const card = document.createElement("dialog");
+    card.className = "keys-card";
+    card.tabIndex = -1;
+    card.setAttribute("aria-label", "Keyboard shortcuts");
+    const title = document.createElement("h2");
+    title.textContent = "Keyboard shortcuts";
+    card.append(title);
+    const groups = document.createElement("div");
+    groups.className = "key-groups";
+    for (const [type, label] of [
+      ["diff", "Diff"], ["composer", "Composer"], ["filter", "Filter"], ["tree", "Tree"],
+      ["keys", "Card"], ["everywhere", "Everywhere"],
+    ] as const) {
+      const section = document.createElement("section");
+      section.dataset.keyGroup = type;
+      const heading = document.createElement("h3");
+      heading.textContent = label;
+      section.append(heading);
+      const table = document.createElement("dl");
+      for (const entry of bindings.filter(entry => entry.mode === type)) {
+        const key = document.createElement("dt");
+        key.textContent = entry.keys.map(key => key.replaceAll("Meta+", "⌘ ").replaceAll("Shift+", "Shift ")
+          .replaceAll("ArrowDown", "↓").replaceAll("ArrowUp", "↑").replaceAll("ArrowLeft", "←")
+          .replaceAll("ArrowRight", "→").replaceAll("Enter", "Return").replace(/ $/, " Space").trim())
+          .join(entry.keys.includes("Backspace") ? ", " : " ");
+        const description = document.createElement("dd");
+        description.textContent = entry.label;
+        table.append(key, description);
+      }
+      section.append(table);
+      groups.append(section);
+    }
+    card.append(groups);
+    const close = document.createElement("button");
+    close.className = "btn";
+    close.textContent = "Close";
+    function closeCard() {
+      card.close();
+      mode = { type: "diff" };
+      returnFocus.focus({ preventScroll: true });
+    }
+    close.onclick = closeCard;
+    card.append(close);
+    document.body.append(card);
+    card.addEventListener("cancel", event => { event.preventDefault(); closeCard(); });
+    function backToDiff() {
+      sidebar.classList.remove("over");
+      filesButton.setAttribute("aria-expanded", "false");
+      mode = { type: "diff" };
+      host.focus({ preventScroll: true });
+    }
+    function showFiles() {
+      if (!document.body.classList.contains("narrow")) return;
+      sidebar.classList.add("over");
+      filesButton.setAttribute("aria-expanded", "true");
+    }
+    window.addEventListener("focusin", event => {
+      if (mode.type === "composer" || mode.type === "keys") return;
+      const path = event.composedPath();
+      mode = path.includes(filter) ? { type: "filter" } : path.includes(treeHost) ? { type: "tree" } : { type: "diff" };
+    });
+    function tab(backwards: boolean) {
+      let controls: HTMLElement[];
+      if (mode.type === "keys") controls = [close];
+      else if (mode.type === "composer") {
+        controls = [...host.querySelectorAll<HTMLElement>(".composer textarea,.composer button:not(:disabled)")];
+      } else {
+        controls = [host, filter, treeHost, ...document.querySelectorAll<HTMLElement>("[data-layout]")]
+          .filter(control => control === treeHost || control.getClientRects().length > 0);
+        if (document.body.classList.contains("narrow")) controls = [host, filter, treeHost];
+      }
+      const active = document.activeElement;
+      let index = controls.findIndex(control => control === active || control === treeHost && treeHost.contains(active));
+      index = (index + (backwards ? controls.length - 1 : 1)) % controls.length;
+      const target = controls[index];
+      if (target === treeHost) {
+        showFiles();
+        const firstMatch = mode.type === "filter" && filter.value.length > 0;
+        mode = { type: "tree" };
+        navigation.focus(firstMatch ? undefined : cursorFile(view.context, view.getCursor()));
+      } else {
+        if (target === filter) showFiles();
+        else if (mode.type !== "composer" && mode.type !== "keys") backToDiff();
+        target?.focus({ preventScroll: true });
+      }
+    }
+    function dispatch(action: Action) {
+      const activeMode = mode.type;
+      const cursor = view.getCursor();
+      const file = cursorFile(view.context, cursor);
+      switch (action.type) {
+        case "move":
+          if (activeMode === "tree") {
+            if (action.motion.type === "row") navigation.move(action.motion.direction);
+            else if (action.motion.type === "side") navigation.expand(action.motion.side === "new");
+          } else if (action.motion.type === "side" && cursor.type === "header") {
+            setFileFolded(file, action.motion.side === "old");
+          } else view.moveCursor(action.motion);
+          break;
+        case "range":
+          if (cursor.type === "line") view.setCursor({ ...cursor, anchor: cursor.line }, false);
+          break;
+        case "escape":
+          if (mode.type === "composer") {
+            if (!mode.text || mode.discard === "asked") actions.cancel();
+            else { mode.discard = "asked"; view.updateComposer(); }
+          } else if (activeMode === "filter") {
+            filter.value = "";
+            navigation.filter("");
+            backToDiff();
+          } else if (activeMode === "tree") backToDiff();
+          else if (cursor.type === "line") {
+            const { anchor: _anchor, ...line } = cursor;
+            view.setCursor(line, false);
+          }
+          break;
+        case "file_comment": start(file, { type: "file" }); break;
+        case "comment":
+          if (cursor.type === "header") start(file, { type: "file" });
+          else if (cursor.type === "line") {
+            start(file, { type: "lines", side: cursor.side,
+              first: Math.min(cursor.anchor ?? cursor.line, cursor.line), last: Math.max(cursor.anchor ?? cursor.line, cursor.line) });
+          }
+          break;
+        case "activate":
+          if (activeMode === "tree") navigation.activate();
+          else if (cursor.type === "header") setFileFolded(file, !folded.has(file));
+          else if (cursor.type === "gap") view.expandGap();
+          else if (cursor.type === "comment") actions.edit(cursor.id);
+          else dispatch({ type: "comment" });
+          break;
+        case "edit": if (cursor.type === "comment") actions.edit(cursor.id); break;
+        case "delete": if (cursor.type === "comment") actions.remove(cursor.id); break;
+        case "undo": undo(); break;
+        case "viewed": {
+          const index = activeMode === "tree" ? navigation.focusedFile() : file;
+          if (index === undefined) break;
+          const value = !accepted.review.viewed.includes(index);
+          actions.viewed(index, value);
+          if (value && activeMode !== "tree") view.setCursor(move(view.context, { type: "header", file: index }, { type: "file", direction: 1 }));
+          break;
+        }
+        case "layout":
+          if (document.body.clientWidth >= 700) mutate(review => ({ ...review, layout: review.layout === "split" ? "stacked" : "split" }));
+          break;
+        case "filter": showFiles(); filter.focus(); break;
+        case "tree":
+          showFiles();
+          mode = { type: "tree" };
+          navigation.focus(activeMode === "filter" ? undefined : file);
+          break;
+        case "help":
+          if (mode.type === "keys") closeCard();
+          else {
+            returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : host;
+            mode = { type: "keys" };
+            card.showModal();
+            card.focus({ preventScroll: true });
+            card.scrollTop = 0;
+          }
+          break;
+        case "quit": quit(); break;
+        case "submit": actions.submit(); break;
+        case "tab": tab(false); break;
+        case "backtab": tab(true); break;
+        default: { const unreachable: never = action; return unreachable; }
+      }
+    }
+    window.addEventListener("keydown", event => {
+      if (event.isComposing || event.repeat && event.key === "Escape" && mode.type === "composer") return;
+      if (mode.type === "composer" && !host.querySelector(".composer textarea")) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        return;
+      }
+      if (!event.isTrusted && mode.type === "diff" && event.composedPath().includes(treeHost)) return;
+      if (mode.type === "composer" && mode.discard === "asked" && event.key !== "Escape") {
+        mode.discard = "idle";
+        view.updateComposer();
+      }
+      const action = binding(mode.type, event);
+      if (!action) return;
+      const active = document.activeElement;
+      if (mode.type === "diff" && active instanceof HTMLButtonElement && action.type !== "tab" && action.type !== "backtab"
+        && (event.key === "Enter" || event.key === " ")) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      dispatch(action);
+    }, { capture: true });
     Object.assign(window, { kodiff: { ...view.debug, ...navigation.debug, files } });
   }
 }

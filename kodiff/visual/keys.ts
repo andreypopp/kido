@@ -1,0 +1,324 @@
+import assert from "node:assert/strict";
+import { mkdir } from "node:fs/promises";
+import { harness, ready, routeInput, source } from "./harness.ts";
+import { js } from "../../koa/visual/capture.ts";
+import type { Page } from "playwright";
+import { initial, type Review } from "../review.ts";
+
+async function find(page: Page, query: string, backwards = false) {
+  return js<{ index: number; count: number; loading: boolean }>(page, `(async()=>{const deadline=performance.now()+1500;do {
+    const answer=await window.__koFind(${JSON.stringify(query)},${backwards});
+    if(!answer.loading)return answer;
+    await new Promise(requestAnimationFrame);
+  }while(performance.now()<deadline);throw Error('Find did not finish')})()`);
+}
+
+async function selection(page: Page) {
+  return js<{ line: number; type: string; text: string; offset: number } | null>(page, `(()=>{
+    const roots=window.kodiff.view.getRenderedItems().map(item=>item.element.shadowRoot);
+    const range=document.getSelection().getComposedRanges({shadowRoots:roots})[0];
+    const line=range?.startContainer.parentElement?.closest('[data-line]');
+    if(!line)return null;
+    const prefix=document.createRange();prefix.selectNodeContents(line);prefix.setEnd(range.startContainer,range.startOffset);
+    return {line:Number(line.dataset.line),type:line.dataset.lineType,text:line.textContent,offset:prefix.toString().length};
+  })()`);
+}
+const run = await harness();
+const errors: string[] = [];
+try {
+  await mkdir("/tmp/kodiff-keys", { recursive: true });
+  const regressions: { name: string; review?: Review; patch?: string; run(page: Page): Promise<void> }[] = [
+    { name: "row clicks leave filter mode before keyboard movement", async run(page) {
+      await page.keyboard.press("/");
+      await page.keyboard.type("router");
+      await page.locator('.fh[data-file="0"]').dispatchEvent("click");
+      assert.equal(await js(page, "document.activeElement.id"), "diff");
+      await page.keyboard.press("j");
+      await page.waitForFunction("document.getElementById('cursor-description').textContent.endsWith('unchanged lines')");
+    } },
+    { name: "rejected comment PUT restores its origin line", async run(page) {
+      await page.route("**/review", route => route.request().method() === "PUT"
+        ? route.fulfill({ status: 503 }) : route.fallback());
+      await page.keyboard.press("J");
+      await page.keyboard.press("j");
+      await page.waitForFunction("document.getElementById('cursor-description').textContent.startsWith('new, 1,')");
+      const origin = await page.locator("#cursor-description").textContent();
+      await page.keyboard.press("c");
+      const editor = page.getByRole("textbox", { name: "Comment for the agent" });
+      await editor.fill("Rejected comment");
+      await page.keyboard.press("Meta+Enter");
+      await page.waitForFunction("document.getElementById('toast').textContent.includes('503')");
+      await page.waitForFunction("window.kodiff.view.getRenderedItems().length>0");
+      assert.equal(await page.locator("#cursor-description").textContent(), origin);
+      assert.equal(await page.locator(".comment-band").count(), 0);
+    } },
+    { name: "rapid movement and compose never run typed letters as commands", async run(page) {
+      let quits = 0;
+      page.on("request", request => { if (request.url().endsWith("/quit")) quits++; });
+      const intents = await js<{ missing: boolean; prevented: boolean[] }>(page, `(()=>{
+        const host=document.getElementById('diff');host.focus();
+        const press=key=>{const event=new KeyboardEvent('keydown',{key,bubbles:true,composed:true,cancelable:true});
+          host.dispatchEvent(event);return event.defaultPrevented};
+        press('j');press('c');const missing=!document.querySelector('.composer textarea');
+        return {missing,prevented:['q','s','v','j'].map(press)};
+      })()`);
+      assert.equal(intents.missing, true);
+      assert.deepEqual(intents.prevented, [true, true, true, true]);
+      await page.getByRole("textbox", { name: "Comment for the agent" }).waitFor();
+      assert.equal(await page.locator(".composer-label").textContent(), "Line 115");
+      assert.equal(await js(page, "document.querySelector('[data-layout=split]').getAttribute('aria-pressed')"), "true");
+      assert.equal(await js(page, "document.getElementById('totals').textContent.includes('viewed')"), false);
+      assert.equal(quits, 0);
+      await page.keyboard.press("Escape");
+      await page.keyboard.press("j");
+      await page.keyboard.press("c");
+      await page.keyboard.type("qsvj");
+      const editor = page.getByRole("textbox", { name: "Comment for the agent" });
+      await editor.waitFor();
+      assert.equal(await editor.count(), 1);
+      assert.match(await editor.inputValue(), /^q?s?v?j?$/);
+      assert.equal(await page.locator(".composer-label").textContent(), "Line 116");
+      assert.equal(await js(page, "document.getElementById('cursor-description').textContent.startsWith('new, 116,')"), true);
+      assert.equal(await js(page, "document.querySelector('[data-layout=split]').getAttribute('aria-pressed')"), "true");
+      assert.equal(await js(page, "document.getElementById('totals').textContent.includes('viewed')"), false);
+      assert.equal(quits, 0);
+    } },
+    { name: "retained expansion answers visibility for an unmounted loaded file", patch: Array.from({ length: 40 }, (_, index) =>
+      `diff --git a/file${index}.ts b/file${index}.ts
+--- a/file${index}.ts
++++ b/file${index}.ts
+@@ -100,2 +100,2 @@
+ before
+-old
++new
+`).join(""), async run(page) {
+      await page.keyboard.press("G");
+      await page.waitForFunction("document.getElementById('cursor-description').textContent.includes('unchanged lines')");
+      await Promise.all([
+        page.waitForResponse(response => response.url().includes('/file?entry=39')),
+        page.keyboard.press("Enter"),
+      ]);
+      await page.waitForFunction(`window.kodiff.view.getRenderedItems().some(item=>item.id==='39'
+        &&item.element.shadowRoot.querySelector('[data-column-number="101"]'))`);
+      await js(page, "window.retainedDiff=window.kodiff.view.getRenderedItems().find(item=>item.id==='39').instance");
+      await page.keyboard.press("g");
+      await page.waitForFunction("window.kodiff.view.getRenderedItems().every(item=>item.id!=='39')");
+      assert.deepEqual(await js(page, `[
+        window.retainedDiff.isLineInCollapsedContext(1,'additions'),
+        window.retainedDiff.isLineInCollapsedContext(100,'additions')
+      ]`), [true, false]);
+      await page.keyboard.press("G");
+      await page.waitForFunction("document.getElementById('cursor-description').textContent.startsWith('new, 101, added')");
+      assert.equal(await js(page, "document.getElementById('toast').textContent"), "");
+    } },
+    { name: "layout normalization synchronizes the controlled range", async run(page) {
+      for (let index = 0; index < 5; index++) await page.keyboard.press("j");
+      await page.keyboard.press("h"); await page.keyboard.press("V"); await page.keyboard.press("j");
+      assert.deepEqual(await js(page, "window.kodiff.view.getSelectedLines()"),
+        { id: "0", range: { start: 115, end: 116, side: "deletions" } });
+      await page.keyboard.press("s");
+      await page.waitForFunction("document.querySelector('[data-layout=stacked]').getAttribute('aria-pressed')==='true'");
+      assert.deepEqual(await js(page, "window.kodiff.view.getSelectedLines()"),
+        { id: "0", range: { start: 119, end: 120, side: "additions" } });
+    } },
+    { name: "Find keeps matches within each comment together", review: { ...initial, comments: [
+      { id: "a", file: 0, place: { type: "file" }, text: "needle and needle" },
+      { id: "b", file: 0, place: { type: "file" }, text: "needle needle" },
+    ] }, async run(page) {
+      const ids: string[] = [];
+      for (let index = 0; index < 4; index++) {
+        await find(page, "needle");
+        ids.push(await js<string>(page, "document.getSelection().anchorNode.parentElement.closest('.comment-band').dataset.commentId"));
+      }
+      assert.deepEqual(ids, ["a", "a", "b", "b"]);
+    } },
+    { name: "Find reaches added-only and deleted-only columns", async run(page) {
+      await find(page, "for pane in state.panes");
+      const forward = await selection(page);
+      assert.equal(forward?.line, 8);
+      assert.equal(forward?.offset, forward?.text.indexOf("for pane in state.panes"));
+      await find(page, "for pane in state.panes", true);
+      const backward = await selection(page);
+      assert.equal(backward?.offset, (backward?.text.indexOf("for pane in state.panes") ?? 0) + "for pane in state.panes".length);
+      await find(page, "legacy 1");
+      assert.equal((await selection(page))?.type, "change-deletion");
+    } },
+    { name: "Find uses the library line cuts", patch: `diff --git a/long.ts b/long.ts
+--- a/long.ts
++++ b/long.ts
+@@ -1 +1,2 @@
+-old
++${"needle ".repeat(300)}
++tail
+`, async run(page) {
+      const answer = await find(page, "needle");
+      assert.equal(answer.count > 1 && answer.count < 300, true);
+      assert.equal((await selection(page))?.line, 1);
+      await js(page, "window.__koFindCancel()");
+      await page.setViewportSize({ width: 500, height: 300 });
+      await page.waitForFunction("document.body.classList.contains('narrow')");
+      const top = await js<number>(page, "window.kodiff.view.getScrollTop()");
+      await page.keyboard.press("Space");
+      await page.waitForFunction(top => Reflect.get(globalThis, "kodiff").view.getScrollTop() > top, top);
+      assert.equal(await js(page, "document.getElementById('cursor-description').textContent.startsWith('new, 1,')"), true);
+      await page.keyboard.press("Shift+Space");
+      await page.waitForFunction(top => Reflect.get(globalThis, "kodiff").view.getScrollTop() <= top, top);
+    } },
+    { name: "Find keeps same-query progress across layout changes", async run(page) {
+      const first = await find(page, "match req");
+      await page.keyboard.press("s");
+      await page.waitForFunction("document.querySelector('[data-layout=stacked]').getAttribute('aria-pressed')==='true'");
+      const next = await find(page, "match req");
+      const previous = await find(page, "match req", true);
+      assert.ok(first);
+      assert.deepEqual(next, { index: 1, count: 1, loading: false });
+      assert.deepEqual(previous, next);
+      assert.equal((await selection(page))?.line, 112);
+    } },
+    { name: "tree pointer navigation keeps the composer in text mode", async run(page) {
+      await page.keyboard.press("c");
+      const editor = page.getByRole("textbox", { name: "Comment for the agent" });
+      await editor.waitFor(); await page.keyboard.insertText("keep");
+      await page.locator('[data-item-path="ko/src/main.rs"]').click();
+      await page.locator('[data-item-path="ko_server/src/router.rs"]').click();
+      await editor.press("q"); assert.equal(await editor.inputValue(), "keepq");
+    } },
+    { name: "held Escape does not confirm discard", async run(page) {
+      await page.keyboard.press("c");
+      const editor = page.getByRole("textbox", { name: "Comment for the agent" });
+      await editor.waitFor(); await page.keyboard.insertText("keep"); await page.keyboard.press("Escape");
+      await editor.dispatchEvent("keydown", { key: "Escape", repeat: true, bubbles: true, composed: true });
+      assert.equal(await editor.count(), 1);
+      assert.equal(await editor.inputValue(), "keep");
+      await page.keyboard.press("Escape"); await editor.waitFor({ state: "detached" });
+    } },
+    { name: "filter Tab and Shift-Tab retain the first matching file", async run(page) {
+      await page.keyboard.press("/"); await page.keyboard.insertText("main"); await page.keyboard.press("ArrowDown");
+      assert.equal(await js(page, "window.kodiff.tree.getFocusedItem()?.getPath()"), "app/design/kodiff/main.png");
+      await page.keyboard.press("j"); await page.keyboard.press("j");
+      assert.equal(await js(page, "window.kodiff.tree.getFocusedItem()?.getPath()"), "ko/src/main.rs");
+      await page.keyboard.press("Shift+Tab"); assert.equal(await js(page, "document.activeElement.id"), "filter");
+      await page.keyboard.press("Tab");
+      assert.equal(await js(page, "window.kodiff.tree.getFocusedItem()?.getPath()"), "app/design/kodiff/main.png");
+    } },
+  ];
+  const failures: string[] = [];
+  for (const regression of process.argv.includes("--captures") ? [] : regressions) {
+    const only = process.argv.filter(argument => argument.startsWith("--case=")).map(argument => argument.slice(7));
+    if (only.length && !only.some(name => regression.name.includes(name))) continue;
+    const page = await run.browser.newPage({ viewport: { width: 1100, height: 820 }, colorScheme: "light" });
+    await page.addInitScript("window.ko={}"); await routeInput(page, { type: "diff", source }, regression.patch, regression.review);
+    await page.route("**/quit", route => route.fulfill({ status: 204 }));
+    await page.goto(run.url); await ready(page);
+    try { await regression.run(page); process.stdout.write(`PASS ${regression.name}\n`); }
+    catch (error) {
+      failures.push(`${regression.name}: ${error instanceof Error ? error.stack : String(error)}; ${await js(page, `JSON.stringify({
+        cursor:document.getElementById('cursor-description').textContent,toast:document.getElementById('toast').textContent,
+        items:window.kodiff.view.getRenderedItems().map(item=>item.id)})`)}`);
+    }
+    finally { await page.close(); }
+  }
+  assert.deepEqual(failures, []);
+  for (const theme of process.argv.includes("--regressions") ? [] : ["light", "dark"] as const) {
+    const page = await run.browser.newPage({ viewport: { width: 1100, height: 820 }, colorScheme: theme });
+    page.on("pageerror", error => { if (!error.message.includes("ResizeObserver loop")) errors.push(error.message); });
+    await page.addInitScript("window.ko={}");
+    await routeInput(page, { type: "diff", source });
+    await page.goto(run.url); await ready(page);
+    if (theme === "dark") await js(page, "(()=>{document.documentElement.setAttribute('data-browser-dark','');window.dispatchEvent(new Event('ko-theme'))})()");
+    await page.waitForFunction("document.getElementById('cursor-description').textContent.includes('added')");
+    assert.equal(await js(page, "document.activeElement.id"), "diff");
+    await page.screenshot({ path: `/tmp/kodiff-keys/line-${theme}.png` });
+    await page.keyboard.press("h"); await page.waitForFunction("document.getElementById('cursor-description').textContent.includes('old, 114, deleted')");
+    await page.keyboard.press("l"); await page.keyboard.press("Shift+ArrowDown");
+    await page.keyboard.press("Escape"); assert.equal(await js(page, "window.kodiff.view.getSelectedLines()"), null);
+    await page.keyboard.press("k"); await page.keyboard.press("V"); await page.keyboard.press("j");
+    await page.waitForFunction("window.kodiff.view.getSelectedLines()?.range.start!==window.kodiff.view.getSelectedLines()?.range.end");
+    await page.waitForFunction(`window.kodiff.view.getRenderedItems().some(item=>
+      item.element.shadowRoot.querySelectorAll('[data-additions] [data-kodiff-range]').length===4)
+      &&window.kodiff.view.getRenderedItems().every(item=>!item.element.shadowRoot.querySelector(
+        '[data-deletions] [data-selected-line],[data-deletions] [data-kodiff-range]'))`);
+    assert.equal(await js(page, `window.kodiff.view.getRenderedItems().flatMap(item=>
+      [...item.element.shadowRoot.querySelectorAll('[data-kodiff-cursor="line"]')])
+      .every(row=>getComputedStyle(row).backgroundImage!=='none')`), true);
+    assert.equal(await js(page, `window.kodiff.view.getRenderedItems().every(item=>
+      [...item.element.shadowRoot.querySelectorAll('[data-utility-button]')].every(button=>getComputedStyle(button).display==='none'))`), true);
+    await page.screenshot({ path: `/tmp/kodiff-keys/range-${theme}.png` });
+    await page.keyboard.press("c");
+    const editor = page.getByRole("textbox", { name: "Comment for the agent" });
+    await editor.waitFor(); await page.keyboard.insertText("Keyboard needle comment");
+    await page.keyboard.press("Tab"); assert.equal(await js(page, "document.activeElement.textContent"), "Cancel");
+    await page.keyboard.press("Tab"); assert.equal(await js(page, "document.activeElement.textContent.startsWith('Comment')"), true);
+    await page.keyboard.press("Shift+Tab"); await page.keyboard.press("Shift+Tab");
+    assert.equal(await js(page, "document.activeElement.tagName"), "TEXTAREA");
+    await page.keyboard.press("Meta+Enter");
+    await page.waitForFunction("document.getElementById('cursor-description').textContent.includes('Keyboard needle comment')");
+    assert.equal(await js(page, `window.kodiff.view.getRenderedItems().some(item=>{
+      const outer=item.element.shadowRoot.querySelector('[data-line-annotation][data-kodiff-cursor="comment"]');
+      if(!outer)return false;
+      const outline=getComputedStyle(outer,'::after');
+      const content=getComputedStyle(outer.querySelector('[data-annotation-content]'));
+      return outline.outlineStyle==='solid'&&Number(outline.zIndex)>Number(content.zIndex);
+    })`), true);
+    await page.screenshot({ path: `/tmp/kodiff-keys/comment-${theme}.png` });
+    await page.keyboard.press("e"); await editor.waitFor();
+    await page.keyboard.press("Escape"); await page.getByText("Discard the comment? Escape again discards, any other key goes on").waitFor();
+    await page.keyboard.press("x"); await page.waitForFunction("document.querySelector('.discard-warning').textContent===''");
+    await page.keyboard.press("Escape"); await page.keyboard.press("Escape");
+    await editor.waitFor({ state: "detached" });
+    await page.keyboard.press("Delete"); await page.getByRole("status").filter({ hasText: "Comment deleted" }).waitFor();
+    await page.keyboard.press("u"); await page.locator(".comment-band").waitFor();
+    await page.keyboard.press("]"); await page.keyboard.press("?");
+    await page.getByRole("dialog", { name: "Keyboard shortcuts" }).waitFor();
+    assert.equal(await js(page, `(()=>{const card=document.querySelector('.keys-card');
+      return card.scrollHeight<=card.clientHeight&&getComputedStyle(card).outlineStyle==='none'})()`), true);
+    await page.screenshot({ path: `/tmp/kodiff-keys/keys-${theme}.png` });
+    await page.keyboard.press("Tab"); assert.equal(await js(page, "document.activeElement.textContent"), "Close");
+    await page.keyboard.press("Escape"); assert.equal(await js(page, "document.activeElement.id"), "diff");
+    await page.keyboard.press("Tab"); assert.equal(await js(page, "document.activeElement.id"), "filter");
+    await page.keyboard.insertText("main.rs"); await page.keyboard.press("ArrowDown");
+    assert.equal(await js(page, "document.getElementById('tree').contains(document.activeElement)"), true);
+    await page.keyboard.press("Enter");
+    await page.waitForFunction("document.getElementById('cursor-description').textContent.includes('main.rs, file header')");
+    await page.keyboard.press("C"); await editor.waitFor(); await page.keyboard.insertText("File needle comment"); await page.keyboard.press("Meta+Enter");
+    await page.waitForFunction("document.getElementById('cursor-description').textContent.includes('comment on file, File needle comment')");
+    assert.deepEqual(await find(page, "needle"), { index: 1, count: 2, loading: false });
+    assert.deepEqual(await js(page, "window.__koFind('needle',false)"), { index: 2, count: 2, loading: false });
+    assert.deepEqual(await js(page, "window.__koFind('needle',false)"), { index: 1, count: 2, loading: false });
+    assert.deepEqual(await js(page, "window.__koFind('needle',true)"), { index: 2, count: 2, loading: false });
+    assert.deepEqual(await js(page, "(()=>{const pending=window.__koFind('needle',false);window.__koFindCancel();return pending})()"), { cancelled: true });
+    await page.keyboard.press("/"); await page.keyboard.press("Escape"); assert.equal(await js(page, "document.getElementById('filter').value"), "");
+    await page.keyboard.press("t"); await page.keyboard.press("Escape"); assert.equal(await js(page, "document.activeElement.id"), "diff");
+    await page.setViewportSize({ width: 500, height: 600 }); await page.waitForFunction("document.body.classList.contains('narrow')");
+    await page.keyboard.press("/"); assert.equal(await js(page, "document.getElementById('sidebar').classList.contains('over')"), true);
+    await page.keyboard.press("Escape"); await page.keyboard.press("t"); await page.keyboard.press("Escape");
+    await page.setViewportSize({ width: 1100, height: 820 }); await page.waitForFunction("!document.body.classList.contains('compact')");
+    await page.keyboard.press("s");
+    await page.waitForFunction(`window.kodiff.view.getRenderedItems().some(item=>item.element.shadowRoot.querySelector('[data-unified]'))`);
+    const code = await find(page, "Request");
+    assert.equal(code.count > 0, true); assert.equal(code.index, 1);
+    await js(page, "window.__koFindCancel()");
+    await page.keyboard.press("g"); await page.keyboard.press("Enter");
+    await page.waitForFunction("document.querySelector('.fh[data-file=\"0\"] .fold').getAttribute('aria-expanded')==='false'");
+    await page.keyboard.press("Enter");
+    await page.waitForFunction("document.querySelector('.fh[data-file=\"0\"] .fold').getAttribute('aria-expanded')==='true'");
+    await page.keyboard.press("j"); await page.waitForFunction("document.getElementById('cursor-description').textContent.includes('unchanged lines')");
+    const expanded = page.waitForResponse(response => response.url().includes('/file?entry=0'));
+    await page.keyboard.press("Enter"); await expanded;
+    await page.waitForFunction(`window.kodiff.view.getRenderedItems().some(item=>item.id==='0'
+      &&item.element.shadowRoot.querySelector('[data-column-number][data-line-type="context-expanded"]'))`);
+    await page.keyboard.press("j");
+    await page.waitForFunction(`(()=>{const text=document.getElementById('cursor-description').textContent;
+      return text.includes('unchanged')&&!text.includes('unchanged lines')})()`);
+    await page.keyboard.press("G"); await page.keyboard.press("g"); await page.keyboard.press("j");
+    await page.waitForFunction("document.getElementById('cursor-description').textContent.includes('unchanged lines')");
+    assert.equal(await js(page, "document.getElementById('toast').textContent"), "");
+    let quit = false;
+    await page.route("**/quit", route => { quit = true; return route.fulfill({ status: 204 }); });
+    const response = page.waitForResponse(response => response.url().endsWith("/quit"));
+    await page.keyboard.press("q"); await response; assert.equal(quit, true);
+    process.stdout.write(`PASS keyboard cursor range composer tree filter focus card ${theme}\n`);
+    await page.close();
+  }
+  assert.deepEqual(errors, []);
+} finally { await run.close(); }
