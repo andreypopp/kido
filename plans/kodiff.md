@@ -50,6 +50,18 @@ the diff and `@pierre/trees` draws the tree.
 12. (2026-12-08) The library's search panel is not shown: kodiff's
     CSS hides it, and the page moves the focus back to the diff
     after the library opens a search.
+13. (2026-12-08) The page's differences from the mockup that the
+    libraries force are accepted: the full diff shows gap rows and
+    no "@@" rows, the stacked layout has one number column, the tree
+    nests folders, and the page uses the real kido-dark accent and
+    red.
+14. (2026-12-08) A line comment is allowed on context that "Show"
+    opened outside the hunks. A range stays in one region, a hunk or
+    a gap. The message and the comments-only mode take such a line's
+    text from `/file`.
+15. (2026-12-08) A Save that changes a sent comment's text removes
+    its sent mark, so the comment goes with the next Send. A Save
+    with the same text keeps the mark.
 
 ## Decisions of this plan
 
