@@ -3393,6 +3393,20 @@ welcome is fresh, so a switch back compares the instance instead of
 clearing on that first welcome. An entry is the
 position of the pane that the window shows.
 
+Beside the history, each window remembers for each session of a place
+the last pane that it showed there (`WindowOwner.History`), with the
+same instance rule: the app records the pane of every model that it
+applies, and a switch to a session (session menu, palette, sidebar,
+the restore after a place switch or a reconnect) selects that pane
+when it still lives in that session, else it selects the session as
+before. The window and the session derive from the pane. The server's
+own memory of a client's last window in a session
+(docs/protocol.md, section 3) is not sufficient: it ends with the
+client, so a place switch or a reconnect loses it, and its pane is the
+window's focus, which only a focused client moves. A pane intent and
+a new window ignore the memory; it ends with the window and does not
+survive a relaunch.
+
 The history records only a selection that the user asked for and that
 landed. Every user navigation goes through `WindowOwner.perform`, which
 puts a `VisitCause` in the selection's wait; the one place that records is
