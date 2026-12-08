@@ -3,7 +3,8 @@
 This file describes the mechanics of a release. AGENTS.md,
 "Releasing", holds the rules; `.pi/prompts/release.md` (`/release`)
 is the whole sequence for an agent: Kido.app first when the schemas
-or the Ghostty pin changed, then ko, and koa on its own cadence.
+or the Ghostty pin changed, then ko, and koa and kodiff on their own
+cadences.
 
 ## ko
 
@@ -17,7 +18,8 @@ tag `ko/<version>`. Neither ships koa ("koa").
 
 After the change is on `main`, `scripts/release.sh ko VERSION` (or
 `make release PRODUCT=ko VERSION=x.y.z`) releases ko, and
-`scripts/release.sh koa VERSION` releases koa ("koa") and
+`scripts/release.sh koa VERSION` releases koa ("koa"),
+`scripts/release.sh kodiff VERSION` releases kodiff ("kodiff") and
 `scripts/release.sh kow VERSION` releases kow ("kow"). The script
 requires HEAD equal to origin/main, a tree without changes in what it
 packs, and green CI for the commit; `--no-ci` skips the CI check,
@@ -51,6 +53,21 @@ never runs `brew upgrade`.
 ## koa
 
 See [design-koa.md](design-koa.md#release) for koa's packaging, version rules and coordinated releases.
+
+## kodiff
+
+kodiff (design-kodiff.md) has its own formula, `Formula/kodiff.rb`
+in the same tap, and its own versions, tagged `kodiff/X.Y.Z`. The
+formula installs `bin` and `share` of the tarball
+`kodiff-X.Y.Z.tar.gz` of the GitHub release and depends on Node only;
+kodiff needs ko only at run time, and git only for a git diff.
+`scripts/release.sh kodiff VERSION` refuses changes in `kodiff/` and
+`webview/`, rebuilds `build/kodiff/`, packs the tarball, tags the
+commit, creates the GitHub release and writes the formula, as for
+koa. The version must increase over the formula's, and a first
+release has no formula. It has no removed-name check: a kodiff
+process serves one review and ends, so no running pane depends on
+the names of a release. kodiff follows no other product's release.
 
 ## kow
 

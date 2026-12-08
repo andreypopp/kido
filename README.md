@@ -9,7 +9,8 @@ terminal of every pane, collects the status of every agent and shell,
 and runs agents as subagents of each other. Kido.app is the native
 macOS client. koa is the pi harness: it shows a pi session as a page
 in a pane and adds subagents, messages between agents and an async
-bash tool.
+bash tool. kodiff is a review page for a diff: comments on its lines
+go to an agent as one prompt.
 
 ## Install
 
@@ -24,6 +25,16 @@ brew install --cask andreypopp/tap/kido-app
 ```
 
 For koa installation and host requirements, see [docs/dev-koa.md](docs/dev-koa.md#build-install-and-run).
+
+kodiff, the review page for a diff (Node 24 or later):
+
+```sh
+brew install andreypopp/tap/kodiff
+```
+
+In a Kido.app pane, `kodiff` shows the uncommitted changes,
+`kodiff main...feature` a range, and `git diff | kodiff` a patch
+([docs/design-kodiff.md](docs/design-kodiff.md)).
 
 Every shell that ko starts (a Kido.app pane, `ko shell`, a runtime
 pane, `ko ssh` to a host with ko) completes `ko` in zsh and bash, with
@@ -186,8 +197,9 @@ ko is a Rust cargo workspace. It needs:
   `rust-toolchain.toml`). The Makefile finds that cargo itself.
 - zig at the release of `scripts/install-zig.sh`, on PATH
 - make and `tic`; a C compiler only for `make build-bench`
-- Node and npm for koa and the TypeScript lint; see
-  [docs/dev-koa.md](docs/dev-koa.md) for koa's workflow
+- Node and npm for koa, kodiff and the TypeScript lint; see
+  [docs/dev-koa.md](docs/dev-koa.md) for koa's workflow and
+  [docs/design-kodiff.md](docs/design-kodiff.md) for kodiff's
 
 ```sh
 git clone --recurse-submodules https://github.com/andreypopp/kido.git && cd kido

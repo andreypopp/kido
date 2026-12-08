@@ -19,6 +19,8 @@ repeat them.
   extension, subagents, jobs and release.
 - [docs/dev-koa.md](docs/dev-koa.md): koa's development: build,
   checks, fakes, replay and the page's visual checks.
+- [docs/design-kodiff.md](docs/design-kodiff.md): kodiff, the
+  review page for a diff, its checks and release.
 - [docs/design-app.md](docs/design-app.md): Kido.app.
 - [docs/kow.md](docs/kow.md): kow, the deployment of one remote ko
   server.
@@ -301,7 +303,9 @@ Conventions:
   record of its registry; koa only the children it spawned, through
   `signalChild` in `koa/koa-child.ts`; lint refuses
   `process.kill(` elsewhere in `koa/`, `kodiff/` and `webview/` (docs/design-koa.md,
-  "Status records and signals"). Elsewhere a child gets a signal only through its
+  "Status records and signals"); kodiff signals only its own `ko api`
+  and git children, through `ChildProcess.kill` and `execFile`'s
+  timeout. Elsewhere a child gets a signal only through its
   own `ChildProcess.kill`. `ko_e2e` signals a process that it spawned
   through its `Pid`, and any other only through
   `ko_sys::pid::signal_descendant`, which refuses a pid that does not
@@ -891,17 +895,20 @@ delegates as its brief says and does not write code.
 
 ## Releasing
 
-ko, koa, kow and Kido.app ship from `main`, each with its own formula in
+ko, koa, kodiff, kow and Kido.app ship from `main`, each with its own formula in
 `andreypopp/homebrew-tap`. The `ko` formula pins a revision with a
 manually increased version; `ko/<version>` tags mark ko releases, whose
 GitHub release holds the `ko-bin` tarballs. `koa/N.N.N` tags mark koa
 releases, whose formula installs the tag's tarball, and
-`kido-app/N.N.N` tags mark Kido.app releases. `kow/N.N.N` tags mark
+`kido-app/N.N.N` tags mark Kido.app releases. `kodiff/N.N.N` tags
+mark kodiff releases, as for koa. `kow/N.N.N` tags mark
 kow releases; kow pins the ko and koa releases that it installs, so a
-kow release follows them. ko, ko-bin and Kido.app do not ship koa. `/release` (`.pi/prompts/release.md`) is the whole
+kow release follows them. ko, ko-bin and Kido.app do not ship koa or
+kodiff. `/release` (`.pi/prompts/release.md`) is the whole
 sequence for an agent: Kido.app first when the schemas or the Ghostty
-pin changed, then ko, koa when it changed, and kow last. After the change is on
-`main`, run `scripts/release.sh ko|koa|kow VERSION`; `--dry-run` inspects
+pin changed, then ko, koa and kodiff when they changed, and kow last.
+After the change is on `main`, run `scripts/release.sh
+ko|koa|kodiff|kow VERSION`; `--dry-run` inspects
 its actions. It requires HEAD equal to origin/main and green CI, and
 a removed or renamed command (ko) or tool (koa) requires a minor
 bump. It never runs `brew upgrade` (docs/release.md).

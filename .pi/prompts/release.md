@@ -1,7 +1,7 @@
 ---
-description: Release Kido.app, ko, koa and kow, Kido.app first
+description: Release Kido.app, ko, koa, kodiff and kow, Kido.app first
 ---
-Release ko, and Kido.app, koa and kow with it when they changed. $ARGUMENTS can name the commit to
+Release ko, and Kido.app, koa, kodiff and kow with it when they changed. $ARGUMENTS can name the commit to
 release. If it does not, release origin/main. The user approved the release
 when they typed this command. Each step needs the result of the step before
 it.
@@ -30,6 +30,11 @@ it.
      `webview/ko-api.d.ts` differs between that tag and the commit, and
      the notes say to upgrade ko and koa together. Its version: a patch,
      unless a tool is removed or renamed; then a minor bump.
+   - kodiff: the tap formula `homebrew-tap/Formula/kodiff.rb` and the
+     tag `kodiff/<version>` mark it. kodiff releases when `git log
+     kodiff/<version>..<commit> -- kodiff webview` is not empty, or when
+     there is no kodiff formula yet. Its version: a patch, unless the
+     user names another; the script has no removed-name check.
    - kow: the tap formula `homebrew-tap/Formula/kow.rb` and the tag
      `kow/<version>` mark it. kow releases when `git log
      kow/<version>..<commit> -- kow` is not empty, when there is no
@@ -60,6 +65,10 @@ it.
      koa VERSION`. It tags `koa/VERSION`, uploads the tarball and
      writes `Formula/koa.rb`. A koa release needs no ko or Kido.app
      release.
+   - When kodiff releases: `scripts/release.sh --dry-run kodiff
+     VERSION`, then `scripts/release.sh kodiff VERSION`. It tags
+     `kodiff/VERSION`, uploads the tarball and writes
+     `Formula/kodiff.rb`. A kodiff release needs no other release.
    - When kow releases, after the ko and koa releases: run `kow/kow
      --pin`, commit the changed pins ("kow pins ko X and koa Y"), push
      to main and wait for green CI. Then `scripts/release.sh --dry-run
@@ -73,6 +82,9 @@ it.
    - to run `brew upgrade ko` and update Kido.app
    - after a koa release, to run `brew upgrade koa` (`brew install
      andreypopp/tap/koa` the first time) and `/reload` in a koa pane
+   - after a kodiff release, to run `brew upgrade kodiff` (`brew install
+     andreypopp/tap/kodiff` the first time); a running kodiff keeps
+     its version until it ends
    - after a kow release, to run `brew upgrade kow` (`brew install
      andreypopp/tap/kow` the first time) and `kow NAME install` for
      each remote server

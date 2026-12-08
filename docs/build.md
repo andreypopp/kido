@@ -399,10 +399,12 @@ configuration.
       bash/, zsh/       the OSC 133 integrations every primed shell sources
       openapi.json, client-model.json, config-schema.json   the generated schemas (make schemas)
     koa/                the harness and its development tools (dev-koa.md)
+    kodiff/             the review page for a diff (design-kodiff.md)
     webview/            the webview SDK (design-koa.md, "The webview SDK")
                         and generated ko-api.d.ts, also installed with ko
     .pi/prompts/        gh-watch.md, /gh-watch: starts scripts/main-watch.sh streamed;
-                        release.md, /release: Kido.app first, then ko and koa
+                        release.md, /release: Kido.app first, then ko, koa,
+                        kodiff and kow
     .pi/extensions/     no-git-writes, the spawned agent's bash-tool guard
     .pi/tests/          no-git-writes.test.ts, the guard's suite, which
                         scripts/test-pi.sh runs in the ts stage
@@ -412,7 +414,7 @@ configuration.
                         from koa's TypeScript 7
     scripts/            verify.sh, scrubbed verification; checks.sh, the
                         checks of a unit's changed paths; release.sh, the
-                        Homebrew tap releases of ko and koa; lint.sh, the repository's
+                        Homebrew tap releases of ko, koa, kodiff and kow; lint.sh, the repository's
                         hygiene, signal calls, doc references and schemas, then
                         make -C koa lint; lint-docs.py and lint-names.py, its
                         doc and removed-name checks; test-pi.sh; main-watch.sh, CI for each observed main
