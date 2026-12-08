@@ -29,8 +29,9 @@ let deleted: { comment: Comment; index: number } | undefined;
 let expiry: ReturnType<typeof setTimeout> | undefined;
 function toast(text: string, action?: { label: string; run: () => void }, lifetime?: number) {
   clearTimeout(expiry); deleted = undefined;
-  element("toast").replaceChildren(text);
-  if (action) { const button = document.createElement("button"); button.textContent = action.label; button.onclick = action.run; element("toast").append(" · ", button); }
+  const message = document.createElement("span"); message.textContent = text;
+  element("toast").replaceChildren(...(text ? [message] : []));
+  if (action) { const button = document.createElement("button"); button.textContent = action.label; button.setAttribute("aria-label", action.label); button.onclick = action.run; element("toast").append(button); }
   if (lifetime !== undefined) expiry = setTimeout(() => toast(""), lifetime);
 }
 function undo() {
@@ -446,7 +447,9 @@ else {
       bar.hidden = width >= 560 * metrics.px;
       const parent = width < 560 * metrics.px ? bar : footer;
       if (parent && controls.parentElement !== parent) parent.prepend(controls);
-      if (width < 560 * metrics.px) bar.prepend(filesButton);
+      const message = element("toast");
+      if (width < 560 * metrics.px) { bar.prepend(filesButton); element("body").append(message); }
+      else footer?.prepend(message);
       updateControls();
       view.setLayout(width < 700 * metrics.px ? "stacked" : accepted.review.layout);
     }

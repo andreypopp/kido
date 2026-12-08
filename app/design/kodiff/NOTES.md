@@ -353,15 +353,76 @@ A fold or an unfold moves no control. The order, from the left:
    shown; the chevron still unfolds.
 
 Nothing is right-aligned, and the pane's top right 207 px stay
-free of controls (the hover toolbar). They are Kido's own toolbar
-and do not scale with the font.
+free of controls (the hover toolbar; these 207 px are Kido's and
+do not scale).
 
-**Sizes follow the terminal font** (the user). The code is at the
-terminal's font size, and all chrome is proportional to it through
-rounded tokens: one design px is the font size divided by 13, and
-each size, line height, spacing, row height, radius and width is
-`round(calc(var(--px) * N), 1px)` (line heights of code round up),
-never plain `em`, which gives rows at fractional positions. Where
-these notes give px, they are the values at a 13 px font (28 px
-header, 22 px tree row, 232 px tree, and so on). The kodiff build's
-design (docs/design-kodiff.md) lists the tokens.
+**Sizes follow the terminal font** (the user; the form is the
+build's, decided by the kodiff session). The code is at the
+terminal's font size, and all chrome is proportional to it
+through rounded tokens: one design px is the font size / 13, and
+every size, line height, spacing, row height, radius and width is
+`round(calc(var(--px) * N), 1px)`; a code line's height rounds up.
+Never plain `em`: it gives rows of a fraction of a pixel. Where
+these notes give px, they are at a 13 px font (28 px header, 22 px
+tree row, 232 px tree, and so on).
+
+## Fewer surfaces (the user approved it, 2026-12-08)
+
+The user, of the build: "much better but I think we should
+redesign by introducing less surfaces"; then: the tree is on the
+page's background, with no panel fill, and the same idea goes for
+the rest: separation by space, alignment and type, not by fills;
+and: the current file in the tree is not bold, because a weight
+change moves the text. The mockup's Surfaces menu compares
+"Fewer" (the default) with "Before".
+
+**What has a fill after this**: the added and deleted lines with
+their word marks (the diff itself); the tint of a selected range;
+the one filled button, Send; a floating menu or card. Nothing
+else. **What has a line**: the accent bar of a comment and its
+range, the accent lines of the cursor, the accent bar of the
+current file. No hairline divides regions.
+
+| Surface | Now | Why |
+| --- | --- | --- |
+| Tree panel | Merges with the page: no fill, no line at its right. The diff's number column and 8 px of space divide them. | The user. |
+| Tree's top block (source, totals) | Stays as text. | It was text already. |
+| Filter | Becomes text: "Filter files" and `/` in the faint tone, with no field. While it has the focus: the typed text and a 1 px accent line under it. | A field with a border is a surface for a control that is used seldom. |
+| Current file in the tree | A 2 px accent bar in a fixed slot at the row's left edge. No fill, no weight change. | The user: bold moves the text. |
+| Tree's keyboard cursor | The same 1 px accent lines above and below the row as the diff's cursor. | One cursor look. |
+| Comment count in the tree | The number in the accent colour, no pill. | A pill is a fill. |
+| Tree's foot | No line above it. "Comments 4" and "Split Stacked" are text: on is the text colour (Comments also has a 1 px accent underline), off is the secondary tone. No weight change. | Buttons with borders were three more surfaces. |
+| Send | Stays the one filled button. | It is the page's one action; it must be found at once. |
+| File header | Merges with the page: no fill, no line. 14 px of space above a file, and the name at 600, divide the files. While it sticks to the top it has the page's colour so the code does not show through it. | The band of the header was the most frequent surface. |
+| Hunk line (`@@`) | Text in the secondary tone, no tint. | |
+| "N unchanged lines · Show" | Text in the faint tone, at the code's column, no fill, no lines. | |
+| The empty side in the split layout | The page; no hatch. No line between the two sides: the number columns divide them. | |
+| Comment | The accent bar and the text in the prose font, with NO fill; the place, Edit and Delete at its right as before. Inside a run of added lines the page's colour of the comment's row already divides it. | This changes the fill of the band that the user approved; the bar, the place and the side stay. The Comments menu keeps the filled band for comparison. |
+| Composer | The same: the accent bar, the caret, no fill, no border. Cancel and Comment are text; Comment is in the accent colour. | |
+| Toast | Becomes text: one line in the tree's foot, above the controls ("Comment deleted · Undo", "Sent 4 comments to @kido-main"), for the same time. Narrow: in the top bar's free room. | A floating pill over the code was a surface for a few words. |
+| Send menu, the Files menu (narrow), the keys card | Stay, as ONE kind of floating surface: the page's colour, a 1 px edge at 18%, 9 to 12 px radius, one shadow. A menu's marked row keeps the 8% fill. | A menu has to stand over the page. |
+| Rename and binary notes | Text at the code's column, left aligned. | |
+| Error pages | git's words as text in the error colour, with no box. | |
+| Narrow top bar | No line under it. | |
+
+Unchanged: the header's order (J4), the rounded tokens, the keys,
+the comment's bar, place and side, Viewed.
+
+The user's "Yes" came to a question with two parts (approve the
+look; comments with no fill, or the band). The designer reads it
+as: the look as the mockup shows it by default, so comments have
+no fill. The Comments menu keeps the band until the user says so
+in words.
+
+Details for the build (the designer):
+
+- **Narrow, the toast's text**: not in the top bar (it has no
+  room beside the toolbar's reserve). It is one row directly under
+  the bar, over the diff's first row, in the page's colour, from 8
+  px at the left to the pane's right edge, cut at its end. It
+  moves nothing, and goes after its time.
+- **Inline code in a comment's text**: the code font, with no chip
+  fill.
+
+Not checked: narrow, the keys card, the error pages and the foot's
+text line were not rendered with "Fewer".

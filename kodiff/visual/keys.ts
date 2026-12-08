@@ -374,9 +374,11 @@ try {
     assert.equal(await js(page, `window.kodiff.view.getRenderedItems().some(item=>{
       const outer=item.element.shadowRoot.querySelector('[data-line-annotation][data-kodiff-cursor="comment"]');
       if(!outer)return false;
-      const outline=getComputedStyle(outer,'::after');
+      const cursor=getComputedStyle(outer,'::after');
       const content=getComputedStyle(outer.querySelector('[data-annotation-content]'));
-      return outline.outlineStyle==='solid'&&Number(outline.zIndex)>Number(content.zIndex);
+      const offsets=cursor.boxShadow.match(/-?\\d+px/g)?.map(parseFloat);
+      return offsets?.join(',')==='0,1,0,0,0,-1,0,0'&&cursor.boxShadow.match(/inset/g)?.length===2
+        &&Number(cursor.zIndex)>Number(content.zIndex);
     })`), true);
     await page.screenshot({ path: `/tmp/kodiff-keys/comment-${theme}.png` });
     await page.keyboard.press("e"); await editor.waitFor();

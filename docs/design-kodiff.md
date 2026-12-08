@@ -8,7 +8,7 @@ session. `@pierre/diffs` draws the diff and `@pierre/trees` draws the
 tree.
 
 `app/design/kodiff/NOTES.md` and `app/design/kodiff/mockup.html` are
-the approved look: the layout, the Band comment, the comments-only
+the approved look: the layout, the surfaces, the comment, the comments-only
 mode, the Send button with its agent menu, the viewed marks and the
 key map. This file does not repeat them. It holds the program's
 semantics, the decisions and the reasons for them. The record shapes
@@ -258,7 +258,7 @@ breaks it. The design's answers to the libraries' gaps:
 - **Pairing.** `disableLineMatching` keeps the patch's order, so a
   change block pairs its lines by index, and `rows.ts` uses the same
   rule for `h` and `l`.
-- **Comments.** The Band and the composer are annotations: kodiff's
+- **Comments.** A comment and the composer are annotations: kodiff's
   own elements in the library's slot under a line. A file comment is
   a file annotation in its side's column, so in the split layout it
   has the column's width (user). "Renamed with no change" and the
@@ -319,8 +319,8 @@ require of a copy.
   keeps every row at a whole pixel at any size (plain `em` gives
   fractional rows), and one fixed gutter for each file, side and
   state, so a comment or a scroll moves no code sideways. Only the
-  1 px hairlines, the 2 px accent bar, the cursor's 1 px lines and
-  `--toolbar` are px: `--toolbar` is the 207 px that Kido's native
+  floating surfaces' 1 px edge, the 2 px accent bars, the cursor's
+  1 px lines and `--toolbar` are px: `--toolbar` is the 207 px that Kido's native
   toolbar takes at the pane's top right, which does not follow the
   font. The shadow roots of the libraries inherit the tokens. The
   libraries take some sizes as numbers in JS (the diff's
@@ -346,7 +346,7 @@ require of a copy.
   `--toolbar` stays free of controls.
 - **Nothing moves under the reader.** A key that only asks a
   question (Escape with text in the composer) keeps the composer's
-  height. A save keeps the composer until the saved review's band
+  height. A save keeps the composer until the saved review's comment
   replaces it in the same turn. A cursor row that is fully visible
   under its file's header does not scroll; one that is not gets three
   lines of room. `r`, `s` and an expanded gap keep a row at its
@@ -355,6 +355,15 @@ require of a copy.
   grows away from them, with the cursor on the revealed line beside
   the hunk. A cursor that is not mounted gives no anchor, and the
   library keeps its own.
+- **Few surfaces** (user): space, alignment and type divide the
+  regions, not fills or hairlines. Only the diff's added and deleted
+  lines, a selected range, Send and the floating menus and card have
+  a fill; only the accent marks (a comment's bar, the cursor's lines,
+  the current file's bar) are lines. NOTES.md, "Fewer surfaces",
+  lists each surface. A state never changes a size: the current file
+  in the tree has a 2 px bar in a fixed slot and no weight change, so
+  its name keeps the text box of any other row, and the toast has a
+  fixed slot.
 - **The tree's selection** follows the diff's scroll, and the tree
   scrolls to it. Only a file takes the selection.
 - **The totals** show the directory with `~` for the home
@@ -377,7 +386,11 @@ require of a copy.
   fit in the view less the header and three lines, with each row's
   measured height and the code line's height for a row not measured.
 - **One toast.** Every writer (delete with Undo, an error, a send
-  result, Copy, the close warning) uses one page function.
+  result, Copy, the close warning) uses one page function. The toast
+  is one line of text in the tree's foot, above its controls; in the
+  narrow layout it is one row under the top bar, over the diff's
+  first row, so it moves nothing (the bar has no room beside
+  `--toolbar`). Only its message is cut; its action stays whole.
 - **Close.** `q` with comments that are not sent arms a 3 s deadline;
   a second `q` that is not a key repeat closes. The Send button does
   nothing while the composer is open.
@@ -441,7 +454,8 @@ Playwright's WebKit) downloads.
   and the cursor before and after each interaction that moved the
   page (composer open, close and save, Escape with text, fold, `J`
   then `j`, a gap's expansion, `r`, `s`), and checks each frame of a
-  save. koa's DOM tests run in a
+  save. The name of the current file in the tree has the text box of
+  a row that is not current. koa's DOM tests run in a
   `node:vm` context, which lacks the custom elements, shadow roots and
   layout that the libraries need.
 - **Visual checks** (`make -C kodiff visual`, the stage

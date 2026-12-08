@@ -16,7 +16,7 @@ async function saved(page: Page, count: number) {
 async function seam(page: Page) {
   const borders = await js<{ gutter: number[]; composer: number[] }>(page, "(()=>{const g=window.kodiff.view.getRenderedItems().flatMap(i=>[...i.element.shadowRoot.querySelectorAll('[data-kodiff-composer]')])[0],c=document.querySelector('.composer');const box=e=>{const r=e.getBoundingClientRect(),s=getComputedStyle(e);return [r.y,r.bottom,parseFloat(s.borderTopWidth),parseFloat(s.borderBottomWidth)]};return {gutter:box(g),composer:box(c)}})()");
   assert.deepEqual(borders.gutter, borders.composer);
-  assert.deepEqual(borders.gutter.slice(2), [1, 1]);
+  assert.deepEqual(borders.gutter.slice(2), [0, 0]);
 }
 async function submitPlace(page: Page, expected: Place) {
   const textarea = page.getByRole("textbox", { name: "Comment for the agent" });

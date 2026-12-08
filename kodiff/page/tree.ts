@@ -33,8 +33,13 @@ export function createTree(host: HTMLElement, files: File[], rowHeight: number, 
 [data-file-tree-virtualized-scroll="true"]{overflow-y:scroll}
 [data-item-type="file"] [data-item-section="icon"]{display:none}
 [data-item-type="folder"] [data-item-section="git"]{visibility:hidden}
-[data-item-selected="true"]{font-weight:600;background:var(--well2)}
-[data-item-focused="true"]{background:color-mix(in srgb,var(--ko-color-4) 8%,var(--ko-bg));outline:1px solid var(--ko-color-4);outline-offset:-1px}
+[data-type="item"]{font-weight:400;border-radius:0}
+[data-type="item"]::after{content:"";position:absolute;inset:0 auto 0 0;width:2px;background:transparent;pointer-events:none}
+[data-item-selected="true"]{background:var(--ko-bg)}
+[data-item-selected="true"]::after{background:var(--ko-color-4)}
+[data-item-focused="true"]{background:var(--ko-bg);box-shadow:inset 0 1px var(--ko-color-4),inset 0 -1px var(--ko-color-4)}
+[data-type="item"]::before{outline:none!important}
+[data-item-section="spacing-item"]{border-color:transparent}
 [data-item-section="decoration"] > span > span{white-space:pre}
 ${deletedRules.join("\n")}
 `,
