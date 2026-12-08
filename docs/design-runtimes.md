@@ -542,7 +542,7 @@ runtime-exec` are plumbing, hidden from `ko --help`; so are `ko enter`'s
 
 **A page pane in a runtime.** A `page` command, and a `koa` command
 that a runtime with `koa: runtime` places inside, give a page pane
-(plans/webview-panes.md, D3). The server spawns the same wrapper argv
+(design-webview.md, "Page panes"). The server spawns the same wrapper argv
 as the pane's page program, with its lifetime pipe on the wrapper's
 stdin; `ko runtime-exec` keeps that stdin through its `exec`, and the
 transport carries it inside. Each transport runs without a tty. `ko

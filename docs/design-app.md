@@ -2072,9 +2072,11 @@ to floats.
 
 ### Webview panes
 
-A pane whose row has `webview.page` shows its program's page
+A terminal pane whose row has `webview.page`, and every page pane,
+shows its program's page
 (protocol.md, section 16; the design is in
-[design-webview.md](design-webview.md)).
+[design-webview.md](design-webview.md)). "Page panes" below gives
+what differs for a pane with no terminal.
 `app/App/WebviewPaneView.swift` holds one WKWebView as a chrome view of the
 pane, below the copy label and the find bar, over the pane's whole
 bounds. The surface keeps its view and its feed under the page, so
@@ -2358,6 +2360,57 @@ and a resize of a visible page are not covered. A
 released page loads again when its pane shows, in the same layout
 pass that adds it, so no frame shows its terminal, and until WebKit
 paints, the page shows the pane's paper.
+
+**Page panes.** A pane's content is one case for its life
+(`PaneView.Content` in `app/App/PaneView.swift`): a terminal, with
+its Ghostty surface and an optional page over it, or a page, with no
+surface, no view of the pane (`ko_view_open` refuses one) and no
+feed. The look of each state is in `app/design/page-panes/NOTES.md`.
+
+- The page is `/`, and the web view is the pane's input for its
+  life. The cell and the font come from the session's metric
+  ("The session's metric"), and the theme from the owner's Ghostty
+  configuration and the pane's paper, as for a page over a terminal
+  (`updateTheme` in `app/App/WebviewPaneView.swift`).
+- Not serving. A page pane whose program does not serve shows the
+  pane's paper for 400 ms, then a spinner alone, with no text. A
+  page that was loaded when its program stops serving stays shown
+  for the same 400 ms, so a program that replaces its process shows
+  no blank frame. A load that fails shows "The page did not load."
+  with the reason and Reload (`app/App/PagePlaceholder.swift`).
+- Pages off. With `app.webview.enabled: false` the pane shows its
+  title, one line and Open Configuration, which opens Kido's
+  configuration file for a local session and shows a notice for a
+  remote one: the file is this Mac's.
+- The tab, the float title and a close alert use the status title,
+  after `fixed_title`.
+
+**Closing a page pane.** A page pane asks as every pane that is not
+an idle shell. A program can take the close itself (protocol.md,
+section 7, "Messages"): its root record is `closeable` and its
+`inbox` is open. `closeScope` counts such a target as quiet and
+still counts each of its descendants, in any window, because the
+program's exit removes them. So the app first shows its alert when a
+descendant runs, and only then sends the `close` message with the
+empty record id. Close Window and Close Session keep the alert.
+
+One close is one intent (`closeIntents` in `app/App/Connection.swift`)
+and one message; the app never sends it again. `acked` ends the
+intent: the program took the close, and a Cancel in the program's
+own question keeps the pane. `refused` ends it and gives the normal
+confirmation, then the delete. Every other answer, an `io` failure
+included, leaves the intent pending: the app shows no alert and no
+hint, because the message can still reach the program. An intent
+also ends when its pane leaves the model, whatever the answer was.
+Close Pane on a pane with a pending intent sends no second message:
+it asks, with Force Close as the default button and Wait on Escape,
+and Force Close sends the delete.
+
+Force Close Pane exists only for a pane with a `closeable` root: the
+Option alternate of Close Pane (Option-Command-W), a palette entry
+and an Option-click on a close control. It always asks, because the
+program can hold a draft that the app cannot see, then sends the
+delete.
 
 ## Threads
 
@@ -2764,7 +2817,8 @@ close goes through one confirmation: the row and tab ×, Close Pane (Command-W)
 and the menu commands. A close proceeds at once only when every live pane in
 the target (the pane, the window or the session, each with every descendant
 through the `parent` links, also in another session, folded or not;
-`closeScope` in `SidebarFeed/Windows.swift`) is a shell at an idle prompt: a terminal on the host, in a runtime or
+`closeScope` in `SidebarFeed/Windows.swift`) is a shell at an idle prompt
+(a pane whose program takes the close is the exception; [Webview panes](#webview-panes), "Closing a page pane"): a terminal on the host, in a runtime or
 over an interactive ssh whose phase is Idle and whose indicator is quiet, done
 or failed. The decision comes from the status kind alone, in SidebarFeed's
 `Rows.swift`; no foreground or pid is read, because a runtime pane's foreground
@@ -3903,6 +3957,17 @@ posts an accessibility announcement with its title and detail; the card is
 a group with the two texts and its buttons. The card draws its text
 itself, as the sidebar's rows do: an `NSTextField` in it renders the
 secondary colour as full ink.
+
+**Program cards.** A page pane's program that fails (the `failed`
+event; protocol.md, section 6) gets a card in the window that shows
+its session: the pane's title with the exit, and the last line of
+the output. The core takes the title and the command line from the
+row, which it still holds when the event arrives
+(`ko_client/src/model.rs`). The card stays until the user closes it
+and does not count among the transient cards. Show Output opens the
+whole text in a sheet, with the command line and the mark of a cut
+output (`app/App/ProgramOutput.swift`); a failure with no output has
+no button. The app also writes the failure to `app.log`.
 
 **Transient cards.** Every other failure gets a transient card of its
 window: the edit that `LayoutEditor` reports through `onFailure` (only an

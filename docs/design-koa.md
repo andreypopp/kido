@@ -249,6 +249,20 @@ bridge's no-identity exit returns no view. Support reports come from
 the bridge, and an unexpected bridge exit starts a reconnect.
 
 
+The bridge's first line is the pane's surface, which the view exposes
+as `view.surface` (design-webview.md, "Page panes"). In a page pane
+show and hide do nothing, and the SDK reads stdin, the pane's
+lifetime pipe, to its end: it reports the end as the `end` event and
+does nothing more, so the program runs its own shutdown. Two helpers
+call `ko api` and change no wire type. `view.status` sets the whole
+root record through the status route. A `close` listener opens the
+pane's message stream and takes the root close: the SDK acks a
+user's `close` of the empty record, then emits `close`, and refuses
+every other message. A program registers `close` before the status
+call that sets `closeable: true`, so no close arrives without a
+listener. The helper owns the pane's one inbox, so a program with
+its own message stream, such as koa, does not use it.
+
 Show and hide calls run in order. Pane show needs a TTY on stdout,
 because `ko webview enter` writes the escape there. The SDK's shown
 state records its own last action, not the app's current display.

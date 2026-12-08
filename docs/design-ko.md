@@ -99,7 +99,7 @@ The server is two programs:
   clipboard answerer, the status model, the sweep and the prompt. It
   never links libghostty-vt.
 - **`ko-pane`, the pane process** (`ko_pane`), one child process for
-  each pane, with no policy. It opens the pty and spawns the program
+  each terminal pane, with no policy. It opens the pty and spawns the program
   (`ko_sys::pty::spawn`), feeds everything the pty produces to its
   terminal, answers the program's queries into the pty, encodes typed
   input with the terminal's modes, and writes the record stream into
@@ -107,7 +107,13 @@ The server is two programs:
   control channel (protocol.md, section 14). It exits when that
   channel closes, and its program gets `SIGHUP` with it.
 
-Why a process for each pane: a libghostty-vt abort kills one pane and
+A page pane (design-webview.md, "Page panes") has no terminal and
+thus no `ko-pane`: the coordinator spawns its program in its own
+group, reads its output and supervises its end itself
+(`ko_server/src/page_program.rs`). Nothing of the rest of this
+section, of 4.3, 4.4, 4.6 or 4.7 applies to it.
+
+Why a process for each terminal pane: a libghostty-vt abort kills one pane and
 not the server; parsing runs on one core for each pane with no threads
 in the coordinator; a coordinator upgrade moves no terminal state; and
 an idle `ko-pane` costs little memory. The price is one hop for each
@@ -133,7 +139,7 @@ process exits.
 
 A pane's exit status comes from `ko-pane`, which reaps its program and
 sends a `dead` frame; the coordinator reaps `ko-pane` itself on
-`SIGCHLD`. A pane whose program exited stays as a dead pane with its
+`SIGCHLD`, and a page pane's program, whose exit removes its pane. A terminal pane whose program exited stays as a dead pane with its
 status and signal, and its `ko-pane` stays alive to hold the screen
 until a client removes the pane. The run rules of design.md need this.
 
@@ -153,10 +159,12 @@ build.md, "The crates", names each crate. The coordinator's modules in
 
 `server.rs` runs the listener, the signals and the output tick over
 the state of `state.rs` and `state/`, which owns the connections, the
-panes (`pane.rs`, `panes.rs`, each with its `pane_proc.rs` child), the
+panes (`pane.rs`, `panes.rs`; a pane's `Body` is its `pane_proc.rs`
+child, or the program of `page_program.rs` for a page pane), the
 clients (`client.rs`), the layout document (`layout.rs`) and the
-waiters; `state/pane_ops.rs` holds `POST /panes`, the pane stop with
-its escalation and what a pane identity may do (`router.rs` checks
+waiters; `panes.rs` also holds the removed panes until their
+processes end, with the escalation; `state/pane_ops.rs` holds `POST /panes`, the pane stop
+and what a pane identity may do (`router.rs` checks
 the identity itself), and `state/sweep.rs` the sweep. `view.rs` and `delivery.rs`
 are the verified stream path
 (verification.md, "Verus"); `webview.rs` holds a pane's webview record
@@ -638,7 +646,11 @@ on the last one, and on the right the pending prefix, a prompt (a
 rename or a kill confirmation), the reconnect notice or a mode. A
 pane whose row has a webview page (protocol.md, section 16) shows `[webview]`
 while it is active and no other word has the place; the client still
-draws the pane's terminal. Windows are
+draws the pane's terminal. A page pane has no terminal to draw, no
+mirror and no view: its area shows the row title and "This pane
+shows a page. Open it in Kido.app.". The client drops input for
+such a pane (`input_send` in `ko_tui/src/client.rs`); its own prefix
+commands still act. Windows are
 numbered from 0, tmux's `base-index`, so the label and the key `C-a 0`
 to `9` agree; the sidebar numbers panes from 1. The status line is
 always on and has no key to hide it: it carries the prefix indicator
@@ -1451,7 +1463,7 @@ Each decision names its date. The code states the rest.
   whole-document `PUT` with a revision check. Panes carry arbitrary
   client-set JSON variables.
 - The server is two programs: the coordinator and one `ko-pane` for
-  each pane, with a shared ring and no copy between them, and the
+  each terminal pane, with a shared ring and no copy between them, and the
   control channel on `ko-pane`'s stdio.
 - Every pane runs `TERM=xterm-ghostty`. Scrollback compression is
   always on. The pane's foreground process is read only on events.
