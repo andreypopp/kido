@@ -196,13 +196,12 @@ extension NSColor {
                 guard userdata != nil else { return GHOSTTY_CLIPBOARD_READ_UNAVAILABLE }
                 nonisolated(unsafe) let (userdata, state) = (userdata, state)
                 return MainActor.assumeIsolated {
-                    let view = Unmanaged<PaneView>.fromOpaque(userdata!).takeUnretainedValue()
-                    guard view.acceptingInput else { return GHOSTTY_CLIPBOARD_READ_UNAVAILABLE }
+                    guard let view = PaneView.callbackOwner(userdata), view.acceptingInput, let surface = view.surface else { return GHOSTTY_CLIPBOARD_READ_UNAVAILABLE }
                     switch ghostty_clipboard_request_kind(state) {
                     case GHOSTTY_CLIPBOARD_REQUEST_PASTE:
                         let image = location == GHOSTTY_CLIPBOARD_STANDARD && view.pasteImage()
                         let text = image ? "" : view.pasting ?? view.runtime.pasteboard.string(forType: .string) ?? ""
-                        GhosttyRuntime.completeClipboard(view.surface, [KoClipboardContent(mime: "text/plain", data: Data(text.utf8))], available: list ? ["text/plain"] : [], state, confirmed: false)
+                        GhosttyRuntime.completeClipboard(surface, [KoClipboardContent(mime: "text/plain", data: Data(text.utf8))], available: list ? ["text/plain"] : [], state, confirmed: false)
                     case GHOSTTY_CLIPBOARD_REQUEST_LIST:
                         view.listClipboard(state)
                     default: return GHOSTTY_CLIPBOARD_READ_UNAVAILABLE
@@ -222,9 +221,9 @@ extension NSColor {
                     text = String(decoding: UnsafeRawBufferPointer(start: content.data, count: content.len), as: UTF8.self)
                 }
                 MainActor.assumeIsolated {
-                    let view = Unmanaged<PaneView>.fromOpaque(userdata!).takeUnretainedValue()
+                    guard let view = PaneView.callbackOwner(userdata), let surface = view.surface else { return }
                     if let text { view.confirmPaste(text, state) }
-                    else { GhosttyRuntime.completeClipboard(view.surface, [KoClipboardContent(mime: "text/plain", data: Data())], state, confirmed: true) }
+                    else { GhosttyRuntime.completeClipboard(surface, [KoClipboardContent(mime: "text/plain", data: Data())], state, confirmed: true) }
                 }
             },
             write_clipboard_cb: { @Sendable userdata, _, content, count, confirm in
@@ -521,7 +520,7 @@ extension NSColor {
         case GHOSTTY_ACTION_OPEN_URL:
             let link = action.action.open_url
             if link.kind != GHOSTTY_ACTION_OPEN_URL_KIND_OSC8,
-               Unmanaged<PaneView>.fromOpaque(userdata!)._withUnsafeGuaranteedRef(\.host) == .local { return false }
+               Unmanaged<PaneView.CallbackContext>.fromOpaque(userdata!)._withUnsafeGuaranteedRef(\.host) == .local { return false }
             let text = String(decoding: UnsafeRawBufferPointer(start: link.url, count: Int(link.len)), as: UTF8.self)
             PaneView.onMain(userdata) { $0.onURL(text) }
             return true
@@ -535,10 +534,10 @@ extension NSColor {
             return true
         case GHOSTTY_ACTION_END_SEARCH:
             let generation = ghostty_surface_search_generation(surface)
-            let view = Unmanaged<PaneView>.fromOpaque(userdata!)
-            let find = MainActor.assumeIsolated { view._withUnsafeGuaranteedRef(\.find) }
+            let context = Unmanaged<PaneView.CallbackContext>.fromOpaque(userdata!)
+            let find = MainActor.assumeIsolated { context._withUnsafeGuaranteedRef { $0.owner?.find } }
             PaneView.onMain(userdata) {
-                guard ghostty_surface_search_generation($0.surface) == generation, $0.find === find else { return }
+                guard let surface = $0.surface, ghostty_surface_search_generation(surface) == generation, $0.find === find else { return }
                 $0.find?.close()
             }
             return true
@@ -546,7 +545,7 @@ extension NSColor {
             let total = action.action.search_total.total
             let generation = ghostty_surface_search_generation(surface)
             PaneView.onMain(userdata) {
-                guard ghostty_surface_search_generation($0.surface) == generation else { return }
+                guard let surface = $0.surface, ghostty_surface_search_generation(surface) == generation else { return }
                 $0.find?.ghosttyTotal(total)
             }
             return true
@@ -557,7 +556,7 @@ extension NSColor {
             nonisolated(unsafe) let userdata = userdata
             let deliver: @Sendable () -> Void = {
                 PaneView.onMain(userdata) {
-                    guard ghostty_surface_search_generation($0.surface) == generation else { return }
+                    guard let surface = $0.surface, ghostty_surface_search_generation(surface) == generation else { return }
                     $0.find?.ghosttySelected(selected, start: start)
                 }
             }
@@ -670,8 +669,7 @@ extension NSColor {
         guard let items = PasteboardMIME.items(contents) else { return GHOSTTY_CLIPBOARD_WRITE_EINVAL }
         nonisolated(unsafe) let userdata = userdata
         return MainActor.assumeIsolated { [items] in
-            let view = Unmanaged<PaneView>.fromOpaque(userdata!).takeUnretainedValue()
-            guard !view.disposed, view.acceptingInput else { return GHOSTTY_CLIPBOARD_WRITE_EIO }
+            guard let view = PaneView.callbackOwner(userdata), !view.disposed, view.acceptingInput else { return GHOSTTY_CLIPBOARD_WRITE_EIO }
             let items = view.copyingLines ? items.map { $0.type == .string ? ($0.type, $0.data + Data("\n".utf8)) : $0 } : items
             return view.runtime.store(items) ? GHOSTTY_CLIPBOARD_WRITE_OK : GHOSTTY_CLIPBOARD_WRITE_EIO
         }

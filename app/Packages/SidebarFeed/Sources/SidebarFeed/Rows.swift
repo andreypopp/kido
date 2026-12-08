@@ -97,7 +97,7 @@ public struct SidebarRow: Equatable, Sendable {
     public enum Block: Equatable, Sendable { case single, first, middle, last }
     public var block: Block?
     public var quietShell = false
-    public enum Symbol: Equatable, Sendable { case terminal, agent }
+    public enum Symbol: Equatable, Sendable { case none, terminal, agent }
     public let symbol: Symbol
     public enum Placement: Equatable, Sendable { case first(number: Int), following }
     public internal(set) var placement: Placement = .following
@@ -182,10 +182,22 @@ extension KoSchema.ProgramRecord {
     }
 }
 
+extension KoSchema.PaneJson {
+    public var rootCloseable: Bool {
+        status?.programStatus.records.first { $0.id.isEmpty }?.closeable == true
+    }
+}
+
 extension Item {
     fileprivate var isKoa: Bool {
         if case .live(let kind) = lifecycle, case .koaAgent = kind.local { return true }
         return false
+    }
+    public var acceptsRootClose: Bool { pane.rootCloseable && pane.inbox == true }
+    var symbol: SidebarRow.Symbol {
+        if isAgent { return .agent }
+        if case .live(let kind) = lifecycle, case .program = kind.local { return .none }
+        return .terminal
     }
     var isAgent: Bool { agent != nil }
     var isMessageable: Bool {
@@ -236,8 +248,11 @@ extension Item {
 
     var second: SidebarRow.SecondLine {
         let shown: String = switch lifecycle {
-        case .live:
-            if agent != nil { caption } else if pane.fixedTitle != nil { pane.foreground?.name ?? "" } else { "" }
+        case .live(let kind):
+            if case .program = kind.local { caption }
+            else if agent != nil { caption }
+            else if pane.fixedTitle != nil { pane.foreground?.name ?? "" }
+            else { "" }
         case .ended: caption
         case .lingering: ""
         }
@@ -246,7 +261,8 @@ extension Item {
 
     var caption: String {
         if case .ended = lifecycle, let departure { return departure.caption }
-        guard let report = agent ?? shell?.report else { return "" }
+        let programReport: KoSchema.Agent? = if case .live(let kind) = lifecycle, case .program(let program) = kind.local { program.report } else { nil }
+        guard let report = agent ?? shell?.report ?? programReport else { return "" }
         let progress: Int? = switch report.state {
         case .running(let running): running.progress
         case .waiting(let waiting): waiting.progress
@@ -381,7 +397,7 @@ public func sidebarRows(_ snapshot: Snapshot?, scope: SidebarScope?, expanded: S
                                  title: item.rowTitle, second: item.second,
                                  runtime: item.runtime,
                                  status: status, indicatorDescription: description, focused: isClient && markedRecord == nil,
-                                 quietShell: item.quietShell, symbol: item.isAgent ? .agent : .terminal, root: root,
+                                 quietShell: item.quietShell, symbol: item.symbol, root: root,
                                  started: { if case .live = item.lifecycle, item.pane.parent != nil { item.pane.started } else { nil } }())
             let recordIDs = Set(records.map { Data($0.id.utf8) })
             var byParent: [Data?: [KoSchema.ProgramRecord]] = [:]
@@ -414,7 +430,7 @@ public func sidebarRows(_ snapshot: Snapshot?, scope: SidebarScope?, expanded: S
                                          title: title.flatMap { $0.isEmpty ? nil : $0 } ?? record.id,
                                          second: .record(msg: msg), status: [.done, .error].contains(status) && item.pane.recordsSeen ? .quiet : status,
                                          indicatorDescription: description, focused: record.id == markedRecord,
-                                         symbol: (item.isKoa ? record.promptable : item.isAgent) ? .agent : .terminal, root: root, started: started)
+                                         symbol: (item.isKoa ? record.promptable : item.isAgent) ? .agent : item.symbol == .none ? .none : .terminal, root: root, started: started)
                     let children = recordRows(id, depth: depth + 1)
                     return finish(row, children: children)
                 }

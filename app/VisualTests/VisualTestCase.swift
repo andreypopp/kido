@@ -152,8 +152,9 @@ let rawEchoScript = "while IFS= read -r -k 1 -u 0 byte; do printf '%s' \"$byte\"
         var text = ghostty_text_s()
         let selection = ghostty_selection_s(top_left: ghostty_point_s(tag: tag, coord: GHOSTTY_POINT_COORD_TOP_LEFT, x: 0, y: 0),
                                             bottom_right: ghostty_point_s(tag: tag, coord: GHOSTTY_POINT_COORD_BOTTOM_RIGHT, x: 0, y: 0), rectangle: false)
-        guard ghostty_surface_read_text(pane.surface, selection, &text), let bytes = text.text else { return "" }
-        defer { ghostty_surface_free_text(pane.surface, &text) }
+        guard let surface = pane.surface else { XCTFail("Expected a terminal surface"); return "" }
+        guard ghostty_surface_read_text(surface, selection, &text), let bytes = text.text else { return "" }
+        defer { ghostty_surface_free_text(surface, &text) }
         return String(decoding: UnsafeRawBufferPointer(start: bytes, count: Int(text.text_len)), as: UTF8.self)
     }
 
@@ -451,12 +452,14 @@ extension PaneView {
 
     // The grid of a pane that no server view feeds.
     func resize(cols: Int, rows: Int) {
+        guard let surface else { XCTFail("Expected a terminal surface"); return }
         XCTAssertTrue(ghostty_surface_set_grid_size(surface, UInt16(cols), UInt16(rows), nil))
         refreshScroller()
     }
 
     // The bytes of a pane that no server view feeds, written to its surface.
     func visualFeed(_ data: Data) {
+        guard let surface else { XCTFail("Expected a terminal surface"); return }
         data.withUnsafeBytes { buffer in
             guard let base = buffer.baseAddress else { return }
             ghostty_surface_process_output(surface, base.assumingMemoryBound(to: CChar.self), UInt(buffer.count))

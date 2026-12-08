@@ -238,8 +238,14 @@ typedef struct ko_selected {
 enum {
     KO_ALERT_BELL = 1,
     KO_ALERT_NOTIFY = 2,
+    KO_ALERT_PROGRAM_FAILED = 3,
 };
 
+/*
+ * KO_ALERT_PROGRAM_FAILED carries a ProgramFailure JSON record from the client-model schema in
+ * body, with title NULL. The client captures its title, command and location before pane removal.
+ * It is sent once per failure to each connected client, and is not retained for a later connection.
+ */
 typedef struct ko_alert {
     int kind;
     const char *pane;

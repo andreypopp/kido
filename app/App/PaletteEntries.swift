@@ -7,7 +7,7 @@ struct PaletteEntry {
     enum ID: Equatable {
         case pane(Snapshot.Position), host(Host), command(Int), connectTyped, pairHint, clearRecent, theme(String), themeUse(Int)
         case runtime(RuntimeKey), hostRuntime, runtimeOpen(Int), runtimeDown
-        case session(SessionMenuRow.Target), switchSession, stopServer
+        case session(SessionMenuRow.Target), switchSession, stopServer, programOutput
     }
     let id: ID
     var order = 0
@@ -113,13 +113,13 @@ struct PaletteEntry {
     fileprivate enum CommandOrder: Int {
         case newSession, switchSession, renameSession, closeSession, stopServer
         case newWindow, newAgent, closeWindow, historyBack, historyForward
-        case splitRight, splitDown, closePane, zoom, float
+        case splitRight, splitDown, closePane, forceClosePane, zoom, float
         case connectLocal, connectRemote, sidebar, focusSidebar, fullscreen
         case find, copyMode, prompt, resetClipboard, themes
     }
 
     @MainActor static func commands(_ menu: NSMenu, owner: WindowOwner?, responder: NSResponder?, path: [String] = []) -> [PaletteEntry] {
-        return menu.items.flatMap { item -> [PaletteEntry] in
+        var entries = menu.items.flatMap { item -> [PaletteEntry] in
             if let submenu = item.submenu { return commands(submenu, owner: owner, responder: responder, path: path + [item.title].filter { !$0.isEmpty }) }
             guard let action = item.action, let (order, scope) = commandOrder(item), !item.isHidden else { return [] }
             let available = switch scope { case .always: true; case .window: owner != nil; case .pane: livePane(owner, responder) != nil }
@@ -148,6 +148,11 @@ struct PaletteEntry {
                 return enabled(item, owner: owner, responder: owner?.inputResponder) ? nil : "Not available now"
             }, operation: operation)]
         }.sorted { $0.order < $1.order }
+        if path.isEmpty, let owner, let id = owner.notices.lastOutput {
+            entries.append(PaletteEntry(id: .programOutput, title: "Show Last Program Output", detail: "",
+                operation: .run { [weak owner] in owner?.notices.showOutput(id) }))
+        }
+        return entries
     }
 
     @MainActor private static func livePane(_ owner: WindowOwner?, _ responder: NSResponder?) -> PaneView? {
@@ -191,6 +196,7 @@ struct PaletteEntry {
             case .split(.right): (.splitRight, .pane)
             case .split(.down): (.splitDown, .pane)
             case .close: (.closePane, .pane)
+            case .forceClose: (.forceClosePane, .pane)
             case .zoom: (.zoom, .pane)
             case .float: (.float, .pane)
             default: nil

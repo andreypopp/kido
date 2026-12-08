@@ -122,6 +122,43 @@ if (args[0] === 'webview') {
   } finally { rmSync(dir, {recursive:true,force:true}); }
 });
 
+test("close stops an inbox that stays open after stdin ends", { timeout: 10000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "webview-inbox-close-"));
+  const ko = join(dir, "ko");
+  writeFileSync(ko, `#!${process.execPath}
+const args = process.argv.slice(2);
+if (args[0] === 'webview') {
+  console.log(JSON.stringify({type:'surface',surface:{type:'page',serving:true}}));
+  console.log(JSON.stringify({type:'supported',supported:true}));
+  process.stdin.resume();
+} else if (args[0] === 'api' && args[1] === '--stream') {
+  console.log(JSON.stringify({id:'close001',kind:'close',from:{type:'user'},text:'',seq:1}));
+  process.stdin.resume();
+  setInterval(() => {}, 1000);
+} else process.exit(1);
+`, { mode: 0o700 });
+  const script = `
+    import assert from 'node:assert/strict';
+    import {createServer} from 'node:http';
+    import {webview} from ${JSON.stringify(new URL('./index.ts', import.meta.url).href)};
+    const view = await webview(createServer(), {ko:${JSON.stringify(ko)},timeoutMs:5000});
+    await new Promise(resolve => view.on('close', resolve));
+    const start = performance.now();
+    await view.close();
+    const elapsed = performance.now() - start;
+    assert.ok(elapsed < 1000, 'close waited for the inbox deadline: ' + Math.round(elapsed) + ' ms');
+  `;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn(process.execPath, ['--input-type=module', '-e', script], { env: { ...process.env, KO_PANE: 'pane_1' }, stdio: ['pipe', 'pipe', 'pipe'] });
+      let stderr = '';
+      child.stderr.on('data', bytes => { stderr += bytes; });
+      child.once('error', reject);
+      child.once('close', code => code === 0 ? resolve() : reject(new Error(stderr)));
+    });
+  } finally { rmSync(dir, {recursive:true,force:true}); }
+});
+
 test("inbox failures back off and close cancels the next retry", { timeout: 10000 }, async () => {
   const dir = mkdtempSync(join(tmpdir(), "webview-backoff-"));
   const ko = join(dir, "ko");

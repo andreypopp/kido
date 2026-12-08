@@ -116,7 +116,7 @@ import KoModel
             board.setData(png, forType: .png)
         }
         func paste() async throws -> String {
-            XCTAssertTrue(ghostty_surface_binding_action(station.pane.surface, "paste_from_clipboard", 20))
+            XCTAssertTrue(ghostty_surface_binding_action(try XCTUnwrap(station.pane.surface), "paste_from_clipboard", 20))
             let event = try await station.reply(until: "status=DONE", self)
             XCTAssertTrue(event.contains("status=DATA:mime=Lg=="), "Cmd-V under mode 5522 sends the event, not text: \(event)")
             XCTAssertTrue(event.contains(b64("text/plain image/png\n")), event)
@@ -287,7 +287,7 @@ import KoModel
         let denied = try await station.reply(until: "\u{1b}]52;c;", self)
         XCTAssertNil(owner.preparedAlert)
         XCTAssertEqual(denied, "\u{1b}]52;c;\u{7}")
-        XCTAssertTrue(ghostty_surface_binding_action(station.pane.surface, "reload_config", 13))
+        XCTAssertTrue(ghostty_surface_binding_action(try XCTUnwrap(station.pane.surface), "reload_config", 13))
         try await wait("the reload kept the user's policy") { runtime.clipboard.read == .ask }
         owner.connection.clipboardPermission = [:]
         station.send(query())

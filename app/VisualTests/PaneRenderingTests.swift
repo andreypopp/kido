@@ -89,7 +89,7 @@ import XCTest
         let previous = runtime.onConfigReload
         runtime.onConfigReload = { font in previous(font); reloaded.fulfill() }
         try "background = #ffffff\n".write(to: theme, atomically: true, encoding: .utf8)
-        XCTAssertTrue(ghostty_surface_binding_action(pane.surface, "reload_config", 13))
+        XCTAssertTrue(ghostty_surface_binding_action(try XCTUnwrap(pane.surface), "reload_config", 13))
         await fulfillment(of: [reloaded], timeout: 5)
         try await check([255, 255, 255])
     }
@@ -103,7 +103,7 @@ import XCTest
         window.makeFirstResponder(pane)
         pane.syncFocus()
         ghostty_app_set_focus(runtime.app, true)
-        ghostty_surface_set_focus(pane.surface, true)
+        ghostty_surface_set_focus(try XCTUnwrap(pane.surface), true)
         try await snapshot("font-size-family", testName: "testYAMLSettingsRendering")
     }
 
@@ -134,7 +134,7 @@ import XCTest
             window.makeFirstResponder(pane)
             pane.syncFocus()
             ghostty_app_set_focus(runtime.app, true)
-            ghostty_surface_set_focus(pane.surface, true)
+            ghostty_surface_set_focus(try XCTUnwrap(pane.surface), true)
             try await settle()
             try await snapshot(name)
         }
@@ -269,11 +269,11 @@ import XCTest
         func drawn() async throws -> [(text: String, cells: [NSColor])] {
             var drawn: [(text: String, cells: [NSColor])] = []
             for position in ["scroll_to_bottom", "scroll_to_top"] {
-                XCTAssertTrue(ghostty_surface_binding_action(pane.surface, position, UInt(position.utf8.count)))
+                XCTAssertTrue(ghostty_surface_binding_action(try XCTUnwrap(pane.surface), position, UInt(position.utf8.count)))
                 try await presented()
                 let bitmap = try XCTUnwrap(pane.bitmapImageRepForCachingDisplay(in: pane.bounds))
                 pane.cacheDisplay(in: pane.bounds, to: bitmap)
-                let rows = Int(ghostty_surface_size(pane.surface).rows), cell = pane.cell, top = pane.renderInsets.top
+                let rows = Int(ghostty_surface_size(try XCTUnwrap(pane.surface)).rows), cell = pane.cell, top = (try terminalContent(pane)).renderInsets.top
                 let scale = CGFloat(bitmap.pixelsWide) / pane.bounds.width
                 let cells = try (0..<rows).flatMap { row in
                     try (0..<26).map { column in
@@ -300,19 +300,19 @@ import XCTest
         try "app: {font: {size: 13}}\n".write(to: config, atomically: true, encoding: .utf8)
         try await start(configFile: config.path)
         let pane = try XCTUnwrap(terminal?.displayedPanes.first)
-        let before = ghostty_surface_size(pane.surface)
+        let before = ghostty_surface_size(try XCTUnwrap(pane.surface))
         let shaded = expectation(description: "shade-only reload")
         runtime.onConfigChange = { shaded.fulfill() }
         try "app: {font: {size: 13}, sidebar: {shade: 30}}\n".write(to: config, atomically: false, encoding: .utf8)
         await fulfillment(of: [shaded], timeout: 0.3)
         await mainQueueFence()
-        XCTAssertEqual(ghostty_surface_size(pane.surface).cell_height_px, before.cell_height_px, "a shade-only reload keeps the cell")
+        XCTAssertEqual(ghostty_surface_size(try XCTUnwrap(pane.surface)).cell_height_px, before.cell_height_px, "a shade-only reload keeps the cell")
         let changed = expectation(description: "font config reload")
         runtime.onConfigChange = { changed.fulfill() }
         try "app: {font: {size: 20}}\n".write(to: config, atomically: false, encoding: .utf8)
         await fulfillment(of: [changed], timeout: 0.3)
         try await settle()
-        let after = ghostty_surface_size(pane.surface)
+        let after = ghostty_surface_size(try XCTUnwrap(pane.surface))
         XCTAssertGreaterThan(after.cell_height_px, before.cell_height_px)
         XCTAssertNotEqual(after.columns, before.columns)
         let leaf = koModel.flatMap { model -> KoSchema.Leaf? in
@@ -348,12 +348,12 @@ import XCTest
         pane.setMouseShape(GHOSTTY_MOUSE_SHAPE_POINTER)
         let grid = terminal.convert(try XCTUnwrap(pane.terminalCursorRects.first), from: pane)
         XCTAssertTrue(terminal.paneCursorRects.contains { $0.0.contains(CGPoint(x: grid.midX, y: grid.midY)) && $0.1 === NSCursor.pointingHand })
-        XCTAssertFalse(pane.scroller.isHidden)
-        let strip = terminal.convert(pane.scroller.bounds, from: pane.scroller)
-        let scrollerAlpha = pane.scroller.alphaValue
-        pane.scroller.alphaValue = 0
+        XCTAssertFalse((try terminalContent(pane)).scroller.isHidden)
+        let strip = terminal.convert((try terminalContent(pane)).scroller.bounds, from: (try terminalContent(pane)).scroller)
+        let scrollerAlpha = (try terminalContent(pane)).scroller.alphaValue
+        (try terminalContent(pane)).scroller.alphaValue = 0
         XCTAssertFalse(terminal.paneCursorRects.contains { $0.1 === NSCursor.pointingHand && $0.0.intersects(strip) })
-        pane.scroller.alphaValue = scrollerAlpha
+        (try terminalContent(pane)).scroller.alphaValue = scrollerAlpha
         pane.showFind()
         pane.layoutSubtreeIfNeeded()
         let find = try XCTUnwrap(pane.find)
@@ -528,9 +528,9 @@ import XCTest
                     if focused && edge { XCTAssertGreaterThan(abs(inset.blueComponent * 255 - Double(pure[2])), 3, "\(message) focused pane edge") }
                     else { check(inset, focused ? pure : shifted, "\(message) \(chrome.pane) has no edge") }
                     var metrics = ghostty_surface_grid_metrics_s()
-                    XCTAssertTrue(ghostty_surface_grid_metrics(pane.surface, &metrics))
+                    XCTAssertTrue(ghostty_surface_grid_metrics(try XCTUnwrap(pane.surface), &metrics))
                     let cursor = CGPoint(x: (CGFloat(metrics.cursor_column) + 0.5) * pane.cell.width,
-                                         y: pane.bounds.maxY - pane.renderInsets.top - (CGFloat(metrics.cursor_row) + 0.5) * pane.cell.height)
+                                         y: pane.bounds.maxY - (try terminalContent(pane)).renderInsets.top - (CGFloat(metrics.cursor_row) + 0.5) * pane.cell.height)
                     let centre = try color(image, pane, cursor)
                     if focused { XCTAssertGreaterThan(abs(centre.redComponent * 255 - Double(pure[0])), 10, "\(message) \(chrome.pane) solid cursor") }
                     else { check(centre, shifted, "\(message) \(chrome.pane) hollow cursor") }
@@ -662,10 +662,10 @@ import XCTest
                 } else {
                     check(inset, shifted, "inactive pane has no edge")
                     var metrics = ghostty_surface_grid_metrics_s()
-                    XCTAssertTrue(ghostty_surface_grid_metrics(pane.surface, &metrics))
+                    XCTAssertTrue(ghostty_surface_grid_metrics(try XCTUnwrap(pane.surface), &metrics))
                     XCTAssertTrue(metrics.cursor_in_viewport)
                     let cursor = CGPoint(x: (CGFloat(metrics.cursor_column) + 0.5) * pane.cell.width,
-                                         y: pane.bounds.maxY - pane.renderInsets.top - (CGFloat(metrics.cursor_row) + 0.5) * pane.cell.height)
+                                         y: pane.bounds.maxY - (try terminalContent(pane)).renderInsets.top - (CGFloat(metrics.cursor_row) + 0.5) * pane.cell.height)
                     check(try color(image, pane, cursor), shifted, "inactive cursor centre stays hollow")
                     let border = try color(image, pane, CGPoint(x: CGFloat(metrics.cursor_column) * pane.cell.width + 0.25, y: cursor.y))
                     XCTAssertGreaterThan(abs(border.redComponent * 255 - Double(shifted[0])), 3, "inactive hollow cursor remains visible")
@@ -846,13 +846,14 @@ import XCTest
         pane!.resize(cols: 80, rows: 24)
         pane!.needsLayout = true
         pane!.layout()
-        XCTAssertGreaterThan(pane!.wheelRowHeight, 1)
+        let content = try terminalContent(pane!)
+        XCTAssertGreaterThan(content.rowHeight, 1)
         pane!.visualFeed(Data("\u{1b}c".utf8))
         try await settle()
         pane!.refreshScroller()
-        XCTAssertEqual(pane!.scrollPosition().retainedHistoryRows, 0)
+        XCTAssertEqual(content.scrollPosition().retainedHistoryRows, 0)
         XCTAssertTrue(pane!.feed(Data((0..<200).map { "live\($0)\r\n" }.joined().utf8)))
-        try await wait("live retained rows and frame") { pane!.scrollPosition().retainedHistoryRows > 0 && pane!.renderedPixels != nil }
+        try await wait("live retained rows and frame") { content.scrollPosition().retainedHistoryRows > 0 && pane!.renderedPixels != nil }
         try await settle()
         let before = pane!.renderedPixels
         let event = try XCTUnwrap(pane!.wheelEvent(y: 1))

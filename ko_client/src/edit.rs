@@ -91,6 +91,14 @@ pub enum Edit {
     BreakPane {
         pane: PaneId,
     },
+    AddFloat {
+        window: WindowId,
+        new: CreatePane,
+        x: u16,
+        y: u16,
+        cols: Cells,
+        rows: Cells,
+    },
     AddWindow {
         session: SessionId,
         after: WindowId,
@@ -753,6 +761,26 @@ pub(crate) fn apply(layout: &mut DraftLayout, edit: &Edit) -> Done {
             }
             dock(layout, *pane, *target, *edge)
         }
+        Edit::AddFloat {
+            window,
+            new,
+            x,
+            y,
+            cols,
+            rows,
+        } => {
+            window_by_id(layout, *window)?.floats.push(DraftFloat {
+                pane: created(new),
+                x: Some(*x),
+                y: Some(*y),
+                cols: Some(*cols),
+                rows: Some(*rows),
+                z: None,
+                border: false,
+                title: String::new(),
+            });
+            Ok(())
+        }
         Edit::AddWindow {
             session,
             after,
@@ -1408,6 +1436,64 @@ mod tests {
                 "{edit:?}"
             );
         }
+    }
+
+    #[test]
+    fn add_float_creates_without_removing_the_last_tiled_pane() {
+        let mut layout = layout(&["1"]);
+        let tree = layout.sessions[0].windows[0].tree.clone();
+        let new = created();
+        let edit = Edit::AddFloat {
+            window: window_id(1),
+            new: new.clone(),
+            x: 7,
+            y: 9,
+            cols: Cells::new(80).unwrap(),
+            rows: Cells::new(24).unwrap(),
+        };
+        assert_eq!(apply(&mut layout, &edit), Ok(()));
+        let window = &layout.sessions[0].windows[0];
+        assert_eq!(window.tree, tree);
+        assert_eq!(
+            window.floats,
+            vec![DraftFloat {
+                pane: PaneRef::New { new: Box::new(new) },
+                x: Some(7),
+                y: Some(9),
+                cols: Cells::new(80),
+                rows: Cells::new(24),
+                z: None,
+                border: false,
+                title: String::new(),
+            }]
+        );
+        let before = layout.clone();
+        let Edit::AddFloat {
+            new,
+            x,
+            y,
+            cols,
+            rows,
+            ..
+        } = edit
+        else {
+            unreachable!()
+        };
+        assert_eq!(
+            apply(
+                &mut layout,
+                &Edit::AddFloat {
+                    window: window_id(99),
+                    new,
+                    x,
+                    y,
+                    cols,
+                    rows,
+                }
+            ),
+            Err(Refusal::Gone("window_99".to_owned()))
+        );
+        assert_eq!(layout, before);
     }
 
     fn panes_of(layout: &DraftLayout) -> (Vec<PaneId>, usize) {

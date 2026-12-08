@@ -45,6 +45,215 @@ import SidebarFeed
         return pane
     }
 
+    private func pageStart() async throws -> PaneView {
+        let toy = try WebviewToy(path: directory.appendingPathComponent("page.sock").path)
+        try await toy.start()
+        addTeardownBlock { toy.stop() }
+        let argv = try String(decoding: JSONEncoder().encode([tools.ko, "webview", "serve", "--socket", toy.path]), as: UTF8.self)
+        try await start(windows: #"[{"name":"page","tree":{"pane":{"new":{"command":{"type":"page","argv":\#(argv)}}}}}]"#)
+        let pane = try XCTUnwrap(terminal?.displayedPanes.first)
+        try await wait("page pane loaded") { pane.webviewView?.browser.isLoading == false && pane.webviewView?.browser.url != nil && pane.webviewView?.browser.isHidden == false }
+        return pane
+    }
+
+    func testPagePaneFocusKeysAndFontWithoutTerminal() async throws {
+        let pane = try await pageStart()
+        let web = try XCTUnwrap(pane.webviewView?.browser)
+        XCTAssertNil(pane.surface)
+        XCTAssertNil(pane.koView)
+        XCTAssertTrue(window.makeFirstResponder(pane.inputResponder))
+        XCTAssertTrue(window.firstResponder === web)
+        XCTAssertTrue(pane.webviewFocused)
+        _ = try await webviewJS(web, "(()=>{document.body.tabIndex=0;document.body.focus();window.interruptKeys=0;document.addEventListener('keydown',e=>{if(e.ctrlKey&&e.key==='c')window.interruptKeys++});return true})()")
+        for type in [NSEvent.EventType.keyDown, .keyUp] {
+            let event = try XCTUnwrap(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: .control, timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil, characters: "\u{03}", charactersIgnoringModifiers: "c", isARepeat: false, keyCode: 8))
+            window.sendEvent(event)
+        }
+        try await webviewUntil(web, "window.interruptKeys === 1")
+        XCTAssertEqual(pane.visualKeyEvents, 0)
+        XCTAssertEqual(pane.visualKeyUps, 0)
+        XCTAssertNil(pane.webviewInterruptKey)
+        XCTAssertTrue(pane.visualSent.isEmpty)
+        let before = pane.font
+        let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: "=", charactersIgnoringModifiers: "=", isARepeat: false, keyCode: 24))
+        XCTAssertTrue(window.performKeyEquivalent(with: event))
+        XCTAssertEqual(pane.font, before + 1)
+        try await webviewUntil(web, "parseFloat(ko.theme['--ko-font-size']) === \(CGFloat(pane.font) * CGFloat(runtime.values.webview.fontScale))")
+        XCTAssertNil(pane.surface)
+    }
+
+    func testLoadedPageKeepsContentUntilServingLossSpinner() async throws {
+        let pane = try await pageStart()
+        let view = try XCTUnwrap(pane.webviewView)
+        let web = view.browser
+        let placeholder = try XCTUnwrap(view.subviews.compactMap { $0 as? PagePlaceholder }.first)
+        let spinner = try XCTUnwrap(placeholder.subviews.compactMap { $0 as? NSProgressIndicator }.first)
+        XCTAssertTrue(window.makeFirstResponder(web))
+        _ = try await webviewJS(web, "window.retainedDemo = 'unchanged'")
+        let started = ProcessInfo.processInfo.systemUptime
+        view.update(path: "/", serving: false)
+        XCTAssertFalse(web.isHidden, "A loaded page stays visible during the 400 ms grace")
+        XCTAssertEqual(web.alphaValue, 1)
+        XCTAssertTrue(placeholder.isHidden)
+        XCTAssertTrue(window.firstResponder === web)
+        try await webviewEqual(web, "window.retainedDemo === 'unchanged'", "true")
+        try await wait("kept page gives way to the spinner", within: 2) { web.isHidden }
+        XCTAssertGreaterThanOrEqual(ProcessInfo.processInfo.systemUptime - started, 0.4)
+        XCTAssertFalse(placeholder.isHidden)
+        XCTAssertFalse(spinner.isHidden, "The grace ends with a spinner, not another blank stage")
+        XCTAssertTrue(placeholder.subviews.compactMap { $0 as? NSTextField }.allSatisfy(\.isHidden))
+        var documents = view.visualDocuments
+        view.update(path: "/", serving: true)
+        try await wait("new page replaces the spinner") { view.visualDocuments > documents && !web.isHidden }
+        try await webviewEqual(web, "typeof window.retainedDemo === 'undefined'", "true")
+        XCTAssertTrue(placeholder.isHidden)
+        XCTAssertEqual(web.alphaValue, 1)
+        XCTAssertTrue(window.firstResponder === web)
+        documents = view.visualDocuments
+        view.update(path: "/", serving: false)
+        view.update(path: "/", serving: true)
+        XCTAssertFalse(web.isHidden, "A quick restart replaces the kept page without a blank stage")
+        try await wait("quick restart replaces the kept page") { view.visualDocuments > documents && !web.isHidden }
+        XCTAssertTrue(placeholder.isHidden)
+    }
+
+    func testPagePaneLightAndDark() async throws {
+        let pane = try await pageStart()
+        try await split(Int(pane.pane.number), .h)
+        let other = try XCTUnwrap(terminal?.displayedPanes.first { $0.pane != pane.pane })
+        let web = try XCTUnwrap(pane.webviewView?.browser)
+        for dark in [false, true] {
+            if dark { try await darken() }
+            try client?.select(KO_SELECT_PANE, pane.pane)
+            window.makeFirstResponder(web)
+            try await presented()
+            try await wait("page has focused paper") { !pane.shiftedBackground }
+            let focused = String(decoding: try JSONEncoder().encode(WebviewTheme.data(pane).theme["--ko-bg"]), as: UTF8.self)
+            try await webviewUntil(web, "ko.theme['--ko-bg'] === \(focused)")
+            _ = try await webviewSnapshot(pane, dark ? "focused.dark" : "focused.light")
+            try client?.select(KO_SELECT_PANE, other.pane)
+            window.makeFirstResponder(other.inputResponder)
+            try await presented()
+            try await wait("other pane gives the page unfocused paper") { pane.shiftedBackground }
+            let unfocused = String(decoding: try JSONEncoder().encode(WebviewTheme.data(pane).theme["--ko-bg"]), as: UTF8.self)
+            XCTAssertNotEqual(focused, unfocused)
+            try await webviewUntil(web, "ko.theme['--ko-bg'] === \(unfocused)")
+            XCTAssertTrue(PaneView.owner(window.firstResponder) === other)
+            _ = try await webviewSnapshot(pane, dark ? "unfocused.dark" : "unfocused.light")
+        }
+    }
+
+    private func pageFloat() async throws -> PaneView {
+        let tiled = try await pageStart()
+        let client = try XCTUnwrap(client)
+        let model = try client.model()
+        let row = try XCTUnwrap(model.pane(tiled.pane))
+        let windowID = try XCTUnwrap(model.layout.layout.locate(tiled.pane)?.window.id)
+        session.floatTitle = { [weak self] pane, _ in self?.koModel?.pane(pane)?.label ?? "" }
+        let report = #"printf '%s' '{"type":"set","id":"","state":"idle","title":"Page float"}' | "$1" api -X POST --input - "/panes/$KO_PANE/status" >/dev/null; shift; exec "$@""#
+        let argv = ["/bin/sh", "-c", report, "page-float", tools.ko] + row.command
+        let edit = try client.edit(.addFloat(.init(cols: 40, new: .init(command: .page(.init(argv: argv))), rows: 12, window: windowID, x: 8, y: 4)))
+        let id = try XCTUnwrap(edit.created.flatMap { if case .pane(let value) = $0 { value.pane } else { nil } })
+        try await wait("floating page loaded") { self.session.pane(id)?.webviewView?.browser.isHidden == false && self.session.pane(id)?.webviewView?.browser.isLoading == false }
+        let pane = try XCTUnwrap(session.pane(id)), host = try XCTUnwrap(pane.webviewView)
+        let float = try XCTUnwrap(pane.window as? FloatWindow)
+        try await wait("floating page status title") { float.title == "Page float" }
+        _ = try await webviewJS(host.browser, "(()=>{document.querySelector('.card').style.border='none';document.querySelector('h1').textContent='Page float';document.querySelector('p').textContent='A page pane in its own floating window.';return true})()")
+        XCTAssertNil(pane.surface)
+        XCTAssertNil(pane.koView)
+        return pane
+    }
+
+    func testPageFloatUsesStatusTitleAndEffectivePaper() async throws {
+        let pane = try await pageFloat()
+        let float = try XCTUnwrap(pane.window as? FloatWindow)
+        for dark in [false, true] {
+            if dark { try await darken() }
+            let backing = try XCTUnwrap(float.content.subviews.compactMap { $0 as? NSBox }.first)
+            XCTAssertEqual(backing.fillColor, pane.paperColor)
+            XCTAssertEqual(pane.layer?.backgroundColor, pane.paperColor.cgColor)
+            XCTAssertEqual(pane.paperColor.isDark, dark)
+            XCTAssertEqual(float.title, "Page float")
+            let root = float.content
+            let bitmap = try XCTUnwrap(root.bitmapImageRepForCachingDisplay(in: root.bounds))
+            root.cacheDisplay(in: root.bounds, to: bitmap)
+            let scale = CGFloat(bitmap.pixelsWide) / root.bounds.width
+            for point in [NSPoint(x: backing.frame.minX + 30, y: backing.frame.minY + 8), NSPoint(x: backing.frame.minX + 2, y: backing.frame.midY)] {
+                let color = try XCTUnwrap(bitmap.colorAt(x: Int(point.x * scale), y: Int(point.y * scale))?.usingColorSpace(.sRGB))
+                XCTAssertEqual(color.alphaComponent, 1, accuracy: 1 / 255)
+            }
+        }
+    }
+
+    func testPageFloatLightAndDark() async throws {
+        let pane = try await pageFloat()
+        let host = try XCTUnwrap(pane.webviewView)
+        let float = try XCTUnwrap(pane.window as? FloatWindow)
+        for dark in [false, true] {
+            if dark { try await darken() }
+            let overlay = NSImageView(frame: host.browser.frame)
+            overlay.image = try await WebviewCapture.page(host.browser)
+            overlay.imageScaling = .scaleAxesIndependently
+            host.addSubview(overlay)
+            defer { overlay.removeFromSuperview() }
+            try await snapshot(dark ? "float.dark" : "float.light", view: float.content)
+        }
+    }
+
+    func testPagePlaceholderStatesLightAndDark() async throws {
+        let testName = #function
+        func nativeSnapshot(_ name: String, render: () throws -> Void = {}) async throws {
+            try await presented()
+            let root = try XCTUnwrap(terminal)
+            try render()
+            root.layoutSubtreeIfNeeded()
+            CATransaction.flush()
+            let bitmap = try XCTUnwrap(root.bitmapImageRepForCachingDisplay(in: root.bounds))
+            root.cacheDisplay(in: root.bounds, to: bitmap)
+            let image = NSImage(cgImage: try XCTUnwrap(bitmap.cgImage), size: root.bounds.size)
+            checkSnapshot { verifySnapshot(of: image, as: .pixels, named: name, record: $0, testName: testName) }
+            checkSnapshot { verifySnapshot(of: root.visualLayout, as: .lines, named: name, record: $0, testName: testName) }
+        }
+        let config = directory.appendingPathComponent("page-states.yaml")
+        let enabled = "app: {webview: {enabled: true}}\n"
+        try enabled.write(to: config, atomically: true, encoding: .utf8)
+        try await start(configFile: config.path, windows: #"[{"name":"page","tree":{"pane":{"new":{"fixed_title":"konfigure","command":{"type":"page","argv":["/bin/sleep","60"]}}}}}]"#)
+        let pane = try XCTUnwrap(terminal?.displayedPanes.first)
+        for dark in [false, true] {
+            if dark { try await darken() }
+            let suffix = dark ? "dark" : "light"
+            let host = try XCTUnwrap(pane.webviewView)
+            let placeholder = try XCTUnwrap(host.subviews.compactMap { $0 as? PagePlaceholder }.first)
+            let spinner = try XCTUnwrap(placeholder.subviews.compactMap { $0 as? NSProgressIndicator }.first)
+            try await nativeSnapshot("blank." + suffix) {
+                host.visualWaitForDocument()
+                XCTAssertTrue(spinner.isHidden)
+                XCTAssertTrue(placeholder.subviews.compactMap { $0 as? NSTextField }.allSatisfy(\.isHidden))
+            }
+            try await wait("real document deadline shows the spinner") { !placeholder.isHiddenOrHasHiddenAncestor && !spinner.isHidden }
+            try await nativeSnapshot("spinner." + suffix) {
+                XCTAssertFalse(placeholder.isHiddenOrHasHiddenAncestor)
+                XCTAssertFalse(spinner.isHidden)
+            }
+            host.update(path: "/unavailable", serving: true)
+            try await wait("failed navigation shows Reload") {
+                !placeholder.isHiddenOrHasHiddenAncestor && placeholder.subviews.compactMap { $0 as? NSButton }.contains { !$0.isHidden && $0.title == "Reload" }
+            }
+            try await nativeSnapshot("load-failure." + suffix) {
+                XCTAssertFalse(placeholder.isHiddenOrHasHiddenAncestor)
+                XCTAssertTrue(placeholder.subviews.compactMap { $0 as? NSTextField }.contains { !$0.isHidden && $0.stringValue == "The page did not load." })
+                XCTAssertTrue(placeholder.subviews.compactMap { $0 as? NSButton }.contains { !$0.isHidden && $0.title == "Reload" })
+            }
+            try "app: {webview: {enabled: false}}\n".write(to: config, atomically: true, encoding: .utf8)
+            try await wait("pages disabled placeholder") { !self.runtime.values.webview.enabled && pane.webviewView == nil && pane.chromeViews.contains { $0 is PagePlaceholder } }
+            try await nativeSnapshot("pages-off." + suffix)
+            try enabled.write(to: config, atomically: true, encoding: .utf8)
+            try await wait("pages enabled again") { self.runtime.values.webview.enabled && pane.webviewView != nil }
+        }
+    }
+
     func testKoaDocumentDoesNotScroll() async throws {
         let pane = try await webviewStart()
         let web = try XCTUnwrap(pane.webviewView?.browser)
@@ -357,12 +566,13 @@ import SidebarFeed
         _ = try await webviewJS(web, "true")
         XCTAssertEqual(written, Data(), "Unhandled text must not reach the pty")
         pane.visualInput = nil
-        let oldSize = ghostty_surface_size(pane.surface)
+        let surface = try XCTUnwrap(pane.surface)
+        let oldSize = ghostty_surface_size(surface)
         window.setContentSize(NSSize(width: 810, height: 610))
-        try await wait("hidden terminal resized") { ghostty_surface_size(pane.surface).columns != oldSize.columns && ghostty_surface_size(pane.surface).rows != oldSize.rows }
+        try await wait("hidden terminal resized") { ghostty_surface_size(surface).columns != oldSize.columns && ghostty_surface_size(surface).rows != oldSize.rows }
         let tty = try String(contentsOf: ttyFile, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
         let ttySize = try await Child.run("/bin/stty", ["-f", tty, "size"])
-        let grid = ghostty_surface_size(pane.surface)
+        let grid = ghostty_surface_size(try XCTUnwrap(pane.surface))
         XCTAssertEqual(ttySize.status, 0, ttySize.err)
         XCTAssertEqual(ttySize.out.trimmingCharacters(in: .whitespacesAndNewlines), "\(grid.rows) \(grid.columns)")
         try await settle()
@@ -1195,16 +1405,16 @@ import SidebarFeed
         XCTAssertTrue(pane.webviewView === webview)
         try "app: {webview: {keep_hidden: 0}}\n".write(toFile: runtime.configFile, atomically: true, encoding: .utf8)
         try await wait("hidden webview page evicted") { pane.webviewView == nil && self.runtime.values.webview.keepHidden == 0 }
-        pane.updateWebview(page)
+        pane.updateSurface(.terminal(.init(webview: page)))
         XCTAssertNil(pane.webviewView)
         pane.isHidden = false
-        pane.updateWebview(page)
+        pane.updateSurface(.terminal(.init(webview: page)))
         XCTAssertNotNil(pane.webviewView)
         XCTAssertFalse(pane.webviewView === webview)
         let replacement = try XCTUnwrap(pane.webviewView)
         try await wait("evicted webview page loaded again") { replacement.browser.url != nil && !replacement.browser.isLoading }
         try await webviewEqual(replacement.browser, "localStorage.getItem('\(marker)')", "null")
-        pane.updateWebview(nil)
+        pane.updateSurface(.terminal(.init()))
         XCTAssertNil(pane.webviewView)
         XCTAssertNotNil(pane.surface)
     }

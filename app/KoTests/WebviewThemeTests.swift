@@ -24,7 +24,7 @@ import XCTest
         for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
             NSApp.appearance = NSAppearance(named: appearance)
             wait("theme appearance updates") { runtime.background.isDark == (name == "dark") }
-            ghostty_surface_set_color_scheme(pane.surface, runtime.colorScheme)
+            ghostty_surface_set_color_scheme(try XCTUnwrap(pane.surface), runtime.colorScheme)
             let resource = try XCTUnwrap(Bundle(for: Self.self).url(forResource: "theme-" + name, withExtension: "json"))
             let expected = try JSONDecoder().decode(WebviewTheme.Payload.self, from: Data(contentsOf: resource))
             let actual = WebviewTheme.data(pane)

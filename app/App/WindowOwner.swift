@@ -191,7 +191,7 @@ private class AlertEscape: NSView {
         var projection = PaneProjection(nil)
     }
     private var received = Received()
-    private var shownWindow: WindowID?
+    private(set) var shownWindow: WindowID?
     private var model: SessionModel {
         guard let shownWindow, let koModel,
               let location = koModel.layout.layout.sessions.first(where: { $0.windows.contains { $0.id == shownWindow } }) else { return received.model }
@@ -575,7 +575,13 @@ private class AlertEscape: NSView {
         sidebar.tabs.reorder = reorder
         sidebar.tabs.move = { [weak self] in self?.submit($0) }
         sidebar.tabs.select = { [weak self] in self?.selectWindow($0) }
-        sidebar.tabs.close = { [weak self] tab in self?.confirmClose(.window(tab.id), name: tab.name) }
+        sidebar.tabs.close = { [weak self] tab, force in
+            guard let self else { return }
+            if force, let window = koModel?.layout.layout.window(tab.id), window.panes.count == 1,
+               let pane = window.panes.first, projection.items[pane]?.item.pane.rootCloseable == true {
+                confirmClose(.pane(pane), name: projection.items[pane]?.item.rowTitle ?? tab.name, force: true)
+            } else { confirmClose(.window(tab.id), name: tab.name) }
+        }
         sidebar.tabs.addWindow.invoke = { [weak self] in self?.newWindow(running: .clicked(NSApp.currentEvent)) }
         sidebar.focusTerminal = { [weak self] in self?.focusSelected() }
         let focusChanged: (NSResponder?, NSResponder?) -> Void = { [weak self] old, next in
@@ -1220,13 +1226,8 @@ private class AlertEscape: NSView {
         }
         view.host = host
         view.onURL = { [weak self] in self?.openLink($0) }
-        view.webview = { [weak self] in
-            guard let row = self?.koModel?.pane($0) else { return nil }
-            switch row.surface {
-            case .terminal(let terminal): return terminal.webview
-            case .page: return nil
-            }
-        }
+        view.surface = { [weak self] in self?.koModel?.pane($0)?.surface }
+        view.paneTitle = { [weak self] in self?.koModel?.pane($0)?.label ?? "" }
         if let client = attachment.client { view.client = client }
         view.sidebarFocused = { [weak sidebar] in sidebar?.list.containsFocus == true }
         view.reorder = reorder
@@ -1372,7 +1373,7 @@ private class AlertEscape: NSView {
                 return
             }
             pane.receiveClipboardRead(read)
-        case .viewRestored, .viewClosed, .viewLink:
+        case .programFailed, .viewRestored, .viewClosed, .viewLink:
             break
         }
     }
@@ -1814,7 +1815,7 @@ private class AlertEscape: NSView {
             do {
                 switch action {
                 case .select: try client.selectRecord(pane: pane, id: id)
-                case .close: try client.closeRecord(pane: pane, id: id)
+                case .close: _ = try client.closeRecord(pane: pane, id: id)
                 }
             } catch {
                 Task { @MainActor in
@@ -1873,9 +1874,10 @@ private class AlertEscape: NSView {
         guard CommandScope(command).isAvailable else { return }
         if case .float = command, let floatOwner, floatOwner !== self { return floatOwner.paneCommand(command, pane, runtime) }
         switch command {
-        case .close:
+        case .close, .forceClose:
             let name = projection.items[pane]?.item.rowTitle ?? pane.description
-            return confirmClose(.pane(pane), name: name)
+            let force: Bool = if case .forceClose = command { true } else { false }
+            return confirmClose(.pane(pane), name: name, force: force)
         case .window(let step): return selectWindow(step)
         case .newWindow(let program): return newWindow(in: nil, runtime, from: pane, running: program)
         default: break
@@ -1986,11 +1988,27 @@ private class AlertEscape: NSView {
         }) { try $0.runtimeDown(key) }
     }
 
-    func confirmClose(_ target: CloseTarget, name: String) {
+    func showProgramFailure(_ failure: KoSchema.ProgramFailure) {
+        let pane = session?.pane(failure.pane)
+        let family = runtime.values.font.family ?? GhosttyRuntime.systemFontFamily
+        let font = NSFont(name: family, size: 11) ?? NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+        notices.showProgram(ProgramNotice(failure: failure, time: Date(), font: font,
+            paper: pane?.paperColor ?? runtime.background, ink: runtime.foreground,
+            log: host == .local ? URL(fileURLWithPath: connection.serverDir).appendingPathComponent("log") : nil))
+    }
+
+    func confirmClose(_ target: CloseTarget, name: String, force: Bool = false) {
         guard let instance = snapshot?.serverInstance else { note("close dropped \(target): no server"); return }
+        let closing = connection.closeProjection
+        if case .pane(let pane) = target, let item = closing.items[pane]?.item,
+           item.pane.rootCloseable || connection.closeIntents[.init(instance: instance, pane: pane)] != nil,
+           let position = closing.placements[pane] {
+            return closeProgram(pane, name: name, connection: connection, projection: closing,
+                destination: .init(place: connection.id, instance: instance, session: position.session), force: force)
+        }
         let generation = generation
         let host: FloatWindow? = if case .pane(let id) = target { session?.pane(id)?.window as? FloatWindow } else { nil }
-        confirmClose(target, name: name, scope: closeScope(projection, target: target), host: host) { [weak self] in
+        confirmClose(target, name: name, scope: closeScope(projection, target: target, delegating: false), host: host) { [weak self] in
             guard let self else { note("close dropped \(target): owner released"); return }
             sendCommand("Close", generation: generation, instance: instance, failure: "Pane command failed", sending: { note("close sent \(target)") }) { client in
                 switch target {
@@ -2000,6 +2018,64 @@ private class AlertEscape: NSView {
                 }
             }
         }
+    }
+
+    func closeProgram(_ pane: PaneID, name: String, connection: Connection, projection: PaneProjection, destination: SessionMenuRow.Target, force: Bool) {
+        guard alive, preparedAlert == nil, sheet == nil else { return }
+        guard connection.validates(destination), let item = projection.items[pane]?.item else { return }
+        let key = Connection.CloseKey(instance: destination.instance, pane: pane)
+        let target = CloseTarget.pane(pane)
+        let host: FloatWindow? = if self.connection === connection { session?.pane(pane)?.window as? FloatWindow } else { nil }
+        let delete = { [weak self] in
+            guard let self, alive else { return }
+            connection.delete(target, in: destination) { [weak self] error in
+                if let error { self?.notice("Pane command failed", error) }
+            }
+        }
+        let pending = connection.closeIntents[key] != nil
+        if force || pending {
+            supersedeIntent()
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = pending && !force ? "“\(name)” has not answered" : "Force close “\(name)”?"
+            alert.informativeText = pending && !force
+                ? "Kido asked the program to close. It can be busy, or it can be stuck. A forced close loses changes that it has not saved."
+                : "The program gets no chance to save or to ask. Changes that it has not saved are lost."
+            let children = max(0, closeScope(projection, target: target).panes - 1)
+            if force, children > 0 { alert.informativeText += children == 1 ? " Its 1 child pane closes too." : " Its \(children) child panes close too." }
+            alert.addButton(withTitle: "Force Close").keyEquivalent = "\r"
+            alert.addButton(withTitle: pending && !force ? "Wait" : "Cancel").keyEquivalent = "\u{1b}"
+            prepareAlert(alert, on: host) { response in if response == .alertFirstButtonReturn { delete() } }
+            return
+        }
+        guard item.acceptsRootClose else {
+            confirmClose(target, name: name, scope: closeScope(projection, target: target, delegating: false), host: host, perform: delete)
+            return
+        }
+        let send = { [weak self] in
+            guard let self, alive, connection.validates(destination) else { return }
+            let projection = connection.closeProjection
+            guard let item = projection.items[pane]?.item else { return }
+            guard item.acceptsRootClose else {
+                confirmClose(target, name: name, scope: closeScope(projection, target: target, delegating: false), host: host, perform: delete)
+                return
+            }
+            guard let intent = connection.beginClose(key) else { return }
+            Task { [weak self] in
+                do {
+                    let posted = try await connection.closeRoot(destination, pane: pane)
+                    connection.finishClose(key, id: intent, state: posted.state)
+                } catch {
+                    if (error as? KoError)?.code == KO_ERR_REFUSED {
+                        guard connection.refuseClose(key, id: intent), let self, alive, connection.validates(destination) else { return }
+                        let projection = connection.closeProjection
+                        guard projection.items[pane] != nil else { return }
+                        confirmClose(target, name: name, scope: closeScope(projection, target: target, delegating: false), host: host, perform: delete)
+                    } else { connection.finishClose(key, id: intent, state: nil) }
+                }
+            }
+        }
+        confirmClose(target, name: name, scope: closeScope(projection, target: target), host: host, perform: send)
     }
 
     func confirmClose(_ target: CloseTarget, name: String, scope: CloseScope, host: FloatWindow? = nil, perform: @escaping () -> Void) {
@@ -2309,7 +2385,10 @@ private class AlertEscape: NSView {
     #endif
     var testBanner: Banner { banner }
     var testSession: SessionView? { session }
-    var testModel: KoModel? { koModel }
+    var testModel: KoModel? {
+        get { koModel }
+        set { received.ko = newValue }
+    }
     var testPrompt: ((PromptRequest, @escaping @MainActor (Result<PromptReply, Error>) -> Void) -> Void)?
     // An editor whose answers the test gives, for an owner without a server.
     private var testPerform: (@Sendable (KoSchema.Edit) throws -> KoSchema.Edited)?
@@ -2348,6 +2427,7 @@ private extension KoSchema.Edit {
     var failureTitle: String {
         switch self {
         case .addWindow: "Could not open a window"
+        case .addFloat: "Could not open a float"
         case .split: "Could not split the pane"
         case .resizeBy, .resizePair: "Could not resize the pane"
         case .zoom, .toggleZoom: "Could not zoom the pane"

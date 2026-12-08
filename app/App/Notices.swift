@@ -1,32 +1,49 @@
 import AppKit
 
-struct TransientNotices {
-    enum Clock: Equatable {
+struct NoticeEntries {
+    enum Lifetime: Equatable {
         case running(deadline: TimeInterval)
         case paused(remaining: TimeInterval)
+        case program(ProgramNotice)
     }
     struct Entry: Equatable {
         let id: UUID
         let title: String
         let detail: String
-        var clock: Clock
+        var clock: Lifetime
     }
     private(set) var entries: [Entry] = []
+    private(set) var expanded = false
+    var visible: [Entry] { expanded ? entries : Array(entries.suffix(3)) }
+    var hiddenCount: Int { expanded ? 0 : max(0, entries.count - 3) }
+    var lastOutput: Entry? {
+        entries.last { if case .program(let notice) = $0.clock { !notice.failure.output.isEmpty } else { false } }
+    }
+    mutating func expand() { expanded = true }
+    mutating func program(_ notice: ProgramNotice) -> UUID {
+        let id = UUID()
+        entries.append(Entry(id: id, title: notice.title, detail: notice.detail, clock: .program(notice)))
+        return id
+    }
     var deadline: TimeInterval? {
         entries.compactMap { if case .running(let deadline) = $0.clock { deadline } else { nil } }.min()
     }
     @discardableResult mutating func show(_ title: String, _ detail: String, duration: TimeInterval, now: TimeInterval) -> (id: UUID, evicted: UUID?) {
         expire(now: now)
-        if let index = entries.firstIndex(where: { $0.title == title && $0.detail == detail }) {
+        if let index = entries.firstIndex(where: { entry in
+            if case .program = entry.clock { false } else { entry.title == title && entry.detail == detail }
+        }) {
             switch entries[index].clock {
             case .running: entries[index].clock = .running(deadline: now + duration)
             case .paused: entries[index].clock = .paused(remaining: duration)
+            case .program: break
             }
             return (entries[index].id, nil)
         }
         let id = UUID()
         entries.append(Entry(id: id, title: title, detail: detail, clock: .running(deadline: now + duration)))
-        return (id, entries.count > 3 ? entries.removeFirst().id : nil)
+        let transient = entries.indices.filter { if case .program = entries[$0].clock { false } else { true } }
+        return (id, transient.count > 3 ? entries.remove(at: transient[0]).id : nil)
     }
     mutating func hover(_ id: UUID, inside: Bool, now: TimeInterval) {
         guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
@@ -36,9 +53,13 @@ struct TransientNotices {
         default: break
         }
     }
-    mutating func dismiss(_ id: UUID) { entries.removeAll { $0.id == id } }
+    mutating func dismiss(_ id: UUID) {
+        entries.removeAll { $0.id == id }
+        if entries.count <= 3 { expanded = false }
+    }
     mutating func expire(now: TimeInterval) {
         entries.removeAll { if case .running(let deadline) = $0.clock { deadline <= now } else { false } }
+        if entries.count <= 3 { expanded = false }
     }
 }
 
@@ -64,16 +85,26 @@ final class NoticesWindow: NSWindow {
     private var overlay: NoticesWindow?
     private var observers: [NSObjectProtocol] = []
     private var placing = false
-    private var transients = TransientNotices()
+    private var transients = NoticeEntries()
+    private let more = NSButton(title: "", target: nil, action: nil)
+    private var output: ProgramOutput?
+    private var scrollOffset: CGFloat = 0
+    var outputWindow: NSWindow? { column?.window ?? window }
+    var lastOutput: UUID? { transients.lastOutput?.id }
     private var cards: [UUID: Card] = [:]
     private var config: Card?
     private var scheduled: (timer: Timer, deadline: TimeInterval)?
     private var openFile: (URL) -> Void = { NSWorkspace.shared.open($0) }
+    func openConfiguration(_ url: URL) { openFile(url) }
     private var cardWidth: CGFloat { max(0, min(360, bounds.width - 32)) }
+    private var shownCards: [Card] { (config.map { [$0] } ?? []) + transients.visible.reversed().compactMap { cards[$0.id] } }
+    private var stackHeight: CGFloat {
+        shownCards.reduce(CGFloat(32)) { $0 + $1.height(width: $1.fittedWidth(available: max(0, bounds.width - 32))) + 8 }
+    }
     #if KIDO_VISUAL
     var testConfigCard: NSView? { config }
     var testCards: [NSView] { transients.entries.compactMap { cards[$0.id] } }
-    var testTransients: TransientNotices { transients }
+    var testTransients: NoticeEntries { transients }
     var testOpenFile: (URL) -> Void { get { openFile } set { openFile = newValue } }
     var testTime: TimeInterval? { didSet { stop() } }
     func testTick() { tick() }
@@ -97,6 +128,13 @@ final class NoticesWindow: NSWindow {
         self.runtime = runtime
         super.init(frame: .zero)
         autoresizingMask = [.width, .height]
+        wantsLayer = true
+        layer?.masksToBounds = true
+        more.isBordered = false
+        more.font = .systemFont(ofSize: 12)
+        more.target = self
+        more.action = #selector(expandNotices)
+        more.isHidden = true
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
     override var acceptsFirstResponder: Bool { false }
@@ -138,7 +176,7 @@ final class NoticesWindow: NSWindow {
         let area = main.convertToScreen(column.convert(column.bounds, to: nil))
         if frame.size != area.size { setFrameSize(area.size) }
         layoutSubtreeIfNeeded()
-        let cards = subviews.reduce(CGRect.null) { $0.union($1.frame) }
+        let cards = subviews.filter { !$0.isHidden }.reduce(CGRect.null) { $0.union($1.frame.intersection(bounds)) }
         let open = !cards.isNull && !main.isMiniaturized
         overlay.shown = open
         guard open else {
@@ -207,6 +245,29 @@ final class NoticesWindow: NSWindow {
         }
         refresh()
     }
+    func showProgram(_ notice: ProgramNotice) {
+        let id = transients.program(notice)
+        let card = Card(runtime: runtime, title: notice.title, detail: notice.detail, kind: .program(output: !notice.failure.output.isEmpty))
+        card.dismiss = { [weak self] in self?.dismiss(id) }
+        card.open = { [weak self] in self?.showOutput(id) }
+        cards[id] = card
+        addSubview(card)
+        announce(card)
+        refresh()
+    }
+    func showOutput(_ id: UUID) {
+        guard output == nil, let parent = outputWindow, parent.attachedSheet == nil,
+              let entry = transients.entries.first(where: { $0.id == id }), case .program(let notice) = entry.clock,
+              !notice.failure.output.isEmpty else { return }
+        let sheet = ProgramOutput(notice) { [weak self] in
+            self?.output = nil
+            self?.dismiss(id)
+        }
+        output = sheet
+        sheet.present(on: parent)
+    }
+    @objc private func expandNotices() { transients.expand(); refresh() }
+
     func showConfig() {
         let error = runtime.visibleConfigError
         guard config?.identity != error else { return }
@@ -235,6 +296,7 @@ final class NoticesWindow: NSWindow {
         refresh()
     }
     private func refresh() {
+        if !transients.expanded { scrollOffset = 0 }
         let live = Set(transients.entries.map(\.id))
         for id in Array(cards.keys) where !live.contains(id) {
             guard let card = cards.removeValue(forKey: id) else { continue }
@@ -273,10 +335,15 @@ final class NoticesWindow: NSWindow {
     override func layout() {
         super.layout()
         let width = cardWidth
-        var y: CGFloat = 16
+        var y: CGFloat = 16 - scrollOffset
         let moves = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        let ordered = (config.map { [$0] } ?? []) + transients.entries.reversed().compactMap { cards[$0.id] }
+        let visible = Set(transients.visible.map(\.id))
+        for (id, card) in cards { card.isHidden = !visible.contains(id) }
+        let ordered = shownCards
+        scrollOffset = min(scrollOffset, max(0, stackHeight - bounds.height))
+        y = 16 - scrollOffset
         for card in ordered {
+            let width = card.fittedWidth(available: max(0, bounds.width - 32))
             let height = card.height(width: width)
             let frame = NSRect(x: bounds.width - 16 - width, y: y, width: width, height: height)
             let entering = card.alphaValue == 0
@@ -293,6 +360,11 @@ final class NoticesWindow: NSWindow {
             card.layoutSubtreeIfNeeded()
             y += height + 8
         }
+        more.title = "\(transients.hiddenCount) more"
+        more.isHidden = transients.hiddenCount == 0
+        if more.isHidden { more.removeFromSuperview() }
+        else if more.superview == nil { addSubview(more) }
+        more.frame = NSRect(x: bounds.width - 16 - width, y: y, width: width, height: 22)
         if let window {
             let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
             for entry in transients.entries {
@@ -302,8 +374,14 @@ final class NoticesWindow: NSWindow {
         arm()
         place()
     }
+    override func scrollWheel(with event: NSEvent) {
+        guard stackHeight > bounds.height else { return }
+        scrollOffset = min(stackHeight - bounds.height, max(0, scrollOffset - event.scrollingDeltaY))
+        needsLayout = true
+    }
+
     private final class Card: PaneCapsule {
-        enum Kind { case transient, config(ConfigError) }
+        enum Kind { case transient, config(ConfigError), program(output: Bool) }
         private let kind: Kind
         let title: String
         let detail: String
@@ -316,6 +394,9 @@ final class NoticesWindow: NSWindow {
         var open: () -> Void = {}
         var hover: (Bool) -> Void = { _ in }
         var identity: ConfigError? { if case .config(let error) = kind { error } else { nil } }
+        private var persistent: Bool { if case .transient = kind { false } else { true } }
+        private var program: Bool { if case .program = kind { true } else { false } }
+        private var programTextWidth: CGFloat { bounds.width - 14 - 36 - (openButton.isHidden ? 0 : 104) }
         override var acceptsFirstResponder: Bool { false }
         override var isFlipped: Bool { true }
         override var wantsUpdateLayer: Bool { false }
@@ -328,7 +409,8 @@ final class NoticesWindow: NSWindow {
             setAccessibilityElement(true)
             setAccessibilityRole(.group)
             setAccessibilityLabel(title + ". " + detail)
-            if identity != nil {
+            if persistent {
+                if case .program(let output) = kind { openButton.title = "Show Output"; openButton.isHidden = !output }
                 close.refusesFirstResponder = true
                 close.toolTip = nil
                 close.invoke = { [weak self] in self?.dismiss() }
@@ -363,21 +445,29 @@ final class NoticesWindow: NSWindow {
             measurement = (width, lines)
             return lines
         }
-        func height(width: CGFloat) -> CGFloat { 9 + 16 + 2 + CGFloat(identity == nil ? min(5, lineCount(width: width)) : 1) * 16 + (identity == nil ? 10 : 41) }
-        private var titleRect: NSRect { NSRect(x: Self.textLeading, y: 9, width: Self.textWidth(bounds.width, close: identity != nil), height: 16) }
-        private var detailRect: NSRect { NSRect(x: Self.textLeading, y: 27, width: Self.textWidth(bounds.width), height: bounds.height - 27 - (identity == nil ? 10 : 41)) }
+        func fittedWidth(available: CGFloat) -> CGFloat {
+            guard program else { return min(360, available) }
+            let text = max((title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 13, weight: .semibold)]).width,
+                           (detail as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12)]).width)
+            return min(420, available, ceil(text + 14 + 36 + (openButton.isHidden ? 0 : 104)))
+        }
+        func height(width: CGFloat) -> CGFloat { program ? 54 : 9 + 16 + 2 + CGFloat(persistent ? 1 : min(5, lineCount(width: width))) * 16 + (persistent ? 41 : 10) }
+        private var titleRect: NSRect { NSRect(x: program ? 14 : Self.textLeading, y: 9, width: program ? programTextWidth : Self.textWidth(bounds.width, close: persistent), height: 16) }
+        private var detailRect: NSRect { NSRect(x: program ? 14 : Self.textLeading, y: 27, width: program ? programTextWidth : Self.textWidth(bounds.width), height: program ? 17 : bounds.height - 27 - (persistent ? 41 : 10)) }
         override func layout() {
             super.layout()
-            close.frame = NSRect(x: bounds.width - 24, y: 8, width: 16, height: 16)
-            openButton.frame = NSRect(x: bounds.width - 104, y: bounds.height - 32, width: 94, height: 22)
+            close.frame = NSRect(x: bounds.width - 24, y: program ? (bounds.height - 16) / 2 : 8, width: 16, height: 16)
+            openButton.frame = NSRect(x: bounds.width - (program ? 128 : 104), y: program ? (bounds.height - 22) / 2 : bounds.height - 32, width: 94, height: 22)
         }
         override func draw(_ dirtyRect: NSRect) {
             effectiveAppearance.performAsCurrentDrawingAppearance {
-                Chrome.statusError.setFill()
-                NSBezierPath(ovalIn: NSRect(x: 12, y: 14, width: 6, height: 6)).fill()
+                if !program {
+                    Chrome.statusError.setFill()
+                    NSBezierPath(ovalIn: NSRect(x: 12, y: 14, width: 6, height: 6)).fill()
+                }
                 let paragraph = NSMutableParagraphStyle()
                 paragraph.lineBreakMode = .byTruncatingTail
-                (title as NSString).draw(in: titleRect, withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .semibold),
+                (title as NSString).draw(in: titleRect, withAttributes: [.font: NSFont.systemFont(ofSize: program ? 13 : 12, weight: .semibold),
                                                                        .foregroundColor: Chrome.ink, .paragraphStyle: paragraph])
                 Self.text(detail).draw(with: detailRect, options: [.usesLineFragmentOrigin, .usesFontLeading, .truncatesLastVisibleLine])
             }
@@ -391,17 +481,17 @@ final class NoticesWindow: NSWindow {
                 element.setAccessibilityLabel(text)
                 return element
             }
-            return texts + (identity == nil ? [] : [close, openButton])
+            return texts + (persistent ? [close, openButton].filter { !$0.isHidden } : [])
         }
         override func hitTest(_ point: NSPoint) -> NSView? {
             let local = convert(point, from: superview)
             guard bounds.contains(local) else { return nil }
-            if identity != nil {
-                for button in [close as NSView, openButton] where button.frame.contains(local) { return button }
+            if persistent {
+                for button in [close as NSView, openButton] where !button.isHidden && button.frame.contains(local) { return button }
             }
             return self
         }
-        override func mouseDown(with event: NSEvent) { if identity == nil { dismiss() } }
+        override func mouseDown(with event: NSEvent) { if !persistent { dismiss() } }
         override func mouseEntered(with event: NSEvent) { hover(true) }
         override func mouseExited(with event: NSEvent) { hover(false) }
         @objc private func openConfig() { open() }

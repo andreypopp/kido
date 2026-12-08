@@ -328,7 +328,7 @@ final class PaneToolbar: PaneCapsule {
         right.invoke = { command(.split(.right)) }
         down.invoke = { command(.split(.down)) }
         zoom.invoke = { command(.zoom) }
-        close.invoke = { command(.close) }
+        close.invoke = { command(NSApp.currentEvent?.modifierFlags.contains(.option) == true ? .forceClose : .close) }
         guard self.zoomed != zoomed else { return }
         self.zoomed = zoomed
         zoom.image = Self.zoomImages[zoomed ? 1 : 0]

@@ -74,11 +74,11 @@ import XCTest
         }
         let title = "raw-output-" + UUID().uuidString
         let data = Data((text + "\u{1b}]2;" + title + "\u{7}\u{1b}]2;\u{7}").utf8)
-        let dropped = pane.visualDropped.withLock { $0 }
+        let dropped = pane.visualDropped
         try XCTUnwrap(pane.koView).text(data)
         let cleared = { self.koModel?.panes.first { $0.id == pane.pane }?.title.isEmpty == true }
         if pane.frozen {
-            try await wait("the frozen pane dropped the echo", within: 5) { pane.visualDropped.withLock { $0 } >= dropped + data.count && cleared() }
+            try await wait("the frozen pane dropped the echo", within: 5) { pane.visualDropped >= dropped + data.count && cleared() }
             return
         }
         try await wait("the surface parsed the output", within: 5) { pane.visualTitles.contains(title) && cleared() }
@@ -166,13 +166,8 @@ import XCTest
         editor.onSettled = { [weak self] in self?.session?.editsSettled() }
         self.editor = editor
         session.client = client
-        session.webview = { [weak self] in
-            guard let row = self?.koModel?.pane($0) else { return nil }
-            switch row.surface {
-            case .terminal(let terminal): return terminal.webview
-            case .page: return nil
-            }
-        }
+        session.surface = { [weak self] in self?.koModel?.pane($0)?.surface }
+        session.paneTitle = { [weak self] in self?.koModel?.pane($0)?.label ?? "" }
         session.edit = { edit, key in editor.submit(edit, key: key) }
         session.editing = { editor.holding }
         session.floatState = { [weak self] pane in self?.koModel?.layout.layout.locate(pane)?.window.floatState(pane) }
@@ -212,7 +207,7 @@ import XCTest
             receive()
             editor?.layoutChanged(revision: Int(revision))
         case .welcome, .model, .selected: receive()
-        case .failed, .mismatch, .viewRestored, .viewClosed, .viewLink: break
+        case .programFailed, .failed, .mismatch, .viewRestored, .viewClosed, .viewLink: break
         case .clipboardWrite(_, let contents): (window.delegate as? WindowOwner)?.writeClipboard(contents)
         case .clipboardRead(let read): session.pane(read.pane)?.receiveClipboardRead(read)
         }
@@ -255,7 +250,15 @@ import XCTest
 
     func darken(_ appearance: NSAppearance.Name = .darkAqua) async throws {
         let changed = expectation(description: "appearance config changed")
-        runtime.onConfigChange = { [weak self] in self?.session.updateColorScheme(); self?.session.updateBackground(); changed.fulfill() }
+        let previous = runtime.onConfigChange
+        defer { runtime.onConfigChange = previous }
+        runtime.onConfigChange = { [weak self] in
+            guard let self else { return }
+            runtime.onConfigChange = previous
+            session.updateColorScheme()
+            session.updateBackground()
+            changed.fulfill()
+        }
         window.appearance = NSAppearance(named: appearance)
         NSApp.appearance = NSAppearance(named: appearance)
         await fulfillment(of: [changed], timeout: 20)
@@ -272,7 +275,7 @@ import XCTest
     // Fills every shown pane with coloured rows, or `content`, through its raw cat.
     func paint(lines: Int? = nil, alternate: Bool = false, content: String? = nil) async throws {
         for pane in try XCTUnwrap(terminal).displayedPanes.filter({ !$0.isHidden }) {
-            let grid = ghostty_surface_size(pane.surface)
+            let grid = ghostty_surface_size(try XCTUnwrap(pane.surface))
             let count = lines ?? Int(grid.rows)
             var text = alternate ? "\u{1b}[?1049h" : ""
             text += "\u{1b}[2J\u{1b}[H"
@@ -292,7 +295,8 @@ import XCTest
         try await settle()
         let terminal = try XCTUnwrap(terminal)
         window.contentView?.layoutSubtreeIfNeeded()
-        for pane in terminal.displayedPanes.filter({ !$0.isHidden }) {
+        for pane in terminal.displayedPanes where !pane.isHidden {
+            guard case .terminal = pane.paneContent else { continue }
             await presentedFrame(pane)
         }
     }
@@ -329,7 +333,9 @@ import XCTest
         XCTAssertFalse(window.isMainWindow)
         XCTAssertFalse(NSApp.isActive)
         CATransaction.flush()
-        terminal.displayedPanes.forEach { $0.scroller.isHidden = true }
+        for pane in terminal.displayedPanes {
+            if case .terminal(let terminal) = pane.paneContent { terminal.scroller.isHidden = true }
+        }
         CATransaction.flush()
         terminal.hostWindows.forEach { $0.orderOut(nil) }
         if let view { checkSnapshot { verifyWindowView(view, named: name, record: $0, file: file, testName: testName) } }

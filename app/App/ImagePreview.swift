@@ -183,28 +183,28 @@ extension PreviewPixels {
     nonisolated private static func remove(_ url: URL) { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
 }
 
-extension PaneView {
-    func surfacePoint(_ point: NSPoint) -> NSPoint {
-        NSPoint(x: point.x, y: bounds.height - point.y - renderInsets.top)
+extension PaneView.TerminalContent {
+    func surfacePoint(paneView: PaneView, _ point: NSPoint) -> NSPoint {
+        NSPoint(x: point.x, y: paneView.bounds.height - point.y - renderInsets.top)
     }
 
-    func screenRect(_ rect: NSRect) -> NSRect {
-        let local = NSRect(x: rect.minX, y: bounds.height - renderInsets.top - rect.maxY, width: rect.width, height: rect.height)
-        let converted = convert(local, to: nil)
-        return window?.convertToScreen(converted) ?? converted
+    func screenRect(paneView: PaneView, _ rect: NSRect) -> NSRect {
+        let local = NSRect(x: rect.minX, y: paneView.bounds.height - renderInsets.top - rect.maxY, width: rect.width, height: rect.height)
+        let converted = paneView.convert(local, to: nil)
+        return paneView.window?.convertToScreen(converted) ?? converted
     }
 
-    func contentHit(_ point: NSPoint) -> ghostty_hit_s {
+    func contentHit(paneView: PaneView, _ point: NSPoint) -> ghostty_hit_s {
         var hit = ghostty_hit_s()
-        let position = surfacePoint(point)
-        guard !disposed, bounds.contains(point), !inRenderBand(point) else { return hit }
+        let position = surfacePoint(paneView: paneView, point)
+        guard !paneView.disposed, paneView.bounds.contains(point), !inRenderBand(paneView: paneView, point) else { return hit }
         _ = ghostty_surface_content_at(surface, position.x, position.y, &hit)
         return hit
     }
 
-    func activateContent(_ hit: ghostty_hit_s, at point: NSPoint) {
-        guard !disposed else { return }
-        let position = surfacePoint(point)
+    func activateContent(paneView: PaneView, _ hit: ghostty_hit_s, at point: NSPoint) {
+        guard !paneView.disposed else { return }
+        let position = surfacePoint(paneView: paneView, point)
         if hit.kind == GHOSTTY_HIT_LINK {
             _ = ghostty_surface_open_link_at(surface, position.x, position.y)
         } else {
@@ -212,8 +212,8 @@ extension PaneView {
             var image = ghostty_image_s()
             guard ghostty_surface_image_copy(surface, &hit, &image) == GHOSTTY_SUCCESS else { return }
             defer { ghostty_image_free(&image) }
-            guard let pixels = PreviewPixels(taking: &image), window != nil else { return }
-            let rect = screenRect(NSRect(x: hit.rect.x, y: hit.rect.y, width: hit.rect.width, height: hit.rect.height))
+            guard let pixels = PreviewPixels(taking: &image), paneView.window != nil else { return }
+            let rect = screenRect(paneView: paneView, NSRect(x: hit.rect.x, y: hit.rect.y, width: hit.rect.width, height: hit.rect.height))
             ImagePreview.shared.show(.pixels(pixels, id: hit.image_id), rect: rect)
         }
     }

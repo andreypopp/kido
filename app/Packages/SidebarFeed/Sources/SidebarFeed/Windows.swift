@@ -17,7 +17,7 @@ public func closeTitle(_ name: String) -> String {
     return "Close “\(shown)”?"
 }
 
-public func closeScope(_ projection: PaneProjection, target: CloseTarget) -> CloseScope {
+public func closeScope(_ projection: PaneProjection, target: CloseTarget, delegating: Bool = true) -> CloseScope {
     let items = projection.items
     var children: [PaneID: [PaneID]] = [:]
     var pending: [PaneID] = []
@@ -34,7 +34,8 @@ public func closeScope(_ projection: PaneProjection, target: CloseTarget) -> Clo
     var running = 0
     while let id = pending.popLast() {
         guard seen.insert(id).inserted, let entry = items[id] else { continue }
-        if case .live = entry.item.lifecycle, !entry.item.closesQuietly { running += 1 }
+        let delegated: Bool = if case .pane(let pane) = target { delegating && pane == id && entry.item.acceptsRootClose } else { false }
+        if case .live = entry.item.lifecycle, !entry.item.closesQuietly, !delegated { running += 1 }
         pending.append(contentsOf: children[id] ?? [])
     }
     return CloseScope(panes: seen.count, running: running)

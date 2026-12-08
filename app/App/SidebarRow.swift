@@ -333,8 +333,12 @@ final class SidebarCell: NSTableCellView {
             if dirtyRect.intersects(g.title), g.title.width >= ceil(("…" as NSString).size(withAttributes: [.font: font]).width) {
                 (g.titleText as NSString).draw(in: g.title, withAttributes: [.font: font, .foregroundColor: row.quietShell || appearanceState == .outage ? Chrome.inkSecondary : Chrome.ink, .paragraphStyle: paragraph])
             }
-            let symbol = row.symbol == .agent ? "bubble.left" : "terminal"
-            if dirtyRect.intersects(g.icon), let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: metrics.title * 0.7, weight: .medium).applying(.init(hierarchicalColor: row.focused ? Chrome.ink : Chrome.inkSecondary))) {
+            let symbol: String? = switch row.symbol {
+            case .agent: "bubble.left"
+            case .terminal: "terminal"
+            case .none: nil
+            }
+            if dirtyRect.intersects(g.icon), let symbol, let image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: metrics.title * 0.7, weight: .medium).applying(.init(hierarchicalColor: row.focused ? Chrome.ink : Chrome.inkSecondary))) {
                 let size = image.size
                 image.draw(in: NSRect(x: g.icon.minX + (metrics.title - size.width) / 2, y: center - size.height / 2, width: size.width, height: size.height), from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
             }

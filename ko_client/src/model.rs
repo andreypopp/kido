@@ -19,14 +19,21 @@ use crate::wire::{Link, Next, text};
 
 const KOA_RUNTIME: VarName = VarName::known("koa.runtime");
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct ProgramFailure {
+    pub(crate) pane: PaneId,
+    title: String,
+    command: Vec<String>,
+    session: SessionId,
+    window: WindowId,
+    exit: protocol::ProgramExit,
+    output: String,
+    cut: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Notice {
-    Failed {
-        pane: PaneId,
-        exit: protocol::ProgramExit,
-        output: String,
-        cut: bool,
-    },
+    Failed(ProgramFailure),
     Bell(PaneId),
     Notify {
         pane: PaneId,
@@ -401,12 +408,22 @@ impl Model {
                 output,
                 cut,
             } => {
-                return Applied::Notice(Notice::Failed {
+                let Some(record) = self.panes.iter().find(|record| record.row.id == pane) else {
+                    return Applied::Nothing;
+                };
+                let Some((session, window)) = self.locate(pane) else {
+                    return Applied::Nothing;
+                };
+                return Applied::Notice(Notice::Failed(ProgramFailure {
                     pane,
+                    title: crate::status::title(record),
+                    command: record.row.command.clone(),
+                    session,
+                    window,
                     exit,
                     output,
                     cut,
-                });
+                }));
             }
             ClientEvent::Layout(announced) => {
                 self.install(announced);
@@ -1392,6 +1409,36 @@ mod tests {
     }
 
     #[test]
+    fn program_failure_survives_coalesced_removal() {
+        let mut model = model(Layout { sessions: vec![] });
+        let mut listing = entry(1, &[]);
+        listing.row.surface = protocol::Surface::Page { serving: false };
+        listing.row.title = "Configuration draft".to_owned();
+        listing.row.command = vec![
+            "/usr/bin/konfigure".to_owned(),
+            "/tmp/config.yaml".to_owned(),
+        ];
+        model.apply(announced(one_pane_layout(&[1]), vec![listing]));
+        let notice = model.apply(ClientEvent::Failed {
+            pane: pane(1),
+            exit: protocol::ProgramExit::Exited { code: 3 },
+            output: "last".to_owned(),
+            cut: true,
+        });
+        model.apply(announced(one_pane_layout(&[]), vec![]));
+        assert_eq!(model.panes, vec![]);
+        let Applied::Notice(Notice::Failed(failure)) = notice else {
+            panic!("missing failure")
+        };
+        assert_eq!(failure.title, "Configuration draft");
+        assert_eq!(failure.command, ["/usr/bin/konfigure", "/tmp/config.yaml"]);
+        assert_eq!(failure.session.to_string(), "session_1");
+        assert_eq!(failure.window.to_string(), "window_1");
+        assert_eq!(failure.output, "last");
+        assert!(failure.cut);
+    }
+
+    #[test]
     fn page_failure_keeps_the_row_until_layout_removes_it() {
         let mut model = model(Layout { sessions: vec![] });
         let mut listing = entry(1, &[]);
@@ -1409,12 +1456,16 @@ mod tests {
                 output: "last".to_owned(),
                 cut: true
             }),
-            Applied::Notice(Notice::Failed {
+            Applied::Notice(Notice::Failed(ProgramFailure {
                 pane: pane(1),
+                title: crate::status::title(&before[0]),
+                command: before[0].row.command.clone(),
+                session: "session_1".parse().unwrap(),
+                window: "window_1".parse().unwrap(),
                 exit: protocol::ProgramExit::Exited { code: 3 },
                 output: "last".to_owned(),
                 cut: true
-            })
+            }))
         );
         assert_eq!(model.panes, before);
         assert_eq!(

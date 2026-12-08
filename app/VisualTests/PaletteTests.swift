@@ -1190,7 +1190,7 @@ import PaneGeometry
         XCTAssertEqual(prompt.target, near)
         app.closePalette()
         var selection = ghostty_selection_s(top_left: ghostty_point_s(tag: GHOSTTY_POINT_SCREEN, coord: GHOSTTY_POINT_COORD_EXACT, x: 0, y: 0), bottom_right: ghostty_point_s(tag: GHOSTTY_POINT_SCREEN, coord: GHOSTTY_POINT_COORD_EXACT, x: 9, y: 0), rectangle: false)
-        XCTAssertTrue(ghostty_surface_set_selection(pane.surface, &selection))
+        XCTAssertTrue(ghostty_surface_set_selection(try XCTUnwrap(pane.surface), &selection))
         XCTAssertEqual(pane.readSelection(), "alpha beta")
         try commandO()
         prompt = try XCTUnwrap(app.palettePanel?.palette.prompt)
@@ -1236,7 +1236,7 @@ import PaneGeometry
         try sendKey(owner.window, "p", code: 35)
         XCTAssertNil(app.palettePanel, "p without a copy selection opens nothing")
         try sendKey(owner.window, "v", code: 9)
-        XCTAssertTrue(ghostty_surface_set_selection(pane.surface, &selection))
+        XCTAssertTrue(ghostty_surface_set_selection(try XCTUnwrap(pane.surface), &selection))
         try sendKey(owner.window, "p", code: 35)
         XCTAssertTrue(app.palettePanel?.palette.prompt?.textView.string.contains("> alpha beta") == true)
         app.closePalette()
@@ -1259,7 +1259,7 @@ import PaneGeometry
         pane.toggleCopyMode(nil)
         try await wait("copy mode for no-agent entries") { if case .cursor = pane.copyMode { true } else { false } }
         try sendKey(owner.window, "v", code: 9)
-        XCTAssertTrue(ghostty_surface_set_selection(pane.surface, &selection))
+        XCTAssertTrue(ghostty_surface_set_selection(try XCTUnwrap(pane.surface), &selection))
         try sendKey(owner.window, "p", code: 35)
         XCTAssertNil(app.palettePanel)
         try commandO()
@@ -1613,7 +1613,7 @@ import PaneGeometry
             XCTAssertTrue(listed.shown.contains { $0.entry.title == title }, title)
         }
         XCTAssertNotNil(listed.shown.first { $0.entry.title == "Prompt…" })
-        XCTAssertTrue(ghostty_surface_binding_action(pane.surface, "select_all", 10))
+        XCTAssertTrue(ghostty_surface_binding_action(try XCTUnwrap(pane.surface), "select_all", 10))
         try await wait("pane selection") { pane.hasSelection }
         app.paletteStateChanged()
         XCTAssertNotNil(listed.shown.first { $0.entry.title == "Prompt with Selection…" })

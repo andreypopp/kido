@@ -33,6 +33,18 @@ private func programs(_ rows: [SidebarRow]) -> [String] { rows.filter { if case 
     }
 }
 
+@Test func pageProgramRowsKeepTheirReportTitleAndRootCloseability() {
+    let records: [KoSchema.ProgramRecord] = [.idle(.init(closeable: true, id: "")), .working(.init(id: "task"))]
+    let node = pane(0, title: "Configuration", lifecycle: .live(.host(.init(pane: .program(.init(report: report(working(25), msg: "Saving")))))), records: records, mark: .running)
+    let rows = sidebarRows(makeSnapshot([node]), expanded: [.pane(SessionID(number: 0), PaneID(number: 0))])
+    #expect(rows.first?.title == "Configuration")
+    #expect(rows.first?.secondText == "Saving 25%")
+    if case .item(let item) = node {
+        #expect(item.pane.rootCloseable)
+        #expect(!item.acceptsRootClose)
+    }
+}
+
 @Test func paneAndProgramRowsKeepTheirIndent() {
     let tree = [pane(0, lifecycle: agent(working(), msg: "busy"), records: [.working(.init(id: "a"))]), pane(1, parent: 0)]
     let rows = sidebarRows(makeSnapshot(tree, client: 0), expanded: [rootID])
@@ -241,7 +253,7 @@ private func fixture(client: Int = 0, sessions: [Int] = [0], grouped: Bool = fal
     #expect(sidebarSessionSummary(snapshot, session: snapshot.client.session).map(\.status) == [.error, .waiting, .running, .quiet, .quiet])
 }
 
-@Test func koaJobsAndAgentsUseTheirOwnKindSymbols() {
+@Test func programJobsAndAgentsUseTheirOwnKindSymbols() {
     let snapshot = makeSnapshot([pane(0, lifecycle: koaAgent(), records: [
         .working(.init(id: "job")), .working(.init(id: "agent", promptable: true))
     ])])
@@ -249,6 +261,8 @@ private func fixture(client: Int = 0, sessions: [Int] = [0], grouped: Bool = fal
     let record: [KoSchema.ProgramRecord] = [.working(.init(id: "task"))]
     #expect(sidebarRows(makeSnapshot([pane(0, lifecycle: agent(), records: record)]), expanded: [rootID]).map(\.symbol) == [.agent, .agent])
     #expect(sidebarRows(makeSnapshot([pane(0, records: record)]), expanded: [rootID]).map(\.symbol) == [.terminal, .terminal])
+    let page = pane(0, lifecycle: .live(.host(.init(pane: .program(.init())))), records: record)
+    #expect(sidebarRows(makeSnapshot([page]), expanded: [rootID]).map(\.symbol) == [.none, .none])
 }
 
 @Test func secondLineNormalizesNewlinesAndKeepsRecordFallbacks() {

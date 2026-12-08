@@ -498,6 +498,35 @@ mod tests {
                 pane: "pane_9".parse().unwrap()
             })
         );
+        let mut floating = busy(2, false);
+        floating.layout.sessions[0].windows[0]
+            .floats
+            .push(protocol::Float {
+                pane: "pane_9".parse().unwrap(),
+                x: 7,
+                y: 9,
+                cols: protocol::Cells::new(80).unwrap(),
+                rows: protocol::Cells::new(24).unwrap(),
+                z: 0,
+                border: false,
+                title: String::new(),
+            });
+        assert_eq!(
+            created(
+                Edit::AddFloat {
+                    window: floating.layout.sessions[0].windows[0].id,
+                    new: new(),
+                    x: 7,
+                    y: 9,
+                    cols: protocol::Cells::new(80).unwrap(),
+                    rows: protocol::Cells::new(24).unwrap(),
+                },
+                floating
+            ),
+            Some(Created::Pane {
+                pane: "pane_9".parse().unwrap()
+            })
+        );
         assert_eq!(
             created(
                 Edit::Equalize {

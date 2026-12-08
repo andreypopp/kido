@@ -33,7 +33,8 @@ import XCTest
 
     private func cursor(_ pane: PaneView) -> (x: Int, y: Int)? {
         var value = ghostty_selection_s()
-        guard ghostty_surface_selection(pane.surface, &value) else { return nil }
+        guard let surface = pane.surface else { XCTFail("Expected a terminal surface"); return nil }
+        guard ghostty_surface_selection(surface, &value) else { return nil }
         return (Int(value.bottom_right.x), Int(value.bottom_right.y))
     }
 
@@ -92,8 +93,8 @@ import XCTest
         try await enter(pane)
         let start = try XCTUnwrap(cursor(pane))
         var bar = ghostty_surface_scrollbar_s()
-        XCTAssertTrue(ghostty_surface_scrollbar(pane.surface, &bar))
-        let columns = Int(ghostty_surface_size(pane.surface).columns), last = Int(bar.total) - 1, half = Int(bar.len) / 2
+        XCTAssertTrue(ghostty_surface_scrollbar(try XCTUnwrap(pane.surface), &bar))
+        let columns = Int(ghostty_surface_size(try XCTUnwrap(pane.surface)).columns), last = Int(bar.total) - 1, half = Int(bar.len) / 2
         XCTAssertEqual(start.y, last)
         for (sequence, x, y) in [("h", 0, last), ("$l", columns - 1, last), ("0j", 0, last), ("g", 0, 0), ("k", 0, 0), ("G", 0, last)] {
             keys(pane, sequence)
@@ -114,7 +115,7 @@ import XCTest
 
     func testWordMotions() async throws {
         let pane = try await rawPane()
-        let columns = Int(ghostty_surface_size(pane.surface).columns)
+        let columns = Int(ghostty_surface_size(try XCTUnwrap(pane.surface)).columns)
         let wrapped = String(repeating: "a", count: columns - 3) + " longword tail"
         try await emit(pane, "one,two  ;; three\r\n   indented\r\n\(wrapped)\r\n日本 wide\r\n", until: "wide")
         try await enter(pane)
@@ -169,8 +170,9 @@ import XCTest
             XCTAssertEqual(cursor(pane)?.x, 0, sequence)
             XCTAssertEqual(cursor(pane)?.y, y, sequence)
             try await wait("the viewport shows \(sequence) at row \(y)", within: 2) {
+                guard let surface = pane.surface else { return false }
                 var bar = ghostty_surface_scrollbar_s()
-                return ghostty_surface_scrollbar(pane.surface, &bar) && Int(bar.offset) <= y && y < Int(bar.offset + bar.len)
+                return ghostty_surface_scrollbar(surface, &bar) && Int(bar.offset) <= y && y < Int(bar.offset + bar.len)
             }
             XCTAssertEqual(cursor(pane)?.y, y, sequence)
         }
@@ -196,11 +198,11 @@ import XCTest
 
     private func copyFinalWrappedRow(alternate: Bool) async throws {
         let pane = try await rawPane()
-        let rows = Int(ghostty_surface_size(pane.surface).rows), columns = Int(ghostty_surface_size(pane.surface).columns)
+        let rows = Int(ghostty_surface_size(try XCTUnwrap(pane.surface)).rows), columns = Int(ghostty_surface_size(try XCTUnwrap(pane.surface)).columns)
         let text = String(repeating: "w", count: columns) + "z"
         try await emit(pane, (alternate ? "\u{1b}[?1049h" : "") + "\u{1b}[1;5r\u{1b}[\(rows);1H" + text, until: "wwwww")
         XCTAssertEqual(pane.alternate, alternate)
-        XCTAssertTrue(ghostty_surface_row_wrapped(pane.surface, UInt32(pane.scrollPosition().retainedHistoryRows + rows - 1)), "the final row keeps its wrap flag")
+        XCTAssertTrue(ghostty_surface_row_wrapped(try XCTUnwrap(pane.surface), UInt32((try terminalContent(pane)).scrollPosition().retainedHistoryRows + rows - 1)), "the final row keeps its wrap flag")
         let last = try XCTUnwrap(screen(pane).last)
         try await enter(pane)
         let count = board.changeCount
@@ -218,7 +220,7 @@ import XCTest
         try await enter(pane)
         keys(pane, "kv$")
         let restores = pane.visualRestores
-        ghostty_surface_set_color_scheme(pane.surface, GHOSTTY_COLOR_SCHEME_DARK)
+        ghostty_surface_set_color_scheme(try XCTUnwrap(pane.surface), GHOSTTY_COLOR_SCHEME_DARK)
         try await wait("the appearance reload ends copy mode", within: 2) { pane.copyMode == nil }
         XCTAssertNil(cursor(pane))
         XCTAssertNil(label(pane))
@@ -274,13 +276,13 @@ import XCTest
         XCTAssertEqual(board.string(forType: .string), "three\n")
     }
 
-    private func wrappedFixture(_ pane: PaneView) -> String {
-        (0..<(2 * Int(ghostty_surface_size(pane.surface).columns) + 5)).map { String($0 % 10) }.joined()
+    private func wrappedFixture(_ pane: PaneView) throws -> String {
+        (0..<(2 * Int(ghostty_surface_size(try XCTUnwrap(pane.surface)).columns) + 5)).map { String($0 % 10) }.joined()
     }
 
     func testLineSelection() async throws {
         let pane = try await rawPane()
-        let wrapped = wrappedFixture(pane)
+        let wrapped = try wrappedFixture(pane)
         try await emit(pane, "alpha\r\nbeta\r\n\(wrapped)\r\ngamma\r\ndelta\r\n", until: "delta")
         for (sequence, expected) in [
             ("kkkkkkkVjy", "alpha\nbeta\n"), ("kVky", "gamma\ndelta\n"), ("kkkkVy", wrapped + "\n"),
@@ -295,14 +297,14 @@ import XCTest
             XCTAssertNil(text, sequence)
         }
         try await emit(pane, (0..<60).map { "filler-\($0)\r\n" }.joined(), until: "filler-59")
-        XCTAssertGreaterThan(pane.scrollPosition().retainedHistoryRows, 0)
+        XCTAssertGreaterThan((try terminalContent(pane)).scrollPosition().retainedHistoryRows, 0)
         let history = try await copied(pane, String(repeating: "k", count: 64) + "Vy")
         XCTAssertEqual(history, wrapped + "\n", "a wrapped line in loaded history")
     }
 
     func testAlternateLineSelection() async throws {
         let pane = try await rawPane()
-        let wrapped = wrappedFixture(pane)
+        let wrapped = try wrappedFixture(pane)
         try await emit(pane, "\u{1b}[?1049h\u{1b}[Ha1\r\n\(wrapped)\r\na3", until: "a3")
         try await enter(pane)
         try await wait("alternate screen") { pane.alternate }
@@ -431,7 +433,7 @@ import XCTest
 
     func testAlternateFrozenCopy() async throws {
         let pane = try await rawPane()
-        let rows = Int(ghostty_surface_size(pane.surface).rows)
+        let rows = Int(ghostty_surface_size(try XCTUnwrap(pane.surface)).rows)
         try await emit(pane, "\u{1b}[?1049h\u{1b}[?1000h\u{1b}[?1003h\u{1b}[?1006h\u{1b}[?1007h\u{1b}[H" + (0..<rows - 1).map { "alt-\($0)\r\n" }.joined() + "count-1",
                        until: "count-1")
         try await enter(pane)
@@ -455,7 +457,7 @@ import XCTest
         XCTAssertEqual(cursor(pane)?.y, rows - 1)
         key(pane, "\u{4}", .control, ignoring: "d")
         XCTAssertEqual(cursor(pane)?.y, rows - 1)
-        XCTAssertEqual(pane.scrollPosition().retainedHistoryRows, 0)
+        XCTAssertEqual((try terminalContent(pane)).scrollPosition().retainedHistoryRows, 0)
         keys(pane, "q")
     }
 
@@ -500,14 +502,15 @@ import XCTest
             XCTAssertNil(cursor(on), name)
             try await settle()
         }
-        let size = ghostty_surface_size(pane.surface)
+        let surface = try XCTUnwrap(pane.surface)
+        let size = ghostty_surface_size(surface)
         try await enter(pane)
         pane.resize(cols: Int(size.columns), rows: Int(size.rows))
         XCTAssertNotNil(pane.copyMode, "an unchanged grid keeps copy mode")
         keys(pane, "q")
         try await exits("resize") { window.setContentSize(NSSize(width: 700, height: 500)) }
-        try await exits("font") { _ = ghostty_surface_binding_action(pane.surface, "increase_font_size:1", 20) }
-        _ = ghostty_surface_binding_action(pane.surface, "reset_font_size", 15)
+        try await exits("font") { _ = ghostty_surface_binding_action(surface, "increase_font_size:1", 20) }
+        _ = ghostty_surface_binding_action(try XCTUnwrap(pane.surface), "reset_font_size", 15)
         try await settle()
         try await exits("sidebar focus") { window.makeFirstResponder(nil) }
         try await split(Int(pane.pane.number), .v)
@@ -628,8 +631,9 @@ import XCTest
         try field(pane, #selector(NSResponder.insertNewline(_:)))
         keys(pane, "Vn")
         try await wait("V re-expands to the match's line", within: 2) {
+            guard let surface = pane.surface else { return false }
             var value = ghostty_selection_s()
-            return ghostty_surface_selection(pane.surface, &value) && (value.top_left.x, value.top_left.y) == (0, UInt32(base + 2))
+            return ghostty_surface_selection(surface, &value) && (value.top_left.x, value.top_left.y) == (0, UInt32(base + 2))
         }
         keys(pane, "y")
         XCTAssertEqual(board.string(forType: .string), "three target here\nfour\ntarget five\n")
@@ -843,10 +847,12 @@ import XCTest
 
     private func mouse(_ pane: PaneView, _ type: NSEvent.EventType, x: Int, y: Int, clickCount: Int = 1,
                        mods: NSEvent.ModifierFlags = []) -> NSEvent {
+        guard case .terminal(let content) = pane.paneContent else { XCTFail("Expected a terminal pane"); return mouse(pane, type, at: .zero, clickCount: clickCount, mods: mods) }
+        let surface = content.surface
         var bar = ghostty_surface_scrollbar_s()
-        _ = ghostty_surface_scrollbar(pane.surface, &bar)
+        _ = ghostty_surface_scrollbar(surface, &bar)
         return mouse(pane, type, at: NSPoint(x: (CGFloat(x) + 0.5) * pane.cell.width,
-                                             y: pane.bounds.height - pane.renderInsets.top - (CGFloat(y - Int(bar.offset)) + 0.5) * pane.cell.height),
+                                             y: pane.bounds.height - content.renderInsets.top - (CGFloat(y - Int(bar.offset)) + 0.5) * pane.cell.height),
                      clickCount: clickCount, mods: mods)
     }
 
@@ -957,7 +963,7 @@ import XCTest
         XCTAssertEqual(pane.readSelection(), "beta", "right-click on a word elsewhere selects it")
         pane.selectForMenu(mouse(pane, .rightMouseDown, x: 5, y: alpha))
         XCTAssertEqual(pane.readSelection(), "beta", "right-click on an empty cell keeps the selection")
-        _ = ghostty_surface_set_selection(pane.surface, nil)
+        _ = ghostty_surface_set_selection(try XCTUnwrap(pane.surface), nil)
         pane.selectForMenu(mouse(pane, .rightMouseDown, x: 6, y: alpha))
         XCTAssertEqual(pane.readSelection(), "beta", "right-click without a selection selects its word")
         XCTAssertEqual(pane.menu(for: mouse(pane, .rightMouseDown, x: 6, y: alpha))?.items.count, 2)
@@ -1020,8 +1026,9 @@ import XCTest
     }
 
     private func scrollOffset(_ pane: PaneView) -> Int {
+        guard let surface = pane.surface else { XCTFail("Expected a terminal surface"); return 0 }
         var bar = ghostty_surface_scrollbar_s()
-        _ = ghostty_surface_scrollbar(pane.surface, &bar)
+        _ = ghostty_surface_scrollbar(surface, &bar)
         return Int(bar.offset)
     }
 
@@ -1115,7 +1122,7 @@ import XCTest
         try await drain(runtime)
 
         for (clickCount, expected) in [(2, "beta"), (3, "alpha beta")] {
-            _ = ghostty_surface_set_selection(pane.surface, nil)
+            _ = ghostty_surface_set_selection(try XCTUnwrap(pane.surface), nil)
             let start = pane.visualSent.count
             (pane.window ?? window).sendEvent(mouse(pane, .leftMouseDown, x: 6, y: row, clickCount: clickCount, mods: [.shift]))
             try await entered(pane)

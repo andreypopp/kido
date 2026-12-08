@@ -214,7 +214,7 @@ import XCTest
                 input.keycode = 1
                 input.mods = ghostty_input_mods_e(GHOSTTY_MODS_SUPER.rawValue | (modifiers.contains(.shift) ? GHOSTTY_MODS_SHIFT.rawValue : 0))
                 var flags = ghostty_binding_flags_e(0)
-                XCTAssertFalse(ghostty_surface_key_is_binding(pane.surface, input, &flags))
+                XCTAssertFalse(ghostty_surface_key_is_binding(try XCTUnwrap(pane.surface), input, &flags))
             }
             for item in entries { item.target = sidebar }
             let wasFloating = sidebar.isFloating
@@ -246,7 +246,7 @@ import XCTest
         let terminal = try XCTUnwrap(terminal)
         let frame = terminal.frame
         let tabFrame = sidebar.tabs.convert(sidebar.tabs.bounds, to: root)
-        let grids = terminal.displayedPanes.map { ghostty_surface_size($0.surface) }
+        let grids = try terminal.displayedPanes.map { ghostty_surface_size(try XCTUnwrap($0.surface)) }
         sentSizes.removeAll()
         let list = sidebar.list
         let listParent = try XCTUnwrap(list.superview)
@@ -271,8 +271,8 @@ import XCTest
         XCTAssertGreaterThan(floatingTabFrame.minX, tabFrame.minX)
         XCTAssertGreaterThanOrEqual(floatingTabFrame.minX, nativeFrame.maxX)
         XCTAssertEqual(floatingTabFrame.maxX, tabFrame.maxX)
-        XCTAssertEqual(terminal.displayedPanes.map { ghostty_surface_size($0.surface).columns }, grids.map(\.columns))
-        XCTAssertEqual(terminal.displayedPanes.map { ghostty_surface_size($0.surface).rows }, grids.map(\.rows))
+        XCTAssertEqual(try terminal.displayedPanes.map { ghostty_surface_size(try XCTUnwrap($0.surface)).columns }, grids.map(\.columns))
+        XCTAssertEqual(try terminal.displayedPanes.map { ghostty_surface_size(try XCTUnwrap($0.surface)).rows }, grids.map(\.rows))
         await mainQueueFence()
         XCTAssertEqual(sentSizes, [], "a floating sidebar keeps the server's size")
         try key()
@@ -315,8 +315,8 @@ import XCTest
         try key()
         try await settle()
         XCTAssertEqual(sidebar.tabs.convert(sidebar.tabs.bounds, to: root), floatingTabFrame)
-        XCTAssertEqual(terminal.displayedPanes.map { ghostty_surface_size($0.surface).columns }, grids.map(\.columns))
-        XCTAssertEqual(terminal.displayedPanes.map { ghostty_surface_size($0.surface).rows }, grids.map(\.rows))
+        XCTAssertEqual(try terminal.displayedPanes.map { ghostty_surface_size(try XCTUnwrap($0.surface)).columns }, grids.map(\.columns))
+        XCTAssertEqual(try terminal.displayedPanes.map { ghostty_surface_size(try XCTUnwrap($0.surface)).rows }, grids.map(\.rows))
         XCTAssertEqual(terminal.frame, frame)
         let outside = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown,
             location: sidebar.content.convert(NSPoint(x: sidebar.content.bounds.maxX - 30, y: 100), to: nil), modifierFlags: [],
@@ -747,7 +747,8 @@ import XCTest
         try await wait("even rows") { let rows = leafRows(); return rows.count == 2 && abs(rows[0] - rows[1]) <= 1 }
         try await wait("both even panes have their rendered rows") {
             windowView.visualGeometryReady && zip(windowView.displayedPanes.sorted { $0.pane.number < $1.pane.number }, leafRows()).allSatisfy {
-                $0.visualReady && Int(ghostty_surface_size($0.surface).rows) == $1
+                guard let surface = $0.surface else { return false }
+                return $0.visualReady && Int(ghostty_surface_size(surface).rows) == $1
             }
         }
         let previous = NSApp.mainMenu
@@ -774,11 +775,12 @@ import XCTest
                 presented.fulfill()
             }
             await fulfillment(of: [presented], timeout: 10)
+            let surface = try XCTUnwrap(pane.surface)
             var text = ghostty_text_s()
             let selection = ghostty_selection_s(top_left: ghostty_point_s(tag: GHOSTTY_POINT_SCREEN, coord: GHOSTTY_POINT_COORD_TOP_LEFT, x: 0, y: 0), bottom_right: ghostty_point_s(tag: GHOSTTY_POINT_SCREEN, coord: GHOSTTY_POINT_COORD_BOTTOM_RIGHT, x: 0, y: 0), rectangle: false)
-            XCTAssertTrue(ghostty_surface_read_text(pane.surface, selection, &text))
+            XCTAssertTrue(ghostty_surface_read_text(surface, selection, &text))
             let bytes = try XCTUnwrap(text.text)
-            defer { ghostty_surface_free_text(pane.surface, &text) }
+            defer { ghostty_surface_free_text(surface, &text) }
             XCTAssertEqual(String(decoding: UnsafeRawBufferPointer(start: bytes, count: Int(text.text_len)), as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines), pane.pane == first ? "PALETTE UPPER" : "PALETTE LOWER")
         }
         for pane in windowView.displayedPanes {

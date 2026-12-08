@@ -266,7 +266,7 @@ import XCTest
         wait("the other busy pane") { owner.testModel?.pane(id)?.mark == .running }
         owner.window.setFrameOrigin(NSPoint(x: -10000, y: -10000))
         owner.window.orderFront(nil)
-        owner.sidebar.list.closePane(target, row)
+        owner.sidebar.list.closePane(target, row, false)
         let pending = try XCTUnwrap(owner.preparedAlert)
         wait("the other session close sheet") { pending.host.attachedSheet === pending.alert.window }
         pending.host.endSheet(pending.alert.window, returnCode: .alertFirstButtonReturn)

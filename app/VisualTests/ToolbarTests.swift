@@ -453,9 +453,10 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
         XCTAssertEqual(pane.bounds.height, openedHeight, accuracy: 0.5)
         chrome.content = chrome.bounds
         pane.visualFeed(Data("\u{1b}[?1000h\u{1b}[?1006h\u{1b}[2J\u{1b}[Halpha beta\r\ngamma delta".utf8))
+        let content = try terminalContent(pane)
         func point(_ column: Int) -> NSPoint {
             pane.convert(NSPoint(x: pane.cell.width * (CGFloat(column) + 0.5),
-                                 y: pane.bounds.height - pane.renderInsets.top - pane.cell.height * 0.5), to: nil)
+                                 y: pane.bounds.height - content.renderInsets.top - pane.cell.height * 0.5), to: nil)
         }
         func send(_ type: NSEvent.EventType, _ location: NSPoint) throws {
             let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,

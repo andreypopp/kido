@@ -130,7 +130,7 @@ typealias AppWindow = StressWindow
             }
         }
         counts["alternate-pane-steps", default: 0] += panes.filter(\.alternate).count
-        let pool = action == .stripPress || action == .stripWheel ? panes.filter { $0.renderInsets.top > 0 } : panes
+        let pool = action == .stripPress || action == .stripWheel ? panes.filter { if case .terminal(let terminal) = $0.paneContent { terminal.renderInsets.top > 0 } else { false } } : panes
         let pane = pool.isEmpty ? nil : pool[random(pool.count)]
         counts[action.rawValue, default: 0] += 1
         log(["step": step, "action": action.rawValue, "pane": pane?.pane.description ?? "", "panes": panes.count,
@@ -144,10 +144,11 @@ typealias AppWindow = StressWindow
     }
 
     private func perform(_ action: Action, _ pane: PaneView, _ all: [NSView]) {
+        guard case .terminal(let terminal) = pane.paneContent else { return }
         switch action {
         case .tabs, .sidebarJump, .sidebarMode: break
         case .stripPress:
-            let point = pane.convert(NSPoint(x: pane.bounds.midX, y: pane.bounds.height - pane.renderInsets.top / 2), to: nil)
+            let point = pane.convert(NSPoint(x: pane.bounds.midX, y: pane.bounds.height - terminal.renderInsets.top / 2), to: nil)
             pane.mouseDown(with: event(.leftMouseDown, point))
             pane.mouseUp(with: event(.leftMouseUp, point))
             counts["strip-press-delivered", default: 0] += 1
@@ -167,14 +168,14 @@ typealias AppWindow = StressWindow
                     cg.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
                     cg.setIntegerValueField(.scrollWheelEventMomentumPhase, value: momentum)
                     if action == .stripWheel, let initial = NSEvent(cgEvent: cg) {
-                        let point = pane.convert(NSPoint(x: pane.bounds.midX, y: pane.bounds.height - pane.renderInsets.top / 2), to: nil)
+                        let point = pane.convert(NSPoint(x: pane.bounds.midX, y: pane.bounds.height - terminal.renderInsets.top / 2), to: nil)
                         cg.location = CGPoint(x: cg.location.x + point.x - initial.locationInWindow.x,
                                               y: cg.location.y - point.y + initial.locationInWindow.y)
                     }
                     if let e = NSEvent(cgEvent: cg) {
                         if action == .stripWheel {
                             let local = pane.convert(e.locationInWindow, from: nil)
-                            guard pane.bounds.contains(local), pane.bounds.height - local.y < pane.renderInsets.top else {
+                            guard pane.bounds.contains(local), pane.bounds.height - local.y < terminal.renderInsets.top else {
                                 counts["strip-wheel-missed", default: 0] += 1
                                 continue
                             }
@@ -188,7 +189,7 @@ typealias AppWindow = StressWindow
             }
         case .scrollerDrag:
             do {
-                let scroller = pane.scroller
+                let scroller = terminal.scroller
                 let x = scroller.bounds.midX
                 let thumb = random(2) == 0
                 let from = scroller.convert(thumb ? scroller.stressThumb : NSPoint(x: x, y: scroller.bounds.height * 0.75), to: nil)
@@ -200,7 +201,7 @@ typealias AppWindow = StressWindow
             }
         case .scrollRequest:
             pane.requestScroll(random(3) == 0 ? 1000000 : random(1000000))
-            guard (pane.scrollTarget ?? 0) <= pane.scrollPosition().retainedHistoryRows else { exit(1) }
+            guard (pane.scrollTarget ?? 0) <= terminal.scrollPosition().retainedHistoryRows else { exit(1) }
         case .find, .findNext:
             pane.showFind()
             pane.find?.field.stringValue = ["ERROR", "999", "INFO", "DEMO-MARKER", "missing"][random(5)]

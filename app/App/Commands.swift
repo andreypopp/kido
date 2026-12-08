@@ -6,7 +6,7 @@ enum CommandScope {
     init(_ command: PaneCommand) {
         switch command {
         case .newWindow: self = .application
-        case .close, .float: self = .pane
+        case .close, .forceClose, .float: self = .pane
         case .split, .select, .resize, .window, .next, .previous, .zoom, .equalize: self = .mainWindow
         }
     }
@@ -85,7 +85,7 @@ enum PaneCommand {
     case resize(Side, points: Double)
     case window(WindowStep)
     case newWindow(NewPaneProgram)
-    case next, previous, zoom, float, equalize, close
+    case next, previous, zoom, float, equalize, close, forceClose
 
     @MainActor static var menu: NSMenuItem {
         let menu = NSMenu(title: "Shell")
@@ -99,6 +99,9 @@ enum PaneCommand {
         add("Split Down", .split(.down), "D")
         add("Split Up", .split(.up), "")
         add("Close Pane", .close, "w")
+        add("Force Close Pane", .forceClose, "w", [.command, .option])
+        menu.items.last?.isAlternate = true
+        menu.items.last?.isHidden = true
         menu.addItem(.separator())
         add("Zoom Pane", .zoom, "\r", [.command, .shift])
         add("Float Pane", .float, "f", [.command, .option])

@@ -551,7 +551,8 @@ import XCTest
         }
         func fitted() -> Bool {
             guard let model = owner.testModel, let server = model.layout.layout.window(second.window), let pane = owner.testSession?.windows[second.window]?.displayedPanes.first(where: { $0.pane == second.pane }) else { return false }
-            return Int(pane.geometry.columns) == server.cols && Int(pane.geometry.rows) == server.rows
+            guard case .terminal(let terminal) = pane.paneContent else { return false }
+            return Int(terminal.geometry.columns) == server.cols && Int(terminal.geometry.rows) == server.rows
         }
         try await wait("the shown child's surface fits its own window") { fitted() }
         let display = try XCTUnwrap(owner.testSession)

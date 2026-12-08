@@ -189,11 +189,11 @@ final class PaneFind: PaneCapsule, NSTextFieldDelegate {
     #endif
 
     private func action(_ name: String) {
-        guard let pane else { return }
+        guard let pane, let surface = pane.surface else { return }
         #if KIDO_STRESS
         if name.hasPrefix("navigate_search:") { navigationCount += 1 }
         #endif
-        _ = ghostty_surface_binding_action(pane.surface, name, UInt(name.utf8.count))
+        _ = ghostty_surface_binding_action(surface, name, UInt(name.utf8.count))
     }
 
     @objc func close() {
@@ -201,7 +201,9 @@ final class PaneFind: PaneCapsule, NSTextFieldDelegate {
         generation += 1
         pane?.webviewView?.cancelFind()
         action("end_search")
-        if pane?.copyMode != nil, !field.stringValue.isEmpty { pane?.copyFind.query = field.stringValue }
+        if case .terminal(let terminal)? = pane?.paneContent, terminal.copyMode != nil, !field.stringValue.isEmpty {
+            terminal.copyFind.query = field.stringValue
+        }
         if (window?.firstResponder as? NSView)?.isDescendant(of: self) == true { window?.makeFirstResponder(pane?.inputResponder) }
         let pane = pane
         removeFromSuperview()

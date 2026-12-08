@@ -1,6 +1,37 @@
 import AppKit
 import GhosttyKit
 
+@MainActor func keyBindingFlags(_ event: NSEvent, surface: ghostty_surface_t, mods: NSEvent.ModifierFlags) -> ghostty_binding_flags_e? {
+    var key = ghostty_input_key_s()
+    key.action = GHOSTTY_ACTION_PRESS
+    key.keycode = UInt32(event.keyCode)
+    key.mods = PaneView.mods(mods)
+    key.unshifted_codepoint = PaneView.characters(event, modifiers: [])?.unicodeScalars.first?.value ?? 0
+    var flags = ghostty_binding_flags_e(0)
+    return (event.characters ?? "").withCString { text in
+        key.text = text
+        return ghostty_surface_key_is_binding(surface, key, &flags) ? flags : nil
+    }
+}
+
+@MainActor func fontBinding(_ event: NSEvent, surface: ghostty_surface_t, config: ghostty_config_t, queried: () -> Void = {}) -> SessionMetric.FontAction? {
+    queried()
+    let shiftFree: Bool
+    if keyBindingFlags(event, surface: surface, mods: event.modifierFlags) != nil { shiftFree = false }
+    else {
+        guard event.modifierFlags.contains(.shift) else { return nil }
+        queried()
+        guard keyBindingFlags(event, surface: surface, mods: event.modifierFlags.subtracting(.shift)) != nil else { return nil }
+        shiftFree = true
+    }
+    return SessionMetric.FontAction.allCases.first { action in
+        let binding = action.binding
+        let trigger = ghostty_config_trigger(config, binding, UInt(binding.utf8.count))
+        return trigger.matches(keyCode: event.keyCode, mods: event.modifierFlags, text: event.characters,
+                               unshifted: PaneView.characters(event, modifiers: []), shifted: PaneView.characters(event, modifiers: [.shift]), shiftFree: shiftFree)
+    }
+}
+
 extension ghostty_input_mods_e {
     var eventFlags: NSEvent.ModifierFlags {
         var flags = NSEvent.ModifierFlags()

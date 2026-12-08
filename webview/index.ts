@@ -365,6 +365,7 @@ export async function webview(server: Server, options: Options = {}): Promise<We
               transport.listener.closeIdleConnections();
             });
           } else {
+            if (inbox) await stop(inbox);
             await action.catch(() => {});
             if (surface?.type !== "page" && leave && shown && Date.now() < until) await command(ko, ["webview", "leave"], ["ignore", "inherit", "pipe"], until - Date.now()).catch(() => {});
             await Promise.all([...children.keys()].map(child => new Promise<void>(resolve => {

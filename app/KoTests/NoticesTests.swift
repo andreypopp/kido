@@ -1,10 +1,47 @@
 import AppKit
 import XCTest
+import KoModel
 @testable import Kido
 
 @MainActor final class NoticesTests: KoTestCase {
+    func testProgramFailuresPersistStackAndKeepNewestOutput() throws {
+        var entries = NoticeEntries()
+        let failure = KoSchema.ProgramFailure(command: ["koa"], cut: true, exit: .exited(.init(code: 3)), output: "first\nlast\n", pane: .init(number: 1), session: .init(number: 1), title: "koa", window: .init(number: 1))
+        let notice = ProgramNotice(failure: failure, time: Date(), font: .monospacedSystemFont(ofSize: 11, weight: .regular), paper: Chrome.defaultPaper, ink: Chrome.ink, log: nil)
+        var ids: [UUID] = []
+        for _ in 0..<4 { ids.append(entries.program(notice)) }
+        XCTAssertEqual(entries.entries.count, 4)
+        XCTAssertEqual(entries.visible.map(\.id), Array(ids.suffix(3)))
+        XCTAssertEqual(entries.hiddenCount, 1)
+        XCTAssertEqual(entries.lastOutput?.id, ids.last)
+        entries.expire(now: .greatestFiniteMagnitude)
+        XCTAssertEqual(entries.entries.count, 4)
+        var empty = failure
+        empty.output = ""
+        let emptyID = entries.program(ProgramNotice(failure: empty, time: Date(), font: notice.font, paper: notice.paper, ink: notice.ink, log: nil))
+        XCTAssertEqual(entries.lastOutput?.id, ids.last)
+        entries.expand()
+        XCTAssertEqual(entries.visible.count, 5)
+        entries.dismiss(ids[0])
+        XCTAssertTrue(entries.expanded)
+        entries.dismiss(emptyID)
+        XCTAssertFalse(entries.expanded)
+        XCTAssertEqual(notice.title, "koa exited with status 3")
+        XCTAssertEqual(notice.detail, "last")
+        for id in ids { entries.dismiss(id) }
+        XCTAssertNil(entries.lastOutput)
+        _ = entries.program(notice)
+        _ = entries.program(notice)
+        entries.show("one", "detail", duration: 1, now: 0)
+        entries.show("two", "detail", duration: 1, now: 0)
+        entries.expand()
+        entries.expire(now: 1)
+        XCTAssertEqual(entries.entries.count, 2)
+        XCTAssertFalse(entries.expanded)
+    }
+
     func testClocksStackDedupeAndCap() throws {
-        var state = TransientNotices()
+        var state = NoticeEntries()
         state.show("first", "detail", duration: 5, now: 10)
         let first = try XCTUnwrap(state.entries.first?.id)
         state.show("second", "long", duration: 8, now: 11)

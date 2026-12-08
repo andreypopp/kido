@@ -156,22 +156,22 @@ private nonisolated func rendererTestWriteClipboard(_: UnsafeMutableRawPointer?,
         let x = pane.cell.width / 2
         let y = pane.cell.height / 2
         var hit = ghostty_hit_s()
-        XCTAssertEqual(ghostty_surface_content_at(pane.surface, x, y, &hit), GHOSTTY_SUCCESS)
+        XCTAssertEqual(ghostty_surface_content_at(try XCTUnwrap(pane.surface), x, y, &hit), GHOSTTY_SUCCESS)
         XCTAssertEqual(hit.kind, GHOSTTY_HIT_IMAGE)
         XCTAssertEqual(hit.image_id, 8)
         var image = ghostty_image_s()
-        XCTAssertEqual(ghostty_surface_image_copy(pane.surface, &hit, &image), GHOSTTY_SUCCESS)
+        XCTAssertEqual(ghostty_surface_image_copy(try XCTUnwrap(pane.surface), &hit, &image), GHOSTTY_SUCCESS)
         XCTAssertEqual(image.width, 1)
         XCTAssertEqual(image.height, 1)
         XCTAssertEqual(image.data.map { Array(UnsafeBufferPointer(start: $0, count: image.len)) }, [0, 0, 255, 255])
         ghostty_image_free(&image)
         let green = Data([0, 255, 0, 255]).base64EncodedString()
         XCTAssertTrue(pane.feed(Data("\u{1b}_Ga=f,i=8,r=1,f=32,s=1,v=1,q=2;\(green)\u{1b}\\".utf8)))
-        XCTAssertEqual(ghostty_surface_image_copy(pane.surface, &hit, &image), GHOSTTY_SUCCESS)
+        XCTAssertEqual(ghostty_surface_image_copy(try XCTUnwrap(pane.surface), &hit, &image), GHOSTTY_SUCCESS)
         XCTAssertEqual(image.data.map { Array(UnsafeBufferPointer(start: $0, count: image.len)) }, [0, 255, 0, 255])
         ghostty_image_free(&image)
         XCTAssertTrue(pane.feed(Data("\u{1b}[H\u{1b}_Ga=T,i=8,f=32,s=1,v=1,c=4,r=2,z=2,q=2;\(blue)\u{1b}\\".utf8)))
-        XCTAssertNotEqual(ghostty_surface_image_copy(pane.surface, &hit, &image), GHOSTTY_SUCCESS)
+        XCTAssertNotEqual(ghostty_surface_image_copy(try XCTUnwrap(pane.surface), &hit, &image), GHOSTTY_SUCCESS)
         XCTAssertNil(image.data)
         await presentedFrame(pane, attempts: 5)
         var input = Data()
@@ -194,10 +194,10 @@ private nonisolated func rendererTestWriteClipboard(_: UnsafeMutableRawPointer?,
         try await wait("the ordinary mouse release", within: 3) { String(decoding: input, as: UTF8.self).hasSuffix("\u{1b}[<0;1;1m") }
         XCTAssertEqual(String(decoding: input, as: UTF8.self), "\u{1b}[<0;1;1M\u{1b}[<0;1;1m")
         XCTAssertTrue(pane.feed(Data("\u{1b}[H\u{1b}]8;;https://example.com\u{1b}\\X\u{1b}]8;;\u{1b}\\".utf8)))
-        XCTAssertEqual(ghostty_surface_content_at(pane.surface, x, y, &hit), GHOSTTY_SUCCESS)
+        XCTAssertEqual(ghostty_surface_content_at(try XCTUnwrap(pane.surface), x, y, &hit), GHOSTTY_SUCCESS)
         XCTAssertEqual(hit.kind, GHOSTTY_HIT_LINK)
         XCTAssertTrue(pane.feed(Data("\u{1b}[H\u{1b}[2Khttps://example.com".utf8)))
-        XCTAssertEqual(ghostty_surface_content_at(pane.surface, x, y, &hit), GHOSTTY_SUCCESS)
+        XCTAssertEqual(ghostty_surface_content_at(try XCTUnwrap(pane.surface), x, y, &hit), GHOSTTY_SUCCESS)
         XCTAssertEqual(hit.kind, GHOSTTY_HIT_LINK)
     }
 
@@ -210,19 +210,22 @@ private nonisolated func rendererTestWriteClipboard(_: UnsafeMutableRawPointer?,
         XCTAssertTrue(pane.feed(Data(("\u{1b}[H\u{1b}]8;;\(first)\u{1b}\\A\u{1b}]8;;\u{1b}\\\r\n" +
             "\u{1b}]8;;\(second)\u{1b}\\B\u{1b}]8;;\u{1b}\\\u{1b}[24;1H\u{1b}]8;;\(last)\u{1b}\\Z\u{1b}]8;;\u{1b}\\").utf8)))
         var bar = ghostty_surface_scrollbar_s()
-        XCTAssertTrue(ghostty_surface_scrollbar(pane.surface, &bar))
-        let size = ghostty_surface_size(pane.surface)
+        XCTAssertTrue(ghostty_surface_scrollbar(try XCTUnwrap(pane.surface), &bar))
+        let size = ghostty_surface_size(try XCTUnwrap(pane.surface))
         var delta: Int64 = 0
-        XCTAssertTrue(ghostty_surface_scroll_to_row_pixel_if_revision(pane.surface, bar.offset, Float(size.cell_height_px) / 2, bar.row_space_revision, &bar, &delta))
+        XCTAssertTrue(ghostty_surface_scroll_to_row_pixel_if_revision(try XCTUnwrap(pane.surface), bar.offset, Float(size.cell_height_px) / 2, bar.row_space_revision, &bar, &delta))
         await presentedFrame(pane, attempts: 5)
-        XCTAssertTrue(ghostty_surface_open_link_at(pane.surface, pane.cell.width / 2, pane.cell.height * 0.75))
+        XCTAssertTrue(ghostty_surface_open_link_at(try XCTUnwrap(pane.surface), pane.cell.width / 2, pane.cell.height * 0.75))
         try await wait("the scrolled link") { !opened.isEmpty }
         XCTAssertEqual(opened, [second])
-        XCTAssertTrue(ghostty_surface_scroll_to_row_pixel_if_revision(pane.surface, bar.offset, 0, bar.row_space_revision, &bar, &delta))
-        pane.renderInsets.bottom = 20
+        XCTAssertTrue(ghostty_surface_scroll_to_row_pixel_if_revision(try XCTUnwrap(pane.surface), bar.offset, 0, bar.row_space_revision, &bar, &delta))
+        let content = try terminalContent(pane)
+        var insets = content.renderInsets
+        insets.bottom = 20
+        content.setRenderInsets(insets, paneView: pane)
         await presentedFrame(pane, attempts: 5)
         var hit = ghostty_hit_s()
-        XCTAssertEqual(ghostty_surface_content_at(pane.surface, pane.cell.width / 2, pane.cell.height * 24 + 5, &hit), GHOSTTY_SUCCESS)
+        XCTAssertEqual(ghostty_surface_content_at(try XCTUnwrap(pane.surface), pane.cell.width / 2, pane.cell.height * 24 + 5, &hit), GHOSTTY_SUCCESS)
         XCTAssertEqual(hit.kind, GHOSTTY_HIT_NONE)
         let point = pane.convert(NSPoint(x: pane.cell.width / 2, y: 5), to: nil)
         for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
@@ -230,7 +233,7 @@ private nonisolated func rendererTestWriteClipboard(_: UnsafeMutableRawPointer?,
                                                        windowNumber: host!.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
             if type == .leftMouseDown { pane.mouseDown(with: event) } else { pane.mouseUp(with: event) }
         }
-        XCTAssertTrue(ghostty_surface_open_link_at(pane.surface, pane.cell.width / 2, pane.cell.height / 2))
+        XCTAssertTrue(ghostty_surface_open_link_at(try XCTUnwrap(pane.surface), pane.cell.width / 2, pane.cell.height / 2))
         try await wait("the link after the band click") { opened.last == first }
         XCTAssertEqual(opened, [second, first])
     }
@@ -244,13 +247,13 @@ private nonisolated func rendererTestWriteClipboard(_: UnsafeMutableRawPointer?,
         XCTAssertTrue(pane.feed(Data(("\u{1b}[H\u{1b}]8;;\(first)\u{1b}\\A\u{1b}]8;;\u{1b}\\\r\n" +
             "\u{1b}]8;;\(second)\u{1b}\\B\u{1b}]8;;\u{1b}\\").utf8)))
         var bar = ghostty_surface_scrollbar_s()
-        XCTAssertTrue(ghostty_surface_scrollbar(pane.surface, &bar))
-        let size = ghostty_surface_size(pane.surface)
+        XCTAssertTrue(ghostty_surface_scrollbar(try XCTUnwrap(pane.surface), &bar))
+        let size = ghostty_surface_size(try XCTUnwrap(pane.surface))
         var delta: Int64 = 0
-        XCTAssertTrue(ghostty_surface_scroll_to_row_pixel_if_revision(pane.surface, bar.offset, Float(size.cell_height_px) / 2, bar.row_space_revision, &bar, &delta))
+        XCTAssertTrue(ghostty_surface_scroll_to_row_pixel_if_revision(try XCTUnwrap(pane.surface), bar.offset, Float(size.cell_height_px) / 2, bar.row_space_revision, &bar, &delta))
         await presentedFrame(pane, attempts: 5)
         let plain = try XCTUnwrap(pane.renderedPixels)
-        ghostty_surface_mouse_pos(pane.surface, pane.cell.width / 2, pane.cell.height * 1.25, GHOSTTY_MODS_SUPER)
+        ghostty_surface_mouse_pos(try XCTUnwrap(pane.surface), pane.cell.width / 2, pane.cell.height * 1.25, GHOSTTY_MODS_SUPER)
         await presentedFrame(pane, attempts: 5)
         let highlighted = try XCTUnwrap(pane.renderedPixels)
         let image = try XCTUnwrap(pane.renderedImage)
@@ -258,11 +261,11 @@ private nonisolated func rendererTestWriteClipboard(_: UnsafeMutableRawPointer?,
         XCTAssertFalse(changedRows.isEmpty, "Command-hover must draw a link underline")
         let underlineBand = Int(Double(size.cell_height_px) * 1.15)..<Int(Double(size.cell_height_px) * 1.5)
         XCTAssertTrue(changedRows.allSatisfy { underlineBand.contains($0) }, "Only the visible second row's underline band must change: \(changedRows.sorted())")
-        ghostty_surface_mouse_pos(pane.surface, pane.cell.width / 2, pane.cell.height * 0.75, GHOSTTY_MODS_SUPER)
+        ghostty_surface_mouse_pos(try XCTUnwrap(pane.surface), pane.cell.width / 2, pane.cell.height * 0.75, GHOSTTY_MODS_SUPER)
         await presentedFrame(pane, attempts: 5)
         XCTAssertEqual(pane.renderedPixels, highlighted, "Both points cover the same drawn link row")
-        _ = ghostty_surface_mouse_button(pane.surface, GHOSTTY_MOUSE_PRESS, GHOSTTY_MOUSE_LEFT, GHOSTTY_MODS_SUPER)
-        _ = ghostty_surface_mouse_button(pane.surface, GHOSTTY_MOUSE_RELEASE, GHOSTTY_MOUSE_LEFT, GHOSTTY_MODS_SUPER)
+        _ = ghostty_surface_mouse_button(try XCTUnwrap(pane.surface), GHOSTTY_MOUSE_PRESS, GHOSTTY_MOUSE_LEFT, GHOSTTY_MODS_SUPER)
+        _ = ghostty_surface_mouse_button(try XCTUnwrap(pane.surface), GHOSTTY_MOUSE_RELEASE, GHOSTTY_MOUSE_LEFT, GHOSTTY_MODS_SUPER)
         try await wait("the command-clicked link") { !opened.isEmpty }
         XCTAssertEqual(opened, [second])
     }
@@ -282,9 +285,9 @@ private nonisolated func rendererTestWriteClipboard(_: UnsafeMutableRawPointer?,
         XCTAssertTrue(pane.feed(Data("\u{1b}[H\u{1b}_Ga=T,i=7,f=32,s=1,v=1,c=4,r=2,q=2;\(red)\u{1b}\\".utf8)))
         await presentedFrame(pane, attempts: 5)
         var hit = ghostty_hit_s()
-        XCTAssertEqual(ghostty_surface_content_at(pane.surface, pane.cell.width / 2, pane.cell.height / 2, &hit), GHOSTTY_SUCCESS)
+        XCTAssertEqual(ghostty_surface_content_at(try XCTUnwrap(pane.surface), pane.cell.width / 2, pane.cell.height / 2, &hit), GHOSTTY_SUCCESS)
         var image = ghostty_image_s()
-        XCTAssertEqual(ghostty_surface_image_copy(pane.surface, &hit, &image), GHOSTTY_SUCCESS)
+        XCTAssertEqual(ghostty_surface_image_copy(try XCTUnwrap(pane.surface), &hit, &image), GHOSTTY_SUCCESS)
         defer { ghostty_image_free(&image) }
         let pixels = try XCTUnwrap(PreviewPixels(taking: &image))
         let prepared = await ImagePreview.shared.prepare(.pixels(pixels, id: hit.image_id), rect: owner.window.frame)
@@ -373,7 +376,7 @@ private nonisolated func rendererTestWriteClipboard(_: UnsafeMutableRawPointer?,
         try await wait("the resync restored") { pane.visualRestores > restores }
         try await wait("the image fetched again") { pane.visualText.contains("below") && pane.visualPendingImageFrames == 0 }
         await presentedFrame(pane, attempts: 5)
-        pane.scroller.isHidden = true
+        (try terminalContent(pane)).scroller.isHidden = true
         CATransaction.flush()
         let record = ProcessInfo.processInfo.environment["KIDO_VISUAL_RECORD"] == "1"
         if let failure = verifySnapshot(of: pane, as: .pixels, named: "restored", record: record),
@@ -483,7 +486,8 @@ private nonisolated func rendererTestWriteClipboard(_: UnsafeMutableRawPointer?,
         guard IOSurfaceLock(surface, .readOnly, nil) == 0 else { XCTFail("lock image contents"); return nil }
         defer { _ = IOSurfaceUnlock(surface, .readOnly, nil) }
         let bytes = IOSurfaceGetBaseAddress(surface).assumingMemoryBound(to: UInt8.self)
-        let grid = ghostty_surface_size(pane.surface)
+        guard let terminal = pane.surface else { XCTFail("Expected a terminal surface"); return nil }
+        let grid = ghostty_surface_size(terminal)
         var red = 0
         var blue = 0
         for y in stride(from: 0, to: min(IOSurfaceGetHeight(surface), Int(grid.cell_height_px) * 4), by: 8) {
@@ -558,7 +562,7 @@ private nonisolated func rendererTestWriteClipboard(_: UnsafeMutableRawPointer?,
     func testIdleFocusedPaneWithoutCursorBlinkDoesNotBlink() async throws {
         let (pane, _) = try makePane()
         defer { pane.dispose() }
-        ghostty_surface_set_focus(pane.surface, true)
+        ghostty_surface_set_focus(try XCTUnwrap(pane.surface), true)
         XCTAssertTrue(pane.feed(Data("\u{1b}[?25hhonk\r\n".utf8)))
         try await drainAnimation(runtime)
         var frames = 0
@@ -650,7 +654,7 @@ private nonisolated func rendererTestWriteClipboard(_: UnsafeMutableRawPointer?,
         target.target.surface = pane.surface
         var action = ghostty_action_s()
         action.tag = GHOSTTY_ACTION_SCROLLBAR
-        XCTAssertTrue(GhosttyRuntime.action(ghostty_surface_app(pane.surface), target, action))
+        XCTAssertTrue(GhosttyRuntime.action(ghostty_surface_app(try XCTUnwrap(pane.surface)), target, action))
         await mainQueueFence()
         await mainQueueFence()
     }

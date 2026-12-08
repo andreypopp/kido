@@ -11,6 +11,7 @@ pub fn client_model() -> Result<String, String> {
     generator.subschema_for::<ModelJson>();
     generator.subschema_for::<Edit>();
     generator.subschema_for::<Edited>();
+    generator.subschema_for::<crate::model::ProgramFailure>();
     let server = schema::components();
     let mut own = serde_json::Map::new();
     for (name, definition) in generator.take_definitions(true) {

@@ -20,7 +20,9 @@ import XCTest
         window.isReleasedWhenClosed = false
         window.contentView = session
         session.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
-        let listing = try client.model().layout.layout.windows
+        let model = try client.model()
+        session.surface = { model.pane($0)?.surface }
+        let listing = model.layout.layout.windows
         let id = try XCTUnwrap(listing.first?.id)
         session.update(listing, shown: id, selected: nil, marks: [:])
         let view = try XCTUnwrap(session.windows[id])
@@ -53,7 +55,7 @@ import XCTest
         session.sizeClient = { size, _ in report = size; return true }
         view.sizeClient(immediately: true)
         let pane = try XCTUnwrap(PaneView(runtime: session.runtime, pane: PaneID(number: 99), font: session.font, scale: window.scale))
-        let size = ghostty_surface_size(pane.surface)
+        let size = ghostty_surface_size(try XCTUnwrap(pane.surface))
         XCTAssertNotEqual(session.cellPixels, before)
         XCTAssertEqual(report?.cell, KoSchema.CellPixels(height: Int(size.cell_height_px), width: Int(size.cell_width_px)))
     }
@@ -69,7 +71,7 @@ import XCTest
         XCTAssertFalse(view.hot)
         XCTAssertEqual(report?.cell, session.cellPixels)
         let pane = try XCTUnwrap(PaneView(runtime: session.runtime, pane: PaneID(number: 99), font: session.font, scale: 2))
-        let size = ghostty_surface_size(pane.surface)
+        let size = ghostty_surface_size(try XCTUnwrap(pane.surface))
         XCTAssertNotEqual(session.cellPixels, before)
         XCTAssertEqual(session.cellPixels, KoSchema.CellPixels(height: Int(size.cell_height_px), width: Int(size.cell_width_px)))
     }
@@ -91,7 +93,7 @@ import XCTest
         defer { other.contentView = nil; other.close() }
         other.contentView = try XCTUnwrap(panes.last)
         let first = try XCTUnwrap(panes.first)
-        XCTAssertEqual(session.cellPixels, KoSchema.CellPixels(height: Int(ghostty_surface_size(first.surface).cell_height_px), width: Int(ghostty_surface_size(first.surface).cell_width_px)))
-        XCTAssertNotEqual(ghostty_surface_size(first.surface).cell_height_px, ghostty_surface_size(try XCTUnwrap(panes.last).surface).cell_height_px)
+        XCTAssertEqual(session.cellPixels, KoSchema.CellPixels(height: Int(ghostty_surface_size(try XCTUnwrap(first.surface)).cell_height_px), width: Int(ghostty_surface_size(try XCTUnwrap(first.surface)).cell_width_px)))
+        XCTAssertNotEqual(ghostty_surface_size(try XCTUnwrap(first.surface)).cell_height_px, ghostty_surface_size(try XCTUnwrap(try XCTUnwrap(panes.last).surface)).cell_height_px)
     }
 }

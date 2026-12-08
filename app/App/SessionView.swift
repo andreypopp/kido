@@ -9,7 +9,8 @@ final class SessionView: NSView {
     // The client whose views feed the panes.
     weak var client: KoClient?
     var host = Host.local
-    var webview: (PaneID) -> KoSchema.Webview? = { _ in nil }
+    var surface: (PaneID) -> KoSchema.Surface? = { _ in nil }
+    var paneTitle: (PaneID) -> String = { _ in "" }
     private var hiddenWebview: [PaneID] = []
     private var webviewQueued = false
 
@@ -27,7 +28,7 @@ final class SessionView: NSView {
             let release = Set(hiddenWebview.prefix(max(0, hiddenWebview.count - runtime.values.webview.keepHidden)))
             for pane in live {
                 if release.contains(pane.pane) { pane.releaseWebview() }
-                else { pane.updateWebview(webview(pane.pane)) }
+                else { if let value = surface(pane.pane) { pane.updateSurface(value) } }
             }
             hiddenWebview.removeAll { release.contains($0) }
             for view in windows.values { view.releaseUnusedPanes() }
@@ -126,7 +127,7 @@ final class SessionView: NSView {
     }
 
     func updateColorScheme() {
-        forEachPane { ghostty_surface_set_color_scheme($0.surface, runtime.colorScheme) }
+        forEachPane { if let surface = $0.surface { ghostty_surface_set_color_scheme(surface, runtime.colorScheme) } }
     }
 
     func update(_ listing: [KoSchema.Window], shown window: WindowID?, selected: PaneID?, marks: [PaneID: RuntimeMark]) {
@@ -288,6 +289,11 @@ final class SessionView: NSView {
         return metric?.font ?? 0
     }
 
+    func fontKey(_ event: NSEvent) -> Bool {
+        guard let action = metric?.fontAction(event, config: runtime.config) else { return false }
+        return changeFont(action)
+    }
+
     func changeFont(_ action: SessionMetric.FontAction) -> Bool {
         syncMetricScale()
         guard let metric, metric.changeFont(action) else { return false }
@@ -298,7 +304,7 @@ final class SessionView: NSView {
     func fontChanged(_ points: Float) {
         if metric?.font != points { metric?.setFontSize(points) }
         forEachPane { pane in
-            guard pane.font != points else { return }
+            guard case .terminal = pane.paneContent, pane.font != points else { return }
             pane.reflow { pane.setFontSize(points) }
         }
         cellChanged()

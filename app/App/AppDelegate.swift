@@ -225,9 +225,19 @@ import SidebarFeed
             default: break
             }
         }
+        connection.programFailed = { [weak self, weak connection] failure in
+            guard let self, let connection else { return }
+            let candidates = owners.filter { $0.alive && $0.connection === connection && $0.currentSession?.id == failure.session }
+            guard let owner = candidates.first(where: { $0.shownWindow == failure.window }) ?? candidates.first else { return }
+            owner.showProgramFailure(failure)
+            paletteStateChanged()
+        }
         connection.directoryChanged = { [weak self, weak connection] change in
             guard let self, let connection else { return }
-            defer { paletteStateChanged() }
+            defer {
+                paletteStateChanged()
+                if current?.connection === connection { updateMenu(current) }
+            }
             refreshSidebars()
             guard case .sessions(let becameGroup) = change else { return }
             if becameGroup {
@@ -237,7 +247,6 @@ import SidebarFeed
                 refreshSidebars()
                 menuRequesters.removeValue(forKey: connection.id)
             }
-            if current?.connection === connection { updateMenu(current) }
             refreshSessionMenu()
         }
         return connection
@@ -336,7 +345,7 @@ import SidebarFeed
             return sessionContextMenu(target, in: owner)
         }
         owner.sidebar.list.closeRecord = { [weak self, weak owner] target, pane, record in if let owner { self?.closeSidebarRecord(target, pane: pane, record: record, in: owner) } }
-        owner.sidebar.list.closePane = { [weak self, weak owner] target, row in if let owner { self?.closeSidebarPane(target, row, in: owner) } }
+        owner.sidebar.list.closePane = { [weak self, weak owner] target, row, force in if let owner { self?.closeSidebarPane(target, row, in: owner, force: force) } }
         owner.sidebar.list.move = { [weak self, weak owner] target, move in if let owner { self?.reorderSession(target, move, in: owner) } }
         owner.isOnlyWindow = { [weak self] in
             self?.owners.filter(\.alive).count == 1
@@ -500,8 +509,16 @@ import SidebarFeed
         return .all(sections + presentation.recent.map { .recent($0) })
     }
 
-    private func closeSidebarPane(_ target: SessionMenuRow.Target, _ row: SidebarRow, in owner: WindowOwner) {
+    private func closeSidebarPane(_ target: SessionMenuRow.Target, _ row: SidebarRow, in owner: WindowOwner, force: Bool) {
         guard let pane = row.target?.pane else { return }
+        if owner.connection.id == target.place, owner.snapshot?.serverInstance == target.instance, owner.projection.items[pane] != nil {
+            return owner.confirmClose(.pane(pane), name: row.title, force: force)
+        }
+        if let connection = connections.first(where: { $0.validates(target) }) {
+            if connection.model?.pane(pane)?.rootCloseable == true || connection.closeIntents[.init(instance: target.instance, pane: pane)] != nil {
+                return owner.closeProgram(pane, name: row.title, connection: connection, projection: connection.closeProjection, destination: target, force: force)
+            }
+        }
         closeSidebarTarget(target, object: .pane(pane), name: row.title, in: owner)
     }
 
@@ -782,6 +799,11 @@ import SidebarFeed
         let view = NSApp.mainMenu?.items.first { $0.title == "View" }?.submenu
         for item in view?.items.prefix(2) ?? [].prefix(2) { item.target = owner?.sidebar }
         view?.items.first?.title = owner?.sidebar.isCollapsed == true ? "Show Sidebar" : "Hide Sidebar"
+        let pane = PaneView.owner(responder ?? owner?.inputResponder)
+        let closeable = pane.flatMap { owner?.connection.model?.pane($0.pane)?.rootCloseable } == true
+        for item in NSApp.mainMenu?.items.first(where: { $0.title == "Shell" })?.submenu?.items ?? [] {
+            if case .forceClose? = item.representedObject as? PaneCommand { item.isHidden = !closeable }
+        }
         if let editMenu { updatePromptMenu(editMenu, responder: responder ?? owner?.window.firstResponder) }
     }
 
@@ -1070,7 +1092,7 @@ import SidebarFeed
         guard owner.sheet == nil else { note("close dropped \(object): sheet attached"); return }
         guard let connection = connections.first(where: { $0.validates(target) }), let model = connection.model,
               model.layout.layout.session(target.session) != nil else { note("close dropped \(object): target unavailable"); return }
-        let scope = closeScope(PaneProjection(Snapshot(model: model, marks: model.runtimeMarks)), target: object)
+        let scope = closeScope(PaneProjection(Snapshot(model: model, marks: model.runtimeMarks)), target: object, delegating: false)
         let perform = { [weak owner, weak connection] in
             guard let owner else { note("close dropped \(object): owner released"); return }
             guard owner.alive else { note("close dropped \(object): owner closed"); return }

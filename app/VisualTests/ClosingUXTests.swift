@@ -4,6 +4,7 @@ import SidebarFeed
 import PaneGeometry
 import XCTest
 import KoModel
+import SnapshotTesting
 @testable import Kido
 
 @MainActor final class ClosingUXTests: VisualTestCase {
@@ -26,6 +27,168 @@ import KoModel
         button.performClick(nil)
     }
 
+    func testProgramCloseMockupStates() async throws {
+        let dir = try await koLaunched()
+        let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: NSPasteboard(name: .init(UUID().uuidString))))
+        let connection = Connection(host: .local)
+        connection.testServerDir = dir
+        let owner = privateOwner(host: .local, connection: connection, runtime: runtime, start: false)
+        addTeardownBlock { @MainActor in owner.close(); connection.close() }
+        owner.start()
+        try await wait("owner ready") { owner.connection.model?.panes.isEmpty == false && owner.testClient != nil }
+        let client = try XCTUnwrap(owner.testClient)
+        let initial = try client.model()
+        let root = try XCTUnwrap(initial.panes.first?.id)
+        let current = try XCTUnwrap(initial.layout.layout.sessions.first)
+        _ = try client.edit(.addWindow(.init(after: current.windows[0].id, new: .init(parent: root), session: current.id)))
+        try await wait("cross-window child") { connection.model?.panes.contains { $0.parent == root } == true }
+        var model = try XCTUnwrap(connection.model)
+        let index = try XCTUnwrap(model.panes.firstIndex { $0.id == root })
+        model.panes[index].inbox = true
+        model.panes[index].status = .init(kind: .host(.init(pane: .program(.init()))), programStatus: .init(records: [.idle(.init(closeable: true, id: ""))], serial: 1), since: 0, title: "konfigure")
+        owner.window.setFrameOrigin(NSPoint(x: -10000, y: -10000))
+        owner.window.orderFront(nil)
+        let key = Connection.CloseKey(instance: ServerInstance(model.instance), pane: root)
+        for side in ["light", "dark"] {
+            owner.window.appearance = NSAppearance(named: side == "light" ? .aqua : .darkAqua)
+            for name in ["force", "force-children", "pending", "cross-window-child"] {
+                var shown = model
+                if name == "force" {
+                    shown.panes.removeAll { $0.id != root }
+                    shown.layout.layout.sessions[0].windows.removeAll { !$0.panes.contains(root) }
+                }
+                connection.testReadyDirectory(shown)
+                owner.testReceive(try XCTUnwrap(Snapshot(model: shown, marks: shown.runtimeMarks)))
+                if name == "pending", let intent = connection.beginClose(key) { connection.finishClose(key, id: intent, state: .queued) }
+                owner.confirmClose(.pane(root), name: "konfigure", force: name.hasPrefix("force"))
+                let alert = try XCTUnwrap(owner.preparedAlert?.alert)
+                let image = try await sheetImage(alert, attachedTo: owner.window)
+                checkSnapshot { verifySnapshot(of: image, as: .pixels, named: "\(side)-\(name)", record: $0) }
+                owner.respondToAlert(.alertSecondButtonReturn)
+                if let intent = connection.closeIntents[key] { _ = connection.refuseClose(key, id: intent.id) }
+            }
+        }
+    }
+
+    func testCloseConfirmsCrossWindowChildBeforeSending() async throws {
+        let dir = try await koLaunched()
+        let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: NSPasteboard(name: .init(UUID().uuidString))))
+        let connection = Connection(host: .local)
+        connection.testServerDir = dir
+        let owner = privateOwner(host: .local, connection: connection, runtime: runtime, start: false)
+        addTeardownBlock { @MainActor in owner.close(); connection.close() }
+        owner.start()
+        try await wait("owner ready") { owner.connection.model?.panes.isEmpty == false && owner.snapshot != nil }
+        let client = try XCTUnwrap(owner.testClient)
+        let initial = try client.model()
+        let root = try XCTUnwrap(initial.panes.first?.id)
+        let current = try XCTUnwrap(initial.layout.layout.sessions.first)
+        _ = try client.edit(.addWindow(.init(after: current.windows[0].id, new: .init(parent: root), session: current.id)))
+        try await wait("cross-window child") { owner.connection.model?.panes.contains { $0.parent == root } == true }
+        var model = try XCTUnwrap(owner.connection.model)
+        let index = try XCTUnwrap(model.panes.firstIndex { $0.id == root })
+        model.panes[index].inbox = true
+        model.panes[index].status = .init(kind: .host(.init(pane: .program(.init()))), programStatus: .init(records: [.idle(.init(closeable: true, id: ""))], serial: 1), since: 0, title: "Editor")
+        owner.connection.testReadyDirectory(model)
+        owner.testReceive(try XCTUnwrap(Snapshot(model: model, marks: model.runtimeMarks)))
+        let target = SessionMenuRow.Target(place: owner.connection.id, instance: ServerInstance(model.instance), session: current.id)
+        var events: [String] = []
+        owner.connection.testRootClose = { pane in
+            XCTAssertEqual(pane, root)
+            XCTAssertEqual(events, ["alert"])
+            events.append("close")
+            return .init(seq: 1, state: .queued)
+        }
+        owner.confirmClose(.pane(root), name: "Editor")
+        XCTAssertNotNil(owner.preparedAlert)
+        XCTAssertTrue(events.isEmpty)
+        events.append("alert")
+        owner.respondToAlert(.alertFirstButtonReturn)
+        try await wait("close follows confirmation") { events == ["alert", "close"] }
+        XCTAssertTrue(owner.connection.validates(target))
+        let key = Connection.CloseKey(instance: target.instance, pane: root)
+        try await wait("queued intent retained") { owner.connection.closeIntents[key] != nil }
+        model.panes[index].status?.programStatus.records = []
+        owner.connection.testReadyDirectory(model)
+        owner.confirmClose(.pane(root), name: "Editor")
+        XCTAssertEqual(owner.preparedAlert?.alert.messageText, "“Editor” has not answered")
+        owner.respondToAlert(.alertSecondButtonReturn)
+        XCTAssertNotNil(owner.connection.closeIntents[key])
+        XCTAssertEqual(events, ["alert", "close"])
+        model.panes[index].status?.programStatus.records = [.idle(.init(closeable: true, id: ""))]
+        owner.connection.testReadyDirectory(model)
+        owner.confirmClose(.pane(root), name: "Editor", force: true)
+        XCTAssertEqual(owner.preparedAlert?.alert.messageText, "Force close “Editor”?")
+        XCTAssertTrue(owner.preparedAlert?.alert.informativeText.contains("Its 1 child pane closes too.") == true)
+        owner.respondToAlert(.alertSecondButtonReturn)
+        XCTAssertNotNil(owner.connection.closeIntents[key])
+        owner.confirmClose(.pane(root), name: "Editor")
+        owner.respondToAlert(.alertFirstButtonReturn)
+        XCTAssertNil(owner.preparedAlert)
+        try await wait("forced target and cross-window child removed") { owner.connection.model?.panes.isEmpty == true }
+        XCTAssertEqual(events, ["alert", "close"])
+        XCTAssertNil(owner.connection.closeIntents[key])
+    }
+
+    func testRootWithoutInboxConfirmsOnceThenDeletes() async throws {
+        let dir = try await koLaunched()
+        let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: NSPasteboard(name: .init(UUID().uuidString))))
+        let connection = Connection(host: .local)
+        connection.testServerDir = dir
+        let owner = privateOwner(host: .local, connection: connection, runtime: runtime, start: false)
+        addTeardownBlock { @MainActor in owner.close(); connection.close() }
+        owner.start()
+        try await wait("owner ready") { connection.model?.panes.isEmpty == false && owner.snapshot != nil }
+        var model = try XCTUnwrap(connection.model)
+        let root = try XCTUnwrap(model.panes.first?.id)
+        model.panes[0].inbox = false
+        model.panes[0].status = .init(kind: .host(.init(pane: .program(.init()))),
+            programStatus: .init(records: [.idle(.init(closeable: true, id: ""))], serial: 1), since: 0, title: "Editor")
+        connection.testReadyDirectory(model)
+        owner.testReceive(try XCTUnwrap(Snapshot(model: model, marks: model.runtimeMarks)))
+        var messages = 0
+        connection.testRootClose = { _ in
+            messages += 1
+            return .init(seq: 1, state: .queued)
+        }
+        owner.confirmClose(.pane(root), name: "Editor")
+        XCTAssertNotNil(owner.preparedAlert)
+        owner.respondToAlert(.alertFirstButtonReturn)
+        XCTAssertNil(owner.preparedAlert)
+        try await wait("one confirmation deletes the pane") { connection.model?.panes.isEmpty == true }
+        XCTAssertEqual(messages, 0)
+        XCTAssertTrue(connection.closeIntents.isEmpty)
+    }
+
+    func testPendingCloseIsNotResentAfterQueuedOrIO() throws {
+        let connection = Connection(host: .local)
+        let key = Connection.CloseKey(instance: ServerInstance("server"), pane: PaneID(number: 1))
+        let first = try XCTUnwrap(connection.beginClose(key))
+        XCTAssertTrue(connection.finishClose(key, id: first, state: .queued))
+        XCTAssertNil(connection.beginClose(key))
+        XCTAssertTrue(connection.finishClose(key, id: first, state: nil))
+        XCTAssertNil(connection.beginClose(key))
+    }
+
+    func testLateAckCannotClearNewIntent() throws {
+        let connection = Connection(host: .local)
+        let key = Connection.CloseKey(instance: ServerInstance("server"), pane: PaneID(number: 1))
+        let old = try XCTUnwrap(connection.beginClose(key))
+        XCTAssertTrue(connection.finishClose(key, id: old, state: .acked))
+        let current = try XCTUnwrap(connection.beginClose(key))
+        XCTAssertFalse(connection.finishClose(key, id: old, state: .acked))
+        XCTAssertEqual(connection.closeIntents[key]?.id, current)
+    }
+
+    func testWaitKeepsPendingIntent() throws {
+        let connection = Connection(host: .local)
+        let key = Connection.CloseKey(instance: ServerInstance("server"), pane: PaneID(number: 1))
+        let intent = try XCTUnwrap(connection.beginClose(key))
+        connection.finishClose(key, id: intent, state: .delivered)
+        XCTAssertEqual(connection.closeIntents[key]?.id, intent)
+        XCTAssertNil(connection.beginClose(key))
+    }
+
     func testHoverSwapFixedInsetAndRowDoesNotActivate() throws {
         let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 400, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -36,7 +199,7 @@ import KoModel
         let label = tabs.labelRect(0)
         var selected = 0, closed: [WindowID] = []
         tabs.select = { _ in selected += 1 }
-        tabs.close = { closed.append($0.id) }
+        tabs.close = { tab, _ in closed.append(tab.id) }
         tabs.mouseEntered(with: mouse(.mouseEntered, at: tabs.convert(NSPoint(x: 17, y: 18), to: nil), in: window))
         tabs.layoutSubtreeIfNeeded()
         XCTAssertFalse(tabs.closeButton.isHidden)
@@ -69,7 +232,7 @@ import KoModel
         let index = try XCTUnwrap(list.visualRows.firstIndex { $0.target != nil })
         let cell = try XCTUnwrap(list.visualTable.view(atColumn: 0, row: index, makeIfNecessary: true) as? SidebarCell)
         var paneCloses: [PaneID] = [], activations = 0
-        list.closePane = { _, row in if let pane = row.target?.pane { paneCloses.append(pane) } }
+        list.closePane = { _, row, _ in if let pane = row.target?.pane { paneCloses.append(pane) } }
         list.activateDestination = { _, _ in activations += 1 }
         cell.layoutSubtreeIfNeeded()
         cell.updateTrackingAreas()

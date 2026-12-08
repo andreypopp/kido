@@ -61,6 +61,10 @@ import KoModel
         _ = ghostty_surface_binding_action(surface, binding, UInt(binding.utf8.count))
     }
 
+    func fontAction(_ event: NSEvent, config: ghostty_config_t) -> FontAction? {
+        fontBinding(event, surface: surface, config: config)
+    }
+
     func changeFont(_ action: FontAction) -> Bool {
         let binding = action.binding
         return ghostty_surface_binding_action(surface, binding, UInt(binding.utf8.count))

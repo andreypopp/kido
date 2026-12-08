@@ -49,8 +49,9 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         // WebViewImpl sends unhandled Control keys as noop: after DOM dispatch, not as keyDown.
         if selector == NSSelectorFromString("noop:"), let browser = browser as? WebviewBrowser, let interrupt = browser.interrupt {
             browser.interrupt = nil
-            pane?.keyDown(with: interrupt.down)
-            if let up = interrupt.up { pane?.keyUp(with: up) }
+            guard let pane, case .terminal = pane.paneContent else { return }
+            pane.keyDown(with: interrupt.down)
+            if let up = interrupt.up { pane.keyUp(with: up) }
             return
         }
         super.doCommand(by: selector)
@@ -65,20 +66,31 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
     var visualKeyEvents: Int? { (browser as? WebviewBrowser)?.visualKeyEvents }
     #endif
     private let bridge: WebviewBridge
-    private let unavailable = NSTextField(wrappingLabelWithString: "The program is not serving")
-    private let retry = NSButton(title: "Retry", target: nil, action: nil)
+    private let placeholder = PagePlaceholder()
     private struct PendingDocument {
         let navigation: WKNavigation
         let generation: String
     }
-    private enum Document { case waiting, loading(URL, PendingDocument?), loaded(WKNavigation), failed(String) }
+    private enum Loading: Equatable { case blank, retained, spinner }
+    private enum Document {
+        case waiting(Loading), loading(URL, PendingDocument?, Loading), loaded(WKNavigation), failed(String)
+        var loading: Loading? {
+            switch self { case .waiting(let value), .loading(_, _, let value): value; case .loaded, .failed: nil }
+        }
+    }
     private enum DocumentError: CustomNSError {
         case http(Int)
         static var errorDomain: String { "KidoWebview" }
         var errorCode: Int { switch self { case .http(let status): status } }
         var errorUserInfo: [String: Any] { [NSLocalizedDescriptionKey: "HTTP \(errorCode)."] }
     }
-    private var document = Document.waiting { didSet { renderDocument() } }
+    private var loadingDeadline: DispatchWorkItem?
+    private var document = Document.waiting(.blank) {
+        didSet {
+            if document.loading != oldValue.loading { updateLoadingDeadline() }
+            renderDocument()
+        }
+    }
     private var page: String?
     private var serving = false
     private var ready = false
@@ -92,10 +104,11 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
     private(set) var composerAction: ComposerAction?
     private var generation = UUID().uuidString
     private var pendingDocument: PendingDocument? {
-        if case .loading(_, let pending) = document { pending } else { nil }
+        if case .loading(_, let pending, _) = document { pending } else { nil }
     }
     private var ownsFocus: Bool {
-        pane?.webviewFocused == true || window?.firstResponder === self || window?.firstResponder === retry
+        if let responder = window?.firstResponder as? NSView, responder.isDescendant(of: placeholder) { return true }
+        return pane?.webviewFocused == true || window?.firstResponder === self
     }
     private var theme = ""
     private enum Reshow { case shown, unhidden, covered(DispatchWorkItem) }
@@ -162,15 +175,12 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         browser.uiDelegate = self
         browser.allowsLinkPreview = false
         addSubview(browser)
-        unavailable.alignment = .center
-        unavailable.isHidden = true
-        addSubview(unavailable)
-        retry.target = self
-        retry.action = #selector(retryDocument)
-        retry.isHidden = true
-        addSubview(retry)
+        placeholder.isHidden = true
+        placeholder.action = { [weak self] in self?.reload() }
+        addSubview(placeholder)
         theme = themeScript()
         installScripts()
+        updateLoadingDeadline()
         updateTheme()
         NotificationCenter.default.addObserver(self, selector: #selector(updateTheme), name: NSColor.systemColorsDidChangeNotification, object: nil)
         if let rules = Self.rules {
@@ -210,7 +220,10 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
     override var acceptsFirstResponder: Bool { true }
     override func becomeFirstResponder() -> Bool {
         switch document {
-        case .loading, .loaded: return window?.makeFirstResponder(browser) == true
+        case .waiting(.retained), .loading(_, _, .retained), .loaded: return window?.makeFirstResponder(browser) == true
+        case .loading:
+            if case .terminal? = pane?.paneContent { return window?.makeFirstResponder(browser) == true }
+            return super.becomeFirstResponder()
         case .waiting, .failed: return super.becomeFirstResponder()
         }
     }
@@ -246,9 +259,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
             if serving, resized { cover() }
             else if case .unhidden = reshow { reshow = .shown }
         }
-        unavailable.frame = NSRect(x: 16, y: bounds.midY - 40, width: max(0, bounds.width - 32), height: 56)
-        retry.sizeToFit()
-        retry.frame.origin = NSPoint(x: bounds.midX - retry.frame.width / 2, y: bounds.midY + 20)
+        placeholder.frame = bounds
     }
 
     private func cover() {
@@ -270,13 +281,16 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         let transferFocus = self.serving != serving && ownsFocus
         page = path
         self.serving = serving
-        if transferFocus && !serving { window?.makeFirstResponder(self) }
+        if transferFocus, !serving, case .terminal? = pane?.paneContent { window?.makeFirstResponder(self) }
         if changed {
-            document = .waiting
+            let loading: Loading
+            if !serving, case .page? = pane?.paneContent, case .loaded = document { loading = .retained }
+            else { loading = document.loading ?? .blank }
+            document = .waiting(loading)
             browser.stopLoading()
             load()
         }
-        if transferFocus && serving { _ = becomeFirstResponder() }
+        if transferFocus, serving, case .terminal? = pane?.paneContent { _ = becomeFirstResponder() }
     }
 
     private func load() {
@@ -285,28 +299,65 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         browser.load(URLRequest(url: url))
     }
 
-    @objc private func retryDocument() { load() }
+    func reload() { load() }
+
+    #if KIDO_VISUAL
+    func visualWaitForDocument() {
+        browser.stopLoading()
+        document = .waiting(.blank)
+        updateLoadingDeadline()
+    }
+    #endif
 
     private func renderDocument() {
         let focused = ownsFocus
         switch document {
-        case .waiting:
-            unavailable.stringValue = "The program is not serving"
-            unavailable.isHidden = serving
-            retry.isHidden = true
-            browser.isHidden = true
-        case .loading, .loaded:
-            unavailable.isHidden = true
-            retry.isHidden = true
-            browser.isHidden = false
+        case .waiting(.retained), .loading(_, _, .retained):
+            renderBrowser(focused: false)
+        case .loaded:
+            renderBrowser(focused: focused)
+        case .waiting(let loading), .loading(_, _, let loading):
+            if case .loading = document, case .terminal? = pane?.paneContent { renderBrowser(focused: focused) }
+            else {
+                let state: PagePlaceholder.State = if case .spinner = loading { .spinning } else { .blank }
+                placeholder.isHidden = false
+                if let pane { placeholder.update(state, title: pane.pageTitle(), background: pane.paperColor) }
+                browser.isHidden = true
+                if focused { window?.makeFirstResponder(self) }
+            }
         case .failed(let message):
-            unavailable.stringValue = message
-            unavailable.isHidden = false
-            retry.isHidden = false
+            placeholder.isHidden = false
+            if let pane { placeholder.update(.failed(message), title: pane.pageTitle(), background: pane.paperColor) }
             browser.isHidden = true
-            if focused { window?.makeFirstResponder(retry) }
+            if focused { window?.makeFirstResponder(self) }
         }
         needsLayout = true
+    }
+
+    private func renderBrowser(focused: Bool) {
+        placeholder.cancel()
+        placeholder.isHidden = true
+        browser.isHidden = false
+        if focused { window?.makeFirstResponder(browser) }
+    }
+
+    private func updateLoadingDeadline() {
+        loadingDeadline?.cancel()
+        loadingDeadline = nil
+        switch document.loading {
+        case .blank?, .retained?:
+            let deadline = DispatchWorkItem { [weak self] in
+                guard let self, !stopped else { return }
+                switch document {
+                case .waiting: document = .waiting(.spinner)
+                case .loading(let url, let pending, _): document = .loading(url, pending, .spinner)
+                case .loaded, .failed: break
+                }
+            }
+            loadingDeadline = deadline
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(400), execute: deadline)
+        case .spinner?, nil: break
+        }
     }
 
     private func failDocument(_ message: String) {
@@ -317,6 +368,9 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
     func close() {
         guard !stopped else { return }
         stopped = true
+        loadingDeadline?.cancel()
+        loadingDeadline = nil
+        placeholder.cancel()
         uncover()
         NotificationCenter.default.removeObserver(self, name: NSColor.systemColorsDidChangeNotification, object: nil)
         browser.stopLoading()
@@ -405,7 +459,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
                     switch fetch.target {
                     case .page(let task):
                         // WebKit gives navigation policy a URLResponse without the custom scheme's HTTP status.
-                        if case .loading(let url, _) = document, task.request.url == url, !(200..<300).contains(status) {
+                        if case .loading(let url, _, _) = document, task.request.url == url, !(200..<300).contains(status) {
                             finish(fetch, .failure(DocumentError.http(Int(status))))
                             return
                         }
@@ -456,8 +510,8 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
     #endif
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
-        guard let navigation, serving, !stopped, case .loading(let url, nil) = document else { return }
-        document = .loading(url, PendingDocument(navigation: navigation, generation: UUID().uuidString))
+        guard let navigation, serving, !stopped, case .loading(let url, nil, let loading) = document else { return }
+        document = .loading(url, PendingDocument(navigation: navigation, generation: UUID().uuidString), loading)
         for (id, fetch) in tasks {
             if case .page = fetch.target { continue }
             tasks.removeValue(forKey: id); pending.removeAll { $0 == id }; fetch.transfer?.cancel()
@@ -497,7 +551,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping @MainActor @Sendable (WKNavigationActionPolicy) -> Void) {
         if allowed(action.request.url), action.targetFrame != nil, !action.shouldPerformDownload {
-            if action.targetFrame?.isMainFrame == true, let url = action.request.url { document = .loading(url, nil) }
+            if action.targetFrame?.isMainFrame == true, let url = action.request.url { document = .loading(url, nil, document.loading ?? .blank) }
             decisionHandler(.allow)
         } else {
             #if KIDO_VISUAL
@@ -578,7 +632,7 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         browser.appearance = NSAppearance(named: pane.runtime.background.isDark ? .darkAqua : .aqua)
         browser.underPageBackgroundColor = pane.paperColor
         layer?.backgroundColor = pane.paperColor.cgColor
-        unavailable.textColor = pane.runtime.foreground
+        renderDocument()
         browser.isInspectable = pane.runtime.values.webview.inspector
         let next = themeScript()
         guard next != theme else { return }

@@ -260,9 +260,9 @@ import XCTest
         }
     }
 
-    private func click(_ pane: PaneView, type: NSEvent.EventType) -> NSEvent {
+    private func click(_ pane: PaneView, type: NSEvent.EventType) throws -> NSEvent {
         let cell = pane.cell
-        let point = pane.convert(NSPoint(x: cell.width * 2.5, y: pane.bounds.height - pane.renderInsets.top - cell.height * 1.5), to: nil)
+        let point = pane.convert(NSPoint(x: cell.width * 2.5, y: pane.bounds.height - (try terminalContent(pane)).renderInsets.top - cell.height * 1.5), to: nil)
         return NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                   windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
     }
@@ -277,8 +277,8 @@ import XCTest
         let pane = try XCTUnwrap(terminal?.displayedPanes.first)
         window.makeFirstResponder(pane)
         let surface = try await received(file) {
-            pane.mouseDown(with: click(pane, type: .leftMouseDown))
-            pane.mouseUp(with: click(pane, type: .leftMouseUp))
+            pane.mouseDown(with: try click(pane, type: .leftMouseDown))
+            pane.mouseUp(with: try click(pane, type: .leftMouseUp))
         }
         let server = try await received(file) {
             try await post(#"{"type":"mouse","action":"press","button":"left","col":2,"row":1,"mods":0}"#)
@@ -290,8 +290,8 @@ import XCTest
         let precisePane = try XCTUnwrap(terminal?.displayedPanes.first)
         window.makeFirstResponder(precisePane)
         let precise = try await received(pixels) {
-            precisePane.mouseDown(with: click(precisePane, type: .leftMouseDown))
-            precisePane.mouseUp(with: click(precisePane, type: .leftMouseUp))
+            precisePane.mouseDown(with: try click(precisePane, type: .leftMouseDown))
+            precisePane.mouseUp(with: try click(precisePane, type: .leftMouseUp))
         }
         let numbers = String(decoding: precise, as: UTF8.self).dropFirst(3).prefix { $0 != "M" }.split(separator: ";").compactMap { Int($0) }
         XCTAssertEqual(numbers.count, 3)

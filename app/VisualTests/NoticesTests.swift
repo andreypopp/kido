@@ -4,10 +4,183 @@ import KoClientKit
 import KoModel
 import KoClient
 import SnapshotTesting
+import SidebarFeed
 import XCTest
 @testable import Kido
 
 @MainActor final class NoticesTests: VisualTestCase {
+    private func routingFixture() async throws -> (AppDelegate, WindowOwner, String) {
+        let dir = try await koLaunched()
+        let board = NSPasteboard(name: .init(UUID().uuidString))
+        let app = AppDelegate(runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)))
+        let owner = try XCTUnwrap(app.open(.local, start: false))
+        owner.connection.testEndpoint = .unix(dir + "/socket")
+        owner.connection.testServerDir = dir
+        owner.begin(.launch)
+        addTeardownBlock { @MainActor in app.owners.forEach { $0.close() }; board.releaseGlobally() }
+        try await wait("routing owner ready") { owner.connection.model?.panes.isEmpty == false && owner.testClient != nil }
+        return (app, owner, dir)
+    }
+
+    func testFailureRoutesToCapturedSessionAfterItsKoWindowIsRemoved() async throws {
+        let (_, owner, dir) = try await routingFixture()
+        let connection = owner.connection
+        let client = try XCTUnwrap(owner.testClient)
+        let before = try client.model()
+        let session = try XCTUnwrap(before.layout.layout.sessions.first)
+        let surviving = try XCTUnwrap(session.windows.first?.id)
+        let gate = URL(fileURLWithPath: dir).appendingPathComponent("window-failure-gate")
+        XCTAssertEqual(mkfifo(gate.path, 0o600), 0)
+        let command = "read line < '\(gate.path)'; printf 'last\\n'; exit 3"
+        let edited = try client.edit(.addWindow(.init(after: surviving, new: .init(command: .page(.init(argv: ["/bin/sh", "-c", command])), fixedTitle: "Page window"), session: session.id)))
+        guard case .window(let made) = edited.created else { return XCTFail("Expected a new ko window") }
+        let pane = try XCTUnwrap(edited.snapshot.layout.window(made.window)?.panes.first)
+        owner.perform(.jump(.init(session: session.id, window: made.window, pane: pane)))
+        try await wait("page ko window shown") { owner.shownWindow == made.window }
+        let route = connection.programFailed
+        var delayed: [KoSchema.ProgramFailure] = []
+        var logs: [String] = []
+        connection.log = { logs.append($0) }
+        connection.programFailed = { delayed.append($0) }
+        try await Task.detached { try Data("go\n".utf8).write(to: gate) }.value
+        try await wait("ko window removed before routing") {
+            delayed.count == 1 && owner.alive && owner.shownWindow == surviving
+                && connection.model?.layout.layout.window(made.window) == nil
+        }
+        XCTAssertTrue(owner.notices.testTransients.entries.isEmpty)
+        let failure = try XCTUnwrap(delayed.first)
+        XCTAssertEqual(failure.session, session.id)
+        XCTAssertEqual(failure.window, made.window)
+        route(failure)
+        XCTAssertEqual(owner.notices.testTransients.entries.map(\.title), ["Page window exited with status 3"])
+        XCTAssertEqual(delayed.count, 1)
+        XCTAssertEqual(logs.count, 1)
+        XCTAssertTrue(logs[0].hasSuffix("last\n"))
+    }
+
+    func testFailureWithItsWholeSessionGoneOnlyLogs() async throws {
+        let (app, other, dir) = try await routingFixture()
+        let connection = other.connection
+        let client = try XCTUnwrap(other.testClient)
+        let gate = URL(fileURLWithPath: dir).appendingPathComponent("session-failure-gate")
+        XCTAssertEqual(mkfifo(gate.path, 0o600), 0)
+        let command = "read line < '\(gate.path)'; printf 'last\\n'; exit 3"
+        let edited = try client.edit(.addSession(.init(name: "page-only", new: .init(command: .page(.init(argv: ["/bin/sh", "-c", command])), fixedTitle: "Only page"))))
+        guard case .session(let made) = edited.created else { return XCTFail("Expected a new session") }
+        try await wait("page-only session listed in directory") { connection.model?.layout.layout.session(made.session) != nil }
+        let owner = try XCTUnwrap(app.open(.local, initialTarget: .init(instance: ServerInstance(try client.model().instance), session: made.session)))
+        try await wait("page-only session shown") { owner.currentSession?.id == made.session && owner.testClient != nil }
+        let route = connection.programFailed
+        var delayed: [KoSchema.ProgramFailure] = []
+        var logs: [String] = []
+        connection.log = { logs.append($0) }
+        connection.programFailed = { delayed.append($0) }
+        try await Task.detached { try Data("go\n".utf8).write(to: gate) }.value
+        try await wait("whole session and native owner gone before routing") {
+            delayed.count == 1 && !owner.alive && app.owners.count == 1
+                && connection.model?.layout.layout.session(made.session) == nil
+        }
+        let failure = try XCTUnwrap(delayed.first)
+        XCTAssertEqual(failure.session, made.session)
+        route(failure)
+        XCTAssertEqual(app.owners.count, 1)
+        XCTAssertTrue(other.notices.testTransients.entries.isEmpty)
+        XCTAssertEqual(delayed.count, 1)
+        XCTAssertEqual(logs.count, 1)
+        XCTAssertTrue(logs[0].hasSuffix("last\n"))
+    }
+
+    func testProgramNoticeStackExpandsScrollsAndReturnsToThree() throws {
+        let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: NSPasteboard(name: .init(UUID().uuidString))))
+        let notices = Notices(runtime: runtime)
+        notices.frame = NSRect(x: 0, y: 0, width: 800, height: 100)
+        notices.testTime = 0
+        runtime.testConfigError(.init(path: "/tmp/config.yaml", problem: .init(line: 1, column: 1, message: "bad value")))
+        notices.showConfig()
+        let failure = KoSchema.ProgramFailure(command: ["koa"], cut: false, exit: .exited(.init(code: 3)), output: "last", pane: .init(number: 7), session: .init(number: 1), title: "koa", window: .init(number: 2))
+        let notice = ProgramNotice(failure: failure, time: Date(), font: .monospacedSystemFont(ofSize: 11, weight: .regular), paper: runtime.background, ink: runtime.foreground, log: nil)
+        for _ in 0..<4 { notices.showProgram(notice) }
+        let more = try XCTUnwrap(notices.subviews.compactMap { $0 as? NSButton }.first { $0.title == "1 more" })
+        more.performClick(nil)
+        XCTAssertTrue(notices.testTransients.expanded)
+        let cg = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -1000, wheel2: 0, wheel3: 0))
+        notices.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: cg)))
+        notices.layoutSubtreeIfNeeded()
+        let oldest = try XCTUnwrap(notices.testCards.first)
+        XCTAssertLessThanOrEqual(oldest.frame.maxY, notices.bounds.maxY)
+        XCTAssertGreaterThanOrEqual(oldest.frame.minY, notices.bounds.minY)
+        let first = try XCTUnwrap(notices.testTransients.entries.first?.id)
+        notices.dismiss(first)
+        XCTAssertFalse(notices.testTransients.expanded)
+        XCTAssertEqual(notices.testTransients.entries.count, 3)
+        XCTAssertNil(more.superview)
+    }
+
+    func testPageFailureReachesTheDirectoryOnceBeforeRemoval() async throws {
+        let dir = try await koLaunched()
+        let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: NSPasteboard(name: .init(UUID().uuidString))))
+        let owner = privateOwner(host: .local, runtime: runtime, start: false)
+        owner.connection.testServerDir = dir
+        addTeardownBlock { @MainActor in owner.close() }
+        owner.start()
+        try await wait("owner ready") { owner.connection.model?.panes.isEmpty == false && owner.testClient != nil }
+        let client = try XCTUnwrap(owner.testClient)
+        let model = try client.model()
+        let window = try XCTUnwrap(model.layout.layout.windows.first?.id)
+        let gate = URL(fileURLWithPath: dir).appendingPathComponent("page-exit-gate")
+        XCTAssertEqual(mkfifo(gate.path, 0o600), 0)
+        var received: [KoSchema.ProgramFailure] = []
+        owner.connection.programFailed = { failure in received.append(failure); owner.showProgramFailure(failure) }
+        let command = "read line < '\(gate.path)'; printf 'first\\nlast\\n'; exit 3"
+        let edited = try client.edit(.addFloat(.init(cols: 40, new: .init(command: .page(.init(argv: ["/bin/sh", "-c", command])), fixedTitle: "Failing page"), rows: 10, window: window, x: 0, y: 0)))
+        guard case .pane(let created) = edited.created else { return XCTFail("Expected a new page pane") }
+        try await Task.detached { try Data("go\n".utf8).write(to: gate) }.value
+        try await wait("failure and removal") { received.count == 1 && owner.connection.model?.panes.contains { $0.id == created.pane } == false }
+        XCTAssertEqual(received[0].title, "Failing page")
+        XCTAssertEqual(received[0].command, ["/bin/sh", "-c", command])
+        XCTAssertEqual(received[0].output, "first\nlast\n")
+        XCTAssertEqual(received[0].window, window)
+        XCTAssertEqual(owner.notices.testTransients.entries.last?.title, "Failing page exited with status 3")
+        XCTAssertNotNil(owner.notices.lastOutput)
+    }
+
+    func testProgramOutputCopiesRawOutputAndDismissesItsCard() throws {
+        let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: NSPasteboard(name: .init(UUID().uuidString))))
+        let notices = Notices(runtime: runtime)
+        notices.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
+        notices.testTime = 0
+        let failure = KoSchema.ProgramFailure(command: ["koa", "--resume"], cut: true, exit: .exited(.init(code: 127)), output: "one\ntwo\n", pane: .init(number: 7), session: .init(number: 1), title: "koa", window: .init(number: 2))
+        let notice = ProgramNotice(failure: failure, time: Date(), font: .monospacedSystemFont(ofSize: 11, weight: .regular), paper: runtime.background, ink: runtime.foreground, log: nil)
+        notices.showProgram(notice)
+        notices.testTime = 100000
+        notices.testTick()
+        XCTAssertEqual(notices.testTransients.entries.count, 1)
+        let id = try XCTUnwrap(notices.lastOutput)
+        let sheet = ProgramOutput(notice) { notices.dismiss(id) }
+        let parent = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+        parent.isReleasedWhenClosed = false
+        parent.appearance = NSAppearance(named: .darkAqua)
+        defer { parent.close() }
+        sheet.present(on: parent)
+        XCTAssertEqual(sheet.window?.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]), .darkAqua)
+        let root = try XCTUnwrap(sheet.window?.contentView)
+        let scroll = try XCTUnwrap(root.subviews.flatMap { [$0] + $0.subviews }.compactMap { $0 as? NSScrollView }.first)
+        XCTAssertEqual(scroll.superview?.layer?.borderWidth, 0.5)
+        XCTAssertEqual(scroll.frame.minX, 0.5)
+        let text = try XCTUnwrap(scroll.documentView as? NSTextView)
+        XCTAssertTrue(text.isSelectable)
+        XCTAssertFalse(text.isEditable)
+        XCTAssertFalse(text.isHorizontallyResizable)
+        XCTAssertGreaterThanOrEqual(text.frame.width, scroll.contentSize.width)
+        XCTAssertTrue(text.string.hasPrefix("… the earlier output is cut\n"))
+        sheet.copyOutput()
+        XCTAssertEqual(NSPasteboard.general.string(forType: .string), failure.output)
+        let close = try XCTUnwrap(sheet.window?.contentView?.subviews.compactMap { $0 as? NSButton }.first { $0.title == "Close" })
+        close.performClick(nil)
+        XCTAssertNil(notices.lastOutput)
+        XCTAssertTrue(notices.testTransients.entries.isEmpty)
+    }
+
     private let move = ("Could not move the window", "window_3 is gone.")
     private let split = ("Could not split the pane", "The window is zoomed.")
     private let long = ("Could not open a window in gpu-1", "ssh: connect to host gpu-1.lab port 22: Operation timed out after 30 seconds. The runtime runs ssh in BatchMode, so a host that asks for a password fails at once; check the host, its ssh config and the key that the agent holds. The link stays failed until the next start.")
@@ -40,10 +213,43 @@ import XCTest
             owner.testSession?.windows.values.filter { !$0.isHidden }.allSatisfy { $0.visualGeometryReady && $0.displayedPanes.allSatisfy(\.visualReady) } == true
         }
         for pane in owner.testSession?.windows.values.filter({ !$0.isHidden }).flatMap(\.displayedPanes) ?? [] {
-            pane.scroller.isHidden = true
+            (try terminalContent(pane)).scroller.isHidden = true
             await presentedFrame(pane)
         }
         CATransaction.flush()
+    }
+
+    func testProgramFailureMockupStates() async throws {
+        for side in ["light", "dark"] {
+            let owner = try await fixture(side)
+            let failure = KoSchema.ProgramFailure(command: ["koa", "--resume"], cut: true, exit: .exited(.init(code: 127)), output: "Error: Cannot find module '@earendil-works/pi-coding-agent'\nRequire stack:\n- /opt/homebrew/lib/koa/koa.js\n", pane: .init(number: 7), session: .init(number: 1), title: "koa", window: .init(number: 2))
+            let notice = ProgramNotice(failure: failure, time: Date(timeIntervalSince1970: 0), font: .monospacedSystemFont(ofSize: 11, weight: .regular), paper: owner.runtime.background, ink: owner.runtime.foreground, log: URL(fileURLWithPath: "/tmp/ko/log"))
+            for (name, count) in [("single", 1), ("three-overflow", 4), ("no-output", 1)] {
+                for entry in owner.notices.testTransients.entries { owner.notices.dismiss(entry.id) }
+                for index in 0..<count {
+                    var payload = failure
+                    payload.title = count == 1 ? "koa" : "koa \(index + 1)"
+                    if name == "no-output" { payload.output = "" }
+                    owner.notices.showProgram(ProgramNotice(failure: payload, time: notice.time, font: notice.font, paper: notice.paper, ink: notice.ink, log: notice.log))
+                }
+                try await ready(owner)
+                let root = try XCTUnwrap(owner.window.contentView?.superview)
+                let image = try croppedImage(root, to: root.convert(owner.sidebar.content.bounds, from: owner.sidebar.content))
+                checkSnapshot { verifySnapshot(of: image, as: .pixels, named: "\(side)-\(name)", record: $0) }
+            }
+            let output = ProgramOutput(notice) {}
+            let window = try XCTUnwrap(output.window)
+            output.present(on: owner.window)
+            XCTAssertEqual(window.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]), owner.window.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]))
+            let view = try XCTUnwrap(window.contentView)
+            view.wantsLayer = true
+            window.effectiveAppearance.performAsCurrentDrawingAppearance { view.layer?.backgroundColor = window.backgroundColor.cgColor }
+            view.layoutSubtreeIfNeeded()
+            checkSnapshot { verifyWindowView(view, named: "\(side)-output-cut", record: $0) }
+            owner.window.endSheet(window)
+            window.orderOut(nil)
+            owner.close()
+        }
     }
 
     func testMockupStates() async throws {

@@ -568,7 +568,12 @@ extern "C" fn deliver(context: *mut c_void) {
         }
         Posted::Alert(notice) => {
             let (kind, pane, title, body) = match notice {
-                Notice::Failed { .. } => return,
+                Notice::Failed(failure) => {
+                    let Ok(body) = serde_json::to_string(failure) else {
+                        return;
+                    };
+                    (3, &failure.pane, None, Some(string(&body)))
+                }
                 Notice::Bell(pane) => (1, pane, None, None),
                 Notice::Notify { pane, title, body } => {
                     (2, pane, title.as_deref().map(string), Some(string(body)))

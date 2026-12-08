@@ -9,6 +9,101 @@ import XCTest
 @MainActor final class WebviewPaneTests: KoTestCase {
     func testHTTPFailureCanRetry() throws { try documentFailure(.http) }
     func testTransportFailureCanRetry() throws { try documentFailure(.transport) }
+    func testPageFirstLoadFailureCanReload() throws { try documentFailure(.http, pageOnly: true) }
+
+    func testPageInputFontAndEvictionWithoutTerminal() throws {
+        let dir = try server()
+        try put(#"{"revision":0,"layout":{"sessions":[{"name":"pages","windows":[{"tree":{"pane":{"new":{"command":{"type":"page","argv":["/bin/sleep","60"]}}}}}]}]}}"#, dir: dir)
+        let client = try connect(dir, hello: KoHello(webview: true)) { _ in }
+        let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: NSPasteboard(name: .init(UUID().uuidString))))
+        let session = SessionView(runtime: runtime)
+        defer { session.close() }
+        let value = KoSchema.Surface.page(.init(serving: false))
+        let pane = try XCTUnwrap(PaneView(runtime: runtime, pane: PaneID(number: 1), font: 0, surface: value))
+        pane.pageMetric = { (session.font, session.cell ?? .zero) }
+        pane.onFontKey = { session.fontKey($0) }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = pane
+        for view in pane.chromeViews { pane.addSubview(view) }
+        defer { pane.dispose(); window.close() }
+        pane.attach(client)
+        pane.updateSurface(value)
+        let first = try XCTUnwrap(pane.webviewView)
+        XCTAssertTrue(window.makeFirstResponder(pane.inputResponder))
+        XCTAssertTrue(pane.webviewFocused)
+        XCTAssertNil(pane.surface)
+        XCTAssertNil(pane.koView)
+        let interrupt = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .control, timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: "\u{03}", charactersIgnoringModifiers: "c", isARepeat: false, keyCode: 8))
+        pane.keyDown(with: interrupt)
+        pane.keyUp(with: interrupt)
+        first.doCommand(by: NSSelectorFromString("noop:"))
+        pane.insertText("dropped", replacementRange: NSRange())
+        pane.paste("dropped")
+        XCTAssertTrue(pane.visualSent.isEmpty)
+        XCTAssertNil(pane.webviewInterruptKey)
+        XCTAssertNil(pane.copyMode)
+        let before = pane.font
+        let fontKey = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, characters: "=", charactersIgnoringModifiers: "=", isARepeat: false, keyCode: 24))
+        XCTAssertTrue(pane.performKeyEquivalent(with: fontKey))
+        XCTAssertEqual(pane.font, before + 1)
+        XCTAssertEqual(WebviewTheme.data(pane).theme["--ko-font-size"], "\(CGFloat(pane.font) * CGFloat(runtime.values.webview.fontScale))px")
+        pane.isHidden = true
+        pane.releaseWebview()
+        pane.updateSurface(value)
+        XCTAssertNil(pane.webviewView)
+        pane.keyDown(with: interrupt)
+        XCTAssertTrue(pane.visualSent.isEmpty)
+        pane.isHidden = false
+        pane.updateSurface(value)
+        XCTAssertNotNil(pane.webviewView)
+        XCTAssertFalse(pane.webviewView === first)
+        XCTAssertNil(pane.surface)
+    }
+
+    func testPlaceholderStartsBlankThenSpins() throws {
+        let dir = try server()
+        try put(#"{"revision":0,"layout":{"sessions":[{"name":"pages","windows":[{"tree":{"pane":{"new":{"command":{"type":"page","argv":["/bin/sleep","60"]}}}}}]}]}}"#, dir: dir)
+        let client = try connect(dir, hello: KoHello(webview: true)) { _ in }
+        let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: NSPasteboard(name: .init(UUID().uuidString))))
+        let pane = try XCTUnwrap(PaneView(runtime: runtime, pane: PaneID(number: 1), font: 0, surface: .page(.init(serving: false))))
+        let view = WebviewPaneView(pane: pane, client: client)
+        defer { view.close(); pane.dispose() }
+        let placeholder = try XCTUnwrap(view.subviews.compactMap { $0 as? PagePlaceholder }.first)
+        let spinner = try XCTUnwrap(placeholder.subviews.compactMap { $0 as? NSProgressIndicator }.first)
+        XCTAssertTrue(spinner.isHidden)
+        XCTAssertTrue(placeholder.subviews.compactMap { $0 as? NSTextField }.allSatisfy(\.isHidden))
+        XCTAssertTrue(placeholder.subviews.compactMap { $0 as? NSButton }.allSatisfy(\.isHidden))
+        wait("the delayed spinner starts") { !spinner.isHidden }
+        placeholder.frame = NSRect(x: 0, y: 0, width: 600, height: 400)
+        placeholder.layoutSubtreeIfNeeded()
+        XCTAssertEqual(spinner.frame.size, NSSize(width: 16, height: 16))
+        placeholder.update(.failed("The server closed the connection."), title: "koa", background: Chrome.defaultPaper)
+        XCTAssertTrue(spinner.isHidden)
+    }
+
+    func testPagesOffCreatesNativePlaceholderWithoutBrowser() throws {
+        let dir = try stateDir(), config = dir + "/config.yaml"
+        try "app: {webview: {enabled: false}, window: {unfocused_shift: 10}}\n".write(toFile: config, atomically: true, encoding: .utf8)
+        let runtime = try XCTUnwrap(GhosttyRuntime(configFile: config, pasteboard: NSPasteboard(name: .init(UUID().uuidString))))
+        let value = KoSchema.Surface.page(.init(serving: false))
+        let pane = try XCTUnwrap(PaneView(runtime: runtime, pane: PaneID(number: 1), font: 0, surface: value))
+        defer { pane.dispose() }
+        pane.updateSurface(value)
+        XCTAssertNil(pane.surface)
+        XCTAssertNil(pane.koView)
+        XCTAssertNil(pane.webviewView)
+        let placeholder = try XCTUnwrap(pane.chromeViews.compactMap { $0 as? PagePlaceholder }.first)
+        XCTAssertTrue(pane.inputResponder === placeholder)
+        XCTAssertTrue(placeholder.subviews.compactMap { $0 as? NSTextField }.contains { $0.stringValue == "This pane shows a page, and pages are off in Kido's configuration." })
+        XCTAssertEqual(placeholder.subviews.compactMap { $0 as? NSButton }.first?.title, "Open Configuration")
+        let before = placeholder.layer?.backgroundColor
+        pane.shiftedBackground = true
+        XCTAssertNotEqual(placeholder.layer?.backgroundColor, before)
+        XCTAssertEqual(placeholder.layer?.backgroundColor, pane.paperColor.cgColor)
+    }
 
     private func javascript(_ browser: WKWebView, _ script: String) throws -> Any {
         let completed = expectation(description: "JavaScript completes")
@@ -21,24 +116,30 @@ import XCTest
         return try XCTUnwrap(result).get()
     }
 
-    private func documentFailure(_ failure: DocumentServer.Reply) throws {
+    private func documentFailure(_ failure: DocumentServer.Reply, pageOnly: Bool = false) throws {
         let dir = try stateDir(), socket = dir + "/document.sock"
         let toy = try DocumentServer(path: socket, reply: failure)
         try toy.start()
         defer { toy.stop() }
-        _ = try serverWithPane("'\(tools.ko)' webview enter; exec '\(tools.ko)' webview serve --socket '\(socket)'", at: dir)
+        if pageOnly {
+            _ = try server(at: dir)
+            let argv = try String(decoding: JSONEncoder().encode([tools.ko, "webview", "serve", "--socket", socket]), as: UTF8.self)
+            try put(#"{"revision":0,"layout":{"sessions":[{"name":"pages","windows":[{"tree":{"pane":{"new":{"command":{"type":"page","argv":\#(argv)}}}}}]}]}}"#, dir: dir)
+        } else {
+            _ = try serverWithPane("'\(tools.ko)' webview enter; exec '\(tools.ko)' webview serve --socket '\(socket)'", at: dir)
+        }
         let client = try connect(dir, hello: KoHello(webview: true)) { _ in }
         wait("the bridge serves") {
             guard let row = (try? client.model())?.pane(PaneID(number: 1)) else { return false }
             switch row.surface {
             case .terminal(let terminal): return terminal.webview?.serving == true
-            case .page: XCTFail("Expected a terminal pane"); return false
+            case .page(let value): return pageOnly && value.serving
             }
         }
         let board = NSPasteboard(name: .init("webview-error-" + UUID().uuidString))
         defer { board.releaseGlobally() }
         let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: board))
-        let pane = try XCTUnwrap(PaneView(runtime: runtime, pane: PaneID(number: 1), font: 0))
+        let pane = try XCTUnwrap(PaneView(runtime: runtime, pane: PaneID(number: 1), font: 0, surface: try XCTUnwrap(client.model().pane(PaneID(number: 1))).surface))
         let view = WebviewPaneView(pane: pane, client: client)
         defer { view.close() }
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
@@ -51,27 +152,28 @@ import XCTest
         window.orderFront(nil)
         defer { window.close() }
         view.update(path: "/", serving: true)
-        let message = try XCTUnwrap(view.subviews.compactMap { $0 as? NSTextField }.first)
-        wait("the failed document shows its native error") { !message.isHidden && message.stringValue != "The program is not serving" }
+        let placeholder = try XCTUnwrap(view.subviews.compactMap { $0 as? PagePlaceholder }.first)
+        wait("the failed document shows its native error") { !placeholder.isHidden && placeholder.subviews.compactMap { $0 as? NSTextField }.contains { $0.stringValue.contains(failure == .http ? "502" : "could not") } }
+        let message = try XCTUnwrap(placeholder.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue.contains(failure == .http ? "502" : "could not") })
         XCTAssertGreaterThan(toy.requests, 0)
         XCTAssertTrue(view.browser.isHidden)
         XCTAssertTrue(message.stringValue.contains(failure == .http ? "502" : "could not"), message.stringValue)
-        let retry = try XCTUnwrap(view.subviews.compactMap { $0 as? NSButton }.first { $0.title == "Retry" })
+        let retry = try XCTUnwrap(placeholder.subviews.compactMap { $0 as? NSButton }.first { $0.title == "Reload" })
         XCTAssertFalse(retry.isHidden)
         toy.reply = .success
         window.makeFirstResponder(retry)
         retry.performClick(nil)
         wait("Retry loads a fresh GET") { toy.requests == 2 && !view.browser.isLoading && !view.browser.isHidden }
-        XCTAssertTrue(message.isHidden)
-        XCTAssertTrue(retry.isHidden)
+        XCTAssertTrue(placeholder.isHidden)
+        XCTAssertTrue(retry.isHiddenOrHasHiddenAncestor)
         XCTAssertTrue(window.firstResponder === view.browser)
         XCTAssertEqual(try javascript(view.browser, "return document.body.textContent") as? String, "Ready")
         if failure == .http {
             toy.reply = .http
             XCTAssertEqual(try javascript(view.browser, "return (await fetch(location.href)).status") as? Int, 502)
-            XCTAssertTrue(message.isHidden)
+            XCTAssertTrue(placeholder.isHidden)
             view.browser.evaluateJavaScript("location.reload()", completionHandler: nil)
-            wait("a script reload shows its native error") { !message.isHidden }
+            wait("a script reload shows its native error") { !placeholder.isHidden && !message.isHidden }
             XCTAssertTrue(message.stringValue.contains("502"), message.stringValue)
             toy.reply = .success
             let beforeRetry = toy.requests
@@ -80,7 +182,7 @@ import XCTest
 
             window.makeFirstResponder(view)
             view.update(path: "/", serving: false)
-            XCTAssertTrue(window.firstResponder === view)
+            XCTAssertTrue(window.firstResponder === (pageOnly ? view.browser : view))
             view.update(path: "/", serving: true)
             wait("a new serving document takes focus") { !view.browser.isLoading && window.firstResponder === view.browser }
 
@@ -89,7 +191,7 @@ import XCTest
             wait("navigation A waits for its response") { toy.heldCount == 1 }
             toy.reply = .http
             view.update(path: "/failure", serving: true)
-            wait("navigation B shows its own HTTP error") { !message.isHidden && message.stringValue.contains("502") }
+            wait("navigation B shows its own HTTP error") { !placeholder.isHidden && !message.isHidden && message.stringValue.contains("502") }
             XCTAssertTrue(view.browser.isHidden)
             XCTAssertFalse(retry.isHidden)
 

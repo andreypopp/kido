@@ -584,6 +584,7 @@ public enum KoSchema {
         case float(EditFloat)
         case unfloat(EditUnfloat)
         case breakPane(EditBreakPane)
+        case addFloat(EditAddFloat)
         case addWindow(EditAddWindow)
         case addSession(EditAddSession)
         case ensureSession(EditEnsureSession)
@@ -607,6 +608,7 @@ public enum KoSchema {
             case "float": self = .float(try EditFloat(from: decoder))
             case "unfloat": self = .unfloat(try EditUnfloat(from: decoder))
             case "break_pane": self = .breakPane(try EditBreakPane(from: decoder))
+            case "add_float": self = .addFloat(try EditAddFloat(from: decoder))
             case "add_window": self = .addWindow(try EditAddWindow(from: decoder))
             case "add_session": self = .addSession(try EditAddSession(from: decoder))
             case "ensure_session": self = .ensureSession(try EditEnsureSession(from: decoder))
@@ -656,6 +658,9 @@ public enum KoSchema {
             case .breakPane(let value):
                 try container.encode("break_pane", forKey: .type)
                 try value.encode(to: encoder)
+            case .addFloat(let value):
+                try container.encode("add_float", forKey: .type)
+                try value.encode(to: encoder)
             case .addWindow(let value):
                 try container.encode("add_window", forKey: .type)
                 try value.encode(to: encoder)
@@ -678,6 +683,44 @@ public enum KoSchema {
                 try container.encode("reorder_windows", forKey: .type)
                 try value.encode(to: encoder)
             }
+        }
+    }
+
+    public struct EditAddFloat: Codable, Equatable, Sendable {
+        public var cols: Cells
+        public var new: CreatePane
+        public var rows: Cells
+        public var window: WindowId
+        public var x: Int
+        public var y: Int
+        public init(cols: Cells, new: CreatePane, rows: Cells, window: WindowId, x: Int, y: Int) {
+            self.cols = cols
+            self.new = new
+            self.rows = rows
+            self.window = window
+            self.x = x
+            self.y = y
+        }
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            self.cols = try container.decode(Cells.self, forKey: .cols)
+            self.new = try container.decode(CreatePane.self, forKey: .new)
+            self.rows = try container.decode(Cells.self, forKey: .rows)
+            self.window = try container.decode(WindowId.self, forKey: .window)
+            self.x = try container.decode(Int.self, forKey: .x)
+            self.y = try container.decode(Int.self, forKey: .y)
+            guard 1 <= self.cols, self.cols <= 4096 else { throw DecodingError.dataCorruptedError(forKey: .cols, in: container, debugDescription: "cols is 1...4096, not \(self.cols)") }
+            guard 1 <= self.rows, self.rows <= 4096 else { throw DecodingError.dataCorruptedError(forKey: .rows, in: container, debugDescription: "rows is 1...4096, not \(self.rows)") }
+            guard 0 <= self.x, self.x <= 65535 else { throw DecodingError.dataCorruptedError(forKey: .x, in: container, debugDescription: "x is 0...65535, not \(self.x)") }
+            guard 0 <= self.y, self.y <= 65535 else { throw DecodingError.dataCorruptedError(forKey: .y, in: container, debugDescription: "y is 0...65535, not \(self.y)") }
+        }
+        private enum CodingKeys: String, CodingKey {
+            case cols
+            case new
+            case rows
+            case window
+            case x
+            case y
         }
     }
 
@@ -1408,6 +1451,12 @@ public enum KoSchema {
         case failed
     }
 
+    public enum MessageState: String, Codable, Equatable, Sendable {
+        case queued
+        case delivered
+        case acked
+    }
+
     public struct ModelJson: Codable, Equatable, Sendable {
         public var instance: String
         public var layout: Snapshot
@@ -1784,7 +1833,90 @@ public enum KoSchema {
         }
     }
 
+    public struct Posted: Codable, Equatable, Sendable {
+        public var duplicate: Bool?
+        public var seq: Int
+        public var state: MessageState
+        public init(duplicate: Bool? = nil, seq: Int, state: MessageState) {
+            self.duplicate = duplicate
+            self.seq = seq
+            self.state = state
+        }
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            self.duplicate = try container.decodeIfPresent(Bool.self, forKey: .duplicate)
+            self.seq = try container.decode(Int.self, forKey: .seq)
+            self.state = try container.decode(MessageState.self, forKey: .state)
+            guard 0 <= self.seq else { throw DecodingError.dataCorruptedError(forKey: .seq, in: container, debugDescription: "seq is at least 0, not \(self.seq)") }
+        }
+        private enum CodingKeys: String, CodingKey {
+            case duplicate
+            case seq
+            case state
+        }
+    }
+
     public typealias PrecisionScroll = Double
+
+    public enum ProgramExit: Codable, Equatable, Sendable {
+        case exited(ProgramExitExited)
+        case signaled(ProgramExitSignaled)
+        private enum Tag: String, CodingKey { case type = "type" }
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: Tag.self)
+            switch try container.decode(String.self, forKey: .type) {
+            case "exited": self = .exited(try ProgramExitExited(from: decoder))
+            case "signaled": self = .signaled(try ProgramExitSignaled(from: decoder))
+            case let other: throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown ProgramExit \(other)")
+            }
+        }
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: Tag.self)
+            switch self {
+            case .exited(let value):
+                try container.encode("exited", forKey: .type)
+                try value.encode(to: encoder)
+            case .signaled(let value):
+                try container.encode("signaled", forKey: .type)
+                try value.encode(to: encoder)
+            }
+        }
+    }
+
+    public struct ProgramExitExited: Codable, Equatable, Sendable {
+        public var code: Int
+        public init(code: Int) {
+            self.code = code
+        }
+    }
+
+    public struct ProgramExitSignaled: Codable, Equatable, Sendable {
+        public var signal: Int
+        public init(signal: Int) {
+            self.signal = signal
+        }
+    }
+
+    public struct ProgramFailure: Codable, Equatable, Sendable {
+        public var command: [String]
+        public var cut: Bool
+        public var exit: ProgramExit
+        public var output: String
+        public var pane: PaneId
+        public var session: SessionId
+        public var title: String
+        public var window: WindowId
+        public init(command: [String], cut: Bool, exit: ProgramExit, output: String, pane: PaneId, session: SessionId, title: String, window: WindowId) {
+            self.command = command
+            self.cut = cut
+            self.exit = exit
+            self.output = output
+            self.pane = pane
+            self.session = session
+            self.title = title
+            self.window = window
+        }
+    }
 
     public enum ProgramKind: String, Codable, Equatable, Sendable {
         case permission

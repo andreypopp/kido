@@ -71,7 +71,7 @@ final class WindowView: NSView {
             guard case .tiled = slot.host else { continue }
             slot.view.chromeViews.forEach { $0.removeFromSuperview() }
             slot.chrome.removeFromSuperview()
-            slot.view.scroller.removeFromSuperview()
+            if case .terminal(let terminal) = slot.view.paneContent { terminal.scroller.removeFromSuperview() }
             slot.view.dispose()
             slot.view.removeFromSuperview()
             retainedPaneViews.removeValue(forKey: id)
@@ -128,7 +128,10 @@ final class WindowView: NSView {
         let seen = Dictionary(uniqueKeysWithValues: shown.visible.root.panes.map { ($0.id, $0) })
         let fitted = displayedPanes.allSatisfy { view in
             guard !view.isHidden, let pane = seen[view.pane] else { return true }
-            return (Int(view.geometry.columns), Int(view.geometry.rows)) == (pane.geometry.width, pane.geometry.height)
+            switch view.paneContent {
+            case .page: return view.bounds.width > 0 && view.bounds.height > 0
+            case .terminal(let terminal): return (Int(terminal.geometry.columns), Int(terminal.geometry.rows)) == (pane.geometry.width, pane.geometry.height)
+            }
         }
         return fitted && geometry.width == Int(placement.client.width) && geometry.height == Int(placement.client.height)
     }
@@ -143,8 +146,11 @@ final class WindowView: NSView {
         for pane in displayedPanes.filter({ !$0.isHidden }).sorted(by: { $0.pane.number < $1.pane.number }) {
             let chrome = retainedPaneViews[pane.pane]?.chrome
             let geometry = shown?.visible.root.panes.first { $0.id == chrome?.pane }
-            let grid = CGRect(x: pane.frame.minX, y: pane.frame.minY + pane.renderInsets.top,
-                              width: pane.frame.width, height: pane.frame.height - pane.renderInsets.top - pane.renderInsets.bottom)
+            let grid: CGRect = switch pane.paneContent {
+            case .terminal(let terminal): CGRect(x: pane.frame.minX, y: pane.frame.minY + terminal.renderInsets.top,
+                                                width: pane.frame.width, height: pane.frame.height - terminal.renderInsets.top - terminal.renderInsets.bottom)
+            case .page: pane.frame
+            }
             let shift = floatWindows[pane.pane].map { CGPoint(x: $0.rect.minX - (chrome?.frame.minX ?? 0), y: $0.rect.minY - (chrome?.frame.minY ?? 0)) } ?? .zero
             func main(_ r: CGRect) -> CGRect { r.offsetBy(dx: shift.x, dy: shift.y) }
             lines.append("\(pane.pane) cells=\(geometry.map { String(describing: $0.geometry) } ?? "-") layer=\(geometry.map { String(describing: $0.layer) } ?? "-") grid=\(rect(main(grid))) content=\(rect(main(pane.frame))) chrome=\(chrome.map { rect(main($0.frame)) } ?? "-") \(pane.visualState)")
@@ -321,7 +327,7 @@ final class WindowView: NSView {
         if !removed.isEmpty { toolbar?.removeFromSuperview(); toolbar = nil }
         for gone in removed {
             gone.isHidden = true
-            gone.scroller.removeFromSuperview()
+            if case .terminal(let terminal) = gone.paneContent { terminal.scroller.removeFromSuperview() }
             retainedPaneViews[gone.pane]?.chrome.isHidden = true
             retainedPaneViews[gone.pane]?.host.window?.detach()
             if !shown.layout.root.panes.contains(where: { $0.id == gone.pane }) { retainedPaneViews[gone.pane]?.host = .tiled }
@@ -397,7 +403,7 @@ final class WindowView: NSView {
         for (id, host) in floatWindows { host.content.subviews = floating[id] ?? [] }
         syncHosts()
         for view in views.values where !view.isHiddenOrHasHiddenAncestor {
-            view.updateWebview(session?.webview(view.pane))
+            if let surface = session?.surface(view.pane) { view.updateSurface(surface) }
         }
         updateFocusTreatment()
         session?.updateWebview()
@@ -550,7 +556,7 @@ final class WindowView: NSView {
             toolbar.update(command: { view.onSelect(); view.onCommand($0) }, zoomed: zoomed, floatState: view.floatState(),
                            drag: { [weak self, pane = chrome.pane] in self?.beginDrag(pane, $0) })
         }
-        view.renderInsets = insets
+        if case .terminal(let terminal) = view.paneContent { terminal.setRenderInsets(insets, paneView: view) }
         if view.frame != content { view.frame = content }
         chrome.content = content.offsetBy(dx: -frame.minX, dy: -frame.minY)
         if floating { host?.content.grid = grid }
@@ -567,11 +573,14 @@ final class WindowView: NSView {
             }
             if view.layer?.mask !== mask { view.layer?.mask = mask }
         } else if view.layer?.mask != nil { view.layer?.mask = nil }
-        if view.scroller.superview !== chrome { chrome.addSubview(view.scroller, positioned: .below, relativeTo: nil) }
-        view.scroller.select = view.onSelect
-        let scrollerFrame = CGRect(x: max(0, chrome.bounds.maxX - 12),
-                                   y: chrome.content.minY, width: 12, height: chrome.content.height)
-        if view.scroller.frame != scrollerFrame { view.scroller.frame = scrollerFrame }
+        if case .terminal(let terminal) = view.paneContent {
+            let scroller = terminal.scroller
+            if scroller.superview !== chrome { chrome.addSubview(scroller, positioned: .below, relativeTo: nil) }
+            scroller.select = view.onSelect
+            let scrollerFrame = CGRect(x: max(0, chrome.bounds.maxX - 12),
+                                       y: chrome.content.minY, width: 12, height: chrome.content.height)
+            if scroller.frame != scrollerFrame { scroller.frame = scrollerFrame }
+        }
     }
 
     private func hover(_ chrome: PaneChrome, _ point: NSPoint?) {
@@ -614,7 +623,8 @@ final class WindowView: NSView {
     }
 
     private func makePane(_ id: PaneID) -> PaneView? {
-        guard let view = PaneView(runtime: runtime, pane: id, font: session?.font ?? 0, host: session?.host ?? .local) else { return nil }
+        guard let surface = session?.surface(id),
+              let view = PaneView(runtime: runtime, pane: id, font: session?.font ?? 0, host: session?.host ?? .local, surface: surface) else { return nil }
         view.onURL = { [weak self] in self?.session?.onURL($0) }
         view.canPrompt = { [weak self] in self?.session?.canPrompt() == true }
         view.onPrompt = { [weak self] pane, quote, preselect in self?.session?.onPrompt(pane, quote, preselect) }
@@ -631,6 +641,9 @@ final class WindowView: NSView {
         view.onCellChange = { [weak self] in self?.session?.cellChanged() }
         view.onFontChange = { [weak self] in self?.session?.fontChanged($0) }
         view.onFontAction = { [weak self] in self?.session?.changeFont($0) ?? false }
+        view.onFontKey = { [weak self] in self?.session?.fontKey($0) ?? false }
+        view.pageTitle = { [weak self] in self?.session?.paneTitle(id) ?? "" }
+        view.pageMetric = { [weak self] in (self?.session?.font ?? 0, self?.session?.cell ?? .zero) }
         return view
     }
 

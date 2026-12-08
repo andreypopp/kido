@@ -68,7 +68,7 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
     var sessionAction: (SessionMenuRow.Target, SessionAction) -> Void = { _, _ in }
     var sessionMenu: (SessionMenuRow.Target) -> NSMenu? = { _ in nil }
     var closeRecord: (SessionMenuRow.Target, PaneID, String) -> Void = { _, _, _ in }
-    var closePane: (SessionMenuRow.Target, SidebarRow) -> Void = { _, _ in }
+    var closePane: (SessionMenuRow.Target, SidebarRow, Bool) -> Void = { _, _, _ in }
     var releaseFocus: () -> Void = {}
     var onIntent: () -> Void = {}
     var commandTarget: () -> PaneView? = { nil }
@@ -580,7 +580,7 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
             cell.configure(row, now: now(target), closing: isClosing(target, row.id))
             cell.press = { [weak self] in if let index = self?.items.firstIndex(where: { $0.id == .pane(target, row.id) }) { self?.activate(index, focus: .pane) } }
             cell.disclosure.invoke = { [weak self] in if case .branch(let expanded, _) = row.disclosure { self?.setExpanded(target, row.id, !expanded) } }
-            cell.close.invoke = { [weak self] in if row.target != nil { self?.closePane(target, row) } else { self?.beginClosing(target, row) } }
+            cell.close.invoke = { [weak self] in if row.target != nil { self?.closePane(target, row, NSApp.currentEvent?.modifierFlags.contains(.option) == true) } else { self?.beginClosing(target, row) } }
             return cell
         }
     }

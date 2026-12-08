@@ -3,6 +3,18 @@ import Testing
 import KoModel
 @testable import SidebarFeed
 
+@Test func rootCloseDelegatesOnlyTheTargetAndStillCountsCrossWindowChildren() {
+    let root = pane(0, lifecycle: koaAgent(), records: [.idle(.init(closeable: true, id: ""))])
+    let projection = PaneProjection(makeSnapshot([root, pane(1, window: 2, parent: 0, lifecycle: agent(working()))]))
+    #expect(closeScope(projection, target: .pane(PaneID(number: 0))).running == 1)
+    #expect(closeScope(projection, target: .pane(PaneID(number: 0)), delegating: false).running == 2)
+    #expect(closeScope(projection, target: .window(WindowID(number: 0))).running == 2)
+    #expect(closeScope(projection, target: .session(SessionID(number: 0))).running == 2)
+    let alone = PaneProjection(makeSnapshot([root]))
+    #expect(!closeScope(alone, target: .pane(PaneID(number: 0))).ask)
+    #expect(closeScope(alone, target: .window(WindowID(number: 0))).ask)
+}
+
 @Test func closingFollowsRawParentsAcrossSessions() {
     var snapshot = makeSnapshot([pane(0)])
     snapshot.sessions.append(SessionNodes(id: SessionID(number: 1), name: "other", nodes: [pane(1, parent: 0), pane(2, parent: 1, lifecycle: agent(working()))]))

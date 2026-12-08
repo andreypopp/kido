@@ -91,7 +91,7 @@ enum PaneAction: Equatable {
 // The pane that a gesture's edit selects: a split selects the pane it made, a zoom the pane it zooms.
 func selectedPane(by edit: KoSchema.Edit, _ edited: KoSchema.Edited) -> PaneID? {
     switch (edit, edited.created) {
-    case (.split, .pane(let created)?): created.pane
+    case (.split, .pane(let created)?), (.addFloat, .pane(let created)?): created.pane
     case (.float(let float), _): float.pane
     case (.unfloat(let unfloat), _): unfloat.pane
     case (.toggleZoom(let toggle), _): edited.snapshot.layout.windows.contains { $0.zoom == toggle.pane } ? toggle.pane : nil
@@ -190,7 +190,7 @@ extension PaneCommand {
         case .zoom: return .edit(.toggleZoom(KoSchema.EditToggleZoom(pane: pane)))
         case .equalize: return .edit(.equalize(KoSchema.EditEqualize(pane: pane)))
         case .float: return window.floatEdit(pane, last: lastTiled, parent: parent).map { .edit($0) }
-        case .window, .newWindow, .close: return nil
+        case .window, .newWindow, .close, .forceClose: return nil
         }
     }
 }

@@ -450,7 +450,7 @@ private final class PromisedFile: NSFilePromiseReceiver, @unchecked Sendable {
         Upload.visualImagePreparation = { await withCheckedContinuation { preparation = $0 } }
         board.clearContents()
         board.setData(pngData(width: 2, height: 2, type: .tiff), forType: .tiff)
-        XCTAssertTrue(ghostty_surface_binding_action(pane.surface, "paste_from_clipboard", 20))
+        XCTAssertTrue(ghostty_surface_binding_action(try XCTUnwrap(pane.surface), "paste_from_clipboard", 20))
         try await wait("image preparation started") { preparation != nil }
         let escape = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: owner.window.windowNumber,
                                                     context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
@@ -463,7 +463,7 @@ private final class PromisedFile: NSFilePromiseReceiver, @unchecked Sendable {
         XCTAssertEqual(input.data, Data(), "a cancelled image preparation pastes nothing")
         XCTAssertEqual(published(), [])
         XCTAssertNil(owner.preparedAlert)
-        XCTAssertTrue(ghostty_surface_binding_action(pane.surface, "paste_from_clipboard", 20))
+        XCTAssertTrue(ghostty_surface_binding_action(try XCTUnwrap(pane.surface), "paste_from_clipboard", 20))
         try await wait("the same paste without Escape inserts a path") { input.data.count > 12 }
         XCTAssertEqual(published().count, 1)
     }
@@ -477,7 +477,7 @@ private final class PromisedFile: NSFilePromiseReceiver, @unchecked Sendable {
         let png = pngData(width: 3, height: 2)
         board.clearContents()
         board.setData(png, forType: .png)
-        XCTAssertTrue(ghostty_surface_binding_action(pane.surface, "paste_from_clipboard", 20))
+        XCTAssertTrue(ghostty_surface_binding_action(try XCTUnwrap(pane.surface), "paste_from_clipboard", 20))
         try await wait("image path pasted") { input.data.count > 12 }
         let text = String(decoding: input.data, as: UTF8.self)
         XCTAssertTrue(text.hasPrefix("\u{1b}[200~\(root)/drops/") && text.hasSuffix(".png\u{1b}[201~"), text)
@@ -491,7 +491,7 @@ private final class PromisedFile: NSFilePromiseReceiver, @unchecked Sendable {
         input.data = Data()
         board.clearContents()
         board.setData(pngData(width: 2, height: 2, type: .tiff), forType: .tiff)
-        XCTAssertTrue(ghostty_surface_binding_action(pane.surface, "paste_from_clipboard", 20))
+        XCTAssertTrue(ghostty_surface_binding_action(try XCTUnwrap(pane.surface), "paste_from_clipboard", 20))
         try await wait("TIFF converted and pasted") { input.data.count > 12 }
         let converted = try Data(contentsOf: URL(fileURLWithPath: String(String(decoding: input.data, as: UTF8.self).dropFirst(6).dropLast(6))))
         XCTAssertEqual(converted.prefix(4), Data([0x89, 0x50, 0x4E, 0x47]))
@@ -502,7 +502,7 @@ private final class PromisedFile: NSFilePromiseReceiver, @unchecked Sendable {
         let huge = pngData(width: 6400, height: 6400, type: .tiff, compression: 5)
         XCTAssertLessThan(huge.count, 64 << 20)
         board.setData(huge, forType: .tiff)
-        XCTAssertTrue(ghostty_surface_binding_action(pane.surface, "paste_from_clipboard", 20))
+        XCTAssertTrue(ghostty_surface_binding_action(try XCTUnwrap(pane.surface), "paste_from_clipboard", 20))
         try await wait("oversized TIFF refused") { !owner.notices.testTransients.entries.isEmpty }
         XCTAssertEqual(notice(owner)?.contains("40 million pixels"), true)
         XCTAssertEqual(input.data, Data())
@@ -511,7 +511,7 @@ private final class PromisedFile: NSFilePromiseReceiver, @unchecked Sendable {
         board.clearContents()
         board.setString("plain text wins", forType: .string)
         board.setData(png, forType: .png)
-        XCTAssertTrue(ghostty_surface_binding_action(pane.surface, "paste_from_clipboard", 20))
+        XCTAssertTrue(ghostty_surface_binding_action(try XCTUnwrap(pane.surface), "paste_from_clipboard", 20))
         try await drain(runtime)
         XCTAssertEqual(String(decoding: input.data, as: UTF8.self), "\u{1b}[200~plain text wins\u{1b}[201~")
         XCTAssertEqual(published().count, 2)

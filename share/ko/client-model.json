@@ -363,6 +363,46 @@
           },
           {
             "properties": {
+              "cols": {
+                "$ref": "#/components/schemas/Cells"
+              },
+              "new": {
+                "$ref": "#/components/schemas/CreatePane"
+              },
+              "rows": {
+                "$ref": "#/components/schemas/Cells"
+              },
+              "type": {
+                "const": "add_float",
+                "type": "string"
+              },
+              "window": {
+                "$ref": "#/components/schemas/WindowId"
+              },
+              "x": {
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "y": {
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "type",
+              "window",
+              "new",
+              "x",
+              "y",
+              "cols",
+              "rows"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
               "after": {
                 "$ref": "#/components/schemas/WindowId"
               },
@@ -770,6 +810,48 @@
             "type": "object"
           }
         ]
+      },
+      "ProgramFailure": {
+        "properties": {
+          "command": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "cut": {
+            "type": "boolean"
+          },
+          "exit": {
+            "$ref": "#/components/schemas/ProgramExit"
+          },
+          "output": {
+            "type": "string"
+          },
+          "pane": {
+            "$ref": "#/components/schemas/PaneId"
+          },
+          "session": {
+            "$ref": "#/components/schemas/SessionId"
+          },
+          "title": {
+            "type": "string"
+          },
+          "window": {
+            "$ref": "#/components/schemas/WindowId"
+          }
+        },
+        "required": [
+          "pane",
+          "title",
+          "command",
+          "session",
+          "window",
+          "exit",
+          "output",
+          "cut"
+        ],
+        "type": "object"
       },
       "Selection": {
         "properties": {

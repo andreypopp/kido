@@ -111,27 +111,31 @@ struct Last {
 struct ShownPane {
     pane: PaneId,
     content: Content,
-    frame: Frame,
     serial: Option<u64>,
-    death: Option<(protocol::Dead, String)>,
 }
 
 #[derive(Debug)]
 enum Content {
-    Terminal(Box<Mirror>),
-    Page { title: String },
+    Terminal {
+        mirror: Box<Mirror>,
+        frame: Frame,
+        death: Option<(protocol::Dead, String)>,
+    },
+    Page {
+        title: String,
+    },
 }
 
 impl ShownPane {
     fn terminal(&self) -> Option<&Mirror> {
         match &self.content {
-            Content::Terminal(mirror) => Some(mirror),
+            Content::Terminal { mirror, .. } => Some(mirror),
             Content::Page { .. } => None,
         }
     }
     fn terminal_mut(&mut self) -> Option<&mut Mirror> {
         match &mut self.content {
-            Content::Terminal(mirror) => Some(mirror),
+            Content::Terminal { mirror, .. } => Some(mirror),
             Content::Page { .. } => None,
         }
     }
@@ -835,22 +839,22 @@ impl Client {
                     Some(protocol::Surface::Page { .. }) => Content::Page {
                         title: String::new(),
                     },
-                    Some(protocol::Surface::Terminal { .. }) | None => {
-                        Content::Terminal(Box::new(Mirror::open(
+                    Some(protocol::Surface::Terminal { .. }) | None => Content::Terminal {
+                        mirror: Box::new(Mirror::open(
                             &self.socket,
                             self.model.client,
                             placement.pane,
                             self.model.limits,
                             &mut self.poll,
-                        )?))
-                    }
+                        )?),
+                        frame: Frame::default(),
+                        death: None,
+                    },
                 };
                 shown.panes.push(ShownPane {
                     pane: placement.pane,
                     content,
-                    frame: Frame::default(),
                     serial: None,
-                    death: None,
                 });
                 changed = true;
             }
@@ -938,7 +942,7 @@ impl Client {
         }
         if let Some(shown) = self.view.take() {
             for pane in shown.panes {
-                if let Content::Terminal(mirror) = pane.content {
+                if let Content::Terminal { mirror, .. } = pane.content {
                     (*mirror).close(&mut self.poll);
                 }
             }
@@ -1290,7 +1294,10 @@ impl Client {
         };
         let cursor = self
             .active()
-            .and_then(|active| active.frame.cursor)
+            .and_then(|active| match &active.content {
+                Content::Terminal { frame, .. } => frame.cursor,
+                Content::Page { .. } => None,
+            })
             .map(|cursor| (usize::from(cursor.x), usize::from(cursor.y)))
             .unwrap_or((0, 0));
         let Some((_, window)) = self.shown() else {
@@ -1569,7 +1576,9 @@ impl Client {
                 clicks,
             );
         }
-        if shown.serial.is_some() && shown.frame.mouse != MouseTracking::Off {
+        if shown.serial.is_some()
+            && matches!(&shown.content, Content::Terminal { frame, .. } if frame.mouse != MouseTracking::Off)
+        {
             return self.input_send(pane, Wire::Mouse(WireMouse(input::mouse(origin, &event))));
         }
         if let MouseKind::Scroll { up } = event.kind {
@@ -1694,8 +1703,12 @@ impl Client {
         }
         let mut fresh = false;
         for pane in panes_mut(&mut self.view) {
-            let mirror = match &mut pane.content {
-                Content::Terminal(mirror) => mirror,
+            let (mirror, frame, last_death) = match &mut pane.content {
+                Content::Terminal {
+                    mirror,
+                    frame,
+                    death,
+                } => (mirror, frame, death),
                 Content::Page { title } => {
                     let next = self
                         .model
@@ -1720,10 +1733,10 @@ impl Client {
                     .find(|row| row.row.id == pane.pane)
                     .and_then(|pane| pane.row.dead.as_ref())
             });
-            if pane.death.as_ref().map(|(dead, _)| dead) != death {
-                pane.death = death.map(|dead| (dead.clone(), sidebar::dead_line(dead)));
+            if last_death.as_ref().map(|(dead, _)| dead) != death {
+                *last_death = death.map(|dead| (dead.clone(), sidebar::dead_line(dead)));
             }
-            if mirror.frame(&mut pane.frame)? {
+            if mirror.frame(frame)? {
                 self.serial += 1;
                 pane.serial = Some(self.serial);
                 fresh = true;
@@ -1733,12 +1746,15 @@ impl Client {
         let shown: Vec<_> = panes(&self.view)
             .filter_map(|pane| {
                 let (serial, content) = match &pane.content {
-                    Content::Terminal(mirror) => (
+                    Content::Terminal {
+                        mirror,
+                        frame,
+                        death,
+                    } => (
                         pane.serial?,
                         crate::renderer::PaneContent::Terminal {
-                            frame: &pane.frame,
-                            dead: pane
-                                .death
+                            frame,
+                            dead: death
                                 .as_ref()
                                 .filter(|_| mirror.copy().is_none())
                                 .map(|(_, line)| line.as_str()),

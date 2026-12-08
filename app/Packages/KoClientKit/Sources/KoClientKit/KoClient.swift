@@ -11,6 +11,7 @@ public enum KoEvent: Equatable {
     case mismatch(code: ko_code, server: KoSchema.Version, own: KoSchema.Version)
     case clipboardWrite(pane: PaneID, contents: [KoClipboardContent])
     case clipboardRead(KoClipboardRead)
+    case programFailed(KoSchema.ProgramFailure)
     case viewRestored(view: UnsafeMutableRawPointer?, generation: UInt64, result: ko_restore_result)
     case viewClosed(view: UnsafeMutableRawPointer?, code: ko_code, message: String)
     case viewLink(view: UnsafeMutableRawPointer?, code: ko_code, message: String)
@@ -319,8 +320,14 @@ private final class UploadReader: @unchecked Sendable {
             guard let pane = PaneID(ko: String(cString: read.pane)) else { break }
             sink(.clipboardRead(KoClipboardRead(pane: pane, id: read.id, mimes: (0..<read.count).map { String(cString: read.mimes![$0]!) }, list: read.list)))
         case KO_EVENT_ALERT:
-            // Bell and notify alerts reach the user in a later step.
-            break
+            let alert = event.alert
+            guard alert.kind == KO_ALERT_PROGRAM_FAILED, let body = alert.body else { break }
+            do {
+                let failure = try JSONDecoder().decode(KoSchema.ProgramFailure.self, from: Data(String(cString: body).utf8))
+                sink(.programFailed(failure))
+            } catch {
+                sink(.failed(code: KO_ERR_PROTOCOL, message: "Invalid program failure: \(error)"))
+            }
         case KO_EVENT_MISMATCH:
             let mismatch = event.mismatch
             sink(.mismatch(code: mismatch.code, server: KoSchema.Version(mismatch.server), own: KoSchema.Version(mismatch.own)))
@@ -533,9 +540,10 @@ private final class UploadReader: @unchecked Sendable {
     }
 
     // Blocks until the server answered: run it off the main queue.
-    nonisolated public func closeRecord(pane: PaneID, id: String) throws {
+    nonisolated public func closeRecord(pane: PaneID, id: String) throws -> KoSchema.Posted {
         var buffer = ko_buffer()
-        _ = try handle.call { try take(ko_client_close_record($0, pane.description, id, &buffer), &buffer) }
+        let data = try handle.call { try take(ko_client_close_record($0, pane.description, id, &buffer), &buffer) }
+        return try JSONDecoder().decode(KoSchema.Posted.self, from: data)
     }
 
     public func answerClipboard(id: UInt64, contents: [KoClipboardContent]?, available: [String] = []) {

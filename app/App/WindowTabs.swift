@@ -27,7 +27,7 @@ final class WindowTabs: NSView {
 
     let addWindow = IconButton("plus", "New window", size: 11, hoverStyle: .iconOnly)
     let closeButton = IconButton("xmark", "Close window", size: 10, hoverStyle: .close)
-    var close: (SessionModel.Tab) -> Void = { _ in }
+    var close: (SessionModel.Tab, Bool) -> Void = { _, _ in }
     private var hovered: Int?
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -36,7 +36,7 @@ final class WindowTabs: NSView {
         closeButton.isHidden = true
         closeButton.invoke = { [weak self] in
             guard let self, let hovered, entries.indices.contains(hovered) else { return }
-            close(entries[hovered])
+            close(entries[hovered], NSApp.currentEvent?.modifierFlags.contains(.option) == true)
         }
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect], owner: self))
     }

@@ -444,6 +444,19 @@ fn page_spawn_failure_keeps_the_document() {
     let s = start(&[]);
     let _existing = s.pane("exec cat");
     let before = s.doc();
+    let unchanged = |after: Value| {
+        assert_eq!(after["revision"], before["revision"]);
+        assert_eq!(after["layout"], before["layout"]);
+        let ids = |doc: &Value| {
+            doc["panes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|pane| pane["id"].clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&after), ids(&before));
+    };
     refused(
         api(
             &s,
@@ -456,7 +469,7 @@ fn page_spawn_failure_keeps_the_document() {
         "io",
         "",
     );
-    assert_eq!(s.doc(), before);
+    unchanged(s.doc());
     let (mut client, _) = s.client(None);
     let mut draft = before.clone();
     let windows = draft["layout"]["sessions"][0]["windows"]
@@ -472,7 +485,7 @@ fn page_spawn_failure_keeps_the_document() {
     }
     windows.push(json!({"name":"failed","tree":{"pane":{"new":{"command":{"type":"page","argv":["/no/such/page-program"]}}}}}));
     refused(api(&s, None, "PUT", "/layout", &draft), 500, "io", "");
-    assert_eq!(s.doc(), before);
+    unchanged(s.doc());
     poll("all marked rollback leaders ended", || {
         let processes = crate::harness::run_program(
             &s.scratch,

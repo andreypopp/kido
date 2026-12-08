@@ -179,6 +179,7 @@ import XCTest
         try XCTUnwrap(source.windows[window]).evict()
         let destination = SessionView(runtime: source.runtime)
         destination.client = client
+        destination.surface = source.surface
         destination.frame = source.frame
         try XCTUnwrap(source.superview).addSubview(destination)
         defer { destination.close() }
@@ -834,7 +835,7 @@ import XCTest
         NSApp.mainMenu = menu
         defer { NSApp.mainMenu = originalMenu }
         for webview in [false, true] {
-            if webview { pane.updateWebview(.init(page: .init(path: "/"), serving: false)) }
+            if webview { pane.updateSurface(.terminal(.init(webview: .init(page: .init(path: "/"), serving: false)))) }
             XCTAssertEqual(pane.webviewView != nil, webview)
             host.makeFirstResponder(pane.inputResponder)
             let before = pane.visualKeyEvents
@@ -879,7 +880,7 @@ import XCTest
         let host = try XCTUnwrap(pane.window as? FloatWindow)
         host.testInput(true)
         for webview in [false, true] {
-            if webview { pane.updateWebview(.init(page: .init(path: "/"), serving: false)) }
+            if webview { pane.updateSurface(.terminal(.init(webview: .init(page: .init(path: "/"), serving: false)))) }
             XCTAssertEqual(pane.webviewView != nil, webview)
             host.makeFirstResponder(pane.inputResponder)
             let initial = host.frame

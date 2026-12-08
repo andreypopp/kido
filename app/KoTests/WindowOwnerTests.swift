@@ -4,6 +4,7 @@ import GhosttyKit
 import KoClient
 import KoClientKit
 import PaneGeometry
+import SidebarFeed
 import XCTest
 import KoModel
 @testable import Kido
@@ -19,6 +20,25 @@ import KoModel
         }
         if start { owner.start() }
         return owner
+    }
+
+    func testPageUsesStatusTitleWithoutFixedTitle() throws {
+        let dir = try server()
+        try put(#"{"revision":0,"layout":{"sessions":[{"name":"pages","windows":[{"tree":{"pane":{"new":{"command":{"type":"page","argv":["/bin/sleep","60"]}}}}}]}]}}"#, dir: dir)
+        let owner = try owner(dir)
+        wait("page ready") { owner.testSession?.retainedPanes.isEmpty == false }
+        var model = try XCTUnwrap(owner.testClient).model()
+        let id = try XCTUnwrap(model.panes.first?.id)
+        model.panes[0].fixedTitle = nil
+        model.panes[0].title = ""
+        model.panes[0].label = "Page status title"
+        model.panes[0].status = .init(kind: .host(.init(pane: .program(.init()))),
+            programStatus: .init(records: [], serial: 1), since: 0, title: "Page status title")
+        owner.testReceive(try XCTUnwrap(Snapshot(model: model, marks: model.runtimeMarks)))
+        owner.testModel = model
+        let pane = try XCTUnwrap(owner.testSession?.pane(id))
+        guard case .page = pane.paneContent else { return XCTFail("Expected a page pane") }
+        XCTAssertEqual(pane.pageTitle(), "Page status title")
     }
 
     func testFloatsOfAnotherSessionStayShownAndFocusDoesNotSwitchTheMainWindow() throws {
@@ -100,7 +120,7 @@ import KoModel
         let pane = try XCTUnwrap(PaneView(runtime: runtime, pane: PaneID(number: 1), font: 14, scale: 1))
         defer { pane.dispose() }
         XCTAssertNil(pane.window)
-        let pixels = ghostty_surface_size(pane.surface)
+        let pixels = ghostty_surface_size(try XCTUnwrap(pane.surface))
         XCTAssertGreaterThan(pixels.cell_width_px, 0)
         XCTAssertGreaterThan(pixels.cell_height_px, 0)
         XCTAssertEqual(pane.cell, CGSize(width: Int(pixels.cell_width_px), height: Int(pixels.cell_height_px)))

@@ -36,9 +36,9 @@ import SidebarFeed
         guard let owner, target.place == owner.connection.id, target.instance == owner.snapshot?.serverInstance else { return }
         owner.sendRecord(.close, pane, record)
     }
-    owner.sidebar.list.closePane = { [weak owner] target, row in
+    owner.sidebar.list.closePane = { [weak owner] target, row, force in
         guard let owner, target.place == owner.connection.id, target.instance == owner.snapshot?.serverInstance, let pane = row.target?.pane else { return }
-        owner.confirmClose(.pane(pane), name: row.title)
+        owner.confirmClose(.pane(pane), name: row.title, force: force)
     }
     owner.sidebar.list.move = { [weak owner] target, move in
         guard let owner, target.place == owner.connection.id, target.instance == owner.snapshot?.serverInstance else { return }

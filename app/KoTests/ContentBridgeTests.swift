@@ -11,11 +11,12 @@ import XCTest
 // The panes of an owner show the server's panes: their views restore, feed, take input and resize.
 @MainActor final class ContentBridgeTests: KoTestCase {
     private func text(_ pane: PaneView) -> String {
+        guard let surface = pane.surface else { XCTFail("Expected a terminal surface"); return "" }
         var text = ghostty_text_s()
         let selection = ghostty_selection_s(top_left: ghostty_point_s(tag: GHOSTTY_POINT_SCREEN, coord: GHOSTTY_POINT_COORD_TOP_LEFT, x: 0, y: 0),
                                             bottom_right: ghostty_point_s(tag: GHOSTTY_POINT_SCREEN, coord: GHOSTTY_POINT_COORD_BOTTOM_RIGHT, x: 0, y: 0), rectangle: false)
-        guard ghostty_surface_read_text(pane.surface, selection, &text), let bytes = text.text else { return "" }
-        defer { ghostty_surface_free_text(pane.surface, &text) }
+        guard ghostty_surface_read_text(surface, selection, &text), let bytes = text.text else { return "" }
+        defer { ghostty_surface_free_text(surface, &text) }
         return String(decoding: UnsafeRawBufferPointer(start: bytes, count: Int(text.text_len)), as: UTF8.self)
     }
 
@@ -102,22 +103,23 @@ import XCTest
 
     func testScrollerRequestDuringCaptureIsNotLost() throws {
         let (_, pane) = try shown("seq 1 1000; read end")
+        let content = try terminalContent(pane)
         wait("the output") { self.text(pane).contains("1000") }
         pane.visualHoldScrollbarAction = true
         wait("the previous captures end") { pane.visualScrollerIdle }
-        XCTAssertGreaterThan(pane.visualScrollerOffset, 0)
+        XCTAssertGreaterThan(try XCTUnwrap(pane.visualScrollerOffset), 0)
         let captured = Latch(), release = DispatchSemaphore(value: 0)
         let held = OSAllocatedUnfairLock(initialState: false)
-        pane.visualAfterScrollerCapture = {
+        XCTAssertTrue(pane.setVisualAfterScrollerCapture {
             guard held.withLock({ held in defer { held = true }; return !held }) else { return }
             captured.set()
             _ = release.wait(timeout: .now() + 5)
-        }
-        defer { release.signal(); pane.visualAfterScrollerCapture = nil; pane.visualHoldScrollbarAction = false }
+        })
+        defer { release.signal(); XCTAssertTrue(pane.setVisualAfterScrollerCapture(nil)); pane.visualHoldScrollbarAction = false }
         pane.refreshScrollerAfterRender()
         wait("the first capture holds its snapshot") { captured.isSet }
-        pane.scroll(to: 0)
-        XCTAssertEqual(pane.scrollPosition().offset, 0)
+        content.scroll(to: 0)
+        XCTAssertEqual(content.scrollPosition().offset, 0)
         pane.refreshScrollerAfterRender()
         release.signal()
         wait("the newer request reaches main") { pane.visualScrollerOffset == 0 && pane.visualScrollerIdle }
@@ -132,10 +134,11 @@ import XCTest
             let owner = try owner(dir: serverWithPane("read start; seq 1 2000; read end", at: dir))
             wait("the mirror") { owner.testSession?.pane(PaneID(number: 1))?.visualReady == true }
             let pane = try XCTUnwrap(owner.testSession?.pane(PaneID(number: 1)))
+            let content = try terminalContent(pane)
             try XCTUnwrap(pane.koView).text(Data("start\n".utf8))
             wait("the live output reaches the mirror") { self.text(pane).contains("2000") }
-            wait("the captured scroller reaches main") { pane.visualScrollerRows == pane.scrollPosition().retainedHistoryRows }
-            XCTAssertTrue(expected.contains(pane.visualScrollerRows), "\(limit): retained \(pane.visualScrollerRows) rows")
+            wait("the captured scroller reaches main") { pane.visualScrollerRows == content.scrollPosition().retainedHistoryRows }
+            XCTAssertTrue(expected.contains(try XCTUnwrap(pane.visualScrollerRows)), "\(limit): retained \(pane.visualScrollerRows) rows")
         }
     }
 
@@ -148,7 +151,8 @@ import XCTest
 
     func testTheServerSizesTheGridAndTheFrameFollowsIt() throws {
         let (owner, pane) = try shown("stty raw -echo; exec cat")
-        let grid = { () -> (Int, Int) in let size = ghostty_surface_size(pane.surface); return (Int(size.columns), Int(size.rows)) }
+        let terminal = try XCTUnwrap(pane.surface)
+        let grid = { () -> (Int, Int) in let size = ghostty_surface_size(terminal); return (Int(size.columns), Int(size.rows)) }
         let leaf = { () -> (Int, Int)? in
             guard let window = owner.testModel.map(\.layout.layout.windows)?.first, case .leaf(let leaf) = window.tree else { return nil }
             return (leaf.cols, leaf.rows)
@@ -168,7 +172,9 @@ import XCTest
 
     func testAFontChangeKeepsTheServersGridAndChangesOnlyTheCell() throws {
         let (owner, pane) = try shown("stty raw -echo; exec cat")
-        let surface = { () -> [Int] in let size = ghostty_surface_size(pane.surface); return [Int(size.columns), Int(size.rows)] }
+        guard case .terminal(let content) = pane.paneContent else { return XCTFail("Expected a terminal pane") }
+        let terminal = content.surface
+        let surface = { () -> [Int] in let size = ghostty_surface_size(terminal); return [Int(size.columns), Int(size.rows)] }
         let leaf = { () -> [Int]? in
             guard let window = owner.testModel.map(\.layout.layout.windows)?.first, case .leaf(let leaf) = window.tree else { return nil }
             return [leaf.cols, leaf.rows]
@@ -179,7 +185,7 @@ import XCTest
         func record() {
             if let size = leaf() { sent.insert(size) }
             held.insert(surface())
-            held.insert([Int(pane.geometry.columns), Int(pane.geometry.rows)])
+            held.insert([Int(content.geometry.columns), Int(content.geometry.rows)])
         }
         func change(_ what: String, _ action: () -> Void) {
             record()
@@ -191,10 +197,10 @@ import XCTest
         }
         // The surface answers synchronously, before the server can: the grid stays, the cell moves.
         func fontChange(_ what: String, _ points: Float) {
-            let was = ghostty_surface_size(pane.surface)
+            let was = ghostty_surface_size(terminal)
             change(what) {
                 pane.setFontSize(points)
-                let now = ghostty_surface_size(pane.surface)
+                let now = ghostty_surface_size(terminal)
                 XCTAssertEqual([Int(now.columns), Int(now.rows)], [Int(was.columns), Int(was.rows)], "\(what) keeps the grid")
                 XCTAssertNotEqual(now.cell_height_px, was.cell_height_px, "\(what) changes the cell")
             }
@@ -232,11 +238,11 @@ import XCTest
         addTeardownBlock { @MainActor in pane.dispose() }
         let window = try XCTUnwrap(try connection.model().layout.layout.windows.first)
         guard case .leaf(let leaf) = window.tree else { throw XCTSkip("not a single pane window") }
-        let before = ghostty_surface_size(pane.surface)
+        let before = ghostty_surface_size(try XCTUnwrap(pane.surface))
         XCTAssertTrue(Int(before.columns) != leaf.cols || Int(before.rows) != leaf.rows, "the surface starts at another size than the server's pane")
         pane.attach(connection)
         wait("the restore") { pane.koView != nil && pane.visualReady }
-        let grid = ghostty_surface_size(pane.surface)
+        let grid = ghostty_surface_size(try XCTUnwrap(pane.surface))
         XCTAssertEqual(Int(grid.columns), leaf.cols)
         XCTAssertEqual(Int(grid.rows), leaf.rows)
         XCTAssertEqual(pane.visualRestores, 1, "no second snapshot for the size")
@@ -244,11 +250,11 @@ import XCTest
 
     func testTheTerminalIsDrawnAtTheGridsSizeFromTheTopLeftWhileTheFrameIsLarger() throws {
         let (_, pane) = try shown("stty raw -echo; exec cat")
-        let size = ghostty_surface_size(pane.surface)
+        let size = ghostty_surface_size(try XCTUnwrap(pane.surface))
         let cell = pane.cell
         pane.setFrameSize(NSSize(width: pane.frame.width + 100, height: pane.frame.height + 60))
         pane.layoutSubtreeIfNeeded()
-        let frame = pane.visualTerminalFrame
+        let frame = try XCTUnwrap(pane.visualTerminalFrame)
         XCTAssertEqual(frame.minX, 0)
         XCTAssertEqual(frame.maxY, pane.bounds.height, "anchored at the top")
         XCTAssertEqual(frame.width, CGFloat(size.columns) * cell.width, accuracy: 1)
@@ -258,9 +264,10 @@ import XCTest
 
     func testTheScrollersHistoryIsGhosttysAfterOutputAndAfterAResync() throws {
         let (_, pane) = try shown("seq 1 1000; stty raw -echo; exec cat")
-        let history = { pane.scrollPosition().retainedHistoryRows }
+        let content = try terminalContent(pane)
+        let history = { content.scrollPosition().retainedHistoryRows }
         wait("the scroller has the history that Ghostty holds") { history() > 900 && pane.visualScrollerRows == history() }
-        XCTAssertGreaterThan(pane.visualScrollerRows, 0)
+        XCTAssertGreaterThan(try XCTUnwrap(pane.visualScrollerRows), 0)
         let restores = pane.visualRestores
         try XCTUnwrap(pane.koView).resync()
         wait("the second snapshot") { pane.visualRestores == restores + 1 && !pane.restoring }

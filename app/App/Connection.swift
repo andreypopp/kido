@@ -116,6 +116,34 @@ import SidebarFeed
         setSheetDelivery(dismissed ? .dismissed : .pending)
     }
 
+    struct CloseKey: Hashable {
+        let instance: ServerInstance
+        let pane: PaneID
+    }
+    struct CloseIntent {
+        let id = UUID()
+    }
+    private(set) var closeIntents: [CloseKey: CloseIntent] = [:]
+
+    func beginClose(_ key: CloseKey) -> UUID? {
+        guard closeIntents[key] == nil else { return nil }
+        let intent = CloseIntent()
+        closeIntents[key] = intent
+        return intent.id
+    }
+
+    @discardableResult func finishClose(_ key: CloseKey, id: UUID, state: KoSchema.MessageState?) -> Bool {
+        guard closeIntents[key]?.id == id else { return false }
+        if state == .acked { closeIntents.removeValue(forKey: key) }
+        return true
+    }
+
+    func refuseClose(_ key: CloseKey, id: UUID) -> Bool {
+        guard closeIntents[key]?.id == id else { return false }
+        closeIntents.removeValue(forKey: key)
+        return true
+    }
+
     let id = UUID()
     let host: Host
     let identities: IdentityStore?
@@ -172,13 +200,29 @@ import SidebarFeed
         let token = generation
         Task { [weak self] in
             let error = await Task.detached { () -> String? in
-                do { try directory.closeRecord(pane: pane, id: record); return nil }
+                do { _ = try directory.closeRecord(pane: pane, id: record); return nil }
                 catch { return failureText(error) }
             }.value
             guard let self, accepts(token), model?.instance == target.instance.description else { return }
             done(error)
         }
     }
+    var closeProjection: PaneProjection {
+        PaneProjection(model.flatMap { Snapshot(model: $0, marks: $0.runtimeMarks) })
+    }
+
+    func closeRoot(_ target: SessionMenuRow.Target, pane: PaneID) async throws -> KoSchema.Posted {
+        let projection = closeProjection
+        guard validates(target), projection.placements[pane]?.session == target.session,
+              projection.items[pane]?.item.acceptsRootClose == true, let directory else {
+            throw KoError(code: KO_ERR_REFUSED, detail: "The pane no longer accepts a close message")
+        }
+        #if KIDO_VISUAL
+        if let testRootClose { return try await testRootClose(pane) }
+        #endif
+        return try await Task.detached { try directory.closeRecord(pane: pane, id: "") }.value
+    }
+
     private var presentation = DirectoryPresentation.loadingGroup
     var model: KoModel? {
         if case .listed(let model) = presentation { return model }
@@ -192,6 +236,8 @@ import SidebarFeed
     var changed: () -> Void = {}
     enum DirectoryChange { case sessions(becameGroup: Bool), content }
     var directoryChanged: (DirectoryChange) -> Void = { _ in }
+    var programFailed: (KoSchema.ProgramFailure) -> Void = { _ in }
+    var log: (String) -> Void = note
     var clipboardPermission: [ClipboardConsent.Capability: Permission] = [:]
     var uploadPermission = Permission.ask
     let ended = DispatchGroup()
@@ -270,6 +316,9 @@ import SidebarFeed
             if code == KO_ERR_SILENT { ssh?.master?.stop() }
             if let endpoint { publish(.down(reason: .disconnected(message), recovery: .retrying(endpoint))) }
             else { publish(.down(reason: .unreachable(message), recovery: .stopped)) }
+        case .programFailed(let failure):
+            log("page program failed pane=\(failure.pane) session=\(failure.session) window=\(failure.window) command=\(failure.command) exit=\(failure.exit) cut=\(failure.cut)\n\(failure.output)")
+            programFailed(failure)
         case .mismatch(let code, let server, let own): mismatch(code: code, server: server, own: own)
         default: break
         }
@@ -277,6 +326,9 @@ import SidebarFeed
 
     private func receiveDirectoryModel(_ model: KoModel) {
         let previous = self.model
+        closeIntents = closeIntents.filter { key, _ in
+            key.instance.description == model.instance && model.panes.contains { $0.id == key.pane }
+        }
         let becameGroup = isHostAttempt
         presentation = .listed(model)
         if previous?.instance != model.instance || sessionEditor == nil, let directory { sessionEditor = LayoutEditor(perform: { try directory.edit($0) }) }
@@ -559,6 +611,7 @@ import SidebarFeed
         set { promptDrafts = newValue }
     }
     var testDirectoryReads = 0
+    var testRootClose: ((PaneID) async throws -> KoSchema.Posted)?
     var testEndpoint: KoEndpoint?
     var testConnect: (() async throws(Failure) -> KoEndpoint)?
     func testStoppedByUser() { invalidateClients(); publish(.stoppedByUser) }
