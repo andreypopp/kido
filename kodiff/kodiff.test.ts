@@ -55,6 +55,10 @@ test("built program routes, input failures, usage and exits", async () => {
     assert.deepEqual(JSON.parse(await fetch(`${stdin.url}agents`).then(response => response.text())), { type: "unavailable", message: "Run kodiff in a ko pane to send to an agent." });
     assert.equal((await fetch(`${stdin.url}file?entry=0`)).status, 404);
     assert.match(await fetch(stdin.url).then(response => response.text()), /<!doctype html>/i);
+    const worker = await fetch(`${stdin.url}worker.js`);
+    assert.equal(worker.status, 200);
+    assert.match(worker.headers.get("content-type") ?? "", /^text\/javascript/);
+    assert.equal(await worker.text(), await readFile(resolve("../build/kodiff/share/kodiff/worker.js"), "utf8"));
     const events = await fetch(`${stdin.url}events`, { signal: AbortSignal.timeout(5000) });
     if (!events.body) throw Error("Missing event stream");
     const reader = events.body.getReader();

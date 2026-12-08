@@ -2,6 +2,7 @@ import {
   CodeView, i18n, parsePatchFiles, registerCustomCSSVariableTheme, setLanguageOverride, getFiletypeFromFileName,
   type CodeViewDiffItem, type CodeViewOptions, type SelectedLineRange, type FileDiff,
 } from "@pierre/diffs";
+import { WorkerPoolManager } from "@pierre/diffs/worker";
 import { bundledLanguages } from "./langs.ts";
 import { makeFiles, selectionRegions, line } from "./files.ts";
 import { excerpt } from "./excerpt.ts";
@@ -44,6 +45,38 @@ export function createView(
     }
     return pending;
   }
+  // @pierre/diffs renderers/DiffHunksRenderer.js sets allRowsChanged for tokens; components/FileDiff.js
+  // replaces the rows, but managers/InteractionManager.js keeps the detached hovered row.
+  // Restore the gutter utility and a pressed click without requiring another pointer move.
+  let pointer: { x: number; y: number } | undefined;
+  let pressedUtility: { element: HTMLElement; bounds: DOMRect } | undefined;
+  function pointedElement() {
+    if (!pointer) return;
+    let element = document.elementFromPoint(pointer.x, pointer.y);
+    while (element?.shadowRoot) {
+      const inner = element.shadowRoot.elementFromPoint(pointer.x, pointer.y);
+      if (!inner || inner === element) break;
+      element = inner;
+    }
+    return element;
+  }
+  host.addEventListener("pointermove", event => {
+    if (event.isTrusted && event.pointerType === "mouse") pointer = { x: event.clientX, y: event.clientY };
+  }, { capture: true });
+  host.addEventListener("pointerleave", () => { pointer = undefined; });
+  host.addEventListener("pointerdown", event => {
+    if (event.pointerType !== "mouse" || event.button !== 0) return;
+    const element = event.composedPath().find((node): node is HTMLElement => node instanceof HTMLElement && node.hasAttribute("data-utility-button"));
+    pressedUtility = element ? { element, bounds: element.getBoundingClientRect() } : undefined;
+  }, { capture: true });
+  host.addEventListener("pointerup", event => {
+    const pressed = pressedUtility; pressedUtility = undefined;
+    const target = pointedElement()?.closest<HTMLElement>("[data-utility-button]");
+    if (pressed && !pressed.element.isConnected && target
+      && event.clientX >= pressed.bounds.left && event.clientX <= pressed.bounds.right
+      && event.clientY >= pressed.bounds.top && event.clientY <= pressed.bounds.bottom) target.click();
+  }, { capture: true });
+  host.addEventListener("pointercancel", () => { pressedUtility = undefined; });
   const instances = new Map<number, FileDiff<Annotation, undefined>>();
   let cursor: Cursor;
   const regions = new Map<number, Region[]>();
@@ -261,6 +294,12 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
       const file = Number(itemContext.item.id);
       if ("isLineInCollapsedContext" in instance) instances.set(file, instance);
       if (phase === "unmount") return;
+      if (pointer) {
+        const target = pointedElement();
+        if (target && node.shadowRoot?.contains(target)) target.dispatchEvent(new PointerEvent("pointermove", {
+          bubbles: true, composed: true, pointerType: "mouse", clientX: pointer.x, clientY: pointer.y,
+        }));
+      }
       synchronizeSelection();
       markRows(node, file);
       if (display === "comments") for (const wrapper of node.shadowRoot?.querySelectorAll<HTMLElement>('[data-separator="metadata"] [data-separator-wrapper]') ?? []) {
@@ -284,7 +323,11 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
       onFold(Number(next.id), next.collapsed ?? false);
     },
   };
-  const view = new CodeView<Annotation>(options);
+  const pool = new WorkerPoolManager({
+    workerFactory: () => new Worker(new URL("./worker.js", location.href), { type: "module" }),
+  }, { preferredHighlighter: "shiki-js", theme: options.theme,
+    tokenizeMaxLineLength: options.tokenizeMaxLineLength, maxLineDiffLength: options.maxLineDiffLength });
+  const view = new CodeView<Annotation>(options, pool);
   const find = createFind(host, { code: view, context, options, lineNodes, lineText, cursorElements, onFold, setCursor });
   if (Reflect.get(window, "ko")) Object.assign(window, { __koFind: find.__koFind, __koFindCancel: find.__koFindCancel });
   function select(range: SelectedLineRange | null, file: number, open: boolean) {
@@ -669,7 +712,10 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
       const after = next ? draftLocation(next, review.comments).file : undefined;
       if (before !== undefined && before !== after) update(before);
       if (after !== undefined) update(after, true);
-      if (!next) view.clearSelectedLines({ notify: false });
+      if (!next) {
+        view.clearSelectedLines({ notify: false });
+        view.render(true);
+      }
     },
     setFolded(folded: ReadonlySet<number>) {
       fullFolded = folded;
@@ -704,6 +750,6 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
       view.setOptions({ ...options, themeType });
       options.themeType = themeType;
     },
-    debug: { view, items, options },
+    debug: { view, items, options, pool },
   };
 }

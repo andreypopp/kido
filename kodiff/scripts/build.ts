@@ -30,8 +30,14 @@ for (const directory of [...packages].sort()) {
   const metadata = JSON.parse(await readFile(join(directory, "package.json"), "utf8"));
   notices += `\n## ${metadata.name}@${metadata.version}\n`;
   const licences = (await readdir(directory)).filter(name => /^(licen[cs]e|notice|copying)([.-]|$)/i.test(name));
-  if (!licences.length) throw Error(`No licence or notice in ${relative(process.cwd(), directory)}`);
+  if (!licences.length) {
+    const readme = await readFile(join(directory, "README.md"), "utf8");
+    const licence = readme.match(/^# MIT license\n[\s\S]*/m)?.[0];
+    if (!licence) throw Error(`No licence or notice in ${relative(process.cwd(), directory)}`);
+    notices += `\n${licence}\n`;
+  }
   for (const name of licences.sort()) notices += `\n### ${name}\n\n${await readFile(join(directory, name), "utf8")}\n`;
 }
 await writeFile(join(share, "NOTICES.md"), notices);
+process.stdout.write(`worker.js: ${page.outputFiles.find(file => file.path.endsWith("worker.js"))?.contents.length} bytes\n`);
 process.stdout.write(`page.js: ${page.outputFiles.find(file => file.path.endsWith("page.js"))?.contents.length} bytes\n`);

@@ -39,6 +39,7 @@ const assets = checkout ? await (await import(new URL("bundle.ts", root).href)).
 const html = await readFile(new URL(checkout ? "page/page.html" : "page.html", root), "utf8");
 const script = assets ? assets.outputFiles.find((file: { path: string }) => file.path.endsWith("page.js")).text : await readFile(new URL("page.js", root), "utf8");
 const style = assets ? assets.outputFiles.find((file: { path: string }) => file.path.endsWith("page.css")).text : await readFile(new URL("page.css", root), "utf8");
+const worker = assets ? assets.outputFiles.find((file: { path: string }) => file.path.endsWith("worker.js")).text : await readFile(new URL("worker.js", root), "utf8");
 const document = `${html}<style>${style}</style><script type="module">${script.replaceAll("</script", "<\\/script")}</script>`;
 const agent = agents(process.env.KO_PANE);
 let sending = false;
@@ -57,6 +58,9 @@ const server = createServer(async (request, response) => {
   if (request.method === "GET" && url.pathname === "/") {
     response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
     response.end(document);
+  } else if (request.method === "GET" && url.pathname === "/worker.js") {
+    response.writeHead(200, { "content-type": "text/javascript; charset=utf-8" });
+    response.end(worker);
   } else if (request.method === "GET" && url.pathname === "/state") {
     response.writeHead(200, { "content-type": "application/json" });
     response.end(JSON.stringify({ input: data.input, review, revision }));

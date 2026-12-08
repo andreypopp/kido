@@ -7,6 +7,75 @@ import XCTest
 @testable import Kido
 
 @MainActor final class WebviewPaneTests: KoTestCase {
+    func testKodiffHighlightsInModuleWorker() throws {
+        let checkout = try XCTUnwrap(ProcessInfo.processInfo.environment["KO_CHECKOUT"])
+        let kodiff = checkout + "/build/kodiff/bin/kodiff"
+        XCTAssertTrue(FileManager.default.isExecutableFile(atPath: kodiff), "Missing kodiff build: \(kodiff)")
+        let node = try runTool("/opt/homebrew/bin/node", ["-e", "process.exit(Number(process.versions.node.split('.')[0]) >= 24 ? 0 : 1)"], env: [:])
+        XCTAssertEqual(node.status, 0, "The VM needs node 24 or later")
+        let dir = try stateDir()
+        let patch = dir + "/worker.patch"
+        try """
+        diff --git a/example.ts b/example.ts
+        --- a/example.ts
+        +++ b/example.ts
+        @@ -1 +1 @@
+        -export const answer: number = 41;
+        +export const answer: number = 42;
+
+        """.write(toFile: patch, atomically: true, encoding: .utf8)
+        let koBin = URL(fileURLWithPath: tools.ko).deletingLastPathComponent().path
+        _ = try serverWithPane("export PATH='\(koBin):/opt/homebrew/bin:/usr/bin:/bin'; exec '\(kodiff)' < '\(patch)'", at: dir)
+        let client = try connect(dir, hello: KoHello(webview: true)) { _ in }
+        var pagePath: String?
+        wait("kodiff registers and serves its page") {
+            guard let row = (try? client.model())?.pane(PaneID(number: 1)) else { return false }
+            switch row.surface {
+            case .terminal(let terminal):
+                pagePath = terminal.webview?.page?.path
+                return pagePath != nil && terminal.webview?.serving == true
+            }
+        }
+        let startupScreen = pagePath == nil ? try? output(["api", "/panes/\(PaneID(number: 1))/screen"], dir: dir) : nil
+        let path = try XCTUnwrap(pagePath, "Pane screen: " + (startupScreen ?? "unavailable"))
+        let board = NSPasteboard(name: .init("kodiff-worker-" + UUID().uuidString))
+        defer { board.releaseGlobally() }
+        let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: board))
+        let pane = try XCTUnwrap(PaneView(runtime: runtime, pane: PaneID(number: 1), font: 0))
+        let view = WebviewPaneView(pane: pane, client: client)
+        defer { view.close() }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        window.orderFront(nil)
+        defer { window.close() }
+        view.update(path: path, serving: true)
+        var diagnostics = "The page has not loaded"
+        var highlighted = false
+        wait("kodiff completes worker highlighting", within: 15) {
+            guard let state = try? self.javascript(view.browser, """
+            const pool = window.kodiff?.pool;
+            const stats = pool?.getStats();
+            const tokens = window.kodiff?.view.getRenderedItems().flatMap(item =>
+              [...(item.element.shadowRoot?.querySelectorAll('[data-line] span') ?? [])])
+              .filter(node => node.getAttribute('style')?.includes('--diffs-token-')) ?? [];
+            return { success: !!pool && pool.isWorkingPool() && !pool.shouldUseLocalFallback() &&
+              stats.readyWorkers > 0 && !stats.workersFailed && tokens.length > 0,
+              diagnostics: JSON.stringify({ url: location.href, stats, working: pool?.isWorkingPool(),
+                fallback: pool?.shouldUseLocalFallback(), tokens: tokens.length }) };
+            """) as? [String: Any] else { return false }
+            diagnostics = state["diagnostics"] as? String ?? "Missing diagnostics"
+            highlighted = state["success"] as? Bool == true
+            return highlighted
+        }
+        if !highlighted {
+            let screen = try? output(["api", "/panes/\(PaneID(number: 1))/screen"], dir: dir)
+            diagnostics += "\nPane screen: " + (screen ?? "unavailable")
+        }
+        XCTAssertTrue(highlighted, diagnostics)
+        print("kodiff worker check: \(diagnostics)")
+    }
+
     func testHTTPFailureCanRetry() throws { try documentFailure(.http) }
     func testTransportFailureCanRetry() throws { try documentFailure(.transport) }
     func testPageFirstLoadFailureCanReload() throws { try documentFailure(.http, pageOnly: true) }
