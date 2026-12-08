@@ -580,7 +580,7 @@ alternative before the later units start.
 | A row: viewed check, comment pill, `+n −n`, viewed rows at 50% | One decoration of coloured text; no call that reads the decorations again. | The decoration is the check, the count and `+n −n` as parts. The viewed tone is a rule in a style sheet that `tree.ts` adds to the tree's open shadow root, by `data-item-path`. Pin: `setComposition` makes mounted rows read their decoration again. The count is an accent number, not a pill, unless `unsafeCSS` reaches the part: an accepted difference (user). |
 | A rename row shows "old → new" | A row is one path's name. | The row shows the new name, with the old path in its title. The diff's header shows both. An accepted difference (user). |
 | The layout choice in the webview's storage | A pane's page has a non-persistent store (docs/design-webview.md). | The program keeps `review.layout` for the run only (user). |
-| The highlighter | Shiki loads each grammar with a dynamic import; `@pierre/highlights` and the worker's defaults need WebAssembly or a worker file. ko's CSP has no `wasm-unsafe-eval`. | Shiki with its JavaScript engine (user). Pin: Shiki's JavaScript engine runs under ko's CSP in WebKit with no `eval`. |
+| The highlighter | Shiki loads each grammar with a dynamic import; `@pierre/highlights` and the worker's defaults need WebAssembly or a worker file. ko's CSP has no `wasm-unsafe-eval`. | Shiki with its JavaScript engine in the library's worker pool (user). Pins: the worker starts from `/worker.js` under ko's CSP; Shiki's JavaScript engine runs under ko's CSP in WebKit with no `eval`. |
 
 ## The page
 
@@ -703,18 +703,22 @@ Unit 6 decided these points (the manager):
 - A file with more than 20 000 lines in its hunks, and a line over
   1 000 characters, is plain text (`tokenizeMaxLength`,
   `tokenizeMaxLineLength`, `maxLineDiffLength`).
-- Highlighting runs on the main thread, one file at a time, when the
-  file comes into view. A worker pool is not in the first release:
-  it needs a worker file that the program serves, and a check that a
-  pane's origin can start a worker.
+- Highlighting runs in the diff library's worker pool, one file at
+  a time, when the file comes into view. The program serves
+  `/worker.js` from the page's own origin; the page resolves the
+  grammars and sends them to the workers. Until its tokens arrive, a
+  row shows plain text with the diff colours. If no worker starts,
+  the library highlights on the main thread. A Kido.app test shows
+  that a pane on `ko://` starts the workers.
 - `/file` is asked for one file at a time, with a 4 MiB limit for
   each side.
 - Unit 7 measures a made patch of 2 000 files and 200 000 lines in
   WebKit: the time to the first rows, one `j` step, one page of
   scroll, and a 32 MiB `/patch` through a pane's proxy. Targets: 1 s
   to the first rows, and no step over 50 ms. The numbers go into
-  `docs/design-kodiff.md`. A target that fails goes to the user with
-  the worker pool as the first answer.
+  `docs/design-kodiff.md`. On the main thread, one page of scroll
+  took up to 205 ms; with the worker pool, at most 40 ms, and the
+  first rows 517 ms.
 
 ## Testing
 
@@ -845,7 +849,6 @@ its states get captures in unit 7 at the latest.
   an argument in each launch, because stdin is the lifetime pipe. A
   command of Kido.app that opens kodiff for a pane's directory is a
   new design.
-- A worker pool for the highlighter.
 - A refresh of the diff with comments that follow their lines.
 
 ## Open questions
