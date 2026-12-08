@@ -29,6 +29,19 @@ most, text centred. Nothing in it takes keys but its one button.
 | The page did not load | "The page did not load." in red, then the web view's reason in secondary. | Reload |
 | Pages are off (`app.webview.enabled: false`) | "This pane shows a page, and pages are off in Kido's configuration." | Open Configuration (the existing `open()` of the file) |
 
+**A page that was shown and stops serving** (the designer,
+2026-12-08, asked by the build). The rows above are for a page
+that has not loaded yet. When a page that is on the screen loses
+its program's `serving` (the program ends after a close, or it
+starts again), the app keeps that page on the screen, unchanged
+and with no dimming, for 400 ms. In most cases the pane goes in
+that time, with no animation, and the user sees no blank pane.
+After the 400 ms the page gives way to the spinner on the plain
+background at once, with no blank stage: the blank stage exists
+only to hide a fast first load. When the program serves again,
+its new page replaces the old page or the spinner, with no
+animation.
+
 When the page becomes ready, the placeholder goes with no
 animation. A pane with the placeholder has the normal focus
 treatment, hover toolbar and close paths.
@@ -93,6 +106,11 @@ the status.
 - **Place**: the cards use the existing anchor of the pane area's
   notices (bottom right), not the centre that the mockup's tile
   draws.
+- **Width**: a failure card is as wide as its text needs, 420 pt
+  at most (the other notices keep 360 pt) and never wider than
+  the pane area less its margins. The title and the line are one
+  line each and are cut at their end; Show Output and × keep
+  their size. The cards of one stack are right-aligned.
 - **"N more"**: a click shows every card in the stack, the newest
   lowest. When they are higher than the pane area, the stack
   scrolls. It stays open until three or fewer cards are left; then
