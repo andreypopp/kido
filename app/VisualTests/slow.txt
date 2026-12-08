@@ -4,7 +4,6 @@ ClipboardTests/testHiddenUnapprovedReadAndEightSecondDeadline  # fix: waits out 
 ClipboardTests/testModeFiveFiveTwoTwoCmdVEmitsPasteEventForOneRead  # fix: waits out the shortened paste-event expiry plus many sheet and drain round trips
 ClipboardTests/testRichReadAsksSeparatelyAndResetDeniesIt  # fix: many drain fences and clipboard-sheet round trips
 ClosingUXTests/testKillTargetsConfirmationCmdWAndNewWindowFocus  # inherent: eight window create/close confirmations with real sheets
-NotificationTests/testPrivateServerNotifications  # inherent: a private ko server's tty OSC 7501/133 writes and four notification-state waits
 NotificationTests/testRoutingAndPendingJumps  # inherent: four AppDelegates and three pending-jump rounds
 PaletteTests/testCloseSessionConfirmsAndKills  # inherent: a private ko server and session-close confirmation
 RemoteTests/testCancelledOneShotRemainsInDrainUntilReaped  # inherent: real child process with a TERM trap, reaped through the drain

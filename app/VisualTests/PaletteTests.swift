@@ -1389,8 +1389,9 @@ import PaneGeometry
         XCTAssertEqual(panes(local).first?.detail, "main")
         XCTAssertEqual(panes(nil).map(\.title), [])
         XCTAssertEqual(entries.filter { $0.symbol == "globe" }.map(\.title), ["devbox-old"])
-        XCTAssertEqual(entries[7].id, .host(.remote("devbox-old")))
-        XCTAssertEqual(entries[8].title, "New Session…")
+        let nonSessionEntries = entries.filter { if case .session = $0.id { false } else { true } }
+        XCTAssertEqual(nonSessionEntries[7].id, .host(.remote("devbox-old")))
+        XCTAssertEqual(nonSessionEntries[8].title, "New Session…")
         XCTAssertTrue(entries.contains { $0.title == "Rename Session…" })
         XCTAssertTrue(entries.contains { $0.title == "Close Session" })
         let pane = try XCTUnwrap(panes(remote).first)
@@ -1547,7 +1548,7 @@ import PaneGeometry
         XCTAssertTrue(app.routes.recent.isEmpty)
         clear.sendEvent(try key(clear, "\u{7f}", code: 51))
         XCTAssertEqual(clear.palette.mode, .root)
-        XCTAssertEqual(clear.palette.shown.map(\.entry.title), ["New Session", "Connect to Local Host", "Connect to Remote Host…", "Pair Server…", "Theme…"])
+        XCTAssertEqual(clear.palette.shown.map(\.entry.title), ["New Session", "Switch to Session…", "Connect to Local Host", "Connect to Remote Host…", "Pair Server…", "Theme…"])
         clear.sendEvent(try key(clear, "\u{1b}", code: 53))
         XCTAssertNil(app.palettePanel)
     }
