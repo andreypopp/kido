@@ -62,6 +62,8 @@ the diff and `@pierre/trees` draws the tree.
 15. (2026-12-08) A Save that changes a sent comment's text removes
     its sent mark, so the comment goes with the next Send. A Save
     with the same text keeps the mark.
+16. (2026-12-08) The syntax colours of unit 3 are approved: the
+    `--diffs-token-*` table in `kodiff/page/page.css`.
 
 ## Decisions of this plan
 
