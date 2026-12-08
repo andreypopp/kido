@@ -64,6 +64,11 @@ the diff and `@pierre/trees` draws the tree.
     with the same text keeps the mark.
 16. (2026-12-08) The syntax colours of unit 3 are approved: the
     `--diffs-token-*` table in `kodiff/page/page.css`.
+17. (2026-12-08) The highlighter runs in a worker pool in the first
+    release. The program serves the worker file from the page's own
+    origin, and a check shows that a pane's page starts the worker
+    under ko's CSP. Unit 7 measured a scroll into new files at up to
+    205 ms on the main thread.
 
 ## Decisions of this plan
 
@@ -85,8 +90,8 @@ the diff and `@pierre/trees` draws the tree.
 - **D5.** The diff is one `CodeView` of `@pierre/diffs`, which
   virtualizes all files in one scroll. kodiff adds its parts through
   the library's public options only. It does not patch the library.
-- **D6.** The highlighter runs on the main thread, with no worker
-  pool in the first release ("Performance").
+- **D6.** The highlighter runs in a worker pool (user decision 17,
+  "Performance").
 
 ## Non-goals
 
