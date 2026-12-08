@@ -225,6 +225,9 @@ ends a close:
   was not settled may thus act later (user): it is a close that the
   user asked for. The app shows no hint while an intent is pending
   (user).
+- An intent also ends when the pane leaves the model, whatever the
+  answer was. A program that quits on a close need not deliver its
+  ack: its pane's removal settles the intent.
 - **Force Close Pane** (user), only for a pane with a `closeable`
   root: the Option alternate of Close Pane (Option-Command-W), a
   palette entry, and an Option-click on a close control. It always
