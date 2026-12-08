@@ -14,7 +14,7 @@ type Dispatch = {
   user(record: string, text: string): Promise<"ack" | "refuse">;
   message(target: string | undefined, message: InProcessMessage): Promise<"ack" | "refuse">;
   select(record: string): void;
-  close(record: string): void;
+  close(record: string): "ack" | "refuse";
   stop(): void;
 };
 
@@ -74,8 +74,7 @@ export async function handleMessage(m: Api["Message"], dispatch: Dispatch): Prom
       if (m.from.type === "user") dispatch.select(m.text);
       return "ack";
     case "close":
-      if (m.from.type === "user") dispatch.close(m.text);
-      return "ack";
+      return m.from.type === "user" ? dispatch.close(m.text) : "refuse";
     default: return "refuse";
   }
 }
@@ -126,5 +125,5 @@ export function openInbox(ko: string, pane: string, dispatch: Dispatch, gate: ()
     next.once("error", exited);
   };
   open();
-  return { close() { active = false; clearTimeout(timer); child?.kill(); child = undefined; } };
+  return { close() { active = false; clearTimeout(timer); child?.stdin?.end(); child?.kill(); child = undefined; } };
 }

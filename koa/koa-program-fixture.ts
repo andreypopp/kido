@@ -7,9 +7,10 @@ import { mkdtemp, mkdir, readFile, writeFile, appendFile, rm, stat, symlink } fr
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { once } from "node:events";
+import { createServer, request } from "node:http";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { assistant, sse, ofType } from "./koa-agent-fixture.ts";
+import { assistant, sse, ofType, pollUntil, selfPane } from "./koa-agent-fixture.ts";
 import { startProvider, writeAgentDir, type Model, type Reply } from "./koa-fake-provider.ts";
 export async function linkFakeKo(dir: string) {
   const fake = process.env.KO_FAKE_KO;
@@ -31,7 +32,7 @@ export async function stopChild(child: ChildProcess, closed: Promise<unknown>, m
   throw new Error(`child ${child.pid} did not close after SIGKILL: ${child.spawnargs.join(" ")}`);
 }
 export type After = { after(hook: () => unknown): void };
-export async function serveChild(t: After, dir: string, args: string[], options: { env: NodeJS.ProcessEnv; cwd?: string; label: string }) {
+export async function serveChild(t: After, dir: string, args: string[], options: { env: NodeJS.ProcessEnv; cwd?: string; label: string; ready?: Promise<string> }) {
   await writeFile(join(dir, process.platform === "darwin" ? "open" : "xdg-open"), '#!/bin/sh\nprintf "%s\\n" "$1" >> "$OPEN_LOG"\n', { mode: 0o700 });
   const child = spawn(process.execPath, args, { env: { ...options.env, PATH: `${dir}:${options.env.PATH ?? process.env.PATH}` }, stdio: "pipe", cwd: options.cwd });
   let stdout = "";
@@ -43,11 +44,38 @@ export async function serveChild(t: After, dir: string, args: string[], options:
   child.stderr.on("data", bytes => { stderr += bytes; const match = stderr.match(pattern); if (match?.[1]) ready(match[1]); });
   const close = once(child, "close");
   t.after(async () => { await stopChild(child, close); await rm(dir, { recursive: true, force: true }); });
-  const base = await Promise.race([url, close.then(() => { throw new Error(`${options.label} exited before serving: ${stderr}`); }), new Promise<never>((_, reject) => { setTimeout(reject, 8000, new Error(`${options.label} did not serve within 8 s: ${stderr}`)).unref(); })]);
+  const base = await Promise.race([options.ready ?? url, close.then(() => { throw new Error(`${options.label} exited before serving: ${stderr}`); }), new Promise<never>((_, reject) => { setTimeout(reject, 8000, new Error(`${options.label} did not serve within 8 s: ${stderr}`)).unref(); })]);
   return { child, base, close, stdout: () => stdout, stderr: () => stderr };
 }
-async function launch(t: After, dir: string, cwd: string, env: NodeJS.ProcessEnv, pi: string, args: string[], program: string) {
-  const { child, base, close, stdout, stderr } = await serveChild(t, dir, [program, "--browser", "--pi", pi, ...args], { env: { ...hostEnv, HOME: join(dir, "home"), OPEN_LOG: join(dir, "urls"), KO_PANE: "", ...env, PATH: env.PATH ?? `${resolve("../build/koa/bin")}:${hostEnv.PATH ?? ""}` }, cwd, label: "koa" });
+async function launch(t: After, dir: string, cwd: string, env: NodeJS.ProcessEnv, pi: string, args: string[], program: string, page = false) {
+  let ready: Promise<string> | undefined;
+  if (page) {
+    ready = (async () => {
+      let socketPath = "";
+      await pollUntil(async () => {
+        const lines = (await readFile(join(dir, "ko-log"), "utf8").catch(() => "")).trim().split("\n");
+        for (const line of lines.filter(Boolean)) {
+          const args: string[] = JSON.parse(line);
+          if (args[0] === "webview" && args[1] === "serve") socketPath = args[args.indexOf("--socket") + 1] ?? "";
+        }
+        return !!socketPath;
+      }, 8000, "page serve bridge");
+      const proxy = createServer((incoming, response) => {
+        const forwarded = request({ socketPath, path: incoming.url, method: incoming.method, headers: incoming.headers }, result => {
+          response.writeHead(result.statusCode ?? 500, result.headers); result.pipe(response);
+        });
+        forwarded.on("error", error => { response.writeHead(502); response.end(String(error)); });
+        incoming.pipe(forwarded);
+      });
+      t.after(() => { proxy.closeAllConnections(); proxy.close(); });
+      proxy.listen(0, "127.0.0.1");
+      await once(proxy, "listening");
+      const address = proxy.address();
+      assert.ok(address && typeof address !== "string");
+      return `http://127.0.0.1:${address.port}/`;
+    })();
+  }
+  const { child, base, close, stdout, stderr } = await serveChild(t, dir, [program, ...(page ? [] : ["--browser"]), "--pi", pi, ...args], { env: { ...hostEnv, HOME: join(dir, "home"), OPEN_LOG: join(dir, "urls"), KO_PANE: "", ...env, PATH: env.PATH ?? `${resolve("../build/koa/bin")}:${hostEnv.PATH ?? ""}` }, cwd, label: "koa", ready });
   const controller = new AbortController();
   t.after(() => controller.abort());
   const response = await fetch(base + "events", { signal: controller.signal });
@@ -69,13 +97,13 @@ async function launch(t: After, dir: string, cwd: string, env: NodeJS.ProcessEnv
       post: (path: string, body: object = {}) => fetch(base + path, { method: "POST", headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sessionId: own(), view, ...body }) }),
     };
   };
-  return { pid: child.pid, post, url, subscribe, until, records: () => stream.records, count: () => stream.records.length, disconnect: () => controller.abort(), close, stdout, stderr, base };
+  return { pid: child.pid, endStdin: () => child.stdin.end(), post, url, subscribe, until, records: () => stream.records, count: () => stream.records.length, disconnect: () => controller.abort(), close, stdout, stderr, base };
 }
 export const assistantMessage = { ...assistant("stop"), api: "test", provider: "test", model: "test", usage: {}, timestamp: 42 };
 
 const isApiCall = (value: unknown): value is { method: string; path: string; body: string } => typeof value === "object" && value !== null && "method" in value && typeof value.method === "string" && "path" in value && typeof value.path === "string" && "body" in value && typeof value.body === "string";
 export const realPi = fileURLToPath(new URL("./node_modules/.bin/pi", import.meta.url));
-export type Real = { resources?: boolean; discover?: boolean; panes?: object[]; replies: Reply[]; models?: Model[]; args?: string[]; env?: NodeJS.ProcessEnv; extensions?: Record<string, string>; settings?: object; program?: string; setup?: (paths: { dir: string; cwd: string; sessions: string }) => Promise<string[] | void>; start?: boolean };
+export type Real = { page?: boolean; resources?: boolean; discover?: boolean; panes?: object[]; replies: Reply[]; models?: Model[]; args?: string[]; env?: NodeJS.ProcessEnv; extensions?: Record<string, string>; settings?: object; program?: string; setup?: (paths: { dir: string; cwd: string; sessions: string }) => Promise<string[] | void>; start?: boolean };
 export async function realFixture(t: TestContext, options: Real) {
   const hooks: (() => unknown)[] = [];
   t.after(async () => {
@@ -95,15 +123,16 @@ export async function realFixture(t: TestContext, options: Real) {
   await writeAgentDir(agentDir, provider.baseUrl, { images: { autoResize: false }, ...options.settings }, options.models);
   const extensions = await Promise.all(Object.entries(options.extensions ?? {}).map(async ([name, source]) => { const file = join(dir, name); await writeFile(file, source); return ["--extension", file]; }));
   const extra = (await options.setup?.({ dir, cwd, sessions })) ?? [];
-  if (options.panes) {
+  if (options.panes || options.page) {
     await linkFakeKo(dir);
-    await writeFile(join(dir, "panes.json"), JSON.stringify(options.panes));
+    await writeFile(join(dir, "panes.json"), JSON.stringify(options.panes ?? [{ ...selfPane(), surface: { type: "page", serving: true } }]));
     await writeFile(join(dir, "feed.jsonl"), "");
     await writeFile(join(dir, "acks.jsonl"), "");
     await writeFile(join(dir, "status-revisions.jsonl"), "");
   }
-  const ko = options.panes ? { KO_PANE: "pane_1", KO_SOCKET: "/tmp/koa-agent-test/socket", KO_PANE_TOKEN: "", KO_FAKE_PANES: join(dir, "panes.json"), KO_FAKE_API_LOG: join(dir, "api-log"), KO_FAKE_FEED: join(dir, "feed.jsonl"), KO_FAKE_ACKS: join(dir, "acks.jsonl"), KO_FAKE_STATUS_REVISIONS: join(dir, "status-revisions.jsonl") } : {};
-  const app = await launch(scope, dir, cwd, { PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", ...ko, ...options.env }, realPi, [...(options.discover ? [] : ["--no-extensions"]), ...(options.resources ? [] : ["--no-skills", "--no-prompt-templates"]), "--no-context-files", "--session-dir", sessions, ...extensions.flat(), ...extra, ...options.args ?? []], options.program ?? resolve("../build/koa/share/koa/koa/koa.ts"));
+  if (options.page) await writeFile(join(dir, "serve.jsonl"), JSON.stringify({ type: "surface", surface: { type: "page", serving: true } }) + "\n" + JSON.stringify({ type: "supported", supported: true }) + "\n");
+  const ko = options.panes || options.page ? { KO_FAKE_LOG: join(dir, "ko-log"), KO_FAKE_SERVE: join(dir, "serve.jsonl"), KO_PANE: "pane_1", KO_SOCKET: "/tmp/koa-agent-test/socket", KO_PANE_TOKEN: "", KO_FAKE_PANES: join(dir, "panes.json"), KO_FAKE_API_LOG: join(dir, "api-log"), KO_FAKE_FEED: join(dir, "feed.jsonl"), KO_FAKE_ACKS: join(dir, "acks.jsonl"), KO_FAKE_STATUS_REVISIONS: join(dir, "status-revisions.jsonl") } : {};
+  const app = await launch(scope, dir, cwd, { PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", ...ko, ...options.env }, realPi, [...(options.discover ? [] : ["--no-extensions"]), ...(options.resources ? [] : ["--no-skills", "--no-prompt-templates"]), "--no-context-files", "--session-dir", sessions, ...extensions.flat(), ...extra, ...options.args ?? []], options.program ?? resolve("../build/koa/share/koa/koa/koa.ts"), options.page);
   if (options.start !== false) await app.until(ofType("state", record => record.life?.type === "ready"));
   let seq = 0;
   const feed = (message: { id: string; kind: string; text?: string; record?: string; data?: unknown; from?: object; relation?: string }) => {

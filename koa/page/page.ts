@@ -990,7 +990,6 @@ function paragraphs(text: string) {
 function commandNotice(item: Pick<Extract<WireItem, { kind: 'command' }>, 'seq' | 'at' | 'result'>, text: string): NoticeRow {
   const key = 'notice:' + item.seq, at = item.at, result = item.result;
   switch (result.type) {
-    case 'copy': return { key, at, content: { type: 'text', text } };
     case 'export': {
       const head = () => { const path = node('span', result.path, 'path preview-file'); previewFile(path, '/steps/' + item.seq + '/0/file'); return [node('span', text.slice(0, -result.path.length)), path]; };
       return { key, at, content: { type: 'inline', head } };
@@ -1513,18 +1512,18 @@ function dialogs() {
     const options = request.options.map((text, index) => { const option = node('div', undefined, 'opt'); option.append(node('span', '', 'k'), node('span', text)); option.onclick = () => selection?.mark(index); option.ondblclick = () => answer(false); list.append(option); return option; });
     selection = cursor(options, (row, chosen) => { if (row.firstElementChild) row.firstElementChild.textContent = chosen ? '›' : ''; });
     selection.mark(0); card.append(list);
-  } else if (request.method !== 'confirm') {
+  } else if (request.method !== 'confirm' && request.method !== 'close') {
     field = node(request.method === 'editor' ? 'textarea' : 'input', undefined, 'in' + (request.method === 'editor' ? ' multi' : ''));
     field.value = request.method === 'editor' ? request.prefill || '' : ''; field.placeholder = request.method === 'input' ? request.placeholder || '' : ''; field.setAttribute('aria-label', request.title); card.append(field);
   }
   const foot = node('div', undefined, 'foot'); foot.append(node('span', request.method === 'select' ? '↑↓ choose' : request.method === 'editor' ? '⇧↩ newline' : ''), node('span', undefined, 'sp'));
   const cancel = button(request.method === 'confirm' ? 'No' : 'Cancel', '⎋');
-  const submit = button(request.method === 'confirm' ? 'Yes' : request.method === 'select' ? 'Select' : 'Submit', request.method === 'editor' ? '⌃↩' : '↩', true);
+  const submit = button(request.method === 'close' ? 'Close' : request.method === 'confirm' ? 'Yes' : request.method === 'select' ? 'Select' : 'Submit', request.method === 'editor' ? '⌃↩' : '↩', true);
   cancel.tabIndex = submit.tabIndex = 0;
   const answer = async (cancelled: boolean) => {
     if (submit.disabled) return;
     submit.disabled = cancel.disabled = true;
-    try { await fetchJSON('/dialog', { sessionId: state.sessionId, id: request.id, ...(cancelled ? { cancelled: true } : request.method === 'confirm' ? { confirmed: true } : { value: field ? field.value : request.method === 'select' && selection ? request.options[selection.index] : undefined }) }); }
+    try { await fetchJSON('/dialog', { sessionId: state.sessionId, id: request.id, ...(cancelled ? { cancelled: true } : request.method === 'confirm' || request.method === 'close' ? { confirmed: true } : { value: field ? field.value : request.method === 'select' && selection ? request.options[selection.index] : undefined }) }); }
     catch (error) { reportError(error); submit.disabled = cancel.disabled = false; }
   };
   card.onsubmit = event => { event.preventDefault(); void answer(false); };
@@ -2207,8 +2206,22 @@ async function send(mode: PromptMode = 'prompt') {
   const sendingSession = state.sessionId, origin = state.view.id, generation = scrolling.generation;
   submitting = true;
   decide({ type: 'submit' });
+  const response = fetchJSON('/prompt', { sessionId: sendingSession, text, mode, attachments: files.map(file => file.id) });
+  let copied: Promise<{ characters: number } | { error: unknown }> | undefined;
+  if (/^\/copy(?:\s|$)/.test(text.trim())) {
+    let count = 0;
+    const content = response.then(result => {
+      if (result.disposition !== 'handled' || result.action.type !== 'copy') throw new Error(result.disposition === 'handled' && result.action.type === 'warning' ? result.action.text : 'No assistant response to copy.');
+      count = result.action.text.length;
+      return new Blob([result.action.text], { type: 'text/plain' });
+    });
+    void content.catch(() => {});
+    try { copied = navigator.clipboard.write([new ClipboardItem({ 'text/plain': content })]).then(() => ({ characters: count })); }
+    catch (error) { copied = Promise.reject(error); }
+    copied = copied.catch(error => ({ error }));
+  }
   try {
-    const result = await fetchJSON('/prompt', { sessionId: sendingSession, text, mode, attachments: files.map(file => file.id) });
+    const result = await response;
     if (result.disposition !== 'handled') draft.sent(files);
     if (state.view.id !== origin) { if (drafts.get(origin) === text) drafts.delete(origin); return; }
     if (state.sessionId !== sendingSession || scrolling.generation !== generation) return;
@@ -2220,9 +2233,13 @@ async function send(mode: PromptMode = 'prompt') {
         case 'picker': await picker(result.action.kind, result.action.search); break;
         case 'session': await sessionCommand(result.action.kind); break;
         case 'reload': reloading = true; element('error').textContent = 'Reloading…'; refreshComposer(); break;
-        case 'none': case 'quit': break;
+        case 'warning': notice(result.action.text); break;
+        case 'copy': case 'none': case 'quit': break;
       }
     }
+    const outcome = await copied;
+    if (state.view.id !== origin || state.sessionId !== sendingSession || scrolling.generation !== generation) return;
+    if (outcome && !(result.disposition === 'handled' && result.action.type === 'warning')) notice('error' in outcome ? `Copy failed: ${outcome.error instanceof Error ? outcome.error.message : String(outcome.error)}` : `Copied ${outcome.characters} characters`);
   }
   catch (error) { if (state.view.id === origin && state.sessionId === sendingSession && scrolling.generation === generation) decide({ type: 'send-result', result: 'failed' }); reportError(error); }
   finally { submitting = false; }

@@ -45,7 +45,7 @@ with types from `webview/ko-api.d.ts`; the webview SDK uses
 This shared process gives one extension-loading path and one event
 path. The accepted cost is a shared failure domain: an uncaught
 exception can end every agent in the pane. koa has no terminal UI.
-A client without webviews gets a terminal notice while koa continues
+A client without webviews gets a notice on stdout while koa continues
 to serve. Outside a ko pane, use browser mode. A plain `pi` is not
 this harness; its classification belongs to the status model.
 
@@ -130,7 +130,8 @@ search tree. `koa/koa-session-dir.ts` supplies the directory rule to
 both pickers.
 
 `koa --resume` has a separate terminal picker before the webview
-starts. `koa/koa-resume.ts` runs as a pi extension in a child process
+starts, and fails without a terminal; a typed start names its
+session, so a page pane never reaches the picker. `koa/koa-resume.ts` runs as a pi extension in a child process
 that owns the terminal. `koa/koa-child.ts` bounds its readiness and
 exit, validates its reply, forwards signals and reports failures with
 pi's version. Cancellation exits without opening a page. This picker
@@ -211,8 +212,11 @@ survive. Browser mode opens a new port and tab.
 A failed session start keeps the transcript and offers Start again.
 The root retries from its restart arguments; a child retries from its
 spawn plan. An uncaught exception writes to stderr, tries to set the
-pane's close policy to keep, and exits. Reported provider or extension
-errors do not take that crash path.
+pane's close policy to keep, and exits with status 1. The close
+policy is set only when stdout is a terminal: a page pane has no
+close choice, and its client shows the stack from the exit's output
+notice. Reported provider or extension errors do not take that crash
+path.
 
 Shutdown cancels dialogs and disposes runtimes deepest first before
 other teardown. The host-disposal wait is bounded so a stuck extension
@@ -220,6 +224,9 @@ cannot keep koa alive. Each resource registers cleanup when created.
 The reply to a page quit is allowed to finish before shutdown.
 Signals to koa's own helper groups go through `signalChild` in
 `koa/koa-child.ts`; job signals have their separate owner below.
+In a page pane the end of stdin (the SDK's `end`) runs the same
+`quit`, so a removed pane or a crashed server ends koa and its jobs'
+groups.
 Temporary image and upload stores are removed on normal shutdown.
 An uncatchable termination can leave them for host temporary-file
 cleanup.
@@ -239,9 +246,8 @@ HTTP stacks and WebSocket upgrades can use this same server.
 For the pane target, ko determines pane identity. The SDK does not
 infer it from environment variables. A missing ko executable or the
 bridge's no-identity exit returns no view. Support reports come from
-the bridge, and an unexpected bridge exit starts a reconnect. The
-program decides when to show. koa shows on support and otherwise
-prints a notice; it does not stop serving.
+the bridge, and an unexpected bridge exit starts a reconnect.
+
 
 Show and hide calls run in order. Pane show needs a TTY on stdout,
 because `ko webview enter` writes the escape there. The SDK's shown
@@ -263,6 +269,27 @@ path does nothing; hide cannot close a browser tab. Close allows
 responses in progress to finish within its bound before it destroys
 remaining connections. Browser mode supplies neither Kido's sandbox
 nor its page bridge.
+
+### Surfaces
+
+koa reads `view.surface` and runs on either. In a page pane (New
+Agent, a top-level spawn, a routed koa) the page shows from birth:
+koa never shows or hides.
+In a terminal pane (a typed `koa`, `--browser` in a pane, a koa
+inside a runtime) koa shows on support. Without support both print
+a notice and keep serving. The surface decides only these edges:
+
+- Root status and title: in a page pane, the status route
+  (`view.status`), whose root record carries the title; in a terminal
+  pane, OSC 7501 and OSC 0. A route root names an agent only in a
+  page pane. Each status call replaces the whole root record, so koa
+  keeps the latest state, message, question and title and publishes
+  them together, coalesced to the newest while one call is in
+  flight. The root is `closeable` only after the inbox is open. A
+  page pane's root is not cleared at exit: the pane goes with koa.
+- The root close ("The root close" below) exists only in a page
+  pane.
+- The crash's close policy ("Reload, restart and failure").
 
 ### One document, one instance
 
@@ -850,9 +877,13 @@ submission. A known but unsupported built-in is refused, never sent
 to the model. Built-ins win over same-named extension commands and
 templates. The catalog is the source of the supported set and its
 completion order. Built-ins do not consume draft attachments.
-Clipboard export uses OSC 52 on koa's stdout, subject to the client's
-clipboard policy; a browser outside a terminal pane has no native
-clipboard guarantee from that path.
+`/copy` is one action, and the page writes the clipboard in the
+submit's gesture on both surfaces, with a `ClipboardItem` whose text
+the command's answer resolves: the host's last completed reply is the
+one source of the text. A web view refuses a clipboard write without
+a user gesture, and a promised item keeps the gesture across the
+request; `WebviewPaneTests` pins that in Kido's web view. The result
+is a page-local notice, not a transcript entry.
 
 A prompt sent while working uses pi's prompt method with streaming
 behavior. This still lets extension commands run. Escape takes back
@@ -1293,8 +1324,24 @@ does not remove an agent's record; the agent stays a live member that
 can take another turn. Subagent records are selectable, closeable and
 promptable; job records are selectable and closeable. Paths encode
 tree nesting, but only the harness interprets their agent/job
-meaning. Root status is OSC and is not part of the derivation; it
-continues to name the root while the user views a child or log.
+meaning. Root status is not part of the derivation ("Surfaces"
+gives its edge); it continues to name the root while the user views
+a child or log.
+
+**The root close.** In a page pane koa owns its pane's close (the
+root's `closeable`), on its own inbox. The inbox acks a user's
+`close` of the empty record at once and refuses one from any other
+sender; it never waits for the answer, because the client treats a
+late ack as a pending close. An idle koa quits. A koa with a running
+turn, an unfinished user shell command or a running job opens one
+close dialog. The process owns it, not a session, so every agent and
+job view shows it before its own dialogs, a page reload and a
+session switch show it again, and `/dialog` answers it before the
+readiness checks. Close quits; Cancel removes it and keeps
+everything. A second close while it is open changes nothing. While
+it is open the root is blocked with the dialog's title as its
+question. A process replacement drops it; a later close is a new
+close. In a terminal pane the root close is refused.
 
 The root record's message is the first line of the latest user or
 assistant message with visible text, by the order of their ends; a
@@ -1462,6 +1509,13 @@ approval rules are in `.pi/prompts/release.md` and
 koa's last release, release the matching koa with ko or Kido.app and
 tell users to upgrade both. koa has no version gate or compatibility
 fallback for a mismatched API.
+
+New Agent needs a matching pair. Under a ko that starts New Agent as
+a page pane, an older koa serves its page but reports no route root,
+so its pane is no agent and has no root close. A koa with the page
+surface needs the serve stream's surface line, and under a ko
+without it waits for readiness and fails. Release ko and Kido.app
+with koa, and tell users to upgrade both before New Agent.
 
 New panes resolve koa from the login PATH. Existing panes can reload
 extensions and the page in place and replace their process when the

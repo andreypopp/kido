@@ -15,7 +15,7 @@ import { later } from "./koa-timer.ts";
 import { afterReply, respond, readBody, serveFile, wrongPostType } from "./koa-http.ts";
 import { reloadPages, type ViewAddress } from "./koa-feed.ts";
 import { isRecord, errorText, cleanLine, replaceControlCharacters, utf8Prefix } from "./text.ts";
-import { webview } from "../webview/index.ts";
+import { webview, type RootStatus } from "../webview/index.ts";
 import { assemblePage, readPage, type PageSource } from "./koa-assemble.ts";
 import { complete, findFd } from "./koa-complete.ts";
 import { pickSession, piPackage } from "./koa-child.ts";
@@ -60,8 +60,8 @@ type DialogAnswer = { cancelled: true } | { confirmed: boolean } | { value: stri
 function dialogBody(value: unknown, dialog: Dialog): DialogAnswer | { error: string } {
   if (isRecord(value)) {
     if (value.cancelled === true) return { cancelled: true };
-    if (dialog.method === "confirm" && typeof value.confirmed === "boolean") return { confirmed: value.confirmed };
-    if (dialog.method !== "confirm" && typeof value.value === "string" && (dialog.method !== "select" || dialog.options.includes(value.value))) return { value: value.value };
+    if ((dialog.method === "confirm" || dialog.method === "close") && typeof value.confirmed === "boolean") return { confirmed: value.confirmed };
+    if (dialog.method !== "confirm" && dialog.method !== "close" && typeof value.value === "string" && (dialog.method !== "select" || dialog.options.includes(value.value))) return { value: value.value };
   }
   return { error: "A valid dialog answer is required" };
 }
@@ -100,7 +100,7 @@ async function main(): Promise<void> {
     if (crashed) return;
     crashed = true;
     process.stderr.write(`${error instanceof Error ? error.stack ?? error.message : String(error)}\n`);
-    if (pane && ko) { try { spawnSync(ko, apiArgs("PATCH", `/panes/${pane}`, { close: "keep" }), { input: JSON.stringify({ close: "keep" }), timeout: 2000, stdio: ["pipe", "ignore", "ignore"] }); } catch {} }
+    if (process.stdout.isTTY && pane && ko) { try { spawnSync(ko, apiArgs("PATCH", `/panes/${pane}`, { close: "keep" }), { input: JSON.stringify({ close: "keep" }), timeout: 2000, stdio: ["pipe", "ignore", "ignore"] }); } catch {} }
     process.exit(1);
   });
   const reloaded = process.env.KOA_RELOAD === undefined ? undefined : Number(process.env.KOA_RELOAD);
@@ -192,6 +192,7 @@ Everything after -- is message text.
   const agentDir = sdk.pi.getAgentDir();
   const { catalog, completion } = await commandCatalog(packageRoot);
   if (resume) {
+    if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error("--resume requires a terminal; use --session FILE");
     const result = await pickSession(executable, pass, fileURLToPath(new URL("./koa-resume.ts", location)), 10000);
     if (result.type === "cancel") { process.stderr.write("No session selected\n"); return; }
     if (result.type === "selected") {
@@ -227,6 +228,41 @@ Everything after -- is message text.
     const previews = pathPreviews();
     teardown.push(() => attached.close());
     const root = () => tree.root;
+    let view: Awaited<ReturnType<typeof webview>> | undefined;
+    let closeDialog: Extract<Dialog, { method: "close" }> | undefined;
+    let rootReport: { state: "idle" | "working" | "done" | "error"; message: string; question?: string; title: string } = { state: "idle", message: "", title: "" };
+    let statusWrite: { pending: RootStatus | undefined } | undefined;
+    const publishRoot = () => {
+      if (!view) return;
+      const question = closeDialog?.title ?? rootReport.question;
+      if (view.surface?.type === "page") {
+        const title = cleanLine(rootReport.title, 192), msg = cleanLine(question ?? rootReport.message, 2048);
+        const status: RootStatus = { app: "koa", closeable: started, ...(title ? { title } : {}), ...(msg ? { msg } : {}), ...(question ? { state: "blocked", kind: "question" } : { state: rootReport.state }) };
+        if (statusWrite) { statusWrite.pending = status; return; }
+        const current = view;
+        const writing: { pending: RootStatus | undefined } = { pending: status };
+        statusWrite = writing;
+        background((async () => {
+          try {
+            while (writing.pending) {
+              const next = writing.pending; writing.pending = undefined;
+              await current.status(next).catch(error => { if (!stopping) process.stderr.write(`koa: status: ${errorText(error)}\n`); });
+            }
+          } finally { statusWrite = undefined; }
+        })());
+      } else {
+        const encoded = Buffer.from(cleanLine(question ?? rootReport.message, 2048)).toString("base64");
+        process.stdout.write(`\x1b]7501;state=${question ? "blocked" : rootReport.state}:app=koa${question ? ":kind=question" : ""}${encoded ? `:msg=${encoded}` : ""}\x1b\\`);
+      }
+    };
+    const publishDialogs = () => { for (const agent of tree.all()) agent.view.publish(true); publishRoot(); };
+    const requestClose = () => {
+      if (closeDialog || stopping) return;
+      const busy = tree.all().some(agent => !agent.stopping && (agent.view.state.working || agent.view.state.bash.some(command => command.phase !== "completed") || [...agent.host.jobs.registry.jobs.values()].some(job => job.state.type === "running")));
+      if (!busy) { background(quit()); return; }
+      closeDialog = { id: randomUUID(), method: "close", title: "Close koa?", message: "A turn, a command or a job is still running." };
+      publishDialogs();
+    };
     let editorOwner: Agent | undefined;
     const edits = koaEditor({
       agentDir, cwd: () => (editorOwner ?? tree.selected()).view.state.cwd, session: () => (editorOwner ?? tree.selected()).view.state.sessionId, name: () => (editorOwner ?? tree.selected()).view.state.name,
@@ -270,7 +306,7 @@ Everything after -- is message text.
     const pathEditor = !!facts.pane && !browser && !facts.runtime;
     const compose = (agent: Agent) => (own: Own): State => {
       const view = agentViewOf(agent);
-      const common = { ...own, pathEditor, ...(agent === tree.selected() ? { edit: edits.view() } : {}), agents: agentsFor(agent) };
+      const common = { ...own, dialogs: closeDialog ? [closeDialog, ...own.dialogs] : own.dialogs, pathEditor, ...(agent === tree.selected() ? { edit: edits.view() } : {}), agents: agentsFor(agent) };
       return view.type === 'root' ? { ...common, view: { ...view, type: 'root' } } : { ...common, view: { ...view, type: 'subagent' } };
     };
     const makeView = (agentRef: () => Agent, parent: Agent | undefined, name: string | undefined, cwd: string): AgentView => {
@@ -281,16 +317,22 @@ Everything after -- is message text.
         agent: () => { const agent = agentRef(); if (!agent.runtime) throw new Error("the agent is not started"); return { session: agent.runtime.session, runtime: agent.runtime }; },
         compose: (own) => {
           const agent = agentRef(), state = compose(agent)(own);
-          for (const open of feeds.values()) if (open.selection.agent === agent) open.feed.state({ ...own, pathEditor: state.pathEditor, agents: state.agents, view: jobViewOf(open.selection, state.view.path), type: "state" });
+          for (const open of feeds.values()) if (open.selection.agent === agent) open.feed.state({ ...own, dialogs: state.dialogs, pathEditor: state.pathEditor, agents: state.agents, view: jobViewOf(open.selection, state.view.path), type: "state" });
           return state;
         },
         status: (value, message, dialog) => {
           if (first) {
-            const encoded = Buffer.from(cleanLine(dialog ?? message, 2048)).toString("base64");
-            process.stdout.write(`\x1b]7501;state=${value === "clear" ? value : dialog ? "blocked" : value}${value === "clear" ? "" : `:app=koa${dialog ? ":kind=question" : ""}${encoded ? `:msg=${encoded}` : ""}`}\x1b\\`);
+            if (value === "clear") {
+              if (view && view.surface?.type !== "page") process.stdout.write("\x1b]7501;state=clear\x1b\\");
+            } else { rootReport = { ...rootReport, state: value, message, question: dialog }; publishRoot(); }
           }
         },
-        title: own => { if (first) process.stdout.write(`\x1b]0;${utf8Prefix(replaceControlCharacters(`koa - ${own.name} - ${basename(own.cwd)}`), 2048)}\x1b\\`); },
+        title: own => {
+          if (!first) return;
+          rootReport.title = `koa - ${own.name} - ${basename(own.cwd)}`;
+          if (view && view.surface?.type !== "page") process.stdout.write(`\x1b]0;${utf8Prefix(replaceControlCharacters(rootReport.title), 2048)}\x1b\\`);
+          if (view?.surface?.type === "page") publishRoot();
+        },
         closed: () => stopping,
         cancelEditor: () => { if (tree.selected() === agentRef()) void edits.cancel(); },
         shutdown: () => { if (first) background(quit()); },
@@ -348,6 +390,11 @@ Everything after -- is message text.
       changed: () => refreshRows(tree.selected()),
       select: switchView,
       shutdown: () => background(quit()),
+      closeRoot: () => {
+        if (view?.surface?.type !== "page") return "refuse";
+        setImmediate(requestClose);
+        return "ack";
+      },
     });
     teardown.push(() => { for (const agent of tree.all()) agent.view.close(); });
     stopHost = async () => { stopping = true; for (const agent of tree.all()) agent.view.cancelDialogs(); await tree.dispose(); };
@@ -401,7 +448,7 @@ Everything after -- is message text.
         v.refresh();
         if (tree.view().type !== "agent") switchView({ type: "agent", agent: root() }); else tree.select({ type: "agent", agent: root() });
         refreshRows(root());
-        if (!started) { started = true; tree.openInbox(); }
+        if (!started) { started = true; tree.openInbox(); publishRoot(); }
         return true;
       } catch (error) { v.fail(error); return false; }
     };
@@ -726,6 +773,14 @@ Everything after -- is message text.
           if (bytes === undefined) { respond(response, 413, "{}"); return; }
           try { value = JSON.parse(bytes.toString("utf8")); } catch { respond(response, 400, JSON.stringify({ error: "A JSON body is required" })); return; }
         }
+        if (url.pathname === "/dialog" && request.method === "POST" && closeDialog && isRecord(value) && value.id === closeDialog.id) {
+          const answer = dialogBody(value, closeDialog);
+          if ("error" in answer) throw new Error(answer.error);
+          if ("confirmed" in answer && answer.confirmed) afterReply(response, QUIT_REPLY_MS, () => background(quit()));
+          else { closeDialog = undefined; publishDialogs(); }
+          respond(response, 200, "{}");
+          return;
+        }
         const view: unknown = request.method === "GET" ? url.searchParams.get("view") ?? undefined : isRecord(value) ? value.view : undefined;
         const address: ViewAddress | undefined = view === undefined ? { type: "selected" } : typeof view === "string" ? { type: "named", id: view } : undefined;
         if (!address) { respond(response, 400, JSON.stringify({ error: "A view must be a string" })); return; }
@@ -761,9 +816,12 @@ Everything after -- is message text.
     process.stdout.on("error", onSignal);
     teardown.push(() => { for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.off(signal, onSignal); });
     for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(signal, onSignal);
-    const view = await webview(server, { target: browser ? "browser" : "pane" });
-    if (!view) throw new Error("koa requires a Kido pane or --browser");
-    teardown.push(() => view.close(!reloading).catch(error => { process.stderr.write(`koa: close: ${errorText(error)}\n`); }));
+    const opened = await webview(server, { target: browser ? "browser" : "pane" });
+    if (!opened) throw new Error("koa requires a Kido pane or --browser");
+    view = opened;
+    teardown.push(() => opened.close(!reloading).catch(error => { process.stderr.write(`koa: close: ${errorText(error)}\n`); }));
+    opened.on("end", () => background(quit()));
+    if (opened.ended) { await quit(); return; }
     if (!stopping) {
       root().view.status("idle", "");
       background((async () => {
@@ -781,9 +839,9 @@ Everything after -- is message text.
       })());
     }
     root().view.title();
-    const show = (supported: boolean) => { if (stopping) return; if (supported) background(view.show()); else process.stdout.write("koa: this client does not show webviews; the page is still served\n"); };
-    view.on("supported", show); show(view.supported);
-    if (view.url) process.stderr.write(`koa: ${view.url}\n`);
+    const show = (supported: boolean) => { if (stopping) return; if (supported) { if (opened.surface?.type !== "page") background(opened.show()); } else process.stdout.write("koa: this client does not show webviews; the page is still served\n"); };
+    opened.on("supported", show); show(opened.supported);
+    if (opened.url) process.stderr.write(`koa: ${opened.url}\n`);
   };
   try { await start(); } catch (error) { await shutdown(); throw error; }
 }

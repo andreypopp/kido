@@ -24,7 +24,6 @@ export function noticeText(row: NoticeData): string {
   if (content.type === 'summary') return content.lead + ' · ' + content.text;
   const result = content.result;
   switch (result.type) {
-    case 'copy': return 'copied the last reply · ' + quantity(result.characters) + ' characters';
     case 'export': return 'exported ' + result.path;
     case 'session': return result.name + ' · ' + result.stats.totalMessages + ' messages · $' + result.stats.cost.toFixed(2);
     case 'compaction': switch (result.state.type) {

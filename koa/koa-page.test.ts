@@ -371,7 +371,7 @@ test('estimateExtent follows the rule of every item kind', () => {
     ['joined agent', { ...base, seq: 1, kind: 'agent', direction: 'in', from: { name: 'a' }, text: body, inbound: { form: 'notice' } }, 0],
     ['joined job', { ...base, seq: 1, kind: 'job', job, event: { type: 'stream', batch: body, omitted: 0, cut: false } }, 0],
     ['notify', { ...base, kind: 'notify', level: 'info', text: body }, line],
-    ['command', { ...base, kind: 'command', result: { type: 'copy', characters: 1 } }, line],
+    ['command', { ...base, kind: 'command', result: { type: 'export', path: '/tmp/session.html' } }, line],
     ['notice', { ...base, kind: 'notice', customType: '', from: '', text: 'x' }, line],
     ['bash', { ...base, kind: 'bash', command: 'ls', excludeFromContext: false, result: { output: body, cancelled: false, truncated: false } }, line],
     ['summary', { ...base, kind: 'summary', source: 'branch', text: 'x' }, line],

@@ -8,9 +8,9 @@ export type CompletionQuery = { text: string; pos: number };
 export type PromptCompletion = { type: 'prompt'; from: number; to: number; options: CompletionOption[] };
 export type ShellCompletion = { type: 'shell'; from: number; to: number; options: { label: string; insert: string }[]; common: string; more: number };
 export type CompletionResult = PromptCompletion | ShellCompletion;
-export type CommandAction = { type: 'none' } | { type: 'picker'; kind: 'model' | 'thinking'; search: string } | { type: 'session'; kind: 'resume' | 'new' } | { type: 'quit' } | { type: 'reload' };
+export type CommandAction = { type: 'warning'; text: string } | { type: 'copy'; text: string } | { type: 'none' } | { type: 'picker'; kind: 'model' | 'thinking'; search: string } | { type: 'session'; kind: 'resume' | 'new' } | { type: 'quit' } | { type: 'reload' };
 export type PromptResult = { disposition: 'handled'; action: CommandAction } | { disposition: 'started' | 'queued' };
-export type CommandResult = { type: 'copy'; characters: number } | { type: 'export'; path: string } | { type: 'session'; stats: SessionStats; name: string; model?: { provider: string; id: string }; thinking?: ThinkingLevel } | { type: 'compaction'; state: { type: 'running' } | { type: 'failed'; message: string } | { type: 'cancelled' } };
+export type CommandResult = { type: 'export'; path: string } | { type: 'session'; stats: SessionStats; name: string; model?: { provider: string; id: string }; thinking?: ThinkingLevel } | { type: 'compaction'; state: { type: 'running' } | { type: 'failed'; message: string } | { type: 'cancelled' } };
 export type SessionStats = { sessionFile: string | undefined; sessionId: string; userMessages: number; assistantMessages: number; toolCalls: number; toolResults: number; totalMessages: number; tokens: { input: number; output: number; cacheRead: number; cacheWrite: number; total: number }; cost: number; contextUsage?: { tokens: number | null; contextWindow: number; percent: number | null } };
 export type SessionScope = "current" | "all";
 export type SessionRow = { path: string; id: string; cwd: string; name?: string; firstMessage: string; modified: number; messageCount: number };
@@ -47,6 +47,7 @@ export type Life = { type: "starting" } | { type: "ready" } | { type: "switching
 export type Dialog = { id: string; title: string; expires?: number } & (
   { method: "select"; options: string[]; timeout?: number } |
   { method: "confirm"; message: string; timeout?: number } |
+  { method: "close"; message: string } |
   { method: "input"; placeholder?: string; timeout?: number } |
   { method: "editor"; prefill?: string }
 );

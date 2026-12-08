@@ -55,8 +55,8 @@ test("model, thinking, statistics, copy and export use real pi", { timeout: 2000
   await send(app, "/session");
   const stats = await app.until(ofType("item", record => record.item.kind === "command" && record.item.result.type === "session"));
   assert.match(JSON.stringify(stats.item), /"userMessages":1/);
-  await send(app, "/copy");
-  await pollUntil(() => app.stdout().includes("\x1b]52;c;" + Buffer.from("answer 0").toString("base64") + "\x1b\\"), 5000, "OSC 52 copy");
+  assert.deepEqual(await (await send(app, "/copy")).json(), { disposition: "handled", action: { type: "copy", text: "answer 0" } });
+  assert.equal(app.stdout().includes("\x1b]52;"), false);
   await send(app, "/export");
   const exported = await app.until(ofType("item", record => record.item.kind === "command" && record.item.result.type === "export"));
   assert.match(await (await fetch(app.url("steps/" + exported.item.seq + "/0/file"))).text(), /<html/i);

@@ -1265,11 +1265,8 @@ echo release
                     const value = JSON.stringify(text)
                     await webviewJS(web, `fetch('/prompt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,text:${value},mode:'prompt',attachments:[]})}).then(async r=>{const body=await r.json();if(!r.ok)throw Error(body.error);return body})`)
                 }
-                await submit("/copy")
-                await webviewUntil(web, "document.querySelector('.nrow')?.textContent.includes('copied the last reply')")
-                await capture(prefix + "copy")
                 await submit("/export " + join(home, "export.html"))
-                await webviewUntil(web, "document.querySelectorAll('.nrow').length===2")
+                await webviewUntil(web, "document.querySelectorAll('.nrow').length===1")
                 await capture(prefix + "export")
                 if (width < 600) {
                     await advance()

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { selfPane, ofType, pollUntil } from "./koa-agent-fixture.ts";
+import { ofType, pollUntil } from "./koa-agent-fixture.ts";
 import { realFixture } from "./koa-program-fixture.ts";
 
 const prompt = (app: { post(path: string, body?: object): Promise<Response> }, text: string) => app.post("prompt", { text, mode: "prompt", attachments: [] });
@@ -27,9 +27,9 @@ test("a pi that cannot start offers Start again", { timeout: 20000 }, async t =>
   assert.equal((await app.post("agent/start")).status, 200);
 });
 
-test("an uncaught exception keeps the pane and ends koa", { timeout: 20000 }, async t => {
+test("an uncaught exception in a page pane prints its stack and exits without close keep", { timeout: 20000 }, async t => {
   const app = await realFixture(t, {
-    panes: [selfPane()], replies: [],
+    page: true, replies: [],
     extensions: { "boom.ts": "export default function (pi) { pi.registerCommand('boom', { description: 'boom', handler: async () => { setTimeout(() => { throw new Error('boom-uncaught'); }, 0); } }); }\n" },
   });
   await prompt(app, "/boom").catch(() => undefined);
@@ -37,7 +37,7 @@ test("an uncaught exception keeps the pane and ends koa", { timeout: 20000 }, as
   assert.equal(code, 1, app.stderr());
   assert.match(app.stderr(), /boom-uncaught/);
   const patch = (await app.apiCalls()).find(call => call.method === "PATCH" && call.path === "/panes/pane_1");
-  assert.deepEqual(patch && JSON.parse(patch.body), { close: "keep" });
+  assert.equal(patch, undefined);
 });
 
 test("an extension hook error becomes a page notice", { timeout: 20000 }, async t => {

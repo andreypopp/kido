@@ -1115,8 +1115,8 @@ See [design-koa.md](design-koa.md#host-and-runtime-execution) for routed tools, 
 runtime's `koa` (`Destination` in `ko_server/src/state/runtime_ops.rs`);
 every other command is inside:
 
-- `koa: host`: routed. The pane is a host pane (no row `runtime`),
-  and the login shell runs the koa of the login PATH with `--runtime NAME`. The `cwd` is
+- `koa: host`: routed. The pane is a host page pane (no row
+  `runtime`; design.md, "Starting a koa agent"), and the login shell runs the koa of the login PATH with `--runtime NAME`. The `cwd` is
   a host path, as for a host pane; a `{pane}` cwd of a runtime pane
   maps its OSC 7 directory back to the host through the runtime's
   `paths`. koa maps its host directory into the runtime for its tools.

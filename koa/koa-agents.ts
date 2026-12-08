@@ -151,6 +151,7 @@ type TreeOptions = {
   changed(): void;
   select(selection: Selection): void;
   shutdown(): void;
+  closeRoot(): "ack" | "refuse";
 };
 
 async function sessionManagerFor(sdk: Sdk, parsed: Args, cwd: string, dir: string | undefined): Promise<SessionManager> {
@@ -523,16 +524,18 @@ export function createTree(options: TreeOptions): Tree {
           if (next) options.select(next);
         },
         close: record => {
+          if (record === "") return options.closeRoot();
           const agent = tree.byRecord(record);
           const parent = agent?.parent;
           if (!agent) {
             const owner = jobOwner(record);
             if (owner) owner.host.jobs.close(record);
             else records.changed(true);
-            return;
+            return "ack";
           }
-          if (!parent || agent.stopping) return;
+          if (!parent || agent.stopping) return "ack";
           void stop(agent, "stopped").then(() => parent.extension?.receive({ kind: "system", text: `the user stopped subagent @${agent.name}` })).catch(() => {});
+          return "ack";
         },
         stop: () => { setImmediate(options.shutdown); },
       }, gate);

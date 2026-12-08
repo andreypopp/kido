@@ -233,14 +233,29 @@ impl State {
                 )?
             }
         };
-        Ok(Birth {
-            launch: if matches!(request.command, Some(Command::Page { .. })) {
-                crate::pane::LaunchKind::Page
-            } else {
-                crate::pane::LaunchKind::Terminal {
-                    webview_supported: self.webview_supported(),
-                }
+        let page = match &request.command {
+            Some(Command::Page { .. }) => true,
+            Some(Command::Koa { browser: false, .. }) => match destination {
+                Destination::Host | Destination::Routed { .. } => true,
+                Destination::Inside { .. } => false,
             },
+            Some(
+                Command::Koa { browser: true, .. } | Command::Argv { .. } | Command::Shell { .. },
+            )
+            | None => false,
+        };
+        let launch = if page {
+            if request.close != ko_wire::protocol::Close::Exit {
+                return Err(AddError::Invalid("page panes require close exit"));
+            }
+            crate::pane::LaunchKind::Page
+        } else {
+            crate::pane::LaunchKind::Terminal {
+                webview_supported: self.webview_supported(),
+            }
+        };
+        Ok(Birth {
+            launch,
             vars,
             parent: request.parent,
             close: request.close,

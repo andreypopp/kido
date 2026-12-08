@@ -167,7 +167,8 @@ test("a close of a record stops that subagent for the user only, with a notice t
   await pollUntil(async () => (await app.acks()).length >= 3, 5000, "the first acks");
   assert.ok((await statusPosts(app)).every(post => !post.records.some((record: { id: string }) => record.id === "agents/nobody")));
   assert.ok(!(await statusRecords(app)).some(post => post.type === "clear" && post.id === ""), "the root record stays");
-  assert.deepEqual(await acked(app, "close-pane-1"), ["ack"]);
+  assert.deepEqual(await acked(app, "close-pane-1"), ["refuse"]);
+  assert.deepEqual(await acked(app, "close-root-3"), ["refuse"]);
   assert.ok(state(app).agents.some(agent => agent.name === "kid"));
   await app.feed({ id: "close-user-4", kind: "close", text: "agents/kid" });
   await pollUntil(() => !state(app).agents.some(agent => agent.name === "kid"), 10000, "the kid to go");

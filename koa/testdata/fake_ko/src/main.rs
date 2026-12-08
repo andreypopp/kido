@@ -461,8 +461,28 @@ fn new_pane(body: &str) -> ExitCode {
             .or_else(|| session_of(&caller))
             .unwrap_or_else(|| "session_1".to_owned());
         let (pane, window) = (format!("pane_{next}"), format!("window_{next}"));
+        let page = match &request.pane.command {
+            Some(Command::Page { .. }) => true,
+            Some(Command::Koa { browser: false, .. }) => {
+                request.pane.runtime.as_ref().is_none_or(|name| {
+                    runtime_entry(name.as_str()).is_none_or(|entry| {
+                        runtime_info(name.as_str(), &entry).koa == RuntimeKoa::Host
+                    })
+                })
+            }
+            Some(
+                Command::Koa { browser: true, .. } | Command::Argv { .. } | Command::Shell { .. },
+            )
+            | None => false,
+        };
+        let surface = if page {
+            protocol::Surface::Page { serving: false }
+        } else {
+            protocol::Surface::Terminal { webview: None }
+        };
         let mut row = json!({
             "id": pane,
+            "surface": surface,
             "session": session,
             "window": window,
             "cwd": request.pane.cwd,

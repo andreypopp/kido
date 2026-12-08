@@ -49,11 +49,8 @@ export async function dispatchCommand(input: NonNullable<ReturnType<typeof parse
     case 'session': host.stats(); break;
     case 'copy': {
       const text = session.getLastAssistantText();
-      if (text) {
-        process.stdout.write(`\x1b]52;c;${Buffer.from(text).toString('base64')}\x1b\\`);
-        host.outcome({ type: 'copy', characters: text.length });
-      } else host.notify('No assistant response to copy.', 'warning');
-      break;
+      if (text) return { type: 'copy', text };
+      return { type: 'warning', text: 'No assistant response to copy.' };
     }
     case 'export': {
       if (/\.jsonl$/i.test(args)) { host.notify('/export supports HTML only in koa.', 'warning'); break; }

@@ -98,8 +98,8 @@ See [design-koa.md](design-koa.md#spawn-resume-and-peers) for tool addressing, s
 
 ### Starting a koa agent
 
-A koa agent starts in one of two ways, and both give the same
-`koa_agent` row: the user types `koa` in a pane, or a client sends
+A koa agent starts in one of two ways, and both give a `koa_agent`
+row: the user types `koa` in a pane, or a client sends
 `POST /panes` (or a new pane of `PUT /layout`) with the `koa` case of
 `Command` (`ko_wire/src/protocol.rs`), whose fields are typed. The
 server alone turns it into koa's
@@ -114,11 +114,20 @@ On the host, routed or not, the server runs `<its ko> shell -- koa
 login shell resolves the bare name `koa` on the PATH that the user's
 login files give at this start, so a new install of koa or a change
 of the dotfiles needs no server restart, while the server's own PATH
-is the one fixed when it started (design-app.md). When the login PATH
-has no koa, `ko shell` keeps the pane as a start failure ("Window
-lifecycle") and its screen reads `ko shell: koa was not found on the
-login PATH`. The row's `command` is `koa` and its flags, without the
-shell. In a runtime, the runtime's shell runs the bare `koa`.
+is the one fixed when it started (design-app.md). The row's `command`
+is `koa` and its flags, without the shell. In a runtime, the
+runtime's shell runs the bare `koa`.
+
+The command and the pane's place decide the surface
+(`ko_server/src/state/runtime_ops.rs`). A host koa, routed or not, is
+a page pane: it has no terminal, and koa serves its page from birth
+(design-koa.md, "Surfaces"). When the login PATH has no koa, `ko
+shell` exits 1 with the line `ko shell: koa was not found on the
+login PATH`, and the pane goes with that line in the client's failure
+notice. A koa with `browser`, and a koa inside a runtime, are
+terminal panes: browser mode prints its URL on the terminal, and a
+page pane inside a runtime does not exist yet. A typed `koa` in a
+shell stays in the terminal and uses webview mode.
 
 The request's `cwd` is koa's launch directory, and koa takes it as
 the session's directory, also for a resumed session or an existing

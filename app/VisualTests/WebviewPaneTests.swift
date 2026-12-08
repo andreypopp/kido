@@ -1206,6 +1206,42 @@ import SidebarFeed
         try await webviewSnapshot(pane, "dark")
     }
 
+    func testWebviewClipboardTrustedEnter() async throws {
+        let board = NSPasteboard.general
+        let saved = (board.pasteboardItems ?? []).map { item in item.types.compactMap { type in item.data(forType: type).map { (type, $0) } } }
+        defer {
+            board.clearContents()
+            board.writeObjects(saved.map { data in
+                let item = NSPasteboardItem()
+                for (type, bytes) in data { item.setData(bytes, forType: type) }
+                return item
+            })
+        }
+        let pane = try await pageStart()
+        let web = try XCTUnwrap(pane.webviewView?.browser)
+        XCTAssertTrue(window.makeFirstResponder(pane.inputResponder))
+        _ = try await webviewJS(web, """
+        (()=>{
+          document.body.innerHTML='<input id="copy-pin">';
+          document.querySelector('input').focus();
+          document.addEventListener('keydown',e=>{
+            if(e.key!=='Enter')return;
+            window.copyResult={trusted:e.isTrusted,pending:true};
+            const write=navigator.clipboard.write([new ClipboardItem({'text/plain':new Promise(resolve=>setTimeout(()=>resolve(new Blob(['koa-deferred-copy'],{type:'text/plain'})),0))})]);
+            write.then(()=>{window.copyResult={trusted:e.isTrusted,ok:true}},error=>{window.copyResult={trusted:e.isTrusted,ok:false,error:String(error)}});
+          });
+          return true;
+        })()
+        """)
+        let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+        window.sendEvent(event)
+        try await webviewUntil(web, "window.copyResult && !window.copyResult.pending")
+        try await webviewEqual(web, "window.copyResult.trusted", "true")
+        try await webviewEqual(web, "window.copyResult.ok", "true")
+        XCTAssertEqual(board.string(forType: .string), "koa-deferred-copy")
+    }
+
     func testWebviewSandboxSocketAndFocus() async throws {
         let board = NSPasteboard.general
         let saved = (board.pasteboardItems ?? []).map { item in item.types.compactMap { type in item.data(forType: type).map { (type, $0) } } }

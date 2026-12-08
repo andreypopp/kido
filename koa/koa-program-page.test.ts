@@ -1,0 +1,100 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFile, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import { join } from "node:path";
+import { ofType, pollUntil, gatedCommand } from "./koa-agent-fixture.ts";
+import { realFixture, type Real } from "./koa-program-fixture.ts";
+
+test("page koa routes its root and title without terminal controls, and takes an idle close", { timeout: 30000 }, async t => {
+  const app = await realFixture(t, { page: true, replies: [] });
+  const acceptedRoots = async () => (await app.statusRevisions()).flatMap(revision => revision.status.records).filter(record => record.id === "");
+  await pollUntil(async () => (await acceptedRoots()).some(record => record.app === "koa" && record.title?.includes("koa - koa") && record.closeable), 5000, "accepted route root");
+  const roots = await acceptedRoots();
+  assert.ok(JSON.stringify(roots).includes('"app":"koa"'));
+  assert.ok(JSON.stringify(roots).includes('"closeable":true'));
+  assert.ok(JSON.stringify(roots).includes("koa - koa"));
+  assert.equal((await app.post("prompt", { text: "/name changed-title", mode: "prompt", attachments: [] })).status, 200);
+  await pollUntil(async () => (await acceptedRoots()).some(record => record.title?.includes("changed-title")), 5000, "accepted title change status");
+  assert.equal(app.stdout().includes("\x1b"), false);
+  await app.feed({ id: "idle-close", kind: "close", text: "" });
+  assert.deepEqual(await app.close, [0, null]);
+  const calls = await readFile(join(app.dir, "ko-log"), "utf8");
+  assert.equal(calls.includes('"enter"'), false);
+  assert.equal(calls.includes('"leave"'), false);
+  assert.doesNotMatch(app.stderr(), /koa: status: ko api: HTTP 400/);
+});
+
+test("page root close is refused for a pane and asks once for a running user command", { timeout: 30000 }, async t => {
+  const app = await realFixture(t, { page: true, replies: [] });
+  await app.feed({ id: "foreign-close", kind: "close", text: "", from: { type: "pane", pane: "pane_2" } });
+  await pollUntil(async () => (await app.acks()).some(ack => ack.id === "foreign-close"), 5000, "foreign refusal");
+  assert.equal((await app.acks()).find(ack => ack.id === "foreign-close")?.type, "refuse");
+  const gate = join(app.dir, "command-gate");
+  assert.equal((await app.post("prompt", { text: `! ${gatedCommand(gate)}`, mode: "prompt", attachments: [] })).status, 200);
+  await app.until(ofType("state", record => record.bash.some(command => command.phase === "running")));
+  await app.feed({ id: "busy-close", kind: "close", text: "" });
+  await app.until(ofType("state", record => record.dialogs[0]?.method === "close"));
+  await pollUntil(async () => (await app.acks()).some(ack => ack.id === "busy-close" && ack.type === "ack"), 5000, "busy close ack");
+  const dialog = app.records().filter(ofType("state")).at(-1)?.dialogs[0];
+  assert.ok(dialog);
+  await app.feed({ id: "duplicate-close", kind: "close", text: "" });
+  await pollUntil(async () => (await app.acks()).some(ack => ack.id === "duplicate-close"), 5000, "duplicate close ack");
+  const response = await fetch(app.base + "events");
+  const reader = response.body?.getReader();
+  assert.ok(reader);
+  const first = await reader.read();
+  assert.ok(new TextDecoder().decode(first.value).includes(dialog.id));
+  await reader.cancel();
+  assert.equal((await app.post("dialog", { id: dialog.id, cancelled: true })).status, 200);
+  await app.until(ofType("state", record => record.dialogs.length === 0));
+  await app.feed({ id: "close-again", kind: "close", text: "" });
+  await app.until(ofType("state", record => record.dialogs[0]?.method === "close" && record.dialogs[0].id !== dialog.id));
+  const next = app.records().filter(ofType("state")).at(-1)?.dialogs[0];
+  assert.ok(next);
+  assert.equal((await app.post("dialog", { id: next.id, confirmed: true })).status, 200);
+  assert.deepEqual(await app.close, [0, null]);
+});
+
+test("a root close asks while a turn is running and publishes the question", { timeout: 30000 }, async t => {
+  const app = await realFixture(t, { page: true, replies: [{ text: "done", gate: "turn" }] });
+  await app.post("prompt", { text: "work", mode: "prompt", attachments: [] });
+  await app.until(ofType("state", record => record.working));
+  await app.feed({ id: "close-running-turn", kind: "close", text: "" });
+  const state = await app.until(ofType("state", record => record.dialogs[0]?.method === "close"));
+  await pollUntil(async () => (await app.statusRevisions()).some(revision => revision.status.records.some(record => record.id === "" && record.state === "blocked" && record.kind === "question")), 5000, "accepted root question status");
+  app.provider.release("turn");
+  assert.equal((await app.post("dialog", { id: state.dialogs[0].id, cancelled: true })).status, 200);
+  await app.until(ofType("state", record => !record.working && !record.dialogs.length));
+  await app.feed({ id: "close-after-turn", kind: "close", text: "" });
+  assert.deepEqual(await app.close, [0, null]);
+});
+
+test("stdin end shuts down a page koa and its live registry job's descendant", { timeout: 30000 }, async t => {
+  const replies: Real["replies"] = [];
+  let pidPath = "", leaderPath = "";
+  const app = await realFixture(t, { page: true, replies, setup: async ({ dir }) => {
+    pidPath = join(dir, "descendant-pid"); leaderPath = join(dir, "leader-pid");
+    const child = join(dir, "descendant.cjs"), leader = join(dir, "leader.cjs");
+    await writeFile(child, `require('node:fs').writeFileSync(${JSON.stringify(pidPath)},String(process.pid));setInterval(()=>{},1000);`);
+    await writeFile(leader, `require('node:fs').writeFileSync(${JSON.stringify(leaderPath)},String(process.pid));require('node:child_process').spawn(process.execPath,[${JSON.stringify(child)}],{stdio:'inherit'});setInterval(()=>{},1000);`);
+    replies.push({ tools: [{ name: "async_bash", args: { name: "live-job", command: `'${process.execPath}' '${leader}'`, service: true } }] }, { text: "job ready" });
+  } });
+  await app.post("prompt", { text: "start the job", mode: "prompt", attachments: [] });
+  await pollUntil(async () => !!(await readFile(pidPath, "utf8").catch(() => "")), 5000, "live descendant readiness");
+  const pids = await Promise.all([pidPath, leaderPath].map(async path => Number(await readFile(path, "utf8"))));
+  const alive = (pid: number) => spawnSync("/bin/ps", ["-p", String(pid), "-o", "stat="], { encoding: "utf8" }).stdout.trim();
+  assert.ok(pids.every(pid => !!alive(pid)));
+  await app.until(ofType("state", record => !record.working && app.provider.requests.length >= 2));
+  await app.feed({ id: "close-live-job", kind: "close", text: "" });
+  const asking = await app.until(ofType("state", record => record.dialogs[0]?.method === "close"));
+  const jobRecord = (await app.statusRevisions()).flatMap(revision => revision.status.records).find(record => record.id.startsWith("jobs/"));
+  assert.ok(jobRecord);
+  await app.feed({ id: "select-live-job", kind: "select", text: jobRecord.id });
+  const viewing = await app.until(ofType("state", record => record.view.type === "job" && record.dialogs[0]?.id === asking.dialogs[0].id));
+  assert.equal(viewing.dialogs.length, 1);
+  assert.equal((await app.post("dialog", { id: asking.dialogs[0].id, sessionId: "stale", cancelled: true })).status, 200);
+  app.endStdin();
+  assert.deepEqual(await app.close, [0, null]);
+  await pollUntil(() => pids.every(pid => { const status = alive(pid); return !status || status.startsWith("Z"); }), 5000, "the descendant ends before fixture cleanup");
+});

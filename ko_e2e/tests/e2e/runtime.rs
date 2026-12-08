@@ -2953,6 +2953,7 @@ fn a_koa_command_runs_the_path_koa_on_the_host_routed_for_or_inside_a_runtime() 
         "bin/ko-pane",
         "share/ko/terminfo",
         "share/ko/bin/ko",
+        "share/ko/shim.sh",
     ] {
         let at = prefix.join(path);
         fs::create_dir_all(at.parent().unwrap()).unwrap();
@@ -2964,7 +2965,7 @@ fn a_koa_command_runs_the_path_koa_on_the_host_routed_for_or_inside_a_runtime() 
     fs::write(
         &shipped,
         format!(
-            "#!/bin/sh\nout={}/$KO_PANE\n{{ for arg in \"$@\"; do printf 'arg=%s\\n' \"$arg\"; done\nprintf 'cwd=%s\\nruntime=%s\\nlogin=%s\\n' \"$(pwd -P)\" \"${{KO_RUNTIME-}}\" \"${{KOA_LOGIN-}}\"; }} > \"$out.tmp\"\nmv \"$out.tmp\" \"$out\"\nprintf '\\033]7501;state=idle:app=koa\\007'\nexec cat\n",
+            "#!/bin/sh\nout={}/$KO_PANE\n{{ for arg in \"$@\"; do printf 'arg=%s\\n' \"$arg\"; done\nprintf 'cwd=%s\\nruntime=%s\\nlogin=%s\\n' \"$(pwd -P)\" \"${{KO_RUNTIME-}}\" \"${{KOA_LOGIN-}}\"; }} > \"$out.tmp\"\nmv \"$out.tmp\" \"$out\"\nif test -t 1; then printf '\\033]7501;state=idle:app=koa\\007'; else printf '%s' '{{\"type\":\"set\",\"id\":\"\",\"state\":\"idle\",\"app\":\"koa\"}}' | ko api -X POST --input - /panes/$KO_PANE/status >/dev/null; fi\nexec cat\n",
             log.display()
         ),
     )
@@ -3069,6 +3070,7 @@ fn a_koa_command_runs_the_path_koa_on_the_host_routed_for_or_inside_a_runtime() 
             && row["status"]["kind"]["pane"]["type"] == "koa_agent"
     });
     assert_eq!(row["command"][0], "koa");
+    assert_eq!(row["surface"]["type"], "terminal");
     assert!(row["runtime"].is_null());
     let updated = Dir::new("ko-koa-updated-");
     let updated_koa = updated.join("koa");
@@ -3092,6 +3094,10 @@ fn a_koa_command_runs_the_path_koa_on_the_host_routed_for_or_inside_a_runtime() 
     let ran = launched(&resume);
     assert_eq!(args(&ran), [format!("--session={saved}")]);
     assert_eq!(field(&ran, "login"), "second:updated");
+    let row = s.wait_row(&resume, "the page koa reports its root", |row| {
+        row["status"]["kind"]["pane"]["type"] == "koa_agent"
+    });
+    assert_eq!(row["surface"]["type"], "page");
     let fork = koa(
         json!({"type": "fork", "session": saved, "session_id": "s-fork"}),
         json!({}),
@@ -3113,6 +3119,7 @@ fn a_koa_command_runs_the_path_koa_on_the_host_routed_for_or_inside_a_runtime() 
         "a routed koa runs on the host in the host directory"
     );
     assert!(s.row(&routed)["runtime"].is_null());
+    assert_eq!(s.row(&routed)["surface"]["type"], "page");
     let inside = koa(
         json!({"type": "new"}),
         json!({"runtime": "inside", "cwd": text_of(&host.join("sub"))}),
@@ -3132,6 +3139,7 @@ fn a_koa_command_runs_the_path_koa_on_the_host_routed_for_or_inside_a_runtime() 
         (&row["runtime"], &row["command"]),
         (&json!("inside"), &json!(["koa"]))
     );
+    assert_eq!(row["surface"]["type"], "terminal");
 
     let terminal = s.new_pane(
         json!({"runtime": "inside", "command": {"type": "shell", "command": format!(
@@ -3177,15 +3185,18 @@ fn a_koa_command_runs_the_path_koa_on_the_host_routed_for_or_inside_a_runtime() 
         ),
     )
     .unwrap();
+    let (mut client, _) = s.client(None);
     let missing = koa(json!({"type": "new"}), json!({}));
-    let row = dead(&s, &missing);
-    assert_eq!(row["close"], "keep");
-    assert_eq!(row["command"][0], "koa");
-    s.screen_has(&missing, "ko shell: koa was not found on the login PATH");
+    let failed = client.event("failed");
+    assert_eq!(failed["pane"], missing);
+    assert_eq!(failed["exit"], json!({"type":"exited","code":1}));
     assert!(
-        s.has_pane(&missing),
-        "a koa that fails to start keeps its row"
+        failed["output"]
+            .as_str()
+            .unwrap()
+            .contains("ko shell: koa was not found on the login PATH")
     );
+    poll("missing koa removed", || !s.has_pane(&missing));
     fs::write(
         s.dir.join(".profile"),
         format!("export PATH={}:/usr/bin:/bin\n", updated.display()),

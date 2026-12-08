@@ -567,6 +567,44 @@ fn login_command() {
             "no prompt mark: {:?}",
             run.stdout
         );
+        let missing = run_program(
+            &scratch,
+            &ko(),
+            &env,
+            &["shell", "--", "ko-missing-page-program"],
+            "",
+            DEADLINE,
+        );
+        assert_eq!(missing.exit, ko_sys::pid::Exit::Exited(1), "{missing:?}");
+        assert_eq!(missing.stdout, "", "{missing:?}");
+        assert!(
+            missing
+                .stderr
+                .lines()
+                .any(|line| line
+                    == "ko shell: ko-missing-page-program was not found on the login PATH"),
+            "{missing:?}"
+        );
+        let warnings: Vec<_> = missing
+            .stderr
+            .lines()
+            .filter(|line| !line.starts_with("ko shell:"))
+            .collect();
+        match flavour {
+            Flavour::Zsh => assert!(warnings.is_empty(), "{missing:?}"),
+            Flavour::Bash => {
+                assert_eq!(warnings.len(), 3, "{missing:?}");
+                assert!(
+                    warnings[0].starts_with("bash: cannot set terminal process group"),
+                    "{missing:?}"
+                );
+                assert_eq!(
+                    warnings[1], "bash: no job control in this shell",
+                    "{missing:?}"
+                );
+                assert_eq!(warnings[2], "logout", "{missing:?}");
+            }
+        }
     }
 }
 

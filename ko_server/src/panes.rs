@@ -150,9 +150,6 @@ pub(crate) fn program(
     request: &CreatePane,
     start: Start<'_>,
 ) -> Result<Program, AddError> {
-    if matches!(request.command, Some(Command::Page { .. })) && request.close != Close::Exit {
-        return Err(AddError::Invalid("page panes require close exit"));
-    }
     if request
         .env
         .iter()

@@ -579,6 +579,68 @@ test('prompt history restores the draft selection and exits after an edit', asyn
   assert.equal(loads, 2);
 });
 
+test('/copy starts a promised clipboard write in the submit handler and keeps its result in the originating view', async () => {
+  for (const switched of [false, true]) {
+    const app = await page();
+    let write: Promise<Blob> | undefined;
+    let finish: (() => void) | undefined;
+    Object.assign(app.context, { Blob, ClipboardItem: class { data: { 'text/plain': Promise<Blob> }; constructor(data: { 'text/plain': Promise<Blob> }) { this.data = data; } }, navigator: { clipboard: {
+      write(items: { data: { 'text/plain': Promise<Blob> } }[]) { write = items[0].data['text/plain']; return new Promise<void>(resolve => { finish = resolve; }); },
+    } } });
+    const run = app.repl();
+    const pending = run(`
+      state={...state,life:{type:'ready'}};editor.setText('/copy');
+      let answer;fetchJSON=()=>new Promise(resolve=>{answer=resolve});
+      const sent=send();
+      ({sent,reply:()=>answer({disposition:'handled',action:{type:'copy',text:'**raw** tail'}})});
+    `);
+    assert.ok(pending && typeof pending === 'object' && 'reply' in pending && typeof pending.reply === 'function' && 'sent' in pending);
+    assert.ok(write, 'the write starts before the command answers');
+    assert.equal(run("element('error').textContent"), '');
+    pending.reply();
+    assert.equal(await (await write).text(), '**raw** tail');
+    if (switched) run("state={...state,view:{...state.view,id:'another-view'}};element('error').textContent='new view notice'");
+    assert.ok(finish); finish(); await pending.sent;
+    assert.equal(run("element('error').textContent"), switched ? 'new view notice' : 'Copied 12 characters');
+  }
+});
+
+test('/copy warns when the clipboard refuses a write', async () => {
+  const app = await page();
+  Object.assign(app.context, { Error, Blob, ClipboardItem: class {}, navigator: { clipboard: { write: () => Promise.reject(new Error('denied')) } } });
+  const result = await app.run(`
+    state={...state,life:{type:'ready'}};editor.setText('/copy');
+    fetchJSON=async()=>({disposition:'handled',action:{type:'copy',text:'raw'}});
+    send().then(()=>element('error').textContent);
+  `);
+  assert.equal(result, 'Copy failed: denied');
+});
+
+test('/copy keeps an empty response warning local and does not clear the clipboard', async () => {
+  const app = await page();
+  let writes = 0;
+  Object.assign(app.context, { Blob, ClipboardItem: class { data: { 'text/plain': Promise<Blob> }; constructor(data: { 'text/plain': Promise<Blob> }) { this.data = data; } }, navigator: { clipboard: { write: async (items: { data: { 'text/plain': Promise<Blob> } }[]) => { await items[0].data['text/plain']; writes++; } } } });
+  const result = await app.run(`
+    state={...state,life:{type:'ready'}};editor.setText('/copy');
+    fetchJSON=async()=>({disposition:'handled',action:{type:'warning',text:'No assistant response to copy.'}});
+    send().then(()=>element('error').textContent);
+  `);
+  assert.equal(writes, 0);
+  assert.equal(result, 'No assistant response to copy.');
+});
+
+test('the process close dialog has Close and Cancel with no text input', async () => {
+  const app = await page();
+  const result = app.run(`
+    state={...state,dialogs:[{id:'close',method:'close',title:'Close koa?',message:'Still working'}]};dialogs();
+    const form=element('dialogs').children[0];
+    const nodes=[];const walk=node=>{nodes.push(node);for(const child of node.children)if(typeof child==='object')walk(child)};walk(form);
+    [nodes.filter(node=>['INPUT','TEXTAREA'].includes(node.tagName)).length,nodes.filter(node=>node.tagName==='BUTTON').map(node=>node.textContent)];
+  `);
+  assert.equal(result[0], 0);
+  assert.deepEqual(Array.from(result[1]), ['Cancel', 'Close']);
+});
+
 test('built-in results keep attachments and open the requested picker', async () => {
   const f = await page();
   const result = await f.run(`
@@ -674,13 +736,12 @@ test('cancelled compaction is a muted notice', async () => {
 test('command results use notice lines and expandable session information', async () => {
   const f = await page();
   const result = f.run(`
-    put({kind:'command',seq:0,at:1,final:true,result:{type:'copy',characters:2100}});
     put({kind:'command',seq:1,at:1,final:false,result:{type:'compaction',state:{type:'running'}}});
     put({kind:'command',seq:2,at:1,final:true,result:{type:'session',name:'session',stats:{sessionId:'id',totalMessages:212,tokens:{input:1,output:2,cacheRead:3,cacheWrite:4},cost:1.42}}});
     const info=views.get(2).view.children[0];info.children[0].onclick({});
-    [views.get(0).view.children[0].children[0].children[0].textContent,views.get(1).view.children[0].className,info.className];
+    [views.get(1).view.children[0].className,info.className];
   `);
-  assert.deepEqual(Array.from(result), ['copied the last reply · 2.1k characters', 'nrow', 'nrow more open']);
+  assert.deepEqual(Array.from(result), ['nrow', 'nrow more open']);
 });
 
 test('Escape from session search returns focus to the composer and Enter acts', async () => {
