@@ -1,0 +1,297 @@
+# kodiff: the review page (2026-12-07; the user decided the points under "The user's decisions", the rest is the designer's)
+
+`mockup.html` beside this file: a State menu, Width (1100, 760,
+440), Dark, and a box that draws the pane's hover toolbar. A link
+can carry `#s=<state>&w=<width>&dark`. Everything here is the
+designer's proposal for the user's review. No product code exists.
+
+The code area stands for `@pierre/diffs` and the tree for
+`@pierre/trees`; the mockup draws their look by hand, with the
+pane's theme colours (kido-light, kido-dark). Their real chrome
+can differ in details; the rules below are for what kodiff adds
+around them. Dimensions are CSS px.
+
+## Layout (the second version; the user: "too much wasted space")
+
+The first version had a 44 px header, a 44 px bottom bar and files
+as cards with margins. They are gone: the page is the tree column
+and the diff, edge to edge.
+
+- **Tree column**, 232 px, on a 4% fill, the pane's full height.
+  - Top: the source in the code font at 600, 12 px (the range as
+    the user typed it, or "patch from stdin"); under it, 11 px
+    secondary: the directory (a range only) and the totals, "8
+    files +441 −424 · 2 viewed".
+  - A filter field (`/`), then the paths with empty directories
+    flattened. A file's row, 22 px: name; a check when it is
+    viewed; the comment count (an accent pill); `+n −n`; the
+    status letter A, M, D or R in its colour. A deleted file's
+    name is struck through. A rename shows "old → new". The row of
+    the file at the top of the diff's scroll is selected.
+  - Foot, with a hairline above: Split | Stacked, then **Review
+    4…** (primary; the number is the count of comments not sent;
+    "Review…" and off with none; "No comments" or "4 sent" at the
+    foot's left then).
+- **Diff**: every file in one scroll, in the patch's order, from
+  the pane's top edge to its bottom edge, with no margins. A file
+  is a 28 px header that sticks to the top while its file is in
+  view, then the hunks, with "N unchanged lines · Show" between
+  them; a hairline ends the file. The header's content is at its
+  LEFT: fold chevron, status, path with the name at 600, `+n −n`,
+  Viewed, the comment button with the file's comment count. Its
+  right end has nothing, because Kido draws the pane's hover
+  toolbar and the find bar over the pane's top right (207 px).
+- Code lines are 19 px high.
+- **Split or stacked**: split is the default from 700 px of pane
+  width; under it the layout is stacked and the switch is not
+  shown. A file that is only added or only deleted is always one
+  column. The choice is kept in the webview's storage.
+- **Narrow**, under 560 px: no tree column. A 36 px bar at the top
+  has "Files 8" (opens the same tree as a menu over the diff), the
+  source, and Review 4…; its right 207 px are empty.
+- The error pages have the same 36 px bar with the source only.
+
+## Comments
+
+A comment is one note of the user for the agent: a file, a side
+(old or new), a first and a last line, or the whole file, and its
+text (Markdown, sent as typed). It has no author, no replies and
+no resolved state.
+
+- **Start, pointer**: a + button shows at the number of the line
+  under the pointer; a click starts a comment on that line. A drag
+  over the numbers, or a Shift-click after a click, selects a
+  range in one file and one side; the composer opens under its
+  last line. The file header's bubble button starts a comment on
+  the file.
+- **The composer** is an annotation under the line (the first
+  annotation under the header for a file): 620 px at most, the
+  accent border and ring, a label ("Line 6", "Lines 115–117", "On
+  the file"), the text, then Cancel and Comment. Command-Return
+  adds. Escape cancels; it asks only when there is text. The
+  range's lines have a 14% accent tint while the composer is open.
+- **A comment in place** is a card under the last line of its
+  range: label, text. A 2 px accent bar at the numbers marks its
+  lines. Edit and Delete are at the card's right, always shown. Edit turns the card into the composer (Save). Delete asks
+  nothing; a toast offers "Comment deleted · Undo" for
+  5 s.
+- Several comments can end on one line; they stand in the order
+  they were made. A comment on a folded file or in a hidden
+  context opens that part when the user goes to it.
+- Comments live for the page only (the user, for now): closing
+  the pane drops them. With comments that are not sent, a close
+  from kodiff's own Close asks first.
+
+## Review (the second version; the user: no dialog, a comments-only mode, a Send button with an agent menu)
+
+States 4a to 4d. The review card of the first version is gone,
+with its summary field and its "what the agent gets" box.
+
+- **Comments 4** is a switch at the tree's foot (in the narrow
+  bar: after Files). On, the diff shows only the files that have
+  comments, and of each file only: its file comments, and for each
+  hunk with comments one "@@ lines 115–117" line, the commented
+  lines with two lines before them, and the cards. Everything else
+  is as in the full diff: Edit, Delete, a new comment on a shown
+  line. Off brings the whole diff back at the same file. The key
+  is `r`. With no comment the switch is off and cannot go on.
+- **Send to @kido-main** is a split button under the switch, the
+  tree's full width (narrow: "Send" in the bar). The button sends
+  every comment that is not sent, from either mode. Its arrow
+  opens a menu: the agents of this ko window, then the other
+  agents of the session, each with its state, the chosen one
+  marked; a line; **Copy as Markdown**. A choice of an agent sends
+  to it and makes it the button's agent ("Keyboard").
+- The agent at the start is the nearest: the palette's Prompt
+  rule. The page keeps the user's choice.
+- No agent in the session: the button says "No agent" and is off;
+  the arrow's menu has Copy as Markdown only.
+- No comment: the button is off.
+- **What is sent**: one Markdown message: a first line with the
+  source and the directory, then for each file a heading with its
+  path and each comment as its place ("Lines 115-117 (new):"), the
+  lines quoted with their +/− marks (12 at most, then "… N more
+  lines"), and the text. Copy as Markdown copies the same text.
+- **After Send**: a toast "Sent 4 comments to @kido-main"; the
+  comments stay at 70% with "sent 14:02" and are not sent again;
+  the foot says "4 sent to @kido-main 14:02" in the button's place
+  until there is a new comment. kodiff stays open. A refused
+  delivery is a toast with the reason and Retry; an uncertain one
+  says "may have arrived; not resent" and offers Copy.
+
+## Deleting a comment (the user asked how)
+
+Every card has **Edit** and **Delete** at its right, always shown
+(secondary tone; Delete goes red under the pointer). Delete asks
+nothing; a toast offers "Comment deleted · Undo" for 5 s. With the
+keyboard: `]` and `[` go to a comment, `e` edits it, Backspace
+deletes it, `u` brings it back. A sent comment can be deleted too; that only removes
+it from the page.
+
+## Files without a text diff, and errors
+
+- A deleted file and a large file (proposed: over 400 changed
+  lines, and lock files) start folded: the header says "deleted ·
+  40 lines · Show" or "792 changed lines · Show".
+- A rename with no change: one line, "Renamed with no change in
+  its content." A binary file: "Binary file, 184 KB. No text
+  diff." Each takes a comment on the file.
+- An empty diff, a bad range, no repository, and input that is not
+  a patch: the header with the source, then a centred page with a
+  title, one sentence, git's or the parser's own words in a box,
+  and Close. The pane stays open so the user reads the reason.
+
+## Viewed (the user asked; the details are the designer's)
+
+State "1c".
+
+- Each file's header has a "Viewed" box before the comment
+  button. Checking it folds the file; unchecking opens it. A
+  viewed file can be opened again by its chevron and stays viewed.
+- In the tree the file's name, counts and status go to 50%, with a
+  check before the counts. The header's totals add "· 2 viewed".
+- A viewed file's comments stay, show in the review and are sent.
+- The marks live for the page, as the comments do.
+- `v` marks the file at the cursor; `j` and `k` still stop on
+  viewed files.
+
+## Keyboard (the user: "the app should work completely without mouse")
+
+States 6a to 6c. The user approved the first key list as the right
+direction, then chose `j k` for lines, vim-style, with other keys
+for files (2026-12-07); `J K` for files and the rest are the
+designer's and not reviewed. kodiff has no text field
+but the composer and the filter, so letters are commands.
+
+**The cursor.** The diff always has a cursor: one row, and in the
+split layout one side (old or new). A row is a code line, a file's
+header, a file comment, a comment band, or an "N unchanged lines"
+row. A code line under the cursor has a 1 px accent line above and
+below, on its side only, and its number at full strength, 600. A
+comment under the cursor has a 1.5 px accent outline; a header or
+an "unchanged" row has the 8% fill. At the start the cursor is on
+the first changed line of the first file. The scroll keeps the
+cursor in view, with three lines of room and under the sticky
+header. A click puts the cursor on the row; the pointer's hover
+does not move it.
+
+| Key | In the diff |
+| --- | --- |
+| `j`, `k` (also Down, Up) | The next, the previous row (the user: vim-style). |
+| `h`, `l` (also Left, Right) | Split layout: the old, the new side. On a file's header: fold, unfold. |
+| `n`, `p` | The first line of the next, the previous hunk. |
+| `J`, `K` | The next, the previous file's header. |
+| `]`, `[` | The next, the previous comment. |
+| Space, Shift-Space | A page down, up; the cursor goes with it. |
+| `g`, `G` | The first, the last row. |
+| `V`, then `j`, `k` (also Shift-Down, Shift-Up) | `V` starts a range at the cursor; moving grows or shrinks it. Shift with an arrow does both at once. Grow or shrink a range from the cursor: lines of one hunk and one side. The range has the 14% accent tint. |
+| Escape | Drop the range. With no range: nothing. |
+| `c` | Comment on the cursor's line or on the range. On a header: on the file. |
+| `C` | Comment on the cursor's file. |
+| Return | The row's action. A code line: the same as `c`. A header: fold or unfold. An "unchanged" row or a folded file's "Show": show the lines. A comment: edit. |
+| `e` | A comment: edit. |
+| Backspace, Delete | A comment: delete it. The cursor goes to the line it was under. |
+| `u` | Bring back the comment that was deleted last, while its toast shows (5 s). |
+| `v` | Mark the cursor's file as viewed, or not viewed. Marking moves the cursor to the next file's header. |
+| `s` | Split or stacked (from 700 px). |
+| `r` | Comments only, or the whole diff. The cursor stays on its row if it shows, else it goes to the nearest comment. |
+| `/` | The files' filter. |
+| `t` | The tree, at the cursor's file. |
+| `S` | The Send menu. |
+| `y` | Copy as Markdown; a toast says "Copied". |
+| `?` | The list of keys, as a card; Escape closes it. |
+| `q` | Close kodiff. With comments that are not sent a toast says "4 comments are not sent. q again closes."; a second `q` in 3 s closes. |
+
+Long lines wrap, so there is no sideways scroll to drive.
+
+**The composer** takes every key as text. Command-Return adds (or
+saves); the cursor is then on the new comment. Escape with no text
+cancels; with text, the composer's foot says "Discard the comment?
+Escape again discards, any other key goes on". Tab goes to Cancel,
+then Comment. After a cancel the cursor is on the line it was on.
+
+**The filter** (`/`): typing filters the tree. Down or Return goes
+to the tree's first match; Escape empties the filter and goes back
+to the diff's cursor. In a narrow pane `/` and `t` open the Files
+menu.
+
+**The tree** (`t`, or Return or Down from the filter): `j` and `k`
+(or Down and Up) move over the rows; `h` and `l` (or Left and
+Right) fold and unfold a directory;
+Return goes to the file in the diff, with the cursor on its
+header, and the keys go back to the diff; `v` marks the file;
+Escape goes back to the diff's cursor without a move. The tree's
+cursor is the 8% fill with a 1 px accent outline; the row of the
+file in view keeps its plain fill.
+
+**The Send menu** (`S`): it opens at the button with the chosen
+agent marked. Up and Down move; Return sends to the marked agent
+and keeps it as the chosen one, or copies on "Copy as Markdown";
+Escape closes. This changes the menu's rule for the pointer too:
+a click on an agent in the menu sends to it. The button itself
+still sends to the agent it names. With no comment to send `S`
+does nothing.
+
+**Tab** goes over the regions for a user who does not know the
+letters: the diff (at its cursor), the tree's filter, the tree,
+the Comments switch, Split | Stacked, the Send button, its arrow.
+Every one of them works with Space or Return.
+
+**Find**: Command-F is Kido's find bar over the page's text (not
+checked in a pane).
+
+**For a screen reader**: the diff is one composite with a roving
+focus on the cursor's row. A code line is read as its side, its
+number, "added", "deleted" or "unchanged", then its text; a
+comment as "comment on lines 115 to 117", its text, and "sent" if
+it is. Toasts are a polite live region. The split button is two
+buttons, "Send review to @kido-main" and "Choose an agent".
+
+## The user's decisions (2026-12-07)
+
+1. All files in one scroll.
+2. A comment is a single note: no replies, no resolved state.
+3. After Send kodiff stays open and marks the comments as sent.
+4. Comments last as long as the page, for now; to reconsider.
+5. "Copy as Markdown" stays beside Send.
+6. A "viewed" mark for each file: yes.
+7. Comments on the old side (deleted lines): yes.
+8. The key list is the right direction.
+
+## Not checked
+
+The states were rendered in Chrome: thread and review (light,
+1100), range (dark), stacked (760), files-open (440), edge. The
+others were not looked at. The real libraries' annotation and
+selection APIs were not read; the comment rules assume an
+annotation under a line and a line-range selection, as their
+description says.
+
+## How a comment looks (the third try; the user: "still not happy how we render comments")
+
+The user chose **Band** (2026-12-07). The mockup's Comments menu
+keeps Note and Card for comparison only.
+
+- **Band** (the user's choice): no card.
+  The comment is a band directly under the last line of its
+  range, with no gap: an 8% accent fill, and a 2 px accent bar at
+  its left that continues the bar on the range's numbers. The text
+  starts at the code's column, 12.5 px prose. At the band's right,
+  10.5 px secondary: the place ("Lines 115–117"), Edit, Delete. In
+  the split layout the band is under the side it is about (a
+  comment on new lines: the right half), so it reads as part of
+  that code; a file comment is the full width under the header.
+  The composer has the same place and bar, with the accent border
+  at its top and bottom.
+- **Note**: the same, with the page's colour and a hairline above
+  and below in place of the fill.
+- **Card**: the first version, a bordered card with a header line.
+
+### The band's bar is one line (the user: "doesn't look nice", a 1 px step)
+
+The 2 px accent bar of the range's lines and the bar of the band
+are at the same x and have the same width, so they are one line
+from the range's first line to the band's end. Split: the left
+edge of the comment's side (the pane's middle for the new side).
+Stacked: the row's left edge. The band has no border of its own
+at that edge.

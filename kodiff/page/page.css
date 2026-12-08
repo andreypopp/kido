@@ -1,0 +1,4 @@
+@import "../../webview/theme.css";
+:root{--diffs-foreground:var(--ko-fg);--diffs-background:var(--ko-bg);--diffs-token-keyword:var(--ko-color-1);--diffs-token-string-expression:var(--ko-color-2);--diffs-token-constant:var(--ko-color-4)}
+[data-search-panel-overlay]{display:none}
+*{box-sizing:border-box}html,body{height:100%;margin:0}body{display:grid;grid-template-columns:240px 1fr;background:var(--ko-bg);color:var(--ko-fg);font:var(--ko-font-size) var(--ko-font-family)}#tree{overflow:auto}#diff{min-width:0;height:100%;overflow:auto}

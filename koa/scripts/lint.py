@@ -22,7 +22,7 @@ def lexical(text):
         return re.sub(r'[^\n]', ' ', token)
     return re.sub(pattern, mask, text), comments
 
-ts_sources = glob.glob('webview/*.ts') + glob.glob('koa/*.ts') + glob.glob('koa/page/*.ts') + glob.glob('koa/visual/*.ts')
+ts_sources = glob.glob('webview/*.ts') + glob.glob('koa/*.ts') + glob.glob('koa/page/*.ts') + glob.glob('koa/visual/*.ts') + glob.glob('kodiff/*.ts') + glob.glob('kodiff/page/*.ts') + glob.glob('kodiff/scripts/*.ts') + glob.glob('kodiff/visual/*.ts')
 signal_sites = {'koa/koa-agent.ts': {'function': 'signalJob', 'count': 0}, 'koa/koa-child.ts': {'function': 'signalChild', 'count': 0}}
 for path in ts_sources:
     text = pathlib.Path(path).read_text()
@@ -46,7 +46,7 @@ for path, site in signal_sites.items():
     if site['count'] != 1:
         report(path, '', 0, 'expected exactly one process.kill call in ' + site['function'])
 
-core = [path for path in ts_sources if path.startswith('koa/')]
+core = [path for path in ts_sources if path.startswith(('koa/', 'kodiff/'))]
 for path in core:
     text = pathlib.Path(path).read_text()
     code, _ = lexical(text)

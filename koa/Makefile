@@ -31,7 +31,7 @@ $(OUT)/bin/koa: bin/koa
 	mkdir -p $(OUT)/bin
 	cp bin/koa $@
 
-$(OUT)/share/koa/koa/page.js: $(wildcard page/* skills/*/*) $(KOA_SRC) node_modules/.package-lock.json
+$(OUT)/share/koa/koa/page.js: $(wildcard page/* skills/*/*) ../webview/theme.css $(KOA_SRC) node_modules/.package-lock.json
 	rm -rf $(OUT)/share/koa/koa
 	mkdir -p $(OUT)/share/koa/koa
 	$(KOA_ESBUILD)

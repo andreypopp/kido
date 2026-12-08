@@ -1,0 +1,13 @@
+#!/bin/sh
+if ! command -v node >/dev/null 2>&1; then
+  echo 'kodiff: node 24 or later is required on this host; none found on PATH' >&2
+  exit 127
+fi
+if ! node -e 'process.exit(Number(process.versions.node.split(".")[0]) >= 24 ? 0 : 1)'; then
+  echo "kodiff: node 24 or later is required on this host; found $(node --version)" >&2
+  exit 127
+fi
+if [ -t 1 ]; then printf '\033]0;kodiff\033\\'; fi
+base=${0%/*}/..
+if [ -f "$base/kodiff.ts" ]; then exec node "$base/kodiff.ts" "$@"; fi
+exec node "$base/share/kodiff/kodiff.js" "$@"

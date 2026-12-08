@@ -300,7 +300,7 @@ Conventions:
   groups of the jobs it spawned, through `signalJob`, which takes a
   record of its registry; koa only the children it spawned, through
   `signalChild` in `koa/koa-child.ts`; lint refuses
-  `process.kill(` elsewhere in `koa/` and `webview/` (docs/design-koa.md,
+  `process.kill(` elsewhere in `koa/`, `kodiff/` and `webview/` (docs/design-koa.md,
   "Status records and signals"). Elsewhere a child gets a signal only through its
   own `ChildProcess.kill`. `ko_e2e` signals a process that it spawned
   through its `Pid`, and any other only through
