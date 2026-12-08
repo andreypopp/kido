@@ -9,6 +9,8 @@ import type { Socket } from "node:net";
 import type { components } from "./ko-api.d.ts";
 
 export type Surface = components["schemas"]["Surface"];
+type RootSet = Extract<components["schemas"]["StatusReport"], { type: "set" }>;
+export type RootStatus = RootSet extends infer T ? T extends RootSet ? Omit<T, "id" | "type"> : never : never;
 type StatusLine = Extract<components["schemas"]["ServeOut"], { type: "surface" | "supported" }>;
 type Options = { ko?: string; target?: "pane" | "browser"; timeoutMs?: number };
 
@@ -20,8 +22,11 @@ export type Webview = {
   readonly shown: boolean;
   on(event: "supported", listener: (supported: boolean) => void): void;
   on(event: "end", listener: () => void): void;
+  on(event: "close", listener: () => void): void;
   off(event: "supported", listener: (supported: boolean) => void): void;
   off(event: "end", listener: () => void): void;
+  off(event: "close", listener: () => void): void;
+  status(status: RootStatus): Promise<void>;
   show(path?: string): Promise<void>;
   hide(): Promise<void>;
   close(leave?: boolean): Promise<void>;
@@ -100,9 +105,11 @@ export async function webview(server: Server, options: Options = {}): Promise<We
     const timer = setTimeout(fail, Math.max(0, ms));
     return () => clearTimeout(timer);
   };
-  const command = (executable: string, args: string[], stdio: "ignore" | ["ignore", "inherit", "pipe"], budget = timeoutMs) => new Promise<void>((resolve, reject) => {
+  const command = (executable: string, args: string[], stdio: "ignore" | ["ignore", "inherit", "pipe"] | ["pipe", "ignore", "pipe"], budget = timeoutMs, input?: string) => new Promise<void>((resolve, reject) => {
     const child = spawn(executable, args, { stdio });
     const stderr = stderrTail(child);
+    child.stdin?.on("error", () => {});
+    if (input !== undefined) child.stdin?.end(input);
     let ended = false;
     let failure: Error | undefined;
     const finish = (error?: Error) => {
@@ -116,8 +123,50 @@ export async function webview(server: Server, options: Options = {}): Promise<We
     child.once("error", finish);
     child.once("close", code => finish(code === 0 ? undefined : new Error(stderr() || `webview command exited with ${code}`)));
   });
+  let inbox: ChildProcess | undefined;
+  let inboxRestart: ReturnType<typeof setTimeout> | undefined;
+  let inboxBackoff = 0;
+  const answered = new Map<string, components["schemas"]["StreamRequest"]["type"]>();
+  const panePath = () => {
+    const pane = process.env.KO_PANE;
+    if (!pane) throw new Error("webview pane API requires KO_PANE");
+    return `/panes/${pane}`;
+  };
+  const openInbox = () => {
+    if (closed) throw new Error("webview is closed");
+    if (transport.kind === "browser" || inbox || inboxRestart) return;
+    const child = spawn(ko, ["api", "--stream", `${panePath()}/messages`], { stdio: ["pipe", "pipe", "ignore"] });
+    inbox = child;
+    own(child, "bridge", () => { void stop(child); });
+    child.stdin.on("error", () => {});
+    child.on("error", () => {});
+    const lines = createInterface({ input: child.stdout });
+    child.once("close", () => {
+      lines.close();
+      if (inbox === child) inbox = undefined;
+      if (!closed) {
+        inboxBackoff = Math.min(inboxBackoff ? inboxBackoff * 2 : 100, 5000);
+        inboxRestart = setTimeout(() => { inboxRestart = undefined; openInbox(); }, inboxBackoff);
+      }
+    });
+    lines.on("line", line => {
+      let message: components["schemas"]["Message"];
+      try { message = JSON.parse(line); } catch { return; }
+      if (!message || typeof message.id !== "string") return;
+      if (closed) return;
+      inboxBackoff = 0;
+      const previous = answered.get(message.id);
+      const accepted = message.kind === "close" && message.from?.type === "user" && message.text === "" && !("data" in message) && events.listenerCount("close") > 0;
+      const type = previous ?? (accepted ? "ack" : "refuse");
+      answered.set(message.id, type);
+      if (answered.size > 4096) answered.delete(answered.keys().next().value!);
+      child.stdin.write(JSON.stringify({ type, id: message.id } satisfies components["schemas"]["StreamRequest"]) + "\n");
+      if (!previous && accepted) events.emit("close");
+    });
+  };
   const cleanup = () => {
     closed = true;
+    clearTimeout(inboxRestart);
     if (transport.kind === "browser") {
       transport.listener.close();
       for (const socket of transport.sockets) socket.destroy();
@@ -261,7 +310,15 @@ export async function webview(server: Server, options: Options = {}): Promise<We
     get surface() { return surface; },
     get ended() { return ended; },
     get shown() { return surface?.type === "page" || shown !== undefined; },
-    on(event, listener) { events.on(event, listener); },
+    on(event, listener) { if (event === "close") openInbox(); events.on(event, listener); },
+    status(status) {
+      if (closed) return Promise.reject(new Error("webview is closed"));
+      if (transport.kind === "browser") return Promise.resolve();
+      try {
+        const body = { ...status, type: "set", id: "" } satisfies RootSet;
+        return command(ko, ["api", "-X", "POST", "--input", "-", `${panePath()}/status`], ["pipe", "ignore", "pipe"], timeoutMs, JSON.stringify(body));
+      } catch (error) { return Promise.reject(error); }
+    },
     off(event, listener) { events.off(event, listener); },
     show(path) {
       if (closed) return Promise.reject(new Error("webview is closed"));
@@ -294,7 +351,7 @@ export async function webview(server: Server, options: Options = {}): Promise<We
     },
     close(leave = true) {
       if (closing) return closing;
-      closed = true; events.removeAllListeners();
+      closed = true; clearTimeout(inboxRestart); events.removeAllListeners();
       if (transport.kind === "pane" && transport.restart) clearTimeout(transport.restart);
       if (transport.kind === "browser") for (const record of children.values()) if (record.kind === "command") record.cancel();
       const until = Date.now() + timeoutMs;
