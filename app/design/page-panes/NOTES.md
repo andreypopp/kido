@@ -88,6 +88,20 @@ A status of 0 shows nothing: the pane only goes. A pane that the
 user closed (Close Pane, Force Close Pane) shows nothing, whatever
 the status.
 
+### Details for the build (the designer, 2026-12-08)
+
+- **Place**: the cards use the existing anchor of the pane area's
+  notices (bottom right), not the centre that the mockup's tile
+  draws.
+- **"N more"**: a click shows every card in the stack, the newest
+  lowest. When they are higher than the pane area, the stack
+  scrolls. It stays open until three or fewer cards are left; then
+  the line goes. There is no list or chooser.
+- **"Show Last Program Output"** is in the palette only while a
+  card WITH output is there. It opens the sheet of the newest such
+  card, also when a newer card has no output. With no such card
+  the entry is not there.
+
 ## Force Close Pane
 
 - **Name**: Force Close Pane.
