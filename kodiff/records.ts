@@ -8,10 +8,22 @@ export type State = { input: Input; review: Review; revision: number };
 type ReviewPut = { revision: number; review: Review };
 export type ReviewAnswer = { revision: number; review?: Review };
 export type Contents = { old?: string; new?: string };
+export type AgentRow = { target: string; title: string; window: "this" | "other"; session: string; state?: import("../webview/ko-api.d.ts").components["schemas"]["AgentState"] };
+export type Agents = { type: "agents"; rows: AgentRow[]; nearest?: string } | { type: "unavailable"; message: string };
+type SendRequest = { revision: number; target: string; text: string; comments: string[] };
+export type Sent = { type: "sent"; at: number; revision: number } | { type: "too_large" } | { type: "refused" | "uncertain"; message: string };
+function record(value: unknown): value is Record<string, unknown> { return typeof value === "object" && value !== null && !Array.isArray(value); }
+function integer(value: unknown): value is number { return Number.isSafeInteger(value) && Number(value) >= 0; }
+export function sendRequest(value: unknown): SendRequest | undefined {
+  if (!record(value)) return;
+  const body = value;
+  if (!integer(body.revision) || typeof body.target !== "string" || !body.target
+    || typeof body.text !== "string" || !Array.isArray(body.comments) || !body.comments.length
+    || !body.comments.every(id => typeof id === "string" && id.length > 0) || new Set(body.comments).size !== body.comments.length) return;
+  return { revision: Number(body.revision), target: body.target, text: body.text, comments: body.comments };
+}
 
 export function reviewPut(value: unknown): ReviewPut | undefined {
-  const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
-  const integer = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) >= 0;
   if (!record(value) || !integer(value.revision) || !record(value.review)) return;
   const review = value.review;
   if (review.layout !== "split" && review.layout !== "stacked" || review.agent !== undefined && typeof review.agent !== "string") return;

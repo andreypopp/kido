@@ -52,6 +52,7 @@ test("built program routes, input failures, usage and exits", async () => {
     const patch = await readFile(new URL("testdata/fixture.patch", import.meta.url), "utf8");
     const stdin = await start([], patch);
     assert.equal(await fetch(`${stdin.url}patch`).then(response => response.text()), patch);
+    assert.deepEqual(JSON.parse(await fetch(`${stdin.url}agents`).then(response => response.text())), { type: "unavailable", message: "Run kodiff in a ko pane to send to an agent." });
     assert.equal((await fetch(`${stdin.url}file?entry=0`)).status, 404);
     assert.match(await fetch(stdin.url).then(response => response.text()), /<!doctype html>/i);
     const events = await fetch(`${stdin.url}events`, { signal: AbortSignal.timeout(5000) });

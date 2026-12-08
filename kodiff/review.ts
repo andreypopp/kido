@@ -22,6 +22,11 @@ export function restore(review: Review, comment: Comment, index: number): Review
 export function markViewed(review: Review, file: number, value: boolean): Review {
   return { ...review, viewed: value ? [...new Set([...review.viewed, file])] : review.viewed.filter(index => index !== file) };
 }
+export function markSent(review: Review, sent: { id: string; text: string }[], delivery: Delivery): Review {
+  const texts = new Map(sent.map(item => [item.id, item.text]));
+  return { ...review, comments: review.comments.map(comment => texts.get(comment.id) === comment.text
+    ? { ...comment, sent: delivery } : comment) };
+}
 export type Region = { type: "hunk" | "gap"; rows: { old?: number; new?: number }[] };
 type Point = { side: Side; line: number };
 export function cutRange(regions: Region[], anchor: Point, focus: Point, shown: (point: Point) => boolean): Place | undefined {

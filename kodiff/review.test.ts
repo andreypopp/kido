@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { initial, add, edit, remove, restore, markViewed, cutRange, type Comment, type Region } from "./review.ts";
+import { initial, add, edit, remove, restore, markViewed, markSent, cutRange, type Comment, type Region } from "./review.ts";
 import { reviewPut } from "./records.ts";
 import { selectionRegions, makeFiles } from "./page/files.ts";
 import { parsePatchFiles } from "@pierre/diffs";
@@ -20,6 +20,12 @@ test("review operations retain order, restore once, and clear delivery only on c
   assert.deepEqual(edit(sent, "a", "new").comments, [{ ...a, text: "new" }, b]);
   assert.deepEqual(markViewed(markViewed(initial, 2, true), 2, true).viewed, [2]);
   assert.deepEqual(markViewed(markViewed(initial, 2, true), 2, false).viewed, []);
+});
+test("markSent marks only unchanged surviving snapshots", () => {
+  const comments: Comment[] = ["same", "changed", "other"].map(id => ({ id, text: id, file: 0, place: { type: "file" } }));
+  const delivery = { at: 5, target: "pane_1", title: "agent" };
+  const result = markSent({ ...initial, comments }, [{ id: "same", text: "same" }, { id: "changed", text: "before" }, { id: "deleted", text: "gone" }], delivery);
+  assert.deepEqual(result.comments, [{ ...comments[0], sent: delivery }, comments[1], comments[2]]);
 });
 test("range clamps to its region, projects sides and skips unpaired rows", () => {
   const regions: Region[] = [{ type: "gap", rows: [{ old: 1, new: 1 }, { old: 2, new: 2 }, { old: 3, new: 3 }] }, { type: "hunk", rows: [{ old: 4, new: 4 }, { old: 5, new: 5 }, { new: 6 }, { old: 6, new: 7 }] }, { type: "gap", rows: [{ old: 7, new: 8 }] }];

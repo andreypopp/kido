@@ -12,6 +12,8 @@ export type File = {
   additions: number;
   deletions: number;
   hunks: FileDiffMetadata["hunks"];
+  additionLines: string[];
+  deletionLines: string[];
   body: Body;
   folded: boolean;
 };
@@ -37,7 +39,7 @@ export function makeFiles(metadata: FileDiffMetadata[], entries?: Entry[], patch
     else if (binarySections[index]) body = { type: "binary" };
     else if (diff.type === "rename-pure") body = { type: "rename_only" };
     return { index, path: diff.name, ...(status !== "A" ? { oldPath: diff.prevName ?? diff.name } : {}),
-      ...(status !== "D" ? { newPath: diff.name } : {}), status, additions, deletions, hunks: diff.hunks, body,
+      ...(status !== "D" ? { newPath: diff.name } : {}), status, additions, deletions, hunks: diff.hunks, additionLines: diff.additionLines, deletionLines: diff.deletionLines, body,
       folded: status === "D" || additions + deletions > 400 || locks.has(diff.name.split("/").at(-1) ?? "") };
   });
 }
@@ -75,6 +77,30 @@ export function selectionRegions(file: File, layout: "split" | "stacked", conten
     if (gap.rows.length) regions.push(gap);
   }
   return regions;
+}
+
+const contentLines = new WeakMap<Contents, { old?: string[]; new?: string[] }>();
+export function line(file: File, side: "old" | "new", number: number, contents?: Contents): { text: string; mark: " " | "+" | "-" } | undefined {
+  for (const hunk of file.hunks) {
+    const start = side === "old" ? hunk.deletionStart : hunk.additionStart;
+    const count = side === "old" ? hunk.deletionCount : hunk.additionCount;
+    if (number < start || number >= start + count) continue;
+    const lines = side === "old" ? file.deletionLines : file.additionLines;
+    const index = side === "old" ? hunk.deletionLineIndex : hunk.additionLineIndex;
+    let position = start, mark: " " | "+" | "-" = " ";
+    for (const block of hunk.hunkContent) {
+      const count = block.type === "context" ? block.lines : side === "old" ? block.deletions : block.additions;
+      if (number >= position && number < position + count && block.type === "change") mark = side === "old" ? "-" : "+";
+      position += count;
+    }
+    return { text: (lines[index + number - start] ?? "").replace(/\n$/, ""), mark };
+  }
+  let lines = contents && contentLines.get(contents);
+  if (contents && !lines) {
+    lines = { old: contents.old?.split("\n"), new: contents.new?.split("\n") }; contentLines.set(contents, lines);
+  }
+  const text = lines?.[side]?.[number - 1];
+  return text === undefined ? undefined : { text, mark: " " };
 }
 
 export function totals(files: File[]): { additions: number; deletions: number } {

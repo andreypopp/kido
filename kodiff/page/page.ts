@@ -1,7 +1,9 @@
 import { createView } from "./view.ts";
 import { createTree } from "./tree.ts";
 import { totals } from "./files.ts";
-import type { Failure, Source, State, ReviewAnswer } from "../records.ts";
+import { deliveryTime } from "./text.ts";
+import { markdown } from "../markdown.ts";
+import type { Agents, AgentRow, Sent, Failure, Source, State, ReviewAnswer } from "../records.ts";
 import { add, edit, remove, restore, markViewed, type Review, type Comment, type Place } from "../review.ts";
 import type { CommentActions } from "./comments.ts";
 import { binding, bindings, draftLocation, type Mode, type Action } from "./keys.ts";
@@ -9,8 +11,9 @@ import { move, cursorFile, type Cursor } from "./rows.ts";
 
 let accepted: State;
 let queue = Promise.resolve();
-function serialize(action: () => Promise<void>) { queue = queue.then(action).catch(error => { element("toast").textContent = String(error); }); }
+function serialize(action: () => Promise<void>) { queue = queue.then(action).catch(error => toast(String(error))); }
 let applyReview = () => {};
+let updateReviewControls = () => {};
 function mutate(operation: (review: Review) => Review) {
   serialize(async () => {
     const review = operation(accepted.review);
@@ -24,9 +27,15 @@ function mutate(operation: (review: Review) => Review) {
 }
 let deleted: { comment: Comment; index: number } | undefined;
 let expiry: ReturnType<typeof setTimeout> | undefined;
+function toast(text: string, action?: { label: string; run: () => void }, lifetime?: number) {
+  clearTimeout(expiry); deleted = undefined;
+  element("toast").replaceChildren(text);
+  if (action) { const button = document.createElement("button"); button.textContent = action.label; button.onclick = action.run; element("toast").append(" · ", button); }
+  if (lifetime !== undefined) expiry = setTimeout(() => toast(""), lifetime);
+}
 function undo() {
   const item = deleted; if (!item) return;
-  clearTimeout(expiry); deleted = undefined; element("toast").replaceChildren();
+  toast("");
   mutate(review => restore(review, item.comment, item.index));
 }
 
@@ -132,7 +141,7 @@ function start(file: number, place: Place, id?: string) {
     type: "composer", target: id ? { type: "edit", id, saved: { file, place } } : { type: "new", file, place },
     text: comment?.text ?? "", discard: "idle", caret: [comment?.text.length ?? 0, comment?.text.length ?? 0],
   };
-  diff?.setDraft(mode);
+  diff?.setDraft(mode); updateReviewControls();
   if (place.type === "file") diff?.scrollToFile(file);
 }
 const actions: CommentActions = {
@@ -141,13 +150,9 @@ const actions: CommentActions = {
   remove(id) {
     const index = accepted.review.comments.findIndex(comment => comment.id === id);
     if (index < 0) return;
+    toast("Comment deleted", { label: "Undo", run: undo }, 5000);
     deleted = { comment: accepted.review.comments[index], index };
     mutate(review => remove(review, id));
-    const toast = element("toast");
-    const button = document.createElement("button"); button.textContent = "Undo"; button.onclick = undo;
-    toast.replaceChildren("Comment deleted · ", button);
-    clearTimeout(expiry);
-    expiry = setTimeout(() => { deleted = undefined; toast.replaceChildren(); }, 5000);
   },
   viewed(file, value) { setFileFolded(file, value); mutate(review => markViewed(review, file, value)); },
   input(text, caret) { if (mode.type === "composer") { mode.text = text; mode.caret = caret; } },
@@ -161,7 +166,7 @@ const actions: CommentActions = {
         : { type: "line", file, side: place.side, line: place.last };
     }
     mode = { type: "diff" };
-    diff?.setDraft(undefined);
+    diff?.setDraft(undefined); updateReviewControls();
     if (origin) diff?.setCursor(origin);
     host.focus({ preventScroll: true });
   },
@@ -178,7 +183,7 @@ const actions: CommentActions = {
       : { type: "line", file, side: place.side, line: place.last };
     mutate(review => target.type === "edit" ? edit(review, target.id, current.text)
       : add(review, { id, file, place, text: current.text }));
-    mode = { type: "diff" }; diff?.setDraft(undefined); host.focus({ preventScroll: true });
+    mode = { type: "diff" }; diff?.setDraft(undefined); updateReviewControls(); host.focus({ preventScroll: true });
     void queue.then(() => {
       if (accepted.review.comments.some(comment => comment.id === id)) diff?.setCursor({ type: "comment", id });
       else if (previous) diff?.setCursor(previous);
@@ -216,16 +221,17 @@ else {
     element("bar-source").textContent = label(source);
     const total = totals(files);
     const added = document.createElement("span");
-    const deleted = document.createElement("span");
+    const removed = document.createElement("span");
     added.className = "add";
     added.textContent = `+${total.additions}`;
-    deleted.className = "del";
-    deleted.textContent = `−${total.deletions}`;
+    removed.className = "del";
+    removed.textContent = `−${total.deletions}`;
     const directory = source.type === "git" ? `${source.directory} · ` : "";
     const leftOut = source.type === "git" && source.untrackedLeftOut ? ` · ${source.untrackedLeftOut} untracked files left out` : "";
-    element("totals").append(`${directory}${files.length} files `, added, " ", deleted, leftOut);
+    element("totals").append(`${directory}${files.length} files `, added, " ", removed, leftOut);
     filesButton.textContent = `Files ${files.length}`;
     tree = createTree(element("tree"), files, index => {
+      if (view.getDisplay() === "comments" && !view.context.files.some(file => file.index === index)) view.setDisplay("full");
       view.setCursor({ type: "header", file: index });
       if (mode.type !== "composer") {
         mode = { type: "diff" };
@@ -241,7 +247,132 @@ else {
     filesButton.setAttribute("aria-expanded", "false");
     filesButton.onclick = () => filesButton.setAttribute("aria-expanded", String(sidebar.classList.toggle("over")));
     const viewedTotal = document.createElement("span"); element("totals").append(viewedTotal);
+    let agentList: Agents = { type: "agents", rows: [] };
+    let pending = false;
+    let message: string | undefined;
+    let closeUntil = 0;
+    function button(id: string): HTMLButtonElement {
+      const node = element(id); if (!(node instanceof HTMLButtonElement)) throw Error(`Missing button: ${id}`); return node;
+    }
+    const commentsButton = button("comments-button");
+    const sendButton = button("send-button");
+    const arrow = button("send-arrow");
+    const controls = element("review-controls");
+    const footer = element("sidebar").querySelector("footer");
+    if (!footer) throw Error("Missing review footer");
+    const menu = document.createElement("div"); menu.className = "send-menu"; menu.hidden = true; menu.setAttribute("role", "menu"); document.body.append(menu);
+    let opener: HTMLElement = host;
+    let menuRows: ({ type: "agent"; agent: AgentRow } | { type: "copy" })[] = [];
+    const unsent = () => accepted.review.comments.filter(comment => !comment.sent);
+    const chosen = () => {
+      const list = agentList;
+      return list.type === "agents" ? list.rows.find(row => row.target === accepted.review.agent)
+        ?? list.rows.find(row => row.target === list.nearest) : undefined;
+    };
+    function updateControls() {
+      const count = accepted.review.comments.length;
+      commentsButton.textContent = `Comments ${count}`; commentsButton.disabled = !count;
+      commentsButton.setAttribute("aria-pressed", String(view.getDisplay() === "comments"));
+      const agent = chosen();
+      sendButton.textContent = agent ? document.body.clientWidth < 560 ? "Send" : `Send to @${agent.title.replace(/^@/, "")}` : "No agent";
+      sendButton.setAttribute("aria-label", agent ? `Send review to @${agent.title.replace(/^@/, "")}` : "No agent");
+      sendButton.disabled = !agent || !unsent().length || pending || message === undefined || mode.type === "composer";
+      arrow.disabled = mode.type === "composer";
+      const latest = accepted.review.comments.flatMap(comment => comment.sent ? [comment.sent] : []).sort((a, b) => b.at - a.at)[0];
+      const summary = element("sent-summary"); summary.hidden = document.body.clientWidth < 560 || !latest || !!unsent().length;
+      const split = element("send-controls").querySelector<HTMLElement>(".send-split");
+      if (split) split.hidden = !summary.hidden;
+      if (latest) summary.textContent = `${accepted.review.comments.filter(comment => comment.sent?.at === latest.at).length} sent to @${latest.title.replace(/^@/, "")} ${deliveryTime(latest.at)}`;
+    }
+    updateReviewControls = updateControls;
+    async function refreshAgents() { agentList = await fetch("/agents").then(response => response.json()); updateControls(); }
+    function copy() {
+      const text = message;
+      if (text === undefined) { toast("The comment context is not ready."); return; }
+      const listener = (event: ClipboardEvent) => { event.clipboardData?.setData("text/plain", text); event.preventDefault(); };
+      const active = document.activeElement;
+      const textarea = document.createElement("textarea"); textarea.value = text; textarea.style.position = "fixed"; textarea.style.opacity = "0";
+      document.body.append(textarea); textarea.select();
+      document.addEventListener("copy", listener);
+      const copied = document.execCommand("copy"); document.removeEventListener("copy", listener); textarea.remove();
+      if (active instanceof HTMLElement) active.focus({ preventScroll: true });
+      toast(copied ? "Copied" : "Could not copy the review.");
+    }
+    function closeMenu() { menu.hidden = true; arrow.setAttribute("aria-expanded", "false"); mode = { type: "diff" }; opener.focus({ preventScroll: true }); }
+    function send(target = chosen()?.target) {
+      if (!target || pending || message === undefined || !unsent().length || mode.type === "composer") return;
+      pending = true; updateControls();
+      serialize(async () => {
+        const snapshot = accepted.review, revision = accepted.revision;
+        const comments = snapshot.comments.filter(comment => !comment.sent), ids = comments.map(comment => comment.id);
+        try {
+          await view.prepareReview(snapshot);
+          const text = markdown(source, files, comments, view.loaded);
+          const response = await fetch("/send", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ revision, target, text, comments: ids }) });
+          if (response.status === 409) {
+            const answer: ReviewAnswer = await response.json(); accepted = { ...accepted, revision: answer.revision, review: answer.review ?? accepted.review }; applyReview();
+            toast("The review changed. Check it before sending."); return;
+          }
+          if (!response.ok) throw Error(`Send failed: ${response.status}`);
+          const result: Sent = await response.json();
+          if (result.type === "sent") {
+            accepted = await fetch("/state").then(response => response.json()); applyReview();
+            toast(`Sent ${ids.length} ${ids.length === 1 ? "comment" : "comments"} to @${(agentList.type === "agents" ? agentList.rows.find(row => row.target === target)?.title : target)?.replace(/^@/, "")}`);
+          } else if (result.type === "too_large") toast("The review exceeds 1 MiB; it was not sent.", { label: "Copy", run: copy });
+          else if (result.type === "refused") toast(result.message, { label: "Retry", run: () => send(target) });
+          else toast(result.message, { label: "Copy", run: copy });
+        } catch { toast("The review may have arrived; not resent.", { label: "Copy", run: copy }); }
+        finally { pending = false; updateControls(); }
+      });
+    }
+    function selectMenu(index: number) {
+      const row = menuRows[index]; if (!row) return;
+      closeMenu();
+      if (row.type === "copy") copy();
+      else { mutate(review => ({ ...review, agent: row.agent.target })); send(row.agent.target); }
+    }
+    function markMenu(marked: number) {
+      if (mode.type !== "send_menu") return;
+      mode.marked = (marked + menuRows.length) % menuRows.length;
+      [...menu.querySelectorAll<HTMLButtonElement>("button")].forEach((button, index) => {
+        button.classList.toggle("marked", mode.type === "send_menu" && index === mode.marked);
+        button.setAttribute("aria-selected", String(mode.type === "send_menu" && index === mode.marked));
+      });
+    }
+    async function openMenu() {
+      if (mode.type === "composer") return;
+      const openingMode = mode;
+      opener = document.activeElement instanceof HTMLElement ? document.activeElement : host;
+      await refreshAgents();
+      if (mode !== openingMode) return;
+      menu.replaceChildren(); menuRows = [];
+      if (agentList.type === "agents") {
+        let group = "";
+        for (const agent of agentList.rows) {
+          const label = agent.window === "this" ? "This window" : `Session ${agent.session}`;
+          if (label !== group) { const heading = document.createElement("p"); heading.textContent = label; menu.append(heading); group = label; }
+          const index = menuRows.length; menuRows.push({ type: "agent", agent });
+          const button = document.createElement("button"); button.setAttribute("role", "menuitem"); button.append(`@${agent.title.replace(/^@/, "")}`);
+          const state = document.createElement("span"); state.textContent = agent.state?.type === "running" ? "working" : agent.state?.type ?? ""; button.append(state);
+          button.classList.toggle("chosen", agent.target === chosen()?.target);
+          button.onclick = () => selectMenu(index); menu.append(button);
+        }
+      }
+      const index = menuRows.length; menuRows.push({ type: "copy" });
+      const button = document.createElement("button"); button.className = "copy-row"; button.textContent = "Copy as Markdown"; button.setAttribute("role", "menuitem"); button.onclick = () => selectMenu(index); menu.append(button);
+      mode = { type: "send_menu", marked: 0 }; menu.hidden = false; arrow.setAttribute("aria-expanded", "true");
+      const rect = arrow.getBoundingClientRect(); menu.style.left = `${Math.max(4, Math.min(rect.right - 220, innerWidth - 224))}px`;
+      menu.style.top = `${rect.top > innerHeight / 2 ? Math.max(4, rect.top - menu.offsetHeight - 4) : rect.bottom + 4}px`;
+      markMenu(Math.max(0, menuRows.findIndex(row => row.type === "agent" && row.agent.target === chosen()?.target)));
+    }
+    function toggleComments() {
+      if (!accepted.review.comments.length || message === undefined) return;
+      view.setDisplay(view.getDisplay() === "full" ? "comments" : "full"); updateControls(); host.focus({ preventScroll: true });
+    }
+    commentsButton.onclick = toggleComments; sendButton.onclick = () => send(); arrow.onclick = () => { if (!menu.hidden) closeMenu(); else void openMenu(); };
+    void refreshAgents();
     let previousViewed = [...accepted.review.viewed];
+    let previousComments = "";
     applyReview = () => {
       for (const index of accepted.review.viewed) if (!previousViewed.includes(index)) folded.add(index);
       for (const index of previousViewed) if (!accepted.review.viewed.includes(index)) folded.delete(index);
@@ -253,6 +384,17 @@ else {
       for (const button of document.querySelectorAll<HTMLButtonElement>("[data-layout]")) {
         button.setAttribute("aria-pressed", String(button.dataset.layout === accepted.review.layout));
       }
+      const stamp = JSON.stringify(accepted.review.comments);
+      if (stamp !== previousComments) {
+        previousComments = stamp; message = undefined;
+        const current = accepted.review;
+        void view.prepareReview(current).then(() => {
+          if (JSON.stringify(accepted.review.comments) !== stamp) return;
+          const comments = current.comments.filter(comment => !comment.sent);
+          message = markdown(source, files, comments.length ? comments : current.comments, view.loaded); updateControls();
+        }).catch(error => toast(String(error)));
+      }
+      updateControls();
       resize();
       window.dispatchEvent(new Event("kodiff-review"));
     };
@@ -272,6 +414,10 @@ else {
       document.body.classList.toggle("narrow", width < 560);
       document.body.classList.toggle("compact", width < 700);
       bar.hidden = width >= 560;
+      const parent = width < 560 ? bar : footer;
+      if (parent && controls.parentElement !== parent) parent.prepend(controls);
+      if (width < 560) bar.prepend(filesButton);
+      updateControls();
       view.setLayout(width < 700 ? "stacked" : accepted.review.layout);
     }
     for (const button of document.querySelectorAll<HTMLButtonElement>("[data-layout]")) button.onclick = () => {
@@ -280,7 +426,8 @@ else {
     };
     new ResizeObserver(resize).observe(document.body);
     applyReview();
-    view.setCursor(view.getCursor());
+    view.setCursor(view.getCursor(), false);
+    await new Promise<void>(resolve => requestAnimationFrame(() => { view.setCursor(view.getCursor()); resolve(); }));
     host.focus({ preventScroll: true });
     const input = element("filter");
     if (!(input instanceof HTMLInputElement)) throw Error("Missing filter input");
@@ -344,19 +491,19 @@ else {
       filesButton.setAttribute("aria-expanded", "true");
     }
     window.addEventListener("focusin", event => {
-      if (mode.type === "composer" || mode.type === "keys") return;
+      if (mode.type === "composer" || mode.type === "keys" || mode.type === "send_menu") return;
       const path = event.composedPath();
       mode = path.includes(filter) ? { type: "filter" } : path.includes(treeHost) ? { type: "tree" } : { type: "diff" };
     });
     function tab(backwards: boolean) {
+      if (mode.type === "send_menu") closeMenu();
       let controls: HTMLElement[];
       if (mode.type === "keys") controls = [close];
       else if (mode.type === "composer") {
         controls = [...host.querySelectorAll<HTMLElement>(".composer textarea,.composer button:not(:disabled)")];
       } else {
-        controls = [host, filter, treeHost, ...document.querySelectorAll<HTMLElement>("[data-layout]")]
-          .filter(control => control === treeHost || control.getClientRects().length > 0);
-        if (document.body.classList.contains("narrow")) controls = [host, filter, treeHost];
+        controls = [host, filter, treeHost, commentsButton, ...document.querySelectorAll<HTMLElement>("[data-layout]"), sendButton, arrow, ...element("toast").querySelectorAll<HTMLButtonElement>("button")]
+          .filter(control => !(control instanceof HTMLButtonElement && control.disabled) && (control === treeHost || control === filter || control.getClientRects().length > 0));
       }
       const active = document.activeElement;
       let index = controls.findIndex(control => control === active || control === treeHost && treeHost.contains(active));
@@ -378,6 +525,11 @@ else {
       const cursor = view.getCursor();
       const file = cursorFile(view.context, cursor);
       switch (action.type) {
+        case "comments": toggleComments(); break;
+        case "send_menu": if (unsent().length) void openMenu(); break;
+        case "copy": copy(); break;
+        case "menu_next": if (mode.type === "send_menu") markMenu(mode.marked + 1); break;
+        case "menu_previous": if (mode.type === "send_menu") markMenu(mode.marked - 1); break;
         case "move":
           if (activeMode === "tree") {
             if (action.motion.type === "row") navigation.move(action.motion.direction);
@@ -390,7 +542,8 @@ else {
           if (cursor.type === "line") view.setCursor({ ...cursor, anchor: cursor.line }, false);
           break;
         case "escape":
-          if (mode.type === "composer") {
+          if (mode.type === "send_menu") closeMenu();
+          else if (mode.type === "composer") {
             if (!mode.text || mode.discard === "asked") actions.cancel();
             else { mode.discard = "asked"; view.updateComposer(); }
           } else if (activeMode === "filter") {
@@ -412,7 +565,8 @@ else {
           }
           break;
         case "activate":
-          if (activeMode === "tree") navigation.activate();
+          if (mode.type === "send_menu") selectMenu(mode.marked);
+          else if (activeMode === "tree") navigation.activate();
           else if (cursor.type === "header") setFileFolded(file, !folded.has(file));
           else if (cursor.type === "gap") view.expandGap();
           else if (cursor.type === "comment") actions.edit(cursor.id);
@@ -448,7 +602,10 @@ else {
             card.scrollTop = 0;
           }
           break;
-        case "quit": quit(); break;
+        case "quit":
+          if (!unsent().length || performance.now() < closeUntil) quit();
+          else { closeUntil = performance.now() + 3000; toast(`${unsent().length} ${unsent().length === 1 ? "comment is" : "comments are"} not sent. q again closes.`); }
+          break;
         case "submit": actions.submit(); break;
         case "tab": tab(false); break;
         case "backtab": tab(true); break;
@@ -456,6 +613,7 @@ else {
       }
     }
     window.addEventListener("keydown", event => {
+      if (event.repeat && event.key === "q") return;
       if (event.isComposing || event.repeat && event.key === "Escape" && mode.type === "composer") return;
       if (mode.type === "composer" && !host.querySelector(".composer textarea")) {
         event.preventDefault();

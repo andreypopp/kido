@@ -303,8 +303,7 @@ try {
     await page.keyboard.press("Enter");
     await page.waitForFunction("document.querySelector('.fh[data-file=\"0\"] .fold').getAttribute('aria-expanded')==='true'");
     await page.keyboard.press("j"); await page.waitForFunction("document.getElementById('cursor-description').textContent.includes('unchanged lines')");
-    const expanded = page.waitForResponse(response => response.url().includes('/file?entry=0'));
-    await page.keyboard.press("Enter"); await expanded;
+    await page.keyboard.press("Enter");
     await page.waitForFunction(`window.kodiff.view.getRenderedItems().some(item=>item.id==='0'
       &&item.element.shadowRoot.querySelector('[data-column-number][data-line-type="context-expanded"]'))`);
     await page.keyboard.press("j");
@@ -316,6 +315,8 @@ try {
     let quit = false;
     await page.route("**/quit", route => { quit = true; return route.fulfill({ status: 204 }); });
     const response = page.waitForResponse(response => response.url().endsWith("/quit"));
+    await page.keyboard.press("q");
+    await page.getByRole("status").filter({ hasText: "comments are not sent" }).waitFor();
     await page.keyboard.press("q"); await response; assert.equal(quit, true);
     process.stdout.write(`PASS keyboard cursor range composer tree filter focus card ${theme}\n`);
     await page.close();

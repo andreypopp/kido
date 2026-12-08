@@ -26,8 +26,18 @@ diff --git a/b.ts b/b.ts
 `;
 const files = makeFiles(parsePatchFiles(patch).flatMap(patch => patch.files));
 function context(layout: "split" | "stacked" = "split"): Context {
-  return { files, folded: new Set(), comments: [], layout, regions: file => selectionRegions(files[file], layout), shown: () => true };
+  return { files, display: "full", folded: new Set(), comments: [], layout, regions: file => selectionRegions(files[file], layout), shown: () => true };
 }
+test("comments-only normalization goes to the nearest comment when a row is omitted", () => {
+  const ctx = context(); ctx.display = "comments"; ctx.shown = () => false;
+  ctx.comments = [
+    { id: "near", file: 0, place: { type: "lines", side: "new", first: 4, last: 5 }, text: "Near" },
+    { id: "far", file: 1, place: { type: "file" }, text: "Far" },
+  ];
+  assert.deepEqual(normalize(ctx, { type: "line", file: 0, side: "new", line: 1 }), { type: "comment", id: "near" });
+  ctx.files = ctx.files.slice(1); ctx.comments = ctx.comments.slice(1);
+  assert.deepEqual(normalize(ctx, { type: "header", file: 0 }), { type: "comment", id: "far" });
+});
 test("initial changed row prefers new; side movement preserves a paired row", () => {
   const ctx = context();
   assert.deepEqual(first(ctx), { type: "line", file: 0, side: "new", line: 4 });

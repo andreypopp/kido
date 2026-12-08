@@ -108,7 +108,8 @@ the diff and `@pierre/trees` draws the tree.
 - `RANGE` is one argument. A value that starts with `-` is a usage
   error. A usage error exits 124; `--help` prints the usage.
 - `--browser` uses the SDK's browser target. The program prints the
-  URL and opens it. The agent list is then not available ("Agents").
+  URL and opens it. The agent list needs `KO_PANE`, not the target:
+  outside a pane it is not available ("Agents").
 - `PATH...` after `--` limits a git diff to those paths. It is a
   usage error for a patch from stdin.
 - In a pane, the program shows the page when the SDK reports support
@@ -448,7 +449,7 @@ pane's identity headers. Each call has a deadline of 5 s.
 ```ts
 type Agents =
   | { type: "agents"; rows: AgentRow[]; nearest?: string }   // nearest is absent when rows is empty
-  | { type: "unavailable"; message: string };                // no pane identity (--browser), or ko refused
+  | { type: "unavailable"; message: string };                // no KO_PANE, or ko refused
 type AgentRow = { target: string; title: string; window: "this" | "other"; state?: AgentState };
 type Sent =
   | { type: "sent"; at: number; revision: number }
@@ -475,8 +476,11 @@ type Sent =
   characters of the pattern of `MessageId`) and runs `ko api -X POST
   --input - /prompt` with a `SendPrompt` body. It sends once and
   never again by itself.
-  - Exit 0: `sent`. The program marks those comments with
-    `review.markSent` and answers with the new revision.
+  - Exit 0: `sent`. At the start of the send the program keeps the
+    text of each named comment; `review.markSent` marks only the
+    comments that still have that text, because an edit that
+    arrives during the send is not in the message (item 15). It
+    answers with the new revision.
   - An error body of kind `invalid`, `refused`, `no_agent`,
     `multiple_agents` or `not_found`: `refused`, with ko's message.
     Nothing was delivered. Retry is a new send with a new id.
@@ -484,7 +488,11 @@ type Sent =
     `unavailable`): `uncertain`. The page shows "may have arrived;
     not resent" and Copy. A paste target has no deduplication, so a
     repeat could type the review twice.
-- A stale `revision` in `/send` gets 409 and sends nothing.
+- A stale `revision` in `/send` gets 409 and sends nothing. A
+  `/send` while another runs is `refused` and starts no `ko`. The
+  page takes the text, the ids and the revision from one review in
+  its queue of writes, so a pending edit is in the message or not
+  named in it.
 - No agent, and `unavailable`: the button is "No agent" and off; the
   menu has Copy as Markdown only.
 - **Copy** writes the clipboard in the key's or the click's gesture
@@ -652,9 +660,27 @@ Unit 5 decided these points (the manager):
   then the composer's, the filter's, the tree's, the card's and the
   keys that act the same everywhere. It shows only bound keys.
 - **Unit 6** binds `r`, `S` and `y`, adds the `send_menu` mode and
-  puts the Comments switch and the Send button in Tab's order. `q`
-  quits at once until unit 6 adds the rule for comments that are
-  not sent.
+  puts the Comments switch, Split | Stacked, the Send button, its
+  arrow and a shown toast's action in Tab's order. `q` with
+  comments that are not sent arms a 3 s deadline; a second `q` that
+  is not a key repeat closes.
+
+Unit 6 decided these points (the manager):
+
+- **Comments only.** `view.ts` keeps the files of the patch and the
+  items that show. Comments-only items are the excerpts of
+  `excerpt.ts`, with the files' indices as ids; the mode has no
+  gap rows and no Show. While a needed `/file` loads, the page
+  keeps the last excerpts, then builds them again. The last
+  comment's delete ends the mode.
+- **The "@@ lines" row.** `CodeView` does not pass FileDiff's
+  custom separator callback, so `view.ts` writes the label from the
+  excerpt's metadata in `onPostRender` and `unsafeCSS` styles it.
+- **One toast.** Every writer (delete with Undo, an error, a send
+  result, Copy, the close warning) uses one page function with an
+  optional action and an expiry.
+- **Composer first.** The Send button and its arrow do nothing
+  while the composer is open.
 - **Find** is `page/find.ts`. The library's search gives counts,
   not places, so the module also scans the code with the library's
   scan and merges the comments' matches in row order. After a

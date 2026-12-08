@@ -3,6 +3,7 @@ import { mkdtemp, writeFile, rm, readFile } from "node:fs/promises";
 import { once } from "node:events";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { fakeKo } from "../testdata/ko.ts";
 import { repository } from "../testdata/repository.ts";
 import { webkit, type Page } from "playwright";
 import { deadline } from "../../koa/visual/deadline.ts";
@@ -15,7 +16,8 @@ export const source = { type: "git" as const, label: "HEAD~3..", directory: "~/W
 export async function harness() {
   const scratch = await mkdtemp("/tmp/kodiff-layout-");
   for (const name of ["open", "xdg-open"]) await writeFile(join(scratch, name), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-  const env = { PATH: `${scratch}:${process.env.PATH}`, HOME: scratch, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
+  await fakeKo(scratch);
+  const env = { KO_PANE: "pane_9", PATH: `${scratch}:${process.env.PATH}`, HOME: scratch, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
   const directory = join(scratch, "repo");
   await repository(directory, env);
   const program = fileURLToPath(new URL("../../build/kodiff/share/kodiff/kodiff.js", import.meta.url));
@@ -27,7 +29,7 @@ export async function harness() {
     child.once("exit", code => reject(Error(`program exit ${code}: ${errors}`))); child.once("error", reject);
   }));
   const browser = await webkit.launch();
-  return { browser, url, async close() {
+  return { browser, url, scratch, async close() {
     await browser.close();
     if (child.exitCode === null && child.signalCode === null) { const exited = once(child, "exit"); child.kill("SIGTERM"); await deadline("program exit", 5, exited); }
     await rm(scratch, { recursive: true, force: true });

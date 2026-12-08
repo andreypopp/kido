@@ -2,6 +2,7 @@ import {
   CodeViewSearchScan, LineCuts, MAX_SEARCH_MATCHES, type CodeViewSearchMatch, type SearchPanelState,
   type SearchLineCuts, type CodeView, type CodeViewOptions,
 } from "@pierre/diffs";
+import { inline } from "./text.ts";
 import type { Comment } from "../review.ts";
 import type { Context, Cursor } from "./rows.ts";
 
@@ -16,7 +17,6 @@ export function createFind(host: HTMLElement, surface: {
   setCursor(cursor: Cursor): void;
 }) {
   const { code: view, context, options, lineNodes, lineText, cursorElements, onFold, setCursor } = surface;
-  const files = context.files;
   let search: SearchPanelState | undefined;
   type Match = { type: "code"; match: CodeViewSearchMatch; index: number }
     | { type: "comment"; comment: Comment; order: number; start: number; end: number };
@@ -56,12 +56,13 @@ export function createFind(host: HTMLElement, surface: {
     const pending = mine.pending ??= { backwards, navigated: false };
     if (!mine.scan) {
       mine.scan = new CodeViewSearchScan({ text: query, replaceText: "", caseSensitive: false, wholeWord: false, regex: false },
-        files.length, position => {
-          const item = view.getItem(String(position));
+        context.files.length, position => {
+          const id = context.files[position].index;
+          const item = view.getItem(String(id));
           if (item?.type !== "diff") throw Error("Missing diff search item");
-          return { type: "diff", itemId: String(position), fileDiff: item.fileDiff,
+          return { type: "diff", itemId: String(id), fileDiff: item.fileDiff,
             diffStyle: options.diffStyle === "split" ? "split" : "unified", additionsOnly: false,
-            lineCuts: cuts.get(position)?.value ?? {
+            lineCuts: cuts.get(id)?.value ?? {
               cutLength: options.tokenizeMaxLineLength ?? Infinity, expandedLines: unexpanded.expandedLines,
             } };
         }, MAX_SEARCH_MATCHES);
@@ -80,13 +81,13 @@ export function createFind(host: HTMLElement, surface: {
       const list: Match[] = code.map((match, index) => ({ type: "code", match, index }));
       const needle = query.toLowerCase();
       for (const [order, comment] of context.comments.entries()) {
-        const text = comment.text.toLowerCase();
+        const text = inline(comment.text).map(part => part.text).join("").toLowerCase();
         for (let start = text.indexOf(needle); start >= 0; start = text.indexOf(needle, start + needle.length)) {
           list.push({ type: "comment", comment, order, start, end: start + needle.length });
         }
       }
       const positions = new Map<number, Map<string, number>>();
-      for (const file of files) {
+      for (const file of context.files) {
         const lines = new Map<string, number>();
         let index = 0;
         for (const region of context.regions(file.index)) for (const row of region.rows) {
@@ -181,7 +182,8 @@ export function createFind(host: HTMLElement, surface: {
     onPostRender(file: number, value: SearchLineCuts) {
       const stamp = `${value.cutLength}:${[...value.expandedLines.additions]}:${[...value.expandedLines.deletions]}`;
       if (cuts.get(file)?.stamp !== stamp && find?.scan) {
-        find.scan.rescanItem(file);
+        const position = context.files.findIndex(item => item.index === file);
+        if (position >= 0) find.scan.rescanItem(position);
         find.list = undefined;
         if (find.pending) { find.pending.index = undefined; find.pending.navigated = false; }
       }

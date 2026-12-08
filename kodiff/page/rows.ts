@@ -8,6 +8,7 @@ export type Cursor =
   | { type: "comment"; id: string };
 export type Context = {
   files: File[];
+  display: "full" | "comments";
   folded: ReadonlySet<number>;
   comments: Comment[];
   layout: "split" | "stacked";
@@ -102,6 +103,14 @@ export function first(context: Context): Cursor {
 }
 export function normalize(context: Context, cursor: Cursor): Cursor {
   const file = cursorFile(context, cursor);
+  if (context.display === "comments" && (!context.files.some(item => item.index === file) || cursor.type === "gap"
+    || cursor.type === "line" && !context.shown(file, cursor.side, cursor.line))) {
+    const nearest = [...context.comments].sort((a, b) => Math.abs(a.file - file) - Math.abs(b.file - file)
+      || (cursor.type === "line" ? Math.abs((a.place.type === "lines" ? a.place.last : 0) - cursor.line)
+        - Math.abs((b.place.type === "lines" ? b.place.last : 0) - cursor.line) : 0))[0];
+    return nearest ? { type: "comment", id: nearest.id } : first(context);
+  }
+  if (!context.files.some(item => item.index === file)) return first(context);
   if (cursor.type === "header") return cursor;
   if (context.folded.has(file)) return { type: "header", file };
   if (cursor.type === "comment") return context.comments.some(comment => comment.id === cursor.id) ? cursor : { type: "header", file };

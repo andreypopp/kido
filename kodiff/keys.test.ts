@@ -13,7 +13,7 @@ test("bindings are unique within each mode", () => {
     "j", "k", "h", "l", "n", "p", "J", "K", "]", "[", " ", "g", "G", "V", "Escape", "c", "C", "Enter", "e",
     "Backspace", "Delete", "u", "v", "s", "/", "t", "?", "q", "Tab",
   ]) assert.ok(binding("diff", { ...plain, key }), key);
-  for (const key of ["r", "S", "y"]) assert.equal(binding("diff", { ...plain, key }), undefined);
+  for (const key of ["r", "S", "y"]) assert.ok(binding("diff", { ...plain, key }), key);
 });
 test("modified letters are not plain commands; composing text passes through", () => {
   for (const modifier of ["metaKey", "ctrlKey", "altKey", "isComposing"] as const) {

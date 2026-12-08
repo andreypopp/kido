@@ -7,10 +7,11 @@ export type Mode =
   | { type: "composer"; target: Draft; discard: "idle" | "asked"; text: string; caret: [number, number] }
   | { type: "filter" }
   | { type: "tree" }
-  | { type: "keys" };
+  | { type: "keys" }
+  | { type: "send_menu"; marked: number };
 export type Action = { type: "move"; motion: Motion } | {
   type: "range" | "escape" | "comment" | "file_comment" | "activate" | "edit" | "delete" | "undo" | "viewed"
-    | "layout" | "filter" | "tree" | "help" | "quit" | "submit" | "tab" | "backtab";
+    | "comments" | "send_menu" | "copy" | "menu_next" | "menu_previous" | "layout" | "filter" | "tree" | "help" | "quit" | "submit" | "tab" | "backtab";
 };
 type Binding = { mode: Mode["type"] | "everywhere"; keys: string[]; action: Action; label: string };
 export function draftLocation(draft: Extract<Mode, { type: "composer" }>, comments: Comment[]): { file: number; place: Place } {
@@ -42,6 +43,13 @@ export const bindings: Binding[] = [
   { mode: "diff", keys: ["Backspace", "Delete"], action: { type: "delete" }, label: "Delete the comment" },
   { mode: "diff", keys: ["u"], action: { type: "undo" }, label: "Bring back the deleted comment" },
   { mode: "diff", keys: ["v"], action: { type: "viewed" }, label: "Mark the file viewed" },
+  { mode: "diff", keys: ["r"], action: { type: "comments" }, label: "Comments only or the whole diff" },
+  { mode: "diff", keys: ["S"], action: { type: "send_menu" }, label: "The Send menu" },
+  { mode: "diff", keys: ["y"], action: { type: "copy" }, label: "Copy as Markdown" },
+  { mode: "send_menu", keys: ["ArrowDown"], action: { type: "menu_next" }, label: "The next agent or Copy" },
+  { mode: "send_menu", keys: ["ArrowUp"], action: { type: "menu_previous" }, label: "The previous agent or Copy" },
+  { mode: "send_menu", keys: ["Enter"], action: { type: "activate" }, label: "Send to the agent or Copy" },
+  { mode: "send_menu", keys: ["Escape"], action: { type: "escape" }, label: "Close the Send menu" },
   { mode: "diff", keys: ["s"], action: { type: "layout" }, label: "Split or stacked" },
   { mode: "diff", keys: ["/"], action: { type: "filter" }, label: "The files' filter" },
   { mode: "diff", keys: ["t"], action: { type: "tree" }, label: "The tree" },

@@ -30,7 +30,34 @@ footer{display:flex;justify-content:flex-end;padding:8px;border-top:1px solid va
 .seg{display:inline-flex;border:1px solid var(--hair2);border-radius:7px;overflow:hidden;height:24px}
 .seg button{border:0;background:none;color:var(--muted);padding:0 7px;font-size:11px}
 .seg button[aria-pressed=true]{background:var(--well2);color:var(--ko-fg)}
-.compact footer{display:none}
+.compact #layout{display:none}
+footer{flex-wrap:wrap;gap:8px}
+#review-controls{display:grid;grid-template-columns:auto 1fr;gap:8px;width:100%}
+#review-controls #layout{justify-self:end}
+#review-controls #send-controls{grid-column:1 / -1}
+#comments-button{text-align:left}
+#comments-button[aria-pressed=true]{font-weight:600;border-color:var(--ko-fg)}
+#send-controls{position:relative}
+.send-split{display:flex}
+.send-split #send-button{flex:1;text-align:center;border-radius:4px 0 0 4px}
+.send-split #send-arrow{border-radius:0 4px 4px 0;border-left:1px solid var(--hair)}
+#sent-summary{font-size:11px;color:var(--secondary)}
+.comment-band.sent{opacity:.7}
+.send-menu{position:fixed;z-index:20;min-width:216px;background:var(--ko-bg);border:1px solid var(--hair2);border-radius:6px;padding:4px;box-shadow:0 6px 20px #0002}
+.send-menu button{display:flex;justify-content:space-between;gap:16px;width:100%;border:0;background:none;color:var(--ko-fg);padding:6px 8px;text-align:left;font:12px -apple-system,system-ui,sans-serif}
+.send-menu button.marked{background:color-mix(in srgb,var(--ko-fg) 8%,var(--ko-bg));border-radius:3px}
+.send-menu button.chosen{font-weight:600}
+.send-menu button.chosen span{font-weight:400}
+.send-menu button.copy-row{border-top:1px solid var(--hair);margin-top:4px;padding-top:8px}
+.send-menu p{font-size:10px;color:var(--secondary);margin:7px 8px 3px}
+.send-menu span{color:var(--secondary);font-size:11px}
+.narrow #review-controls{display:flex;align-items:center;width:auto;gap:4px}
+.narrow #review-controls .btn{font-size:13px;height:24px;padding:0 3px;white-space:nowrap}
+.narrow #bar-source{display:none}
+.narrow .bar{gap:4px;padding-left:4px}
+.narrow #files-button{font-size:13px;height:24px;padding:0 3px}
+.narrow #send-button{flex:none}
+.narrow #sent-summary{max-width:65px;font-size:9px}
 #diff{flex:1;min-width:0;height:100%;overflow:auto;outline:none;container-type:inline-size}
 .fh{height:28px;display:flex;align-items:center;gap:8px;padding:0 8px 0 10px;background:var(--well);border-bottom:1px solid var(--hair);font:12px var(--ko-font-family);white-space:nowrap;overflow:hidden}
 .fold{background:none;border:0;padding:0;width:10px;flex:none;color:var(--muted);font-size:18px}
@@ -55,6 +82,7 @@ footer{display:flex;justify-content:flex-end;padding:8px;border-top:1px solid va
 .comment{display:flex;align-items:center;gap:5px}
 .comment-band{display:flex;align-items:flex-start;gap:12px;padding:5px 10px 6px 18px;background:color-mix(in srgb,var(--ko-color-4) 8%,var(--ko-bg));font:12.5px/1.45 -apple-system,system-ui,sans-serif}
 .comment-text{flex:1;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.comment-text code{font:11.5px var(--ko-font-family);background:var(--well2);border-radius:3px;padding:0 3px}
 .comment-controls{display:flex;align-items:center;gap:7px;flex:none;white-space:nowrap;color:var(--muted);font:10.5px/18px -apple-system,system-ui,sans-serif}
 .comment-controls button{border:0;background:none;color:inherit;padding:0;text-decoration:underline;text-decoration-color:var(--hair2);text-underline-offset:2px;font:inherit}
 .comment-controls button:last-child:hover{color:var(--ko-color-1)}

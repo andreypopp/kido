@@ -1,6 +1,7 @@
-import { createServer, type ServerResponse } from "node:http";
-import { initial } from "./review.ts";
-import { reviewPut } from "./records.ts";
+import { createServer, type ServerResponse, type IncomingMessage } from "node:http";
+import { initial, markSent } from "./review.ts";
+import { reviewPut, sendRequest } from "./records.ts";
+import { agents } from "./agents.ts";
 import { readFile } from "node:fs/promises";
 import { webview } from "../webview/index.ts";
 import { readGit, contents, type GitInput } from "./git.ts";
@@ -39,9 +40,18 @@ const html = await readFile(new URL(checkout ? "page/page.html" : "page.html", r
 const script = assets ? assets.outputFiles.find((file: { path: string }) => file.path.endsWith("page.js")).text : await readFile(new URL("page.js", root), "utf8");
 const style = assets ? assets.outputFiles.find((file: { path: string }) => file.path.endsWith("page.css")).text : await readFile(new URL("page.css", root), "utf8");
 const document = `${html}<style>${style}</style><script type="module">${script.replaceAll("</script", "<\\/script")}</script>`;
+const agent = agents(process.env.KO_PANE);
+let sending = false;
 let review = initial, revision = 0;
 const subscribers = new Set<ServerResponse>();
 function broadcast() { for (const response of subscribers) response.write(`event: review\ndata: ${revision}\n\n`); }
+async function json(request: IncomingMessage, limit: number): Promise<unknown> {
+  try {
+    const chunks: Buffer[] = []; let bytes = 0;
+    for await (const chunk of request) { bytes += chunk.length; if (bytes > limit) return; chunks.push(chunk); }
+    return JSON.parse(Buffer.concat(chunks).toString());
+  } catch { return; }
+}
 const server = createServer(async (request, response) => {
   const url = new URL(request.url ?? "/", "http://kodiff");
   if (request.method === "GET" && url.pathname === "/") {
@@ -57,23 +67,33 @@ const server = createServer(async (request, response) => {
     response.write(`event: review\ndata: ${revision}\n\n`);
     response.on("close", () => subscribers.delete(response));
   } else if (request.method === "PUT" && url.pathname === "/review") {
-    let body;
-    try {
-      const chunks: Buffer[] = [];
-      let bytes = 0;
-      for await (const chunk of request) {
-        bytes += chunk.length;
-        if (bytes > 1024 * 1024) throw Error("Review too large");
-        chunks.push(chunk);
-      }
-      body = reviewPut(JSON.parse(Buffer.concat(chunks).toString()));
-    } catch { body = undefined; }
+    const body = reviewPut(await json(request, 1024 * 1024));
     if (!body) { response.writeHead(400); response.end(); return; }
     const stale = body.revision !== revision;
     if (!stale) { review = body.review; revision += 1; }
     response.writeHead(stale ? 409 : 200, { "content-type": "application/json" });
     response.end(JSON.stringify(stale ? { revision, review } : { revision }));
     broadcast();
+  } else if (request.method === "GET" && url.pathname === "/agents") {
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify(await agent.list()));
+  } else if (request.method === "POST" && url.pathname === "/send") {
+    const body = sendRequest(await json(request, 2 * 1024 * 1024));
+    if (!body) { response.writeHead(400); response.end(); return; }
+    response.setHeader("content-type", "application/json");
+    if (body.revision !== revision) { response.writeHead(409); response.end(JSON.stringify({ revision, review })); return; }
+    if (sending) { response.end(JSON.stringify({ type: "refused", message: "A send is already pending." })); return; }
+    const ids = new Set(body.comments);
+    const snapshot = review.comments.filter(comment => ids.has(comment.id) && !comment.sent).map(({ id, text }) => ({ id, text }));
+    if (snapshot.length !== body.comments.length) { response.writeHead(400); response.end(); return; }
+    sending = true;
+    try {
+      const result = await agent.send(body.target, body.text);
+      if (result.type === "sent") {
+        review = markSent(review, snapshot, { at: result.at, target: body.target, title: result.title }); revision += 1; broadcast();
+        response.end(JSON.stringify({ type: "sent", at: result.at, revision }));
+      } else response.end(JSON.stringify(result));
+    } finally { sending = false; }
   } else if (request.method === "GET" && url.pathname === "/patch") {
     if (data.input.type === "failed") { response.writeHead(404); response.end(); return; }
     response.writeHead(200, { "content-type": "text/plain; charset=utf-8" });

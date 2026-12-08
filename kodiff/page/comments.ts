@@ -1,3 +1,4 @@
+import { inline, deliveryTime } from "./text.ts";
 import type { Comment, Place } from "../review.ts";
 
 export type Draft = Extract<import("./keys.ts").Mode, { type: "composer" }>;
@@ -33,9 +34,16 @@ export function createComments(actions: CommentActions) {
       element.className = "comment-band";
       element.dataset.commentId = comment.id;
       const text = document.createElement("div");
-      text.className = "comment-text"; text.textContent = comment.text;
+      text.className = "comment-text";
+      for (const part of inline(comment.text)) {
+        if (part.type === "code") {
+          const code = document.createElement("code"); code.textContent = part.text; text.append(code);
+        } else text.append(part.text);
+      }
+      if (comment.sent) element.classList.add("sent");
       const controls = document.createElement("div"); controls.className = "comment-controls";
       controls.append(placeLabel(comment.place));
+      if (comment.sent) controls.append(` · sent ${deliveryTime(comment.sent.at)}`);
       for (const [label, action] of [["Edit", () => actions.edit(comment.id)], ["Delete", () => actions.remove(comment.id)]] as const) {
         const button = document.createElement("button"); button.tabIndex = -1; button.textContent = label; button.onclick = action; controls.append(button);
       }
