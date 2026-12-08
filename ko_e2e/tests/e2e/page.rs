@@ -327,7 +327,13 @@ fn page_exit_failure_order_and_cleanup() {
 #[test]
 fn page_held_and_flooded_output_does_not_hold_the_pane() {
     let s = start(&[]);
-    for (name, background) in [("held", "sleep 60"), ("flood", "yes flood")] {
+    for (name, background) in [
+        ("held", "sleep 60"),
+        (
+            "flood",
+            "(yes flood | head -c 40000; : > flood.ready; exec yes flood)",
+        ),
+    ] {
         let gate = fifo(&s.scratch, name);
         let pane = page(
             &s,
@@ -344,6 +350,11 @@ fn page_held_and_flooded_output_does_not_hold_the_pane() {
         let descendant =
             ko_sys::pid::Pid::new(fs::read_to_string(pidfile).unwrap().parse().unwrap()).unwrap();
         let (mut client, _) = s.client(None);
+        if name == "flood" {
+            poll("flood output written", || {
+                s.scratch.join("flood.ready").exists()
+            });
+        }
         release(&s.scratch, &gate, "exit");
         let failed = client.event("failed");
         assert_eq!(failed["pane"], pane);
