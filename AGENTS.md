@@ -292,8 +292,8 @@ Conventions:
   `Group::signal` checks the start time and the group again.
   `ko-pane` signals its program's group only through the
   `ko_sys::pid::Program` that `pty::spawn` returned after `exec`, and
-  `ko enter --exec` only through the `Program` that `spawn::grouped`
-  returned: it owns the child, is not `Copy`, and its reap consumes
+  `ko enter --exec` and `ko enter --page` only through the `Program`
+  that `spawn::grouped` returned: it owns the child, is not `Copy`, and its reap consumes
   it, so no group signal follows the reap. `ESRCH` is not an error,
   and neither is `EPERM` on a group signal. `bench/client.py` signals
   only through `signal_child`. `koa/koa-agent.ts` signals only the

@@ -125,9 +125,117 @@ fn link(poll: &mut Poll, fd: OwnedFd, interest: Interest) -> io::Result<Link> {
     })
 }
 
-/// The command of an exec session, which the server's first frame names, in its own process
-/// group, with frames on stdin and stdout. `inherited` is the environment that the command
-/// starts from.
+pub(crate) fn page(
+    executable: &std::path::Path,
+    argv: &[&str],
+    env: &[Vec<u8>],
+    cwd: Option<&std::path::Path>,
+    escalation: Duration,
+) -> Result<Exit, Failure> {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Shutdown {
+        Running,
+        Hanging,
+        Killed,
+    }
+
+    let signals = Signals::install(&[Signal::Term, Signal::Hup, Signal::Int, Signal::Child])?;
+    let input = fd::inherited(0)?;
+    let output = fd::inherited(1)?;
+    let error = fd::inherited(2)?;
+    fd::set_nonblocking(input.as_fd())?;
+    let mut poll = Poll::new();
+    let signal_token = poll.watch(signals.fd(), Interest::Read);
+    let input_token = poll.watch(input.as_fd(), Interest::Read);
+    let grace = poll.timer();
+    let (reader, writer) = io::pipe()?;
+    let program = spawn::grouped(
+        executable,
+        argv,
+        &[(reader.as_fd(), 0), (output.as_fd(), 1), (error.as_fd(), 2)],
+        Env::Only(env),
+        cwd,
+    )
+    .map_err(|error| Failure::Spawn(executable.display().to_string(), error))?;
+    drop(reader);
+    let mut lifetime = Some(writer);
+    let mut result = (|| -> Result<Exit, Failure> {
+        let mut shutdown = Shutdown::Running;
+        let mut events = Events::default();
+        loop {
+            if let Some(exit) = program.peek_exit()? {
+                return Ok(exit);
+            }
+            poll.turn(Mode::Wait, &mut events)?;
+            let mut end = false;
+            for ready in events.ready() {
+                if ready.token == signal_token {
+                    let mut pending = Vec::new();
+                    signals.take(&mut pending)?;
+                    end |= pending.iter().any(|signal| *signal != Signal::Child);
+                } else if ready.token == input_token {
+                    let mut buffer = [0; CHUNK];
+                    for _ in 0..16 {
+                        match fd::read(input.as_fd(), &mut buffer) {
+                            Ok(0) => {
+                                end = true;
+                                break;
+                            }
+                            Ok(_) => {}
+                            Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                            Err(error) => return Err(error.into()),
+                        }
+                    }
+                }
+            }
+            if end && shutdown == Shutdown::Running {
+                lifetime.take();
+                program.signal(Signal::Hup)?;
+                poll.interest(input_token, Interest::Idle);
+                poll.start(grace, escalation, None)?;
+                shutdown = Shutdown::Hanging;
+            }
+            for due in events.due() {
+                if poll.current(*due) && due.timer == grace && shutdown == Shutdown::Hanging {
+                    program.signal(Signal::Kill)?;
+                    shutdown = Shutdown::Killed;
+                }
+            }
+        }
+    })();
+    lifetime.take();
+    poll.interest(input_token, Interest::Idle);
+    if let Err(error) = program.signal(Signal::Kill)
+        && result.is_ok()
+    {
+        result = Err(error.into());
+    }
+    let mut events = Events::default();
+    loop {
+        match program.peek_exit() {
+            Ok(Some(_)) => break,
+            Err(error) => {
+                let _ = program.reap();
+                return result.and(Err(error.into()));
+            }
+            Ok(None) => {}
+        }
+        if let Err(error) = poll.turn(Mode::Wait, &mut events)
+            && result.is_ok()
+        {
+            result = Err(error.into());
+        }
+        let mut pending = Vec::new();
+        if let Err(error) = signals.take(&mut pending)
+            && result.is_ok()
+        {
+            result = Err(error.into());
+        }
+    }
+    let reaped = program.reap().map_err(Failure::Io);
+    result.and(reaped)
+}
+
 pub fn run(inherited: Vec<Vec<u8>>) -> Result<End, Failure> {
     let input = fd::inherited(0)?;
     let output = fd::inherited(1)?;

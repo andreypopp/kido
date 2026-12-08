@@ -174,7 +174,9 @@ impl State {
         let settings = self.runtimes.settings(key).map_err(|error| error.message)?;
         self.write_runtime_token(key, id)
             .map_err(|error| error.message)?;
-        let cwd = Dir::Host(PathBuf::from(request.cwd.as_str()));
+        let cwd = Dir::Host(PathBuf::from(request.cwd.as_str()))
+            .in_runtime(&settings)
+            .map_or(Dir::Default, Dir::Runtime);
         let wrap = Wrap {
             exe: &self.config.exe,
             root: self.runtimes.root(),
@@ -182,6 +184,10 @@ impl State {
             runtime: &settings,
             pane: id,
             cwd: &cwd,
+            launch: &crate::pane::LaunchKind::Terminal {
+                webview_supported: self.webview_supported(),
+            },
+            escalation: self.config.page_escalation,
             env: &request.env,
             server_env: &self.config.env,
         };

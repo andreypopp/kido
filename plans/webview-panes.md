@@ -380,9 +380,8 @@ the command:
 
 - **Routed koa** (`koa: host`) is a host pane: a page pane from unit
   6.
-- **A page pane inside a runtime** is unit 8. Until then a `Page`
-  command with a `runtime` is `invalid`, and `Command::Koa` for a
-  runtime with `koa: runtime` stays a terminal pane.
+- **A page pane inside a runtime** is built (unit 8):
+  docs/design-runtimes.md, "A page pane in a runtime".
 - **Start.** The wrapper argv of `ko_server/src/runtime/pane.rs`
   stays, and the coordinator spawns it as the pane's `Program`. Each
   kind's transport must work without a tty (`ssh` without `-t`,

@@ -21,7 +21,7 @@ use ko_wire::vars::Vars;
 pub(crate) struct Program {
     pub(crate) argv: Vec<Vec<u8>>,
     pub(crate) record: Vec<Vec<u8>>,
-    pub(crate) cwd: PathBuf,
+    pub(crate) cwd: crate::runtime::pane::Dir,
     pub(crate) env: Vec<Variable>,
 }
 
@@ -40,13 +40,20 @@ pub(crate) struct Birth {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LaunchKind {
     Terminal { webview_supported: bool },
-    Page,
+    Page { command: PageCommand },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PageCommand {
+    Direct,
+    Shell,
 }
 
 #[derive(Debug)]
 pub(crate) enum Spawn<'a> {
     Terminal(Launch<'a>),
     Page {
+        cwd: &'a std::path::Path,
         id: PaneId,
         size: Size,
         env: &'a [Vec<u8>],
@@ -124,14 +131,15 @@ impl Pane {
                     page: None,
                 },
             ),
-            Spawn::Page { id, size, env } => (
+            Spawn::Page { id, size, env, cwd } => (
                 id,
                 size,
                 Body::Page {
                     process: crate::page_program::PageProgram::spawn(
                         &birth.program.argv,
                         env,
-                        &birth.program.cwd,
+                        birth.program.cwd,
+                        cwd,
                         io.poll,
                     )?,
                 },
@@ -206,7 +214,9 @@ impl Pane {
     pub(crate) fn cwd(&self) -> &[u8] {
         match &self.body {
             Body::Terminal { proc, .. } => proc.cwd(),
-            Body::Page { process } => process.directory().as_os_str().as_encoded_bytes(),
+            Body::Page { process } => process
+                .directory()
+                .map_or(&[], |path| path.as_os_str().as_encoded_bytes()),
         }
     }
 
@@ -218,7 +228,9 @@ impl Pane {
     ) -> Option<PathBuf> {
         match &self.body {
             Body::Terminal { proc, .. } => proc.directory(place, foreground, resolve),
-            Body::Page { process } => resolve(process.directory().to_owned()),
+            Body::Page { process } => process
+                .directory()
+                .and_then(|path| resolve(path.to_owned())),
         }
     }
 

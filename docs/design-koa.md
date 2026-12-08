@@ -273,10 +273,10 @@ nor its page bridge.
 ### Surfaces
 
 koa reads `view.surface` and runs on either. In a page pane (New
-Agent, a top-level spawn, a routed koa) the page shows from birth:
-koa never shows or hides.
-In a terminal pane (a typed `koa`, `--browser` in a pane, a koa
-inside a runtime) koa shows on support. Without support both print
+Agent, a top-level spawn, a routed koa, a koa inside a runtime) the
+page shows from birth: koa never shows or hides.
+In a terminal pane (a typed `koa`, `--browser` in a pane) koa shows
+on support. Without support both print
 a notice and keep serving. The surface decides only these edges:
 
 - Root status and title: in a page pane, the status route

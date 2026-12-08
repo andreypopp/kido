@@ -119,14 +119,13 @@ is `koa` and its flags, without the shell. In a runtime, the
 runtime's shell runs the bare `koa`.
 
 The command and the pane's place decide the surface
-(`ko_server/src/state/runtime_ops.rs`). A host koa, routed or not, is
-a page pane: it has no terminal, and koa serves its page from birth
+(`ko_server/src/state/runtime_ops.rs`). A koa, on the host, routed
+or inside a runtime, is a page pane: it has no terminal, and koa serves its page from birth
 (design-koa.md, "Surfaces"). When the login PATH has no koa, `ko
 shell` exits 1 with the line `ko shell: koa was not found on the
 login PATH`, and the pane goes with that line in the client's failure
-notice. A koa with `browser`, and a koa inside a runtime, are
-terminal panes: browser mode prints its URL on the terminal, and a
-page pane inside a runtime does not exist yet. A typed `koa` in a
+notice. A koa with `browser` is a terminal pane: browser mode prints
+its URL on the terminal. A typed `koa` in a
 shell stays in the terminal and uses webview mode.
 
 The request's `cwd` is koa's launch directory, and koa takes it as

@@ -16,6 +16,134 @@ use crate::outer::{Keys, Outer};
 use crate::panes::{as_pane, headers, post, raw, raw_on, refuses, token_pane_in_new_session};
 
 #[test]
+fn runtime_page_environment_directory_and_lifetime() {
+    let work = Dir::new("ko-runtime-page-");
+    let target = work.join("sp ace");
+    fs::create_dir(&target).unwrap();
+    let target = fs::canonicalize(target).unwrap();
+    let host = work.join("host sp ace");
+    fs::create_dir(&host).unwrap();
+    let host = fs::canonicalize(host).unwrap();
+    let s = serve(
+        &format!(
+            "runtimes:\n  dev:\n    command: {{}}\n    paths:\n      - host: {}\n        runtime: {}\n",
+            host.display(),
+            target.display()
+        ),
+        &[],
+    );
+    let pane = s.new_pane(json!({
+        "runtime":"dev", "cwd":text_of(&host),
+        "env":[{"name":"TERM","value":"bad"},{"name":"TERMINFO_DIRS","value":"bad"}],
+        "command":{"type":"page","argv":["/bin/sh","-c","env > environment; printf '%s' $$ > leader; printf ready > ready; read line; printf eof > ended"]}
+    }));
+    assert_eq!(s.row(&pane)["surface"]["type"], "page");
+    let row = s.wait_row(&pane, "runtime page program status", |row| {
+        row["status"]["kind"]["type"] == "runtime"
+    });
+    assert_eq!(row["status"]["kind"]["type"], "runtime");
+    assert_eq!(row["status"]["kind"]["pane"]["type"], "program");
+    assert_eq!(row["cwd"], text_of(&target));
+    poll("runtime page ready", || target.join("ready").exists());
+    let env = fs::read_to_string(target.join("environment")).unwrap();
+    assert!(env.lines().any(|line| line == "KO_RUNTIME=dev"), "{env}");
+    assert!(
+        env.lines().any(|line| line == format!("KO_PANE={pane}")),
+        "{env}"
+    );
+    assert!(
+        !env.lines()
+            .any(|line| line.starts_with("TERM=") || line.starts_with("TERMINFO_DIRS=")),
+        "{env}"
+    );
+    assert!(!target.join("ended").exists());
+    let inner = s.new_pane(json!({"runtime":"dev", "cwd":{"pane":pane}, "command":{"type":"page","argv":["/bin/cat"]}}));
+    assert_eq!(s.row(&inner)["cwd"], text_of(&target));
+    let outer =
+        s.new_pane(json!({"cwd":{"pane":pane}, "command":{"type":"page","argv":["/bin/cat"]}}));
+    assert_eq!(s.row(&outer)["cwd"], text_of(&host));
+    let token = env
+        .lines()
+        .find_map(|line| line.strip_prefix("KO_PANE_TOKEN="))
+        .unwrap();
+    refuses(
+        via(
+            &s,
+            "dev",
+            ("POST", "/panes"),
+            Some((&pane, token)),
+            &json!({"runtime":"other", "command":{"type":"page","argv":["/bin/cat"]}}),
+        ),
+        "creates panes in dev, not in other",
+    );
+    refuses(
+        via(
+            &s,
+            "dev",
+            ("POST", "/panes"),
+            Some((&pane, token)),
+            &json!({"parent":outer, "command":{"type":"page","argv":["/bin/cat"]}}),
+        ),
+        "may name only itself",
+    );
+    let leader = Pid::new(
+        fs::read_to_string(target.join("leader"))
+            .unwrap()
+            .parse()
+            .unwrap(),
+    )
+    .unwrap();
+    s.delete(&format!("/panes/{pane}")).ok();
+    wait_gone(leader, "runtime page lifetime closure");
+}
+
+#[test]
+fn runtime_page_escalates_and_cleans_descendants_after_server_death() {
+    let mut s = serve("runtimes:\n  dev:\n    command: {}\n", &[]);
+    for crash in [false, true] {
+        let work = Dir::new("ko-page-escalate-");
+        let work = fs::canonicalize(&*work).unwrap();
+        let gate = fifo(&work, "hold");
+        let _ready = fifo(&work, "child-ready");
+        let script = format!(
+            "cd {}; trap '' HUP; /bin/sh -c 'trap \"\" HUP; printf 'ready\\n' > child-ready; read line < hold' & printf '%s' $! > child; printf '%s' $$ > leader; read ready < child-ready; printf ready > parent.ready; read line < {}",
+            quote(text_of(&work)),
+            quote(text_of(&gate))
+        );
+        let pane = s.new_pane(
+            json!({"runtime":"dev", "command":{"type":"page","argv":["/bin/sh","-c",script]}}),
+        );
+        poll("HUP-resistant page descendant ready", || {
+            work.join("parent.ready").exists()
+        });
+        let pids = ["leader", "child"].map(|name| {
+            Pid::new(
+                fs::read_to_string(work.join(name))
+                    .unwrap()
+                    .parse()
+                    .unwrap(),
+            )
+            .unwrap()
+        });
+        assert_eq!(s.row(&pane)["cwd"], "");
+        let supervisor = s.pane_program(&pane);
+        if crash {
+            s.server.child.signal(ko_sys::signal::Signal::Kill).unwrap();
+            assert!(s.server.child.wait(DEADLINE).is_some());
+        } else {
+            s.delete(&format!("/panes/{pane}")).ok();
+        }
+        wait_gone(supervisor, "outer page wrapper ended");
+        for pid in pids {
+            wait_gone(pid, "inner page escalation cleans the group");
+        }
+        if crash {
+            s.server.start_again(&[]);
+        }
+    }
+}
+
+#[test]
 fn runtime_shells_report_and_inherit_the_directory() {
     use crate::status::{Flavour, shell_of};
 
@@ -3139,7 +3267,31 @@ fn a_koa_command_runs_the_path_koa_on_the_host_routed_for_or_inside_a_runtime() 
         (&row["runtime"], &row["command"]),
         (&json!("inside"), &json!(["koa"]))
     );
-    assert_eq!(row["surface"]["type"], "terminal");
+    assert_eq!(row["surface"]["type"], "page");
+    assert_eq!(field(&ran, "login"), "second:updated");
+    for (start, expected) in [
+        (
+            json!({"type":"resume", "session":saved}),
+            vec![format!("--session={saved}")],
+        ),
+        (
+            json!({"type":"fork", "session":saved, "session_id":"inside-fork"}),
+            vec![
+                format!("--fork={saved}"),
+                "--session-id=inside-fork".to_owned(),
+            ],
+        ),
+    ] {
+        let pane = koa(start, json!({"runtime":"inside"}));
+        assert_eq!(args(&launched(&pane)), expected);
+        assert_eq!(s.row(&pane)["surface"]["type"], "page");
+    }
+    let browser = koa(
+        json!({"type":"new"}),
+        json!({"runtime":"inside", "command":{"browser":true}}),
+    );
+    assert_eq!(args(&launched(&browser)), ["--browser"]);
+    assert_eq!(s.row(&browser)["surface"]["type"], "terminal");
 
     let terminal = s.new_pane(
         json!({"runtime": "inside", "command": {"type": "shell", "command": format!(
@@ -3197,6 +3349,19 @@ fn a_koa_command_runs_the_path_koa_on_the_host_routed_for_or_inside_a_runtime() 
             .contains("ko shell: koa was not found on the login PATH")
     );
     poll("missing koa removed", || !s.has_pane(&missing));
+    let missing_inside = koa(json!({"type":"new"}), json!({"runtime":"inside"}));
+    let failed = client.event("failed");
+    assert_eq!(failed["pane"], missing_inside);
+    assert_eq!(failed["exit"], json!({"type":"exited","code":1}));
+    assert!(
+        failed["output"]
+            .as_str()
+            .unwrap()
+            .contains("ko shell: koa was not found on the login PATH")
+    );
+    poll("missing inside koa removed", || {
+        !s.has_pane(&missing_inside)
+    });
     fs::write(
         s.dir.join(".profile"),
         format!("export PATH={}:/usr/bin:/bin\n", updated.display()),

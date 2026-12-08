@@ -103,18 +103,18 @@ fn page_contract_proxy_status_and_refusals() {
         "refused",
         "no close choice",
     );
-    for extra in [json!({"close":"keep"}), json!({"runtime":"missing"})] {
-        let mut body = json!({"command":{"type":"page","argv":["/bin/sh","-c","exit 0"]}});
-        body.as_object_mut()
-            .unwrap()
-            .extend(extra.as_object().unwrap().clone());
-        refused(
-            api(&s, None, "POST", "/panes", &body),
-            400,
-            "invalid",
-            "page panes",
-        );
-    }
+    refused(
+        api(
+            &s,
+            None,
+            "POST",
+            "/panes",
+            &json!({"close":"keep", "command":{"type":"page","argv":["/bin/sh","-c","exit 0"]}}),
+        ),
+        400,
+        "invalid",
+        "page panes",
+    );
     for argv in [json!([]), json!(["sh"])] {
         refused(
             api(
@@ -139,11 +139,10 @@ fn page_contract_proxy_status_and_refusals() {
             .to_string()
             .as_bytes(),
     );
-    assert_eq!(status, 400);
-    assert_eq!(
-        serde_json::from_slice::<Value>(&body).unwrap()["kind"],
-        "invalid"
-    );
+    assert_eq!(status, 200);
+    let made: Value = serde_json::from_slice(&body).unwrap();
+    s.delete(&format!("/panes/{}", made["pane"].as_str().unwrap()))
+        .ok();
     let (mut client, welcome) = s.client(None);
     let mut serving = s
         .dial_ws(
@@ -225,6 +224,98 @@ fn page_contract_proxy_status_and_refusals() {
     release(&s.scratch, &gate, "exit");
     poll("page removed", || !s.has_pane(&pane));
     client.event("layout");
+}
+
+#[test]
+fn runtime_page_sdk_serves_through_the_client_proxy_and_owns_its_root() {
+    let node = crate::harness::which("node").expect("runtime page SDK test needs Node 24");
+    let s = crate::runtime::serve_in(
+        crate::harness::Dir::new("ko-page-sdk-"),
+        "runtimes:\n  dev:\n    command: {}\n",
+        &[],
+    );
+    let sdk = crate::harness::ko()
+        .parent()
+        .unwrap()
+        .join("../share/ko/webview/index.ts")
+        .canonicalize()
+        .unwrap();
+    let source = format!(
+        "import {{ createServer }} from 'node:http';\nimport {{ webview }} from {};\nconst server = createServer((req, res) => res.end('runtime sdk page'));\nconst view = await webview(server);\nif (view.surface.type !== 'page') throw new Error('not page');\nawait view.status({{state:'idle',app:'koa',title:'Runtime SDK'}});\nview.on('end', async () => {{ await view.close(); process.exit(0); }});\n",
+        serde_json::to_string(text_of(&sdk)).unwrap()
+    );
+    let pane = s.new_pane(json!({"runtime":"dev", "vars":{"koa.session":"runtime-sdk"}, "command":{"type":"page","argv":[text_of(&node),"--input-type=module","-e",source]}}));
+    let row = s.wait_row(&pane, "runtime SDK root and bridge", |row| {
+        row["surface"]["serving"] == true && row["status"]["kind"]["pane"]["type"] == "koa_agent"
+    });
+    assert_eq!(row["status"]["kind"]["type"], "runtime");
+    assert_eq!(row["status"]["title"], "Runtime SDK");
+    let (_client, welcome) = s.client(None);
+    let response = s.send_request(
+        "GET",
+        &format!("/panes/{pane}/webview/"),
+        &s.client_headers(welcome["client"].as_str().unwrap()),
+        b"",
+    );
+    assert_eq!(s.read_reply(response), (200, b"runtime sdk page".to_vec()));
+    s.delete(&format!("/panes/{pane}")).ok();
+}
+
+#[test]
+fn runtime_page_exit_cleans_held_output_and_reports_failure_before_removal() {
+    let s = crate::runtime::serve_in(
+        crate::harness::Dir::new("ko-page-runtime-"),
+        "runtimes:\n  dev:\n    command: {}\n    paths:\n      - host: /tmp\n        runtime: /tmp\n",
+        &[],
+    );
+    for code in [0, 3] {
+        let gate = fifo(&s.scratch, &format!("exit-{code}"));
+        let pane = page(
+            &s,
+            &format!(
+                "cd {}; sleep 60 & printf '%s' $! > descendant; printf ready > ready; read line < {}; printf 'inner last\\n'; exit {code}",
+                quote(text_of(&s.scratch)),
+                quote(text_of(&gate))
+            ),
+            json!({"runtime":"dev"}),
+        );
+        poll("runtime descendant ready", || {
+            s.scratch.join("ready").exists()
+        });
+        let descendant = ko_sys::pid::Pid::new(
+            fs::read_to_string(s.scratch.join("descendant"))
+                .unwrap()
+                .parse()
+                .unwrap(),
+        )
+        .unwrap();
+        let (mut client, _) = s.client(None);
+        release(&s.scratch, &gate, "exit");
+        let mut failed = 0;
+        client.within(crate::harness::DEADLINE);
+        loop {
+            let Message::Text(text) = client.read() else {
+                continue;
+            };
+            let event: Value = serde_json::from_str(&text).unwrap();
+            if event["type"] == "failed" {
+                failed += 1;
+                assert_eq!(event["pane"], pane);
+                assert_eq!(event["exit"], json!({"type":"exited","code":code}));
+                assert_eq!(event["output"], "inner last\n");
+            }
+            if event["type"] == "layout" {
+                let layout: ko_wire::protocol::Layout =
+                    serde_json::from_value(event["layout"].clone()).unwrap();
+                if layout.locate(pane.parse().unwrap()).is_none() {
+                    break;
+                }
+            }
+        }
+        assert_eq!(failed, usize::from(code != 0));
+        crate::harness::wait_gone(descendant, "normal inner leader exit cleans descendants");
+        fs::remove_file(s.scratch.join("ready")).unwrap();
+    }
 }
 
 #[test]

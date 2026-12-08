@@ -10,7 +10,7 @@ use ko_client::runtimes::{self, Up};
 use ko_client::wire::Caller;
 use ko_config::values::RuntimeName;
 use ko_server::config::variable;
-use ko_shell::enter::{self, Enter, TokenSource};
+use ko_shell::enter::{self, Enter, Mode, PageCommand, TokenSource};
 use ko_shell::session::{self, End};
 use ko_wire::ids::{InvalidId, PaneId};
 
@@ -52,6 +52,10 @@ pub(crate) struct EnterArgs {
     /// stdin cancels the command: SIGTERM to its process group, SIGKILL after the escalation.
     #[arg(long, conflicts_with_all = ["watch", "socket", "pane", "token_file", "dir", "prepare", "cwd", "env", "command"])]
     exec: bool,
+    #[arg(long, value_name = "GRACE_MS", conflicts_with_all = ["exec", "watch", "prepare"])]
+    page: Option<u64>,
+    #[arg(long, requires = "page")]
+    direct: bool,
     /// Wait until stdin ends, then exit.
     #[arg(long, conflicts_with_all = ["exec", "socket", "pane", "token_file", "dir", "prepare", "cwd", "env", "command"])]
     watch: bool,
@@ -86,6 +90,8 @@ pub(crate) fn enter(args: EnterArgs) -> ExitCode {
         dir,
         prepare,
         exec,
+        page,
+        direct,
         watch,
         cwd,
         env,
@@ -95,10 +101,10 @@ pub(crate) fn enter(args: EnterArgs) -> ExitCode {
         session::watch();
         return ExitCode::SUCCESS;
     }
+    let inherited = std::env::vars_os()
+        .map(|(name, value)| variable(&name.into_vec(), &value.into_vec()))
+        .collect::<Vec<_>>();
     if exec {
-        let inherited = std::env::vars_os()
-            .map(|(name, value)| variable(&name.into_vec(), &value.into_vec()))
-            .collect();
         return match session::run(inherited) {
             Ok(End::Reported) => ExitCode::SUCCESS,
             Ok(End::Cancelled) => ExitCode::FAILURE,
@@ -108,6 +114,18 @@ pub(crate) fn enter(args: EnterArgs) -> ExitCode {
             }
         };
     }
+    let mode = if let Some(ms) = page {
+        Mode::Page {
+            escalation: std::time::Duration::from_millis(ms),
+            command: if direct {
+                PageCommand::Direct(command)
+            } else {
+                PageCommand::Shell(command)
+            },
+        }
+    } else {
+        Mode::Terminal { argv: command }
+    };
     let Some(runtime) = runtime else {
         return crate::fail("enter", "--runtime is required");
     };
@@ -160,13 +178,23 @@ pub(crate) fn enter(args: EnterArgs) -> ExitCode {
         runtime,
         cwd,
         env,
-        command,
-        path: std::env::var("PATH").unwrap_or_default(),
-        xdg_data_dirs: std::env::var("XDG_DATA_DIRS").unwrap_or_default(),
-        agent: std::env::var_os("SSH_AUTH_SOCK").is_some(),
+        mode,
     };
-    let failure = enter::exec(&enter, &invoked());
-    crate::fail_before_program("enter", failure, &socket, Some(&caller))
+    match enter::run(&enter, &invoked(), &inherited) {
+        Ok(ko_sys::pid::Exit::Exited(code)) => ExitCode::from(u8::try_from(code).unwrap_or(1)),
+        Ok(ko_sys::pid::Exit::Signaled(signal)) => {
+            ExitCode::from(u8::try_from(128 + signal).unwrap_or(1))
+        }
+        Err(failure) if matches!(enter.mode, Mode::Page { .. }) => {
+            let status = match &failure {
+                enter::Failure::Page(error) => error.status(),
+                _ => 1,
+            };
+            complain(format_args!("ko enter: {failure}"));
+            ExitCode::from(status)
+        }
+        Err(failure) => crate::fail_before_program("enter", failure, &socket, Some(&caller)),
+    }
 }
 
 pub(crate) fn runtime_exec(args: RuntimeExecArgs, server: Option<PathBuf>) -> ExitCode {
