@@ -1,0 +1,29 @@
+[
+  {
+    "path": "ko_server/src/router.rs"
+  },
+  {
+    "path": "ko_server/src/stop.rs"
+  },
+  {
+    "path": "ko/src/main.rs"
+  },
+  {
+    "path": "docs/protocol.md"
+  },
+  {
+    "path": "ko_wire/src/legacy.rs"
+  },
+  {
+    "path": "app/App/PaletteMode.swift"
+  },
+  {
+    "path": "app/design/kodiff/main.png",
+    "binary": {
+      "bytes": 188416
+    }
+  },
+  {
+    "path": "Cargo.lock"
+  }
+]

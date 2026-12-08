@@ -2,4 +2,29 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>kodiff</title>
-<aside id="tree"></aside><main id="diff"></main>
+<body>
+  <header id="bar" class="bar" hidden>
+    <button id="files-button" class="btn">Files</button>
+    <span id="bar-source" class="source"></span>
+  </header>
+  <main id="body">
+    <aside id="sidebar">
+      <div class="source-block">
+        <div id="source" class="source"></div>
+        <div id="totals" class="secondary"></div>
+      </div>
+      <div class="filter">
+        <input id="filter" placeholder="Filter files" aria-label="Filter files">
+        <kbd>/</kbd>
+      </div>
+      <div id="tree"></div>
+      <footer>
+        <div id="layout" class="seg">
+          <button data-layout="split" aria-pressed="true">Split</button>
+          <button data-layout="stacked" aria-pressed="false">Stacked</button>
+        </div>
+      </footer>
+    </aside>
+    <div id="diff" tabindex="0" aria-label="Diff"></div>
+  </main>
+</body>

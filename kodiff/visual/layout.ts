@@ -1,0 +1,123 @@
+import assert from "node:assert/strict";
+import { harness, routeInput, ready, source } from "./harness.ts";
+import { js } from "../../koa/visual/capture.ts";
+import type { Failure } from "../records.ts";
+
+const run = await harness();
+try {
+  const page = await run.browser.newPage({ viewport: { width: 1100, height: 820 } });
+  await routeInput(page, { type: "diff", source });
+  await page.goto(run.url); await ready(page);
+  await page.waitForFunction("window.kodiff.view.getRenderedItems().length > 0");
+  assert.deepEqual(await js(page, "window.kodiff.files.map(f=>f.status)"), ["M", "A", "M", "M", "D", "R", "A", "M"]);
+  assert.deepEqual(await js(page, "window.kodiff.items.map(f=>f.collapsed)"), [false, false, false, false, true, false, false, true]);
+  const row = page.locator("file-tree-container").locator('[data-item-path="ko_server/src/stop.rs"]');
+  assert.ok((await row.textContent() ?? "").includes("+14"));
+  assert.equal(await row.locator('[data-item-section="git"]').textContent(), "A");
+  await row.click();
+  await page.waitForFunction("window.kodiff.view.getRenderedItems().some(i=>i.id==='1'&&i.element.querySelector('.fh'))");
+  await page.waitForFunction("document.querySelector('file-tree-container').shadowRoot.querySelector('[data-item-path=\"ko_server/src/stop.rs\"]').getAttribute('aria-selected')==='true'");
+  await page.waitForFunction("window.kodiff.view.getScrollAnchor(window.kodiff.view.getScrollTop())?.id===window.kodiff.items.find(item=>item.fileDiff.name==='ko_server/src/stop.rs').id");
+  await js(page, "window.kodiff.view.scrollTo({type:'item',id:'0',align:'start'})");
+  await page.waitForFunction("document.querySelector('file-tree-container').shadowRoot.querySelector('[data-item-path=\"ko_server/src/router.rs\"]').getAttribute('aria-selected')==='true'");
+  await js(page, "window.kodiff.view.scrollTo({type:'item',id:'1',align:'start'})");
+  const header = page.locator('.fh[data-file="1"]');
+  await header.locator(".fold").click();
+  await header.locator(".show").waitFor();
+  await header.locator(".show").click();
+  await page.waitForFunction("!window.kodiff.items[1].collapsed");
+  for (const [id, text] of [[5, "Renamed with no change in its content."], [6, "Binary file, 184 KB. No text diff."]] as const) {
+    await js(page, `window.kodiff.view.scrollTo({type:'item',id:'${id}',align:'start'})`);
+    await page.getByText(text, { exact: true }).waitFor();
+  }
+  assert.ok(!(await page.locator('.fh[data-file="4"] .path').textContent() ?? "").includes("→"));
+  await page.setViewportSize({ width: 699, height: 820 });
+  await page.waitForFunction("window.kodiff.options.diffStyle==='unified'");
+  await page.setViewportSize({ width: 700, height: 820 });
+  await page.waitForFunction("window.kodiff.options.diffStyle==='split'");
+  await js(page, "window.kodiff.view.scrollTo({type:'item',id:window.kodiff.items.find(item=>item.fileDiff.name==='ko_server/src/router.rs').id,align:'start'})");
+  await page.waitForFunction("window.kodiff.view.getRenderedItems().find(item=>item.item.fileDiff.name==='ko_server/src/router.rs')?.element.shadowRoot.querySelector('[data-diff-type=split]')!=null");
+  await page.getByRole("button", { name: "Stacked", exact: true }).click();
+  await page.waitForFunction("window.kodiff.options.diffStyle==='unified'");
+  await js(page, "window.kodiff.view.scrollTo({type:'item',id:window.kodiff.items.find(item=>item.fileDiff.name==='ko_server/src/router.rs').id,align:'start'})");
+  await page.waitForFunction("window.kodiff.view.getRenderedItems().find(item=>item.item.fileDiff.name==='ko_server/src/router.rs')?.element.shadowRoot.querySelector('[data-diff-type=single]')!=null");
+  await page.setViewportSize({ width: 440, height: 820 });
+  await page.getByRole("button", { name: "Files 8", exact: true }).click();
+  assert.equal(await page.locator("#sidebar").isVisible(), true);
+  await page.locator("file-tree-container").locator('[data-item-path="ko_server/src/router.rs"]').click();
+  assert.equal(await page.locator("#sidebar").isVisible(), false);
+  await js(page, "(()=>{window.ko={};document.documentElement.style.setProperty('--ko-appearance','dark');window.dispatchEvent(new Event('ko-theme'))})()");
+  assert.equal(await js(page, "window.kodiff.options.themeType"), "dark");
+  await page.close();
+  const wrapping = await run.browser.newPage({ viewport: { width: 440, height: 820 } });
+  const longLine = "const result = alpha + bravo + charlie + delta + echo + foxtrot + golf + hotel + india + juliet + kilo + lima + mike + november + oscar + papa + quebec + romeo + sierra + tango + uniform + victor + whiskey + xray + yankee + zulu;";
+  const wrapPatch = `diff --git a/wrap.js b/wrap.js\n--- a/wrap.js\n+++ b/wrap.js\n@@ -1,1 +1,1 @@\n-old\n+${longLine}\n`;
+  await routeInput(wrapping, { type: "diff", source: { type: "stdin" } }, wrapPatch);
+  await wrapping.goto(run.url); await ready(wrapping);
+  await wrapping.waitForFunction("window.kodiff.view.getRenderedItems()[0]?.element.shadowRoot.querySelector('[data-diff-type=single] [data-line-type=change-addition][data-line]')!=null");
+  const wrap = await js<{ rows: number; boundaries: string[] }>(wrapping, `(()=>{const line=window.kodiff.view.getRenderedItems()[0].element.shadowRoot.querySelector('[data-line-type=change-addition][data-line]');const walker=document.createTreeWalker(line,NodeFilter.SHOW_TEXT);const chars=[];const rows=[];let node;while(node=walker.nextNode()){for(let i=0;i<node.length;i++){const range=document.createRange();range.setStart(node,i);range.setEnd(node,i+1);const rect=[...range.getClientRects()].find(rect=>rect.width>0&&rect.height>0);let row;if(rect){row=rows.findIndex(center=>center>rect.top&&center<rect.bottom);if(row<0){row=rows.length;rows.push((rect.top+rect.bottom)/2)}}chars.push({text:node.data[i],row})}}const text=chars.map(char=>char.text).join('');const boundaries=[];const visibleRows=new Set();let previous;for(let i=0;i<chars.length;i++){if(/\\s/.test(chars[i].text))continue;visibleRows.add(chars[i].row);if(previous!==undefined&&chars[previous].row!==chars[i].row)boundaries.push(text.slice(previous+1,i));previous=i}return {rows:visibleRows.size,boundaries}})()`);
+  assert.ok(wrap.rows > 1, JSON.stringify(wrap));
+  assert.equal(wrap.boundaries.length, wrap.rows - 1);
+  assert.ok(wrap.boundaries.every(boundary => /\s/.test(boundary)), JSON.stringify(wrap));
+  await wrapping.close(); process.stdout.write("PASS code wraps only at spaces between short words\n");
+  const unavailable = await run.browser.newPage();
+  const pageErrors: string[] = [], consoleErrors: string[] = [];
+  unavailable.on("pageerror", error => { pageErrors.push(error.message); });
+  unavailable.on("console", message => { if (message.type() === "error") consoleErrors.push(message.text()); });
+  await routeInput(unavailable, { type: "diff", source });
+  await unavailable.route("**/file?*", route => route.fulfill({ status: 404 }));
+  await unavailable.goto(run.url); await ready(unavailable);
+  await unavailable.waitForFunction("window.kodiff.view.getRenderedItems().some(item=>item.item.fileDiff.name==='ko_server/src/router.rs')");
+  const rejected = unavailable.waitForEvent("console", { predicate: message => message.type() === "error" && message.text().includes("kodiff: no contents for entry 0") });
+  await js(unavailable, "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDiff.name==='ko_server/src/router.rs').instance.expandHunk(0,'up',5)");
+  await rejected;
+  assert.deepEqual(pageErrors, []);
+  assert.equal(consoleErrors.filter(message => message.includes("kodiff: no contents for entry 0")).length, 1);
+  assert.ok(consoleErrors.every(message => message.includes("kodiff: no contents for entry 0") || message === "Failed to load resource: the server responded with a status of 404 (Not Found)"), JSON.stringify(consoleErrors));
+  assert.equal(await js(unavailable, "window.kodiff.items.find(item=>item.fileDiff.name==='ko_server/src/router.rs').fileDiff.isPartial"), true);
+  assert.equal(await js(unavailable, "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDiff.name==='ko_server/src/router.rs').element.shadowRoot.querySelector('[data-line=\"107\"]')===null"), true);
+  await unavailable.close(); process.stdout.write("PASS unavailable file: no expansion or page error\n");
+  process.stdout.write("PASS layout: tree, scroll selection, fold, notices, widths, menu, theme\n");
+  const repeated = await run.browser.newPage();
+  const repeatedPatch = [0, 1].map(commit => `diff --git a/repeated.ts b/repeated.ts\n--- a/repeated.ts\n+++ b/repeated.ts\n@@ -1,1 +1,60 @@\n-old\n${Array.from({ length: 60 }, (_, line) => `+const value${commit}_${line} = ${line};`).join("\n")}\n`).join("");
+  await routeInput(repeated, { type: "diff", source: { type: "stdin" } }, repeatedPatch);
+  await repeated.goto(run.url); await ready(repeated);
+  assert.equal(await js(repeated, "window.kodiff.items.length"), 2);
+  for (const [index, path] of [[1, "repeated.ts (2)"], [0, "repeated.ts"]] as const) {
+    await repeated.locator("file-tree-container").locator(`[data-item-path="${path}"]`).click();
+    const condition = index === 0 ? "window.kodiff.view.getScrollTop()===0" : `window.kodiff.view.getScrollAnchor(window.kodiff.view.getScrollTop())?.id===window.kodiff.items[${index}].id`;
+    await repeated.waitForFunction(condition);
+    await repeated.waitForFunction(`window.kodiff.tree.getSelectedPaths()[0]===${JSON.stringify(path)}`);
+  }
+  await repeated.close(); process.stdout.write("PASS repeated paths: independent tree navigation\n");
+  const failures: Failure[] = [{ type: "empty" }, { type: "bad_range", message: "unknown range" }, { type: "no_repository", directory: "/tmp/scratch", message: "not a repository" }, { type: "not_a_patch", message: "invalid patch" }, { type: "too_large", bytes: 70 * 1024 * 1024 }, { type: "git", message: "git missing" }];
+  for (const failure of failures) {
+    const page = await run.browser.newPage({ colorScheme: "light" });
+    await routeInput(page, { type: "failed", label: "test source", failure });
+    let method = "";
+    await page.route("**/quit", route => { method = route.request().method(); return route.fulfill({ status: 204 }); });
+    await page.goto(run.url); await ready(page);
+    const titles = { empty: "No changes", bad_range: "git could not read the range", no_repository: "Not a git repository", not_a_patch: "The input is not a patch", too_large: "The patch is too large", git: "git could not read the diff" };
+    assert.equal(await page.locator(".full h2").textContent(), titles[failure.type]);
+    if (failure.type === "empty") {
+      const before = await js(page, "getComputedStyle(document.documentElement).getPropertyValue('--ko-bg')");
+      await page.emulateMedia({ colorScheme: "dark" });
+      await page.waitForFunction("document.documentElement.hasAttribute('data-browser-dark')");
+      assert.notEqual(await js(page, "getComputedStyle(document.documentElement).getPropertyValue('--ko-bg')"), before);
+      process.stdout.write("PASS failure appearance follows media\n");
+    }
+    if (failure.type === "no_repository") assert.equal(await page.locator(".full p code").first().textContent(), "/tmp/scratch");
+    assert.equal(await page.locator(".full pre").count(), "message" in failure ? 1 : 0);
+    if ("message" in failure) assert.equal(await page.locator(".full pre").textContent(), failure.message);
+    const request = page.waitForRequest("**/quit");
+    await page.getByRole("button", { name: "Close", exact: true }).click(); await request;
+    assert.equal(method, "POST");
+    await page.close(); process.stdout.write(`PASS failure: ${failure.type}\n`);
+  }
+  const invalid = await run.browser.newPage();
+  await routeInput(invalid, { type: "diff", source: { type: "stdin" } }, "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1,2 +1,2 @@\n-bad\n+good\n");
+  await invalid.goto(run.url); await ready(invalid);
+  assert.equal(await invalid.locator(".full h2").textContent(), "The input is not a patch");
+  assert.ok((await invalid.locator(".full pre").textContent() ?? "").length > 0);
+  await invalid.close(); process.stdout.write("PASS parser failure\n");
+} finally { await run.close(); }

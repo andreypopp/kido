@@ -1,0 +1,915 @@
+diff --git a/ko_server/src/router.rs b/ko_server/src/router.rs
+--- a/ko_server/src/router.rs
++++ b/ko_server/src/router.rs
+@@ -112,5 +112,9 @@ fn route(state: &mut State, req: Request) -> Reply
+ match req {
+     Request::PanesList => panes::list(state),
+-    Request::ServerStop => stop(state),
++    Request::ServerStop { force } => {
++        let waiting = state.clients.len();
++
++        stop::begin(state, force, waiting)
++    }
+     Request::SessionsList => sessions::list(state),
+ }
+@@ -140,3 +144,3 @@ fn reply(conn: &mut Conn, body: Body) -> Result<(), Error>
+ fn reply(conn: &mut Conn, body: Body) -> Result<(), Error> {
+-    conn.write(body.encode())
++    conn.write(body.encode()?)
+ }
+diff --git a/ko_server/src/stop.rs b/ko_server/src/stop.rs
+new file mode 100644
+--- /dev/null
++++ b/ko_server/src/stop.rs
+@@ -0,0 +1,14 @@ 
++use crate::state::State;
++
++// Stop the server after every client has its last frame.
++pub(crate) fn begin(state: &mut State, force: bool, waiting: usize) -> Reply {
++    if waiting > 0 && !force {
++        return Reply::refused("clients are attached");
++    }
++    for pane in state.panes.values_mut() {
++        pane.hangup();
++    }
++    state.phase = Phase::Stopping;
++
++    Reply::ok()
++}
+diff --git a/ko/src/main.rs b/ko/src/main.rs
+--- a/ko/src/main.rs
++++ b/ko/src/main.rs
+@@ -388,4 +388,6 @@ fn kill_server(args: KillServer) -> ExitCode
+     let dir = args.server.resolve();
+-    match api::stop(&dir) {
++    match api::stop(&dir, args.force) {
+         Ok(()) => ExitCode::SUCCESS,
++        Err(api::Error::Refused(why)) => fail("kill-server", why),
++        // Other errors: the server is already gone.
+         Err(_) => ExitCode::SUCCESS,
+diff --git a/docs/protocol.md b/docs/protocol.md
+--- a/docs/protocol.md
++++ b/docs/protocol.md
+@@ -1,1 +1,6 @@ 
+-Old protocol text.
++New protocol text 0
++New protocol text 1
++New protocol text 2
++New protocol text 3
++New protocol text 4
++New protocol text 5
+diff --git a/ko_wire/src/legacy.rs b/ko_wire/src/legacy.rs
+deleted file mode 100644
+--- a/ko_wire/src/legacy.rs
++++ /dev/null
+@@ -1,40 +0,0 @@ 
+-legacy 0
+-legacy 1
+-legacy 2
+-legacy 3
+-legacy 4
+-legacy 5
+-legacy 6
+-legacy 7
+-legacy 8
+-legacy 9
+-legacy 10
+-legacy 11
+-legacy 12
+-legacy 13
+-legacy 14
+-legacy 15
+-legacy 16
+-legacy 17
+-legacy 18
+-legacy 19
+-legacy 20
+-legacy 21
+-legacy 22
+-legacy 23
+-legacy 24
+-legacy 25
+-legacy 26
+-legacy 27
+-legacy 28
+-legacy 29
+-legacy 30
+-legacy 31
+-legacy 32
+-legacy 33
+-legacy 34
+-legacy 35
+-legacy 36
+-legacy 37
+-legacy 38
+-legacy 39
+diff --git a/app/App/Palette.swift b/app/App/PaletteMode.swift
+similarity index 100%
+rename from app/App/Palette.swift
+rename to app/App/PaletteMode.swift
+diff --git a/app/design/kodiff/main.png b/app/design/kodiff/main.png
+new file mode 100644
+index 0000000000000000000000000000000000000000..1111111111111111111111111111111111111111
+GIT binary patch
+literal 4
+LcmZQzU|;|M00aO5
+
+literal 0
+HcmV?d00001
+
+diff --git a/Cargo.lock b/Cargo.lock
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1,380 +1,412 @@ 
+-old = 0
+-old = 1
+-old = 2
+-old = 3
+-old = 4
+-old = 5
+-old = 6
+-old = 7
+-old = 8
+-old = 9
+-old = 10
+-old = 11
+-old = 12
+-old = 13
+-old = 14
+-old = 15
+-old = 16
+-old = 17
+-old = 18
+-old = 19
+-old = 20
+-old = 21
+-old = 22
+-old = 23
+-old = 24
+-old = 25
+-old = 26
+-old = 27
+-old = 28
+-old = 29
+-old = 30
+-old = 31
+-old = 32
+-old = 33
+-old = 34
+-old = 35
+-old = 36
+-old = 37
+-old = 38
+-old = 39
+-old = 40
+-old = 41
+-old = 42
+-old = 43
+-old = 44
+-old = 45
+-old = 46
+-old = 47
+-old = 48
+-old = 49
+-old = 50
+-old = 51
+-old = 52
+-old = 53
+-old = 54
+-old = 55
+-old = 56
+-old = 57
+-old = 58
+-old = 59
+-old = 60
+-old = 61
+-old = 62
+-old = 63
+-old = 64
+-old = 65
+-old = 66
+-old = 67
+-old = 68
+-old = 69
+-old = 70
+-old = 71
+-old = 72
+-old = 73
+-old = 74
+-old = 75
+-old = 76
+-old = 77
+-old = 78
+-old = 79
+-old = 80
+-old = 81
+-old = 82
+-old = 83
+-old = 84
+-old = 85
+-old = 86
+-old = 87
+-old = 88
+-old = 89
+-old = 90
+-old = 91
+-old = 92
+-old = 93
+-old = 94
+-old = 95
+-old = 96
+-old = 97
+-old = 98
+-old = 99
+-old = 100
+-old = 101
+-old = 102
+-old = 103
+-old = 104
+-old = 105
+-old = 106
+-old = 107
+-old = 108
+-old = 109
+-old = 110
+-old = 111
+-old = 112
+-old = 113
+-old = 114
+-old = 115
+-old = 116
+-old = 117
+-old = 118
+-old = 119
+-old = 120
+-old = 121
+-old = 122
+-old = 123
+-old = 124
+-old = 125
+-old = 126
+-old = 127
+-old = 128
+-old = 129
+-old = 130
+-old = 131
+-old = 132
+-old = 133
+-old = 134
+-old = 135
+-old = 136
+-old = 137
+-old = 138
+-old = 139
+-old = 140
+-old = 141
+-old = 142
+-old = 143
+-old = 144
+-old = 145
+-old = 146
+-old = 147
+-old = 148
+-old = 149
+-old = 150
+-old = 151
+-old = 152
+-old = 153
+-old = 154
+-old = 155
+-old = 156
+-old = 157
+-old = 158
+-old = 159
+-old = 160
+-old = 161
+-old = 162
+-old = 163
+-old = 164
+-old = 165
+-old = 166
+-old = 167
+-old = 168
+-old = 169
+-old = 170
+-old = 171
+-old = 172
+-old = 173
+-old = 174
+-old = 175
+-old = 176
+-old = 177
+-old = 178
+-old = 179
+-old = 180
+-old = 181
+-old = 182
+-old = 183
+-old = 184
+-old = 185
+-old = 186
+-old = 187
+-old = 188
+-old = 189
+-old = 190
+-old = 191
+-old = 192
+-old = 193
+-old = 194
+-old = 195
+-old = 196
+-old = 197
+-old = 198
+-old = 199
+-old = 200
+-old = 201
+-old = 202
+-old = 203
+-old = 204
+-old = 205
+-old = 206
+-old = 207
+-old = 208
+-old = 209
+-old = 210
+-old = 211
+-old = 212
+-old = 213
+-old = 214
+-old = 215
+-old = 216
+-old = 217
+-old = 218
+-old = 219
+-old = 220
+-old = 221
+-old = 222
+-old = 223
+-old = 224
+-old = 225
+-old = 226
+-old = 227
+-old = 228
+-old = 229
+-old = 230
+-old = 231
+-old = 232
+-old = 233
+-old = 234
+-old = 235
+-old = 236
+-old = 237
+-old = 238
+-old = 239
+-old = 240
+-old = 241
+-old = 242
+-old = 243
+-old = 244
+-old = 245
+-old = 246
+-old = 247
+-old = 248
+-old = 249
+-old = 250
+-old = 251
+-old = 252
+-old = 253
+-old = 254
+-old = 255
+-old = 256
+-old = 257
+-old = 258
+-old = 259
+-old = 260
+-old = 261
+-old = 262
+-old = 263
+-old = 264
+-old = 265
+-old = 266
+-old = 267
+-old = 268
+-old = 269
+-old = 270
+-old = 271
+-old = 272
+-old = 273
+-old = 274
+-old = 275
+-old = 276
+-old = 277
+-old = 278
+-old = 279
+-old = 280
+-old = 281
+-old = 282
+-old = 283
+-old = 284
+-old = 285
+-old = 286
+-old = 287
+-old = 288
+-old = 289
+-old = 290
+-old = 291
+-old = 292
+-old = 293
+-old = 294
+-old = 295
+-old = 296
+-old = 297
+-old = 298
+-old = 299
+-old = 300
+-old = 301
+-old = 302
+-old = 303
+-old = 304
+-old = 305
+-old = 306
+-old = 307
+-old = 308
+-old = 309
+-old = 310
+-old = 311
+-old = 312
+-old = 313
+-old = 314
+-old = 315
+-old = 316
+-old = 317
+-old = 318
+-old = 319
+-old = 320
+-old = 321
+-old = 322
+-old = 323
+-old = 324
+-old = 325
+-old = 326
+-old = 327
+-old = 328
+-old = 329
+-old = 330
+-old = 331
+-old = 332
+-old = 333
+-old = 334
+-old = 335
+-old = 336
+-old = 337
+-old = 338
+-old = 339
+-old = 340
+-old = 341
+-old = 342
+-old = 343
+-old = 344
+-old = 345
+-old = 346
+-old = 347
+-old = 348
+-old = 349
+-old = 350
+-old = 351
+-old = 352
+-old = 353
+-old = 354
+-old = 355
+-old = 356
+-old = 357
+-old = 358
+-old = 359
+-old = 360
+-old = 361
+-old = 362
+-old = 363
+-old = 364
+-old = 365
+-old = 366
+-old = 367
+-old = 368
+-old = 369
+-old = 370
+-old = 371
+-old = 372
+-old = 373
+-old = 374
+-old = 375
+-old = 376
+-old = 377
+-old = 378
+-old = 379
++new = 0
++new = 1
++new = 2
++new = 3
++new = 4
++new = 5
++new = 6
++new = 7
++new = 8
++new = 9
++new = 10
++new = 11
++new = 12
++new = 13
++new = 14
++new = 15
++new = 16
++new = 17
++new = 18
++new = 19
++new = 20
++new = 21
++new = 22
++new = 23
++new = 24
++new = 25
++new = 26
++new = 27
++new = 28
++new = 29
++new = 30
++new = 31
++new = 32
++new = 33
++new = 34
++new = 35
++new = 36
++new = 37
++new = 38
++new = 39
++new = 40
++new = 41
++new = 42
++new = 43
++new = 44
++new = 45
++new = 46
++new = 47
++new = 48
++new = 49
++new = 50
++new = 51
++new = 52
++new = 53
++new = 54
++new = 55
++new = 56
++new = 57
++new = 58
++new = 59
++new = 60
++new = 61
++new = 62
++new = 63
++new = 64
++new = 65
++new = 66
++new = 67
++new = 68
++new = 69
++new = 70
++new = 71
++new = 72
++new = 73
++new = 74
++new = 75
++new = 76
++new = 77
++new = 78
++new = 79
++new = 80
++new = 81
++new = 82
++new = 83
++new = 84
++new = 85
++new = 86
++new = 87
++new = 88
++new = 89
++new = 90
++new = 91
++new = 92
++new = 93
++new = 94
++new = 95
++new = 96
++new = 97
++new = 98
++new = 99
++new = 100
++new = 101
++new = 102
++new = 103
++new = 104
++new = 105
++new = 106
++new = 107
++new = 108
++new = 109
++new = 110
++new = 111
++new = 112
++new = 113
++new = 114
++new = 115
++new = 116
++new = 117
++new = 118
++new = 119
++new = 120
++new = 121
++new = 122
++new = 123
++new = 124
++new = 125
++new = 126
++new = 127
++new = 128
++new = 129
++new = 130
++new = 131
++new = 132
++new = 133
++new = 134
++new = 135
++new = 136
++new = 137
++new = 138
++new = 139
++new = 140
++new = 141
++new = 142
++new = 143
++new = 144
++new = 145
++new = 146
++new = 147
++new = 148
++new = 149
++new = 150
++new = 151
++new = 152
++new = 153
++new = 154
++new = 155
++new = 156
++new = 157
++new = 158
++new = 159
++new = 160
++new = 161
++new = 162
++new = 163
++new = 164
++new = 165
++new = 166
++new = 167
++new = 168
++new = 169
++new = 170
++new = 171
++new = 172
++new = 173
++new = 174
++new = 175
++new = 176
++new = 177
++new = 178
++new = 179
++new = 180
++new = 181
++new = 182
++new = 183
++new = 184
++new = 185
++new = 186
++new = 187
++new = 188
++new = 189
++new = 190
++new = 191
++new = 192
++new = 193
++new = 194
++new = 195
++new = 196
++new = 197
++new = 198
++new = 199
++new = 200
++new = 201
++new = 202
++new = 203
++new = 204
++new = 205
++new = 206
++new = 207
++new = 208
++new = 209
++new = 210
++new = 211
++new = 212
++new = 213
++new = 214
++new = 215
++new = 216
++new = 217
++new = 218
++new = 219
++new = 220
++new = 221
++new = 222
++new = 223
++new = 224
++new = 225
++new = 226
++new = 227
++new = 228
++new = 229
++new = 230
++new = 231
++new = 232
++new = 233
++new = 234
++new = 235
++new = 236
++new = 237
++new = 238
++new = 239
++new = 240
++new = 241
++new = 242
++new = 243
++new = 244
++new = 245
++new = 246
++new = 247
++new = 248
++new = 249
++new = 250
++new = 251
++new = 252
++new = 253
++new = 254
++new = 255
++new = 256
++new = 257
++new = 258
++new = 259
++new = 260
++new = 261
++new = 262
++new = 263
++new = 264
++new = 265
++new = 266
++new = 267
++new = 268
++new = 269
++new = 270
++new = 271
++new = 272
++new = 273
++new = 274
++new = 275
++new = 276
++new = 277
++new = 278
++new = 279
++new = 280
++new = 281
++new = 282
++new = 283
++new = 284
++new = 285
++new = 286
++new = 287
++new = 288
++new = 289
++new = 290
++new = 291
++new = 292
++new = 293
++new = 294
++new = 295
++new = 296
++new = 297
++new = 298
++new = 299
++new = 300
++new = 301
++new = 302
++new = 303
++new = 304
++new = 305
++new = 306
++new = 307
++new = 308
++new = 309
++new = 310
++new = 311
++new = 312
++new = 313
++new = 314
++new = 315
++new = 316
++new = 317
++new = 318
++new = 319
++new = 320
++new = 321
++new = 322
++new = 323
++new = 324
++new = 325
++new = 326
++new = 327
++new = 328
++new = 329
++new = 330
++new = 331
++new = 332
++new = 333
++new = 334
++new = 335
++new = 336
++new = 337
++new = 338
++new = 339
++new = 340
++new = 341
++new = 342
++new = 343
++new = 344
++new = 345
++new = 346
++new = 347
++new = 348
++new = 349
++new = 350
++new = 351
++new = 352
++new = 353
++new = 354
++new = 355
++new = 356
++new = 357
++new = 358
++new = 359
++new = 360
++new = 361
++new = 362
++new = 363
++new = 364
++new = 365
++new = 366
++new = 367
++new = 368
++new = 369
++new = 370
++new = 371
++new = 372
++new = 373
++new = 374
++new = 375
++new = 376
++new = 377
++new = 378
++new = 379
++new = 380
++new = 381
++new = 382
++new = 383
++new = 384
++new = 385
++new = 386
++new = 387
++new = 388
++new = 389
++new = 390
++new = 391
++new = 392
++new = 393
++new = 394
++new = 395
++new = 396
++new = 397
++new = 398
++new = 399
++new = 400
++new = 401
++new = 402
++new = 403
++new = 404
++new = 405
++new = 406
++new = 407
++new = 408
++new = 409
++new = 410
++new = 411
