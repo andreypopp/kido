@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fakeKo } from "../testdata/ko.ts";
-import { repository } from "../testdata/repository.ts";
+import { repository, patchContents } from "../testdata/repository.ts";
 import { webkit, type Page } from "playwright";
 import { deadline } from "../../koa/visual/deadline.ts";
 import { parsePatchFiles } from "@pierre/diffs";
@@ -13,13 +13,13 @@ import { initial, type Review } from "../review.ts";
 
 export const mockup = await readFile(new URL("../testdata/mockup.patch", import.meta.url), "utf8");
 export const source = { type: "git" as const, label: "HEAD~3..", directory: "~/Workspace/kido", entries: JSON.parse(await readFile(new URL("../testdata/mockup-entries.json", import.meta.url), "utf8")), untrackedLeftOut: 0 };
-export async function harness() {
+export async function harness(fixture: Parameters<typeof repository>[2] = "standard") {
   const scratch = await mkdtemp("/tmp/kodiff-layout-");
   for (const name of ["open", "xdg-open"]) await writeFile(join(scratch, name), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
   await fakeKo(scratch);
   const env = { KO_PANE: "pane_9", PATH: `${scratch}:${process.env.PATH}`, HOME: scratch, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" };
   const directory = join(scratch, "repo");
-  await repository(directory, env);
+  await repository(directory, env, fixture);
   const program = fileURLToPath(new URL("../../build/kodiff/share/kodiff/kodiff.js", import.meta.url));
   const child = spawn(process.execPath, [program, "--browser", "HEAD"], { cwd: directory, env, stdio: ["ignore", "pipe", "pipe"] });
   let output = "", errors = "";
@@ -48,14 +48,7 @@ export async function routeInput(page: Page, input: Input, patch = mockup, revie
   await page.route("**/file?*", route => {
     const file = files[Number(new URL(route.request().url()).searchParams.get("entry"))];
     if (!file) return route.fulfill({ status: 404 });
-    const old: string[] = [], next: string[] = [];
-    for (const hunk of file.hunks) {
-      while (old.length < hunk.deletionStart - 1) old.push("\n");
-      while (next.length < hunk.additionStart - 1) next.push("\n");
-      old.push(...file.deletionLines.slice(hunk.deletionLineIndex, hunk.deletionLineIndex + hunk.deletionCount));
-      next.push(...file.additionLines.slice(hunk.additionLineIndex, hunk.additionLineIndex + hunk.additionCount));
-    }
-    return route.fulfill({ json: { old: old.join(""), new: next.join("") } });
+    return route.fulfill({ json: patchContents(file, false) });
   });
 }
 export async function ready(page: Page) {

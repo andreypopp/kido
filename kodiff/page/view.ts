@@ -108,7 +108,7 @@ export function createView(
     tokenizeMaxLength: 20_000_000, tokenizeMaxLineLength: 1000, maxLineDiffLength: 1000,
     hunkSeparators: "line-info",
     unsafeCSS: `
-:host{border-bottom:1px solid var(--hair)}
+:host{box-shadow:inset 0 -1px var(--hair);--diffs-scrollbar-gutter-override:0px}
 [data-utility-button] svg{display:none}
 [data-utility-button]::after{content:"+"}
 [data-utility-button]{width:16px!important;height:16px!important;border-radius:4px!important;
@@ -127,7 +127,10 @@ background-size:100% 1px;background-position:top,bottom;background-repeat:no-rep
 [data-line-annotation][data-kodiff-cursor="comment"]::after{content:"";position:absolute;z-index:3;
 inset:0 0 0 calc(-1 * var(--kodiff-band-gutter));outline:1.5px solid var(--ko-color-4);outline-offset:-1.5px;pointer-events:none}
 [data-column-number][data-kodiff-cursor="line"]{box-shadow:inset 2px 0 var(--ko-color-4)}
-:host([data-kodiff-keyboard]) [data-utility-button]{display:none!important}
+:host([data-kodiff-keyboard]) [data-utility-button],:host(:has(.composer)) [data-utility-button]{display:none!important}
+:host([data-kodiff-rename]) [data-content]{grid-column:1 / -1!important;width:100%}
+:host([data-kodiff-rename]) [data-line-annotation]{grid-column:1 / -1!important;width:100%}
+:host([data-kodiff-rename]) [data-gutter]{display:none}
 [data-column-number][data-kodiff-cursor="line"],[data-kodiff-cursor="line"] [data-line-number-content]{color:var(--ko-fg)!important;font-weight:600!important}
 [data-kodiff-cursor="gap"]{background:color-mix(in srgb,var(--ko-color-4) 8%,var(--ko-bg))!important}
 [data-separator]{font:11px/24px -apple-system,system-ui,sans-serif;height:24px!important;background:var(--well);border-block:1px solid var(--hair)}
@@ -272,6 +275,7 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
         markCursor(file);
       }
       node.toggleAttribute("data-kodiff-keyboard", keyboard);
+      node.toggleAttribute("data-kodiff-rename", files[file].body.type === "rename_only");
       window.dispatchEvent(new Event("kodiff-render"));
     },
     onItemCollapsedChange(_item, next) {

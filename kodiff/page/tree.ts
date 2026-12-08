@@ -27,6 +27,8 @@ export function createTree(host: HTMLElement, files: File[], onFile: (index: num
     icons: { set: "none" },
     unsafeCSS: `
 [data-item-section="content"]{color:var(--ko-fg)}
+[data-item-type="folder"] [data-item-section="content"]{color:var(--muted)}
+[data-item-section="decoration"]{font-size:11px}
 [data-item-type="file"] [data-item-section="icon"]{display:none}
 [data-item-type="folder"] [data-item-section="git"]{visibility:hidden}
 [data-item-selected="true"]{font-weight:600;background:var(--well2)}
@@ -41,7 +43,6 @@ ${deletedRules.join("\n")}
       const file = files[index];
       const count = review.comments.filter(comment => comment.file === index).length;
       const parts = [
-        ...(review.viewed.includes(index) ? [{ text: "✓ ", color: "var(--muted)" }] : []),
         ...(count ? [{ text: `${count} `, color: "var(--ko-color-4)" }] : []),
         ...(file.additions ? [{ text: `+${file.additions}`, color: "var(--ko-color-2)" }] : []),
         ...(file.deletions ? [{ text: `${file.additions ? " " : ""}−${file.deletions}`, color: "var(--ko-color-1)" }] : []),
@@ -56,6 +57,8 @@ ${deletedRules.join("\n")}
     const index = indices.get(row.dataset.itemPath ?? "");
     if (index !== undefined) onFile(index);
   }, { capture: true });
+  const size = () => { host.style.setProperty("--kodiff-tree-height", `${tree.getVisibleCount() * tree.getItemHeight()}px`); };
+  tree.subscribe(size); size();
   const shadow = tree.getFileTreeContainer()?.shadowRoot;
   if (shadow && files.some(file => file.status === "R")) {
     const title = (row: HTMLElement) => {
@@ -78,7 +81,8 @@ ${deletedRules.join("\n")}
     setReview(next: Review) {
       review = next;
       viewedStyle.textContent = [...indices].filter(([, index]) => review.viewed.includes(index)).map(([path]) =>
-        `[data-item-path=${JSON.stringify(path)}] :is([data-item-section="content"],[data-item-section="git"]){opacity:.5}`).join("\n");
+        `[data-item-path=${JSON.stringify(path)}] :is([data-item-section="content"],[data-item-section="git"]){opacity:.5}
+[data-item-path=${JSON.stringify(path)}] [data-item-section="decoration"]::before{content:"✓ ";white-space:pre;color:var(--muted)}`).join("\n");
       tree.setComposition();
     },
     filter(query: string) {

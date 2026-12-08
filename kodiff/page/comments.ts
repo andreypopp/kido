@@ -67,7 +67,9 @@ export function createComments(actions: CommentActions) {
       const hint = document.createElement("kbd"); hint.textContent = "⌘↵"; submit.append(hint);
       submit.disabled = !draft.text.trim() || missing; submit.onclick = actions.submit;
       updateWarning(draft, missing);
+      const resize = () => { textarea.style.height = "auto"; textarea.style.height = `${textarea.scrollHeight}px`; };
       textarea.oninput = () => {
+        resize();
         actions.input(textarea.value, [textarea.selectionStart, textarea.selectionEnd]);
         submit.disabled = !textarea.value.trim() || missing;
       };
@@ -75,6 +77,7 @@ export function createComments(actions: CommentActions) {
       footer.append(message, cancel, submit); element.append(label, textarea, footer);
       const focus = restoreFocus;
       queueMicrotask(() => {
+        if (element.isConnected) resize();
         if (element.isConnected && focus && input === textarea) {
           textarea.focus({ preventScroll: true });
           textarea.setSelectionRange(...draft.caret);

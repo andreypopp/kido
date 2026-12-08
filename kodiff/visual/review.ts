@@ -36,7 +36,13 @@ try {
     assert.equal(await page.getByRole('menu').getByRole('menuitem').count(), 5);
     await page.keyboard.press('Tab'); await page.getByRole('menu').waitFor({ state: 'hidden' });
     await page.locator('#diff').focus(); await page.keyboard.press('S'); await page.getByRole('menu').waitFor();
-    await page.keyboard.press('ArrowDown'); await page.keyboard.press('Enter');
+    const secondItem = page.getByRole('menuitem').nth(1);
+    const selectedFill = await page.evaluate<string>("getComputedStyle(document.querySelector('.send-menu button.chosen')).backgroundColor");
+    await page.keyboard.press('ArrowDown');
+    assert.equal(await page.evaluate("getComputedStyle(document.querySelectorAll('.send-menu button')[1]).backgroundColor"), selectedFill);
+    assert.notEqual(await page.evaluate("getComputedStyle(document.querySelectorAll('.send-menu button')[0]).backgroundColor"), selectedFill);
+    assert.equal(await secondItem.getAttribute('aria-selected'), 'true');
+    await page.keyboard.press('Enter');
     await page.getByRole('status').filter({ hasText: 'Sent 1 comment to @reviewer' }).waitFor();
     await page.locator('.comment-band.sent').waitFor();
     assert.equal(await page.evaluate("getComputedStyle(document.querySelector('.comment-band.sent')).opacity"), '0.7');

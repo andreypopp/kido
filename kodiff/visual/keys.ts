@@ -28,6 +28,11 @@ const errors: string[] = [];
 try {
   await mkdir("/tmp/kodiff-keys", { recursive: true });
   const regressions: { name: string; review?: Review; patch?: string; run(page: Page): Promise<void> }[] = [
+    { name: "last file header stays inside the viewport after G", async run(page) {
+      await page.locator("#diff").focus(); await page.keyboard.press("G");
+      await page.waitForFunction("document.getElementById('cursor-description').textContent.includes('Cargo.lock, file header')");
+      await page.waitForFunction(`(()=>{const header=document.querySelector('.fh[data-file="7"]');if(!header)return false;const file=header.getBoundingClientRect(),viewport=document.getElementById('diff').getBoundingClientRect();return file.top>=viewport.top&&file.bottom<=viewport.bottom})()`);
+    } },
     { name: "keys card groups, columns and closing restore focus", async run(page) {
       await page.keyboard.press("?");
       const card = page.getByRole("dialog", { name: "Keyboard shortcuts" });

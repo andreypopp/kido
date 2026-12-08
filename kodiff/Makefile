@@ -1,7 +1,7 @@
 .DEFAULT_GOAL := build
 OUT ?= ../build/kodiff
 PREFIX ?= $(HOME)/.local
-.PHONY: build install typecheck lint test check page
+.PHONY: build install typecheck lint test check page visual
 node_modules/.package-lock.json: package-lock.json package.json
 	npm ci --silent
 	@touch $@
@@ -12,6 +12,8 @@ test: build
 check: typecheck lint test
 page: build
 	./scripts/test.sh page $(FILE)
+visual: build
+	ONLY="$(ONLY)" RECORD="$(RECORD)" ./scripts/test.sh visual
 build: $(OUT)/.built
 
 $(OUT)/.built: $(wildcard page/* *.ts scripts/* testdata/*) bin/kodiff ../webview/index.ts ../webview/theme.css node_modules/.package-lock.json Makefile

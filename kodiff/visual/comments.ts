@@ -87,7 +87,10 @@ try {
   await page.mouse.move(start.x + 8, start.y + 8); await page.mouse.down(); await page.mouse.move(outside.x + 8, outside.y + 8, { steps: 4 }); await page.mouse.up();
   await submitPlace(page, { type: "lines", side: "new", first: 50, last: 57 });
   process.stdout.write("PASS comments old-side places cross-side drag hunk cut and shift-click\n");
-  await page.getByRole("button", { name: "Edit", exact: true }).click(); await textarea.fill("Edited comment");
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await textarea.fill("A long edit\nwith three lines\nand a fourth line");
+  assert.equal(await textarea.evaluate(node => node.scrollHeight <= node.clientHeight), true);
+  await textarea.fill("Edited comment");
   await textarea.press("Escape"); await page.getByText("Discard the comment? Escape again discards, any other key goes on").waitFor();
   await textarea.press("x"); await textarea.press("Meta+Enter");
   await page.getByText("Edited commentx", { exact: true }).waitFor();
@@ -126,6 +129,8 @@ try {
   await until(page, `document.querySelector('file-tree-container').shadowRoot.querySelector('[data-item-path='+JSON.stringify(window.kodiff.files[${viewedFile}].path)+'] [data-item-section=content]')!=null`);
   const opacity = await js<string>(page, `(()=>{const path=window.kodiff.files[${viewedFile}].path;return getComputedStyle(document.querySelector('file-tree-container').shadowRoot.querySelector('[data-item-path='+JSON.stringify(path)+'] [data-item-section=content]')).opacity})()`);
   assert.equal(opacity, "0.5");
+  const check = await js<string>(page, `(()=>{const path=window.kodiff.files[${viewedFile}].path;return getComputedStyle(document.querySelector('file-tree-container').shadowRoot.querySelector('[data-item-path='+JSON.stringify(path)+'] [data-item-section=decoration]'),'::before').content})()`);
+  assert.equal(check, '"✓ "');
   process.stdout.write("PASS comments viewed folds manual reopen totals tree\n");
   await page.getByRole("button", { name: "Stacked", exact: true }).click();
   await js(page, "window.kodiff.view.scrollTo({type:'item',id:window.kodiff.items.find(item=>item.fileDiff.name==='src/block.ts').id,align:'start'})");

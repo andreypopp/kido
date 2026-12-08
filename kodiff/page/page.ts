@@ -77,10 +77,12 @@ function showFailure(source: string, failure: Failure) {
   const sentence = document.createElement("p");
   let detail: string | undefined;
   switch (failure.type) {
-    case "empty":
+    case "empty": {
       title.textContent = "No changes";
-      sentence.textContent = `${source} has no difference to show.`;
+      const range = document.createElement("code"); range.textContent = source;
+      sentence.append(range, " has no difference to show.");
       break;
+    }
     case "bad_range":
       title.textContent = "git could not read the range";
       sentence.textContent = "Run kodiff again with a range that git knows.";
@@ -271,7 +273,7 @@ else {
     };
     function updateControls() {
       const count = accepted.review.comments.length;
-      commentsButton.textContent = `Comments ${count}`; commentsButton.disabled = !count;
+      commentsButton.textContent = `Comments${count ? ` ${count}` : ""}`; commentsButton.disabled = !count;
       commentsButton.setAttribute("aria-pressed", String(view.getDisplay() === "comments"));
       const agent = chosen();
       sendButton.textContent = agent ? document.body.clientWidth < 560 ? "Send" : `Send to @${agent.title.replace(/^@/, "")}` : "No agent";
@@ -339,7 +341,7 @@ else {
         button.setAttribute("aria-selected", String(mode.type === "send_menu" && index === mode.marked));
       });
     }
-    async function openMenu() {
+    async function openMenu(keyboard = false) {
       if (mode.type === "composer") return;
       const openingMode = mode;
       opener = document.activeElement instanceof HTMLElement ? document.activeElement : host;
@@ -361,9 +363,11 @@ else {
       const index = menuRows.length; menuRows.push({ type: "copy" });
       const button = document.createElement("button"); button.className = "copy-row"; button.textContent = "Copy as Markdown"; button.setAttribute("role", "menuitem"); button.onclick = () => selectMenu(index); menu.append(button);
       mode = { type: "send_menu", marked: 0 }; menu.hidden = false; arrow.setAttribute("aria-expanded", "true");
-      const rect = arrow.getBoundingClientRect(); menu.style.left = `${Math.max(4, Math.min(rect.right - 220, innerWidth - 224))}px`;
+      const rect = arrow.getBoundingClientRect(), width = menu.offsetWidth;
+      menu.style.left = `${Math.max(8, Math.min(rect.right - width, innerWidth - width - 8))}px`;
       menu.style.top = `${rect.top > innerHeight / 2 ? Math.max(4, rect.top - menu.offsetHeight - 4) : rect.bottom + 4}px`;
-      markMenu(Math.max(0, menuRows.findIndex(row => row.type === "agent" && row.agent.target === chosen()?.target)));
+      const selected = menuRows.findIndex(row => row.type === "agent" && row.agent.target === chosen()?.target);
+      if (keyboard || selected >= 0) markMenu(Math.max(0, selected));
     }
     function toggleComments() {
       if (!accepted.review.comments.length || message === undefined) return;
@@ -544,7 +548,7 @@ else {
       const file = cursorFile(view.context, cursor);
       switch (action.type) {
         case "comments": toggleComments(); break;
-        case "send_menu": if (unsent().length) void openMenu(); break;
+        case "send_menu": if (unsent().length) void openMenu(true); break;
         case "copy": copy(); break;
         case "menu_next": if (mode.type === "send_menu") markMenu(mode.marked + 1); break;
         case "menu_previous": if (mode.type === "send_menu") markMenu(mode.marked - 1); break;
