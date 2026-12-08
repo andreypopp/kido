@@ -568,6 +568,7 @@ extern "C" fn deliver(context: *mut c_void) {
         }
         Posted::Alert(notice) => {
             let (kind, pane, title, body) = match notice {
+                Notice::Failed { .. } => return,
                 Notice::Bell(pane) => (1, pane, None, None),
                 Notice::Notify { pane, title, body } => {
                     (2, pane, title.as_deref().map(string), Some(string(body)))
@@ -1495,6 +1496,13 @@ pub unsafe extern "C" fn ko_view_open(
         return Code::Argument;
     };
     let shared = &client.shared;
+    if locked(&shared.model)
+        .as_ref()
+        .and_then(|model| model.panes.iter().find(|known| known.row.id == pane))
+        .is_some_and(|pane| matches!(pane.row.surface, ko_wire::protocol::Surface::Page { .. }))
+    {
+        return Code::Refused;
+    }
     let Some(handle_id) = next_handle() else {
         return Code::Io;
     };
@@ -5007,21 +5015,44 @@ mod tests {
             },
             Code::Argument
         );
-        assert_eq!(
-            // SAFETY: the test arguments remain live, or are null where the ABI accepts null.
-            unsafe {
-                ko_view_open(
-                    client,
-                    c"pane_1".as_ptr(),
-                    true,
-                    Some(restore),
-                    Some(feed),
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                )
-            },
-            Code::Argument
-        );
+        {
+            let connected = super::client(client).unwrap();
+            let mut row = pane_row(1, None).row;
+            row.surface = ko_wire::protocol::Surface::Page { serving: true };
+            locked(&connected.shared.model)
+                .as_mut()
+                .unwrap()
+                .panes
+                .push(crate::model::Pane {
+                    row,
+                    vars: Default::default(),
+                });
+        }
+        for (out, expected) in [
+            (std::ptr::null_mut(), Code::Argument),
+            (std::ptr::from_mut(&mut view), Code::Refused),
+        ] {
+            assert_eq!(
+                // SAFETY: the test arguments remain live, or are null where the ABI accepts null.
+                unsafe {
+                    ko_view_open(
+                        client,
+                        c"pane_1".as_ptr(),
+                        true,
+                        Some(restore),
+                        Some(feed),
+                        std::ptr::null_mut(),
+                        out,
+                    )
+                },
+                expected
+            );
+        }
+        assert!(view.is_null());
+        {
+            let connected = super::client(client).unwrap();
+            assert!(locked(&connected.shared.decoders).is_empty());
+        }
 
         assert!(
             server

@@ -3,16 +3,16 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ko_config::values::env_valid;
 use ko_pane_wire::frame::Size;
 use ko_sys::clock::Mono;
-use ko_sys::event::Token;
+use ko_sys::event::{Poll, Timer, Token};
 
 use crate::config::{Config, Settings, nvim_data_with, path_with, terminal};
 use crate::delivery::{Stamps, mint_stamps};
-use crate::pane::{Birth, Pane, Program};
+use crate::pane::{Birth, Body, LaunchKind, Pane, Program, Spawn};
 use crate::pane_proc::{Io, Launch, Life};
 use crate::runtime::RuntimeKey;
 use ko_config::values::RuntimeName;
@@ -40,7 +40,20 @@ impl fmt::Display for AddError {
 pub(crate) struct Panes {
     stamps: Stamps,
     panes: Vec<Pane>,
-    removed: Vec<Pane>,
+    removed: Vec<Ending>,
+    escalation: Option<Timer>,
+}
+
+#[derive(Debug)]
+struct Ending {
+    body: Body,
+    stage: EndingStage,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EndingStage {
+    Hanging { due: Instant },
+    Killed,
 }
 
 impl Default for Panes {
@@ -49,6 +62,7 @@ impl Default for Panes {
             stamps: mint_stamps(),
             panes: Vec::new(),
             removed: Vec::new(),
+            escalation: None,
         }
     }
 }
@@ -59,6 +73,7 @@ fn environment(
     id: PaneId,
     token: &PaneToken,
     requested: &[Variable],
+    page: bool,
 ) -> Vec<Vec<u8>> {
     let mut forced: Vec<(&str, Vec<u8>)> = terminal(Some(&config.terminfo));
     forced.extend([
@@ -112,7 +127,11 @@ fn environment(
         .iter()
         .map(|(name, value)| (name.as_bytes(), value.as_slice()))
         .collect();
-    crate::config::overlay(&given, &config.env)
+    let mut env = crate::config::overlay(&given, &config.env);
+    if page {
+        env.retain(|entry| !entry.starts_with(b"TERM=") && !entry.starts_with(b"TERMINFO_DIRS="));
+    }
+    env
 }
 
 pub(crate) type Wrap<'a> = &'a dyn Fn(Option<&[Vec<u8>]>) -> Vec<Vec<u8>>;
@@ -131,6 +150,9 @@ pub(crate) fn program(
     request: &CreatePane,
     start: Start<'_>,
 ) -> Result<Program, AddError> {
+    if matches!(request.command, Some(Command::Page { .. })) && request.close != Close::Exit {
+        return Err(AddError::Invalid("page panes require close exit"));
+    }
     if request
         .env
         .iter()
@@ -145,7 +167,7 @@ pub(crate) fn program(
     };
     let inner: Option<Vec<Vec<u8>>> = match &request.command {
         None => None,
-        Some(Command::Argv { argv }) => {
+        Some(Command::Argv { argv } | Command::Page { argv }) => {
             if !argv
                 .first()
                 .is_some_and(|executable| executable.starts_with('/'))
@@ -241,7 +263,7 @@ impl Panes {
     pub(crate) fn by_token(&mut self, token: Token) -> Option<&mut Pane> {
         self.panes
             .iter_mut()
-            .find(|pane| pane.proc().token() == Some(token))
+            .find(|pane| pane.token_ready() == Some(token))
     }
 
     pub(crate) fn by_promotion(&self, timer: ko_sys::event::Timer) -> Option<PaneId> {
@@ -259,6 +281,7 @@ impl Panes {
         self.panes.iter_mut()
     }
 
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.panes.len()
     }
@@ -298,18 +321,32 @@ impl Panes {
             Err(error) => return Err(AddError::Io(error)),
         }
         let token = PaneToken::mint().map_err(AddError::Io)?;
-        let env = environment(config, &settings.shell, id, &token, &program.env);
-        let (cwd, argv) = (program.cwd.clone(), program.argv.clone());
-        let launch = Launch {
+        let env = environment(
+            config,
+            &settings.shell,
             id,
-            cwd: &cwd,
-            argv: &argv,
-            env: &env,
-            size,
-            limits: settings.limits,
-            webview_supported: birth.webview_supported,
+            &token,
+            &program.env,
+            birth.launch == LaunchKind::Page,
+        );
+        let (cwd, argv) = (program.cwd.clone(), program.argv.clone());
+        let launch = match birth.launch {
+            LaunchKind::Terminal { webview_supported } => Spawn::Terminal(Launch {
+                id,
+                cwd: &cwd,
+                argv: &argv,
+                env: &env,
+                size,
+                limits: settings.limits,
+                webview_supported,
+            }),
+            LaunchKind::Page => Spawn::Page {
+                id,
+                size,
+                env: &env,
+            },
         };
-        let pane = Pane::spawn(config, &launch, birth, token, &mut self.stamps, io)
+        let pane = Pane::spawn(config, launch, birth, token, &mut self.stamps, io)
             .map_err(AddError::Io)?;
         self.panes.push(pane);
         Ok(())
@@ -333,45 +370,104 @@ impl Panes {
         self.in_runtime(runtime).next().is_some()
     }
 
-    pub(crate) fn remove(&mut self, id: PaneId, io: &mut Io<'_>) {
+    pub(crate) fn remove(
+        &mut self,
+        id: PaneId,
+        (terminal, page): (Duration, Duration),
+        io: &mut Io<'_>,
+    ) {
         if let Some(at) = self.panes.iter().position(|pane| pane.id() == id) {
             let mut pane = self.panes.remove(at);
-            pane.proc_mut().shutdown(io);
-            self.removed.push(pane);
+            pane.shutdown(io);
+            let body = pane.into_body();
+            let escalation = match &body {
+                Body::Terminal { .. } => terminal,
+                Body::Page { .. } => page,
+            };
+            self.removed.push(Ending {
+                body,
+                stage: EndingStage::Hanging {
+                    due: Instant::now() + escalation,
+                },
+            });
+            self.arm_escalation(io.poll);
         }
     }
 
-    fn all(&self) -> impl Iterator<Item = &Pane> {
-        self.panes.iter().chain(&self.removed)
-    }
-
-    fn all_mut(&mut self) -> impl Iterator<Item = &mut Pane> {
-        self.panes.iter_mut().chain(self.removed.iter_mut())
-    }
-
-    pub(crate) fn shutdown(&mut self, io: &mut Io<'_>) {
-        for pane in self.all_mut() {
-            pane.proc_mut().shutdown(io);
+    pub(crate) fn shutdown(&mut self, escalation: (Duration, Duration), io: &mut Io<'_>) {
+        let ids: Vec<_> = self.panes.iter().map(Pane::id).collect();
+        for id in ids {
+            self.remove(id, escalation, io);
         }
-    }
-
-    pub(crate) fn kill_removed(&self, id: PaneId) -> io::Result<()> {
-        self.removed
-            .iter()
-            .filter(|pane| pane.id() == id)
-            .try_for_each(|pane| pane.proc().kill())
     }
 
     pub(crate) fn kill(&self) -> io::Result<()> {
-        self.all().try_for_each(|pane| pane.proc().kill())
+        for pane in &self.panes {
+            pane.kill()?;
+        }
+        for ending in &self.removed {
+            ending.body.kill()?;
+        }
+        Ok(())
+    }
+
+    fn arm_escalation(&mut self, poll: &mut Poll) {
+        let due = self
+            .removed
+            .iter()
+            .filter_map(|ending| match ending.stage {
+                EndingStage::Hanging { due } => Some(due),
+                EndingStage::Killed => None,
+            })
+            .min();
+        match due {
+            Some(due) => {
+                let timer = *self.escalation.get_or_insert_with(|| poll.timer());
+                let _ = poll.start(timer, due.saturating_duration_since(Instant::now()), None);
+            }
+            None => {
+                if let Some(timer) = self.escalation {
+                    poll.stop(timer);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn is_escalation(&self, timer: Timer) -> bool {
+        self.escalation == Some(timer)
+    }
+
+    pub(crate) fn has_ending(&self) -> bool {
+        !self.removed.is_empty()
     }
 
     pub(crate) fn reap(&mut self, io: &mut Io<'_>) -> io::Result<()> {
-        for pane in &mut self.removed {
-            pane.proc_mut().reap(io)?;
+        let now = Instant::now();
+        let mut at = 0;
+        while at < self.removed.len() {
+            let ending = &mut self.removed[at];
+            if matches!(ending.stage, EndingStage::Hanging { due } if due <= now) {
+                ending.body.kill()?;
+                ending.stage = EndingStage::Killed;
+            }
+            let ended = match &mut ending.body {
+                Body::Terminal { proc, .. } => {
+                    proc.reap(io)?;
+                    proc.life() == Life::Reaped
+                }
+                Body::Page { process } => process.peek_exit()?.is_some(),
+            };
+            if ended {
+                let ending = self.removed.swap_remove(at);
+                if let Body::Page { process } = ending.body {
+                    process.kill()?;
+                    process.reap()?;
+                }
+            } else {
+                at += 1;
+            }
         }
-        self.removed
-            .retain(|pane| pane.proc().life() != Life::Reaped);
+        self.arm_escalation(io.poll);
         Ok(())
     }
 }
@@ -667,6 +763,7 @@ mod tests {
             cwd: PathBuf::from("/"),
             hostname: String::new(),
             stop_escalation: crate::config::STOP_ESCALATION,
+            page_escalation: crate::config::PAGE_ESCALATION,
             clipboard_wait: crate::config::CLIPBOARD_WAIT,
             message_ack: crate::config::MESSAGE_ACK,
             view_queue: crate::config::ViewQueue::default(),
@@ -819,6 +916,7 @@ mod tests {
             PaneId::new(3),
             &token(),
             &requested,
+            false,
         )
         .into_iter()
         .map(|entry| String::from_utf8(entry).unwrap())
@@ -884,6 +982,7 @@ mod tests {
                 PaneId::new(3),
                 &token(),
                 &requested,
+                false,
             );
             let values: Vec<&[u8]> = env
                 .iter()
@@ -914,6 +1013,7 @@ mod tests {
             PaneId::new(3),
             &token(),
             &requested,
+            false,
         )
         .into_iter()
         .map(|entry| String::from_utf8(entry).unwrap())
@@ -985,7 +1085,9 @@ mod tests {
                 },
             )?;
             let birth = Birth {
-                webview_supported: false,
+                launch: LaunchKind::Terminal {
+                    webview_supported: false,
+                },
                 vars: Default::default(),
                 parent: None,
                 close: Default::default(),

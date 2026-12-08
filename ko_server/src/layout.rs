@@ -680,7 +680,9 @@ impl Claims<'_> {
             }
             PaneRef::New { new } => match &new.command {
                 None => return shell(),
-                Some(Command::Argv { argv }) => argv.first().map(String::as_str),
+                Some(Command::Argv { argv } | Command::Page { argv }) => {
+                    argv.first().map(String::as_str)
+                }
                 Some(Command::Shell { command }) => command.split_whitespace().next(),
                 Some(Command::Koa { .. }) => Some("koa"),
             },

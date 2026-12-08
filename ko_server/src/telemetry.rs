@@ -83,7 +83,13 @@ impl Telemetry {
             Writer::Terminal => self.foreground.as_ref(),
             Writer::Route => None,
         };
-        self.records.apply(report, now, foreground)
+        self.records.apply(
+            report,
+            now,
+            foreground
+                .cloned()
+                .map(crate::program_status::Owner::Foreground),
+        )
     }
 
     pub(crate) fn foreground(&mut self, foreground: Foreground) -> bool {

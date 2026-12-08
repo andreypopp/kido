@@ -308,7 +308,7 @@ fn shell(
 fn identity(kind: &Kind) -> Identity {
     let (root, session, ssh) = match kind {
         Kind::Host { pane } | Kind::Runtime { pane } => match pane {
-            LocalKind::Terminal => (Root::Program, None, None),
+            LocalKind::Program | LocalKind::Terminal => (Root::Program, None, None),
             LocalKind::SomeAgent { name } => (Root::Agent(name.clone()), None, None),
             LocalKind::KoaAgent { session, .. } => {
                 (Root::Agent("koa".to_owned()), Some(session.clone()), None)
@@ -373,6 +373,11 @@ pub(crate) fn observe(
     let fullscreen = telemetry.alternate;
     let local = |pane: &LocalKind, mut t: Track| {
         let pane = match pane {
+            LocalKind::Program => {
+                let (episode, report) = report(now, serial, records, &t.episode);
+                t.episode = episode;
+                Local::Program { report }
+            }
             LocalKind::Terminal => {
                 let (next, status) = shell(
                     now,
@@ -488,6 +493,55 @@ mod tests {
     use ko_wire::ids::VarName;
     use ko_wire::vars::Vars;
 
+    #[test]
+    fn program_reduction_has_no_shell_and_retains_its_report_outcome() {
+        let kind = Kind::Host {
+            pane: LocalKind::Program,
+        };
+        let telemetry = Telemetry::default();
+        let records = status(
+            1,
+            vec![rec(
+                "job",
+                ProgramState::Working { progress: None },
+                Some("builder"),
+                None,
+            )],
+        );
+        let (track, live) = observe(1, &telemetry, "", &kind, &records, None);
+        assert!(live.shell().is_none());
+        assert!(live.agent().is_none());
+        assert!(matches!(
+            live.report().unwrap().state,
+            AgentState::Running { .. }
+        ));
+        assert_eq!(label(&track, None, &records.records), "builder");
+        let records = status(
+            2,
+            vec![rec("job", ProgramState::Error, Some("builder"), None)],
+        );
+        let (track, live) = observe(2, &telemetry, "", &kind, &records, Some(track));
+        assert_eq!(
+            live.report().unwrap().state,
+            AgentState::Idle {
+                outcome: Some(Outcome {
+                    serial: 2,
+                    result: OutcomeResult::Failure
+                })
+            }
+        );
+        let (_, live) = observe(3, &telemetry, "", &kind, &status(3, vec![]), Some(track));
+        assert_eq!(
+            live.report().unwrap().state,
+            AgentState::Idle {
+                outcome: Some(Outcome {
+                    serial: 2,
+                    result: OutcomeResult::Failure
+                })
+            }
+        );
+    }
+
     const T0: u64 = 1_000_000_000_000;
     const MS: u64 = 1_000_000;
 
@@ -590,6 +644,9 @@ mod tests {
     fn text(live: &Live) -> String {
         match live {
             Live::Host { pane } | Live::Runtime { pane } => match pane {
+                Local::Program { report } => report
+                    .as_ref()
+                    .map_or_else(|| "program".to_owned(), agent_text),
                 Local::Terminal(shell) => shell_text(shell),
                 Local::SomeAgent { status, .. } | Local::KoaAgent { status, .. } => {
                     agent_text(status)
@@ -636,7 +693,13 @@ mod tests {
         ) -> String {
             self.now += ms * MS;
             let root_app = root(&records.records).and_then(|record| app(&records.records, record));
-            let kind = classify(None, telemetry.foreground.as_ref(), vars, root_app);
+            let kind = classify(
+                None,
+                telemetry.foreground.as_ref(),
+                vars,
+                root_app,
+                &ko_wire::protocol::Surface::Terminal { webview: None },
+            );
             self.observe(label, 22, telemetry, &kind, records)
         }
 

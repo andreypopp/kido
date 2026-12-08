@@ -95,7 +95,18 @@ impl Resource {
                 api::probe::<Vec<Listing>>(dir, caller.clone(), &Route::ListPanes {}, live.deadline)
                     .unwrap_or_default()
                     .into_iter()
-                    .map(|pane| (pane.row.id.to_string(), pane.row.title))
+                    .map(|pane| {
+                        let title = match pane.row.surface {
+                            ko_wire::protocol::Surface::Terminal { .. } => pane.row.title,
+                            ko_wire::protocol::Surface::Page { .. } => pane
+                                .row
+                                .fixed_title
+                                .map(|title| title.as_str().to_owned())
+                                .or_else(|| pane.row.status.map(|status| status.title))
+                                .unwrap_or_default(),
+                        };
+                        (pane.row.id.to_string(), title)
+                    })
                     .collect()
             }
             Self::Runtimes => api::probe::<Vec<RuntimeInfo>>(

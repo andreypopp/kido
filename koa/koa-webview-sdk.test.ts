@@ -187,8 +187,12 @@ test("webview SDK support events, TTY, arguments, restart and close", async () =
     const refused = join(fx.dir, "refused");
     writeFileSync(refused, "#!/bin/sh\nprintf 'bridge refused\\n' >&2\nexit 1\n", { mode: 0o700 });
     await assert.rejects(webview(app, { ko: refused }), /bridge refused/);
+    const flowing = process.stdin.readableFlowing;
     wv = await webview(app, { ko: join(fx.binDir, "ko") });
     assert.ok(wv);
+    assert.deepEqual(wv.surface, { type: "terminal" });
+    assert.equal(wv.ended, false);
+    assert.equal(process.stdin.readableFlowing, flowing);
     assert.equal(wv.supported, false);
     const privateSocket = app.address(); assert.ok(typeof privateSocket === "string");
     assert.equal(statSync(dirname(privateSocket)).mode & 0o777, 0o700);

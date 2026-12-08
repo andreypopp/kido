@@ -535,13 +535,14 @@ fn login_command() {
                 "--",
                 "sh",
                 "-c",
-                "echo \"FOO=$FOO ARG0=$0\"; echo \"PATH=$PATH\"; exit 23",
+                "for fd in 0 1 2; do if test -t \"$fd\"; then echo \"TTY=$fd\"; fi; done; echo \"FOO=$FOO ARG0=$0\"; echo \"PATH=$PATH\"; exit 23",
                 "literal arg",
             ],
             "",
             DEADLINE,
         );
         assert_eq!(run.exit, ko_sys::pid::Exit::Exited(23), "{run:?}");
+        assert!(!run.stdout.contains("TTY="), "{run:?}");
         let foo = if matches!(flavour, Flavour::Zsh) {
             "from-zshenv"
         } else {

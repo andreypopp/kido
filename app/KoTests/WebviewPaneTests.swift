@@ -30,7 +30,10 @@ import XCTest
         let client = try connect(dir, hello: KoHello(webview: true)) { _ in }
         wait("the bridge serves") {
             guard let row = (try? client.model())?.pane(PaneID(number: 1)) else { return false }
-            switch row.surface { case .terminal(let terminal): return terminal.webview?.serving == true }
+            switch row.surface {
+            case .terminal(let terminal): return terminal.webview?.serving == true
+            case .page: XCTFail("Expected a terminal pane"); return false
+            }
         }
         let board = NSPasteboard(name: .init("webview-error-" + UUID().uuidString))
         defer { board.releaseGlobally() }

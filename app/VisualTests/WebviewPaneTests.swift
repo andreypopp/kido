@@ -741,6 +741,7 @@ import SidebarFeed
             owner.testModel?.panes.contains { row in
                 switch row.surface {
                 case .terminal(let terminal): return row.parent == parent && terminal.webview?.page != nil && terminal.webview?.serving == true
+                case .page: XCTFail("Expected a terminal pane"); return false
                 }
             } == true
         }
@@ -1165,7 +1166,10 @@ import SidebarFeed
         let webview = try XCTUnwrap(pane.webviewView)
         let row = try XCTUnwrap(koModel?.pane(pane.pane))
         let page: KoSchema.Webview
-        switch row.surface { case .terminal(let terminal): page = try XCTUnwrap(terminal.webview) }
+        switch row.surface {
+        case .terminal(let terminal): page = try XCTUnwrap(terminal.webview)
+        case .page: XCTFail("Expected a terminal pane"); return
+        }
         let marker = "kido-marker-" + UUID().uuidString
         try await webviewEqual(webview.browser, "(()=>{localStorage.setItem('\(marker)','present');return localStorage.getItem('\(marker)')})()", "\"present\"")
         let second = WebviewPaneView(pane: pane, client: try XCTUnwrap(client))

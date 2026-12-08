@@ -23,11 +23,17 @@ fn convert(report: StatusRecord, started: Option<u64>) -> ProgramRecord {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Owner {
+    Foreground(Foreground),
+    Program,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Set {
     serial: u64,
     records: Vec<ProgramRecord>,
-    owner: Option<Foreground>,
+    owner: Option<Owner>,
 }
 
 fn final_state(record: &ProgramRecord) -> bool {
@@ -58,7 +64,7 @@ impl Set {
         &mut self,
         report: StatusReport,
         now: Mono,
-        foreground: Option<&Foreground>,
+        owner: Option<Owner>,
     ) -> Result<bool, CapacityExceeded> {
         let report = match report {
             StatusReport::Clear { id } => {
@@ -107,9 +113,9 @@ impl Set {
             StatusReport::Set { record } => record,
         };
         let id = &report.id;
-        let rebound = id.is_root() && self.owner.as_ref() != foreground;
+        let rebound = id.is_root() && self.owner != owner;
         if id.is_root() {
-            self.owner = foreground.cloned();
+            self.owner = owner;
         }
         let stored = self.records.iter().position(|record| &record.id == id);
         let started = if id.is_root() {
@@ -139,10 +145,10 @@ impl Set {
         self.remove(final_state) || (unbound && self.changed())
     }
 
-    pub(crate) fn owned_app(&self, foreground: Option<&Foreground>) -> Option<&str> {
+    pub(crate) fn owned_app(&self, context: Option<Owner>) -> Option<&str> {
         self.owner
             .as_ref()
-            .filter(|owner| Some(*owner) == foreground)?;
+            .filter(|owner| Some(*owner) == context.as_ref())?;
         root(&self.records).and_then(|record| app(&self.records, record))
     }
 
@@ -154,6 +160,10 @@ impl Set {
         self.records
             .iter()
             .any(|record| &record.id == id && record.promptable)
+    }
+
+    pub(crate) fn root_title(&self) -> Option<&str> {
+        root(&self.records).and_then(|record| record.title.as_deref())
     }
 
     pub(crate) fn published(&self) -> ProgramStatus {
@@ -240,7 +250,7 @@ mod tests {
             .apply(
                 set("", ProgramState::Idle, "koa"),
                 Mono::from_nanos(1),
-                Some(&foreground),
+                Some(Owner::Foreground(foreground.clone())),
             )
             .unwrap();
         let replace = |records: serde_json::Value| {
@@ -256,7 +266,10 @@ mod tests {
             Ok(true)
         );
         assert_eq!(found.serial, serial + 1);
-        assert_eq!(found.owned_app(Some(&foreground)), Some("koa"));
+        assert_eq!(
+            found.owned_app(Some(Owner::Foreground(foreground.clone()))),
+            Some("koa")
+        );
         assert_eq!(
             found
                 .published()
@@ -299,7 +312,10 @@ mod tests {
         );
         assert_eq!(found.records, before);
         assert_eq!(found.serial, serial + 1);
-        assert_eq!(found.owned_app(Some(&foreground)), Some("koa"));
+        assert_eq!(
+            found.owned_app(Some(Owner::Foreground(foreground.clone()))),
+            Some("koa")
+        );
         assert_eq!(
             found.apply(replace(serde_json::json!([])), Mono::from_nanos(6), None),
             Ok(true)
@@ -555,46 +571,108 @@ mod tests {
     }
 
     #[test]
+    fn a_page_root_belongs_to_its_program_not_a_foreground() {
+        let mut found = Set::default();
+        let root = || set("", ProgramState::Idle, "pi");
+        found.apply(root(), Mono::from_nanos(1), None).unwrap();
+        assert_eq!(found.owned_app(Some(Owner::Program)), None);
+        found
+            .apply(root(), Mono::from_nanos(2), Some(Owner::Program))
+            .unwrap();
+        assert_eq!(found.owned_app(Some(Owner::Program)), Some("pi"));
+        assert_eq!(found.owned_app(Some(Owner::Foreground(fg(2, "pi")))), None);
+        found
+            .apply(clear(""), Mono::from_nanos(3), Some(Owner::Program))
+            .unwrap();
+        assert_eq!(found.owned_app(Some(Owner::Program)), None);
+    }
+
+    #[test]
     fn a_root_belongs_to_the_foreground_that_reported_it_until_a_prompt_or_a_clear() {
         let (shell, editor) = (fg(1, "zsh"), fg(2, "nvim"));
         let mut found = Set::default();
         let root = || set("", ProgramState::Idle, "pi");
         assert!(
             found
-                .apply(root(), Mono::from_nanos(1), Some(&shell))
+                .apply(
+                    root(),
+                    Mono::from_nanos(1),
+                    Some(Owner::Foreground(shell.clone()))
+                )
                 .unwrap()
         );
-        assert_eq!(found.owned_app(Some(&shell)), Some("pi"));
-        assert_eq!(found.owned_app(Some(&editor)), None);
+        assert_eq!(
+            found.owned_app(Some(Owner::Foreground(shell.clone()))),
+            Some("pi")
+        );
+        assert_eq!(
+            found.owned_app(Some(Owner::Foreground(editor.clone()))),
+            None
+        );
         assert_eq!(found.owned_app(None), None);
         assert!(
             found
-                .apply(root(), Mono::from_nanos(2), Some(&editor))
+                .apply(
+                    root(),
+                    Mono::from_nanos(2),
+                    Some(Owner::Foreground(editor.clone()))
+                )
                 .unwrap()
         );
-        assert_eq!(found.owned_app(Some(&editor)), Some("pi"));
+        assert_eq!(
+            found.owned_app(Some(Owner::Foreground(editor.clone()))),
+            Some("pi")
+        );
         assert!(
             !found
-                .apply(root(), Mono::from_nanos(3), Some(&editor))
+                .apply(
+                    root(),
+                    Mono::from_nanos(3),
+                    Some(Owner::Foreground(editor.clone()))
+                )
                 .unwrap()
         );
         assert!(found.prompt_start());
-        assert_eq!(found.owned_app(Some(&editor)), None);
+        assert_eq!(
+            found.owned_app(Some(Owner::Foreground(editor.clone()))),
+            None
+        );
         assert!(!found.prompt_start());
         found
-            .apply(root(), Mono::from_nanos(4), Some(&shell))
+            .apply(
+                root(),
+                Mono::from_nanos(4),
+                Some(Owner::Foreground(shell.clone())),
+            )
             .unwrap();
         found
-            .apply(clear(""), Mono::from_nanos(5), Some(&shell))
+            .apply(
+                clear(""),
+                Mono::from_nanos(5),
+                Some(Owner::Foreground(shell.clone())),
+            )
             .unwrap();
-        assert_eq!(found.owned_app(Some(&shell)), None);
+        assert_eq!(
+            found.owned_app(Some(Owner::Foreground(shell.clone()))),
+            None
+        );
         found
-            .apply(root(), Mono::from_nanos(6), Some(&shell))
+            .apply(
+                root(),
+                Mono::from_nanos(6),
+                Some(Owner::Foreground(shell.clone())),
+            )
             .unwrap();
         assert!(found.clear());
-        assert_eq!(found.owned_app(Some(&shell)), None);
+        assert_eq!(
+            found.owned_app(Some(Owner::Foreground(shell.clone()))),
+            None
+        );
         found.apply(root(), Mono::from_nanos(7), None).unwrap();
         assert_eq!(found.owned_app(None), None);
-        assert_eq!(found.owned_app(Some(&shell)), None);
+        assert_eq!(
+            found.owned_app(Some(Owner::Foreground(shell.clone()))),
+            None
+        );
     }
 }

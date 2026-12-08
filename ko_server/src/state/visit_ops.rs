@@ -49,7 +49,8 @@ impl State {
                 format!("{id} is already in runtime {}", key.name),
             ));
         }
-        if pane.proc().dead().is_some() {
+        pane.require_terminal()?;
+        if pane.dead().is_some() {
             return Err(Error::new(ErrorKind::Refused, "pane is dead"));
         }
         Ok(())

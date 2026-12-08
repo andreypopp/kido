@@ -34,7 +34,7 @@ impl State {
     fn live_agent(&self, id: PaneId) -> Option<(&Pane, Kind)> {
         let pane = self.panes.find(id)?;
         let kind = pane_kind::of_pane(pane);
-        (pane.proc().dead().is_none() && kind.is_agent()).then_some((pane, kind))
+        (pane.dead().is_none() && kind.is_agent()).then_some((pane, kind))
     }
 
     pub(crate) fn resolve_prompt(
@@ -59,8 +59,7 @@ impl State {
                         },
                         session: session.id,
                         window: window.id,
-                        title: pane_kind::title(&kind, &lossy(pane.proc().title()))
-                            .unwrap_or_default(),
+                        title: pane_kind::title(&kind, &pane.status_title()).unwrap_or_default(),
                     });
                     for record in pane.telemetry().records.published().records {
                         if !record.id.is_root() && record.promptable {
@@ -182,6 +181,7 @@ impl State {
         origin: &Origin,
         target: PaneId,
     ) -> Result<(), Error> {
+        self.live(target)?.require_terminal()?;
         let Origin::Runtime(runtime) = origin else {
             return Ok(());
         };
@@ -208,13 +208,15 @@ impl State {
     ) -> Option<Result<Sent, Error>> {
         let token = self.conns[index].token;
         let sent = self.call(poll, pane, |pane, io| {
-            pane.proc_mut().input(
-                pane_proc::Input::Paste {
-                    text,
-                    check_safe: false,
-                },
-                io,
-            )
+            pane.terminal_mut().map_or(Err(Refusal::Ended), |proc| {
+                proc.input(
+                    pane_proc::Input::Paste {
+                        text,
+                        check_safe: false,
+                    },
+                    io,
+                )
+            })
         });
         let (sent, events) = sent.unwrap_or((Err(Refusal::Ended), Vec::new()));
         let reply = match sent {
@@ -246,7 +248,9 @@ impl State {
             ))
         } else if let Some(key) = enter() {
             match self.run(poll, pane, |pane, io| {
-                pane.proc_mut().input(pane_proc::Input::Key(&key), io)
+                pane.terminal_mut().map_or(Err(Refusal::Ended), |proc| {
+                    proc.input(pane_proc::Input::Key(&key), io)
+                })
             }) {
                 Some(Ok(_)) => Ok(Sent { via: Via::Paste }),
                 Some(Err(refusal)) => Err(Error::new(ErrorKind::Io, refusal.to_string())),

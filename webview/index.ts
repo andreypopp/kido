@@ -8,15 +8,20 @@ import { createServer, request, STATUS_CODES, type IncomingMessage, type ServerR
 import type { Socket } from "node:net";
 import type { components } from "./ko-api.d.ts";
 
-type SupportedLine = Extract<components["schemas"]["ServeOut"], { type: "supported" }>;
+export type Surface = components["schemas"]["Surface"];
+type StatusLine = Extract<components["schemas"]["ServeOut"], { type: "surface" | "supported" }>;
 type Options = { ko?: string; target?: "pane" | "browser"; timeoutMs?: number };
 
 export type Webview = {
   readonly url?: string;
   readonly supported: boolean;
+  readonly surface: Surface | undefined;
+  readonly ended: boolean;
   readonly shown: boolean;
   on(event: "supported", listener: (supported: boolean) => void): void;
+  on(event: "end", listener: () => void): void;
   off(event: "supported", listener: (supported: boolean) => void): void;
+  off(event: "end", listener: () => void): void;
   show(path?: string): Promise<void>;
   hide(): Promise<void>;
   close(leave?: boolean): Promise<void>;
@@ -73,6 +78,15 @@ export async function webview(server: Server, options: Options = {}): Promise<We
     : { kind: "pane" as const, restart: undefined as ReturnType<typeof setTimeout> | undefined };
   const ko = options.ko ?? "ko";
   let supported = transport.kind === "browser";
+  let surface: Surface | undefined;
+  let ended = false;
+  const end = () => { if (!ended && !closed) { ended = true; events.emit("end"); } };
+  const consume = () => {};
+  const watchLifetime = () => {
+    process.stdin.on("data", consume);
+    process.stdin.once("end", end);
+    if (process.stdin.readableEnded) end();
+  };
   let shown: { path: string | undefined } | undefined;
   let closed = false;
   let closing: Promise<void> | undefined;
@@ -113,6 +127,8 @@ export async function webview(server: Server, options: Options = {}): Promise<We
     for (const socket of sockets) socket.destroy();
     server.off("connection", track);
     rmSync(dir, { recursive: true, force: true });
+    process.stdin.off("data", consume); process.stdin.off("end", end);
+    if (surface?.type === "page") process.stdin.pause();
     events.removeAllListeners(); process.off("exit", cleanup);
   };
   process.once("exit", cleanup);
@@ -221,9 +237,16 @@ export async function webview(server: Server, options: Options = {}): Promise<We
       };
       own(bridge, "bridge", () => { void stop(bridge).then(() => end(null)); });
       lines.on("line", line => {
-        let value: SupportedLine;
+        let value: StatusLine;
         try { value = JSON.parse(line); } catch { return; }
-        if (!value || value.type !== "supported" || typeof value.supported !== "boolean") return;
+        if (value?.type === "surface") {
+          if (value.surface?.type !== "terminal" && value.surface?.type !== "page") return;
+          const first = surface === undefined;
+          surface = value.surface;
+          if (first && surface.type === "page") watchLifetime();
+          return;
+        }
+        if (!surface || !value || value.type !== "supported" || typeof value.supported !== "boolean") return;
         setSupported(value.supported); ready = true; cancelDeadline(); resolve(true);
       });
       bridge.once("error", error => end(null, error)); bridge.once("close", code => end(code));
@@ -235,11 +258,14 @@ export async function webview(server: Server, options: Options = {}): Promise<We
   return {
     get url() { return transport.kind === "browser" ? transport.url : undefined; },
     get supported() { return supported; },
-    get shown() { return shown !== undefined; },
+    get surface() { return surface; },
+    get ended() { return ended; },
+    get shown() { return surface?.type === "page" || shown !== undefined; },
     on(event, listener) { events.on(event, listener); },
     off(event, listener) { events.off(event, listener); },
     show(path) {
       if (closed) return Promise.reject(new Error("webview is closed"));
+      if (surface?.type === "page") return Promise.resolve();
       if (transport.kind === "browser") {
         path ??= "/";
         if (!path.startsWith("/")) return Promise.reject(new Error("browser webview path must start with /"));
@@ -258,7 +284,7 @@ export async function webview(server: Server, options: Options = {}): Promise<We
     },
     hide() {
       if (closed) return Promise.reject(new Error("webview is closed"));
-      if (transport.kind === "browser") return Promise.resolve();
+      if (transport.kind === "browser" || surface?.type === "page") return Promise.resolve();
       action = action.catch(() => {}).then(async () => {
         if (closed) throw new Error("webview is closed");
         if (!shown) return;
@@ -283,7 +309,7 @@ export async function webview(server: Server, options: Options = {}): Promise<We
             });
           } else {
             await action.catch(() => {});
-            if (leave && shown && Date.now() < until) await command(ko, ["webview", "leave"], ["ignore", "inherit", "pipe"], until - Date.now()).catch(() => {});
+            if (surface?.type !== "page" && leave && shown && Date.now() < until) await command(ko, ["webview", "leave"], ["ignore", "inherit", "pipe"], until - Date.now()).catch(() => {});
             await Promise.all([...children.keys()].map(child => new Promise<void>(resolve => {
               const cancelDeadline = deadline(until - Date.now(), () => { void stop(child).then(resolve); });
               child.once("close", () => { cancelDeadline(); resolve(); }); child.stdin?.end();

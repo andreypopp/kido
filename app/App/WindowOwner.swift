@@ -1222,7 +1222,10 @@ private class AlertEscape: NSView {
         view.onURL = { [weak self] in self?.openLink($0) }
         view.webview = { [weak self] in
             guard let row = self?.koModel?.pane($0) else { return nil }
-            switch row.surface { case .terminal(let terminal): return terminal.webview }
+            switch row.surface {
+            case .terminal(let terminal): return terminal.webview
+            case .page: return nil
+            }
         }
         if let client = attachment.client { view.client = client }
         view.sidebarFocused = { [weak sidebar] in sidebar?.list.containsFocus == true }

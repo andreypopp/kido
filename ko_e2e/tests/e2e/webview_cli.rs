@@ -430,10 +430,11 @@ fn webview_cli_escapes_and_unix_http_websocket_bridge() {
         row["surface"]["webview"]["serving"] == true
     });
     assert_eq!(s.row(&pane)["surface"]["webview"]["page"]["path"], "/page");
+    let surface = "{\"type\":\"surface\",\"surface\":{\"type\":\"terminal\",\"webview\":{\"page\":{\"path\":\"/page\"},\"serving\":true}}}\n";
     let unsupported = "{\"type\":\"supported\",\"supported\":false}\n";
     let supported = "{\"type\":\"supported\",\"supported\":true}\n";
     poll("bridge's initial supported line", || {
-        std::fs::read_to_string(&output).unwrap_or_default() == unsupported
+        std::fs::read_to_string(&output).unwrap_or_default() == format!("{surface}{unsupported}")
     });
     let mut capable = s.ws("/client");
     capable.send(
@@ -441,12 +442,13 @@ fn webview_cli_escapes_and_unix_http_websocket_bridge() {
     );
     capable.welcome();
     poll("bridge's supported change", || {
-        std::fs::read_to_string(&output).unwrap_or_default() == format!("{unsupported}{supported}")
+        std::fs::read_to_string(&output).unwrap_or_default()
+            == format!("{surface}{unsupported}{supported}")
     });
     drop(capable);
     poll("bridge's unsupported change", || {
         std::fs::read_to_string(&output).unwrap_or_default()
-            == format!("{unsupported}{supported}{unsupported}")
+            == format!("{surface}{unsupported}{supported}{unsupported}")
     });
     let duplicate = webview(
         &s,

@@ -1,13 +1,12 @@
 use ko_sys::event::Token;
 use ko_wire::http::Head;
 use ko_wire::ids::{ClientId, PaneId};
-use ko_wire::protocol::webview::{Page, Rest, ServeOut, Webview};
+use ko_wire::protocol::webview::{Rest, ServeOut};
 use ko_wire::protocol::{Error, Method};
 use std::collections::{BTreeMap, VecDeque};
 
 #[derive(Debug, Default)]
 pub(crate) struct PaneWebview {
-    pub(crate) page: Option<Page>,
     pub(crate) serial: u64,
     pub(crate) serving: Option<Serving>,
 }
@@ -21,12 +20,6 @@ pub(crate) struct Serving {
 }
 
 impl PaneWebview {
-    pub(crate) fn row(&self) -> Option<Webview> {
-        (self.page.is_some() || self.serving.is_some()).then(|| Webview {
-            page: self.page.clone(),
-            serving: self.serving.is_some(),
-        })
-    }
     pub(crate) fn stream(&self) -> Option<Token> {
         self.serving.as_ref().map(|serving| serving.token)
     }

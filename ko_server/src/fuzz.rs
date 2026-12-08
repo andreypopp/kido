@@ -250,7 +250,7 @@ impl Rig {
             .state
             .panes
             .find(pane)
-            .is_none_or(|pane| pane.proc().child_pid().is_none())
+            .is_none_or(|pane| pane.child_pid().is_none())
         {
             assert!(
                 Instant::now() < deadline,

@@ -597,7 +597,15 @@ fn panes(args: PanesArgs, server: Option<PathBuf>) -> ExitCode {
             row.runtime
                 .as_ref()
                 .map_or_else(|| "-".to_owned(), ToString::to_string),
-            row.title.clone(),
+            match &row.surface {
+                ko_wire::protocol::Surface::Terminal { .. } => row.title.clone(),
+                ko_wire::protocol::Surface::Page { .. } => row
+                    .fixed_title
+                    .as_ref()
+                    .map(|title| title.as_str().to_owned())
+                    .or_else(|| row.status.as_ref().map(|status| status.title.clone()))
+                    .unwrap_or_default(),
+            },
             row.cwd.clone(),
         ]
     }));

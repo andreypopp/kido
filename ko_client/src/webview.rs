@@ -401,7 +401,7 @@ fn command(
     requests: &mut Vec<Request>,
     path: &Path,
     message: ServeOut,
-    supported: fn(bool) -> io::Result<()>,
+    status: fn(ServeOut) -> io::Result<()>,
 ) -> io::Result<()> {
     let (req, kind, target, headers) = match message {
         ServeOut::Request {
@@ -411,7 +411,9 @@ fn command(
             headers,
         } => (req, Kind::Http(method), path, headers),
         ServeOut::Upgrade { req, path, headers } => (req, Kind::Upgrade, path, headers),
-        ServeOut::Supported { supported: value } => return supported(value),
+        message @ (ServeOut::Surface { .. } | ServeOut::Supported { .. }) => {
+            return status(message);
+        }
         ServeOut::Body { req, data, .. } => {
             if let Some(at) = requests.iter().position(|request| request.req == req)
                 && requests[at].upstream.body(&data.into_bytes()).is_err()
@@ -552,7 +554,7 @@ pub fn serve(
     caller: Caller,
     path: &Path,
     stdin: BorrowedFd<'_>,
-    supported: fn(bool) -> io::Result<()>,
+    status: fn(ServeOut) -> io::Result<()>,
 ) -> io::Result<()> {
     let pane = caller.pane;
     let (_, route) = Route::WebviewServe { id: pane }.to_request();
@@ -595,7 +597,7 @@ pub fn serve(
                         path,
                         protocol::decode(text.as_bytes())
                             .map_err(|error| invalid(error.to_string()))?,
-                        supported,
+                        status,
                     )?,
                     Next::Wait => break,
                     Next::Shutdown | Next::Closed | Next::Gone => return Ok(()),

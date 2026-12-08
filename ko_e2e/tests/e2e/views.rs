@@ -370,6 +370,10 @@ fn pane_dead_snapshot() {
     assert_eq!(marker, notice, "death time of the view marker");
     assert_eq!(row, notice, "death time of the pane row");
 
+    let retained_screen = s
+        .ko(&["api", &format!("/panes/{p}/screen?history=none")], "")
+        .ok();
+    assert!(retained_screen.contains("retained"));
     let mut v = s.ws(&format!("/panes/{p}/view?history=all"));
     let (data, _) = v.snapshot();
     let terminal = decode(&data, false);
@@ -391,10 +395,7 @@ fn pane_dead_snapshot() {
         screen.contains("history-0\r") || screen.contains("history-0\n"),
         "screen: {screen:?}"
     );
-    let screen = s
-        .ko(&["api", &format!("/panes/{p}/screen?history=none")], "")
-        .ok();
-    assert!(screen.contains("retained"), "screen selection: {screen:?}");
+    let screen = retained_screen;
     assert!(
         !screen.contains("history-0\n") && !screen.contains("history-0\r"),
         "screen selection: {screen:?}"

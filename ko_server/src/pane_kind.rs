@@ -18,6 +18,7 @@ pub(crate) enum RemoteKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LocalKind {
+    Program,
     Terminal,
     SomeAgent {
         name: String,
@@ -48,7 +49,7 @@ impl Kind {
     pub(crate) fn is_agent(&self) -> bool {
         match self {
             Self::Host { pane } | Self::Runtime { pane } => match pane {
-                LocalKind::Terminal => false,
+                LocalKind::Program | LocalKind::Terminal => false,
                 LocalKind::SomeAgent { .. } | LocalKind::KoaAgent { .. } => true,
             },
             Self::Ssh { pane, .. } => match pane {
@@ -85,6 +86,7 @@ pub(crate) fn classify(
     foreground: Option<&Foreground>,
     vars: &Vars,
     root_app: Option<&str>,
+    surface: &ko_wire::protocol::Surface,
 ) -> Kind {
     let local = || {
         let var = |name: &VarName| vars.text(name).unwrap_or_default().to_owned();
@@ -105,14 +107,20 @@ pub(crate) fn classify(
             Some(name @ ("claude-code" | "pi")) => LocalKind::SomeAgent {
                 name: name.to_owned(),
             },
-            _ => LocalKind::Terminal,
+            _ => match surface {
+                ko_wire::protocol::Surface::Terminal { .. } => LocalKind::Terminal,
+                ko_wire::protocol::Surface::Page { .. } => LocalKind::Program,
+            },
         }
     };
     match runtime {
         Some(_) => Kind::Runtime { pane: local() },
         None => {
             let ssh = foreground
-                .filter(|foreground| foreground.name == "ssh")
+                .filter(|foreground| {
+                    matches!(surface, ko_wire::protocol::Surface::Terminal { .. })
+                        && foreground.name == "ssh"
+                })
                 .and_then(|foreground| Some((destination(vars)?, foreground.pid)));
             if let Some((destination, foreground)) = ssh {
                 let pane = match root_app {
@@ -133,13 +141,20 @@ pub(crate) fn classify(
 }
 
 pub(crate) fn of_pane(pane: &Pane) -> Kind {
+    let owner = if pane.terminal().is_some() {
+        pane.telemetry()
+            .foreground
+            .clone()
+            .map(crate::program_status::Owner::Foreground)
+    } else {
+        Some(crate::program_status::Owner::Program)
+    };
     classify(
         pane.runtime(),
         pane.telemetry().foreground.as_ref(),
         pane.vars(),
-        pane.telemetry()
-            .records
-            .owned_app(pane.telemetry().foreground.as_ref()),
+        pane.telemetry().records.owned_app(owner),
+        &pane.surface(),
     )
 }
 
@@ -153,7 +168,7 @@ pub(crate) fn title(kind: &Kind, pane_title: &str) -> Option<String> {
     };
     match kind {
         Kind::Host { pane } | Kind::Runtime { pane } => match pane {
-            LocalKind::Terminal => None,
+            LocalKind::Program | LocalKind::Terminal => None,
             LocalKind::SomeAgent { name } => Some(named(name)),
             LocalKind::KoaAgent { name, .. } => Some(if name.is_empty() {
                 pane_title.to_owned()
@@ -184,6 +199,48 @@ mod tests {
         vars: Vars,
     }
 
+    #[test]
+    fn page_identity_uses_its_root_and_never_ssh_marks() {
+        let fixture = telemetry(
+            "ssh",
+            &[
+                ("ssh.dest", json!("stale")),
+                ("koa.session", json!("session")),
+            ],
+        );
+        let page = ko_wire::protocol::Surface::Page { serving: false };
+        let plain = classify(
+            None,
+            fixture.telemetry.foreground.as_ref(),
+            &fixture.vars,
+            None,
+            &page,
+        );
+        assert_eq!(
+            plain,
+            Kind::Host {
+                pane: LocalKind::Program
+            }
+        );
+        assert!(!plain.is_agent());
+        let agent = classify(
+            None,
+            fixture.telemetry.foreground.as_ref(),
+            &fixture.vars,
+            Some("pi"),
+            &page,
+        );
+        assert_eq!(
+            agent,
+            Kind::Host {
+                pane: LocalKind::SomeAgent {
+                    name: "pi".to_owned()
+                }
+            }
+        );
+        assert!(agent.is_agent());
+    }
+
     impl Fixture {
         fn kind(&self, root_app: Option<&str>) -> Kind {
             classify(
@@ -191,6 +248,7 @@ mod tests {
                 self.telemetry.foreground.as_ref(),
                 &self.vars,
                 root_app,
+                &ko_wire::protocol::Surface::Terminal { webview: None },
             )
         }
     }
@@ -363,7 +421,8 @@ mod tests {
                         Some(&runtime),
                         fixture.telemetry.foreground.as_ref(),
                         &fixture.vars,
-                        app
+                        app,
+                        &ko_wire::protocol::Surface::Terminal { webview: None }
                     ),
                     Kind::Runtime {
                         pane: expected.clone()

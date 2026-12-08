@@ -47,19 +47,16 @@ fn outcomes(status: &PaneStatus) -> (Option<(Source, Outcome)>, Option<&CommandE
             _ => (None, None),
         };
     }
-    let Some(shell) = status.kind.shell() else {
-        return (None, None);
-    };
-    let report = match shell.report.as_ref().map(|report| report.state) {
+    let report = match status.kind.report().map(|report| report.state) {
         Some(AgentState::Idle {
             outcome: Some(outcome),
         }) => Some((Source::Report, outcome)),
         _ => None,
     };
-    let exit = match &shell.phase {
+    let exit = status.kind.shell().and_then(|shell| match &shell.phase {
         Phase::Idle { last } | Phase::Pending { last } => last.as_ref(),
         Phase::Unknown | Phase::Running { .. } => None,
-    };
+    });
     (report, exit)
 }
 
@@ -136,7 +133,12 @@ impl Seen {
             };
         }
         let Some(shell) = status.kind.shell() else {
-            return Mark::None;
+            return match status.kind.report().map(|report| report.state) {
+                Some(AgentState::Running { .. }) => Mark::Running,
+                Some(AgentState::Waiting { .. }) => Mark::Waiting,
+                Some(AgentState::Idle { .. }) => outcome(Source::Report).unwrap_or(Mark::None),
+                None => Mark::None,
+            };
         };
         let exit = unseen_exit.map(|exit| {
             if exit.code == 0 {
@@ -172,7 +174,7 @@ fn explicit_title(live: &Live) -> bool {
     match live {
         Live::Host { pane } | Live::Runtime { pane } => match pane {
             Local::Terminal(shell) => shell.running_command().is_some(),
-            Local::SomeAgent { .. } | Local::KoaAgent { .. } => true,
+            Local::Program { .. } | Local::SomeAgent { .. } | Local::KoaAgent { .. } => true,
         },
         Live::Ssh { .. } => true,
     }
@@ -301,6 +303,36 @@ mod tests {
                 },
             },
         }
+    }
+
+    #[test]
+    fn program_reports_have_seen_outcomes_without_agent_identity() {
+        let mut seen = Seen::new(0);
+        let mut program = pane(
+            1,
+            Some(Live::Host {
+                pane: Local::Program {
+                    report: Some(Agent {
+                        state: outcome(1, OutcomeResult::Failure),
+                        since: 0,
+                        msg: None,
+                    }),
+                },
+            }),
+        );
+        program.row.surface = ko_wire::protocol::Surface::Page { serving: true };
+        assert!(program.row.status.as_ref().unwrap().kind.agent().is_none());
+        assert_eq!(seen.mark(&program), Mark::Failed);
+        seen.observe(&[id(1)], true, std::slice::from_ref(&program));
+        assert_eq!(seen.mark(&program), Mark::None);
+        let Live::Host {
+            pane: Local::Program { report },
+        } = &mut program.row.status.as_mut().unwrap().kind
+        else {
+            panic!()
+        };
+        report.as_mut().unwrap().state = AgentState::Running { progress: None };
+        assert_eq!(seen.mark(&program), Mark::Running);
     }
 
     #[test]

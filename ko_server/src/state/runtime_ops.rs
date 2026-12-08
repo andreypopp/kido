@@ -138,6 +138,14 @@ impl State {
         let mut settings = BTreeMap::new();
         let mut destinations = Vec::new();
         for (id, request) in requests {
+            if matches!(request.command, Some(Command::Page { .. }))
+                && (request.runtime.is_some() || matches!(origin, Origin::Runtime(_)))
+            {
+                return Err(Error::new(
+                    ErrorKind::Invalid,
+                    "page panes cannot run in a runtime",
+                ));
+            }
             let Some(name) = &request.runtime else {
                 destinations.push(Destination::Host);
                 continue;
@@ -226,7 +234,13 @@ impl State {
             }
         };
         Ok(Birth {
-            webview_supported: self.webview_supported(),
+            launch: if matches!(request.command, Some(Command::Page { .. })) {
+                crate::pane::LaunchKind::Page
+            } else {
+                crate::pane::LaunchKind::Terminal {
+                    webview_supported: self.webview_supported(),
+                }
+            },
             vars,
             parent: request.parent,
             close: request.close,
@@ -505,10 +519,7 @@ impl State {
         key: &RuntimeKey,
         force: bool,
     ) -> Result<(), Error> {
-        let live = self
-            .panes
-            .in_runtime(key)
-            .any(|pane| pane.proc().dead().is_none());
+        let live = self.panes.in_runtime(key).any(|pane| pane.dead().is_none());
         let sessions = self.conns.iter().any(|conn| conn.runs_exec(key));
         if (live || sessions) && !force {
             return Err(Error::new(
@@ -527,7 +538,7 @@ impl State {
         let live: Vec<_> = self
             .panes
             .in_runtime(key)
-            .filter(|pane| pane.proc().dead().is_none())
+            .filter(|pane| pane.dead().is_none())
             .map(Pane::id)
             .collect();
         for id in live {

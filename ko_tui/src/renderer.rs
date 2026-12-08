@@ -124,8 +124,27 @@ enum Cursor {
 pub(crate) struct PaneFrame<'a> {
     pub(crate) pane: PaneId,
     pub(crate) serial: u64,
-    pub(crate) frame: &'a Frame,
-    pub(crate) dead: Option<&'a str>,
+    pub(crate) content: PaneContent<'a>,
+}
+
+#[derive(Debug)]
+pub(crate) enum PaneContent<'a> {
+    Terminal {
+        frame: &'a Frame,
+        dead: Option<&'a str>,
+    },
+    Page {
+        title: &'a str,
+    },
+}
+
+impl<'a> PaneFrame<'a> {
+    fn terminal(&self) -> Option<(&'a Frame, Option<&'a str>)> {
+        match &self.content {
+            PaneContent::Terminal { frame, dead } => Some((*frame, *dead)),
+            PaneContent::Page { .. } => None,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -541,19 +560,18 @@ impl Renderer {
                         );
                     }
                 }
-                let drop_first = shown.is_some_and(|pane| {
-                    pane.dead.is_some()
-                        && pane
-                            .frame
+                let terminal = shown.and_then(PaneFrame::terminal);
+                let drop_first = terminal.is_some_and(|(frame, dead)| {
+                    dead.is_some()
+                        && frame
                             .cells
-                            .chunks(usize::from(pane.frame.cols).max(1))
+                            .chunks(usize::from(frame.cols).max(1))
                             .nth(r.rows.saturating_sub(1))
                             .is_some_and(|row| row.iter().any(|cell| !cell.text.is_empty()))
                 });
                 for y in 0..r.rows.min(area.rows.saturating_sub(r.y)) {
                     for x in 0..r.cols.min(area.cols.saturating_sub(r.x)) {
-                        let source = shown.and_then(|pane| {
-                            let f = pane.frame;
+                        let source = terminal.and_then(|(f, _)| {
                             let source_y = y + usize::from(drop_first);
                             (x < usize::from(f.cols) && source_y < usize::from(f.rows))
                                 .then(|| f.cells.get(source_y * usize::from(f.cols) + x))
@@ -600,6 +618,34 @@ impl Renderer {
                         }
                     }
                 }
+                if let Some(PaneFrame {
+                    content: PaneContent::Page { title },
+                    ..
+                }) = shown
+                {
+                    for (line, text, attribute) in [
+                        (0, *title, Attribute::Bold),
+                        (
+                            1,
+                            "This pane shows a page. Open it in Kido.app.",
+                            Attribute::Dim,
+                        ),
+                    ] {
+                        if line < r.rows && area.contains(r.x, r.y + line) {
+                            draw_line(
+                                &mut self.cells,
+                                l.cols,
+                                (l.pane_x + r.x, r.y + line),
+                                r.cols.min(area.cols.saturating_sub(r.x)),
+                                Style {
+                                    attrs: Attributes::default().with(attribute),
+                                    ..Style::default()
+                                },
+                                text,
+                            );
+                        }
+                    }
+                }
                 if let Some(copy) = copy
                     && r.rows > 0
                     && area.contains(r.x, r.y)
@@ -619,7 +665,7 @@ impl Renderer {
                         &indicator,
                     );
                 }
-                if let Some(dead) = shown.and_then(|pane| pane.dead)
+                if let Some(dead) = terminal.and_then(|(_, dead)| dead)
                     && r.rows > 0
                     && area.contains(r.x, r.y + r.rows - 1)
                 {
@@ -634,29 +680,37 @@ impl Renderer {
                 }
             }
         }
-        let active = frames.iter().find(|frame| Some(frame.pane) == l.active);
+        let active = frames
+            .iter()
+            .find(|frame| Some(frame.pane) == l.active)
+            .and_then(|pane| {
+                pane.terminal()
+                    .map(|(frame, dead)| (pane.pane, frame, dead))
+            });
         let start = out.len();
         out.push_str("\x1b[?2026h");
         let prefix = out.len();
-        if let Some(pane) = active {
-            modes.apply(pane.frame.mouse, pane.frame.keyboard, out);
+        if let Some((_, frame, _)) = active {
+            modes.apply(frame.mouse, frame.keyboard, out);
+        } else {
+            modes.apply(ko_vt::render::MouseTracking::Off, Default::default(), out);
         }
         let before = out.len();
         self.differ.draw(l.cols, &mut self.cells, out);
         let drew = out.len() > before;
         let cursor = active
-            .and_then(|pane| {
+            .and_then(|(pane, frame, dead)| {
                 let r = l
                     .geometry
                     .panes
                     .iter()
-                    .find(|placement| placement.pane == pane.pane)?
+                    .find(|placement| placement.pane == pane)?
                     .rect;
-                let c = pane.frame.cursor?;
+                let c = frame.cursor?;
                 let (x, y) = (usize::from(c.x), usize::from(c.y));
-                if pane.dead.is_some()
+                if dead.is_some()
                     || l.help
-                    || l.copy.as_ref().is_some_and(|(id, _)| *id == pane.pane)
+                    || l.copy.as_ref().is_some_and(|(id, _)| *id == pane)
                     || x >= r.cols
                     || y >= r.rows
                     || !area.contains(r.x + x, r.y + y)
@@ -664,11 +718,7 @@ impl Renderer {
                     return None;
                 }
                 let top = l.geometry.top(r.x + x, r.y + y)?;
-                (top.pane == pane.pane).then_some(Cursor::Visible(
-                    l.pane_x + r.x + x,
-                    r.y + y,
-                    c.shape,
-                ))
+                (top.pane == pane).then_some(Cursor::Visible(l.pane_x + r.x + x, r.y + y, c.shape))
             })
             .unwrap_or(Cursor::Hidden);
         if drew || self.cursor != Some(cursor) {
@@ -707,8 +757,7 @@ mod tests {
         vec![PaneFrame {
             pane: pane_id(),
             serial,
-            frame,
-            dead: None,
+            content: PaneContent::Terminal { frame, dead: None },
         }]
     }
 
@@ -1224,6 +1273,46 @@ mod tests {
     }
 
     #[test]
+    fn page_placeholder_has_a_bold_title_and_dim_clipped_sentence() {
+        let layout = Layout {
+            cols: 20,
+            rows: 4,
+            pane_x: 0,
+            pane_rows: 3,
+            status: quiet(),
+            help: false,
+            resizing: None,
+            copy: None,
+            geometry: std::rc::Rc::new(geometry(20, 3)),
+            active: Some(pane_id()),
+            runtimes: Vec::new(),
+            sidebar: Vec::new(),
+            choosing: None,
+        };
+        let frame = composed(
+            &layout,
+            &[PaneFrame {
+                pane: pane_id(),
+                serial: 1,
+                content: PaneContent::Page {
+                    title: "Page title",
+                },
+            }],
+        );
+        let row = |index: usize| {
+            frame.cells[index * 20..(index + 1) * 20]
+                .iter()
+                .map(|cell| cell.text.as_str())
+                .collect::<String>()
+        };
+        assert_eq!(row(0).trim_end(), "Page title");
+        assert_eq!(row(1), "This pane shows a pa");
+        assert!(frame.cells[0].style.attrs.has(Attribute::Bold));
+        assert!(frame.cells[20].style.attrs.has(Attribute::Dim));
+        assert!(frame.cursor.is_none());
+    }
+
+    #[test]
     fn a_death_footer_uses_a_blank_bottom_row_without_discarding_the_first_row() {
         let layout = Layout {
             cols: 8,
@@ -1250,7 +1339,9 @@ mod tests {
             cell.text = text.to_string();
         }
         let mut input = frames(1, &frame);
-        input[0].dead = Some("dead");
+        if let PaneContent::Terminal { dead, .. } = &mut input[0].content {
+            *dead = Some("dead");
+        }
         let got = composed(&layout, &input);
         assert_eq!(
             got.cells[..5]
@@ -1261,7 +1352,9 @@ mod tests {
         );
         frame.cells[8].text = "T".to_owned();
         let mut input = frames(2, &frame);
-        input[0].dead = Some("dead");
+        if let PaneContent::Terminal { dead, .. } = &mut input[0].content {
+            *dead = Some("dead");
+        }
         assert_eq!(composed(&layout, &input).cells[0].text, "T");
     }
 
@@ -1352,8 +1445,10 @@ mod tests {
         input.push(PaneFrame {
             pane: "pane_4".parse().unwrap(),
             serial: 2,
-            frame: &floating,
-            dead: None,
+            content: PaneContent::Terminal {
+                frame: &floating,
+                dead: None,
+            },
         });
         let frame = composed(&layout, &input);
         let row = |y: usize| {
@@ -1457,14 +1552,18 @@ mod tests {
                 PaneFrame {
                     pane: underlying,
                     serial,
-                    frame: &tree,
-                    dead: None,
+                    content: PaneContent::Terminal {
+                        frame: &tree,
+                        dead: None,
+                    },
                 },
                 PaneFrame {
                     pane: floating,
                     serial: 1,
-                    frame: &float,
-                    dead: None,
+                    content: PaneContent::Terminal {
+                        frame: &float,
+                        dead: None,
+                    },
                 },
             ];
             let mut output = String::new();

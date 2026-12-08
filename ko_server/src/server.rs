@@ -163,7 +163,19 @@ pub struct Server {
     listener: Option<Listener>,
     accepted: Vec<Verified>,
     state: State,
-    stopping: Option<Timer>,
+    stopping: Option<Stopping>,
+}
+
+#[derive(Debug)]
+struct Stopping {
+    timer: Timer,
+    phase: StopPhase,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StopPhase {
+    Grace,
+    Final,
 }
 
 impl Server {
@@ -244,11 +256,19 @@ impl Server {
                 Wake::Due(timer) => {
                     if let Some(listener) = listener.as_ref().filter(|l| l.resume == timer) {
                         listener.resume(poll);
-                    } else if Some(timer) == *stopping {
+                    } else if let Some(stopping) =
+                        stopping.as_mut().filter(|stopping| stopping.timer == timer)
+                    {
                         state.panes.kill()?;
                         state.kill_helpers();
                         state.reap(poll)?;
-                        stopped = true;
+                        match stopping.phase {
+                            StopPhase::Grace if state.panes.has_ending() => {
+                                stopping.phase = StopPhase::Final;
+                                poll.start(timer, Duration::from_secs(1), None)?;
+                            }
+                            StopPhase::Grace | StopPhase::Final => stopped = true,
+                        }
                     } else {
                         return Ok(false);
                     }
@@ -278,7 +298,7 @@ impl Server {
 
 fn halt(
     listener: &mut Option<Listener>,
-    stopping: &mut Option<Timer>,
+    stopping: &mut Option<Stopping>,
     state: &mut State,
     poll: &mut Poll,
     timing: Timing,
@@ -296,7 +316,10 @@ fn halt(
     state.shutdown(poll);
     let timer = poll.timer();
     poll.start(timer, timing.shutdown_grace, None)?;
-    *stopping = Some(timer);
+    *stopping = Some(Stopping {
+        timer,
+        phase: StopPhase::Grace,
+    });
     Ok(())
 }
 
@@ -511,6 +534,7 @@ pub(crate) mod tests {
             cwd: PathBuf::from("/"),
             hostname: String::new(),
             stop_escalation: crate::config::STOP_ESCALATION,
+            page_escalation: crate::config::PAGE_ESCALATION,
             clipboard_wait: crate::config::CLIPBOARD_WAIT,
             message_ack: crate::config::MESSAGE_ACK,
             view_queue: crate::config::ViewQueue::default(),
@@ -546,19 +570,13 @@ pub(crate) mod tests {
         let program = loop {
             server.turn().unwrap();
             let pane = server.state.panes.find(id).unwrap();
-            if let Some(pid) = pane.proc().child_pid() {
+            if let Some(pid) = pane.child_pid() {
                 break pid;
             }
         };
         println!("program {program}");
         while server.turn().unwrap() == Status::Running {}
-        assert!(
-            server
-                .state
-                .panes
-                .iter()
-                .all(|pane| pane.proc().life() == crate::pane_proc::Life::Reaped)
-        );
+        assert!(!server.state.panes.has_ending());
         assert!(!socket.exists());
         std::fs::remove_dir_all(dir).unwrap();
     }

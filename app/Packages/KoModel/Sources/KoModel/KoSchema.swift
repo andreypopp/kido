@@ -316,6 +316,7 @@ public enum KoSchema {
     }
 
     public enum Command: Codable, Equatable, Sendable {
+        case page(CommandPage)
         case argv(CommandArgv)
         case shell(CommandShell)
         case koa(CommandKoa)
@@ -323,6 +324,7 @@ public enum KoSchema {
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: Tag.self)
             switch try container.decode(String.self, forKey: .type) {
+            case "page": self = .page(try CommandPage(from: decoder))
             case "argv": self = .argv(try CommandArgv(from: decoder))
             case "shell": self = .shell(try CommandShell(from: decoder))
             case "koa": self = .koa(try CommandKoa(from: decoder))
@@ -332,6 +334,9 @@ public enum KoSchema {
         public func encode(to encoder: Encoder) throws {
             var container = encoder.container(keyedBy: Tag.self)
             switch self {
+            case .page(let value):
+                try container.encode("page", forKey: .type)
+                try value.encode(to: encoder)
             case .argv(let value):
                 try container.encode("argv", forKey: .type)
                 try value.encode(to: encoder)
@@ -390,6 +395,13 @@ public enum KoSchema {
             self.model = model
             self.name = name
             self.start = start
+        }
+    }
+
+    public struct CommandPage: Codable, Equatable, Sendable {
+        public var argv: [String]
+        public init(argv: [String]) {
+            self.argv = argv
         }
     }
 
@@ -1329,6 +1341,7 @@ public enum KoSchema {
     }
 
     public enum Local: Codable, Equatable, Sendable {
+        case program(LocalProgram)
         case terminal(Shell)
         case someAgent(LocalSomeAgent)
         case koaAgent(LocalKoaAgent)
@@ -1336,6 +1349,7 @@ public enum KoSchema {
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: Tag.self)
             switch try container.decode(String.self, forKey: .type) {
+            case "program": self = .program(try LocalProgram(from: decoder))
             case "terminal": self = .terminal(try Shell(from: decoder))
             case "some_agent": self = .someAgent(try LocalSomeAgent(from: decoder))
             case "koa_agent": self = .koaAgent(try LocalKoaAgent(from: decoder))
@@ -1345,6 +1359,9 @@ public enum KoSchema {
         public func encode(to encoder: Encoder) throws {
             var container = encoder.container(keyedBy: Tag.self)
             switch self {
+            case .program(let value):
+                try container.encode("program", forKey: .type)
+                try value.encode(to: encoder)
             case .terminal(let value):
                 try container.encode("terminal", forKey: .type)
                 try value.encode(to: encoder)
@@ -1364,6 +1381,13 @@ public enum KoSchema {
         public init(session: String, status: Agent) {
             self.session = session
             self.status = status
+        }
+    }
+
+    public struct LocalProgram: Codable, Equatable, Sendable {
+        public var report: Agent?
+        public init(report: Agent? = nil) {
+            self.report = report
         }
     }
 
@@ -2302,11 +2326,13 @@ public enum KoSchema {
     public typealias StatusProgress = Int
 
     public enum Surface: Codable, Equatable, Sendable {
+        case page(SurfacePage)
         case terminal(SurfaceTerminal)
         private enum Tag: String, CodingKey { case type = "type" }
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: Tag.self)
             switch try container.decode(String.self, forKey: .type) {
+            case "page": self = .page(try SurfacePage(from: decoder))
             case "terminal": self = .terminal(try SurfaceTerminal(from: decoder))
             case let other: throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown Surface \(other)")
             }
@@ -2314,10 +2340,20 @@ public enum KoSchema {
         public func encode(to encoder: Encoder) throws {
             var container = encoder.container(keyedBy: Tag.self)
             switch self {
+            case .page(let value):
+                try container.encode("page", forKey: .type)
+                try value.encode(to: encoder)
             case .terminal(let value):
                 try container.encode("terminal", forKey: .type)
                 try value.encode(to: encoder)
             }
+        }
+    }
+
+    public struct SurfacePage: Codable, Equatable, Sendable {
+        public var serving: Bool
+        public init(serving: Bool) {
+            self.serving = serving
         }
     }
 

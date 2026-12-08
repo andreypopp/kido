@@ -623,13 +623,7 @@ impl Drop for Harness {
         self.views.clear();
         self.rig.state.shutdown(&mut self.rig.poll);
         let deadline = Instant::now() + Duration::from_secs(2);
-        let finished = |h: &Harness| {
-            h.rig
-                .state
-                .panes
-                .iter()
-                .all(|p| p.proc().life() == Life::Reaped)
-        };
+        let finished = |h: &Harness| !h.rig.state.panes.has_ending();
         while !finished(self) && Instant::now() < deadline {
             let _ = self.rig.state.panes.kill();
             self.rig.step(Mode::Peek);
@@ -769,7 +763,7 @@ impl Harness {
             .state
             .panes
             .find(self.rig.pane)
-            .and_then(|p| p.proc().dead())
+            .and_then(|p| p.terminal().unwrap().dead())
         {
             Some(death) => match &death.cause {
                 Cause::Failed(message) | Cause::StartFailed(message) => {
@@ -786,7 +780,7 @@ impl Harness {
             .state
             .panes
             .find(self.rig.pane)
-            .is_some_and(|pane| pane.proc().life() == Life::Open)
+            .is_some_and(|pane| pane.terminal().unwrap().life() == Life::Open)
     }
 
     fn read_view(&mut self, index: usize) -> Checked {
@@ -900,11 +894,14 @@ impl Harness {
             self.read_view(index)?;
         }
         let progress = match self.rig.state.panes.find_mut(self.rig.pane) {
-            Some(pane) if pane.proc().life() != Life::Reaped => self.frames.wrapping_add(
-                pane.proc_mut()
-                    .delivery_mut()
-                    .map_or(0, |delivery| delivery.head().get()),
-            ),
+            Some(pane) if pane.terminal().unwrap().life() != Life::Reaped => {
+                self.frames.wrapping_add(
+                    pane.terminal_mut()
+                        .unwrap()
+                        .delivery_mut()
+                        .map_or(0, |delivery| delivery.head().get()),
+                )
+            }
             _ => self.frames,
         };
         if progress == self.seen {
@@ -1272,7 +1269,7 @@ impl Harness {
                         .state
                         .panes
                         .find(self.rig.pane)
-                        .map(|pane| pane.proc().kill())
+                        .map(|pane| pane.terminal().unwrap().kill())
                         .transpose()
                         .map_err(|error| Failure::Bug(format!("kill: {error}")))?;
                 }
@@ -1592,7 +1589,16 @@ mod tests {
         let mut h = Harness::new();
         h.open_view(History::All, Reader::Fast, false, None, Mirror::fresh());
         let id = h.rig.pane;
-        let token = h.rig.state.panes.find(id).unwrap().proc().token().unwrap();
+        let token = h
+            .rig
+            .state
+            .panes
+            .find(id)
+            .unwrap()
+            .terminal()
+            .unwrap()
+            .token()
+            .unwrap();
         let mut pending = Vec::new();
         let mut ready_events = ko_sys::event::Events::default();
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -1613,7 +1619,9 @@ mod tests {
                             && ready.token == token
                         {
                             let (_, events) = state
-                                .call(poll, id, |pane, io| pane.proc_mut().ready(ready, io))
+                                .call(poll, id, |pane, io| {
+                                    pane.terminal_mut().unwrap().ready(ready, io)
+                                })
                                 .unwrap();
                             pending.extend(events);
                             return Ok(true);
@@ -1650,7 +1658,7 @@ mod tests {
                     .state
                     .panes
                     .find_mut(h.rig.pane)
-                    .and_then(|pane| pane.proc_mut().delivery_mut())
+                    .and_then(|pane| pane.terminal_mut().unwrap().delivery_mut())
                     .and_then(|delivery| delivery.end_offset().ok())
                     .is_some_and(|end| end.get() == fed)
         })

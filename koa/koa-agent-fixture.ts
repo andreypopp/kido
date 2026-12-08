@@ -311,7 +311,7 @@ export function makeFixture(): Fixture {
   process.env.KO_FAKE_FEED = feedFile;
   process.env.KO_FAKE_ACKS = acksFile;
   process.env.KO_FAKE_SERVE = file("serve.jsonl");
-  writeFileSync(file("serve.jsonl"), JSON.stringify({ type: "supported", supported: false }) + "\n");
+  writeFileSync(file("serve.jsonl"), JSON.stringify({ type: "surface", surface: { type: "terminal" } }) + "\n" + JSON.stringify({ type: "supported", supported: false }) + "\n");
   process.env.KO_FAKE_STREAM_DROP = dropFile;
   process.env.KO_FAKE_SEND_SCRIPT = sendScript;
   process.env.KO_FAKE_SENT = file("sent.json");

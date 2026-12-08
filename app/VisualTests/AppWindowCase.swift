@@ -168,7 +168,10 @@ import XCTest
         session.client = client
         session.webview = { [weak self] in
             guard let row = self?.koModel?.pane($0) else { return nil }
-            switch row.surface { case .terminal(let terminal): return terminal.webview }
+            switch row.surface {
+            case .terminal(let terminal): return terminal.webview
+            case .page: return nil
+            }
         }
         session.edit = { edit, key in editor.submit(edit, key: key) }
         session.editing = { editor.holding }

@@ -38,7 +38,8 @@ impl State {
             return router::failed(self, poll, conn, false, "cannot record the image object");
         };
         let requested = self.call(poll, pane, |pane, io| {
-            pane.proc_mut().image(key, &minted, io)
+            pane.terminal_mut()
+                .and_then(|proc| proc.image(key, &minted, io))
         });
         let Some((req, events)) = requested else {
             self.leaks.gone(&minted);
@@ -121,7 +122,8 @@ impl State {
         needle: &str,
     ) -> Option<Searching> {
         let (req, events) = self.call(poll, pane, |pane, io| {
-            pane.proc_mut().search(needle.as_bytes(), io)
+            pane.terminal_mut()
+                .and_then(|proc| proc.search(needle.as_bytes(), io))
         })?;
         self.dispatch(poll, pane, events);
         let req = req?;
@@ -159,7 +161,9 @@ impl State {
     pub(super) fn cancel_search(&mut self, poll: &mut Poll, search: Searching) {
         self.owners.remove(&(search.pane, search.req));
         self.run(poll, search.pane, |pane, io| {
-            pane.proc_mut().search_cancel(search.req, io);
+            if let Some(proc) = pane.terminal_mut() {
+                proc.search_cancel(search.req, io);
+            }
         });
     }
 
@@ -248,7 +252,9 @@ impl State {
 
     fn clipboard_refuse(&mut self, poll: &mut Poll, pane: PaneId, req: Req) {
         self.run(poll, pane, |pane, io| {
-            pane.proc_mut().clipboard_answer(req, None, io);
+            if let Some(proc) = pane.terminal_mut() {
+                proc.clipboard_answer(req, None, io);
+            }
         });
     }
 
@@ -261,8 +267,9 @@ impl State {
     ) {
         if let Some(read) = self.clipboard.answered(poll, id, client) {
             self.run(poll, read.pane, |pane, io| {
-                pane.proc_mut()
-                    .clipboard_answer(read.req, served.as_ref(), io);
+                if let Some(proc) = pane.terminal_mut() {
+                    proc.clipboard_answer(read.req, served.as_ref(), io);
+                }
             });
         }
     }

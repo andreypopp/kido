@@ -23,7 +23,7 @@ use crate::layout::{self, Document, PutError, Removal, Resized};
 use crate::link::{Role, Wire};
 use crate::model::{self, Model};
 use crate::pane::{Birth, Pane};
-use crate::pane_proc::{self, Event, Io, Refusal, discard};
+use crate::pane_proc::{self, Event, Io, PaneProc, Refusal, discard};
 use crate::panes::{AddError, Panes};
 use crate::router;
 use crate::runtime::Registry;
@@ -164,20 +164,17 @@ fn view_of(conn: &Conn) -> Option<&View> {
 }
 
 fn pane_listing(pane: &Pane) -> Listing {
-    let proc = pane.proc();
     let telemetry = pane.telemetry();
     Listing {
         row: Row {
-            surface: protocol::Surface::Terminal {
-                webview: pane.webview().row(),
-            },
+            surface: pane.surface(),
             id: pane.id(),
             started: pane.started().nanos(),
-            pid: proc.child_pid().map(|pid| pid.get()),
+            pid: pane.child_pid().map(|pid| pid.get()),
             command: pane.command().iter().map(|arg| lossy(arg)).collect(),
-            cwd: lossy(proc.cwd()),
-            title: lossy(proc.title()),
-            dead: proc.dead().map(Into::into),
+            cwd: lossy(pane.cwd()),
+            title: lossy(pane.title()),
+            dead: pane.dead().map(Into::into),
             foreground: telemetry.foreground.clone(),
             status: pane.model().status().cloned(),
             progress: telemetry.progress,
@@ -241,7 +238,7 @@ impl State {
         let runtimes = Registry::new(&config);
         let execs = exec_ops::Execs::new();
         let leaving = Leaving::new(poll);
-        let stops = pane_ops::Stops::new(poll);
+        let stops = pane_ops::Stops::default();
         let document = Document::new();
         let leaks = Leaks::new(&config.dir);
         leaks.release_all();
@@ -384,10 +381,19 @@ impl State {
         writer: crate::telemetry::Writer,
     ) -> Result<(), crate::program_status::CapacityExceeded> {
         let now = ko_sys::clock::Mono::now();
-        if let Some(pane) = self.panes.find_mut(id)
-            && pane.telemetry_mut().status(report, now, writer)?
-        {
-            self.model.mark(poll, pane);
+        if let Some(pane) = self.panes.find_mut(id) {
+            let changed = if pane.terminal().is_none() {
+                pane.telemetry_mut().records.apply(
+                    report,
+                    now,
+                    Some(crate::program_status::Owner::Program),
+                )?
+            } else {
+                pane.telemetry_mut().status(report, now, writer)?
+            };
+            if changed {
+                self.model.mark(poll, pane);
+            }
         }
         Ok(())
     }
@@ -423,7 +429,9 @@ impl State {
         );
         match added {
             Ok(()) => {
-                if has_vars && let Some(pane) = self.panes.find_mut(id) {
+                if let Some(pane) = self.panes.find_mut(id)
+                    && (has_vars || pane.terminal().is_none())
+                {
                     self.model.mark(poll, pane);
                 }
                 self.dispatch(poll, id, events);
@@ -644,7 +652,11 @@ impl State {
     }
 
     pub(crate) fn clear_history(&mut self, poll: &mut Poll, id: PaneId) {
-        self.run(poll, id, |pane, io| pane.proc_mut().clear_history(io));
+        self.run(poll, id, |pane, io| {
+            if let Some(proc) = pane.terminal_mut() {
+                proc.clear_history(io);
+            }
+        });
     }
 
     fn changed(&mut self, poll: &mut Poll, before: &Layout, parents: &[(PaneId, PaneId)]) {
@@ -869,6 +881,7 @@ impl State {
         let mut events = self.spare.pop().unwrap_or_default();
         self.panes.remove(
             id,
+            (self.config.stop_escalation, self.config.page_escalation),
             &mut Io {
                 poll,
                 events: &mut events,
@@ -891,12 +904,51 @@ impl State {
         self.runtimes_changed(poll);
         self.exec_reap(poll);
         self.leaving.reap();
-        for index in 0..self.panes.len() {
-            let Some(id) = self.panes.iter().nth(index).map(Pane::id) else {
-                break;
+        let mut exited = Vec::new();
+        for pane in self.panes.iter_mut() {
+            if let crate::pane::Body::Page { process } = pane.body_mut()
+                && let Some(exit) = process.peek_exit()?
+            {
+                exited.push((pane.id(), exit));
+            }
+        }
+        for (id, exit) in exited {
+            let Some(pane) = self.panes.find_mut(id) else {
+                continue;
             };
-            self.run(poll, id, |pane, io| pane.proc_mut().reap(io))
-                .transpose()?;
+            let crate::pane::Body::Page { process } = pane.body_mut() else {
+                continue;
+            };
+            let (output, cut) = process.finish_output(poll);
+            let failure = match exit {
+                ko_sys::pid::Exit::Exited(0) => None,
+                ko_sys::pid::Exit::Exited(code) => Some(protocol::ProgramExit::Exited { code }),
+                ko_sys::pid::Exit::Signaled(signal) => {
+                    Some(protocol::ProgramExit::Signaled { signal })
+                }
+            };
+            if let Some(exit) = failure {
+                self.broadcast(&ClientEvent::Failed {
+                    pane: id,
+                    exit,
+                    output,
+                    cut,
+                });
+            }
+            self.delete(poll, crate::layout::Remove::Pane(id));
+        }
+        let terminals: Vec<_> = self
+            .panes
+            .iter()
+            .filter(|pane| pane.terminal().is_some())
+            .map(Pane::id)
+            .collect();
+        for id in terminals {
+            self.run(poll, id, |pane, io| {
+                pane.terminal_mut().map(|proc| proc.reap(io))
+            })
+            .flatten()
+            .transpose()?;
         }
         self.panes.reap(&mut Io {
             poll,
@@ -918,11 +970,14 @@ impl State {
                 conn.out.shut();
             }
         }
-        self.panes.shutdown(&mut Io {
-            poll,
-            events: &mut Vec::new(),
-            sink: &mut discard,
-        });
+        self.panes.shutdown(
+            (self.config.stop_escalation, self.config.page_escalation),
+            &mut Io {
+                poll,
+                events: &mut Vec::new(),
+                sink: &mut discard,
+            },
+        );
         self.leaks.release_all();
         self.exec_shutdown();
         self.runtimes.shutdown(poll);
@@ -930,7 +985,6 @@ impl State {
         poll.stop(self.ticker);
         self.model.stop(poll);
         self.sweep.stop(poll);
-        self.stops.stop(poll);
     }
 
     fn mark(&mut self, poll: &mut Poll, id: PaneId) {
@@ -1020,19 +1074,19 @@ impl State {
                 if self.watched()
                     && let Some(pane) = self.panes.find(id)
                 {
-                    let title = lossy(pane.proc().title());
+                    let title = lossy(pane.title());
                     self.broadcast(&ClientEvent::Title(Title { pane: id, title }));
                 }
             }
             Event::Pwd if self.watched() => {
                 if let Some(pane) = self.panes.find(id) {
-                    let pwd = lossy(pane.proc().cwd());
+                    let pwd = lossy(pane.cwd());
                     self.broadcast(&ClientEvent::Pwd(Pwd { pane: id, pwd }));
                 }
             }
             Event::Pwd => {}
             Event::Ready => {
-                if let Some(pid) = self.panes.find(id).and_then(|pane| pane.proc().child_pid()) {
+                if let Some(pid) = self.panes.find(id).and_then(|pane| pane.child_pid()) {
                     self.broadcast(&ClientEvent::Pid {
                         pane: id,
                         pid: pid.get(),
@@ -1123,9 +1177,15 @@ impl State {
                 if leading {
                     let _ = poll.start(self.ticker, self.tick, Some(self.tick));
                 }
-                let busy = self.panes.find(id).is_some_and(|pane| pane.proc().busy());
+                let busy = self
+                    .panes
+                    .find(id)
+                    .and_then(Pane::terminal)
+                    .is_some_and(PaneProc::busy);
                 if leading || !busy {
-                    self.run(poll, id, |pane, io| pane.proc_mut().scan(io));
+                    self.run(poll, id, |pane, io| {
+                        pane.terminal_mut().is_some_and(|proc| proc.scan(io))
+                    });
                     self.pump_views(poll, id);
                 }
             }
@@ -1296,7 +1356,8 @@ impl State {
         };
         let Some(delivery) = panes
             .find_mut(view.pane)
-            .and_then(|pane| pane.proc_mut().delivery_mut())
+            .and_then(Pane::terminal_mut)
+            .and_then(PaneProc::delivery_mut)
         else {
             return view.reject(&mut wire);
         };
@@ -1333,7 +1394,10 @@ impl State {
         let Some(pane) = view_of(conn).map(|view| view.pane) else {
             return;
         };
-        let requested = self.call(poll, pane, |pane, io| pane.proc_mut().snapshot(history, io));
+        let requested = self.call(poll, pane, |pane, io| {
+            pane.terminal_mut()
+                .and_then(|proc| proc.snapshot(history, io))
+        });
         let (ticket, events) = requested.unwrap_or((None, Vec::new()));
         if let Some((_, req)) = ticket {
             self.owners.insert((pane, req), Owner::Snapshot(token));
@@ -1359,7 +1423,8 @@ impl State {
             _ => None,
         };
         let sent = self.call(poll, pane, |pane, io| {
-            pane.proc_mut().input(input.into(), io)
+            pane.terminal_mut()
+                .map_or(Err(Refusal::Ended), |proc| proc.input(input.into(), io))
         });
         let (sent, events) = sent.unwrap_or((Err(Refusal::Ended), Vec::new()));
         if let Ok(Some(req)) = sent {
@@ -1380,7 +1445,8 @@ impl State {
             return;
         };
         let Some((req, events)) = self.call(poll, pane, |pane, io| {
-            pane.proc_mut().screen(format, rows, io)
+            pane.terminal_mut()
+                .and_then(|proc| proc.screen(format, rows, io))
         }) else {
             return;
         };
@@ -1433,8 +1499,13 @@ impl State {
                     self.model_tick(poll);
                 } else if self.sweep.is_timer(due.timer) {
                     self.sweep(poll);
-                } else if self.stops.is_escalation(due.timer) {
-                    self.escalate(poll);
+                } else if self.panes.is_escalation(due.timer) {
+                    self.panes.reap(&mut Io {
+                        poll,
+                        events: &mut Vec::new(),
+                        sink: &mut discard,
+                    })?;
+                    self.settle_stops(poll);
                 } else if self.runtime_due(poll, due.timer)
                     || self.leaving_due(poll, due.timer)
                     || self.exec_due(poll, due.timer)
@@ -1459,7 +1530,12 @@ impl State {
         let Some(id) = self.panes.by_token(ready.token).map(|pane| pane.id()) else {
             return false;
         };
-        self.run(poll, id, |pane, io| pane.proc_mut().ready(ready, io));
+        self.run(poll, id, |pane, io| match pane.body_mut() {
+            crate::pane::Body::Terminal { proc, .. } => proc.ready(ready, io),
+            crate::pane::Body::Page { process } => {
+                let _ = process.read(io.poll, 64 * 1024);
+            }
+        });
         true
     }
 
@@ -1525,7 +1601,7 @@ impl State {
 
     pub(super) fn live(&self, id: PaneId) -> Result<&Pane, protocol::Error> {
         let pane = self.pane(id)?;
-        if pane.proc().dead().is_some() {
+        if pane.dead().is_some() {
             Err(dead(id))
         } else {
             Ok(pane)
@@ -1618,7 +1694,9 @@ impl State {
         let supported = self.webview_supported();
         if supported != before {
             self.each_pane(poll, |pane, io| {
-                pane.proc_mut().webview_supported(supported, io)
+                if let Some(proc) = pane.terminal_mut() {
+                    proc.webview_supported(supported, io);
+                }
             });
             self.webview_supported_streams();
         }
@@ -1817,7 +1895,9 @@ impl State {
 
     fn tick(&mut self, poll: &mut Poll) {
         let mut produced = false;
-        self.each_pane(poll, |pane, io| produced |= pane.proc_mut().scan(io));
+        self.each_pane(poll, |pane, io| {
+            produced |= pane.terminal_mut().is_some_and(|proc| proc.scan(io))
+        });
         for index in 0..self.conns.len() {
             self.pump_view(poll, index);
         }

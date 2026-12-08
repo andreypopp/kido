@@ -1,5 +1,3 @@
-use std::time::Instant;
-
 use ko_sys::pid::Pid;
 
 use super::runtime_ops::resolve_runtime;
@@ -20,36 +18,9 @@ struct Stop {
     pane: PaneId,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(super) struct Stops {
-    escalation: Timer,
     waits: Vec<Stop>,
-    doomed: Vec<(PaneId, Instant)>,
-}
-
-fn next_escalation(doomed: &[(PaneId, Instant)], now: Instant) -> Option<Duration> {
-    doomed
-        .iter()
-        .map(|(_, due)| due.saturating_duration_since(now))
-        .min()
-}
-
-impl Stops {
-    pub(super) fn new(poll: &mut Poll) -> Stops {
-        Stops {
-            escalation: poll.timer(),
-            waits: Vec::new(),
-            doomed: Vec::new(),
-        }
-    }
-
-    pub(super) fn stop(&self, poll: &mut Poll) {
-        poll.stop(self.escalation);
-    }
-
-    pub(super) fn is_escalation(&self, timer: Timer) -> bool {
-        self.escalation == timer
-    }
 }
 
 impl State {
@@ -61,6 +32,12 @@ impl State {
     ) -> Result<(), Error> {
         acts_as(caller, id, "change only itself")?;
         let pane = self.live(id)?;
+        if patch.close.is_some() && pane.terminal().is_none() {
+            return Err(Error::new(
+                ErrorKind::Refused,
+                "page panes have no close choice",
+            ));
+        }
         if let Some(close) = patch.close
             && pane.close() != close
         {
@@ -178,7 +155,7 @@ impl State {
                     .as_ref()
                     .and_then(|foreground| Pid::new(i64::from(foreground.pid)));
                 let inside = own.is_some() && own.as_ref() == target;
-                let path = source.proc().directory(place, foreground, |path| {
+                let path = source.directory(place, foreground, |path| {
                     if inside {
                         return Some(path);
                     }
@@ -318,7 +295,7 @@ impl State {
             Ok(found) => found,
             Err(error) => return Some(Err(error)),
         };
-        if found.proc().dead().is_some() || wait == WaitMs::NONE {
+        if found.dead().is_some() || wait == WaitMs::NONE {
             self.kill_pane(poll, pane);
             return Some(Ok(Empty {}));
         }
@@ -340,7 +317,7 @@ impl State {
         let (ended, pending): (Vec<Stop>, Vec<Stop>) = waits.into_iter().partition(|stop| {
             self.panes
                 .find(stop.pane)
-                .is_none_or(|pane| pane.proc().dead().is_some())
+                .is_none_or(|pane| pane.dead().is_some())
         });
         self.stops.waits.extend(pending);
         for stop in ended {
@@ -371,59 +348,6 @@ impl State {
     }
 
     pub(super) fn kill_pane(&mut self, poll: &mut Poll, pane: PaneId) {
-        let lives = self
-            .panes
-            .find(pane)
-            .is_some_and(|pane| pane.proc().dead().is_none());
         self.delete(poll, crate::layout::Remove::Pane(pane));
-        if lives {
-            self.stops
-                .doomed
-                .push((pane, Instant::now() + self.config.stop_escalation));
-            self.arm_escalation(poll);
-        }
-    }
-
-    fn arm_escalation(&mut self, poll: &mut Poll) {
-        match next_escalation(&self.stops.doomed, Instant::now()) {
-            Some(next) => {
-                let _ = poll.start(self.stops.escalation, next, None);
-            }
-            None => poll.stop(self.stops.escalation),
-        }
-    }
-
-    pub(super) fn escalate(&mut self, poll: &mut Poll) {
-        let now = Instant::now();
-        let State { stops, panes, .. } = self;
-        stops.doomed.retain(|(pane, due)| {
-            if *due > now {
-                return true;
-            }
-            let _ = panes.kill_removed(*pane);
-            false
-        });
-        self.arm_escalation(poll);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_escalation_timer_waits_for_the_earliest_deadline_not_a_full_interval() {
-        let now = Instant::now();
-        let at = |secs| (PaneId::new(secs), now + Duration::from_secs(secs));
-        assert_eq!(next_escalation(&[], now), None);
-        assert_eq!(
-            next_escalation(&[at(5), at(2), at(9)], now),
-            Some(Duration::from_secs(2))
-        );
-        assert_eq!(
-            next_escalation(&[at(5), at(2)], now + Duration::from_secs(3)),
-            Some(Duration::ZERO),
-            "a deadline that passed fires at once"
-        );
     }
 }

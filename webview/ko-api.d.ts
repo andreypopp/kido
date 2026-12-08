@@ -595,6 +595,13 @@ export interface components {
         };
         Cells: number;
         ClientEvent: {
+            cut: boolean;
+            exit: components["schemas"]["ProgramExit"];
+            output: string;
+            pane: components["schemas"]["PaneId"];
+            /** @constant */
+            type: "failed";
+        } | {
             message: string;
             /** @constant */
             type: "refused";
@@ -767,6 +774,10 @@ export interface components {
         CloseConfirm: "busy" | "never";
         CloseReason: string;
         Command: {
+            argv: string[];
+            /** @constant */
+            type: "page";
+        } | {
             argv: string[];
             /** @constant */
             type: "argv";
@@ -1210,7 +1221,11 @@ export interface components {
             /** @constant */
             type: "ssh";
         };
-        Local: ({
+        Local: {
+            report?: components["schemas"]["Agent"];
+            /** @constant */
+            type: "program";
+        } | ({
             /** @constant */
             type: "terminal";
         } & components["schemas"]["Shell"]) | {
@@ -1443,6 +1458,15 @@ export interface components {
         Prefix: string[];
         /** @description a program name or path */
         Program: string;
+        ProgramExit: {
+            code: number;
+            /** @constant */
+            type: "exited";
+        } | {
+            signal: number;
+            /** @constant */
+            type: "signaled";
+        };
         /** @enum {string} */
         ProgramKind: "permission" | "question" | "auth";
         ProgramRecord: {
@@ -1693,6 +1717,10 @@ export interface components {
             type: "close";
         };
         ServeOut: {
+            surface: components["schemas"]["Surface"];
+            /** @constant */
+            type: "surface";
+        } | {
             supported: boolean;
             /** @constant */
             type: "supported";
@@ -1902,6 +1930,10 @@ export interface components {
             type: "refuse";
         };
         Surface: {
+            serving: boolean;
+            /** @constant */
+            type: "page";
+        } | {
             /** @constant */
             type: "terminal";
             webview?: components["schemas"]["Webview"];

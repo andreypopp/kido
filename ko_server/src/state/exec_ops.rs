@@ -344,7 +344,7 @@ impl State {
                     return None;
                 };
                 let live = self.panes.find(*pane).is_some_and(|pane| {
-                    pane.proc().dead().is_none()
+                    pane.dead().is_none()
                         && pane.visit_conn() == *visit
                         && pane
                             .runtime()

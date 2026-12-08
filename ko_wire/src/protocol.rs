@@ -724,23 +724,33 @@ pub enum Remote {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Local {
+    Program {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        report: Option<Agent>,
+    },
     Terminal(Shell),
-    SomeAgent { name: String, status: Agent },
-    KoaAgent { session: String, status: Agent },
+    SomeAgent {
+        name: String,
+        status: Agent,
+    },
+    KoaAgent {
+        session: String,
+        status: Agent,
+    },
 }
 
 impl Local {
     fn shell(&self) -> Option<&Shell> {
         match self {
             Self::Terminal(shell) => Some(shell),
-            Self::SomeAgent { .. } | Self::KoaAgent { .. } => None,
+            Self::Program { .. } | Self::SomeAgent { .. } | Self::KoaAgent { .. } => None,
         }
     }
 
     fn agent(&self) -> Option<&Agent> {
         match self {
             Self::SomeAgent { status, .. } | Self::KoaAgent { status, .. } => Some(status),
-            Self::Terminal(_) => None,
+            Self::Program { .. } | Self::Terminal(_) => None,
         }
     }
 }
@@ -763,6 +773,18 @@ pub enum Live {
 }
 
 impl Live {
+    pub fn report(&self) -> Option<&Agent> {
+        match self {
+            Self::Host {
+                pane: Local::Program { report },
+            }
+            | Self::Runtime {
+                pane: Local::Program { report },
+            } => report.as_ref(),
+            _ => self.shell().and_then(|shell| shell.report.as_ref()),
+        }
+    }
+
     pub fn shell(&self) -> Option<&Shell> {
         match self {
             Live::Host { pane } | Live::Runtime { pane } => pane.shell(),
@@ -823,6 +845,9 @@ pub struct Progress {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Surface {
+    Page {
+        serving: bool,
+    },
     Terminal {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         webview: Option<crate::protocol::webview::Webview>,
@@ -1040,6 +1065,9 @@ pub enum Input {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Command {
+    Page {
+        argv: Vec<String>,
+    },
     Argv {
         argv: Vec<String>,
     },
@@ -2125,6 +2153,13 @@ pub struct PaneDead {
     pub dead: Dead,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ProgramExit {
+    Exited { code: i32 },
+    Signaled { signal: i32 },
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct StatusChange {
     pub pane: PaneId,
@@ -2135,6 +2170,12 @@ pub struct StatusChange {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientEvent {
+    Failed {
+        pane: PaneId,
+        exit: ProgramExit,
+        output: String,
+        cut: bool,
+    },
     Refused {
         message: String,
     },

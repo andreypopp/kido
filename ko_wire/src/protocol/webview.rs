@@ -251,6 +251,9 @@ impl From<FrameKind> for bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServeOut {
+    Surface {
+        surface: super::Surface,
+    },
     Supported {
         supported: bool,
     },

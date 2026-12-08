@@ -15,6 +15,7 @@ mod images;
 mod layout;
 mod messages;
 mod outer;
+mod page;
 mod panes;
 mod prompt;
 mod protocol;

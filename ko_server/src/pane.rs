@@ -27,7 +27,7 @@ pub(crate) struct Program {
 
 #[derive(Debug)]
 pub(crate) struct Birth {
-    pub(crate) webview_supported: bool,
+    pub(crate) launch: LaunchKind,
     pub(crate) vars: Vars,
     pub(crate) parent: Option<PaneId>,
     pub(crate) close: Close,
@@ -35,6 +35,42 @@ pub(crate) struct Birth {
     pub(crate) close_confirm: CloseConfirm,
     pub(crate) runtime: Option<RuntimeKey>,
     pub(crate) program: Program,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LaunchKind {
+    Terminal { webview_supported: bool },
+    Page,
+}
+
+#[derive(Debug)]
+pub(crate) enum Spawn<'a> {
+    Terminal(Launch<'a>),
+    Page {
+        id: PaneId,
+        size: Size,
+        env: &'a [Vec<u8>],
+    },
+}
+
+#[derive(Debug)]
+pub(crate) enum Body {
+    Terminal {
+        proc: Box<PaneProc>,
+        page: Option<ko_wire::protocol::webview::Page>,
+    },
+    Page {
+        process: crate::page_program::PageProgram,
+    },
+}
+
+impl Body {
+    pub(crate) fn kill(&self) -> io::Result<()> {
+        match self {
+            Body::Terminal { proc, .. } => proc.kill(),
+            Body::Page { process } => process.kill(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -53,7 +89,7 @@ enum Membership {
 pub(crate) struct Pane {
     id: PaneId,
     started: Mono,
-    proc: PaneProc,
+    body: Body,
     command: Vec<Vec<u8>>,
     size: Size,
     focused: bool,
@@ -73,18 +109,40 @@ pub(crate) struct Pane {
 impl Pane {
     pub(crate) fn spawn(
         config: &Config,
-        launch: &Launch<'_>,
+        spawn: Spawn<'_>,
         birth: Birth,
         token: PaneToken,
         stamps: &mut Stamps,
         io: &mut Io<'_>,
     ) -> io::Result<Pane> {
+        let (id, size, body) = match spawn {
+            Spawn::Terminal(launch) => (
+                launch.id,
+                launch.size,
+                Body::Terminal {
+                    proc: Box::new(PaneProc::spawn(config, &launch, stamps, io)?),
+                    page: None,
+                },
+            ),
+            Spawn::Page { id, size, env } => (
+                id,
+                size,
+                Body::Page {
+                    process: crate::page_program::PageProgram::spawn(
+                        &birth.program.argv,
+                        env,
+                        &birth.program.cwd,
+                        io.poll,
+                    )?,
+                },
+            ),
+        };
         Ok(Pane {
-            id: launch.id,
+            id,
             started: Mono::now(),
-            proc: PaneProc::spawn(config, launch, stamps, io)?,
+            body,
             command: birth.program.record,
-            size: launch.size,
+            size,
             focused: false,
             telemetry: Telemetry::default(),
             vars: birth.vars,
@@ -108,12 +166,128 @@ impl Pane {
         self.started
     }
 
-    pub(crate) fn proc(&self) -> &PaneProc {
-        &self.proc
+    pub(crate) fn terminal(&self) -> Option<&PaneProc> {
+        match &self.body {
+            Body::Terminal { proc, .. } => Some(proc),
+            Body::Page { .. } => None,
+        }
     }
 
-    pub(crate) fn proc_mut(&mut self) -> &mut PaneProc {
-        &mut self.proc
+    pub(crate) fn require_terminal(&self) -> Result<&PaneProc, ko_wire::protocol::Error> {
+        self.terminal().ok_or_else(|| {
+            ko_wire::protocol::Error::new(
+                ko_wire::protocol::ErrorKind::Refused,
+                format!("{} has no terminal", self.id),
+            )
+        })
+    }
+
+    pub(crate) fn terminal_mut(&mut self) -> Option<&mut PaneProc> {
+        match &mut self.body {
+            Body::Terminal { proc, .. } => Some(proc),
+            Body::Page { .. } => None,
+        }
+    }
+
+    pub(crate) fn body_mut(&mut self) -> &mut Body {
+        &mut self.body
+    }
+    pub(crate) fn into_body(self) -> Body {
+        self.body
+    }
+
+    pub(crate) fn child_pid(&self) -> Option<ko_sys::pid::Pid> {
+        match &self.body {
+            Body::Terminal { proc, .. } => proc.child_pid(),
+            Body::Page { process } => Some(process.pid()),
+        }
+    }
+
+    pub(crate) fn cwd(&self) -> &[u8] {
+        match &self.body {
+            Body::Terminal { proc, .. } => proc.cwd(),
+            Body::Page { process } => process.directory().as_os_str().as_encoded_bytes(),
+        }
+    }
+
+    pub(crate) fn directory(
+        &self,
+        place: crate::pane_proc::Place<'_>,
+        foreground: Option<ko_sys::pid::Pid>,
+        mut resolve: impl FnMut(PathBuf) -> Option<PathBuf>,
+    ) -> Option<PathBuf> {
+        match &self.body {
+            Body::Terminal { proc, .. } => proc.directory(place, foreground, resolve),
+            Body::Page { process } => resolve(process.directory().to_owned()),
+        }
+    }
+
+    pub(crate) fn dead(&self) -> Option<&crate::pane_proc::Death> {
+        self.terminal().and_then(PaneProc::dead)
+    }
+
+    pub(crate) fn title(&self) -> &[u8] {
+        self.terminal().map_or(&[], PaneProc::title)
+    }
+
+    pub(crate) fn status_title(&self) -> String {
+        match &self.body {
+            Body::Terminal { proc, .. } => String::from_utf8_lossy(proc.title()).into_owned(),
+            Body::Page { .. } => self
+                .telemetry
+                .records
+                .root_title()
+                .unwrap_or_default()
+                .to_owned(),
+        }
+    }
+
+    pub(crate) fn page(&self) -> Option<&ko_wire::protocol::webview::Page> {
+        match &self.body {
+            Body::Terminal { page, .. } => page.as_ref(),
+            Body::Page { .. } => None,
+        }
+    }
+
+    pub(crate) fn set_page(&mut self, next: Option<ko_wire::protocol::webview::Page>) -> bool {
+        match &mut self.body {
+            Body::Terminal { page, .. } if *page != next => {
+                *page = next;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn surface(&self) -> ko_wire::protocol::Surface {
+        let serving = self.webview.serving.is_some();
+        match &self.body {
+            Body::Page { .. } => ko_wire::protocol::Surface::Page { serving },
+            Body::Terminal { page, .. } => ko_wire::protocol::Surface::Terminal {
+                webview: (page.is_some() || serving).then(|| ko_wire::protocol::webview::Webview {
+                    page: page.clone(),
+                    serving,
+                }),
+            },
+        }
+    }
+
+    pub(crate) fn token_ready(&self) -> Option<Token> {
+        match &self.body {
+            Body::Terminal { proc, .. } => proc.token(),
+            Body::Page { process } => process.token(),
+        }
+    }
+
+    pub(crate) fn shutdown(&mut self, io: &mut Io<'_>) {
+        match &mut self.body {
+            Body::Terminal { proc, .. } => proc.shutdown(io),
+            Body::Page { process } => process.shutdown(io.poll),
+        }
+    }
+
+    pub(crate) fn kill(&self) -> io::Result<()> {
+        self.body.kill()
     }
 
     pub(crate) fn telemetry(&self) -> &Telemetry {
@@ -227,7 +401,9 @@ impl Pane {
     pub(crate) fn resize(&mut self, size: Size, io: &mut Io<'_>) {
         if self.size != size {
             self.size = size;
-            self.proc.resize(size, io);
+            if let Some(proc) = self.terminal_mut() {
+                proc.resize(size, io);
+            }
         }
     }
 
@@ -239,7 +415,9 @@ impl Pane {
     pub(crate) fn focus(&mut self, focused: bool, io: &mut Io<'_>) {
         if self.focused != focused {
             self.focused = focused;
-            let _ = self.proc.input(Input::Focus(focused), io);
+            if let Some(proc) = self.terminal_mut() {
+                let _ = proc.input(Input::Focus(focused), io);
+            }
         }
     }
 }

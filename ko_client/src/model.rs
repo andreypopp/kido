@@ -21,6 +21,12 @@ const KOA_RUNTIME: VarName = VarName::known("koa.runtime");
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Notice {
+    Failed {
+        pane: PaneId,
+        exit: protocol::ProgramExit,
+        output: String,
+        cut: bool,
+    },
     Bell(PaneId),
     Notify {
         pane: PaneId,
@@ -389,6 +395,19 @@ impl Model {
 
     fn apply_now(&mut self, event: ClientEvent) -> Applied {
         match event {
+            ClientEvent::Failed {
+                pane,
+                exit,
+                output,
+                cut,
+            } => {
+                return Applied::Notice(Notice::Failed {
+                    pane,
+                    exit,
+                    output,
+                    cut,
+                });
+            }
             ClientEvent::Layout(announced) => {
                 self.install(announced);
                 return Applied::Layout;
@@ -1370,6 +1389,40 @@ mod tests {
             ),
             (Some(dead), "t", "/tmp", Some(4242), Some("vim"), Some(40))
         );
+    }
+
+    #[test]
+    fn page_failure_keeps_the_row_until_layout_removes_it() {
+        let mut model = model(Layout { sessions: vec![] });
+        let mut listing = entry(1, &[]);
+        listing.row.surface = protocol::Surface::Page { serving: false };
+        model.apply(announced(one_pane_layout(&[1]), vec![listing]));
+        model.apply(ClientEvent::Surface {
+            pane: pane(1),
+            surface: protocol::Surface::Page { serving: true },
+        });
+        let before = model.panes.clone();
+        assert_eq!(
+            model.apply(ClientEvent::Failed {
+                pane: pane(1),
+                exit: protocol::ProgramExit::Exited { code: 3 },
+                output: "last".to_owned(),
+                cut: true
+            }),
+            Applied::Notice(Notice::Failed {
+                pane: pane(1),
+                exit: protocol::ProgramExit::Exited { code: 3 },
+                output: "last".to_owned(),
+                cut: true
+            })
+        );
+        assert_eq!(model.panes, before);
+        assert_eq!(
+            model.panes[0].row.surface,
+            protocol::Surface::Page { serving: true }
+        );
+        model.apply(announced(one_pane_layout(&[]), vec![]));
+        assert_eq!(model.panes, vec![]);
     }
 
     #[test]

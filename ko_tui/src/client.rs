@@ -110,10 +110,31 @@ struct Last {
 #[derive(Debug)]
 struct ShownPane {
     pane: PaneId,
-    mirror: Mirror,
+    content: Content,
     frame: Frame,
     serial: Option<u64>,
     death: Option<(protocol::Dead, String)>,
+}
+
+#[derive(Debug)]
+enum Content {
+    Terminal(Box<Mirror>),
+    Page { title: String },
+}
+
+impl ShownPane {
+    fn terminal(&self) -> Option<&Mirror> {
+        match &self.content {
+            Content::Terminal(mirror) => Some(mirror),
+            Content::Page { .. } => None,
+        }
+    }
+    fn terminal_mut(&mut self) -> Option<&mut Mirror> {
+        match &mut self.content {
+            Content::Terminal(mirror) => Some(mirror),
+            Content::Page { .. } => None,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -138,7 +159,9 @@ impl Shown {
             {
                 true
             } else {
-                pane.mirror.unwatch(poll);
+                if let Some(mirror) = pane.terminal_mut() {
+                    mirror.unwatch(poll);
+                }
                 false
             }
         });
@@ -537,6 +560,7 @@ impl Client {
                 .and_then(|id| self.row(id))
                 .and_then(|row| match &row.surface {
                     ko_wire::protocol::Surface::Terminal { webview } => webview.as_ref(),
+                    ko_wire::protocol::Surface::Page { .. } => None,
                 })
                 .is_some_and(|webview| webview.page.is_some())
             {
@@ -562,8 +586,11 @@ impl Client {
                 KeyMode::SidebarResize(_) => Some(crate::renderer::Resizing::Sidebar),
                 _ => None,
             },
-            copy: panes(&self.view)
-                .find_map(|pane| pane.mirror.copy().map(|copy| (pane.pane, copy.clone()))),
+            copy: panes(&self.view).find_map(|pane| {
+                pane.terminal()
+                    .and_then(Mirror::copy)
+                    .map(|copy| (pane.pane, copy.clone()))
+            }),
             geometry: self
                 .view
                 .as_ref()
@@ -599,10 +626,17 @@ impl Client {
     }
 
     fn input_send(&mut self, pane: PaneId, input: Wire) -> Result<(), String> {
+        match self.row(pane).map(|row| &row.surface) {
+            Some(protocol::Surface::Page { .. }) => return Ok(()),
+            Some(protocol::Surface::Terminal { .. }) | None => {}
+        }
         let input = match self.view.as_mut().and_then(|shown| shown.pane_mut(pane)) {
-            Some(shown) => match shown.mirror.input(&mut self.poll, input)? {
-                Some(input) => input,
+            Some(shown) => match shown.terminal_mut() {
                 None => return Ok(()),
+                Some(mirror) => match mirror.input(&mut self.poll, input)? {
+                    Some(input) => input,
+                    None => return Ok(()),
+                },
             },
             None => input,
         };
@@ -717,7 +751,9 @@ impl Client {
 
     fn sync_views(&mut self) -> Result<(), String> {
         let active = self.pane();
-        if panes(&self.view).any(|pane| pane.mirror.copy().is_some() && Some(pane.pane) != active) {
+        if panes(&self.view).any(|pane| {
+            pane.terminal().and_then(Mirror::copy).is_some() && Some(pane.pane) != active
+        }) {
             self.leave_copy()?;
         }
         let Some((_, window)) = self.shown() else {
@@ -747,7 +783,7 @@ impl Client {
         }
         let resized = self.view.as_ref().is_some_and(|shown| {
             shown.panes.iter().any(|pane| {
-                pane.mirror.copy().is_some() && {
+                pane.terminal().and_then(Mirror::copy).is_some() && {
                     let size = |geometry: &geometry::Geometry| {
                         geometry
                             .panes
@@ -789,16 +825,29 @@ impl Client {
         changed |= shown.retain(&geometry, &mut self.poll);
         for placement in &geometry.panes {
             if shown.pane_mut(placement.pane).is_none() {
-                let mirror = Mirror::open(
-                    &self.socket,
-                    self.model.client,
-                    placement.pane,
-                    self.model.limits,
-                    &mut self.poll,
-                )?;
+                let content = match self
+                    .model
+                    .panes
+                    .iter()
+                    .find(|pane| pane.row.id == placement.pane)
+                    .map(|pane| &pane.row.surface)
+                {
+                    Some(protocol::Surface::Page { .. }) => Content::Page {
+                        title: String::new(),
+                    },
+                    Some(protocol::Surface::Terminal { .. }) | None => {
+                        Content::Terminal(Box::new(Mirror::open(
+                            &self.socket,
+                            self.model.client,
+                            placement.pane,
+                            self.model.limits,
+                            &mut self.poll,
+                        )?))
+                    }
+                };
                 shown.panes.push(ShownPane {
                     pane: placement.pane,
-                    mirror,
+                    content,
                     frame: Frame::default(),
                     serial: None,
                     death: None,
@@ -889,7 +938,9 @@ impl Client {
         }
         if let Some(shown) = self.view.take() {
             for pane in shown.panes {
-                pane.mirror.close(&mut self.poll);
+                if let Content::Terminal(mirror) = pane.content {
+                    (*mirror).close(&mut self.poll);
+                }
             }
         }
     }
@@ -1001,8 +1052,8 @@ impl Client {
         self.poll.interest(self.stdin, Interest::Read);
         self.renderer.invalidate();
         self.immediate = true;
-        if let Some(pane) = self.active() {
-            pane.mirror.bottom()?;
+        if let Some(mirror) = self.active().and_then(ShownPane::terminal_mut) {
+            mirror.bottom()?;
         }
         Ok(())
     }
@@ -1025,7 +1076,9 @@ impl Client {
 
     fn leave_copy(&mut self) -> Result<(), String> {
         for pane in panes_mut(&mut self.view) {
-            pane.mirror.thaw(&mut self.poll)?;
+            if let Some(mirror) = pane.terminal_mut() {
+                mirror.thaw(&mut self.poll)?;
+            }
         }
         self.copy_click = None;
         if self.key_context() == Context::Copying {
@@ -1037,13 +1090,17 @@ impl Client {
 
     fn copy_key(&mut self, key: &KeyEvent) -> Result<(), String> {
         let outcome = match self.active() {
-            Some(pane) if pane.mirror.copy().is_some() => pane.mirror.copy_key(key)?,
+            Some(pane) => match pane.terminal_mut() {
+                Some(mirror) if mirror.copy().is_some() => mirror.copy_key(key)?,
+                _ => return Ok(()),
+            },
             _ => return Ok(()),
         };
         if outcome == Outcome::Copy {
             let bytes = self
                 .active()
-                .map(|pane| pane.mirror.copy_text())
+                .and_then(ShownPane::terminal_mut)
+                .map(|mirror| mirror.copy_text())
                 .transpose()?
                 .flatten();
             if let Some(bytes) = bytes {
@@ -1059,9 +1116,9 @@ impl Client {
     }
 
     fn key_context(&self) -> Context {
-        if panes(&self.view)
-            .any(|pane| Some(pane.pane) == self.pane() && pane.mirror.copy().is_some())
-        {
+        if panes(&self.view).any(|pane| {
+            Some(pane.pane) == self.pane() && pane.terminal().and_then(Mirror::copy).is_some()
+        }) {
             Context::Copying
         } else if self.dead().is_some() {
             Context::Dead
@@ -1086,8 +1143,8 @@ impl Client {
 
     fn key(&mut self, key: KeyEvent) -> Result<(), String> {
         self.immediate = true;
-        if let Some(pane) = self.active() {
-            pane.mirror.bottom()?;
+        if let Some(mirror) = self.active().and_then(ShownPane::terminal_mut) {
+            mirror.bottom()?;
         }
         match self.keys.feed(&key, self.key_context(), Instant::now()) {
             Step::Pane(key) => match input::key(&key) {
@@ -1193,8 +1250,8 @@ impl Client {
             }
             Action::EnterCopy(entry) => {
                 self.keys.leave();
-                if let Some(pane) = self.active() {
-                    pane.mirror.freeze(entry)?;
+                if let Some(mirror) = self.active().and_then(ShownPane::terminal_mut) {
+                    mirror.freeze(entry)?;
                 }
             }
             Action::CopyKey(key) => self.copy_key(&key)?,
@@ -1500,9 +1557,12 @@ impl Client {
         let Some(shown) = self.view.as_mut().and_then(|shown| shown.pane_mut(pane)) else {
             return Ok(());
         };
-        if shown.mirror.copy().is_some() {
+        let Some(mirror) = shown.terminal_mut() else {
+            return Ok(());
+        };
+        if mirror.copy().is_some() {
             self.immediate = true;
-            return shown.mirror.copy_mouse(
+            return mirror.copy_mouse(
                 event.kind,
                 u16::try_from(event.x - origin.0).unwrap_or(u16::MAX),
                 u32::try_from(event.y - origin.1).unwrap_or(u32::MAX),
@@ -1514,9 +1574,9 @@ impl Client {
         }
         if let MouseKind::Scroll { up } = event.kind {
             self.immediate = true;
-            shown
-                .mirror
-                .scroll(&mut self.poll, if up { -3 } else { 3 })?;
+            if let Some(mirror) = shown.terminal_mut() {
+                mirror.scroll(&mut self.poll, if up { -3 } else { 3 })?;
+            }
         }
         Ok(())
     }
@@ -1541,8 +1601,8 @@ impl Client {
             Event::Mouse(mouse) => self.mouse(mouse),
             Event::Paste(body) => {
                 if self.key_context() == Context::Copying {
-                    if let Some(pane) = self.active() {
-                        pane.mirror.copy_paste(&body);
+                    if let Some(mirror) = self.active().and_then(ShownPane::terminal_mut) {
+                        mirror.copy_paste(&body);
                     }
                     self.immediate = true;
                     return Ok(());
@@ -1592,7 +1652,10 @@ impl Client {
                     self.clipboard_answer(id, None)
                 }
             }
-            Notice::ClipboardRead { .. } | Notice::Bell(_) | Notice::Notify { .. } => Ok(()),
+            Notice::Failed { .. }
+            | Notice::ClipboardRead { .. }
+            | Notice::Bell(_)
+            | Notice::Notify { .. } => Ok(()),
         }
     }
 
@@ -1612,7 +1675,7 @@ impl Client {
         self.track();
         let now = Instant::now();
         let hold = panes(&self.view)
-            .filter_map(|pane| pane.mirror.hold_expiry())
+            .filter_map(|pane| pane.terminal().and_then(Mirror::hold_expiry))
             .min();
         let repaint = self
             .last_paint
@@ -1631,7 +1694,26 @@ impl Client {
         }
         let mut fresh = false;
         for pane in panes_mut(&mut self.view) {
-            let death = pane.mirror.dead().and_then(|_| {
+            let mirror = match &mut pane.content {
+                Content::Terminal(mirror) => mirror,
+                Content::Page { title } => {
+                    let next = self
+                        .model
+                        .panes
+                        .iter()
+                        .find(|row| row.row.id == pane.pane)
+                        .map(ko_client::status::title)
+                        .unwrap_or_default();
+                    if *title != next || pane.serial.is_none() {
+                        *title = next;
+                        self.serial += 1;
+                        pane.serial = Some(self.serial);
+                        fresh = true;
+                    }
+                    continue;
+                }
+            };
+            let death = mirror.dead().and_then(|_| {
                 self.model
                     .panes
                     .iter()
@@ -1641,7 +1723,7 @@ impl Client {
             if pane.death.as_ref().map(|(dead, _)| dead) != death {
                 pane.death = death.map(|dead| (dead.clone(), sidebar::dead_line(dead)));
             }
-            if pane.mirror.frame(&mut pane.frame)? {
+            if mirror.frame(&mut pane.frame)? {
                 self.serial += 1;
                 pane.serial = Some(self.serial);
                 fresh = true;
@@ -1650,15 +1732,26 @@ impl Client {
         let layout = self.layout();
         let shown: Vec<_> = panes(&self.view)
             .filter_map(|pane| {
+                let (serial, content) = match &pane.content {
+                    Content::Terminal(mirror) => (
+                        pane.serial?,
+                        crate::renderer::PaneContent::Terminal {
+                            frame: &pane.frame,
+                            dead: pane
+                                .death
+                                .as_ref()
+                                .filter(|_| mirror.copy().is_none())
+                                .map(|(_, line)| line.as_str()),
+                        },
+                    ),
+                    Content::Page { title } => {
+                        (pane.serial?, crate::renderer::PaneContent::Page { title })
+                    }
+                };
                 Some(PaneFrame {
                     pane: pane.pane,
-                    serial: pane.serial?,
-                    frame: &pane.frame,
-                    dead: pane
-                        .death
-                        .as_ref()
-                        .filter(|_| pane.mirror.copy().is_none())
-                        .map(|(_, line)| line.as_str()),
+                    serial,
+                    content,
                 })
             })
             .collect();
@@ -1693,11 +1786,11 @@ impl Client {
         self.repeat.set(&mut self.poll, self.keys.deadline())?;
         if self.reconnecting.is_none() {
             let at = panes(&self.view)
-                .filter_map(|pane| pane.mirror.deadline(WATCHDOG))
+                .filter_map(|pane| pane.terminal().and_then(|mirror| mirror.deadline(WATCHDOG)))
                 .fold(self.link.received() + WATCHDOG, Instant::min);
             self.watchdog.set(&mut self.poll, Some(at))?;
         }
-        let mode = if panes(&self.view).any(|pane| pane.mirror.searching()) {
+        let mode = if panes(&self.view).any(|pane| pane.terminal().is_some_and(Mirror::searching)) {
             Mode::Peek
         } else {
             Mode::Wait
@@ -1706,7 +1799,9 @@ impl Client {
         let now = Instant::now();
         self.link.begin_turn();
         for pane in panes_mut(&mut self.view) {
-            pane.mirror.begin_turn();
+            if let Some(mirror) = pane.terminal_mut() {
+                mirror.begin_turn();
+            }
         }
         let ready: Vec<Ready> = events
             .ready()
@@ -1729,13 +1824,17 @@ impl Client {
                 }
             } else if self.reconnecting.is_none() {
                 for pane in panes_mut(&mut self.view) {
-                    if Some(ready.token) == pane.mirror.token()
-                        && let Err(error) = pane.mirror.handle(&mut self.poll, ready, now)
-                        && let Err(error) = pane.mirror.reopen(
+                    let id = pane.pane;
+                    let Some(mirror) = pane.terminal_mut() else {
+                        continue;
+                    };
+                    if Some(ready.token) == mirror.token()
+                        && let Err(error) = mirror.handle(&mut self.poll, ready, now)
+                        && let Err(error) = mirror.reopen(
                             error,
                             &self.socket,
                             self.model.client,
-                            pane.pane,
+                            id,
                             &mut self.poll,
                         )
                     {
@@ -1756,12 +1855,16 @@ impl Client {
                 cause = Some("ko socket timed out".to_owned());
             }
             for pane in panes_mut(&mut self.view) {
-                if pane.mirror.deadline(WATCHDOG).is_some_and(|at| at <= now)
-                    && let Err(error) = pane.mirror.reopen(
+                let id = pane.pane;
+                let Some(mirror) = pane.terminal_mut() else {
+                    continue;
+                };
+                if mirror.deadline(WATCHDOG).is_some_and(|at| at <= now)
+                    && let Err(error) = mirror.reopen(
                         "pane view timed out".to_owned(),
                         &self.socket,
                         self.model.client,
-                        pane.pane,
+                        id,
                         &mut self.poll,
                     )
                 {
@@ -1787,7 +1890,9 @@ impl Client {
             self.event(event)?;
         }
         for pane in panes_mut(&mut self.view) {
-            self.immediate |= pane.mirror.search_step()?;
+            if let Some(mirror) = pane.terminal_mut() {
+                self.immediate |= mirror.search_step()?;
+            }
         }
         if resized {
             self.winch()?;
@@ -1845,7 +1950,9 @@ impl Client {
         self.pending_selection = None;
         self.link.unwatch(&mut self.poll);
         for pane in panes_mut(&mut self.view) {
-            pane.mirror.unwatch(&mut self.poll);
+            if let Some(mirror) = pane.terminal_mut() {
+                mirror.unwatch(&mut self.poll);
+            }
         }
         self.watchdog.set(&mut self.poll, None)?;
         self.reconnecting = Some(Reconnecting {
@@ -1952,8 +2059,10 @@ impl Client {
             _ => self.close_view(),
         }
         for pane in panes_mut(&mut self.view) {
-            pane.mirror
-                .relink(&self.socket, self.model.client, pane.pane, &mut self.poll)?;
+            let id = pane.pane;
+            if let Some(mirror) = pane.terminal_mut() {
+                mirror.relink(&self.socket, self.model.client, id, &mut self.poll)?;
+            }
         }
         self.sync_views()
     }

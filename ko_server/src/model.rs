@@ -51,7 +51,7 @@ fn progress_of(state: AgentState) -> Option<u8> {
 
 fn caption(live: &Live) -> (Option<String>, Option<u8>) {
     live.agent()
-        .or_else(|| live.shell().and_then(|shell| shell.report.as_ref()))
+        .or_else(|| live.report())
         .map_or((None, None), |agent| {
             (agent.msg.clone(), progress_of(agent.state))
         })
@@ -111,8 +111,14 @@ impl Model {
 
 pub(crate) fn observe(pane: &mut Pane, poll: &mut Poll) -> Option<PaneStatus> {
     let now = Mono::now().nanos();
-    let pane_title = lossy(pane.proc().title());
     let published = pane.telemetry().records.published();
+    let page = pane.terminal().is_none();
+    let pane_title = pane.status_title();
+    let command = pane
+        .command()
+        .first()
+        .map(|arg| lossy(arg))
+        .unwrap_or_default();
     let kind = pane_kind::of_pane(pane);
     let (telemetry, model) = pane.parts_mut();
     model.dirty = false;
@@ -128,7 +134,10 @@ pub(crate) fn observe(pane: &mut Pane, poll: &mut Poll) -> Option<PaneStatus> {
         &published,
         model.track.take(),
     );
-    let label = pane_status::label(&track, foreground, &published.records);
+    let mut label = pane_status::label(&track, foreground, &published.records);
+    if page && label.is_empty() {
+        label = command;
+    }
     let pending = pane_status::pending(&track);
     model.track = Some(track);
     let (message, progress) = caption(&live);

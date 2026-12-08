@@ -181,7 +181,7 @@ fn acting_pane(
         .ok()
         .zip(state.panes.find(pane))
         .is_some_and(|(given, found)| {
-            found.proc().dead().is_none()
+            found.dead().is_none()
                 && match origin {
                     Origin::Host => found.token().matches(&given),
                     Origin::Runtime(_) => found
@@ -255,6 +255,21 @@ pub(crate) fn handle(state: &mut State, poll: &mut Poll, index: usize, incoming:
         }
         if let (Origin::Runtime(runtime), Some(caller)) = (origin, caller) {
             state.runtime_gate(runtime, caller, &route)?;
+        }
+        match &route {
+            Route::View { id, .. }
+            | Route::Input { id, .. }
+            | Route::Screen { id, .. }
+            | Route::Search { id, .. }
+            | Route::Image { id, .. }
+            | Route::ClearHistory { id } => {
+                state.pane(*id)?.require_terminal()?;
+            }
+            Route::UploadDrop { id, .. } => {
+                acts_as(caller, *id, "upload only to itself")?;
+                state.live(*id)?.require_terminal()?;
+            }
+            _ => {}
         }
         let bytes = match &payload {
             Payload::Bytes(bytes) => Some(bytes.as_slice()),
@@ -665,8 +680,9 @@ pub(crate) fn handle(state: &mut State, poll: &mut Poll, index: usize, incoming:
             let opened = state
                 .panes
                 .find(id)
-                .filter(|pane| pane.proc().life() == Life::Open)
-                .and_then(|pane| pane.proc().delivery())
+                .and_then(crate::pane::Pane::terminal)
+                .filter(|proc| proc.life() == Life::Open)
+                .and_then(|proc| proc.delivery())
                 .map(|delivery| View::new(id, client, history, delivery));
             let Some(view) = opened else {
                 return error(
@@ -1596,7 +1612,8 @@ mod tests {
             .panes
             .find(ko_wire::ids::PaneId::new(3))
             .unwrap()
-            .proc()
+            .require_terminal()
+            .unwrap()
             .kill()
             .unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);

@@ -382,6 +382,7 @@ fn store(text: &mut Vec<u8>, value: &[u8]) -> bool {
     changed
 }
 
+#[derive(Debug)]
 pub(crate) struct Launch<'a> {
     pub(crate) id: PaneId,
     pub(crate) cwd: &'a Path,

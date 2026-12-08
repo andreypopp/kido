@@ -253,6 +253,34 @@
         "oneOf": [
           {
             "properties": {
+              "cut": {
+                "type": "boolean"
+              },
+              "exit": {
+                "$ref": "#/components/schemas/ProgramExit"
+              },
+              "output": {
+                "type": "string"
+              },
+              "pane": {
+                "$ref": "#/components/schemas/PaneId"
+              },
+              "type": {
+                "const": "failed",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "pane",
+              "exit",
+              "output",
+              "cut"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
               "message": {
                 "type": "string"
               },
@@ -972,6 +1000,25 @@
       },
       "Command": {
         "oneOf": [
+          {
+            "properties": {
+              "argv": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "type": {
+                "const": "page",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "argv"
+            ],
+            "type": "object"
+          },
           {
             "properties": {
               "argv": {
@@ -2528,6 +2575,21 @@
       "Local": {
         "oneOf": [
           {
+            "properties": {
+              "report": {
+                "$ref": "#/components/schemas/Agent"
+              },
+              "type": {
+                "const": "program",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type"
+            ],
+            "type": "object"
+          },
+          {
             "allOf": [
               {
                 "$ref": "#/components/schemas/Shell"
@@ -3377,6 +3439,42 @@
         "description": "a program name or path",
         "pattern": "^[^\\u0000]+$",
         "type": "string"
+      },
+      "ProgramExit": {
+        "oneOf": [
+          {
+            "properties": {
+              "code": {
+                "type": "integer"
+              },
+              "type": {
+                "const": "exited",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "code"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "signal": {
+                "type": "integer"
+              },
+              "type": {
+                "const": "signaled",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "signal"
+            ],
+            "type": "object"
+          }
+        ]
       },
       "ProgramKind": {
         "enum": [
@@ -4233,6 +4331,22 @@
         "oneOf": [
           {
             "properties": {
+              "surface": {
+                "$ref": "#/components/schemas/Surface"
+              },
+              "type": {
+                "const": "surface",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "surface"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
               "supported": {
                 "type": "boolean"
               },
@@ -5010,6 +5124,22 @@
       },
       "Surface": {
         "oneOf": [
+          {
+            "properties": {
+              "serving": {
+                "type": "boolean"
+              },
+              "type": {
+                "const": "page",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "serving"
+            ],
+            "type": "object"
+          },
           {
             "properties": {
               "type": {

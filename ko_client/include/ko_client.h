@@ -955,6 +955,7 @@ ko_code ko_client_runtime_down(const ko_client *client, const char *name, const 
  * KO_EVENT_VIEW_RESTORED reports each restore on the caller's queue. A failure
  * ends the view with KO_EVENT_VIEW_CLOSED only when its pane is gone or the server restarted.
  * KO_EVENT_VIEW_LINK reports a link outage and its automatic reopen.
+ * A known page pane returns KO_REFUSED and leaves `out` null.
  */
 ko_code ko_view_open(const ko_client *client,
                      const char *pane,

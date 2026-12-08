@@ -28,7 +28,7 @@ enum Outcome {
 
 fn message_req(message: &ServeOut) -> Option<u64> {
     match message {
-        ServeOut::Supported { .. } => None,
+        ServeOut::Surface { .. } | ServeOut::Supported { .. } => None,
         ServeOut::Request { req, .. }
         | ServeOut::Upgrade { req, .. }
         | ServeOut::Body { req, .. }
@@ -51,19 +51,16 @@ impl State {
     }
 
     fn webview_event(&mut self, pane: PaneId) {
-        let webview = self.panes.find(pane).and_then(|pane| pane.webview().row());
-        self.broadcast(&ClientEvent::Surface {
-            pane,
-            surface: protocol::Surface::Terminal { webview },
-        });
+        if let Some(surface) = self.panes.find(pane).map(Pane::surface) {
+            self.broadcast(&ClientEvent::Surface { pane, surface });
+        }
     }
 
     pub(super) fn webview_page(&mut self, id: PaneId, page: Option<Page>) {
         let Some(pane) = self.panes.find_mut(id) else {
             return;
         };
-        if pane.webview().page != page {
-            pane.webview_mut().page = page;
+        if pane.set_page(page) {
             self.webview_event(id);
         }
     }
@@ -77,6 +74,10 @@ impl State {
                 waits: BTreeMap::new(),
                 pending: VecDeque::new(),
             });
+            let surface = found.surface();
+            if let Some(serving) = &mut found.webview_mut().serving {
+                serving.pending.push_back(ServeOut::Surface { surface });
+            }
         }
         self.webview_event(pane);
         self.pump_webview(pane, Some(self.webview_supported()));
@@ -126,7 +127,7 @@ impl State {
             .into());
         }
         let found = self.live(pane)?;
-        if found.webview().page.is_none() {
+        if found.terminal().is_some() && found.page().is_none() {
             return Err(Error::new(ErrorKind::Missing, "pane has no webview page").into());
         }
         let Some(serving) = &found.webview().serving else {
@@ -227,7 +228,16 @@ impl State {
         let Some(conn) = find(conns, serving.token) else {
             return;
         };
-        if conn.out.is_open()
+        if matches!(serving.pending.front(), Some(ServeOut::Surface { .. }))
+            && conn.out.is_open()
+            && !conn.out.backed_up()
+            && let Some(message) = serving.pending.pop_front()
+            && let Some((_, wire)) = conn.role_mut()
+        {
+            wire.ws.send(wire.out, protocol::json(&message));
+        }
+        if !matches!(serving.pending.front(), Some(ServeOut::Surface { .. }))
+            && conn.out.is_open()
             && !conn.out.backed_up()
             && let Some(supported) = supported
             && serving.sent_supported != Some(supported)
@@ -632,9 +642,8 @@ impl State {
         let Some(found) = self.panes.find_mut(pane) else {
             return;
         };
-        let webview = found.webview_mut();
-        let page = webview.page.take().is_some();
-        let serving = webview.serving.take();
+        let page = found.set_page(None);
+        let serving = found.webview_mut().serving.take();
         if page || serving.is_some() {
             self.webview_event(pane);
         }
@@ -807,9 +816,8 @@ mod tests {
                 .find(pane)
                 .unwrap()
                 .webview()
-                .row()
-                .unwrap()
                 .serving
+                .is_some()
         );
     }
 }
