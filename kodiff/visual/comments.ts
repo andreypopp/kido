@@ -6,6 +6,7 @@ import { js } from "../../koa/visual/capture.ts";
 
 const run = await harness();
 const errors: string[] = [];
+const warnings: string[] = [];
 async function until(page: Page, predicate: string) {
   await page.waitForFunction(predicate, undefined, { timeout: 5000 });
 }
@@ -21,21 +22,26 @@ async function submitPlace(page: Page, expected: Place) {
   const textarea = page.getByRole("textbox", { name: "Comment for the agent" });
   await textarea.fill("Selection check"); await textarea.press("Meta+Enter"); await saved(page, 2);
   assert.deepEqual(await js<Place>(page, "fetch('/state').then(r=>r.json()).then(s=>s.review.comments.at(-1).place)"), expected);
+  await page.locator('.comment-band').filter({hasText:'Selection check'}).waitFor();
+  const row=await js<number[]>(page,"(()=>{const band=[...document.querySelectorAll('.comment-band')].find(band=>band.querySelector('.comment-text').textContent==='Selection check');return ['.comment-text','.comment-controls'].map(selector=>band.querySelector(selector).getBoundingClientRect().top)})()");
+  assert.equal(row[0],row[1],'comment controls share the first text row at 1100');
   await page.locator(".comment-band").filter({ hasText: "Selection check" }).getByRole("button", { name: "Delete", exact: true }).click();
   await saved(page, 1);
   await page.locator(".comment-band").filter({ hasText: "Selection check" }).waitFor({ state: "detached" });
 }
 try {
   const page = await run.browser.newPage({ viewport: { width: 1100, height: 820 } });
+  page.on("console", message => { if (message.type() === "warning") warnings.push(message.text()); });
   page.on("pageerror", error => { if (!error.message.includes("ResizeObserver loop")) errors.push(error.message); });
   await page.goto(run.url); await ready(page);
   await until(page, "window.kodiff.view.getRenderedItems().some(item=>item.element.shadowRoot?.querySelector('[data-column-number]'))");
   const root = "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDiff.name==='src/block.ts')?.element.shadowRoot";
   await js(page, "window.kodiff.view.scrollTo({type:'item',id:window.kodiff.items.find(item=>item.fileDiff.name==='src/block.ts').id,align:'start'})");
   await until(page, `${root}?.querySelector('[data-column-number="50"][data-line-type="change-addition"]')!=null`);
+  await js(page, `(()=>{const k=window.kodiff;k.scrollTrace=[];const scroll=k.view.scrollTo.bind(k.view);k.view.scrollTo=target=>{k.scrollTrace.push({target,scroll:k.view.getScrollTop(),mounted:k.view.getRenderedItems().map(i=>({id:i.id,name:i.item.fileDiff.name,y:i.element.getBoundingClientRect().y}))});return scroll(target)}})()`);
   const line = page.locator('[data-column-number="50"][data-line-type="change-addition"]');
   await line.hover();
-  await page.locator('[data-additions] [data-utility-button]').click();
+  await line.locator('[data-utility-button]').click();
   const textarea = page.getByRole("textbox", { name: "Comment for the agent" });
   await textarea.fill("A line comment");
   await textarea.press("Meta+Enter"); await saved(page, 1);
@@ -43,15 +49,23 @@ try {
   process.stdout.write("PASS comments line plus and submit\n");
   for (const style of ["split", "stacked"] as const) {
     if (style === "stacked") { await page.getByRole("button", { name: "Stacked", exact: true }).click(); await until(page, `${root}.querySelector('[data-unified]')!=null`); }
+    try { await until(page, `${root}.querySelector('[data-column-number="50"][data-line-type="change-addition"]')!=null`); }
+    catch (error) {
+      const diagnostics = await js(page, `({style:${JSON.stringify(style)},scroll:window.kodiff.view.getScrollTop(),hostScroll:document.getElementById('diff').scrollTop,cursor:document.getElementById('cursor-description').textContent,mounted:window.kodiff.view.getRenderedItems().map(i=>({id:i.id,name:i.item.fileDiff.name,y:i.element.getBoundingClientRect().y})),rows:[...${root}?.querySelectorAll('[data-column-number],[data-line]')??[]].map(n=>({tag:n.hasAttribute('data-line')?'line':'number',number:n.dataset.columnNumber??n.dataset.line,type:n.dataset.lineType,y:n.getBoundingClientRect().y,height:n.getBoundingClientRect().height})),bands:[...document.querySelectorAll('.comment-band')].map(n=>({text:n.textContent,box:n.getBoundingClientRect().toJSON()}))})`);
+      throw Error(`${String(error)}; warnings: ${JSON.stringify(warnings)}; scroll trace: ${JSON.stringify(await js(page, 'window.kodiff.scrollTrace'))}; layout diagnostics: ${JSON.stringify(diagnostics)}`);
+    }
     const bars = await js<{ number: number[]; band: number[] }>(page, `(()=>{const number=${root}.querySelector('[data-column-number="50"][data-line-type="change-addition"]'),gap=number.nextElementSibling;return {number:[number.getBoundingClientRect().x,...getComputedStyle(number).boxShadow.match(/-?\\d+px/g).map(parseFloat)],band:[gap.getBoundingClientRect().x,...getComputedStyle(gap).boxShadow.match(/-?\\d+px/g).map(parseFloat)]}})()`);
     assert.equal(bars.number[0], bars.band[0]); assert.ok(bars.number.includes(2)); assert.deepEqual(bars.number, bars.band);
   }
+  assert.deepEqual(warnings, [], "no unresolved scroll targets during the layout switch");
   process.stdout.write("PASS comments production bars split and stacked\n");
   for (const style of ["stacked", "split"] as const) {
     await page.getByRole("button", { name: style === "split" ? "Split" : "Stacked", exact: true }).click();
     await until(page, `${root}.querySelector('${style === "split" ? "[data-additions]" : "[data-unified]"}')!=null`);
     const old = page.locator('[data-column-number="50"][data-line-type="change-deletion"]');
-    await old.hover(); await page.locator(`${style === "split" ? "[data-deletions]" : "[data-unified]"} [data-utility-button]`).click();
+    await old.hover();
+    assert.equal(await page.locator('[data-utility-button]:visible').count(),1,'only the hovered row shows a utility button');
+    await old.locator('[data-utility-button]').click();
     await page.locator(".composer-label").filter({ hasText: "Line 50" }).waitFor();
     if (style === "stacked") {
       assert.deepEqual(await js<boolean[]>(page, `[...${root}.querySelectorAll('[data-line="50"][data-line-type="change-addition"],[data-line="50"][data-line-type="change-deletion"]')].map(row=>row.hasAttribute('data-kodiff-draft'))`), [true, false]);
@@ -60,7 +74,7 @@ try {
     await submitPlace(page, { type: "lines", side: "old", first: 50, last: 50 });
     if (style === "stacked") {
       await page.locator('[data-column-number="50"][data-line-type="change-addition"]').hover();
-      await page.locator('[data-unified] [data-utility-button]').click();
+      await page.locator('[data-column-number="50"][data-line-type="change-addition"] [data-utility-button]').click();
       await textarea.waitFor();
       assert.deepEqual(await js<boolean[]>(page, `[...${root}.querySelectorAll('[data-line="50"][data-line-type="change-addition"],[data-line="50"][data-line-type="change-deletion"]')].map(row=>row.hasAttribute('data-kodiff-draft'))`), [false, true]);
       await textarea.press("Escape");
@@ -80,7 +94,7 @@ try {
   await page.mouse.move(crossOld.x + 8, crossOld.y + 8); await page.mouse.down(); await page.mouse.move(crossNew.x + 8, crossNew.y + 8, { steps: 4 }); await page.mouse.up();
   await submitPlace(page, { type: "lines", side: "old", first: 50, last: 52 });
   await js(page, "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDiff.name==='src/block.ts').instance.expandHunk(1,'up',5)");
-  await until(page, `${root}.querySelector('[data-column-number="60"]')!=null`);
+  await until(page, `${root}.querySelector('[data-additions] [data-column-number="60"][data-line-type="context-expanded"]')!=null && ${root}.querySelector('[data-column-number="50"][data-line-type="change-addition"]')!=null`);
   const start = await page.locator('[data-column-number="50"][data-line-type="change-addition"]').boundingBox();
   const outside = await page.locator('[data-additions] [data-column-number="60"][data-line-type="context-expanded"]').boundingBox();
   if (!start || !outside) throw Error("Missing hunk boundary numbers");
@@ -91,7 +105,7 @@ try {
   await textarea.fill("A long edit\nwith three lines\nand a fourth line");
   assert.equal(await textarea.evaluate(node => node.scrollHeight <= node.clientHeight), true);
   await textarea.fill("Edited comment");
-  await textarea.press("Escape"); await page.getByText("Discard the comment? Escape again discards, any other key goes on").waitFor();
+  await textarea.press("Escape"); await page.getByText("Escape again discards").waitFor();
   await textarea.press("x"); await textarea.press("Meta+Enter");
   await page.getByText("Edited commentx", { exact: true }).waitFor();
   await page.getByRole("button", { name: "Delete", exact: true }).click(); await saved(page, 0);

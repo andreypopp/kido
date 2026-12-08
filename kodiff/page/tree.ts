@@ -1,8 +1,8 @@
-import { FileTree } from "@pierre/trees";
+import { FileTree, type FileTreeOptions } from "@pierre/trees";
 import type { File } from "./files.ts";
 import { initial, type Review } from "../review.ts";
 
-export function createTree(host: HTMLElement, files: File[], onFile: (index: number) => void) {
+export function createTree(host: HTMLElement, files: File[], rowHeight: number, onFile: (index: number) => void) {
   let review = initial;
   const indices = new Map<string, number>();
   for (const file of files) {
@@ -17,18 +17,20 @@ export function createTree(host: HTMLElement, files: File[], onFile: (index: num
   const statuses = { A: "added", M: "modified", D: "deleted", R: "renamed" } as const;
   const deletedRules = [...indices].filter(([, index]) => files[index].status === "D").map(([path]) =>
     `[data-item-path=${JSON.stringify(path)}] [data-item-section="content"] > :not([data-item-section="decoration"]){text-decoration:line-through}`);
-  const tree = new FileTree({
+  const options: FileTreeOptions = {
     paths: [...indices.keys()],
     initialExpansion: "open",
     flattenEmptyDirectories: true,
     search: false,
     fileTreeSearchMode: "hide-non-matches",
-    itemHeight: 22,
+    itemHeight: rowHeight,
     icons: { set: "none" },
     unsafeCSS: `
 [data-item-section="content"]{color:var(--ko-fg)}
 [data-item-type="folder"] [data-item-section="content"]{color:var(--muted)}
-[data-item-section="decoration"]{font-size:11px}
+[data-item-section="decoration"]{font-size:var(--fs-small);font-weight:400}
+[data-item-section="git"]{font:600 var(--fs-mini)/var(--lh-mini) var(--ko-font-family)}
+[data-file-tree-virtualized-scroll="true"]{overflow-y:scroll}
 [data-item-type="file"] [data-item-section="icon"]{display:none}
 [data-item-type="folder"] [data-item-section="git"]{visibility:hidden}
 [data-item-selected="true"]{font-weight:600;background:var(--well2)}
@@ -49,35 +51,74 @@ ${deletedRules.join("\n")}
       ];
       return { text: parts.map(part => part.text).join(""), title: file.oldPath ?? file.path, parts };
     },
-  });
-  tree.render({ containerWrapper: host });
-  host.addEventListener("click", event => {
-    const row = event.composedPath().find(node => node instanceof HTMLElement && node.dataset.itemType === "file");
-    if (!(row instanceof HTMLElement)) return;
-    const index = indices.get(row.dataset.itemPath ?? "");
-    if (index !== undefined) onFile(index);
-  }, { capture: true });
-  const size = () => { host.style.setProperty("--kodiff-tree-height", `${tree.getVisibleCount() * tree.getItemHeight()}px`); };
-  tree.subscribe(size); size();
-  const shadow = tree.getFileTreeContainer()?.shadowRoot;
-  if (shadow && files.some(file => file.status === "R")) {
+  };
+  let tree = new FileTree(options);
+  let observer: MutationObserver | undefined;
+  const viewedStyle = document.createElement("style");
+  const directories = new Set([...indices.keys()].flatMap(path => {
+    const parts = path.split("/");
+    return parts.slice(0, -1).map((_, index) => parts.slice(0, index + 1).join("/") + "/");
+  }));
+  function mount() {
+    observer?.disconnect();
+    tree.render({ containerWrapper: host });
+    tree.subscribe(size); size();
+    const shadow = tree.getFileTreeContainer()?.shadowRoot;
+    shadow?.append(viewedStyle);
+    if (!shadow || !files.some(file => file.status === "R")) return;
     const title = (row: HTMLElement) => {
       const index = indices.get(row.dataset.itemPath ?? "");
       const file = index === undefined ? undefined : files[index];
       if (file?.status === "R" && file.oldPath) row.title = file.oldPath;
     };
     for (const row of shadow.querySelectorAll<HTMLElement>("[data-item-path]")) title(row);
-    new MutationObserver(records => {
+    observer = new MutationObserver(records => {
       for (const record of records) for (const node of record.addedNodes) {
         if (!(node instanceof HTMLElement)) continue;
         if (node.hasAttribute("data-item-path")) title(node);
         for (const row of node.querySelectorAll<HTMLElement>("[data-item-path]")) title(row);
       }
-    }).observe(shadow, { childList: true, subtree: true });
+    });
+    observer.observe(shadow, { childList: true, subtree: true });
   }
-  const viewedStyle = document.createElement("style");
-  shadow?.append(viewedStyle);
+  const click = (event: Event) => {
+    const row = event.composedPath().find(node => node instanceof HTMLElement && node.dataset.itemType === "file");
+    if (!(row instanceof HTMLElement)) {
+      const files = tree.getSelectedPaths().filter(path => indices.has(path));
+      queueMicrotask(() => {
+        for (const path of tree.getSelectedPaths()) if (!indices.has(path)) tree.getItem(path)?.deselect();
+        for (const path of files) tree.getItem(path)?.select();
+      });
+      return;
+    }
+    const index = indices.get(row.dataset.itemPath ?? "");
+    if (index !== undefined) onFile(index);
+  };
+  host.addEventListener("click", click, { capture: true });
+  const size = () => { host.style.setProperty("--kodiff-tree-height", `${tree.getVisibleCount() * tree.getItemHeight()}px`); };
+  mount();
   return {
+    setRowHeight(height: number) {
+      if (height === tree.getItemHeight()) return;
+      const selected = [...tree.getSelectedPaths()];
+      const focused = tree.getFocusedPath();
+      const query = tree.getSearchValue();
+      const collapsed = [...directories].filter(path => {
+        const item = tree.getItem(path);
+        return item && "isExpanded" in item && !item.isExpanded();
+      });
+      tree.cleanUp();
+      options.itemHeight = height;
+      tree = new FileTree(options);
+      mount();
+      for (const path of collapsed) {
+        const item = tree.getItem(path);
+        if (item && "collapse" in item) item.collapse();
+      }
+      tree.setSearch(query || null);
+      for (const path of selected) tree.getItem(path)?.select();
+      if (focused) tree.focusPath(focused);
+    },
     setReview(next: Review) {
       review = next;
       viewedStyle.textContent = [...indices].filter(([, index]) => review.viewed.includes(index)).map(([path]) =>
@@ -94,6 +135,7 @@ ${deletedRules.join("\n")}
         if (file !== index) continue;
         for (const selected of tree.getSelectedPaths()) tree.getItem(selected)?.deselect();
         tree.getItem(path)?.select();
+        tree.scrollToPath(path, { focus: false });
         break;
       }
     },
@@ -114,6 +156,6 @@ ${deletedRules.join("\n")}
       }
     },
     focusedFile() { return indices.get(tree.getFocusedItem()?.getPath() ?? ""); },
-    debug: { tree },
+    debug: { get tree() { return tree; } },
   };
 }

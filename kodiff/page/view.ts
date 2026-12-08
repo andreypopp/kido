@@ -1,5 +1,5 @@
 import {
-  CodeView, i18n, parsePatchFiles, registerCustomCSSVariableTheme, setLanguageOverride, getFiletypeFromFileName,
+  CodeView, VirtualizedFileDiff, i18n, parsePatchFiles, registerCustomCSSVariableTheme, setLanguageOverride, getFiletypeFromFileName,
   type CodeViewDiffItem, type CodeViewOptions, type SelectedLineRange, type FileDiff,
 } from "@pierre/diffs";
 import { WorkerPoolManager } from "@pierre/diffs/worker";
@@ -21,6 +21,7 @@ type Annotation = { content:
 
 export function createView(
   host: HTMLElement, patch: string, source: Source, themeType: "light" | "dark",
+  metrics: { px: number; line: number; header: number; control: number; row: number },
   onFold: (index: number, folded: boolean) => void, onFileInView: (index: number) => void,
   onRowClick: (cursor: Cursor) => void, actions: CommentActions,
 ) {
@@ -81,6 +82,7 @@ export function createView(
   host.addEventListener("pointercancel", () => { pressedControl = undefined; });
   const instances = new Map<number, FileDiff<Annotation, undefined>>();
   let cursor: Cursor;
+  const gapAnchors = new Map<number, { selected: Extract<Cursor, { type: "line" }>; follow: Extract<Cursor, { type: "line" }>; y: number; queued: boolean }>();
   const regions = new Map<number, Region[]>();
   const context: Context = {
     get display() { return display; },
@@ -129,6 +131,13 @@ export function createView(
     return { id: String(index), type: "diff", fileDiff, version: 0, collapsed: false,
       annotations: text ? [{ side: file.status === "D" ? "deletions" : "additions", lineNumber: 0, metadata: { content: { type: "notice", text } } }] : [] };
   });
+  function fileCommentOpen(file: number) {
+    const location = draft ? draftLocation(draft, review.comments) : undefined;
+    return location?.file === file && location.place.type === "file";
+  }
+  function itemMetrics(value: typeof metrics) {
+    return { lineHeight: value.line, diffHeaderHeight: value.header, hunkSeparatorHeight: value.control + 2, spacing: 0, paddingBottom: 0 };
+  }
   const options: CodeViewOptions<Annotation, undefined> = {
     enableLineSelection: true, controlledSelection: true, enableGutterUtility: true,
     onSearchStateChange(state) { find.onSearchStateChange(state); },
@@ -138,29 +147,29 @@ export function createView(
     onGutterUtilityClick(range, context) { select(range, Number(context.item.id), true); },
     theme: "kodiff", themeType, diffStyle: "split", diffIndicators: "classic", overflow: "wrap", stickyHeaders: true,
     parseDiffOptions: { disableLineMatching: true }, searchOptions: { disableShortcuts: true },
-    itemMetrics: { lineHeight: 19, diffHeaderHeight: 28, hunkSeparatorHeight: 26, spacing: 0, paddingBottom: 0 },
+    itemMetrics: itemMetrics(metrics),
     layout: { paddingTop: 0, paddingBottom: 0, gap: 0 },
     tokenizeMaxLength: 20_000_000, tokenizeMaxLineLength: 1000, maxLineDiffLength: 1000,
     hunkSeparators: "line-info",
     unsafeCSS: `
-:host{box-shadow:inset 0 -1px var(--hair);--diffs-scrollbar-gutter-override:0px}
+:host{box-shadow:inset 0 -1px var(--hair);--diffs-scrollbar-gutter-override:0;--diffs-min-number-column-width:calc(var(--gutter) - var(--s-4))}
 [data-utility-button] svg{display:none}
 [data-utility-button]::after{content:"+"}
-[data-utility-button]{width:16px!important;height:16px!important;border-radius:4px!important;
-background:var(--ko-color-4)!important;color:var(--ko-bg)!important;
-font:600 13px/15px -apple-system,system-ui,sans-serif!important}
+[data-utility-button]{width:var(--lh-small)!important;height:var(--lh-small)!important;border-radius:var(--r-1)!important;
+background:var(--ko-color-4)!important;color:var(--on-accent)!important;
+font:600 var(--code)/var(--lh-small) -apple-system,system-ui,sans-serif!important}
 [data-column-number][data-kodiff-comment],[data-column-number][data-kodiff-draft],
 [data-gutter-buffer="annotation"][data-kodiff-comment]{box-shadow:inset 2px 0 var(--ko-color-4)}
 [data-gutter-buffer="annotation"][data-kodiff-comment]{background:var(--ko-bg)!important}
 [data-gutter-buffer="annotation"][data-kodiff-composer]{border-block:1px solid var(--ko-color-4)}
 [data-gutter-buffer="annotation"][data-kodiff-band]{background:color-mix(in srgb,var(--ko-color-4) 8%,var(--ko-bg))!important}
-[data-kodiff-draft],[data-kodiff-range],[data-selected-line]{background-color:color-mix(in srgb,var(--ko-color-4) 14%,var(--ko-bg))!important}
+[data-kodiff-draft],[data-kodiff-range]{background-color:color-mix(in srgb,var(--ko-color-4) 14%,var(--ko-bg))!important}
 [data-kodiff-cursor="line"]{
 background-image:linear-gradient(var(--ko-color-4),var(--ko-color-4)),linear-gradient(var(--ko-color-4),var(--ko-color-4));
 background-size:100% 1px;background-position:top,bottom;background-repeat:no-repeat}
 [data-line-annotation][data-kodiff-cursor="comment"]{position:relative;z-index:4}
 [data-line-annotation][data-kodiff-cursor="comment"]::after{content:"";position:absolute;z-index:3;
-inset:0 0 0 calc(-1 * var(--kodiff-band-gutter));outline:1.5px solid var(--ko-color-4);outline-offset:-1.5px;pointer-events:none}
+inset:0 0 0 calc(-1 * var(--kodiff-band-gutter));outline:1px solid var(--ko-color-4);outline-offset:-1px;pointer-events:none}
 [data-column-number][data-kodiff-cursor="line"]{box-shadow:inset 2px 0 var(--ko-color-4)}
 :host([data-kodiff-keyboard]) [data-utility-button],:host(:has(.composer)) [data-utility-button]{display:none!important}
 :host([data-kodiff-rename]) [data-content]{grid-column:1 / -1!important;width:100%}
@@ -168,7 +177,7 @@ inset:0 0 0 calc(-1 * var(--kodiff-band-gutter));outline:1.5px solid var(--ko-co
 :host([data-kodiff-rename]) [data-gutter]{display:none}
 [data-column-number][data-kodiff-cursor="line"],[data-kodiff-cursor="line"] [data-line-number-content]{color:var(--ko-fg)!important;font-weight:600!important}
 [data-kodiff-cursor="gap"]{background:color-mix(in srgb,var(--ko-color-4) 8%,var(--ko-bg))!important}
-[data-separator]{font:11px/24px -apple-system,system-ui,sans-serif;height:24px!important;background:var(--well);border-block:1px solid var(--hair)}
+[data-separator]{font:var(--fs-small)/var(--h-control) -apple-system,system-ui,sans-serif!important;height:var(--h-control)!important;background:var(--well);border-block:1px solid var(--hair)}
 [data-separator-wrapper],[data-separator-content]{background:var(--well)!important}
 [data-expand-button]{display:none!important}
 [data-deletions] [data-gutter] [data-separator-wrapper],[data-unified] [data-gutter] [data-separator-wrapper]{
@@ -178,18 +187,24 @@ display:flex!important;justify-content:center;width:100cqi}
 [data-unified] [data-gutter] [data-separator="metadata"] [data-separator-wrapper],
 [data-diff-type="single"] [data-gutter] [data-separator="metadata"] [data-separator-wrapper],
 [data-diff-type="split"]:not(:has([data-deletions])) [data-gutter] [data-separator="metadata"] [data-separator-wrapper]{
-display:flex!important;justify-content:flex-start!important;inset-inline:0 auto!important;padding-inline:10px;width:100cqi;color:var(--muted);gap:8px;font-family:var(--ko-font-family)}
+display:flex!important;justify-content:flex-start!important;inset-inline:0 auto!important;padding-inline:round(calc(var(--px) * 10),1px);width:100cqi;color:var(--muted);gap:round(calc(var(--px) * 8),1px);font-family:var(--ko-font-family)}
 [data-separator="metadata"] [data-separator-wrapper]::after{content:attr(data-kodiff-context);color:var(--faint)}
 [data-deletions] [data-gutter]{z-index:4}
 [data-indicators]{--diffs-gap-style:0}
-[data-column-number]{color:var(--faint)!important;font-size:11px;line-height:19px;font-weight:400!important}
+[data-column-number]{color:var(--muted)!important;font-weight:400!important}
 [data-line-number-content]{font-weight:400}
-[data-line]{overflow-wrap:anywhere;padding-inline-start:18px!important}
-[data-indicators="classic"] [data-line]::before{left:6px}
+[data-line]{overflow-wrap:anywhere;padding-inline-start:var(--indent)!important}
+[data-indicators="classic"] [data-line]::before{left:var(--s-3)}
 [data-indicators="classic"] [data-line][data-line-type="change-deletion"]::before{content:"−"}
-[data-content-buffer]{background-image:repeating-linear-gradient(-45deg,transparent 0 4px,var(--well) 4px 8px);background-size:auto;background-position:0}
+[data-content-buffer],[data-gutter-buffer]:not([data-gutter-buffer="annotation"]){background-image:repeating-linear-gradient(-45deg,transparent 0 round(calc(var(--px) * 4),1px),var(--well) round(calc(var(--px) * 4),1px) round(calc(var(--px) * 8),1px));background-size:auto;background-position:0}
 [data-line-type="change-addition"]{--diffs-computed-diff-line-bg:var(--addbg)!important}
 [data-line-type="change-deletion"]{--diffs-computed-diff-line-bg:var(--delbg)!important}
+[data-column-number],[data-gutter-buffer]{padding-inline:0 var(--s-4)!important;font-size:var(--fs-num)!important;line-height:var(--lh-code)!important}
+
+[data-separator-first]{border-top-color:transparent}
+[data-additions] [data-gutter]{border-left-color:var(--hair)}
+[data-kodiff-cursor="line"][data-kodiff-composer-line]{background-size:100% 1px,0 0}
+[data-line-annotation][data-selected-line],[data-gutter-buffer][data-selected-line]{background-color:var(--ko-bg)!important}
 ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor:default!important}" : ""}
 `,
     ...(source.type === "git" ? { async loadDiffFiles(fileDiff) {
@@ -213,7 +228,7 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
       header.dataset.file = item.id;
       const fold = document.createElement("button");
       fold.className = "fold";
-      fold.textContent = item.collapsed ? "›" : "⌄";
+
       fold.setAttribute("aria-label", item.collapsed ? "Unfold file" : "Fold file");
       fold.setAttribute("aria-expanded", String(!item.collapsed));
       fold.onclick = () => onFold(Number(item.id), !item.collapsed);
@@ -223,14 +238,17 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
       const path = document.createElement("span");
       path.className = "path";
       path.title = file.status === "R" ? `${file.oldPath} → ${file.path}` : file.path;
-      if (file.status === "R") path.append(`${file.oldPath} → `);
+      const pathText = document.createElement("bdi");
+      pathText.dir = "ltr";
+      if (file.status === "R") pathText.append(`${file.oldPath} → `);
       const slash = file.path.lastIndexOf("/") + 1;
       const dir = document.createElement("span");
       dir.className = "dir";
       dir.textContent = file.path.slice(0, slash);
       const name = document.createElement("b");
       name.textContent = file.path.slice(slash);
-      path.append(dir, name);
+      pathText.append(dir, name);
+      path.append(pathText);
       const counts = document.createElement("span");
       counts.className = "counts";
       const add = document.createElement("span");
@@ -244,17 +262,6 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
       if (file.deletions) counts.append(del);
       header.append(fold, status, path);
       if (file.additions || file.deletions) header.append(counts);
-      if (item.collapsed && !review.viewed.includes(file.index)) {
-        const info = document.createElement("span");
-        info.className = "fold-info";
-        info.textContent = file.status === "D" ? `deleted · ${file.deletions} lines · ` : `${file.additions + file.deletions} changed lines · `;
-        const show = document.createElement("button");
-        show.className = "show";
-        show.textContent = "Show";
-        show.onclick = () => onFold(Number(item.id), false);
-        info.append(show);
-        header.append(info);
-      }
       const viewed = document.createElement("label");
       const box = document.createElement("input");
       viewed.className = "viewed";
@@ -266,12 +273,28 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
       comment.className = "comment";
       comment.onclick = () => actions.start(file.index, { type: "file" });
       comment.setAttribute("aria-label", "Comment on file");
+      comment.setAttribute("aria-pressed", String(fileCommentOpen(file.index)));
       const bubble = document.createElement("span");
       bubble.className = "bubble";
       comment.append(bubble);
       const count = review.comments.filter(comment => comment.file === file.index).length;
-      if (count) comment.append(String(count));
+      const countLabel = document.createElement("span");
+      countLabel.textContent = count ? String(count) : "";
+      comment.append(countLabel);
       header.append(viewed, comment);
+      if (item.collapsed) {
+        const info = document.createElement("span");
+        info.className = "fold-info";
+        info.textContent = file.status === "D" ? `deleted · ${file.deletions} lines · ` : `${file.additions + file.deletions} changed lines · `;
+        const show = document.createElement("button");
+        show.className = "show";
+        show.textContent = "Show";
+        show.onclick = () => onFold(Number(item.id), false);
+        info.append(show);
+        fold.title = info.textContent ?? "";
+        header.append(info);
+      }
+
       for (const control of header.querySelectorAll<HTMLElement>("button,input")) control.tabIndex = -1;
       return header;
     },
@@ -295,15 +318,37 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
     onPostRender(node, instance, phase, itemContext) {
       const file = Number(itemContext.item.id);
       if ("isLineInCollapsedContext" in instance) instances.set(file, instance);
-      if (phase === "unmount") return;
+      if (phase === "unmount") { gapAnchors.delete(file); return; }
       if (pointer) {
         const target = pointedElement();
         if (target && node.shadowRoot?.contains(target)) target.dispatchEvent(new PointerEvent("pointermove", {
           bubbles: true, composed: true, pointerType: "mouse", clientX: pointer.x, clientY: pointer.y,
         }));
       }
+      const anchor = gapAnchors.get(file);
+      if (anchor && !anchor.queued) {
+        anchor.queued = true;
+        queueMicrotask(() => {
+          if (gapAnchors.get(file) !== anchor) return;
+          const y = cursorElements(anchor.selected)[0]?.getBoundingClientRect().top;
+          if (y !== undefined && Math.abs(y - anchor.y) >= 1) {
+            view.scrollTo({ type: "line", id: String(file), lineNumber: anchor.selected.line,
+              side: anchor.selected.side === "old" ? "deletions" : "additions", align: "start",
+              offset: anchor.y - host.getBoundingClientRect().top - metrics.header });
+            view.render(true);
+          }
+          if (instance instanceof VirtualizedFileDiff && !instance.getDiffForSearch()?.isPartial) {
+            gapAnchors.delete(file);
+            cursor = context.shown(file, anchor.follow.side, anchor.follow.line) ? anchor.follow : normalize(context, cursor);
+            markCursor();
+          }
+          anchor.queued = false;
+        });
+      }
       synchronizeSelection();
       markRows(node, file);
+      const header = node.querySelector<HTMLElement>(".fh");
+      if (header) layoutHeaders([header]);
       if (display === "comments") for (const wrapper of node.shadowRoot?.querySelectorAll<HTMLElement>('[data-separator="metadata"] [data-separator-wrapper]') ?? []) {
         wrapper.dataset.kodiffContext = excerpts.get(file)?.hunks.find(hunk => hunk.hunkSpecs === wrapper.textContent)?.hunkContext ?? "";
       }
@@ -374,8 +419,8 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
   function markRows(node: HTMLElement, index: number) {
     const root = node.shadowRoot;
     if (!root) return;
-    for (const marked of root.querySelectorAll<HTMLElement>("[data-kodiff-comment],[data-kodiff-draft],[data-kodiff-band],[data-kodiff-composer]")) {
-      delete marked.dataset.kodiffComment; delete marked.dataset.kodiffDraft; delete marked.dataset.kodiffBand; delete marked.dataset.kodiffComposer;
+    for (const marked of root.querySelectorAll<HTMLElement>("[data-kodiff-comment],[data-kodiff-draft],[data-kodiff-band],[data-kodiff-composer],[data-kodiff-composer-line]")) {
+      delete marked.dataset.kodiffComment; delete marked.dataset.kodiffDraft; delete marked.dataset.kodiffBand; delete marked.dataset.kodiffComposer; delete marked.dataset.kodiffComposerLine;
     }
     const notes = review.comments.filter(comment => comment.file === index);
     const location = draft ? draftLocation(draft, review.comments) : undefined;
@@ -412,7 +457,12 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
             gutter.dataset.kodiffComment = "";
           }
           if (elements.some(element => element.matches(".comment-band") || element.querySelector(".comment-band"))) gutter.dataset.kodiffBand = "";
-          if (elements.some(element => element.matches(".composer") || element.querySelector(".composer"))) gutter.dataset.kodiffComposer = "";
+          if (elements.some(element => element.matches(".composer") || element.querySelector(".composer"))) {
+            gutter.dataset.kodiffComposer = "";
+            const previousGutter = gutters[row - 1], previousContent = contents[row - 1];
+            if (previousGutter instanceof HTMLElement) previousGutter.dataset.kodiffComposerLine = "";
+            if (previousContent instanceof HTMLElement) previousContent.dataset.kodiffComposerLine = "";
+          }
         }
       }
     }
@@ -520,15 +570,36 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
     } : null;
     view.setSelectedLines(selection, { notify: false, activeLineSide: side });
   }
+  function layoutHeaders(headers: HTMLElement[]) {
+    const placements = headers.flatMap(header => {
+      const info = header.querySelector<HTMLElement>(".fold-info");
+      const button = header.querySelector<HTMLElement>(".comment");
+      if (!info || !button) return [];
+      const style = getComputedStyle(header);
+      const left = button.offsetLeft + button.offsetWidth + parseFloat(style.columnGap);
+      const available = header.clientWidth - parseFloat(style.paddingRight) - left;
+      return [{ info, left, visible: info.scrollWidth <= available }];
+    });
+    for (const { info, left, visible } of placements) {
+      info.style.left = `${left}px`;
+      info.style.visibility = visible ? "visible" : "hidden";
+    }
+  }
+  new ResizeObserver(() => layoutHeaders([...host.querySelectorAll<HTMLElement>(".fh")])).observe(host);
   function scrollCursor(selected: Cursor) {
     const file = cursorFile(context, selected);
+    if (selected.type !== "header") {
+      const bounds = cursorElements(selected)[0]?.getBoundingClientRect();
+      const viewport = host.getBoundingClientRect();
+      if (bounds && bounds.top >= viewport.top + metrics.header && bounds.bottom <= viewport.bottom) return;
+    }
     if (selected.type === "line") {
       const bounds = cursorElements(selected).map(element => element.getBoundingClientRect());
       const viewport = host.getBoundingClientRect();
-      if (bounds.length && Math.min(...bounds.map(rect => rect.top)) >= viewport.top + 28 + 57
-        && Math.max(...bounds.map(rect => rect.bottom)) <= viewport.bottom - 57) return;
+      if (bounds.length && Math.min(...bounds.map(rect => rect.top)) >= viewport.top + metrics.header
+        && Math.max(...bounds.map(rect => rect.bottom)) <= viewport.bottom) return;
       view.scrollTo({ type: "line", id: String(file), lineNumber: selected.line,
-        side: selected.side === "old" ? "deletions" : "additions", align: "nearest", offset: 57 });
+        side: selected.side === "old" ? "deletions" : "additions", align: "nearest", offset: 3 * metrics.line });
     } else if (selected.type === "header") view.scrollTo({ type: "item", id: String(file), align: "start" });
     else {
       const comment = selected.type === "comment" ? review.comments.find(comment => comment.id === selected.id) : undefined;
@@ -537,16 +608,36 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
       const line = comment?.place.type === "lines" ? comment.place.last : gap?.new ?? gap?.old;
       if (line === undefined) view.scrollTo({ type: "item", id: String(file), align: "start" });
       else view.scrollTo({ type: "line", id: String(file), lineNumber: line,
-        side: comment?.place.type === "lines" && comment.place.side === "old" ? "deletions" : "additions", align: "nearest", offset: 57 });
+        side: comment?.place.type === "lines" && comment.place.side === "old" ? "deletions" : "additions", align: "nearest", offset: 3 * metrics.line });
       requestAnimationFrame(() => {
         if (cursor !== selected) return;
         markCursor();
-        cursorElements(selected)[0]?.scrollIntoView({ block: "nearest" });
       });
     }
     view.render(true);
+    if (selected.type === "comment") queueMicrotask(() => {
+      if (cursor !== selected) return;
+      const comment = review.comments.find(comment => comment.id === selected.id);
+      const bounds = cursorElements(selected)[0]?.getBoundingClientRect();
+      if (!comment || !bounds) return;
+      const viewport = host.getBoundingClientRect();
+      const top = viewport.top + metrics.header;
+      if (bounds.top >= top && bounds.bottom <= viewport.bottom) return;
+      const target = comment.place.type === "lines"
+        ? { type: "line" as const, id: String(file), lineNumber: comment.place.last,
+          side: comment.place.side === "old" ? "deletions" as const : "additions" as const }
+        : { type: "item" as const, id: String(file) };
+      const source = view.getScrollTargetRect(target);
+      if (!source) return;
+      const delta = bounds.top < top || bounds.height > viewport.height - metrics.header
+        ? bounds.top - top : bounds.bottom - viewport.bottom;
+      view.scrollTo({ ...target, align: "start", offset: source.top - host.scrollTop - delta - (target.type === "line" ? metrics.header : 0) });
+      view.render(true);
+      markCursor();
+    });
   }
   function setCursor(next: Cursor, scroll = true) {
+    if (scroll) { gapAnchors.clear(); }
     cursor = next;
     synchronizeRange();
     if (scroll) scrollCursor(next);
@@ -557,54 +648,56 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
     keyboard = value;
     for (const item of view.getRenderedItems()) item.element.toggleAttribute("data-kodiff-keyboard", value);
   }
-  host.addEventListener("pointermove", () => setKeyboard(false));
-  host.addEventListener("pointerdown", () => setKeyboard(false));
+  host.addEventListener("pointermove", event => { if (event.isTrusted) setKeyboard(false); });
+  host.addEventListener("pointerdown", () => { gapAnchors.clear(); setKeyboard(false); });
+  host.addEventListener("wheel", () => { gapAnchors.clear(); }, { passive: true });
   window.addEventListener("keydown", event => {
-    if (event.composedPath().includes(host)) setKeyboard(true);
+    if (event.composedPath().includes(host)) { gapAnchors.clear(); setKeyboard(true); }
   }, { capture: true });
   function moveCursor(motion: Motion) {
     setKeyboard(true);
-    const selected = cursor;
     if (motion.type !== "page") {
-      setCursor(normalize(context, move(context, selected, motion)));
+      setCursor(normalize(context, move(context, cursor, motion)));
       return;
     }
-    let next = selected, used = 0;
-    const budget = Math.max(19, host.clientHeight - 28 - 57);
-    while (used < budget) {
-      const elements = cursorElements(next);
-      const bounds = elements.map(element => element.getBoundingClientRect());
-      let height = bounds.length ? Math.max(...bounds.map(rect => rect.height)) : 19;
-      if (next.type === "line" && context.layout === "split") {
-        const opposite = move(context, next, { type: "side", side: next.side === "old" ? "new" : "old" });
-        height = Math.max(height, ...cursorElements(opposite).map(element => element.getBoundingClientRect().height));
-      }
-      if (next === selected && bounds.length) {
-        const viewport = host.getBoundingClientRect();
-        const remaining = motion.direction > 0 ? Math.max(...bounds.map(rect => rect.bottom)) - viewport.top - 28
-          : viewport.bottom - Math.min(...bounds.map(rect => rect.top));
-        height = Math.max(1, Math.min(height, remaining));
-      }
-      if (used + height > budget) {
-        if (next === selected) {
-          view.scrollTo({ type: "position", position: view.getScrollTop() + motion.direction * budget });
-          markCursor();
-          return;
-        }
-        break;
-      }
-      used += Math.max(1, height);
-      const candidate = move(context, next, { type: "row", direction: motion.direction });
-      if (JSON.stringify(candidate) === JSON.stringify(next)) break;
-      next = candidate;
-    }
-    setCursor(next);
+    view.render(true);
+    const budget = Math.max(metrics.line, host.clientHeight - metrics.header - 3 * metrics.line);
+    const destination = Math.max(0, Math.min(host.scrollHeight - host.clientHeight, host.scrollTop + motion.direction * budget));
+    const viewportBefore = host.getBoundingClientRect();
+    const delta = destination - host.scrollTop;
+    const destinationRow = view.getRenderedItems().flatMap(item => [...item.element.shadowRoot?.querySelectorAll<HTMLElement>("[data-line]") ?? []]
+      .map(element => ({ element, file: item.id, bounds: element.getBoundingClientRect() })))
+      .filter(row => row.bounds.bottom > viewportBefore.top + metrics.header + 3 * metrics.line + delta)
+      .sort((a, b) => a.bounds.top - b.bounds.top)[0];
+    const anchor = view.getScrollAnchor(destination);
+    if (destinationRow) view.scrollTo({ type: "line", id: destinationRow.file, lineNumber: Number(destinationRow.element.dataset.line),
+      side: destinationRow.element.closest("[data-deletions]") || destinationRow.element.dataset.lineType === "change-deletion" ? "deletions" : "additions",
+      align: "start", offset: destinationRow.bounds.top - viewportBefore.top - delta - metrics.header });
+    else if (anchor?.type === "line") view.scrollTo({ type: "line", id: anchor.id, lineNumber: anchor.lineNumber,
+      side: anchor.side, align: "start", offset: anchor.viewportOffset - metrics.header });
+    else if (anchor?.type === "item") view.scrollTo({ type: "item", id: anchor.id, align: "start", offset: anchor.viewportOffset });
+    else scrollPosition(destination);
+    view.render(true);
+    const viewport = host.getBoundingClientRect();
+    const visible = view.getRenderedItems().flatMap(item => [...item.element.shadowRoot?.querySelectorAll<HTMLElement>("[data-line]") ?? []]
+      .map(element => ({ element, file: Number(item.id), bounds: element.getBoundingClientRect() })))
+      .filter(row => row.bounds.bottom > viewport.top + metrics.header + 3 * metrics.line && row.bounds.top < viewport.bottom)
+      .sort((a, b) => a.bounds.top - b.bounds.top);
+    const row = visible[0];
+    if (row) setCursor({ type: "line", file: row.file, line: Number(row.element.dataset.line),
+      side: row.element.closest("[data-deletions]") || row.element.dataset.lineType === "change-deletion" ? "old" : "new" }, false);
+    else markCursor();
   }
   host.addEventListener("click", event => {
     const gap = event.composedPath().find(node => node instanceof HTMLElement && node.hasAttribute("data-expand-index"));
     if (gap instanceof HTMLElement) {
       const item = view.getRenderedItems().find(item => item.element.shadowRoot?.contains(gap));
-      if (item) onRowClick({ type: "gap", file: Number(item.id), before: Number(gap.dataset.expandIndex) });
+      if (item && source.type === "git" && display === "full") {
+        event.preventDefault(); event.stopImmediatePropagation();
+        cursor = { type: "gap", file: Number(item.id), before: Number(gap.dataset.expandIndex) };
+        onRowClick(cursor);
+        expandGap();
+      }
       return;
     }
     const row = event.composedPath().find(node => node instanceof HTMLElement && (node.hasAttribute("data-column-number") || node.hasAttribute("data-line")));
@@ -617,7 +710,25 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
         line: Number(row.dataset.columnNumber ?? row.dataset.line) };
       markCursor();
     }
-  });
+  }, { capture: true });
+  function expandGap() {
+      const selected = cursor;
+      if (selected.type !== "gap" || source.type !== "git") return;
+      const item = mounted(selected.file);
+      if (item?.type !== "diff") return;
+      const regions = context.regions(selected.file).filter(region => region.type === "hunk");
+      const row = selected.before === 0 ? regions[0]?.rows[0] : regions[selected.before - 1]?.rows.at(-1);
+      const side = row?.new !== undefined ? "new" : "old";
+      const number = row?.new ?? row?.old;
+      const anchor: Extract<Cursor, { type: "line" }> | undefined = number === undefined ? undefined : { type: "line", file: selected.file, side, line: number };
+      const y = anchor ? cursorElements(anchor)[0]?.getBoundingClientRect().top : undefined;
+      if (anchor && y !== undefined) gapAnchors.set(selected.file, { selected: anchor, y, queued: false,
+        follow: { ...anchor, line: anchor.line + (selected.before === 0 ? -1 : 1) } });
+      item.instance.expandHunk(selected.before,
+        selected.before === 0 ? "down" : selected.before === files[selected.file].hunks.length ? "up" : "both");
+      view.render(true);
+      markCursor();
+  }
   function synchronizeSelection() {
     const anchor = view.getScrollAnchor(view.getScrollTop());
     const id = anchor?.id ?? view.getRenderedItems()[0]?.id;
@@ -625,6 +736,7 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
   }
   function rebuild() {
     const selected = cursor;
+    const anchor = captureAnchor(selected);
     excerpts.clear(); regions.clear();
     context.folded = display === "full" ? fullFolded : new Set();
     for (const file of files) {
@@ -653,7 +765,40 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
     view.setItems(items.filter(item => display === "full" || excerpts.has(Number(item.id))));
     find.invalidate();
     cursor = normalize(context, selected);
-    setCursor(cursor);
+    setCursor(cursor, false);
+    preserveCursor(anchor);
+  }
+  function scrollPosition(position: number) {
+    // @pierre/diffs CodeView.js:1654 subtracts the sticky header unless the supplied position is clamped.
+    view.scrollTo({ type: "position", position: position + metrics.header });
+  }
+  function captureAnchor(selected: Cursor) {
+    const file = cursorFile(context, selected);
+    let code: Extract<Cursor, { type: "line" }> | undefined;
+    if (selected.type === "line") code = selected;
+    else if (selected.type === "comment") {
+      const comment = review.comments.find(comment => comment.id === selected.id);
+      if (comment?.place.type === "lines") code = { type: "line", file, side: comment.place.side, line: comment.place.last };
+    } else if (selected.type === "gap") {
+      const hunks = context.regions(file).filter(region => region.type === "hunk");
+      const row = hunks[selected.before]?.rows[0] ?? hunks.at(-1)?.rows.at(-1);
+      const number = row?.new ?? row?.old;
+      if (number !== undefined) code = { type: "line", file, side: row?.new !== undefined ? "new" : "old", line: number };
+    }
+    const node = code ? lineNodes(code).find(node => node.hasAttribute("data-line")) : undefined;
+    return node ? { type: "line" as const, file, line: Number(node.dataset.line),
+      side: node.closest("[data-deletions]") || node.dataset.lineType === "change-deletion" ? "old" as const : "new" as const,
+      y: node.getBoundingClientRect().top } : cursorElements(selected).length ? { type: "header" as const, file } : undefined;
+  }
+  function preserveCursor(anchor: ReturnType<typeof captureAnchor>) {
+    view.render(true);
+    if (!anchor) { markCursor(); return; }
+    if (anchor.type === "header") view.scrollTo({ type: "item", id: String(anchor.file), align: "start" });
+    else view.scrollTo({ type: "line", id: String(anchor.file), lineNumber: anchor.line,
+      side: anchor.side === "old" ? "deletions" : "additions", align: "start",
+      offset: anchor.y - host.getBoundingClientRect().top - metrics.header });
+    view.render(true);
+    markCursor();
   }
   view.setup(host);
   view.setItems(items);
@@ -668,19 +813,13 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
     },
     setDisplay(next: "full" | "comments") { display = next; rebuild(); },
     getDisplay: () => display,
-    getCursor: () => cursor, setCursor, moveCursor,
+    getCursor: () => cursor, getDraft: () => draft, setCursor, moveCursor,
     updateComposer() {
       if (!draft) return;
       const target = draft.target;
       comments.updateWarning(draft, target.type === "edit" && !review.comments.some(comment => comment.id === target.id));
     },
-    expandGap() {
-      const selected = cursor;
-      if (selected.type !== "gap" || source.type !== "git") return;
-      const item = mounted(selected.file);
-      if (item?.type === "diff") item.instance.expandHunk(selected.before,
-        selected.before === 0 ? "down" : selected.before === files[selected.file].hunks.length ? "up" : "both");
-    },
+    expandGap,
     setReview(next: Review) {
       const selected = cursor;
       if (selected.type === "comment" && !next.comments.some(comment => comment.id === selected.id)) {
@@ -710,6 +849,9 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
       const previous = draft;
       draft = next;
       if (previous === next) return;
+      for (const header of host.querySelectorAll<HTMLElement>(".fh")) {
+        header.querySelector(".comment")?.setAttribute("aria-pressed", String(fileCommentOpen(Number(header.dataset.file))));
+      }
       const before = previous ? draftLocation(previous, review.comments).file : undefined;
       const after = next ? draftLocation(next, review.comments).file : undefined;
       if (before !== undefined && before !== after) update(before);
@@ -737,6 +879,8 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
     setLayout(layout: "split" | "stacked") {
       const diffStyle = layout === "stacked" ? "unified" : "split";
       if (options.diffStyle === diffStyle) return;
+      const anchor = captureAnchor(cursor);
+      gapAnchors.clear();
       context.layout = layout;
       regions.clear();
       find.invalidate();
@@ -745,9 +889,18 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
       view.setOptions({ ...options, diffStyle });
       options.diffStyle = diffStyle;
       synchronizeRange();
-      markCursor();
+      preserveCursor(anchor);
+    },
+    setMetrics(next: typeof metrics) {
+      if (JSON.stringify(next) === JSON.stringify(metrics)) return;
+      metrics = next;
+      options.itemMetrics = itemMetrics(next);
+      comments.prepare();
+      view.setOptions(options);
+      view.render(true);
     },
     setThemeType(themeType: "light" | "dark") {
+      if (options.themeType === themeType) return;
       comments.prepare();
       view.setOptions({ ...options, themeType });
       options.themeType = themeType;

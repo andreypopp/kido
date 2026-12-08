@@ -1,7 +1,7 @@
 import { createView } from "./view.ts";
 import { createTree } from "./tree.ts";
 import { totals } from "./files.ts";
-import { deliveryTime } from "./text.ts";
+import { deliveryTime, directoryLabel } from "./text.ts";
 import { markdown } from "../markdown.ts";
 import type { Agents, AgentRow, Sent, Failure, Source, State, ReviewAnswer } from "../records.ts";
 import { add, edit, remove, restore, markViewed, type Review, type Comment, type Place } from "../review.ts";
@@ -41,6 +41,19 @@ function undo() {
 
 const dark = matchMedia("(prefers-color-scheme: dark)");
 let diff: ReturnType<typeof createView> | undefined;
+function readMetrics() {
+  const probe = document.createElement("div");
+  probe.style.cssText = "position:fixed;visibility:hidden;pointer-events:none";
+  document.documentElement.append(probe);
+  const values = ["--code", "--lh-code", "--h-header", "--h-control", "--h-row"].map(name => {
+    probe.style.width = `var(${name})`;
+    return probe.getBoundingClientRect().width;
+  });
+  probe.remove();
+  return { px: values[0] / 13, line: values[1], header: values[2], control: values[3], row: values[4] };
+}
+let metrics = readMetrics();
+let resizeTheme = () => {};
 function appearance(): "light" | "dark" {
   if (!("ko" in window)) document.documentElement.toggleAttribute("data-browser-dark", dark.matches);
   return getComputedStyle(document.documentElement).getPropertyValue("--ko-appearance").trim() === "dark" ? "dark" : "light";
@@ -48,6 +61,9 @@ function appearance(): "light" | "dark" {
 function theme() {
   const themeType = appearance();
   diff?.setThemeType(themeType);
+  metrics = readMetrics();
+  diff?.setMetrics(metrics);
+  resizeTheme();
 }
 window.addEventListener("ko-theme", theme);
 dark.addEventListener("change", theme);
@@ -185,8 +201,10 @@ const actions: CommentActions = {
       : { type: "line", file, side: place.side, line: place.last };
     mutate(review => target.type === "edit" ? edit(review, target.id, current.text)
       : add(review, { id, file, place, text: current.text }));
-    mode = { type: "diff" }; diff?.setDraft(undefined); updateReviewControls(); host.focus({ preventScroll: true });
+    mode = { type: "diff" }; updateReviewControls(); host.focus({ preventScroll: true });
     void queue.then(() => {
+      if (diff?.getDraft() !== current) return;
+      diff.setDraft(undefined);
       if (accepted.review.comments.some(comment => comment.id === id)) diff?.setCursor({ type: "comment", id });
       else if (previous) diff?.setCursor(previous);
     });
@@ -205,7 +223,7 @@ else {
   const folded = foldedFiles;
   let tree: ReturnType<typeof createTree> | undefined;
   try {
-    diff = createView(host, patch, source, appearance(), setFileFolded, index => tree?.selectFile(index), cursor => {
+    diff = createView(host, patch, source, appearance(), metrics, setFileFolded, index => tree?.selectFile(index), cursor => {
       if (mode.type === "composer") return;
       mode = { type: "diff" };
       diff?.setCursor(cursor, false);
@@ -228,11 +246,18 @@ else {
     added.textContent = `+${total.additions}`;
     removed.className = "del";
     removed.textContent = `−${total.deletions}`;
-    const directory = source.type === "git" ? `${source.directory} · ` : "";
+    const directory = document.createElement("span");
+    directory.className = "dir";
+    const directoryText = document.createElement("bdi");
+    directoryText.textContent = source.type === "git" ? directoryLabel(source.directory, source.home) : "";
+    directory.append(directoryText);
+    if (source.type === "git") directory.title = source.directory;
     const leftOut = source.type === "git" && source.untrackedLeftOut ? ` · ${source.untrackedLeftOut} untracked files left out` : "";
-    element("totals").append(`${directory}${files.length} files `, added, " ", removed, leftOut);
+    const sum = document.createElement("span"); sum.className = "sum";
+    sum.append(`${source.type === "git" ? "\u00a0· " : ""}${files.length} files `, added, " ", removed, leftOut);
+    element("totals").append(directory, sum);
     filesButton.textContent = `Files ${files.length}`;
-    tree = createTree(element("tree"), files, index => {
+    const onTreeFile = (index: number) => {
       if (view.getDisplay() === "comments" && !view.context.files.some(file => file.index === index)) view.setDisplay("full");
       view.setCursor({ type: "header", file: index });
       if (mode.type !== "composer") {
@@ -241,15 +266,16 @@ else {
       }
       sidebar.classList.remove("over");
       filesButton.setAttribute("aria-expanded", "false");
-    });
-    const navigation = tree;
+    };
+    tree = createTree(element("tree"), files, metrics.row, onTreeFile);
+    resizeTheme = () => { tree?.setRowHeight(metrics.row); resize(); };
     element("filter").addEventListener("input", event => {
-      if (event.target instanceof HTMLInputElement) navigation.filter(event.target.value);
+      if (event.target instanceof HTMLInputElement) tree?.filter(event.target.value);
     });
     filesButton.setAttribute("aria-expanded", "false");
     filesButton.onclick = () => filesButton.setAttribute("aria-expanded", String(sidebar.classList.toggle("over")));
-    const viewedTotal = document.createElement("span"); element("totals").append(viewedTotal);
-    let agentList: Agents = { type: "agents", rows: [] };
+    const viewedTotal = document.createElement("span"); sum.append(viewedTotal);
+    let agentList: Agents | undefined;
     let pending = false;
     let message: string | undefined;
     let closeUntil = 0;
@@ -268,7 +294,7 @@ else {
     const unsent = () => accepted.review.comments.filter(comment => !comment.sent);
     const chosen = () => {
       const list = agentList;
-      return list.type === "agents" ? list.rows.find(row => row.target === accepted.review.agent)
+      return list?.type === "agents" ? list.rows.find(row => row.target === accepted.review.agent)
         ?? list.rows.find(row => row.target === list.nearest) : undefined;
     };
     function updateControls() {
@@ -276,12 +302,12 @@ else {
       commentsButton.textContent = `Comments${count ? ` ${count}` : ""}`; commentsButton.disabled = !count;
       commentsButton.setAttribute("aria-pressed", String(view.getDisplay() === "comments"));
       const agent = chosen();
-      sendButton.textContent = agent ? document.body.clientWidth < 560 ? "Send" : `Send to @${agent.title.replace(/^@/, "")}` : "No agent";
+      sendButton.textContent = agent ? document.body.clientWidth < 560 * metrics.px ? "Send" : `Send to @${agent.title.replace(/^@/, "")}` : agentList ? "No agent" : "";
       sendButton.setAttribute("aria-label", agent ? `Send review to @${agent.title.replace(/^@/, "")}` : "No agent");
       sendButton.disabled = !agent || !unsent().length || pending || message === undefined || mode.type === "composer";
       arrow.disabled = mode.type === "composer";
       const latest = accepted.review.comments.flatMap(comment => comment.sent ? [comment.sent] : []).sort((a, b) => b.at - a.at)[0];
-      const summary = element("sent-summary"); summary.hidden = document.body.clientWidth < 560 || !latest || !!unsent().length;
+      const summary = element("sent-summary"); summary.hidden = document.body.clientWidth < 560 * metrics.px || !latest || !!unsent().length;
       const split = element("send-controls").querySelector<HTMLElement>(".send-split");
       if (split) split.hidden = !summary.hidden;
       if (latest) summary.textContent = `${accepted.review.comments.filter(comment => comment.sent?.at === latest.at).length} sent to @${latest.title.replace(/^@/, "")} ${deliveryTime(latest.at)}`;
@@ -298,7 +324,7 @@ else {
       document.addEventListener("copy", listener);
       const copied = document.execCommand("copy"); document.removeEventListener("copy", listener); textarea.remove();
       if (active instanceof HTMLElement) active.focus({ preventScroll: true });
-      toast(copied ? "Copied" : "Could not copy the review.");
+      toast(copied ? "Copied" : "Could not copy the review.", undefined, 2000);
     }
     function closeMenu() { menu.hidden = true; arrow.setAttribute("aria-expanded", "false"); mode = { type: "diff" }; opener.focus({ preventScroll: true }); }
     function send(target = chosen()?.target) {
@@ -319,7 +345,7 @@ else {
           const result: Sent = await response.json();
           if (result.type === "sent") {
             accepted = await fetch("/state").then(response => response.json()); applyReview();
-            toast(`Sent ${ids.length} ${ids.length === 1 ? "comment" : "comments"} to @${(agentList.type === "agents" ? agentList.rows.find(row => row.target === target)?.title : target)?.replace(/^@/, "")}`);
+            toast(`Sent ${ids.length} ${ids.length === 1 ? "comment" : "comments"} to @${(agentList?.type === "agents" ? agentList.rows.find(row => row.target === target)?.title : target)?.replace(/^@/, "")}`, undefined, 4000);
           } else if (result.type === "too_large") toast("The review exceeds 1 MiB; it was not sent.", { label: "Copy", run: copy });
           else if (result.type === "refused") toast(result.message, { label: "Retry", run: () => send(target) });
           else toast(result.message, { label: "Copy", run: copy });
@@ -348,7 +374,7 @@ else {
       await refreshAgents();
       if (mode !== openingMode) return;
       menu.replaceChildren(); menuRows = [];
-      if (agentList.type === "agents") {
+      if (agentList?.type === "agents") {
         let group = "";
         for (const agent of agentList.rows) {
           const label = agent.window === "this" ? "This window" : `Session ${agent.session}`;
@@ -383,7 +409,7 @@ else {
       previousViewed = [...accepted.review.viewed];
       view.setFolded(folded);
       view.setReview(accepted.review);
-      navigation.setReview(accepted.review);
+      tree?.setReview(accepted.review);
       viewedTotal.textContent = accepted.review.viewed.length ? ` · ${accepted.review.viewed.length} viewed` : "";
       for (const button of document.querySelectorAll<HTMLButtonElement>("[data-layout]")) {
         button.setAttribute("aria-pressed", String(button.dataset.layout === accepted.review.layout));
@@ -415,14 +441,14 @@ else {
     });
     function resize() {
       const width = document.body.clientWidth;
-      document.body.classList.toggle("narrow", width < 560);
-      document.body.classList.toggle("compact", width < 700);
-      bar.hidden = width >= 560;
-      const parent = width < 560 ? bar : footer;
+      document.body.classList.toggle("narrow", width < 560 * metrics.px);
+      document.body.classList.toggle("compact", width < 700 * metrics.px);
+      bar.hidden = width >= 560 * metrics.px;
+      const parent = width < 560 * metrics.px ? bar : footer;
       if (parent && controls.parentElement !== parent) parent.prepend(controls);
-      if (width < 560) bar.prepend(filesButton);
+      if (width < 560 * metrics.px) bar.prepend(filesButton);
       updateControls();
-      view.setLayout(width < 700 ? "stacked" : accepted.review.layout);
+      view.setLayout(width < 700 * metrics.px ? "stacked" : accepted.review.layout);
     }
     for (const button of document.querySelectorAll<HTMLButtonElement>("[data-layout]")) button.onclick = () => {
       const layout = button.dataset.layout;
@@ -535,7 +561,7 @@ else {
         showFiles();
         const firstMatch = mode.type === "filter" && filter.value.length > 0;
         mode = { type: "tree" };
-        navigation.focus(firstMatch ? undefined : cursorFile(view.context, view.getCursor()));
+        tree?.focus(firstMatch ? undefined : cursorFile(view.context, view.getCursor()));
       } else {
         if (target === filter) showFiles();
         else if (mode.type !== "composer" && mode.type !== "keys") backToDiff();
@@ -554,8 +580,8 @@ else {
         case "menu_previous": if (mode.type === "send_menu") markMenu(mode.marked - 1); break;
         case "move":
           if (activeMode === "tree") {
-            if (action.motion.type === "row") navigation.move(action.motion.direction);
-            else if (action.motion.type === "side") navigation.expand(action.motion.side === "new");
+            if (action.motion.type === "row") tree?.move(action.motion.direction);
+            else if (action.motion.type === "side") tree?.expand(action.motion.side === "new");
           } else if (action.motion.type === "side" && cursor.type === "header") {
             setFileFolded(file, action.motion.side === "old");
           } else view.moveCursor(action.motion);
@@ -570,7 +596,7 @@ else {
             else { mode.discard = "asked"; view.updateComposer(); }
           } else if (activeMode === "filter") {
             filter.value = "";
-            navigation.filter("");
+            tree?.filter("");
             backToDiff();
           } else if (activeMode === "tree") backToDiff();
           else if (cursor.type === "line") {
@@ -588,7 +614,7 @@ else {
           break;
         case "activate":
           if (mode.type === "send_menu") selectMenu(mode.marked);
-          else if (activeMode === "tree") navigation.activate();
+          else if (activeMode === "tree") tree?.activate();
           else if (cursor.type === "header") setFileFolded(file, !folded.has(file));
           else if (cursor.type === "gap") view.expandGap();
           else if (cursor.type === "comment") actions.edit(cursor.id);
@@ -598,7 +624,7 @@ else {
         case "delete": if (cursor.type === "comment") actions.remove(cursor.id); break;
         case "undo": undo(); break;
         case "viewed": {
-          const index = activeMode === "tree" ? navigation.focusedFile() : file;
+          const index = activeMode === "tree" ? tree?.focusedFile() : file;
           if (index === undefined) break;
           const value = !accepted.review.viewed.includes(index);
           actions.viewed(index, value);
@@ -606,13 +632,13 @@ else {
           break;
         }
         case "layout":
-          if (document.body.clientWidth >= 700) mutate(review => ({ ...review, layout: review.layout === "split" ? "stacked" : "split" }));
+          if (document.body.clientWidth >= 700 * metrics.px) mutate(review => ({ ...review, layout: review.layout === "split" ? "stacked" : "split" }));
           break;
         case "filter": showFiles(); filter.focus(); break;
         case "tree":
           showFiles();
           mode = { type: "tree" };
-          navigation.focus(activeMode === "filter" ? undefined : file);
+          tree?.focus(activeMode === "filter" ? undefined : file);
           break;
         case "help":
           if (mode.type === "keys") closeCard();
@@ -656,7 +682,7 @@ else {
       event.stopImmediatePropagation();
       dispatch(action);
     }, { capture: true });
-    Object.assign(window, { kodiff: { ...view.debug, ...navigation.debug, files } });
+    Object.assign(window, { kodiff: { ...view.debug, get tree() { return tree?.debug.tree; }, files } });
   }
 }
 document.documentElement.dataset.ready = "true";

@@ -28,6 +28,61 @@ const errors: string[] = [];
 try {
   await mkdir("/tmp/kodiff-keys", { recursive: true });
   const regressions: { name: string; review?: Review; patch?: string; run(page: Page): Promise<void> }[] = [
+    { name: "theme metrics keep tree state", review:{...initial,viewed:[0],comments:[{id:'tree-review',file:0,place:{type:'file'},text:'Keep the tree review'}]}, async run(page) {
+      await js(page,"(()=>{const tree=window.kodiff.tree;tree.getItem('app/')?.collapse();window.treeBeforeMetrics=tree})()");
+      await page.getByRole('textbox',{name:'Filter files'}).fill('router');
+      const before=await js(page,"({selected:window.kodiff.tree.getSelectedPaths(),query:window.kodiff.tree.getSearchValue(),expanded:window.kodiff.tree.getItem('app/').isExpanded()})");
+      await js(page,"(()=>{document.documentElement.style.setProperty('--ko-font-size','19.5px');window.dispatchEvent(new Event('ko-theme'))})()");
+      await page.waitForFunction("window.kodiff.tree!==window.treeBeforeMetrics&&window.kodiff.tree.getItemHeight()===33");
+      assert.deepEqual(await js(page,"({selected:window.kodiff.tree.getSelectedPaths(),query:window.kodiff.tree.getSearchValue(),expanded:window.kodiff.tree.getItem('app/').isExpanded()})"),before);
+      assert.equal(await page.locator('.fh[data-file="0"] .viewed input').isChecked(),true);
+      assert.equal(await page.locator('#comments-button').textContent(),'Comments 1');
+    } },
+    { name: "saving an older draft keeps a newer composer", async run(page) {
+      let release = () => {};
+      const gate = new Promise<void>(resolve=>{release=resolve});
+      await page.route("**/review", async route=>{await gate;await route.fallback()});
+      const header = page.locator('.fh[data-file="0"]');
+      await header.getByRole('button',{name:'Comment on file'}).click();
+      const input = page.getByRole('textbox',{name:'Comment for the agent'});
+      await input.fill('Draft A');
+      const request = page.waitForRequest(request=>request.url().endsWith('/review')&&request.method()==='PUT');
+      await input.press('Meta+Enter');
+      await request;
+      try {
+        await header.getByRole('button',{name:'Comment on file'}).click();
+        await input.fill('Draft B remains');
+        const response = page.waitForResponse(response=>response.url().endsWith('/review'));
+        release();await response;
+        await page.locator('.comment-band').filter({hasText:'Draft A'}).waitFor();
+        await js(page,'new Promise(resolve=>requestAnimationFrame(resolve))');
+        assert.equal(await input.inputValue(),'Draft B remains');
+        assert.equal(await input.isVisible(),true);
+      } finally {release()}
+    } },
+    { name: "comment navigation shows the last tall band", review: { ...initial, comments: Array.from({length:5},(_,index)=>({
+      id:'tall-'+index,file:0,place:{type:'lines' as const,side:'new' as const,first:115,last:115},
+      text:Array(8).fill('Tall comment '+index).join('\n'),
+    })) }, async run(page) {
+      const header=await page.locator('.fh[data-file="0"]').boundingBox();assert.ok(header);
+      await page.locator('#diff').focus();
+      for(let index=0;index<5;index++)await page.keyboard.press(']');
+      const band=page.locator('.comment-band').filter({hasText:'Tall comment 4'});
+      await band.waitFor();
+      await js(page,'new Promise(resolve=>requestAnimationFrame(resolve))');
+      const bounds=await band.boundingBox();const viewport=await page.locator('#diff').boundingBox();
+      assert.ok(bounds&&viewport);
+      assert.ok(bounds.y>=viewport.y+header.height && bounds.y+bounds.height<=viewport.y+viewport.height,'selected band is fully visible below its header');
+    } },
+    { name: "Space reaches the last line near the scroll boundary", patch: 'diff --git a/long.ts b/long.ts\nnew file mode 100644\n--- /dev/null\n+++ b/long.ts\n@@ -0,0 +1,200 @@\n'+Array.from({length:200},(_,i)=>'+line '+(i+1)+'\n').join(''), async run(page) {
+      await js(page, "(()=>{const host=document.getElementById('diff');host.scrollTop=host.scrollHeight-host.clientHeight-740})()");
+      await js(page,'new Promise(resolve=>requestAnimationFrame(resolve))');
+      await page.locator('#diff').focus();await page.keyboard.press('Space');
+      await js(page,'new Promise(resolve=>requestAnimationFrame(resolve))');
+      const bottom=await js<{remaining:number;line:number}>(page,"(()=>{const host=document.getElementById('diff'),line=window.kodiff.view.getRenderedItems()[0].element.shadowRoot.querySelector('[data-line]');return {remaining:host.scrollHeight-host.clientHeight-host.scrollTop,line:line.getBoundingClientRect().height}})()");
+      assert.ok(bottom.remaining<bottom.line,'a near-bottom page does not lose a sticky-header height');
+    } },
+
     { name: "last file header stays inside the viewport after G", async run(page) {
       await page.locator("#diff").focus(); await page.keyboard.press("G");
       await page.waitForFunction("document.getElementById('cursor-description').textContent.includes('Cargo.lock, file header')");
@@ -325,7 +380,7 @@ try {
     })`), true);
     await page.screenshot({ path: `/tmp/kodiff-keys/comment-${theme}.png` });
     await page.keyboard.press("e"); await editor.waitFor();
-    await page.keyboard.press("Escape"); await page.getByText("Discard the comment? Escape again discards, any other key goes on").waitFor();
+    await page.keyboard.press("Escape"); await page.getByText("Escape again discards").waitFor();
     await page.keyboard.press("x"); await page.waitForFunction("document.querySelector('.discard-warning').textContent===''");
     await page.keyboard.press("Escape"); await page.keyboard.press("Escape");
     await editor.waitFor({ state: "detached" });

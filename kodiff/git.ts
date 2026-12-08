@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { readFile, lstat, readlink } from "node:fs/promises";
 import { join } from "node:path";
+import { homedir } from "node:os";
 import type { Contents, Entry, Failure, Input } from "./records.ts";
 
 const emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
@@ -97,7 +98,7 @@ export async function readGit(directory: string, range?: string, paths: string[]
       for (const path of untracked.slice(0, 500)) await collect(["--no-index", "--", "/dev/null", path], true, path);
     }
     if (!entries.length) return failed({ type: "empty" });
-    return { input: { type: "diff", source: { type: "git", label, directory, entries, untrackedLeftOut } }, patch: Buffer.concat(patches).toString(), files };
+    return { input: { type: "diff", source: { type: "git", label, directory, home: homedir(), entries, untrackedLeftOut } }, patch: Buffer.concat(patches).toString(), files };
   } catch (error) { return failed(error instanceof TooLarge ? { type: "too_large", bytes: error.bytes } : { type: "git", message: message(error) }); }
 }
 export async function contents(data: GitInput, index: number, env: NodeJS.ProcessEnv = process.env): Promise<Contents | undefined> {

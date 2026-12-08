@@ -1,6 +1,7 @@
 import { writeFile, readFile } from "node:fs/promises";
 import type { Page } from "playwright";
-import { harness } from "./harness.ts";
+import type { State } from "../records.ts";
+import { harness, routeInput, source } from "./harness.ts";
 import assert from "node:assert/strict";
 import { deadline } from "../../koa/visual/deadline.ts";
 import { js } from "../../koa/visual/capture.ts";
@@ -21,9 +22,11 @@ async function until(page: Page, predicate: string, action = ""): Promise<void> 
 async function changed(page: Page, action: string): Promise<void> {
   await js(page, `new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('render event deadline')),5000);window.addEventListener('kodiff-render',()=>{clearTimeout(timer);requestAnimationFrame(()=>resolve(true))},{once:true});${action}})`);
 }
-async function pin(name: string, task: (page: Page) => Promise<unknown>): Promise<void> {
+async function pin(name: string, fixture: "production" | "instrumented", task: (page: Page) => Promise<unknown>, setup?: (page: Page) => Promise<void>): Promise<void> {
   if (only.length && !only.some(filter => name.includes(filter))) return;
+  const production = fixture === "production";
   const page = await launched.newPage({ viewport: { width: 1200, height: 800 }, colorScheme: "light" });
+  const snapshot: State = await page.request.get(url + "state").then(response => response.json());
   const pageErrors: string[] = [];
   const consoleErrors: string[] = [];
   page.on("console", message => { if (message.type() === "error") consoleErrors.push(message.text()); });
@@ -54,11 +57,12 @@ async function pin(name: string, task: (page: Page) => Promise<unknown>): Promis
       const response = await route.fetch();
       await route.fulfill({ response, headers: { ...response.headers(), ...(["/", "/worker.js"].includes(new URL(route.request().url()).pathname) ? { "content-security-policy": csp } : {}) } });
     });
+    await setup?.(page);
     await page.goto(url);
     await until(page, "document.documentElement.dataset.ready === 'true'");
     await until(page, "window.kodiff.view.getRenderedItems().some(item=>item.item.fileDiff.name==='src/block.ts')", "window.kodiff.view.scrollTo({type:'item',id:window.kodiff.items.find(item=>item.fileDiff.name==='src/block.ts').id,align:'start'})");
     await until(page, "window.kodiff.view.getRenderedItems().some(item=>item.element.shadowRoot?.querySelector('[data-line]'))");
-    await changed(page, `const k=window.kodiff;k.renders=[];k.loads=[];k.search={};const loader=k.options.loadDiffFiles,post=k.options.onPostRender;k.options={...k.options,unsafeCSS:k.options.unsafeCSS+' [data-column-number="50"], [data-gutter-buffer="annotation"]{border-left:2px solid var(--ko-color-4)}',onPostRender(node,instance,phase,context){post?.(node,instance,phase,context);for(const row of node.shadowRoot?.querySelectorAll('[data-line]')??[])row.setAttribute('data-kodiff-mark','');k.renders.push({id:context.item.id,phase});window.dispatchEvent(new Event('kodiff-render'))},onSearchStateChange(state){k.search.state=state;window.dispatchEvent(new Event('kodiff-search'))},async loadDiffFiles(diff){k.loads.push(diff.name);return loader(diff)}};k.openSearch=query=>{k.view.openSearch({query,scope:'all'});document.getElementById('diff').focus()};k.view.setOptions(k.options);for(const item of k.items){item.collapsed=false;item.annotations=[{side:item.fileDiff.type==='deleted'?'deletions':'additions',lineNumber:0,metadata:{content:{type:'notice',text:'File notice: '+item.fileDiff.name}}},...(item.fileDiff.name==='src/block.ts'?[{side:'additions',lineNumber:50,metadata:{content:{type:'notice',text:'Line notice'}}}]:[])];item.version++;k.view.updateItem(item)}`);
+    await changed(page, `const k=window.kodiff;k.renders=[];k.loads=[];k.search={};const loader=k.options.loadDiffFiles,post=k.options.onPostRender;k.options={...k.options,unsafeCSS:k.options.unsafeCSS+${JSON.stringify(production ? "" : ' [data-column-number="50"], [data-gutter-buffer="annotation"]{border-left:2px solid var(--ko-color-4)}')},onPostRender(node,instance,phase,context){post?.(node,instance,phase,context);for(const row of node.shadowRoot?.querySelectorAll('[data-line]')??[])row.setAttribute('data-kodiff-mark','');k.renders.push({id:context.item.id,phase});window.dispatchEvent(new Event('kodiff-render'))},onSearchStateChange(state){k.search.state=state;window.dispatchEvent(new Event('kodiff-search'))},async loadDiffFiles(diff){k.loads.push(diff.name);return loader(diff)}};k.openSearch=query=>{k.view.openSearch({query,scope:'all'});document.getElementById('diff').focus()};k.view.setOptions(k.options);for(const item of k.items){item.collapsed=false;if(!${JSON.stringify(production)})item.annotations=[{side:item.fileDiff.type==='deleted'?'deletions':'additions',lineNumber:0,metadata:{content:{type:'notice',text:'File notice: '+item.fileDiff.name}}},...(item.fileDiff.name==='src/block.ts'?[{side:'additions',lineNumber:50,metadata:{content:{type:'notice',text:'Line notice'}}}]:[])];item.version++;k.view.updateItem(item)}`);
     await until(page, "window.kodiff.view.getRenderedItems().some(item=>item.item.fileDiff.name==='src/block.ts')", "window.kodiff.view.scrollTo({type:'item',id:window.kodiff.items.find(item=>item.fileDiff.name==='src/block.ts').id,align:'start'})");
     const evidence = await deadline(name, 20, task(page));
     assert.deepEqual(await js(page, "window.kodiffWorkerEvidence.violations"), [], "no CSP violations during the whole run");
@@ -67,12 +71,166 @@ async function pin(name: string, task: (page: Page) => Promise<unknown>): Promis
     results.push({ name, result: "PASS", evidence: { value: evidence, consoleErrors } });
   } catch (error) {
     await writeFile(`../build/kodiff/failure-${name.replaceAll(/[^a-z0-9]+/g, "-")}.json`, JSON.stringify(await js(page, `({tree:[...document.querySelector("file-tree-container")?.shadowRoot?.querySelectorAll("[data-item-path]")??[]].map(n=>({path:n.dataset.itemPath,tabindex:n.getAttribute("tabindex"),focused:n.hasAttribute("data-item-focused")})),lines:window.kodiff.view.getRenderedItems().slice(0,1).map(item=>[...item.element.shadowRoot.querySelectorAll("[data-line]")].map(n=>n.dataset.line))})`), null, 2));
-    results.push({ name, result: "FAIL", evidence: `${error instanceof Error ? error.message : String(error)}; page errors: ${pageErrors.join('; ')}` });
-  } finally { await page.unrouteAll({ behavior: "ignoreErrors" }); await page.close(); }
+    results.push({ name, result: "FAIL", evidence: `${error instanceof Error ? error.message : String(error)}; stage: ${await js(page, "window.kodiff?.pinStage ?? 'unmarked'")}; page errors: ${pageErrors.join('; ')}` });
+  } finally {
+    const current: State = await page.request.get(url + "state").then(response => response.json());
+    if (JSON.stringify(current.review) !== JSON.stringify(snapshot.review)) await page.request.put(url + "review", { data: { revision: current.revision, review: snapshot.review } });
+    await page.unrouteAll({ behavior: "ignoreErrors" }); await page.close();
+  }
   process.stdout.write(`${JSON.stringify(results.at(-1))}\n`);
 }
 const root = "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDiff.name==='src/block.ts').element.shadowRoot";
-  for (const pressed of [false, true]) await pin(`gutter hover survives late worker tokens${pressed ? " during press" : ""}`, async page => {
+  for (const size of [11, 13, 19.5]) await pin(`scaled layout stability ${size}`, "production", async page => {
+    await js(page, `(()=>{document.documentElement.style.setProperty('--ko-font-size','${size}px');window.dispatchEvent(new Event('ko-theme'))})()`);
+    await js(page, "new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
+    const measure = () => js<{gutters:{side:string;width:number}[];rows:{y:number;height:number;font:number;line:number}[]}>(page, `(()=>{const root=${root};return {gutters:[...root.querySelectorAll('[data-column-number],[data-gutter-buffer]')].map(n=>({side:n.closest('[data-code]')?.getAttribute('data-code'),width:n.getBoundingClientRect().width})),rows:[...root.querySelectorAll('[data-line]')].map(n=>({y:n.getBoundingClientRect().y,height:n.getBoundingClientRect().height,font:parseFloat(getComputedStyle(n).fontSize),line:parseFloat(getComputedStyle(n).lineHeight)}))}})()`);
+    const controlHeights = await js<number[]>(page, `(()=>{const probe=document.createElement('div');probe.style.width='var(--h-control)';document.body.append(probe);const height=probe.getBoundingClientRect().width;probe.remove();return [height,...[...document.querySelectorAll('#comments-button,#layout,.filter,.send-split')].map(n=>n.getBoundingClientRect().height)]})()`);
+    assert.ok(controlHeights.every(height=>height===controlHeights[0]), 'all controls use the control token');
+    const before = await measure();
+    for (const row of before.rows) {
+      assert.equal(row.height % 1, 0, 'whole-pixel code row height');
+      assert.equal(row.y % 1, 0, 'whole-pixel code row position');
+      assert.ok(row.line >= row.font, 'line height covers the font');
+    }
+    await page.locator('.fh').filter({ hasText: 'src/block.ts' }).getByRole('button', { name: 'Comment on file' }).click();
+    await page.getByRole('textbox', { name: 'Comment for the agent' }).waitFor();
+    const during = await measure();
+    const widths = (value: typeof before) => [...new Set(value.gutters.map((g: {width:number})=>g.width))].sort();
+    assert.deepEqual(widths(during), widths(before), 'composer does not change gutter widths');
+    const composer = page.locator('.composer');
+    const initial = await composer.boundingBox();
+    await page.getByRole('textbox', { name: 'Comment for the agent' }).fill('Keep this row stable');
+    await page.keyboard.press('Escape');
+    assert.equal((await composer.boundingBox())?.height, initial?.height, 'discard question does not change composer height');
+    await page.keyboard.press('Meta+Enter');
+    await page.getByRole('textbox', { name: 'Comment for the agent' }).waitFor({ state: 'hidden' });
+    await page.locator('.comment-band').filter({ hasText: 'Keep this row stable' }).first().waitFor();
+    assert.deepEqual(widths(await measure()), widths(before), 'band does not change gutter widths');
+    return {size, widths:widths(during)};
+  });
+  await pin("header paths retain filenames and narrow toolbar room", "production", async page => {
+    for (const width of [760,440]) {
+      await page.setViewportSize({width,height:800});
+      await until(page, `document.body.classList.contains('narrow')===${width===440}`);
+      const geometry=await js<{path:number[];name:number[];reserve:number}>(page,"(()=>{const header=document.querySelector('.fh'),path=header.querySelector('.path'),name=path.querySelector('b'),p=path.getBoundingClientRect(),n=name.getBoundingClientRect();return {path:[p.left,p.right],name:[n.left,n.right],reserve:parseFloat(getComputedStyle(header).paddingRight)}})()");
+      assert.ok(geometry.name[0]>=geometry.path[0]&&geometry.name[1]<=geometry.path[1],`filename remains inside the path at ${width}`);
+      assert.equal(geometry.reserve,width===440?8:207);
+    }
+    return {widths:[760,440]};
+  });
+  await pin("gap hydration keeps the hunk anchor", "production", async page => {
+    let release = () => {};
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let requested = () => {};
+    const request = new Promise<void>(resolve => { requested = resolve; });
+    await page.route('**/file?*', async route => { requested(); await gate; await route.continue(); });
+    const lineNumber = await js<number>(page, `Number(${root}.querySelector('[data-additions] [data-line]')?.dataset.line)`);
+    const row = () => js<{y:number}>(page, `${root}.querySelector(\'[data-additions] [data-line="${lineNumber}"]\').getBoundingClientRect().toJSON()`);
+    const before = await row();
+    assert.ok(before, 'first hunk row is mounted');
+    try {
+      await js(page, `(()=>{const show=${root}.querySelector('[data-unmodified-lines]');if(!show)throw Error('Show target missing');show.click()})()`);
+      await deadline("gap file request", 5, request);
+      await js(page, 'new Promise(resolve=>requestAnimationFrame(resolve))');
+      assert.equal((await row()).y, before.y, 'hunk stays anchored before hydration');
+      release();
+      await until(page, "window.kodiff.view.getRenderedItems().find(i=>i.item.fileDiff.name==='src/block.ts').instance.getDiffForSearch()?.isPartial === false");
+      await js(page, 'new Promise(resolve=>requestAnimationFrame(resolve))');
+      assert.equal((await row()).y, before.y, 'hunk stays anchored after hydration');
+    } finally { release(); await page.unroute('**/file?*'); }
+    return {lineNumber, y:before.y};
+  });
+  await pin("middle gap grows below its anchor", "production", async page => {
+    const y = () => js<number>(page, `${root}.querySelector('[data-additions] [data-line="49"]').getBoundingClientRect().y`);
+    const before = await y();
+    await js(page, `(()=>{const gap=${root}.querySelector('[data-separator][data-expand-index="1"]');if(!gap)throw Error('middle gap missing');gap.click()})()`);
+    await until(page, `${root}.querySelector('[data-additions] [data-line="50"]')!==null`);
+    await js(page,'new Promise(resolve=>requestAnimationFrame(resolve))');
+    assert.equal(await y(),before,'middle gap leaves the row above in place');
+    const cursor = await js<{y:number;bottom:number}>(page, `${root}.querySelector('[data-line][data-kodiff-cursor="line"]').getBoundingClientRect().toJSON()`);
+    assert.ok(cursor.y>=28 && cursor.bottom<=800,'revealed cursor stays inside the viewport');
+    return {before,after:await y(),cursor};
+  }, page => routeInput(page, {type:"diff",source:{...source,entries:[{path:"src/block.ts"}]}}, 'diff --git a/src/block.ts b/src/block.ts\n--- a/src/block.ts\n+++ b/src/block.ts\n@@ -47,3 +47,3 @@\n before\n-old\n+new\n after\n@@ -150,3 +150,3 @@\n near\n-old2\n+new2\n tail\n'));
+  await pin("interaction layout anchors", "production", async page => {
+    await js(page, "window.kodiff.pinStage='fold/unfold'");
+    await js(page, `(()=>{const k=window.kodiff;k.frames=[];k.recording=true;k.snapshot=()=>({headers:[...document.querySelectorAll('.fh')].map(n=>({file:n.dataset.file,y:n.getBoundingClientRect().y,controls:[...n.querySelectorAll('.viewed,.comment')].map(c=>c.getBoundingClientRect().x)})),lines:k.view.getRenderedItems().flatMap(i=>[...i.element.shadowRoot.querySelectorAll('[data-line]')].map(n=>({file:i.id,side:n.closest('[data-code]').getAttribute('data-code'),number:n.dataset.line,y:n.getBoundingClientRect().y}))),gutters:k.view.getRenderedItems().flatMap(i=>[...i.element.shadowRoot.querySelectorAll('[data-gutter]')].map(n=>({file:i.id,width:n.getBoundingClientRect().width}))),scroll:k.view.getScrollTop(),cursor:[...document.querySelectorAll('.fh[data-kodiff-cursor]'),...k.view.getRenderedItems().flatMap(i=>[...i.element.shadowRoot.querySelectorAll('[data-kodiff-cursor]')])].map(n=>({y:n.getBoundingClientRect().y,height:n.getBoundingClientRect().height}))});const frame=()=>{if(k.recording){k.frames.push(k.snapshot());requestAnimationFrame(frame)}};requestAnimationFrame(frame)})()`);
+    const header = page.locator('.fh').filter({ hasText: 'src/block.ts' });
+    const controls = () => js<number[]>(page, `[...document.querySelector('.fh[data-file="'+window.kodiff.items.find(i=>i.fileDiff.name==='src/block.ts').id+'"]').querySelectorAll('.viewed,.comment')].map(n=>n.getBoundingClientRect().x)`);
+    const before = await controls();
+    await header.getByRole('button', { name: 'Fold file', exact: true }).click();
+    await header.getByRole('button', { name: 'Unfold file', exact: true }).waitFor();
+    assert.deepEqual(await controls(), before, 'fold leaves header controls in place');
+    await header.getByRole('button', { name: 'Unfold file', exact: true }).click();
+    assert.deepEqual(await controls(), before, 'unfold leaves header controls in place');
+    await js(page, "window.kodiff.pinStage='file composer save'");
+    await header.getByRole('button', { name: 'Comment on file' }).click();
+    const input = page.getByRole('textbox', { name: 'Comment for the agent' });
+    await input.fill('Stable save');
+    await js(page, '(()=>{window.kodiff.frames=[]})()');
+    await page.keyboard.press('Meta+Enter');
+    await page.locator('.comment-band').filter({ hasText: 'Stable save' }).waitFor();
+    await js(page, 'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+    const frames = await js<{headers:{file:string;y:number}[]}[]>(page, 'window.kodiff.frames');
+    for (const frame of frames) assert.ok(frame.headers.length, 'headers remain mounted throughout a save');
+    const file = await js<string>(page, "window.kodiff.items.find(i=>i.fileDiff.name==='src/block.ts').id");
+    assert.ok(frames.length>0,'save records animation-frame evidence');
+    const next = frames[0].headers.find(header=>header.file===String(Number(file)+1));
+    assert.ok(next,'reference header is mounted before save');
+    const final = frames.at(-1)?.headers.find(header=>header.file===next.file);
+    assert.ok(final,'reference header remains mounted after save');
+    for (const frame of frames) {
+      const row = frame.headers.find(header=>header.file===next.file);
+      assert.ok(row && row.y >= Math.min(next.y,final.y) && row.y <= Math.max(next.y,final.y),'no frame drops both composer and band');
+    }
+    await js(page, "window.kodiff.pinStage='line composer open'");
+    await header.dispatchEvent('click');
+    await page.locator('#diff').focus();
+    await page.keyboard.press('n');
+    await page.keyboard.press('c');
+    await input.waitFor();
+    await js(page, "window.kodiff.pinStage='line composer cancel'");
+    await page.keyboard.press('Escape');
+    await input.waitFor({state:'hidden'});
+    await js(page, "window.kodiff.pinStage='line composer save'");
+    await page.keyboard.press('c');
+    await input.fill('Stable line anchor');
+    const height = (await page.locator('.composer').boundingBox())?.height;
+    await page.keyboard.press('Escape');
+    assert.equal((await page.locator('.composer').boundingBox())?.height,height,'line discard question keeps height');
+    await page.keyboard.press('Meta+Enter');
+    await input.waitFor({state:'hidden'});
+    const band = page.locator('.comment-band').filter({hasText:'Stable line anchor'});
+    await band.waitFor();
+    const y = (await band.boundingBox())?.y;
+    for (const key of ['r','r','s','s']) {
+      await js(page, `window.kodiff.pinStage=${JSON.stringify('toggle ')}+${JSON.stringify(key)}`);
+      await page.locator('#diff').focus();
+      await page.keyboard.press(key);
+      await js(page,'new Promise(resolve=>requestAnimationFrame(resolve))');
+      assert.equal((await band.boundingBox())?.y,y,key+' keeps the comment row anchored');
+    }
+    await page.locator('#diff').focus();
+    await js(page, "window.kodiff.pinStage='J then j'");
+    await header.dispatchEvent('click');
+    await page.keyboard.press('K');
+    await page.keyboard.press('J');
+    await js(page,'new Promise(resolve=>requestAnimationFrame(resolve))');
+    const scroll = await js<number>(page, 'window.kodiff.view.getScrollTop()');
+    await page.keyboard.press('j');
+    assert.equal(await js(page, 'window.kodiff.view.getScrollTop()'), scroll, 'first row already visible below its header does not scroll');
+    await js(page, '(()=>{window.kodiff.recording=false})()');
+    return {frames:frames.length};
+  }, async page => {
+    const state: State = await page.request.get(url+"state").then(response=>response.json());
+    if(state.input.type!=='diff' || state.input.source.type!=='git')throw Error('git fixture required');
+    const response = await page.request.put(url+"review",{data:{revision:state.revision,review:{...state.review,comments:[
+      ...state.review.comments,
+      {id:'anchor-prefix',file:0,place:{type:'file'},text:Array(35).fill('Before the anchor').join('\n')},
+      {id:'anchor-suffix',file:state.input.source.entries.length-1,place:{type:'file'},text:Array(50).fill('After the anchor').join('\n')},
+    ]}}});
+    assert.ok(response.ok(),'seed a review with scroll range on both sides of the anchor');
+  });
+  for (const pressed of [false, true]) await pin(`gutter hover survives late worker tokens${pressed ? " during press" : ""}`, "instrumented", async page => {
     await until(page, "window.kodiffWorkerEvidence.pending.length > 0");
     const gutter = page.locator('[data-column-number="50"][data-line-type="change-addition"]');
     await gutter.hover();
@@ -89,7 +247,7 @@ const root = "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDif
     await page.getByRole('textbox', { name: 'Comment for the agent' }).waitFor();
     return { preserved: true };
   });
-  await pin("header comment survives late worker tokens during press", async page => {
+  await pin("header comment survives late worker tokens during press", "instrumented", async page => {
     await until(page, "window.kodiffWorkerEvidence.pending.length > 0");
     const button = page.locator('.fh').filter({ hasText: 'src/block.ts' }).getByRole('button', { name: 'Comment on file' });
     await button.hover();
@@ -100,7 +258,7 @@ const root = "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDif
     await page.getByRole('textbox', { name: 'Comment for the agent' }).waitFor();
     return { preserved: true };
   });
-  await pin("onPostRender after row patches", async page => {
+  await pin("onPostRender after row patches", "instrumented", async page => {
     const before = await js<number>(page, "window.kodiff.renders.length");
     await changed(page, "window.kodiff.view.setOptions({...window.kodiff.options,diffStyle:'unified'});");
     const value = await js<{ count: number; unmarked: number }>(page, `({count:window.kodiff.renders.length,unmarked:[...${root}.querySelectorAll('[data-line]')].filter(row=>!row.hasAttribute('data-kodiff-mark')).length})`);
@@ -113,7 +271,7 @@ const root = "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDif
     assert.ok(patch.text.includes("patched"), `patched row text: ${patch.text}`);
     return { layout: value, patch };
   });
-  await pin("bars share x and width in split and stacked", async page => {
+  await pin("bars share x and width in split and stacked", "instrumented", async page => {
     const values = [];
     for (const style of ["split", "unified"]) {
       if (style === "unified") await changed(page, "window.kodiff.view.setOptions({...window.kodiff.options,diffStyle:'unified'});");
@@ -125,21 +283,21 @@ const root = "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDif
     }
     return values;
   });
-  await pin("3 deletions and 5 additions pair into 5 rows", async page => {
+  await pin("3 deletions and 5 additions pair into 5 rows", "instrumented", async page => {
     const value = await js<{ old: number[]; next: number[] }>(page, `(()=>{const root=${root};return {old:[...root.querySelectorAll('[data-line-type="change-deletion"][data-line]')].map(n=>n.getBoundingClientRect().y),next:[...root.querySelectorAll('[data-line-type="change-addition"][data-line]')].map(n=>n.getBoundingClientRect().y)}})()`);
     assert.equal(value.old.length, 3, "deleted code rows");
     assert.equal(value.next.length, 5, "added code rows");
     assert.deepEqual(value.old, value.next.slice(0, 3), "first 3 rows paired");
     return value;
   });
-  await pin("loadDiffFiles call timing", async page => {
+  await pin("loadDiffFiles call timing", "instrumented", async page => {
     const mounted = await js<string[]>(page, "window.kodiff.loads.slice()");
     await changed(page, "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDiff.name==='src/block.ts').instance.expandHunk(0,'up',5);");
     const after = await js<string[]>(page, "window.kodiff.loads.slice()");
     assert.ok(after.includes("src/block.ts"), `loader calls after Show: ${JSON.stringify(after)}`);
     return { mounted, after };
   });
-  await pin("expanded context survives unmount", async page => {
+  await pin("expanded context survives unmount", "instrumented", async page => {
     await changed(page, "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDiff.name==='src/block.ts').instance.expandHunk(0,'up',5);");
     await until(page, `${root}.querySelector('[data-line="1"]') !== null`);
     const before = await js<boolean>(page, "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDiff.name==='src/block.ts').element.shadowRoot.querySelector('[data-line=\\\"1\\\"]') !== null");
@@ -151,12 +309,12 @@ const root = "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDif
     assert.equal(after, true, "line 1 retained after remount");
     return { before, after };
   });
-  await pin("split file annotation has its column width", async page => {
+  await pin("split file annotation has its column width", "instrumented", async page => {
     const value = await js<{ annotation: number; column: number }>(page, `(()=>{const root=${root},slot=[...root.querySelectorAll('slot')].find(n=>n.assignedElements().some(e=>e.textContent.includes('File notice')));if(!slot)throw Error('file annotation slot missing');return {annotation:slot.closest('[data-line-annotation]').getBoundingClientRect().width,column:slot.closest('[data-content]').getBoundingClientRect().width}})()`);
     assert.ok(Math.abs(value.annotation - value.column) <= 1, `annotation ${value.annotation} equals column ${value.column} ±1 px`);
     return value;
   });
-  await pin("file annotations on rename and binary without hunks", async page => {
+  await pin("file annotations on rename and binary without hunks", "instrumented", async page => {
     const values = [];
     for (const name of ["docs/new.md","image.bin"]) {
       const id = await js<string>(page, `window.kodiff.items.find(item=>item.fileDiff.name===${JSON.stringify(name)}).id`);
@@ -167,7 +325,7 @@ const root = "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDif
     }
     return values;
   });
-  await pin("add-only and delete-only have one split column", async page => {
+  await pin("add-only and delete-only have one split column", "instrumented", async page => {
     const values = [];
     for (const name of ["src/add.py","src/delete.rs"]) {
       const id = await js<string>(page, `window.kodiff.items.find(item=>item.fileDiff.name===${JSON.stringify(name)}).id`);
@@ -178,7 +336,7 @@ const root = "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDif
     }
     return values;
   });
-  await pin("search runs without a panel", async page => {
+  await pin("search runs without a panel", "instrumented", async page => {
     await js(page, "(()=>{window.kodiffFindEvents=0;window.addEventListener('kodiff-search',()=>window.kodiffFindEvents++);window.kodiff.openSearch('needle')})()");
     await until(page, "window.kodiff.search.state?.searching === false");
     const initial = await js<{ matches: number; index: number; events: number; focused: boolean }>(page, "({matches:window.kodiff.search.state.matchCount,index:window.kodiff.search.state.currentMatchIndex,events:window.kodiffFindEvents,focused:document.activeElement===document.getElementById('diff')})");
@@ -196,7 +354,7 @@ const root = "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDif
     assert.equal(final.focused, true, "focus stays on diff root");
     return { initial, final };
   });
-  await pin("tree filter without search and synthetic arrow focus", async page => {
+  await pin("tree filter without search and synthetic arrow focus", "instrumented", async page => {
     await js(page, "window.kodiff.tree.setSearch('block')");
     await until(page, "document.querySelector('file-tree-container').shadowRoot.querySelectorAll('[data-item-path]').length === 2");
     const paths = await js<string[]>(page, "[...document.querySelector('file-tree-container').shadowRoot.querySelectorAll('[data-item-path]')].map(n=>n.dataset.itemPath)");
@@ -209,7 +367,7 @@ const root = "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDif
     assert.notEqual(after, before, `arrow moves focus: ${before} -> ${after}`);
     return { paths, before, after };
   });
-  await pin("setComposition re-reads mounted row decorations", async page => {
+  await pin("setComposition re-reads mounted row decorations", "instrumented", async page => {
     await until(page, "[...document.querySelector('file-tree-container').shadowRoot.querySelectorAll('[data-item-section=decoration]')].some(n=>n.textContent.includes('+'))");
     await js(page, "(()=>{for(const file of window.kodiff.files){file.additions=123;file.deletions=456}window.kodiff.tree.setComposition({})})()");
     await until(page, "[...document.querySelector('file-tree-container').shadowRoot.querySelectorAll('[data-item-section=decoration]')].some(n=>n.textContent === '+123 −456')");
@@ -217,7 +375,7 @@ const root = "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDif
     assert.ok(texts.length > 0 && texts.every(text=>text === "+123 −456"), `mounted decorations: ${JSON.stringify(texts)}`);
     return { decoration: "after", mounted: texts.length };
   });
-  await pin("Shiki JS tokens under ko CSP without eval", async page => {
+  await pin("Shiki JS tokens under ko CSP without eval", "instrumented", async page => {
     assert.ok(await js<boolean>(page, "window.kodiffWorkerEvidence.urls.some(url=>new URL(url,location.href).pathname==='/worker.js')"), "same-origin highlighting worker starts");
     await until(page, "window.kodiffWorkerEvidence.replies.some(reply=>reply.type==='success'&&reply.requestType==='diff'&&reply.result.code)");
     const values = [];

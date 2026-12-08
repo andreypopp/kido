@@ -20,7 +20,7 @@ export function createComments(actions: CommentActions) {
   let warning: HTMLElement | undefined;
   function updateWarning(draft: Draft, missing: boolean) {
     if (!warning) return;
-    warning.textContent = draft.discard === "asked" ? "Discard the comment? Escape again discards, any other key goes on"
+    warning.textContent = draft.discard === "asked" ? "Escape again discards"
       : missing ? "This comment was deleted in another page" : "";
   }
   return {

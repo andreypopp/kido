@@ -31,6 +31,13 @@ test("program agents and send use checked wire targets, revisions and one-shot d
     let agents = await get<Agents>("agents"); assert.equal(agents.type, "agents");
     if (agents.type !== "agents") throw Error("No agents");
     assert.equal(agents.nearest, "pane_3"); assert.deepEqual(agents.rows.map(row => [row.window, row.state?.type]), [["this", "running"], ["this", "idle"], ["other", "idle"], ["other", "waiting"]]);
+    plan.candidates.push(...["pane_10","pane_11"].map(pane=>({...plan.candidates[0],target:{pane,record:""},title:"resolve/layout race"})));
+    await writeFile(planPath,JSON.stringify(plan));
+    const raced = await get<Agents>("agents");
+    assert.equal(raced.type,"agents");
+    if(raced.type!=="agents")throw Error("No agents during race");
+    assert.deepEqual(raced.rows.slice(-2).map(row=>row.state),[undefined,undefined]);
+    plan.candidates.splice(-2);
     plan.pane.parent = "pane_99";
     plan.candidates.push({ ...plan.candidates[0], target: { pane: "pane_1", record: "agents/child" }, title: "child" });
     await writeFile(planPath, JSON.stringify(plan)); agents = await get<Agents>("agents");

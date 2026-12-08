@@ -1,9 +1,10 @@
+import { directoryLabel } from "./page/text.ts";
 import type { Source, Contents } from "./records.ts";
 import type { Comment } from "./review.ts";
 import { line, type File } from "./page/files.ts";
 
 export function markdown(source: Source, files: File[], comments: Comment[], contents: ReadonlyMap<number, Contents>): string {
-  const output = [source.type === "stdin" ? "Review of a patch from stdin" : `Review of \`${source.label}\` in ${source.directory}`];
+  const output = [source.type === "stdin" ? "Review of a patch from stdin" : `Review of \`${source.label}\` in ${directoryLabel(source.directory, source.home)}`];
   for (const file of files) {
     const selected = comments.filter(comment => comment.file === file.index).sort((a, b) =>
       (a.place.type === "file" ? -1 : a.place.first) - (b.place.type === "file" ? -1 : b.place.first));

@@ -12,7 +12,7 @@ import type { Input } from "../records.ts";
 import { initial, type Review } from "../review.ts";
 
 export const mockup = await readFile(new URL("../testdata/mockup.patch", import.meta.url), "utf8");
-export const source = { type: "git" as const, label: "HEAD~3..", directory: "~/Workspace/kido", entries: JSON.parse(await readFile(new URL("../testdata/mockup-entries.json", import.meta.url), "utf8")), untrackedLeftOut: 0 };
+export const source = { type: "git" as const, label: "HEAD~3..", directory: "/home/user/Workspace/kido", home: "/home/user", entries: JSON.parse(await readFile(new URL("../testdata/mockup-entries.json", import.meta.url), "utf8")), untrackedLeftOut: 0 };
 export async function harness(fixture: Parameters<typeof repository>[2] = "standard") {
   const scratch = await mkdtemp("/tmp/kodiff-layout-");
   for (const name of ["open", "xdg-open"]) await writeFile(join(scratch, name), "#!/bin/sh\nexit 0\n", { mode: 0o755 });

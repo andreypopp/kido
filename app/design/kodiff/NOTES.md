@@ -333,3 +333,35 @@ beside a column with stretched gaps, and keys as accent text.
   "Delete".
 - **Close**: `?`, Escape, the x, or a click outside the card. The
   focus goes back to where it was.
+
+## A file header's order (the designer, 2026-12-08; the build's review, finding J4)
+
+A fold or an unfold moves no control. The order, from the left:
+
+1. The fold chevron, in a fixed slot.
+2. The status letter, in a fixed slot.
+3. The path. It is the only part that shrinks: it is cut at its
+   START, and the file's name stays whole as long as it can.
+4. `+n −n`, at its natural width, tabular digits.
+5. Viewed.
+6. The comment button; its count has room for two digits always,
+   so a new comment does not move anything.
+7. Only when the file is folded: the fold's text ("792 changed
+   lines · Show", "deleted · 40 lines · Show"), in the secondary
+   tone. It is the LAST part, so it comes and goes with nothing
+   after it. When the header has no room for it whole, it is not
+   shown; the chevron still unfolds.
+
+Nothing is right-aligned, and the pane's top right 207 px stay
+free of controls (the hover toolbar). They are Kido's own toolbar
+and do not scale with the font.
+
+**Sizes follow the terminal font** (the user). The code is at the
+terminal's font size, and all chrome is proportional to it through
+rounded tokens: one design px is the font size divided by 13, and
+each size, line height, spacing, row height, radius and width is
+`round(calc(var(--px) * N), 1px)` (line heights of code round up),
+never plain `em`, which gives rows at fractional positions. Where
+these notes give px, they are the values at a 13 px font (28 px
+header, 22 px tree row, 232 px tree, and so on). The kodiff build's
+design (docs/design-kodiff.md) lists the tokens.

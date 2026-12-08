@@ -149,6 +149,7 @@ export function createFind(host: HTMLElement, surface: {
       onFold(target.comment.file, false);
       setCursor({ type: "comment", id: target.comment.id });
     }
+    view.render(true);
     function matchElement() {
       if (target.type === "comment") return cursorElements({ type: "comment", id: target.comment.id })[0]?.querySelector(".comment-text");
       return lineNodes({ type: "line", file: Number(target.match.itemId),

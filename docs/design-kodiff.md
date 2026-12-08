@@ -241,6 +241,20 @@ breaks it. The design's answers to the libraries' gaps:
 - **The selection** is controlled: the library reports a drag,
   `review.cutRange` cuts it to one side and region, and the page
   shows the result. The keyboard range uses the same path.
+- **Scrolling.** The library keeps its own anchor, the item at the
+  top of the viewport, and kodiff can only ask for a target. A row
+  that must keep its place is asked for as a `line` target with an
+  offset, never a `position`: the library resolves a line target from
+  its own layout until it settles, and subtracts the sticky header
+  from a `position` only when it is not clamped. A target asked for
+  while the layout is dirty (after `setOptions` or `setItems`) cannot
+  resolve and is dropped, so a layout change renders once before its
+  target. `onPostRender` runs inside the library's frame, which still
+  measures and anchors after it, so the correction of an expanded
+  gap runs in a microtask after the frame, for each render of that
+  file until its contents are loaded. The virtualized file hydrates a
+  copy of the diff, so the loaded state is read from the instance's
+  public `getDiffForSearch()`; `pins.ts` pins it.
 - **Pairing.** `disableLineMatching` keeps the patch's order, so a
   change block pairs its lines by index, and `rows.ts` uses the same
   rule for `h` and `l`.
@@ -295,9 +309,58 @@ require of a copy.
 
 ## The page
 
-- **Widths.** Under 560 px the layout is narrow (the tree moves into
-  the Files menu, the same host), under 700 px stacked.
-- **The tree's selection** follows the diff's scroll.
+- **Sizes follow the terminal font** (user). The code is at
+  `--ko-font-size`, and every other size derives from it: the token
+  block at the top of `page/page.css` defines one design px as a 13th
+  of the code size, and each type size, line height, spacing, row
+  height, gutter, radius and the sidebar's width is that unit times
+  the mockup's value at 13 px, rounded to a whole px. A code line
+  rounds up, so a line is never lower than its font. The rounding
+  keeps every row at a whole pixel at any size (plain `em` gives
+  fractional rows), and one fixed gutter for each file, side and
+  state, so a comment or a scroll moves no code sideways. Only the
+  1 px hairlines, the 2 px accent bar, the cursor's 1 px lines and
+  `--toolbar` are px: `--toolbar` is the 207 px that Kido's native
+  toolbar takes at the pane's top right, which does not follow the
+  font. The shadow roots of the libraries inherit the tokens. The
+  libraries take some sizes as numbers in JS (the diff's
+  `itemMetrics`, the tree's row height): `readMetrics` in
+  `page/page.ts` is their one reader, measures the computed tokens,
+  and runs again on each `ko-theme` event; a change sets the diff's
+  metrics and makes a new tree, which has no setter for its row
+  height. The scroll room, paging and width limits use the same
+  record.
+- **Widths.** Under 560 design px the layout is narrow (the tree
+  moves into the Files menu, the same host), under 700 design px
+  stacked, so the layout changes at the same number of characters at
+  each font size.
+- **The file header** (the designer): from the left, the fold
+  chevron and the status letter in fixed slots, the path, `+n −n`,
+  Viewed, the comment button with room for a two-digit count, and,
+  only when the file is folded, the fold's text last. So a fold, an
+  unfold or a new comment moves no control. Only the path shrinks,
+  cut at its start, so the file's name stays whole. The fold's text
+  shows whole or not at all, decided from the widths of the other
+  parts, so it cannot change on each render; when hidden, the fold
+  button keeps it as its label. Nothing is right-aligned, and
+  `--toolbar` stays free of controls.
+- **Nothing moves under the reader.** A key that only asks a
+  question (Escape with text in the composer) keeps the composer's
+  height. A save keeps the composer until the saved review's band
+  replaces it in the same turn. A cursor row that is fully visible
+  under its file's header does not scroll; one that is not gets three
+  lines of room. `r`, `s` and an expanded gap keep a row at its
+  viewport y where the scroll range permits: the cursor's row for `r`
+  and `s`, and the lines next to the gap for an expansion, which
+  grows away from them, with the cursor on the revealed line beside
+  the hunk. A cursor that is not mounted gives no anchor, and the
+  library keeps its own.
+- **The tree's selection** follows the diff's scroll, and the tree
+  scrolls to it. Only a file takes the selection.
+- **The totals** show the directory with `~` for the home
+  directory, which the program reads and puts in the source record;
+  the sent Markdown uses the same form. The directory is cut at its
+  start, and the counts are never cut.
 - **Theme.** The page uses the `--ko-*` properties with the fallback
   of `webview/theme.css`. Token colours are a CSS-variable theme whose
   variables (`--diffs-token-*` in `page/page.css`) come from
@@ -311,8 +374,8 @@ require of a copy.
   queue of keys. A key that arrives in composer mode before the
   textarea exists is dropped, never run as a command. In the composer
   and the filter no letter is a command. Space moves by the rows that
-  fit, with each row's measured height and 19 px for a row not
-  measured.
+  fit in the view less the header and three lines, with each row's
+  measured height and the code line's height for a row not measured.
 - **One toast.** Every writer (delete with Undo, an error, a send
   result, Copy, the close warning) uses one page function.
 - **Close.** `q` with comments that are not sent arms a 3 s deadline;
@@ -371,7 +434,14 @@ Playwright's WebKit) downloads.
   run the real page and the real libraries in Playwright's WebKit
   against the real program. They read the DOM through the shadow
   roots and check the DOM, the interactions and the layout rules of
-the pins, the composer and the key card. koa's DOM tests run in a
+  the pins, the composer and the key card. The size rules run at
+  11, 13 and 19.5 px: one gutter in a file, no row at a fractional
+  place, no line lower than its font. A stability check compares the
+  boxes of the headers, their controls, the code lines, the gutters
+  and the cursor before and after each interaction that moved the
+  page (composer open, close and save, Escape with text, fold, `J`
+  then `j`, a gap's expansion, `r`, `s`), and checks each frame of a
+  save. koa's DOM tests run in a
   `node:vm` context, which lacks the custom elements, shadow roots and
   layout that the libraries need.
 - **Visual checks** (`make -C kodiff visual`, the stage

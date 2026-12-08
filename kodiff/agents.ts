@@ -40,7 +40,7 @@ export function agents(from: string | undefined) {
         const rows: AgentRow[] = candidates.map(candidate => {
           const kind = layout.panes.find(pane => pane.id === candidate.target.pane)?.status?.kind;
           const pane = kind?.pane;
-          const state = !candidate.target.record && pane && pane.type !== "terminal" ? pane.status.state : undefined;
+          const state = candidate.target.record || !pane || pane.type === "terminal" || pane.type === "program" ? undefined : pane.status.state;
           return { target: candidate.target.pane + (candidate.target.record ? `/${candidate.target.record}` : ""),
             title: candidate.title, window: candidate.window === own?.id ? "this" : "other",
             session: layout.layout.sessions.find(session => session.id === candidate.session)?.name ?? candidate.session, ...(state ? { state } : {}) };

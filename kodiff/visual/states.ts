@@ -38,7 +38,7 @@ try {
       if (state === "sent") review.comments = review.comments.map(comment => ({ ...comment, sent: { at: Date.UTC(2026, 11, 8, 14, 2), target: "pane_1", title: "kido-main" } }));
       if (state === "noagent") await page.route("**/agents", route => route.fulfill({ json: { type: "agents", rows: [] } }));
       let revision = 0;
-      await page.route("**/state", route => route.fulfill({ json: { input: failures[state] ? { type: "failed", label: source.label, failure: failures[state] } : { type: "diff", source: state === "stdin" ? { type: "stdin" } : { ...realSource, label: source.label, directory: source.directory } }, review, revision } }));
+      await page.route("**/state", route => route.fulfill({ json: { input: failures[state] ? { type: "failed", label: source.label, failure: failures[state] } : { type: "diff", source: state === "stdin" ? { type: "stdin" } : { ...realSource, label: source.label, directory: source.directory, home: source.home } }, review, revision } }));
       await page.route("**/review", route => { revision++; return route.fulfill({ json: { revision } }); });
       page.setDefaultTimeout(5000);
       await page.goto(run.url); await page.waitForFunction("document.documentElement.dataset.ready === 'true'");

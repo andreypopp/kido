@@ -8,7 +8,9 @@ export async function fakeKo(directory: string) {
   const layout = { layout: { sessions: [{ id: "session_1", name: "kido", windows: [
     { id: "window_1", tree: { pane: "pane_1" }, floats: [{ pane: "pane_9" }] },
     { id: "window_2", tree: { pane: "pane_3" }, floats: [] },
-  ] }] }, panes: [listing("pane_9", "kodiff", "idle"), ...candidates.map((candidate, index) => listing(candidate.target.pane, candidate.title, ["running", "idle", "idle", "waiting"][index]))] };
+  ] }] }, panes: [listing("pane_9", "kodiff", "idle"), ...candidates.map((candidate, index) => listing(candidate.target.pane, candidate.title, ["running", "idle", "idle", "waiting"][index])),
+    {id:"pane_10",title:"program report",status:{kind:{type:"host",pane:{type:"program",report:{state:{type:"running"},since:1}}}}},
+    {id:"pane_11",title:"program without report",status:{kind:{type:"host",pane:{type:"program"}}}}] };
   await writeFile(join(directory, "ko-plan.json"), JSON.stringify({ candidates, layout, pane: layout.panes[0], sends: [{ type: "sent" }] }));
   await writeFile(join(directory, "ko"), `#!${process.execPath}
 const fs = require('node:fs');
