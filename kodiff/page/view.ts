@@ -47,9 +47,10 @@ export function createView(
   }
   // @pierre/diffs renderers/DiffHunksRenderer.js sets allRowsChanged for tokens; components/FileDiff.js
   // replaces the rows, but managers/InteractionManager.js keeps the detached hovered row.
-  // Restore the gutter utility and a pressed click without requiring another pointer move.
+  // Restore hover and pressed controls after replacement without another pointer move.
   let pointer: { x: number; y: number } | undefined;
-  let pressedUtility: { element: HTMLElement; bounds: DOMRect } | undefined;
+  const controls = 'button,input,label,a,[role="button"],[data-utility-button],[data-separator],.fh,.comment-band';
+  let pressedControl: { element: HTMLElement; bounds: DOMRect } | undefined;
   function pointedElement() {
     if (!pointer) return;
     let element = document.elementFromPoint(pointer.x, pointer.y);
@@ -66,17 +67,18 @@ export function createView(
   host.addEventListener("pointerleave", () => { pointer = undefined; });
   host.addEventListener("pointerdown", event => {
     if (event.pointerType !== "mouse" || event.button !== 0) return;
-    const element = event.composedPath().find((node): node is HTMLElement => node instanceof HTMLElement && node.hasAttribute("data-utility-button"));
-    pressedUtility = element ? { element, bounds: element.getBoundingClientRect() } : undefined;
+    const element = event.composedPath().find((node): node is HTMLElement => node instanceof HTMLElement && node.matches(controls));
+    pressedControl = element ? { element, bounds: element.getBoundingClientRect() } : undefined;
   }, { capture: true });
   host.addEventListener("pointerup", event => {
-    const pressed = pressedUtility; pressedUtility = undefined;
-    const target = pointedElement()?.closest<HTMLElement>("[data-utility-button]");
+    const pressed = pressedControl; pressedControl = undefined;
+    const target = pointedElement()?.closest<HTMLElement>(controls);
     if (pressed && !pressed.element.isConnected && target
+      && target.tagName === pressed.element.tagName && target.getAttribute("aria-label") === pressed.element.getAttribute("aria-label")
       && event.clientX >= pressed.bounds.left && event.clientX <= pressed.bounds.right
       && event.clientY >= pressed.bounds.top && event.clientY <= pressed.bounds.bottom) target.click();
   }, { capture: true });
-  host.addEventListener("pointercancel", () => { pressedUtility = undefined; });
+  host.addEventListener("pointercancel", () => { pressedControl = undefined; });
   const instances = new Map<number, FileDiff<Annotation, undefined>>();
   let cursor: Cursor;
   const regions = new Map<number, Region[]>();

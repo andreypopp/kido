@@ -32,7 +32,7 @@ async function pin(name: string, task: (page: Page) => Promise<unknown>): Promis
     await page.addInitScript(`(() => {
       Object.assign(window, { kodiffWorkerEvidence: { urls: [], replies: [], violations: [] } });
       const evidence = Reflect.get(window, "kodiffWorkerEvidence");
-      evidence.hold = ${JSON.stringify(name.startsWith("gutter hover survives late worker tokens"))};
+      evidence.hold = ${JSON.stringify(name.includes("survives late worker tokens"))};
       evidence.pending = [];
       evidence.release = () => { evidence.hold = false; for (const [worker, data] of evidence.pending.splice(0)) worker.dispatchEvent(new MessageEvent('message', { data })); }; 
       window.addEventListener("securitypolicyviolation", event => evidence.violations.push(event.violatedDirective));
@@ -85,6 +85,17 @@ const root = "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDif
     await until(page, "window.kodiff.pool.getStats().activeTasks === 0 && window.kodiff.pool.getStats().queuedTasks === 0");
     assert.equal(await button.count(), 1, "gutter utility survives token replacement without pointer movement");
     if (!pressed) await page.mouse.down();
+    await page.mouse.up();
+    await page.getByRole('textbox', { name: 'Comment for the agent' }).waitFor();
+    return { preserved: true };
+  });
+  await pin("header comment survives late worker tokens during press", async page => {
+    await until(page, "window.kodiffWorkerEvidence.pending.length > 0");
+    const button = page.locator('.fh').filter({ hasText: 'src/block.ts' }).getByRole('button', { name: 'Comment on file' });
+    await button.hover();
+    await page.mouse.down();
+    await js(page, "window.kodiffWorkerEvidence.release()");
+    await until(page, "window.kodiff.pool.getStats().activeTasks === 0 && window.kodiff.pool.getStats().queuedTasks === 0");
     await page.mouse.up();
     await page.getByRole('textbox', { name: 'Comment for the agent' }).waitFor();
     return { preserved: true };

@@ -45,11 +45,17 @@ try {
       await page.addStyleTag({ content: "* { caret-color: transparent !important; }" });
       if (!failures[state]) {
         await page.waitForFunction("window.kodiff.view.getRenderedItems().some(i=>i.element.shadowRoot?.querySelector('[data-line]'))");
+        await page.waitForFunction("(()=>{const pool=window.kodiff.pool,stats=pool.getStats();return pool.isWorkingPool()&&!pool.shouldUseLocalFallback()&&stats.readyWorkers>0&&!stats.workersFailed&&stats.queuedTasks===0&&stats.activeTasks===0&&stats.busyWorkers===0})()");
+        await page.evaluate("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
+        await ready(page);
         if (state === "stacked") {
           await page.getByRole("button", { name: "Stacked", exact: true }).click();
           await page.waitForFunction("window.kodiff.view.getRenderedItems().find(item=>item.item.fileDiff.name==='ko_server/src/router.rs')?.element.shadowRoot.querySelector('[data-diff-type=single]')!=null");
         }
-        if (state === "filec") await page.locator('.fh[data-file="2"]').getByRole("button", { name: "Comment on file" }).click();
+        if (state === "filec") {
+          await page.locator('.fh[data-file="2"]').getByRole("button", { name: "Comment on file" }).click();
+          await page.getByRole("textbox", { name: "Comment for the agent" }).waitFor();
+        }
         if (state === "edit") await page.getByRole("button", { name: "Edit", exact: true }).first().click();
         if (state === "hover" || state === "line") {
           const number = page.locator('[data-column-number="5"][data-line-type="change-addition"]').first();
@@ -70,7 +76,7 @@ try {
           await page.waitForFunction("(()=>{const header=document.querySelector('.fh[data-file=\\\"7\\\"]');if(!header)return false;const file=header.getBoundingClientRect(),viewport=document.getElementById('diff').getBoundingClientRect();return file.top>=viewport.top&&file.bottom<=viewport.bottom})()");
         }
       }
-      if (["line", "range", "filec", "edit"].includes(state)) await page.getByRole("textbox", { name: "Comment for the agent" }).waitFor();
+      if (["line", "range", "edit"].includes(state)) await page.getByRole("textbox", { name: "Comment for the agent" }).waitFor();
       if (!failures[state] && state !== "noagent") await page.waitForFunction("document.getElementById('send-button').getAttribute('aria-label')==='Send review to @kido-main'");
       if (["review", "pick", "noagent"].includes(state)) {
         await page.locator("#diff").focus(); await page.keyboard.press("r");
@@ -89,7 +95,7 @@ try {
           await page.locator("#diff").evaluate(node => { node.scrollTop = 0; });
         }
       }
-      if (state === "deleted") { await page.getByRole("button", { name: "Delete", exact: true }).first().click(); await page.getByRole("button", { name: "Undo", exact: true }).waitFor(); }
+      if (state === "deleted") { await page.getByRole("button", { name: "Delete", exact: true }).first().focus(); await page.keyboard.press("Enter"); await page.getByRole("button", { name: "Undo", exact: true }).waitFor(); }
       if (state === "thread") await page.locator('.comment-band[data-comment-id="first"]').getByRole("button", { name: "Delete", exact: true }).hover();
       if (!["hover", "thread"].includes(state)) await page.mouse.move(0, 0);
       await ready(page);

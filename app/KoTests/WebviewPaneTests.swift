@@ -11,7 +11,9 @@ import XCTest
         let checkout = try XCTUnwrap(ProcessInfo.processInfo.environment["KO_CHECKOUT"])
         let kodiff = checkout + "/build/kodiff/bin/kodiff"
         XCTAssertTrue(FileManager.default.isExecutableFile(atPath: kodiff), "Missing kodiff build: \(kodiff)")
-        let node = try runTool("/opt/homebrew/bin/node", ["-e", "process.exit(Number(process.versions.node.split('.')[0]) >= 24 ? 0 : 1)"], env: [:])
+        let nodePath = try XCTUnwrap(ProcessInfo.processInfo.environment["KO_NODE"])
+        let nodeDirectory = URL(fileURLWithPath: nodePath).deletingLastPathComponent().path
+        let node = try runTool(nodePath, ["-e", "process.exit(Number(process.versions.node.split('.')[0]) >= 24 ? 0 : 1)"], env: [:])
         XCTAssertEqual(node.status, 0, "The VM needs node 24 or later")
         let dir = try stateDir()
         let patch = dir + "/worker.patch"
@@ -25,7 +27,7 @@ import XCTest
 
         """.write(toFile: patch, atomically: true, encoding: .utf8)
         let koBin = URL(fileURLWithPath: tools.ko).deletingLastPathComponent().path
-        _ = try serverWithPane("export PATH='\(koBin):/opt/homebrew/bin:/usr/bin:/bin'; exec '\(kodiff)' < '\(patch)'", at: dir)
+        _ = try serverWithPane("export PATH='\(koBin):\(nodeDirectory):/usr/bin:/bin'; exec '\(kodiff)' < '\(patch)'", at: dir)
         let client = try connect(dir, hello: KoHello(webview: true)) { _ in }
         var pagePath: String?
         wait("kodiff registers and serves its page") {

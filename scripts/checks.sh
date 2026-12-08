@@ -78,7 +78,7 @@ ko_pane_wire/* ko_server/* ko_wire/*|build lint unit e2e verus app ko-test
 ko_client/* share/ko/*.json|build lint unit e2e app ko-test
 ko_sys/* ko_vt_sys/*|build build-linux lint unit e2e
 ko/* ko_*/* fuzz/* share/ko/*|build lint unit e2e
-kodiff/*|lint-sh ts kodiff-page kodiff-visual
+kodiff/*|lint-sh ts kodiff-page kodiff-visual ko-test
 koa/testdata/theme-*.json|ko-test koa-visual
 koa/visual/*|lint ts koa-visual kodiff-visual
 koa/page/*|page
