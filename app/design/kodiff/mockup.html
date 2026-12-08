@@ -145,6 +145,14 @@ body{margin:0;background:#8a8a8a;font:13px -apple-system,system-ui,sans-serif}
 .ri .x{color:var(--faint)}
 .pre{font:11px/1.5 var(--mono);white-space:pre-wrap;background:var(--well);border:1px solid var(--hair);border-radius:8px;padding:8px 10px;max-height:330px;overflow:hidden;color:var(--ko-fg)}
 .sf{padding:10px 14px;border-top:1px solid var(--hair);display:flex;gap:8px;align-items:center}.sf .sp{flex:1}.sf .er{font-size:11px;color:var(--muted)}
+.kc{position:absolute;left:50%;top:16px;transform:translateX(-50%);width:min(900px,calc(100% - 32px));max-height:calc(100% - 32px);overflow:hidden;border-radius:12px;background:var(--ko-bg);border:1px solid var(--hair2);box-shadow:0 12px 36px rgba(0,0,0,.28);z-index:9;padding:14px 18px 16px}
+.kc h3{margin:0 0 10px;font:600 14px/20px var(--prose);display:flex}.kc h3 i{margin-left:auto;font:400 15px/20px var(--prose);color:var(--muted);width:20px;text-align:center;font-style:normal}
+.kg{columns:3;column-gap:28px}.kg.c2{columns:2}.kg.c1{columns:1}
+.kgr{break-inside:avoid;margin:0 0 14px}
+.kgr h4{margin:0 0 3px;font:600 11px/18px var(--prose);color:var(--muted)}
+.kr{display:grid;grid-template-columns:112px minmax(0,1fr);height:22px;align-items:center;font-size:12px}
+.kr span:first-child{white-space:nowrap}.kr span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.kr kbd{font:11px/18px var(--mono);height:18px;min-width:18px;text-align:center;display:inline-block;padding:0 5px;margin-right:4px;border-radius:4px;background:var(--well2);color:var(--ko-fg)}
 .toast{position:absolute;left:0;right:0;bottom:14px;display:flex;z-index:8}.toast span{margin:0 auto;padding:5px 12px;border-radius:999px;background:var(--ko-fg);color:var(--ko-bg);font-size:11px}
 .full{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;padding:20px;text-align:center}
 .full h2{margin:0;font:600 15px var(--prose)}.full p{margin:0;color:var(--muted);max-width:440px}
@@ -191,6 +199,7 @@ const S={
  kcur:{t:'6a. Keyboard: the line cursor',d:'The diff always has a cursor: one line, and in the split layout one side. It has an accent line above and below and its number at full strength. j and k (or the arrows) move it by a line; h and l change the side; J and K go by file; c or Return comments on it.',cur:[1,5]},
  ksel:{t:'6b. Keyboard: a range',d:'V then j or k (or Shift with an arrow) grows a range from the cursor, in one hunk and one side. c or Return opens the composer for it; Escape drops it.',sel:{f:0,r:[115,116]},cur:[0,116]},
  kcm:{t:'6c. Keyboard: the cursor on a comment',d:'] and [ go from comment to comment; Up and Down stop on them too. The band has the accent outline. e or Return edits; Backspace deletes; u brings it back.',cs:1,curc:0},
+ keys:{t:'6d. Keyboard: the list of keys (?)',d:'A card over the page, as high as its content. Three columns of groups from 860 px of card width, two from 560 px, else one; the card scrolls when it is higher than the pane. Keys are chips in the code font; a click outside, the x, ? or Escape closes it.',cs:1,keys:1},
  review:{t:'4a. Comments only',d:'The "Comments" switch at the tree\'s foot. The diff shows only the files with comments, and of each only the commented lines with two lines before them; every card has Edit and Delete. This is the review before it is sent; there is no dialog.',cs:1,cm:1},
  pick:{t:'4b. The Send button\'s menu',d:'The button names the nearest agent (this window first, then the session) and sends to it. Its arrow opens the agents and Copy as Markdown.',cs:1,cm:1,menu:1},
  noagent:{t:'4c. No agent in the session',d:'The button is off and says so; the arrow still opens Copy as Markdown.',cs:1,cm:1,none:1,menu:1},
@@ -275,6 +284,15 @@ function sheet(s){return `<div class="sheet"><div class="sh"><h3>Review</h3><spa
 <div class="lbl">What the agent gets</div><div class="pre">${esc(prompt)}</div></div>
 <div class="sf">${s.none?'<span class="er">Start an agent in this session, or copy the review.</span>':''}<span class="sp"></span><button class="btn">Copy as Markdown</button><button class="btn">Cancel</button><button class="btn primary ${s.none?'off':''}">Send<kbd>⌘↵</kbd></button></div></div>`}
 const FULL={empty:['No changes','<code>HEAD~3..</code> has no difference to show.',''],range:['git could not read the range','Run kodiff again with a range that git knows.',"fatal: ambiguous argument 'mian...feature': unknown revision or path not in the working tree."],repo:['Not a git repository','kodiff ran in <code>/tmp/scratch</code>. Run it inside a repository, or pipe a patch: <code>git diff | kodiff</code>.','fatal: not a git repository (or any of the parent directories): .git'],patch:['The input is not a patch','kodiff reads a unified diff from stdin.','line 1: expected "diff --git" or "---", found "commit 7798d0cda"']};
+const KEYS=[['Move',[['j ↓','Next row'],['k ↑','Previous row'],['h ←','Old side, or fold a file'],['l →','New side, or unfold a file'],['n','Next hunk'],['p','Previous hunk'],['J','Next file'],['K','Previous file'],[']','Next comment'],['[','Previous comment'],['Space','Page down'],['Shift Space','Page up'],['g','First row'],['G','Last row']]],
+ ['Comment',[['c','Comment on line or range'],['C','Comment on the file'],['V','Start a range'],['Shift ↓','Extend the range down'],['Shift ↑','Extend the range up'],['Escape','Drop the range'],['Return','Comment, fold, show or edit'],['e','Edit the comment'],['⌫ Delete','Delete the comment'],['u','Undo the delete']]],
+ ['In the composer',[['⌘ Return','Add or save the comment'],['Escape','Cancel; twice discards text']]],
+ ['Review',[['v','Mark the file viewed'],['r','Comments only, or all'],['S','Send menu'],['y','Copy as Markdown']]],
+ ['View',[['s','Split or stacked'],['/','Filter the files'],['t','Go to the tree'],['?','This list'],['q','Close kodiff']]],
+ ['In the filter',[['↓ Return','First matching file'],['Escape','Clear; back to the diff']]],
+ ['In the tree',[['j ↓','Next row'],['k ↑','Previous row'],['h ←','Fold the directory'],['l →','Unfold the directory'],['Return Space','Go to the file in the diff'],['v','Mark the file viewed'],['Escape','Back to the diff']]],
+ ['Everywhere',[['Tab','Next region or control'],['Shift Tab','Previous region or control']]]];
+const keycard=w=>`<div class="kc"><h3>Keys<i>✕</i></h3><div class="kg ${w<592?'c1':w<892?'c2':''}">${KEYS.map(g=>`<div class="kgr"><h4>${g[0]}</h4>${g[1].map(r=>`<div class="kr"><span>${r[0].split(' ').map(k=>`<kbd>${k}</kbd>`).join('')}</span><span>${r[1]}</span></div>`).join('')}</div>`).join('')}</div></div>`;
 let TH='',TF='';
 function render(){
  const k=st.value,s=S[k],w=s.w||+wsel.value,stack=s.stack||w<700,notree=w<560;
@@ -291,7 +309,7 @@ function render(){
  TH=`<div class="th"><div class="src">${src}</div><div class="tot">${s.stdin?'':'~/Workspace/kido · '}${tot}</div></div>`;
  TF=notree?'':`<div class="tf">${cmt}<span class="sp"></span>${w<700?'':`<span class="seg"><span class="${stack?'':'on'}">Split</span><span class="${stack?'on':''}">Stacked</span></span>`}</div><div class="tf t2">${s.sent?'<span class="ct">4 sent to @kido-main 14:02</span>':rv}</div>`;
  const fs=s.edge?[4,5,6,7]:[0,1,2];
- pane.innerHTML=ptb+(notree?`<div class="bar"><button class="btn">Files 8</button>${cmt}${rv}</div>`:'')+`<div class="body ${s.rev?'dim':''}">${notree?(s.tree?tree(s,1):''):tree(s)}<div class="diff">${fs.filter(i=>!s.cm||C.some(c=>c.f==i)).map(i=>file(F[i],i,s,stack)).join('')}</div>${s.sent?'<div class="toast"><span>Sent 4 comments to @kido-main</span></div>':''}</div>`}
+ pane.innerHTML=ptb+(notree?`<div class="bar"><button class="btn">Files 8</button>${cmt}${rv}</div>`:'')+`<div class="body ${s.rev||s.keys?'dim':''}">${notree?(s.tree?tree(s,1):''):tree(s)}<div class="diff">${fs.filter(i=>!s.cm||C.some(c=>c.f==i)).map(i=>file(F[i],i,s,stack)).join('')}</div>${s.keys?keycard(w):''}${s.sent?'<div class="toast"><span>Sent 4 comments to @kido-main</span></div>':''}</div>`}
 const st=document.getElementById('st'),wsel=document.getElementById('w'),dk=document.getElementById('dk'),tb=document.getElementById('tb'),cv=document.getElementById('cv'),pane=document.getElementById('pane'),cap=document.getElementById('cap');
 for(const k in S)st.add(new Option(S[k].t,k));
 const h=new URLSearchParams(location.hash.slice(1));if(h.get('s'))st.value=h.get('s');if(h.get('w'))wsel.value=h.get('w');if(h.has('dark'))dk.checked=true;if(h.has('cv'))cv.value=h.get('cv');

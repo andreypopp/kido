@@ -439,26 +439,30 @@ else {
     card.tabIndex = -1;
     card.setAttribute("aria-label", "Keyboard shortcuts");
     const title = document.createElement("h2");
-    title.textContent = "Keyboard shortcuts";
+    title.textContent = "Keys";
     card.append(title);
     const groups = document.createElement("div");
     groups.className = "key-groups";
-    for (const [type, label] of [
-      ["diff", "Diff"], ["composer", "Composer"], ["filter", "Filter"], ["tree", "Tree"],
-      ["keys", "Card"], ["everywhere", "Everywhere"],
-    ] as const) {
+    for (const group of new Set(bindings.flatMap(entry => entry.group ? [entry.group] : []))) {
       const section = document.createElement("section");
-      section.dataset.keyGroup = type;
+      section.dataset.keyGroup = group;
       const heading = document.createElement("h3");
-      heading.textContent = label;
+      heading.textContent = group;
       section.append(heading);
       const table = document.createElement("dl");
-      for (const entry of bindings.filter(entry => entry.mode === type)) {
+      for (const entry of bindings.filter(entry => entry.group === group)) {
         const key = document.createElement("dt");
-        key.textContent = entry.keys.map(key => key.replaceAll("Meta+", "⌘ ").replaceAll("Shift+", "Shift ")
-          .replaceAll("ArrowDown", "↓").replaceAll("ArrowUp", "↑").replaceAll("ArrowLeft", "←")
-          .replaceAll("ArrowRight", "→").replaceAll("Enter", "Return").replace(/ $/, " Space").trim())
-          .join(entry.keys.includes("Backspace") ? ", " : " ");
+        for (const name of entry.keys) {
+          const chips = name.replaceAll("Meta+", "⌘ ").replaceAll("Shift+", "Shift ")
+            .replaceAll("ArrowDown", "↓").replaceAll("ArrowUp", "↑").replaceAll("ArrowLeft", "←")
+            .replaceAll("ArrowRight", "→").replaceAll("Enter", "Return").replaceAll("Backspace", "⌫")
+            .replace(/ $/, " Space").trim().split(/\s+/);
+          for (const chip of chips) {
+            const kbd = document.createElement("kbd");
+            kbd.textContent = chip;
+            key.append(kbd);
+          }
+        }
         const description = document.createElement("dd");
         description.textContent = entry.label;
         table.append(key, description);
@@ -468,17 +472,31 @@ else {
     }
     card.append(groups);
     const close = document.createElement("button");
-    close.className = "btn";
-    close.textContent = "Close";
+    close.className = "keys-close";
+    close.textContent = "✕";
+    close.setAttribute("aria-label", "Close");
     function closeCard() {
       card.close();
       mode = { type: "diff" };
       returnFocus.focus({ preventScroll: true });
     }
     close.onclick = closeCard;
-    card.append(close);
+    title.append(close);
     document.body.append(card);
     card.addEventListener("cancel", event => { event.preventDefault(); closeCard(); });
+    function outsideCard(event: MouseEvent) {
+      const rect = card.getBoundingClientRect();
+      return event.clientX < rect.left || event.clientX > rect.right
+        || event.clientY < rect.top || event.clientY > rect.bottom;
+    }
+    let pressedOutside = false;
+    card.addEventListener("pointerdown", event => { pressedOutside = outsideCard(event); });
+    card.addEventListener("pointercancel", () => { pressedOutside = false; });
+    card.addEventListener("click", event => {
+      const close = pressedOutside && event.target === card && outsideCard(event);
+      pressedOutside = false;
+      if (close) closeCard();
+    });
     function backToDiff() {
       sidebar.classList.remove("over");
       filesButton.setAttribute("aria-expanded", "false");

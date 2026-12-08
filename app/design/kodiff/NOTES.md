@@ -295,3 +295,41 @@ from the range's first line to the band's end. Split: the left
 edge of the comment's side (the pane's middle for the new side).
 Stacked: the row's left edge. The band has no border of its own
 at that edge.
+
+## The list of keys (`?`) (the designer's review of the build's card, 2026-12-08)
+
+State "6d". The build's first card had one column of 33 rows
+beside a column with stretched gaps, and keys as accent text.
+
+- **Card**: over the page, 16 px from the pane's top, centred;
+  width `min(900px, 100% - 32px)`; height by its content, at most
+  the pane less 32 px, then it scrolls inside. Background
+  `--ko-bg`; border 1 px, the text colour at 18%; radius 12 px;
+  shadow `0 12px 36px` black 28%; padding 14 px 18 px 16 px. The
+  page behind is at 45%.
+- **Head**: "Keys", 14 px at 600, 20 px line, 10 px under it; at
+  its right a 20 px close x in the secondary tone. No button row.
+- **Groups** flow in columns (CSS columns, 28 px gap, a group is
+  never split): three from 860 px of card width, two from 560 px,
+  else one. Gaps are fixed: 14 px under a group; nothing is
+  stretched.
+- The groups and their order: Move, Comment, In the composer,
+  Review, View, In the filter, In the tree, Everywhere. The key
+  for this list ("This list", `?`) is in View; there is no "Card"
+  group.
+- **Group name**: 11 px at 600, 18 px line, the secondary tone, 3
+  px under it.
+- **Row**: 22 px; a 112 px key column (the chips never wrap), then the text, 12 px prose,
+  the text colour, one line, cut at its end.
+- **Key**: a chip for each key of the row: the code font at 11 px,
+  18 px high, at least 18 px wide, padding 0 5 px, radius 4 px,
+  the text colour on its 8% fill, 4 px between chips. Not the
+  accent: accent text reads as a link.
+- **Texts** are short, with no article at the start: "Next row",
+  "Old side, or fold a file", "Extend the range down", "Undo the
+  delete", "Comments only, or all", "Send menu", "Go to the tree",
+  "This list", "Clear; back to the diff". The mockup's KEYS table
+  has all of them. "Backspace, Delete" is the two chips "⌫" and
+  "Delete".
+- **Close**: `?`, Escape, the x, or a click outside the card. The
+  focus goes back to where it was.

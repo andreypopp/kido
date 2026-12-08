@@ -655,10 +655,12 @@ Unit 5 decided these points (the manager):
   rendered, only the hunks' lines are shown.
 - **Space** moves by the rows that fit in the pane, with the
   measured height of each row and 19 px for a row not measured.
-- **The `?` card** has no state in the mockup. It is a dialog on
-  the paper with a hairline border, in two columns: the diff's keys,
-  then the composer's, the filter's, the tree's, the card's and the
-  keys that act the same everywhere. It shows only bound keys.
+- **The `?` card** follows the mockup's state "6d" and the section
+  "The list of keys" of NOTES.md. Each row of the card is one entry
+  of the key table, and the entry names its group; an entry with no
+  group (the Send menu's keys, the card's own close) is not in the
+  card. The card's width, not the window's, sets its columns. The
+  card shows only bound keys.
 - **Unit 6** binds `r`, `S` and `y`, adds the `send_menu` mode and
   puts the Comments switch, Split | Stacked, the Send button, its
   arrow and a shown toast's action in Tab's order. `q` with

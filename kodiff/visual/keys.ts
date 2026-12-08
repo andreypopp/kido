@@ -28,6 +28,64 @@ const errors: string[] = [];
 try {
   await mkdir("/tmp/kodiff-keys", { recursive: true });
   const regressions: { name: string; review?: Review; patch?: string; run(page: Page): Promise<void> }[] = [
+    { name: "keys card groups, columns and closing restore focus", async run(page) {
+      await page.keyboard.press("?");
+      const card = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+      await card.waitFor();
+      assert.deepEqual(await card.locator("h3").allTextContents(),
+        ["Move", "Comment", "In the composer", "Review", "View", "In the filter", "In the tree", "Everywhere"]);
+      const rows = await card.locator("dt").evaluateAll(keys => keys.map(key => ({
+        chips: [...key.querySelectorAll("kbd")].map(chip => chip.textContent), text: key.nextElementSibling?.textContent,
+      })));
+      assert.deepEqual(rows[0], { chips: ["j", "↓"], text: "Next row" });
+      assert.deepEqual(rows[11], { chips: ["Shift", "Space"], text: "Page up" });
+      assert.deepEqual(rows[22], { chips: ["⌫", "Delete"], text: "Delete the comment" });
+      assert.deepEqual(rows[24], { chips: ["⌘", "Return"], text: "Add or save the comment" });
+      const reference = await run.browser.newPage();
+      try {
+        for (const [width, height, dark, columns] of [
+          [1100, 820, false, 3], [760, 820, true, 2], [440, 820, false, 1], [1100, 400, false, 3],
+        ] as const) {
+          await page.setViewportSize({ width, height });
+          await js(page, `(()=>{document.documentElement.toggleAttribute('data-browser-dark',${dark});window.dispatchEvent(new Event('ko-theme'))})()`);
+          await page.waitForFunction(`getComputedStyle(document.querySelector('.key-groups')).columnCount === '${columns}'`);
+          const suffix = `${width}-${height}-${dark ? "dark" : "light"}`;
+          await page.screenshot({ path: `/tmp/kodiff-keys/ours-${suffix}.png` });
+          if (height === 400) assert.equal(await card.evaluate(node => node.scrollHeight > node.clientHeight), true);
+          await reference.setViewportSize({ width: width + 80, height: height + 200 });
+          await reference.goto("about:blank");
+          await reference.goto(new URL(`../../app/design/kodiff/mockup.html#s=keys&w=${width}${dark ? "&dark" : ""}`, import.meta.url).href);
+          if (height === 400) await js(reference, "document.getElementById('pane').style.height='400px'");
+          await reference.locator("#pane").screenshot({ path: `/tmp/kodiff-keys/mockup-${suffix}.png` });
+          assert.deepEqual(rows, await js(reference, `[...document.querySelectorAll('.kr')].map(row=>({
+            chips:[...row.querySelectorAll('kbd')].map(chip=>chip.textContent),text:row.lastElementChild.textContent}))`));
+        }
+      } finally { await reference.close(); }
+      for (const [width, columns] of [[591, 1], [592, 2], [891, 2], [892, 3]] as const) {
+        await page.setViewportSize({ width, height: 820 });
+        await page.waitForFunction(`getComputedStyle(document.querySelector('.key-groups')).columnCount === '${columns}'`);
+      }
+      await page.setViewportSize({ width: 1100, height: 820 });
+      await page.mouse.click(105, 25);
+      assert.equal(await card.isVisible(), true);
+      await page.mouse.move(105, 25);
+      await page.mouse.down();
+      await page.mouse.move(10, 10);
+      await page.mouse.up();
+      assert.equal(await card.isVisible(), true);
+      await page.keyboard.press("Tab");
+      assert.equal(await js(page, "document.activeElement.getAttribute('aria-label')"), "Close");
+      await page.getByRole("button", { name: "Close", exact: true }).click();
+      assert.equal(await js(page, "document.activeElement.id"), "diff");
+      await page.keyboard.press("?");
+      await card.waitFor();
+      await page.mouse.click(10, 10);
+      await card.waitFor({ state: "hidden" });
+      assert.equal(await js(page, "document.activeElement.id"), "diff");
+      await page.keyboard.press("?"); await page.keyboard.press("?");
+      await card.waitFor({ state: "hidden" });
+      assert.equal(await js(page, "document.activeElement.id"), "diff");
+    } },
     { name: "row clicks leave filter mode before keyboard movement", async run(page) {
       await page.keyboard.press("/");
       await page.keyboard.type("router");
@@ -273,7 +331,7 @@ try {
     assert.equal(await js(page, `(()=>{const card=document.querySelector('.keys-card');
       return card.scrollHeight<=card.clientHeight&&getComputedStyle(card).outlineStyle==='none'})()`), true);
     await page.screenshot({ path: `/tmp/kodiff-keys/keys-${theme}.png` });
-    await page.keyboard.press("Tab"); assert.equal(await js(page, "document.activeElement.textContent"), "Close");
+    await page.keyboard.press("Tab"); assert.equal(await js(page, "document.activeElement.getAttribute('aria-label')"), "Close");
     await page.keyboard.press("Escape"); assert.equal(await js(page, "document.activeElement.id"), "diff");
     await page.keyboard.press("Tab"); assert.equal(await js(page, "document.activeElement.id"), "filter");
     await page.keyboard.insertText("main.rs"); await page.keyboard.press("ArrowDown");
