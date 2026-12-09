@@ -65,5 +65,8 @@ test("zero-count hunks retain unchanged gap pairs on both sides", () => {
 });
 test("review request rejects invalid records", () => {
   assert.deepEqual(reviewPut({ revision: 0, review: initial }), { revision: 0, review: initial });
+  assert.equal(reviewPut({ revision: 0, review: { ...initial, wrap: false } })?.review.wrap, false);
+  assert.equal(reviewPut({ revision: 0, review: { ...initial, wrap: "false" } }), undefined);
+  assert.equal(reviewPut({ revision: 0, review: { comments: [], viewed: [], layout: "split" } }), undefined);
   for (const value of [null, [], { revision: -1, review: initial }, { revision: 0, review: { ...initial, viewed: [1, 1] } }, { revision: 0, review: { ...initial, layout: "other" } }, { revision: 0, review: { ...initial, comments: [{ id: "a", file: 0, text: "A", place: { type: "lines", side: "old", first: 2, last: 1 } }] } }]) assert.equal(reviewPut(value), undefined);
 });

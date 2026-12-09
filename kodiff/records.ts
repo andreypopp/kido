@@ -26,6 +26,7 @@ export function sendRequest(value: unknown): SendRequest | undefined {
 export function reviewPut(value: unknown): ReviewPut | undefined {
   if (!record(value) || !integer(value.revision) || !record(value.review)) return;
   const review = value.review;
+  if (typeof review.wrap !== "boolean") return;
   if (review.layout !== "split" && review.layout !== "stacked" || review.agent !== undefined && typeof review.agent !== "string") return;
   if (!Array.isArray(review.viewed) || !review.viewed.every(integer) || new Set(review.viewed).size !== review.viewed.length || !Array.isArray(review.comments)) return;
   const ids = new Set<string>();
@@ -45,5 +46,5 @@ export function reviewPut(value: unknown): ReviewPut | undefined {
     }
     comments.push({ id: comment.id, file: comment.file, place: checked, text: comment.text, ...(sent ? { sent } : {}) });
   }
-  return { revision: value.revision, review: { comments, viewed: review.viewed, layout: review.layout, ...(typeof review.agent === "string" ? { agent: review.agent } : {}) } };
+  return { revision: value.revision, review: { comments, viewed: review.viewed, layout: review.layout, wrap: review.wrap, ...(typeof review.agent === "string" ? { agent: review.agent } : {}) } };
 }

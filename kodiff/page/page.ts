@@ -409,6 +409,8 @@ else {
       previousViewed = [...accepted.review.viewed];
       view.setFolded(folded);
       view.setReview(accepted.review);
+      view.setWrap(accepted.review.wrap);
+      element("wrap").setAttribute("aria-pressed", String(accepted.review.wrap));
       tree?.setReview(accepted.review);
       viewedTotal.textContent = accepted.review.viewed.length ? ` · ${accepted.review.viewed.length} viewed` : "";
       for (const button of document.querySelectorAll<HTMLButtonElement>("[data-layout]")) {
@@ -449,6 +451,9 @@ else {
       const message = element("toast");
       if (width < 560 * metrics.px) { bar.prepend(filesButton); element("body").append(message); }
       else footer?.prepend(message);
+      const wrapButton = element("wrap");
+      if (width < 560 * metrics.px) { if (wrapButton.parentElement !== footer) footer?.append(wrapButton); }
+      else if (wrapButton.parentElement !== controls) controls.insertBefore(wrapButton, element("send-controls"));
       updateControls();
       view.setLayout(width < 700 * metrics.px ? "stacked" : accepted.review.layout);
     }
@@ -456,6 +461,7 @@ else {
       const layout = button.dataset.layout;
       if (layout === "split" || layout === "stacked") mutate(review => ({ ...review, layout }));
     };
+    element("wrap").onclick = () => mutate(review => ({ ...review, wrap: !review.wrap }));
     new ResizeObserver(resize).observe(document.body);
     applyReview();
     view.setCursor(view.getCursor(), false);
@@ -552,7 +558,8 @@ else {
       else if (mode.type === "composer") {
         controls = [...host.querySelectorAll<HTMLElement>(".composer textarea,.composer button:not(:disabled)")];
       } else {
-        controls = [host, filter, treeHost, commentsButton, ...document.querySelectorAll<HTMLElement>("[data-layout]"), sendButton, arrow, ...element("toast").querySelectorAll<HTMLButtonElement>("button")]
+        const narrow = document.body.classList.contains("narrow");
+        controls = [host, filter, treeHost, ...(narrow ? [element("wrap")] : []), commentsButton, ...document.querySelectorAll<HTMLElement>("[data-layout]"), ...(!narrow ? [element("wrap")] : []), sendButton, arrow, ...element("toast").querySelectorAll<HTMLButtonElement>("button")]
           .filter(control => !(control instanceof HTMLButtonElement && control.disabled) && (control === treeHost || control === filter || control.getClientRects().length > 0));
       }
       const active = document.activeElement;
@@ -565,7 +572,7 @@ else {
         mode = { type: "tree" };
         tree?.focus(firstMatch ? undefined : cursorFile(view.context, view.getCursor()));
       } else {
-        if (target === filter) showFiles();
+        if (target === filter || target === element("wrap") && document.body.classList.contains("narrow")) showFiles();
         else if (mode.type !== "composer" && mode.type !== "keys") backToDiff();
         target?.focus({ preventScroll: true });
       }
@@ -633,6 +640,10 @@ else {
           if (value && activeMode !== "tree") view.setCursor(move(view.context, { type: "header", file: index }, { type: "file", direction: 1 }), "keyboard");
           break;
         }
+        case "wrap": mutate(review => ({ ...review, wrap: !review.wrap })); break;
+        case "scroll_left": view.scrollColumns(-16); break;
+        case "scroll_right": view.scrollColumns(16); break;
+        case "first_column": view.firstColumn(); break;
         case "layout":
           if (document.body.clientWidth >= 700 * metrics.px) mutate(review => ({ ...review, layout: review.layout === "split" ? "stacked" : "split" }));
           break;

@@ -11,7 +11,7 @@ test("bindings are unique within each mode", () => {
   }
   for (const key of [
     "j", "k", "h", "l", "n", "p", "J", "K", "]", "[", " ", "g", "G", "V", "Escape", "c", "C", "Enter", "e",
-    "Backspace", "Delete", "u", "v", "s", "/", "t", "?", "q", "Tab",
+    "Backspace", "Delete", "u", "v", "s", "w", "H", "L", "0", "/", "t", "?", "q", "Tab",
   ]) assert.ok(binding("diff", { ...plain, key }), key);
   for (const key of ["r", "S", "y"]) assert.ok(binding("diff", { ...plain, key }), key);
 });
@@ -23,7 +23,7 @@ test("modified letters are not plain commands; composing text passes through", (
   assert.deepEqual(binding("diff", { ...plain, key: "J", shiftKey: true }), { type: "move", motion: { type: "file", direction: 1 } });
 });
 test("composer and filter letters remain text", () => {
-  for (const mode of ["composer", "filter"] as const) for (const key of ["j", "c", "q", "?", "v"]) assert.equal(binding(mode, { ...plain, key }), undefined);
+  for (const mode of ["composer", "filter"] as const) for (const key of ["j", "c", "q", "?", "v", "w", "H", "L", "0"]) assert.equal(binding(mode, { ...plain, key }), undefined);
   assert.deepEqual(binding("composer", { ...plain, key: "Enter", metaKey: true }), { type: "submit" });
   assert.equal(binding("composer", { ...plain, key: "Enter" }), undefined);
   assert.deepEqual(binding("filter", { ...plain, key: "ArrowDown" }), { type: "tree" });

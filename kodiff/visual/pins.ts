@@ -80,6 +80,18 @@ async function pin(name: string, fixture: "production" | "instrumented", task: (
   process.stdout.write(`${JSON.stringify(results.at(-1))}\n`);
 }
 const root = "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDiff.name==='src/block.ts').element.shadowRoot";
+  await pin('native horizontal owner keeps library columns fixed', 'production', async page => {
+    await page.locator('#diff').focus();
+    await page.keyboard.press('w');
+    await until(page, "document.getElementById('wrap').getAttribute('aria-pressed')==='false'");
+    assert.equal(await js(page, 'window.kodiff.options.overflow'), 'wrap');
+    const columns = await js<{ overflow: string; offset: number; width: number; scroll: number }[]>(page, `(()=>[...${root}.querySelectorAll('[data-code]')].map(node=>({overflow:getComputedStyle(node).overflowX,offset:node.scrollLeft,width:node.clientWidth,scroll:node.scrollWidth})))()`);
+    assert.ok(columns.every(column => column.offset === 0));
+    assert.ok(await js(page, `(()=>[...${root}.querySelectorAll('[data-line]')].every(node=>getComputedStyle(node).whiteSpace==='pre'))()`));
+    const geometry = await js<number[]>(page, "(()=>{const s=document.getElementById('horizontal-scroll');return [s.offsetHeight-s.clientHeight,s.offsetWidth-s.clientWidth,s.getBoundingClientRect().bottom-document.getElementById('diff').getBoundingClientRect().bottom]})()");
+    assert.deepEqual(geometry, [0, 0, 0]);
+    return { columns, geometry, thumb: 'not observable in headless WebKit' };
+  });
   for (const size of [11, 13, 19.5]) await pin(`scaled layout stability ${size}`, "production", async page => {
     await js(page, `(()=>{document.documentElement.style.setProperty('--ko-font-size','${size}px');window.dispatchEvent(new Event('ko-theme'))})()`);
     await js(page, "new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");

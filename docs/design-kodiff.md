@@ -43,9 +43,9 @@ comment text only as text nodes.
 **The review lives in the program, for its life.** Kido releases a
 hidden page and loads it again (design-app.md, "Webview panes"), and
 two clients can show one pane. So the comments, the viewed marks, the
-sent state, the chosen agent and the layout choice are in the
+sent state, the chosen agent, the layout choice and Wrap are in the
 program's memory until it ends. No file holds them, and the Split or
-Stacked choice lasts for one run (user).
+Stacked choice and Wrap last for one run (user).
 
 **The diff is read once, at the start.** kodiff has no refresh: a
 comment is bound to line numbers of that diff. A file is its index in
@@ -255,6 +255,31 @@ breaks it. The design's answers to the libraries' gaps:
   file until its contents are loaded. The virtualized file hydrates a
   copy of the diff, so the loaded state is read from the instance's
   public `getDiffForSearch()`; `pins.ts` pins it.
+- **Wrap and the one offset.** The library's unwrapped mode gives
+  each split side and each file its own `[data-code]` scroller, and
+  each clamps on its own, so a synced `scrollLeft` cannot keep one
+  offset (user: one offset for the whole diff, so the reader compares
+  the same columns of both sides, and a move to another file or side
+  does not jump). With Wrap off, `unsafeCSS` keeps the library's wrap
+  grid and its height measurement, sets `white-space: pre` on each
+  code line, clips it and shifts only its text by a negative
+  `text-indent` of `--kodiff-offset`. So the gutters, the `+` and `−`
+  marks (an opaque fixed strip), the bars, the headers, the
+  separators and the annotations do not move, and a newly mounted
+  file inherits the offset at once from the host. One native
+  scroller at the diff's bottom edge owns the offset as its
+  `scrollLeft`: it takes no layout space and no input
+  (`pointer-events: none`), so the last row stays clickable, and the
+  wheel over a code line (horizontal, or Shift) and `H`, `L`, `0` set
+  its `scrollLeft`. Find sets it too, with the least move that shows
+  the match, because the library's own reveal scrolls the
+  `[data-code]` scroller that this mode does not use. Its width is the widest text measured so far,
+  kept after a file unmounts, so the bound does not depend on which
+  files are mounted. A toggle sets new `unsafeCSS` through
+  `setOptions` (so the library measures the heights again), puts the
+  offset at 0 and keeps the cursor row's screen top, unless the
+  scroll's bounds clamp it. The native overlay thumb is not checked:
+  headless WebKit does not draw it.
 - **Pairing.** `disableLineMatching` keeps the patch's order, so a
   change block pairs its lines by index, and `rows.ts` uses the same
   rule for `h` and `l`.

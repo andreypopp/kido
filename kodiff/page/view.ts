@@ -26,6 +26,45 @@ export function createView(
   onRowClick: (cursor: Cursor) => void, actions: CommentActions,
 ) {
   const comments = createComments(actions);
+  let wrap = true;
+  const horizontal = document.createElement("div");
+  horizontal.id = "horizontal-scroll";
+  horizontal.tabIndex = -1;
+  horizontal.hidden = true;
+  horizontal.setAttribute("aria-hidden", "true");
+  const extent = document.createElement("div");
+  horizontal.append(extent);
+  host.after(horizontal);
+  function updateOffset() { host.style.setProperty("--kodiff-offset", `${horizontal.scrollLeft}px`); }
+  horizontal.addEventListener("scroll", updateOffset);
+  const measured = new Set<string>();
+  let measurementQueued = false;
+  let textExtent = 0;
+  let columnWidth = Infinity;
+  const measure = document.createElement("span");
+  measure.style.cssText = "position:fixed;visibility:hidden;width:max-content;white-space:pre;tab-size:2;font:var(--code)/var(--lh-code) var(--ko-font-family);pointer-events:none";
+  document.body.append(measure);
+  function measureColumns(reset = false) {
+    horizontal.style.left = `${host.offsetLeft}px`;
+    if (wrap) return;
+    if (reset) { textExtent = 0; columnWidth = Infinity; }
+    const texts = reset ? [...measured] : [];
+    for (const item of view.getRenderedItems()) for (const line of item.element.shadowRoot?.querySelectorAll<HTMLElement>("[data-line]") ?? []) {
+      if (!line.clientWidth) continue;
+      const text = line.textContent ?? "";
+      if (!measured.has(text)) {
+        measured.add(text);
+        texts.push(text);
+      }
+      const style = getComputedStyle(line);
+      columnWidth = Math.min(columnWidth, line.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight));
+    }
+    if (texts.length) {
+      measure.textContent = texts.join("\n");
+      textExtent = Math.max(textExtent, measure.getBoundingClientRect().width);
+    }
+    extent.style.width = `${host.clientWidth + Math.max(0, textExtent - columnWidth)}px`;
+  }
   let review = initial;
   let draft: Draft | undefined;
   let pendingComposer: { draft: Draft; scrollTop: number } | undefined;
@@ -320,6 +359,10 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
       const file = Number(itemContext.item.id);
       if ("isLineInCollapsedContext" in instance) instances.set(file, instance);
       if (phase === "unmount") { gapAnchors.delete(file); return; }
+      if (!measurementQueued) {
+        measurementQueued = true;
+        queueMicrotask(() => { measurementQueued = false; measureColumns(); });
+      }
       if (pointer) {
         const target = pointedElement();
         if (target && node.shadowRoot?.contains(target)) target.dispatchEvent(new PointerEvent("pointermove", {
@@ -392,7 +435,18 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
   }, { preferredHighlighter: "shiki-js", theme: options.theme,
     tokenizeMaxLineLength: options.tokenizeMaxLineLength, maxLineDiffLength: options.maxLineDiffLength });
   const view = new CodeView<Annotation>(options, pool);
-  const find = createFind(host, { code: view, context, options, lineNodes, lineText, cursorElements, onFold, setCursor });
+  const find = createFind(host, { code: view, context, options, lineNodes, lineText, cursorElements, onFold, setCursor,
+    revealRange(line, range) {
+      if (wrap) return;
+      measureColumns();
+      updateOffset();
+      const match = range.getBoundingClientRect(), bounds = line.getBoundingClientRect(), style = getComputedStyle(line);
+      const left = bounds.left + parseFloat(style.paddingLeft), right = bounds.right - parseFloat(style.paddingRight);
+      const delta = match.width > right - left || match.left < left ? match.left - left : Math.max(0, match.right - right);
+      horizontal.scrollLeft += delta;
+      updateOffset();
+    },
+  });
   if (Reflect.get(window, "ko")) Object.assign(window, { __koFind: find.__koFind, __koFindCancel: find.__koFindCancel });
   function select(range: SelectedLineRange | null, file: number, open: boolean) {
     if (!range) return;
@@ -659,7 +713,16 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
   }
   host.addEventListener("pointermove", event => { if (event.isTrusted) setKeyboard(false); });
   host.addEventListener("pointerdown", () => { gapAnchors.clear(); setKeyboard(false); });
-  host.addEventListener("wheel", () => { gapAnchors.clear(); }, { passive: true });
+  host.addEventListener("wheel", event => {
+    gapAnchors.clear();
+    if (wrap || !event.composedPath().some(node => node instanceof HTMLElement && node.hasAttribute("data-line"))) return;
+    if (!event.shiftKey && Math.abs(event.deltaX) <= Math.abs(event.deltaY)) return;
+    const delta = event.shiftKey ? event.deltaY || event.deltaX : event.deltaX;
+    if (!delta) return;
+    horizontal.scrollLeft += delta * (event.deltaMode === WheelEvent.DOM_DELTA_LINE ? metrics.line : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? host.clientWidth : 1);
+    if (!event.shiftKey) host.scrollTop += event.deltaY * (event.deltaMode === WheelEvent.DOM_DELTA_LINE ? metrics.line : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? host.clientHeight : 1);
+    event.preventDefault();
+  }, { passive: false });
   window.addEventListener("keydown", event => {
     if (event.composedPath().includes(host)) { gapAnchors.clear(); setKeyboard(true); }
   }, { capture: true });
@@ -809,9 +872,11 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
     view.render(true);
     markCursor();
   }
+  const baseCSS = options.unsafeCSS ?? "";
   view.setup(host);
   view.setItems(items);
   view.subscribeToScroll(synchronizeSelection);
+  new ResizeObserver(() => measureColumns(true)).observe(host);
   return {
     files, context, loaded,
     async prepareReview(snapshot: Review) {
@@ -888,6 +953,36 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
       }
       markCursor();
     },
+    setWrap(next: boolean) {
+      if (wrap === next) return;
+      const y = cursorElements(cursor)[0]?.getBoundingClientRect().top;
+      const anchor = captureAnchor(cursor);
+      wrap = next;
+      horizontal.hidden = wrap;
+      horizontal.scrollLeft = 0;
+      host.style.setProperty("--kodiff-offset", "0px");
+      gapAnchors.clear();
+      const unsafeCSS = baseCSS + (wrap ? "" : `
+[data-diff]{--diffs-code-grid:var(--diffs-grid-number-column-width) minmax(0,1fr)}
+[data-line]{min-width:0;white-space:pre!important;overflow:clip;text-indent:calc(-1 * var(--kodiff-offset,0px))}
+[data-line]::before{display:block!important;content:"";position:absolute;inset:0 auto 0 0!important;width:var(--indent)!important;height:auto!important;box-sizing:border-box;pointer-events:none;z-index:1;background-color:inherit;background-image:inherit;background-size:inherit;background-position:inherit;background-repeat:inherit;text-indent:0;padding-left:var(--s-3)}
+[data-line][data-line-type="change-addition"]::before{content:"+"}
+[data-line][data-line-type="change-deletion"]::before{content:"−"}
+`);
+      comments.prepare();
+      view.setOptions({ ...options, unsafeCSS });
+      options.unsafeCSS = unsafeCSS;
+      preserveCursor(anchor);
+      const top = cursorElements(cursor)[0]?.getBoundingClientRect().top;
+      if (y !== undefined && top !== undefined && Math.abs(top - y) >= 1) { scrollPosition(host.scrollTop + top - y); view.render(true); }
+      measureColumns(true);
+    },
+    scrollColumns(columns: number) {
+      if (wrap) return;
+      measure.textContent = "0";
+      horizontal.scrollLeft += columns * measure.getBoundingClientRect().width;
+    },
+    firstColumn() { if (!wrap) horizontal.scrollLeft = 0; },
     setLayout(layout: "split" | "stacked") {
       const diffStyle = layout === "stacked" ? "unified" : "split";
       if (options.diffStyle === diffStyle) return;
@@ -902,15 +997,17 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
       options.diffStyle = diffStyle;
       synchronizeRange();
       preserveCursor(anchor);
+      measureColumns(true);
     },
     setMetrics(next: typeof metrics) {
-      if (JSON.stringify(next) === JSON.stringify(metrics)) return;
+      if (JSON.stringify(next) === JSON.stringify(metrics)) { measureColumns(true); return; }
       metrics = next;
       options.itemMetrics = itemMetrics(next);
       options.layout = { paddingTop: 0, paddingBottom: 0, gap: 0 };
       comments.prepare();
       view.setOptions(options);
       view.render(true);
+      measureColumns(true);
     },
     setThemeType(themeType: "light" | "dark") {
       if (options.themeType === themeType) return;

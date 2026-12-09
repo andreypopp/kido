@@ -203,7 +203,8 @@ does not move it.
 | `?` | The list of keys, as a card; Escape closes it. |
 | `q` | Close kodiff. With comments that are not sent a toast says "4 comments are not sent. q again closes."; a second `q` in 3 s closes. |
 
-Long lines wrap, so there is no sideways scroll to drive.
+Long lines wrap unless Wrap is off ("Wrap", at the end of these
+notes).
 
 **The composer** takes every key as text. Command-Return adds (or
 saves); the cursor is then on the new comment. Escape with no text
@@ -427,3 +428,34 @@ Details for the build (the designer):
 
 Not checked: narrow, the keys card, the error pages and the foot's
 text line were not rendered with "Fewer".
+
+## Wrap (the user approved it, 2026-12-09, with H, L, 0 and the one offset)
+
+- **Wrap** is on at the start: a long line wraps at a word, as
+  today. Off: one row for each line, and the code scrolls
+  sideways.
+- The control is the text "Wrap" in the tree's foot, after "Split
+  Stacked": on is the text colour, off is the secondary tone, with
+  no weight change. The key is `w`. Narrow: the key, and the same
+  text in the Files menu's foot.
+- The choice is for one run, as the layout's is.
+- **One offset for the whole diff.** With Wrap off, every code
+  line of every file has the same sideways offset. In the split
+  layout the two sides move together. Reason: the reader compares
+  the same columns of the old and the new line, and a move to
+  another file or side does not jump.
+- **What does not move sideways**: the line numbers, the `+` and
+  `−` marks, the accent bars, the file headers, the hunk lines,
+  "N unchanged lines", and the comments with their composer. A
+  comment's text wraps at the width that shows.
+- **To scroll**: the trackpad or Shift-wheel over the code; with
+  the keyboard `H` and `L` move by 16 columns, and `0` goes back
+  to the first column. The cursor's move to another row does not
+  change the offset. No scroll bar is drawn at rest; the system's
+  overlay bar shows while it moves, at the pane's bottom edge.
+- A line that goes on past the right edge has no mark of its own.
+- **On a toggle** the cursor's row stays at the same height on the
+  screen, comments stay under their lines, and the offset goes
+  back to 0.
+- The keys card gets `w` "Wrap long lines" in View, and `H`, `L`,
+  `0` in Move ("Scroll left", "Scroll right", "First column").

@@ -15,6 +15,7 @@ export function createFind(host: HTMLElement, surface: {
   cursorElements(cursor: Cursor): HTMLElement[];
   onFold(file: number, collapsed: boolean): void;
   setCursor(cursor: Cursor): void;
+  revealRange(line: Element, range: Range): void;
 }) {
   const { code: view, context, options, lineNodes, lineText, cursorElements, onFold, setCursor } = surface;
   let search: SearchPanelState | undefined;
@@ -161,6 +162,17 @@ export function createFind(host: HTMLElement, surface: {
     if (mine.list !== list) return { index: 0, count: 0, loading: true };
     const element = matchElement();
     if (!element) return { index: 0, count: list.length, loading: true };
+    if (target.type === "code") {
+      const range = document.createRange(), walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      let position = 0;
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const length = node.textContent?.length ?? 0;
+        if (target.match.startCharacter >= position && target.match.startCharacter <= position + length) range.setStart(node, target.match.startCharacter - position);
+        if (target.match.endCharacter >= position && target.match.endCharacter <= position + length) { range.setEnd(node, target.match.endCharacter - position); break; }
+        position += length;
+      }
+      surface.revealRange(element, range);
+    }
     let offset = target.type === "comment" ? pending.backwards ? target.end : target.start
       : pending.backwards ? target.match.endCharacter : target.match.startCharacter;
     const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);

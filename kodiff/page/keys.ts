@@ -11,7 +11,7 @@ export type Mode =
   | { type: "send_menu"; marked: number };
 export type Action = { type: "move"; motion: Motion } | {
   type: "range" | "escape" | "comment" | "file_comment" | "activate" | "edit" | "delete" | "undo" | "viewed"
-    | "comments" | "send_menu" | "copy" | "menu_next" | "menu_previous" | "layout" | "filter" | "tree" | "help" | "quit" | "submit" | "tab" | "backtab";
+    | "wrap" | "scroll_left" | "scroll_right" | "first_column" | "comments" | "send_menu" | "copy" | "menu_next" | "menu_previous" | "layout" | "filter" | "tree" | "help" | "quit" | "submit" | "tab" | "backtab";
 };
 type Group = "Move" | "Comment" | "In the composer" | "Review" | "View" | "In the filter" | "In the tree" | "Everywhere";
 type Binding = { keys: string[]; action: Action; label: string } & (
@@ -27,6 +27,9 @@ export const bindings: Binding[] = [
   { mode: "diff", keys: ["k", "ArrowUp"], group: "Move", action: { type: "move", motion: { type: "row", direction: -1 } }, label: "Previous row" },
   { mode: "diff", keys: ["h", "ArrowLeft"], group: "Move", action: { type: "move", motion: { type: "side", side: "old" } }, label: "Old side, or fold a file" },
   { mode: "diff", keys: ["l", "ArrowRight"], group: "Move", action: { type: "move", motion: { type: "side", side: "new" } }, label: "New side, or unfold a file" },
+  { mode: "diff", keys: ["H"], group: "Move", action: { type: "scroll_left" }, label: "Scroll left" },
+  { mode: "diff", keys: ["L"], group: "Move", action: { type: "scroll_right" }, label: "Scroll right" },
+  { mode: "diff", keys: ["0"], group: "Move", action: { type: "first_column" }, label: "First column" },
   { mode: "diff", keys: ["n"], group: "Move", action: { type: "move", motion: { type: "hunk", direction: 1 } }, label: "Next hunk" },
   { mode: "diff", keys: ["p"], group: "Move", action: { type: "move", motion: { type: "hunk", direction: -1 } }, label: "Previous hunk" },
   { mode: "diff", keys: ["J"], group: "Move", action: { type: "move", motion: { type: "file", direction: 1 } }, label: "Next file" },
@@ -53,6 +56,7 @@ export const bindings: Binding[] = [
   { mode: "diff", keys: ["r"], group: "Review", action: { type: "comments" }, label: "Comments only, or all" },
   { mode: "diff", keys: ["S"], group: "Review", action: { type: "send_menu" }, label: "Send menu" },
   { mode: "diff", keys: ["y"], group: "Review", action: { type: "copy" }, label: "Copy as Markdown" },
+  { mode: "diff", keys: ["w"], group: "View", action: { type: "wrap" }, label: "Wrap long lines" },
   { mode: "diff", keys: ["s"], group: "View", action: { type: "layout" }, label: "Split or stacked" },
   { mode: "diff", keys: ["/"], group: "View", action: { type: "filter" }, label: "Filter the files" },
   { mode: "diff", keys: ["t"], group: "View", action: { type: "tree" }, label: "Go to the tree" },

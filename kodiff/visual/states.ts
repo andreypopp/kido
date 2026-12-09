@@ -19,7 +19,7 @@ try {
   if (actualState.input.type !== "diff") throw Error("Fixture repository has no diff");
   const realSource = actualState.input.source;
   const failures: Record<string, Failure> = { empty: { type: "empty" }, badrange: { type: "bad_range", message: "fatal: ambiguous argument 'mian...feature': unknown revision or path not in the working tree." }, norepo: { type: "no_repository", directory: "/tmp/scratch", message: "fatal: not a git repository (or any of the parent directories): .git" }, badpatch: { type: "not_a_patch", message: 'line 1: expected "diff --git" or "---", found "commit 7798d0cda"' } };
-  for (const [state, width] of [["kcur", 1100], ["ksel", 1100], ["kcm", 1100], ["keys", 1100], ["deleted", 1100], ["main", 1100], ["stdin", 1100], ["stacked", 760], ["narrow", 440], ["narrowt", 440], ["edge", 1100], ["empty", 1100], ["badrange", 1100], ["norepo", 1100], ["badpatch", 1100], ["hover", 1100], ["line", 1100], ["range", 1100], ["filec", 1100], ["thread", 1100], ["edit", 1100], ["viewed", 1100], ["review", 1100], ["review", 440], ["pick", 1100], ["pick", 440], ["noagent", 1100], ["noagent", 440], ["sent", 1100], ["sent", 440]] as const) {
+  for (const [state, width] of [["unwrapped-split", 1100], ["unwrapped-stacked", 760], ["kcur", 1100], ["ksel", 1100], ["kcm", 1100], ["keys", 1100], ["deleted", 1100], ["main", 1100], ["stdin", 1100], ["stacked", 760], ["narrow", 440], ["narrowt", 440], ["edge", 1100], ["empty", 1100], ["badrange", 1100], ["norepo", 1100], ["badpatch", 1100], ["hover", 1100], ["line", 1100], ["range", 1100], ["filec", 1100], ["thread", 1100], ["edit", 1100], ["viewed", 1100], ["review", 1100], ["review", 440], ["pick", 1100], ["pick", 440], ["noagent", 1100], ["noagent", 440], ["sent", 1100], ["sent", 440]] as const) {
 
     for (const colorScheme of ["light", "dark"] as const) {
       const name = `${state}-${width}-${colorScheme}`;
@@ -29,7 +29,7 @@ try {
       try {
       await page.clock.setFixedTime(new Date("2026-12-08T14:02:00Z"));
       if (state === "deleted") await page.addInitScript("const timeout=window.setTimeout;window.setTimeout=(fn,ms,...args)=>timeout(fn,ms===5000?60000:ms,...args)");
-      const review: Review = { ...initial, viewed: state === "viewed" ? [0, 1] : [], comments: ["main", "kcm", "keys", "deleted", "stacked", "viewed", "stdin", "thread", "edit", "narrow", "narrowt", "review", "pick", "noagent", "sent"].includes(state) ? [
+      const review: Review = { ...initial, wrap: !state.startsWith("unwrapped"), viewed: state === "viewed" ? [0, 1] : [], comments: ["main", "unwrapped-split", "kcm", "keys", "deleted", "stacked", "viewed", "stdin", "thread", "edit", "narrow", "narrowt", "review", "pick", "noagent", "sent"].includes(state) ? [
         { id: "first", file: 0, place: { type: "lines", side: "new", first: 115, last: 117 }, text: "`waiting` is read before the clients get their last frame. Count after the flush, or pass the list and let `stop::begin` decide." },
         { id: "router", file: 0, place: { type: "file" }, text: "Keep the router free of stop logic: this arm should only call `stop::begin`." },
         { id: "stop", file: 1, place: { type: "lines", side: "new", first: 6, last: 6 }, text: 'The refusal text goes to the CLI. Say what to do: "detach the clients or pass --force".' },
@@ -48,10 +48,11 @@ try {
         await page.waitForFunction("(()=>{const pool=window.kodiff.pool,stats=pool.getStats();return pool.isWorkingPool()&&!pool.shouldUseLocalFallback()&&stats.readyWorkers>0&&!stats.workersFailed&&stats.queuedTasks===0&&stats.activeTasks===0&&stats.busyWorkers===0})()");
         await page.evaluate("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
         await ready(page);
-        if (state === "stacked") {
+        if (state === "stacked" || state === "unwrapped-stacked") {
           await page.getByRole("button", { name: "Stacked", exact: true }).click();
           await page.waitForFunction("window.kodiff.view.getRenderedItems().find(item=>item.item.fileDiff.name==='ko_server/src/router.rs')?.element.shadowRoot.querySelector('[data-diff-type=single]')!=null");
         }
+        if (state.startsWith("unwrapped")) { await page.locator("#diff").focus(); await page.keyboard.press("L"); }
         if (state === "filec") {
           await page.locator('.fh[data-file="2"]').getByRole("button", { name: "Comment on file" }).click();
           await page.getByRole("textbox", { name: "Comment for the agent" }).waitFor();

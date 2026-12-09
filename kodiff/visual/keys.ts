@@ -127,9 +127,11 @@ try {
         chips: [...key.querySelectorAll("kbd")].map(chip => chip.textContent), text: key.nextElementSibling?.textContent,
       })));
       assert.deepEqual(rows[0], { chips: ["j", "↓"], text: "Next row" });
-      assert.deepEqual(rows[11], { chips: ["Shift", "Space"], text: "Page up" });
-      assert.deepEqual(rows[22], { chips: ["⌫", "Delete"], text: "Delete the comment" });
-      assert.deepEqual(rows[24], { chips: ["⌘", "Return"], text: "Add or save the comment" });
+      assert.deepEqual(rows[14], { chips: ["Shift", "Space"], text: "Page up" });
+      assert.deepEqual(rows[25], { chips: ["⌫", "Delete"], text: "Delete the comment" });
+      assert.deepEqual(rows[27], { chips: ["⌘", "Return"], text: "Add or save the comment" });
+      assert.deepEqual(rows.slice(4, 7), [{ chips: ['H'], text: 'Scroll left' }, { chips: ['L'], text: 'Scroll right' }, { chips: ['0'], text: 'First column' }]);
+      assert.deepEqual(rows.find(row => row.chips.includes('w')), { chips: ['w'], text: 'Wrap long lines' });
       const reference = await run.browser.newPage();
       try {
         for (const [width, height, dark, columns] of [
@@ -146,7 +148,7 @@ try {
           await reference.goto(new URL(`../../app/design/kodiff/mockup.html#s=keys&w=${width}${dark ? "&dark" : ""}`, import.meta.url).href);
           if (height === 400) await js(reference, "document.getElementById('pane').style.height='400px'");
           await reference.locator("#pane").screenshot({ path: `/tmp/kodiff-keys/mockup-${suffix}.png` });
-          assert.deepEqual(rows, await js(reference, `[...document.querySelectorAll('.kr')].map(row=>({
+          assert.deepEqual(rows.filter(row => !row.chips.some(chip => ['H', 'L', '0', 'w'].includes(chip ?? ''))), await js(reference, `[...document.querySelectorAll('.kr')].map(row=>({
             chips:[...row.querySelectorAll('kbd')].map(chip=>chip.textContent),text:row.lastElementChild.textContent}))`));
         }
       } finally { await reference.close(); }
