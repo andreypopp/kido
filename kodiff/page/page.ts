@@ -257,9 +257,9 @@ else {
     sum.append(`${source.type === "git" ? "\u00a0· " : ""}${files.length} files `, added, " ", removed, leftOut);
     element("totals").append(directory, sum);
     filesButton.textContent = `Files ${files.length}`;
-    const onTreeFile = (index: number) => {
+    const onTreeFile = (index: number, input: "pointer" | "keyboard") => {
       if (view.getDisplay() === "comments" && !view.context.files.some(file => file.index === index)) view.setDisplay("full");
-      view.setCursor({ type: "header", file: index });
+      view.setCursor({ type: "header", file: index }, input === "pointer" ? "target" : "keyboard");
       if (mode.type !== "composer") {
         mode = { type: "diff" };
         host.focus({ preventScroll: true });
@@ -630,7 +630,7 @@ else {
           if (index === undefined) break;
           const value = !accepted.review.viewed.includes(index);
           actions.viewed(index, value);
-          if (value && activeMode !== "tree") view.setCursor(move(view.context, { type: "header", file: index }, { type: "file", direction: 1 }));
+          if (value && activeMode !== "tree") view.setCursor(move(view.context, { type: "header", file: index }, { type: "file", direction: 1 }), "keyboard");
           break;
         }
         case "layout":

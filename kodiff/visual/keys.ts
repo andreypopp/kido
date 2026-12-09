@@ -28,6 +28,35 @@ const errors: string[] = [];
 try {
   await mkdir("/tmp/kodiff-keys", { recursive: true });
   const regressions: { name: string; review?: Review; patch?: string; run(page: Page): Promise<void> }[] = [
+    { name: "keyboard cursor keeps four scaled rows of scroll margin", patch: 'diff --git a/long.ts b/long.ts\nnew file mode 100644\n--- /dev/null\n+++ b/long.ts\n@@ -0,0 +1,200 @@\n'+Array.from({length:200},(_,i)=>'+line '+(i+1)+'\n').join(''), async run(page) {
+      const failures: string[] = [];
+      for (const size of [11, 13, 19.5]) {
+        await js(page, `(()=>{document.documentElement.style.setProperty('--ko-font-size','${size}px');window.dispatchEvent(new Event('ko-theme'))})()`);
+        await page.locator('#diff').focus();
+        await page.keyboard.press('g');
+        for (let index=0;index<70;index++) await page.keyboard.press('j');
+        const geometry = () => js<{top:number;bottom:number;margin:number;scroll:number;maximum:number}>(page, `(()=>{const host=document.querySelector('#diff'),viewport=host.getBoundingClientRect(),root=window.kodiff.view.getRenderedItems()[0].element.shadowRoot,row=root.querySelector('[data-line][data-kodiff-cursor]'),box=row.getBoundingClientRect(),header=document.querySelector('.fh').getBoundingClientRect();return {top:box.top-viewport.top-header.height,bottom:viewport.bottom-box.bottom,margin:4*box.height,scroll:host.scrollTop,maximum:host.scrollHeight-host.clientHeight}})()`);
+        await js(page,'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+        const down=await geometry();
+        if (down.bottom+1<down.margin) failures.push(`${size}px j bottom gap ${down.bottom}, required ${down.margin}`);
+        const before=down.scroll;
+        await page.keyboard.press('k');
+        await js(page,'new Promise(resolve=>requestAnimationFrame(resolve))');
+        assert.equal((await geometry()).scroll,before,'movement inside the margin band does not scroll');
+        await page.keyboard.press('G');
+        await js(page,'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+        const end=await geometry();
+        assert.ok(Math.abs(end.scroll-end.maximum)<=1,'the final row clamps at the diff end');
+        for (let index=0;index<70;index++) await page.keyboard.press('k');
+        await js(page,'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+        const up=await geometry();
+        if (up.top+1<up.margin) failures.push(`${size}px k top gap ${up.top}, required ${up.margin}`);
+        await page.keyboard.press('g');
+        await js(page,'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+        assert.equal(await js(page,'window.kodiff.view.getScrollTop()'),0,'the first row clamps at the diff start');
+      }
+      assert.deepEqual(failures,[]);
+    } },
     { name: "theme metrics keep tree state", review:{...initial,viewed:[0],comments:[{id:'tree-review',file:0,place:{type:'file'},text:'Keep the tree review'}]}, async run(page) {
       await js(page,"(()=>{const tree=window.kodiff.tree;tree.getItem('app/')?.collapse();window.treeBeforeMetrics=tree})()");
       await page.getByRole('textbox',{name:'Filter files'}).fill('router');

@@ -30,6 +30,40 @@ try {
     if (result.top !== before || !result.visible || !result.focused) failures.push(`file ${file} ${action}: scroll ${before} -> ${result.top}, visible=${result.visible}, focused=${result.focused}`);
     await page.getByRole("button", { name: "Cancel", exact: true }).click();
   }
+  const longPage = await run.browser.newPage({ viewport: { width: 1100, height: 820 } });
+  const longPatch = Array.from({ length: 10 }, (_, file) => `diff --git a/long${file}.ts b/long${file}.ts\n--- a/long${file}.ts\n+++ b/long${file}.ts\n@@ -1 +1,160 @@\n-old\n${Array.from({ length: 160 }, (_, line) => `+const value${line} = ${line};`).join("\n")}\n`).join("");
+  await routeInput(longPage, { type: "diff", source: { type: "stdin" } }, longPatch);
+  await longPage.goto(run.url); await ready(longPage);
+  for (const [top, action] of [[10, "click"], [500, "click"], [1800, "click"], [500, "key"], [0, "folded"], [0, "tree"]] as const) {
+    if (action === "key") await longPage.locator('.fh[data-file="0"]').click();
+    if (action === "folded") {
+      await longPage.locator("#diff").evaluate(element => { element.scrollTop = 0; });
+      await longPage.locator('.fh[data-file="0"] .fold').click();
+      await longPage.locator('.fh[data-file="0"]').click();
+    }
+    if (action === "tree") {
+      await longPage.locator("#filter").fill("long9.ts");
+      await longPage.locator("#filter").press("ArrowDown");
+      await longPage.keyboard.press("Enter");
+      await longPage.waitForFunction("document.getElementById('cursor-description').textContent.includes('long9.ts, file header')");
+      await longPage.locator("#filter").fill("");
+    }
+    await longPage.locator("#diff").evaluate((element, value) => { element.scrollTop = value; }, top);
+    await longPage.waitForFunction(`window.kodiff.view.getScrollTop()===${top}&&document.querySelector('.fh[data-file="0"]')&&getComputedStyle(document.querySelector('.fh[data-file="0"]')).pointerEvents!=='none'`);
+    if (action === "click") {
+      const button = await longPage.locator('.fh[data-file="0"] .comment').boundingBox();
+      assert.ok(button);
+      await longPage.mouse.click(button.x + button.width / 2, button.y + button.height / 2);
+    } else {
+      await longPage.locator("#diff").focus();
+      await longPage.keyboard.press("C");
+    }
+    await js(longPage, "new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))");
+    const result = await js<{ visible: boolean; focused: boolean; top: number }>(longPage, `(()=>{const composer=document.querySelector('.composer'),host=document.querySelector('#diff').getBoundingClientRect(),header=document.querySelector('.fh').getBoundingClientRect(),box=composer?.getBoundingClientRect();return {top:window.kodiff.view.getScrollTop(),box:box&&{top:box.top,bottom:box.bottom},host:{top:host.top,bottom:host.bottom},visible:!!box&&box.top>=host.top+header.height&&box.bottom<=host.bottom,focused:!!composer&&document.activeElement===composer.querySelector('textarea')}})()`);
+    if (!result.visible || !result.focused || top > 0 && result.top !== 0) failures.push(`${action} file composer from ${top}: ${JSON.stringify(result)}`);
+    await longPage.keyboard.press("Escape");
+  }
+  await longPage.close();
   for (const size of [11, 13, 19.5]) {
     await js(page, `(()=>{document.documentElement.style.setProperty('--ko-font-size','${size}px');window.dispatchEvent(new Event('ko-theme'))})()`);
     await page.locator('.fh[data-file="0"] .fold').click();
@@ -43,5 +77,5 @@ try {
   }
   await page.close();
   assert.deepEqual(failures, []);
-  process.stdout.write("PASS compact headers and visible file composers keep their scroll\n");
+  process.stdout.write("PASS compact headers and file composers preserve or minimally adjust scroll\n");
 } finally { await run.close(); }

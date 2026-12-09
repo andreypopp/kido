@@ -260,7 +260,7 @@ const root = "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDif
     await js(page,'new Promise(resolve=>requestAnimationFrame(resolve))');
     const scroll = await js<number>(page, 'window.kodiff.view.getScrollTop()');
     await page.keyboard.press('j');
-    assert.equal(await js(page, 'window.kodiff.view.getScrollTop()'), scroll, 'first row already visible below its header does not scroll');
+    assert.equal(await js(page, 'window.kodiff.view.getScrollTop()'), scroll, 'first row inside the keyboard margin band does not scroll');
     await js(page, '(()=>{window.kodiff.recording=false})()');
     return {frames:frames.length};
   }, async page => {

@@ -2290,9 +2290,12 @@ frames when the content changes: pausing the renderer (its occlusion
 state) redraws asynchronously when it resumes, so the layer would show
 an old frame after `leave`.
 
-The page lies inside the pane's chrome, 1 pt from each edge and below
-the runtime stripe when the pane has one, so the focus border and the
-stripe, which the chrome draws, are never under the page. The inset does
+The page lies inside the pane's chrome, 1 pt from each edge, below
+the runtime stripe when the pane has one and below a float's move band,
+so the focus border, the stripe and the band, which the chrome draws,
+are never under the page. The page does not keep the terminal's cell
+grid: the grid's remainder at the chrome's edges would show as an empty
+strip beside the page. The inset does
 not change with focus, so a focus change does not resize the page.
 Edit → Reload Page (⌘R) reloads the focused pane's page; it is enabled
 only while the pane shows a page.

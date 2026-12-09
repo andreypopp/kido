@@ -351,9 +351,13 @@ require of a copy.
   scrolls only far enough to show the composer. A key that only asks a
   question (Escape with text in the composer) keeps the composer's
   height. A save keeps the composer until the saved review's comment
-  replaces it in the same turn. A cursor row that is fully visible
-  under its file's header does not scroll; one that is not gets three
-  lines of room. `r`, `s` and an expanded gap keep a row at its
+  replaces it in the same turn. Keyboard movement keeps four code
+  rows above the cursor, below the sticky header, and four below it.
+  Movement inside this band does not scroll. Movement into its margin
+  scrolls the least distance that restores the band, bounded by the
+  diff's ends. A row taller than the band aligns below the header.
+  Pointer selection does not use this margin. `r`, `s` and an expanded
+  gap keep a row at its
   viewport y where the scroll range permits: the cursor's row for `r`
   and `s`, and the lines next to the gap for an expansion, which
   grows away from them, with the cursor on the revealed line beside

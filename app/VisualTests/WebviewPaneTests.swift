@@ -8,6 +8,7 @@ import QuickLookUI
 import KoModel
 import KoClient
 import SidebarFeed
+import PaneGeometry
 @testable import Kido
 
 @MainActor private final class PreviewTestWindow: NSWindow {
@@ -191,6 +192,11 @@ import SidebarFeed
         let pane = try await pageFloat()
         let host = try XCTUnwrap(pane.webviewView)
         let float = try XCTUnwrap(pane.window as? FloatWindow)
+        let chrome = try XCTUnwrap(host.superview as? PaneChrome)
+        XCTAssertEqual(host.frame.minX, chrome.bounds.minX + 1)
+        XCTAssertEqual(host.frame.maxX, chrome.bounds.maxX - 1)
+        XCTAssertEqual(host.frame.minY, PaneLayout.floatTop)
+        XCTAssertEqual(host.frame.maxY, chrome.bounds.maxY - 1)
         for dark in [false, true] {
             if dark { try await darken() }
             let overlay = NSImageView(frame: host.browser.frame)
@@ -685,8 +691,6 @@ import SidebarFeed
                 for (actual, value) in zip([color.redComponent, color.greenComponent, color.blueComponent], [expected.redComponent, expected.greenComponent, expected.blueComponent]) {
                     XCTAssertEqual(actual, value, accuracy: 0.01, "webview paper follows pane focus")
                 }
-                let chrome = try XCTUnwrap(view.superview)
-                let scale = CGFloat(image.pixelsWide) / chrome.bounds.width
                 let foreground = try XCTUnwrap(runtime.foreground.usingColorSpace(.sRGB))
                 for (x, swatch, label) in [(40.0, foreground, "foreground swatch"),
                                            (100.0, NSColor(srgbRed: 18.0 / 255, green: 52.0 / 255, blue: 86.0 / 255, alpha: 1), "hard-coded swatch")] {
@@ -695,10 +699,6 @@ import SidebarFeed
                     for (actual, value) in zip([pixel.redComponent, pixel.greenComponent, pixel.blueComponent], [swatch.redComponent, swatch.greenComponent, swatch.blueComponent]) {
                         XCTAssertEqual(actual, value, accuracy: 0.01, label)
                     }
-                }
-                let strip = try XCTUnwrap(image.colorAt(x: Int((frame.minX - 2) * scale), y: Int(frame.midY * scale)))
-                for (actual, value) in zip([strip.redComponent, strip.greenComponent, strip.blueComponent], [expected.redComponent, expected.greenComponent, expected.blueComponent]) {
-                    XCTAssertEqual(actual, value, accuracy: 0.01, "surrounding strip matches page paper")
                 }
             }
             NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
@@ -728,7 +728,7 @@ import SidebarFeed
         XCTAssertEqual(web.alphaValue, 1, "a live resize while visible is not covered")
         XCTAssertNil(lifted)
         let hidden = try XCTUnwrap(terminal)
-        let before = web.frame.width
+        let before = pane.bounds.width
         hidden.isHidden = true
         let content = window.contentView!.bounds
         window.setContentSize(NSSize(width: content.width - 120, height: content.height))

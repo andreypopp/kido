@@ -7,7 +7,7 @@ import XCTest
 @testable import Kido
 
 @MainActor final class WebviewPaneTests: KoTestCase {
-    func testKodiffHighlightsInModuleWorker() throws {
+    private func kodiffPage(_ check: (WKWebView, String, PaneChrome) throws -> Void) throws {
         let checkout = try XCTUnwrap(ProcessInfo.processInfo.environment["KO_CHECKOUT"])
         let kodiff = checkout + "/build/kodiff/bin/kodiff"
         XCTAssertTrue(FileManager.default.isExecutableFile(atPath: kodiff), "Missing kodiff build: \(kodiff)")
@@ -17,13 +17,14 @@ import XCTest
         XCTAssertEqual(node.status, 0, "The VM needs node 24 or later")
         let dir = try stateDir()
         let patch = dir + "/worker.patch"
+        let lines = (1...120).map { "+export const value\($0): number = \($0);" }.joined(separator: "\n")
         try """
         diff --git a/example.ts b/example.ts
-        --- a/example.ts
+        new file mode 100644
+        --- /dev/null
         +++ b/example.ts
-        @@ -1 +1 @@
-        -export const answer: number = 41;
-        +export const answer: number = 42;
+        @@ -0,0 +1,120 @@
+        \(lines)
 
         """.write(toFile: patch, atomically: true, encoding: .utf8)
         let koBin = URL(fileURLWithPath: tools.ko).deletingLastPathComponent().path
@@ -36,6 +37,8 @@ import XCTest
             case .terminal(let terminal):
                 pagePath = terminal.webview?.page?.path
                 return pagePath != nil && terminal.webview?.serving == true
+            case .page:
+                return false
             }
         }
         let startupScreen = pagePath == nil ? try? output(["api", "/panes/\(PaneID(number: 1))/screen"], dir: dir) : nil
@@ -43,39 +46,105 @@ import XCTest
         let board = NSPasteboard(name: .init("kodiff-worker-" + UUID().uuidString))
         defer { board.releaseGlobally() }
         let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: board))
-        let pane = try XCTUnwrap(PaneView(runtime: runtime, pane: PaneID(number: 1), font: 0))
-        let view = WebviewPaneView(pane: pane, client: client)
-        defer { view.close() }
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+        let session = SessionView(runtime: runtime)
+        session.client = client
+        session.surface = { (try? client.model())?.pane($0)?.surface }
+        let model = try client.model()
+        let id = try XCTUnwrap(model.layout.layout.windows.first?.id)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 903, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.contentView = view
+        window.contentView = session
         window.orderFront(nil)
-        defer { window.close() }
+        defer { session.close(); window.close() }
+        session.update(model.layout.layout.windows, shown: id, selected: PaneID(number: 1), marks: [:])
+        let host = try XCTUnwrap(session.windows[id])
+        host.isHidden = false
+        XCTAssertGreaterThan(host.present(), 0)
+        host.layoutSubtreeIfNeeded()
+        let pane = try XCTUnwrap(session.retainedPanes.first)
+        wait("the pane shows its page") { pane.webviewView != nil }
+        let view = try XCTUnwrap(pane.webviewView)
+        let chrome = try XCTUnwrap(view.superview as? PaneChrome)
         view.update(path: path, serving: true)
-        var diagnostics = "The page has not loaded"
-        var highlighted = false
-        wait("kodiff completes worker highlighting", within: 15) {
-            guard let state = try? self.javascript(view.browser, """
-            const pool = window.kodiff?.pool;
-            const stats = pool?.getStats();
-            const tokens = window.kodiff?.view.getRenderedItems().flatMap(item =>
-              [...(item.element.shadowRoot?.querySelectorAll('[data-line] span') ?? [])])
-              .filter(node => node.getAttribute('style')?.includes('--diffs-token-')) ?? [];
-            return { success: !!pool && pool.isWorkingPool() && !pool.shouldUseLocalFallback() &&
-              stats.readyWorkers > 0 && !stats.workersFailed && tokens.length > 0,
-              diagnostics: JSON.stringify({ url: location.href, stats, working: pool?.isWorkingPool(),
-                fallback: pool?.shouldUseLocalFallback(), tokens: tokens.length }) };
-            """) as? [String: Any] else { return false }
-            diagnostics = state["diagnostics"] as? String ?? "Missing diagnostics"
-            highlighted = state["success"] as? Bool == true
-            return highlighted
+        try check(view.browser, dir, chrome)
+    }
+
+    func testKodiffHighlightsInModuleWorker() throws {
+        try kodiffPage { browser, dir, _ in
+            var diagnostics = "The page has not loaded"
+            var highlighted = false
+            wait("kodiff completes worker highlighting", within: 15) {
+                guard let state = try? self.javascript(browser, """
+                const pool = window.kodiff?.pool;
+                const stats = pool?.getStats();
+                const tokens = window.kodiff?.view.getRenderedItems().flatMap(item =>
+                  [...(item.element.shadowRoot?.querySelectorAll('[data-line] span') ?? [])])
+                  .filter(node => node.getAttribute('style')?.includes('--diffs-token-')) ?? [];
+                return { success: !!pool && pool.isWorkingPool() && !pool.shouldUseLocalFallback() &&
+                  stats.readyWorkers > 0 && !stats.workersFailed && tokens.length > 0,
+                  diagnostics: JSON.stringify({ url: location.href, stats, working: pool?.isWorkingPool(),
+                    fallback: pool?.shouldUseLocalFallback(), tokens: tokens.length }) };
+                """) as? [String: Any] else { return false }
+                diagnostics = state["diagnostics"] as? String ?? "Missing diagnostics"
+                highlighted = state["success"] as? Bool == true
+                return highlighted
+            }
+            if !highlighted {
+                let screen = try? output(["api", "/panes/\(PaneID(number: 1))/screen"], dir: dir)
+                diagnostics += "\nPane screen: " + (screen ?? "unavailable")
+            }
+            XCTAssertTrue(highlighted, diagnostics)
+            print("kodiff worker check: \(diagnostics)")
         }
-        if !highlighted {
-            let screen = try? output(["api", "/panes/\(PaneID(number: 1))/screen"], dir: dir)
-            diagnostics += "\nPane screen: " + (screen ?? "unavailable")
+    }
+
+    func testKodiffAddedRowsReachPaneEdge() throws {
+        try kodiffPage { browser, _, chrome in
+            var measurements: [String: Any]?
+            wait("kodiff mounts an added row", within: 15) {
+                measurements = try? self.javascript(browser, """
+                const item = window.kodiff?.view.getRenderedItems()[0];
+                const root = item?.element.shadowRoot;
+                const row = root?.querySelector('[data-line-type="change-addition"][data-line]');
+                if (!row) return null;
+                const inspect = element => {
+                  if (!element) return null;
+                  const rect = element.getBoundingClientRect(), style = getComputedStyle(element);
+                  return { left: rect.left, right: rect.right, width: rect.width,
+                    clientWidth: element.clientWidth, scrollWidth: element.scrollWidth,
+                    padding: style.padding, margin: style.margin, cssWidth: style.width,
+                    scrollbarGutter: style.scrollbarGutter, scrollbarWidth: style.scrollbarWidth };
+                };
+                const diff = document.querySelector('#diff');
+                return { innerWidth, diffRight: diff.getBoundingClientRect().right,
+                  rowRight: row.getBoundingClientRect().right,
+                  diagnostics: JSON.stringify({ innerWidth, devicePixelRatio,
+                    font: getComputedStyle(document.documentElement).getPropertyValue('--ko-font-size'),
+                    round: CSS.supports('height','round(up,19.5px,1px)'),
+                    cqi: CSS.supports('width','100cqi'), lightDark: CSS.supports('color','light-dark(black,white)'),
+                    colorMix: CSS.supports('color','color-mix(in srgb,black,white)'),
+                    html: inspect(document.documentElement), body: inspect(document.body),
+                    main: inspect(document.querySelector('main')), diff: inspect(diff),
+                    host: inspect(item.element), pre: inspect(root.querySelector('[data-diff]')),
+                    code: inspect(row.closest('[data-code]')), gutter: inspect(root.querySelector('[data-gutter]')),
+                    content: inspect(row.closest('[data-content]')), row: inspect(row) }) };
+                """) as? [String: Any]
+                return measurements != nil
+            }
+            let value = try XCTUnwrap(measurements)
+            let diagnostics = try XCTUnwrap(value["diagnostics"] as? String)
+            print("kodiff row geometry: \(diagnostics)")
+            let right = try XCTUnwrap(value["rowRight"] as? Double)
+            let diffRight = try XCTUnwrap(value["diffRight"] as? Double)
+            let innerWidth = try XCTUnwrap(value["innerWidth"] as? Double)
+            XCTAssertEqual(diffRight, innerWidth, accuracy: 1, diagnostics)
+            XCTAssertEqual(right, diffRight, accuracy: 1, diagnostics)
+            let frame = browser.convert(browser.bounds, to: chrome)
+            XCTAssertEqual(frame.maxX, chrome.bounds.maxX - 1, accuracy: 0.01,
+                "Browser frame \(frame), chrome \(chrome.bounds). " + diagnostics)
+            XCTAssertEqual(frame.minX, chrome.bounds.minX + 1, accuracy: 0.01,
+                "Browser frame \(frame), chrome \(chrome.bounds)")
         }
-        XCTAssertTrue(highlighted, diagnostics)
-        print("kodiff worker check: \(diagnostics)")
     }
 
     func testHTTPFailureCanRetry() throws { try documentFailure(.http) }

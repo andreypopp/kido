@@ -2,7 +2,7 @@ import { FileTree, type FileTreeOptions } from "@pierre/trees";
 import type { File } from "./files.ts";
 import { initial, type Review } from "../review.ts";
 
-export function createTree(host: HTMLElement, files: File[], rowHeight: number, onFile: (index: number) => void) {
+export function createTree(host: HTMLElement, files: File[], rowHeight: number, onFile: (index: number, input: "pointer" | "keyboard") => void) {
   let review = initial;
   const indices = new Map<string, number>();
   for (const file of files) {
@@ -97,7 +97,7 @@ ${deletedRules.join("\n")}
       return;
     }
     const index = indices.get(row.dataset.itemPath ?? "");
-    if (index !== undefined) onFile(index);
+    if (index !== undefined) onFile(index, "pointer");
   };
   host.addEventListener("click", click, { capture: true });
   const size = () => { host.style.setProperty("--kodiff-tree-height", `${tree.getVisibleCount() * tree.getItemHeight()}px`); };
@@ -157,7 +157,7 @@ ${deletedRules.join("\n")}
       if (item && "toggle" in item) item.toggle();
       else {
         const index = indices.get(item?.getPath() ?? "");
-        if (index !== undefined) onFile(index);
+        if (index !== undefined) onFile(index, "keyboard");
       }
     },
     focusedFile() { return indices.get(tree.getFocusedItem()?.getPath() ?? ""); },

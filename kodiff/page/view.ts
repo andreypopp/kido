@@ -350,7 +350,11 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
       if (opening && draft === opening.draft && draftLocation(opening.draft, review.comments).file === file) queueMicrotask(() => {
         if (pendingComposer !== opening || draft !== opening.draft) return;
         const bounds = node.querySelector(".composer")?.getBoundingClientRect();
-        if (!bounds) return;
+        if (!bounds || bounds.height === 0) {
+          view.scrollTo({ type: "item", id: String(file), align: "start" });
+          view.render(true);
+          return;
+        }
         pendingComposer = undefined;
         const viewport = host.getBoundingClientRect();
         const minimum = host.scrollTop + bounds.bottom - viewport.bottom;
@@ -599,20 +603,31 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
     }
   }
   new ResizeObserver(() => layoutHeaders([...host.querySelectorAll<HTMLElement>(".fh")])).observe(host);
-  function scrollCursor(selected: Cursor) {
+  function scrollCursor(selected: Cursor, behavior: "keyboard" | "target") {
     const file = cursorFile(context, selected);
-    if (selected.type !== "header") {
-      const bounds = cursorElements(selected)[0]?.getBoundingClientRect();
+    const margin = behavior === "keyboard" ? 4 * metrics.line : 0;
+    const adjust = () => {
       const viewport = host.getBoundingClientRect();
-      if (bounds && bounds.top >= viewport.top + metrics.header && bounds.bottom <= viewport.bottom) return;
-    }
+      const item = selected.type === "header" ? view.getScrollTargetRect({ type: "item", id: String(file) }) : undefined;
+      if (selected.type === "header" && behavior === "target") return false;
+      const bounds = item
+        ? [{ top: viewport.top + item.top - host.scrollTop, bottom: viewport.top + item.top - host.scrollTop + metrics.header }]
+        : cursorElements(selected).map(element => element.getBoundingClientRect()).filter(rect => rect.height > 0);
+      if (!bounds.length) return false;
+      const top = Math.min(...bounds.map(rect => rect.top));
+      const bottom = Math.max(...bounds.map(rect => rect.bottom));
+      const visibleTop = viewport.top + metrics.header;
+      const delta = bottom - top > viewport.bottom - visibleTop - 2 * margin ? top - visibleTop
+        : top < visibleTop + margin ? top - visibleTop - margin
+        : bottom > viewport.bottom - margin ? bottom - viewport.bottom + margin : 0;
+      const target = Math.max(0, Math.min(host.scrollHeight - host.clientHeight, host.scrollTop + delta));
+      if (target !== host.scrollTop) { scrollPosition(target); view.render(true); }
+      return true;
+    };
+    if (adjust()) return;
     if (selected.type === "line") {
-      const bounds = cursorElements(selected).map(element => element.getBoundingClientRect());
-      const viewport = host.getBoundingClientRect();
-      if (bounds.length && Math.min(...bounds.map(rect => rect.top)) >= viewport.top + metrics.header
-        && Math.max(...bounds.map(rect => rect.bottom)) <= viewport.bottom) return;
       view.scrollTo({ type: "line", id: String(file), lineNumber: selected.line,
-        side: selected.side === "old" ? "deletions" : "additions", align: "nearest", offset: 3 * metrics.line });
+        side: selected.side === "old" ? "deletions" : "additions", align: "nearest", offset: margin || 3 * metrics.line });
     } else if (selected.type === "header") view.scrollTo({ type: "item", id: String(file), align: "start" });
     else {
       const comment = selected.type === "comment" ? review.comments.find(comment => comment.id === selected.id) : undefined;
@@ -621,39 +636,20 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
       const line = comment?.place.type === "lines" ? comment.place.last : gap?.new ?? gap?.old;
       if (line === undefined) view.scrollTo({ type: "item", id: String(file), align: "start" });
       else view.scrollTo({ type: "line", id: String(file), lineNumber: line,
-        side: comment?.place.type === "lines" && comment.place.side === "old" ? "deletions" : "additions", align: "nearest", offset: 3 * metrics.line });
-      requestAnimationFrame(() => {
-        if (cursor !== selected) return;
-        markCursor();
-      });
+        side: comment?.place.type === "lines" && comment.place.side === "old" ? "deletions" : "additions", align: "nearest", offset: margin || 3 * metrics.line });
     }
     view.render(true);
-    if (selected.type === "comment") queueMicrotask(() => {
+    requestAnimationFrame(() => {
       if (cursor !== selected) return;
-      const comment = review.comments.find(comment => comment.id === selected.id);
-      const bounds = cursorElements(selected)[0]?.getBoundingClientRect();
-      if (!comment || !bounds) return;
-      const viewport = host.getBoundingClientRect();
-      const top = viewport.top + metrics.header;
-      if (bounds.top >= top && bounds.bottom <= viewport.bottom) return;
-      const target = comment.place.type === "lines"
-        ? { type: "line" as const, id: String(file), lineNumber: comment.place.last,
-          side: comment.place.side === "old" ? "deletions" as const : "additions" as const }
-        : { type: "item" as const, id: String(file) };
-      const source = view.getScrollTargetRect(target);
-      if (!source) return;
-      const delta = bounds.top < top || bounds.height > viewport.height - metrics.header
-        ? bounds.top - top : bounds.bottom - viewport.bottom;
-      view.scrollTo({ ...target, align: "start", offset: source.top - host.scrollTop - delta - (target.type === "line" ? metrics.header : 0) });
-      view.render(true);
+      adjust();
       markCursor();
     });
   }
-  function setCursor(next: Cursor, scroll = true) {
+  function setCursor(next: Cursor, scroll: false | "keyboard" | "target" = "target") {
     if (scroll) { gapAnchors.clear(); }
     cursor = next;
     synchronizeRange();
-    if (scroll) scrollCursor(next);
+    if (scroll) scrollCursor(next, scroll);
     markCursor();
   }
   function setKeyboard(value: boolean) {
@@ -670,7 +666,7 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
   function moveCursor(motion: Motion) {
     setKeyboard(true);
     if (motion.type !== "page") {
-      setCursor(normalize(context, move(context, cursor, motion)));
+      setCursor(normalize(context, move(context, cursor, motion)), "keyboard");
       return;
     }
     view.render(true);
@@ -680,7 +676,7 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
     const delta = destination - host.scrollTop;
     const destinationRow = view.getRenderedItems().flatMap(item => [...item.element.shadowRoot?.querySelectorAll<HTMLElement>("[data-line]") ?? []]
       .map(element => ({ element, file: item.id, bounds: element.getBoundingClientRect() })))
-      .filter(row => row.bounds.bottom > viewportBefore.top + metrics.header + 3 * metrics.line + delta)
+      .filter(row => row.bounds.bottom > viewportBefore.top + metrics.header + 4 * metrics.line + delta)
       .sort((a, b) => a.bounds.top - b.bounds.top)[0];
     const anchor = view.getScrollAnchor(destination);
     if (destinationRow) view.scrollTo({ type: "line", id: destinationRow.file, lineNumber: Number(destinationRow.element.dataset.line),
@@ -694,11 +690,11 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
     const viewport = host.getBoundingClientRect();
     const visible = view.getRenderedItems().flatMap(item => [...item.element.shadowRoot?.querySelectorAll<HTMLElement>("[data-line]") ?? []]
       .map(element => ({ element, file: Number(item.id), bounds: element.getBoundingClientRect() })))
-      .filter(row => row.bounds.bottom > viewport.top + metrics.header + 3 * metrics.line && row.bounds.top < viewport.bottom)
+      .filter(row => row.bounds.top >= viewport.top + metrics.header + 4 * metrics.line && row.bounds.bottom <= viewport.bottom - 4 * metrics.line)
       .sort((a, b) => a.bounds.top - b.bounds.top);
     const row = visible[0];
     if (row) setCursor({ type: "line", file: row.file, line: Number(row.element.dataset.line),
-      side: row.element.closest("[data-deletions]") || row.element.dataset.lineType === "change-deletion" ? "old" : "new" }, false);
+      side: row.element.closest("[data-deletions]") || row.element.dataset.lineType === "change-deletion" ? "old" : "new" }, "keyboard");
     else markCursor();
   }
   host.addEventListener("click", event => {
