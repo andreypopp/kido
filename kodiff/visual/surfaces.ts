@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { harness, ready } from "./harness.ts";
+import { harness, ready, routeInput } from "./harness.ts";
 import { js } from "../../koa/visual/capture.ts";
 
 const run = await harness();
@@ -11,7 +11,7 @@ try {
     for (const layout of ["Split", "Stacked"]) {
       await page.getByRole("button", { name: layout, exact: true }).click();
       await page.waitForFunction("window.kodiff.view.getRenderedItems()[0]?.element.shadowRoot.querySelector('[data-line-type=change-addition][data-line]')");
-      const edges = await js<number[]>(page, `(()=>{const root=window.kodiff.view.getRenderedItems()[0].element.shadowRoot;const line=root.querySelector('[data-line-type=change-addition][data-line]');const code=line.closest('[data-code]');const gutter=code.querySelector('[data-column-number][data-line-type=change-addition]');const column=document.querySelector('#diff').getBoundingClientRect();const split=window.kodiff.options.diffStyle==='split';return [gutter.getBoundingClientRect().left-(split?(column.left+column.right)/2:column.left),line.getBoundingClientRect().right-column.right]})()`);
+      const edges = await js<number[]>(page, `(()=>{const root=window.kodiff.view.getRenderedItems()[0].element.shadowRoot;const line=root.querySelector('[data-line-type=change-addition][data-line]');const code=line.closest('[data-code]');const gutter=code.querySelector('[data-column-number][data-line-type=change-addition]');const column=document.querySelector('#diff').getBoundingClientRect();const tree=document.querySelector('#sidebar').getBoundingClientRect();const split=window.kodiff.options.diffStyle==='split';return [gutter.getBoundingClientRect().left-(split?(column.left+column.right)/2:column.left),line.getBoundingClientRect().right-innerWidth,root.querySelector('[data-column-number]').getBoundingClientRect().left-tree.right,column.right-innerWidth]})()`);
       if (edges.some(edge => Math.abs(edge) > 1)) failures.push(`${colorScheme} ${layout} row edge offsets: ${edges}`);
     }
     for (const kind of ["line", "file", "edit"]) {
@@ -40,6 +40,22 @@ try {
     }
     await page.close();
   }
+  const scrolling = await run.browser.newPage({ viewport: { width: 1100, height: 820 } });
+  const patch = Array.from({ length: 60 }, (_, file) => `diff --git a/file${file}.ts b/file${file}.ts\n--- a/file${file}.ts\n+++ b/file${file}.ts\n@@ -1 +1,40 @@\n-old\n${Array.from({ length: 40 }, (_, line) => `+const value${line} = ${line};`).join("\n")}\n`).join("");
+  await routeInput(scrolling, { type: "diff", source: { type: "stdin" } }, patch);
+  await scrolling.goto(run.url); await ready(scrolling);
+  const diff = scrolling.locator("#diff");
+  await diff.hover();
+  await scrolling.mouse.wheel(0, 2400);
+  await scrolling.waitForFunction("window.kodiff.view.getScrollTop()>1000 && window.kodiff.view.getRenderedItems().some(item=>Number(item.id)>0)");
+  const wheelTop = await js<number>(scrolling, "window.kodiff.view.getScrollTop()");
+  await scrolling.mouse.wheel(0, 37);
+  await scrolling.waitForFunction(`window.kodiff.view.getScrollTop()>${wheelTop}`);
+  await diff.focus(); await scrolling.keyboard.press("G");
+  await scrolling.waitForFunction("window.kodiff.view.getRenderedItems().some(item=>item.id==='59')");
+  await scrolling.keyboard.press("g");
+  await scrolling.waitForFunction("window.kodiff.view.getScrollTop()===0 && window.kodiff.view.getRenderedItems().some(item=>item.id==='0')");
+  await scrolling.close();
   assert.deepEqual(failures, []);
   process.stdout.write("PASS primary hover contrast and full-width diff fills\n");
 } finally { await run.close(); }

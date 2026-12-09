@@ -191,7 +191,7 @@ const root = "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDif
     await js(page,'new Promise(resolve=>requestAnimationFrame(resolve))');
     assert.equal(await y(),before,'middle gap leaves the row above in place');
     const cursor = await js<{y:number;bottom:number}>(page, `${root}.querySelector('[data-line][data-kodiff-cursor="line"]').getBoundingClientRect().toJSON()`);
-    assert.ok(cursor.y>=28 && cursor.bottom<=800,'revealed cursor stays inside the viewport');
+    assert.ok(cursor.y>=await js<number>(page, "document.querySelector('.fh').getBoundingClientRect().height") && cursor.bottom<=800,'revealed cursor stays inside the viewport');
     return {before,after:await y(),cursor};
   }, page => routeInput(page, {type:"diff",source:{...source,entries:[{path:"src/block.ts"}]}}, 'diff --git a/src/block.ts b/src/block.ts\n--- a/src/block.ts\n+++ b/src/block.ts\n@@ -47,3 +47,3 @@\n before\n-old\n+new\n after\n@@ -150,3 +150,3 @@\n near\n-old2\n+new2\n tail\n'));
   await pin("interaction layout anchors", "production", async page => {

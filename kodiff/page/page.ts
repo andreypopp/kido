@@ -161,7 +161,6 @@ function start(file: number, place: Place, id?: string) {
     text: comment?.text ?? "", discard: "idle", caret: [comment?.text.length ?? 0, comment?.text.length ?? 0],
   };
   diff?.setDraft(mode); updateReviewControls();
-  if (place.type === "file") diff?.scrollToFile(file);
 }
 const actions: CommentActions = {
   start,

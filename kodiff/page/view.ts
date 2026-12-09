@@ -28,6 +28,7 @@ export function createView(
   const comments = createComments(actions);
   let review = initial;
   let draft: Draft | undefined;
+  let pendingComposer: { draft: Draft; scrollTop: number } | undefined;
   const loaded = new Map<number, Contents>();
   const loading = new Map<number, Promise<Contents>>();
   let display: "full" | "comments" = "full";
@@ -148,7 +149,7 @@ export function createView(
     theme: "kodiff", themeType, diffStyle: "split", diffIndicators: "classic", overflow: "wrap", stickyHeaders: true,
     parseDiffOptions: { disableLineMatching: true }, searchOptions: { disableShortcuts: true },
     itemMetrics: itemMetrics(metrics),
-    layout: { paddingTop: 0, paddingBottom: 0, gap: Math.round(metrics.px * 14) },
+    layout: { paddingTop: 0, paddingBottom: 0, gap: 0 },
     tokenizeMaxLength: 20_000_000, tokenizeMaxLineLength: 1000, maxLineDiffLength: 1000,
     hunkSeparators: "line-info",
     unsafeCSS: `
@@ -345,6 +346,18 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
           anchor.queued = false;
         });
       }
+      const opening = pendingComposer;
+      if (opening && draft === opening.draft && draftLocation(opening.draft, review.comments).file === file) queueMicrotask(() => {
+        if (pendingComposer !== opening || draft !== opening.draft) return;
+        const bounds = node.querySelector(".composer")?.getBoundingClientRect();
+        if (!bounds) return;
+        pendingComposer = undefined;
+        const viewport = host.getBoundingClientRect();
+        const minimum = host.scrollTop + bounds.bottom - viewport.bottom;
+        const maximum = host.scrollTop + bounds.top - viewport.top - metrics.header;
+        const target = Math.max(0, Math.min(maximum, Math.max(minimum, opening.scrollTop)));
+        if (target !== host.scrollTop) { scrollPosition(target); view.render(true); }
+      });
       synchronizeSelection();
       markRows(node, file);
       const header = node.querySelector<HTMLElement>(".fh");
@@ -855,7 +868,11 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
       const before = previous ? draftLocation(previous, review.comments).file : undefined;
       const after = next ? draftLocation(next, review.comments).file : undefined;
       if (before !== undefined && before !== after) update(before);
-      if (after !== undefined) update(after, true);
+      pendingComposer = next && draftLocation(next, review.comments).place.type === "file" ? { draft: next, scrollTop: host.scrollTop } : undefined;
+      if (after !== undefined) {
+        update(after, true);
+        if (pendingComposer && !mounted(after)) view.scrollTo({ type: "item", id: String(after), align: "start" });
+      }
       if (!next) {
         view.clearSelectedLines({ notify: false });
         view.render(true);
@@ -875,7 +892,6 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
       }
       markCursor();
     },
-    scrollToFile(index: number) { view.scrollTo({ type: "item", id: String(index), align: "start" }); },
     setLayout(layout: "split" | "stacked") {
       const diffStyle = layout === "stacked" ? "unified" : "split";
       if (options.diffStyle === diffStyle) return;
@@ -895,7 +911,7 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
       if (JSON.stringify(next) === JSON.stringify(metrics)) return;
       metrics = next;
       options.itemMetrics = itemMetrics(next);
-      options.layout = { paddingTop: 0, paddingBottom: 0, gap: Math.round(next.px * 14) };
+      options.layout = { paddingTop: 0, paddingBottom: 0, gap: 0 };
       comments.prepare();
       view.setOptions(options);
       view.render(true);

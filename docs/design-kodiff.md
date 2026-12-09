@@ -338,13 +338,17 @@ require of a copy.
   chevron and the status letter in fixed slots, the path, `+n −n`,
   Viewed, the comment button with room for a two-digit count, and,
   only when the file is folded, the fold's text last. So a fold, an
-  unfold or a new comment moves no control. Only the path shrinks,
+  unfold or a new comment moves no control. A header has one code
+  row's height, with no gap between files. Each control fits in that
+  row. Only the path shrinks,
   cut at its start, so the file's name stays whole. The fold's text
   shows whole or not at all, decided from the widths of the other
   parts, so it cannot change on each render; when hidden, the fold
   button keeps it as its label. Nothing is right-aligned, and
   `--toolbar` stays free of controls.
-- **Nothing moves under the reader.** A key that only asks a
+- **Nothing moves under the reader.** Opening a file composer that is
+  fully visible below its sticky header does not scroll. Otherwise it
+  scrolls only far enough to show the composer. A key that only asks a
   question (Escape with text in the composer) keeps the composer's
   height. A save keeps the composer until the saved review's comment
   replaces it in the same turn. A cursor row that is fully visible

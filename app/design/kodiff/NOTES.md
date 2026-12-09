@@ -34,7 +34,8 @@ and the diff, edge to edge.
     foot's left then).
 - **Diff**: every file in one scroll, in the patch's order, from
   the pane's top edge to its bottom edge, with no margins. A file
-  is a 28 px header that sticks to the top while its file is in
+  has a header of one code row's height, with no gap between files.
+  The header sticks to the top while its file is in
   view, then the hunks, with "N unchanged lines · Show" between
   them; a hairline ends the file. The header's content is at its
   LEFT: fold chevron, status, path with the name at 600, `+n −n`,
@@ -363,7 +364,7 @@ through rounded tokens: one design px is the font size / 13, and
 every size, line height, spacing, row height, radius and width is
 `round(calc(var(--px) * N), 1px)`; a code line's height rounds up.
 Never plain `em`: it gives rows of a fraction of a pixel. Where
-these notes give px, they are at a 13 px font (28 px header, 22 px
+these notes give px, they are at a 13 px font (19 px header, 22 px
 tree row, 232 px tree, and so on).
 
 ## Fewer surfaces (the user approved it, 2026-12-08)
@@ -393,7 +394,7 @@ current file. No hairline divides regions.
 | Comment count in the tree | The number in the accent colour, no pill. | A pill is a fill. |
 | Tree's foot | No line above it. "Comments 4" and "Split Stacked" are text: on is the text colour (Comments also has a 1 px accent underline), off is the secondary tone. No weight change. | Buttons with borders were three more surfaces. |
 | Send | Stays the one filled button. | It is the page's one action; it must be found at once. |
-| File header | Merges with the page: no fill, no line. 14 px of space above a file, and the name at 600, divide the files. While it sticks to the top it has the page's colour so the code does not show through it. | The band of the header was the most frequent surface. |
+| File header | Merges with the page: no fill, no line. The header has one code row's height, with no gap between files; the name is at 600. While it sticks to the top it has the page's colour so the code does not show through it. | The band of the header was the most frequent surface. |
 | Hunk line (`@@`) | Text in the secondary tone, no tint. | |
 | "N unchanged lines · Show" | Text in the faint tone, at the code's column, no fill, no lines. | |
 | The empty side in the split layout | The page; no hatch. No line between the two sides: the number columns divide them. | |
