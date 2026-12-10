@@ -89,8 +89,9 @@ export function createView(
   }
   // @pierre/diffs renderers/DiffHunksRenderer.js sets allRowsChanged for tokens; components/FileDiff.js
   // replaces the rows, but managers/InteractionManager.js keeps the detached hovered row.
-  // Restore hover and pressed controls after replacement without another pointer move.
+  // Restore hover once after the render batch, and pressed controls without another pointer move.
   let pointer: { x: number; y: number } | undefined;
+  let replayPending = false;
   const controls = 'button,input,label,a,[role="button"],[data-utility-button],[data-separator],.fh,.comment-band';
   let pressedControl: { element: HTMLElement; bounds: DOMRect } | undefined;
   function pointedElement() {
@@ -383,11 +384,19 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
         measurementQueued = true;
         queueMicrotask(() => { measurementQueued = false; measureColumns(); });
       }
-      if (pointer) {
-        const target = pointedElement();
-        if (target && node.shadowRoot?.contains(target)) target.dispatchEvent(new PointerEvent("pointermove", {
-          bubbles: true, composed: true, pointerType: "mouse", clientX: pointer.x, clientY: pointer.y,
-        }));
+      if (pointer && !replayPending) {
+        replayPending = true;
+        queueMicrotask(() => {
+          replayPending = false;
+          if (!pointer) return;
+          const target = pointedElement();
+          const root = target?.getRootNode();
+          if (root instanceof ShadowRoot && root.host.matches("diffs-container") && host.contains(root.host)) {
+            target?.dispatchEvent(new PointerEvent("pointermove", {
+              bubbles: true, composed: true, pointerType: "mouse", clientX: pointer.x, clientY: pointer.y,
+            }));
+          }
+        });
       }
       const anchor = gapAnchors.get(file);
       if (anchor && !anchor.queued) {

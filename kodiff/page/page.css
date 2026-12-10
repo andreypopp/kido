@@ -59,7 +59,8 @@ button:focus-visible,input:focus-visible{outline:var(--s-1) solid var(--ko-color
 .send-menu p{font-size:var(--fs-mini);font-weight:600;color:var(--muted);margin:var(--s-2) var(--s-4) var(--s-1)}
 .send-menu span{margin-left:auto;color:var(--muted);font-size:round(calc(var(--px) * 11),1px)}
 .send-menu .copy-row:first-child{border-top:0;margin-top:0;padding-top:0;height:var(--h-control)}
-#diff{flex:1;min-width:0;height:100%;overflow:auto;outline:none;container-type:inline-size}
+#diff{flex:1;min-width:0;height:100%;overflow:auto;outline:none;container-type:inline-size;contain:strict;overflow-anchor:none;will-change:scroll-position}
+#diff diffs-container{contain:layout paint style;overflow:clip}
 .fold{background:none;border:0;padding:0;flex:none;color:var(--muted)}
 .A,.add{color:var(--ko-color-2)}
 .M{color:var(--ko-color-3)}
