@@ -1,5 +1,5 @@
 import { mkdir, rm } from "node:fs/promises";
-import { harness, source } from "./harness.ts";
+import { boxes, harness, source } from "./harness.ts";
 import { References } from "../../koa/visual/pixels.ts";
 import { snapshot, ready } from "../../koa/visual/capture.ts";
 import { deadline } from "../../koa/visual/deadline.ts";
@@ -69,8 +69,7 @@ try {
           if (state === "line") await page.locator('[data-additions] [data-utility-button]').last().click();
         }
         if (state === "range") {
-          const first = await page.locator('[data-column-number="115"][data-line-type="change-addition"]').boundingBox();
-          const last = await page.locator('[data-column-number="117"][data-line-type="change-addition"]').boundingBox();
+          const [first, last] = await boxes(page, ['[data-column-number="115"][data-line-type="change-addition"]', '[data-column-number="117"][data-line-type="change-addition"]']);
           if (!first || !last) throw Error("Missing range numbers");
           await page.mouse.move(first.x + 8, first.y + 8); await page.mouse.down();
           await page.mouse.move(last.x + 8, last.y + 8, { steps: 4 }); await page.mouse.up();

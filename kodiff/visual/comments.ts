@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { harness, ready } from "./harness.ts";
+import { boxes, harness, ready } from "./harness.ts";
 import type { Page } from "playwright";
 import type { Place } from "../review.ts";
 import { js } from "../../koa/visual/capture.ts";
@@ -80,23 +80,20 @@ try {
       await textarea.press("Escape");
     }
   }
-  const a = await page.locator('[data-column-number="50"][data-line-type="change-addition"]').boundingBox();
-  const b = await page.locator('[data-column-number="52"][data-line-type="change-addition"]').boundingBox();
+  const [a, b] = await boxes(page, ['[data-column-number="50"][data-line-type="change-addition"]', '[data-column-number="52"][data-line-type="change-addition"]'], root);
   if (!a || !b) throw Error("Missing range numbers");
   await page.mouse.move(a.x + 8, a.y + 8); await page.mouse.down(); await page.mouse.move(b.x + 8, b.y + 8, { steps: 4 }); await page.mouse.up();
   await page.locator(".composer-label").filter({ hasText: "Lines 50–52" }).waitFor(); await textarea.press("Escape");
   await page.locator('[data-column-number="50"][data-line-type="change-addition"]').click();
   await page.locator('[data-column-number="52"][data-line-type="change-addition"]').click({ modifiers: ["Shift"] });
   await page.locator(".composer-label").filter({ hasText: "Lines 50–52" }).waitFor(); await textarea.press("Escape");
-  const crossOld = await page.locator('[data-column-number="50"][data-line-type="change-deletion"]').boundingBox();
-  const crossNew = await page.locator('[data-column-number="52"][data-line-type="change-addition"]').boundingBox();
+  const [crossOld, crossNew] = await boxes(page, ['[data-column-number="50"][data-line-type="change-deletion"]', '[data-column-number="52"][data-line-type="change-addition"]'], root);
   if (!crossOld || !crossNew) throw Error("Missing cross-side numbers");
   await page.mouse.move(crossOld.x + 8, crossOld.y + 8); await page.mouse.down(); await page.mouse.move(crossNew.x + 8, crossNew.y + 8, { steps: 4 }); await page.mouse.up();
   await submitPlace(page, { type: "lines", side: "old", first: 50, last: 52 });
   await js(page, "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDiff.name==='src/block.ts').instance.expandHunk(1,'up',5)");
   await until(page, `${root}.querySelector('[data-additions] [data-column-number="60"][data-line-type="context-expanded"]')!=null && ${root}.querySelector('[data-column-number="50"][data-line-type="change-addition"]')!=null`);
-  const start = await page.locator('[data-column-number="50"][data-line-type="change-addition"]').boundingBox();
-  const outside = await page.locator('[data-additions] [data-column-number="60"][data-line-type="context-expanded"]').boundingBox();
+  const [start, outside] = await boxes(page, ['[data-column-number="50"][data-line-type="change-addition"]', '[data-additions] [data-column-number="60"][data-line-type="context-expanded"]'], root);
   if (!start || !outside) throw Error("Missing hunk boundary numbers");
   await page.mouse.move(start.x + 8, start.y + 8); await page.mouse.down(); await page.mouse.move(outside.x + 8, outside.y + 8, { steps: 4 }); await page.mouse.up();
   await submitPlace(page, { type: "lines", side: "new", first: 50, last: 57 });

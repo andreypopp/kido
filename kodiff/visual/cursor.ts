@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { harness, ready, routeInput, source } from "./harness.ts";
+import { boxes, harness, ready, routeInput, source } from "./harness.ts";
 import { js } from "../../koa/visual/capture.ts";
 import { decode } from "../../koa/visual/pixels.ts";
 import type { Page } from "playwright";
@@ -9,7 +9,7 @@ async function painted(page: Page, selector: string) {
   const row = page.locator(selector).first();
   await row.waitFor();
   await js(page, 'new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
-  const box = await row.boundingBox(); assert.ok(box);
+  const [box] = await boxes(page, [selector]); assert.ok(box);
   const accent = await js<number[]>(page, `(()=>{const probe=document.createElement('span');probe.style.color='var(--ko-color-4)';document.body.append(probe);const value=getComputedStyle(probe).color.match(/\\d+/g).map(Number);probe.remove();return value.slice(0,3)})()`);
   const pixels = decode(await page.screenshot());
   for (const y of [Math.round(box.y), Math.round(box.y + box.height) - 1]) for (const fraction of [.25, .75]) {

@@ -1,7 +1,7 @@
 import { writeFile, readFile } from "node:fs/promises";
 import type { Page } from "playwright";
 import type { State } from "../records.ts";
-import { harness, routeInput, source } from "./harness.ts";
+import { boxes, harness, routeInput, source } from "./harness.ts";
 import assert from "node:assert/strict";
 import { deadline } from "../../koa/visual/deadline.ts";
 import { js } from "../../koa/visual/capture.ts";
@@ -292,7 +292,7 @@ const root = "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDif
     const gutter = page.locator('[data-column-number="50"][data-line-type="change-addition"]');
     await gutter.hover();
     const button = page.locator('[data-additions] [data-utility-button]');
-    const box = await button.boundingBox();
+    const [box] = await boxes(page, ['[data-additions] [data-utility-button]'], root);
     assert.ok(box, "gutter utility before tokens");
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     if (pressed) await page.mouse.down();

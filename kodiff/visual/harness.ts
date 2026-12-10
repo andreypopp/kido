@@ -51,6 +51,30 @@ export async function routeInput(page: Page, input: Input, patch = mockup, revie
     return route.fulfill({ json: patchContents(file, false) });
   });
 }
+export async function boxes(page: Page, selectors: string[], root = "document"): Promise<{ x: number; y: number; width: number; height: number }[]> {
+  const result = await page.waitForFunction<{ x: number; y: number; width: number; height: number }[]>(`(() => {
+    const find = (root, selector) => {
+      if (!root) return null;
+      const match = root.querySelector(selector);
+      if (match) return match;
+      for (const element of root.querySelectorAll('*')) {
+        if (element.shadowRoot) {
+          const match = find(element.shadowRoot, selector);
+          if (match) return match;
+        }
+      }
+      return null;
+    };
+    const root = ${root};
+    const boxes = ${JSON.stringify(selectors)}.map(selector => {
+      const rect = find(root, selector)?.getBoundingClientRect();
+      return rect && rect.width > 0 && rect.height > 0 ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height } : null;
+    });
+    return boxes.every(Boolean) ? boxes : false;
+  })()`, undefined, { timeout: 5000 });
+  try { return await result.jsonValue(); }
+  finally { await result.dispose(); }
+}
 export async function ready(page: Page) {
   page.setDefaultTimeout(5000);
   await page.waitForFunction("document.documentElement.dataset.ready === 'true'");
