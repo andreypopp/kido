@@ -2,8 +2,8 @@ export type Side = "old" | "new";
 export type Place = { type: "file" } | { type: "lines"; side: Side; first: number; last: number };
 export type Delivery = { at: number; target: string; title: string };
 export type Comment = { id: string; file: number; place: Place; text: string; sent?: Delivery };
-export type Review = { comments: Comment[]; viewed: number[]; layout: "split" | "stacked"; wrap: boolean; agent?: string };
-export const initial: Review = { comments: [], viewed: [], layout: "split", wrap: true };
+export type Review = { comments: Comment[]; viewed: number[]; layout: "split" | "stacked"; wrap: boolean; tree: "column" | "hidden"; agent?: string };
+export const initial: Review = { comments: [], viewed: [], layout: "split", wrap: true, tree: "column" };
 export function add(review: Review, comment: Comment): Review { return { ...review, comments: [...review.comments, comment] }; }
 export function edit(review: Review, id: string, text: string): Review {
   return { ...review, comments: review.comments.map(comment => {

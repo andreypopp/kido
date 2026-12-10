@@ -19,7 +19,7 @@ try {
   if (actualState.input.type !== "diff") throw Error("Fixture repository has no diff");
   const realSource = actualState.input.source;
   const failures: Record<string, Failure> = { empty: { type: "empty" }, badrange: { type: "bad_range", message: "fatal: ambiguous argument 'mian...feature': unknown revision or path not in the working tree." }, norepo: { type: "no_repository", directory: "/tmp/scratch", message: "fatal: not a git repository (or any of the parent directories): .git" }, badpatch: { type: "not_a_patch", message: 'line 1: expected "diff --git" or "---", found "commit 7798d0cda"' } };
-  for (const [state, width] of [["unwrapped-split", 1100], ["unwrapped-stacked", 760], ["kcur", 1100], ["ksel", 1100], ["kcm", 1100], ["keys", 1100], ["deleted", 1100], ["main", 1100], ["stdin", 1100], ["stacked", 760], ["narrow", 440], ["narrowt", 440], ["edge", 1100], ["empty", 1100], ["badrange", 1100], ["norepo", 1100], ["badpatch", 1100], ["hover", 1100], ["line", 1100], ["range", 1100], ["filec", 1100], ["thread", 1100], ["edit", 1100], ["viewed", 1100], ["review", 1100], ["review", 440], ["pick", 1100], ["pick", 440], ["noagent", 1100], ["noagent", 440], ["sent", 1100], ["sent", 440]] as const) {
+  for (const [state, width] of [["unwrapped-split", 1100], ["unwrapped-stacked", 760], ["kcur", 1100], ["ksel", 1100], ["kcm", 1100], ["keys", 1100], ["deleted", 1100], ["main", 1100], ["stdin", 1100], ["stacked", 760], ["hidden", 440], ["hidden-open", 440], ["hidden", 900], ["hidden-open", 900], ["hidden", 760], ["hidden-open", 760], ["stacked-column", 760], ["hidden", 1100], ["hidden-open", 1100], ["lines", 1100], ["stuck", 1100], ["lines-stacked", 760], ["edge", 1100], ["empty", 1100], ["badrange", 1100], ["norepo", 1100], ["badpatch", 1100], ["hover", 1100], ["line", 1100], ["range", 1100], ["filec", 1100], ["thread", 1100], ["edit", 1100], ["viewed", 1100], ["review", 1100], ["review", 440], ["pick", 1100], ["pick", 440], ["noagent", 1100], ["noagent", 440], ["sent", 1100], ["sent", 440]] as const) {
 
     for (const colorScheme of ["light", "dark"] as const) {
       const name = `${state}-${width}-${colorScheme}`;
@@ -29,7 +29,7 @@ try {
       try {
       await page.clock.setFixedTime(new Date("2026-12-08T14:02:00Z"));
       if (state === "deleted") await page.addInitScript("const timeout=window.setTimeout;window.setTimeout=(fn,ms,...args)=>timeout(fn,ms===5000?60000:ms,...args)");
-      const review: Review = { ...initial, wrap: !state.startsWith("unwrapped"), viewed: state === "viewed" ? [4, 5] : [], comments: ["main", "unwrapped-split", "kcm", "keys", "deleted", "stacked", "viewed", "stdin", "thread", "edit", "narrow", "narrowt", "review", "pick", "noagent", "sent"].includes(state) ? [
+      const review: Review = { ...initial, tree: state.startsWith("hidden") ? "hidden" : "column", wrap: !state.startsWith("unwrapped"), viewed: state === "viewed" ? [4, 5] : [], comments: ["main", "unwrapped-split", "kcm", "keys", "deleted", "stacked", "viewed", "stdin", "thread", "edit", "hidden", "hidden-open", "lines", "stuck", "lines-stacked", "review", "pick", "noagent", "sent"].includes(state) ? [
         { id: "first", file: 4, place: { type: "lines", side: "new", first: 115, last: 117 }, text: "`waiting` is read before the clients get their last frame. Count after the flush, or pass the list and let `stop::begin` decide." },
         { id: "router", file: 4, place: { type: "file" }, text: "Keep the router free of stop logic: this arm should only call `stop::begin`." },
         { id: "stop", file: 5, place: { type: "lines", side: "new", first: 6, last: 6 }, text: 'The refusal text goes to the CLI. Say what to do: "detach the clients or pass --force".' },
@@ -48,8 +48,8 @@ try {
         await page.waitForFunction("(()=>{const pool=window.kodiff.pool,stats=pool.getStats();return pool.isWorkingPool()&&!pool.shouldUseLocalFallback()&&stats.readyWorkers>0&&!stats.workersFailed&&stats.queuedTasks===0&&stats.activeTasks===0&&stats.busyWorkers===0})()");
         await page.evaluate("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
         await ready(page);
-        if (state === "stacked" || state === "unwrapped-stacked") {
-          await page.getByRole("button", { name: "Stacked", exact: true }).click();
+        if (state === "stacked" || state === "unwrapped-stacked" || state === "stacked-column" || state === "lines-stacked") {
+          await page.locator("#diff").focus(); await page.keyboard.press("s");
           await page.waitForFunction("window.kodiff.view.getRenderedItems().find(item=>item.item.fileDiff.name==='ko_server/src/router.rs')?.element.shadowRoot.querySelector('[data-diff-type=single]')!=null");
         }
         if (state.startsWith("unwrapped")) { await page.locator("#diff").focus(); await page.keyboard.press("L"); }
@@ -71,7 +71,11 @@ try {
           await page.mouse.move(last.x + 8, last.y + 8, { steps: 4 }); await page.mouse.up();
           await page.getByRole("textbox", { name: "Comment for the agent" }).fill("waiting is read before the clients get their last frame.");
         }
-        if (state === "narrowt") await page.getByRole("button", { name: "Files 8", exact: true }).click();
+        if (state === "hidden-open") await page.locator("#tree-button").click();
+        if (state === "stuck") {
+          await page.locator("#diff").evaluate(node => { node.scrollTop = 520; });
+          await page.waitForFunction(`(()=>{const header=document.querySelector('.fh[data-file="3"][data-kodiff-file-line]'),host=document.getElementById("diff");return header&&Math.abs(header.getBoundingClientRect().top-host.getBoundingClientRect().top)<=1})()`);
+        }
         if (state === "edge") {
           await page.locator("#diff").focus(); await page.keyboard.press("G");
           await page.waitForFunction("(()=>{const header=document.querySelector('.fh[data-file=\\\"7\\\"]');if(!header)return false;const file=header.getBoundingClientRect(),viewport=document.getElementById('diff').getBoundingClientRect();return file.top>=viewport.top&&file.bottom<=viewport.bottom})()");
@@ -84,7 +88,7 @@ try {
         await page.waitForFunction("document.getElementById('comments-button').getAttribute('aria-pressed')==='true'");
         await page.getByText('@@ line 6', { exact: true }).filter({ visible: true }).first().waitFor();
       }
-      if (["pick", "noagent"].includes(state)) { await page.getByRole("button", { name: "Choose an agent" }).click(); await page.getByRole("menu").waitFor(); }
+      if (["pick", "noagent"].includes(state)) { if (width === 440) await page.locator("#tree-button").click(); await page.getByRole("button", { name: "Choose an agent" }).click(); await page.getByRole("menu").waitFor(); }
       if (state === "sent") await page.locator("#toast").evaluate(node => { node.textContent = "Sent 4 comments to @kido-main"; });
       if (["kcur", "ksel", "kcm", "keys"].includes(state)) {
         await page.locator("#diff").focus();

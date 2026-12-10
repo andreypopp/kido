@@ -3,14 +3,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>kodiff</title>
 <body>
-  <header id="bar" class="bar" hidden>
-    <button id="files-button" class="btn">Files</button>
-    <span id="bar-source" class="source"></span>
-  </header>
   <main id="body">
     <aside id="sidebar">
       <div class="source-block">
-        <div id="source" class="source"></div>
+        <div class="source-line"><div id="source" class="source"></div><button id="column-toggle" aria-label="Hide the tree column">⇤</button></div>
         <div id="totals" class="secondary"></div>
       </div>
       <div class="filter">
@@ -33,4 +29,6 @@
     </aside>
     <div id="diff" role="listbox" tabindex="0" aria-label="Diff" aria-activedescendant="cursor-description"><span id="cursor-description" class="sr-only" role="option" aria-selected="true"></span></div>
   </main>
+  <dialog id="tree-dialog" aria-label="Files"></dialog>
+  <div id="tree-surface" hidden><button id="tree-button" aria-label="Open the tree" aria-expanded="false"><span class="tree-glyph" aria-hidden="true"></span><span id="file-count"></span><span id="unsent-count"></span></button></div>
 </body>

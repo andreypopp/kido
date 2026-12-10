@@ -197,7 +197,8 @@ does not move it.
 | `s` | Split or stacked (from 700 px). |
 | `r` | Comments only, or the whole diff. The cursor stays on its row if it shows, else it goes to the nearest comment. |
 | `/` | The files' filter. |
-| `t` | The tree, at the cursor's file. |
+| `t` | The tree, at the cursor's file; a hidden tree opens as the floating tree, and `t` again closes it ("Hiding the tree"). |
+| `T` | Hide or show the tree's column, where the width permits a column. |
 | `S` | The Send menu. |
 | `y` | Copy as Markdown; a toast says "Copied". |
 | `?` | The list of keys, as a card; Escape closes it. |
@@ -214,8 +215,8 @@ then Comment. After a cancel the cursor is on the line it was on.
 
 **The filter** (`/`): typing filters the tree. Down or Return goes
 to the tree's first match; Escape empties the filter and goes back
-to the diff's cursor. In a narrow pane `/` and `t` open the Files
-menu.
+to the diff's cursor. While the tree is hidden, `/` opens the
+floating tree with the filter in focus.
 
 **The tree** (`t`, or Return or Down from the filter): `j` and `k`
 (or Down and Up) move over the rows; `h` and `l` (or Left and
@@ -329,7 +330,7 @@ beside a column with stretched gaps, and keys as accent text.
   accent: accent text reads as a link.
 - **Texts** are short, with no article at the start: "Next row",
   "Old side, or fold a file", "Extend the range down", "Undo the
-  delete", "Comments only, or all", "Send menu", "Go to the tree",
+  delete", "Comments only, or all", "Send menu", "Open or close the tree",
   "This list", "Clear; back to the diff". The mockup's KEYS table
   has all of them. "Backspace, Delete" is the two chips "⌫" and
   "Delete".
@@ -460,6 +461,72 @@ text line were not rendered with "Fewer".
 - The keys card gets `w` "Wrap long lines" in View, and `H`, `L`,
   `0` in Move ("Scroll left", "Scroll right", "First column").
 
+## The line between files (the user: "hard to see where one file ends and the next starts", 2026-12-10)
+
+The user offered a bold bottom border. The rule (the designer's):
+
+- Every file's header but the first has a line at its TOP edge:
+  the end of the file before it. It is the one line that divides
+  regions in the page.
+- It is drawn inside the header's row (an inset shadow at the
+  top), so the header stays one code row high and its text does
+  not move.
+- Thickness: 2 design px (`round(calc(var(--px) * 2), 1px)`).
+  Colour: the text colour at 30% on the page's colour
+  (`color-mix(in srgb, var(--ko-fg) 30%, var(--ko-bg))`), the same
+  in light and dark.
+- Width: the diff column's full width, from the tree's edge to the
+  pane's right edge, also over the numbers' gutter. Not in the
+  tree.
+- A header that sticks keeps its line; it is then at the pane's
+  top edge. A folded file has it too, so folded files in a row are
+  rows with a line between them. The first file has none, and
+  nothing is under the last file.
+- "Unchanged lines below · Show" stays the last row of its file,
+  above the line.
+
+## The three lines (the user approved them, 2026-12-10; the user: also lines between the tree and the diff, and between the sides of a split diff; 2026-12-10)
+
+This takes back "no hairline divides regions" of "Fewer surfaces"
+for three lines only. They are one system: a neutral line of the
+text colour mixed into the page's colour; fills still divide
+nothing. No line adds width or height: each is an inset shadow of
+an element that is there already, so nothing moves when a line
+comes or goes. None of them moves with Wrap's sideways scroll.
+
+| Line | Where | Thickness | Colour |
+| --- | --- | --- | --- |
+| File | The top edge of every file's header but the first ("The line between files"). | 2 design px | text 30% |
+| Tree | The tree column's right edge, inside the column, for the pane's full height, also beside the tree's top block and foot. | 1 design px | text 18% |
+| Split | The left edge of the new side's number column, on code rows only. | 1 design px | text 18% |
+
+A design px is `round(calc(var(--px) * N), 1px)`, never under 1
+px. The two upright lines are the lighter ones; the file line is
+the one strong line, because a file is the unit of the review.
+
+- **Tree line.** The file line stops at it; it is not broken by
+  anything. Narrow layout: there is no tree column and no tree
+  line. The Files menu is a floating surface with its own edge and
+  shadow, and has no such line.
+- **Split line.** Only code rows have it, so it is broken by every
+  row that spans both sides: a file's header, a hunk line, "N
+  unchanged lines", a file comment, the rename and binary notes.
+  A file that is one column (only added, only deleted, or the
+  stacked layout) has none.
+- **Split line and comments.** A comment on the new side has its 2
+  px accent bar at the same x: on the lines of its range and on
+  its band the accent bar takes the line's place (the bar is drawn
+  over it). The band's left half is the page, with no line. A
+  comment on the old side has its bar at the old side's left edge;
+  beside its range the split line goes on, and beside its band
+  (which is the left half) the split line goes on at the band's
+  right edge. The composer is as a comment.
+- **Split line and the cursor.** The cursor's accent lines are
+  drawn over it on the cursor's row.
+- The file line crosses the split line's x: a header spans both
+  sides, so the split line ends under a header and starts again at
+  the next code row.
+
 ## The toast's line in the tree's foot (the user approved D, 2026-12-10)
 
 The build keeps an empty line for the toast above the foot's
@@ -471,3 +538,76 @@ moves: the tree's rows keep their place (the last row that shows
 is covered for 5 s), and the controls stay and can be used. The
 distance from the list's end to the controls is then 14 design px
 at all times.
+
+## Hiding the tree (the user approved it, 2026-12-10; the user: a collapsible tree, a floating button to show it, also `t`, then the tree as a modal view)
+
+States "8a" and "8b".
+
+- **One state, two causes.** "The tree is hidden" is the page with
+  no tree column. A pane under 560 px is always in it; a wider
+  pane is in it when the user chose so. There is one such page and
+  one floating tree, not two. This replaces the narrow layout's
+  top bar and its Files menu: a narrow pane has no bar now.
+- **To hide and to show the column**: `T`, or the arrow at the
+  right end of the tree's first line (the source's line), in the
+  secondary tone, with no box: "⇤" in the column, "⇥" in the
+  floating tree ("keep it open as a column"). Under 560 px there
+  is no arrow and `T` does nothing. The choice is for one run, as
+  Split and Wrap.
+- **The hidden page** is the diff alone, from the pane's left
+  edge. The tree line is not there. Nothing of the column stays on
+  the page but the button.
+- **The button** floats at the pane's bottom left, 10 design px
+  from each edge: 26 design px high, the floating surface (the
+  page's colour, a 1 px edge at 18%, 8 px radius, a small shadow).
+  In it: a small tree glyph, the count of files, and, in the
+  accent colour, the count of comments that are not sent (absent
+  at zero). A toast's text shows in the same button, after the
+  counts, for its time, and the button is that much wider. The
+  bottom left is the corner that is farthest from the pane's
+  toolbar; it covers the numbers of the last row or two.
+- **The floating tree** (`t`, or the button) is the WHOLE column,
+  as it is when shown: the source and the totals, the filter, the
+  files, and the foot with Comments, Wrap, Split | Stacked and
+  Send. It stands 8 design px from the pane's left, top and
+  bottom, 264 design px wide, on the floating surface. The page
+  behind is not dimmed. The keys are the tree's.
+- **It closes** on Escape, `t`, a click outside it, and on a
+  choice of a file (Return or a click; the cursor is then on that
+  file's header). Comments, Wrap and the layout change the page
+  and leave it open; Send closes it. On a close without a choice
+  the focus goes back to the diff's cursor.
+- `S`, `r`, `w`, `s` and `/` work on the hidden page as before
+  (`/` opens the floating tree with the filter in focus; `S` opens
+  the floating tree and then the Send menu).
+- **Nothing jumps**: when the column goes or comes, the cursor's
+  row keeps its height on the screen, also when wrapped lines
+  change their height with the new width.
+
+## When the tree hides by itself (the user, 2026-12-10: the tree floats by itself in a narrow layout, with two thresholds, for split and for stacked; the user confirmed 1000 and 720)
+
+This replaces "under 560 px" in "Hiding the tree" and in the
+layout's notes. Widths are the pane's, in design px (they scale
+with the font, as every size).
+
+| Layout | The tree is a column from | Under it |
+| --- | --- | --- |
+| Split | 1000 | the tree is hidden (it floats on `t` or the button) |
+| Stacked | 720 | the same |
+
+- Reason for the numbers: with the 232 px column, a split diff
+  keeps about 380 px for each side (some 48 columns of code), and
+  a stacked diff about 490 px (some 60 columns).
+- Split still turns to stacked by itself under 700, as before. So
+  from wide to narrow: column and split; under 1000 no column,
+  split with the pane's full width; under 700 stacked, no column.
+  A user who chose Stacked keeps the column down to 720.
+- A change of the layout (`s`) can so show or hide the column: the
+  rule is applied again at once.
+- Under the layout's threshold the column cannot be shown: there
+  is no arrow in the floating tree and `T` does nothing. From the
+  threshold up, the user's own choice (`T`) decides, and a hidden
+  column stays hidden when the pane grows.
+- When a resize or a layout change hides or shows the column, the
+  cursor's row keeps its height on the screen. An open floating
+  tree closes when the column comes back.

@@ -55,10 +55,10 @@ body{margin:0;background:#8a8a8a;font:13px -apple-system,system-ui,sans-serif}
 .st.A{color:var(--add)}.st.M{color:var(--ko-color-3)}.st.D{color:var(--del)}.st.R{color:var(--ko-color-5)}
 .cc{font:600 10px/14px var(--prose);min-width:14px;height:14px;padding:0 4px;border-radius:7px;background:var(--acc);color:var(--ko-bg);text-align:center}
 /* diff */
-.diff{flex:1;min-width:0;overflow:hidden}
+.diff{flex:1;min-width:0;overflow:hidden auto;scrollbar-width:none}
 .dim .diff,.dim .tree{opacity:.45}
 .file{border-bottom:1px solid var(--hair)}
-.fh{height:28px;display:flex;align-items:center;gap:8px;padding:0 8px 0 10px;background:var(--well);border-bottom:1px solid var(--hair);font:12px var(--mono);white-space:nowrap}
+.fh{position:sticky;top:0;z-index:3;height:28px;display:flex;align-items:center;gap:8px;padding:0 8px 0 10px;background:var(--well);border-bottom:1px solid var(--hair);font:12px var(--mono);white-space:nowrap}
 .file.shut .fh{border-bottom:0}
 .fh .chev{border:solid var(--muted);border-width:0 1.3px 1.3px 0;width:5px;height:5px;transform:rotate(45deg);margin:0 3px 2px 2px}
 .file.shut .chev{transform:rotate(-45deg);margin:0 4px 0 1px}
@@ -158,7 +158,9 @@ body{margin:0;background:#8a8a8a;font:13px -apple-system,system-ui,sans-serif}
 .full h2{margin:0;font:600 15px var(--prose)}.full p{margin:0;color:var(--muted);max-width:440px}
 .full pre{font:11px var(--mono);background:var(--well);border:1px solid var(--hair);border-radius:8px;padding:8px 12px;color:var(--del);margin:6px 0;max-width:520px;white-space:pre-wrap;text-align:left}
 /* fewer surfaces (the second look): the page, the diff's own tints, the comment band, one popup kind */
-.flat .tree{background:none;border-right:0}
+.flat .tree{background:none;border-right:0;box-shadow:inset -1px 0 0 var(--hair2)}
+.flat .tree.over{box-shadow:0 8px 24px rgba(0,0,0,.2)}
+:where(.flat) .split .no.t{box-shadow:inset 1px 0 0 var(--hair2)}
 .flat.cnote .cm{border-block:0;padding-top:4px;padding-bottom:6px}
 .flat .tree.over{background:var(--ko-bg)}
 .flat .filter{border:0;border-radius:0;background:none;margin:6px 12px 2px;padding:0;height:20px}
@@ -166,7 +168,8 @@ body{margin:0;background:#8a8a8a;font:13px -apple-system,system-ui,sans-serif}
 .flat .tf{border-top:0;padding:6px 12px}.flat .tf.t2{padding:0 8px 8px}
 .flat .btn.tg{border:0;background:none;padding:0;color:var(--muted)}.flat .btn.tg.on{color:var(--ko-fg);font-weight:400;background:none;text-decoration:underline;text-underline-offset:3px;text-decoration-color:var(--acc)}
 .flat .seg{border:0;height:auto;gap:10px;border-radius:0}.flat .seg span{padding:0;background:none}.flat .seg span.on{background:none;color:var(--ko-fg)}
-.flat .fh{background:var(--ko-bg);border-bottom:0}.flat .file{border-bottom:0}.flat .file+.file{margin-top:14px}
+.flat .fh{background:var(--ko-bg);border-bottom:0}.flat .file{border-bottom:0}.flat .fh{height:19px}
+.flat .file+.file .fh{box-shadow:inset 0 2px 0 color-mix(in srgb,var(--ko-fg) 30%,var(--ko-bg))}
 .flat .hk{background:none}
 .flat .gap{background:none;border:0;text-align:left;padding-left:50px;color:var(--faint)}
 .flat .cd.e,.flat .no.e{background:none}
@@ -180,10 +183,19 @@ body{margin:0;background:#8a8a8a;font:13px -apple-system,system-ui,sans-serif}
 .flat .bar{border-bottom:0}
 .flat .full pre{background:none;border:0;padding:0;text-align:center}
 .flat .note{text-align:left;padding:6px 12px 10px 50px}
+.tree{position:relative}
+.tq{font-size:11px;line-height:19px;height:19px;padding:0 12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--ko-fg)}.tq u{color:var(--muted)}
+.tq.over{position:absolute;left:0;right:1px;bottom:63px;background:var(--ko-bg)}
+.th .src{display:flex}.colb{margin-left:auto;font:400 13px/16px var(--prose);color:var(--muted);width:18px;text-align:center}
+.tree.over{left:8px;top:8px;bottom:8px;max-height:none;width:264px;border-radius:10px;border:1px solid var(--hair2)}
+.flat .tree.over .tl{flex:1}
+.fab{position:absolute;left:10px;bottom:10px;z-index:7;height:26px;padding:0 10px 0 8px;display:flex;align-items:center;gap:6px;border-radius:8px;background:var(--ko-bg);border:1px solid var(--hair2);box-shadow:0 4px 14px rgba(0,0,0,.18);font:12px var(--prose);font-variant-numeric:tabular-nums}
+.fab i{width:13px;height:11px;border:1.3px solid var(--muted);border-radius:2.5px;box-shadow:inset 4px 0 0 -2.7px var(--muted)}
+.fab b{font-weight:400;color:var(--acc)}.fab span{color:var(--ko-fg);margin-left:6px;font-size:11px}.fab u{color:var(--muted)}
 </style>
 <div class="controls"><b>kodiff: the review page (proposal 2026-12-07)</b>
 <label>State <select id="st"></select></label>
-<label>Width <select id="w"><option>1100<option>760<option>440</select></label>
+<label>Width <select id="w"><option>1100<option>900<option>760<option>440</select></label>
 <label>Comments <select id="cv"><option value="cnote">Bar and text, no fill<option value="cband">Band (the approved fill)<option value="">Card (first version)</select></label>
 <label>Surfaces <select id="fl"><option value="flat">Fewer<option value="">Before</select></label>
 <label><input type="checkbox" id="dk"> Dark</label>
@@ -224,6 +236,10 @@ const S={
  ksel:{t:'6b. Keyboard: a range',d:'V then j or k (or Shift with an arrow) grows a range from the cursor, in one hunk and one side. c or Return opens the composer for it; Escape drops it.',sel:{f:0,r:[115,116]},cur:[0,116]},
  kcm:{t:'6c. Keyboard: the cursor on a comment',d:'] and [ go from comment to comment; Up and Down stop on them too. The band has the accent outline. e or Return edits; Backspace deletes; u brings it back.',cs:1,curc:0},
  keys:{t:'6d. Keyboard: the list of keys (?)',d:'A card over the page, as high as its content. Three columns of groups from 860 px of card width, two from 560 px, else one; the card scrolls when it is higher than the pane. Keys are chips in the code font; a click outside, the x, ? or Escape closes it.',cs:1,keys:1},
+ lines:{t:'7a. The lines: files, tree, split',d:'A 2 px line at 30% at the top of every file header but the first; folded files in a row have it too. A 1 px line at 18% at the tree\'s right edge and between the sides of a split file.',cs:1,list:[0,4,7,1,2]},
+ stuck:{t:'7b. The lines: a header that sticks',d:'The page is scrolled into the second file. Its header is at the pane\'s top and keeps its line.',cs:1,list:[0,1,2],scroll:520},
+ col:{t:'8a. The tree is hidden',d:'T, or the arrow at the tree\'s top right. The page is the diff alone, with no tree line. One floating button at the bottom left has the file count and, in the accent colour, the count of comments that are not sent. It is the same page as a narrow pane.',cs:1,col:1},
+ colt:{t:'8b. The hidden tree, open',d:'t, or the button. The whole tree column floats over the diff: the source, the filter, the files, and the foot with Comments, Wrap, the layout and Send. Escape, t, a click outside or a file closes it. The arrow at its top right keeps it open as a column again.',cs:1,col:1,tree:1},
  review:{t:'4a. Comments only',d:'The "Comments" switch at the tree\'s foot. The diff shows only the files with comments, and of each only the commented lines with two lines before them; every card has Edit and Delete. This is the review before it is sent; there is no dialog.',cs:1,cm:1},
  pick:{t:'4b. The Send button\'s menu',d:'The button names the nearest agent (this window first, then the session) and sends to it. Its arrow opens the agents and Copy as Markdown.',cs:1,cm:1,menu:1},
  noagent:{t:'4c. No agent in the session',d:'The button is off and says so; the arrow still opens Copy as Markdown.',cs:1,cm:1,none:1,menu:1},
@@ -278,6 +294,7 @@ function file(f,fi,s,stack){stack=stack||f.s=='A'||f.s=='D';
 function tree(s,over){
  const rows=[['d',0,'app'],['f',1,'App/Palette.swift → PaletteMode.swift',5],['f',1,'design/kodiff/main.png',6],['d',0,'docs'],['f',1,'protocol.md',3],['d',0,'ko/src'],['f',1,'main.rs',2],['d',0,'ko_server/src'],['f',1,'router.rs',0],['f',1,'stop.rs',1],['d',0,'ko_wire/src'],['f',1,'legacy.rs',4],['f',0,'Cargo.lock',7]];
  const sel=s.edge?4:s.comp?s.comp.f:0;
+ if(h.get('long'))for(let i=0;i<24;i++)rows.push(['f',0,'file_'+(i+10)+'.rs',2]);
  return `<div class="tree ${over?'over':''}">${TH}<div class="filter">Filter files<kbd>/</kbd></div><div class="tl">${rows.map(r=>{if(r[0]=='d')return `<div class="tr dir" style="--d:${r[1]}">${r[2]}</div>`;const f=F[r[3]],n=s.cs?C.filter(c=>c.f==r[3]).length:0;
   return `<div class="tr ${r[3]==sel?'sel':''} ${s.seen&&s.seen.includes(r[3])?'seen':''}" style="--d:${r[1]}"><span class="nm ${f.s=='D'?'gone':''}">${r[2]}</span><span class="sp"></span>${s.seen&&s.seen.includes(r[3])?'<span class="ck">✓</span>':''}${n?`<span class="cc">${n}</span>`:''}<span class="n">${f.a?`<span class="p">+${f.a}</span>`:''}${f.d?` <span class="m">−${f.d}</span>`:''}</span><span class="st ${f.s}">${f.s}</span></div>`}).join('')}</div>${TF}</div>`}
 const prompt=`Review of HEAD~3.. in ~/Workspace/kido (4 comments)
@@ -312,28 +329,30 @@ const KEYS=[['Move',[['j ↓','Next row'],['k ↑','Previous row'],['h ←','Old
  ['Comment',[['c','Comment on line or range'],['C','Comment on the file'],['V','Start a range'],['Shift ↓','Extend the range down'],['Shift ↑','Extend the range up'],['Escape','Drop the range'],['Return','Comment, fold, show or edit'],['e','Edit the comment'],['⌫ Delete','Delete the comment'],['u','Undo the delete']]],
  ['In the composer',[['⌘ Return','Add or save the comment'],['Escape','Cancel; twice discards text']]],
  ['Review',[['v','Mark the file viewed'],['r','Comments only, or all'],['S','Send menu'],['y','Copy as Markdown']]],
- ['View',[['s','Split or stacked'],['/','Filter the files'],['t','Go to the tree'],['?','This list'],['q','Close kodiff']]],
+ ['View',[['s','Split or stacked'],['/','Filter the files'],['t','Open or close the tree'],['T','Hide or show the tree column'],['?','This list'],['q','Close kodiff']]],
  ['In the filter',[['↓ Return','First matching file'],['Escape','Clear; back to the diff']]],
  ['In the tree',[['j ↓','Next row'],['k ↑','Previous row'],['h ←','Fold the directory'],['l →','Unfold the directory'],['Return Space','Go to the file in the diff'],['v','Mark the file viewed'],['Escape','Back to the diff']]],
  ['Everywhere',[['Tab','Next region or control'],['Shift Tab','Previous region or control']]]];
 const keycard=w=>`<div class="kc"><h3>Keys<i>✕</i></h3><div class="kg ${w<592?'c1':w<892?'c2':''}">${KEYS.map(g=>`<div class="kgr"><h4>${g[0]}</h4>${g[1].map(r=>`<div class="kr"><span>${r[0].split(' ').map(k=>`<kbd>${k}</kbd>`).join('')}</span><span>${r[1]}</span></div>`).join('')}</div>`).join('')}</div></div>`;
 let TH='',TF='';
 function render(){
- const k=st.value,s=S[k],w=s.w||+wsel.value,stack=s.stack||w<700,notree=w<560;
+ const k=st.value,s=S[k],w=s.w||+wsel.value,stack=s.stack||w<700,auto=w<(stack?720:1000),notree=auto||s.col;
  cap.innerHTML=`<b>${s.t}.</b> ${s.d}`;
  pane.className='pane '+fl.value+' '+cv.value+(dk.checked?' dark':'');pane.style.width=w+'px';
  const n=s.cs?C.length:0,src=s.stdin?'patch from stdin':'HEAD~3..';
  const tot=`8 files <span class="p">+441</span> <span class="m">−424</span>${s.seen?' · 2 viewed':''}`;
- const ag=s.none?'No agent':notree?'Send':'Send to @kido-main';
+ const ag=s.none?'No agent':'Send to @kido-main';
  const menu=s.menu?`<div class="menu up">${s.none?'':'<p>This window</p><div class="on"><b>@kido-main</b><span>working</span></div><div>@reviewer<span>idle</span></div><p>Session kido</p><div>@docs<span>idle</span></div><div>@ios<span>waiting</span></div><hr>'}<div>Copy as Markdown</div></div>`:'';
  const rv=`<span class="sbtn ${n&&!s.sent&&!s.none?'':'off'}"><button>${ag}</button><button class="ar"></button>${menu}</span>`;
  const cmt=`<button class="btn tg ${s.cm?'on':''}">Comments${n?' '+n:''}</button>`;
  const ptb=tb.checked?'<div class="ptb"><i></i><i></i><i></i><i></i><i></i></div>':'';
  if(s.full){const f=FULL[s.full];pane.innerHTML=ptb+`<div class="bar"><span class="src">${src}</span></div><div class="full"><h2>${f[0]}</h2><p>${f[1]}</p>${f[2]?`<pre>${esc(f[2])}</pre>`:''}<button class="btn">Close</button></div>`;return}
- TH=`<div class="th"><div class="src">${src}</div><div class="tot">${s.stdin?'':'~/Workspace/kido · '}${tot}</div></div>`;
- TF=notree?'':`<div class="tf">${cmt}<span class="sp"></span>${w<700?'':`<span class="seg"><span class="${stack?'':'on'}">Split</span><span class="${stack?'on':''}">Stacked</span></span>`}</div><div class="tf t2">${s.sent?'<span class="ct">4 sent to @kido-main 14:02</span>':rv}</div>`;
- const fs=s.edge?[4,5,6,7]:[0,1,2];
- pane.innerHTML=ptb+(notree?`<div class="bar"><button class="btn">Files 8</button>${cmt}${rv}</div>`:'')+`<div class="body ${s.rev||s.keys?'dim':''}">${notree?(s.tree?tree(s,1):''):tree(s)}<div class="diff">${fs.filter(i=>!s.cm||C.some(c=>c.f==i)).map(i=>file(F[i],i,s,stack)).join('')}</div>${s.keys?keycard(w):''}${s.sent?'<div class="toast"><span>Sent 4 comments to @kido-main</span></div>':''}</div>`}
+ TH=`<div class="th"><div class="src">${src}${auto?'':`<span class="colb" title="${notree?'Keep the tree open (T)':'Hide the tree (T)'}">${notree?'⇥':'⇤'}</span>`}</div><div class="tot">${s.stdin?'':'~/Workspace/kido · '}${tot}</div></div>`;
+ const Q=h.get('toast')?'<div class="tq '+(h.get('foot')=='D'?'over':'')+'">Comment deleted · <u>Undo</u></div>':h.get('foot')=='A'?'<div class="tq"></div>':'';
+ TF=Q+`<div class="tf">${cmt}<span class="sp"></span><span class="seg" style="margin-right:10px"><span class="on">Wrap</span></span>${w<700?'':`<span class="seg"><span class="${stack?'':'on'}">Split</span><span class="${stack?'on':''}">Stacked</span></span>`}</div><div class="tf t2">${s.sent?'<span class="ct">4 sent to @kido-main 14:02</span>':rv}</div>`;
+ const fs=s.list||(s.edge?[4,5,6,7]:[0,1,2]);
+ pane.innerHTML=ptb+`<div class="body ${s.rev||s.keys?'dim':''}">${notree?(s.tree?tree(s,1):''):tree(s)}<div class="diff">${fs.filter(i=>!s.cm||C.some(c=>c.f==i)).map(i=>file(F[i],i,s,stack)).join('')}${s.scroll?'<div style="height:800px"></div>':''}</div>${notree?`<div class="fab"><i></i>8${n&&!s.sent?` <b>${n}</b>`:''}${h.get('toast')?'<span>Comment deleted · <u>Undo</u></span>':''}</div>`:''}${s.keys?keycard(w):''}${s.sent?'<div class="toast"><span>Sent 4 comments to @kido-main</span></div>':''}</div>`;
+ if(s.scroll)pane.querySelector('.diff').scrollTop=s.scroll}
 const st=document.getElementById('st'),wsel=document.getElementById('w'),dk=document.getElementById('dk'),tb=document.getElementById('tb'),cv=document.getElementById('cv'),fl=document.getElementById('fl'),pane=document.getElementById('pane'),cap=document.getElementById('cap');
 for(const k in S)st.add(new Option(S[k].t,k));
 const h=new URLSearchParams(location.hash.slice(1));if(h.get('s'))st.value=h.get('s');if(h.get('w'))wsel.value=h.get('w');if(h.has('dark'))dk.checked=true;if(h.has('cv'))cv.value=h.get('cv');if(h.has('fl'))fl.value=h.get('fl');

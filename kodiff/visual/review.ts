@@ -48,8 +48,9 @@ try {
     assert.equal(await page.evaluate("getComputedStyle(document.querySelector('.comment-band.sent')).opacity"), '0.7');
     assert.match(await page.locator('#sent-summary').textContent() ?? '', /1 sent to @reviewer \d\d:\d\d/);
     await page.setViewportSize({ width: 440, height: 820 });
-    await page.getByRole('button', { name: 'Send review to @reviewer' }).waitFor();
-    assert.equal(await page.getByRole('button', { name: 'Send review to @reviewer' }).isDisabled(), true);
+    await page.locator('#tree-button').click();
+    assert.equal(await page.locator('#sent-summary').isVisible(), true);
+    await page.keyboard.press('Escape');
     await page.setViewportSize({ width: 1100, height: 820 });
     await comment('Second round');
     await page.getByRole('button', { name: 'Choose an agent' }).click();
@@ -151,6 +152,7 @@ try {
   const page = await run.browser.newPage({ viewport: { width: 440, height: 820 } });
   await page.route('**/agents', route => route.fulfill({ json: { type: 'agents', rows: [] } }));
   await page.goto(run.url); await ready(page);
+  await page.locator('#tree-button').click();
   await page.getByRole('button', { name: 'Choose an agent' }).click();
   assert.equal(await page.getByRole('menuitem').count(), 1);
   assert.equal(await page.getByRole('button', { name: 'No agent', exact: true }).isDisabled(), true);

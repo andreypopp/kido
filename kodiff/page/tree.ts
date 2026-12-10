@@ -59,7 +59,6 @@ ${deletedRules.join("\n")}
   function mount() {
     observer?.disconnect();
     tree.render({ containerWrapper: host });
-    tree.subscribe(size); size();
     const shadow = tree.getFileTreeContainer()?.shadowRoot;
     shadow?.append(viewedStyle);
     if (!shadow || !files.some(file => file.status === "R")) return;
@@ -92,7 +91,6 @@ ${deletedRules.join("\n")}
     if (index !== undefined) onFile(index, "pointer");
   };
   host.addEventListener("click", click, { capture: true });
-  const size = () => { host.style.setProperty("--kodiff-tree-height", `${tree.getVisibleCount() * tree.getItemHeight()}px`); };
   mount();
   return {
     setRowHeight(height: number) {
@@ -104,7 +102,9 @@ ${deletedRules.join("\n")}
         const item = tree.getItem(path);
         return item && "isExpanded" in item && !item.isExpanded();
       });
+      const container = tree.getFileTreeContainer();
       tree.cleanUp();
+      container?.remove();
       options.itemHeight = height;
       tree = new FileTree(options);
       mount();

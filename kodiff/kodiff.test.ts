@@ -63,7 +63,7 @@ test("built program routes, input failures, usage and exits", async () => {
     if (!events.body) throw Error("Missing event stream");
     const reader = events.body.getReader();
     assert.match(new TextDecoder().decode((await reader.read()).value), /event: review\ndata: 0/);
-    const review = { comments: [{ id: "one", file: 0, place: { type: "file" }, text: "Review" }], viewed: [0], layout: "stacked", wrap: false };
+    const review = { comments: [{ id: "one", file: 0, place: { type: "file" }, text: "Review" }], viewed: [0], layout: "stacked", wrap: false, tree: "hidden" };
     const put = (body: unknown) => fetch(`${stdin.url}review`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
     const saved = await put({ revision: 0, review });
     assert.equal(saved.status, 200); assert.deepEqual(await saved.json(), { revision: 1 });

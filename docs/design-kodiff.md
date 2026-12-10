@@ -49,8 +49,12 @@ Stacked choice and Wrap last for one run (user).
 
 **The diff is read once, at the start.** kodiff has no refresh: a
 comment is bound to line numbers of that diff. A file is its index in
-the patch's order, not its path: a patch of several commits can name
-one path twice.
+the tree's order, not its path: a patch of several commits can name
+one path twice. The page orders the files once, at its start, with
+the tree library's `prepareFileTreeInput`, so the diff, the tree,
+the movement keys and the sent Markdown share one order; a path that
+occurs again gets ` (2)`. Each file keeps its index in the patch
+as `entry`, which is the one index that `/file` takes.
 
 ## Command line and input
 
@@ -144,7 +148,11 @@ Show.
 - "Not sent" is a comment without `sent`. The counts of the foot and
   of the tree are derived, never stored.
 - The layout under 700 px is stacked and is not stored; `layout` is
-  the choice for a wide pane.
+  the choice for a wide pane. `tree` is the user's choice of the
+  tree's column (`T`), and applies only where the width permits a
+  column ("The page", "The tree's column"). The review holds these
+  choices, as it holds `wrap`, because the page can load again in
+  one run.
 - A deleted comment leaves the review. The page keeps it with its
   index for its toast's 5 s; Undo (and `u`) adds it back at its old
   index, clamped to the list, because another page can change the
@@ -171,7 +179,7 @@ because the page has the lines.
 
 - Send takes the comments without `sent`. Copy as Markdown with no
   such comment copies all comments.
-- Order: the files in the patch's order; in a file, its file comments,
+- Order: the files in the tree's order; in a file, its file comments,
   then the line comments by first line, then by the order they were
   made.
 - A quote has at most 12 lines, then `… N more lines`, with each
@@ -355,10 +363,42 @@ require of a copy.
   metrics and makes a new tree, which has no setter for its row
   height. The scroll room, paging and width limits use the same
   record.
-- **Widths.** Under 560 design px the layout is narrow (the tree
-  moves into the Files menu, the same host), under 700 design px
-  stacked, so the layout changes at the same number of characters at
-  each font size.
+- **Widths.** Under 700 design px the layout is stacked. The tree is
+  a column from 1000 design px in the split layout and from 720 in
+  the stacked layout (the layout that applies, after the 700 rule);
+  `page/page.ts` holds these widths in one table. So the layout
+  and the column change at the same number of characters at each
+  font size. A file's header keeps `--toolbar` free from 560 design
+  px; under it the header has no room for both, and its controls
+  stay whole.
+- **The tree's column** (user). The page derives one presentation
+  from the width, the layout, `review.tree` and whether the floating
+  tree is open: a column, hidden, or hidden and open. "Hidden because
+  the pane is narrow" is not stored. Under the layout's threshold
+  `T` does nothing and the tree has no arrow; from the threshold up,
+  `review.tree` decides, so a column that the user hid stays hidden
+  when the pane grows. There is one tree: while it floats, the same
+  `#sidebar`, with its foot, is in a native modal `dialog`, so the
+  diff behind it is inert; the Send menu is inside the sidebar, so
+  it is in the dialog's layer too. The floating tree closes on
+  Escape, `t`, a click that starts and ends outside it, a file
+  (the cursor goes to its header), Send, and when the column comes
+  back; Comments, Wrap and the layout keep it open. A close without
+  a file gives the focus back to the diff without a scroll. While a
+  composer is open the floating tree does not open, as Send does
+  nothing then, and the diff is inert while the tree floats, so a
+  composer and the floating tree never exist together. A presentation
+  change closes the Send menu. The toast is in the tree's foot while
+  the tree shows, as a column or floating, and in the floating
+  surface only while the tree is hidden and closed.
+- **No jump when the column goes or comes.** The view keeps the
+  cursor's anchor: a line or item target and the cursor's screen y.
+  `T`, the arrow and `s` take it just before they change the DOM. A
+  resize reflows before its `ResizeObserver` runs, so the view also
+  keeps the last anchor that it took at a stable size, and restores
+  from it; it restores again when the library's measurements of the
+  new width arrive, then takes a new stable anchor. The bounds of
+  the scroll can clamp it.
 - **The file header** (the designer): from the left, the fold
   chevron and the status letter in fixed slots, the path, `+n −n`,
   Viewed, the comment button with room for a two-digit count, and,
@@ -389,11 +429,22 @@ require of a copy.
   the hunk. A cursor that is not mounted gives no anchor, and the
   library keeps its own.
 - **Few surfaces** (user): space, alignment and type divide the
-  regions, not fills or hairlines. Only the diff's added and deleted
-  lines, a selected range, Send and the floating menus and card have
-  a fill; only the accent marks (a comment's bar, the cursor's lines,
-  the current file's bar) are lines. NOTES.md, "Fewer surfaces",
-  lists each surface. A state never changes a size: the current file
+  regions, not fills. Only the diff's added and deleted lines, a
+  selected range, Send and the floating surfaces (menus, card,
+  floating tree, the tree's button) have a fill. Lines are the
+  accent marks (a comment's bar, the cursor's lines, the current
+  file's bar) and three neutral lines (user; NOTES.md, "The three
+  lines"): between files, at the tree column's edge, and between
+  the sides of a split file. Each neutral line is an inset shadow of
+  an element that exists already, so no line changes a size or
+  moves with Wrap's offset, and an accent mark is drawn over it. The
+  file line is on every displayed file's header but the first, by
+  the displayed list, not by the DOM, which is virtual. The split
+  line is on the new side's number and code cells, not on the whole
+  gutter, so a row that spans both sides breaks it; beside an old
+  side's line comment, the view finds the new side's annotation with
+  the same key and gives its gutter the line. NOTES.md, "Fewer
+  surfaces", lists each surface. A state never changes a size: the current file
   in the tree has a 2 px bar in a fixed slot and no weight change, so
   its name keeps the text box of any other row, and the toast has a
   fixed slot.
@@ -419,11 +470,15 @@ require of a copy.
   fit in the view less the header and three lines, with each row's
   measured height and the code line's height for a row not measured.
 - **One toast.** Every writer (delete with Undo, an error, a send
-  result, Copy, the close warning) uses one page function. The toast
-  is one line of text in the tree's foot, above its controls; in the
-  narrow layout it is one row under the top bar, over the diff's
-  first row, so it moves nothing (the bar has no room beside
-  `--toolbar`). Only its message is cut; its action stays whole.
+  result, Copy, the close warning) uses one page function, and every
+  toast has a lifetime, because it covers content. In the column it
+  is one line drawn over the bottom of the tree's list, directly
+  above the foot's controls, so it moves nothing. While the tree is
+  hidden and closed, the same element is in the floating surface at the bottom
+  left, after the tree's button (the tree glyph, the count of files
+  and, in the accent colour, the count of comments that are not
+  sent); the action is a sibling of the button, never in it. Only
+  its message is cut; its action stays whole.
 - **Close.** `q` with comments that are not sent arms a 3 s deadline;
   a second `q` that is not a key repeat closes. The Send button does
   nothing while the composer is open.
@@ -488,7 +543,10 @@ Playwright's WebKit) downloads.
   page (composer open, close and save, Escape with text, fold, `J`
   then `j`, a gap's expansion, `r`, `s`), and checks each frame of a
   save. The name of the current file in the tree has the text box of
-  a row that is not current. koa's DOM tests run in a
+  a row that is not current. A presentation check puts wrapped lines
+  above the cursor and checks the cursor's screen y when the column
+  goes and comes (`T`, the arrow, a resize across a threshold); a
+  line check reads the three lines' thickness and colour. koa's DOM tests run in a
   `node:vm` context, which lacks the custom elements, shadow roots and
   layout that the libraries need.
 - **Visual checks** (`make -C kodiff visual`, the stage

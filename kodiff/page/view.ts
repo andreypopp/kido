@@ -207,6 +207,9 @@ export function createView(
     tokenizeMaxLength: 20_000_000, tokenizeMaxLineLength: 1000, maxLineDiffLength: 1000,
     hunkSeparators: "line-info",
     unsafeCSS: `
+:where([data-diff-type="split"]:has([data-deletions]) [data-additions]) [data-column-number],
+:where([data-diff-type="split"]:has([data-deletions]) [data-additions]) [data-gutter-buffer][data-line-type]:not([data-gutter-buffer="annotation"]),
+[data-kodiff-split-line]{box-shadow:inset var(--line-thin) 0 var(--hair2)}
 :host{--diffs-scrollbar-gutter-override:0;--diffs-min-number-column-width:calc(var(--gutter) - var(--s-4))}
 [data-utility-button] svg{display:none}
 [data-utility-button]::after{content:"+"}
@@ -270,11 +273,12 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
       return { oldFile: { name: fileDiff.prevName ?? fileDiff.name, contents: contents.old ?? "" },
         newFile: { name: fileDiff.name, contents: contents.new ?? "" } };
     } } : {}),
-    renderCustomHeader(_diff, context) {
-      const item = context.item;
+    renderCustomHeader(_diff, headerContext) {
+      const item = headerContext.item;
       const file = files[Number(item.id)];
       const header = document.createElement("div");
       header.className = "fh";
+      header.toggleAttribute("data-kodiff-file-line", file.index !== context.files[0]?.index);
       header.onclick = event => {
         if (!(event.target instanceof HTMLElement) || !event.target.closest("button,input,label")) {
           onRowClick({ type: "header", file: file.index });
@@ -372,6 +376,7 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
     },
     onPostRender(node, instance, phase, itemContext) {
       const file = Number(itemContext.item.id);
+      node.querySelector(".fh")?.toggleAttribute("data-kodiff-file-line", file !== context.files[0]?.index);
       if ("isLineInCollapsedContext" in instance) instances.set(file, instance);
       if (phase === "unmount") { gapAnchors.delete(file); return; }
       if (!measurementQueued) {
@@ -505,14 +510,22 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
   function markRows(node: HTMLElement, index: number) {
     const root = node.shadowRoot;
     if (!root) return;
-    for (const marked of root.querySelectorAll<HTMLElement>("[data-kodiff-comment],[data-kodiff-draft],[data-kodiff-band],[data-kodiff-composer],[data-kodiff-composer-line]")) {
-      delete marked.dataset.kodiffComment; delete marked.dataset.kodiffDraft; delete marked.dataset.kodiffBand; delete marked.dataset.kodiffComposer; delete marked.dataset.kodiffComposerLine;
+    for (const marked of root.querySelectorAll<HTMLElement>("[data-kodiff-comment],[data-kodiff-draft],[data-kodiff-band],[data-kodiff-composer],[data-kodiff-composer-line],[data-kodiff-split-line]")) {
+      delete marked.dataset.kodiffComment; delete marked.dataset.kodiffDraft; delete marked.dataset.kodiffBand; delete marked.dataset.kodiffComposer; delete marked.dataset.kodiffComposerLine; delete marked.dataset.kodiffSplitLine;
     }
     const notes = review.comments.filter(comment => comment.file === index);
     const location = draft ? draftLocation(draft, review.comments) : undefined;
     const place = location?.file === index ? location.place : undefined;
     if (!notes.length && !place) return;
     const ranges = notes.flatMap(comment => comment.place.type === "lines" ? [comment.place] : []);
+    const additions = root.querySelector("[data-additions]");
+    const additionsContent = additions?.querySelector("[data-content]")?.children;
+    const additionsGutter = additions?.querySelector("[data-gutter]")?.children;
+    const annotationGutters = new Map<string, HTMLElement>();
+    for (const [row, content] of [...additionsContent ?? []].entries()) {
+      const key = content.getAttribute("data-line-annotation"), gutter = additionsGutter?.[row];
+      if (key !== null && gutter instanceof HTMLElement) annotationGutters.set(key, gutter);
+    }
     const oldByNew = new Map<number, number>();
     if (options.diffStyle !== "split" && (ranges.some(place => place.side === "old") || place?.type === "lines" && place.side === "old")) {
       for (const region of context.regions(index)) for (const row of region.rows) {
@@ -541,6 +554,14 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
           const elements = [...content.querySelectorAll("slot")].flatMap(slot => slot.assignedElements());
           if (elements.some(element => element.matches(".comment-band,.composer") || element.querySelector(".comment-band,.composer"))) {
             gutter.dataset.kodiffComment = "";
+          }
+          if (options.diffStyle === "split" && column.hasAttribute("data-deletions") && elements.some(element => {
+            const band = element.matches(".comment-band") ? element : element.querySelector(".comment-band");
+            const note = notes.find(note => note.id === (band instanceof HTMLElement ? band.dataset.commentId : undefined));
+            return note?.place.type === "lines" || (element.matches(".composer") || element.querySelector(".composer")) && place?.type === "lines";
+          })) {
+            const otherGutter = annotationGutters.get(content.getAttribute("data-line-annotation") ?? "");
+            if (otherGutter) otherGutter.dataset.kodiffSplitLine = "";
           }
           if (elements.some(element => element.matches(".comment-band") || element.querySelector(".comment-band"))) gutter.dataset.kodiffBand = "";
           if (elements.some(element => element.matches(".composer") || element.querySelector(".composer"))) {
@@ -592,7 +613,11 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
     const value = line(files[selected.file], selected.side, selected.line, loaded.get(selected.file));
     return { text: value?.text ?? "", kind: value?.mark === "+" ? "added" : value?.mark === "-" ? "deleted" : "unchanged" };
   }
+  let stable: { anchor: ReturnType<typeof captureAnchor>; width: number; height: number } = { anchor: undefined, width: host.clientWidth, height: host.clientHeight };
+  let resizeAnchor: ReturnType<typeof captureAnchor>;
+  let restoring = false;
   function markCursor(file = cursorFile(context, cursor)) {
+    if (!restoring && host.clientWidth === stable.width && host.clientHeight === stable.height) stable.anchor = captureAnchor(cursor);
     if (file !== cursorFile(context, cursor)) return;
     for (const { element, type } of marked) {
       if (type === "cursor") delete element.dataset.kodiffCursor;
@@ -860,6 +885,9 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
     view.scrollTo({ type: "position", position: position + metrics.header });
   }
   function captureAnchor(selected: Cursor) {
+    const cursorY = cursorElements(selected)[0]?.getBoundingClientRect().top;
+    const viewport = host.getBoundingClientRect();
+    if (cursorY === undefined || cursorY < viewport.top || cursorY >= viewport.bottom) return;
     const file = cursorFile(context, selected);
     let code: Extract<Cursor, { type: "line" }> | undefined;
     if (selected.type === "line") code = selected;
@@ -875,25 +903,60 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
     const node = code ? lineNodes(code).find(node => node.hasAttribute("data-line")) : undefined;
     return node ? { type: "line" as const, file, line: Number(node.dataset.line),
       side: node.closest("[data-deletions]") || node.dataset.lineType === "change-deletion" ? "old" as const : "new" as const,
-      y: node.getBoundingClientRect().top } : cursorElements(selected).length ? { type: "header" as const, file } : undefined;
+      y: node.getBoundingClientRect().top, cursorY } : { type: "header" as const, file, cursorY };
   }
   function preserveCursor(anchor: ReturnType<typeof captureAnchor>) {
     view.render(true);
-    if (!anchor) { markCursor(); return; }
-    if (anchor.type === "header") view.scrollTo({ type: "item", id: String(anchor.file), align: "start" });
+    const currentTop = cursorElements(cursor)[0]?.getBoundingClientRect().top;
+    if (!anchor || currentTop !== undefined && Math.abs(currentTop - anchor.cursorY) <= 1) { markCursor(); return; }
+    if (anchor.type === "header") view.scrollTo({ type: "item", id: String(anchor.file), align: "start", offset: anchor.cursorY - host.getBoundingClientRect().top });
     else view.scrollTo({ type: "line", id: String(anchor.file), lineNumber: anchor.line,
       side: anchor.side === "old" ? "deletions" : "additions", align: "start",
       offset: anchor.y - host.getBoundingClientRect().top - metrics.header });
     view.render(true);
+    const top = cursorElements(cursor)[0]?.getBoundingClientRect().top;
+    if (top !== undefined && Math.abs(top - anchor.cursorY) >= 1) {
+      if (anchor.type === "line") view.scrollTo({ type: "line", id: String(anchor.file), lineNumber: anchor.line,
+        side: anchor.side === "old" ? "deletions" : "additions", align: "start",
+        offset: anchor.y - host.getBoundingClientRect().top - metrics.header - (top - anchor.cursorY) });
+      else scrollPosition(host.scrollTop + top - anchor.cursorY);
+      view.render(true);
+    }
     markCursor();
   }
   const baseCSS = options.unsafeCSS ?? "";
   view.setup(host);
   view.setItems(items);
-  view.subscribeToScroll(synchronizeSelection);
-  new ResizeObserver(() => measureColumns(true)).observe(host);
+  view.subscribeToScroll(() => {
+    synchronizeSelection();
+    if (!restoring && host.clientWidth === stable.width && host.clientHeight === stable.height) stable.anchor = captureAnchor(cursor);
+  });
+  new ResizeObserver(() => {
+    measureColumns(true);
+    if (host.clientWidth !== stable.width || host.clientHeight !== stable.height) {
+      const anchor = resizeAnchor ?? stable.anchor;
+      restoring = true;
+      preserveCursor(anchor);
+      resizeAnchor = undefined;
+      restoring = false;
+      stable = { anchor: captureAnchor(cursor), width: host.clientWidth, height: host.clientHeight };
+    }
+  }).observe(host);
   return {
     files, context, loaded, treeInput,
+    resize(change: () => void) {
+      const anchor = host.clientWidth === stable.width && host.clientHeight === stable.height ? captureAnchor(cursor) : stable.anchor;
+      resizeAnchor = anchor;
+      restoring = true;
+      change();
+      preserveCursor(anchor);
+      restoring = false;
+      if (host.clientWidth === stable.width && host.clientHeight === stable.height) {
+        resizeAnchor = undefined;
+        stable.anchor = captureAnchor(cursor);
+      }
+      measureColumns(true);
+    },
     async prepareReview(snapshot: Review) {
       const needed = snapshot.comments.filter(comment => comment.place.type === "lines" && !line(files[comment.file], comment.place.side, comment.place.first));
       const missing = needed.some(comment => !loaded.has(comment.file));
@@ -970,7 +1033,6 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
     },
     setWrap(next: boolean) {
       if (wrap === next) return;
-      const y = cursorElements(cursor)[0]?.getBoundingClientRect().top;
       const anchor = captureAnchor(cursor);
       wrap = next;
       horizontal.hidden = wrap;
@@ -988,8 +1050,6 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
       view.setOptions({ ...options, unsafeCSS });
       options.unsafeCSS = unsafeCSS;
       preserveCursor(anchor);
-      const top = cursorElements(cursor)[0]?.getBoundingClientRect().top;
-      if (y !== undefined && top !== undefined && Math.abs(top - y) >= 1) { scrollPosition(host.scrollTop + top - y); view.render(true); }
       measureColumns(true);
     },
     scrollColumns(columns: number) {
@@ -1001,7 +1061,7 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
     setLayout(layout: "split" | "stacked") {
       const diffStyle = layout === "stacked" ? "unified" : "split";
       if (options.diffStyle === diffStyle) return;
-      const anchor = captureAnchor(cursor);
+      const anchor = restoring ? undefined : captureAnchor(cursor);
       gapAnchors.clear();
       context.layout = layout;
       regions.clear();
@@ -1011,17 +1071,21 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
       view.setOptions({ ...options, diffStyle });
       options.diffStyle = diffStyle;
       synchronizeRange();
-      preserveCursor(anchor);
-      measureColumns(true);
+      if (!restoring) { preserveCursor(anchor); measureColumns(true); }
     },
     setMetrics(next: typeof metrics) {
       if (JSON.stringify(next) === JSON.stringify(metrics)) { measureColumns(true); return; }
+      const anchor = captureAnchor(cursor);
+      restoring = true;
       metrics = next;
       options.itemMetrics = itemMetrics(next);
       options.layout = { paddingTop: 0, paddingBottom: 0, gap: 0 };
       comments.prepare();
       view.setOptions(options);
-      view.render(true);
+      preserveCursor(anchor);
+      restoring = false;
+      resizeAnchor = undefined;
+      stable = { anchor: captureAnchor(cursor), width: host.clientWidth, height: host.clientHeight };
       measureColumns(true);
     },
     setThemeType(themeType: "light" | "dark") {

@@ -66,11 +66,15 @@ try {
       assert.deepEqual(failures,[]);
     } },
     { name: "theme metrics keep tree state", review:{...initial,viewed:[4],comments:[{id:'tree-review',file:4,place:{type:'file'},text:'Keep the tree review'}]}, async run(page) {
+      await page.setViewportSize({ width: 1700, height: 820 });
       await js(page,"(()=>{const tree=window.kodiff.tree;tree.getItem('app/')?.collapse();window.treeBeforeMetrics=tree})()");
       await page.getByRole('textbox',{name:'Filter files'}).fill('router');
       const before=await js(page,"({selected:window.kodiff.tree.getSelectedPaths(),query:window.kodiff.tree.getSearchValue(),expanded:window.kodiff.tree.getItem('app/').isExpanded()})");
+      assert.equal(await js(page,"window.kodiff.view.getScrollTop()"),0);
       await js(page,"(()=>{document.documentElement.style.setProperty('--ko-font-size','19.5px');window.dispatchEvent(new Event('ko-theme'))})()");
       await page.waitForFunction("window.kodiff.tree!==window.treeBeforeMetrics&&window.kodiff.tree.getItemHeight()===33");
+      await js(page,"new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
+      assert.equal(await js(page,"window.kodiff.view.getScrollTop()"),0,"a metrics rebuild keeps the first file at the top");
       assert.deepEqual(await js(page,"({selected:window.kodiff.tree.getSelectedPaths(),query:window.kodiff.tree.getSearchValue(),expanded:window.kodiff.tree.getItem('app/').isExpanded()})"),before);
       assert.equal(await page.locator('.fh[data-file="4"] .viewed input').isChecked(),true);
       assert.equal(await page.locator('#comments-button').textContent(),'Comments 1');
@@ -316,7 +320,7 @@ try {
       assert.equal((await selection(page))?.line, 1);
       await js(page, "window.__koFindCancel()");
       await page.setViewportSize({ width: 500, height: 300 });
-      await page.waitForFunction("document.body.classList.contains('narrow')");
+      await page.waitForFunction("document.body.classList.contains('compact')");
       const top = await js<number>(page, "window.kodiff.view.getScrollTop()");
       await page.keyboard.press("Space");
       await page.waitForFunction(top => Reflect.get(globalThis, "kodiff").view.getScrollTop() > top, top);
@@ -452,8 +456,8 @@ try {
     assert.deepEqual(await js(page, "(()=>{const pending=window.__koFind('needle',false);window.__koFindCancel();return pending})()"), { cancelled: true });
     await page.keyboard.press("/"); await page.keyboard.press("Escape"); assert.equal(await js(page, "document.getElementById('filter').value"), "");
     await page.keyboard.press("t"); await page.keyboard.press("Escape"); assert.equal(await js(page, "document.activeElement.id"), "diff");
-    await page.setViewportSize({ width: 500, height: 600 }); await page.waitForFunction("document.body.classList.contains('narrow')");
-    await page.keyboard.press("/"); assert.equal(await js(page, "document.getElementById('sidebar').classList.contains('over')"), true);
+    await page.setViewportSize({ width: 500, height: 600 }); await page.waitForFunction("document.body.classList.contains('compact')");
+    await page.keyboard.press("/"); assert.equal(await js(page, "document.getElementById('tree-dialog').open"), true);
     await page.keyboard.press("Escape"); await page.keyboard.press("t"); await page.keyboard.press("Escape");
     await page.setViewportSize({ width: 1100, height: 820 }); await page.waitForFunction("!document.body.classList.contains('compact')");
     await page.keyboard.press("s");

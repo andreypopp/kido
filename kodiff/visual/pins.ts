@@ -93,6 +93,7 @@ const root = "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDif
     return { columns, geometry, thumb: 'not observable in headless WebKit' };
   });
   for (const size of [11, 13, 19.5]) await pin(`scaled layout stability ${size}`, "production", async page => {
+    if (size === 19.5) await page.setViewportSize({ width: 1600, height: 800 });
     await js(page, `(()=>{document.documentElement.style.setProperty('--ko-font-size','${size}px');window.dispatchEvent(new Event('ko-theme'))})()`);
     await js(page, "new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
     const measure = () => js<{gutters:{side:string;width:number}[];rows:{y:number;height:number;font:number;line:number}[]}>(page, `(()=>{const root=${root};return {gutters:[...root.querySelectorAll('[data-column-number],[data-gutter-buffer]')].map(n=>({side:n.closest('[data-code]')?.getAttribute('data-code'),width:n.getBoundingClientRect().width})),rows:[...root.querySelectorAll('[data-line]')].map(n=>({y:n.getBoundingClientRect().y,height:n.getBoundingClientRect().height,font:parseFloat(getComputedStyle(n).fontSize),line:parseFloat(getComputedStyle(n).lineHeight)}))}})()`);
@@ -130,7 +131,7 @@ const root = "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDif
   await pin("header paths retain filenames and narrow toolbar room", "production", async page => {
     for (const width of [760,440]) {
       await page.setViewportSize({width,height:800});
-      await until(page, `document.body.classList.contains('narrow')===${width===440}`);
+      await until(page, `document.body.classList.contains('compact')===${width===440}`);
       const geometry=await js<{path:number[];name:number[];reserve:number}>(page,"(()=>{const header=document.querySelector('.fh'),path=header.querySelector('.path'),name=path.querySelector('b'),p=path.getBoundingClientRect(),n=name.getBoundingClientRect();return {path:[p.left,p.right],name:[n.left,n.right],reserve:parseFloat(getComputedStyle(header).paddingRight)}})()");
       assert.ok(geometry.name[0]>=geometry.path[0]&&geometry.name[1]<=geometry.path[1],`filename remains inside the path at ${width}`);
       assert.equal(geometry.reserve,width===440?8:207);
@@ -151,15 +152,16 @@ const root = "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDif
     await page.keyboard.press('Meta+Enter');
     await page.locator('.comment-band').filter({ hasText: 'Toast layout' }).waitFor();
     await page.setViewportSize({ width: 440, height: 800 });
-    await until(page, "document.body.classList.contains('narrow')");
-    const boxes = () => js(page, "['bar','diff'].map(id=>document.getElementById(id).getBoundingClientRect().toJSON())");
+    await until(page, "document.body.classList.contains('compact')");
+    const boxes = () => js(page, "['diff'].map(id=>document.getElementById(id).getBoundingClientRect().toJSON())");
     const before = await boxes();
+    await page.locator('#tree-button').click();
     await page.locator('#send-button').click();
     await page.locator('#toast button').waitFor();
     assert.deepEqual(await boxes(), before, 'toast does not move the bar or diff');
     for (const width of [440, 1200]) {
       await page.setViewportSize({ width, height: 800 });
-      await until(page, `document.body.classList.contains('narrow')===${width===440}`);
+      await until(page, `document.body.classList.contains('compact')===${width===440}`);
       assert.equal(await page.locator('#toast>span').isVisible(), true);
       assert.equal(await page.locator('#toast button').isVisible(), true);
       const geometry = await js<{ message: number[]; action: number[]; clipped: boolean }>(page, "(()=>{const m=document.querySelector('#toast>span'),b=document.querySelector('#toast button'),rect=n=>{const r=n.getBoundingClientRect();return [r.left,r.right,r.top,r.bottom]};return {message:rect(m),action:rect(b),clipped:m.scrollWidth>m.clientWidth}})()");

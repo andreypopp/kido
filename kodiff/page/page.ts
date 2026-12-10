@@ -27,12 +27,12 @@ function mutate(operation: (review: Review) => Review) {
 }
 let deleted: { comment: Comment; index: number } | undefined;
 let expiry: ReturnType<typeof setTimeout> | undefined;
-function toast(text: string, action?: { label: string; run: () => void }, lifetime?: number) {
+function toast(text: string, action?: { label: string; run: () => void }, lifetime = 5000) {
   clearTimeout(expiry); deleted = undefined;
   const message = document.createElement("span"); message.textContent = text;
   element("toast").replaceChildren(...(text ? [message] : []));
   if (action) { const button = document.createElement("button"); button.textContent = action.label; button.setAttribute("aria-label", action.label); button.onclick = action.run; element("toast").append(button); }
-  if (lifetime !== undefined) expiry = setTimeout(() => toast(""), lifetime);
+  if (text) expiry = setTimeout(() => toast(""), lifetime);
 }
 function undo() {
   const item = deleted; if (!item) return;
@@ -54,6 +54,7 @@ function readMetrics() {
   return { px: values[0] / 13, line: values[1], header: values[2], control: values[3], row: values[4] };
 }
 let metrics = readMetrics();
+const widths = { stacked: 700, tree: { split: 1000, stacked: 720 }, headerToolbar: 560 };
 let resizeTheme = () => {};
 function appearance(): "light" | "dark" {
   if (!("ko" in window)) document.documentElement.toggleAttribute("data-browser-dark", dark.matches);
@@ -76,8 +77,11 @@ function element(id: string): HTMLElement {
 }
 const host = element("diff");
 const sidebar = element("sidebar");
-const bar = element("bar");
-const filesButton = element("files-button");
+const treeButton = element("tree-button");
+const treeSurface = element("tree-surface");
+const dialogNode = element("tree-dialog");
+if (!(dialogNode instanceof HTMLDialogElement)) throw Error("Missing tree dialog");
+const treeDialog = dialogNode;
 const quit = () => { void fetch("/quit", { method: "POST" }); };
 function label(source: Source): string {
   return source.type === "stdin" ? "patch from stdin" : source.label;
@@ -85,9 +89,7 @@ function label(source: Source): string {
 function showFailure(source: string, failure: Failure) {
   sidebar.hidden = true;
   host.hidden = true;
-  filesButton.hidden = true;
-  bar.hidden = false;
-  element("bar-source").textContent = source;
+  treeSurface.hidden = true;
   const full = document.createElement("section");
   full.className = "full";
   const title = document.createElement("h2");
@@ -134,6 +136,9 @@ function showFailure(source: string, failure: Failure) {
       return unreachable;
     }
   }
+  const sourceBar = document.createElement("header"); sourceBar.className = "failure-source";
+  const sourceHeading = document.createElement("span"); sourceHeading.className = "source"; sourceHeading.textContent = source;
+  sourceBar.append(sourceHeading); document.body.prepend(sourceBar);
   full.append(title, sentence);
   if (detail !== undefined) {
     const message = document.createElement("pre");
@@ -238,7 +243,6 @@ else {
     for (const file of files) if (file.folded || accepted.review.viewed.includes(file.index)) folded.add(file.index);
     view.setFolded(folded);
     element("source").textContent = label(source);
-    element("bar-source").textContent = label(source);
     const total = totals(files);
     const added = document.createElement("span");
     const removed = document.createElement("span");
@@ -256,24 +260,22 @@ else {
     const sum = document.createElement("span"); sum.className = "sum";
     sum.append(`${source.type === "git" ? "\u00a0· " : ""}${files.length} files `, added, " ", removed, leftOut);
     element("totals").append(directory, sum);
-    filesButton.textContent = `Files ${files.length}`;
+    element("file-count").textContent = String(files.length);
+    let overlay: "closed" | "tree" = "closed";
+    let presentation: "column" | "hidden-closed" | "hidden-open" = "column";
     const onTreeFile = (index: number, input: "pointer" | "keyboard") => {
       if (view.getDisplay() === "comments" && !view.context.files.some(file => file.index === index)) view.setDisplay("full");
       view.setCursor({ type: "header", file: index }, input === "pointer" ? "target" : "keyboard");
-      if (mode.type !== "composer") {
-        mode = { type: "diff" };
-        host.focus({ preventScroll: true });
-      }
-      sidebar.classList.remove("over");
-      filesButton.setAttribute("aria-expanded", "false");
+      backToDiff();
     };
     tree = createTree(element("tree"), files, view.treeInput, metrics.row, onTreeFile);
     resizeTheme = () => { tree?.setRowHeight(metrics.row); resize(); };
     element("filter").addEventListener("input", event => {
       if (event.target instanceof HTMLInputElement) tree?.filter(event.target.value);
     });
-    filesButton.setAttribute("aria-expanded", "false");
-    filesButton.onclick = () => filesButton.setAttribute("aria-expanded", String(sidebar.classList.toggle("over")));
+    treeSurface.onclick = event => { if (event.target instanceof Element && !event.target.closest("button")) treeButton.click(); };
+    treeButton.onclick = () => { showFiles(); mode = { type: "tree" }; tree?.focus(cursorFile(view.context, view.getCursor())); };
+    element("column-toggle").onclick = toggleColumn;
     const viewedTotal = document.createElement("span"); sum.append(viewedTotal);
     let agentList: Agents | undefined;
     let pending = false;
@@ -285,10 +287,10 @@ else {
     const commentsButton = button("comments-button");
     const sendButton = button("send-button");
     const arrow = button("send-arrow");
-    const controls = element("review-controls");
-    const footer = element("sidebar").querySelector("footer");
-    if (!footer) throw Error("Missing review footer");
-    const menu = document.createElement("div"); menu.className = "send-menu"; menu.hidden = true; menu.setAttribute("role", "menu"); document.body.append(menu);
+    const footerNode = element("sidebar").querySelector("footer");
+    if (!footerNode) throw Error("Missing review footer");
+    const footer = footerNode;
+    const menu = document.createElement("div"); menu.className = "send-menu"; menu.hidden = true; menu.setAttribute("role", "menu"); sidebar.append(menu);
     let opener: HTMLElement = host;
     let menuRows: ({ type: "agent"; agent: AgentRow } | { type: "copy" })[] = [];
     const unsent = () => accepted.review.comments.filter(comment => !comment.sent);
@@ -299,15 +301,18 @@ else {
     };
     function updateControls() {
       const count = accepted.review.comments.length;
+      const unsentCount = unsent().length;
+      treeButton.toggleAttribute("disabled", mode.type === "composer");
       commentsButton.textContent = `Comments${count ? ` ${count}` : ""}`; commentsButton.disabled = !count;
       commentsButton.setAttribute("aria-pressed", String(view.getDisplay() === "comments"));
       const agent = chosen();
-      sendButton.textContent = agent ? document.body.clientWidth < 560 * metrics.px ? "Send" : `Send to @${agent.title.replace(/^@/, "")}` : agentList ? "No agent" : "";
+      sendButton.textContent = agent ? `Send to @${agent.title.replace(/^@/, "")}` : agentList ? "No agent" : "";
+      element("unsent-count").textContent = unsentCount ? String(unsentCount) : "";
       sendButton.setAttribute("aria-label", agent ? `Send review to @${agent.title.replace(/^@/, "")}` : "No agent");
-      sendButton.disabled = !agent || !unsent().length || pending || message === undefined || mode.type === "composer";
+      sendButton.disabled = !agent || !unsentCount || pending || message === undefined || mode.type === "composer";
       arrow.disabled = mode.type === "composer";
       const latest = accepted.review.comments.flatMap(comment => comment.sent ? [comment.sent] : []).sort((a, b) => b.at - a.at)[0];
-      const summary = element("sent-summary"); summary.hidden = document.body.clientWidth < 560 * metrics.px || !latest || !!unsent().length;
+      const summary = element("sent-summary"); summary.hidden = !latest || !!unsentCount;
       const split = element("send-controls").querySelector<HTMLElement>(".send-split");
       if (split) split.hidden = !summary.hidden;
       if (latest) summary.textContent = `${accepted.review.comments.filter(comment => comment.sent?.at === latest.at).length} sent to @${latest.title.replace(/^@/, "")} ${deliveryTime(latest.at)}`;
@@ -329,6 +334,7 @@ else {
     function closeMenu() { menu.hidden = true; arrow.setAttribute("aria-expanded", "false"); mode = { type: "diff" }; opener.focus({ preventScroll: true }); }
     function send(target = chosen()?.target) {
       if (!target || pending || message === undefined || !unsent().length || mode.type === "composer") return;
+      backToDiff();
       pending = true; updateControls();
       serialize(async () => {
         const snapshot = accepted.review, revision = accepted.revision;
@@ -369,10 +375,12 @@ else {
     }
     async function openMenu(keyboard = false) {
       if (mode.type === "composer") return;
+      showFiles();
       const openingMode = mode;
+      const openingOverlay = overlay;
       opener = document.activeElement instanceof HTMLElement ? document.activeElement : host;
       await refreshAgents();
-      if (mode !== openingMode) return;
+      if (mode !== openingMode || overlay !== openingOverlay) return;
       menu.replaceChildren(); menuRows = [];
       if (agentList?.type === "agents") {
         let group = "";
@@ -397,7 +405,8 @@ else {
     }
     function toggleComments() {
       if (!accepted.review.comments.length || message === undefined) return;
-      view.setDisplay(view.getDisplay() === "full" ? "comments" : "full"); updateControls(); host.focus({ preventScroll: true });
+      view.setDisplay(view.getDisplay() === "full" ? "comments" : "full"); updateControls();
+      if (presentation !== "hidden-open") host.focus({ preventScroll: true });
     }
     commentsButton.onclick = toggleComments; sendButton.onclick = () => send(); arrow.onclick = () => { if (!menu.hidden) closeMenu(); else void openMenu(); };
     void refreshAgents();
@@ -443,19 +452,46 @@ else {
     });
     function resize() {
       const width = document.body.clientWidth;
-      document.body.classList.toggle("narrow", width < 560 * metrics.px);
-      document.body.classList.toggle("compact", width < 700 * metrics.px);
-      bar.hidden = width >= 560 * metrics.px;
-      const parent = width < 560 * metrics.px ? bar : footer;
-      if (parent && controls.parentElement !== parent) parent.prepend(controls);
-      const message = element("toast");
-      if (width < 560 * metrics.px) { bar.prepend(filesButton); element("body").append(message); }
-      else footer?.prepend(message);
-      const wrapButton = element("wrap");
-      if (width < 560 * metrics.px) { if (wrapButton.parentElement !== footer) footer?.append(wrapButton); }
-      else if (wrapButton.parentElement !== controls) controls.insertBefore(wrapButton, element("send-controls"));
+      const layout = width < widths.stacked * metrics.px ? "stacked" : accepted.review.layout;
+      const forced = width < widths.tree[layout] * metrics.px;
+      const hidden = forced || accepted.review.tree === "hidden";
+      if (!hidden) overlay = "closed";
+      const next = hidden ? overlay === "tree" ? "hidden-open" : "hidden-closed" : "column";
+      if (next !== presentation && !menu.hidden) closeMenu();
+      const change = () => {
+        document.body.classList.toggle("compact", width < widths.stacked * metrics.px);
+        document.body.classList.toggle("tight", width < widths.headerToolbar * metrics.px);
+        document.body.dataset.tree = next;
+        const columnButton = element("column-toggle");
+        columnButton.hidden = forced;
+        columnButton.textContent = hidden ? "⇥" : "⇤";
+        columnButton.setAttribute("aria-label", hidden ? "Show the tree column" : "Hide the tree column");
+        if (next === "hidden-open") {
+          sidebar.hidden = false;
+          if (sidebar.parentElement !== treeDialog) treeDialog.append(sidebar);
+          if (!treeDialog.open) treeDialog.showModal();
+        } else {
+          if (treeDialog.open) treeDialog.close();
+          if (sidebar.parentElement !== element("body")) element("body").prepend(sidebar);
+          sidebar.hidden = hidden;
+        }
+        treeSurface.hidden = !hidden;
+        treeButton.setAttribute("aria-expanded", String(next === "hidden-open"));
+        const toastHost = next === "hidden-closed" ? treeSurface : footer;
+        if (element("toast").parentElement !== toastHost) {
+          if (next === "hidden-closed") toastHost.append(element("toast"));
+          else toastHost.prepend(element("toast"));
+        }
+        presentation = next;
+      };
+      const columnChanged = (presentation === "column") !== (next === "column");
+      if (columnChanged || view.context.layout !== layout) view.resize(() => { change(); view.setLayout(layout); });
+      else change();
+      if (columnChanged) {
+        if (mode.type === "tree" || mode.type === "filter") mode = { type: "diff" };
+        if (mode.type === "diff") host.focus({ preventScroll: true });
+      }
       updateControls();
-      view.setLayout(width < 700 * metrics.px ? "stacked" : accepted.review.layout);
     }
     for (const button of document.querySelectorAll<HTMLButtonElement>("[data-layout]")) button.onclick = () => {
       const layout = button.dataset.layout;
@@ -522,30 +558,41 @@ else {
     title.append(close);
     document.body.append(card);
     card.addEventListener("cancel", event => { event.preventDefault(); closeCard(); });
-    function outsideCard(event: MouseEvent) {
-      const rect = card.getBoundingClientRect();
-      return event.clientX < rect.left || event.clientX > rect.right
-        || event.clientY < rect.top || event.clientY > rect.bottom;
+    function dismissOutside(dialog: HTMLDialogElement, close: () => void) {
+      const outside = (event: MouseEvent) => {
+        const rect = dialog.getBoundingClientRect();
+        return event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom;
+      };
+      let pressedOutside = false;
+      dialog.addEventListener("pointerdown", event => { pressedOutside = outside(event); });
+      dialog.addEventListener("pointercancel", () => { pressedOutside = false; });
+      dialog.addEventListener("click", event => {
+        const dismiss = pressedOutside && event.target === dialog && outside(event);
+        pressedOutside = false;
+        if (dismiss) close();
+      });
     }
-    let pressedOutside = false;
-    card.addEventListener("pointerdown", event => { pressedOutside = outsideCard(event); });
-    card.addEventListener("pointercancel", () => { pressedOutside = false; });
-    card.addEventListener("click", event => {
-      const close = pressedOutside && event.target === card && outsideCard(event);
-      pressedOutside = false;
-      if (close) closeCard();
-    });
+    dismissOutside(card, closeCard);
     function backToDiff() {
-      sidebar.classList.remove("over");
-      filesButton.setAttribute("aria-expanded", "false");
-      mode = { type: "diff" };
-      host.focus({ preventScroll: true });
+      if (!menu.hidden) closeMenu();
+      overlay = "closed";
+      resize();
+      if (mode.type === "composer") return;
+      mode = { type: "diff" }; host.focus({ preventScroll: true });
     }
     function showFiles() {
-      if (!document.body.classList.contains("narrow")) return;
-      sidebar.classList.add("over");
-      filesButton.setAttribute("aria-expanded", "true");
+      if (presentation === "column") return;
+      overlay = "tree";
+      resize();
     }
+    function toggleColumn() {
+      const width = document.body.clientWidth;
+      const layout = width < widths.stacked * metrics.px ? "stacked" : accepted.review.layout;
+      if (width < widths.tree[layout] * metrics.px) return;
+      mutate(review => ({ ...review, tree: review.tree === "column" ? "hidden" : "column" }));
+    }
+    treeDialog.addEventListener("cancel", event => { event.preventDefault(); if (!menu.hidden) closeMenu(); else backToDiff(); });
+    dismissOutside(treeDialog, backToDiff);
     window.addEventListener("focusin", event => {
       if (mode.type === "composer" || mode.type === "keys" || mode.type === "send_menu") return;
       const path = event.composedPath();
@@ -558,9 +605,11 @@ else {
       else if (mode.type === "composer") {
         controls = [...host.querySelectorAll<HTMLElement>(".composer textarea,.composer button:not(:disabled)")];
       } else {
-        const narrow = document.body.classList.contains("narrow");
-        controls = [host, filter, treeHost, ...(narrow ? [element("wrap")] : []), commentsButton, ...document.querySelectorAll<HTMLElement>("[data-layout]"), ...(!narrow ? [element("wrap")] : []), sendButton, arrow, ...element("toast").querySelectorAll<HTMLButtonElement>("button")]
-          .filter(control => !(control instanceof HTMLButtonElement && control.disabled) && (control === treeHost || control === filter || control.getClientRects().length > 0));
+        controls = [...(presentation === "hidden-open" ? [] : [host]),
+          ...(presentation === "hidden-closed" ? [treeButton] : [filter, treeHost, element("column-toggle"), commentsButton,
+            ...document.querySelectorAll<HTMLElement>("[data-layout]"), element("wrap"), sendButton, arrow]),
+          ...element("toast").querySelectorAll<HTMLButtonElement>("button")]
+          .filter(control => !(control instanceof HTMLButtonElement && control.disabled) && control.getClientRects().length > 0);
       }
       const active = document.activeElement;
       let index = controls.findIndex(control => control === active || control === treeHost && treeHost.contains(active));
@@ -572,8 +621,7 @@ else {
         mode = { type: "tree" };
         tree?.focus(firstMatch ? undefined : cursorFile(view.context, view.getCursor()));
       } else {
-        if (target === filter || target === element("wrap") && document.body.classList.contains("narrow")) showFiles();
-        else if (mode.type !== "composer" && mode.type !== "keys") backToDiff();
+        if (target === filter) showFiles();
         target?.focus({ preventScroll: true });
       }
     }
@@ -607,7 +655,7 @@ else {
             filter.value = "";
             tree?.filter("");
             backToDiff();
-          } else if (activeMode === "tree") backToDiff();
+          } else if (activeMode === "tree" || presentation === "hidden-open") backToDiff();
           else if (cursor.type === "line") {
             const { anchor: _anchor, ...line } = cursor;
             view.setCursor(line, false);
@@ -645,7 +693,12 @@ else {
         case "scroll_right": view.scrollColumns(16); break;
         case "first_column": view.firstColumn(); break;
         case "layout":
-          if (document.body.clientWidth >= 700 * metrics.px) mutate(review => ({ ...review, layout: review.layout === "split" ? "stacked" : "split" }));
+          if (document.body.clientWidth >= widths.stacked * metrics.px) mutate(review => ({ ...review, layout: review.layout === "split" ? "stacked" : "split" }));
+          break;
+        case "column_toggle": toggleColumn(); break;
+        case "tree_toggle":
+          if (presentation === "hidden-open" || activeMode === "tree") backToDiff();
+          else { showFiles(); mode = { type: "tree" }; tree?.focus(file); }
           break;
         case "filter": showFiles(); filter.focus(); break;
         case "tree":
@@ -665,7 +718,7 @@ else {
           break;
         case "quit":
           if (!unsent().length || performance.now() < closeUntil) quit();
-          else { closeUntil = performance.now() + 3000; toast(`${unsent().length} ${unsent().length === 1 ? "comment is" : "comments are"} not sent. q again closes.`); }
+          else { closeUntil = performance.now() + 3000; toast(`${unsent().length} ${unsent().length === 1 ? "comment is" : "comments are"} not sent. q again closes.`, undefined, 3000); }
           break;
         case "submit": actions.submit(); break;
         case "tab": tab(false); break;

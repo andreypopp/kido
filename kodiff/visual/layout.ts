@@ -15,7 +15,7 @@ try {
   const row = page.locator("file-tree-container").locator('[data-item-path="ko_server/src/stop.rs"]');
   assert.ok((await row.textContent() ?? "").includes("+14"));
   assert.equal(await row.locator('[data-item-section="git"]').textContent(), "A");
-  assert.deepEqual(await js(page, `['#totals .sum','.counts','#comments-button','#files-button'].map(selector=>getComputedStyle(document.querySelector(selector)).fontVariantNumeric).concat(getComputedStyle(document.querySelector('file-tree-container').shadowRoot.querySelector('[data-item-section="decoration"]')).fontVariantNumeric)`), Array(5).fill('tabular-nums'));
+  assert.deepEqual(await js(page, `['#totals .sum','.counts','#comments-button','#tree-button'].map(selector=>getComputedStyle(document.querySelector(selector)).fontVariantNumeric).concat(getComputedStyle(document.querySelector('file-tree-container').shadowRoot.querySelector('[data-item-section="decoration"]')).fontVariantNumeric)`), Array(5).fill('tabular-nums'));
   await row.click();
   await page.waitForFunction("window.kodiff.view.getRenderedItems().some(i=>i.id==='5'&&i.element.querySelector('.fh'))");
   await page.waitForFunction("(()=>{const header=document.querySelector('.fh[data-file=\"5\"]').getBoundingClientRect(),viewport=document.getElementById('diff').getBoundingClientRect();return header.top>=viewport.top&&header.bottom<=viewport.bottom})()");
@@ -38,12 +38,12 @@ try {
   await page.waitForFunction("window.kodiff.options.diffStyle==='split'");
   await js(page, "window.kodiff.view.scrollTo({type:'item',id:window.kodiff.items.find(item=>item.fileDiff.name==='ko_server/src/router.rs').id,align:'start'})");
   await page.waitForFunction("window.kodiff.view.getRenderedItems().find(item=>item.item.fileDiff.name==='ko_server/src/router.rs')?.element.shadowRoot.querySelector('[data-diff-type=split]')!=null");
-  await page.getByRole("button", { name: "Stacked", exact: true }).click();
+  await page.locator("#diff").focus(); await page.keyboard.press("s");
   await page.waitForFunction("window.kodiff.options.diffStyle==='unified'");
   await js(page, "window.kodiff.view.scrollTo({type:'item',id:window.kodiff.items.find(item=>item.fileDiff.name==='ko_server/src/router.rs').id,align:'start'})");
   await page.waitForFunction("window.kodiff.view.getRenderedItems().find(item=>item.item.fileDiff.name==='ko_server/src/router.rs')?.element.shadowRoot.querySelector('[data-diff-type=single]')!=null");
   await page.setViewportSize({ width: 440, height: 820 });
-  await page.getByRole("button", { name: "Files 8", exact: true }).click();
+  await page.locator("#tree-button").click();
   assert.equal(await page.locator("#sidebar").isVisible(), true);
   const narrowWrap = page.locator('#sidebar footer #wrap');
   assert.equal(await narrowWrap.isVisible(), true, 'Files menu has a Wrap foot');
