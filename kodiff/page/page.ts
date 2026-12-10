@@ -528,7 +528,7 @@ else {
       for (const entry of bindings.filter(entry => entry.group === group)) {
         const key = document.createElement("dt");
         for (const name of entry.keys) {
-          const chips = name.replaceAll("Meta+", "⌘ ").replaceAll("Shift+", "Shift ")
+          const chips = name.replaceAll("Meta+", "⌘ ").replaceAll("Control+", "Ctrl ").replaceAll("Shift+", "Shift ")
             .replaceAll("ArrowDown", "↓").replaceAll("ArrowUp", "↑").replaceAll("ArrowLeft", "←")
             .replaceAll("ArrowRight", "→").replaceAll("Enter", "Return").replaceAll("Backspace", "⌫")
             .replace(/ $/, " Space").trim().split(/\s+/);
@@ -747,10 +747,14 @@ else {
         view.updateComposer();
       }
       const action = binding(mode.type, event);
-      if (!action) return;
-      const active = document.activeElement;
-      if ((mode.type === "diff" || mode.type === "tree") && active instanceof HTMLButtonElement && action.type !== "tab" && action.type !== "backtab"
-        && (event.key === "Enter" || event.key === " ")) return;
+      const control = mode.type === "diff"
+        ? event.composedPath().some(node => node instanceof Element && node.matches("button,input,textarea,select,a[href],[contenteditable]"))
+        : mode.type === "tree" && document.activeElement instanceof HTMLButtonElement;
+      if (control && (event.key === "Enter" || event.key === " ")) return;
+      if (!action) {
+        if (mode.type === "diff" && event.key === " ") event.preventDefault();
+        return;
+      }
       event.preventDefault();
       event.stopImmediatePropagation();
       dispatch(action);

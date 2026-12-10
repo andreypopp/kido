@@ -482,17 +482,22 @@ require of a copy.
   the focus: the filter, the tree (also the floating tree's controls,
   so no diff key runs behind its modal), else the diff; closing the
   Send menu or the `?` card gives the focus and its mode back to the
-  opener. Space moves by the rows that fit in the view less the
-  header and three lines, with each row's measured height and the
-  code line's height for a row not measured; the cursor goes to the
-  first row of any kind (header, comment, gap, line) in the band.
+  opener. Space is Return in the diff (user): it never scrolls, and
+  the diff's listener refuses the browser's own Space and Shift-Space
+  scroll; on a focused control Space clicks it. Control-D and
+  Control-U (the `?` card shows `Ctrl`) move half a page down and up, as in vim (user): half of
+  the rows that fit in the view less the header and three lines,
+  with each row's measured height and the code line's height for a
+  row not measured; the cursor goes to the first row of any kind
+  (header, comment, gap, line) in the band. They are diff keys only,
+  so in the composer they keep their text meaning.
 - **Ranges.** A range keeps its side in both layouts: in Stacked an
   old-side range whose end is a context line stays on the old side,
   and `s` keeps it. Only a cursor with no range moves to the new side
   of its row in Stacked. When a rebuild (`r`) hides either end of a
   range, the range drops and the cursor stays on its line. Every
   other motion that moves the cursor (`h`, `l`, `n`, `p`, `J`, `K`,
-  `g`, `G`, `[`, `]`, Space, Shift-Space) drops the range; a motion
+  `g`, `G`, `[`, `]`, Control-D, Control-U) drops the range; a motion
   that does not move keeps it (user).
 - **One toast.** Every writer (delete with Undo, an error, a send
   result, Copy, the close warning) uses one page function, and every

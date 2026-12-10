@@ -36,6 +36,64 @@ const errors: string[] = [];
 try {
   await mkdir("/tmp/kodiff-keys", { recursive: true });
   const regressions: { name: string; review?: Review; patch?: string; run(page: Page): Promise<void> }[] = [
+    { name: "Space activates without scrolling", async run(page) {
+      await routerLine(page);
+      const top = await js<number>(page, 'window.kodiff.view.getScrollTop()');
+      await page.keyboard.press('Space');
+      await page.getByRole('textbox', { name: 'Comment for the agent' }).waitFor();
+      assert.equal(await js(page, 'window.kodiff.view.getScrollTop()'), top);
+    } },
+    { name: "Shift-Space cannot scroll the diff", async run(page) {
+      await routerLine(page);
+      await page.keyboard.press('Control+d');
+      const top = await js<number>(page, 'window.kodiff.view.getScrollTop()');
+      await js(page, "window.addEventListener('keydown',event=>{if(event.key===' ')window.spacePrevented=event.defaultPrevented})");
+      await page.keyboard.press('Shift+Space');
+      assert.equal(await js(page, 'window.spacePrevented'), true);
+      assert.equal(await js(page, 'window.kodiff.view.getScrollTop()'), top);
+    } },
+    { name: "Space keeps native diff controls", async run(page) {
+      const check = page.locator('.fh input[type=checkbox]').first();
+      await check.focus();
+      const checked = await check.isChecked();
+      await page.keyboard.press('Space');
+      assert.equal(await check.isChecked(), !checked);
+      const fold = page.locator('.fh .fold').first();
+      await fold.focus();
+      const expanded = await fold.getAttribute('aria-expanded');
+      await page.keyboard.press('Space');
+      await page.waitForFunction(`document.querySelector('.fh .fold')?.getAttribute('aria-expanded') !== ${JSON.stringify(expanded)}`);
+      await fold.focus();
+      await js(page, "window.addEventListener('keydown',event=>{if(event.key===' ')window.spacePrevented=event.defaultPrevented})");
+      await page.keyboard.press('Shift+Space');
+      assert.equal(await js(page, 'window.spacePrevented'), false);
+      assert.equal(await page.locator('.composer').count(), 0);
+    } },
+    { name: "tree Enter and Space activate the focused file", async run(page) {
+      for (const key of ['Enter', 'Space']) {
+        await page.keyboard.press('/');
+        await page.locator('#filter').fill('router.rs');
+        await page.keyboard.press('ArrowDown');
+        assert.equal(await js(page, "document.getElementById('tree').contains(document.activeElement)"), true);
+        await page.keyboard.press(key);
+        await page.waitForFunction("document.activeElement.id==='diff'");
+        assert.match(await page.locator('#cursor-description').textContent() ?? '', /router.rs, file header/);
+      }
+    } },
+    { name: "Control paging moves half a viewport", patch: 'diff --git a/long.ts b/long.ts\nnew file mode 100644\n--- /dev/null\n+++ b/long.ts\n@@ -0,0 +1,200 @@\n'+Array.from({length:200},(_,i)=>'+line '+(i+1)+'\n').join(''), async run(page) {
+      await page.locator('#diff').focus();
+      const before = await page.locator('#cursor-description').textContent();
+      const top = await js<number>(page, 'window.kodiff.view.getScrollTop()');
+      const height = await page.locator('#diff').evaluate(element => element.clientHeight);
+      await page.keyboard.press('Control+d');
+      const down = await js<number>(page, 'window.kodiff.view.getScrollTop()');
+      assert.ok(down - top > height * 0.35 && down - top < height * 0.6, 'Ctrl-d scrolls about half a page');
+      assert.notEqual(await page.locator('#cursor-description').textContent(), before);
+      const cursor = await page.locator('#cursor-description').textContent();
+      await page.keyboard.press('Control+u');
+      assert.ok(Math.abs(await js<number>(page, 'window.kodiff.view.getScrollTop()') - top) < 2);
+      assert.notEqual(await page.locator('#cursor-description').textContent(), cursor);
+    } },
     { name: "regression range owns every background", review: { ...initial, layout: 'stacked' },
       patch: 'diff --git a/a.css b/a.css\n--- a/a.css\n+++ b/a.css\n@@ -58,6 +58,4 @@\n-deleted\n context one\n context two\n-deleted too\n tail\n end\n',
       async run(page) {
@@ -153,30 +211,30 @@ try {
       await page.locator('#diff').focus(); await page.keyboard.press('V');
       await page.keyboard.press('Shift+ArrowDown');
       assert.notEqual(await js(page, 'window.kodiff.view.getSelectedLines()'), null);
-      await page.keyboard.press('Space');
+      await page.keyboard.press('Control+d');
       assert.equal(await js(page, 'window.kodiff.view.getSelectedLines()'), null);
     } },
     { name: "regression paging inside a tall file comment", review: { ...initial, comments: [
       { id:'tall', file:0, place:{type:'file'}, text:Array.from({length:200},(_,i)=>`Comment row ${i}`).join('\n') },
     ] }, async run(page) {
       await page.locator('#diff').focus(); await page.keyboard.press('g');
-      await page.keyboard.press('Space');
+      await page.keyboard.press('Control+d');
       assert.equal(await page.locator('#cursor-description').textContent(), 'comment on file, '+Array.from({length:200},(_,i)=>`Comment row ${i}`).join('\n'));
       const down = await js<number>(page, 'window.kodiff.view.getScrollTop()');
       assert.ok(down > 0);
-      await page.keyboard.press('Space');
+      await page.keyboard.press('Control+d');
       assert.ok(await js<number>(page, 'window.kodiff.view.getScrollTop()') > down);
-      await page.keyboard.press('Shift+Space');
+      await page.keyboard.press('Control+u');
       assert.equal(await js(page, 'window.kodiff.view.getScrollTop()'), down);
     } },
     { name: "regression paging folded headers", patch: Array.from({length:100},(_,i)=>`diff --git a/f${i}.png b/f${i}.png\nBinary files a/f${i}.png and b/f${i}.png differ\n`).join(''), async run(page) {
       await page.locator('#diff').focus(); await page.keyboard.press('g');
       const before = await page.locator('#cursor-description').textContent();
-      await page.keyboard.press('Space');
+      await page.keyboard.press('Control+d');
       assert.notEqual(await page.locator('#cursor-description').textContent(), before);
       assert.equal(await js(page, `(()=>{const row=document.querySelector('[data-kodiff-cursor="header"]'),box=row.getBoundingClientRect(),host=document.querySelector('#diff').getBoundingClientRect();return box.top>=host.top&&box.bottom<=host.bottom})()`), true);
       const down = await page.locator('#cursor-description').textContent();
-      await page.keyboard.press('Shift+Space');
+      await page.keyboard.press('Control+u');
       assert.notEqual(await page.locator('#cursor-description').textContent(), down);
     } },
     { name: "regression floating tree controls keep tree mode", async run(page) {
@@ -294,10 +352,10 @@ try {
       assert.ok(bounds&&viewport);
       assert.ok(bounds.y>=viewport.y+header.height && bounds.y+bounds.height<=viewport.y+viewport.height,'selected band is fully visible below its header');
     } },
-    { name: "Space reaches the last line near the scroll boundary", patch: 'diff --git a/long.ts b/long.ts\nnew file mode 100644\n--- /dev/null\n+++ b/long.ts\n@@ -0,0 +1,200 @@\n'+Array.from({length:200},(_,i)=>'+line '+(i+1)+'\n').join(''), async run(page) {
-      await js(page, "(()=>{const host=document.getElementById('diff');host.scrollTop=host.scrollHeight-host.clientHeight-740})()");
+    { name: "Ctrl-d reaches the last line near the scroll boundary", patch: 'diff --git a/long.ts b/long.ts\nnew file mode 100644\n--- /dev/null\n+++ b/long.ts\n@@ -0,0 +1,200 @@\n'+Array.from({length:200},(_,i)=>'+line '+(i+1)+'\n').join(''), async run(page) {
+      await js(page, "(()=>{const host=document.getElementById('diff');host.scrollTop=host.scrollHeight-host.clientHeight-300})()");
       await js(page,'new Promise(resolve=>requestAnimationFrame(resolve))');
-      await page.locator('#diff').focus();await page.keyboard.press('Space');
+      await page.locator('#diff').focus();await page.keyboard.press('Control+d');
       await js(page,'new Promise(resolve=>requestAnimationFrame(resolve))');
       const bottom=await js<{remaining:number;line:number}>(page,"(()=>{const host=document.getElementById('diff'),line=window.kodiff.view.getRenderedItems()[0].element.shadowRoot.querySelector('[data-line]');return {remaining:host.scrollHeight-host.clientHeight-host.scrollTop,line:line.getBoundingClientRect().height}})()");
       assert.ok(bottom.remaining<bottom.line,'a near-bottom page does not lose a sticky-header height');
@@ -318,7 +376,7 @@ try {
         chips: [...key.querySelectorAll("kbd")].map(chip => chip.textContent), text: key.nextElementSibling?.textContent,
       })));
       assert.deepEqual(rows[0], { chips: ["j", "↓"], text: "Next row" });
-      assert.deepEqual(rows[14], { chips: ["Shift", "Space"], text: "Page up" });
+      assert.deepEqual(rows[14], { chips: ["Ctrl", "u"], text: "Half a page up" });
       assert.deepEqual(rows[25], { chips: ["⌫", "Delete"], text: "Delete the comment" });
       assert.deepEqual(rows[27], { chips: ["⌘", "Return"], text: "Add or save the comment" });
       assert.deepEqual(rows.slice(4, 7), [{ chips: ['H'], text: 'Scroll left' }, { chips: ['L'], text: 'Scroll right' }, { chips: ['0'], text: 'First column' }]);
@@ -501,10 +559,10 @@ try {
       await page.setViewportSize({ width: 500, height: 300 });
       await page.waitForFunction("document.body.classList.contains('compact')");
       const top = await js<number>(page, "window.kodiff.view.getScrollTop()");
-      await page.keyboard.press("Space");
+      await page.keyboard.press("Control+d");
       await page.waitForFunction(top => Reflect.get(globalThis, "kodiff").view.getScrollTop() > top, top);
       assert.equal(await js(page, "document.getElementById('cursor-description').textContent.startsWith('new, 1,')"), true);
-      await page.keyboard.press("Shift+Space");
+      await page.keyboard.press("Control+u");
       await page.waitForFunction(top => Reflect.get(globalThis, "kodiff").view.getScrollTop() <= top, top);
     } },
     { name: "Find keeps same-query progress across layout changes", async run(page) {

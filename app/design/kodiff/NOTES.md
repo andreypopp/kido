@@ -183,13 +183,13 @@ does not move it.
 | `n`, `p` | The first line of the next, the previous hunk. |
 | `J`, `K` | The next, the previous file's header. |
 | `]`, `[` | The next, the previous comment. |
-| Space, Shift-Space | A page down, up; the cursor goes with it. |
+| Control-D, Control-U | Half a page down, up (the user: vim-style); the cursor goes with it. |
 | `g`, `G` | The first, the last row. |
 | `V`, then `j`, `k` (also Shift-Down, Shift-Up) | `V` starts a range at the cursor; moving grows or shrinks it. Shift with an arrow does both at once. Grow or shrink a range from the cursor: lines of one hunk and one side. The range has the 14% accent tint. |
 | Escape | Drop the range. With no range: nothing. |
 | `c` | Comment on the cursor's line or on the range. On a header: on the file. |
 | `C` | Comment on the cursor's file. |
-| Return | The row's action. A code line: the same as `c`. A header: fold or unfold. An "unchanged" row or a folded file's "Show": show the lines. A comment: edit. |
+| Return, Space | The row's action; Space never scrolls (the user). A code line: the same as `c`. A header: fold or unfold. An "unchanged" row or a folded file's "Show": show the lines. A comment: edit. |
 | `e` | A comment: edit. |
 | Backspace, Delete | A comment: delete it. The cursor goes to the line it was under. |
 | `u` | Bring back the comment that was deleted last, while its toast shows (5 s). |

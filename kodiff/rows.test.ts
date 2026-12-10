@@ -74,7 +74,7 @@ test("hunks, files, comments, pages and boundaries", () => {
   assert.deepEqual(move(ctx, first(ctx), { type: "file", direction: 1 }), { type: "header", file: 1 });
   assert.deepEqual(move(ctx, first(ctx), { type: "first" }), { type: "header", file: 0 });
   assert.deepEqual(move(ctx, { type: "header", file: 0 }, { type: "row", direction: -1 }), { type: "header", file: 0 });
-  assert.deepEqual(move(ctx, first(ctx), { type: "page", direction: 1, rows: 1 }), move(ctx, first(ctx), { type: "row", direction: 1 }));
+  assert.deepEqual(move(ctx, first(ctx), { type: "page", direction: 1 }), move(ctx, first(ctx), { type: "row", direction: 1 }));
   ctx.comments = [{ id: "c", file: 1, place: { type: "file" }, text: "note" }];
   assert.deepEqual(move(ctx, first(ctx), { type: "comment", direction: 1 }), { type: "comment", id: "c" });
 });
@@ -113,12 +113,12 @@ test("other motions drop a range only when they move", () => {
   ] as const) assert.deepEqual(move(ctx, cursor, motion), cursor);
   for (const motion of [
     { type: "side", side: "new" }, { type: "hunk", direction: 1 }, { type: "hunk", direction: -1 },
-    { type: "file", direction: 1 }, { type: "first" }, { type: "last" }, { type: "page", direction: 1, rows: 1 },
-    { type: "page", direction: -1, rows: 1 },
+    { type: "file", direction: 1 }, { type: "first" }, { type: "last" }, { type: "page", direction: 1 },
+    { type: "page", direction: -1 },
   ] as const) assert.equal('anchor' in move(ctx, cursor, motion), false, JSON.stringify(motion));
   const end = { ...cursor, file: 1, side: "new" as const, line: 1, anchor: 1 };
   assert.deepEqual(move(ctx, end, { type: "hunk", direction: 1 }), end);
-  assert.deepEqual(move(ctx, end, { type: "page", direction: 1, rows: 1 }), end);
+  assert.deepEqual(move(ctx, end, { type: "page", direction: 1 }), end);
   ctx.comments = [{ id: 'note', file: 0, place: {type:'file'}, text:'note' }];
   assert.deepEqual(move(ctx, cursor, {type:'comment', direction:-1}), {type:'comment', id:'note'});
 });

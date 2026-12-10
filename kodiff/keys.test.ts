@@ -30,6 +30,14 @@ test("modified letters are not plain commands; composing text passes through", (
   assert.deepEqual(binding("diff", { ...plain, key: "ArrowDown", shiftKey: true }), { type: "move", motion: { type: "range", direction: 1 } });
   assert.deepEqual(binding("diff", { ...plain, key: "J", shiftKey: true }), { type: "move", motion: { type: "file", direction: 1 } });
 });
+test("diff activation and half-page keys leave composer text keys native", () => {
+  assert.deepEqual(binding("diff", { ...plain, key: " " }), { type: "activate" });
+  assert.equal(binding("diff", { ...plain, key: " ", shiftKey: true }), undefined);
+  for (const [key, direction] of [["d", 1], ["u", -1]] as const) {
+    assert.deepEqual(binding("diff", { ...plain, key, ctrlKey: true }), { type: "move", motion: { type: "page", direction } });
+    assert.equal(binding("composer", { ...plain, key, ctrlKey: true }), undefined);
+  }
+});
 test("IME key code passes through in every mode", () => {
   for (const mode of ["diff", "tree", "filter", "composer", "keys", "send_menu"] as const) {
     assert.equal(binding(mode, { ...plain, key: "Tab", keyCode: 229 }), undefined);

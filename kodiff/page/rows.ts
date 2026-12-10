@@ -18,7 +18,7 @@ export type Context = {
 export type Motion =
   | { type: "row" | "hunk" | "file" | "comment" | "range"; direction: number }
   | { type: "side"; side: Side }
-  | { type: "page"; direction: number; rows: number }
+  | { type: "page"; direction: number }
   | { type: "first" | "last" };
 
 export function cursorFile(context: Context, cursor: Cursor): number {
@@ -211,11 +211,7 @@ export function move(context: Context, cursor: Cursor, motion: Motion): Cursor {
       const next = context.files.at(-1)?.index;
       return next === undefined ? cursor : rows(context, next, side).at(-1) ?? cursor;
     }
-    case "page": {
-      let next = cursor;
-      for (let count = 0; count < motion.rows; count++) next = move(context, next, { type: "row", direction: motion.direction });
-      return next;
-    }
+    case "page": return move(context, cursor, { type: "row", direction: motion.direction });
     case "row": {
       if (cursor.type === "line" && cursor.anchor !== undefined) return move(context, cursor, { type: "range", direction: motion.direction });
       const list = rows(context, file, side);

@@ -785,7 +785,7 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
       return;
     }
     view.render(true);
-    const budget = Math.max(metrics.line, host.clientHeight - metrics.header - 3 * metrics.line);
+    const budget = Math.max(metrics.line, (host.clientHeight - metrics.header - 3 * metrics.line) / 2);
     const destination = Math.max(0, Math.min(host.scrollHeight - host.clientHeight, host.scrollTop + motion.direction * budget));
     const viewportBefore = host.getBoundingClientRect();
     const delta = destination - host.scrollTop;
