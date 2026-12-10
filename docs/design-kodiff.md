@@ -550,7 +550,14 @@ Playwright's WebKit) downloads.
   a row that is not current. A presentation check puts wrapped lines
   above the cursor and checks the cursor's screen y when the column
   goes and comes (`T`, the arrow, a resize across a threshold); a
-  line check reads the three lines' thickness and colour. koa's DOM tests run in a
+  line check reads the three lines' thickness and colour. A cursor
+  check reads the screenshot's pixels at the top and bottom edges of
+  each cursor target (a header, a folded header, a code line, a
+  comment, a file comment, an "unchanged" row) and expects the
+  accent, in both themes and layouts, with Wrap on and off and the
+  tree hidden; an "unchanged" row keeps its height. The library's
+  separator wrapper is opaque, so the cursor of an "unchanged" row is
+  an overlay on the wrapper, not a shadow of the row. koa's DOM tests run in a
   `node:vm` context, which lacks the custom elements, shadow roots and
   layout that the libraries need.
 - **Visual checks** (`make -C kodiff visual`, the stage

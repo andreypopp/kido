@@ -234,7 +234,8 @@ inset:0 0 0 calc(-1 * var(--kodiff-band-gutter));box-shadow:inset 0 1px var(--ko
 :host([data-kodiff-rename]) [data-line-annotation]{grid-column:1 / -1!important;width:100%}
 :host([data-kodiff-rename]) [data-gutter]{display:none}
 [data-column-number][data-kodiff-cursor="line"],[data-kodiff-cursor="line"] [data-line-number-content]{color:var(--ko-fg)!important;font-weight:600!important}
-[data-kodiff-cursor="gap"]{box-shadow:inset 0 1px var(--ko-color-4),inset 0 -1px var(--ko-color-4)}
+[data-kodiff-cursor="gap"] [data-separator-wrapper]::after{content:"";position:absolute;inset:0;z-index:3;
+box-shadow:inset 0 1px var(--ko-color-4),inset 0 -1px var(--ko-color-4);pointer-events:none}
 [data-separator]{font:var(--fs-small)/var(--h-control) -apple-system,system-ui,sans-serif!important;height:var(--h-control)!important;background:var(--ko-bg);border:0;color:var(--faint)}
 [data-separator-wrapper],[data-separator-content]{background:var(--ko-bg)!important}
 [data-expand-button]{display:none!important}

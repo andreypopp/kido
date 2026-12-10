@@ -19,7 +19,7 @@ try {
   if (actualState.input.type !== "diff") throw Error("Fixture repository has no diff");
   const realSource = actualState.input.source;
   const failures: Record<string, Failure> = { empty: { type: "empty" }, badrange: { type: "bad_range", message: "fatal: ambiguous argument 'mian...feature': unknown revision or path not in the working tree." }, norepo: { type: "no_repository", directory: "/tmp/scratch", message: "fatal: not a git repository (or any of the parent directories): .git" }, badpatch: { type: "not_a_patch", message: 'line 1: expected "diff --git" or "---", found "commit 7798d0cda"' } };
-  for (const [state, width] of [["unwrapped-split", 1100], ["unwrapped-stacked", 760], ["kcur", 1100], ["ksel", 1100], ["kcm", 1100], ["keys", 1100], ["deleted", 1100], ["main", 1100], ["stdin", 1100], ["stacked", 760], ["hidden", 440], ["hidden-open", 440], ["hidden", 900], ["hidden-open", 900], ["hidden", 760], ["hidden-open", 760], ["stacked-column", 760], ["hidden", 1100], ["hidden-open", 1100], ["lines", 1100], ["stuck", 1100], ["lines-stacked", 760], ["edge", 1100], ["empty", 1100], ["badrange", 1100], ["norepo", 1100], ["badpatch", 1100], ["hover", 1100], ["line", 1100], ["range", 1100], ["filec", 1100], ["thread", 1100], ["edit", 1100], ["viewed", 1100], ["review", 1100], ["review", 440], ["pick", 1100], ["pick", 440], ["noagent", 1100], ["noagent", 440], ["sent", 1100], ["sent", 440]] as const) {
+  for (const [state, width] of [["gap", 1100], ["gap-stacked", 760], ["unwrapped-split", 1100], ["unwrapped-stacked", 760], ["kcur", 1100], ["ksel", 1100], ["kcm", 1100], ["keys", 1100], ["deleted", 1100], ["main", 1100], ["stdin", 1100], ["stacked", 760], ["hidden", 440], ["hidden-open", 440], ["hidden", 900], ["hidden-open", 900], ["hidden", 760], ["hidden-open", 760], ["stacked-column", 760], ["hidden", 1100], ["hidden-open", 1100], ["lines", 1100], ["stuck", 1100], ["lines-stacked", 760], ["edge", 1100], ["empty", 1100], ["badrange", 1100], ["norepo", 1100], ["badpatch", 1100], ["hover", 1100], ["line", 1100], ["range", 1100], ["filec", 1100], ["thread", 1100], ["edit", 1100], ["viewed", 1100], ["review", 1100], ["review", 440], ["pick", 1100], ["pick", 440], ["noagent", 1100], ["noagent", 440], ["sent", 1100], ["sent", 440]] as const) {
 
     for (const colorScheme of ["light", "dark"] as const) {
       const name = `${state}-${width}-${colorScheme}`;
@@ -48,9 +48,14 @@ try {
         await page.waitForFunction("(()=>{const pool=window.kodiff.pool,stats=pool.getStats();return pool.isWorkingPool()&&!pool.shouldUseLocalFallback()&&stats.readyWorkers>0&&!stats.workersFailed&&stats.queuedTasks===0&&stats.activeTasks===0&&stats.busyWorkers===0})()");
         await page.evaluate("new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
         await ready(page);
-        if (state === "stacked" || state === "unwrapped-stacked" || state === "stacked-column" || state === "lines-stacked") {
+        if (state === "gap-stacked" || state === "stacked" || state === "unwrapped-stacked" || state === "stacked-column" || state === "lines-stacked") {
           await page.locator("#diff").focus(); await page.keyboard.press("s");
           await page.waitForFunction("window.kodiff.view.getRenderedItems().find(item=>item.item.fileDiff.name==='ko_server/src/router.rs')?.element.shadowRoot.querySelector('[data-diff-type=single]')!=null");
+        }
+        if (state === "gap" || state === "gap-stacked") {
+          await page.locator('file-tree-container').locator('[data-item-path="ko_server/src/router.rs"]').click();
+          await page.locator('#diff').focus(); await page.keyboard.press('j');
+          await page.waitForFunction("document.getElementById('cursor-description').textContent.includes('unchanged lines')");
         }
         if (state.startsWith("unwrapped")) { await page.locator("#diff").focus(); await page.keyboard.press("L"); }
         if (state === "filec") {
