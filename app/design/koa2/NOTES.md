@@ -359,3 +359,58 @@ and their directories.
   empty search the order is by time, the newest at the bottom.
   The room over the list is empty. When the list is higher than
   the view it scrolls, and the view starts at its bottom.
+
+## The parts that were undesigned (proposal, 2026-12-10; the user: "let's design what's undesigned")
+
+- **The model's and the thinking level's pickers** (17a, 17b): the
+  completion's popup (square, the 1 px edge, the shadow, no hint
+  line), over the word in the foot that opens it, its bottom 4 px
+  over the foot's line, the rows' text at the word's x. A check in
+  the accent colour marks the value in use; the marked row has the
+  8% fill. The model's rows: the name in the code font, the
+  provider at the right in the secondary tone. Typing filters the
+  models. The foot's word has no hover fill: under the pointer it
+  takes the text colour.
+- **Questions in a reply** (18): an option in the reply's text is
+  in the accent colour with a 1 px underline at 45%. Under the
+  pointer the underline is at full strength. The chosen option
+  has a 2 px underline. No fill and no frame in any state (this
+  replaces the "hover inversion" and the tinted chosen state of
+  koa today). The controls after a question (Yes, No, Other,
+  Answer) are the same accent text, at .92em. The behaviour does
+  not change: a click puts the quoted question and the answer
+  into the draft and does not send; a second click on the same
+  question replaces the answer. In the draft a quote has a 2 px
+  bar at 18% and the secondary tone.
+- **Notices** (19): one text line with its time at the right, at
+  the text edge, no chevron: the secondary tone; orange for a
+  warning; the error colour for an error. "Reloading…",
+  "reloaded", "Restarting pi…", "pi restarted." are such lines,
+  with their present words.
+- **Compaction** (19): a run line ("Compacted the context · 84% →
+  12%") with the chevron in the mark column. Open, its summary is
+  text in the secondary tone at the steps' indent.
+- **Open thinking** (19): text in the secondary tone at the steps'
+  indent, with lists and code as in a reply; no line at its left,
+  no height limit box (it keeps today's 260 px limit and scrolls).
+- **New messages** (19): the 1 px accent line in the gap over the
+  first unread item, with no label and no height. The band's row
+  says "↓ N new" in place of "↓ Latest" while there are unread
+  items.
+- **A code block over 15 lines** (19): the first 15 lines, then a
+  text row at the code's indent: "Show N more lines" in the accent
+  colour. No box, no fade.
+- **The draft is open in an editor** (20): the band is at 45% with
+  no bar; the status cell says "Editing…" at full strength (the
+  editor's name is its tooltip, as today). A click on the band
+  goes to the editor's pane.
+- **Completion of a shell command** (21): the same popup at the
+  caret; its rows are in the code font.
+- **Narrow panes**: under 560 the side padding is 20; the band
+  has the pane's whole width; the foot keeps today's rule (540,
+  340, 200). The top inset under the pane's toolbar is the host's
+  `--ko-inset-top`, as today; it is not designed again.
+- **Browser mode**: the same page; no change.
+
+Not checked: light at 900 px only; 17b and 21 were rendered but
+not looked at. In the mockup the picker's x is by eye.
