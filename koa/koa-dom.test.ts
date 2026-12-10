@@ -274,7 +274,7 @@ async function page() {
     };
   };
   const history: { state: unknown; replaceState(state: unknown): void } = { state: null, replaceState(state) { this.state = state; } };
-  const context = { history, ResizeObserver, matchMedia: () => ({ matches: false, addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::before' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, fetch: async () => ({ ok: true, json: async () => ({}) }) };
+  const context = { history, ResizeObserver, matchMedia: () => ({ matches: false, addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::before' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, fetch: async () => ({ ok: true, json: async () => ({}) }) };
   const answersSource = pageSource('page/answers.ts').replace(/^export /gm, '');
   const annotationsSource = pageSource('page/annotations.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(answersSource + '\n' + annotationsSource + '\n({annotations,update,head,quote})', context));
@@ -795,7 +795,7 @@ test('session picker filters locally and keeps the draft on a switch', async () 
 test('resume consumes only command text and confirms before aborting a turn', async () => {
   const app = await page();
   const requests: string[] = [];
-  app.context.fetch = async (path?: string) => { requests.push(path ?? ''); return { ok: true, json: async () => path === '/prompt' ? { disposition: 'handled', action: { type: 'session', kind: 'resume' } } : path === '/sessions/list' ? { rows: [] } : {} }; };
+  app.context.fetch = async (path?: string) => { requests.push(path ?? ''); return { ok: true, json: async () => path === '/prompt' ? { disposition: 'handled', row: false, action: { type: 'session', kind: 'resume' } } : path === '/sessions/list' ? { rows: [] } : {} }; };
   const saved = app.run("state={...state,life:{type:'ready'},working:true};draft.restore([{id:'draft',name:'note',path:'/tmp/note',size:1,kind:'file'}]);editor.setText('/resume');void send();({files:()=>draft.files})");
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.equal(app.text(), '');
@@ -980,7 +980,7 @@ test('annotation map attaches a late reply, hides items and re-renders final tex
 
 test('/name keeps draft attachments for the next prompt', async () => {
   const app = await page(), requests: { text: string; attachments: string[] }[] = [];
-  app.context.fetch = async (path?: string, options?: { body?: string }) => { assert.equal(path, '/prompt'); requests.push(JSON.parse(options?.body ?? '{}')); return { ok: true, json: async () => requests.length === 1 ? ({ disposition: 'handled', action: { type: 'none' } }) : ({ disposition: 'started' }) }; };
+  app.context.fetch = async (path?: string, options?: { body?: string }) => { assert.equal(path, '/prompt'); requests.push(JSON.parse(options?.body ?? '{}')); return { ok: true, json: async () => requests.length === 1 ? ({ disposition: 'handled', row: false, action: { type: 'none' } }) : ({ disposition: 'started' }) }; };
   app.run("state={...state,life:{type:'ready'}};draft.restore([{id:'file',name:'note.txt',path:'/tmp/note.txt',kind:'file',size:4}]);editor.setText('/name saved')");
   app.handlers()?.send('prompt'); await new Promise<void>(resolve => setImmediate(resolve));
   assert.equal(app.elements.get('attachments')?.children.length, 2); assert.equal(app.text(), '');
@@ -1650,7 +1650,8 @@ async function revealPage(clientHeight = 100) {
   const layout: { height?: () => number; elastic?: boolean; dock?: number; truncate?: boolean; flush: () => void } = { flush: () => {} };
   const natural = () => layout.height?.() ?? height;
   Object.defineProperty(app.context.document.getElementById('transcript'), 'offsetHeight', { get: natural });
-  const total = natural;
+  Object.defineProperty(app.context.document.getElementById('room'), 'offsetTop', { get: () => natural() - app.context.document.getElementById('transcript').offsetTop });
+  const total = () => Math.max(client, natural() + (parseFloat(String(app.context.document.getElementById('room').style.height)) || 0));
   layout.flush = () => { if (layout.elastic) return; const next = Math.min(Math.max(0, total() - client), top); if (next !== top) { top = next; moved = true; } };
   Object.defineProperties(box, {
     scrollTop: { get: () => (hooks.read?.('scrollTop', box), layout.flush(), top), set: (value: number) => { layout.flush(); const before = top; top = Math.max(0, layout.truncate ? Math.trunc(Number(value)) : Number(value)); layout.flush(); hooks.wrote?.(); if (top !== before) moved = true; } },
@@ -2760,9 +2761,9 @@ async function blockPage(position: number) {
 test('an animation frame preserves physical elastic overscroll during Latest travel', async () => {
   const page = await latestPage();
   page.add(page.text(0));
-  page.scroll(100);
+  page.scroll(750);
   page.evaluate("decide({type:'latest'});frame()");
-  assert.equal(page.evaluate("scrolling.mode.kind==='travel'"), true);
+  assert.equal(page.evaluate("scrolling.mode.kind==='following'&&!!scrolling.mode.glide"), true);
   page.layout.elastic = true;
   page.evaluate("element('scroll').scrollTop=940;element('scroll').onscroll()");
   assert.equal(page.evaluate("element('scroll').scrollTop"), 940);
@@ -3533,41 +3534,36 @@ test('the pane focus override includes visibility for an off-screen webview', as
   assert.deepEqual([page.evaluate('scrolling.mode.kind'), page.top() - page.bottom(), page.dividers()], ['following', 0, '0,1']);
 });
 
-test('Enter follows after unfocused growth changes following to reader before the user item', async () => {
+test('Enter puts the sent message at the top with room under it', async () => {
   const page = await flowPage();
-  page.pad.value = 900;
+  page.evaluate("element('scroll').clientHeight=400");
+  page.origin.value = 600;
   page.deliver({ type: 'item', item: page.text(0) });
   page.settle();
   page.evaluate("fetchJSON=async()=>({disposition:'started'});editor.setText('go');state={...state,life:{type:'ready'}}");
   await page.evaluate('send()');
-  page.focus(false);
-  page.pad.value += 100;
-  page.deliver({ type: 'item', item: { ...page.text(0), revision: 1 } });
-  page.settle(3);
-  assert.equal(page.evaluate('scrolling.mode.kind'), 'landing');
-  assert.equal(page.top(), page.bottom());
-  page.pad.value += 200;
   page.deliver({ type: 'item', item: page.own(1) });
-  page.settle(3);
-  assert.equal(page.top() - page.bottom(), 0, String(page.evaluate("JSON.stringify({kind:scrolling.mode.kind,pendingSend:scrolling.unread.pendingSend,last:scrolling.seen,events:scrollEvents,rows:[...views].map(([seq,{view}])=>({seq,rect:view.getBoundingClientRect()}))})")));
-  assert.equal(page.evaluate('scrolling.mode.kind'), 'following');
+  page.step(0); page.step(150); page.settle();
+  assert.equal(page.evaluate("views.get(1).view.getBoundingClientRect().top"), 14);
+  assert.ok(Number(page.evaluate('roomHeight')) > 0);
+  assert.equal(page.evaluate('scrolling.mode.kind'), 'reader');
 });
 
-test('Enter follows after composer shrink clamps and a delayed scroll arrives after the user item', async () => {
+test('a steer leaves the view in place when its user row arrives', async () => {
   const page = await flowPage();
   page.pad.value = 900;
   page.deliver({ type: 'item', item: page.text(0) });
   page.settle();
-  page.evaluate("fetchJSON=async()=>({disposition:'started'});editor.setText('go');state={...state,life:{type:'ready'}}");
+  page.scroll(50);
+  const before = page.top();
+  page.evaluate("fetchJSON=async()=>({disposition:'queued'});editor.setText('go');state={...state,life:{type:'ready'}}");
   await page.evaluate('send()');
-  page.pad.value -= 100;
-  page.evaluate("element('scroll').scrollTop=element('scroll').scrollHeight-element('scroll').clientHeight");
-  page.pad.value += 200;
   page.deliver({ type: 'item', item: page.own(1) });
-  page.evaluate("element('scroll').onscroll()");
-  page.settle(3);
-  assert.equal(page.top() - page.bottom(), 0);
+  page.settle();
+  assert.equal(page.top(), before);
+  assert.equal(page.evaluate('scrolling.room'), undefined);
 });
+
 
 
 

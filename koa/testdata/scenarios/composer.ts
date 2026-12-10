@@ -144,9 +144,9 @@ const phases = {
   testKoaWebviewComposerFootResponsive: dir => ({
     open: recordsFromResetOf1ItemsFourth(dir),
     steps: [
-      expect({ on: { method: "POST", path: "/prompt", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001", text: "/model", mode: "prompt", attachments: [] }) }, reply: { status: 200, json: { disposition: "handled", action: { type: "picker", kind: "model", search: "" } } } }),
+      expect({ on: { method: "POST", path: "/prompt", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001", text: "/model", mode: "prompt", attachments: [] }) }, reply: { status: 200, json: { disposition: "handled", row: false, action: { type: "picker", kind: "model", search: "" } } } }),
       expect({ on: { method: "GET", path: "/models" }, reply: { status: 200, json: { models: [{ id: "claude-opus-5-5", provider: "anthropic" }] } } }),
-      expect({ on: { method: "POST", path: "/prompt", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001", text: "/thinking", mode: "prompt", attachments: [] }) }, reply: { status: 200, json: { disposition: "handled", action: { type: "picker", kind: "thinking", search: "" } } } }),
+      expect({ on: { method: "POST", path: "/prompt", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001", text: "/thinking", mode: "prompt", attachments: [] }) }, reply: { status: 200, json: { disposition: "handled", row: false, action: { type: "picker", kind: "thinking", search: "" } } } }),
       next([
         { ...stateIdleSixth(dir), working: true, since: 1794330720000 },
       ]),

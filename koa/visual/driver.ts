@@ -198,7 +198,7 @@ async function scrollPage(module: string, key: string, condition = "", follow = 
     return shared;
   }
   const initial = paneFocus + `window.koaFollowEnabled=${follow};` + "const ClockDate=Date;window.Date=class extends ClockDate{constructor(...args){super(...(args.length?args:[1700000012000]))}static now(){return 1700000012000}};" + (['ExplicitRowExtents', 'ViewSwitchAtomic'].includes(key) ? '' : 'window.requestAnimationFrame=callback=>setTimeout(()=>callback(performance.now()),16);window.cancelAnimationFrame=clearTimeout;') + "const Source=EventSource;window.EventSource=class extends Source{constructor(...args){super(...args);window.scrollSource=this}};";
-  const web = await context.start(browser, module, key, replayRoot(), { width: 680, height: 557 }, [initial, followingChecks + followingTick, hideLatest]);
+  const web = await context.start(browser, module, key, replayRoot(), { width: 680, height: 557 }, [initial, followingChecks + followingTick, ...(key === 'SendToTop' ? [] : [hideLatest])]);
   await webviewUntil(web, `window.composer&&${condition}${koaIdle}&&document.querySelector('#items').childElementCount>0`);
   return web;
 }
@@ -858,6 +858,53 @@ async function testKoaWebviewReloadKeepsView() {
         const after = await webviewJS<number>(web, "document.querySelector('#items>[data-seq=\"0\"]').getBoundingClientRect().top")
         near(after, before, 1, "Reload keeps the reader row offset")
     }
+async function testKoaWebviewSendToTop() {
+  const web = await scrollPage('scroll-follow', 'SendToTop');
+  await web.emulateMedia({ reducedMotion: 'reduce' });
+  await webviewJS(web, "(()=>{window.koaFollowEnabled=false;window.composer.setText('Show the next turn here.');window.composer.focus();return true})()");
+  await web.keyboard.press('Enter');
+  await webviewUntil(web, "window.composer.text()===''&&" + koaIdle);
+  await advanceReplay(web);
+  const aligned = "(()=>{const row=document.querySelector('#items>[data-seq=\"2\"]'),s=document.querySelector('#scroll'),lead=parseFloat(getComputedStyle(document.querySelector('#transcript')).paddingTop);return !!row&&Math.abs(row.getBoundingClientRect().top-s.getBoundingClientRect().top-lead)<=1})()";
+  try { await webviewUntil(web, aligned + '&&' + koaIdle); }
+  catch (error) {
+    console.log(await webviewJS(web, "(()=>{const s=document.querySelector('#scroll'),t=document.querySelector('#transcript'),r=document.querySelector('#items>[data-seq=\"2\"]');return {top:s.scrollTop,max:s.scrollHeight-s.clientHeight,lead:getComputedStyle(t).paddingTop,room:document.querySelector('#room').style.height,row:r?.getBoundingClientRect().top,rows:[...document.querySelectorAll('#items>[data-seq]')].map(r=>[r.dataset.seq,r.getBoundingClientRect().top,r.getBoundingClientRect().height])}})()"));
+    throw error;
+  }
+  console.log('SendToTop late-row offset', await webviewJS(web, "(()=>{const s=document.querySelector('#scroll'),r=document.querySelector('#items>[data-seq=\"2\"]'),lead=parseFloat(getComputedStyle(document.querySelector('#transcript')).paddingTop);return {row:r.getBoundingClientRect().top,lead,offset:r.getBoundingClientRect().top-s.getBoundingClientRect().top-lead,top:s.scrollTop}})()"));
+  const before = await webviewJS<number>(web, "document.querySelector('#items>[data-seq=\"2\"]').getBoundingClientRect().top");
+  equal(await webviewJS(web, "(()=>{const room=document.querySelector('#room');return room.getBoundingClientRect().height>0&&getComputedStyle(room).backgroundColor==='rgba(0, 0, 0, 0)'})()"), true, 'The room is empty and has the page colour');
+  await advanceReplay(web);
+  await webviewUntil(web, "!!document.querySelector('#items>[data-seq=\"3\"]')&&" + koaIdle);
+  near(await webviewJS<number>(web, "document.querySelector('#items>[data-seq=\"2\"]').getBoundingClientRect().top"), before, 1, 'A reply in the room holds the sent row');
+  await advanceReplay(web);
+  await webviewUntil(web, "document.querySelector('#latest').classList.contains('show')&&" + koaIdle);
+  near(await webviewJS<number>(web, "document.querySelector('#items>[data-seq=\"2\"]').getBoundingClientRect().top"), before, 1, 'A reply past the dock holds the sent row');
+  await web.locator('#latest').click();
+  await webviewUntil(web, "(()=>{const s=document.querySelector('#scroll');return Math.abs(s.scrollHeight-s.clientHeight-s.scrollTop)<=1})()&&" + koaIdle);
+  await webviewJS(web, "(()=>{window.koaFollowEnabled=true;window.koaFollowSample();return true})()");
+  await webviewJS(web, '(()=>{' + followHelpers + "push({type:'item',item:{seq:5,revision:0,at:1700000000005,kind:'assistant',final:true,blocks:[{type:'text',text:'Following still holds after Latest.'}],stop:'stop',error:''}});return true})()");
+  await webviewUntil(web, "!!document.querySelector('#items>[data-seq=\"5\"]')&&" + koaIdle);
+  await webviewJS(web, 'window.koaFollowEnabled=false');
+  await advanceReplay(web);
+  await webviewUntil(web, "document.querySelector('#items').textContent.includes('Short history.')&&" + koaIdle);
+  await webviewJS(web, "(()=>{window.composer.setText('A short turn.');window.composer.focus();return true})()");
+  await web.keyboard.press('Enter');
+  await webviewUntil(web, "window.composer.text()===''&&" + koaIdle);
+  await advanceReplay(web);
+  const shortAligned = "(()=>{const row=document.querySelector('#items>[data-seq=\"1\"]'),s=document.querySelector('#scroll'),lead=parseFloat(getComputedStyle(document.querySelector('#transcript')).paddingTop);return !!row&&Math.abs(row.getBoundingClientRect().top-s.getBoundingClientRect().top-lead)<=1})()";
+  try { await webviewUntil(web, shortAligned + '&&' + koaIdle); }
+  catch (error) {
+    console.log('SendToTop short geometry', await webviewJS(web, "(()=>{const s=document.querySelector('#scroll'),t=document.querySelector('#transcript'),room=document.querySelector('#room'),r=document.querySelector('#items>[data-seq=\"1\"]');return {top:s.scrollTop,max:s.scrollHeight-s.clientHeight,viewport:s.clientHeight,transcriptTop:t.offsetTop,roomTop:room.offsetTop,room:room.style.height,padding:getComputedStyle(t).paddingBottom,lead:getComputedStyle(t).paddingTop,row:r?.getBoundingClientRect().top}})()"));
+    throw error;
+  }
+  const shortTop = await webviewJS<number>(web, "document.querySelector('#items>[data-seq=\"1\"]').getBoundingClientRect().top");
+  await advanceReplay(web);
+  await webviewUntil(web, "!document.querySelector('#bar').hidden&&!document.querySelector('#presentation')&&" + koaIdle);
+  await advanceReplay(web);
+  await webviewUntil(web, shortAligned + "&&!document.querySelector('#presentation')&&" + koaIdle);
+  near(await webviewJS<number>(web, "document.querySelector('#items>[data-seq=\"1\"]').getBoundingClientRect().top"), shortTop, 1, 'A short sent turn survives a view round trip');
+}
 async function testKoaWebviewScrollbarJumpMountsHistory() {
         const web = await scrollPage( "scroll-follow", "testKoaWebviewScrollbarJumpMountsHistory")
         const result = await webviewJS<{ atEnd: number; rows: number; usable: boolean; top: number; start: number; viewport: number }>(web, "(async()=>{" + followHelpers + `          const sentence='The quick brown fox jumps over the lazy dog and keeps running across the field. ';
@@ -1989,6 +2036,7 @@ const entries: Record<string, () => Promise<void>> = {
   "ThinkingCaret": testKoaWebviewThinkingCaret,
   "RevealTail": testKoaWebviewRevealTail,
   "RunStepsTransitions": testKoaWebviewRunStepsTransitions,
+  "SendToTop": testKoaWebviewSendToTop,
   "ScrollbarJumpMountsHistory": testKoaWebviewScrollbarJumpMountsHistory,
   "ReaderImageRemount": testKoaWebviewReaderImageRemount,
   "ExplicitRowExtents": testKoaWebviewExplicitRowExtents,

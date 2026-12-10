@@ -667,7 +667,7 @@ abort. The turn's one dots node stays first on the run's line, folded
 or open; an open run adds dots on each live step. So a
 turn's start, its tools and its end never change the transcript's
 height, in every view; a job view has no ending row. Reduced motion makes the dots static and disables grow and
-scroll travel; it does not disable chunking or fence folds.
+scroll glides; it does not disable chunking or fence folds.
 
 ### Windowing, scrolling, find and copy
 
@@ -724,20 +724,21 @@ why.
 
 Each frame reduces its events before it renders, so the frame mounts
 the rows of the new mode, and places after it measures, with one
-write. The state holds one mode: following, a reader, a Latest
-travel, or a landing. A landing is a view that koa is placing: at
-the end, at the first unread message, or at a saved anchor. It
+write. The state holds one mode: following, a reader, or a landing.
+A landing is a view that koa is placing: at the end, at the first
+unread message, at a saved anchor, or at the user's sent turn. It
 starts at the page's start, a reset, a resize, a view or session
 switch, a find navigation and the user's send (a reader's
 reset or resize lands at its own anchor), and it writes its target in every
 frame, with or without focus. Reader input cancels it. It ends in
 the first frame that the page reports as settled: the view's
 history and catch-up are loaded, the target is resolved and
-mounted, no marked row waits for measurement, and no own send waits
-for its result. The cover of a switch goes on the same fact. Settled
+mounted, and no marked row waits for measurement. The cover of a
+switch goes on the same fact. Settled
 does not wait for the turn or for the reveal, so a landing ends also
 in a hidden page during a streaming turn. A landing at the end ends
-as following; one at an anchor or the unread message ends as a
+as following, however the view came there; one at an anchor, the
+unread message or the sent turn ends as a
 reader, or as following when its target does not exist.
 
 **Two modes.** A view is *following* or it has a *reader*. A
@@ -750,14 +751,12 @@ reader into a follower by itself.
   reader at the place it shows, so output never moves a pane that
   the user does not look at, and the user finds the place on return.
   Focus alone does not resume following.
-- A reader becomes a follower in three ways: a scroll down that ends
-  within 1 px of the bottom, the user's send, and Latest. The send
-  follows at the submit, in the same frame, with or without focus,
-  because the user must see their own message; it does not wait for
-  the result. The send is a landing at the end until its result, so
-  growth before the own message arrives keeps the bottom, and a
-  failed send leaves the view following. A reader that content brings to
-  the bottom (a shrink, a clamp) stays a reader.
+- A reader becomes a follower in two ways: a scroll down that ends
+  within 2 px of the end while there is no room ("The sent turn"),
+  and Latest. A reader that content brings to the bottom (a shrink,
+  a clamp, growth) stays a reader.
+- The user's send does not follow: it puts the sent turn at the top
+  ("The sent turn"), and the view is then a reader.
 - A follower becomes a reader on a scroll or an input up. An input
   up with no scroll range changes nothing: a transcript shorter than
   the pane has no other place to show.
@@ -765,8 +764,29 @@ reader into a follower by itself.
   position outside the scroll range.
 
 **Following.** Growth puts the transcript at the new bottom in the
-same frame. No follow is animated: an animated follow and a
-streaming layout fight each other.
+same frame. Only Latest's start is animated; after it, a follow
+is not, because an animated follow and a streaming layout fight
+each other.
+
+**The sent turn.** When the answer of the page's own send says
+`started`, or `handled` with `row` (a `!` command, or a built-in
+command that wrote a row: a notice, an outcome, the stats or a
+compaction), the turn that the send starts goes to the top of the
+view: its first row, the first row after the last sequence that the
+page knew at the submit, lands at the transcript's top padding in
+about 150 ms. The answer starts the move, not the row, so the order
+of answer and row does not matter. A `queued` answer, a delivered
+steer or follow-up, and a command that writes no row (`/model`,
+`/thinking`, `/resume`, `/reload`, `/restart`) move nothing. The
+landing writes its target in every frame until the turn's first row
+is mounted, so a row that arrives after the answer lands at the top
+in its own frame; then the view is a reader anchored at that row.
+Under the content an empty *room* fills the view below the sent
+turn while the turn is shorter than the view. The room shrinks by
+the amount that the reply grows, so the reader's rows do not move;
+it is the one blank space under the content. The room belongs to
+the view's memory: it survives a view round trip, a reload and a
+reset of the same epoch, and a reset with another epoch clears it.
 
 **Reader.** A reader has an anchor: an item, or a row inside it, and
 the pixel offset of that row from the top of the view. Layout
@@ -777,24 +797,27 @@ answer to a scroll, so a slow trackpad scroll of less than a pixel
 is never undone. koa writes a reader's position only for a layout
 change and for an instant placement (a restore, a navigation, a
 fold toggle). A fold toggle holds its header at the same screen
-position and ends a Latest travel. A scrollbar jump into unmounted
+position. A scrollbar jump into unmounted
 space uses the position table to mount the destination.
 
-**Latest.** The button is the only animated scroll: about 250 ms to
-the moving bottom, and any scroll or input ends it at the place it
-reached. Reduced motion makes it instant. The button shows when the
-bottom is more than one third of the viewport away and hides when
-it is less than one quarter away; the two thresholds stop a flicker
-at one distance. With unread messages below the view it shows at any
-distance, as "↓ N new". It fades in 120 ms.
+**Latest.** A click follows at once: the row hides in the same
+frame, and the view glides about 150 ms to the moving end. A scroll
+or an input up ends the glide as a reader at the place it reached.
+The row shows while the view is a reader and the content's end is
+more than 2 px under the view's bottom, so never in the room; with
+unread messages below the view it shows as "↓ N new". It needs no
+hysteresis, because it is a row of the dock. Reduced motion, a
+hidden page and a distance of more than two view heights make a
+glide (Latest's and the sent turn's) one write.
 
 **Unread.** Only messages can be unread: a user item with content
 and the visible text blocks of an assistant item (`countedMessage`
 in `koa/runs.ts` is the one rule). Runs, agent reports and job
 events never are. The page's own send is never unread, and its row
 keeps that status through later restorations. A
-message becomes unread when it arrives while the view is a reader,
-or without focus. One "new messages" divider stands above the first
+message becomes unread when it arrives while the view is a reader
+whose top is not in the last sent turn, or without focus. The reply
+to the user's send is not new while the user reads that turn. One "new messages" divider stands above the first
 unread message that the view shows. It takes no height: it is a
 decoration of that row, drawn in the gap above it, so it changes no
 scroll decision. Unread state ends when a focused
@@ -816,9 +839,11 @@ saved last sequence decides only for rows that the page did not
 know: a known row keeps its unread state.
 
 **A reset keeps what the page knows of its transcript.** The scroll
-state keeps the epoch that its candidates belong to. A reset with
+state keeps the epoch that its candidates belong to, and each view's
+memory keeps the epoch of that view; the reset that comes before the
+page's first state gives the first view its epoch. A reset with
 that epoch (a reconnect, a revision gap, a history refetch) or the
-first reset after a view or session switch keeps the read, unread
+first reset in a view that has no known epoch keeps the read, unread
 and own status of every candidate, also of rows that are not
 loaded, and the reloaded rows show them again. A reset with another
 epoch is a rebuild,
@@ -828,14 +853,14 @@ anchor stays, and a restoration in progress keeps its anchor without
 its saved last sequence.
 
 **A reload and a restart keep the intent.** The memory of every
-view's mode and anchor is in the page's history state; `pagehide`
+view's mode, anchor and room is in the page's history state; `pagehide`
 saves it before its last scroll update. The start of a page and a
 reset are landings at the view's saved anchor, or at the end, so
 only growth after the landing ends makes an unfocused view a
 reader. Unread state is in memory only.
 
-**While following, nothing moves down and no blank space appears at
-the bottom.** A follower's position is the content's bottom in every
+**While following, nothing moves down and no blank space but the
+room appears at the bottom.** A follower's position is the content's bottom in every
 frame; the scroll state keeps no height floor. This holds because the rendering of
 the tail only grows ("Runs, Markdown and rendering" lists the
 rules and the accepted exceptions): the ending row stays, the unread

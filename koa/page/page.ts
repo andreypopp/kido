@@ -51,7 +51,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 type PageMemory = { scroll: Saved[]; drafts: [view: string, text: string][] };
 const stored: unknown = history.state;
 const pageMemory = (stored: unknown): stored is PageMemory => isRecord(stored) && Array.isArray(stored.scroll) && stored.scroll.every(saved => {
-  if (!isRecord(saved) || !isRecord(saved.scope) || typeof saved.scope.view !== 'string' || saved.scope.sessionId !== undefined && typeof saved.scope.sessionId !== 'string' || !Number.isInteger(saved.last)) return false;
+  if (!isRecord(saved) || !isRecord(saved.scope) || typeof saved.scope.view !== 'string' || saved.scope.sessionId !== undefined && typeof saved.scope.sessionId !== 'string' || !Number.isInteger(saved.last) || saved.transcript !== undefined && typeof saved.transcript !== 'string' || saved.room !== undefined && (!isRecord(saved.room) || saved.room.after !== undefined && !Number.isInteger(saved.room.after) || typeof saved.room.epoch !== 'string')) return false;
   if (!('anchor' in saved)) return true;
   if (!isRecord(saved.anchor) || saved.anchor.edge !== 'row' && saved.anchor.edge !== 'divider' || typeof saved.anchor.offset !== 'number' || !Number.isFinite(saved.anchor.offset) || !isRecord(saved.anchor.item)) return false;
   const item = saved.anchor.item;
@@ -145,7 +145,7 @@ function beginTransition(next?: State) {
   schedule();
 }
 function scrollSettled() {
-  return (!transition || transition.phase.kind === 'layout') && state.life.type !== 'switching' && !transcriptHistory.pending && !job.pending && !scrolling.unread.pendingSend && (state.view.type === 'job' || !(windowDirty || resetting || dirty.size || extentDirty.size || fitPending.size || revealPreparation.size || growing.length || measuredHolds.size));
+  return (!transition || transition.phase.kind === 'layout') && state.life.type !== 'switching' && !transcriptHistory.pending && !job.pending && (state.view.type === 'job' || !(windowDirty || resetting || dirty.size || extentDirty.size || fitPending.size || revealPreparation.size || growing.length || measuredHolds.size));
 }
 function commitTransition(settled: boolean) {
   if (!transition || transition.phase.kind !== 'layout') return;
@@ -164,10 +164,10 @@ function refreshItems(outgoing?: { anchor: Measure['anchor'] }) {
   windowDirty = true; schedule();
 }
 let scrolling = scrollInitial({ view: '', sessionId: undefined }, memory?.scroll);
-let scrollDecision: Decision = { latest: { show: false, count: 0 }, windowTop: 0, frame: false };
+let scrollDecision: Decision = { room: 0, latest: { show: false, count: 0 }, windowTop: 0, frame: false };
 let lastMeasurement: Measure | undefined;
 let divider: HTMLElement | undefined;
-let dockHeight = 0;
+let dockHeight = 0, roomHeight = 0;
 let epoch = '', after = -1, first: number | undefined, delay = 200;
 let escaped = false, dialogId: string | undefined;
 let submitting = false, editorId: string | undefined, dialogTimer: number | undefined, shownExit: number | undefined, pickerButton: HTMLElement | undefined, shownQueue: string | undefined, shownStatuses: string | undefined;
@@ -428,8 +428,8 @@ function tick() {
   const layout = flushExtents();
   reduceEvents();
   const scroll = element('scroll'), viewport = scroll.clientHeight;
-  const fresh = { now, top: scroll.scrollTop, max: Math.max(0, scroll.scrollHeight - viewport), viewport, width: scroll.clientWidth };
-  const measurement = !lastMeasurement || layout || fresh.max !== lastMeasurement.max || fresh.viewport !== lastMeasurement.viewport || fresh.width !== lastMeasurement.width ? measure() : { ...lastMeasurement, ...fresh };
+  const fresh = { now, top: scroll.scrollTop, end: contentEnd(viewport), max: Math.max(0, scroll.scrollHeight - viewport), viewport, width: scroll.clientWidth };
+  const measurement = !lastMeasurement || layout || fresh.end !== lastMeasurement.end || fresh.max !== lastMeasurement.max || fresh.viewport !== lastMeasurement.viewport || fresh.width !== lastMeasurement.width ? measure() : { ...lastMeasurement, ...fresh };
   const settled = scrollSettled();
   const result = place(scrolling, { ...measurement, settled, layout: events.some(event => event.type === 'layout' && event.cause === 'toggle') ? 'toggle' : layout || events.some(event => event.type === 'layout' || event.type === 'history' || event.type === 'resize') ? 'layout' : 'none', scrolled });
   scrolling = result.state;
@@ -443,6 +443,10 @@ function tick() {
   for (const waiter of metrics?.waiting.splice(0) ?? []) waiter();
   schedule();
   armCap();
+}
+function contentEnd(viewport: number): number {
+  const transcript = element('transcript');
+  return transcript.offsetTop + element('room').offsetTop + parseFloat(getComputedStyle(transcript).paddingBottom) - viewport;
 }
 type Geo = { top: number; max: number; viewport: number; width: number; origin: number };
 const geometry = (): Geo => { const m = lastMeasurement ?? measure(); return { ...m, top: scrolling.seen?.top ?? m.top }; };
@@ -509,6 +513,9 @@ function measure(): Measure {
     settled: false, layout: 'none', scrolled: false,
     top,
     max: Math.max(0, scroll.scrollHeight - viewport),
+    end: contentEnd(viewport),
+    lead: parseFloat(getComputedStyle(element('transcript')).paddingTop),
+    tail: origin + ensureTable().starts[order.length],
     viewport,
     width: scroll.clientWidth,
     origin,
@@ -570,6 +577,7 @@ function applyScroll(decision: Decision) {
     divider?.classList.remove('unread-clearing');
     divider?.classList.add('unread-first');
   }
+  if (decision.room !== roomHeight) { roomHeight = decision.room; element('room').style.height = roomHeight + 'px'; }
   if (decision.scrollTop !== undefined) {
     const scroll = element('scroll');
     scroll.scrollTop = decision.scrollTop;
@@ -2205,7 +2213,7 @@ async function send(mode: PromptMode = 'prompt') {
   if (!canSend(text) || submitting) return;
   const sendingSession = state.sessionId, origin = state.view.id, generation = scrolling.generation;
   submitting = true;
-  decide({ type: 'submit' });
+  decide({ type: 'submit', after: order.at(-1), epoch });
   const response = fetchJSON('/prompt', { sessionId: sendingSession, text, mode, attachments: files.map(file => file.id) });
   let copied: Promise<{ characters: number } | { error: unknown }> | undefined;
   if (/^\/copy(?:\s|$)/.test(text.trim())) {
@@ -2225,7 +2233,7 @@ async function send(mode: PromptMode = 'prompt') {
     if (result.disposition !== 'handled') draft.sent(files);
     if (state.view.id !== origin) { if (drafts.get(origin) === text) drafts.delete(origin); return; }
     if (state.sessionId !== sendingSession || scrolling.generation !== generation) return;
-    decide({ type: 'send-result', result: result.disposition });
+    decide({ type: 'send-result', result: result.disposition === 'handled' && result.row ? 'row' : result.disposition });
     if (editor.text() === text) editor.setText('');
     refreshComposer(); focusComposer(); element('error').textContent = '';
     if (result.disposition === 'handled') {

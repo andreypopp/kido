@@ -427,7 +427,7 @@ Everything after -- is message text.
       const found = source ? process.execPath : findOnPath("koa");
       if (!found) {
         agent.view.feed.notify("/restart: koa was not found on PATH", "error");
-        respond(response, 200, JSON.stringify({ disposition: "handled", action: { type: "none" } }));
+        respond(response, 200, JSON.stringify({ disposition: "handled", action: { type: "none" }, row: true }));
         return;
       }
       const restart = () => {
@@ -437,7 +437,7 @@ Everything after -- is message text.
         void shutdown().then(() => Promise.all([process.stdout, process.stderr].map(stream => new Promise<void>(resolve => { const timer = later(resolve, QUIT_REPLY_MS); stream.write("", () => { clearTimeout(timer); resolve(); }); })))).then(() => { if (!process.execve) throw Error("this node has no process.execve"); process.execve(found, [found, ...(source ? [fileURLToPath(location)] : []), ...restartArgs(parsed, root().view.state.sessionFile, true)], { ...process.env, KOA_RELOAD: String(ended) }); }).catch(error => { process.stderr.write(`koa: reload: ${errorText(error)}\n`); process.exitCode = 1; });
       };
       afterReply(response, QUIT_REPLY_MS, restart);
-      respond(response, 200, JSON.stringify({ disposition: "handled", action: { type: "reload" } }));
+      respond(response, 200, JSON.stringify({ disposition: "handled", action: { type: "reload" }, row: false }));
     };
     const reloadBusy = () => tree.all().some(agent => agent.view.reloadBusy()) || edits.busy();
     const startRoot = async () => {
@@ -473,9 +473,9 @@ Everything after -- is message text.
         if (v.life.type === "reloading") { v.life = { type: "ready" }; v.publish(); }
         for (const member of agents) member.view.replaySwitching();
       }
-      const answer = () => respond(response, 200, JSON.stringify({ disposition: "handled", action: { type: "none" } }));
+      const answer = (row: boolean) => respond(response, 200, JSON.stringify({ disposition: "handled", action: { type: "none" }, row }));
       const feed = agent.view.feed;
-      if (failure !== undefined) { feed.notify(errorText(failure), "error"); answer(); return; }
+      if (failure !== undefined) { feed.notify(errorText(failure), "error"); answer(true); return; }
       const page = await readPage(location).catch(() => undefined);
       const now = await installedIdentity(location).catch(() => undefined);
       const blocked = "a turn, a command, a queue, a dialog or an editor is open";
@@ -486,7 +486,7 @@ Everything after -- is message text.
         feed.notify(busy ? `new page · agents not reloaded: ${blocked}` : "reloaded · new page", busy ? "warning" : "info");
         swapPage(page);
       } else feed.notify(busy ? `reload: not while ${blocked}` : "reloaded", busy ? "warning" : "info");
-      answer();
+      answer(busy || !page);
     };
     const owned = ({ agent, valid }: Req, owner: AgentSession) => { if (agent.session !== owner || agent.torn.has(owner) || !valid()) throw new Error("pi session changed"); };
     const queuePrompt = async (agent: Agent, session: AgentSession, text: string, requested: PromptMode | "steer", files: Awaited<ReturnType<AgentView["attached"]["prepare"]>>, validate: () => void) => {
@@ -604,21 +604,25 @@ Everything after -- is message text.
               else if (owner === agent.session && ownerSession === v.state.sessionId) throw error;
             }
           })());
-          respond(response, 200, JSON.stringify({ disposition: 'handled', action: { type: 'none' } })); return;
+          respond(response, 200, JSON.stringify({ disposition: 'handled', action: { type: 'none' }, row: true })); return;
         }
         if (builtin) {
-          if (["new", "resume", "reload", "restart", "quit"].includes(builtin.command.name) && rootOnly(agent, builtin.command.name)) { respond(response, 200, JSON.stringify({ disposition: 'handled', action: { type: 'none' } })); return; }
+          if (["new", "resume", "reload", "restart", "quit"].includes(builtin.command.name) && rootOnly(agent, builtin.command.name)) { respond(response, 200, JSON.stringify({ disposition: 'handled', action: { type: 'none' }, row: false })); return; }
+          let row = false;
           const action = await dispatchCommand(builtin, {
-            packageRoot, session: agent.session, notify: v.feed.notify, outcome: v.feed.command,
-            stats: () => v.feed.command({ type: 'session', stats: agent.session.getSessionStats(), name: v.state.name, model: v.state.model, thinking: v.state.thinking }),
+            packageRoot, session: agent.session,
+            notify: (...args) => { row = true; v.feed.notify(...args); },
+            outcome: result => { row = true; v.feed.command(result); },
+            stats: () => { row = true; v.feed.command({ type: 'session', stats: agent.session.getSessionStats(), name: v.state.name, model: v.state.model, thinking: v.state.thinking }); },
             thinking: async level => {
               const parsed = thinkingBody({ level: level.toLowerCase() }, v.state.levels);
-              if ('error' in parsed) { v.feed.notify(`Unknown thinking level: ${level}`, 'warning'); return; }
+              if ('error' in parsed) { row = true; v.feed.notify(`Unknown thinking level: ${level}`, 'warning'); return; }
               agent.session.setThinkingLevel(parsed.level); v.announce();
             },
             setModel: async model => { await v.setModel(model); v.announce(); },
             compact: instructions => {
               if (v.compaction || v.compactRequest && !v.compactRequest.ended) return;
+              row = true;
               const request = { ended: false }; v.compactRequest = request;
               v.background(agent.session.compact(instructions).catch(error => { if (!request.ended) v.finishCompaction({ type: 'failed', message: errorText(error) }); }).finally(() => { if (v.compactRequest === request) v.compactRequest = undefined; }));
             },
@@ -626,12 +630,12 @@ Everything after -- is message text.
           if (action.type === 'quit') { await routes['/quit']?.handle({}, response, req); return; }
           if (action.type === 'reload') { await reload(agent, response); return; }
           if (action.type === 'restart') { restartKoa(agent, response); return; }
-          respond(response, 200, JSON.stringify({ disposition: 'handled', action })); return;
+          respond(response, 200, JSON.stringify({ disposition: 'handled', action, row })); return;
         }
         const owner = agent.session;
         const files = await v.attached.prepare(prompt.attachments);
         const { entry, disposition } = await v.serial(() => queuePrompt(agent, owner, prompt.text, prompt.mode, files, () => owned(req, owner)));
-        if (disposition === 'handled') { v.prompts.reject(entry); respond(response, 200, JSON.stringify({ disposition: 'handled', action: { type: 'none' } })); return; }
+        if (disposition === 'handled') { v.prompts.reject(entry); respond(response, 200, JSON.stringify({ disposition: 'handled', action: { type: 'none' }, row: false })); return; }
         v.attached.consume(prompt.attachments, disposition === "queued" ? "queued" : "used");
         respond(response, 200, JSON.stringify({ disposition }));
       } },

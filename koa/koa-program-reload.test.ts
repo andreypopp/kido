@@ -51,7 +51,9 @@ for (const mode of ["saved", "job", "no-session", "turn"] as const) test(`a page
   await stream.until(ofType("state"));
   await updatePage(dir);
   const response = await reload(app);
-  assert.deepEqual((await response.json()).action, { type: "none" });
+  const result = await response.json();
+  assert.deepEqual(result.action, { type: "none" });
+  assert.equal(result.row, mode === 'turn');
   const after = await (await fetch(app.base)).text();
   assert.ok(after.includes("RELOADED-MARKER"), "the served document has the page marker");
   assert.notEqual(instanceOf(after), instance);
@@ -69,7 +71,7 @@ test("an unreadable page keeps the old document", { timeout: 30000 }, async t =>
   const app = await realFixture(t, { replies: [], program: join(dir, "koa/koa.ts"), setup: saved });
   const before = await (await fetch(app.base)).text();
   await rm(join(dir, "koa/page.js"));
-  await reload(app);
+  assert.equal((await (await reload(app)).json()).row, true);
   assert.equal(await (await fetch(app.base)).text(), before);
   await app.until(ofType("item", record => record.item.kind === "notify" && record.item.level === "warning" && record.item.text.text.includes("page could not be read")));
 });

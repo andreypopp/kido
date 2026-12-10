@@ -108,7 +108,7 @@ export const scenarios: Scenarios = {
       nextResetOf1ItemsSecond(dir),
       expect({ on: { method: "POST", path: "/prompt", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001", text: "!make verify STAGES=unit", mode: "prompt", attachments: [] }) }, before: [
           stateWithBash(dir),
-        ], reply: { status: 200, json: { disposition: "handled", action: { type: "none" } } }, after: [
+        ], reply: { status: 200, json: { disposition: "handled", row: true, action: { type: "none" } } }, after: [
           stateWithBashSecond(dir),
         ] }),
       abortStep(dir),
@@ -116,7 +116,7 @@ export const scenarios: Scenarios = {
       expect({ on: { method: "POST", path: "/prompt", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001", text: "!git status --short", mode: "prompt", attachments: [] }) }, before: [
           { type: "item", item: { seq: 1, revision: 1, at: 1794177120000, final: false, kind: "assistant", blocks: [], stop: "pending", error: "" } },
           assistantTheSweepNeedsSeq1Rev2,
-        ], reply: { status: 200, json: { disposition: "handled", action: { type: "none" } } }, after: [
+        ], reply: { status: 200, json: { disposition: "handled", row: true, action: { type: "none" } } }, after: [
           stateWithBashAndWorking(dir),
           stateWithBashAndWorkingSecond(dir),
         ] }),

@@ -6,19 +6,20 @@ type Event = import('./page/scroll.ts').ScrollEvent;
 type Placement = import('./page/scroll.ts').Measure;
 type ScrollEvent = Event extends infer E ? E extends import('./page/scroll.ts').Observation ? Omit<E, keyof import('./page/scroll.ts').Observation | 'layout'> : E extends { type: 'item' } ? Omit<E, 'focused'> : E : never;
 type TestEvent = ScrollEvent | { type: 'frame' };
-type Measure = Omit<Placement, 'settled' | 'layout' | 'scrolled'> & Partial<Pick<Placement, 'settled' | 'layout' | 'scrolled'>>;
+type Measure = Omit<Placement, 'settled' | 'layout' | 'scrolled' | 'end' | 'lead' | 'tail'> & Partial<Pick<Placement, 'settled' | 'layout' | 'scrolled' | 'end' | 'lead' | 'tail'>>;
 function scrollUpdate(state: State, events: readonly TestEvent[], m: Measure) {
+  const measured = { ...m, end: m.end ?? m.max, lead: m.lead ?? 14, tail: m.tail ?? m.max + m.viewport };
   const layout = events.some(event => event.type === 'layout' || event.type === 'history' || event.type === 'resize');
   const observations: Event[] = events.filter(event => event.type !== 'frame').map(event => {
     switch (event.type) {
-      case 'input': case 'focus': case 'visibility': case 'latest': case 'resize': case 'scope': return { ...m, ...event };
-      case 'scroll': return { ...m, ...event, layout };
+      case 'input': case 'focus': case 'visibility': case 'latest': case 'resize': case 'scope': return { ...measured, ...event };
+      case 'scroll': return { ...measured, ...event, layout };
       case 'item': return { ...event, focused: m.focused && m.visible };
       default: return event;
     }
   });
   const reduced = reduce(state, observations);
-  return place(reduced.state, { ...m, settled: m.settled ?? !reduced.state.unread.pendingSend, layout: events.some(event => event.type === 'layout' && event.cause === 'toggle') ? 'toggle' : layout ? 'layout' : 'none', scrolled: reduced.scrolled });
+  return place(reduced.state, { ...measured, settled: m.settled ?? true, layout: events.some(event => event.type === 'layout' && event.cause === 'toggle') ? 'toggle' : layout ? 'layout' : 'none', scrolled: reduced.scrolled });
 }
 const scope = { view: 'root', sessionId: 's' };
 const row = (seq: number, top: number, bottom = top + 100): Row => ({ item: { kind: 'message', seq }, top, bottom });
@@ -26,7 +27,7 @@ type FixtureMeasure = Omit<Measure, 'lookup'> & { rows: readonly Row[]; loaded: 
 const same = (a: ItemId, b: ItemId) => a.kind === b.kind && (a.kind === 'message' ? b.kind === 'message' && a.seq === b.seq : b.kind === 'job' && a.byte === b.byte);
 function fixture() {
   let state: State = scrollInitial(scope);
-  let measurement: FixtureMeasure = { now: 1000, top: 900, max: 900, viewport: 300, width: 700, dock: 250, origin: 0, focused: true, visible: true, reducedMotion: false, rows: [row(0, 0), row(1, 100)], loaded: [{ kind: 'message', seq: 0 }, { kind: 'message', seq: 1 }], more: false, anchor: { item: { kind: 'message', seq: 0 }, edge: 'row', offset: -900 } };
+  let measurement: FixtureMeasure = { now: 1000, top: 900, max: 900, viewport: 500, width: 700, dock: 250, origin: 0, focused: true, visible: true, reducedMotion: false, rows: [row(0, 0), row(1, 100)], loaded: [{ kind: 'message', seq: 0 }, { kind: 'message', seq: 1 }], more: false, anchor: { item: { kind: 'message', seq: 0 }, edge: 'row', offset: -900 } };
   const step = (events: TestEvent[] = [], changes: Partial<FixtureMeasure> = {}) => {
     measurement = { ...measurement, ...changes };
     const result = scrollUpdate(state, events, {
@@ -35,7 +36,7 @@ function fixture() {
         const row = measurement.rows.find(row => same(row.item, item));
         if (row) return { kind: !measurement.mounted || measurement.mounted.some(found => same(found, item)) ? 'mounted' : 'unmounted', row };
         if (measurement.loaded.some(found => same(found, item))) return { kind: 'unmounted', row: { item, top: 0, bottom: 0 } };
-        return measurement.more ? { kind: 'unloaded' } : { kind: 'removed' };
+        return measurement.more ? { kind: 'unloaded' } : { kind: 'removed', next: measurement.rows.find(row => row.item.kind === 'message' && item.kind === 'message' && row.item.seq > item.seq) };
       },
     });
     state = result.state;
@@ -48,6 +49,210 @@ function fixture() {
   step();
   return { step, state: () => state, store: (top: number) => { state = scrollStored(state, top); measurement.top = top; } };
 }
+function sentTurn(changes: Partial<FixtureMeasure> = {}) {
+  const f = fixture();
+  f.step([item(1, true, false)]);
+  f.step([{ type: 'submit', after: 1, epoch: 'a' }, { type: 'send-result', result: 'started' }, { type: 'item', seq: 2, kind: 'user', visible: true, appended: true }], { top: 100, max: 900, end: 500, rows: [row(1, 100), row(2, 800)], now: 1000, anchor: sentAnchor, ...changes });
+  return f;
+}
+const sentAnchor = { item: { kind: 'message' as const, seq: 2 }, offset: 14, edge: 'row' as const };
+test('U1 glides longer than two views jump for sends and Latest', () => {
+  const sent = sentTurn({ viewport: 300 });
+  assert.deepEqual(sent.state().mode, { kind: 'reader', anchor: sentAnchor });
+  const f = fixture(); f.step([intent], { top: 100, viewport: 300 });
+  const latest = f.step([{ type: 'latest' }]);
+  assert.deepEqual([latest.decision.scrollTop, latest.decision.frame, latest.state.mode], [900, false, { kind: 'following' }]);
+});
+test('U1 HTTP answers own the landing in either user-item order', () => {
+  const user: TestEvent = { type: 'item', seq: 2, kind: 'user', visible: true, appended: true };
+  for (const events of [[user, { type: 'send-result', result: 'started' }], [{ type: 'send-result', result: 'started' }, user]] satisfies TestEvent[][]) {
+    const f = fixture(); f.step([item(1, true, false), { type: 'submit', after: 1, epoch: 'a' }]);
+    const result = f.step(events, { top: 100, end: 500, rows: [row(2, 800)], reducedMotion: true, focused: false });
+    assert.deepEqual(result.state.room, { after: 1, epoch: 'a' });
+    assert.equal(result.decision.scrollTop, 786);
+    assert.equal(result.state.unread.pendingSend, undefined);
+    assert.equal(result.state.unread.candidates.get(2)?.get('')?.status, 'own');
+  }
+});
+test('U1 row commands land before their row exists and handled commands do not', () => {
+  const f = fixture(); f.step([item(1, true, false), intent], { top: 100 });
+  const command = f.step([{ type: 'submit', after: 1, epoch: 'a' }, { type: 'send-result', result: 'row' }], { end: 500, tail: 800, rows: [row(1, 100)], reducedMotion: true });
+  assert.deepEqual([command.decision.scrollTop, command.decision.room, command.state.unread.pendingSend], [786, 286, undefined]);
+  assert.deepEqual(command.state.mode, { kind: 'landing', target: { at: 'sent', glide: { from: 100, start: 1000 } } });
+  const arrives = f.step([{ type: 'item', seq: 2, kind: 'other', appended: true, visible: true }, layout], { rows: [row(1, 100), row(2, 801.25)] });
+  assert.equal(arrives.decision.scrollTop, 787.25);
+  assert.deepEqual(arrives.state.mode, { kind: 'reader', anchor: sentAnchor });
+  assert.equal(arrives.decision.room, 287.25);
+  const quiet = fixture(); quiet.step([intent], { top: 100 });
+  assert.equal(quiet.step([{ type: 'submit', after: 1, epoch: 'a' }, { type: 'send-result', result: 'handled' }]).decision.scrollTop, undefined);
+});
+test('U1 a started send waits for the mounted row and corrects its estimated place', () => {
+  const f = fixture(); f.step([item(1, true, false), { type: 'submit', after: 1, epoch: 'a' }]);
+  const answer = f.step([{ type: 'send-result', result: 'started' }], { top: 100, end: 500, tail: 800, rows: [row(1, 100)], reducedMotion: true });
+  assert.equal(answer.state.mode.kind, 'landing');
+  assert.equal(answer.decision.frame, false);
+  assert.equal(answer.decision.scrollTop, 786);
+  const mounted = f.step([{ type: 'item', seq: 2, kind: 'user', appended: true, visible: true }], { rows: [row(1, 100), row(2, 801.25)] });
+  assert.equal(mounted.decision.scrollTop, 787.25);
+  assert.deepEqual(mounted.state.mode, { kind: 'reader', anchor: sentAnchor });
+  assert.equal(f.step().decision.scrollTop, undefined);
+});
+test('U1 a queued delivery before its answer does not move', () => {
+  const f = fixture(); f.step([intent], { top: 100 });
+  f.step([{ type: 'submit', after: 1, epoch: 'a' }, { type: 'item', seq: 2, kind: 'user', visible: true, appended: true }]);
+  assert.equal(f.state().unread.pendingSend?.state, 'shown');
+  const result = f.step([{ type: 'send-result', result: 'queued' }]);
+  assert.deepEqual([result.decision.scrollTop, result.state.unread.pendingSend, result.state.room], [undefined, undefined, undefined]);
+});
+test('U1 own send glides to lead with room and then stops writing', () => {
+  const f = sentTurn();
+  const landed = f.step([], { now: 1150 });
+  assert.equal(landed.decision.room, 286);
+  assert.equal(landed.decision.scrollTop, 786);
+  assert.deepEqual(landed.state.mode, { kind: 'reader', anchor: sentAnchor });
+  assert.equal(f.step().decision.scrollTop, undefined);
+  assert.deepEqual(f.state().mode, { kind: 'reader', anchor: sentAnchor });
+});
+test('U1 growth consumes room without moving the reader', () => {
+  const f = sentTurn(); f.step([], { now: 1150 });
+  const growth = f.step([layout], { end: 650 });
+  assert.deepEqual([growth.decision.room, growth.decision.scrollTop, growth.decision.latest.show], [136, undefined, false]);
+  const beyond = f.step([layout], { end: 1000, max: 1000 });
+  assert.deepEqual([beyond.decision.room, beyond.decision.scrollTop, beyond.decision.latest.show], [0, undefined, true]);
+});
+test('U1 reduced motion and hidden sends land in one frame', () => {
+  for (const changes of [{ reducedMotion: true }, { visible: false }]) {
+    const f = sentTurn(changes);
+    assert.deepEqual(f.state().mode, { kind: 'reader', anchor: sentAnchor });
+  }
+});
+test('U1 own send ends following but a queued send keeps it', () => {
+  assert.equal(sentTurn().state().mode.kind, 'landing');
+  const f = fixture();
+  assert.equal(f.step([{ type: 'submit', after: 1, epoch: 'a' }, { type: 'send-result', result: 'queued' }, { type: 'item', seq: 2, kind: 'user', visible: true, appended: true }]).state.mode.kind, 'following');
+});
+test('U1 queued delivery handled failed and a view switch do not move a reader', () => {
+  for (const result of ['queued', 'handled', 'failed'] as const) {
+    const f = fixture(); f.step([intent], { top: 100 });
+    const sent = f.step([{ type: 'submit', after: 1, epoch: 'a' }, { type: 'send-result', result }]);
+    assert.equal(sent.decision.scrollTop, undefined);
+    assert.equal(f.step([{ type: 'item', seq: 2, kind: 'user', visible: true, appended: true }]).decision.scrollTop, undefined);
+  }
+  const f = fixture(); f.step([{ type: 'submit', after: 1, epoch: 'a' }, { type: 'scope', scope: { view: 'child', sessionId: 'c' } }]);
+  assert.equal(f.state().unread.pendingSend, undefined);
+});
+test('U1 agent messages and job notices leave the reader in place', () => {
+  const f = sentTurn(); f.step([], { now: 1150 });
+  assert.equal(f.step([item(3), { type: 'item', seq: 4, kind: 'other', appended: true, visible: true }]).decision.scrollTop, undefined);
+});
+test('U1 only a user scroll to the end without room starts following', () => {
+  const f = fixture(); f.step([intent], { top: 100 });
+  assert.equal(f.step([layout], { end: 100, max: 100 }).state.mode.kind, 'reader');
+  f.step([], { top: 90, end: 100, max: 100 });
+  assert.equal(f.step([scroll], { top: 98 }).state.mode.kind, 'following');
+  const room = sentTurn(); room.step([], { now: 1150 }); room.step([scroll], { top: 800, max: 800 });
+  assert.equal(room.state().mode.kind, 'reader');
+});
+test('U1 Latest hides at the click and glides toward the moving content end', () => {
+  const f = fixture(); f.step([intent], { top: 100 });
+  const click = f.step([{ type: 'latest' }], { end: 500 });
+  assert.deepEqual([click.state.mode.kind, click.decision.latest.show], ['following', false]);
+  assert.equal(f.step([{ type: 'input', direction: 'down' }], { now: 1075, end: 700 }).decision.scrollTop, 625);
+  assert.equal(f.step([intent]).state.mode.kind, 'reader');
+  f.step([{ type: 'latest' }]); f.step([], { now: 1100 });
+  assert.equal(f.step([scroll], { top: 100 }).state.mode.kind, 'reader');
+});
+test('U1 Latest uses two pixels and unread below the view but not room', () => {
+  const f = fixture(); f.step([intent], { top: 100 });
+  assert.equal(f.step([], { end: 102 }).decision.latest.show, false);
+  assert.equal(f.step([], { end: 103 }).decision.latest.show, true);
+  assert.equal(f.step([item(3)], { end: 100, rows: [row(3, 600)] }).decision.latest.show, true);
+  const room = sentTurn(); room.step([], { now: 1150 });
+  assert.equal(room.step().decision.latest.show, false);
+});
+test('U1 own turn replies are read only with focus and at or below the sent row', () => {
+  for (const [seq, focused, expected] of [[2, true, 'read'], [1, true, 'unread'], [2, false, 'unread']] as const) {
+    const f = sentTurn(); f.step([], { now: 1150 });
+    f.step([intent, scroll], { top: seq === 2 ? 786 : 100, anchor: { ...sentAnchor, item: { kind: 'message', seq } }, focused });
+    f.step([item(3)]);
+    assert.equal(f.state().unread.candidates.get(3)?.get('')?.status, expected);
+  }
+});
+test('U1 a scroll before an item in the same batch updates whether it is read', () => {
+  for (const [top, status] of [[100, 'unread'], [785.5, 'read']] as const) {
+    const f = sentTurn(); f.step([], { now: 1150 });
+    const result = f.step([scroll, item(3)], { top });
+    assert.equal(result.state.unread.candidates.get(3)?.get('')?.status, status);
+  }
+});
+test('U1 a reply in the started-answer batch is read before placement', () => {
+  const f = fixture(); f.step([item(1, true, false), intent], { top: 100 });
+  const state = reduce(f.state(), [{ type: 'submit', after: 1, epoch: 'a' }, { type: 'send-result', result: 'started' }, { type: 'item', seq: 3, kind: 'assistant', visible: true, appended: true, focused: true }]).state;
+  assert.equal(state.inTurn, true);
+  assert.equal(state.unread.candidates.get(3)?.get('')?.status, 'read');
+});
+test('an initial snapshot of another epoch does not restore an old room', () => {
+  const saved = { scope, last: 2, transcript: 'a', room: { after: 1, epoch: 'a' } };
+  const state = reduce(scrollInitial({ view: '', sessionId: undefined }, [saved]), [{ type: 'reset', epoch: 'b' }, { type: 'scope', scope }]).state;
+  assert.equal(state.transcript, 'b');
+  assert.equal(state.room, undefined);
+});
+test('the first rebuild after a page load clears the old transcript', () => {
+  const items = Array.from({ length: 6 }, (_, seq): Event => ({ type: 'item', seq, kind: 'assistant', appended: false, visible: true, focused: true }));
+  const initial = reduce(scrollInitial({ view: '', sessionId: undefined }), [{ type: 'reset', epoch: 'e1' }, ...items, { type: 'scope', scope }, ...items]).state;
+  const rebuilt = reduce(initial, [{ type: 'reset', epoch: 'e2' }, ...items.slice(0, 2)]).state;
+  assert.equal(rebuilt.unread.lastSeq, 1);
+  assert.deepEqual([...rebuilt.unread.candidates.keys()], [0, 1]);
+});
+test('a view that was rebuilt while the user was away drops its saved anchor', () => {
+  const anchor = { item: { kind: 'message' as const, seq: 1 }, offset: 14, edge: 'row' as const };
+  const initial = reduce(scrollInitial(scope), [{ type: 'reset', epoch: 'a' }]).state;
+  initial.mode = { kind: 'reader', anchor };
+  const returned = reduce(initial, [{ type: 'scope', scope: { view: 'child', sessionId: 'c' } }, { type: 'reset', epoch: 'c' }, { type: 'scope', scope }, { type: 'reset', epoch: 'a2' }]).state;
+  assert.equal(returned.saved.has(scope.view), false);
+  assert.deepEqual(returned.mode, { kind: 'landing', target: { at: 'reader', anchor } });
+});
+test('U1 submit uses the current page boundary and epoch after reset before scope', () => {
+  const f = fixture();
+  f.step([{ type: 'reset', epoch: 'e1' }, { type: 'scope', scope: { view: 'child', sessionId: 'c' } }, item(5)]);
+  f.step([{ type: 'reset', epoch: 'e2' }], { top: 0, end: -100, max: 0, rows: [row(0, 0)] });
+  const sent = f.step([{ type: 'submit', after: 0, epoch: 'e2' }, { type: 'send-result', result: 'started' }, { type: 'item', seq: 1, kind: 'user', appended: true, visible: true }], { rows: [row(0, 0), row(1, 50)], reducedMotion: true });
+  assert.deepEqual(sent.state.room, { after: 0, epoch: 'e2' });
+  assert.equal(sent.decision.scrollTop, 36);
+  f.state().transcript = 'e1';
+  f.step([{ type: 'reset', epoch: 'e2' }]);
+  assert.deepEqual(f.state().room, { after: 0, epoch: 'e2' });
+  f.step([{ type: 'scope', scope }, { type: 'scope', scope: { view: 'child', sessionId: 'c' } }, { type: 'reset', epoch: 'e3' }]);
+  assert.equal(f.state().room, undefined);
+  assert.equal(f.state().turnTop, undefined);
+  assert.equal(f.state().inTurn, false);
+});
+test('U1 room survives memory round trips and same epoch but not replacement', () => {
+  const f = sentTurn(); f.step([], { now: 1150 }); f.step([{ type: 'reset', epoch: 'a' }]);
+  assert.deepEqual(scrollMemory(f.state())[0]?.room, { after: 1, epoch: 'a' });
+  f.step([{ type: 'scope', scope: { view: 'child', sessionId: 'c' } }, { type: 'scope', scope }]);
+  assert.deepEqual(f.state().room, { after: 1, epoch: 'a' });
+  f.step([{ type: 'reset', epoch: 'a' }]); assert.deepEqual(f.state().room, { after: 1, epoch: 'a' });
+  f.step([{ type: 'reset', epoch: 'b' }]); assert.equal(f.state().room, undefined);
+  const removed = sentTurn(); removed.step([], { rows: [], tail: 800 }); assert.deepEqual(removed.state().room, { after: 1, epoch: 'a' });
+});
+test('U1 resize recomputes room and end landing uses the content end', () => {
+  const f = sentTurn(); f.step([], { now: 1150 });
+  assert.equal(f.step([{ type: 'resize' }], { end: 450 }).decision.room, 336);
+  assert.equal(f.step([layout], { end: 400, dock: 200 }).decision.room, 386);
+  f.step([{ type: 'load-failed', generation: f.state().generation }]);
+  const state = { ...f.state(), mode: { kind: 'landing' as const, target: { at: 'end' as const } } };
+  const result = place(state, { now: 1200, top: 786, max: 900, end: 400, lead: 14, tail: 1000, viewport: 300, width: 700, dock: 200, origin: 0, focused: true, visible: true, reducedMotion: false, settled: true, layout: 'none', scrolled: false, lookup: () => ({ kind: 'mounted', row: row(2, 800) }) });
+  assert.equal(result.decision.scrollTop, 400);
+});
+test('U1 any input cancels a send glide at the reached anchor', () => {
+  const f = sentTurn(); f.step([], { now: 1075 });
+  const anchor = { ...sentAnchor, offset: 100 };
+  const result = f.step([{ type: 'input', direction: 'down' }], { anchor });
+  assert.deepEqual(result.state.mode, { kind: 'reader', anchor });
+  assert.equal(result.decision.scrollTop, undefined);
+});
+
 test('an unfocused landing ends only when settled and then stops following growth', () => {
   const m = { now: 1000, top: 0, max: 900, viewport: 300, width: 700, dock: 250, origin: 0, focused: false, visible: true, reducedMotion: true, settled: false, lookup: (): Lookup => ({ kind: 'removed' }) };
   const pending = scrollUpdate(scrollInitial(scope), [], m);
@@ -104,7 +309,7 @@ test('view memory restores readers, records following and rejects another sessio
   const current = memory[0];
   assert.ok(current && 'anchor' in current);
   const other = { ...current, scope: { view: 'other', sessionId: 's' } };
-  const travelling: State = { ...f.state(), mode: { kind: 'travel', anchor: current.anchor, from: 500, start: 1000 }, saved: new Map([[scope.view, current], ['other', other]]) };
+  const travelling: State = { ...f.state(), mode: { kind: 'following', glide: { from: 500, start: 1000 } }, saved: new Map([[scope.view, current], ['other', other]]) };
   assert.deepEqual(scrollMemory(travelling), [{ scope, last: 7 }, other]);
 });
 
@@ -155,10 +360,10 @@ test('reader input cancels initial positioning even at an empty bottom', () => {
 });
 
 test('a toggle holds its anchor, cancels travel, and follows only at the bottom', () => {
-  for (const mode of ['following', 'reader', 'travel'] as const) {
+  for (const mode of ['following', 'reader', 'glide'] as const) {
     const f = fixture();
-    if (mode === 'reader' || mode === 'travel') f.step([intent]);
-    if (mode === 'travel') f.step([{ type: 'latest' }]);
+    if (mode === 'reader' || mode === 'glide') f.step([intent]);
+    if (mode === 'glide') f.step([{ type: 'latest' }]);
     const result = f.step([{ type: 'layout', cause: 'toggle', anchor: { item: { kind: 'message', seq: 1 }, edge: 'row', offset: -800 } }], { max: 1200 });
     assert.equal(result.decision.scrollTop ?? 900, 900);
     assert.equal(result.state.mode.kind, 'reader');
@@ -190,10 +395,10 @@ test('fractional bottom rounding still follows and writes the bottom', () => {
 });
 
 test('elastic measurements never write or change follow state or its geometry', () => {
-  for (const mode of ['following', 'reader', 'travel'] as const) for (const top of [-40, 940]) {
+  for (const mode of ['following', 'reader', 'glide'] as const) for (const top of [-40, 940]) {
     const f = fixture();
     if (mode !== 'following') f.step([intent], { top: 0 });
-    if (mode === 'travel') f.step([{ type: 'latest' }]);
+    if (mode === 'glide') f.step([{ type: 'latest' }]);
     const before = f.state();
     const batches: TestEvent[][] = [[scroll], [intent, scroll], [layout], [{ type: 'resize' }], [{ type: 'frame' }]];
     for (const events of batches) {
@@ -270,11 +475,11 @@ test('a scroll below the last written frame cancels Latest, its echo does not', 
   const f = fixture();
   f.step([intent, scroll], { top: 100, anchor: { item: { kind: 'message', seq: 1 }, edge: 'row', offset: 0 } });
   f.step([{ type: 'latest' }]);
-  const frame = f.step([{ type: 'frame' }], { now: 1125 }).decision.scrollTop ?? 0;
+  const frame = f.step([{ type: 'frame' }], { now: 1075 }).decision.scrollTop ?? 0;
   const echo = f.step([scroll]).state;
-  assert.ok(echo.mode.kind === 'travel');
+  assert.ok(echo.mode.kind === 'following');
   const cancel = f.step([scroll], { top: frame - 0.5, anchor: { item: { kind: 'message', seq: 1 }, edge: 'row', offset: 100.5 - frame } });
-  assert.deepEqual([cancel.state.mode.kind === 'travel', cancel.decision.scrollTop, cancel.decision.frame], [false, undefined, false]);
+  assert.deepEqual([cancel.state.mode.kind === 'following', cancel.decision.scrollTop, cancel.decision.frame], [false, undefined, false]);
 });
 
 test('the echo of a write that the browser rounded is not a reader move', () => {
@@ -291,9 +496,9 @@ test('a scroll below the bottom leaves following and below the last travel frame
   const read = f.step([layout, scroll], { top: 850, anchor: { item: { kind: 'message', seq: 1 }, edge: 'row', offset: -750 } });
   assert.deepEqual([read.state.mode.kind, read.decision.scrollTop], ['reader', undefined]);
   f.step([{ type: 'latest' }]);
-  const frame = f.step([{ type: 'frame' }], { now: 1125 }).decision.scrollTop ?? 0;
+  const frame = f.step([{ type: 'frame' }], { now: 1075 }).decision.scrollTop ?? 0;
   const cancel = f.step([layout, scroll], { top: frame - 0.5, anchor: { item: { kind: 'message', seq: 1 }, edge: 'row', offset: 100.5 - frame } });
-  assert.deepEqual([cancel.state.mode.kind === 'travel', cancel.decision.scrollTop], [false, undefined]);
+  assert.deepEqual([cancel.state.mode.kind === 'following', cancel.decision.scrollTop], [false, undefined]);
 });
 
 test('a clamp to a fractional position at the shrunk bottom is no move in reader or following', () => {
@@ -339,31 +544,6 @@ test('unfocused growth becomes reader; focus alone cannot follow; first arrival 
   assert.equal(f.step([{ type: 'focus' }], { focused: true }).state.mode.kind, 'reader');
 });
 
-test('Enter follows from every prior mode after background growth and from a delayed composer clamp', () => {
-  const f = fixture();
-  f.step([{ type: 'submit' }]);
-  const growth = f.step([layout], { focused: false, max: 1000 });
-  assert.deepEqual([growth.state.mode.kind, growth.decision.scrollTop], ['landing', 1000]);
-  const sent: ScrollEvent = { type: 'item', seq: 2, kind: 'user', visible: true, appended: true };
-  const appended = f.step([sent], { max: 1300, rows: [row(2, 1200)], loaded: [{ kind: 'message', seq: 2 }] });
-  assert.deepEqual([appended.state.mode.kind, appended.decision.scrollTop, appended.decision.divider?.seq], ['following', 1300, undefined]);
-  f.step([{ type: 'submit' }], { focused: true });
-  assert.equal(f.step([sent, scroll], { top: 1200, max: 1500 }).decision.scrollTop, 1500);
-});
-
-test('queued and started sends follow immediately; handled, failed and switched sends forget pending correlation', () => {
-  for (const result of ['queued', 'started'] as const) {
-    const f = fixture(); f.step([intent]);
-    assert.equal(f.step([{ type: 'send-result', result }], { focused: false }).decision.scrollTop, 900);
-  }
-  for (const result of ['handled', 'failed'] as const) {
-    const f = fixture(); f.step([{ type: 'submit' }, { type: 'send-result', result }, intent]);
-    assert.equal(f.step([{ type: 'item', seq: 2, kind: 'user', visible: true, appended: true }]).state.mode.kind, 'reader');
-  }
-  const f = fixture(); f.step([{ type: 'submit' }, { type: 'scope', scope: { view: 'other', sessionId: 's' } }]);
-  assert.equal(f.state().unread.pendingSend, undefined);
-});
-
 test('unread eligibility is data input, counts once after empty growth, and can disappear', () => {
   const f = fixture();
   f.step([intent, scroll], { top: 100, anchor: { item: { kind: 'message', seq: 1 }, edge: 'row', offset: 0 }, rows: [row(1, 100), row(2, 600), row(3, 700)] });
@@ -375,26 +555,14 @@ test('unread eligibility is data input, counts once after empty growth, and can 
   assert.equal(f.step([{ type: 'item', seq: 4, kind: 'other', visible: true, appended: true }]).decision.latest.count, 2);
 });
 
-test('Latest hysteresis uses one third and one quarter, unread overrides it, and send/reset clears', () => {
-  const f = fixture();
-  const move = (top: number) => f.step([intent, scroll], { top, anchor: undefined, rows: [row(2, 1300)] });
-  assert.equal(move(799).decision.latest.show, true);
-  assert.equal(move(810).decision.latest.show, true);
-  assert.equal(move(826).decision.latest.show, false);
-  assert.equal(move(810).decision.latest.show, false);
-  assert.equal(f.step([item(2)]).decision.latest.show, true);
-  assert.equal(f.step([{ type: 'submit' }]).decision.latest.show, false);
-  f.step([intent, item(2)]);
-  assert.equal(f.step([{ type: 'reset', epoch: 'a' }]).decision.divider?.seq, undefined);
-});
-
 test('Latest travel retargets the moving bottom, is interrupted by intent, and completes', () => {
   const f = fixture();
   f.step([intent, scroll], { top: 100, anchor: undefined });
   const start = f.step([{ type: 'latest' }]);
-  assert.equal(start.state.mode.kind, 'travel');
-  assert.equal(f.step([{ type: 'frame' }], { now: 1125, max: 1000 }).decision.scrollTop, 887.5);
-  assert.equal(f.step([intent], { now: 1130 }).decision.frame, false);
+  assert.equal(start.state.mode.kind, 'following');
+  assert.equal(start.decision.latest.show, false);
+  assert.equal(f.step([{ type: 'frame' }], { now: 1075, max: 1000 }).decision.scrollTop, 887.5);
+  assert.equal(f.step([intent], { now: 1080 }).decision.frame, false);
   f.step([{ type: 'latest' }], { now: 1200 });
   const end = f.step([{ type: 'frame' }], { now: 1450, max: 1200 });
   assert.deepEqual([end.state.mode.kind, end.decision.scrollTop], ['following', 1200]);
@@ -402,16 +570,14 @@ test('Latest travel retargets the moving bottom, is interrupted by intent, and c
   assert.equal(f.step([{ type: 'latest' }], { reducedMotion: true }).decision.scrollTop, 1200);
 });
 
-test('either input direction cancels Latest at the current measured anchor', () => {
-  for (const direction of ['up', 'down'] satisfies ('up' | 'down')[]) {
-    const f = fixture();
-    f.step([intent, scroll], { top: 100, anchor: undefined });
-    f.step([{ type: 'latest' }]);
-    f.step([{ type: 'frame' }], { now: 1125 });
-    const result = f.step([{ type: 'input', direction }], { rows: [row(5, 780)], anchor: { item: { kind: 'message', seq: 5 }, edge: 'row', offset: -20 } });
-    assert.deepEqual(result.state.mode.kind === 'reader' && result.state.mode.anchor, { item: { kind: 'message', seq: 5 }, edge: 'row', offset: -20 });
-    assert.equal(result.decision.frame, false);
-  }
+test('up input cancels Latest at the current measured anchor', () => {
+  const f = fixture();
+  f.step([intent, scroll], { top: 100, anchor: undefined });
+  f.step([{ type: 'latest' }]);
+  f.step([{ type: 'frame' }], { now: 1075 });
+  const result = f.step([{ type: 'input', direction: 'up' }], { rows: [row(5, 780)], anchor: { item: { kind: 'message', seq: 5 }, edge: 'row', offset: -20 } });
+  assert.deepEqual(result.state.mode.kind === 'reader' && result.state.mode.anchor, { item: { kind: 'message', seq: 5 }, edge: 'row', offset: -20 });
+  assert.equal(result.decision.frame, false);
 });
 
 test('hiding or leaving Latest saves the anchor at the intermediate position', () => {
@@ -419,11 +585,12 @@ test('hiding or leaving Latest saves the anchor at the intermediate position', (
     const f = fixture();
     f.step([intent, scroll], { top: 100, anchor: undefined });
     f.step([{ type: 'latest' }]);
-    f.step([{ type: 'frame' }], { now: 1125 });
+    f.step([{ type: 'frame' }], { now: 1075 });
     const current = { item: { kind: 'message', seq: 5 }, edge: 'row', offset: -20 } satisfies import('./page/scroll.ts').Anchor;
     const result = f.step([event], { visible: event.type !== 'visibility', rows: [row(5, 780)], anchor: current });
     const saved = result.state.saved.get('root');
-    assert.deepEqual(event.type === 'scope' ? saved && 'anchor' in saved && saved.anchor : result.state.mode.kind === 'reader' && result.state.mode.anchor, current);
+    if (event.type === 'scope') assert.equal(saved && 'anchor' in saved, false);
+    else assert.deepEqual(result.state.mode.kind === 'reader' && result.state.mode.anchor, current);
   }
 });
 
@@ -436,16 +603,6 @@ test('an animation frame reuses maps and mutation leaves the previous state unch
   const changed = f.step([intent, item(2)], { rows: [row(2, 1200)] }).state;
   assert.notEqual(changed.unread.candidates, animated.unread.candidates);
   assert.equal(animated.unread.candidates.has(2), false);
-});
-
-test('a reader send keeps its force until the actual row is mounted', () => {
-  const f = fixture();
-  f.step([intent, scroll], { top: 100, anchor: undefined });
-  f.step([{ type: 'submit' }]);
-  const beforeMount = f.step([{ type: 'item', seq: 2, kind: 'user', visible: true, appended: true }], { focused: false, max: 1100, rows: [row(2, 1000, 1030)], settled: false, loaded: [{ kind: 'message', seq: 2 }], mounted: [] });
-  assert.deepEqual([beforeMount.decision.scrollTop, beforeMount.state.mode.kind], [1100, 'landing']);
-  const mounted = f.step([{ type: 'frame' }], { focused: true, settled: true, max: 1200, rows: [row(2, 1100, 1150)], mounted: [{ kind: 'message', seq: 2 }] });
-  assert.deepEqual([mounted.decision.scrollTop, mounted.state.mode.kind], [1200, 'following']);
 });
 
 test('view return restores reader instantly with away arrivals, but a followed view returns at bottom', () => {
@@ -481,7 +638,7 @@ test('virtualization uses the new table anchor before prepend renders and uses t
   const prepend = f.step([{ type: 'history' }], { rows: [{ ...row(1, 100), windowTop: 600 }] });
   assert.deepEqual([prepend.decision.scrollTop, prepend.decision.windowTop], [undefined, 600]);
   f.step([{ type: 'latest' }]);
-  assert.equal(f.step([{ type: 'frame' }], { now: 1125 }).decision.windowTop, 800);
+  assert.equal(f.step([{ type: 'frame' }], { now: 1075 }).decision.windowTop, 800);
 });
 
 test('job byte anchors use the same reader corrections and never add unread messages', () => {
@@ -500,10 +657,12 @@ test('replacing a transcript discards candidates and saved sequence boundaries',
   state = reduce(state, [{ type: 'item', seq: 59, kind: 'assistant', visible: true, appended: false, focused: true }]).state;
   state.mode = { kind: 'landing', target: { at: 'anchor', saved: { scope, anchor, last: 59 } } };
   state.transcript = 'a';
+  state.room = { after: 38, epoch: 'a' };
   const replaced = reduce(state, [{ type: 'reset', epoch: 'b' }]).state;
   assert.equal(replaced.unread.candidates.size, 0);
   assert.equal(replaced.unread.lastSeq, -1);
   assert.equal(replaced.saved.size, 0);
+  assert.equal(replaced.room, undefined);
   assert.deepEqual(replaced.mode, { kind: 'landing', target: { at: 'reader', anchor } });
   const accepted = reduce(replaced, [{ type: 'item', seq: 60, kind: 'assistant', visible: true, appended: false, focused: false }]).state;
   assert.equal(accepted.unread.candidates.get(60)?.get('')?.status, 'read');
