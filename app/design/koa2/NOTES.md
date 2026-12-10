@@ -384,9 +384,8 @@ and their directories.
   bar at 18% and the secondary tone.
 - **Notices** (19): one text line with its time at the right, at
   the text edge, no chevron: the secondary tone; orange for a
-  warning; the error colour for an error. "Reloading…",
-  "reloaded", "Restarting pi…", "pi restarted." are such lines,
-  with their present words.
+  warning; the error colour for an error. The reload's and the restart's notices are such
+  lines, with the words that the code has today.
 - **Compaction** (19): a run line ("Compacted the context · 84% →
   12%") with the chevron in the mark column. Open, its summary is
   text in the secondary tone at the steps' indent.
@@ -447,8 +446,20 @@ Scroll (E, F2, F3):
 - A view that is at the end follows, however it came there (the
   user's scroll, "↓ Latest", a pane that opens at the end).
 - A glide of more than two view heights is a jump, at once.
-- A `!` command and a slash command at submit: open for the user;
-  until then no move.
+- A `!` command and a slash command at submit go to the top of
+  the view as a sent message (the user, 2026-12-10): the row that
+  the command puts into the transcript is the turn's first row,
+  with the room under it. A slash command that puts no row there
+  (it opens a popup or a page: /model, /thinking, /resume) moves
+  nothing; that reading is the designer's.
+- /reload moves nothing (the designer): the page starts again at
+  its saved place, or at the end; the "reloaded" line is at the
+  transcript's end. /restart is the same: koa writes no row at submit
+  ("Reloading…" is in the alert line, and the notice comes from
+  the new process), so nothing moves; only a command's error row
+  at submit goes to the top.
+- No status cell in the foot: the user confirmed it again
+  (2026-12-10).
 
 Components (A):
 
@@ -559,3 +570,55 @@ Dock (C):
 - Hover: a TextButton and a foot's word take the text colour; a
   Popup's marked row follows the pointer; rows elsewhere have no
   hover look. Disabled: 45%.
+
+## Topics come back, simpler (the user, 2026-12-11; to design AFTER koa 2 lands)
+
+Not part of koa 2's units. No mockup yet. This section holds the
+mechanism so that it is not lost.
+
+The user's mechanism:
+
+1. Each user message is in one topic.
+2. The user chooses an existing topic or makes a new one; nothing
+   guesses it.
+3. A turn that a user message starts has that message's topic.
+4. A subagent or an async job has the topic of the turn that
+   started it.
+5. A turn that a subagent's message or a job's end starts has the
+   same topic.
+
+How the user chooses:
+
+- The topics widget is at the right, as before.
+- There is no "all messages" view. The widget has a row "+ new
+  topic"; with it chosen the chat is empty.
+- A new topic gets its name from a small model after its start
+  (as Zulip's recap).
+- Rename by a double click; archive and restore; merge by a drag.
+
+The designer's added rules, which the user agreed to ("agree with
+all"):
+
+1. Session-wide rows (reload, compaction, a provider's error, pi's
+   exit) show in every topic.
+2. While a turn runs in topic A, a message sent in topic B is not
+   a steer: it waits and starts its own turn in B after A's turn.
+   A steer is only for the running turn's own topic.
+3. koa tells the agent the topic of each message.
+4. The widget's rows show what happens in the topics that are not
+   on the screen: working, an unread count, the orange mark when a
+   topic waits for the user.
+5. A drag of a topic onto a user message moves that turn to the
+   topic (for a message sent in the wrong place).
+
+Open, the user's own point: a turn that a PEER agent's message
+starts, with no turn of the user behind it. The user: maybe this
+is the one place that needs a classifier, with a small model, to
+choose the topic. Not decided. The designer's first proposal was:
+the topic that last talked to that agent, or else a new topic.
+
+Smaller points, the designer's, with no objection: the messages of
+a session before any topic are the first topic; a new topic reads
+"New topic" until it has its name; a queued message keeps the
+topic it was written in; a subagent's view has no topics; a narrow
+pane has the widget's one-line form.
