@@ -311,7 +311,10 @@ breaks it. The design's answers to the libraries' gaps:
   gives counts, not places: the module also scans the code with the
   library's scan and merges the comments' matches in row order. The
   library's search panel is hidden, and the focus goes back to the
-  diff after the library opens a search (user).
+  diff after the library opens a search (user). While a comment
+  editor is open, Find is off (user): `__koFind` answers `cancelled`,
+  so the app runs no native find, and `__koFindCancel` does nothing,
+  so the editor keeps its focus, mode and caret.
 - **The tree.** With its own search on, each letter opens the tree's
   search, so `search: false`: kodiff's filter is its own input, and
   `tree.ts` maps `j`, `k`, `h`, `l` to the tree's focus, expand and
@@ -470,7 +473,11 @@ require of a copy.
   from the data; the view renders and scrolls after. There is no
   queue of keys. A key that arrives in composer mode before the
   textarea exists is dropped, never run as a command. A key of an IME
-  composition (`isComposing` or key code 229) is never a command. In
+  composition (`isComposing` or key code 229) is never a command, and
+  neither is a key typed with Option (Alt), also punctuation such as
+  `[` on a layout that needs Option for it (user). The Send menu takes
+  only its own keys; any other key goes to the focused control under
+  it (user). In
   the composer and the filter no letter is a command. The mode follows
   the focus: the filter, the tree (also the floating tree's controls,
   so no diff key runs behind its modal), else the diff; closing the
@@ -483,7 +490,10 @@ require of a copy.
   old-side range whose end is a context line stays on the old side,
   and `s` keeps it. Only a cursor with no range moves to the new side
   of its row in Stacked. When a rebuild (`r`) hides either end of a
-  range, the range drops and the cursor stays on its line.
+  range, the range drops and the cursor stays on its line. Every
+  other motion that moves the cursor (`h`, `l`, `n`, `p`, `J`, `K`,
+  `g`, `G`, `[`, `]`, Space, Shift-Space) drops the range; a motion
+  that does not move keeps it (user).
 - **One toast.** Every writer (delete with Undo, an error, a send
   result, Copy, the close warning) uses one page function, and every
   toast has a lifetime, because it covers content. In the column it

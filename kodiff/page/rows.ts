@@ -57,7 +57,7 @@ function rows(context: Context, file: number, side: Side): Cursor[] {
   }
   return result;
 }
-function same(a: Cursor, b: Cursor): boolean {
+export function same(a: Cursor, b: Cursor): boolean {
   if (a.type !== b.type) return false;
   switch (a.type) {
     case "header": return b.type === "header" && a.file === b.file;
@@ -143,6 +143,11 @@ export function normalize(context: Context, cursor: Cursor): Cursor {
   return candidates[0] ?? { type: "header", file };
 }
 export function move(context: Context, cursor: Cursor, motion: Motion): Cursor {
+  if (cursor.type === "line" && cursor.anchor !== undefined && motion.type !== "row" && motion.type !== "range") {
+    const { anchor: _anchor, ...line } = cursor;
+    const next = move(context, line, motion);
+    return same(cursor, next) ? cursor : next;
+  }
   const file = cursorFile(context, cursor);
   const fileIndex = context.files.findIndex(item => item.index === file);
   const side = cursor.type === "line" ? cursor.side : "new";

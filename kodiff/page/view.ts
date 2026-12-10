@@ -10,7 +10,7 @@ import { excerpt } from "./excerpt.ts";
 import { initial, cutRange, type Review, type Comment, type Place, type Region } from "../review.ts";
 import { createComments, type Draft, type CommentActions } from "./comments.ts";
 import type { Contents, Source } from "../records.ts";
-import { first, normalize, move, cursorFile, type Cursor, type Context, type Motion } from "./rows.ts";
+import { first, normalize, move, same, cursorFile, type Cursor, type Context, type Motion } from "./rows.ts";
 import { draftLocation } from "./keys.ts";
 import { createFind } from "./find.ts";
 
@@ -466,6 +466,7 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
     tokenizeMaxLineLength: options.tokenizeMaxLineLength, maxLineDiffLength: options.maxLineDiffLength });
   const view = new CodeView<Annotation>(options, pool);
   const find = createFind(host, { code: view, context, options, lineNodes, lineText, cursorElements, onFold, setCursor,
+    composing: () => draft !== undefined,
     revealRange(line, range) {
       if (wrap) return;
       measureColumns();
@@ -817,7 +818,7 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
       || row.bounds.height > bottom - top && row.bounds.bottom > top && row.bounds.top < bottom))
       .sort((a, b) => a.bounds.top - b.bounds.top);
     const row = visible[0];
-    if (row) setCursor(row.selected, false);
+    if (row) setCursor(same(cursor, row.selected) ? cursor : row.selected, false);
     else markCursor();
   }
   host.addEventListener("click", event => {

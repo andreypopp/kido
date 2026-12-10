@@ -15,6 +15,7 @@ export function createFind(host: HTMLElement, surface: {
   cursorElements(cursor: Cursor): HTMLElement[];
   onFold(file: number, collapsed: boolean): void;
   setCursor(cursor: Cursor): void;
+  composing(): boolean;
   revealRange(line: Element, range: Range): void;
 }) {
   const { code: view, context, options, lineNodes, lineText, cursorElements, onFold, setCursor } = surface;
@@ -51,6 +52,7 @@ export function createFind(host: HTMLElement, surface: {
       && a.match.lineNumber === b.match.lineNumber && a.match.startCharacter === b.match.startCharacter;
   }
   async function koFind(query: string, backwards: boolean) {
+    if (surface.composing()) return { cancelled: true };
     if (!query) { find = undefined; view.closeSearch(); return { index: 0, count: 0, loading: false }; }
     if (find?.query !== query) find = { query };
     const mine = find;
@@ -158,7 +160,7 @@ export function createFind(host: HTMLElement, surface: {
         .find(element => element.hasAttribute("data-line"));
     }
     await rendered(() => find !== mine || mine.list !== list || matchElement() !== undefined && matchElement() !== null);
-    if (find !== mine) return { cancelled: true };
+    if (find !== mine || surface.composing()) return { cancelled: true };
     if (mine.list !== list) return { index: 0, count: 0, loading: true };
     const element = matchElement();
     if (!element) return { index: 0, count: list.length, loading: true };
@@ -204,6 +206,7 @@ export function createFind(host: HTMLElement, surface: {
     },
     __koFind: koFind,
     __koFindCancel() {
+      if (surface.composing()) return;
       find = undefined;
       view.closeSearch();
       host.focus({ preventScroll: true });

@@ -77,6 +77,31 @@ try {
       await page.keyboard.press('c'); await page.locator('.composer-label').waitFor();
       assert.equal(await page.locator('.composer-label').textContent(), 'Line 20');
     } },
+    { name: "regression Find leaves the composer untouched", async run(page) {
+      for (const close of ['Escape', 'Meta+Enter']) {
+        await page.locator('#diff').focus(); await page.keyboard.press('c');
+        const editor = page.getByRole('textbox', {name:'Comment for the agent'});
+        await editor.fill('text');
+        await js(page, "document.querySelector('.composer textarea').setSelectionRange(2,2)");
+        assert.deepEqual(await js(page, 'window.__koFind("x",false)'), {cancelled:true});
+        await js(page, 'window.__koFindCancel()');
+        assert.equal(await js(page, "document.activeElement===document.querySelector('.composer textarea')"), true);
+        assert.equal(await editor.inputValue(), 'text');
+        assert.deepEqual(await js(page, "(()=>{const editor=document.querySelector('.composer textarea');return [editor.selectionStart,editor.selectionEnd]})()"), [2,2]);
+        await page.keyboard.type('j'); assert.equal(await editor.inputValue(), 'tejxt');
+        await page.keyboard.press(close);
+        if (close === 'Escape') await page.keyboard.press('Escape');
+        await editor.waitFor({state:'detached'});
+        assert.equal((await find(page, 'protocol')).count > 0, true);
+      }
+    } },
+    { name: "regression paging drops a range", async run(page) {
+      await page.locator('#diff').focus(); await page.keyboard.press('V');
+      await page.keyboard.press('Shift+ArrowDown');
+      assert.notEqual(await js(page, 'window.kodiff.view.getSelectedLines()'), null);
+      await page.keyboard.press('Space');
+      assert.equal(await js(page, 'window.kodiff.view.getSelectedLines()'), null);
+    } },
     { name: "regression paging inside a tall file comment", review: { ...initial, comments: [
       { id:'tall', file:0, place:{type:'file'}, text:Array.from({length:200},(_,i)=>`Comment row ${i}`).join('\n') },
     ] }, async run(page) {
@@ -482,6 +507,7 @@ try {
     }
     finally { await page.close(); }
   }
+  if (failures.length) process.stderr.write(failures.join('\n')+'\n');
   assert.deepEqual(failures, []);
   for (const theme of process.argv.includes("--regressions") ? [] : ["light", "dark"] as const) {
     const page = await run.browser.newPage({ viewport: { width: 1100, height: 820 }, colorScheme: theme });

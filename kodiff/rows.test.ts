@@ -105,6 +105,23 @@ test("normalization drops a hidden range anchor and keeps its visible cursor", (
   assert.deepEqual(normalize(ctx, { type: "line", file: 0, side: "old", line: 5, anchor: 4 }),
     { type: "line", file: 0, side: "old", line: 5 });
 });
+test("other motions drop a range only when they move", () => {
+  const ctx = context();
+  const cursor = { type: "line" as const, file: 0, side: "old" as const, line: 4, anchor: 3 };
+  for (const motion of [
+    { type: "side", side: "old" }, { type: "comment", direction: 1 },
+  ] as const) assert.deepEqual(move(ctx, cursor, motion), cursor);
+  for (const motion of [
+    { type: "side", side: "new" }, { type: "hunk", direction: 1 }, { type: "hunk", direction: -1 },
+    { type: "file", direction: 1 }, { type: "first" }, { type: "last" }, { type: "page", direction: 1, rows: 1 },
+    { type: "page", direction: -1, rows: 1 },
+  ] as const) assert.equal('anchor' in move(ctx, cursor, motion), false, JSON.stringify(motion));
+  const end = { ...cursor, file: 1, side: "new" as const, line: 1, anchor: 1 };
+  assert.deepEqual(move(ctx, end, { type: "hunk", direction: 1 }), end);
+  assert.deepEqual(move(ctx, end, { type: "page", direction: 1, rows: 1 }), end);
+  ctx.comments = [{ id: 'note', file: 0, place: {type:'file'}, text:'note' }];
+  assert.deepEqual(move(ctx, cursor, {type:'comment', direction:-1}), {type:'comment', id:'note'});
+});
 test("empty bodies have headers; unknown trailing gaps keep their hunk identity", () => {
   const ctx = context();
   ctx.files = [{ ...files[0], hunks: [] }];
