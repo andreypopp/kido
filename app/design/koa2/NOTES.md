@@ -1,0 +1,361 @@
+# koa 2: koa's page in kodiff's look (proposal, 2026-12-10)
+
+The user: "I liked how you've designed the kodiff. I wonder if we
+can design koa2 in the same style?" "koa2" is a second look for koa's page, not a new program (the
+user confirmed it). Nothing here is
+approved. `mockup.html` has eight states, a Look menu ("Fewer
+surfaces" and "Before", which is koa as it ships), two widths
+under 900, and Dark. Sizes are at a 13 px terminal font; the build
+scales them as kodiff does (one design px is the font size / 13).
+
+## The rule, from kodiff
+
+Space, alignment and type divide the page. A fill is only for what
+is a fill by its nature. A line is only for a mark or a cursor.
+
+- **One text edge.** Every text of the transcript and the composer
+  starts at the same x: the side padding (24 px; 20 under 560).
+- **One mark column**, 12 px to the left of the text edge. In it:
+  the user's bar, the composer's bar, the bar of a queued message,
+  of a dialog and of an exit; a run's chevron; a command's "!".
+- **Fills that stay**: the tints of a diff's added and deleted
+  lines; an image; the marked row of a popup.
+- **One floating surface**: a popup (completion, the model's
+  picker, sessions): the page's colour, a 1 px edge at 18%, 10 px
+  radius, one shadow.
+- **Lines that stay**: one 1 px line at 18% over the dock, and one
+  under a subagent's path row. Both are for content that scrolls
+  under them.
+
+## What changes
+
+| Part | koa today | koa 2 |
+| --- | --- | --- |
+| User message | A solid accent block, 12 px radius, light text. | **F2 (the user chose it, 2026-12-10).** A band with a 9% accent tint from the pane's left edge to 24 px right of the measure, 6 px above and below the text, and a 2 px accent bar at the pane's left edge over the band's height. The text is at the text edge, in the text colour, at 400. The time stays at the right. |
+| A quote in a user message | A paler bar on the accent block. | A 2 px bar at 18% and the secondary tone. |
+| Inline code | The code font on an 8% chip. | The code font, no chip. |
+| Code block | A 5% fill, a border, 7 px radius. | The code font, 16 px in from the text edge. No fill, no border. |
+| Table | A line under each row; upper-case heads. | No lines. Heads in the secondary tone, in normal case. |
+| Run line | The chevron at the text edge, then the text. | The chevron in the mark column; the text at the text edge. |
+| Steps of a run | A 1 px line at their left. | A 16 px indent, no line. |
+| A step's diff | A framed box with a head band. | The path as text; the lines with their tints, no frame. |
+| A step's output, thinking | Framed code; text. | Text. |
+| Composer | A floating glass field with a border and 12 px radius. | No field. The dock is the page's colour with one line over it. The draft is at the text edge with a bar in the mark column: 35% without the focus, the accent with it. So a draft looks as the user message that it becomes. |
+| Composer's foot | Cells divided by 1 px lines. | Cells divided by 16 px of space. The status cell keeps its 15ch. |
+| Queue | Tinted rows with a shadow. | Text rows in the secondary tone over the draft, with a 40% accent bar; "steer" or "follow-up" at the right. |
+| Dialog of an extension | A glass card; the marked option has an 8% fill; framed buttons. | Text in the dock with an orange bar (an agent asks for input). The marked option has the cursor's 1 px accent lines above and below, as kodiff's cursor. The actions are text: the main one in the accent colour at 600. |
+| pi exited | A card with a red edge. | Text with a red bar; the first line in the error colour. |
+| "↓ Latest" | A glass capsule over the composer. | One text row in the dock, above the draft. |
+| New messages | A divider with a label. | A 1 px accent line in the gap. It takes no height. |
+| A subagent's path | A floating capsule at the top left. | One text row at the top, 26 px, with a line under it. |
+| Shell command | "!" at the text edge. | "!" in the mark column. |
+
+Unchanged: the 720 px measure at the left, the words, the keys,
+the folded run's summary, the timings and their column, the
+working dots, the follow and unread rules.
+
+## Open, for the user
+
+1. (Closed: the user chose F2.) The user message. The user (2026-12-10): the bar alone is "too
+   minimal and hard to spot"; show several forms. State 9 has
+   eight, and the "User message" menu puts one on every state:
+   A the bar alone; B a 3 px bar and the text at 600; C the bar
+   and a "You" label in the accent colour above the text; D the
+   text in the accent colour at 500, no bar; E the bar and an 8%
+   accent tint, 12 px left of the text to 16 px right of the
+   measure; F a 9% tint band from the pane's left edge, no bar;
+   G a 2 px line at 30% over the message (the look of kodiff's
+   line between files) and the text at 600; H the solid block of
+   koa today. On the light theme the 8% accent tint looks grey,
+   not blue. The designer's choice is B or G: they add no fill.
+2. The code block with no fill: enough, or a 4% fill as the one
+   exception?
+3. The composer with no field: is the bar enough to find it?
+4. "↓ Latest" as a text row in the dock, or keep the capsule as a
+   floating surface?
+
+## Not checked
+
+Only 900 px was looked at in light for states 1 to 4 and 6, dark
+for 5 and 8, and 400 px for state 7. In the narrow pane the
+toolbar covers the first message's time (koa today has the same
+case). "Before" is a likeness of the shipped page, made from its
+CSS, not the page itself. No hover, focus or motion is shown.
+Media, sessions, the job view and the find bar are not drawn yet.
+
+## The user message: the tint band (the user chose F, 2026-12-10, and asked for forms that add to it)
+
+State 10. Each form has F's band: a 9% accent tint from the
+pane's left edge, the text at the text edge, 6 px above and below.
+
+- F: the band alone, to 24 px right of the measure.
+- F2: and a 2 px accent bar at the pane's left edge.
+- F3: and the text at 600.
+- F4: the band goes over the pane's whole width.
+- F5: a 16% tint (on the light theme 9% looks grey; 16% looks
+  blue).
+- F6: the bar and the whole width.
+- F7: the bar, the whole width and the 16% tint.
+- F8: 1 px lines at 45% accent above and below the band.
+
+The user chose F2. The designer's choice was F6 or F7: the whole width makes the band
+a row of the pane, as a diff's line in kodiff, and not a box that
+ends in the middle of a wide pane.
+
+## The composer: seven forms (proposal; the user, 2026-12-10: "composer need to redesign", asked for variants)
+
+State 11; the Composer menu puts one form on every state. In each
+form the foot (status, model, context, directory) is text under
+the draft, and the queue is text rows over it.
+
+- C1: the first try. A 1 px line over the dock; a 2 px bar beside
+  the draft, 35% without the focus, the accent with it.
+- C2: the draft is a band from the pane's left edge over the
+  pane's whole width, as the user message (F2): a 5% neutral tint
+  without the focus; a 9% accent tint and the 2 px accent bar at
+  the pane's edge with it. Queued messages are paler bands (4%
+  accent) over it. The foot is on the page's colour under the
+  band. No line over the dock: the band is its top.
+- C3: the whole dock (queue, draft, foot) is one 5% neutral band;
+  with the focus it has the 2 px accent bar at the pane's edge
+  over its height.
+  The user (2026-12-10): "C3 I like but can we make it same width
+  as messages?" So the band has the user message's width: from
+  the pane's left edge to 24 px right of the measure (720 px at
+  most), and the pane's whole width when the pane is narrower.
+  Right of it, in a wide pane, the transcript shows down to the
+  pane's bottom. The mockup has C3 as the default now.
+- C4: as C1, but a "›" mark in the mark column in place of the
+  bar.
+- C5: no bar; a 1 px line under the draft over the measure, at
+  18% without the focus, the accent with it (as kodiff's filter).
+- C6: a floating field, the one floating surface: the page's
+  colour, a 1 px edge at 18% (55% accent with the focus), 10 px
+  radius, one shadow. The transcript shows under and beside it.
+- C7: no bar; the dock's line is 2 px in the accent colour with
+  the focus.
+
+The designer's choice is C2: a draft is the same object as the
+user message that it becomes, and the accent tint shows the focus
+from far. Known fault of the mockup: in C2 the queue's "steer"
+and "follow-up" labels go to the pane's right edge, not to the
+measure's.
+
+## The composer: the user's decisions (2026-12-10)
+
+- **C3, at a message's width** is the composer (the section
+  above has the forms).
+- The band stays the neutral 5% tint with and without the focus;
+  it does not take the accent tint. Sent messages (the accent
+  tint) then stand out. The focus shows as the 2 px accent bar at
+  the pane's edge over the dock's height.
+- Queued messages stay as they are in the mockup: text rows in
+  the secondary tone inside the band, over the draft, with "steer"
+  or "follow-up" at the right, and no mark of their own.
+
+The table's rows for the composer and the queue in "What changes"
+are from the first try; this section replaces them.
+
+## Completion stands at the caret (proposal; the user, 2026-12-10: not above the composer, closer to the cursor; "and no round border?")
+
+States 5a and 5b.
+
+- The popup's anchor is the token that it completes ("/re",
+  "@re", a path), not the composer.
+- Vertical: the popup's bottom edge is 4 px over the top of the
+  token's line. It covers what is over that line: the draft's
+  earlier lines, the queue, the transcript. When the room over the
+  line is less than the popup's height, it opens under the line:
+  its top is 4 px under the line.
+- Horizontal: the text of its rows starts at the x of the token's
+  first character (the popup's left edge is 9 px left of it: 1 px
+  edge, 8 px row padding). The popup is moved left only to stay 8
+  px inside the pane's right edge.
+- It does not move while the user types more of the token. It
+  moves with the token when the draft wraps or scrolls.
+- Square corners: no radius on the popup and on its rows, and no
+  padding round the rows; the marked row's 8% fill goes from edge
+  to edge. The 1 px edge at 18% and the shadow stay (the user
+  confirmed it, 2026-12-10).
+- No hint line ("↑↓ move · ⇥ ↩ accept · ⎋ close") in the completion
+  popup (the user, 2026-12-10). The rows and the keys do not
+  change.
+
+## Sending a message, and the scroll (the user, 2026-12-10; the details are the designer's proposal)
+
+State 12 is live: it has a Send button, and the pane scrolls.
+
+The user's rule:
+
+1. A sent message goes to the top of the view, with empty room
+   under it.
+2. There is no automatic scroll. The reply fills the room and can
+   go on under the fold.
+3. The view stays, so the user reads the reply from its start.
+
+This replaces the "following" state of the scroll rules in
+`../koa/NOTES.md` (the view never follows the end).
+
+The designer's details:
+
+- **The room.** The last turn (from the last user message to the
+  transcript's end) is at least as high as the view between the
+  top padding and the dock. Only the last turn has this minimum;
+  a new send takes it from the turn before. The room is the
+  page's colour, with nothing in it.
+- **The move on send.** The view moves so that the message's top
+  is 14 px under the view's top (under the path row in a
+  subagent's view). 150 ms, eased; at once with Reduce Motion.
+  This is the one move that koa makes by itself.
+- **A message higher than the view**: its top is at the view's
+  top, as for any other.
+- **While the reply grows**: no move. New blocks keep their
+  220 ms reveal. The end row with the working dots is at the
+  content's end, and so can be under the fold.
+- **"↓ Latest"** shows when the content's end is under the dock's
+  top. A click or End goes to the end once, in 150 ms. The view
+  does not follow after that.
+- **After the turn**: nothing moves. The room that the reply did
+  not fill stays until the next send.
+- **A message that enters the transcript later** (a steer, a
+  queued follow-up at its delivery, a message from an agent, a
+  job's notice): no move. The user can be in the middle of the
+  reply. In the mockup the "steer" button shows this.
+- **Not changed**: the view's place when the pane is hidden,
+  shown, resized or loses the focus (it keeps its place); the
+  unread divider and count for content that came while the view
+  was away.
+
+The user's answers (2026-12-10), which replace the lines above
+where they differ:
+
+1. A steer or a follow-up at its delivery: the view stays.
+2. **Following from the end.** When the user's own scroll (the
+   wheel, a key, End, a click on "↓ Latest") puts the content's
+   end at the view's bottom (the dock's top, within 2 px) while
+   the reply grows, the view follows the end from there: each new
+   block keeps the end at the view's bottom, written at once, with
+   no glide. Any scroll up by the user stops it. A send stops it
+   too (the message goes to the top). After a send the content's
+   end is over the view's bottom, in the room, so the view does
+   not follow by itself: only the user's scroll to the end starts
+   it. So "↓ Latest" goes to the end and then follows.
+3. A pane that opens on an old session shows the end, as today.
+
+- **"↓ Latest" during a run** (the user found the fault in the
+  mockup, 2026-12-10): a click starts following AT THE CLICK, not
+  when the glide arrives. The row goes away at once. The glide
+  aims at the content's end as it is at each frame, so growth
+  during the glide does not leave the view short of the end. A
+  scroll up by the user during the glide stops it and the
+  following.
+
+## The user's decisions on the open points (2026-12-10)
+
+- The completion popup keeps its 1 px edge line (square corners,
+  no hint line).
+- A code block has no fill: the code font and the 16 px indent
+  only.
+- "↓ Latest" is a text row in the composer's band, over the queue
+  and the draft; not a floating capsule.
+
+Points 2 to 4 of "Open, for the user" above are closed by this and
+by "The composer: the user's decisions".
+
+## The other parts in this look (proposal, 2026-12-10; the user asked for the parts that were not designed)
+
+All of these are in the composer's band (C3) or on the page. The
+first tries of the dialog, the exit and the path row are replaced.
+
+- **The band has one bar**, at the pane's left edge over the
+  band's height, and its colour says who has the keys: the accent
+  when the draft has the focus; orange while a question waits; red
+  after pi's exit; none without the focus. Nothing inside the band
+  has a bar of its own.
+- **A question of an extension** (4a, 4b): text in the band, over
+  the draft: the title at 600, the detail in the secondary tone,
+  the options as rows with their digit. The marked option has the
+  cursor's 1 px accent lines above and below, over the band's
+  width. A text answer is a line with a 1 px accent line under it,
+  with no field. Cancel and the main action are text; the main
+  one is in the accent colour at 600. The draft under it is at
+  45%. No hint line.
+- **pi exited** (7): the first line in the error colour at 600,
+  the cause in the secondary tone, the actions as text. The draft
+  is at 45%.
+- **Sessions** (13): in the band, over the draft. The query's line
+  has the accent line under it, with the scope's two words at its
+  right (on: the text colour; off: the secondary tone). A session
+  is two lines (name and directory; first message) with its time
+  at the right. The marked one has the cursor's lines. No hint
+  line. At most 8 rows, then the list scrolls.
+- **Images** (14): an image keeps its own surface: no frame, 4 px
+  radius. An image that is gone is its name and "removed" as text.
+- **Draft attachments** (14): text chips in the band, over the
+  draft: a small picture or a file glyph, the name, the size in
+  the faint tone, and "×". No frame.
+- **An open image** (15): over the whole pane on the page's
+  colour at 94%, no blur; the name, the size in px and in bytes
+  under it.
+- **A subagent's view** (6): the path is one text row at the top,
+  26 px, on the page's colour, with a 1 px line under it.
+- **A job's view** (16): the same path row. The head is text: the
+  name at 600 with its kind; the command in the code font after a
+  faint "$"; the facts (from, started, log). The output is the
+  code font on the page. The band has the status (a green dot
+  while it runs), the count of lines, and the actions as text at
+  its right; Stop is in the error colour. The band has no bar.
+- **Find** has no page UI: it is the pane's own find capsule.
+
+Not checked: only light at 900 px, and only states 4a, 13, 14 and
+16 were looked at; 4b, 6, 7 and 15 were rendered but not looked
+at. No dark, no narrow.
+
+## Sessions: four forms (the user, 2026-12-10: did not like the first try)
+
+- 13a: the first try. The list in the band with its own query
+  line, two lines for each session, the cursor's lines.
+- 13b: a popup at the caret, the same object as completion. The
+  user types "/resume" and the query in the draft. One row for
+  each session: the name, the first message in the secondary
+  tone, the time at the right. The marked row has the 8% fill.
+  The scope is the popup's last row, in the faint tone ("this
+  directory · Tab: all").
+- 13c: a page. The list takes the transcript's place, with the
+  path row "@name › Sessions". One row for each session in four
+  columns: name, first message, directory, time. The marked row
+  has the cursor's lines. The draft is the filter; the scope is
+  text in the band. Escape goes back.
+- 13d: in the band, one line for each session, the query in the
+  draft, the marked row with an 8% fill.
+
+The designer's choice is 13b when the list is short work (pick a
+recent session), and 13c if the user wants room for many sessions
+and their directories.
+
+## Sessions are a page, with search (the user chose 13c, 2026-12-10, and asked if it has search)
+
+- The composer is the search. While the page shows, the draft's
+  empty text is "Search sessions…", and each character filters
+  the list at once.
+- The search is over the name, the first message and the
+  directory. It does not care about case. The matched text in a
+  row is in the accent colour, with no fill.
+- The band's first row has "N of M sessions" at the left and the
+  scope's two words at the right; Tab changes the scope.
+- ↑ and ↓ move the marked row (the keys stay in the composer);
+  Return opens the session; Escape clears the search first, and
+  with an empty search goes back to the transcript.
+- No match: the page says "No sessions match" in the secondary
+  tone at the list's place.
+- The draft that the user had before "/resume" comes back when
+  the page closes.
+
+- **The list stands at the bottom, as in fzf** (the user,
+  2026-12-10). The rows are over the composer's band and grow up
+  from it: the best match is the lowest row, next to where the
+  user types, and it is the marked one at each change of the
+  search. ↑ goes to the next match (up), ↓ back down. With an
+  empty search the order is by time, the newest at the bottom.
+  The room over the list is empty. When the list is higher than
+  the view it scrolls, and the view starts at its bottom.
