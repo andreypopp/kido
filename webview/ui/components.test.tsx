@@ -1,0 +1,56 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { Band } from './band.tsx';
+import { Chip } from './chip.tsx';
+import { FootCells } from './foot-cells.tsx';
+import { LineField } from './line-field.tsx';
+import { Meter } from './meter.tsx';
+import { Page } from './page.tsx';
+import { PathRow } from './path-row.tsx';
+import { TextButton } from './text-button.tsx';
+import { ToggleWords } from './toggle-words.tsx';
+
+test('component markup reports controls, labels and all semantic states', () => {
+  const noop = () => {};
+  for (const kind of ['rest', 'main', 'danger'] as const) for (const disabled of [false, true]) {
+    const markup = renderToStaticMarkup(<TextButton kind={kind} disabled={disabled} onClick={noop}>Action</TextButton>);
+    assert.match(markup, new RegExp('ko-text-button-' + kind));
+    assert.equal(markup.includes('disabled=""'), disabled);
+    assert.match(markup, /type="button"/);
+  }
+  for (const value of ['folder', 'all']) {
+    const markup = renderToStaticMarkup(<ToggleWords words={[{ value: 'folder', label: 'Folder' }, { value: 'all', label: 'All' }]} value={value} onChange={noop} />);
+    assert.match(markup, new RegExp('aria-pressed="true">' + (value === 'all' ? 'All' : 'Folder')));
+    assert.equal((markup.match(/aria-pressed="false"/g) ?? []).length, 1);
+  }
+  for (const tone of ['rest', 'error'] as const) for (const onOpen of [undefined, noop]) {
+    const markup = renderToStaticMarkup(<Chip icon="▫" name="image.png" detail="12 KB" tone={tone} onOpen={onOpen} onRemove={noop} />);
+    assert.match(markup, new RegExp('ko-chip-' + tone));
+    assert.match(markup, /aria-label="Remove image.png"/);
+    assert.equal((markup.match(/<button/g) ?? []).length, onOpen ? 2 : 1);
+  }
+  for (const state of ['rest', 'error'] as const) {
+    const markup = renderToStaticMarkup(<LineField label="Answer" value="text" state={state} onChange={noop} />);
+    assert.match(markup, /aria-label="Answer"/);
+    assert.match(markup, new RegExp('aria-invalid="' + (state === 'error') + '"'));
+    assert.match(markup, /value="text"/);
+  }
+  for (const onClick of [undefined, noop]) {
+    const markup = renderToStaticMarkup(<PathRow crumbs={[{ label: 'Parent', onClick: noop }, { label: 'Current', onClick }]} />);
+    assert.match(markup, onClick ? /<button[^>]*aria-current="page"[^>]*>Current/ : /<span aria-current="page">Current/);
+    assert.equal((markup.match(/aria-current=/g) ?? []).length, 1);
+  }
+  assert.match(renderToStaticMarkup(<FootCells cells={[{ key: 'a', width: 80, content: 'fixed' }]} />), /--ko-cell-width:80/);
+  for (const tone of ['rest', 'warning'] as const) for (const [part, expected] of [[-1, 0], [0.38, 38], [2, 100], [NaN, 0]]) {
+    const markup = renderToStaticMarkup(<Meter part={part} tone={tone} />);
+    assert.match(markup, /role="meter"/);
+    assert.match(markup, new RegExp('aria-valuenow="' + expected + '"'));
+    assert.match(markup, new RegExp('ko-meter-' + tone));
+  }
+  assert.match(renderToStaticMarkup(<Page>Content</Page>), /class="ko-ui ko-page"/);
+  for (const tint of ['accent', 'neutral', 'none'] as const) for (const bar of ['accent', 'warning', 'error', 'none'] as const) for (const width of ['measure', 'pane'] as const) {
+    const markup = renderToStaticMarkup(<Band tint={tint} bar={bar} width={width}>Content</Band>);
+    assert.match(markup, new RegExp('ko-band-tint-' + tint + ' ko-band-bar-' + bar + ' ko-band-width-' + width));
+  }
+});

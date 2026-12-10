@@ -1,0 +1,2 @@
+.ko-facts { display: flex; flex-wrap: wrap; gap: var(--s-1) var(--s-6); font-size: var(--fs-small); }
+.ko-fact-key { margin-inline-end: var(--s-3); color: var(--faint-text); }

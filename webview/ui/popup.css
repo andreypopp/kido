@@ -36,3 +36,9 @@
   background: color-mix(in srgb, var(--ko-fg) var(--marked), var(--ko-bg));
 }
 .ko-popup .ko-row:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
+@container style(--ko-appearance: dark) {
+  .ko-popup, .ko-ui .cm-tooltip {
+    border-color: color-mix(in srgb, var(--ko-fg) var(--line-strong), var(--ko-bg));
+    box-shadow: none;
+  }
+}

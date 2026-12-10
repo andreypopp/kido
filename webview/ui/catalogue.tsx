@@ -1,12 +1,115 @@
-import { useState, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Popup } from './popup.tsx';
+import { Band } from './band.tsx';
+import { Chip } from './chip.tsx';
+import { FootCells } from './foot-cells.tsx';
+import { LineField } from './line-field.tsx';
+import { Meter } from './meter.tsx';
+import { TextButton } from './text-button.tsx';
+import { ToggleWords } from './toggle-words.tsx';
+import { PathRow } from './path-row.tsx';
+function Theme(): ReactNode {
+  const ref = useRef<HTMLSpanElement>(null);
+  const [theme, setTheme] = useState<'light' | 'dark'>('light');
+  useLayoutEffect(() => {
+    if (ref.current?.ownerDocument.defaultView?.location.hash === '#dark') setTheme('dark');
+  }, []);
+  useLayoutEffect(() => {
+    const owner = ref.current?.ownerDocument;
+    if (!owner) return;
+    owner.documentElement.toggleAttribute('data-browser-dark', theme === 'dark');
+    owner.defaultView?.history.replaceState(null, '', theme === 'dark' ? '#dark' : owner.defaultView.location.pathname);
+  }, [theme]);
+  return <span ref={ref} className="ko-catalogue-theme"><ToggleWords<typeof theme> words={[{ value: 'light', label: 'Light' }, { value: 'dark', label: 'Dark' }]} value={theme} onChange={setTheme} /></span>;
+}
+function Parts(): ReactNode {
+  const [scope, setScope] = useState<'folder' | 'all'>('folder');
+  const [answer, setAnswer] = useState('--force');
+  const [bar, setBar] = useState<'accent' | 'warning' | 'error' | 'none'>('accent');
+  const foot = [
+    { key: 'model', content: <>claude-fable-5-2 <span className="ko-catalogue-faint">high</span></> },
+    { key: 'context', content: <><Meter part={0.38} tone="rest" />38%</> },
+    { key: 'cwd', content: '~/Workspace/kido' },
+  ];
+  return <>
+    <h2>Band</h2>
+    <section data-component="band">
+      <Band tint="accent" bar="accent" width="measure">Make ko kill-server refuse while clients are attached.</Band>
+      <p className="ko-catalogue-prose">The reply is text on the page, at the text edge.</p>
+      <Band tint="neutral" bar={bar} width="measure">
+        <div className="ko-catalogue-queued">Also print the count of clients in the refusal.</div>
+        <div>Run the e2e test alone first</div>
+        <FootCells cells={foot} />
+      </Band>
+      <ToggleWords<typeof bar> words={[{ value: 'accent', label: 'focus' }, { value: 'warning', label: 'question' }, { value: 'error', label: 'exit' }, { value: 'none', label: 'no focus' }]} value={bar} onChange={setBar} />
+    </section>
+    <h2>A turn</h2>
+    <section className="ko-catalogue-turn" data-component="turn">
+      <Band tint="accent" bar="accent" width="measure"><div className="ko-catalogue-message"><div className="ko-prose"><p>Make <code>ko kill-server</code> refuse while clients are attached.</p></div><span className="ko-time">14:01</span></div></Band>
+      <div className="ko-catalogue-text">
+        <div className="ko-notice"><span className="ko-notice-text">reloaded</span><span className="ko-time">13:58</span></div>
+        <div className="ko-notice ko-notice-warning"><span className="ko-notice-text">The context is at 84%.</span><span className="ko-time">13:59</span></div>
+        <div className="ko-notice ko-notice-error"><span className="ko-notice-text">The provider answered 529 (overloaded).</span><span className="ko-time">13:59</span></div>
+        <div className="ko-run ko-run-open">
+          <div className="ko-run-line"><span className="ko-run-mark">›</span><span className="ko-run-summary">Worked for 58s</span><span className="ko-time">14:01</span></div>
+          <div className="ko-run-steps">
+            <div className="ko-run"><div className="ko-run-line"><span className="ko-run-mark">›</span><span className="ko-run-summary"><span className="ko-run-name">read</span> <span className="ko-run-path">ko_server/src/router.rs</span></span><span className="ko-time">0.1s</span></div></div>
+            <div className="ko-run ko-run-open"><div className="ko-run-line"><span className="ko-run-mark">›</span><span className="ko-run-summary"><span className="ko-run-name">edit</span> <span className="ko-run-path">ko_server/src/router.rs</span></span><span className="ko-time">0.2s</span></div>
+              <div className="ko-run-body ko-diff-lines"><div className="ko-diff-head">ko_server/src/router.rs</div><div className="ko-diff-line ko-diff-del">-    Request::ServerStop =&gt; stop(state),</div><div className="ko-diff-line ko-diff-add">+    Request::ServerStop {'{'} force {'}'} =&gt; stop::begin(state, force),</div></div></div>
+            <div className="ko-run"><div className="ko-run-line"><span className="ko-run-mark">›</span><span className="ko-run-summary"><span className="ko-run-name ko-run-error">bash</span> <span className="ko-run-command">make lint</span></span><span className="ko-time">31s</span></div></div>
+          </div>
+        </div>
+        <div className="ko-run ko-run-open"><div className="ko-run-line"><span className="ko-run-mark ko-run-mark-bang">!</span><span className="ko-run-summary"><span className="ko-run-command">git status --short</span> <span className="ko-dots"><span /><span /><span /></span></span><span className="ko-time">2s</span></div><div className="ko-run-steps"><pre className="ko-run-output"> M ko/src/main.rs{'\n'}?? ko_server/src/stop.rs</pre></div></div>
+        <div className="ko-prose">
+          <p>The stop now waits for the clients. <code>stop::begin</code> refuses while a client is attached. See <a href="#turn">docs/protocol.md</a>, and ask <a className="ko-mention" href="#turn">@reviewer</a> about <a className="ko-path" href="#turn">ko_server/src/stop.rs</a>.</p>
+          <pre><code>{'pub(crate) fn begin(state: &mut State, force: bool) -> Reply {\n    Reply::ok()\n}'}</code></pre>
+          <button type="button" className="ko-more">Show 42 more lines</button>
+          <table><thead><tr><th>File</th><th>Change</th></tr></thead><tbody><tr><td><code>stop.rs</code></td><td>new: the refusal</td></tr><tr><td><code>router.rs</code></td><td>the arm passes force</td></tr></tbody></table>
+          <blockquote>The e2e test fails before the change.</blockquote>
+          <p>Which name for the flag: <button type="button" className="ko-option" aria-pressed="true">--force</button>, <button type="button" className="ko-option">--now</button>?</p>
+        </div>
+        <div className="ko-facts"><span><span className="ko-fact-key">from</span>@kido-main</span><span><span className="ko-fact-key">started</span>14:03</span><span><span className="ko-fact-key">log</span><a className="ko-path" href="#turn">/tmp/koa-jobs/e2e.log</a></span></div>
+      </div>
+    </section>
+    <h2>PathRow</h2>
+    <section className="ko-catalogue-turn" data-component="path-row"><PathRow crumbs={[{ label: '@kido-main', onClick: () => {} }, { label: '@reviewer' }]} /></section>
+    <h2>TextButton</h2>
+    <section className="ko-catalogue-row" data-component="text-button">
+      <TextButton kind="rest" onClick={() => {}}>Cancel</TextButton>
+      <TextButton kind="main" onClick={() => {}}>Select</TextButton>
+      <TextButton kind="danger" onClick={() => {}}>Stop</TextButton>
+      <TextButton kind="rest" disabled onClick={() => {}}>Off</TextButton>
+    </section>
+    <h2>ToggleWords</h2>
+    <section className="ko-catalogue-row" data-component="toggle-words">
+      <ToggleWords<typeof scope> words={[{ value: 'folder', label: 'this folder' }, { value: 'all', label: 'all' }]} value={scope} onChange={setScope} />
+    </section>
+    <h2>FootCells and Meter</h2>
+    <section data-component="foot-cells">
+      <FootCells cells={foot} />
+      <FootCells cells={[{ key: 'model', content: 'gpt-6.1-sol' }, { key: 'context', content: <><Meter part={0.84} tone="warning" />84%</> }, { key: 'cwd', content: '~/Workspace/kido-kodiff' }]} />
+    </section>
+    <h2>Chip</h2>
+    <section className="ko-catalogue-row" data-component="chip">
+      <Chip icon="▫" name="files-light.png" detail="212 KB" tone="rest" onOpen={() => {}} onRemove={() => {}} />
+      <Chip icon="▫" name="NOTES.md" detail="31 KB" tone="rest" onRemove={() => {}} />
+      <Chip icon="▫" name="core.dump" detail="too large" tone="error" onRemove={() => {}} />
+    </section>
+    <h2>LineField</h2>
+    <section className="ko-catalogue-fields" data-component="line-field">
+      <LineField value={answer} state="rest" label="Flag" onChange={setAnswer} />
+      <LineField value="" state="rest" placeholder="Filter files" label="Filter" onChange={() => {}} />
+      <LineField value="kill clients" state="error" label="Flag" onChange={() => {}} />
+    </section>
+  </>;
+}
 export function mountCatalogue(host: HTMLElement, empty = false): () => void {
   function Catalogue(): ReactNode {
     const [open, setOpen] = useState(false);
     const [marked, setMarked] = useState(0);
     const [anchor, setAnchor] = useState({ left: 80, top: 180, bottom: 202 });
-    return <><h1>Webview UI</h1><p>Popup · square, anchored, keyboard first</p><div className="ko-catalogue-controls" onPointerDown={event => event.stopPropagation()}>
+    return <><Theme /><h1>Webview UI</h1><p>Popup · square, anchored, keyboard first</p><div className="ko-catalogue-controls" onPointerDown={event => event.stopPropagation()}>
       <button type="button" onClick={() => setOpen(value => !value)}>Toggle popup</button>
       <button type="button" onClick={() => setMarked(value => 1 - value)}>Mark next</button>
       <button type="button" onClick={() => setAnchor({ left: 80, top: 4, bottom: 26 })}>Anchor top</button>
@@ -16,7 +119,7 @@ export function mountCatalogue(host: HTMLElement, empty = false): () => void {
       <span className="ko-catalogue-anchor" style={{ left: anchor.left, top: anchor.top }}>anchor</span>
       {open && <Popup anchor={anchor} label="Actions" onClose={() => setOpen(false)}><div role="listbox" aria-label="Actions">{['Open file', 'Copy path'].map((name, index) => <button type="button" role="option" aria-selected={marked === index} className="ko-row" key={name} onClick={() => setMarked(index)} onKeyDown={event => { if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); setMarked(1 - marked); } }}>{name}</button>)}</div></Popup>}
       <span className="ko-catalogue-neighbour">Neighbour stays in place</span>
-    </section></>;
+    </section><Parts /></>;
   }
   const root = createRoot(host);
   if (empty) return () => root.unmount();

@@ -1,0 +1,25 @@
+.ko-band {
+  position: relative;
+  box-sizing: border-box;
+  padding: var(--s-3) var(--side);
+}
+.ko-band-width-measure { max-width: var(--measure); }
+.ko-band-tint-accent { background: var(--accent-band); }
+.ko-band-tint-neutral { background: color-mix(in srgb, var(--ko-fg) var(--band), var(--ko-bg)); }
+.ko-band::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 2px;
+}
+.ko-band-bar-accent::before { background: var(--accent); }
+.ko-band-bar-warning::before { background: var(--warning); }
+.ko-band-bar-error::before { background: var(--error); }
+.ko-band-row {
+  display: flex;
+  gap: var(--s-5);
+  color: var(--secondary);
+  white-space: nowrap;
+}
+.ko-band-row-text { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ko-band-row-label { flex: none; color: var(--faint-text); font: var(--fs-mini)/var(--lh-ui) var(--code); }

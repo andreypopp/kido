@@ -16,4 +16,4 @@ serve: catalogue
 
 catalogue: node_modules/.package-lock.json
 	mkdir -p ../../build/koa-visual/catalogue
-	node_modules/.bin/esbuild catalogue.tsx catalogue.css catalogue.html --loader:.html=copy --bundle --format=esm --jsx=automatic --define:process.env.NODE_ENV='"production"' --outdir=../../build/koa-visual/catalogue
+	node_modules/.bin/esbuild catalogue.tsx catalogue-fixture.tsx catalogue.css catalogue.html --loader:.html=copy --bundle --format=esm --jsx=automatic --define:process.env.NODE_ENV='"production"' --outdir=../../build/koa-visual/catalogue

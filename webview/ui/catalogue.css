@@ -1,5 +1,22 @@
 @import "./tokens.css";
 @import "./popup.css";
+@import "./band.css";
+@import "./page.css";
+@import "./text-button.css";
+@import "./toggle-words.css";
+@import "./foot-cells.css";
+@import "./meter.css";
+@import "./chip.css";
+@import "./line-field.css";
+@import "./count.css";
+@import "./time.css";
+@import "./notice-line.css";
+@import "./dots.css";
+@import "./run-line.css";
+@import "./diff-lines.css";
+@import "./facts.css";
+@import "./prose.css";
+@import "./path-row.css";
 .ko-catalogue {
   box-sizing: border-box;
   min-height: 100vh;
@@ -28,3 +45,17 @@
 .ko-catalogue-anchor { position: absolute; }
 .ko-catalogue-neighbour { position: absolute; bottom: 0; left: 0; }
 .ko-catalogue-second { font: var(--fs-ui)/var(--lh-ui) var(--prose); }
+.ko-catalogue h2 { margin: var(--s-6) 0 var(--s-3); color: var(--faint-text); font: 600 var(--fs-mini)/var(--lh-ui) var(--code); }
+.ko-catalogue-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-6); }
+.ko-catalogue-prose { margin: var(--s-5) 0; padding: 0 var(--side); }
+.ko-catalogue-queued, .ko-catalogue-faint { color: var(--secondary); }
+.ko-catalogue-faint { color: var(--faint-text); }
+.ko-catalogue-fields { display: grid; gap: var(--s-5); max-width: round(calc(var(--px) * 320), 1px); }
+.ko-catalogue section[data-component="band"] { margin-inline: calc(var(--s-6) * -1); }
+.ko-catalogue section[data-component="band"] > .ko-toggle-words { margin: var(--s-4) var(--side); }
+.ko-catalogue-turn { margin-inline: calc(var(--s-6) * -1); }
+.ko-catalogue-text { display: grid; gap: var(--s-5); max-width: var(--measure); box-sizing: border-box; padding: var(--s-5) var(--side); }
+.ko-catalogue-message { display: flex; align-items: baseline; gap: var(--s-5); }
+.ko-catalogue-message > .ko-prose { flex: 1; }
+html:has(.ko-catalogue) { background: var(--ko-bg); }
+.ko-catalogue-theme { position: fixed; top: var(--s-6); right: var(--s-6); z-index: 2; }

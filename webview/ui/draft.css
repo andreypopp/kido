@@ -1,0 +1,16 @@
+.ko-draft .cm-editor { padding: 0; background: transparent; color: inherit; }
+.ko-draft .cm-editor.cm-focused { outline: 0; }
+.ko-draft .cm-scroller {
+  max-height: calc(var(--lh-ui) * 9);
+  padding: 0;
+  overflow: auto;
+  background: transparent;
+  font-family: inherit;
+  line-height: var(--lh-ui);
+}
+.ko-draft .cm-content { min-height: var(--lh-ui); padding: 0; font: var(--fs-ui)/var(--lh-ui) var(--prose); }
+.ko-draft-code .cm-content { font: var(--fs-ui)/var(--lh-code) var(--code); }
+.ko-draft .cm-line { padding: 0; }
+.ko-draft .cm-placeholder { color: var(--faint-text); }
+.ko-draft .cm-cursor { border-left: 1px solid var(--ko-cursor); }
+.ko-draft .cm-selectionBackground, .ko-draft .cm-focused .cm-selectionBackground { background: var(--ko-selection-bg); }

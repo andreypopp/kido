@@ -1,0 +1,16 @@
+.ko-line-field {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  padding: 0 0 var(--s-1);
+  border: 0;
+  border-radius: 0;
+  outline: 0;
+  background: transparent;
+  box-shadow: 0 1px 0 var(--line-color);
+  color: var(--ko-fg);
+  font: inherit;
+}
+.ko-line-field::placeholder { color: var(--faint-text); }
+.ko-line-field:focus { box-shadow: 0 1px 0 var(--accent); }
+.ko-line-field[aria-invalid="true"] { box-shadow: 0 1px 0 var(--error); }

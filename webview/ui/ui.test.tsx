@@ -9,7 +9,7 @@ import { Popup } from './popup.tsx';
 const ui = process.cwd();
 const { build } = createRequire(resolve(ui, 'package.json'))('esbuild');
 const sources = readdirSync(ui);
-const components = sources.filter(name => name.endsWith('.tsx') && !name.endsWith('.test.tsx') && name !== 'catalogue.tsx');
+const components = sources.filter(name => name.endsWith('.tsx') && !name.endsWith('.test.tsx') && !name.startsWith('catalogue'));
 const options = { absWorkingDir: ui, bundle: true, write: false, metafile: true, format: 'esm', platform: 'browser', jsx: 'automatic', define: { 'process.env.NODE_ENV': '"production"' } };
 
 test('Popup markup preserves its dialog and row states', () => {
@@ -58,7 +58,7 @@ test('all component and catalogue sources keep the source rules', () => {
     const scaled = name === 'tokens.css' ? source.replace('@container (width < calc(560em / 13))', '') : source;
     assert.doesNotMatch(scaled, /\b[\d.]+(?:em|rem)\b/, name);
     for (const size of source.matchAll(/([\d.]+)px\b/g)) assert.ok(size[1] === '1' || size[1] === '2', name + ': ' + size[0]);
-    if (name.endsWith('.css')) for (const match of source.replace(/"[^"]*"|'[^']*'/g, '').matchAll(/\.([a-z][\w-]*)/g)) assert.ok(match[1].startsWith('ko-') || match[1] === 'cm-tooltip', name + ': ' + match[1]);
+    if (name.endsWith('.css')) for (const match of source.replace(/"[^"]*"|'[^']*'/g, '').matchAll(/\.([a-z][\w-]*)/g)) assert.ok(match[1].startsWith('ko-') || match[1].startsWith('cm-'), name + ': ' + match[1]);
     else for (const match of source.matchAll(/className=["']([^"']+)["']/g)) for (const cls of match[1].split(/\s+/)) assert.ok(cls.startsWith('ko-'), name + ': ' + cls);
   }
 });

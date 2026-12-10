@@ -1,0 +1,35 @@
+.ko-run { margin: 0 0 var(--s-1); color: var(--secondary); font-size: var(--fs-small); }
+.ko-run-line {
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  gap: var(--s-4);
+}
+.ko-run-mark {
+  flex: none;
+  position: absolute;
+  inset-inline-start: round(calc(var(--px) * -15), 1px);
+  width: round(calc(var(--px) * 9), 1px);
+  color: var(--faint-text);
+  font: var(--fs-mini)/var(--lh-ui) var(--code);
+  text-align: center;
+}
+.ko-run-open > .ko-run-line > .ko-run-mark:not(.ko-run-mark-bang) { transform: rotate(90deg); }
+.ko-run-mark-bang { color: var(--accent); font-weight: 600; }
+.ko-run-mark-quiet { color: var(--faint-text); font-weight: 400; }
+.ko-run-summary { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ko-run-name, .ko-run-path, .ko-run-command { font: var(--fs-mini)/var(--lh-ui) var(--code); }
+.ko-run-path, .ko-run-command { color: var(--ko-fg); }
+.ko-run-error { color: var(--error); }
+.ko-run-steps { display: none; padding-inline-start: var(--s-6); }
+.ko-run-open > .ko-run-steps { display: block; }
+.ko-run-steps .ko-run-mark { position: static; }
+.ko-run-body { margin: var(--s-1) 0 var(--s-2) round(calc(var(--px) * 17), 1px); }
+.ko-run-output {
+  max-height: calc(var(--lh-code) * 12);
+  margin: 0;
+  overflow: auto;
+  color: var(--ko-fg);
+  font: var(--fs-mini)/var(--lh-code) var(--code);
+  white-space: pre;
+}

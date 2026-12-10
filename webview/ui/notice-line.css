@@ -1,0 +1,11 @@
+.ko-notice {
+  display: flex;
+  align-items: baseline;
+  gap: var(--s-4);
+  margin: 0 0 var(--s-1);
+  color: var(--secondary);
+  font-size: var(--fs-small);
+}
+.ko-notice-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ko-notice-warning .ko-notice-text { color: var(--warning); }
+.ko-notice-error .ko-notice-text { color: var(--error); }

@@ -1,0 +1,17 @@
+.ko-text-button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--secondary);
+  font: inherit;
+  white-space: nowrap;
+}
+.ko-text-button:hover { color: var(--ko-fg); }
+.ko-text-button-main, .ko-text-button-main:hover { color: var(--accent); font-weight: 600; }
+.ko-text-button-danger, .ko-text-button-danger:hover { color: var(--error); }
+.ko-text-button:disabled, .ko-text-button:disabled:hover { color: var(--faint-text); }
+.ko-text-button:focus-visible {
+  outline: 0;
+  text-decoration: underline 2px var(--accent);
+  text-underline-offset: round(calc(var(--px) * 3), 1px);
+}

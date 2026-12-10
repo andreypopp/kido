@@ -1,0 +1,34 @@
+.ko-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-3);
+  max-width: 100%;
+  font-size: var(--fs-small);
+  white-space: nowrap;
+}
+.ko-chip-icon { display: inline-flex; flex: none; }
+.ko-chip-name {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ko-fg);
+  font: inherit;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ko-chip-detail { color: var(--faint-text); font: var(--fs-mini) var(--code); }
+.ko-chip-remove {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--faint-text);
+  font: var(--fs-small) var(--code);
+}
+.ko-chip button:focus-visible {
+  outline: 0;
+  text-decoration: underline 2px var(--accent);
+  text-underline-offset: round(calc(var(--px) * 3), 1px);
+}
+.ko-chip-remove:hover { color: var(--ko-fg); }
+.ko-chip-error .ko-chip-name, .ko-chip-error .ko-chip-detail { color: var(--error); }

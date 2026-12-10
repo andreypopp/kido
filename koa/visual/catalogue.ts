@@ -2,6 +2,7 @@ import { readFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Browser } from 'playwright';
 import { Context, equal, require } from './context.ts';
+import { components } from './components.ts';
 
 export async function catalogue(context: Context, browser: Browser): Promise<void> {
   const session = await browser.newContext({ viewport: { width: 800, height: 600 }, deviceScaleFactor: 1 });
@@ -159,5 +160,6 @@ export async function catalogue(context: Context, browser: Browser): Promise<voi
     await page.screenshot({ path: join(context.root, 'build/koa-visual/output', 'Catalogue-' + theme + '.png') });
     if (!context.selection || context.selection.has(theme)) await context.pageSnapshot(theme, 'Catalogue');
   }
+  await components(context, page);
   context.captured.add('geometry');
 }
