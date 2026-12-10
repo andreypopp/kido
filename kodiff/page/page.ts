@@ -160,7 +160,8 @@ function start(file: number, place: Place, id?: string) {
   if (mode.type === "composer" && mode.text) return;
   const comment = id ? accepted.review.comments.find(comment => comment.id === id) : undefined;
   setFileFolded(file, false);
-  origin = diff?.getCursor();
+  const cursor = diff?.getCursor();
+  origin = cursor?.type === "line" ? { type: "line", file: cursor.file, side: cursor.side, line: cursor.line } : cursor;
   mode = {
     type: "composer", target: id ? { type: "edit", id, saved: { file, place } } : { type: "new", file, place },
     text: comment?.text ?? "", discard: "idle", caret: [comment?.text.length ?? 0, comment?.text.length ?? 0],

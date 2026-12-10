@@ -264,6 +264,7 @@ display:flex!important;justify-content:flex-start!important;inset-inline:0 auto!
 [data-separator-first]{border-top-color:transparent}
 [data-additions] [data-gutter]{border-left-color:transparent}
 [data-kodiff-cursor="line"][data-kodiff-composer-line]{background-size:100% 1px,0 0}
+[data-selected-line]{--diffs-computed-selected-line-bg:var(--diffs-computed-diff-line-bg)!important}
 [data-line-annotation][data-selected-line],[data-gutter-buffer][data-selected-line]{background-color:var(--ko-bg)!important}
 ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor:default!important}" : ""}
 `,

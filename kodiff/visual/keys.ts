@@ -36,6 +36,60 @@ const errors: string[] = [];
 try {
   await mkdir("/tmp/kodiff-keys", { recursive: true });
   const regressions: { name: string; review?: Review; patch?: string; run(page: Page): Promise<void> }[] = [
+    { name: "regression range owns every background", review: { ...initial, layout: 'stacked' },
+      patch: 'diff --git a/a.css b/a.css\n--- a/a.css\n+++ b/a.css\n@@ -58,6 +58,4 @@\n-deleted\n context one\n context two\n-deleted too\n tail\n end\n',
+      async run(page) {
+        const backgrounds = () => js<string[][]>(page, `['[data-line]','[data-column-number]'].map(selector=>window.kodiff.view.getRenderedItems().flatMap(item=>[...item.element.shadowRoot.querySelectorAll(selector)].map(row=>getComputedStyle(row).backgroundColor)))`);
+        await page.locator('#diff').focus();
+        await page.keyboard.press('g'); await page.keyboard.press('j'); await page.keyboard.press('j');
+        assert.match(await page.locator('#cursor-description').textContent() ?? '', /^old, 58,/);
+        const baseline = await backgrounds();
+        assert.deepEqual(baseline.map(column => column.length), [6, 6]);
+        const assertRange = async (message: string) => {
+          const columns = await backgrounds();
+          for (const [index, column] of columns.entries()) {
+            assert.equal(column.length, 6, message);
+            for (let row=0;row<4;row++) assert.notEqual(column[row], baseline[index][row], message);
+            assert.deepEqual(column.slice(4), baseline[index].slice(4), message);
+          }
+          assert.equal(new Set(columns.flatMap(column => column.slice(0,4))).size, 1, message);
+        };
+        await page.keyboard.press('V');
+        for (let i=0;i<3;i++) await page.keyboard.press('j');
+        await assertRange('keyboard range covers only deletions and context');
+        await page.keyboard.press('Escape');
+        assert.deepEqual(await backgrounds(), baseline, 'Escape removes every range fill');
+        await page.locator('[data-column-number="58"]').first().click();
+        await page.getByRole('textbox', {name:'Comment for the agent'}).waitFor();
+        await page.keyboard.press('Escape');
+        await page.locator('.composer').waitFor({state:'detached'});
+        assert.deepEqual(await backgrounds(), baseline, 'a number click without a range has no selection fill');
+        await page.keyboard.press('V');
+        await page.locator('[data-column-number="61"][data-line-type="change-deletion"]').first().click({ modifiers: ['Shift'] });
+        await page.waitForFunction("document.getElementById('cursor-description').textContent.startsWith('old, 61,')");
+        await assertRange('Shift-click includes only old-side range');
+        await page.getByRole('textbox', {name:'Comment for the agent'}).waitFor();
+        assert.equal(await page.locator('.composer-label').textContent(), 'Lines 58–61');
+        await assertRange('draft includes only old-side range');
+        await page.keyboard.press('Escape');
+        await page.locator('.composer').waitFor({state:'detached'});
+        assert.deepEqual(await backgrounds(), baseline, 'cancel removes draft and selection fills');
+        const start = await page.locator('[data-column-number="58"][data-line-type="change-deletion"]').boundingBox();
+        const end = await page.locator('[data-column-number="61"][data-line-type="change-deletion"]').boundingBox();
+        assert.ok(start && end);
+        await page.mouse.move(start.x+start.width/2, start.y+start.height/2);
+        await page.mouse.down();
+        await page.mouse.move(end.x+end.width/2, end.y+end.height/2, {steps: 4});
+        await page.waitForFunction("document.getElementById('cursor-description').textContent.startsWith('old, 61,')");
+        await assertRange('mouse drag includes only old-side range before release');
+        await page.mouse.up();
+        await page.getByRole('textbox', {name:'Comment for the agent'}).waitFor();
+        await assertRange('mouse drag draft includes only old-side range');
+        await page.keyboard.press('Escape');
+        await page.locator('.composer').waitFor({state:'detached'});
+        assert.deepEqual(await backgrounds(), baseline, 'cancel removes mouse drag fills');
+      },
+    },
     ...(["split", "stacked"] as const).flatMap(layout => ([-1, 1] as const).map(direction => ({
       name: `regression deletion range ${layout} ${direction}`, review: { ...initial, layout },
       patch: 'diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -3,4 +3,5 @@\n context\n-old\n+new\n+extra\n tail\n end\n',
