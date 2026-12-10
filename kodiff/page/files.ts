@@ -5,6 +5,7 @@ import type { Region } from "../review.ts";
 type Body = { type: "text" } | { type: "rename_only" } | { type: "binary"; bytes?: number };
 export type File = {
   index: number;
+  entry: number;
   path: string;
   oldPath?: string;
   newPath?: string;
@@ -38,7 +39,7 @@ export function makeFiles(metadata: FileDiffMetadata[], entries?: Entry[], patch
     if (binary) body = { type: "binary", bytes: binary.bytes };
     else if (binarySections[index]) body = { type: "binary" };
     else if (diff.type === "rename-pure") body = { type: "rename_only" };
-    return { index, path: diff.name, ...(status !== "A" ? { oldPath: diff.prevName ?? diff.name } : {}),
+    return { index, entry: index, path: diff.name, ...(status !== "A" ? { oldPath: diff.prevName ?? diff.name } : {}),
       ...(status !== "D" ? { newPath: diff.name } : {}), status, additions, deletions, hunks: diff.hunks, additionLines: diff.additionLines, deletionLines: diff.deletionLines, body,
       folded: status === "D" || additions + deletions > 400 || locks.has(diff.name.split("/").at(-1) ?? "") };
   });

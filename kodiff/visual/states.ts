@@ -29,11 +29,11 @@ try {
       try {
       await page.clock.setFixedTime(new Date("2026-12-08T14:02:00Z"));
       if (state === "deleted") await page.addInitScript("const timeout=window.setTimeout;window.setTimeout=(fn,ms,...args)=>timeout(fn,ms===5000?60000:ms,...args)");
-      const review: Review = { ...initial, wrap: !state.startsWith("unwrapped"), viewed: state === "viewed" ? [0, 1] : [], comments: ["main", "unwrapped-split", "kcm", "keys", "deleted", "stacked", "viewed", "stdin", "thread", "edit", "narrow", "narrowt", "review", "pick", "noagent", "sent"].includes(state) ? [
-        { id: "first", file: 0, place: { type: "lines", side: "new", first: 115, last: 117 }, text: "`waiting` is read before the clients get their last frame. Count after the flush, or pass the list and let `stop::begin` decide." },
-        { id: "router", file: 0, place: { type: "file" }, text: "Keep the router free of stop logic: this arm should only call `stop::begin`." },
-        { id: "stop", file: 1, place: { type: "lines", side: "new", first: 6, last: 6 }, text: 'The refusal text goes to the CLI. Say what to do: "detach the clients or pass --force".' },
-        { id: "main", file: 2, place: { type: "lines", side: "new", first: 391, last: 392 }, text: "Do not swallow other errors here. Print them and return 1." },
+      const review: Review = { ...initial, wrap: !state.startsWith("unwrapped"), viewed: state === "viewed" ? [4, 5] : [], comments: ["main", "unwrapped-split", "kcm", "keys", "deleted", "stacked", "viewed", "stdin", "thread", "edit", "narrow", "narrowt", "review", "pick", "noagent", "sent"].includes(state) ? [
+        { id: "first", file: 4, place: { type: "lines", side: "new", first: 115, last: 117 }, text: "`waiting` is read before the clients get their last frame. Count after the flush, or pass the list and let `stop::begin` decide." },
+        { id: "router", file: 4, place: { type: "file" }, text: "Keep the router free of stop logic: this arm should only call `stop::begin`." },
+        { id: "stop", file: 5, place: { type: "lines", side: "new", first: 6, last: 6 }, text: 'The refusal text goes to the CLI. Say what to do: "detach the clients or pass --force".' },
+        { id: "main", file: 3, place: { type: "lines", side: "new", first: 391, last: 392 }, text: "Do not swallow other errors here. Print them and return 1." },
       ] : [] };
       if (state === "sent") review.comments = review.comments.map(comment => ({ ...comment, sent: { at: Date.UTC(2026, 11, 8, 14, 2), target: "pane_1", title: "kido-main" } }));
       if (state === "noagent") await page.route("**/agents", route => route.fulfill({ json: { type: "agents", rows: [] } }));
@@ -54,7 +54,7 @@ try {
         }
         if (state.startsWith("unwrapped")) { await page.locator("#diff").focus(); await page.keyboard.press("L"); }
         if (state === "filec") {
-          await page.locator('.fh[data-file="2"]').getByRole("button", { name: "Comment on file" }).click();
+          await page.locator('.fh[data-file="3"]').getByRole("button", { name: "Comment on file" }).click();
           await page.getByRole("textbox", { name: "Comment for the agent" }).waitFor();
         }
         if (state === "edit") await page.getByRole("button", { name: "Edit", exact: true }).first().click();

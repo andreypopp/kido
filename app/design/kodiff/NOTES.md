@@ -459,3 +459,15 @@ text line were not rendered with "Fewer".
   back to 0.
 - The keys card gets `w` "Wrap long lines" in View, and `H`, `L`,
   `0` in Move ("Scroll left", "Scroll right", "First column").
+
+## The toast's line in the tree's foot (the user approved D, 2026-12-10)
+
+The build keeps an empty line for the toast above the foot's
+controls always (A), which leaves a gap under the tree's last row.
+The designer's choice is D: no line is kept. While a toast shows,
+its one line is drawn OVER the bottom of the tree's list, directly
+above the controls, on the page's colour, for its time. Nothing
+moves: the tree's rows keep their place (the last row that shows
+is covered for 5 s), and the controls stay and can be used. The
+distance from the list's end to the controls is then 14 design px
+at all times.

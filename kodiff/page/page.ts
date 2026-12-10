@@ -267,7 +267,7 @@ else {
       sidebar.classList.remove("over");
       filesButton.setAttribute("aria-expanded", "false");
     };
-    tree = createTree(element("tree"), files, metrics.row, onTreeFile);
+    tree = createTree(element("tree"), files, view.treeInput, metrics.row, onTreeFile);
     resizeTheme = () => { tree?.setRowHeight(metrics.row); resize(); };
     element("filter").addEventListener("input", event => {
       if (event.target instanceof HTMLInputElement) tree?.filter(event.target.value);

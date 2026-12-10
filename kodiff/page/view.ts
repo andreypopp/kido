@@ -3,6 +3,7 @@ import {
   type CodeViewDiffItem, type CodeViewOptions, type SelectedLineRange, type FileDiff,
 } from "@pierre/diffs";
 import { WorkerPoolManager } from "@pierre/diffs/worker";
+import { prepareFileTreeInput } from "@pierre/trees";
 import { bundledLanguages } from "./langs.ts";
 import { makeFiles, selectionRegions, line } from "./files.ts";
 import { excerpt } from "./excerpt.ts";
@@ -78,7 +79,7 @@ export function createView(
     if (ready) return Promise.resolve(ready);
     let pending = loading.get(index);
     if (!pending) {
-      pending = fetch(`/file?entry=${index}`).then(async response => {
+      pending = fetch(`/file?entry=${files[index].entry}`).then(async response => {
         if (!response.ok) throw Error(`kodiff: no contents for entry ${index}`);
         const contents: Contents = await response.json(); loaded.set(index, contents); regions.delete(index); return contents;
       });
@@ -154,10 +155,24 @@ export function createView(
     unknownUnmodifiedLines: `Unchanged lines below${source.type === "git" ? " · Show" : ""}`,
   } });
   registerCustomCSSVariableTheme("kodiff", {});
-  const metadata = parsePatchFiles(patch, { throwOnError: true, disableLineMatching: true }).flatMap(patch => patch.files)
+  let metadata = parsePatchFiles(patch, { throwOnError: true, disableLineMatching: true }).flatMap(patch => patch.files)
     .map(file => file.unifiedLineCount <= 20_000 && getFiletypeFromFileName(file.name) in bundledLanguages
       ? file : setLanguageOverride(file, "text"));
-  const files = makeFiles(metadata, source.type === "git" ? source.entries : undefined, patch);
+  const parsedFiles = makeFiles(metadata, source.type === "git" ? source.entries : undefined, patch);
+  const indices = new Map<string, number>();
+  for (const file of parsedFiles) {
+    let path = file.path;
+    let occurrence = 1;
+    while (indices.has(path)) path = `${file.path} (${++occurrence})`;
+    indices.set(path, file.index);
+  }
+  const treeInput = prepareFileTreeInput([...indices.keys()], { flattenEmptyDirectories: true });
+  const files = treeInput.paths.map((path, ordered) => {
+    const index = indices.get(path);
+    if (index === undefined) throw Error(`Missing tree file: ${path}`);
+    return { ...parsedFiles[index], index: ordered };
+  });
+  metadata = files.map(file => metadata[file.entry]);
   context.files = files;
   cursor = first(context);
   const items: CodeViewDiffItem<Annotation>[] = metadata.map((fileDiff, index) => {
@@ -878,7 +893,7 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
   view.subscribeToScroll(synchronizeSelection);
   new ResizeObserver(() => measureColumns(true)).observe(host);
   return {
-    files, context, loaded,
+    files, context, loaded, treeInput,
     async prepareReview(snapshot: Review) {
       const needed = snapshot.comments.filter(comment => comment.place.type === "lines" && !line(files[comment.file], comment.place.side, comment.place.first));
       const missing = needed.some(comment => !loaded.has(comment.file));

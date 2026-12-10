@@ -89,10 +89,10 @@ try {
   if (!process.argv.includes("--flows") && !process.argv.includes("--context")) {
     const state: State = JSON.parse(await fetch(run.url + 'state').then(response => response.text()));
     const comments = [
-      { id: 'router-lines', file: 0, place: { type: 'lines', side: 'new', first: 115, last: 117 }, text: '`waiting` is read before the clients get their last frame. Count after the flush, or pass the list and let `stop::begin` decide.' },
-      { id: 'router-file', file: 0, place: { type: 'file' }, text: 'Keep the router free of stop logic: this arm should only call `stop::begin`.' },
-      { id: 'stop', file: 1, place: { type: 'lines', side: 'new', first: 6, last: 6 }, text: 'The refusal text goes to the CLI. Say what to do: "detach the clients or pass --force".' },
-      { id: 'main', file: 2, place: { type: 'lines', side: 'new', first: 391, last: 392 }, text: 'Do not swallow other errors here. Print them and return 1.' },
+      { id: 'router-lines', file: 4, place: { type: 'lines', side: 'new', first: 115, last: 117 }, text: '`waiting` is read before the clients get their last frame. Count after the flush, or pass the list and let `stop::begin` decide.' },
+      { id: 'router-file', file: 4, place: { type: 'file' }, text: 'Keep the router free of stop logic: this arm should only call `stop::begin`.' },
+      { id: 'stop', file: 5, place: { type: 'lines', side: 'new', first: 6, last: 6 }, text: 'The refusal text goes to the CLI. Say what to do: "detach the clients or pass --force".' },
+      { id: 'main', file: 3, place: { type: 'lines', side: 'new', first: 391, last: 392 }, text: 'Do not swallow other errors here. Print them and return 1.' },
     ];
     await fetch(run.url + 'review', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ revision: state.revision, review: { ...state.review, comments } }) });
     const planPath = join(run.scratch, 'ko-plan.json');
@@ -110,7 +110,7 @@ try {
     await page.getByRole('button', { name: 'Send review to @kido-main' }).click();
     await page.getByRole('status').filter({ hasText: 'Sent 4 comments to @kido-main' }).waitFor();
     const band = "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDiff.name==='ko_server/src/router.rs')?.element.querySelector('.comment-band[data-comment-id=\"router-file\"]')";
-    const visibleBand = `(()=>{const band=${band};const header=document.querySelector('.fh[data-file=\"0\"]');return band&&header&&band.getBoundingClientRect().top>=header.getBoundingClientRect().bottom-1&&band.getBoundingClientRect().height>0&&band.textContent.includes('sent ')})()`;
+    const visibleBand = `(()=>{const band=${band};const header=document.querySelector('.fh[data-file=\"4\"]');return band&&header&&band.getBoundingClientRect().top>=header.getBoundingClientRect().bottom-1&&band.getBoundingClientRect().height>0&&band.textContent.includes('sent ')})()`;
     await page.waitForFunction(visibleBand);
     await page.locator('#diff').focus(); await page.keyboard.press('r'); await page.keyboard.press('r');
     await page.waitForFunction(visibleBand);

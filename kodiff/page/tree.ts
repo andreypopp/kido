@@ -1,24 +1,16 @@
-import { FileTree, type FileTreeOptions } from "@pierre/trees";
+import { FileTree, type FileTreeOptions, type FileTreePreparedInput } from "@pierre/trees";
 import type { File } from "./files.ts";
 import { initial, type Review } from "../review.ts";
 
-export function createTree(host: HTMLElement, files: File[], rowHeight: number, onFile: (index: number, input: "pointer" | "keyboard") => void) {
+export function createTree(host: HTMLElement, files: File[], preparedInput: FileTreePreparedInput, rowHeight: number, onFile: (index: number, input: "pointer" | "keyboard") => void) {
   let review = initial;
   const indices = new Map<string, number>();
-  for (const file of files) {
-    let path = file.path;
-    let occurrence = 1;
-    while (indices.has(path)) {
-      occurrence += 1;
-      path = `${file.path} (${occurrence})`;
-    }
-    indices.set(path, file.index);
-  }
+  for (const [index, path] of preparedInput.paths.entries()) indices.set(path, index);
   const statuses = { A: "added", M: "modified", D: "deleted", R: "renamed" } as const;
   const deletedRules = [...indices].filter(([, index]) => files[index].status === "D").map(([path]) =>
     `[data-item-path=${JSON.stringify(path)}] [data-item-section="content"] > :not([data-item-section="decoration"]){text-decoration:line-through}`);
   const options: FileTreeOptions = {
-    paths: [...indices.keys()],
+    preparedInput,
     initialExpansion: "open",
     flattenEmptyDirectories: true,
     search: false,
@@ -28,7 +20,7 @@ export function createTree(host: HTMLElement, files: File[], rowHeight: number, 
     unsafeCSS: `
 [data-item-section="content"]{color:var(--ko-fg)}
 [data-item-type="folder"] [data-item-section="content"]{color:var(--muted)}
-[data-item-section="decoration"]{font-size:var(--fs-small);font-weight:400}
+[data-item-section="decoration"]{font-size:var(--fs-small);font-weight:400;font-variant-numeric:tabular-nums}
 [data-item-section="git"]{font:600 var(--fs-mini)/var(--lh-mini) var(--ko-font-family)}
 [data-file-tree-virtualized-scroll="true"]{overflow-y:scroll}
 [data-item-type="file"] [data-item-section="icon"]{display:none}

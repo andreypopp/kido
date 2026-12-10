@@ -10,28 +10,28 @@ try {
   await routeInput(page, { type: "diff", source });
   await page.goto(run.url); await ready(page);
   await page.waitForFunction("window.kodiff.view.getRenderedItems().length > 0");
-  assert.deepEqual(await js(page, "window.kodiff.files.map(f=>f.status)"), ["M", "A", "M", "M", "D", "R", "A", "M"]);
-  assert.deepEqual(await js(page, "window.kodiff.items.map(f=>f.collapsed)"), [false, false, false, false, true, false, false, true]);
+  assert.deepEqual(await js(page, "window.kodiff.files.map(f=>f.status)"), ["R", "A", "M", "M", "M", "A", "D", "M"]);
+  assert.deepEqual(await js(page, "window.kodiff.items.map(f=>f.collapsed)"), [false, false, false, false, false, false, true, true]);
   const row = page.locator("file-tree-container").locator('[data-item-path="ko_server/src/stop.rs"]');
   assert.ok((await row.textContent() ?? "").includes("+14"));
   assert.equal(await row.locator('[data-item-section="git"]').textContent(), "A");
+  assert.deepEqual(await js(page, `['#totals .sum','.counts','#comments-button','#files-button'].map(selector=>getComputedStyle(document.querySelector(selector)).fontVariantNumeric).concat(getComputedStyle(document.querySelector('file-tree-container').shadowRoot.querySelector('[data-item-section="decoration"]')).fontVariantNumeric)`), Array(5).fill('tabular-nums'));
   await row.click();
-  await page.waitForFunction("window.kodiff.view.getRenderedItems().some(i=>i.id==='1'&&i.element.querySelector('.fh'))");
-  await page.waitForFunction("document.querySelector('file-tree-container').shadowRoot.querySelector('[data-item-path=\"ko_server/src/stop.rs\"]').getAttribute('aria-selected')==='true'");
-  await page.waitForFunction("window.kodiff.view.getScrollAnchor(window.kodiff.view.getScrollTop())?.id===window.kodiff.items.find(item=>item.fileDiff.name==='ko_server/src/stop.rs').id");
-  await js(page, "window.kodiff.view.scrollTo({type:'item',id:'0',align:'start'})");
-  await page.waitForFunction("document.querySelector('file-tree-container').shadowRoot.querySelector('[data-item-path=\"ko_server/src/router.rs\"]').getAttribute('aria-selected')==='true'");
-  await js(page, "window.kodiff.view.scrollTo({type:'item',id:'1',align:'start'})");
-  const header = page.locator('.fh[data-file="1"]');
+  await page.waitForFunction("window.kodiff.view.getRenderedItems().some(i=>i.id==='5'&&i.element.querySelector('.fh'))");
+  await page.waitForFunction("(()=>{const header=document.querySelector('.fh[data-file=\"5\"]').getBoundingClientRect(),viewport=document.getElementById('diff').getBoundingClientRect();return header.top>=viewport.top&&header.bottom<=viewport.bottom})()");
+  await js(page, "window.kodiff.view.scrollTo({type:'item',id:'2',align:'start'})");
+  await page.waitForFunction("document.querySelector('file-tree-container').shadowRoot.querySelector('[data-item-path=\"docs/protocol.md\"]').getAttribute('aria-selected')==='true'");
+  await js(page, "window.kodiff.view.scrollTo({type:'item',id:'5',align:'start'})");
+  const header = page.locator('.fh[data-file="5"]');
   await header.locator(".fold").click();
   await header.locator(".show").waitFor();
   await header.locator(".show").click();
-  await page.waitForFunction("!window.kodiff.items[1].collapsed");
-  for (const [id, text] of [[5, "Renamed with no change in its content."], [6, "Binary file, 184 KB. No text diff."]] as const) {
+  await page.waitForFunction("!window.kodiff.items[5].collapsed");
+  for (const [id, text] of [[0, "Renamed with no change in its content."], [1, "Binary file, 184 KB. No text diff."]] as const) {
     await js(page, `window.kodiff.view.scrollTo({type:'item',id:'${id}',align:'start'})`);
     await page.getByText(text, { exact: true }).waitFor();
   }
-  assert.ok(!(await page.locator('.fh[data-file="4"] .path').textContent() ?? "").includes("→"));
+  assert.ok(!(await page.locator('.fh[data-file="6"] .path').textContent() ?? "").includes("→"));
   await page.setViewportSize({ width: 699, height: 820 });
   await page.waitForFunction("window.kodiff.options.diffStyle==='unified'");
   await page.setViewportSize({ width: 700, height: 820 });
@@ -137,12 +137,12 @@ try {
   await unavailable.route("**/file?*", route => route.fulfill({ status: 404 }));
   await unavailable.goto(run.url); await ready(unavailable);
   await unavailable.waitForFunction("window.kodiff.view.getRenderedItems().some(item=>item.item.fileDiff.name==='ko_server/src/router.rs')");
-  const rejected = unavailable.waitForEvent("console", { predicate: message => message.type() === "error" && message.text().includes("kodiff: no contents for entry 0") });
+  const rejected = unavailable.waitForEvent("console", { predicate: message => message.type() === "error" && message.text().includes("kodiff: no contents for entry 4") });
   await js(unavailable, "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDiff.name==='ko_server/src/router.rs').instance.expandHunk(0,'up',5)");
   await rejected;
   assert.deepEqual(pageErrors, []);
-  assert.equal(consoleErrors.filter(message => message.includes("kodiff: no contents for entry 0")).length, 1);
-  assert.ok(consoleErrors.every(message => message.includes("kodiff: no contents for entry 0") || message === "Failed to load resource: the server responded with a status of 404 (Not Found)"), JSON.stringify(consoleErrors));
+  assert.equal(consoleErrors.filter(message => message.includes("kodiff: no contents for entry 4")).length, 1);
+  assert.ok(consoleErrors.every(message => message.includes("kodiff: no contents for entry 4") || message === "Failed to load resource: the server responded with a status of 404 (Not Found)"), JSON.stringify(consoleErrors));
   assert.equal(await js(unavailable, "window.kodiff.items.find(item=>item.fileDiff.name==='ko_server/src/router.rs').fileDiff.isPartial"), true);
   assert.equal(await js(unavailable, "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDiff.name==='ko_server/src/router.rs').element.shadowRoot.querySelector('[data-line=\"107\"]')===null"), true);
   await unavailable.close(); process.stdout.write("PASS unavailable file: no expansion or page error\n");

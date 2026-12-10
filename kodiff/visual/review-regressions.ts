@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { prepareFileTreeInput } from "@pierre/trees";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { harness, ready } from "./harness.ts";
@@ -10,7 +11,7 @@ const errors: string[] = [];
 try {
   const state: State = JSON.parse(await fetch(run.url + "state").then(response => response.text()));
   if (state.input.type !== "diff" || state.input.source.type !== "git") throw Error("Missing git input");
-  const file = state.input.source.entries.findIndex(entry => entry.path === "src/block.ts");
+  const file = prepareFileTreeInput(state.input.source.entries.map(entry => entry.path), { flattenEmptyDirectories: true }).paths.indexOf("src/block.ts");
   const review = { ...state.review, comments: [{ id: "queued", file, place: { type: "lines", side: "new", first: 50, last: 50 }, text: "Before edit" }] };
   await fetch(run.url + "review", { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ revision: state.revision, review }) });
   const page = await run.browser.newPage({ viewport: { width: 1100, height: 820 } });

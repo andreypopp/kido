@@ -13,6 +13,14 @@ async function find(page: Page, query: string, backwards = false) {
   }while(performance.now()<deadline);throw Error('Find did not finish')})()`);
 }
 
+async function routerLine(page: Page) {
+  await page.locator('file-tree-container').locator('[data-item-path="ko_server/src/router.rs"]').click();
+  await page.locator('#diff').focus();
+  await page.keyboard.press('n');
+  await page.keyboard.press('j');
+  await page.keyboard.press('j');
+}
+
 async function selection(page: Page) {
   return js<{ line: number; type: string; text: string; offset: number } | null>(page, `(()=>{
     const roots=window.kodiff.view.getRenderedItems().map(item=>item.element.shadowRoot);
@@ -57,21 +65,21 @@ try {
       }
       assert.deepEqual(failures,[]);
     } },
-    { name: "theme metrics keep tree state", review:{...initial,viewed:[0],comments:[{id:'tree-review',file:0,place:{type:'file'},text:'Keep the tree review'}]}, async run(page) {
+    { name: "theme metrics keep tree state", review:{...initial,viewed:[4],comments:[{id:'tree-review',file:4,place:{type:'file'},text:'Keep the tree review'}]}, async run(page) {
       await js(page,"(()=>{const tree=window.kodiff.tree;tree.getItem('app/')?.collapse();window.treeBeforeMetrics=tree})()");
       await page.getByRole('textbox',{name:'Filter files'}).fill('router');
       const before=await js(page,"({selected:window.kodiff.tree.getSelectedPaths(),query:window.kodiff.tree.getSearchValue(),expanded:window.kodiff.tree.getItem('app/').isExpanded()})");
       await js(page,"(()=>{document.documentElement.style.setProperty('--ko-font-size','19.5px');window.dispatchEvent(new Event('ko-theme'))})()");
       await page.waitForFunction("window.kodiff.tree!==window.treeBeforeMetrics&&window.kodiff.tree.getItemHeight()===33");
       assert.deepEqual(await js(page,"({selected:window.kodiff.tree.getSelectedPaths(),query:window.kodiff.tree.getSearchValue(),expanded:window.kodiff.tree.getItem('app/').isExpanded()})"),before);
-      assert.equal(await page.locator('.fh[data-file="0"] .viewed input').isChecked(),true);
+      assert.equal(await page.locator('.fh[data-file="4"] .viewed input').isChecked(),true);
       assert.equal(await page.locator('#comments-button').textContent(),'Comments 1');
     } },
     { name: "saving an older draft keeps a newer composer", async run(page) {
       let release = () => {};
       const gate = new Promise<void>(resolve=>{release=resolve});
       await page.route("**/review", async route=>{await gate;await route.fallback()});
-      const header = page.locator('.fh[data-file="0"]');
+      const header = page.locator('.fh[data-file="4"]');
       await header.getByRole('button',{name:'Comment on file'}).click();
       const input = page.getByRole('textbox',{name:'Comment for the agent'});
       await input.fill('Draft A');
@@ -90,10 +98,10 @@ try {
       } finally {release()}
     } },
     { name: "comment navigation shows the last tall band", review: { ...initial, comments: Array.from({length:5},(_,index)=>({
-      id:'tall-'+index,file:0,place:{type:'lines' as const,side:'new' as const,first:115,last:115},
+      id:'tall-'+index,file:4,place:{type:'lines' as const,side:'new' as const,first:115,last:115},
       text:Array(8).fill('Tall comment '+index).join('\n'),
     })) }, async run(page) {
-      const header=await page.locator('.fh[data-file="0"]').boundingBox();assert.ok(header);
+      const header=await page.locator('.fh[data-file="4"]').boundingBox();assert.ok(header);
       await page.locator('#diff').focus();
       for(let index=0;index<5;index++)await page.keyboard.press(']');
       const band=page.locator('.comment-band').filter({hasText:'Tall comment 4'});
@@ -180,12 +188,13 @@ try {
     { name: "row clicks leave filter mode before keyboard movement", async run(page) {
       await page.keyboard.press("/");
       await page.keyboard.type("router");
-      await page.locator('.fh[data-file="0"]').dispatchEvent("click");
+      await page.locator('.fh[data-file="4"]').dispatchEvent("click");
       assert.equal(await js(page, "document.activeElement.id"), "diff");
       await page.keyboard.press("j");
       await page.waitForFunction("document.getElementById('cursor-description').textContent.endsWith('unchanged lines')");
     } },
     { name: "rejected comment PUT restores its origin line", async run(page) {
+      await routerLine(page);
       await page.route("**/review", route => route.request().method() === "PUT"
         ? route.fulfill({ status: 503 }) : route.fallback());
       await page.keyboard.press("J");
@@ -202,6 +211,7 @@ try {
       assert.equal(await page.locator(".comment-band").count(), 0);
     } },
     { name: "rapid movement and compose never run typed letters as commands", async run(page) {
+      await routerLine(page);
       let quits = 0;
       page.on("request", request => { if (request.url().endsWith("/quit")) quits++; });
       const intents = await js<{ missing: boolean; prevented: boolean[] }>(page, `(()=>{
@@ -261,18 +271,19 @@ try {
       assert.equal(await js(page, "document.getElementById('toast').textContent"), "");
     } },
     { name: "layout normalization synchronizes the controlled range", async run(page) {
+      await routerLine(page);
       for (let index = 0; index < 5; index++) await page.keyboard.press("j");
       await page.keyboard.press("h"); await page.keyboard.press("V"); await page.keyboard.press("j");
       assert.deepEqual(await js(page, "window.kodiff.view.getSelectedLines()"),
-        { id: "0", range: { start: 115, end: 116, side: "deletions" } });
+        { id: "4", range: { start: 115, end: 116, side: "deletions" } });
       await page.keyboard.press("s");
       await page.waitForFunction("document.querySelector('[data-layout=stacked]').getAttribute('aria-pressed')==='true'");
       assert.deepEqual(await js(page, "window.kodiff.view.getSelectedLines()"),
-        { id: "0", range: { start: 119, end: 120, side: "additions" } });
+        { id: "4", range: { start: 119, end: 120, side: "additions" } });
     } },
     { name: "Find keeps matches within each comment together", review: { ...initial, comments: [
-      { id: "a", file: 0, place: { type: "file" }, text: "needle and needle" },
-      { id: "b", file: 0, place: { type: "file" }, text: "needle needle" },
+      { id: "a", file: 4, place: { type: "file" }, text: "needle and needle" },
+      { id: "b", file: 4, place: { type: "file" }, text: "needle needle" },
     ] }, async run(page) {
       const ids: string[] = [];
       for (let index = 0; index < 4; index++) {
@@ -374,6 +385,7 @@ try {
     await page.addInitScript("window.ko={}");
     await routeInput(page, { type: "diff", source });
     await page.goto(run.url); await ready(page);
+    await routerLine(page);
     if (theme === "dark") await js(page, "(()=>{document.documentElement.setAttribute('data-browser-dark','');window.dispatchEvent(new Event('ko-theme'))})()");
     await page.waitForFunction("document.getElementById('cursor-description').textContent.includes('added')");
     assert.equal(await js(page, "document.activeElement.id"), "diff");
@@ -449,18 +461,21 @@ try {
     const code = await find(page, "Request");
     assert.equal(code.count > 0, true); assert.equal(code.index, 1);
     await js(page, "window.__koFindCancel()");
-    await page.keyboard.press("g"); await page.keyboard.press("Enter");
-    await page.waitForFunction("document.querySelector('.fh[data-file=\"0\"] .fold').getAttribute('aria-expanded')==='false'");
+    await page.locator('file-tree-container').locator('[data-item-path="ko_server/src/router.rs"]').click();
+    await page.locator('#diff').focus(); await page.keyboard.press("Enter");
+    await page.waitForFunction("document.querySelector('.fh[data-file=\"4\"] .fold').getAttribute('aria-expanded')==='false'");
     await page.keyboard.press("Enter");
-    await page.waitForFunction("document.querySelector('.fh[data-file=\"0\"] .fold').getAttribute('aria-expanded')==='true'");
+    await page.waitForFunction("document.querySelector('.fh[data-file=\"4\"] .fold').getAttribute('aria-expanded')==='true'");
     await page.keyboard.press("j"); await page.waitForFunction("document.getElementById('cursor-description').textContent.includes('unchanged lines')");
     await page.keyboard.press("Enter");
-    await page.waitForFunction(`window.kodiff.view.getRenderedItems().some(item=>item.id==='0'
+    await page.waitForFunction(`window.kodiff.view.getRenderedItems().some(item=>item.id==='4'
       &&item.element.shadowRoot.querySelector('[data-column-number][data-line-type="context-expanded"]'))`);
     await page.keyboard.press("j");
     await page.waitForFunction(`(()=>{const text=document.getElementById('cursor-description').textContent;
       return text.includes('unchanged')&&!text.includes('unchanged lines')})()`);
-    await page.keyboard.press("G"); await page.keyboard.press("g"); await page.keyboard.press("j");
+    await page.keyboard.press("G");
+    await page.locator('file-tree-container').locator('[data-item-path="ko_server/src/router.rs"]').click();
+    await page.locator('#diff').focus(); await page.keyboard.press("j");
     await page.waitForFunction("document.getElementById('cursor-description').textContent.includes('unchanged lines')");
     assert.equal(await js(page, "document.getElementById('toast').textContent"), "");
     let quit = false;
