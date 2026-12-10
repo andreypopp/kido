@@ -5,6 +5,7 @@ import { Context, require, equal, koaIdle, koaWorking, paneFocus, hideLatest } f
 import { js, ready, type Insets } from "./capture.ts";
 import { image } from "./images.ts";
 import { fixtures } from "./cases.ts";
+import { catalogue } from "./catalogue.ts";
 import { followMonitor } from '../testdata/follow-monitor.ts';
 type Scenario = "transcript" | "dialogs" | "controls" | "exit" | "failed" | "completion" | "markdown" | "media" | "attachments" | "userMarkdown" | "thinkingMarkdown" | "reveal" | "lightbox" | "agents" | "composer" | "questions" | "bang" | "commands" | "notices" | "latest" | "sessions" | "views" | "jobs" | "paths";
 function writeAsset(path: string, bytes: string | Buffer): void { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, bytes); }
@@ -15,6 +16,7 @@ function requireLess(a: number, b: number, message = ""): void { require(a < b, 
 function requireLessEqual(a: number, b: number, message = ""): void { require(a <= b, message); }
 function requireGreaterEqual(a: number, b: number, message = ""): void { require(a >= b, message); }
 export async function run(context: Context, browser: Browser, shared?: Page): Promise<void> {
+if (context.fixture === "Catalogue") { await catalogue(context, browser); return; }
 const fixture = requireValue(fixtures.find(value => value.name === context.fixture));
 const webviewJS = js, webviewUntil = context.until.bind(context), koaMeasured = context.measured.bind(context), setTheme = context.setTheme.bind(context), replayRoot = context.replayRoot.bind(context);
 async function advanceReplay(web: Page): Promise<void> {

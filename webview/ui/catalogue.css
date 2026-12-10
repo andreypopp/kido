@@ -1,0 +1,30 @@
+@import "./tokens.css";
+@import "./popup.css";
+.ko-catalogue {
+  box-sizing: border-box;
+  min-height: 100vh;
+  margin: 0;
+  padding: var(--s-6);
+  background: var(--ko-bg);
+}
+.ko-catalogue > * { font-size: var(--fs-ui); }
+.ko-catalogue h1 { font-size: var(--fs-ui); font-weight: 600; }
+.ko-catalogue h1, .ko-catalogue p { margin: 0 0 var(--s-4); }
+.ko-catalogue-controls { display: flex; flex-wrap: wrap; gap: var(--s-4); }
+.ko-catalogue-controls button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+}
+.ko-catalogue-pane {
+  position: relative;
+  box-sizing: border-box;
+  width: min(100%, round(calc(var(--px) * 640), 1px));
+  height: round(calc(var(--px) * 280), 1px);
+  margin-top: var(--s-6);
+}
+.ko-catalogue-anchor { position: absolute; }
+.ko-catalogue-neighbour { position: absolute; bottom: 0; left: 0; }
+.ko-catalogue-second { font: var(--fs-ui)/var(--lh-ui) var(--prose); }

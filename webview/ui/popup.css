@@ -1,0 +1,38 @@
+.ko-popup, .ko-ui .cm-tooltip {
+  position: absolute;
+  box-sizing: border-box;
+  max-width: calc(100% - var(--popup-inset) * 2);
+  max-height: calc(100% - var(--popup-inset) * 2);
+  overflow: auto;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--line-color);
+  border-radius: 0;
+  background: var(--ko-bg);
+  color: var(--ko-fg);
+  box-shadow: 0 var(--s-2) var(--s-5) color-mix(in srgb, var(--ko-fg) var(--line), transparent);
+  font: var(--fs-ui)/var(--lh-ui) var(--prose);
+  z-index: 1;
+}
+.ko-popup {
+  margin-block: var(--popup-gap);
+  scroll-margin: var(--popup-inset);
+  text-indent: var(--popup-row-inset);
+}
+.ko-popup .ko-row {
+  box-sizing: border-box;
+  display: block;
+  width: 100%;
+  height: var(--h-row);
+  padding: 0 var(--popup-row-inset);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: start;
+  text-indent: 0;
+}
+.ko-popup .ko-row[aria-selected="true"] {
+  background: color-mix(in srgb, var(--ko-fg) var(--marked), var(--ko-bg));
+}
+.ko-popup .ko-row:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }

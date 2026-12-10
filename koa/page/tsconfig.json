@@ -1,6 +1,12 @@
 {
   "compilerOptions": {
     "target": "ES2024",
+    "jsx": "react-jsx",
+    "paths": {
+      "react": ["../../webview/ui/node_modules/@types/react"],
+      "react/jsx-runtime": ["../../webview/ui/node_modules/@types/react/jsx-runtime"],
+      "react-dom/client": ["../../webview/ui/node_modules/@types/react-dom/client"]
+    },
     "module": "ESNext",
     "moduleResolution": "bundler",
     "lib": ["ES2024", "DOM", "DOM.Iterable"],
@@ -11,5 +17,5 @@
     "erasableSyntaxOnly": true,
     "allowImportingTsExtensions": true
   },
-  "include": ["*.ts"]
+  "include": ["*.ts", "*.tsx"]
 }

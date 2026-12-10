@@ -1,0 +1,45 @@
+@import "../theme.css";
+.ko-ui {
+  --px: calc(var(--ko-font-size) / 13);
+  --fs-ui: round(calc(var(--px) * 12), 1px);
+  --lh-ui: round(calc(var(--px) * 18), 1px);
+  --fs-small: round(calc(var(--px) * 11), 1px);
+  --fs-mini: round(calc(var(--px) * 10), 1px);
+  --lh-code: round(up, calc(var(--px) * 19), 1px);
+  --s-1: round(calc(var(--px) * 2), 1px);
+  --s-2: round(calc(var(--px) * 4), 1px);
+  --s-3: round(calc(var(--px) * 6), 1px);
+  --s-4: round(calc(var(--px) * 8), 1px);
+  --s-5: round(calc(var(--px) * 12), 1px);
+  --s-6: round(calc(var(--px) * 16), 1px);
+  --h-row: round(calc(var(--px) * 22), 1px);
+  --h-path: round(calc(var(--px) * 26), 1px);
+  --side: round(calc(var(--px) * 24), 1px);
+  --mark: round(calc(var(--px) * 12), 1px);
+  --measure: round(calc(var(--px) * 720), 1px);
+  --muted: 65%;
+  --faint: 45%;
+  --line: 18%;
+  --line-strong: 30%;
+  --band: 5%;
+  --marked: 8%;
+  --accent: var(--ko-color-4);
+  --accent-band: color-mix(in srgb, var(--accent) 9%, var(--ko-bg));
+  --ok: var(--ko-color-2);
+  --error: var(--ko-color-1);
+  --warning: var(--ko-color-3);
+  --prose: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --code: var(--ko-font-family);
+  --secondary: color-mix(in srgb, var(--ko-fg) var(--muted), var(--ko-bg));
+  --faint-text: color-mix(in srgb, var(--ko-fg) var(--faint), var(--ko-bg));
+  --line-color: color-mix(in srgb, var(--ko-fg) var(--line), var(--ko-bg));
+  --popup-gap: var(--s-2);
+  --popup-inset: var(--s-4);
+  --popup-row-inset: var(--s-4);
+  color: var(--ko-fg);
+  font: var(--ko-font-size)/var(--lh-ui) var(--prose);
+  container-type: inline-size;
+}
+@container (width < calc(560em / 13)) {
+  .ko-ui > * { --side: round(calc(var(--px) * 20), 1px); }
+}

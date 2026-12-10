@@ -284,6 +284,46 @@ responses in progress to finish within its bound before it destroys
 remaining connections. Browser mode supplies neither Kido's sandbox
 nor its page bridge.
 
+### The component library
+
+`webview/ui/` is the one React component library of the webview
+pages: koa's page now, kodiff and konfigure later. The designer owns
+its look and its list of components
+(`app/design/webview-ui/NOTES.md`); `webview/ui/catalogue.html`
+shows each component in each state (`make -C webview/ui serve`).
+React and react-dom are its only runtime dependencies, pinned to
+one exact version in its lockfile.
+
+Each program bundles the files that it imports with its own esbuild,
+with one React copy (the library's), so an installed program needs
+no `node_modules`, and ko and koa ship no copy of the library.
+The rules keep it small and safe beside other renderers, because
+kodiff's bundle has a size cap and also holds Preact (inside
+`@pierre/trees`):
+
+- One value export for each file and no index file, so a page takes
+  only what it imports. A component does not import its CSS; the
+  page's stylesheet imports `tokens.css` and the sheet of each
+  component that it uses.
+- No component names the global `document` or `window`, sets a
+  global, or adds a listener outside its own nodes except in an
+  effect, to its `ownerDocument`, removed in the cleanup.
+- Every size is a token of `tokens.css`, scaled by the terminal
+  font (one design px is the font size / 13, rounded to whole
+  pixels). A size that JS needs is read from the computed style of
+  the component's own nodes. Text widths are content and keep their
+  fractions; written positions are whole pixels.
+- A state (hover, focus, marked, open) changes no box. Colours come
+  only from the `--ko-*` properties of `webview/theme.css`.
+
+The library's node tests check the markup, the import isolation of
+each file and the source rules over every file. koa's visual fixture
+`Catalogue` checks the boxes in each state, the scale at two font
+sizes, the narrow limit and the listeners in WebKit.
+`koa/koa-build.test.ts` measures the bytes that the library and React
+add to koa's `page.js`; the cap in the test is the decision of the
+unit that adds them.
+
 ### Surfaces
 
 koa reads `view.surface` and runs on either. In a page pane (New
