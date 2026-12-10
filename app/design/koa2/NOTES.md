@@ -360,7 +360,7 @@ and their directories.
   The room over the list is empty. When the list is higher than
   the view it scrolls, and the view starts at its bottom.
 
-## The parts that were undesigned (proposal, 2026-12-10; the user: "let's design what's undesigned")
+## The parts that were undesigned (the user approved them, 2026-12-10: "looks good"; the user: "let's design what's undesigned")
 
 - **The model's and the thinking level's pickers** (17a, 17b): the
   completion's popup (square, the 1 px edge, the shadow, no hint
