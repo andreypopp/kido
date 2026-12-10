@@ -801,13 +801,23 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
     else scrollPosition(destination);
     view.render(true);
     const viewport = host.getBoundingClientRect();
-    const visible = view.getRenderedItems().flatMap(item => [...item.element.shadowRoot?.querySelectorAll<HTMLElement>("[data-line]") ?? []]
-      .map(element => ({ element, file: Number(item.id), bounds: element.getBoundingClientRect() })))
-      .filter(row => row.bounds.top >= viewport.top + metrics.header + 4 * metrics.line && row.bounds.bottom <= viewport.bottom - 4 * metrics.line)
+    const top = viewport.top + metrics.header + 4 * metrics.line, bottom = viewport.bottom - 4 * metrics.line;
+    const visible = view.getRenderedItems().flatMap(item => [
+      ...item.element.querySelectorAll<HTMLElement>(".fh,.comment-band"),
+      ...item.element.shadowRoot?.querySelectorAll<HTMLElement>("[data-line],[data-separator][data-expand-index]") ?? [],
+    ].map(element => {
+      const file = Number(item.id);
+      const selected: Cursor = element.matches(".fh") ? { type: "header", file }
+        : element.matches(".comment-band") ? { type: "comment", id: element.dataset.commentId ?? "" }
+        : element.hasAttribute("data-expand-index") ? { type: "gap", file, before: Number(element.dataset.expandIndex) }
+        : { type: "line", file, line: Number(element.dataset.line),
+          side: element.closest("[data-deletions]") || element.dataset.lineType === "change-deletion" ? "old" : "new" };
+      return { selected, bounds: element.getBoundingClientRect() };
+    })).filter(row => row.bounds.height > 0 && (row.bounds.top >= top && row.bounds.bottom <= bottom
+      || row.bounds.height > bottom - top && row.bounds.bottom > top && row.bounds.top < bottom))
       .sort((a, b) => a.bounds.top - b.bounds.top);
     const row = visible[0];
-    if (row) setCursor({ type: "line", file: row.file, line: Number(row.element.dataset.line),
-      side: row.element.closest("[data-deletions]") || row.element.dataset.lineType === "change-deletion" ? "old" : "new" }, "keyboard");
+    if (row) setCursor(row.selected, false);
     else markCursor();
   }
   host.addEventListener("click", event => {

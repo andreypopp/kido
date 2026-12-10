@@ -469,10 +469,21 @@ require of a copy.
   listener read it. A key changes the mode and the cursor at once,
   from the data; the view renders and scrolls after. There is no
   queue of keys. A key that arrives in composer mode before the
-  textarea exists is dropped, never run as a command. In the composer
-  and the filter no letter is a command. Space moves by the rows that
-  fit in the view less the header and three lines, with each row's
-  measured height and the code line's height for a row not measured.
+  textarea exists is dropped, never run as a command. A key of an IME
+  composition (`isComposing` or key code 229) is never a command. In
+  the composer and the filter no letter is a command. The mode follows
+  the focus: the filter, the tree (also the floating tree's controls,
+  so no diff key runs behind its modal), else the diff; closing the
+  Send menu or the `?` card gives the focus and its mode back to the
+  opener. Space moves by the rows that fit in the view less the
+  header and three lines, with each row's measured height and the
+  code line's height for a row not measured; the cursor goes to the
+  first row of any kind (header, comment, gap, line) in the band.
+- **Ranges.** A range keeps its side in both layouts: in Stacked an
+  old-side range whose end is a context line stays on the old side,
+  and `s` keeps it. Only a cursor with no range moves to the new side
+  of its row in Stacked. When a rebuild (`r`) hides either end of a
+  range, the range drops and the cursor stays on its line.
 - **One toast.** Every writer (delete with Undo, an error, a send
   result, Copy, the close warning) uses one page function, and every
   toast has a lifetime, because it covers content. In the column it

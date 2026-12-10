@@ -331,7 +331,7 @@ else {
       if (active instanceof HTMLElement) active.focus({ preventScroll: true });
       toast(copied ? "Copied" : "Could not copy the review.", undefined, 2000);
     }
-    function closeMenu() { menu.hidden = true; arrow.setAttribute("aria-expanded", "false"); mode = { type: "diff" }; opener.focus({ preventScroll: true }); }
+    function closeMenu() { menu.hidden = true; arrow.setAttribute("aria-expanded", "false"); restoreFocus(opener); }
     function send(target = chosen()?.target) {
       if (!target || pending || message === undefined || !unsent().length || mode.type === "composer") return;
       backToDiff();
@@ -551,8 +551,7 @@ else {
     close.setAttribute("aria-label", "Close");
     function closeCard() {
       card.close();
-      mode = { type: "diff" };
-      returnFocus.focus({ preventScroll: true });
+      restoreFocus(returnFocus);
     }
     close.onclick = closeCard;
     title.append(close);
@@ -593,10 +592,17 @@ else {
     }
     treeDialog.addEventListener("cancel", event => { event.preventDefault(); if (!menu.hidden) closeMenu(); else backToDiff(); });
     dismissOutside(treeDialog, backToDiff);
+    function focusMode(target: Node): Mode {
+      return filter.contains(target) ? { type: "filter" }
+        : treeHost.contains(target) || presentation === "hidden-open" && treeDialog.contains(target) ? { type: "tree" } : { type: "diff" };
+    }
+    function restoreFocus(target: HTMLElement) {
+      mode = focusMode(target);
+      target.focus({ preventScroll: true });
+    }
     window.addEventListener("focusin", event => {
       if (mode.type === "composer" || mode.type === "keys" || mode.type === "send_menu") return;
-      const path = event.composedPath();
-      mode = path.includes(filter) ? { type: "filter" } : path.includes(treeHost) ? { type: "tree" } : { type: "diff" };
+      if (event.target instanceof Node) mode = focusMode(event.target);
     });
     function tab(backwards: boolean) {
       if (mode.type === "send_menu") closeMenu();
@@ -728,7 +734,7 @@ else {
     }
     window.addEventListener("keydown", event => {
       if (event.repeat && event.key === "q") return;
-      if (event.isComposing || event.repeat && event.key === "Escape" && mode.type === "composer") return;
+      if (event.isComposing || event.keyCode === 229 || event.repeat && event.key === "Escape" && mode.type === "composer") return;
       if (mode.type === "composer" && !host.querySelector(".composer textarea")) {
         event.preventDefault();
         event.stopImmediatePropagation();
@@ -742,7 +748,7 @@ else {
       const action = binding(mode.type, event);
       if (!action) return;
       const active = document.activeElement;
-      if (mode.type === "diff" && active instanceof HTMLButtonElement && action.type !== "tab" && action.type !== "backtab"
+      if ((mode.type === "diff" || mode.type === "tree") && active instanceof HTMLButtonElement && action.type !== "tab" && action.type !== "backtab"
         && (event.key === "Enter" || event.key === " ")) return;
       event.preventDefault();
       event.stopImmediatePropagation();

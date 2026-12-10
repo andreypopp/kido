@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { binding, bindings } from "./page/keys.ts";
 
-const plain = { metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, isComposing: false };
+const plain = { metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, isComposing: false, keyCode: 0 };
 test("bindings are unique within each mode", () => {
   const seen = new Set<string>();
   for (const entry of bindings) for (const mode of entry.modes) for (const key of entry.keys) {
@@ -29,6 +29,11 @@ test("modified letters are not plain commands; composing text passes through", (
   }
   assert.deepEqual(binding("diff", { ...plain, key: "ArrowDown", shiftKey: true }), { type: "move", motion: { type: "range", direction: 1 } });
   assert.deepEqual(binding("diff", { ...plain, key: "J", shiftKey: true }), { type: "move", motion: { type: "file", direction: 1 } });
+});
+test("IME key code passes through in every mode", () => {
+  for (const mode of ["diff", "tree", "filter", "composer", "keys", "send_menu"] as const) {
+    assert.equal(binding(mode, { ...plain, key: "Tab", keyCode: 229 }), undefined);
+  }
 });
 test("composer and filter letters remain text", () => {
   for (const mode of ["composer", "filter"] as const) for (const key of ["j", "c", "q", "?", "v", "w", "H", "L", "0"]) assert.equal(binding(mode, { ...plain, key }), undefined);

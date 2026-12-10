@@ -103,6 +103,11 @@ export function first(context: Context): Cursor {
 }
 export function normalize(context: Context, cursor: Cursor): Cursor {
   const file = cursorFile(context, cursor);
+  if (cursor.type === "line" && cursor.anchor !== undefined
+    && (!context.shown(file, cursor.side, cursor.line) || !context.shown(file, cursor.side, cursor.anchor))) {
+    const { anchor: _anchor, ...line } = cursor;
+    cursor = line;
+  }
   if (context.display === "comments" && (!context.files.some(item => item.index === file) || cursor.type === "gap"
     || cursor.type === "line" && !context.shown(file, cursor.side, cursor.line))) {
     const nearest = [...context.comments].sort((a, b) => Math.abs(a.file - file) - Math.abs(b.file - file)
@@ -118,14 +123,8 @@ export function normalize(context: Context, cursor: Cursor): Cursor {
     const selected = cursor;
     const pairs = context.regions(file).flatMap(region => region.rows);
     const pair = pairs.find(row => row[selected.side] === selected.line);
-    if (context.layout === "stacked" && selected.side === "old" && pair?.new !== undefined) {
-      const anchor = pairs.find(row => row.old === selected.anchor)?.new;
-      return { type: "line", file, side: "new", line: pair.new, ...(anchor !== undefined ? { anchor } : {}) };
-    }
-    if (context.layout === "stacked" && selected.side === "old" && selected.anchor !== undefined
-      && pairs.some(row => row.old === selected.anchor && row.new !== undefined)) {
-      const { anchor: _anchor, ...line } = selected;
-      return line;
+    if (context.layout === "stacked" && selected.side === "old" && selected.anchor === undefined && pair?.new !== undefined) {
+      return { type: "line", file, side: "new", line: pair.new };
     }
     if (pair && context.shown(file, selected.side, selected.line)) return selected;
   }

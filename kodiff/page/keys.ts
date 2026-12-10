@@ -81,9 +81,9 @@ export const bindings: Binding[] = [
   { modes: ["keys"], keys: ["?", "Escape"], action: { type: "help" }, label: "Close the list of keys" },
 ];
 export function binding(mode: Mode["type"], event: {
-  key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean; isComposing: boolean;
+  key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean; isComposing: boolean; keyCode: number;
 }): Action | undefined {
-  if (event.isComposing) return;
+  if (event.isComposing || event.keyCode === 229) return;
   const modifiers = `${event.metaKey ? "Meta+" : ""}${event.ctrlKey ? "Control+" : ""}${event.altKey ? "Alt+" : ""}`;
   const shift = event.shiftKey && (event.key.length !== 1 || event.key === " ") ? "Shift+" : "";
   return bindings.find(binding => binding.modes.some(candidate => candidate === mode || candidate === "everywhere")

@@ -172,7 +172,7 @@ below, on its side only, and its number at full strength, 600. A
 comment under the cursor has a 1.5 px accent outline; a header or
 an "unchanged" row has the 8% fill. At the start the cursor is on
 the first changed line of the first file. The scroll keeps the
-cursor in view, with three lines of room and under the sticky
+cursor in view, with four lines of room and under the sticky
 header. A click puts the cursor on the row; the pointer's hover
 does not move it.
 

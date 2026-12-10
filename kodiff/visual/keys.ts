@@ -36,6 +36,106 @@ const errors: string[] = [];
 try {
   await mkdir("/tmp/kodiff-keys", { recursive: true });
   const regressions: { name: string; review?: Review; patch?: string; run(page: Page): Promise<void> }[] = [
+    ...(["split", "stacked"] as const).flatMap(layout => ([-1, 1] as const).map(direction => ({
+      name: `regression deletion range ${layout} ${direction}`, review: { ...initial, layout },
+      patch: 'diff --git a/a.ts b/a.ts\n--- a/a.ts\n+++ b/a.ts\n@@ -3,4 +3,5 @@\n context\n-old\n+new\n+extra\n tail\n end\n',
+      async run(page: Page) {
+        await page.locator('#diff').focus();
+        if (layout === 'split') await page.keyboard.press('h');
+        else {
+          await page.keyboard.press('g');
+          for (let i=0;i<3;i++) await page.keyboard.press('j');
+        }
+        assert.match(await page.locator('#cursor-description').textContent() ?? '', /^old, 4,/);
+        await page.keyboard.press(direction === 1 ? 'Shift+ArrowDown' : 'Shift+ArrowUp');
+        assert.deepEqual(await js(page, 'window.kodiff.view.getSelectedLines()'),
+          { id: '0', range: { start: 4, end: 4 + direction, side: 'deletions' } });
+        assert.equal(await js(page, `window.kodiff.view.getRenderedItems().flatMap(item=>[...item.element.shadowRoot.querySelectorAll('[data-line][data-kodiff-range]')]).length`), 2);
+        if (layout === 'split') {
+          await page.keyboard.press('s');
+          assert.deepEqual(await js(page, 'window.kodiff.view.getSelectedLines()'),
+            { id: '0', range: { start: 4, end: 4 + direction, side: 'deletions' } });
+          await page.keyboard.press('s');
+        }
+        await page.keyboard.press('c');
+        await page.locator('.composer-label').waitFor();
+        assert.equal(await page.locator('.composer-label').textContent(), `Lines ${Math.min(4,4+direction)}–${Math.max(4,4+direction)}`);
+        await page.getByRole('textbox', {name:'Comment for the agent'}).fill('range');
+        const saved = page.waitForRequest(request => request.url().endsWith('/review') && request.postDataJSON().review.comments.length > 0);
+        await page.keyboard.press('Meta+Enter');
+        assert.deepEqual((await saved).postDataJSON().review.comments[0].place,
+          {type:'lines', side:'old', first:Math.min(4,4+direction), last:Math.max(4,4+direction)});
+      },
+    }))),
+    { name: "regression comments drops hidden anchor", review: { ...initial, comments: [
+      { id: 'visible', file: 0, place: { type: 'lines', side: 'new', first: 20, last: 20 }, text: 'visible' },
+    ] }, patch: 'diff --git a/a.ts b/a.ts\nnew file mode 100644\n--- /dev/null\n+++ b/a.ts\n@@ -0,0 +1,40 @@\n'+Array.from({length:40},(_,i)=>'+line '+(i+1)+'\n').join(''), async run(page) {
+      await page.locator('#diff').focus(); await page.keyboard.press('V');
+      for(let i=1;i<20;i++) await page.keyboard.press('Shift+ArrowDown');
+      await page.keyboard.press('r');
+      assert.equal(await js(page, 'window.kodiff.view.getSelectedLines()'), null);
+      await page.keyboard.press('c'); await page.locator('.composer-label').waitFor();
+      assert.equal(await page.locator('.composer-label').textContent(), 'Line 20');
+    } },
+    { name: "regression paging inside a tall file comment", review: { ...initial, comments: [
+      { id:'tall', file:0, place:{type:'file'}, text:Array.from({length:200},(_,i)=>`Comment row ${i}`).join('\n') },
+    ] }, async run(page) {
+      await page.locator('#diff').focus(); await page.keyboard.press('g');
+      await page.keyboard.press('Space');
+      assert.equal(await page.locator('#cursor-description').textContent(), 'comment on file, '+Array.from({length:200},(_,i)=>`Comment row ${i}`).join('\n'));
+      const down = await js<number>(page, 'window.kodiff.view.getScrollTop()');
+      assert.ok(down > 0);
+      await page.keyboard.press('Space');
+      assert.ok(await js<number>(page, 'window.kodiff.view.getScrollTop()') > down);
+      await page.keyboard.press('Shift+Space');
+      assert.equal(await js(page, 'window.kodiff.view.getScrollTop()'), down);
+    } },
+    { name: "regression paging folded headers", patch: Array.from({length:100},(_,i)=>`diff --git a/f${i}.png b/f${i}.png\nBinary files a/f${i}.png and b/f${i}.png differ\n`).join(''), async run(page) {
+      await page.locator('#diff').focus(); await page.keyboard.press('g');
+      const before = await page.locator('#cursor-description').textContent();
+      await page.keyboard.press('Space');
+      assert.notEqual(await page.locator('#cursor-description').textContent(), before);
+      assert.equal(await js(page, `(()=>{const row=document.querySelector('[data-kodiff-cursor="header"]'),box=row.getBoundingClientRect(),host=document.querySelector('#diff').getBoundingClientRect();return box.top>=host.top&&box.bottom<=host.bottom})()`), true);
+      const down = await page.locator('#cursor-description').textContent();
+      await page.keyboard.press('Shift+Space');
+      assert.notEqual(await page.locator('#cursor-description').textContent(), down);
+    } },
+    { name: "regression floating tree controls keep tree mode", async run(page) {
+      await page.setViewportSize({width:500,height:600});
+      await page.waitForFunction("document.body.classList.contains('compact')");
+      await page.keyboard.press('t');
+      assert.equal(await js(page, "document.getElementById('tree-dialog').open"), true);
+      await page.keyboard.press('Tab');
+      const before = await page.locator('#cursor-description').textContent();
+      await page.keyboard.press('c');
+      assert.equal(await page.locator('.composer').count(), 0);
+      assert.equal(await page.locator('#cursor-description').textContent(), before);
+      assert.equal(await js(page, 'document.activeElement.id'), 'wrap');
+      const wrap = await page.locator('#wrap').getAttribute('aria-pressed');
+      await page.keyboard.press('Enter');
+      assert.notEqual(await page.locator('#wrap').getAttribute('aria-pressed'), wrap);
+      assert.equal(await js(page, "document.getElementById('tree-dialog').open"), true);
+    } },
+    { name: "regression Send restores tree mode", review: { ...initial, comments: [
+      { id:'note', file:0, place:{type:'file'}, text:'note' },
+    ] }, async run(page) {
+      await page.keyboard.press('t');
+      await page.keyboard.press('S'); await page.locator('[role=menuitem]').first().waitFor();
+      await page.keyboard.press('Escape');
+      const before = await page.locator('#cursor-description').textContent();
+      const focused = await js(page, 'window.kodiff.tree.getFocusedItem()?.getPath()');
+      await page.keyboard.press('j');
+      assert.equal(await page.locator('#cursor-description').textContent(), before);
+      assert.notEqual(await js(page, 'window.kodiff.tree.getFocusedItem()?.getPath()'), focused);
+    } },
+    { name: "regression IME does not change mode", async run(page) {
+      await page.locator('#diff').focus();
+      const before = await page.locator('#cursor-description').textContent();
+      await page.locator('#diff').dispatchEvent('keydown', {key:'c',keyCode:229,bubbles:true,composed:true});
+      await page.keyboard.press('j');
+      assert.equal(await page.locator('.composer').count(), 0);
+      assert.notEqual(await page.locator('#cursor-description').textContent(), before);
+    } },
     { name: "keyboard cursor keeps four scaled rows of scroll margin", patch: 'diff --git a/long.ts b/long.ts\nnew file mode 100644\n--- /dev/null\n+++ b/long.ts\n@@ -0,0 +1,200 @@\n'+Array.from({length:200},(_,i)=>'+line '+(i+1)+'\n').join(''), async run(page) {
       const failures: string[] = [];
       for (const size of [11, 13, 19.5]) {
@@ -283,7 +383,7 @@ try {
       await page.keyboard.press("s");
       await page.waitForFunction("document.querySelector('[data-layout=stacked]').getAttribute('aria-pressed')==='true'");
       assert.deepEqual(await js(page, "window.kodiff.view.getSelectedLines()"),
-        { id: "4", range: { start: 119, end: 120, side: "additions" } });
+        { id: "4", range: { start: 115, end: 116, side: "deletions" } });
     } },
     { name: "Find keeps matches within each comment together", review: { ...initial, comments: [
       { id: "a", file: 4, place: { type: "file" }, text: "needle and needle" },

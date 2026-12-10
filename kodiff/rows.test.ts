@@ -85,14 +85,25 @@ test("hunk movement from old-side lines resolves paired positions in both direct
   assert.deepEqual(move(ctx, { type: "line", file: 0, side: "old", line: 12 }, { type: "hunk", direction: -1 }),
     { type: "line", file: 0, side: "old", line: 3 });
 });
-test("layout normalization projects both range ends, or drops an unpaired anchor", () => {
+test("layout normalization keeps ranges on their side", () => {
   const ctx = context("stacked");
-  assert.deepEqual(normalize(ctx, { type: "line", file: 0, side: "old", line: 6, anchor: 5 }),
-    { type: "line", file: 0, side: "new", line: 7, anchor: 6 });
+  for (const [line, anchor] of [[6, 5], [5, 4], [4, 5]]) {
+    const cursor = { type: "line" as const, file: 0, side: "old" as const, line, anchor };
+    assert.deepEqual(normalize(ctx, cursor), cursor);
+  }
+});
+test("ranges from a deletion extend onto context in both directions", () => {
+  const ctx = context("stacked");
+  for (const direction of [-1, 1] as const) {
+    assert.deepEqual(normalize(ctx, move(ctx, { type: "line", file: 0, side: "old", line: 4 }, { type: "range", direction })),
+      { type: "line", file: 0, side: "old", line: 4 + direction, anchor: 4 });
+  }
+});
+test("normalization drops a hidden range anchor and keeps its visible cursor", () => {
+  const ctx = context();
+  ctx.display = "comments"; ctx.shown = (_file, _side, line) => line === 5;
   assert.deepEqual(normalize(ctx, { type: "line", file: 0, side: "old", line: 5, anchor: 4 }),
-    { type: "line", file: 0, side: "new", line: 6 });
-  assert.deepEqual(normalize(ctx, { type: "line", file: 0, side: "old", line: 4, anchor: 5 }),
-    { type: "line", file: 0, side: "old", line: 4 });
+    { type: "line", file: 0, side: "old", line: 5 });
 });
 test("empty bodies have headers; unknown trailing gaps keep their hunk identity", () => {
   const ctx = context();
