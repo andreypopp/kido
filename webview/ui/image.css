@@ -1,0 +1,14 @@
+.ko-image {
+  display: inline-block;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: var(--s-2);
+  background: transparent;
+  line-height: 0;
+  overflow: hidden;
+}
+.ko-image > img { display: block; max-width: 100%; height: auto; }
+.ko-image-loading { background: color-mix(in srgb, var(--ko-fg) var(--band), var(--ko-bg)); }
+.ko-image:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.ko-image-gone { color: var(--faint-text); font-size: var(--fs-small); }

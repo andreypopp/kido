@@ -1,8 +1,11 @@
-import { readFileSync, mkdirSync } from 'node:fs';
+import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Browser } from 'playwright';
 import { Context, equal, require } from './context.ts';
 import { components } from './components.ts';
+import { collections } from './collections.ts';
+import { encode } from './pixels.ts';
+import { ready } from './capture.ts';
 
 export async function catalogue(context: Context, browser: Browser): Promise<void> {
   const session = await browser.newContext({ viewport: { width: 800, height: 600 }, deviceScaleFactor: 1 });
@@ -44,9 +47,18 @@ export async function catalogue(context: Context, browser: Browser): Promise<voi
   await page.evaluate("import('./catalogue.js').then(module => module.mountCatalogue(document.querySelector('#catalogue'), true)())");
   await page.waitForFunction(() => true);
   const baseline: string[] = await listeners();
+  await page.evaluate(() => document.documentElement.setAttribute('data-browser-dark', ''));
   await page.evaluate("import('./catalogue.js').then(module => { module.mountCatalogue(document.querySelector('#catalogue')); })");
   await page.waitForFunction(() => document.querySelector('.ko-catalogue-second')?.textContent === 'Independent React root');
   equal(await listeners(), baseline, 'Closed components add no owner listeners');
+  await page.waitForFunction(() => document.querySelector('.ko-catalogue-theme [aria-pressed="true"]')?.textContent === 'Dark');
+  await page.evaluate(() => document.documentElement.removeAttribute('data-browser-dark'));
+  await page.waitForFunction(() => document.querySelector('.ko-catalogue-theme [aria-pressed="true"]')?.textContent === 'Light');
+  if (context.selection?.has('collections')) {
+    await collections(context, page);
+    context.captured.add('collections');
+    return;
+  }
   await page.evaluate(() => { const button = document.querySelector('.ko-catalogue-controls button'); if (button instanceof HTMLElement) button.click(); });
   await page.waitForFunction(() => document.querySelector('.ko-popup') !== null);
   equal((await listeners()).sort(), [...baseline, 'keydown', 'pointerdown'].sort(), 'Only open Popup effects add owner listeners');
@@ -154,12 +166,32 @@ export async function catalogue(context: Context, browser: Browser): Promise<voi
   require(resized, 'Open Popup follows pane resize without an anchor change');
   await page.setViewportSize({ width: 800, height: 600 });
   await page.getByRole('button', { name: 'Anchor middle' }).click();
+  await page.evaluate(() => { for (const animation of document.getAnimations()) { animation.pause(); animation.currentTime = 0; } });
+  await ready(page);
+  const height = await page.evaluate(() => Math.ceil(document.documentElement.scrollHeight));
+  await page.setViewportSize({ width: 800, height });
+  require(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight), 'Full catalogue fits the capture viewport');
   mkdirSync(join(context.root, 'build/koa-visual/output'), { recursive: true });
   for (const theme of ['light', 'dark']) {
     await page.evaluate(value => document.documentElement.toggleAttribute('data-browser-dark', value === 'dark'), theme);
-    await page.screenshot({ path: join(context.root, 'build/koa-visual/output', 'Catalogue-' + theme + '.png') });
-    if (!context.selection || context.selection.has(theme)) await context.pageSnapshot(theme, 'Catalogue');
+    await page.waitForFunction(theme => document.querySelector('.ko-catalogue-theme [aria-pressed="true"]')?.textContent === (theme === 'dark' ? 'Dark' : 'Light'), theme);
+    const captured = await context.pageSnapshot(theme, 'Catalogue');
+    writeFileSync(join(context.root, 'build/koa-visual/output', 'Catalogue-' + theme + '.png'), encode(captured));
   }
+  await page.evaluate(() => document.documentElement.removeAttribute('data-browser-dark'));
+  await page.waitForFunction(() => document.querySelector('.ko-catalogue-theme [aria-pressed="true"]')?.textContent === 'Light');
+  await page.getByRole('button', { name: 'Open files-light.png' }).press('Enter');
+  const overlay = page.getByRole('dialog', { name: 'files-light.png' });
+  await overlay.waitFor();
+  equal(await overlay.locator('.ko-overlay-caption').textContent(), 'files-light.png · 1140 × 1000 · 212 KB');
+  equal(await overlay.evaluate(node => node.getBoundingClientRect().height), 160, 'Catalogue Overlay fills its shortened pane');
+  require(await overlay.evaluate(node => node === node.ownerDocument.activeElement && node.matches(':focus-visible')), 'The open Overlay holds keyboard focus');
+  equal(await overlay.evaluate(node => getComputedStyle(node).outlineWidth), '0px', 'Overlay focus holder has no browser ring');
+  const openOverlay = await context.pageSnapshot('overlay-light', 'Catalogue');
+  writeFileSync(join(context.root, 'build/koa-visual/output', 'Catalogue-overlay-light.png'), encode(openOverlay));
+  await overlay.evaluate(node => node.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+  await overlay.waitFor({ state: 'detached' });
   await components(context, page);
+  await collections(context, page);
   context.captured.add('geometry');
 }

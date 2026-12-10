@@ -12,8 +12,12 @@
   box-shadow: inset 0 -1px 0 var(--line-color);
   font-size: var(--fs-small);
   white-space: nowrap;
+  overflow: hidden;
 }
-.ko-path-crumb { display: inline-flex; gap: var(--s-3); min-width: 0; }
+.ko-path-crumb { display: inline-flex; flex: 0 1000 auto; gap: var(--s-3); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ko-path-crumb:first-of-type { flex-shrink: 10; }
+.ko-path-crumb:last-child { flex-shrink: 1; min-width: round(calc(var(--px) * 40), 1px); }
+.ko-path-divider, .ko-path-back { flex: none; }
 .ko-path-crumb button, .ko-path-crumb span { padding: 0; border: 0; background: transparent; color: var(--secondary); font: inherit; overflow: hidden; text-overflow: ellipsis; }
 .ko-path-crumb button:focus-visible {
   outline: 0;
@@ -23,3 +27,14 @@
 .ko-path-crumb button:hover { color: var(--ko-fg); }
 .ko-path-crumb [aria-current="page"] { color: var(--ko-fg); font-weight: 600; }
 .ko-path-crumb .ko-path-divider { color: var(--faint-text); }
+.ko-path-back {
+  position: absolute;
+  inset-inline-start: calc(var(--side) - var(--mark) - var(--s-1));
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--secondary);
+  font: inherit;
+}
+.ko-path-back:hover { color: var(--ko-fg); }
+.ko-path-back:focus-visible { outline: 0; text-decoration: underline 2px var(--accent); }

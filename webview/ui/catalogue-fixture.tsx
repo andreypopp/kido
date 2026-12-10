@@ -1,6 +1,8 @@
 import { useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Band } from './band.tsx';
+import { List } from './list.tsx';
+import { Overlay } from './overlay.tsx';
 import { Chip } from './chip.tsx';
 import { FootCells } from './foot-cells.tsx';
 import { LineField } from './line-field.tsx';
@@ -15,9 +17,16 @@ export function mountFixture(host: HTMLElement, name: string): void {
     const [active, setActive] = useState(false);
     const [value, setValue] = useState('answer');
     const [events, setEvents] = useState<string[]>([]);
+    const [marked, setMarked] = useState(0);
+    const [shown, setShown] = useState(false);
     const action = (name: string) => setEvents(events => [...events, name]);
     let content: ReactNode;
     switch (name) {
+      case 'list-top': case 'list-bottom': case 'list-empty': content = <List rows={name === 'list-empty' ? [] : active ? ['Filtered'] : Array.from({ length: 40 }, (_, index) => 'Row ' + index)} marked={marked} from={name === 'list-bottom' ? 'bottom' : 'top'} label="Choices" onMark={index => { setMarked(index); action('mark:' + index); }} onChoose={index => action('choose:' + index)} row={(row, selected) => <><span className="ko-row-check">{selected ? '✓' : ''}</span><span>{row}</span></>} />; break;
+      case 'overlay': case 'overlay-empty': content = <><button type="button" onClick={() => setShown(true)}>Open overlay</button>{shown && <Overlay label="Preview" onClose={() => { setShown(false); action('close'); }}>{name === 'overlay' ? <><button type="button" onClick={() => action('first')}>First</button><span>Content</span><button type="button" onClick={() => action('last')}>Last</button></> : <span>Content</span>}</Overlay>}</>; break;
+      case 'cursor-row': content = <><button type="button" className="ko-row" aria-selected={active}><span className="ko-row-check">✓</span>Row</button><div className="ko-popup" style={{ position: 'relative', margin: 0 }}><button type="button" className="ko-row ko-row-fill" aria-selected={active}><span className="ko-row-check">✓</span>Popup row</button></div></>; break;
+      case 'image': content = <button type="button" className="ko-image" aria-label="Image"><img width={40} height={24} alt="" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='40' height='24'/%3E" /></button>; break;
+      case 'path-narrow': content = <PathRow onBack={() => action('back')} crumbs={[{ label: 'First long parent', onClick: () => action('parent') }, { label: 'Middle long directory', onClick: () => action('middle') }, { label: 'Last long name' }]} />; break;
       case 'text-button': content = <><TextButton kind="rest" disabled={active} onClick={() => action('rest')}>Rest</TextButton><TextButton kind="main" onClick={() => action('main')}>Main</TextButton><TextButton kind="danger" onClick={() => action('danger')}>Danger</TextButton><TextButton kind="rest" disabled onClick={() => action('off')}>Off</TextButton></>; break;
       case 'toggle-words': content = <ToggleWords words={[{ value: 'folder', label: 'Folder' }, { value: 'all', label: 'All' }]} value={active ? 'all' : 'folder'} onChange={action} />; break;
       case 'chip': content = <Chip icon="▫" name="image.png" detail="12 KB" tone={active ? 'error' : 'rest'} onOpen={() => action('open')} onRemove={() => action('remove')} />; break;

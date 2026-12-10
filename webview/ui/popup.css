@@ -20,22 +20,15 @@
   text-indent: var(--popup-row-inset);
 }
 .ko-popup .ko-row {
-  box-sizing: border-box;
-  display: block;
-  width: 100%;
   height: var(--h-row);
   padding: 0 var(--popup-row-inset);
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font: inherit;
-  text-align: start;
   text-indent: 0;
+  white-space: nowrap;
 }
 .ko-popup .ko-row[aria-selected="true"] {
   background: color-mix(in srgb, var(--ko-fg) var(--marked), var(--ko-bg));
+  box-shadow: none;
 }
-.ko-popup .ko-row:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }
 @container style(--ko-appearance: dark) {
   .ko-popup, .ko-ui .cm-tooltip {
     border-color: color-mix(in srgb, var(--ko-fg) var(--line-strong), var(--ko-bg));

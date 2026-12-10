@@ -1,6 +1,8 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Popup } from './popup.tsx';
+import { List } from './list.tsx';
+import { Overlay } from './overlay.tsx';
 import { Band } from './band.tsx';
 import { Chip } from './chip.tsx';
 import { FootCells } from './foot-cells.tsx';
@@ -13,18 +15,28 @@ function Theme(): ReactNode {
   const ref = useRef<HTMLSpanElement>(null);
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
   useLayoutEffect(() => {
-    if (ref.current?.ownerDocument.defaultView?.location.hash === '#dark') setTheme('dark');
+    const owner = ref.current?.ownerDocument, view = owner?.defaultView;
+    if (!owner || !view) return;
+    const root = owner.documentElement;
+    if (view.location.hash === '#dark') root.setAttribute('data-browser-dark', '');
+    const read = () => setTheme(root.hasAttribute('data-browser-dark') ? 'dark' : 'light');
+    read();
+    const observer = new view.MutationObserver(read);
+    observer.observe(root, { attributes: true, attributeFilter: ['data-browser-dark'] });
+    return () => observer.disconnect();
   }, []);
-  useLayoutEffect(() => {
+  return <span ref={ref} className="ko-catalogue-theme"><ToggleWords<typeof theme> words={[{ value: 'light', label: 'Light' }, { value: 'dark', label: 'Dark' }]} value={theme} onChange={value => {
     const owner = ref.current?.ownerDocument;
     if (!owner) return;
-    owner.documentElement.toggleAttribute('data-browser-dark', theme === 'dark');
-    owner.defaultView?.history.replaceState(null, '', theme === 'dark' ? '#dark' : owner.defaultView.location.pathname);
-  }, [theme]);
-  return <span ref={ref} className="ko-catalogue-theme"><ToggleWords<typeof theme> words={[{ value: 'light', label: 'Light' }, { value: 'dark', label: 'Dark' }]} value={theme} onChange={setTheme} /></span>;
+    owner.documentElement.toggleAttribute('data-browser-dark', value === 'dark');
+    owner.defaultView?.history.replaceState(null, '', value === 'dark' ? '#dark' : owner.defaultView.location.pathname);
+  }} /></span>;
 }
 function Parts(): ReactNode {
   const [scope, setScope] = useState<'folder' | 'all'>('folder');
+  const [marked, setMarked] = useState(0);
+  const [shown, setShown] = useState(false);
+  const sessions = [{ name: ' the server only without clients', first: 'Make ko kill-server refuse while clients are attached.', time: '14:01' }, { name: ' Server in the palette', first: 'Design Cmd-P session switching.', time: 'Dec 7' }, { name: ' the review', first: 'Send closes the floating tree.', time: 'Dec 6' }];
   const [answer, setAnswer] = useState('--force');
   const [bar, setBar] = useState<'accent' | 'warning' | 'error' | 'none'>('accent');
   const foot = [
@@ -73,7 +85,28 @@ function Parts(): ReactNode {
       </div>
     </section>
     <h2>PathRow</h2>
-    <section className="ko-catalogue-turn" data-component="path-row"><PathRow crumbs={[{ label: '@kido-main', onClick: () => {} }, { label: '@reviewer' }]} /></section>
+    <section className="ko-catalogue-turn" data-component="path-row"><PathRow onBack={() => {}} crumbs={[{ label: '@kido-main', onClick: () => {} }, { label: '@reviewer' }]} /></section>
+    <h2>Popup rows</h2>
+    <section className="ko-catalogue-rows" data-component="popup-rows">
+      <div className="ko-catalogue-static" role="listbox" aria-label="Models">
+        <div className="ko-row-group">claude-bridge</div>
+        <div className="ko-row ko-row-fill" role="option" aria-selected="false"><span className="ko-row-check">✓</span><span className="ko-row-name">claude-fable-5-2</span><span className="ko-row-tag">in use</span></div>
+        <div className="ko-row ko-row-fill" role="option" aria-selected="true"><span className="ko-row-check" /><span className="ko-row-name">claude-<span className="ko-match">opus</span>-5-5</span><span className="ko-row-info">the marked row</span></div>
+        <div className="ko-row ko-row-fill" role="option" aria-selected="false"><span className="ko-row-check" /><span className="ko-dots"><span /><span /><span /></span></div>
+      </div>
+    </section>
+    <h2>List, from the bottom</h2>
+    <section className="ko-catalogue-list" data-component="list">
+      <List rows={sessions} marked={marked} from="bottom" label="Sessions" onMark={setMarked} onChoose={setMarked} row={row => <span className="ko-columns ko-catalogue-columns"><span><span className="ko-match">Stop</span>{row.name}</span><span className="ko-catalogue-queued">{row.first}</span><span className="ko-time">{row.time}</span></span>} />
+      <div className="ko-empty">No sessions match</div>
+      <button type="button" className="ko-text-button ko-load-row">Load earlier messages</button>
+    </section>
+    <h2>Image and Overlay</h2>
+    <section className="ko-catalogue-pane" data-component="overlay">
+      <button type="button" className="ko-image ko-image-loading ko-catalogue-image" aria-label="Open files-light.png" onClick={() => setShown(true)} />
+      <span className="ko-image-gone">shot-3.png · removed</span>
+      {shown && <Overlay label="files-light.png" onClose={() => setShown(false)}><span className="ko-image ko-image-loading ko-catalogue-big" /><span className="ko-overlay-caption">files-light.png · 1140 × 1000 · 212 KB</span></Overlay>}
+    </section>
     <h2>TextButton</h2>
     <section className="ko-catalogue-row" data-component="text-button">
       <TextButton kind="rest" onClick={() => {}}>Cancel</TextButton>

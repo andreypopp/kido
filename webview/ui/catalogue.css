@@ -17,6 +17,11 @@
 @import "./facts.css";
 @import "./prose.css";
 @import "./path-row.css";
+@import "./cursor-row.css";
+@import "./list.css";
+@import "./load-row.css";
+@import "./overlay.css";
+@import "./image.css";
 .ko-catalogue {
   box-sizing: border-box;
   min-height: 100vh;
@@ -59,3 +64,11 @@
 .ko-catalogue-message > .ko-prose { flex: 1; }
 html:has(.ko-catalogue) { background: var(--ko-bg); }
 .ko-catalogue-theme { position: fixed; top: var(--s-6); right: var(--s-6); z-index: 2; }
+.ko-catalogue-static { box-sizing: border-box; width: round(calc(var(--px) * 320), 1px); border: 1px solid var(--line-color); }
+.ko-catalogue-static .ko-row { height: var(--h-row); padding: 0 var(--popup-row-inset); white-space: nowrap; }
+.ko-catalogue-list { max-width: var(--measure); }
+.ko-catalogue-list > .ko-empty, .ko-catalogue-list > .ko-load-row { margin-block-start: var(--s-4); }
+.ko-catalogue-pane[data-component="overlay"] { height: round(calc(var(--px) * 160), 1px); }
+.ko-catalogue-columns { --ko-columns: round(calc(var(--px) * 230), 1px) 1fr auto; }
+.ko-catalogue-image { width: round(calc(var(--px) * 150), 1px); height: round(calc(var(--px) * 92), 1px); margin-inline-end: var(--s-4); }
+.ko-catalogue-big { width: 60%; height: 60%; }
