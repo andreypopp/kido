@@ -14,7 +14,12 @@ try {
     const header = page.locator(`.fh[data-file="${file}"]`);
     await header.waitFor();
     if (action === "key") await header.click();
-    await page.locator("#diff").evaluate((element, top) => { element.scrollTop = top; }, top);
+    await page.locator("#diff").evaluate((element, top) => new Promise<void>((resolve, reject) => {
+      if (element.scrollTop === top) { resolve(); return; }
+      const timer = setTimeout(() => reject(Error("scroll event timed out")), 5000);
+      element.addEventListener("scroll", () => { clearTimeout(timer); resolve(); }, { once: true });
+      element.scrollTop = top;
+    }), top);
     await page.waitForFunction(`window.kodiff.view.getScrollTop()===${top}`);
     await page.waitForFunction(`getComputedStyle(document.querySelector('.fh[data-file="${file}"]')).pointerEvents!=='none'`);
     const before = await js<number>(page, "new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(window.kodiff.view.getScrollTop()))))");
@@ -48,7 +53,12 @@ try {
       await longPage.waitForFunction("document.getElementById('cursor-description').textContent.includes('long9.ts, file header')");
       await longPage.locator("#filter").fill("");
     }
-    await longPage.locator("#diff").evaluate((element, value) => { element.scrollTop = value; }, top);
+    await longPage.locator("#diff").evaluate((element, value) => new Promise<void>((resolve, reject) => {
+      if (element.scrollTop === value) { resolve(); return; }
+      const timer = setTimeout(() => reject(Error("scroll event timed out")), 5000);
+      element.addEventListener("scroll", () => { clearTimeout(timer); resolve(); }, { once: true });
+      element.scrollTop = value;
+    }), top);
     await longPage.waitForFunction(`window.kodiff.view.getScrollTop()===${top}&&document.querySelector('.fh[data-file="0"]')&&getComputedStyle(document.querySelector('.fh[data-file="0"]')).pointerEvents!=='none'`);
     if (action === "click") {
       const button = await longPage.locator('.fh[data-file="0"] .comment').boundingBox();

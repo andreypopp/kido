@@ -20,7 +20,8 @@ export function createTree(host: HTMLElement, files: File[], preparedInput: File
     unsafeCSS: `
 [data-item-section="content"]{color:var(--ko-fg)}
 [data-item-type="folder"] [data-item-section="content"]{color:var(--muted)}
-[data-item-section="decoration"]{font-size:var(--fs-small);font-weight:400;font-variant-numeric:tabular-nums}
+[data-item-section="content"] > :first-child{flex:1;text-overflow:ellipsis;white-space:nowrap}
+[data-item-section="decoration"]{flex:none;font-size:var(--fs-small);font-weight:400;font-variant-numeric:tabular-nums}
 [data-item-section="git"]{font:600 var(--fs-mini)/var(--lh-mini) var(--ko-font-family)}
 [data-file-tree-virtualized-scroll="true"]{overflow-y:scroll}
 [data-item-type="file"] [data-item-section="icon"]{display:none}

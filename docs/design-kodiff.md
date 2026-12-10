@@ -416,7 +416,10 @@ require of a copy.
   scrolls only far enough to show the composer. A key that only asks a
   question (Escape with text in the composer) keeps the composer's
   height. A save keeps the composer until the saved review's comment
-  replaces it in the same turn. Keyboard movement keeps four code
+  replaces it in the same turn. Cancel and Escape of a composer give
+  the cursor back without a scroll; where the composer's removal
+  shrinks content above the viewport, the library's anchor keeps the
+  top row at its screen y. Keyboard movement keeps four code
   rows above the cursor, below the sticky header, and four below it.
   Movement inside this band does not scroll. Movement into its margin
   scrolls the least distance that restores the band, bounded by the
@@ -449,7 +452,8 @@ require of a copy.
   its name keeps the text box of any other row, and the toast has a
   fixed slot.
 - **The tree's selection** follows the diff's scroll, and the tree
-  scrolls to it. Only a file takes the selection.
+  scrolls to it. In a row, only the name shrinks, with an ellipsis;
+  the counts and the status keep their width. Only a file takes the selection.
 - **The totals** show the directory with `~` for the home
   directory, which the program reads and puts in the source record;
   the sent Markdown uses the same form. The directory is cut at its

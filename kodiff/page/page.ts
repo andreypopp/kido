@@ -190,7 +190,7 @@ const actions: CommentActions = {
     }
     mode = { type: "diff" };
     diff?.setDraft(undefined); updateReviewControls();
-    if (origin) diff?.setCursor(origin);
+    if (origin) diff?.setCursor(origin, false);
     host.focus({ preventScroll: true });
   },
   submit() {
