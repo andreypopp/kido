@@ -414,3 +414,148 @@ and their directories.
 
 Not checked: light at 900 px only; 17b and 21 were rendered but
 not looked at. In the mockup the picker's x is by eye.
+
+## Rulings on the build's inventory (the designer, 2026-12-10; koa2-mgr's list A to F)
+
+The first rule for everything here: **today's words and today's
+behaviour stand.** The mockup's words are stand-ins where they
+differ from the page ("84% → 12%", "pi exited with code 1",
+"Restart pi", "Close pane", "Confirm", "this directory", the job's
+foot, the open image's caption): use the page's words.
+
+**A fault of the mockup: there is NO status cell.** The user took
+it out on 2026-11-15 (`../koa/NOTES.md`, "The foot without the
+status cell") and that stands. The foot is: model · thinking, the
+context, the extension statuses, the gap, the cwd. The Ctrl-G
+state has no word; the band at 45% is the state and the editor's
+name is the band's tooltip. The mockup hides the cell now.
+
+Tones (F4): the library takes kodiff's build: secondary 65%,
+faint 45%. The neutral band is 5%, a popup's marked row 8%, the
+line 18%.
+
+CSS, not React (F5): agreed. Prose, CodeBlock, Option, Dots,
+RunLine, NoticeLine, DiffLines and Image are styles of the
+library that the transcript's own DOM wears.
+
+Scroll (E, F2, F3):
+
+- No "· End" hint (no hint lines).
+- A reply is not "new" while the reader is in the turn that they
+  sent. Unread is only for content that came while the view was
+  away from that turn, hidden or without the focus.
+- A view that is at the end follows, however it came there (the
+  user's scroll, "↓ Latest", a pane that opens at the end).
+- A glide of more than two view heights is a jump, at once.
+- A `!` command and a slash command at submit: open for the user;
+  until then no move.
+
+Components (A):
+
+- Band row: the Band with one line (a queued row).
+- Alert line: a NoticeLine in the error tone in the band, over
+  the draft; up to 3 lines, then cut, the whole text in its
+  tooltip.
+- A timed question: the seconds left as text in the code font,
+  faint, at the title's right. No burning line.
+- Text area: a LineField of several lines: the accent line is
+  under its last line; it grows to 6 lines, then scrolls.
+- Facts pairs: the key in the faint tone, the value in the text
+  colour, 16 between pairs, wrapping.
+- Load row ("load earlier"): a TextButton line at the text edge,
+  secondary tone, today's words.
+- Message time: the code font at 10, faint, at the measure's
+  right, on the first line; on its own line where today's rule
+  puts it.
+- Mention: the text colour at 600; under the pointer the accent
+  colour with a 1 px underline; gone: secondary, no pointer.
+- Path link: the code font in the text colour; under the pointer
+  a 1 px underline in the secondary tone.
+- PathRow: the back mark "‹" in the mark column, secondary. Names
+  that do not fit are cut from the middle ancestors first; the
+  last name keeps 40 at least; the cut ones are in a "…" word
+  that opens a Popup.
+- RunLine's marks: "!" in the mark column, accent at 600 (faint
+  for a quiet command); the dots at the summary's start.
+- Popup's row parts: a check in a fixed 10 slot at the left,
+  accent; a kind tag at the right, code font at 10, faint; an info
+  text after the name, secondary; pending: the dots at the row's
+  text start; a group label: a faint code-font row at 10 that the
+  keys skip.
+- Match highlight: the accent colour, no fill, no weight change
+  (also in completion, which is bold today).
+- Column row: a grid of columns, each cut at its end (Sessions).
+- Empty line: one secondary line at the list's place.
+- Keyboard focus mark: a row has the cursor's lines; a word (a
+  TextButton, a Link, a toggle word) has a 2 px accent underline
+  3 under its baseline; an image and a checkbox have a 2 px accent
+  outline 2 away. Never the browser's ring.
+- Image states: loading: its size in the 5% tone; gone: text;
+  focus: the outline.
+
+Transcript (B):
+
+- Attached paths of a user message: code-font lines under the
+  text, in the band, as path links.
+- Headings as today (1.3, 1.15, 1 em, 600). `hr`: a 1 px line at
+  18% (it is content). Links: the Link.
+- No code language label.
+- The caret and redacted thinking: as today.
+- The cwd, omitted and log lines: faint code-font lines, as
+  today.
+- An open agent or job step: its body at the steps' indent in the
+  text colour, with no line at its left; a job's output in the
+  code font with the 12-line cap and its own scroll.
+- A notice of several lines: the time on the first line; the next
+  lines wrap at the text edge; over 3 lines "Show N more lines".
+- /session: a NoticeLine with facts pairs under it. /export: a
+  NoticeLine with a path link. Compaction: the RunLine; while it
+  runs, the dots.
+- A shell command: running: the accent "!", the command, the
+  dots, the time; ended: the command in the text colour and its
+  time; failed: the command in the error colour; quiet: a faint
+  "!". Its output is open by default, 12 lines, then scrolls;
+  folded, the count of lines is at its right, faint.
+- No hover label on an image; its size is in the open image's
+  caption.
+- The scrollbar: the thin native one; its thumb in the 18% tone,
+  no track; the gutter as today.
+
+Dock (C):
+
+- A drop of files: the band's bar in the accent colour and one
+  text row "Drop to attach" (today's words) in the band; no
+  dashed frame, no new tint.
+- The foot's extras: the extension statuses are cells; the token
+  numbers are faint beside the percent; over 75% the meter's
+  filled part is the warning colour.
+- A queued row: the count of its attachments after its text
+  ("· 2 files", faint); a "×" at its right, faint, the text
+  colour under the pointer.
+- "+N queued · title": a faint text row under the question.
+- A question's buttons: TextButtons with today's words; a key's
+  mark is the key in the code font, faint, after the word, with
+  no chip.
+- The exit: its time at the right, faint; "No session file was
+  saved…" as a secondary line; a long message in the code font
+  with a 140 cap and its own scroll.
+- Sessions: loading: the dots at the list's bottom; an error: a
+  line in the error tone and "Try again"; "current": a faint word
+  after the name; the count of messages: a column of its own
+  before the time, faint; the confirm while koa works: a question
+  in the band (orange bar); a search that starts with "!", "/" or
+  "@" is plain text; under 560 a row is two lines (name and time;
+  first message), and the directory shows only in the "all"
+  scope, before the first message.
+- Completion: the kind tag and the directory's "/" are faint; the
+  dots for a pending request; "… N more, type to narrow" and "no
+  completions" stay as faint rows that the keys skip (they are
+  facts, not key hints).
+- A job's foot when it ended: no dot; the outcome word in the ok
+  or the error tone, then today's facts; the actions as today's.
+  ANSI colours as today.
+- Chips: refused: the name and its reason in the error colour;
+  uploading: the dots in the size's place.
+- Hover: a TextButton and a foot's word take the text colour; a
+  Popup's marked row follows the pointer; rows elsewhere have no
+  hover look. Disabled: 45%.
