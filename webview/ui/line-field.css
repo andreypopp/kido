@@ -14,3 +14,11 @@
 .ko-line-field::placeholder { color: var(--faint-text); }
 .ko-line-field:focus { box-shadow: 0 1px 0 var(--accent); }
 .ko-line-field[aria-invalid="true"] { box-shadow: 0 1px 0 var(--error); }
+.ko-line-field-wrap { position: relative; width: 100%; min-width: 0; }
+.ko-line-field-metrics { position: absolute; top: 0; left: 0; width: 0; height: var(--lh-ui); visibility: hidden; pointer-events: none; }
+textarea.ko-line-field {
+  max-height: calc(var(--lh-ui) * var(--ko-lines) + var(--s-1));
+  overflow: auto;
+  resize: none;
+  line-height: var(--lh-ui);
+}

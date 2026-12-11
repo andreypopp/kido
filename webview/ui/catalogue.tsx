@@ -36,6 +36,8 @@ function Parts(): ReactNode {
   const [scope, setScope] = useState<'folder' | 'all'>('folder');
   const [marked, setMarked] = useState(0);
   const [shown, setShown] = useState(false);
+  const [option, setOption] = useState(1);
+  const [long, setLong] = useState('The flag is --force.\nIt goes into the usage text.\nA third line.');
   const [model, setModel] = useState(1);
   const models = [{ provider: 'claude-bridge', name: 'claude-fable-5-2', used: true }, { provider: 'claude-bridge', name: 'claude-opus-5-5', used: false }, { provider: 'openai-codex', name: 'gpt-6.1-sol', used: false }];
   const [more, setMore] = useState<{ cut: readonly Crumb[]; word: HTMLElement; anchor: Anchor }>();
@@ -155,12 +157,19 @@ function Parts(): ReactNode {
       <Chip icon="▫" name="files-light.png" detail="212 KB" tone="rest" onOpen={() => {}} onRemove={() => {}} />
       <Chip icon="▫" name="NOTES.md" detail="31 KB" tone="rest" onRemove={() => {}} />
       <Chip icon="▫" name="core.dump" detail="too large" tone="error" onRemove={() => {}} />
+      <Chip icon="▫" name="trace.zip" detail={<span className="ko-dots"><span /><span /><span /></span>} tone="rest" onRemove={() => {}} />
     </section>
     <h2>LineField</h2>
     <section className="ko-catalogue-fields" data-component="line-field">
       <LineField value={answer} state="rest" label="Flag" onChange={setAnswer} />
       <LineField value="" state="rest" placeholder="Filter files" label="Filter" onChange={() => {}} />
       <LineField value="kill clients" state="error" label="Flag" onChange={() => {}} />
+      <LineField value={long} state="rest" label="Answer" lines={6} onChange={setLong} />
+    </section>
+    <h2>A question's options, and the job's dot</h2>
+    <section className="ko-catalogue-list" data-component="question">
+      <List rows={[{ key: '1', label: 'Yes' }, { key: '2', label: 'Yes, and do not ask again' }, { key: '3', label: 'No' }]} marked={option} from="top" label="Options" onMark={setOption} onChoose={setOption} row={row => <><span className="ko-row-key">{row.key}</span>{row.label}</>} />
+      <div className="ko-catalogue-row"><span className="ko-dot ko-dot-running" /><span className="ko-dot ko-dot-error" /><span className="ko-dot" /></div>
     </section>
   </>;
 }

@@ -32,6 +32,10 @@ export function mountFixture(host: HTMLElement, name: string): () => void {
     const action = (name: string) => setEvents(events => [...events, name]);
     let content: ReactNode;
     switch (name) {
+      case 'multiline': content = <><button type="button" onClick={() => setValue('one\ntwo\nthree\nfour\nfive')}>External long</button><button type="button" onClick={() => setValue('one')}>External short</button><button type="button" onClick={() => setValue('word '.repeat(12))}>External wrap</button><div onKeyDown={event => { if (event.key === 'Enter') action('enter:' + event.defaultPrevented); }}><LineField lines={3} label="Message" value={value} state={active ? 'error' : 'rest'} onChange={value => { setValue(value); action('edit:' + value); }} /></div></>; break;
+      case 'chip-node': content = <Chip icon="▫" name="image.png" detail={<><span className="ko-dot ko-dot-running" /> Active</>} tone="rest" onOpen={() => action('open')} onRemove={() => action('remove')} />; break;
+      case 'row-key': content = <button type="button" className="ko-row" aria-selected={active}><span className="ko-row-key">1</span><span>Command</span></button>; break;
+      case 'dot': content = <span className="ko-dot ko-dot-running" />; break;
       case 'popup-list': content = <Popup anchor={{ left: 100, top: 100, bottom: 120 }} label="Tall" onClose={() => {}}><List rows={Array.from({ length: 40 }, (_, index) => index)} marked={marked} from="top" label="Tall choices" onMark={setMarked} onChoose={index => action('choose:' + index)} row={index => 'Row ' + index} /></Popup>; break;
       case 'popup-growth': content = <Popup anchor={{ left: 100, top: 100, bottom: 120 }} label="Growing" onClose={() => {}}><GrowingContent /></Popup>; break;
       case 'popup-rule': content = <><input aria-label="Anchor" onChange={event => { const [left, top, bottom] = event.currentTarget.value.split(',').map(Number); setAnchor({ left, top, bottom }); }} /><Popup anchor={anchor} label="Rule" onClose={() => {}}><div className="ko-fixture-natural" /></Popup></>; break;

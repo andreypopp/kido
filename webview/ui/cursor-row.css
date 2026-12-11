@@ -24,6 +24,12 @@
   color: var(--accent);
   font: var(--fs-mini)/var(--lh-ui) var(--code);
 }
+.ko-row-key {
+  flex: none;
+  width: round(calc(var(--px) * 10), 1px);
+  color: var(--faint-text);
+  font: var(--fs-mini)/var(--lh-ui) var(--code);
+}
 .ko-row-name { flex: none; }
 .ko-row-info { flex: 1; min-width: 0; overflow: hidden; color: var(--secondary); text-overflow: ellipsis; white-space: nowrap; }
 .ko-row-tag { flex: none; margin-inline-start: auto; color: var(--faint-text); font: var(--fs-mini)/var(--lh-ui) var(--code); }

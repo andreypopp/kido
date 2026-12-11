@@ -1,0 +1,12 @@
+.ko-dot {
+  display: inline-block;
+  flex: none;
+  width: var(--s-3);
+  height: var(--s-3);
+  border-radius: 50%;
+  background: var(--faint-text);
+}
+.ko-dot-running { background: var(--ok); animation: ko-dot 1.6s ease-in-out infinite; }
+.ko-dot-error { background: var(--error); }
+@keyframes ko-dot { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .ko-dot-running { animation: none; } }
