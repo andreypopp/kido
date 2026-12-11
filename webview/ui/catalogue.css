@@ -18,6 +18,7 @@
 @import "./prose.css";
 @import "./path-row.css";
 @import "./cursor-row.css";
+@import "./unread.css";
 @import "./list.css";
 @import "./load-row.css";
 @import "./overlay.css";
@@ -74,3 +75,5 @@ html:has(.ko-catalogue) { background: var(--ko-bg); }
 .ko-catalogue-image { width: round(calc(var(--px) * 150), 1px); height: round(calc(var(--px) * 92), 1px); margin-inline-end: var(--s-4); }
 .ko-catalogue-big { width: 60%; height: 60%; }
 .ko-catalogue-narrow { position: relative; width: round(calc(var(--px) * 300), 1px); margin-top: var(--s-5); }
+.ko-catalogue-static .ko-row { box-shadow: none; }
+.ko-catalogue-static .ko-row[aria-selected="true"] { background: color-mix(in srgb, var(--ko-fg) var(--marked), var(--ko-bg)); }

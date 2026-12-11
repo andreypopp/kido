@@ -1,5 +1,5 @@
 .ko-diff-lines { margin: var(--s-1) 0 var(--s-2); font: var(--fs-mini)/var(--lh-code) var(--code); }
 .ko-diff-head { color: var(--secondary); }
-.ko-diff-line { color: var(--ko-fg); white-space: pre; }
+.ko-diff-line { margin-inline-start: calc(var(--s-4) * -1); padding-inline: var(--s-4); color: var(--ko-fg); white-space: pre; }
 .ko-diff-add { background: color-mix(in srgb, var(--ok) 12%, var(--ko-bg)); }
 .ko-diff-del { background: color-mix(in srgb, var(--error) 11%, var(--ko-bg)); }

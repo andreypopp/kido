@@ -36,6 +36,8 @@ function Parts(): ReactNode {
   const [scope, setScope] = useState<'folder' | 'all'>('folder');
   const [marked, setMarked] = useState(0);
   const [shown, setShown] = useState(false);
+  const [model, setModel] = useState(1);
+  const models = [{ provider: 'claude-bridge', name: 'claude-fable-5-2', used: true }, { provider: 'claude-bridge', name: 'claude-opus-5-5', used: false }, { provider: 'openai-codex', name: 'gpt-6.1-sol', used: false }];
   const [more, setMore] = useState<{ cut: readonly Crumb[]; word: HTMLElement; anchor: Anchor }>();
   const [moreMarked, setMoreMarked] = useState(0);
   const [chosenAncestor, setChosenAncestor] = useState('');
@@ -73,7 +75,7 @@ function Parts(): ReactNode {
     <section className="ko-catalogue-turn" data-component="turn">
       <Band tint="accent" bar="accent" width="measure"><div className="ko-catalogue-message"><div className="ko-prose"><p>Make <code>ko kill-server</code> refuse while clients are attached.</p></div><span className="ko-time">14:01</span></div></Band>
       <div className="ko-catalogue-text">
-        <div className="ko-notice"><span className="ko-notice-text">reloaded</span><span className="ko-time">13:58</span></div>
+        <div className="ko-notice ko-unread"><span className="ko-notice-text">reloaded</span><span className="ko-time">13:58</span></div>
         <div className="ko-notice ko-notice-warning"><span className="ko-notice-text">The context is at 84%.</span><span className="ko-time">13:59</span></div>
         <div className="ko-notice ko-notice-error"><span className="ko-notice-text">The provider answered 529 (overloaded).</span><span className="ko-time">13:59</span></div>
         <div className="ko-run ko-run-open">
@@ -92,8 +94,9 @@ function Parts(): ReactNode {
           <button type="button" className="ko-more">Show 42 more lines</button>
           <table><thead><tr><th>File</th><th>Change</th></tr></thead><tbody><tr><td><code>stop.rs</code></td><td>new: the refusal</td></tr><tr><td><code>router.rs</code></td><td>the arm passes force</td></tr></tbody></table>
           <blockquote>The e2e test fails before the change.</blockquote>
-          <p>Which name for the flag: <button type="button" className="ko-option" aria-pressed="true">--force</button>, <button type="button" className="ko-option">--now</button>?</p>
+          <p>Which name for the flag: <button type="button" className="ko-option" aria-pressed="true">--force</button>, <button type="button" className="ko-option">--now</button>? <span className="ko-option-set"><button type="button" className="ko-option">Other</button></span></p>
         </div>
+        <div className="ko-prose ko-prose-quiet"><p>The router should not hold the stop logic. One function in <code>stop.rs</code> decides; see <a href="#turn">the plan</a> and <code className="ko-path ko-path-open">ko_server/src/stop.rs</code>.</p><ul><li>the count comes from the state;</li><li>the flag comes from the request.</li></ul></div>
         <div className="ko-facts"><span><span className="ko-fact-key">from</span>@kido-main</span><span><span className="ko-fact-key">started</span>14:03</span><span><span className="ko-fact-key">log</span><a className="ko-path" href="#turn">/tmp/koa-jobs/e2e.log</a></span></div>
       </div>
     </section>
@@ -114,6 +117,10 @@ function Parts(): ReactNode {
         <div className="ko-row ko-row-fill" role="option" aria-selected="true"><span className="ko-row-check" /><span className="ko-row-name">claude-<span className="ko-match">opus</span>-5-5</span><span className="ko-row-info">the marked row</span></div>
         <div className="ko-row ko-row-fill" role="option" aria-selected="false"><span className="ko-row-check" /><span className="ko-dots"><span /><span /><span /></span></div>
       </div>
+    </section>
+    <h2>List with group labels</h2>
+    <section className="ko-catalogue-static" data-component="list-groups">
+      <List rows={models} marked={model} from="top" label="Models" onMark={setModel} onChoose={setModel} group={(row, index) => index === 0 || models[index - 1]?.provider !== row.provider ? row.provider : undefined} row={row => <><span className="ko-row-check">{row.used ? '✓' : ''}</span><span className="ko-row-name">{row.name}</span></>} />
     </section>
     <h2>List, from the bottom</h2>
     <section className="ko-catalogue-list" data-component="list">

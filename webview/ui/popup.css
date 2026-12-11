@@ -1,8 +1,6 @@
 .ko-popup, .ko-ui .cm-tooltip {
   position: absolute;
   box-sizing: border-box;
-  max-width: calc(100% - var(--popup-inset) * 2);
-  max-height: calc(100% - var(--popup-inset) * 2);
   overflow: auto;
   margin: 0;
   padding: 0;
@@ -15,6 +13,8 @@
   z-index: 1;
 }
 .ko-popup {
+  max-width: calc(100% - var(--popup-inset) * 2);
+  max-height: calc(100% - var(--popup-inset) * 2);
   margin-block: var(--popup-gap);
   scroll-margin: var(--popup-inset);
   text-indent: var(--popup-row-inset);
