@@ -210,6 +210,7 @@ const followingTick = "window.koaTickRequests=0;const followRequest=requestAnima
 async function scrollPage(module: string, key: string, condition = "", follow = false): Promise<Page> {
   if (shared && module === 'dots') {
     context.browser = shared;
+    await shared.setViewportSize({ width: 680, height: 557 });
     await setTheme('light');
     await webviewJS(shared, '(()=>{' + followHelpers + "window.koaFocused=true;window.dispatchEvent(new Event('focus'));window.koaFollowEnabled=true;push(view(root,[root]));push({type:'reset',epoch:'shared-'+Math.random(),more:false,items:[]});window.koaFollowCheck=(" + followMonitor.toString() + ")();return true})()");
     return shared;

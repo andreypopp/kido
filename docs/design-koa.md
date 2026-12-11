@@ -1180,7 +1180,8 @@ Kido previews use the native same-origin bridge, anchored at the
 clicked image or chip. In a browser, images open in the library's
 Overlay, whose caption is the name, the size in pixels and the size
 in bytes when it is known, and other files open in a tab. An image
-that is gone is one line of text in the flow. Preview and
+that fails keeps its box, so the row does not change its size, and
+shows "Image unavailable" at its top-left. Preview and
 path-editor actions are distinct: the latter can create a runtime
 editor; the former reads the file available to koa.
 

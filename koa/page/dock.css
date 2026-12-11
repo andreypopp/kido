@@ -7,6 +7,7 @@
 .koa-dock > .ko-band { width: 100%; container-type: inline-size; font-size: var(--ko-font-size); }
 .koa-dock #composer { padding: 0; width: 100%; max-width: none; font: var(--fs-ui)/var(--lh-ui) var(--prose); }
 .koa-dock #field { padding: var(--s-3) 0; }
+.koa-dock .ko-band-off #field .cm-cursor { visibility: hidden; }
 .koa-dock .ko-band:not(.ko-band-off) #field[inert] .cm-content { color: var(--faint-text); }
 .koa-dock .ko-band-row { align-items: baseline; gap: var(--s-3); min-height: var(--h-row); }
 .koa-dock .koa-drop { color: var(--ko-fg); }

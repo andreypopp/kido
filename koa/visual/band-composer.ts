@@ -12,22 +12,23 @@ export async function bandComposer(context: Context, browser: Browser): Promise<
     await web.setViewportSize({ width, height: 557 });
     await js(web, `(()=>{bandSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({...bandState,edit:${editing ? "{pane:'editor',editor:'nvim'}" : 'undefined'}})}));return true})()`);
     await ready(web);
-    const geometry = await js<{ left: number; width: number; edge: number; opacity: string; bar: boolean; inert: boolean; status: boolean }>(web, "(()=>{const band=document.querySelector('.ko-band'),draft=document.querySelector('#field'),box=band.getBoundingClientRect();return {left:box.left,width:box.width,edge:draft.getBoundingClientRect().left,opacity:getComputedStyle(band.firstElementChild).opacity,bar:band.classList.contains('ko-band-bar-accent'),inert:draft.inert,status:!!document.querySelector('#status')}})()");
+    const geometry = await js<{ left: number; width: number; edge: number; opacity: string; bar: boolean; inert: boolean; status: boolean }>(web, "(()=>{const band=document.querySelector('.koa-dock .ko-band'),draft=document.querySelector('#field'),box=band.getBoundingClientRect();return {left:box.left,width:box.width,edge:draft.getBoundingClientRect().left,opacity:getComputedStyle(band.firstElementChild).opacity,bar:band.classList.contains('ko-band-bar-accent'),inert:draft.inert,status:!!document.querySelector('#status')}})()");
     equal(geometry.left, 0, 'The band starts at the pane edge');
     equal(geometry.width, Math.min(720, width), 'The band uses the measure or the pane');
     equal(geometry.edge, width < 560 ? 20 : 24, 'The draft shares the text edge');
     equal(await js(web, "parseFloat(getComputedStyle(document.querySelector('#transcript')).paddingLeft)"), geometry.edge, 'The transcript shares the draft edge above and below 560');
     equal(geometry.bar, !editing, 'The editor state has no bar');
-    equal(await js(web, "getComputedStyle(document.querySelector('.ko-band'),'::before').width"), '2px', 'The bar is two CSS pixels');
-    equal(await js(web, "getComputedStyle(document.querySelector('.ko-band')).borderLeftWidth"), '0px', 'No border adds to the bar');
+    equal(await js(web, "getComputedStyle(document.querySelector('.koa-dock .ko-band'),'::before').width"), '2px', 'The bar is two CSS pixels');
+    equal(await js(web, "getComputedStyle(document.querySelector('.koa-dock .ko-band')).borderLeftWidth"), '0px', 'No border adds to the bar');
     if (editing) equal(await js(web, "(()=>{const sample=document.createElement('span');sample.style.color='var(--ko-fg)';document.body.append(sample);const same=getComputedStyle(sample).color===getComputedStyle(document.querySelector('#field .cm-content')).color;sample.remove();return same})()"), true, 'Editing dims the text only through band opacity');
     equal(geometry.inert, editing, 'The external editor owns the draft');
     equal(geometry.status, false, 'There is no status cell');
     equal(await js(web, "!!document.querySelector('.ko-foot-cells')&&!document.querySelector('.ko-foot-cells #status,.ko-foot-cells #dot,.ko-foot-cells .st,.ko-foot-cells .dot')"), true, 'The rendered composer foot has no status cell or dot');
     if (editing) {
       equal(geometry.opacity, '0.45');
+      equal(await js(web, "Array.from(document.querySelectorAll('#field .cm-cursor')).every(node=>getComputedStyle(node).visibility==='hidden'||node.getClientRects().length===0)"), true, 'The external editor owns the caret');
       equal(await js(web, "document.querySelector('.koa-dock').title"), 'Editing in nvim');
-      equal(await js(web, "Array.from(document.querySelector('.ko-band-content').children).every(child=>getComputedStyle(child).opacity==='1')"), true, 'The content wrapper dims all children once');
+      equal(await js(web, "Array.from(document.querySelector('.koa-dock .ko-band-content').children).every(child=>getComputedStyle(child).opacity==='1')"), true, 'The content wrapper dims all children once');
       await js(web, "(()=>{window.ko.focus=pane=>{window.bandFocused=pane};document.querySelector('#model').click();return true})()");
       equal(await js(web, "window.bandFocused==='editor'&&document.querySelector('#picker').hidden"), true, 'An editing-band control focuses the editor instead of opening a picker');
     }
