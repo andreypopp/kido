@@ -262,7 +262,7 @@ where they differ:
 Points 2 to 4 of "Open, for the user" above are closed by this and
 by "The composer: the user's decisions".
 
-## The other parts in this look (proposal, 2026-12-10; the user asked for the parts that were not designed)
+## The other parts in this look (the user approved them in the build's demo of unit 6, 2026-12-11: "looks good", as koa2-mgr reported it; the user asked for the parts that were not designed)
 
 All of these are in the composer's band (C3) or on the page. The
 first tries of the dialog, the exit and the path row are replaced.
@@ -622,3 +622,25 @@ a session before any topic are the first topic; a new topic reads
 "New topic" until it has its name; a queued message keeps the
 topic it was written in; a subagent's view has no topics; a narrow
 pane has the widget's one-line form.
+
+## Rulings during the build (the designer, 2026-12-11)
+
+- An ended `!` command shows its END clock time at the row's right
+  (as a notice's time), not a duration: pi's session keeps only
+  the end's timestamp, and a fresh render must equal the live
+  view. While it runs: the dots and the elapsed time.
+- The user's band looks grey on the light Kido theme (9% accent
+  over the cream page). That is the chosen form (F2).
+- In a step's diff the tint starts var(--s-4) left of the text.
+
+- The parts of "The other parts in this look" were built in unit 6
+  and the user approved them in its demo (koa2-mgr's report to the
+  designer; the user did not say it in the designer's pane): the
+  band's one bar by state, the question (options, a text answer, a
+  timed question), pi exited, images and attachment chips, the open
+  image, the subagent's path row, the job's view. As built, where
+  it differs from the mockup: today's words; a key's mark is "esc",
+  "↩", "⌃↩" as faint code-font text; the actions stand at the text
+  edge, Cancel then the main action; a gone image is the line
+  "Image unavailable" in its image's place; the open image's
+  caption is the name, the size in px and in bytes, with no hint.
