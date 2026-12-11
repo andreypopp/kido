@@ -23,6 +23,7 @@
 @import "./overlay.css";
 @import "./image.css";
 .ko-catalogue {
+  position: relative;
   box-sizing: border-box;
   min-height: 100vh;
   margin: 0;
@@ -72,3 +73,4 @@ html:has(.ko-catalogue) { background: var(--ko-bg); }
 .ko-catalogue-columns { --ko-columns: round(calc(var(--px) * 230), 1px) 1fr auto; }
 .ko-catalogue-image { width: round(calc(var(--px) * 150), 1px); height: round(calc(var(--px) * 92), 1px); margin-inline-end: var(--s-4); }
 .ko-catalogue-big { width: 60%; height: 60%; }
+.ko-catalogue-narrow { position: relative; width: round(calc(var(--px) * 300), 1px); margin-top: var(--s-5); }

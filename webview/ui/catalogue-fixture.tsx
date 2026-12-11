@@ -12,16 +12,21 @@ import { PathRow } from './path-row.tsx';
 import { TextButton } from './text-button.tsx';
 import { ToggleWords } from './toggle-words.tsx';
 
-export function mountFixture(host: HTMLElement, name: string): void {
+export function mountFixture(host: HTMLElement, name: string): () => void {
   function Fixture(): ReactNode {
     const [active, setActive] = useState(false);
     const [value, setValue] = useState('answer');
     const [events, setEvents] = useState<string[]>([]);
     const [marked, setMarked] = useState(0);
     const [shown, setShown] = useState(false);
+    const [count, setCount] = useState(5);
+    const [hasMore, setHasMore] = useState(true);
     const action = (name: string) => setEvents(events => [...events, name]);
     let content: ReactNode;
     switch (name) {
+      case 'path-adaptive': content = <><div className="ko-fixture-path-controls"><button type="button" onClick={() => setCount(2)}>Two crumbs</button><button type="button" onClick={() => setCount(3)}>Three crumbs</button><button type="button" onClick={() => setCount(5)}>Five crumbs</button><button type="button" onClick={() => setHasMore(value => !value)}>Toggle more</button><button type="button" onClick={() => setValue(value === 'answer' ? 'Renamed' : 'answer')}>Rename</button></div><PathRow crumbs={Array.from({ length: count }, (_, index) => ({ label: index === 0 ? 'First' : index === count - 1 ? 'Current' : (value === 'answer' ? 'Ancestor' : value) + index, onClick: () => action('crumb:' + index) }))} onMore={hasMore ? (cut, word) => { word.focus(); action('more:' + cut.map(crumb => crumb.label).join(',')); } : undefined} /></>; break;
+      case 'band-direct': content = <Band tint="neutral" bar="accent" width="pane" off={active}>Direct text<button type="button" className="ko-band-row-remove" aria-label="Remove">×</button></Band>; break;
+      case 'notice-clamp': content = <div className="ko-notice ko-notice-clamp"><span className="ko-notice-text">{'A long provider error with details. '.repeat(30)}</span></div>; break;
       case 'list-top': case 'list-bottom': case 'list-empty': content = <List rows={name === 'list-empty' ? [] : active ? ['Filtered'] : Array.from({ length: 40 }, (_, index) => 'Row ' + index)} marked={marked} from={name === 'list-bottom' ? 'bottom' : 'top'} label="Choices" onMark={index => { setMarked(index); action('mark:' + index); }} onChoose={index => action('choose:' + index)} row={(row, selected) => <><span className="ko-row-check">{selected ? '✓' : ''}</span><span>{row}</span></>} />; break;
       case 'overlay': case 'overlay-empty': content = <><button type="button" onClick={() => setShown(true)}>Open overlay</button>{shown && <Overlay label="Preview" onClose={() => { setShown(false); action('close'); }}>{name === 'overlay' ? <><button type="button" onClick={() => action('first')}>First</button><span>Content</span><button type="button" onClick={() => action('last')}>Last</button></> : <span>Content</span>}</Overlay>}</>; break;
       case 'cursor-row': content = <><button type="button" className="ko-row" aria-selected={active}><span className="ko-row-check">✓</span>Row</button><div className="ko-popup" style={{ position: 'relative', margin: 0 }}><button type="button" className="ko-row ko-row-fill" aria-selected={active}><span className="ko-row-check">✓</span>Popup row</button></div></>; break;
@@ -42,5 +47,7 @@ export function mountFixture(host: HTMLElement, name: string): void {
     }
     return <><button type="button" className="ko-fixture-state" onClick={() => setActive(value => !value)}>Change state</button><span className="ko-fixture-before">Before</span><section className="ko-fixture-component" data-fixture={name}>{content}</section><span className="ko-fixture-after">After</span><output className="ko-fixture-events">{JSON.stringify(events)}</output></>;
   }
-  createRoot(host).render(<Fixture />);
+  const root = createRoot(host);
+  root.render(<Fixture />);
+  return () => root.unmount();
 }

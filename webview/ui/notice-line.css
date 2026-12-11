@@ -9,3 +9,9 @@
 .ko-notice-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .ko-notice-warning .ko-notice-text { color: var(--warning); }
 .ko-notice-error .ko-notice-text { color: var(--error); }
+.ko-notice-clamp .ko-notice-text {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}

@@ -1,6 +1,6 @@
 type Policy = "geometry" | "light" | "dark" | "both";
 export const fixtures: { name: string; setup?: "dots"; captures: Record<string, Policy> }[] = [
-  {"name": "Catalogue", "captures": {"geometry": "geometry", "collections": "geometry", "light": "light", "dark": "dark", "overlay-light": "light"}},
+  {"name": "Catalogue", "captures": {"geometry": "geometry", "collections": "geometry", "paths": "geometry", "light": "light", "dark": "dark", "overlay-light": "light"}},
   {"name": "SendToTop", "captures": {}},
   {"name": "QuoteSelection", "captures": {}},
   {"name": "ViewSwitchAtomic", "captures": {}},

@@ -17,7 +17,7 @@
 .ko-path-crumb { display: inline-flex; flex: 0 1000 auto; gap: var(--s-3); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ko-path-crumb:first-of-type { flex-shrink: 10; }
 .ko-path-crumb:last-child { flex-shrink: 1; min-width: round(calc(var(--px) * 40), 1px); }
-.ko-path-divider, .ko-path-back { flex: none; }
+.ko-path-divider, .ko-path-back, .ko-path-more { flex: none; }
 .ko-path-crumb button, .ko-path-crumb span { padding: 0; border: 0; background: transparent; color: var(--secondary); font: inherit; overflow: hidden; text-overflow: ellipsis; }
 .ko-path-crumb button:focus-visible {
   outline: 0;
@@ -36,5 +36,7 @@
   color: var(--secondary);
   font: inherit;
 }
+.ko-path-measure { position: absolute; width: 0; height: 0; overflow: hidden; visibility: hidden; pointer-events: none; }
+.ko-path-measure .ko-path-row { position: static; width: max-content; }
 .ko-path-back:hover { color: var(--ko-fg); }
 .ko-path-back:focus-visible { outline: 0; text-decoration: underline 2px var(--accent); }

@@ -11,6 +11,11 @@ import { PathRow } from './path-row.tsx';
 import { TextButton } from './text-button.tsx';
 import { ToggleWords } from './toggle-words.tsx';
 
+test('Band off wraps direct text in its dimmed content', () => {
+  const markup = renderToStaticMarkup(<Band tint="neutral" bar="none" width="pane" off>Direct text</Band>);
+  assert.match(markup, /class="ko-band-content">Direct text<\/div>/);
+});
+
 test('component markup reports controls, labels and all semantic states', () => {
   const noop = () => {};
   for (const kind of ['rest', 'main', 'danger'] as const) for (const disabled of [false, true]) {
@@ -38,7 +43,7 @@ test('component markup reports controls, labels and all semantic states', () => 
   }
   for (const onClick of [undefined, noop]) {
     const markup = renderToStaticMarkup(<PathRow crumbs={[{ label: 'Parent', onClick: noop }, { label: 'Current', onClick }]} />);
-    assert.match(markup, onClick ? /<button[^>]*aria-current="page"[^>]*>Current/ : /<span aria-current="page">Current/);
+    assert.match(markup, onClick ? /<button[^>]*aria-current="page"[^>]*>Current/ : /<span[^>]*aria-current="page"[^>]*>Current/);
     assert.equal((markup.match(/aria-current=/g) ?? []).length, 1);
   }
   assert.match(renderToStaticMarkup(<FootCells cells={[{ key: 'a', width: 80, content: 'fixed' }]} />), /--ko-cell-width:80/);

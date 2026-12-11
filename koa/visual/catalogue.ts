@@ -4,6 +4,7 @@ import type { Browser } from 'playwright';
 import { Context, equal, require } from './context.ts';
 import { components } from './components.ts';
 import { collections } from './collections.ts';
+import { paths } from './paths.ts';
 import { encode } from './pixels.ts';
 import { ready } from './capture.ts';
 
@@ -54,6 +55,11 @@ export async function catalogue(context: Context, browser: Browser): Promise<voi
   await page.waitForFunction(() => document.querySelector('.ko-catalogue-theme [aria-pressed="true"]')?.textContent === 'Dark');
   await page.evaluate(() => document.documentElement.removeAttribute('data-browser-dark'));
   await page.waitForFunction(() => document.querySelector('.ko-catalogue-theme [aria-pressed="true"]')?.textContent === 'Light');
+  if (context.selection?.has('paths')) {
+    await paths(context, page);
+    context.captured.add('paths');
+    return;
+  }
   if (context.selection?.has('collections')) {
     await collections(context, page);
     context.captured.add('collections');
@@ -193,5 +199,6 @@ export async function catalogue(context: Context, browser: Browser): Promise<voi
   await overlay.waitFor({ state: 'detached' });
   await components(context, page);
   await collections(context, page);
+  await paths(context, page);
   context.captured.add('geometry');
 }

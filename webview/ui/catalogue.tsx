@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Popup } from './popup.tsx';
+import { Popup, type Anchor } from './popup.tsx';
 import { List } from './list.tsx';
 import { Overlay } from './overlay.tsx';
 import { Band } from './band.tsx';
@@ -10,7 +10,7 @@ import { LineField } from './line-field.tsx';
 import { Meter } from './meter.tsx';
 import { TextButton } from './text-button.tsx';
 import { ToggleWords } from './toggle-words.tsx';
-import { PathRow } from './path-row.tsx';
+import { PathRow, type Crumb } from './path-row.tsx';
 function Theme(): ReactNode {
   const ref = useRef<HTMLSpanElement>(null);
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
@@ -36,6 +36,17 @@ function Parts(): ReactNode {
   const [scope, setScope] = useState<'folder' | 'all'>('folder');
   const [marked, setMarked] = useState(0);
   const [shown, setShown] = useState(false);
+  const [more, setMore] = useState<{ cut: readonly Crumb[]; word: HTMLElement; anchor: Anchor }>();
+  const [moreMarked, setMoreMarked] = useState(0);
+  const [chosenAncestor, setChosenAncestor] = useState('');
+  const menu = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const view = more?.word.ownerDocument.defaultView;
+    if (!more || !view) return;
+    const frame = view.requestAnimationFrame(() => menu.current?.querySelector<HTMLElement>('[role="listbox"]')?.focus({ preventScroll: true }));
+    return () => { view.cancelAnimationFrame(frame); if (more.word.isConnected) more.word.focus({ preventScroll: true }); };
+  }, [more]);
+  const ancestors = ['@kido-main', '@release-manager', '@reviewer-of-the-stop-path', 'e2e'].map(label => ({ label, onClick: () => setChosenAncestor(label) }));
   const sessions = [{ name: ' the server only without clients', first: 'Make ko kill-server refuse while clients are attached.', time: '14:01' }, { name: ' Server in the palette', first: 'Design Cmd-P session switching.', time: 'Dec 7' }, { name: ' the review', first: 'Send closes the floating tree.', time: 'Dec 6' }];
   const [answer, setAnswer] = useState('--force');
   const [bar, setBar] = useState<'accent' | 'warning' | 'error' | 'none'>('accent');
@@ -50,10 +61,12 @@ function Parts(): ReactNode {
       <Band tint="accent" bar="accent" width="measure">Make ko kill-server refuse while clients are attached.</Band>
       <p className="ko-catalogue-prose">The reply is text on the page, at the text edge.</p>
       <Band tint="neutral" bar={bar} width="measure">
-        <div className="ko-catalogue-queued">Also print the count of clients in the refusal.</div>
+        <div className="ko-band-row"><span className="ko-band-row-text">Also print the count of clients in the refusal.<span className="ko-band-row-count"> · 2 files</span></span><span className="ko-band-row-label">steer</span><button type="button" className="ko-band-row-remove" aria-label="Remove">×</button></div>
         <div>Run the e2e test alone first</div>
         <FootCells cells={foot} />
       </Band>
+      <Band tint="neutral" bar="none" width="measure" off><div>Run the e2e test alone first, then send the diff</div><FootCells cells={foot} /></Band>
+      <div className="ko-catalogue-text"><div className="ko-notice ko-notice-error ko-notice-clamp" title="The whole text"><span className="ko-notice-text">The provider answered 529 (overloaded). koa tries again in 8s. The provider answered 529 (overloaded). koa tries again in 16s. The provider answered 529 (overloaded). koa tries again in 32s. The provider answered 529 (overloaded). koa tries again in 64s. The provider answered 529 (overloaded). koa stops here and waits for the user to send the message again, or to choose another model in the foot.</span></div></div>
       <ToggleWords<typeof bar> words={[{ value: 'accent', label: 'focus' }, { value: 'warning', label: 'question' }, { value: 'error', label: 'exit' }, { value: 'none', label: 'no focus' }]} value={bar} onChange={setBar} />
     </section>
     <h2>A turn</h2>
@@ -85,7 +98,14 @@ function Parts(): ReactNode {
       </div>
     </section>
     <h2>PathRow</h2>
-    <section className="ko-catalogue-turn" data-component="path-row"><PathRow onBack={() => {}} crumbs={[{ label: '@kido-main', onClick: () => {} }, { label: '@reviewer' }]} /></section>
+    <section className="ko-catalogue-turn" data-component="path-row"><PathRow onBack={() => {}} crumbs={[{ label: '@kido-main', onClick: () => {} }, { label: '@reviewer' }]} /><div className="ko-catalogue-narrow"><PathRow crumbs={ancestors} onMore={(cut, word) => {
+      const pane = word.closest<HTMLElement>('.ko-catalogue');
+      if (!pane) return;
+      const bounds = pane.getBoundingClientRect(), anchor = word.getBoundingClientRect();
+      setMoreMarked(0);
+      setMore({ cut, word, anchor: { left: anchor.left - bounds.left, top: anchor.top - bounds.top, bottom: anchor.bottom - bounds.top } });
+    }} /></div><output aria-label="Chosen ancestor">{chosenAncestor}</output></section>
+    {more && <div ref={menu}><Popup anchor={more.anchor} label="Ancestors" onClose={() => setMore(undefined)}><List rows={more.cut} marked={moreMarked} from="top" label="Ancestors" onMark={setMoreMarked} onChoose={index => { more.cut[index]?.onClick?.(); setMore(undefined); }} row={crumb => crumb.label} /></Popup></div>}
     <h2>Popup rows</h2>
     <section className="ko-catalogue-rows" data-component="popup-rows">
       <div className="ko-catalogue-static" role="listbox" aria-label="Models">
