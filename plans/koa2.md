@@ -785,8 +785,12 @@ Order: U0, U1, U2, U3, U4, U5, U6. main is installable after each.
 **The scroll rule goes before the look.** It is the change with the
 most risk (a state machine and about 15 page tests), it needs
 neither React nor a new look, and its checks are pure. So its faults
-do not mix with 180 changed references, and each look unit records
-its references once, on the final scroll geometry. U1 does not
+do not mix with 180 changed references. No unit records a
+reference: all of koa's visual references are recorded once, at the
+end of koa 2 (section 10). A unit's lists of "references that
+change" and "new captures" only name what section 10 must hold; in
+a unit, a changed capture is expected to differ, and the geometry
+and DOM assertions are the unit's visual gate. U1 does not
 depend on U0: a manager can run U0 and U1 at the same time in two
 worktrees.
 
@@ -950,67 +954,167 @@ composer-working), `ComposerFootStates`, `ComposerFootResponsive`,
 `ErrorState`, `SubagentView` (subagent-child). New captures for
 mockup states 3 and 20, light and dark, and 3 at 400.
 
+Fixtures that every change of the dock, the composer or the editor's
+host must run, also when their look does not change: `Completion`
+and `BangCompletion`. The completion's tooltip space comes from the
+box of the editor host's parent (`complete.ts:155-161`), so a change
+of that box moves or hides the popup. U2 did not run them, and its
+slot (the text's box, 16 narrower on each side than the old field)
+put the popup of a token at the line's start outside the pane. The
+fix is a named extra change in U3: `complete.ts:156` takes the old
+field's box from the slot (16 wider on each side).
+
 ### U3: the transcript (approved; state 8 designer's)
 
-The transcript's look moves to the library's sheets (`prose.css`,
+Written against the tree with U2 (the library at f2b8531bd). Line
+numbers are of that `koa/page/page.ts` and `koa/page/page.css`.
+
+**The class contract** is the catalogue's "A turn"
+(`webview/ui/catalogue.tsx:72-98`) and the sheets `prose.css`,
 `run-line.css`, `notice-line.css`, `diff-lines.css`, `dots.css`,
-`band.css`), which `page.css` imports. The engine's nodes take the
-classes of those sheets: the designer's sheets give the names, and
-the rename of the engine's classes (`run`, `line`, `steps`, `step`,
-`nrow`, `diff`, `dots`, …) in `page.ts`, `koa-dom.test.ts` and
-`koa/visual/driver.ts` is one mechanical change at the unit's start.
-What has no sheet (the windowing boxes, the reveal, the rhythm, the
-ending row, the job's output) stays in `koa/page/transcript.css`,
-split from `page.css` (lines 8, 10-13, 151-157, 228) and written on
-the tokens. The rules of `page.css:9,14-16,130-181,195` are deleted.
+`facts.css`, `time.css`, `load-row.css`, `band.css`. A sheet gives
+the look; the engine keeps a class of its own only as a hook for
+its logic, the tests and the visual driver (`step`, `cmdrun`,
+`nrow`, `user`, `msg`, `assistant`, `working`, `agent-step`,
+`job-step`, `no-detail`, `message-time`, `unread-first`, `reveal`,
+`hold`, `grow`, `gap`), and such a hook has no look rule.
 
-Engine changes (`page.ts`):
+**Rename** (engine class to library class; one mechanical change in
+`page.ts`, `working.ts`, `annotations.ts`, `job.ts`,
+`koa-dom.test.ts` (272 selector uses), `koa/visual/driver.ts` (187)
+and `koa/testdata/follow-monitor.ts`):
 
-- `prose()` (:278): the view's class is `msg ko-prose`.
-- `renderItem` (:1130): the user row has the class `ko-band` with
-  the accent tint and the accent bar (the classes that `Band`
-  writes). Delete the `--ink` rules (`page.css:8,14,135-136`).
-- `run()` (:863-866): `line.insertBefore(node('span', '›', 'chev'),
-  summary)`. `bareRun` (:853) stays without a chevron.
-- `noticeRow` (:979): the line starts with a chevron node; CSS
-  shows it only on `.nrow.more`.
-- `measure()` (:476, :485): `'::before'` becomes `'::after'`: the
-  unread line is the row's `::after`, because the band's bar is its
-  `::before`.
-- No other DOM change. The words do not change.
+| Engine | Library | Where it is written |
+| --- | --- | --- |
+| `run` | `ko-run` | `bareRun` :865, `run` :874 |
+| `step` | `ko-run`, and the hook `step` | `stepMarks` :723 |
+| `cmdrun` | `ko-run`, and the hook `cmdrun` | `commandRun` :1398 |
+| `line` | `ko-run-line` | :723, :865, :1398 |
+| `chev` | `ko-run-mark` | :728; new in `run()` :874-878 (`line.insertBefore(mark, summary)`); `bareRun` has none |
+| `bang`, `bang quiet` | `ko-run-mark ko-run-mark-bang`, with `ko-run-mark-quiet` | `commandRun` update |
+| `sum` | `ko-run-summary` | :723, :865 |
+| `steps`; `out` of a command | `ko-run-steps` | :876; :1402 |
+| `detail` | `ko-run-body` | :726 |
+| `open` (the default of `fold`, :703) | `ko-run-open` | `fold` :703-720 and each reader of `.open` (rhythm CSS, `reconcileWorking`, tests) |
+| `name`, `cmd`, `path` | `ko-run-name`, `ko-run-command`, `ko-run-path` | `patchStep` :781-785, `stepMarks` :725, `commandRun` |
+| `err` | `ko-run-error` | :766, :781, :791, :821, `commandRun` |
+| `time` of a run, a step, a command; the notice's `time`; the span in `message-time` | `ko-time` | :768, :991, `messageTime` :1081 |
+| `pre` of a step's result, of a command, of a job step | `ko-run-output` | `stepDetail` :742-749, `commandRun` :1402 |
+| `diff`, `h`, `l`, `add`, `del` | `ko-diff-lines`, `ko-diff-head`, `ko-diff-line`, `ko-diff-add`, `ko-diff-del`; `ctx` has no class; the `g` span goes and the sign is the line's first character | `stepDetail` :744-745 |
+| `nrow` look, `tx`, levels | `ko-notice`, `ko-notice-text`, `ko-notice-warning`, `ko-notice-error` | `noticeRow` :976-995 (rewritten, below) |
+| the session's `kv` grid | `ko-facts` with `ko-fact-key` | `commandNotice` :1001 |
+| `dots`, its `i` children | `ko-dots`, `span` children | `koa/page/working.ts:4-6` |
+| `prose` | `ko-prose` | `prose` :283; `agent-body prose` :741; `think prose` :801; `bd prose` :986 |
+| `user` look | `ko-band ko-band-tint-accent ko-band-bar-accent ko-band-width-measure`, and the hook `user` | `renderItem` :1140 (`'msg ' + item.kind`) |
+| `who`, `who gone` | `ko-mention` (an `a`; a `span` when gone) | `who` :210, `linkNames` :217 |
+| `path-open` | `ko-path`, and the hook `path-open` | `decoratePaths` :254 |
+| `ann-opt`, `sel` | `ko-option`, `aria-pressed="true"` | `annotations.ts:9`, `:41` |
+| `button.more` | `ko-more` | `foldFence` :356 |
+| `#older` | `ko-text-button ko-load-row` | `page.html`, :1392 |
 
-Rules (design px; all through the tokens):
+**Changes that are not a rename** (the rulings, list B):
 
-| Part | Rule |
-| --- | --- |
-| user message | `ko-band`: from the pane's left edge to the measure's right edge; 9% accent tint; 6 above and below the text; 2 px accent bar at the pane's edge; text at the text edge, text colour, 400; time at the right in the faint tone |
-| quote | 2 px bar at 18%, secondary tone; the same in a user message |
-| inline code | the code font; no chip |
-| code block | the code font, 16 indent; no fill, border or radius; folded over 15 lines; `button.more` is a text row at the same indent, accent, "Show N more lines" |
-| table | no lines; heads in the secondary tone, 400, normal case |
-| run line | chevron at 15 left of the text edge (absolute, in the mark column); text at the text edge; delete `page.css:144,149-150` |
-| steps | 16 indent, no line; a step's chevron stays in the flow |
-| diff | the path as text in the secondary tone; lines with their tints; no frame; the 260 limit stays |
-| output, thinking | text; thinking in the secondary tone with lists and code as a reply; the 260 limit stays |
-| notice | one line at the text edge with its time; secondary, warning, error |
-| compaction, branch summary | a run line: chevron in the mark column, body at the 16 indent in the secondary tone; today's words |
-| shell command | "!" at 15 left of the text edge; output at the 16 indent |
-| unread line | 1 px accent line in the gap over the first unread row, from the mark column to 12 right of the text; no label; no height |
-| option in a reply | accent, 1 px underline at 45%, full under the pointer, 2 px when chosen; no fill; the controls at .92 of the text size |
+- `noticeRow` (:976-995) by content:
+  - text or Markdown: `div.nrow` with `div.ko-notice` (text, then
+    `ko-time`). The text wraps; it is not cut. A source of more
+    than 3 lines gets `ko-notice-clamp` and a `ko-more` row "Show N
+    more lines" (N = the source's lines less 3) that removes the
+    clamp. So the cut-and-open of a long single line goes: delete
+    `fits`, `fitPending` and their frame block (:95, :149, :349,
+    :368, :412-417, :992, :1227, :1377).
+  - `/session`: the notice line, then `ko-facts` under it, always
+    shown (no fold).
+  - `/export`: the notice line with the path as `ko-path`.
+  - a summary (compacted, branch): a `ko-run` with a mark, the lead
+    and the first line as the summary, the time, and the paragraphs
+    in `ko-run-body`.
+  - a running compaction: a `ko-run` line with the dots at the
+    summary's start and no body; cancelled and failed: notice
+    lines.
+- `messageTime` (:1078-1095): the node is `time.message-time`
+  with a `span.ko-time`; today's two places stay (in the first
+  paragraph at the right; on its own line before another block).
+- The user row: its children go into the band; `margin-inline` of
+  minus `--side` in `transcript.css` takes the band to the pane's
+  edge. Attached paths (:1147) are `code.ko-path` lines in the band,
+  with no `href`; when `state.pathEditor` is set they go through
+  `decoratePaths` (:254), as a path in a reply.
+- `foldFence`: `pre.folded` keeps its limit in koa's sheet as
+  `calc(var(--fold) * var(--lh-code))`.
+- Delete the language label (:313 and `pre .lang`).
+- A shell command (`commandRun` :1397-1445): running, the accent
+  "!", the command, the dots, the time; ended, the command in the
+  text colour and the time; failed, `ko-run-error` on the command;
+  quiet, the faint "!". The output is open by default with the 12
+  lines of `ko-run-output`; folded, the count of lines at the
+  right in the faint tone.
+- An open agent step and a job step: the body in `ko-run-body` in
+  the text colour; a job's output in `ko-run-output`. The cwd,
+  omitted and log lines keep the hooks `kv`, `delta`, `note`, `ft`
+  with one faint code-font rule in koa's sheet.
+- The unread line is the row's `::after`: `measure()` :485 and :494,
+  the stub at `koa-dom.test.ts:251` and `driver.ts:651` read
+  `'::after'`. The library has no sheet for it; it stays in koa's
+  sheet (1 px accent, from the mark column to 12 right of the text,
+  no label, no height).
+- The scrollbar: `#scroll{scrollbar-width:thin;scrollbar-color:var(--line-color) transparent}`;
+  the gutter as today.
+- Images do not change in U3 (U6).
 
-Tests: `koa/koa-dom.test.ts` gets the run line's chevron in its
-expected children, and no other change (no geometry there).
-`koa/visual/driver.ts:631-656` (`UnreadGap`) reads `'::after'`.
+**CSS.** `page.css` imports `prose.css`, `run-line.css`,
+`diff-lines.css`, `dots.css`, `facts.css`, `time.css`,
+`load-row.css` (band and notice-line are there from U2) and the new
+`koa/page/transcript.css` after them, so koa's rules win at equal
+weight.
 
-Visual references that change: all of `WorkedRun`, `EndingRow`,
-`RevealTail`, `ThinkingCaret`, `UnreadGap`, `BangTail`,
-`RunStepsTransitions`, `Dots`, `Notices`, `CommandsNarrow`,
-`Agents`, `Exit`, `Paths`, `UserMarkdown`, `Reveal`,
-`ThinkingMarkdown`, `Questions`; `MockupStates` (user-well, stream,
-lines, details); `NarrowStates`; `Bang` (the cmdrun captures);
-`Controls` (toast-*); `Media` and `Attachments` (the user row round
-the images); `Latest` (latest-divider); `SubagentView`. New captures
-for mockup states 1, 2, 8, 18 and 19, light and dark, and 1 at 400.
+- Delete from `page.css`: :18-19 (prose, dots), :21 (folded fence),
+  :23-25 (user, run, steps, think, diff, cmdrun), :121-127 (preview
+  hover, agent, who, path, user links), :129-142 (options, run
+  line), :146-171 (run line height, notices), :174, :176 (unread),
+  :207-208 (message time), and `#older` of :30.
+- Move to `transcript.css`, on the tokens: :17 (`#scroll`,
+  `#transcript`, with its padding in design px), the `#transcript`
+  part of the narrow rule (`@media(max-width:750px)`, top padding
+  10) as `@container (width < calc(750em / 13))` in design px (the
+  `.viewing` paddings stay in `page.css` until U6), :20 and :22 (hold,
+  grow, reveal), :143-145 (`#items` rows and `data-rhythm`: 14 and
+  2 design px), :172-173, the ending row (`#tail-slot` and
+  `.ko-run:not(.step) > .ko-run-line`, both `height: var(--lh-ui)`,
+  so a run that takes the slot's place changes no height), the
+  fold, the hooks' rules named above, `.thumbs` (:119) as it is,
+  and the job's view (:185-198) as it is.
+- The legacy variables of `page.css:15` (`--pad`, `--size`,
+  `--muted`, `--faint`, `--hair`, `--hair2`, `--well`, `--well2`,
+  `--prose`, `--side-pad`) stay in U3: the rules of the question,
+  the exit, the sessions card, the picker, the completion, the
+  chips, the open image, the path bar and the job (:33-118, :120,
+  :178-205) still read them. U3 removes every use by the
+  transcript. The last of U4 to U6 that removes a reader deletes
+  the variable.
+- Missing in the library (report; do not invent): a hover
+  underline for a path that is not an `a` (`code.ko-path`); the
+  unread line; the indent and tone of open thinking beyond
+  `ko-run-body`; the options' controls after a question (`ann-ctl`:
+  a margin and the .92 size).
+
+**Tests.** Node: the rename; the run line's mark in the expected
+children; the notice tests on the new forms (the fold tests of a
+cut line go; a 5-line notice shows "Show 2 more lines"); the dots'
+`span` children. `make -C koa check` before any visual run.
+
+**Visual.** References that change: all of `WorkedRun`,
+`EndingRow`, `RevealTail`, `ThinkingCaret`, `UnreadGap`,
+`BangTail`, `RunStepsTransitions`, `Dots`, `Notices`,
+`CommandsNarrow`, `Agents`, `Exit`, `Paths`, `UserMarkdown`,
+`Reveal`, `ThinkingMarkdown`, `Questions`; `MockupStates`
+(user-well, stream, lines, details); `NarrowStates`; `Bang` (the
+command captures); `Controls` (toast-*); `Media` and `Attachments`
+(the user row round the images); `Latest` (latest-divider);
+`SubagentView`; `SendToTop` and `Rhythm` keep their assertions and
+must pass. New captures for mockup states 1, 2, 8, 18 and 19, light
+and dark, and 1 at 400. `followMonitor` and the ending-row checks of
+`EndingRow` are the gate that a run in the slot's place changes no
+height.
 
 ### U4: popups (approved)
 
@@ -1053,6 +1157,10 @@ for mockup states 1, 2, 8, 18 and 19, light and dark, and 1 at 400.
 Tests: as U2, no markup test file; the DOM assertions (the check,
 the marked row, the filtered list) are in the `Controls` fixture;
 the page tests of the picker assert the recorded `Picker`.
+U4 deletes `tooltipSpace`'s field box and the U3 fix with it. It
+runs `Completion` and `BangCompletion` with every change, as each
+later change of the dock or the composer does (U5, U6).
+
 Visual references that change: `Completion`, `BangCompletion`,
 `Controls` (picker-model, picker-thinking), `NarrowControls`
 (narrow-picker-model), `ComposerFootResponsive`
@@ -1114,8 +1222,8 @@ the token grows.
 
 Tests: the page tests of the picker's list assert the recorded
 `Sessions` (order, marked row, scope, the draft's return); the DOM
-assertions are in the `Sessions` fixture, as U2. Visual references: all of
-`Sessions` are recorded again but sessions-confirm; new captures
+assertions are in the `Sessions` fixture, as U2. Visual references that change: all of
+`Sessions` but sessions-confirm; new captures
 for 13c with a search, with no match, and the empty search; geometry:
 the best match is the lowest row and stands on the band; the view of
 a long list starts at its bottom.
@@ -1238,9 +1346,6 @@ U2 (band):
 U3 (transcript):
 
 - No code language label: delete `page.ts:305-306` and `pre .lang`.
-- No hover label on an image: delete the `.sz` node of
-  `thumbnails` (`page.ts:648`); the size is in the open image's
-  caption (U6).
 - A notice of several lines: over 3 lines it ends in "Show N more
   lines" (the fold of `noticeRow` becomes that row).
 - `/session`: a NoticeLine with facts pairs. `/export`: a NoticeLine
@@ -1263,7 +1368,9 @@ that starts with "!", "/" or "@" is plain text (so the bang mode is
 off too); under 560 a row is two lines, and the directory shows only
 in the "all" scope.
 
-U6: the confirm of a session switch is a question in the band; a
+U6: no hover label on an image (the `.sz` node of `thumbnails`
+goes; the size is in the open image's caption); the confirm of a
+session switch is a question in the band; a
 question's key marks are faint code-font text after the word; the
 exit's time, secondary line and 140 cap; a job's foot without a dot
 when it ended; refused and uploading chips; hover and disabled looks
@@ -1315,6 +1422,12 @@ Still the planner's:
    replay that streams fixed blocks and asserts that the positions of
    the rows above the tail do not change between frames), not with
    repeated runs.
+2. **An attached path with a space does not open.** `pathToken`
+   (`koa/path-token.ts`) refuses whitespace, so an attached file whose
+   path has a space shows as a path line but a click does not open
+   it (today it is plain text, so nothing got worse in U3). A fix
+   gives a known whole path a second entry with no token parsing, in
+   `koa/path-token.ts` and the `/editor/path` route.
 
 ## 10. Visual references to record at the end
 

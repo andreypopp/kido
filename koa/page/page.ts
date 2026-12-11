@@ -4,7 +4,6 @@ import { head, quote } from './answers.ts';
 import { scrollInitial, scrollMemory, type Saved, scrollStored, reduce, place, scrollWindow, type ItemId, type ScrollEvent, type Measure, type Decision, type Row, type Lookup } from './scroll.ts';
 import { pathToken } from '../path-token.ts';
 import { markdown, type Tail } from './markdown.ts';
-import { markdownLine } from '../markdown-line.ts';
 import { revealHeight, unitsOf, type Unit } from './reveal.ts';
 import { estimateExtent, groupAt, windowOf, rowKey, sameRow, type RowId, type SeqRange } from './extent.ts';
 import { countedMessage, visibleText, runParts, runOwner, runOf, invalidateRuns, sourceKey, type RunContext } from '../runs.ts';
@@ -92,7 +91,7 @@ const textBirths = new Set<string>();
 type RenderOrigin = 'live' | 'landing';
 const scrollEvents: ScrollEvent[] = [];
 let revealDirty = false, resetting = false, annotated = false;
-const growing: HTMLElement[] = [], measuredHolds = new Map<HTMLElement, number>(), fits = new Map<HTMLElement, HTMLElement>(), extentDirty = new Set<HTMLElement>(), fitPending = new Set<HTMLElement>();
+const growing: HTMLElement[] = [], measuredHolds = new Map<HTMLElement, number>(), extentDirty = new Set<HTMLElement>();
 let fontsReady = false;
 const pathWarnings = new Map<number, string>();
 let pathWarningEpoch = 0;
@@ -146,7 +145,7 @@ function beginTransition(next?: State) {
   schedule();
 }
 function scrollSettled() {
-  return (!transition || transition.phase.kind === 'layout') && state.life.type !== 'switching' && !transcriptHistory.pending && !job.pending && (state.view.type === 'job' || !(windowDirty || resetting || dirty.size || extentDirty.size || fitPending.size || revealPreparation.size || growing.length || measuredHolds.size));
+  return (!transition || transition.phase.kind === 'layout') && state.life.type !== 'switching' && !transcriptHistory.pending && !job.pending && (state.view.type === 'job' || !(windowDirty || resetting || dirty.size || extentDirty.size || revealPreparation.size || growing.length || measuredHolds.size));
 }
 function commitTransition(settled: boolean) {
   if (!transition || transition.phase.kind !== 'layout') return;
@@ -209,8 +208,8 @@ const htmlEscape = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<
 const mentionOf = (agent: State['agents'][number]) => agent.target.type === 'view' ? { kind: 'view', id: agent.target.id, title: 'Open @' + agent.name } : { kind: 'pane', id: agent.target.pane, title: 'Focus the pane of @' + agent.name };
 function who(ref: AgentRef) {
   const agent = (ref.session ? state.agents.find(agent => agent.target.type === 'view' && agent.target.id === ref.session) : undefined) ?? state.agents.find(agent => agent.name === ref.name);
-  if (!agent) { const gone = node('span', '@' + ref.name, 'who gone'); gone.title = 'ended'; return gone; }
-  const { kind, id, title } = mentionOf(agent), link = node('a', '@' + ref.name, 'who');
+  if (!agent) { const gone = node('span', '@' + ref.name, 'ko-mention'); gone.title = 'ended'; return gone; }
+  const { kind, id, title } = mentionOf(agent), link = node('a', '@' + ref.name, 'ko-mention');
   link.href = '#' + kind + ':' + agent.name; link.title = title; link.setAttribute('data-' + kind, id);
   return link;
 }
@@ -226,7 +225,7 @@ function linkNames(html: string) {
       const agent = agents.get(name);
       if (!agent) return match;
       const { kind, id, title } = mentionOf(agent);
-      return before + '<a class="who" href="#' + kind + ':' + name + '" data-' + kind + '="' + htmlEscape(id) + '" title="' + htmlEscape(title) + '">@' + name + '</a>';
+      return before + '<a class="ko-mention" href="#' + kind + ':' + name + '" data-' + kind + '="' + htmlEscape(id) + '" title="' + htmlEscape(title) + '">@' + name + '</a>';
     });
   }).join('');
 }
@@ -254,7 +253,7 @@ function timestamp(at: number, today = new Date(), kind: 'message' | 'session' =
 function decoratePaths(fragment: DocumentFragment) {
   for (const code of fragment.querySelectorAll<HTMLElement>('code')) {
     if (code.closest('pre, a') || !pathToken(code.textContent ?? '')) continue;
-    code.classList.add('path-open');
+    code.classList.add('ko-path', 'ko-path-open', 'path-open');
     let press: { x: number; y: number } | undefined;
     code.onmousedown = event => { press = event.button === 0 ? { x: event.clientX, y: event.clientY } : undefined; };
     code.onclick = async event => {
@@ -280,7 +279,7 @@ function decoratePaths(fragment: DocumentFragment) {
 function prose(key: string | undefined, source: string, final: boolean, annotationItem?: Extract<WireItem, { kind: 'annotations' }>, kind: 'assistant' | 'user' | 'agent' | 'plain' = 'plain', origin: RenderOrigin = 'landing') {
   let memo = key === undefined ? undefined : texts.get(key);
   if (!memo) {
-    memo = { origin, render: markdown(kind === 'user'), view: node('div', undefined, 'msg prose'), blocks: [], assistant: kind === 'assistant', paths: kind !== 'plain', key, reveal: kind === 'assistant' && !final ? { at: performance.now(), landing: origin === 'landing' ? true : undefined } : undefined, grown: 0 };
+    memo = { origin, render: markdown(kind === 'user'), view: node('div', undefined, 'msg ko-prose'), blocks: [], assistant: kind === 'assistant', paths: kind !== 'plain', key, reveal: kind === 'assistant' && !final ? { at: performance.now(), landing: origin === 'landing' ? true : undefined } : undefined, grown: 0 };
     if (key !== undefined) texts.set(key, memo);
   }
   if (memo.annotationItem === annotationItem && (memo.final && final || memo.source === source && memo.final === final)) return memo.view;
@@ -309,8 +308,6 @@ function show(memo: TextMemo, source: string, final: boolean, changed = 0) {
     const pres = [...template.content.querySelectorAll<HTMLElement>('pre')];
     pres.forEach((pre, ordinal) => {
       if (memo.assistant && memo.key !== undefined) foldFence(pre, memo.key + ':' + index + '.' + ordinal);
-      const language = pre.querySelector('code')?.className.match(/language-(\S+)/)?.[1];
-      if (language) pre.append(node('span', language, 'lang'));
     });
     const { tail } = block, content = [...template.content.childNodes];
     if (!block.streaming) delete block.html;
@@ -346,7 +343,7 @@ function show(memo: TextMemo, source: string, final: boolean, changed = 0) {
 }
 function unwatch(target: ChildNode) {
   if (!(target instanceof HTMLElement)) return;
-  extentDirty.delete(target); fits.delete(target); fitPending.delete(target); measuredHolds.delete(target); animating.delete(target);
+  extentDirty.delete(target); measuredHolds.delete(target); animating.delete(target);
   for (const child of target.children) unwatch(child);
 }
 function clear(view: HTMLElement) {
@@ -356,7 +353,7 @@ function clear(view: HTMLElement) {
 function foldFence(pre: HTMLElement, key: string) {
   const count = (pre.textContent ?? '').replace(/\n$/, '').split('\n').length;
   if (count <= REVEAL.fold || openFences.has(key)) return;
-  const bar = node('button', 'Show ' + (count - REVEAL.fold) + ' more lines', 'more');
+  const bar = node('button', 'Show ' + (count - REVEAL.fold) + ' more lines', 'ko-more');
   pre.classList.add('folded');
   pre.style.setProperty('--fold', String(REVEAL.fold));
   const expand = () => { openFences.add(key); pre.classList.remove('folded'); bar.remove(); dirtyExtent(pre); };
@@ -365,7 +362,7 @@ function foldFence(pre: HTMLElement, key: string) {
   pre.after(bar);
 }
 const transcriptVisible = () => state.view.type !== 'job' && !element('items').hidden;
-const wanted = () => fontsReady && (transcriptVisible() && (liveMarks.size > 0 && runClock !== Math.floor(Date.now() / 1000) || extentDirty.size > 0 || commandTails.size > 0 || animating.size > 0 || windowDirty || revealDirty || fitPending.size > 0 || growing.length > 0 || measuredHolds.size > 0) || dirty.size > 0 || resetting || scrollEvents.length > 0 || scrollDecision.frame || waiters.length > 0 || transition?.phase.kind === 'layout' && !transcriptHistory.pending || !!metrics?.waiting.length);
+const wanted = () => fontsReady && (transcriptVisible() && (liveMarks.size > 0 && runClock !== Math.floor(Date.now() / 1000) || extentDirty.size > 0 || commandTails.size > 0 || animating.size > 0 || windowDirty || revealDirty || growing.length > 0 || measuredHolds.size > 0) || dirty.size > 0 || resetting || scrollEvents.length > 0 || scrollDecision.frame || waiters.length > 0 || transition?.phase.kind === 'layout' && !transcriptHistory.pending || !!metrics?.waiting.length);
 function schedule() {
   if (pending || !wanted()) return;
   pending = document.hidden ? { kind: 'timer', id: setTimeout(tick, 50) } : { kind: 'frame', id: requestAnimationFrame(tick) };
@@ -409,12 +406,6 @@ function tick() {
     for (const type of ['animationend', 'animationcancel']) target.addEventListener(type, finish, { once: true });
   }
   renderDirty(geo);
-  for (const target of fitPending) {
-    const row = fits.get(target); if (!row || !target.isConnected) continue;
-    const overflows = target.scrollWidth > target.clientWidth;
-    if (row.classList.contains('more') !== overflows) { row.classList.toggle('more', overflows); dirtyExtent(row); }
-  }
-  fitPending.clear();
   for (const memo of revealPreparation) { const tail = memo.reveal?.tail; if (tail) tail.units = unitsOf(tail.view, tail.block.token, tail.block.frontier); }
   revealPreparation.clear();
   if (revealDirty) {
@@ -450,8 +441,8 @@ function tick() {
   armCap();
 }
 function contentEnd(viewport: number): number {
-  const transcript = element('transcript');
-  return transcript.offsetTop + element('room').offsetTop + parseFloat(getComputedStyle(transcript).paddingBottom) - viewport;
+  const transcript = element('transcript'), scroll = element('scroll');
+  return element('room').getBoundingClientRect().top - scroll.getBoundingClientRect().top + scroll.scrollTop + parseFloat(getComputedStyle(transcript).paddingBottom) - viewport;
 }
 type Geo = { top: number; max: number; viewport: number; width: number; origin: number };
 const geometry = (): Geo => { const m = lastMeasurement ?? measure(); return { ...m, top: scrolling.seen?.top ?? m.top }; };
@@ -482,7 +473,7 @@ function measure(): Measure {
       top: top + box.top - rect.top,
       bottom: top + box.bottom - rect.top,
     };
-    if (view.classList.contains('unread-first')) row.leading = row.top + parseFloat(getComputedStyle(view, '::before').top);
+    if (view.classList.contains('ko-unread')) row.leading = row.top + parseFloat(getComputedStyle(view, '::after').top);
     mounted.set(item.kind === 'message' ? item.seq : item.byte, { row, element: view });
     if (item.kind === 'message') {
       const keys = unitRows(item.seq); units.set(item.seq, keys);
@@ -491,7 +482,7 @@ function measure(): Measure {
         if (!target) continue;
         const bounds = target === view ? box : target.getBoundingClientRect();
         const row: Row = { item: address, top: top + bounds.top - rect.top, bottom: top + bounds.bottom - rect.top };
-        if (target.classList.contains('unread-first')) row.leading = row.top + parseFloat(getComputedStyle(target, '::before').top);
+        if (target.classList.contains('ko-unread')) row.leading = row.top + parseFloat(getComputedStyle(target, '::after').top);
         projected.set(rowKey(key), { element: target, row });
       }
     }
@@ -569,7 +560,7 @@ function applyScroll(decision: Decision) {
   if (divider !== view) {
     if (divider) {
       const old = divider;
-      const remove = () => { old.classList.remove('unread-first', 'unread-clearing'); };
+      const remove = () => { old.classList.remove('ko-unread', 'unread-clearing'); };
       if (view || reducedMotion()) remove();
       else {
         old.classList.add('unread-clearing');
@@ -578,7 +569,7 @@ function applyScroll(decision: Decision) {
     }
     divider = view;
     divider?.classList.remove('unread-clearing');
-    divider?.classList.add('unread-first');
+    divider?.classList.add('ko-unread');
   }
   if (decision.room !== roomHeight) { roomHeight = decision.room; element('room').style.height = roomHeight + 'px'; }
   if (decision.scrollTop !== undefined) {
@@ -700,7 +691,7 @@ function toggleAt(line: HTMLElement, change: () => void) {
   const top = measurement.top + delta;
   decide({ type: 'layout', cause: 'toggle', anchor: { item, offset: found.row.top - top, edge: 'row' } });
 }
-function fold(view: HTMLElement, key: string, line: HTMLElement, details: HTMLElement, show?: () => void, className = 'open', changed?: () => void) {
+function fold(view: HTMLElement, key: string, line: HTMLElement, details: HTMLElement, show?: () => void, className = 'ko-run-open', changed?: () => void) {
   view.classList.toggle(className, folds.get(key) === true);
   line.setAttribute('role', 'button'); line.tabIndex = -1;
   line.setAttribute('aria-expanded', String(folds.get(key) === true));
@@ -720,12 +711,12 @@ function rescue(host: HTMLElement, into: HTMLElement) {
   if (working) for (const mark of [working.primary, ...working.extra.values()]) if (host.contains(mark)) into.append(mark);
 }
 function stepMarks(step: Step): StepMarks {
-  const child = node('div', undefined, 'step'), row = node('div', undefined, 'line'), sum = node('span', undefined, 'sum');
+  const child = node('div', undefined, 'ko-run step'), row = node('div', undefined, 'ko-run-line'), sum = node('span', undefined, 'ko-run-summary');
   const block = step.kind === 'block' ? step.block : undefined;
   const name = block?.type === 'tool' && !block.agent && block.name !== 'async_bash' && (block.name === 'bash' || stepInfo({ ...step, args: {} }).labelClass === 'path') ? node('span', block.name) : undefined;
-  const label = node('span'), result = node('span'), time = node('span'), outcome = node('span', undefined, 'outcome'), detail = node('div', undefined, 'detail');
+  const label = node('span'), result = node('span'), time = node('span'), outcome = node('span', undefined, 'outcome'), detail = node('div', undefined, 'ko-run-body');
   if (name) sum.append(name, ' ');
-  sum.append(label, ' '); outcome.append(result, time); row.append(node('span', '›', 'chev'), sum, outcome);
+  sum.append(label, ' '); outcome.append(result, time); row.append(node('span', '›', 'ko-run-mark'), sum, outcome);
   const marks: StepMarks = { key: step.key, shape: stepShape(step), links: '', cwd: '', child, sum, name, label, after: name ?? label, tail: [], tailKey: '', result, time, detail, current: step, live: false };
   fold(child, step.key, row, detail, () => marks.show?.());
   return marks;
@@ -738,15 +729,15 @@ function stepDetail(marks: StepMarks, step: Step & { args: Record<string, unknow
   for (const part of stepParts(step, info, displayPath(state.cwd), !!marks.images)) {
     switch (part.kind) {
       case 'notice': { const body = noticeRow(part.row, true); if (body.childNodes.length) nodes.push(body); break; }
-      case 'agent': { const body = prose(undefined, part.text, true, undefined, 'agent'); body.className = 'agent-body prose'; nodes.push(body); break; }
-      case 'job': { const head = node('div', undefined, 'job-head'); head.append(jobOpen(part.job)); nodes.push(head, node('pre', part.text)); if (part.facts) nodes.push(node('div', part.facts, 'delta')); break; }
+      case 'agent': { const body = prose(undefined, part.text, true, undefined, 'agent'); body.className = 'agent-body ko-prose'; nodes.push(body); break; }
+      case 'job': { const head = node('div', undefined, 'job-head'); head.append(jobOpen(part.job)); nodes.push(head, node('pre', part.text, 'ko-run-output')); if (part.facts) nodes.push(node('div', part.facts, 'delta')); break; }
       case 'redacted': nodes.push(node('div', part.text, 'think redacted')); break;
-      case 'head': diff = node('div', undefined, 'diff'); diff.append(node('div', part.text, 'h')); nodes.push(diff); break;
-      case 'diff': { const row = node('div', undefined, 'l ' + part.change); row.append(node('span', part.mark, 'g'), part.text); diff?.append(row); break; }
-      case 'command': nodes.push(node('pre', part.text)); break;
+      case 'head': diff = node('div', undefined, 'ko-diff-lines'); diff.append(node('div', part.text, 'ko-diff-head')); nodes.push(diff); break;
+      case 'diff': { const row = node('div', part.mark + part.text, 'ko-diff-line' + (part.change === 'ctx' ? '' : ' ko-diff-' + part.change)); diff?.append(row); break; }
+      case 'command': nodes.push(node('pre', part.text, 'ko-run-output')); break;
       case 'cwd': nodes.push(node('div', part.text, 'kv')); break;
       case 'log': nodes.push(jobLog(part.job)); break;
-      case 'result': nodes.push(node(part.note ? 'div' : 'pre', part.text, part.note ? 'note' : '')); break;
+      case 'result': nodes.push(node(part.note ? 'div' : 'pre', part.text, part.note ? 'note' : 'ko-run-output')); break;
       case 'cut': nodes.push(node('div', part.text, 'delta')); break;
     }
   }
@@ -757,15 +748,15 @@ function stepDetail(marks: StepMarks, step: Step & { args: Record<string, unknow
   const disclosure = nodes.length > 0 || block?.type === 'thinking' && !!block.text;
   marks.child.classList.toggle('no-detail', !disclosure);
   const line = marks.child.firstElementChild;
-  if (!disclosure) { marks.child.classList.remove('open'); folds.delete(step.key); line?.removeAttribute('role'); line?.removeAttribute('aria-expanded'); }
+  if (!disclosure) { marks.child.classList.remove('ko-run-open'); folds.delete(step.key); line?.removeAttribute('role'); line?.removeAttribute('aria-expanded'); }
   else { line?.setAttribute('role', 'button'); line?.setAttribute('aria-expanded', String(folds.get(step.key) === true)); }
 }
 function stepTime(marks: StepMarks, step: Step, info: ReturnType<typeof stepInfo>) {
   const block = step.kind === 'block' ? step.block : undefined, error = stepFailed(step) || info.failed;
   const result = info.aborted ? 'aborted' : '', ended = block?.ended ?? (info.aborted && step.kind === 'block' ? step.item.ended : !step.item.final ? Date.now() : undefined);
-  setText(marks.result, result); marks.result.className = error ? 'err' : '';
+  setText(marks.result, result); marks.result.className = error ? 'ko-run-error' : '';
   setText(marks.time, step.kind !== 'block' ? timestamp(step.item.at) : (result ? ' ' : '') + duration((block?.type === 'tool' ? block.durationMs : undefined) ?? (block?.started !== undefined && ended !== undefined ? ended - block.started : undefined)));
-  marks.time.className = step.kind === 'block' && !info.card && error ? 'time err' : 'time';
+  marks.time.className = 'ko-time' + (step.kind === 'block' && !info.card && error ? ' ko-run-error' : '');
 }
 function patchStep(marks: StepMarks, step: Step & { args: Record<string, unknown>; file: string | undefined }, info: ReturnType<typeof stepInfo>, links: string) {
   const block = step.kind === 'block' ? step.block : undefined, error = stepFailed(step) || info.failed;
@@ -778,17 +769,18 @@ function patchStep(marks: StepMarks, step: Step & { args: Record<string, unknown
     if (step.file && step.kind === 'block') previewFile(marks.label, '/steps/' + step.item.seq + '/' + step.index + '/file');
     else marks.label.onmousedown = marks.label.onclick = null;
   }
-  if (marks.name) marks.name.className = error ? 'name err' : 'name';
-  const labelClass = error ? info.labelClass + ' err' : info.labelClass;
+  if (marks.name) marks.name.className = 'ko-run-name' + (error ? ' ko-run-error' : '');
+  const labelClass = (info.labelClass === 'name' ? 'ko-run-name' : info.labelClass === 'cmd' ? 'ko-run-command' : info.labelClass === 'path' ? 'ko-run-path' : info.labelClass) + (error ? ' ko-run-error' : '');
   marks.label.className = marks.file ? labelClass + ' preview-file' : labelClass;
   if (info.card && (marks.card !== info.card || marks.links !== links)) marks.label.replaceChildren(...agentLead(info.card, info.label).childNodes);
   else if (!info.card) setText(marks.label, info.label);
+  for (const mention of marks.label.querySelectorAll('.ko-mention')) mention.classList.toggle('ko-run-error', error);
   marks.card = info.card; marks.links = links; marks.cwd = cwd;
   if (marks.tailKey !== info.detail || !marks.tail.length) {
     marks.tailKey = info.detail;
     for (const old of marks.tail) old.remove();
     const counts = info.detail.match(/^\+(\d+) −(\d+)$/);
-    marks.tail = counts ? [node('span', '+' + counts[1], 'added'), node('span', ' '), node('span', '−' + counts[2], 'err')] : [node('span', info.detail, info.card ? 'agent-preview' : step.kind === 'job' && error ? 'delta err' : 'delta')];
+    marks.tail = counts ? [node('span', '+' + counts[1], 'added'), node('span', ' '), node('span', '−' + counts[2], 'ko-run-error')] : [node('span', info.detail, info.card ? 'agent-preview' : step.kind === 'job' && error ? 'delta ko-run-error' : 'delta')];
     marks.sum.append(...marks.tail);
   }
   stepTime(marks, step, info);
@@ -798,7 +790,7 @@ function patchStep(marks: StepMarks, step: Step & { args: Record<string, unknown
     marks.show = thinking ? () => {
       const current = marks.current;
       if (current.kind !== 'block' || current.block.type !== 'thinking' || !current.block.text) return;
-      const view = prose(current.key, current.block.text, current.item.final, undefined, 'plain', textBirths.has(current.key) ? 'live' : 'landing'); view.className = 'think prose';
+      const view = prose(current.key, current.block.text, current.item.final, undefined, 'plain', textBirths.has(current.key) ? 'live' : 'landing'); view.className = 'think ko-prose ko-prose-quiet';
       if (marks.detail.firstChild !== view) marks.detail.replaceChildren(view);
     } : marks.images?.load;
   }
@@ -807,7 +799,7 @@ function patchStep(marks: StepMarks, step: Step & { args: Record<string, unknown
 function patchRunLine(marks: RunMarks, input: Step[], links = JSON.stringify(state.agents)) {
   const entries = input.map(step => { const block = step.kind === 'block' ? step.block : undefined; const value = { ...step, args: block?.type === 'tool' ? toolArgs(block) : {}, file: block ? pathArg(block) : undefined }; return { step, value, info: stepInfo(value) }; });
   const failed = new Set(entries.filter(({ step, info }) => stepFailed(step) || info.failed).map(({ info }) => info.kind));
-  marks.names.className = 'names worked' + (failed.size ? ' err' : '');
+  marks.names.className = 'names worked' + (failed.size ? ' ko-run-error' : '');
   const aborted = input.some(step => step.kind === 'block' && step.item.stop === 'aborted' && step.item.blocks.slice(step.index + 1).every(block => block.type !== 'text' || !block.text));
   const owner = trailingOwner();
   const active = input.some(isLive) || state.working && state.view.type !== 'job' && state.compaction !== 'running' && state.since !== undefined && !!owner && rowKey({ kind: 'run', source: owner }) === marks.key && !aborted;
@@ -818,8 +810,8 @@ function patchRunLine(marks: RunMarks, input: Step[], links = JSON.stringify(sta
     marks.namesKey = namesKey; const parts: (Node | string)[] = [];
     for (const [kind, { count, info }] of counts) {
       if (parts.length) parts.push(', ');
-      const name = node('span', undefined, failed.has(kind) ? 'err' : '');
-      if (info.card) { const ref = info.card.direction === 'in' ? info.card.from : info.card.to; name.append((info.card.direction === 'in' ? 'from' : 'to') + ' ', who(ref)); }
+      const name = node('span', undefined, failed.has(kind) ? 'ko-run-error' : '');
+      if (info.card) { const ref = info.card.direction === 'in' ? info.card.from : info.card.to, mention = who(ref); mention.classList.toggle('ko-run-error', failed.has(kind)); name.append((info.card.direction === 'in' ? 'from' : 'to') + ' ', mention); }
       else name.textContent = (info.summary ?? info.kind) + (count > 1 ? ' x' + count : '');
       if (info.card && count > 1) name.append(' x' + count);
       parts.push(name);
@@ -862,7 +854,7 @@ function patchRun(marks: RunMarks, input: Step[], links = JSON.stringify(state.a
   dirtyExtent(marks.summary);
 }
 function bareRun(): Extract<WorkingPlace, { kind: 'bare' }> {
-  const row = node('div', undefined, 'run working'), line = node('div', undefined, 'line'), sum = node('span', undefined, 'sum');
+  const row = node('div', undefined, 'ko-run transcript-run working'), line = node('div', undefined, 'ko-run-line'), sum = node('span', undefined, 'ko-run-summary');
   line.append(sum); row.append(line); return { kind: 'bare', row, line, sum };
 }
 function trailingOwner() {
@@ -873,10 +865,10 @@ function trailingOwner() {
 }
 function run(input: Step[]) {
   const first = input[0];
-  const { row: view, line, sum: summary } = bareRun(), names = node('span', undefined, 'names'), children = node('div', undefined, 'steps');
-  view.classList.remove('working'); summary.insertBefore(names, summary.firstChild);
+  const { row: view, line, sum: summary } = bareRun(), names = node('span', undefined, 'names'), children = node('div', undefined, 'ko-run-steps');
+  view.classList.remove('working'); line.insertBefore(node('span', '›', 'ko-run-mark'), summary); summary.insertBefore(names, summary.firstChild);
   const marks: RunMarks = { key: rowKey({ kind: 'run', source: first.kind === 'block' ? { kind: 'block', seq: first.item.seq, index: first.index } : { kind: 'item', seq: first.item.seq } }), links: '', cwd: '', summary, names, namesKey: '', children, steps: [] };
-  fold(view, marks.key, line, children, undefined, 'open', reconcileWorking);
+  fold(view, marks.key, line, children, undefined, 'ko-run-open', reconcileWorking);
   runMarks.set(view, marks);
   patchRun(marks, input); return view;
 }
@@ -971,26 +963,41 @@ function reconcileRuns() {
   }
   return touched;
 }
-type NoticeContent = { type: 'text'; text: string } | { type: 'markdown'; text: string } | { type: 'details'; text: string; body: HTMLElement } | { type: 'lead'; lead: string; preview: string; body: HTMLElement } | { type: 'inline'; head: () => HTMLElement[] };
+type NoticeContent = { type: 'progress'; text: string } | { type: 'text'; text: string } | { type: 'markdown'; text: string } | { type: 'details'; text: string; body: HTMLElement } | { type: 'lead'; lead: string; preview: string; body: HTMLElement } | { type: 'inline'; head: () => HTMLElement[] };
 type NoticeRow = { key: string; at: number; level?: 'warning' | 'error'; content: NoticeContent };
 function noticeRow(input: NoticeRow | NoticeData, bodyOnly = false) {
   if (input.content.type === 'command') return noticeRow(commandNotice({ seq: input.content.seq, at: input.at, result: input.content.result }, noticeText({ key: input.key, at: input.at, name: 'command', content: input.content })), bodyOnly);
   if (input.content.type === 'summary') return noticeRow({ ...input, content: { type: 'lead', lead: input.content.lead, preview: ' · ' + input.content.text.split('\n')[0], body: paragraphs(input.content.text) } }, bodyOnly);
   const { key, at, level, content } = input;
-  const row = node('div', undefined, level ? 'nrow ' + level : 'nrow'), line = node('div', undefined, 'hd'), tx = node('span', undefined, 'tx'), details = node('div', undefined, 'bd');
-  let more = false;
+  const row = node('div', undefined, 'nrow');
+  if (content.type === 'progress') {
+    const { row: run, line, sum } = bareRun(); run.classList.remove('working', 'transcript-run'); run.classList.add('nrow'); sum.append(dots(), content.text); line.append(node('time', timestamp(at), 'ko-time')); return bodyOnly ? sum : run;
+  }
+  if (content.type === 'lead') {
+    row.classList.add('ko-run');
+    const line = node('div', undefined, 'ko-run-line'), summary = node('span', content.lead + content.preview, 'ko-run-summary');
+    line.append(node('span', '›', 'ko-run-mark'), summary, node('time', timestamp(at), 'ko-time'));
+    const body = node('div', undefined, 'ko-run-steps'); body.append(content.body);
+    if (bodyOnly) { body.className = 'ko-run-body'; return body; }
+    fold(row, key, line, body); return row;
+  }
+  const line = node('div', undefined, 'ko-notice' + (level ? ' ko-notice-' + level : '')), text = node('div', undefined, 'ko-notice-text');
+  if (content.type === 'text') { text.textContent = content.text; text.classList.add('notice-plain'); }
+  else if (content.type === 'markdown') text.append(prose(undefined, content.text, true));
+  else if (content.type === 'details') text.textContent = content.text;
+  else text.append(...content.head());
+  if (bodyOnly) { if (content.type === 'details') text.append(content.body); return text; }
+  line.append(text, node('time', timestamp(at), 'ko-time')); row.append(line);
   if (content.type === 'text' || content.type === 'markdown') {
-    const [head, ...rest] = content.text.split(/\r\n?|\n/), body = rest.length ? rest.join('\n') : content.text;
-    more = rest.length > 0;
-    if (content.type === 'text') { tx.textContent = head; details.textContent = body; }
-    else { tx.textContent = markdownLine(head); details.className = 'bd prose'; details.append(prose(undefined, body, true)); }
-  } else if (content.type === 'details') { more = true; tx.textContent = content.text; details.append(content.body); }
-  else if (content.type === 'lead') { more = true; tx.append(node('span', content.lead, 'lead'), node('span', content.preview, 'prev')); details.append(content.body); }
-  else { tx.append(...content.head()); details.append(...content.head()); }
-  if (bodyOnly) { if (!more) clear(details); return details; }
-  line.append(tx, node('time', timestamp(at)));
-  if (more) row.classList.add('more'); else { fits.set(tx, row); fitPending.add(tx); }
-  fold(row, key, line, details);
+    const lines = content.text.split(/\r\n?|\n/).length;
+    if (lines > 3) {
+      const more = node('button', 'Show ' + (lines - 3) + ' more lines', 'ko-more');
+      const open = () => { folds.set(key, true); line.classList.remove('ko-notice-clamp'); more.remove(); dirtyExtent(row); };
+      openers.set(key, { view: row, open });
+      more.onclick = () => toggleAt(more, open);
+      if (!folds.get(key)) { line.classList.add('ko-notice-clamp'); row.append(more); }
+    }
+  } else if (content.type === 'details') row.append(content.body);
   return row;
 }
 function paragraphs(text: string) {
@@ -1002,16 +1009,16 @@ function commandNotice(item: Pick<Extract<WireItem, { kind: 'command' }>, 'seq' 
   const key = 'notice:' + item.seq, at = item.at, result = item.result;
   switch (result.type) {
     case 'export': {
-      const head = () => { const path = node('span', result.path, 'path preview-file'); previewFile(path, '/steps/' + item.seq + '/0/file'); return [node('span', text.slice(0, -result.path.length)), path]; };
+      const head = () => { const path = node('span', result.path, 'ko-path ko-path-open preview-file'); previewFile(path, '/steps/' + item.seq + '/0/file'); return [node('span', text.slice(0, -result.path.length)), path]; };
       return { key, at, content: { type: 'inline', head } };
     }
     case 'session': {
-      const grid = node('div', undefined, 'kv');
-      for (const [name, value, mono] of sessionFields(result)) grid.append(node('b', name), node('span', value, mono ? 'path' : ''));
+      const grid = node('div', undefined, 'ko-facts');
+      for (const [name, value, mono] of sessionFields(result)) { const pair = node('span'); pair.append(node('span', name, 'ko-fact-key'), node('span', value, mono ? 'ko-path' : '')); grid.append(pair); }
       return { key, at, content: { type: 'details', text, body: grid } };
     }
     case 'compaction': switch (result.state.type) {
-      case 'running': return { key, at, content: { type: 'inline', head: () => [node('span', text), dots()] } };
+      case 'running': return { key, at, content: { type: 'progress', text } };
       case 'cancelled': return { key, at, content: { type: 'text', text } };
       case 'failed': return { key, at, level: 'error', content: { type: 'text', text } };
     }
@@ -1079,7 +1086,7 @@ function messageTime(message: HTMLElement, at: number) {
   let time = message.querySelector<HTMLElement>('.message-time');
   if (!time) {
     const stamp = node('time', undefined, 'message-time');
-    stamp.append(node('span', timestamp(at)));
+    stamp.append(node('span', timestamp(at), 'ko-time'));
     stamp.dateTime = new Date(at).toISOString();
     time = stamp;
   }
@@ -1135,14 +1142,19 @@ function renderItem(item: WireItem) {
       } else children.push(noticeRow(error));
     }
   } else {
-    view.className = 'msg ' + item.kind;
+    view.className = 'msg ' + item.kind + (item.kind === 'user' ? ' ko-band ko-band-tint-accent ko-band-bar-accent ko-band-width-measure' : '');
     if (item.kind === 'user') {
       const message = prose(item.seq + ':user', item.text, true, undefined, 'user');
       messageTime(message, item.at);
       const text = node('div', undefined, 't'); text.append(message);
       if (item.images.length) { const images = thumbnails(item.images, () => slots); images.load(); text.append(images.view); }
       const paths = item.attachments.filter(file => file.kind === 'file').map(file => file.path);
-      if (paths.length) text.append(node('div', paths.join('\n'), 'paths'));
+      if (paths.length) {
+        const attached = node('div', undefined, 'paths'), fragment = document.createDocumentFragment();
+        for (const path of paths) { const line = node('div'); line.append(node('code', path, 'ko-path')); fragment.append(line); }
+        if (state.pathEditor) decoratePaths(fragment);
+        attached.append(fragment); text.append(attached);
+      }
       children.push(text);
     } else if (item.kind === 'agent' || item.kind === 'job' || noticeOf(item) && runOf(runContext(), { kind: 'item', seq: item.seq })) {
       view.className = '';
@@ -1155,7 +1167,7 @@ function renderItem(item: WireItem) {
     else { const row = noticeOf(item); view.className = ''; if (row) children.push(noticeRow(row)); }
   }
   if (warning) {
-    if (item.kind === 'user') { const user = node('div', undefined, 'msg user'); user.append(...children); children.splice(0, children.length, user); view.className = ''; }
+    if (item.kind === 'user') { const user = node('div', undefined, 'msg user ko-band ko-band-tint-accent ko-band-bar-accent ko-band-width-measure'); user.append(...children); children.splice(0, children.length, user); view.className = ''; }
     children.push(noticeRow({ key: 'path:' + item.seq, at: item.at, level: 'warning', content: { type: 'text', text: warning } }));
   }
   syncChildren(view, children);
@@ -1224,7 +1236,6 @@ function dirtyExtent(target: Element) {
 function invalidateExtents() {
   readMetrics(); extents.clear(); table = undefined; windowDirty = true;
   for (const entry of views.values()) dirtyExtent(entry.view);
-  for (const target of fits.keys()) fitPending.add(target);
   const tails = [...texts.values()].flatMap(memo => {
     const tail = memo.reveal?.tail;
     return tail ? [{ tail, units: unitsOf(tail.view, tail.block.token, tail.block.frontier) }] : [];
@@ -1332,7 +1343,7 @@ function layoutWindow(t: Table) {
   mountedSpans = ranges.map(range => ({ start: t.starts[range.lo], end: t.starts[range.hi + 1] }));
 }
 function rhythm(changed: Iterable<Element> = []) {
-  const pending = new Set([...rhythmPending, ...changed]), roots = new Set<HTMLElement>(), list = element('items'), lines = '.run,.nrow,.cmdrun,.step,.agent-step,.job-step';
+  const pending = new Set([...rhythmPending, ...changed]), roots = new Set<HTMLElement>(), list = element('items'), lines = '.ko-run,.nrow,.cmdrun,.step,.agent-step,.job-step';
   const cached = new Map<HTMLElement, HTMLElement[]>();
   rhythmPending.clear();
   for (let root of pending) {
@@ -1360,7 +1371,7 @@ function rhythm(changed: Iterable<Element> = []) {
     const blocks = before ? [before, ...parts(root)] : parts(root);
     blocks.forEach((view, index) => {
       if (view.matches('.gap')) return;
-      const next = blocks[index + 1] ?? after, spacing = !next && view.matches('.run') ? 'ending' : view.matches(lines) && next?.matches(lines) ? 'compact' : 'block';
+      const next = blocks[index + 1] ?? after, spacing = !next && view.matches('.ko-run') ? 'ending' : view.matches(lines) && next?.matches(lines) ? 'compact' : 'block';
       if (view.dataset.rhythm !== spacing) { view.dataset.rhythm = spacing; dirtyExtent(view); }
     });
   }
@@ -1374,7 +1385,7 @@ function renderDirty(geo: Geo = geometry()) {
     if (working && working.view === state.view.id && working.since === state.since && state.working) {
       working.extra.forEach(mark => mark.remove()); working.extra.clear();
     } else clearWorking();
-    views.clear(); texts.clear(); openers.clear(); fenceOpeners.clear(); liveMarks.clear(); revealing.clear(); revealPreparation.clear(); growing.length = 0; measuredHolds.clear(); fits.clear(); fitPending.clear(); animating.clear(); openFences.clear();
+    views.clear(); texts.clear(); openers.clear(); fenceOpeners.clear(); liveMarks.clear(); revealing.clear(); revealPreparation.clear(); growing.length = 0; measuredHolds.clear(); animating.clear(); openFences.clear();
     list.replaceChildren(); divider = undefined; gaps.length = 0; mountedSpans = []; table = undefined; windowDirty = true;
   }
   for (const key of stale) { const memo = texts.get(key); if (memo) revealing.delete(memo); texts.delete(key); }
@@ -1395,11 +1406,11 @@ function renderDirty(geo: Geo = geometry()) {
 }
 
 function commandRun(value: Extract<WireItem, { kind: 'bash' }> | Bash, key: string) {
-  const view = node('div', undefined, 'cmdrun'), line = node('div', undefined, 'line');
+  const view = node('div', undefined, 'ko-run cmdrun'), line = node('div', undefined, 'ko-run-line');
   const live = dots(), bang = node('span'), command = node('span'), count = node('span', undefined, 'count');
-  const meta = node('span', undefined, 'meta'), outcome = node('span'), time = node('span');
+  const meta = node('span', undefined, 'ko-time'), outcome = node('span'), time = node('span');
   meta.append(outcome, time); line.append(bang, command, count, meta);
-  const output = node('div', undefined, 'out'), pre = node('pre'), footer = node('div', undefined, 'ft');
+  const output = node('div', undefined, 'ko-run-steps'), pre = node('pre', undefined, 'ko-run-output'), footer = node('div', undefined, 'ft');
   output.append(pre, footer);
   pre.onscroll = () => { if (pre.scrollHeight - pre.clientHeight - pre.scrollTop > 1 && commandTails.get(pre) !== pre.scrollTop) commandTails.delete(pre); };
   if (!folds.has(key)) folds.set(key, true);
@@ -1416,18 +1427,18 @@ function commandRun(value: Extract<WireItem, { kind: 'bash' }> | Bash, key: stri
     const result = 'phase' in value ? value.phase === 'completed' ? value.result : undefined : value.result;
     const failed = result?.exit !== undefined && result.exit !== 0;
     setText(bang, value.excludeFromContext ? '!!' : '!');
-    bang.className = 'bang' + (value.excludeFromContext ? ' quiet' : '');
+    bang.className = 'ko-run-mark ko-run-mark-bang' + (value.excludeFromContext ? ' ko-run-mark-quiet' : '');
     bang.title = value.excludeFromContext ? "not in the model's context" : '';
     setText(command, value.command);
-    command.className = 'cmd' + (failed ? ' err' : '');
+    command.className = 'ko-run-command' + (failed ? ' ko-run-error' : '');
     if (running) { if (live.parentNode !== line) line.insertBefore(live, count); } else live.remove();
     setText(outcome, result?.cancelled ? 'cancelled' : failed ? 'exit ' + result?.exit : '');
-    outcome.className = 'ex' + (failed && !result?.cancelled ? ' err' : '');
+    outcome.className = 'ex' + (failed && !result?.cancelled ? ' ko-run-error' : '');
     outcome.hidden = !outcome.textContent;
-    setText(time, running && 'phase' in value ? duration(Date.now() - value.started) : '');
+    setText(time, 'phase' in value ? value.phase === 'completed' ? timestamp(value.ended) : duration(Date.now() - value.started) : timestamp(value.at));
     if (measurement) {
       const { text, following, height, top } = measurement;
-      if (running) { held = Math.max(held, height); pre.style.minHeight = `min(${held}px, 18em)`; }
+      if (running) { held = Math.max(held, height); pre.style.minHeight = `min(${held}px, calc(var(--lh-code) * 12))`; }
       setText(pre, text);
       if (previous === undefined || running && following) { commandTails.set(pre, top); schedule(); }
       else commandTails.delete(pre);
@@ -1922,7 +1933,7 @@ function locate(row: HTMLElement, segments: Segment[], match: Match, length: num
 }
 function collapseAt(match: Match, needle: string, backwards: boolean) {
   const segment = segmentsOf(match.seq)[match.segment], step = segment.step && openers.get(segment.step)?.view;
-  const row = step ? segment.step && segment.folds.includes(segment.step) ? step.querySelector<HTMLElement>('.detail') ?? step : step : views.get(match.seq)?.view;
+  const row = step ? segment.step && segment.folds.includes(segment.step) ? step.querySelector<HTMLElement>('.ko-run-body') ?? step : step : views.get(match.seq)?.view;
   const found = row && locate(row, segmentsOf(match.seq), match, needle.length);
   if (found) getSelection()?.collapse(backwards ? found.end.node : found.start.node, backwards ? found.end.offset : found.start.offset);
 }
@@ -2259,7 +2270,7 @@ matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change', () => 
 window.addEventListener('load', focusComposer);
 document.addEventListener('click', event => {
   const link = event.target instanceof Element ? event.target.closest('a') : null;
-  if (!link?.classList.contains('who')) return;
+  if (!link?.classList.contains('ko-mention')) return;
   event.preventDefault();
   const view = link.getAttribute('data-view'), pane = link.getAttribute('data-pane');
   if (view) viewTo(view);

@@ -601,6 +601,20 @@ the line's title and accessible label. The page's one clock ticks the
 live runs on each second; tabular numerals and the dots before the
 text keep a tick from moving anything but the text's end.
 
+The transcript writes its own DOM, but its look is the component
+library's sheets ("The component library"): the engine's nodes wear
+the library's classes, and `koa/page/transcript.css` holds only what
+no sheet has (the windowing boxes, the reveal, the rhythm, the ending
+row, the job's output, and the parts that wait for the library). Its
+text takes the library's sizes, so every line box is whole pixels.
+A user message is a band with the accent bar; a run's chevron and a
+`!` command's mark stand left of the text edge; code, tables, steps
+and diffs have no fill or frame. A notice wraps; over three source
+lines it shows three and a "Show N more lines" row. An ended `!`
+command shows the clock time of its end, which the session keeps
+(pi records no start), so a reload shows the same row; a running one
+shows its elapsed time.
+
 `koa/page/markdown.ts` memoizes top-level Markdown blocks. An append
 re-lexes the affected tail with enough preceding context for a token
 to absorb another token. Invalid boundaries or changed reference
@@ -817,14 +831,15 @@ events never are. The page's own send is never unread, and its row
 keeps that status through later restorations. A
 message becomes unread when it arrives while the view is a reader
 whose top is not in the last sent turn, or without focus. The reply
-to the user's send is not new while the user reads that turn. One "new messages" divider stands above the first
+to the user's send is not new while the user reads that turn. One unread line, with no label, stands above the first
 unread message that the view shows. It takes no height: it is a
-decoration of that row, drawn in the gap above it, so it changes no
-scroll decision. Unread state ends when a focused
+decoration of that row (its `::after`; the band's bar is its
+`::before`), drawn in the gap above it, so it changes no scroll
+decision. Unread state ends when a focused
 follower shows the bottom, when the reader scrolls the message into
 view, on the user's send, and on a view or session switch, a reload,
 a restart and a new session. The state machine's candidates are the
-one store: the divider and the count on Latest both read it, so
+one store: the unread line and the count on Latest both read it, so
 they cannot disagree. The count counts messages, not blocks.
 
 **A view switch is atomic** ("Views" gives the cover). The
@@ -832,9 +847,9 @@ old presentation stays until the new one is rendered, measured,
 filled with the history that it needs and placed. Each agent view
 keeps its own position. A view
 left as a reader restores its anchor without animation, loads the
-anchor's history when it is absent, and shows a divider above the
+anchor's history when it is absent, and shows the unread line above the
 first message that arrived while the user was away. A view left
-following opens at the end with no divider and no count. The
+following opens at the end with no unread line and no count. The
 saved last sequence decides only for rows that the page did not
 know: a known row keeps its unread state.
 
@@ -864,7 +879,7 @@ room appears at the bottom.** A follower's position is the content's bottom in e
 frame; the scroll state keeps no height floor. This holds because the rendering of
 the tail only grows ("Runs, Markdown and rendering" lists the
 rules and the accepted exceptions): the ending row stays, the unread
-divider takes no height, the reveal's clip never decreases, the
+unread line takes no height, the reveal's clip never decreases, the
 caret stands inside the last line, and a `!` command keeps one open
 shape. A height change above the view (a remeasured row, a
 measurement that replaces an estimate) does not move visible content:

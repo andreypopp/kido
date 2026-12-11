@@ -337,7 +337,8 @@ test('the legacy slots keep the job indicators but no composer status cell', asy
 test('only the transcript permits elastic overscroll without scroll chaining', async () => {
   const css = await readFile(new URL('page/page.css', import.meta.url), 'utf8');
   assert.match(css, /html,body\{overflow:hidden;overscroll-behavior:none\}/);
-  assert.match(css, /#scroll\{[^}]*overscroll-behavior:contain[;}]/);
+  const transcript = await readFile(new URL('page/transcript.css', import.meta.url), 'utf8');
+  assert.match(transcript, /#scroll\{[^}]*overscroll-behavior:contain[;}]/);
 });
 
 test('the page keeps no content-visibility rule and no estimate property', async () => {
@@ -489,7 +490,7 @@ test('shell Tab shows the dots after the caret once the wait passes 150 ms and d
   t.mock.timers.tick(149);
   assert.deepEqual(f.widgets(), []);
   t.mock.timers.tick(1);
-  assert.deepEqual(f.widgets(), [{ from: 3, side: 1, className: 'dots', label: 'working' }]);
+  assert.deepEqual(f.widgets(), [{ from: 3, side: 1, className: 'ko-dots', label: 'working' }]);
   f.replies[0](shellReply([{ label: 'a', insert: 'a' }, { label: 'b', insert: 'b' }]));
   await settle();
   assert.deepEqual(f.widgets(), []);
@@ -506,7 +507,7 @@ test('a pending request in an open popup is the last row of the list, not an inl
   assert.deepEqual(f.widgets(), []);
   assert.deepEqual(list.children.map(child => child.className), ['row more', 'row pending']);
   assert.equal(list.children.at(-1)?.attributes.get('role'), 'presentation');
-  assert.equal(list.children.at(-1)?.children[0]?.className, 'dots');
+  assert.equal(list.children.at(-1)?.children[0]?.className, 'ko-dots');
   f.key('Escape');
   assert.deepEqual(list.children.map(child => child.className), ['row more']);
 });

@@ -18,4 +18,5 @@ export const scenarios: Scenarios = {
   BangTail: initial,
   EndingRow: initial,
   WorkedRun: initial,
+  Transcript: initial,
 };

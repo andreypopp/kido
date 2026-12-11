@@ -153,7 +153,7 @@ export function completion(host: HTMLElement, send: () => void, mode: StateField
       }),
       feedback,
       tooltips({ position: 'absolute', parent: layer, tooltipSpace() {
-        const bounds = field.getBoundingClientRect();
+        const slot = field.getBoundingClientRect(), left = Math.max(8, slot.left - 16), right = Math.min(window.innerWidth - 8, slot.right + 16), bounds = { left, right, top: slot.top, width: right - left };
         const top = Math.min(bounds.top, document.querySelector('#dock')?.getBoundingClientRect().top ?? bounds.top);
         layer.style.setProperty('--complete-top', `${top}px`);
         layer.style.setProperty('--complete-left', `${bounds.left + 12}px`);

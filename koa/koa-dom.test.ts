@@ -109,9 +109,9 @@ test('question answers replace quotes and preserve selected options', async () =
   });
   app.context.document.querySelectorAll = () => options;
   Reflect.get(app.context, 'update')(draft);
-  assert.deepEqual(options.map(node => node.classList.contains('sel')), [false, true]);
+  assert.deepEqual(options.map(node => node.getAttribute('aria-pressed') === 'true'), [false, true]);
   Reflect.get(app.context, 'update')(answer(draft, 'Push now?', 'Yes', false));
-  assert.deepEqual(options.map(node => node.classList.contains('sel')), [false, true]);
+  assert.deepEqual(options.map(node => node.getAttribute('aria-pressed') === 'true'), [false, true]);
 });
 
 test('attachment queue restores chips and separates sent paths', async () => {
@@ -132,7 +132,11 @@ test('attachment queue restores chips and separates sent paths', async () => {
   assert.equal(evaluate('draft.count'), 0);
   evaluate('put({kind:"user",seq:0,at:1,revision:0,final:true,text:"Review",images:[],attachments:[' + JSON.stringify(file) + ']})');
   assert.equal(evaluate("views.get(0).view.querySelector('.attach-chip')===undefined"), true);
-  assert.equal(evaluate("views.get(0).view.querySelector('.paths').textContent"), '/tmp/uploads/notes.md');
+  assert.equal(evaluate("views.get(0).view.querySelector('.paths').children[0].children[0].textContent"), '/tmp/uploads/notes.md');
+  assert.equal(evaluate("views.get(0).view.querySelector('.paths').children[0].children[0].tagName"), 'CODE');
+  assert.equal(evaluate("views.get(0).view.querySelector('.paths').children[0].children[0].onclick"), undefined);
+  evaluate('state={...state,pathEditor:true};put({...items.get(0),revision:1})');
+  assert.equal(evaluate("views.get(0).view.querySelector('.paths').children[0].children[0].classList.contains('ko-path-open')"), true);
 });
 
 const pageSources = new Map<string, string>();
@@ -155,12 +159,12 @@ async function page() {
     private classes = new Set<string>();
     get className() { return [...this.classes].join(' '); }
     set className(value: string) { this.classes = new Set(value.split(/\s+/).filter(Boolean)); }
-    classList = { toggle: (name: string, force = !this.classes.has(name)) => { if (force) this.classes.add(name); else this.classes.delete(name); }, remove: (name: string) => { this.classes.delete(name); }, add: (name: string) => { this.classes.add(name); }, contains: (name: string) => this.classes.has(name) };
+    classList = { toggle: (name: string, force = !this.classes.has(name)) => { if (force) this.classes.add(name); else this.classes.delete(name); }, remove: (...names: string[]) => { names.forEach(name => this.classes.delete(name)); }, add: (...names: string[]) => { names.forEach(name => this.classes.add(name)); }, contains: (name: string) => this.classes.has(name) };
     parent?: Node;
     get parentElement() { return this.parent; }
     inert = false;
     contains(node: Node | undefined): boolean { return !!node && (node === this || this.contains(node.parent)); }
-    append(...children: Node[]) { children.forEach(child => { if (child instanceof Node) { child.remove(); child.parent = this; } }); this.children.push(...children); }
+    append(...children: Node[]) { children = children.flatMap(child => child instanceof Node && child.tagName === '#fragment' ? [...child.children] : [child]); children.forEach(child => { if (child instanceof Node) { child.remove(); child.parent = this; } }); this.children.push(...children); }
     prepend(...children: Node[]) { children.forEach(child => { if (child instanceof Node) { child.remove(); child.parent = this; } }); this.children.unshift(...children); }
     before(...children: Node[]) { const parent = this.parent; if (!parent) return; children.forEach(child => { if (child instanceof Node) { child.remove(); child.parent = parent; } }); parent.children.splice(parent.children.indexOf(this), 0, ...children); }
     remove() { if (this.contains(document.activeElement)) document.activeElement = undefined; if (this.parent) this.parent.children = this.parent.children.filter(child => child !== this); this.parent = undefined; }
@@ -192,6 +196,7 @@ async function page() {
     querySelector(selector: string): Node | undefined { const match = selector.match(/^\.([\w-]+)(?::not\(\.([\w-]+)\))?$/); if (!match) return undefined; const find = (node: Node): Node | undefined => { for (const child of node.children) { if (!(child instanceof Node)) continue; if (child.classes.has(match[1]) && !(match[2] && child.classes.has(match[2]))) return child; const found = find(child); if (found) return found; } }; return find(this); }
     matches(selector: string) { return [...selector.matchAll(/\.([\w-]+)/g)].some(match => this.classes.has(match[1])); }
     querySelectorAll(selector = ''): Node[] {
+      if (this.tagName === '#fragment' && selector === 'code') return this.children.flatMap(child => child.querySelectorAll('code'));
       if (selector === '*') return this.children.flatMap(child => child instanceof Node ? [child, ...child.querySelectorAll('*')] : []);
       return selector.split(/,(?![^(]*\))/).flatMap(part => part.replace(':scope>', '').split('>').reduce<Node[]>((nodes, step) => nodes.flatMap(node => node.children.filter((child): child is Node => child instanceof Node && (/^[a-z][\w-]*$/.test(step) ? child.tagName === step.toUpperCase() : [...step.matchAll(/\.([\w-]+)/g)].some(match => child.classes.has(match[1]))))), [this]));
     }
@@ -218,7 +223,7 @@ async function page() {
   const listeners = new Map<string, (event: unknown) => void>(), captures = new Map<string, (event: unknown) => void>();
   const windowListeners = new Map<string, (event?: unknown) => void>();
   let activeElement: Node | undefined;
-  const document = { timeline: { currentTime: 100000 }, hidden: false, visibilityState: 'visible', documentElement: new Node(), body: new Node(), hasFocus: () => true, get activeElement() { return activeElement; }, set activeElement(node: Node | undefined) { if (activeElement === node) return; const previous = activeElement; activeElement = node; if (previous) listeners.get('focusout')?.({ target: previous }); if (node) listeners.get('focusin')?.({ target: node }); }, querySelector: (selector?: string): Node | null => selector === '.cm-content' ? document.getElementById('prompt').children[0] ?? null : selector === '.lightbox' ? document.body.children.find(node => node.classList.contains('lightbox')) ?? null : null, getElementById(id: string) { let node = elements.get(id); if (!node) { node = new Node(); elements.set(id, node); if (id === 'prompt') document.getElementById('field').append(node); if (id === 'composer') node.hidden = false; } return node; }, createElement: (tag: string) => { const node = new Node(); node.hidden = false; node.tagName = tag.toUpperCase(); return node; }, createElementNS: () => new Node(), createTextNode: (text: string) => { const node = new Node(); node.tagName = '#text'; node.textContent = text; return node; }, addEventListener(type: string, handler: (event: unknown) => void, options?: { capture?: boolean }) { (options?.capture ? captures : listeners).set(type, handler); }, querySelectorAll: (): Node[] => [] };
+  const document = { timeline: { currentTime: 100000 }, hidden: false, visibilityState: 'visible', documentElement: new Node(), body: new Node(), hasFocus: () => true, get activeElement() { return activeElement; }, set activeElement(node: Node | undefined) { if (activeElement === node) return; const previous = activeElement; activeElement = node; if (previous) listeners.get('focusout')?.({ target: previous }); if (node) listeners.get('focusin')?.({ target: node }); }, querySelector: (selector?: string): Node | null => selector === '.cm-content' ? document.getElementById('prompt').children[0] ?? null : selector === '.lightbox' ? document.body.children.find(node => node.classList.contains('lightbox')) ?? null : null, getElementById(id: string) { let node = elements.get(id); if (!node) { node = new Node(); elements.set(id, node); if (id === 'prompt') document.getElementById('field').append(node); if (id === 'composer') node.hidden = false; } return node; }, createElement: (tag: string) => { const node = new Node(); node.hidden = false; node.tagName = tag.toUpperCase(); return node; }, createDocumentFragment: () => { const node = new Node(); node.tagName = '#fragment'; return node; }, createElementNS: () => new Node(), createTextNode: (text: string) => { const node = new Node(); node.tagName = '#text'; node.textContent = text; return node; }, addEventListener(type: string, handler: (event: unknown) => void, options?: { capture?: boolean }) { (options?.capture ? captures : listeners).set(type, handler); }, querySelectorAll: (): Node[] => [] };
   type Handlers = { input(user: boolean): void; send(mode: PromptMode): void };
   let handlers: Handlers | undefined;
   let text = () => '';
@@ -248,7 +253,7 @@ async function page() {
   };
   const history: { state: unknown; replaceState(state: unknown): void } = { state: null, replaceState(state) { this.state = state; } };
   const mountDock = (_host: unknown, _slots: unknown, actions: unknown) => { Reflect.set(context.window, 'dockActions', actions); return (dock: unknown) => { Reflect.set(context.window, 'dockShown', dock); }; };
-  const context = { mountDock, history, ResizeObserver, matchMedia: () => ({ matches: false, addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::before' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, fetch: async () => ({ ok: true, json: async () => ({}) }) };
+  const context = { mountDock, history, ResizeObserver, matchMedia: () => ({ matches: false, addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, fetch: async () => ({ ok: true, json: async () => ({}) }) };
   const answersSource = pageSource('page/answers.ts').replace(/^export /gm, '');
   const annotationsSource = pageSource('page/annotations.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(answersSource + '\n' + annotationsSource + '\n({annotations,update,head,quote})', context));
@@ -484,14 +489,14 @@ test('bang composer mode and live command render without blocking agent controls
     state={...state,life:{type:'ready'}};
     editor.setText('!!echo hi');
     if (!element('field').classList.contains('ko-draft-code')) throw Error('missing bang font');
-    state.bash=[{id:'run',phase:'running',command:'echo hi',excludeFromContext:true,started:1000,output:{text:'live',cut:0}}];
+    state.bash=[{id:'ko-run',phase:'running',command:'echo hi',excludeFromContext:true,started:1000,output:{text:'live',cut:0}}];
     editor.setText(''); refreshBash(); refreshComposer();
     if (element('prompt').children[0].placeholder !== 'running… ⎋ cancels') throw Error('missing running placeholder');
-    const card=pendingBash.get('run'),pre=card.view.lastElementChild.firstElementChild,time=card.view.firstElementChild.lastElementChild.lastElementChild;
+    const card=pendingBash.get('ko-run'),pre=card.view.lastElementChild.firstElementChild,time=card.view.firstElementChild.lastElementChild.lastElementChild;
     if (time.textContent!=='3s') throw Error('missing running duration');
-    if (!card.view.classList.contains('open')) throw Error('live output folded');
+    if (!card.view.classList.contains('ko-run-open')) throw Error('live output folded');
     state.bash[0].output={text:'more',cut:0}; refreshBash();
-    if (pendingBash.get('run')!==card||card.view.lastElementChild.firstElementChild!==pre||pre.textContent!=='more') throw Error('live nodes replaced');
+    if (pendingBash.get('ko-run')!==card||card.view.lastElementChild.firstElementChild!==pre||pre.textContent!=='more') throw Error('live nodes replaced');
     apply({type:'reset',epoch:'rebuilt',items:[],more:false});
     if (!element('items').contains(card.view)) throw Error('rebuild removed running command');
     editor.setText('!next');
@@ -707,15 +712,15 @@ test('cancelled compaction is a muted notice', async () => {
   assert.deepEqual(Array.from(result), ['nrow', 'compaction cancelled']);
 });
 
-test('command results use notice lines and expandable session information', async () => {
+test('command results show session facts without a fold', async () => {
   const f = await page();
   const result = f.run(`
     put({kind:'command',seq:1,at:1,final:false,result:{type:'compaction',state:{type:'running'}}});
     put({kind:'command',seq:2,at:1,final:true,result:{type:'session',name:'session',stats:{sessionId:'id',totalMessages:212,tokens:{input:1,output:2,cacheRead:3,cacheWrite:4},cost:1.42}}});
-    const info=views.get(2).view.children[0];info.children[0].onclick({});
+    const info=views.get(2).view.children[0];
     [views.get(1).view.children[0].className,info.className];
   `);
-  assert.deepEqual(Array.from(result), ['nrow', 'nrow more open']);
+  assert.deepEqual(Array.from(result), ['ko-run nrow', 'nrow']);
 });
 
 test('Escape from session search returns focus to the composer and Enter acts', async () => {
@@ -853,7 +858,7 @@ test('message time floats inside the first paragraph and uses a separate row for
   const result = app.run(`(()=>{
     const result=[];
     for(const kind of ['user','assistant']) for(const tag of ['p','pre','ul']) {
-      const message=node('div',undefined,'msg prose'),block=node(tag,'First line');message.append(block);
+      const message=node('div',undefined,'msg ko-prose'),block=node(tag,'First line');message.append(block);
       messageTime(message,Date.now());messageTime(message,Date.now());
       const times=message.querySelectorAll('*').filter(node=>node.classList.contains('message-time')),time=times[0];
       result.push([times.length,time.parentNode.tagName,time.classList.contains('separate')]);
@@ -911,13 +916,13 @@ test('whole transcript selection starts at prose rather than an unselectable mes
 
 test('divider decoration movement and removal leave rhythm unchanged across rows and reply sections', async () => {
   const app=await page();
-  const result=app.run(`(()=>{const list=element('items');list.hidden=false;const previous=node('div'),outside=node('div',undefined,'nrow'),root=node('div'),section=node('div',undefined,'reply-section'),a=node('div'),b=node('div'),first=node('div',undefined,'run'),second=node('div',undefined,'run');previous.dataset.seq='0';root.dataset.seq='1';previous.append(outside);a.append(first);b.append(second);section.append(a,b);root.append(section);list.replaceChildren(previous,root);views.set(0,{view:previous});views.set(1,{view:root});unitRows=seq=>{if(seq===0)return [{kind:'run',source:{kind:'block',seq:0,index:0}}];if(seq===1)return [0,2].map(index=>({kind:'run',source:{kind:'block',seq:1,index}}));throw Error('Unexpected row')};openers.set('run:1:2',{view:second});rhythm([previous,root]);const flags=()=>[outside.dataset.rhythm,first.dataset.rhythm],states=[flags()];applyScroll({...scrollDecision,divider:{seq:1,row:{kind:'run',source:{kind:'block',seq:1,index:2}}}},measure());states.push(flags());applyScroll({...scrollDecision,divider:{seq:1,row:{kind:'run',source:{kind:'block',seq:1,index:0}}}},measure());states.push(flags());applyScroll({...scrollDecision,divider:undefined},measure());states.push(flags());return states})()`);
+  const result=app.run(`(()=>{const list=element('items');list.hidden=false;const previous=node('div'),outside=node('div',undefined,'nrow'),root=node('div'),section=node('div',undefined,'reply-section'),a=node('div'),b=node('div'),first=node('div',undefined,'ko-run'),second=node('div',undefined,'ko-run');previous.dataset.seq='0';root.dataset.seq='1';previous.append(outside);a.append(first);b.append(second);section.append(a,b);root.append(section);list.replaceChildren(previous,root);views.set(0,{view:previous});views.set(1,{view:root});unitRows=seq=>{if(seq===0)return [{kind:'run',source:{kind:'block',seq:0,index:0}}];if(seq===1)return [0,2].map(index=>({kind:'run',source:{kind:'block',seq:1,index}}));throw Error('Unexpected row')};openers.set('run:1:2',{view:second});rhythm([previous,root]);const flags=()=>[outside.dataset.rhythm,first.dataset.rhythm],states=[flags()];applyScroll({...scrollDecision,divider:{seq:1,row:{kind:'run',source:{kind:'block',seq:1,index:2}}}},measure());states.push(flags());applyScroll({...scrollDecision,divider:{seq:1,row:{kind:'run',source:{kind:'block',seq:1,index:0}}}},measure());states.push(flags());applyScroll({...scrollDecision,divider:undefined},measure());states.push(flags());return states})()`);
   assert.deepEqual(JSON.parse(JSON.stringify(result)),[['compact','compact'],['compact','compact'],['compact','compact'],['compact','compact']]);
 });
 
 test('streamed prose in a run follower does not rewrite a later run', async () => {
   const app=await page();
-  const result=app.run(`(()=>{element('items').hidden=false;state={...state,life:{type:'ready'},sessionId:'s',view:{id:'root',path:[],type:'root'},};const tool={type:'tool',id:'tool',name:'bash',args:{text:'{}'},state:{type:'done',error:false,result:{text:'',cut:0,images:[]}}};const reply=(seq,blocks,revision=0)=>({seq,revision,at:1,kind:'assistant',final:true,blocks,stop:'stop',error:''});put({seq:0,revision:0,at:1,kind:'agent',final:true,direction:'in',from:{name:'helper'},inbound:{form:'report',relation:'child'},text:{text:'ready',cut:0}});put(reply(1,[tool]));put(reply(2,[{type:'text',text:'hidden boundary'}]));put(reply(3,[tool]));const previous=views.get(0).view.querySelector('.run'),next=views.get(3).view.querySelector('.run'),before=previous.dataset.rhythm;Object.defineProperty(next.dataset,'rhythm',{get:()=> 'ending',set:()=>{throw Error('Untouched row was rewritten')}});put(reply(1,[tool,{type:'text',text:'Streamed prose'}],1));return [before,previous.dataset.rhythm]})()`);
+  const result=app.run(`(()=>{element('items').hidden=false;state={...state,life:{type:'ready'},sessionId:'s',view:{id:'root',path:[],type:'root'},};const tool={type:'tool',id:'tool',name:'bash',args:{text:'{}'},state:{type:'done',error:false,result:{text:'',cut:0,images:[]}}};const reply=(seq,blocks,revision=0)=>({seq,revision,at:1,kind:'assistant',final:true,blocks,stop:'stop',error:''});put({seq:0,revision:0,at:1,kind:'agent',final:true,direction:'in',from:{name:'helper'},inbound:{form:'report',relation:'child'},text:{text:'ready',cut:0}});put(reply(1,[tool]));put(reply(2,[{type:'text',text:'hidden boundary'}]));put(reply(3,[tool]));const previous=views.get(0).view.querySelector('.ko-run'),next=views.get(3).view.querySelector('.ko-run'),before=previous.dataset.rhythm;Object.defineProperty(next.dataset,'rhythm',{get:()=> 'ending',set:()=>{throw Error('Untouched row was rewritten')}});put(reply(1,[tool,{type:'text',text:'Streamed prose'}],1));return [before,previous.dataset.rhythm]})()`);
   assert.deepEqual(Array.from(result),['block','block']);
 });
 
@@ -940,7 +945,7 @@ test('annotation map attaches a late reply, hides items and re-renders final tex
   const fixture = await page();
   const result = fixture.run(`
     const reply={kind:'assistant',seq:0,at:1,final:true,stop:'stop',error:'',blocks:[{type:'text',text:'Pick one?\\n\\nUntouched.'}]};
-    const entry={kind:'annotations',seq:1,at:2,final:true,reply:{seq:0,block:0},annotations:[{type:'question',range:[0,9],kind:'open',options:[]}]};
+    const entry={kind:'annotations',seq:1,at:2,final:true,reply:{seq:0,block:0},annotations:[{type:'question',range:[0,9],kind:'ko-run-open',options:[]}]};
     put(entry); put(reply);
     const memo=texts.get('0:0'), kept=memo.blocks.at(-1).block, touched=memo.blocks[0].block;
     const attached=memo.annotationItem===entry&&views.get(1).view.hidden;
@@ -1234,7 +1239,7 @@ test("Space on a fold control toggles once without typing or losing focus", asyn
   const event = { key: ' ', target: line, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; } };
   line.onkeydown(event);
   app.listeners.get('keydown')?.(event);
-  assert.equal(view.classList.contains('open'), true);
+  assert.equal(view.classList.contains('ko-run-open'), true);
   assert.equal(line.attributes.get('aria-expanded'), 'true');
   assert.equal(app.text() ?? '', '');
   assert.equal(app.context.document.activeElement, line);
@@ -1372,7 +1377,7 @@ test('thinking Markdown renders only on expand and stays current across streamin
     const step=view.children[1].children[0];
     if (step.children[1].children.length) throw Error('Collapsed details have children');
     step.children[0].onclick();
-    if (texts.get('0:0').view.className!=='think prose') throw Error('Missing Markdown class');
+    if (texts.get('0:0').view.className!=='think ko-prose ko-prose-quiet') throw Error('Missing Markdown class');
     apply({type:'patch',baseRevision:0,revision:1,seq:0,final:false,blocks:[{index:0,suffix:' and **more'}]});renderDirty();
     if (texts.get('0:0').source!=='**Plan**\\n\\n- Use \`code\` and **more') throw Error('Stale thinking');
     folds.set('0:0',false);
@@ -1435,7 +1440,7 @@ test("a pending tool shows its name until its label arguments arrive", async () 
 
 test("ended thinking is not active while assistant text streams", async () => {
   const app = await page();
-  assert.equal(app.run("const block={type:'thinking',text:'done',started:1,ended:2};const item={final:false,blocks:[block,{type:'text',text:'streaming'}]};run([{kind:'block',block,item,index:0,key:'0:0'}]).children[0].children[0].children.some(child=>child?.className==='dots')"), false);
+  assert.equal(app.run("const block={type:'thinking',text:'done',started:1,ended:2};const item={final:false,blocks:[block,{type:'text',text:'streaming'}]};run([{kind:'block',block,item,index:0,key:'0:0'}]).children[0].children[0].children.some(child=>child?.className==='ko-dots')"), false);
 });
 
 test("model picker matches provider and id", async () => {
@@ -1610,6 +1615,7 @@ async function revealPage(clientHeight = 100) {
   const natural = () => layout.height?.() ?? height;
   Object.defineProperty(app.context.document.getElementById('transcript'), 'offsetHeight', { get: natural });
   Object.defineProperty(app.context.document.getElementById('room'), 'offsetTop', { get: () => natural() - app.context.document.getElementById('transcript').offsetTop });
+  app.context.document.getElementById('room').getBoundingClientRect = () => { layout.flush(); return { top: box.getBoundingClientRect().top + natural() - top }; };
   const total = () => Math.max(client, natural() + (parseFloat(String(app.context.document.getElementById('room').style.height)) || 0));
   layout.flush = () => { if (layout.elastic) return; const next = Math.min(Math.max(0, total() - client), top); if (next !== top) { top = next; moved = true; } };
   Object.defineProperties(box, {
@@ -1819,7 +1825,7 @@ test('live worked time ticks without moving its dots and tool names stay searcha
     Date=class extends Date{static now(){return 1700000013000}};tick();
     const segment=segmentsOf(0).find(segment=>segment.text.includes('bash'));
     const copied=transcriptText();openers.get(segment.folds[0]).open();
-    return [first,marks.names.querySelector('.dur').textContent,primary===working.primary,marks.summary.children[0]===primary,marks.summary.children[1]===marks.names,!marks.summary.parentElement.querySelector('.time'),segment.folds[0],openers.get(segment.folds[0]).view.classList.contains('open'),copied];
+    return [first,marks.names.querySelector('.dur').textContent,primary===working.primary,marks.summary.children[0]===primary,marks.summary.children[1]===marks.names,!marks.summary.parentElement.querySelector('.ko-time'),segment.folds[0],openers.get(segment.folds[0]).view.classList.contains('ko-run-open'),copied];
   })()`);
   const values=JSON.parse(JSON.stringify(result));
   assert.deepEqual(values.slice(0,8), ['12s','13s',true,true,true,true,'run:0:0',true]);
@@ -1866,18 +1872,35 @@ test('a working turn between steps keeps dots and a held duration until the turn
   assert.deepEqual(JSON.parse(JSON.stringify(result)), ['2s','2s',true,'Worked for 2s']);
 });
 
+test('an ended shell command shows its end clock time', async () => {
+  const app = await page();
+  const result = app.run(`(()=>{const ended=new Date('2023-11-14T12:34:00').getTime(),result={output:{text:'Passed',cut:0},exit:0,cancelled:false,truncated:false};return [{id:'command',phase:'completed',started:ended-2500,ended},{kind:'bash',at:ended,final:true}].map((value,index)=>commandRun({...value,command:'make verify',excludeFromContext:false,result},'command'+index).view.firstElementChild.querySelector('.ko-time').children[1].textContent)})()`);
+  assert.deepEqual(Array.from(result), ['12:34', '12:34']);
+});
+
+test('a folded run has a chevron before its summary', async () => {
+  const app = await page();
+  assert.equal(app.run(`(()=>{const block={type:'thinking',text:'Reason',started:0,ended:1000};const item={seq:1,at:0,kind:'assistant',final:true,stop:'stop',blocks:[block]};const view=run([{kind:'block',key:'1:0',index:0,item,block,slots:new Map()}]);return view.firstElementChild.firstElementChild.className})()`), 'ko-run-mark');
+});
+
+test('the unread divider is measured from its after pseudo element', async () => {
+  const source = readFileSync(new URL('./page/page.ts', import.meta.url), 'utf8');
+  assert.equal(source.includes("getComputedStyle(view, '::after')"), true);
+  assert.equal(source.includes("getComputedStyle(target, '::after')"), true);
+});
+
 test('worked run lines union intervals and format rounded durations', async () => {
   const app = await page();
   const result = app.run(`(()=>{
     const contents=value=>typeof value==='string'?value:value.textContent+value.children.map(contents).join('');
     const make=intervals=>{const item={seq:100,at:0,final:true,stop:'stop',blocks:intervals.map(([started,ended])=>({type:'tool',name:'read',started,ended,args:{text:'{}'},state:{type:'done',error:false}}))};return run(item.blocks.map((block,index)=>({kind:'block',block,index,key:'x'+index,item}))).firstElementChild};
-    return [[[0,200]],[[0,65000]],[[0,4320000]],[[0,10000],[5000,15000],[20000,25000]]].map(intervals=>{const line=make(intervals);return [contents(line),!line.querySelector('.time'),line.getAttribute('title'),line.getAttribute('aria-label')]});
+    return [[[0,200]],[[0,65000]],[[0,4320000]],[[0,10000],[5000,15000],[20000,25000]]].map(intervals=>{const line=make(intervals);return [contents(line),!line.querySelector('.ko-time'),line.getAttribute('title'),line.getAttribute('aria-label')]});
   })()`);
   assert.deepEqual(JSON.parse(JSON.stringify(result)), [
-    ['Worked for 1s',true,'read','Worked for 1s, read'],
-    ['Worked for 1m 5s',true,'read','Worked for 1m 5s, read'],
-    ['Worked for 1h 12m',true,'read','Worked for 1h 12m, read'],
-    ['Worked for 20s',true,'read x3','Worked for 20s, read x3'],
+    ['›Worked for 1s',true,'read','Worked for 1s, read'],
+    ['›Worked for 1m 5s',true,'read','Worked for 1m 5s, read'],
+    ['›Worked for 1h 12m',true,'read','Worked for 1h 12m, read'],
+    ['›Worked for 20s',true,'read x3','Worked for 20s, read x3'],
   ]);
 });
 
@@ -1885,7 +1908,7 @@ test("failed and aborted runs keep their outcomes", async () => {
   const app = await page();
   const result = app.run(`(()=>{
     const contents=value=>typeof value==='string'?value:value.textContent+value.children.map(contents).join('');
-    const read={type:'tool',name:'read',args:{text:JSON.stringify({path:'Makefile'})},started:0,ended:100,state:{type:'done',error:false,result:{text:'line',images:[]}}};
+    const read={type:'tool',name:'read',args:{text:JSON.stringify({path:'Makefile'})},started:0,ended:100,state:{type:'done',error:false,result:{text:'ko-run-line',images:[]}}};
     const bad={type:'tool',name:'bash',args:{text:JSON.stringify({command:'make verify STAGES=unit'})},started:1000,ended:41000,exit:101,state:{type:'done',error:true,result:{text:'FAIL unit 40.2s',images:[]}}};
     const failedItem={at:0,final:true,stop:'toolUse',blocks:[read,bad]};
     const failed=run(failedItem.blocks.map((block,index)=>({kind:'block',block,index,key:'f'+index,item:failedItem})));
@@ -1895,7 +1918,7 @@ test("failed and aborted runs keep their outcomes", async () => {
     const aborted=run(abortedItem.blocks.map((block,index)=>({kind:'block',block,index,key:'a'+index,item:abortedItem})));
     return {failedClass:failed.children[0].querySelector('.worked').className,abortedClass:aborted.children[0].querySelector('.ab').className,failed:contents(failed.children[0]),output:contents(failed.children[1].children[1].children[1]),aborted:contents(aborted.children[0]),outcome:contents(aborted.children[1].children[1].children[0].children[2])};
   })()`);
-  assert.equal(result.failedClass, 'names worked err');
+  assert.equal(result.failedClass, 'names worked ko-run-error');
   assert.equal(result.abortedClass, 'ab');
   assert.match(result.failed, /Worked for 41s/);
   assert.match(result.output, /FAIL unit 40.2s/);
@@ -1913,54 +1936,35 @@ test('a pointer on the active picker trigger child keeps it open until the click
   assert.equal(app.elements.get('picker')?.hidden, true);
 });
 
-test('every notice is one nrow that opens only when it has more than its line', async () => {
+test('notice lines wrap and a long notice expands after three source lines', async () => {
   const app = await page();
   const result = app.run(`(()=>{
-    const row=seq=>views.get(seq).view.children[0], hd=r=>r.children[0], tx=r=>hd(r).children[0];
-    const out={},fit=()=>{element('items').clientWidth++;resized([{target:element('items'),borderBoxSize:[{blockSize:0}]}]);tick()};
-    put({seq:0,at:0,final:true,kind:'notify',level:'warning',text:{text:'Notice stays',cut:0}});apply({...state,type:'state'});
-    const a=row(0);
-    out.warning=[views.get(0).view.className,a.className,tx(a).textContent,hd(a).children[1].tagName,hd(a).children.length];
-    tx(a).scrollWidth=500;fit(a);out.overflow=[a.classList.contains('more'),a.children[1].textContent];
-    tx(a).scrollWidth=100;out.kept=a.classList.contains('more');tx(a).clientWidth=300;fit(a);out.fits=a.classList.contains('more');
-    put({seq:8,at:0,final:true,kind:'command',result:{type:'export',path:'/very/long/export.html'}});
-    const x=row(8);tx(x).children[1].scrollWidth=0;x.children[0].children[0].scrollWidth=900;fit(x);out.export=[x.classList.contains('more'),x.children[1].children.map(c=>c.textContent)];
-    put({seq:1,at:0,final:true,kind:'notify',level:'info',text:{text:'one\\ntwo',cut:0}});
-    const b=row(1);out.multi=[b.className,tx(b).textContent,b.children[1].textContent];
-    hd(b).onclick({});out.opened=b.classList.contains('open');
-    hd(b).onkeydown({key:' ',preventDefault(){}});out.closed=b.classList.contains('open');
-    hd(b).onkeydown({key:'Enter',preventDefault(){}});out.entered=b.classList.contains('open');
-    const stats={sessionId:'id',sessionFile:'/f',totalMessages:3,userMessages:1,assistantMessages:1,toolResults:1,cost:1.5,tokens:{input:1,output:2,cacheRead:3,cacheWrite:4}};
-    put({seq:2,at:0,final:true,kind:'command',result:{type:'session',stats,name:'Release'}});
-    const c=row(2);out.session=[c.className,tx(c).textContent];
-    hd(c).onclick({});out.sessionOpen=c.classList.contains('open');
-    put({seq:3,at:0,final:true,kind:'summary',source:'branch',text:'first line\\n\\nsecond'});
-    const d=row(3);out.summary=[d.className,tx(d).children.map(x=>x.className+':'+x.textContent),hd(d).children.length];
-    put({seq:4,at:0,final:true,kind:'summary',source:'compaction',text:'text'});out.compaction=tx(row(4)).children[0].textContent;
-    put({seq:5,at:0,final:true,kind:'command',result:{type:'compaction',state:{type:'failed',message:'pi restarted'}}});
-    const e=row(5);out.failed=[e.className,tx(e).textContent];
-    put({seq:6,at:0,final:true,kind:'command',result:{type:'compaction',state:{type:'running'}}});
-    out.running=[row(6).className,tx(row(6)).children.map(x=>x.className)];
-    put({seq:7,at:5,final:true,kind:'assistant',stop:'stop',error:'provider down',blocks:[{type:'text',text:'Done'}]});
-    const reply=views.get(7).view,last=reply.children.at(-1);
-    out.error=[reply.children.length,last.className,tx(last).textContent,hd(last).children[1].tagName];
-    return out;
+    const row=noticeRow({key:'long',at:0,level:'warning',content:{type:'text',text:'one\\ntwo\\nthree\\nfour\\nfive'}});
+    const line=row.children[0], more=row.children[1];
+    const before=[line.className,more.textContent,line.children[0].textContent,line.children[1].className];
+    more.onclick();
+    return [before,line.classList.contains('ko-notice-clamp'),row.children.length];
   })()`);
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), {
-    warning: ['', 'nrow warning', 'Notice stays', 'TIME', 2], overflow: [true, 'Notice stays'], kept: true, fits: false, export: [true, ['exported ', '/very/long/export.html']],
-    multi: ['nrow more', 'one', 'two'], opened: true, closed: false, entered: true,
-    session: ['nrow more', 'Release · 3 messages · $1.50'], sessionOpen: true,
-    summary: ['nrow more', ['lead:branch', 'prev: · first line'], 2], compaction: 'compacted',
-    failed: ['nrow error', 'compaction · pi restarted'], running: ['nrow', ['', 'dots']],
-    error: [2, 'nrow error', 'provider down', 'TIME'],
-  });
+  assert.deepEqual(JSON.parse(JSON.stringify(result)), [['ko-notice ko-notice-warning ko-notice-clamp','Show 2 more lines','one\ntwo\nthree\nfour\nfive','ko-time'],false,1]);
+});
+
+test('expanded notices keep their keyed state when remounted', async () => {
+  const app = await page();
+  const result = app.run(`(()=>{
+    const item={seq:0,revision:0,at:0,final:true,kind:'notify',level:'warning',text:{text:'one\\ntwo\\nthree\\nfour\\nfive',cut:0}};
+    const row=put(item);row.querySelector('.ko-more').onclick();
+    const expanded=folds.get('notice:0');unmountRow(0);
+    const unmounted=!views.has(0)&&!openers.has('notice:0');renderItem(item);const mounted=views.get(0).view;
+    return [expanded,unmounted,mounted.querySelector('.ko-notice').classList.contains('ko-notice-clamp'),!!mounted.querySelector('.ko-more')];
+  })()`);
+  assert.deepEqual(JSON.parse(JSON.stringify(result)), [true,true,false,false]);
 });
 
 test('event-only run summaries keep names without a right-side time', async () => {
   const app = await page(), morning = new Date(1700000012000); morning.setHours(9, 0, 0, 0);
   const result = app.run(`(()=>{
     const at=${morning.getTime()},report=(seq,at)=>({seq,at,revision:0,final:true,kind:'agent',direction:'in',from:{name:'worker'},text:{text:'Report',cut:0},inbound:{form:'report'}});
-    put(report(0,at));const row=openers.get('run:0:item').view,time=()=>row.firstElementChild.querySelector('.time'),first=time();
+    put(report(0,at));const row=openers.get('run:0:item').view,time=()=>row.firstElementChild.querySelector('.ko-time'),first=time();
     put({seq:1,at:at+300000,revision:0,final:true,kind:'job',job:{id:'j',name:'build',log:'/tmp/build.log',service:false},event:{type:'ended',end:{type:'exit',code:0},tail:{text:'PASS',cut:0}}});const second=time();
     put(report(2,at+600000));
     return [first,second,time(),openers.get('run:0:item').view===row,runMarks.get(row).names.className];
@@ -1978,7 +1982,7 @@ test('mixed run durations ignore moments and outgoing calls show their tool dura
     const time=()=>openers.get('run:0:item').view.firstElementChild.querySelector('.dur').textContent,first=time();
     put({seq:2,at:at+600000,revision:0,final:true,kind:'job',job:{id:'j',name:'build',log:'/tmp/build.log',service:false},event:{type:'ended',end:{type:'exit',code:0},tail:{text:'PASS',cut:0}}});const afterJob=time();
     put(reply(3,{...tool('call',at+6000,at+7500),name:'message_agent',agent:{direction:'out',to:{name:'worker'},text:{text:'Message',cut:0},call:{tool:'message',mode:'message'},outcome:{ok:true}}}));
-    const outgoing=openers.get('3:0').view.querySelector('.time').textContent,afterCall=time();put(report(4,at+1200000));
+    const outgoing=openers.get('3:0').view.querySelector('.ko-time').textContent,afterCall=time();put(report(4,at+1200000));
     return [first,afterJob,outgoing,afterCall,time()];
   })()`);
   assert.deepEqual(JSON.parse(JSON.stringify(result)), ['4s','4s','1.5s','6s','6s']);
@@ -1988,7 +1992,7 @@ test('an active tool keeps the run duration live when a later outgoing call is c
   const app = await page();
   const result = app.run(`(()=>{
     put({seq:0,revision:0,at:1700000000000,final:false,kind:'assistant',stop:'',error:'',blocks:[{type:'tool',id:'bash',name:'bash',args:{text:'{}'},state:{type:'running'},started:1700000000000},{type:'tool',id:'message',name:'message_agent',args:{text:'{}'},state:{type:'done',error:false,result:{text:'done',images:[]}},started:1700000001000,ended:1700000002000,agent:{direction:'out',to:{name:'worker'},text:{text:'Message',cut:0},call:{tool:'message',mode:'message'},outcome:{ok:true}}}]});
-    const time=()=>openers.get('run:0:0').view.firstElementChild.querySelector('.dur').textContent,first=time(),outgoing=openers.get('0:1').view.querySelector('.time').textContent;
+    const time=()=>openers.get('run:0:0').view.firstElementChild.querySelector('.dur').textContent,first=time(),outgoing=openers.get('0:1').view.querySelector('.ko-time').textContent;
     Date=class extends Date{static now(){return 1700000014000}};
     const current=items.get(0);put({...current,revision:1,blocks:current.blocks.map((block,index)=>index?block:{...block,args:{text:'{"command":"still running"}'}})});
     return [first,outgoing,time()];
@@ -2002,9 +2006,9 @@ test('failed tool times retain the error class without colouring successful agen
     const tool=(id,error)=>({type:'tool',id,name:'bash',args:{text:'{}'},state:{type:'done',error,result:{text:'done',images:[]}},started:0,ended:1000});
     put({seq:0,revision:0,at:0,final:true,kind:'assistant',stop:'stop',error:'',blocks:[tool('ok',false),tool('bad',true),{...tool('agent',true),agent:{direction:'out',to:{name:'worker'},text:{text:'Refused',cut:0},call:{tool:'message',mode:'message'},outcome:{ok:false,failure:'refused',message:'Refused'}}}]});
     put({seq:1,revision:0,at:1000,final:true,kind:'job',job:{id:'j',name:'build',log:'/tmp/build.log',service:false},event:{type:'ended',end:{type:'exit',code:1},tail:{text:'FAIL',cut:0}}});
-    return ['0:0','0:1','0:2','1:item'].map(key=>openers.get(key).view.querySelector('.time').className);
+    return ['0:0','0:1','0:2','1:item'].map(key=>openers.get(key).view.querySelector('.ko-time').className);
   })()`);
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), ['time','time err','time','time']);
+  assert.deepEqual(JSON.parse(JSON.stringify(result)), ['ko-time','ko-time ko-run-error','ko-time','ko-time']);
 });
 
 test('a run keeps its source timestamp when leading thinking has no block timestamp', async () => {
@@ -2023,7 +2027,7 @@ test('text suffixes and another tool patch retain completed agent and tool DOM',
   const agent = { ...tool, id: 'message', name: 'message_agent', agent: { direction: 'out', to: { name: 'worker' }, text: { text: '**Report**', cut: 0 }, call: { tool: 'message', mode: 'message' }, outcome: { ok: true } } };
   page.add({ seq: 0, revision: 0, at: 0, final: false, kind: 'assistant', stop: '', error: '', blocks: [tool, agent, { type: 'text', text: 'Answer' }] });
   const details = () => page.evaluate("runMarks.get(views.get(0).slots.get('0:0').view.firstElementChild).steps.map(step=>step.detail.firstChild)");
-  const link = () => page.evaluate("openers.get('0:1').view.querySelector('.who')");
+  const link = () => page.evaluate("openers.get('0:1').view.querySelector('.ko-mention')");
   const before = details(), name = link();
   assert.ok(Array.isArray(before));
   page.deliver({ type: 'patch', seq: 0, baseRevision: 0, revision: 1, final: false, stop: '', error: '', blocks: [{ index: 2, suffix: ' grows' }] }); page.step(16);
@@ -2197,16 +2201,17 @@ test('agent body changes render fresh final Markdown without a retained prose me
     header.onclick({});
     const link=document.createElement('a'), label=document.createElement('strong'); link.append(label); header.append(link);
     header.onclick({target:label});
-    const clicked=view.classList.contains('open');
+    const clicked=view.classList.contains('ko-run-open');
     header.onkeydown({target:label,key:'Enter',preventDefault(){throw Error('Link Enter was intercepted');}});
-    const entered=view.classList.contains('open');
+    const entered=view.classList.contains('ko-run-open');
     agentStep({...card,text:{text:'Use \`code\`',cut:0},outcome:{ok:false,failure:'refused',message:'No'}},0,'agent:0',slots);
     const fallback=put({seq:1,at:0,kind:'notice',final:true,customType:'other',from:'',text:'## **Ready**\\nSecond line'});
     [clicked,entered,texts.size,fallback.children[0].className,fallback.children[0].children[0].children[0].textContent,fallback.children[0].children[0].children[1].tagName];
   `);
   assert.match(html.join(''), /<strong>Review<\/strong>/);
   assert.match(html.join(''), /<code>code<\/code>/);
-  assert.deepEqual(Array.from(result), [true, true, 0, 'nrow more', 'Ready', 'TIME']);
+  assert.match(html.join(''), /<strong>Ready<\/strong>/);
+  assert.deepEqual(Array.from(result), [true, true, 0, 'nrow', '', 'TIME']);
 });
 
 test('agent steps join runs and keep their final Markdown body without success metadata', async () => {
@@ -2231,7 +2236,7 @@ test('agent names link to live agents, a gone name is plain, a click focuses the
     window.testLink=link; window.testLine=live;
     return [link.tagName,link.className,link.href,link.title,link.textContent,ended.tagName,ended.className,ended.title,ended.textContent];
   })()`));
-  assert.deepEqual(names, ['A', 'who', '#pane:worker', 'Focus the pane of @worker', '@worker', 'SPAN', 'who gone', 'ended', '@ghost']);
+  assert.deepEqual(names, ['A', 'ko-mention', '#pane:worker', 'Focus the pane of @worker', '@worker', 'SPAN', 'ko-mention', 'ended', '@ghost']);
   const focused: string[] = [];
   const ko: { focus?: (pane: string) => void } = { focus: pane => { focused.push(pane); } }; app.context.window.ko = ko;
   let prevented = false;
@@ -2240,7 +2245,7 @@ test('agent names link to live agents, a gone name is plain, a click focuses the
   app.listeners.get('click')?.({ target, preventDefault() { prevented = true; } });
   assert.deepEqual(focused, ['p7']);
   assert.equal(prevented, true);
-  assert.equal(app.run(`window.testLine.classList.contains('open')`), false);
+  assert.equal(app.run(`window.testLine.classList.contains('ko-run-open')`), false);
   delete ko.focus;
   app.listeners.get('click')?.({ target, preventDefault() {} });
   assert.deepEqual(focused, ['p7']);
@@ -2253,20 +2258,19 @@ test('failed agent summaries mark live and gone names as errors', async () => {
     const card=name=>({direction:'out',to:{name},text:{text:'Refused',cut:0},call:{tool:'message',mode:'message'},outcome:{ok:false,failure:'refused',message:'Refused'}});
     agentStep(card('worker'),0,'live');agentStep(card('ghost'),0,'gone');
     const view=openers.get('run:10000:0').view,marks=runMarks.get(view);
-    return [marks.names.className,marks.summary.parentElement.getAttribute('title')];
+    return [marks.names.className,marks.summary.parentElement.getAttribute('title'),marks.steps.map(step=>step.label.querySelector('.ko-mention')?.className)];
   })()`);
-  assert.equal(result[0], 'names worked err');
+  assert.equal(result[0], 'names worked ko-run-error');
   assert.match(result[1], /worker/); assert.match(result[1], /ghost/);
-  const css = await readFile(new URL('page/page.css', import.meta.url), 'utf8');
-  assert.match(css, /\.run \.names \.err \.who\{color:var\(--ko-color-1\)\}/);
+  assert.deepEqual(JSON.parse(JSON.stringify(result[2])), ['ko-mention ko-run-error','ko-mention ko-run-error']);
 });
 
-test('prose links only live agent names outside code and links, and a membership change re-renders agent lines', async () => {
+test('ko-prose links only live agent names outside code and links, and a membership change re-renders agent lines', async () => {
   const app = await page(), html: string[] = [];
   const create = app.context.document.createElement;
   app.context.document.createElement = tag => { const node = create(tag); if (tag === 'template') Object.defineProperty(node, 'innerHTML', { set(value: string) { html.push(value); } }); return node; };
   app.run(`state={...state,agents:[{name:'sidebar',target:{type:'pane',pane:'p1'}},{name:'sidebar-right',target:{type:'pane',pane:'p2'}}]};prose(undefined,'Ask @sidebar-right and @sidebar, not @nobody or me@sidebar; \`@sidebar\` and [@sidebar](https://x.test)',true)`);
-  const who = (name: string, pane: string) => `<a class="who" href="#pane:${name}" data-pane="${pane}" title="Focus the pane of @${name}">@${name}</a>`;
+  const who = (name: string, pane: string) => `<a class="ko-mention" href="#pane:${name}" data-pane="${pane}" title="Focus the pane of @${name}">@${name}</a>`;
   assert.equal(html.join(''), `<p>Ask ${who('sidebar-right', 'p2')} and ${who('sidebar', 'p1')}, not @nobody or me@sidebar; <code>@sidebar</code> and <a href="https://x.test">@sidebar</a></p>\n`);
   assert.deepEqual(Array.from(app.run(`(()=>{
     state={...state,agents:[{name:'sidebar',target:{type:'pane',pane:'p1'}}]};
@@ -2275,7 +2279,7 @@ test('prose links only live agent names outside code and links, and a membership
 
     apply({...state,type:'state',agents:[]});renderDirty();
     return [before,view.children[0].children[1].children[0].children[1].className]
-  })()`)), ['who', 'who gone']);
+  })()`)), ['ko-mention', 'ko-mention']);
 });
 
 test('agent card header phrases preserve kinds, directions, relations and failures', async () => {
@@ -2307,9 +2311,9 @@ test('agent card header phrases preserve kinds, directions, relations and failur
     [outgoing({ tool: 'message', mode: 'message' }, { ok: false, failure: 'error', message: 'send failed' }), 'send failed to @worker', true],
   ];
   for (const [card, phrase, failed] of cases) {
-    const result = app.run(`(()=>{const view=agentStep(${JSON.stringify(card)},0,'card',new Map());const header=view.children[0],lead=header.children[1].children[0];return {phrase:lead.children.map(child=>child.textContent??child).join(''),classes:header.children.map(child=>child.className),time:header.children.at(-1).children.at(-1).tagName,failed:lead.classList.contains('err')}})()`);
+    const result = app.run(`(()=>{const view=agentStep(${JSON.stringify(card)},0,'card',new Map());const header=view.children[0],lead=header.children[1].children[0];return {phrase:lead.children.map(child=>child.textContent??child).join(''),classes:header.children.map(child=>child.className),time:header.children.at(-1).children.at(-1).tagName,failed:lead.classList.contains('ko-run-error')}})()`);
     assert.equal(result.phrase, phrase);
-    assert.deepEqual(Array.from(result.classes), ['chev', 'sum', 'outcome']);
+    assert.deepEqual(Array.from(result.classes), ['ko-run-mark', 'ko-run-summary', 'outcome']);
     assert.equal(result.failed, failed);
     assert.equal(result.time, 'SPAN');
   }
@@ -2548,7 +2552,7 @@ async function latestPage() {
   const own = (seq: number) => ({ seq, revision: 0, at: 1, kind: 'user', text: 'mine', images: [], attachments: [] });
   const add = (item: object) => { evaluate(`apply({type:'item',item:${JSON.stringify(item)}})`); fixture.step(0); };
   const scroll = (top: number, height = 1000) => { evaluate(`Object.assign(element('scroll'),{scrollHeight:${height},clientHeight:100});decide({type:'input',direction:${top}<element('scroll').scrollHeight-element('scroll').clientHeight?'up':'down'});element('scroll').scrollTop=${top};element('scroll').onscroll();frame()`); };
-  const dividers = () => String(evaluate("element('items').children.flatMap(node => node.classList.contains('unread-first') && !node.classList.contains('unread-clearing') ? ['divider', node.dataset.seq] : [node.dataset.seq]).join()"));
+  const dividers = () => String(evaluate("element('items').children.flatMap(node => node.classList.contains('ko-unread') && !node.classList.contains('unread-clearing') ? ['divider', node.dataset.seq] : [node.dataset.seq]).join()"));
   const latest = () => String(evaluate("[window.dockShown.latest?.unread ? '↓ '+window.dockShown.latest.unread+' new' : '↓ Latest', !!window.dockShown.latest].join()"));
   const focus = (value: boolean) => { doc.hasFocus = () => value; app.windowListeners.get(value ? 'focus' : 'blur')?.(); evaluate('frame()'); };
   const go = (id: string, session = id === 'r' ? 's' : 'c') => evaluate(`apply({...state,type:'state',sessionId:'${session}',view:{id:'${id}',path:[{id:'r',name:'ko'}${id === 'r' ? '' : ",{id:'" + id + "',name:'x'}"}]},life:{type:'ready'}})`);
@@ -2775,9 +2779,9 @@ async function flowPage(margin = 0) {
   const grown = (node: { className: string }) => { if (node.className.includes('hold')) return 0; if (!node.className.includes('grow')) return 1; if (!starts.has(node)) starts.set(node, now()); return Math.min(1, (now() - Number(starts.get(node))) / 220); };
   type Box = { tagName: string; className: string; children: Box[]; parent?: Box; style: Record<string, string>; dataset: Record<string, string>; rects?: { top: number; bottom: number }[] };
   const count = (node: Box): number => {
-    const classes = (node.className ?? '').split(' '), open = classes.includes('open');
-    const own = node.tagName === 'P' || node.tagName === 'PRE' && !node.parent?.className.includes('out') ? 100 * grown(node) : node.tagName === 'PRE' ? Math.min(12, String(Reflect.get(node, 'textContent') ?? '').split('\n').length) * 20 : classes.some(name => name === 'run' || name === 'cmdrun') ? 33 : 0;
-    const content = own + (node.children ?? []).reduce((total, child) => total + (!open && (child.className ?? '').split(' ').some(name => ['detail', 'steps', 'bd', 'out'].includes(name)) ? 0 : count(child)), 0);
+    const classes = (node.className ?? '').split(' '), open = classes.includes('ko-run-open');
+    const own = node.tagName === 'P' || node.tagName === 'PRE' && !node.parent?.className.includes('out') ? 100 * grown(node) : node.tagName === 'PRE' ? Math.min(12, String(Reflect.get(node, 'textContent') ?? '').split('\n').length) * 20 : classes.some(name => name === 'ko-run' || name === 'cmdrun') ? 33 : 0;
+    const content = own + (node.children ?? []).reduce((total, child) => total + (!open && (child.className ?? '').split(' ').some(name => ['ko-run-body', 'ko-run-steps', 'bd', 'out'].includes(name)) ? 0 : count(child)), 0);
     return classes.includes('reveal') ? Math.max(parseFloat(node.style?.minHeight ?? '') || 0, Math.min(content, parseFloat(node.style?.maxHeight ?? '') || 0)) : Math.max(Math.min(parseFloat(String(node.style?.minHeight).replace(/^min\(/,'')) || 0, node.parent?.className.includes('out') ? 240 : Infinity), content);
   };
   const isBox = (value: unknown): value is Box => typeof value === 'object' && value !== null && 'children' in value;
@@ -2962,16 +2966,16 @@ test('a landing reveals every complete tail unit immediately without entry anima
   assert.equal(page.evaluate("!!element('items').querySelector('.hold,.grow')"), false);
 });
 
-test('finished command cards and rows have the same outcome without a duration', async () => {
+test('finished command cards and rows have the same outcome and end clock time', async () => {
   const page=await revealPage();
-  const headers=page.evaluate(`(()=>{return [{exit:0},{exit:2},{cancelled:true}].map(result=>{
+  const headers=page.evaluate(`(()=>{const ended=new Date('2023-11-14T12:34:00').getTime();return [{exit:0},{exit:2},{cancelled:true}].map(result=>{
     const value={command:'make',excludeFromContext:false,result:{output:{text:'output',cut:0},...result}};
-    const card=commandRun({...value,id:'card',phase:'completed',started:0,ended:12000},'card-'+JSON.stringify(result));
-    const row=commandRun({...value,seq:1,at:12000,kind:'bash',revision:0,final:true},'row-'+JSON.stringify(result));
+    const card=commandRun({...value,id:'card',phase:'completed',started:ended-12000,ended},'card-'+JSON.stringify(result));
+    const row=commandRun({...value,seq:1,at:ended,kind:'bash',revision:0,final:true},'row-'+JSON.stringify(result));
     const header=view=>view.firstElementChild.lastElementChild.children.map(child=>child.textContent).join('');
     return [header(card.view),header(row.view)];
   })})()`);
-  assert.deepEqual(JSON.parse(JSON.stringify(headers)),[['',''],['exit 2','exit 2'],['cancelled','cancelled']]);
+  assert.deepEqual(JSON.parse(JSON.stringify(headers)),[['12:34','12:34'],['exit 212:34','exit 212:34'],['cancelled12:34','cancelled12:34']]);
 });
 
 test('new transcript rows stay before pending command cards without changing their order', async () => {
@@ -2995,7 +2999,7 @@ test('a reset replaces a completed command card with its finished row in one ren
 
 test('two command output patches before one frame retain following until a user scrolls', async () => {
   const page=await revealPage();
-  page.evaluate(`state.bash=[{id:'command',phase:'running',command:'make',excludeFromContext:false,started:0,output:{text:Array(20).fill('line').join('\\n'),cut:0}}];refreshBash();window.commandPre=pendingBash.get('command').view.lastElementChild.firstElementChild;
+  page.evaluate(`state.bash=[{id:'command',phase:'running',command:'make',excludeFromContext:false,started:0,output:{text:Array(20).fill('ko-run-line').join('\\n'),cut:0}}];refreshBash();window.commandPre=pendingBash.get('command').view.lastElementChild.firstElementChild;
     {const pre=window.commandPre;let top=0;Object.defineProperties(pre,{scrollHeight:{get:()=>pre.textContent.split('\\n').length*20},clientHeight:{get:()=>100},offsetHeight:{get:()=>100},scrollTop:{get:()=>top,set:value=>top=Math.max(0,Math.min(value,pre.scrollHeight-pre.clientHeight))}})}`);
   page.step(0);
   page.evaluate("for(const count of [30,40]){state.bash[0].output.text=Array(count).fill('line').join('\\n');refreshBash()}");page.step(0);
@@ -3015,13 +3019,13 @@ test('a command opens finished output at the tail and preserves an inner reader 
   page.evaluate('window.commandPre.scrollTop=40');
   page.evaluate("state.bash[0].output.text='third';refreshBash()"); page.step(0);
   assert.equal(page.evaluate('window.commandPre.scrollTop'), 40);
-  assert.equal(page.evaluate('window.commandPre.style.minHeight'), 'min(100px, 18em)');
+  assert.equal(page.evaluate('window.commandPre.style.minHeight'), 'min(100px, calc(var(--lh-code) * 12))');
   page.evaluate('window.commandPre.scrollTop=300');
   page.evaluate("state.bash[0].output.text='fourth';refreshBash()"); page.step(0);
   assert.equal(page.evaluate('window.commandPre.scrollTop'), 400);
-  assert.equal(page.evaluate("pendingBash.get('command').view.classList.contains('open')"), true);
+  assert.equal(page.evaluate("pendingBash.get('command').view.classList.contains('ko-run-open')"), true);
   page.evaluate("put({seq:1,at:1,kind:'bash',final:true,revision:0,command:'done',excludeFromContext:false,result:{exit:0,output:{text:'finished',cut:0}}})"); page.step(0);
-  assert.equal(page.evaluate("views.get(1).view.querySelector('.cmdrun').classList.contains('open')"), true);
+  assert.equal(page.evaluate("views.get(1).view.querySelector('.cmdrun').classList.contains('ko-run-open')"), true);
 });
 
 
@@ -3032,7 +3036,7 @@ test('the ending slot is occupied when dots move to a run and when a turn ends',
   const slot = evaluate("element('tail-slot')");
   const before = evaluate("element('scroll').scrollHeight");
   evaluate("put({seq:1,at:1,kind:'assistant',final:false,stop:'',error:'',blocks:[{type:'thinking',text:'Checking',started:1}]})");
-  assert.equal(evaluate("element('scroll').scrollHeight"), before, 'dots becoming a folded run cannot grow the transcript');
+  assert.equal(evaluate("element('scroll').scrollHeight"), before, 'ko-dots becoming a folded ko-run cannot grow the transcript');
   assert.equal(evaluate("working.place.kind==='run'&&element('tail-slot').hidden"), true);
   const height = evaluate("element('transcript').offsetHeight");
   evaluate("state={...state,working:false};reconcileWorking()");
@@ -3045,10 +3049,10 @@ test('every transcript fold holds the clicked header in following and reader win
   const cards = [
     `agentStep({direction:'out',to:{name:'worker'},text:{text:'task',cut:0},call:{tool:'spawn',fork:false}},0,'toggle',new Map())`,
     ...['message', 'report'].map(form => `agentStep({direction:'in',from:{name:'worker'},inbound:{form:'${form}',relation:'child'},text:{text:'reply',cut:0}},0,'toggle',new Map())`),
-    `noticeRow({key:'toggle',at:0,content:{type:'text',text:'head\\nbody'}})`,
+    `noticeRow({key:'toggle',at:0,content:{type:'lead',lead:'compacted',preview:'head',body:paragraphs('body')}})`,
     `commandRun({command:'echo ok',result:{output:{text:'ok',cut:0},exit:0}},'toggle').view`,
     `(()=>{const item={kind:'job',seq:0,at:0,final:true,job:{id:'job',name:'job',log:'/tmp/job'},event:{type:'stream',batch:{text:'echo ok',cut:0},omitted:0,cut:false}},view=run([{kind:'job',key:'toggle',item,slots:new Map()}]);return runMarks.get(view).steps[0].child})()`,
-    ...['step', 'run'].map(kind => `(()=>{const block={type:'tool',id:'read',name:'read',args:{text:'{}'},state:{type:'done',error:false,result:{text:'output',images:[]}}};const step={kind:'block',key:'toggle',block,item:{seq:0,at:0,final:true,blocks:[block]},index:0,slots:new Map()};return ${kind === 'step' ? 'stepMarks(step).child' : 'run([step])'}})()`),
+    ...['step', 'ko-run'].map(kind => `(()=>{const block={type:'tool',id:'read',name:'read',args:{text:'{}'},state:{type:'done',error:false,result:{text:'output',images:[]}}};const step={kind:'block',key:'toggle',block,item:{seq:0,at:0,final:true,blocks:[block]},index:0,slots:new Map()};return ${kind === 'step' ? 'stepMarks(step).child' : 'run([step])'}})()`),
   ];
   for (const card of cards) for (const mode of ['following', 'reader', 'overscan', 'keyboard']) {
     const page = await flowPage();
@@ -3059,7 +3063,7 @@ test('every transcript fold holds the clicked header in following and reader win
     assert.ok(seq !== undefined);
     page.evaluate(`folds.set('toggle',false);globalThis.toggleCard=${card};globalThis.toggleRow=views.get(${seq}).view;toggleRow.append(toggleCard);globalThis.toggleHeader=toggleCard.children[0];toggleHeader.getBoundingClientRect=()=>({top:toggleRow.getBoundingClientRect().top+20});dirtyExtent(toggleRow)`);
     const get = page.extra.get.bind(page.extra);
-    page.extra.get = key => (get(key) ?? 0) + (key === seq && page.evaluate("toggleCard.classList.contains('open')") ? 200 : 0);
+    page.extra.get = key => (get(key) ?? 0) + (key === seq && page.evaluate("toggleCard.classList.contains('ko-run-open')") ? 200 : 0);
     page.layout.flush();
     page.step(0); page.settle();
     const before = page.evaluate('toggleHeader.getBoundingClientRect().top');
@@ -3250,7 +3254,7 @@ test('a reset replaces an in-flight anchor load without accepting its late resul
   held[1]?.({ ok: true, json: async () => ({ epoch: 'a', more: false, items: Array.from({ length: 16 }, (_, seq) => page.text(seq + 5)) }) });
   await page.settled(); page.settle(); await page.settled(); page.settle();
   assert.equal(page.evaluate('scrolling.mode.kind'), 'reader', String(page.evaluate('JSON.stringify({scrolling,pending:transcriptHistory.pending,generation:scrolling.generation,first,request:scrollDecision.request,events:scrollEvents})')));
-  assert.equal(page.evaluate('transition === undefined'), true, String(page.evaluate('JSON.stringify({transition,pending:transcriptHistory.pending,scrolling,decision:scrollDecision,windowDirty,resetting,dirty:dirty.size,extentDirty:extentDirty.size,fits:fitPending.size,reveal:revealPreparation.size,growing:growing.length,holds:measuredHolds.size})')));
+  assert.equal(page.evaluate('transition === undefined'), true, String(page.evaluate('JSON.stringify({transition,pending:transcriptHistory.pending,scrolling,decision:scrollDecision,windowDirty,resetting,dirty:dirty.size,extentDirty:extentDirty.size,fits:0,reveal:revealPreparation.size,growing:growing.length,holds:measuredHolds.size})')));
 });
 
 test('a reset that is shorter than the pane keeps a restoring view from following while its older pages load', async () => {
@@ -3542,7 +3546,7 @@ test('a name link opens the view of its agent, and a pane link still focuses the
   for (const target of [link.view, link.pane]) app.listeners.get('click')?.({ target, preventDefault() {} });
   assert.deepEqual(JSON.parse(app.run('JSON.stringify(window.calls)')), [['/view', { sessionId: 'r', id: 'v1' }]]);
   assert.deepEqual(focused, ['p3']);
-  assert.equal(link.twin.className, 'who');
+  assert.equal(link.twin.className, 'ko-mention');
   assert.equal(link.twin.getAttribute('data-view'), 'v1');
 });
 
@@ -3789,8 +3793,8 @@ test('a failed earlier-output request for a job that was left does not mark the 
   assert.deepEqual(f.lines(), ['other']);
 });
 
-const FIND_DOTS = "(function find(n){return n.className==='dots'?n:n.children.map(c=>c.children?find(c):undefined).find(Boolean)})({children:[element('items'),element('tail-slot')]})";
-const dotsCount = "(function f(n){return (n.className==='dots'?1:0)+n.children.reduce((t,c)=>t+(c.children?f(c):0),0)})({children:[element('items'),element('tail-slot')]})";
+const FIND_DOTS = "(function find(n){return n.className==='ko-dots'?n:n.children.map(c=>c.children?find(c):undefined).find(Boolean)})({children:[element('items'),element('tail-slot')]})";
+const dotsCount = "(function f(n){return (n.className==='ko-dots'?1:0)+n.children.reduce((t,c)=>t+(c.children?f(c):0),0)})({children:[element('items'),element('tail-slot')]})";
 test('working dots: the dots in the page keep their node through patches, reveal, replacements, rebuilds and hide', async () => {
   const fixture = await revealPage(200), ev = fixture.evaluate;
   ev("state={...state,working:true,since:1699999990000}");
@@ -3806,7 +3810,7 @@ test('working dots: the dots in the page keep their node through patches, reveal
   ev("put({seq:1,revision:0,at:0,kind:'assistant',final:false,stop:'',error:'',blocks:[{type:'tool',id:'a',name:'bash',args:{text:'{}'},state:{type:'running'}}]})");
   stay('tool starts');
   ev("put({seq:1,revision:0,at:0,kind:'assistant',final:false,stop:'',error:'',blocks:[{type:'tool',id:'a',name:'bash',args:{text:'{}'},state:{type:'running'}},{type:'thinking',text:'x',started:1,ended:2}]})");
-  stay('run rebuild');
+  stay('ko-run rebuild');
   ev("document.hidden = true");
   fixture.app.listeners.get('visibilitychange')?.({});
   ev("document.hidden = false");
@@ -3826,16 +3830,16 @@ test('working dots: one indicator in every frame, a bare row or a running mark, 
   const show = (blocks: object[], final = false, stop = '') => ev('put(' + JSON.stringify({ seq: 1, revision: 0, at: 0, kind: 'assistant', final, stop, error: '', blocks }) + ')');
   const where = () => String(ev("(function(){const d=" + FIND_DOTS + ";return d.parent.className+'|'+d.parent.parent.parent.className})()"));
   const toggle = () => ev("views.get(1).slots.get('1:1').view.firstElementChild.children[0].onclick({})");
-  const summary = () => String(ev("views.get(1).slots.get('1:1').view.firstElementChild.children[0].children[0].children[0].children.map(c => c.textContent).join('')"));
+  const summary = () => String(ev("views.get(1).slots.get('1:1').view.firstElementChild.children[0].children[1].children[0].children.map(c => c.textContent).join('')"));
   ev("state={...state,working:true,since:1699999990000}");
   show([{ type: 'text', text: 'hello' }]);
   assert.deepEqual([bare(), marks()], [true, 1]);
   show([{ type: 'text', text: 'hello' }, tool('a', 'running')]);
-  assert.deepEqual([bare(), marks(), where().startsWith('sum|run')], [false, 1, true]);
+  assert.deepEqual([bare(), marks(), where().startsWith('ko-run-summary|ko-run')], [false, 1, true]);
   show([{ type: 'text', text: 'hello' }, tool('a', 'running')], false, 'toolUse');
-  assert.deepEqual([bare(), marks(), where().startsWith('sum|run')], [false, 1, true], 'the stop reason toolUse does not end the call');
+  assert.deepEqual([bare(), marks(), where().startsWith('ko-run-summary|ko-run')], [false, 1, true], 'the stop reason toolUse does not end the call');
   show([{ type: 'text', text: 'hello' }, tool('a', 'done')]);
-  assert.deepEqual([bare(), marks(), where().startsWith('sum|run')], [false, 1, true], 'a finished run last carries the dots after its summary');
+  assert.deepEqual([bare(), marks(), where().startsWith('ko-run-summary|ko-run')], [false, 1, true], 'a finished run last carries the dots after its summary');
   show([{ type: 'text', text: 'hello' }, tool('a', 'done'), tool('b', 'running')]);
   assert.deepEqual([bare(), marks(), summary()], [false, 1, ''], 'the folded summary starts with dots');
   show([{ type: 'text', text: 'hello' }, tool('a', 'done'), tool('b', 'done'), tool('c', 'running')]);
@@ -3843,11 +3847,11 @@ test('working dots: one indicator in every frame, a bare row or a running mark, 
   show([{ type: 'text', text: 'hello' }, tool('a', 'running'), tool('b', 'running')]);
   assert.deepEqual([bare(), marks()], [false, 1], 'folded: only the summary has dots');
   toggle();
-  assert.deepEqual([bare(), marks(), where().startsWith('sum|run')], [false, 3, true], 'open: summary and running steps');
+  assert.deepEqual([bare(), marks(), where().startsWith('ko-run-summary|ko-run')], [false, 3, true], 'open: summary and running steps');
   toggle();
   assert.deepEqual([bare(), marks()], [false, 1]);
   show([{ type: 'text', text: 'hello' }, tool('a', 'running')], false, 'aborted');
-  assert.deepEqual([bare(), marks(), where().startsWith('sum|run')], [false, 1, true], 'an aborted call is no running call: the dots stay on the run');
+  assert.deepEqual([bare(), marks(), where().startsWith('ko-run-summary|ko-run')], [false, 1, true], 'an aborted call is no running call: the dots stay on the run');
   ev("apply({...state,type:'state',working:false})");
   assert.deepEqual([bare(), marks()], [false, 0], 'the end takes every mark in one update');
 });
@@ -3866,25 +3870,25 @@ test('working dots: the mark sits in the last visible element, a run row or a ba
   ev("state={...state,working:true,since:1699999990000}");
   show(1, [{ type: 'thinking', text: 'x', started: 1, ended: 2 }, tool('a', 'done')]);
   const first = node();
-  assert.deepEqual([bare(), marks(), where().startsWith('sum|line|run')], [false, 1, true], 'finished run last, folded');
+  assert.deepEqual([bare(), marks(), where().startsWith('ko-run-summary|ko-run-line|ko-run')], [false, 1, true], 'finished run last, folded');
   toggle();
-  assert.deepEqual([bare(), marks(), where().startsWith('sum|line|run'), node() === first], [false, 1, true, true], 'finished run last, open');
+  assert.deepEqual([bare(), marks(), where().startsWith('ko-run-summary|ko-run-line|ko-run'), node() === first], [false, 1, true, true], 'finished run last, open');
   show(1, [{ type: 'thinking', text: 'x', started: 1, ended: 2 }, tool('a', 'done'), tool('b', 'running')]);
-  assert.deepEqual([bare(), marks(), where().startsWith('sum|line|run'), headerDots(), node() === first], [false, 2, true, 1, true], 'running step, open: primary stays on the header');
+  assert.deepEqual([bare(), marks(), where().startsWith('ko-run-summary|ko-run-line|ko-run'), headerDots(), node() === first], [false, 2, true, 1, true], 'running step, open: primary stays on the header');
   toggle();
-  assert.deepEqual([bare(), marks(), where().startsWith('sum|line|run'), node() === first], [false, 1, true, true], 'running step, folded: after the summary');
+  assert.deepEqual([bare(), marks(), where().startsWith('ko-run-summary|ko-run-line|ko-run'), node() === first], [false, 1, true, true], 'running step, folded: after the summary');
   toggle();
   const before = rows();
   show(1, [{ type: 'thinking', text: 'x', started: 1, ended: 2 }, tool('a', 'done'), tool('b', 'done')]);
-  assert.deepEqual([bare(), marks(), where().startsWith('sum|line|run')], [false, 1, true], 'call ends: back on the header');
+  assert.deepEqual([bare(), marks(), where().startsWith('ko-run-summary|ko-run-line|ko-run')], [false, 1, true], 'call ends: back on the header');
   show(1, [{ type: 'thinking', text: 'x', started: 1, ended: 2 }, tool('a', 'done'), tool('b', 'done'), tool('c', 'running')]);
-  assert.deepEqual([bare(), marks(), where().startsWith('sum|line|run'), rows() === before, node() === first], [false, 2, true, true, true], 'a new call joins: the primary stays on the header');
+  assert.deepEqual([bare(), marks(), where().startsWith('ko-run-summary|ko-run-line|ko-run'), rows() === before, node() === first], [false, 2, true, true, true], 'a new call joins: the primary stays on the header');
   show(1, [{ type: 'thinking', text: 'x', started: 1, ended: 2 }, tool('a', 'done'), tool('b', 'done'), tool('c', 'done')]);
   show(2, [{ type: 'text', text: 'reply' }]);
   assert.deepEqual([bare(), marks(), node() === first, ev("element('tail-slot').lastChild?.className.includes('working')")], [true, 1, true, true], 'text starts after the run: the same mark is the bare row under it');
   show(2, [{ type: 'text', text: 'reply' }], true);
   show(3, [tool('d', 'done')]);
-  assert.deepEqual([bare(), marks(), node() === first, where().startsWith('sum|line|run')], [false, 1, true, true], 'a run after final text takes the mark');
+  assert.deepEqual([bare(), marks(), node() === first, where().startsWith('ko-run-summary|ko-run-line|ko-run')], [false, 1, true, true], 'a run after final text takes the mark');
   show(3, [tool('d', 'running')]);
   assert.deepEqual([bare(), marks(), node() === first], [false, 1, true]);
   ev("apply({...state,type:'state',working:false})");
@@ -3907,12 +3911,12 @@ test('working dots: active thinking is a live step, the mark follows it and the 
   show([done]);
   const first = ev(FIND_DOTS);
   show([done, { type: 'thinking', text: 'hm', started: 1 }]);
-  assert.deepEqual([count(), where(), ev(FIND_DOTS) === first], [2, 'sum|line|run open', true], 'active thinking: primary stays on the header');
+  assert.deepEqual([count(), where(), ev(FIND_DOTS) === first], [2, 'ko-run-summary|ko-run-line|ko-run transcript-run ko-run-open', true], 'active thinking: primary stays on the header');
   show([done, { type: 'thinking', text: 'hm', started: 1, ended: 2 }]);
-  assert.deepEqual([count(), where(), ev(FIND_DOTS) === first], [1, 'sum|line|run open', true], 'thinking ended: back on the header');
+  assert.deepEqual([count(), where(), ev(FIND_DOTS) === first], [1, 'ko-run-summary|ko-run-line|ko-run transcript-run ko-run-open', true], 'thinking ended: back on the header');
   show([done, { type: 'thinking', text: 'hm', started: 1 }]);
   show([done, { type: 'thinking', text: 'hm', started: 1, ended: 2 }, next]);
-  assert.deepEqual([count(), where(), ev(FIND_DOTS) === first], [2, 'sum|line|run open', true], 'the next call: primary stays on the header');
+  assert.deepEqual([count(), where(), ev(FIND_DOTS) === first], [2, 'ko-run-summary|ko-run-line|ko-run transcript-run ko-run-open', true], 'the next call: primary stays on the header');
 });
 
 async function dotsWatch() {
@@ -4007,8 +4011,8 @@ test('ending folded parallel calls keep one summary indicator', async () => {
   assert.equal(height(), before, 'abort keeps the run in the ending line');
   assert.equal(page.evaluate("element('tail-slot').hidden"), true);
   put([bash('a', 'one', finished), {type:'text',text:'Reply'}], 3, 'stop');
-  assert.equal(page.evaluate("element('tail-slot').hidden"), false, 'prose restores the empty ending line');
-  assert.ok(Number(height()) >= Number(before), 'prose adds space');
+  assert.equal(page.evaluate("element('tail-slot').hidden"), false, 'ko-prose restores the empty ending ko-run-line');
+  assert.ok(Number(height()) >= Number(before), 'ko-prose adds space');
 });
 
 test('with parallel calls the ended call loses its dots and the other keeps its own', async () => {
@@ -4593,6 +4597,16 @@ async function findPage() {
   return { ...page, selection, answer, find, history, where };
 }
 
+test('find opens notice text below the three-line clamp', async () => {
+  const page = await findPage();
+  page.open([{seq:0,revision:0,at:1,final:true,kind:'notify',level:'warning',text:{text:'one\ntwo\nthree\nfour\nneedle',cut:0}}]);
+  page.settle(8);
+  assert.equal(page.evaluate("!!views.get(0).view.querySelector('.ko-notice-clamp')"), true);
+  assert.deepEqual(await page.answer('needle'), {index:1,count:1,loading:false});
+  assert.equal(page.evaluate("!!views.get(0).view.querySelector('.ko-notice-clamp')"), false);
+  assert.equal(page.where().text, 'one\ntwo\nthree\nfour\nneedle');
+});
+
 test('a find on an absent item mounts it, anchors it and collapses the selection at the occurrence', async () => {
   const page = await findPage();
   page.open(page.history({ 5: 'before zyxwvq after' }));
@@ -4639,7 +4653,7 @@ test('find selects agent and job bodies in their earlier run owner DOM', async (
     assert.deepEqual(await page.answer(needle), { index: 1, count: 1, loading: false });
     assert.equal(page.where().text, needle);
     Object.assign(page.app.context, { selectedNode: page.selection.node });
-    assert.equal(page.evaluate(`views.get(0).view.contains(selectedNode)&&!views.get(${seq}).view.contains(selectedNode)&&openers.get('${key}').view.querySelector('.detail').contains(selectedNode)`), true);
+    assert.equal(page.evaluate(`views.get(0).view.contains(selectedNode)&&!views.get(${seq}).view.contains(selectedNode)&&openers.get('${key}').view.querySelector('.ko-run-body').contains(selectedNode)`), true);
     assert.equal(page.evaluate(`folds.get('run:0:0')&&folds.get('${key}')`), true);
   }
 });
@@ -4721,7 +4735,7 @@ test('a match in a live thinking step and a live fence opens them in the DOM', a
   page.settle(8);
   await page.answer('uniqueword');
   const run = "views.get(39).view.children[0].children[0]", step = run + ".children[1].children[0]";
-  assert.deepEqual([page.evaluate(run + ".classList.contains('open')"), page.evaluate(step + ".classList.contains('open')"), page.evaluate(step + ".children[1].children.length > 0")], [true, true, true], 'the run, the step and its markdown are open');
+  assert.deepEqual([page.evaluate(run + ".classList.contains('ko-run-open')"), page.evaluate(step + ".classList.contains('ko-run-open')"), page.evaluate(step + ".children[1].children.length > 0")], [true, true, true], 'the run, the step and its markdown are open');
   await page.answer('line 18');
   assert.equal(page.evaluate("[...views.get(39).view.children].some(child => child.className.includes('folded'))"), false);
   assert.equal(page.pres.at(-1)?.classList.contains('folded'), false, 'the fence of the live row is open');
