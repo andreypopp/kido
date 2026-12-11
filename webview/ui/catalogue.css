@@ -24,6 +24,8 @@
 @import "./load-row.css";
 @import "./overlay.css";
 @import "./image.css";
+@import "./topic-colour.css";
+@import "./topics-list.css";
 .ko-catalogue {
   position: relative;
   box-sizing: border-box;
@@ -78,3 +80,6 @@ html:has(.ko-catalogue) { background: var(--ko-bg); }
 .ko-catalogue-narrow { position: relative; width: round(calc(var(--px) * 300), 1px); margin-top: var(--s-5); }
 .ko-catalogue-static .ko-row { box-shadow: none; }
 .ko-catalogue-static .ko-row[aria-selected="true"] { background: color-mix(in srgb, var(--ko-fg) var(--marked), var(--ko-bg)); }
+.ko-catalogue-topics { display: grid; gap: var(--s-5); }
+.ko-catalogue-topics-wide { width: round(calc(var(--px) * 300), 1px); }
+.ko-catalogue-topics-narrow { position: relative; width: round(calc(var(--px) * 340), 1px); height: calc(var(--h-row) * 11); }

@@ -68,9 +68,9 @@ export async function catalogue(context: Context, browser: Browser): Promise<voi
     context.captured.add(context.selection.has('popup-rule') ? 'popup-rule' : 'popup-regression');
     return;
   }
-  if (context.selection?.has('quiet') || context.selection?.has('group-bottom')) {
+  if (context.selection?.has('quiet') || context.selection?.has('group-bottom') || context.selection?.has('topics')) {
     await batch4(context, page);
-    context.captured.add(context.selection.has('group-bottom') ? 'group-bottom' : 'quiet');
+    context.captured.add(context.selection.has('topics') ? 'topics' : context.selection.has('group-bottom') ? 'group-bottom' : 'quiet');
     return;
   }
   if (context.selection?.has('paths')) {

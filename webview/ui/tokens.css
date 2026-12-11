@@ -24,7 +24,6 @@
   --band: 5%;
   --marked: 8%;
   --accent: var(--ko-color-4);
-  --accent-band: color-mix(in srgb, var(--accent) 9%, var(--ko-bg));
   --ok: var(--ko-color-2);
   --error: var(--ko-color-1);
   --warning: var(--ko-color-3);

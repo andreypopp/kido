@@ -8,7 +8,7 @@ export async function batch4(context: Context, page: Page): Promise<void> {
   web.setDefaultTimeout(5000);
   const failures: Error[] = [];
   web.on('pageerror', error => failures.push(error));
-  const sheets = ['tokens', 'prose', 'list', 'cursor-row', 'band', 'unread', 'diff-lines', 'popup'];
+  const sheets = ['tokens', 'prose', 'list', 'cursor-row', 'band', 'unread', 'diff-lines', 'popup', 'count', 'dot', 'dots', 'topic-colour', 'topics-list'];
   await web.route('http://batch4.test/**', async route => {
     const path = new URL(route.request().url()).pathname.slice(1);
     if (!path.includes('.')) await route.fulfill({ contentType: 'text/html', body: `<!doctype html><html><meta charset="utf-8">${sheets.map(name => `<link rel="stylesheet" href="/${name}.css">`).join('')}<style>body{margin:0;padding:16px;background:var(--ko-bg)}#outer{height:400px;overflow:auto}#fixture{width:500px;font:var(--fs-ui)/var(--lh-ui) var(--prose)}.ko-fixture-component{position:relative}.ko-fixture-before,.ko-fixture-after,.ko-fixture-events{display:block}.ko-fixture-clip .ko-list{max-height:calc(var(--h-row)*3);overflow:auto}.ko-fixture-scroll{height:72px;overflow:auto}.ko-fixture-entry{margin-bottom:14px}.ko-fixture-step{width:var(--s-4)}.ko-fixture-completions{max-height:calc(var(--h-row)*8);overflow:auto}.ko-fixture-completions>div{height:var(--h-row)}#accent{color:var(--accent)}</style><body class="ko-ui"><span hidden id="accent"></span><div class="ko-fixture-step"></div><div id="outer"><div id="fixture"></div><div style="height:400px"></div></div><script type="module">import {mountFixture} from '/catalogue-fixture.js';mountFixture(document.querySelector('#fixture'),${JSON.stringify(path)});</script></body></html>` });
@@ -18,7 +18,8 @@ export async function batch4(context: Context, page: Page): Promise<void> {
     }
   });
   const events = async (): Promise<string[]> => JSON.parse(await web.locator('.ko-fixture-events').innerText());
-  const scenarios = context.selection?.has('group-bottom') ? ['group-bottom', 'group-scroll-bottom'] : context.selection?.has('quiet') ? ['quiet', 'tooltip'] : ['quiet', 'tooltip', 'group-top', 'group-bottom', 'group-scroll-top', 'group-scroll-bottom', 'unread', 'unread-band', 'code-more', 'diff'];
+  const topics = ['topics-keys', 'topics-rename', 'topics-hover', 'topics-drag'];
+  const scenarios = context.selection?.has('topics') ? topics : context.selection?.has('group-bottom') ? ['group-bottom', 'group-scroll-bottom'] : context.selection?.has('quiet') ? ['quiet', 'tooltip'] : ['quiet', 'tooltip', 'group-top', 'group-bottom', 'group-scroll-top', 'group-scroll-bottom', 'unread', 'unread-band', 'code-more', 'diff', ...topics];
   for (const scenario of scenarios) {
     try {
       await web.emulateMedia({ reducedMotion: 'no-preference' });
@@ -146,6 +147,95 @@ export async function batch4(context: Context, page: Page): Promise<void> {
             const tint = await line.evaluate(node => { const range = node.ownerDocument.createRange(); range.selectNodeContents(node); return { start: node.getBoundingClientRect().left, text: range.getBoundingClientRect().left, parent: node.parentElement?.parentElement?.getBoundingClientRect().left, background: getComputedStyle(node).backgroundColor, page: getComputedStyle(node.ownerDocument.body).backgroundColor }; });
             equal(tint.text - tint.start, step, 'Diff tint starts exactly s-4 before text'); equal(tint.text, tint.parent, 'Diff text stays on its parent text edge'); require(tint.background !== tint.page && tint.background !== 'rgba(0, 0, 0, 0)');
           }
+        }
+      }
+      if (topics.includes(scenario)) {
+        const list = web.getByRole('listbox', { name: 'Topics' });
+        const marked = () => list.locator('[role="option"][aria-selected="true"]').allInnerTexts();
+        const order = () => list.locator('.ko-topic-name').allInnerTexts();
+        const press = (name: string) => web.getByRole('button', { name, exact: true }).evaluate(node => node instanceof HTMLElement && node.click());
+        const focused = () => web.evaluate(() => document.activeElement?.getAttribute('role') ?? document.activeElement?.tagName);
+        if (scenario === 'topics-keys') {
+          await list.focus();
+          await web.keyboard.press('ArrowDown');
+          require((await marked())[0]?.startsWith('Topic b'), 'Down marks the row after the topic on the screen');
+          await web.keyboard.press('Delete');
+          await web.keyboard.press('Delete');
+          equal(await events(), ['archive:b:true', 'archive:b:false'], 'The mark stays on its topic when the row moves');
+          await press('Remove b');
+          equal(await marked(), [], 'A removed topic has no mark');
+          await web.keyboard.press('Enter');
+          await web.keyboard.press('Delete');
+          equal((await events()).length, 2, 'No action for a topic that went away');
+          await web.keyboard.press('End');
+          await web.keyboard.press('Enter');
+          equal((await events()).at(-1), 'show:d');
+        } else if (scenario === 'topics-rename') {
+          await list.focus();
+          await web.keyboard.press('ArrowDown');
+          await web.keyboard.press('F2');
+          const field = web.getByRole('textbox', { name: 'Topic name' });
+          await field.waitFor();
+          equal(await focused(), 'INPUT');
+          equal((await marked()).length, 1, 'The mark stays while the name is edited');
+          await field.fill('Renamed');
+          await web.keyboard.press('Enter');
+          equal(await events(), ['name:b:Renamed']);
+          equal(await focused(), 'listbox', 'Return gives the focus back to the list');
+          await web.keyboard.press('ArrowDown');
+          require((await marked())[0]?.startsWith('Topic c'), 'The keys work after a rename');
+          await web.keyboard.press('F2');
+          await field.fill('Left');
+          await web.keyboard.press('Escape');
+          equal(await focused(), 'listbox', 'Escape gives the focus back to the list');
+          equal(await events(), ['name:b:Renamed'], 'Escape keeps the old name');
+          await web.keyboard.press('F2');
+          await field.fill('Gone');
+          await press('Remove c');
+          await field.waitFor({ state: 'detached' });
+          await list.focus();
+          await web.keyboard.press('Home');
+          equal((await marked())[0], '+ new topic', 'The keys work after the edited topic went away');
+          equal(await events(), ['name:b:Renamed'], 'No name for a topic that went away');
+          await list.getByText('Topic a').dblclick();
+          await field.fill('Kept');
+          await web.locator('.ko-fixture-before').click();
+          equal((await events()).at(-1), 'name:a:Kept', 'A click outside keeps the name');
+          require(await focused() !== 'listbox', 'A click outside does not take the focus back');
+        } else if (scenario === 'topics-hover') {
+          await list.getByText('Topic b').hover();
+          const first = await order();
+          await press('Reverse');
+          equal(await order(), first, 'The order holds under the pointer');
+          await press('Add n');
+          await press('Add m');
+          equal(await order(), ['+ new topic', 'Topic m', 'Topic n', ...first.slice(1)], 'A new topic goes first once, and then holds');
+          await press('Reverse');
+          await list.getByText('Topic b').hover();
+          await list.locator('.ko-topic', { hasText: 'Topic b' }).getByRole('button', { name: 'Archive' }).click();
+          equal(await order(), ['+ new topic', 'Topic m', 'Topic n', ...first.slice(1)], 'An archived row keeps its place under the pointer');
+          await list.locator('.ko-topic', { hasText: 'Topic b' }).getByRole('button', { name: 'Restore' }).waitFor({ state: 'attached' });
+          await web.locator('.ko-fixture-before').hover();
+          await web.waitForFunction(() => [...document.querySelectorAll('.ko-topic-name')].at(-1)?.textContent === 'Topic d');
+          equal(await order(), ['+ new topic', 'Topic m', 'Topic n', 'Topic a', 'Topic c', 'Topic b', 'Topic d'], 'The given order shows when the pointer leaves');
+        } else {
+          const fire = (text: string, type: string) => list.locator('.ko-topic', { hasText: text }).evaluate((node, type) => node.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() })), type);
+          await fire('Topic b', 'dragstart');
+          await fire('Topic c', 'dragover');
+          require((await marked())[0]?.startsWith('Topic c'), 'The target has the cursor lines');
+          await fire('Topic c', 'drop');
+          equal(await events(), ['drag:b', 'drag:undefined', 'merge:b>c'], 'The drag ends before the merge');
+          equal(await marked(), []);
+          await fire('Topic c', 'dragover');
+          equal(await marked(), [], 'No drag stays after the merge');
+          await fire('Topic a', 'dragstart');
+          await press('Remove a');
+          await web.waitForFunction(() => JSON.parse(document.querySelector('.ko-fixture-events')?.textContent ?? '[]').length === 5);
+          equal((await events()).slice(3), ['drag:a', 'drag:undefined'], 'A drag ends when its topic goes away');
+          await fire('Topic c', 'dragstart');
+          await press('Unmount');
+          await web.waitForFunction(() => JSON.parse(document.querySelector('.ko-fixture-events')?.textContent ?? '[]').length === 7);
+          equal((await events()).slice(5), ['drag:c', 'drag:undefined'], 'A drag ends when the list goes away');
         }
       }
       console.log('PASS Catalogue/b4-' + scenario);
