@@ -20,8 +20,9 @@ import { answer, current } from "./page/answers.ts";
 import { feedbackFixture, settle, shellReply } from "./testdata/completion-fixture.ts";
 import { pathToken } from './path-token.ts';
 import { promptHistory } from './page/history.ts';
-import { ATTACHMENT_LIMITS, pathArg } from "./koa-records.ts";
-import { jobEndText } from "./records.ts";
+import { webcrypto } from 'node:crypto';
+import { ATTACHMENT_LIMITS, pathArg, newestTopic } from "./koa-records.ts";
+import { jobEndText, parseTopicId } from "./records.ts";
 import type { PromptMode } from "./koa-records.ts";
 import { scrollInitial, scrollMemory, scrollStored, reduce, place, scrollWindow } from "./page/scroll.ts";
 
@@ -56,7 +57,7 @@ test('dock queue removal keeps its kind, index, text and session', async () => {
   app.context.fetch = async (path?: string, init?: { body?: string }) => { requests.push([path, JSON.parse(init?.body ?? '{}')]); return { ok: true, json: async () => ({}) }; };
   evaluate("state={...state,sessionId:'s1',life:{type:'ready'}};editor.setText('draft')");
   assert.equal(await evaluate("window.dockActions.unqueue('follow-up',2,'later')"), true);
-  assert.deepEqual(requests, [['/queue/remove', {sessionId:'s1',kind:'follow-up',index:2,text:'later'}]]);
+  assert.deepEqual(requests, [['/queue/remove', {sessionId:'s1',kind:'follow-up',index:2,text:'later',topic:parseTopicId(evaluate('topic'))}]]);
   assert.equal(app.text(), 'draft');
 });
 
@@ -139,7 +140,7 @@ test('attachment queue restores chips and separates sent paths', async () => {
   assert.equal(evaluate("draft.count"), 1);
   assert.equal(evaluate("window.chipsShown[0].name"), 'notes.md');
   await evaluate('send()');
-  assert.deepEqual(requests.at(-1), { path: '/prompt', body: { sessionId: 's', text: 'Review', mode: 'prompt', attachments: ['note'] } });
+  assert.deepEqual(requests.at(-1), { path: '/prompt', body: { sessionId: 's', text: 'Review', mode: 'prompt', attachments: ['note'], topic: parseTopicId(evaluate('topic')) } });
   assert.equal(evaluate('draft.count'), 0);
   evaluate('put({kind:"user",seq:0,at:1,revision:0,final:true,text:"Review",images:[],attachments:[' + JSON.stringify(file) + ']})');
   assert.equal(evaluate("views.get(0).view.querySelector('.attach-chip')===undefined"), true);
@@ -274,7 +275,7 @@ async function page() {
   const mountChips = (_host: unknown) => (chips: unknown, notice: unknown) => { Object.assign(context.window, { chipsShown: chips, chipNotice: notice }); };
   const mountPreview = (_host: unknown, url: string, name: string, close: unknown, bytes?: number) => { Object.assign(context.window, { previewShown: {url,name,bytes}, previewClose: close }); return () => { Reflect.set(context.window, 'previewShown', undefined); }; };
   const mountPath = (_host: unknown) => ({ render: (path: unknown) => { Reflect.set(context.window, 'pathShown', path); }, closeMenu: () => false });
-  const context = { mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, history, ResizeObserver, matchMedia: () => ({ matches: false, addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, fetch: async () => ({ ok: true, json: async () => ({}) }) };
+  const context = { crypto: webcrypto, parseTopicId, newestTopic, mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, history, ResizeObserver, matchMedia: () => ({ matches: false, addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, fetch: async () => ({ ok: true, json: async () => ({}) }) };
   const answersSource = pageSource('page/answers.ts').replace(/^export /gm, '');
   const annotationsSource = pageSource('page/annotations.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(answersSource + '\n' + annotationsSource + '\n({annotations,update,head,quote})', context));
@@ -828,7 +829,7 @@ test('session search matches letters in order, keeps newest first, and restores 
   assert.equal(result.calls[1][0], '/sessions/switch');
 });
 
-test('resume consumes only command text and confirms before aborting a turn', async () => {
+test('resume consumes only command text and confirms before opening the picker', async () => {
   const app = await page(), evaluate = app.repl();
   const requests: string[] = [];
   app.context.fetch = async (path?: string) => { requests.push(path ?? ''); return { ok: true, json: async () => path === '/prompt' ? { disposition: 'handled', row: false, action: { type: 'session', kind: 'resume' } } : path === '/sessions/list' ? { rows: [] } : {} }; };
@@ -840,11 +841,11 @@ test('resume consumes only command text and confirms before aborting a turn', as
   assert.equal(app.elements.get('field')?.inert, true);
   void evaluate("window.questionActions.answer('switch',{confirmed:true})");
   await new Promise<void>(resolve => setImmediate(resolve));
-  assert.deepEqual(requests, ['/prompt', '/abort', '/sessions/list']);
+  assert.deepEqual(requests, ['/prompt', '/sessions/list']);
   assert.equal(evaluate('draft.files[0].id'), 'draft');
 });
 
-test('session confirmation cancels commands and concurrent turns before opening the picker', async () => {
+test('session confirmation opens the picker without page-owned aborts', async () => {
   for (const working of [false, true]) {
     const app = await page(), evaluate = app.repl(), requests: string[] = [];
     app.context.fetch = async (path?: string) => { requests.push(path ?? ''); return { ok: true, json: async () => ({ rows: [] }) }; };
@@ -853,7 +854,7 @@ test('session confirmation cancels commands and concurrent turns before opening 
     assert.deepEqual(requests, []);
     void evaluate("window.questionActions.answer('switch',{confirmed:true})");
     await new Promise<void>(resolve => setImmediate(resolve));
-    assert.deepEqual(requests, working ? ['/abort', '/abort', '/sessions/list'] : ['/abort', '/sessions/list']);
+    assert.deepEqual(requests, ['/sessions/list']);
   }
 });
 
@@ -875,7 +876,7 @@ test('session scope loading has no stale choices and cached scopes do not rescan
   assert.deepEqual(Array.from(result.calls), ['/sessions/list', '/sessions/list']);
 });
 
-test('cancelling a held abort prevents the session action', async () => {
+test('a confirmed switch remains owned by the host after Escape', async () => {
   const app = await page();
   const calls: string[] = [];
   let release: () => void = () => {};
@@ -888,8 +889,8 @@ test('cancelling a held abort prevents the session action', async () => {
   const saved = app.run("state={...state,life:{type:'ready'},working:true,sessionId:'old'};void sessionCommand('new');({press:key=>window.questionActions.answer('switch',key==='Escape'?{cancelled:true}:{confirmed:true}),closed:()=>sessionPicker==='closed'})");
   saved.press('Enter'); saved.press('Escape'); release();
   await new Promise<void>(resolve => setImmediate(resolve));
-  assert.deepEqual(calls, ['/abort']); assert.equal(saved.closed(), true);
-  assert.equal(signal?.aborted, true);
+  assert.deepEqual(calls, ['/sessions/new']); assert.equal(saved.closed(), true);
+  assert.equal(signal?.aborted, false);
 });
 
 
@@ -1038,8 +1039,8 @@ test('user messages use the shared Markdown HTML sink and keep plain paragraphs 
 });
 
 test("file drops attach bytes without inserting text and send their ids", async () => {
-  const app = await page();
-  app.run("state={...state,life:{type:'ready'}};refreshComposer();editor.setText('draft')");
+  const app = await page(), evaluate = app.repl();
+  evaluate("state={...state,life:{type:'ready'}};refreshComposer();editor.setText('draft')");
   assert.equal(typeof app.listeners.get('drop'), 'function');
   const requests: { path: string; body: unknown }[] = [];
   let uploaded: () => void = () => {};
@@ -1057,17 +1058,17 @@ test("file drops attach bytes without inserting text and send their ids", async 
   await complete; await new Promise<void>(resolve => setImmediate(resolve));
   assert.equal(prevented, true); assert.equal(app.text(), 'draft');
   app.handlers()?.send('prompt'); await new Promise<void>(resolve => setImmediate(resolve));
-  assert.deepEqual(requests.at(-1), { path: '/prompt', body: { text: 'draft', mode: 'prompt', attachments: ['copy'] } });
+  assert.deepEqual(requests.at(-1), { path: '/prompt', body: { text: 'draft', mode: 'prompt', attachments: ['copy'], topic: parseTopicId(evaluate('topic')) } });
 });
 
 test("composer completion handler sends the selected mode", async () => {
-  const app = await page();
+  const app = await page(), evaluate = app.repl();
   const requests: { path: string; body: object }[] = [];
   app.context.fetch = async (path?: string, options?: { body?: string }) => { requests.push({ path: path ?? '', body: JSON.parse(options?.body ?? '{}') }); return { ok: true, json: async () => ({}) }; };
-  app.run("state={...state,life:{type:'ready'}};refreshComposer();editor.setText('draft')");
+  evaluate("state={...state,life:{type:'ready'}};refreshComposer();editor.setText('draft')");
   app.handlers()?.send('follow_up');
   await new Promise<void>(resolve => setImmediate(resolve));
-  assert.deepEqual(requests, [{ path: '/prompt', body: { text: 'draft', mode: 'follow_up', attachments: [] } }]);
+  assert.deepEqual(requests, [{ path: '/prompt', body: { text: 'draft', mode: 'follow_up', attachments: [], topic: parseTopicId(evaluate('topic')) } }]);
 });
 
 async function connectSource(name: string) {

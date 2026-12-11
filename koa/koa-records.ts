@@ -1,7 +1,12 @@
-import type { AgentRef, AgentOutcome, JobRef, JobEnd, JobSnapshot, Inbound, TopicId } from "./records.ts";
+import type { AgentRef, AgentOutcome, JobRef, JobEnd, JobSnapshot, Inbound, TopicId, TurnId } from "./records.ts";
 
 export type Colour = 0 | 1 | 2 | 3 | 4 | 5;
 export type Topic = { id: TopicId; name?: string; archived: boolean; at: number; colour: Colour };
+export function newestTopic(topics: readonly Topic[]): TopicId | undefined {
+  let newest: Topic | undefined;
+  for (const row of topics) if (!row.archived && (!newest || row.at >= newest.at)) newest = row;
+  return newest?.id;
+}
 
 export const ATTACHMENT_LIMITS = { files: 16, fileBytes: 64 * 1024 * 1024, chunkBytes: 768 * 1024, pendingBytes: 256 * 1024 * 1024 };
 
@@ -24,6 +29,7 @@ export type NotifyLevel = "info" | "warning" | "error";
 export type Attachment = { id: string; name: string; size: number; path: string } & ({ kind: "image"; mimeType: string; width?: number; height?: number } | { kind: "file" });
 export type UploadProgress = { received: number; attachment?: Attachment };
 export type QueuedPrompt = { text: string; attachments: Attachment[] };
+export type HeldPrompt = QueuedPrompt & { topic: TopicId };
 
 export type ImageRef = { id: string; revision: number; mimeType: string; bytes: number; width?: number; height?: number };
 export type AgentCall = { direction: "out"; to: AgentRef; text: Text; call: { tool: "spawn"; model?: string; fork: boolean; runtime?: string } | { tool: "message"; mode: "message" | "steer" | "interrupt-and-steer" }; outcome?: AgentOutcome };
@@ -32,20 +38,20 @@ type ToolState = { type: "pending" } | { type: "running"; result?: ToolResult } 
 export type Block = ((({ type: "text" } | { type: "thinking" }) & { text: string; redacted?: boolean; started?: number; ended?: number }) | { type: "tool"; id: string; name: string; args: Text; state: ToolState; started?: number; ended?: number; durationMs?: number; exit?: number; agent?: AgentCall; job?: WireJob });
 export type Annotation = { type: "question"; range: [number, number] } & ({ kind: "choice"; options: [number, number][] } | { kind: "yes_no" } | { kind: "open" });
 export type Item = { seq: number; revision: number; at: number; final: boolean } & (
-  { kind: "user"; text: string; images: ImageRef[]; attachments: Attachment[] } |
-  { kind: "assistant"; blocks: Block[]; stop: string; error: string; ended?: number; lifecycle: "streaming" | "ended" } |
-  { kind: "agent"; direction: "in"; from: AgentRef; text: Text; inbound: Inbound } |
-  { kind: "job"; job: WireJob; event: { type: "ended"; end: JobEnd; tail: Text } | { type: "stream"; batch: Text; omitted: number; cut: boolean } } |
+  { kind: "user"; turn?: TurnId; text: string; images: ImageRef[]; attachments: Attachment[] } |
+  { kind: "assistant"; turn?: TurnId; blocks: Block[]; stop: string; error: string; ended?: number; lifecycle: "streaming" | "ended" } |
+  { kind: "agent"; turn?: TurnId; direction: "in"; from: AgentRef; text: Text; inbound: Inbound } |
+  { kind: "job"; turn?: TurnId; job: WireJob; event: { type: "ended"; end: JobEnd; tail: Text } | { type: "stream"; batch: Text; omitted: number; cut: boolean } } |
   { kind: "annotations"; reply: { seq: number; block: number }; annotations: Annotation[] } |
   { kind: "notify"; level: NotifyLevel; text: Text } |
   { kind: 'command'; result: CommandResult } |
-  { kind: "notice"; customType: string; from: string; text: string } |
-  { kind: "bash"; command: string; excludeFromContext: boolean; result: BashResult } |
+  { kind: "notice"; turn?: TurnId; customType: string; from: string; text: string } |
+  { kind: "bash"; topic?: TopicId; command: string; excludeFromContext: boolean; result: BashResult } |
   { kind: "summary"; source: "branch" | "compaction"; text: string }
 );
 export type Assistant = Extract<Item, { kind: "assistant" }>;
-export type WireAssistant = Omit<Assistant, "lifecycle">;
-export type WireItem = Exclude<Item, Assistant> | WireAssistant;
+export type WireAssistant = Extract<WireItem, { kind: 'assistant' }>;
+export type WireItem = { [K in Item['kind']]: Omit<Extract<Item, { kind: K }>, 'turn' | 'lifecycle'> & (K extends 'user' | 'assistant' | 'agent' | 'job' | 'notice' ? { topic?: TopicId } : {}) }[Item['kind']];
 export type Life = { type: "starting" } | { type: "ready" } | { type: "switching" } | { type: "reloading" } | { type: "failed"; at: number; message: string };
 export type Dialog = { id: string; title: string; expires?: number } & (
   { method: "select"; options: string[]; timeout?: number } |
@@ -55,13 +61,13 @@ export type Dialog = { id: string; title: string; expires?: number } & (
   { method: "editor"; prefill?: string }
 );
 export type BashResult = { output: Text; exit?: number; cancelled: boolean; truncated: boolean; fullOutputPath?: string };
-export type Bash = { id: string; command: string; excludeFromContext: boolean; started: number } & ({ phase: 'running' | 'cancelling'; output: Text } | { phase: 'completed'; ended: number; result: BashResult });
+export type Bash = { topic?: TopicId; id: string; command: string; excludeFromContext: boolean; started: number } & ({ phase: 'running' | 'cancelling'; output: Text } | { phase: 'completed'; ended: number; result: BashResult });
 export type WireJob = JobRef & { gone?: true };
 export type LogChunk = { start: number; end: number; data: string };
 type ViewEntry = { id: string; name: string; type: "agent" | "job" };
 export type View = { id: string; path: ViewEntry[] } & ({ type: "root" } | { type: "subagent" } | { type: "job"; job: JobSnapshot; record: string });
 export type StateData = { pathEditor: boolean; compaction: 'idle' | 'running'; agents: { name: string; target: { type: "view"; id: string } | { type: "pane"; pane: string } }[]; bash: Bash[]; working: boolean; since?: number; aborted: boolean; name: string; model?: { provider: string; id: string }; thinking?: ThinkingLevel; levels: ThinkingLevel[]; context?: { tokens: number | null; window: number; percent: number | null }; cwd: string; home: string; sessionId?: string; sessionFile?: string; queue: { steering: readonly QueuedPrompt[]; followUp: readonly QueuedPrompt[] }; dialogs: Dialog[]; statuses: Record<string, string>; editor?: { id: string; text: string; attachments?: Attachment[] }; edit?: { pane: string; editor: string }; life: Life };
-export type RootState = StateData & { view: Extract<View, { type: 'root' }> };
+export type RootState = StateData & { view: Extract<View, { type: 'root' }>; topics: Topic[]; turn?: { topic: TopicId }; held: HeldPrompt[] };
 export type State = RootState | (StateData & { view: Exclude<View, { type: 'root' }> });
 export function pathArg(block: Block | undefined): string | undefined {
   if (block?.type !== "tool" || !["read", "edit", "write"].includes(block.name)) return;

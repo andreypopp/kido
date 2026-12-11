@@ -287,7 +287,7 @@ test("after an execve restart the children list as ended with 'koa restarted' an
   const ready = await page.until(ofType("state", record => record.life.type === "ready"));
   assert.deepEqual(ready.agents, [], "no agent lives after the restart");
   await page.until(ofType("item", record => record.item.kind === "notify" && record.item.text.text === "restarted · 1 subagent ended"));
-  const prompt = (text: string) => fetch(base + "prompt", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sessionId: ready.sessionId, text, mode: "prompt", attachments: [] }) });
+  const prompt = (text: string) => fetch(base + "prompt", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sessionId: ready.sessionId, topic: 'aaaaaaaa', text, mode: "prompt", attachments: [] }) });
   assert.equal((await prompt("list them")).status, 200);
   await pollUntil(() => app.provider.requests.some(request => JSON.stringify(request.body.messages.at(-1)).includes("koa restarted")), 10000, "the list result");
   assert.equal((await prompt("continue kid")).status, 200);

@@ -38,6 +38,7 @@ import { randomBytes } from "node:crypto";
 import { type WriteStream, createWriteStream, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import os from "node:os";
 import type { CompletionContext } from "./completion-context.ts";
+import { TURN, turnDetails, topicOf, topicList } from './koa-topics.ts';
 import type { AgentHost, Agent, Extension, JobsView, SpawnPlan } from "./koa-agents.ts";
 import { runtimeExec, lineReader, openStream, runCommand, apiCall, apiArgs, KO_TIMEOUT_MS, type Reply, type ExecOptions, type ExecResult } from "./runtime-exec.ts";
 import { contentText, mintId, utf8Prefix, utf8Suffix, errorText, cleanLine, isRecord, isString, str } from "./text.ts";
@@ -2551,8 +2552,34 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
     if (offersSkill()) return { skillPaths: [join(dirname(extensionPath), "skills")] };
   });
 
+  pi.on('context', (event, ctx) => {
+    if (host.self.parent) return { messages: event.messages.filter(message => message.role !== 'custom' || message.customType !== TURN) };
+    const topics = host.self.view.topics;
+    const names = new Map(topicList(topics).map(topic => [topic.id, topic.name]));
+    const label = (details: ReturnType<typeof turnDetails>) => {
+      const topic = details ? topicOf(topics, details.turn) : undefined;
+      return `[topic ${topic}: ${topic === undefined ? 'not named yet' : names.get(topic) ?? 'not named yet'}]`;
+    };
+    const messages = event.messages.map(message => message.role === 'custom' && message.customType === TURN ? { ...message, content: label(turnDetails(message.details)) } : message);
+    const first = messages.findIndex(message => message.role !== 'compactionSummary' && message.role !== 'branchSummary');
+    const message = messages[first];
+    if (first >= 0 && (message?.role !== 'custom' || message.customType !== TURN)) {
+      const branch = ctx.sessionManager.getBranch(), compaction = branch.findLast(entry => entry.type === 'compaction');
+      if (compaction?.type === 'compaction') {
+        let marker: Extract<typeof branch[number], { type: 'custom_message' }> | undefined;
+        for (const entry of branch) {
+          if (entry.type === 'custom_message' && entry.customType === TURN && turnDetails(entry.details)) marker = entry;
+          if (entry.id === compaction.firstKeptEntryId) break;
+        }
+        if (marker) messages.splice(first, 0, { role: 'custom', customType: TURN, content: label(turnDetails(marker.details)), display: false, details: marker.details, timestamp: Date.parse(marker.timestamp) });
+      }
+    }
+    return { messages };
+  });
+
   pi.on("before_agent_start", async (event) => {
     event.systemPromptOptions.promptGuidelines.push(NEVER_SLEEP_RULE);
+    if (!host.self.parent) event.systemPromptOptions.promptGuidelines.push('A hidden line [topic …] names the topic of the messages after it. Topics are separate lines of work. Answer in the topic of the message.');
     if (host.pathEditor) event.systemPromptOptions.promptGuidelines.push(PATH_LINK_RULE);
     if (offersSkill()) event.systemPromptOptions.promptGuidelines.push(KO_SKILL_RULE);
     if (host.self.parent) event.systemPromptOptions.promptGuidelines.push(SUBAGENT_INSTRUCTION);

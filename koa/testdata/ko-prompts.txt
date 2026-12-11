@@ -194,6 +194,7 @@ parameters:
 Guidelines:
 
 ```
+A hidden line [topic …] names the topic of the messages after it. Topics are separate lines of work. Answer in the topic of the message.
 ```
 
 Sections:

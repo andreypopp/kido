@@ -591,10 +591,10 @@ export function createTree(options: TreeOptions): Tree {
   return tree;
 }
 
-export function submitPrompt(notify: (message: string, level: "info" | "warning" | "error") => void, session: AgentSession, message: string, options: { images?: ImageContent[]; streamingBehavior?: "steer" | "followUp" }): Promise<"started" | "queued" | "handled"> {
+export function submitPrompt(notify: (message: string, level: "info" | "warning" | "error") => void, session: AgentSession, message: string, options: { images?: ImageContent[]; streamingBehavior?: "steer" | "followUp"; accepted?(disposition: 'started' | 'queued' | 'handled'): void }): Promise<"started" | "queued" | "handled"> {
   return new Promise((resolve, reject) => {
     let accepted = false;
-    session.prompt(message, { ...options, source: "rpc", preflightResult: disposition => { accepted = true; resolve(disposition); } })
+    session.prompt(message, { ...options, source: "rpc", preflightResult: disposition => { accepted = true; options.accepted?.(disposition); resolve(disposition); } })
       .catch(error => { if (accepted) notify(errorText(error), "error"); else reject(error); });
   });
 }

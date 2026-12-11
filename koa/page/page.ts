@@ -23,9 +23,11 @@ import { fetchJSON, scoped } from './http.ts';
 import { createJobPage } from './job.ts';
 import { dots } from './working.ts';
 import { install } from './metrics.ts';
-import { ATTACHMENT_LIMITS, pathArg } from '../koa-records.ts';
+import { ATTACHMENT_LIMITS, pathArg, newestTopic } from '../koa-records.ts';
 import type { State, WireJob, WireItem, QueuedPrompt, Patch, PageRecord, MetricsSample, Stages, PromptMode, ImageRef, Bash, SessionRow, SessionScope } from '../koa-records.ts';
-import type { AgentRef, Relation } from '../records.ts';
+import { parseTopicId, type TopicId, type AgentRef, type Relation } from '../records.ts';
+let topic: TopicId | undefined;
+const topicBody = () => state.view.type === 'root' ? { topic: topic ??= parseTopicId(crypto.randomUUID()) } : {};
 import { createTranscriptHistory } from './transcript-history.ts';
 
 type Step = StepInput & { key: string; slots: Map<string, Slot> };
@@ -102,7 +104,7 @@ const growing: HTMLElement[] = [], measuredHolds = new Map<HTMLElement, number>(
 let fontsReady = false;
 const pathWarnings = new Map<number, string>();
 let pathWarningEpoch = 0;
-let state: State = { pathEditor: false, view: { id: '', path: [], type: 'root' }, agents: [], bash: [], compaction: 'idle', life: { type: 'starting' }, working: false, aborted: false, name: '', levels: [], cwd: '', home: '', statuses: {}, queue: { steering: [], followUp: [] }, dialogs: [] };
+let state: State = { topics: [], held: [], pathEditor: false, view: { id: '', path: [], type: 'root' }, agents: [], bash: [], compaction: 'idle', life: { type: 'starting' }, working: false, aborted: false, name: '', levels: [], cwd: '', home: '', statuses: {}, queue: { steering: [], followUp: [] }, dialogs: [] };
 type Transition = {
   cover: HTMLElement; memory: PageMemory; outgoingDraftSaved: boolean; generation: number;
   phase: { kind: 'snapshot'; next: State } | { kind: 'state' } | { kind: 'layout' };
@@ -1511,7 +1513,7 @@ function dialogs() {
 }
 function unqueue(kind: 'steer' | 'follow-up', index: number, text: string): Promise<boolean> {
   const origin = state.sessionId;
-  return fetchJSON('/queue/remove', { sessionId: origin, kind, index, text }).then(() => true, error => {
+  return fetchJSON('/queue/remove', { sessionId: origin, kind, index, text, ...topicBody() }).then(() => true, error => {
     const unsent = error?.body?.unsent;
     if (unsent && state.sessionId === origin) restoreQueued([...unsent.steering, ...unsent.followUp]);
     reportError(error);
@@ -1529,7 +1531,7 @@ function takeBack(): Promise<void> {
   if (state.life.type !== 'ready' || state.dialogs.length) return Promise.resolve();
   return takingBack ??= (async () => {
     const session = state.sessionId, generation = transitionGeneration;
-    const result = await fetchJSON('/queue/clear', { sessionId: session });
+    const result = await fetchJSON('/queue/clear', { sessionId: session, ...topicBody() });
     if (state.sessionId !== session || transitionGeneration !== generation) return;
     restoreQueued([...result.steering, ...result.followUp]);
   })().finally(() => { takingBack = undefined; });
@@ -1677,6 +1679,10 @@ function applyState(record: State, snapshot = false) {
     if (viewChanged || state.sessionId !== record.sessionId) { textBirths.clear(); pathWarnings.clear(); pathWarningEpoch++; }
     const scopeChanged = viewChanged || state.sessionId !== record.sessionId;
     const outgoingAnchor = scopeChanged ? measure().anchor : undefined;
+    if ('topics' in record) {
+      if (record.sessionId !== state.sessionId) topic = undefined;
+      topic = newestTopic(record.topics) ?? topic;
+    }
     state = record;
     reportComposer();
     if (scopeChanged) transcriptHistory.cancel('scope');
@@ -2093,9 +2099,6 @@ async function sessionCommand(kind: 'resume' | 'new') {
     if ('cancelled' in value) { closeSessions(); return true; }
     if (action.signal.aborted) return true;
     try {
-      await fetchJSON('/abort', { sessionId: state.sessionId }, 'POST', action.signal);
-      if (action.signal.aborted) return true;
-      if (commandRunning && turnRunning) await fetchJSON('/abort', { sessionId: state.sessionId }, 'POST', action.signal);
       if (!action.signal.aborted) await continueSession();
     } catch (error) { if (!action.signal.aborted) { closeSessions(); reportError(error); } }
     return true;
@@ -2126,7 +2129,7 @@ async function send(mode: PromptMode = 'prompt') {
   const sendingSession = state.sessionId, origin = state.view.id, generation = scrolling.generation;
   submitting = true;
   decide({ type: 'submit', after: order.at(-1), epoch });
-  const response = fetchJSON('/prompt', { sessionId: sendingSession, text, mode, attachments: files.map(file => file.id) });
+  const response = fetchJSON('/prompt', { sessionId: sendingSession, text, mode, attachments: files.map(file => file.id), ...topicBody() });
   let copied: Promise<{ characters: number } | { error: unknown }> | undefined;
   if (/^\/copy(?:\s|$)/.test(text.trim())) {
     let count = 0;

@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { newestTopic, type PageRecord } from './koa-records.ts';
 import type { components } from "../webview/ko-api.d.ts";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -82,7 +84,14 @@ async function launch(t: After, dir: string, cwd: string, env: NodeJS.ProcessEnv
   const { state: stream, until } = sse(Readable.from(response.body));
   const sessionId = () => stream.records.filter(record => record.type === 'state').at(-1)?.sessionId;
   const url = (path: string) => base + path + (path.includes('?') ? '&' : '?') + 'sessionId=' + encodeURIComponent(sessionId() ?? '');
-  const post = (path: string, body: object = {}) => fetch(path.startsWith('attachments') ? url(path) : base + path, { method: "POST", headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Array.isArray(body) ? body : { sessionId: stream.records.filter(record => record.type === 'state').at(-1)?.sessionId, ...body }) });
+  const mintedTopic = randomUUID();
+  const withTopic = (path: string, body: object, records: readonly PageRecord[]): object => {
+    if (Array.isArray(body) || 'topic' in body || !['prompt', 'queue/clear', 'queue/remove'].includes(path.replace(/^\//, ''))) return body;
+    const latest = records.filter(record => record.type === 'state').at(-1);
+    if (!latest || !('topics' in latest) || 'view' in body && body.view !== latest.view.id) return body;
+    return { topic: newestTopic(latest.topics) ?? mintedTopic, ...body };
+  };
+  const post = (path: string, body: object = {}) => fetch(path.startsWith('attachments') ? url(path) : base + path, { method: "POST", headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Array.isArray(body) ? body : { sessionId: stream.records.filter(record => record.type === 'state').at(-1)?.sessionId, ...withTopic(path, body, stream.records) }) });
   const subscribe = async (view: string, query = "") => {
     const viewer = new AbortController();
     t.after(() => viewer.abort());
@@ -93,7 +102,7 @@ async function launch(t: After, dir: string, cwd: string, env: NodeJS.ProcessEnv
     return {
       status: named.status, error: named.ok ? undefined : await named.json(), until: opened.until, records: () => opened.state.records, ended: () => opened.state.ended, close: () => viewer.abort(),
       get: (path: string) => fetch(scoped(path)),
-      post: (path: string, body: object = {}) => fetch(base + path, { method: "POST", headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sessionId: own(), view, ...body }) }),
+      post: (path: string, body: object = {}) => fetch(base + path, { method: "POST", headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sessionId: own(), view, ...withTopic(path, body, opened.state.records) }) }),
     };
   };
   return { pid: child.pid, endStdin: () => child.stdin.end(), post, url, subscribe, until, records: () => stream.records, count: () => stream.records.length, disconnect: () => controller.abort(), close, stdout, stderr, base };

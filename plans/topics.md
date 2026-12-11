@@ -62,6 +62,19 @@ a topic.
    The marker is also how koa tells the agent the topic (below).
    A marker whose run did not start (a `handled` command, a failed
    preflight) stays as an empty turn.
+   The marker is in the in-memory branch at once and reaches the
+   file with pi's first flush (`session-manager.js:790-811`): pi
+   keeps a new session's entries in memory until its first user or
+   assistant message. A `made` edit does the same. That is enough:
+   an entry that no message follows carries nothing to lose. The
+   fold reads the session manager's branch, never the file. A test
+   of the preflight reads koa's published state and feed; after the
+   run it asserts on the file that exactly one marker stands
+   before the first user message, with no user, assistant, tool
+   result or shown custom message between them. pi can put a system
+   message of its own there (the prompt's patch, `_prepareRun`,
+   `agent-session.js:1589-1592`); that is in the marker's turn and
+   changes nothing.
 
 2. **`koa.topic`** (a `custom` entry, `sessionManager.appendCustomEntry`):
 
@@ -116,7 +129,13 @@ archive rules from `7a1fb35bd^:koa/topic-list.ts`):
   turn stays. The gate appends it when a take-back or a removal
   leaves a topic that it made with no held input and no turn (the
   designer's D10). The topic still counts in the making order, so
-  no other topic's colour changes.
+  no other topic's colour changes. A `made` edit (or a marker) of
+  that id AFTER the `dropped` makes the topic again, with its old
+  place in the order, its colour and its name: the gate writes
+  `made` whenever it accepts an input for an id that
+  `hasTopic` does not know, and a dropped id is such an id (the
+  page, or a second page, can still send with it). A `made` of a
+  topic that exists stays ignored. No other edit kind is needed.
 - `colour`: the number of topics that the branch made before this
   one (its `made` edits, and the first topic), modulo six. The first
   topic takes its place in that order at the first message entry
@@ -132,7 +151,9 @@ archive rules from `7a1fb35bd^:koa/topic-list.ts`):
   may name a topic (`nameable`) when it has no name or its name is
   `by: 'command'`, and never the session's first topic. A `!`
   command that makes a topic names it with the command's first
-  line, `by: 'command'`, with no model call (the designer's D12). `archived`: the newest `archive`
+  line, `by: 'command'`, with no model call (the designer's D12). Control
+  characters of that line (a tab) become spaces first; the parser
+  of a name stays strict for a user's and a model's name. `archived`: the newest `archive`
   edit; a send does not restore. `merge`: `from` resolves to `into`
   (a chain resolves to its end); `into` keeps its name and its
   archived state; a merge into itself or into a merged topic's own
@@ -160,6 +181,10 @@ reads the branch in a message event. Its sync points are:
   `touchTopics(topics, turn cursor, message.timestamp)`, which moves
   only `at`; `stepTopics` on a message entry does the same, so the
   two paths agree;
+- `session_info_changed`: `stepTopics` with the newest
+  `session_info` entry of the branch. That step is idempotent (it
+  only sets the session's name), so the view keeps no record of
+  the entries that the fold saw;
 - a rebuild and a tree navigation: `foldTopics` of the branch.
 
 ### A row's topic
@@ -490,11 +515,103 @@ export type TopicSource =
   | { type: 'turn'; turn: TurnId | undefined }           // a subagent's or a job's message
   | { type: 'peer'; from: AgentRef; text: string; steer: boolean }  // section 7
   | { type: 'current' };                                 // no choice exists: ko prompt, a command-line message, a system notice
-export type Input = { source: TopicSource; send(): Promise<'run' | 'none'>; prompt?: HeldPrompt };
+export type Input = { source: TopicSource; send(): Promise<'run' | 'none'>; prompt?: QueuedPrompt };   // prompt: the row that a held input shows
 type GateState = { type: 'idle' } | { type: 'starting'; turn: TurnId } | { type: 'running'; turn: TurnId } | { type: 'compacting' };
-// gate.enter(input): Promise<'sent' | 'held'>; gate.event(event: 'agent_start' | 'agent_settled' | 'compaction_start' | 'compaction_end'): void;
-// gate.held(): HeldPrompt[]; gate.takeBack(topic): HeldPrompt[]; gate.remove(index, text): boolean; gate.suspend(): void; gate.resume(): void; gate.reset(): void
+// gate.enter(input): Promise<{ type: 'held' } | { type: 'sent'; accepted: Promise<'run' | 'none'> }>; gate.event(event: 'agent_start' | 'agent_settled' | 'compaction_start' | 'compaction_end'): void;
+// gate.ensure(topic): void; gate.turn(): TopicId | undefined; gate.held(): HeldPrompt[]; gate.takeBack(topic): HeldPrompt[]; gate.remove(index, text): boolean; gate.suspend(): void; gate.resume(): void; gate.reset(): void
 ```
+
+```ts
+export function createGate(options: {
+  topics(): Topics;                           // the view's fold, read at each decision
+  id(): string;                               // randomUUID; a test gives fixed ids
+  made(topic: TopicId): void;                 // the owner appends the `made` edit and steps the fold
+  dropped(topic: TopicId): void;              // the same for `dropped`
+  mark(details: TurnDetails): Promise<void>;  // the owner appends the marker (sendCustomMessage) and steps the fold
+  changed(): void;                            // the owner publishes the state
+  failed(error: unknown, prompt: HeldPrompt | undefined): void;   // a held input's send was refused: the owner shows the notice and gives a prompt back to the composer
+}): Gate;
+```
+
+- `Input.send()` settles at pi's ACCEPTANCE, never at the run's end:
+  it resolves `run` when pi took the input for a run (`started` or
+  `queued` of `submitPrompt`'s `preflightResult`), `none` when pi
+  handled it with no run, and rejects when the preflight fails. A
+  caller that needs pi's own disposition keeps it in its closure.
+- The gate's chain holds only the decision: resolve the topic, make
+  it when unknown (`made`), then hold, or `mark` and set `starting`
+  and call `send()`. The chain is free again before `send` settles.
+  `enter` resolves at the decision: `{ type: 'held' }`, or `{ type:
+  'sent'; accepted }`, where `accepted` is `send`'s promise. For a
+  start (`idle`) it resolves directly after it called `send()`, so
+  the preflight is outside every queue. For a join (`running`) it
+  resolves after `send` settled (a rejected join rejects `enter`):
+  pi takes a queued message at once, and the join then stays in
+  order with the queue's clear and removal. For an input that the
+  gate takes later from the held list, a rejection goes to
+  `failed`.
+- The route's order: `/prompt` runs its preparation (the owner
+  check, the mention lookup) and `gate.enter` inside `v.serial`, as
+  `queuePrompt` is today, and awaits `accepted` OUTSIDE it. So a
+  second `/prompt` reaches the gate while the first is in its
+  preflight, sees `starting` and is held. `send` checks the owner
+  again (`validate`) before it adds the prompt and calls pi.
+- `send` resolves `none` or rejects in `starting`: `idle`, and the
+  next held input. `send` resolves `run`: the state stays
+  `starting` until `agent_start`. An `agent_settled` in `starting`
+  also gives `idle`.
+- **The chain never waits for pi.** Every step on the gate's chain
+  is a decision with no wait for a `send`: an input's decision, an
+  event's change of state, and the settlement of a `send`. For a
+  join the chain's step counts the join and calls `send()`, and
+  ends; `enter`'s own promise waits for `send` outside the chain.
+  The settlement (the count goes down, then the rule below) is a
+  new step on the chain. So an `agent_settled` that comes while a
+  join's `send` waits is handled before that settlement and sees
+  the join in flight.
+- **A join can outlive the turn.** A join's `send` awaits pi's
+  input hooks; if the run settles meanwhile, pi starts a new run
+  for that prompt (`_preparePrompt`, `agent-session.js:1749-1776`:
+  not streaming, so no queue). The gate counts the joins whose
+  `send` has not settled. At `agent_settled` with such a join it
+  does not go `idle` and takes no held input: the state is
+  `starting` with the SAME turn and no new marker, because the late
+  join continues its turn. When that join resolves `run`, the gate
+  waits for `agent_start` as for every start; when the last such
+  join resolves `none` or rejects, the gate goes `idle` and takes
+  the next held input. The gate is `idle` only with no run and no
+  join in flight. The caller's closure marks its queue entry as a
+  `prompt` when pi answers `started` for a send that asked for a
+  steer or a follow-up (`prompts.started(entry)` in
+  `koa/koa-queue.ts`), so the entry matches the user message. It
+  does this inside pi's `preflightResult` callback (`submitPrompt`
+  gets an `accepted(disposition)` option that it calls before it
+  resolves): pi starts the run synchronously after that callback,
+  so a step after an `await` could come after `message_start`.
+- **Acceptance and delivery check different things.** At the
+  acceptance (in the route, before `gate.enter`) the check is
+  `owned(req, owner)`: the session and the request's view. A held
+  input's `send` runs later, when the user can show another view,
+  so `send` checks only the session's life: `alive(agent, owner)`
+  (`agent.session === owner` and not torn). `owned` is `alive` and
+  `req.valid()`. A held prompt whose `send` fails goes to
+  `failed(error, prompt)`: the owner shows the error and, while the
+  same pi session is current, gives the text and the attachments
+  back to the composer through `state.editor`, as the removed
+  feature did for an accepted prompt.
+- A run that the gate did not start (`agent_start` in `idle`: an
+  extension's own send, and before unit 3 koa's own deliveries) is
+  `running` with no turn of the gate: its topic is `newestTopic`.
+- `gate.ensure(topic)` makes an unknown topic without an input (the
+  `!` command). The gate remembers the topics that it made and that
+  have no marker yet; only for those does a take-back or a removal
+  that leaves no held input call `dropped`.
+- `changed` is called when the held list or the state changes.
+
+The callers in unit 2: `/prompt` (`chosen`) and the command-line
+messages (`current`). The inbox's `user` and every delivery of the
+extension stay as they are until unit 3 (`host.deliver`); the
+`turn` source comes with unit 3 and the `peer` source with unit 7.
 
 The gate has one state, because pi has a time between a send and
 its run: `prompt` awaits the extension commands, the input hooks
@@ -596,8 +713,9 @@ The queue code to change:
   `gate.takeBack(topic)`. `/queue/remove` (:659): kind `held` calls
   `gate.remove`. The page's `takeBack` and `unqueue`
   (`koa/page/page.ts:1512`, :1528) send the topic on the screen.
-- The command-line messages (`koa/koa.ts:849`) and the inbox's
-  `user` (`koa/koa-agents.ts:519`) enter with `current`.
+- The command-line messages (`koa/koa.ts:849`) enter with `current`
+  in unit 2, and the inbox's `user` (`koa/koa-agents.ts:519`) in
+  unit 3, through `host.deliver`.
 - The extension (`koa/koa-agent.ts`). pi's extension send methods
   catch their own errors (`agent-session.js:2861`), so a `send():
   void` could leave the gate in `starting` for ever. The host owns
@@ -779,7 +897,11 @@ Files:
 
 - `koa/records.ts` (shared with the page, no pi import): the ids
   and the name. Take `TopicName`, `TOPIC_NAME_PATTERN` and
-  `parseTopicName` unchanged from `7a1fb35bd^:koa/records.ts:3-11`.
+  `parseTopicName` from `7a1fb35bd^:koa/records.ts:3-11`, but the
+  pattern does not refuse `]`: that was for the removed marker
+  syntax in a message's text. A name is 1 to 200 characters with no
+  control character, whitespace normalised. So a `!` command's first
+  line, cut to 200 characters, is always a name.
 
   ```ts
   export type TopicId = string & { readonly [topicId]: true };   // parseTopicId(value: unknown): TopicId | undefined, /^[0-9a-f-]{8,36}$/
@@ -803,6 +925,7 @@ Files:
   export function foldTopics(branch: readonly SessionEntry[]): Topics;        // noTopics(), then stepTopics for each entry
   export function topicList(topics: Topics): Topic[];                          // making order; merged topics absent
   export function nameable(topics: Topics, topic: TopicId): boolean;         // the model may name it
+  export function hasTopic(topics: Topics, topic: TopicId): boolean;         // it is in the list, itself or through a merge; false for a dropped id
   export function topicOf(topics: Topics, turn: TurnId | undefined): TopicId | undefined;
   export function resolveTopic(topics: Topics, topic: TopicId): TopicId;
   export function newestTopic(topics: Topics): TopicId | undefined;
@@ -856,7 +979,9 @@ and on `topicOf`):
 10. A `made` topic with no marker is in the list and takes a name,
     an archive and a merge. A `dropped` edit removes it; a `dropped`
     edit of a topic with a marker, or with a paired `!` command,
-    changes nothing.
+    changes nothing. `made`, `dropped`, `made` of one id lists the
+    topic again with its first colour and name, and `hasTopic` is
+    true, false, true; `made`, `made`, `dropped` leaves it dropped.
 15. `nameable`: true with no name and with a name `by: 'command'`;
     false after a name `by: 'user'` or `by: 'model'`, and for the
     first topic.
@@ -869,7 +994,8 @@ and on `topicOf`):
 13. `foldTopics(branch)` equals a fresh `noTopics()` stepped one
     entry at a time (compared through the read functions), for the
     branch of each test above.
-14. The parsers: a bad id, a name with `]` or over 200 characters,
+14. The parsers: a bad id, a name with a control character or over
+    200 characters (a name with `]` is taken),
     and a marker's details with a missing `origin` are refused.
 
 Delete: nothing.
@@ -893,11 +1019,20 @@ the held prompt; a prompt without `topic` is 400. The event orders
 of section 4 with the real pi: two prompts of one topic while the
 first is in its preflight (a fixture extension whose `input`
 handler waits for a gate) make one marker and one run, and the
-second joins after `agent_start`; a prompt during `/compact` is
+second joins after `agent_start`; a joining prompt whose `input`
+handler the fixture holds until A's run settles starts no second
+marker, its reply has A's topic, and a prompt held for B starts
+only after that run; a prompt held for B is sent after the user
+selected a subagent's view, and is not lost; a prompt during `/compact` is
 held and runs after it, and an automatic compaction inside a
 running turn of A does not start a held prompt of B before A
-ends; a prompt whose preflight fails (no API key) leaves `idle`
-and the next held input starts; a session switch from a running
+ends (pi checks the threshold after the run's last reply, before
+`agent_settled`: the fixture's settings have `compaction.
+keepRecentTokens` 1, an earlier turn gives history to cut, and A's
+reply reports 90000 prompt tokens against the fake model's window
+of 100000; the summary request is gated; the ordered state records
+then show `working: false` with B still held before any record
+with B's `turn`); a session switch from a running
 turn with a held prompt starts no turn in the old session, and a
 cancelled switch starts it; a stop starts the held prompt; a
 take-back of a new topic's only held prompt appends `dropped` and
@@ -906,15 +1041,24 @@ turn does not; a `!` command in a new topic names it with its
 first line; a held
 `!` command typed in B while A's turn runs has B's topic on its
 card and on its row, the same after a rebuild; a held
-prompt's new topic is in `topics` with its colour, takes a rename
-and keeps both after its turn starts; a `handled` command leaves `idle` and the
+prompt's new topic is in `topics` with its colour, and keeps the
+colour after its turn starts; a `handled` command leaves `idle` and the
 next held input starts; a session switch drops a held prompt; the
 state's `at` is the reply's `message.timestamp` after the reply,
 with no rebuild, and a rebuild gives the same value. The `context`
-handler: after a rename the model's next request has the new name
-in the old marker; a forked child's request has no marker; after a compaction the request has a marker
+handler: the model's request has the marker as `[topic <id>: not
+named yet]`, written from the fold and not from the stored content;
+a forked child's request has no marker; after a compaction the request has a marker
 before its first kept message. Pure, `koa/koa-topics.test.ts`: the
-gate's states with a fake `send`. `koa/koa-prompt.test.ts`: the
+gate's states with a fake `send`, and here also the failed
+preflight: a `send` that rejects in `starting` gives `idle`, the
+next held input starts, and the error goes to the caller or to
+`failed`. It has no test with the real pi: pi rejects a prompt only
+with no model or no auth (`agent-session.js:1763-1776`), `setModel`
+refuses a model with no key (:2111), and an input handler's error
+is caught, so no fixture can fail one prompt and pass the next
+without a hook in the product. The `handled` command covers the
+same change of state with the real pi. `koa/koa-prompt.test.ts`: the
 guideline.
 
 **3. Inheritance and the split.** `turn` in `ENTRY_AGENT` and in `Job`;
@@ -938,7 +1082,10 @@ topic.
 **4. The user's changes.** The four routes; `retopic`, which the
 page takes as a metadata item with no row until unit 5. No page
 calls the routes before unit 6. Tests: `koa/koa-program-topics.test.ts`: each
-route's entry and state; a merge and a move send one `retopic` and
+route's entry and state; a held prompt's new topic takes a rename
+and keeps it after its turn starts; after a rename, and after a
+move of the turn, the model's next request has the new name or
+topic in the old marker; a merge and a move send one `retopic` and
 a later `/items` has the new topics; a move of a turn sends the
 ranges of that turn and of a later turn that inherits from it,
 with another turn between them, and a rebuild gives the same

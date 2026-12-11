@@ -7,6 +7,7 @@ import { Readable } from "node:stream";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { pollUntil, ofType, sse, selfPane, agentPane, exited } from "./koa-agent-fixture.ts";
 import { realFixture, writeSession } from "./koa-program-fixture.ts";
+import { contentText } from './text.ts';
 
 type App = Awaited<ReturnType<typeof realFixture>>;
 const send = (app: App, text: string, mode = "prompt") => app.post("prompt", { text, mode, attachments: [] });
@@ -215,21 +216,36 @@ test("a turn that an extension starts at session_start survives /new", { timeout
   await app.until(ofType("state", record => record.working === false), app.count() - 1);
 });
 
-test("a prompt queued behind a slow input hook does not reach the session that replaced its own", { timeout: 40000 }, async t => {
+test("a prompt held behind a slow input hook is dropped by the switch and never reaches the new session", { timeout: 40000 }, async t => {
   const gate = `/tmp/koa-input-gate-${process.pid}`;
   const app = await realFixture(t, {
-    replies: [{ text: "never" }],
+    replies: [{ when: 'fresh', text: 'fresh answer' }],
     extensions: { "slow.ts": `import { existsSync, appendFileSync } from "node:fs"; export default function (pi) { pi.on("input", async (event) => { if (event.text !== "slow") return; appendFileSync(${JSON.stringify(gate + ".entered")}, "x"); for (let i = 0; i < 500 && !existsSync(${JSON.stringify(gate)}); i++) await new Promise(resolve => setTimeout(resolve, 20)); }); }\n` },
   });
   const slow = send(app, "slow");
   await pollUntil(() => readFile(gate + ".entered", "utf8").then(() => true, () => false), 10000, "the slow hook");
-  const second = send(app, "second");
-  await app.post("complete", { text: "x", pos: 1 });
-  assert.equal((await app.post("sessions/new")).status, 200);
-  await writeFile(gate, "");
-  assert.equal((await second).status, 409);
+  const previous = state(app).sessionId;
+  const second = await send(app, 'second');
+  assert.deepEqual([second.status, await second.json()], [200, { disposition: 'queued' }]);
+  await app.until(ofType('state', record => record.sessionId === previous && 'held' in record && record.held.some(row => row.text === 'second')));
+  const cursor = app.count();
+  assert.equal((await app.post('sessions/new')).status, 200);
+  await writeFile(gate, '');
   await slow.catch(() => undefined);
-  assert.ok(!app.provider.requests.some(request => JSON.stringify(request.body.messages).includes("second")));
+  const replaced = await app.until(ofType('state', record => record.sessionId !== previous && record.life.type === 'ready'), cursor);
+  assert.ok('held' in replaced);
+  assert.deepEqual(replaced.held, []);
+  const replacedIndex = app.records().indexOf(replaced);
+  const fresh = app.count();
+  assert.equal((await send(app, 'fresh')).status, 200);
+  await app.until(ofType('state', record => !record.working && 'topics' in record && record.topics.some(row => row.at > 0)), fresh);
+  assert.ok(!app.provider.requests.some(request => JSON.stringify(request.body.messages).includes('second')));
+  assert.ok(!app.records().slice(replacedIndex).some(record => record.type === 'state' && 'held' in record && record.held.some(row => row.text === 'second')));
+  const file = state(app).sessionFile;
+  assert.ok(file);
+  const entries = SessionManager.open(file).getBranch();
+  assert.deepEqual(entries.filter(entry => entry.type === 'custom_message' && entry.customType === 'koa.turn').length, 1);
+  assert.deepEqual(entries.flatMap(entry => entry.type === 'message' && entry.message.role === 'user' ? [contentText(entry.message.content)] : []), ['fresh']);
 });
 
 test("an extension's ctx.newSession() resets and refreshes the page like /new", { timeout: 30000 }, async t => {

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 import { parseTopicId, parseTurnId, parseTopicName } from './records.ts';
-import { TURN, TOPIC, TURN_TOPIC, BASH, noTopics, foldTopics, stepTopics, touchTopics, topicList, topicOf, resolveTopic, newestTopic, nameable, lineage, bashTopic, turnDetails } from './koa-topics.ts';
+import { TURN, TOPIC, TURN_TOPIC, BASH, createGate, noTopics, foldTopics, stepTopics, touchTopics, topicList, topicOf, resolveTopic, hasTopic, nameable, lineage, bashTopic, turnDetails } from './koa-topics.ts';
 
 function topic(value: string) {
   const id = parseTopicId(value);
@@ -14,6 +14,8 @@ function turn(value: string) {
   assert.ok(id);
   return id;
 }
+import { newestTopic } from './koa-records.ts';
+
 const A = topic('aaaaaaaa'), B = topic('bbbbbbbb'), C = topic('cccccccc');
 const P = turn('11111111'), Q = turn('22222222'), R = turn('33333333');
 type EntryInput = { [K in SessionEntry['type']]: Omit<Extract<SessionEntry, { type: K }>, 'id' | 'parentId' | 'timestamp'> }[SessionEntry['type']];
@@ -71,6 +73,14 @@ test('6. first topic names', () => {
     assert.deepEqual(topicList(fold([...branch, edit(topic('dddddddd'), { type: 'name', name: 'Chosen', by: 'user' })])), [row(topic('dddddddd'), 0, 10, { name: 'Chosen' })]);
   }
 });
+test('session info is idempotent', () => {
+  const topics = fold([message('user', 10, 'First line')]);
+  const info = entry({ type: 'session_info', name: 'Session' });
+  stepTopics(topics, info);
+  const once = topicList(topics);
+  stepTopics(topics, info);
+  assert.deepEqual(topicList(topics), once);
+});
 test('7. missing origin falls back to preceding turn', () => {
   const topics = fold([marker(), marker(Q, { type: 'turn', turn: R })]);
   assert.deepEqual(topicOf(topics, Q), A);
@@ -88,6 +98,18 @@ test('9. colours survive edits and wrap', () => {
 test('10. empty made topics accept edits', () => {
   assert.deepEqual(topicList(fold([made(A), edit(A, { type: 'name', name: 'Empty', by: 'user' }), edit(A, { type: 'archive', archived: true })])), [row(A, 0, 0, { name: 'Empty', archived: true })]);
   assert.deepEqual(topicList(fold([made(A), made(B), edit(A, { type: 'merge', into: B })])), [row(B, 1)]);
+});
+test('made after dropped restores the original topic; an earlier duplicate does not', () => {
+  const topics = fold([made(A), edit(A, { type: 'name', name: 'Keep', by: 'user' })]);
+  assert.deepEqual(hasTopic(topics, A), true);
+  stepTopics(topics, edit(A, { type: 'dropped' }));
+  assert.deepEqual(hasTopic(topics, A), false);
+  stepTopics(topics, made(A));
+  assert.deepEqual(hasTopic(topics, A), true);
+  assert.deepEqual(topicList(topics), [row(A, 0, 0, { name: 'Keep' })]);
+  assert.deepEqual(topicList(fold([made(A), made(A), edit(A, { type: 'dropped' })])), []);
+  assert.deepEqual(hasTopic(fold([made(A), made(B), edit(A, { type: 'merge', into: B })]), A), true);
+  assert.deepEqual(hasTopic(noTopics(), A), false);
 });
 test('10b. dropping requires no marker or paired command', () => {
   assert.deepEqual(topicList(fold([made(A), edit(A, { type: 'dropped' })])), []);
@@ -139,7 +161,7 @@ test('11. activity uses message time and touch agrees', () => {
   assert.deepEqual(topicList(fold([marker(), message(), made(B), edit(A, { type: 'merge', into: B })])), [row(B, 1, 42)]);
   touchTopics(start, P, 42);
   assert.deepEqual(topicList(start), topicList(stepped));
-  assert.deepEqual(newestTopic(stepped), A);
+  assert.deepEqual(newestTopic(topicList(stepped)), A);
 });
 test('12. bash pairs by completion order, aliases and fallback', () => {
   const bash = (topic: typeof A) => entry({ type: 'custom', customType: BASH, data: { topic } });
@@ -157,8 +179,182 @@ test('13. empty fold and incremental folds agree', () => {
   assert.deepEqual(topicList(second), []);
 });
 test('14. parsers refuse invalid data', () => {
-  assert.deepEqual([parseTopicId('bad'), parseTurnId('bad'), parseTopicName('bad]'), parseTopicName('x'.repeat(201)), turnDetails({ turn: P })], Array(5).fill(undefined));
+  assert.deepEqual(parseTopicName('bad]'), 'bad]');
+  assert.deepEqual([parseTopicId('bad'), parseTurnId('bad'), parseTopicName('bad\u0001'), parseTopicName('x'.repeat(201)), turnDetails({ turn: P })], Array(5).fill(undefined));
   assert.deepEqual(turnDetails({ turn: P, origin: { type: 'topic', topic: A } }), { turn: P, origin: { type: 'topic', topic: A } });
   assert.deepEqual(topicList(fold([made(A), entry({ type: 'custom', customType: TOPIC, data: { topic: A, change: { type: 'archive', archived: 'yes' } } })])), [row()]);
   assert.deepEqual(topicList(fold([made(A), edit(A, { type: 'name', name: 'Bad', by: 'other' })])), [row()]);
+});
+
+function gateFixture() {
+  const topics = noTopics(), marks: object[] = [], failures: unknown[] = [];
+  let id = 0;
+  const changed: (() => void)[] = [];
+  const gate = createGate({
+    topics: () => topics,
+    id: () => (++id).toString(16).padStart(8, '0'),
+    made: topic => stepTopics(topics, made(topic)),
+    dropped: topic => stepTopics(topics, edit(topic, { type: 'dropped' })),
+    mark: async details => { marks.push(details); stepTopics(topics, marker(details.turn, details.origin)); },
+    changed: () => { for (const listener of changed.splice(0)) listener(); },
+    failed: error => { failures.push(error); },
+  });
+  const nextChange = () => new Promise<void>(resolve => changed.push(resolve));
+  return { gate, topics, marks, failures, nextChange };
+}
+function pendingSend() {
+  const accepted = Promise.withResolvers<'run' | 'none'>(), called = Promise.withResolvers<void>();
+  return { send: () => { called.resolve(); return accepted.promise; }, accepted, called: called.promise };
+}
+for (const outcome of ['run', 'none', 'error'] as const) test(`an in-flight join survives settlement: ${outcome}`, { timeout: 1000 }, async () => {
+  const { gate, nextChange, marks } = gateFixture();
+  const first = pendingSend(), join = pendingSend(), other = pendingSend();
+  const decision = await gate.enter({ source: { type: 'chosen', topic: A }, send: first.send });
+  assert.ok(decision.type === 'sent'); first.accepted.resolve('run'); await decision.accepted;
+  const started = nextChange(); gate.event('agent_start'); await started;
+  await gate.enter({ source: { type: 'chosen', topic: B }, send: other.send, prompt: { text: 'B', attachments: [] } });
+  const joining = gate.enter({ source: { type: 'chosen', topic: A }, send: join.send });
+  await join.called;
+  const settled = nextChange(); gate.event('agent_settled'); await settled;
+  assert.deepEqual(gate.turn(), A);
+  assert.deepEqual(gate.held().map(row => row.topic), [B]);
+  if (outcome === 'error') { join.accepted.reject(new Error('join')); await assert.rejects(joining, /join/); }
+  else { join.accepted.resolve(outcome); await joining; }
+  if (outcome === 'run') {
+    assert.deepEqual(gate.turn(), A);
+    const running = nextChange(); gate.event('agent_start'); await running;
+    gate.event('agent_settled');
+  }
+  await other.called;
+  assert.deepEqual(gate.turn(), B);
+  assert.deepEqual(marks.length, 2);
+  other.accepted.resolve('none');
+});
+test('gate holds during preflight, then joins only the running topic', async () => {
+  const { gate, marks } = gateFixture();
+  const first = pendingSend(), same = pendingSend(), other = pendingSend();
+  const sent = gate.enter({ source: { type: 'chosen', topic: A }, send: first.send });
+  await first.called;
+  assert.deepEqual(gate.turn(), A);
+  assert.deepEqual(await gate.enter({ source: { type: 'chosen', topic: A }, send: same.send, prompt: { text: 'same', attachments: [] } }), { type: 'held' });
+  assert.deepEqual(await gate.enter({ source: { type: 'chosen', topic: B }, send: other.send, prompt: { text: 'other', attachments: [] } }), { type: 'held' });
+  assert.deepEqual(gate.held(), [{ topic: A, text: 'same', attachments: [] }, { topic: B, text: 'other', attachments: [] }]);
+  assert.deepEqual(marks.length, 1);
+  gate.event('agent_start');
+  await same.called;
+  same.accepted.resolve('run'); first.accepted.resolve('run');
+  const decision = await sent;
+  assert.ok(decision.type === 'sent');
+  assert.deepEqual(await decision.accepted, 'run');
+  assert.deepEqual(gate.held(), [{ topic: B, text: 'other', attachments: [] }]);
+  gate.event('agent_settled');
+  await other.called;
+  assert.deepEqual(gate.turn(), B);
+  assert.deepEqual(marks.length, 2);
+  other.accepted.resolve('none');
+});
+test('gate holds during outside compaction, not inside a turn', async () => {
+  const { gate } = gateFixture();
+  const first = pendingSend(), other = pendingSend();
+  gate.event('compaction_start');
+  assert.deepEqual(await gate.enter({ source: { type: 'chosen', topic: A }, send: first.send }), { type: 'held' });
+  gate.event('compaction_end');
+  await first.called;
+  gate.event('agent_start'); first.accepted.resolve('run');
+  gate.event('compaction_start');
+  assert.deepEqual(await gate.enter({ source: { type: 'chosen', topic: B }, send: other.send }), { type: 'held' });
+  gate.event('compaction_end');
+  assert.deepEqual(gate.turn(), A);
+  gate.event('agent_settled');
+  await other.called; other.accepted.resolve('none');
+});
+test('gate handles no-run and refused preflights and takes the next input', async () => {
+  for (const outcome of ['none', 'error'] as const) {
+    const { gate } = gateFixture();
+    const first = pendingSend(), next = pendingSend();
+    const entering = await gate.enter({ source: { type: 'chosen', topic: A }, send: first.send });
+    assert.ok(entering.type === 'sent');
+    await first.called;
+    await gate.enter({ source: { type: 'chosen', topic: B }, send: next.send });
+    if (outcome === 'none') { first.accepted.resolve('none'); assert.deepEqual(await entering.accepted, 'none'); }
+    else { first.accepted.reject(new Error('preflight')); await assert.rejects(entering.accepted, /preflight/); }
+    await next.called;
+    assert.deepEqual(gate.turn(), B);
+    next.accepted.resolve('none');
+  }
+});
+test('gate suspension preserves held inputs until resume; reset drops them', async () => {
+  const { gate, marks } = gateFixture();
+  const send = pendingSend();
+  gate.suspend();
+  assert.deepEqual(await gate.enter({ source: { type: 'chosen', topic: A }, send: send.send, prompt: { text: 'held', attachments: [] } }), { type: 'held' });
+  gate.event('agent_settled');
+  assert.deepEqual(marks, []);
+  gate.resume(); await send.called;
+  assert.deepEqual(gate.turn(), A);
+  gate.reset(); send.accepted.resolve('none');
+  assert.deepEqual(gate.turn(), undefined);
+  assert.deepEqual(gate.held(), []);
+});
+test('gate take-back and removal drop only unused new topics', async () => {
+  const { gate, topics } = gateFixture();
+  gate.event('compaction_start');
+  const input = { source: { type: 'chosen' as const, topic: A }, send: async () => 'run' as const, prompt: { text: 'held', attachments: [] } };
+  await gate.enter(input);
+  assert.deepEqual(gate.remove(0, 'changed'), false);
+  assert.deepEqual(gate.takeBack(A), [{ topic: A, text: 'held', attachments: [] }]);
+  assert.deepEqual(topicList(topics), []);
+  await gate.enter({ ...input, source: { type: 'chosen', topic: B } });
+  assert.deepEqual(gate.remove(0, 'held'), true);
+  assert.deepEqual(topicList(topics), []);
+});
+test('a gate restores a taken-back topic and starts its next input', async () => {
+  const { gate, topics } = gateFixture();
+  const sending = pendingSend();
+  const input = { source: { type: 'chosen' as const, topic: A }, send: sending.send, prompt: { text: 'again', attachments: [] } };
+  gate.event('compaction_start');
+  await gate.enter(input); gate.takeBack(A);
+  assert.deepEqual(hasTopic(topics, A), false);
+  await gate.enter(input);
+  assert.deepEqual(topicList(topics), [row()]);
+  gate.event('compaction_end'); await sending.called;
+  assert.deepEqual(gate.turn(), A);
+  assert.deepEqual(topicList(topics), [row()]);
+  sending.accepted.resolve('none');
+});
+test('taking back one topic does not drop an ensured command topic', async () => {
+  const { gate, topics } = gateFixture();
+  gate.ensure(A);
+  gate.event('compaction_start');
+  await gate.enter({ source: { type: 'chosen', topic: B }, send: async () => 'run', prompt: { text: 'held', attachments: [] } });
+  gate.takeBack(B);
+  assert.deepEqual(topicList(topics), [row()]);
+});
+test('a refused held input reports failure and starts the one after it', async () => {
+  const { gate, failures } = gateFixture();
+  const first = pendingSend(), second = pendingSend();
+  gate.event('compaction_start');
+  await gate.enter({ source: { type: 'chosen', topic: A }, send: first.send });
+  await gate.enter({ source: { type: 'chosen', topic: B }, send: second.send });
+  gate.event('compaction_end');
+  await first.called;
+  const error = new Error('held preflight');
+  first.accepted.reject(error);
+  await second.called;
+  assert.deepEqual(failures, [error]);
+  assert.deepEqual(gate.turn(), B);
+  second.accepted.resolve('none');
+});
+test('gate current follows a running external run or the newest topic', async () => {
+  const { gate, topics, marks } = gateFixture();
+  stepTopics(topics, made(A));
+  gate.event('agent_start');
+  const send = pendingSend();
+  const sent = gate.enter({ source: { type: 'current' }, send: send.send });
+  await send.called; send.accepted.resolve('run');
+  const decision = await sent;
+  assert.ok(decision.type === 'sent');
+  assert.deepEqual(await decision.accepted, 'run');
+  assert.deepEqual(gate.turn(), A);
+  assert.deepEqual(marks, []);
 });

@@ -51,7 +51,7 @@ test('a completed command reset arrives before the state that removes its live c
   const dir=mkdtempSync('/tmp/koa-view-'), entries: SessionEntry[]=[];
   const session: AgentSession=Object.assign(Object.create(null),{sessionId:'session',sessionName:'test',getSessionStats:()=>({totalMessages:entries.length}),getAvailableThinkingLevels:()=>[],sessionManager:{getEntries:()=>entries,getBranch:()=>entries,getLeafId:()=>entries.at(-1)?.id??null}});
   const runtime: AgentSessionRuntime=Object.assign(Object.create(null),{cwd:dir});
-  const view=createView({sessionEntryToContextMessages,dir,metrics:false,attached:attachments(dir),name:'test',cwd:dir,home:dir,agent:()=>({session,runtime}),compose:own=>({...own,agents:[],pathEditor:false,view:{id:'root',path:[],type:'root'}}),status(){},title(){},closed:()=>false,cancelEditor(){},shutdown(){},agentsChanged(){},changed(){}});
+  const view=createView({sessionEntryToContextMessages,dir,metrics:false,attached:attachments(dir),name:'test',cwd:dir,home:dir,agent:()=>({session,runtime}),compose:own=>({...own, topics: [], held: [],agents:[],pathEditor:false,view:{id:'root',path:[],type:'root'}}),status(){},title(){},closed:()=>false,cancelEditor(){},shutdown(){},agentsChanged(){},changed(){}});
   t.after(()=>view.close());view.refresh();
   const req=new IncomingMessage(new Socket());req.method='GET';req.url='/events';
   const res=new ServerResponse(req),records:{type:string;items?:{kind:string}[];bash?:unknown[]}[]=[];
@@ -86,7 +86,7 @@ test('root status keeps the latest visible message through work, errors and resu
   const view = createView({ sessionEntryToContextMessages,
     dir, metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir,
     agent: () => ({ session, runtime }),
-    compose: own => ({ ...own, agents: [], pathEditor: false, view: { id: 'root', path: [], type: 'root' } }),
+    compose: own => ({ ...own, topics: [], held: [], agents: [], pathEditor: false, view: { id: 'root', path: [], type: 'root' } }),
     status: (value, message) => { statuses.push([value, message]); },
     title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, agentsChanged() {}, changed() {},
   });

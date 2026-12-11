@@ -1,3 +1,5 @@
+import { TURN, turnDetails, topicOf, resolveTopic, bashTopic, type Topics } from './koa-topics.ts';
+import type { TurnId, TopicId } from './records.ts';
 import { countedMessage, runParts } from './runs.ts';
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { later } from "./koa-timer.ts";
@@ -124,12 +126,6 @@ const logged = (job: JobRef, seen: Map<string, boolean>): WireJob => {
   if (present === undefined) { present = existsSync(job.log); seen.set(job.log, present); }
   return present ? job : { ...job, gone: true };
 };
-function wireItem(item: Item, seen = new Map<string, boolean>()): WireItem {
-  if (item.kind === "job") return { ...item, job: logged(item.job, seen) };
-  if (item.kind !== "assistant") return item;
-  const { lifecycle, ...wire } = item;
-  return { ...wire, blocks: wire.blocks.map(block => block.type === "tool" && block.job ? { ...block, job: logged(block.job, seen) } : block) };
-}
 
 function final(item: Assistant): boolean {
   return item.lifecycle === "ended" && item.blocks.every((b) => b.type !== "tool" || b.state.type === "done" || b.state.type === "not_run");
@@ -139,7 +135,26 @@ function notRun(item: Assistant): void {
   for (const block of item.blocks) if (block.type === "tool" && block.state.type === "pending") block.state = { type: "not_run" };
 }
 
-export function transcript({ dir, flushMs, metrics = false, sessionEntryToContextMessages }: { dir: string; flushMs: number; metrics?: boolean; sessionEntryToContextMessages: typeof import('@earendil-works/pi-coding-agent').sessionEntryToContextMessages }) {
+export function transcript({ dir, flushMs, metrics = false, sessionEntryToContextMessages, topics, completedBash }: { dir: string; flushMs: number; metrics?: boolean; sessionEntryToContextMessages: typeof import('@earendil-works/pi-coding-agent').sessionEntryToContextMessages; topics?: () => Topics; completedBash?: () => TopicId | undefined }) {
+  let turn: TurnId | undefined, bashIndex = 0;
+  const wireItem = (item: Item, seen = new Map<string, boolean>()): WireItem => {
+    switch (item.kind) {
+      case 'assistant': {
+        const { lifecycle, turn, ...wire } = item;
+        return { ...wire, ...(topics ? { topic: topicOf(topics(), turn) } : {}), blocks: wire.blocks.map(block => block.type === 'tool' && block.job ? { ...block, job: logged(block.job, seen) } : block) };
+      }
+      case 'job': {
+        const { turn, ...wire } = item;
+        return { ...wire, ...(topics ? { topic: topicOf(topics(), turn) } : {}), job: logged(item.job, seen) };
+      }
+      case 'user': case 'agent': case 'notice': {
+        const { turn, ...wire } = item;
+        return { ...wire, ...(topics ? { topic: topicOf(topics(), turn) } : {}) };
+      }
+      case 'bash': return { ...item, ...(topics && item.topic ? { topic: resolveTopic(topics(), item.topic) } : {}) };
+      default: return item;
+    }
+  };
   const imageDir = join(dir, "images");
   mkdirSync(imageDir, { recursive: true, mode: 0o700 });
   const images = new Map<string, { ref: ImageRef; path: string; digest: string }>();
@@ -307,7 +322,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     if (message.role === "assistant") {
       let item = !branch && assistant !== undefined ? items[assistant] : undefined;
       if (phase === "start" || branch || item?.kind !== "assistant") {
-        item = { seq: items.length, revision: 0, at: message.timestamp, get final() { return final(this); }, kind: "assistant", blocks: [], stop: "", error: "", lifecycle: "streaming" };
+        item = { seq: items.length, revision: 0, at: message.timestamp, get final() { return final(this); }, kind: "assistant", turn, blocks: [], stop: "", error: "", lifecycle: "streaming" };
         items.push(item);
         if (!branch) assistant = item.seq;
       }
@@ -329,19 +344,24 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       case "user": {
         const files = phase === "branch" ? [] : attachments;
         const decoded = decodePrompt(contentText(message.content), files);
-        item = { seq, revision: 0, at: message.timestamp, final: true, kind: "user", ...decoded, images: saveImages(String(seq), message.content), attachments: files }; break;
+        item = { seq, revision: 0, at: message.timestamp, final: true, kind: "user", turn, ...decoded, images: saveImages(String(seq), message.content), attachments: files }; break;
       }
       case 'custom': {
+        if (message.customType === TURN) { const details = turnDetails(message.details); if (details) turn = details.turn; return; }
         if (!message.display) return;
         const details = isRecord(message.details) ? message.details : undefined;
         const agent = agentDetails(details), notice = agent ? undefined : noticeDetails(details), stream = agent || notice ? undefined : streamDetails(details);
-        if (agent) item = { seq, revision: 0, at: message.timestamp, final: true, kind: 'agent', direction: 'in', from: agent.agent, text: cap(agent.body, MAX_WEBVIEW_RESULT_BYTES), inbound: agent.inbound };
-        else if (notice) { const { end, ...job } = notice.job; item = { seq, revision: 0, at: message.timestamp, final: true, kind: 'job', job, event: { type: 'ended', end, tail: cap(notice.tail, MAX_WEBVIEW_RESULT_BYTES) } }; }
-        else if (stream) item = { seq, revision: 0, at: message.timestamp, final: true, kind: 'job', job: stream.job, event: { type: 'stream', batch: cap(stream.batch, MAX_WEBVIEW_RESULT_BYTES), omitted: stream.omitted, cut: stream.cut } };
-        else item = { seq, revision: 0, at: message.timestamp, final: true, kind: 'notice', customType: message.customType, from: typeof details?.from === 'string' ? details.from : '', text: contentText(message.content) };
+        if (agent) item = { seq, revision: 0, at: message.timestamp, final: true, kind: 'agent', turn, direction: 'in', from: agent.agent, text: cap(agent.body, MAX_WEBVIEW_RESULT_BYTES), inbound: agent.inbound };
+        else if (notice) { const { end, ...job } = notice.job; item = { seq, revision: 0, at: message.timestamp, final: true, kind: 'job', turn, job, event: { type: 'ended', end, tail: cap(notice.tail, MAX_WEBVIEW_RESULT_BYTES) } }; }
+        else if (stream) item = { seq, revision: 0, at: message.timestamp, final: true, kind: 'job', turn, job: stream.job, event: { type: 'stream', batch: cap(stream.batch, MAX_WEBVIEW_RESULT_BYTES), omitted: stream.omitted, cut: stream.cut } };
+        else item = { seq, revision: 0, at: message.timestamp, final: true, kind: 'notice', turn, customType: message.customType, from: typeof details?.from === 'string' ? details.from : '', text: contentText(message.content) };
         break;
       }
-      case "bashExecution": item = { seq, revision: 0, at: message.timestamp, final: true, kind: "bash", command: message.command, excludeFromContext: message.excludeFromContext ?? false, result: bashResult(message) }; break;
+      case "bashExecution": {
+        const topic = topics ? branch ? bashTopic(topics(), bashIndex) : completedBash?.() ?? topicOf(topics(), turn) : undefined;
+        bashIndex++;
+        item = { seq, revision: 0, at: message.timestamp, final: true, kind: "bash", ...(topic ? { topic } : {}), command: message.command, excludeFromContext: message.excludeFromContext ?? false, result: bashResult(message) }; break;
+      }
       case "branchSummary": case "compactionSummary": item = { seq, revision: 0, at: message.timestamp, final: true, kind: "summary", source: message.role === "branchSummary" ? "branch" : "compaction", text: message.summary }; break;
       default: return;
     }
@@ -391,6 +411,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     images.clear(); rmSync(imageDir, { recursive: true, force: true }); mkdirSync(imageDir, { mode: 0o700 });
     epoch = mintId();
     items = [];
+    turn = undefined; bashIndex = 0;
     assistant = undefined;
     sent.clear();
     dirty.clear();
@@ -530,5 +551,5 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     const file = item?.kind === 'user' ? item.attachments[index] : undefined;
     return file?.kind === 'file' ? file.path : undefined;
   };
-  return { command, jobFacts, attachmentPath, itemFile, release, show, expire: (parent: string) => expire(subscribers, parent), message, thinking, annotation, rebuild, toolRunning, toolPartial, toolDone, state, notify, handle, close, get metrics() { return counters && { ...counters, subscribers: subscribers.size }; } };
+  return { get turn() { return turn; }, command, jobFacts, attachmentPath, itemFile, release, show, expire: (parent: string) => expire(subscribers, parent), message, thinking, annotation, rebuild, toolRunning, toolPartial, toolDone, state, notify, handle, close, get metrics() { return counters && { ...counters, subscribers: subscribers.size }; } };
 }
