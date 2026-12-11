@@ -143,7 +143,7 @@ export async function batch4(context: Context, page: Page): Promise<void> {
           await web.evaluate(({ dark, size }) => { document.documentElement.toggleAttribute('data-browser-dark', dark); document.documentElement.style.setProperty('--ko-font-size', size + 'px'); }, { dark, size });
           const step = await web.locator('.ko-fixture-step').evaluate(node => node.getBoundingClientRect().width);
           for (const line of await web.locator('.ko-diff-line').all()) {
-            const tint = await line.evaluate(node => { const range = node.ownerDocument.createRange(); range.selectNodeContents(node); return { start: node.getBoundingClientRect().left, text: range.getBoundingClientRect().left, parent: node.parentElement?.getBoundingClientRect().left, background: getComputedStyle(node).backgroundColor, page: getComputedStyle(node.ownerDocument.body).backgroundColor }; });
+            const tint = await line.evaluate(node => { const range = node.ownerDocument.createRange(); range.selectNodeContents(node); return { start: node.getBoundingClientRect().left, text: range.getBoundingClientRect().left, parent: node.parentElement?.parentElement?.getBoundingClientRect().left, background: getComputedStyle(node).backgroundColor, page: getComputedStyle(node.ownerDocument.body).backgroundColor }; });
             equal(tint.text - tint.start, step, 'Diff tint starts exactly s-4 before text'); equal(tint.text, tint.parent, 'Diff text stays on its parent text edge'); require(tint.background !== tint.page && tint.background !== 'rgba(0, 0, 0, 0)');
           }
         }
