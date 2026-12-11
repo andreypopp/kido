@@ -19,6 +19,7 @@
   scroll-margin: var(--popup-inset);
   text-indent: var(--popup-row-inset);
 }
+.ko-popup-content { display: flow-root; }
 .ko-popup .ko-row {
   height: var(--h-row);
   padding: 0 var(--popup-row-inset);

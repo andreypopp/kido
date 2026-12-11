@@ -12,10 +12,18 @@ export function List<T>(props: { rows: readonly T[]; marked: number; from: From;
     if (!node || !valid || marked !== props.marked) return;
     const row = node.ownerDocument.getElementById(`${id}-${props.marked}`);
     if (!row) return;
-    const bounds = node.getBoundingClientRect(), selected = row.getBoundingClientRect();
-    const top = bounds.top + node.clientTop, bottom = top + node.clientHeight;
-    if (selected.top < top) node.scrollTop += selected.top - top;
-    else if (selected.bottom > bottom) node.scrollTop += selected.bottom - bottom;
+    const owner = node.ownerDocument, view = owner.defaultView;
+    if (!view) return;
+    let scroll: HTMLElement | null = node;
+    while (scroll && scroll !== owner.body && scroll !== owner.documentElement) {
+      if (['auto', 'scroll', 'hidden'].includes(view.getComputedStyle(scroll).overflowY)) break;
+      scroll = scroll.parentElement;
+    }
+    if (!scroll || scroll === owner.body || scroll === owner.documentElement) return;
+    const bounds = scroll.getBoundingClientRect(), selected = row.getBoundingClientRect();
+    const top = bounds.top + scroll.clientTop, bottom = top + scroll.clientHeight;
+    if (selected.top < top) scroll.scrollTop += selected.top - top;
+    else if (selected.bottom > bottom) scroll.scrollTop += selected.bottom - bottom;
   }, [props.marked, props.rows, valid]);
   return <div ref={ref} className={`ko-list ko-list-from-${props.from}`} role="listbox" tabIndex={0} aria-label={props.label} aria-activedescendant={valid ? `${id}-${props.marked}` : undefined} onKeyDown={event => {
     if (event.key === 'Enter' && valid) { event.preventDefault(); props.onChoose(props.marked); return; }

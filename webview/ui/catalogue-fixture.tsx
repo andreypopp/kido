@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Band } from './band.tsx';
+import { Popup, type Anchor } from './popup.tsx';
 import { List } from './list.tsx';
 import { Overlay } from './overlay.tsx';
 import { Chip } from './chip.tsx';
@@ -12,9 +13,15 @@ import { PathRow } from './path-row.tsx';
 import { TextButton } from './text-button.tsx';
 import { ToggleWords } from './toggle-words.tsx';
 
+function GrowingContent(): ReactNode {
+  const [grown, setGrown] = useState(false);
+  return <div><button type="button" className="ko-row" onClick={() => setGrown(true)}>Grow child</button>{Array.from({ length: grown ? 7 : 1 }, (_, index) => <div className="ko-row" key={index}>Child {index}</div>)}</div>;
+}
+
 export function mountFixture(host: HTMLElement, name: string): () => void {
   function Fixture(): ReactNode {
     const [active, setActive] = useState(false);
+    const [anchor, setAnchor] = useState<Anchor>({ left: 100, top: 100, bottom: 120 });
     const [value, setValue] = useState('answer');
     const [events, setEvents] = useState<string[]>([]);
     const [marked, setMarked] = useState(0);
@@ -25,6 +32,9 @@ export function mountFixture(host: HTMLElement, name: string): () => void {
     const action = (name: string) => setEvents(events => [...events, name]);
     let content: ReactNode;
     switch (name) {
+      case 'popup-list': content = <Popup anchor={{ left: 100, top: 100, bottom: 120 }} label="Tall" onClose={() => {}}><List rows={Array.from({ length: 40 }, (_, index) => index)} marked={marked} from="top" label="Tall choices" onMark={setMarked} onChoose={index => action('choose:' + index)} row={index => 'Row ' + index} /></Popup>; break;
+      case 'popup-growth': content = <Popup anchor={{ left: 100, top: 100, bottom: 120 }} label="Growing" onClose={() => {}}><GrowingContent /></Popup>; break;
+      case 'popup-rule': content = <><input aria-label="Anchor" onChange={event => { const [left, top, bottom] = event.currentTarget.value.split(',').map(Number); setAnchor({ left, top, bottom }); }} /><Popup anchor={anchor} label="Rule" onClose={() => {}}><div className="ko-fixture-natural" /></Popup></>; break;
       case 'tooltip': content = <div style={{ position: 'relative', height: 0 }}><div className="ko-fixture-tooltip"><div className="ko-fixture-completions">{Array.from({ length: 12 }, (_, index) => <div key={index}>Completion {index}</div>)}</div></div><div className="ko-popup">Reference</div></div>; break;
       case 'quiet': content = <div className="ko-prose ko-prose-quiet"><p><a href="#quiet" onClick={event => event.preventDefault()}>Quiet link</a></p></div>; break;
       case 'group-top': case 'group-bottom': case 'group-scroll-top': case 'group-scroll-bottom': content = <div className={name.includes('scroll') ? 'ko-fixture-clip' : undefined}><List rows={Array.from({ length: name.includes('scroll') ? 60 : 6 }, (_, index) => index)} marked={marked} from={name.endsWith('bottom') ? 'bottom' : 'top'} label="Grouped" group={(_, index) => (index + (name.endsWith('bottom') ? 1 : 0)) % (name.includes('scroll') ? 10 : 2) === 0 ? String.fromCharCode(65 + Math.floor(index / (name.includes('scroll') ? 10 : 2))) : undefined} onMark={index => { setMarked(index); action('mark:' + index); }} onChoose={index => action('choose:' + index)} row={index => name.includes('scroll') ? 'Row ' + index : String.fromCharCode(65 + Math.floor(index / 2)) + index % 2} /></div>; break;

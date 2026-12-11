@@ -169,15 +169,17 @@ export function mountCatalogue(host: HTMLElement, empty = false): () => void {
     const [open, setOpen] = useState(false);
     const [marked, setMarked] = useState(0);
     const [anchor, setAnchor] = useState({ left: 80, top: 180, bottom: 202 });
+    const [tall, setTall] = useState(false);
     return <><Theme /><h1>Webview UI</h1><p>Popup · square, anchored, keyboard first</p><div className="ko-catalogue-controls" onPointerDown={event => event.stopPropagation()}>
       <button type="button" onClick={() => setOpen(value => !value)}>Toggle popup</button>
       <button type="button" onClick={() => setMarked(value => 1 - value)}>Mark next</button>
       <button type="button" onClick={() => setAnchor({ left: 80, top: 4, bottom: 26 })}>Anchor top</button>
       <button type="button" onClick={() => setAnchor({ left: 80, top: 180, bottom: 202 })}>Anchor middle</button>
+      <button type="button" onClick={() => setTall(value => !value)}>Tall list</button>
       <button type="button" onClick={() => setAnchor({ left: 638, top: 180, bottom: 202 })}>Anchor right</button>
     </div><section className="ko-catalogue-pane" aria-label="Popup example" data-component="popup">
       <span className="ko-catalogue-anchor" style={{ left: anchor.left, top: anchor.top }}>anchor</span>
-      {open && <Popup anchor={anchor} label="Actions" onClose={() => setOpen(false)}><div role="listbox" aria-label="Actions">{['Open file', 'Copy path'].map((name, index) => <button type="button" role="option" aria-selected={marked === index} className="ko-row" key={name} onClick={() => setMarked(index)} onKeyDown={event => { if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); setMarked(1 - marked); } }}>{name}</button>)}</div></Popup>}
+      {open && <Popup anchor={anchor} label="Actions" onClose={() => setOpen(false)}><div role="listbox" aria-label="Actions">{[...['Open file', 'Copy path'], ...(tall ? Array.from({ length: 14 }, (_, index) => `Row ${index + 3}`) : [])].map((name, index) => <button type="button" role="option" aria-selected={marked === index} className="ko-row" key={name} onClick={() => setMarked(index)} onKeyDown={event => { if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); setMarked(marked === 0 ? 1 : 0); } }}>{name}</button>)}</div></Popup>}
       <span className="ko-catalogue-neighbour">Neighbour stays in place</span>
     </section><Parts /></>;
   }

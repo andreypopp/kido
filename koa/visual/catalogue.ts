@@ -6,6 +6,7 @@ import { components } from './components.ts';
 import { collections } from './collections.ts';
 import { paths } from './paths.ts';
 import { batch4 } from './batch4.ts';
+import { popups } from './popups.ts';
 import { encode } from './pixels.ts';
 import { ready } from './capture.ts';
 
@@ -56,6 +57,11 @@ export async function catalogue(context: Context, browser: Browser): Promise<voi
   await page.waitForFunction(() => document.querySelector('.ko-catalogue-theme [aria-pressed="true"]')?.textContent === 'Dark');
   await page.evaluate(() => document.documentElement.removeAttribute('data-browser-dark'));
   await page.waitForFunction(() => document.querySelector('.ko-catalogue-theme [aria-pressed="true"]')?.textContent === 'Light');
+  if (context.selection?.has('popup-regression') || context.selection?.has('popup-rule')) {
+    await popups(context, page);
+    context.captured.add(context.selection.has('popup-rule') ? 'popup-rule' : 'popup-regression');
+    return;
+  }
   if (context.selection?.has('quiet') || context.selection?.has('group-bottom')) {
     await batch4(context, page);
     context.captured.add(context.selection.has('group-bottom') ? 'group-bottom' : 'quiet');
@@ -207,5 +213,6 @@ export async function catalogue(context: Context, browser: Browser): Promise<voi
   await collections(context, page);
   await paths(context, page);
   await batch4(context, page);
+  await popups(context, page);
   context.captured.add('geometry');
 }
