@@ -1425,46 +1425,159 @@ match, with an empty search, loading, and at 400.
 
 ### U6: the proposals (awaiting user)
 
-Each part is a separate change inside the unit, so the user's answer
-to one does not hold the others.
+Written against HEAD c0897b8cb (U5). Line numbers are of that tree.
+The rule for each part: `app/design/koa2/NOTES.md`, "The other parts
+in this look", and the rulings (Dock C, Components A). Today's words
+stand. Each part is a separate change inside the unit, so the user's
+answer to one does not hold the others.
 
-- **The band's bar by state.** `Dock.bar` becomes
-  `'accent' | 'warning' | 'error' | 'none'`: `error` after pi's
-  exit, `warning` while a question waits, `accent` with the keys,
-  else `none`; none in a job's view and in the editing state.
-- **The question** (4a, 4b): `koa/page/question.tsx`,
-  `mountQuestion(host, answer)` with the model
-  `{ id; title; detail?; method: 'select' | 'confirm' | 'close' | 'input' | 'editor'; options; prefill; placeholder; expires?; queued?: { count; next } }`.
-  List from the top with the digit in a slot, LineField, TextButton
-  (Cancel; the main action in the accent colour). The marked option
-  and the answer's text are the component's state. Delete
-  `dialogs()` (:1485-1539), `button()` (:1474), `cursor()` (:1480)
-  and `page.css:59-85`. The session confirm uses the same component.
-- **pi exited** (7): `koa/page/exit.tsx`; delete `exited()`
-  (:1595-1611) and `page.css:93-101`.
-- **Images and chips** (14): `image.css`: a thumbnail without
-  frame and fill, 4 radius; a gone image keeps its box and shows
-  its words as text. `attach.ts` keeps its state and renders its
-  chips through `Chip` (a `mountChips` with the list of
-  `Chip` props).
-- **The open image** (15): `preview.ts` renders `Overlay`.
-- **The path row** (6): `renderBar`, `drawBar`, `layoutBar`
-  (:1806-1864) give `crumbs` to PathRow (already in the page from
-  U5). `.viewing #transcript` takes the row's height and 14 for its
-  top padding, which is the scroll's `lead`. Delete
-  `page.css:198-204`.
-- **The job's view** (16): the job's foot moves into `Dock`
-  (`job: { word; tone; time; count; act: 'stop' | 'clear' | undefined } | undefined`);
-  `job.ts` loses its `foot` argument and gives that record. The
-  head and the output stay the engine's DOM, restyled in
-  `transcript.css`.
+| Part | Today | On the library |
+| --- | --- | --- |
+| The band's bar by state | `dockModel` `page.ts:2076` (`bar: 'accent' \| 'none'`), `dock.tsx:16` | `Dock.bar: 'accent' \| 'warning' \| 'error' \| 'none'`, the `Band`'s `bar` prop |
+| The question (4a, 4b) | `dialogs()` :1498-1552, `button` :1487, `cursor` :1493; `page.css:33, 40-65` | new `koa/page/question.tsx`: `List from="top"`, `LineField`, `TextButton` |
+| The confirm of a session switch | `sessionCommand` :2174-2198 (a card in `#session-picker`) | the same `question.tsx` |
+| pi exited (7) | `exited()` :1587-1603; `page.css:72-80` | new `koa/page/exit.tsx`: text and `TextButton`s |
+| Chips (14) | `koa/page/attach.ts` (`create`, `render`); `page.css:99` | `Chip` |
+| Images (14) | `thumbnails` :643-680; `transcript.css:49` | `image.css` classes on the engine's nodes |
+| The open image (15) | `koa/page/preview.ts` (`.lightbox`); `page.css:100` | `Overlay` |
+| The path row (6) | `renderBar` :1836, `drawBar` :1792, `layoutBar` :1823, `openBarMenu` :1816, `closeBarMenu` :1787; `#bar`, `#bar-menu`; `page.css:106-112` | `PathRow` with `onBack` and `onMore`, and a `Popup` for the cut names |
+| The job's view (16) | `koa/page/job.ts` (`drawHeader`, `drawFoot`, `drawEnd`, `drawOlder`), `#jobfoot` in `page.html`; `page.css:113-115`, the job rules of `transcript.css` | the foot in `Dock` (`FootCells`, `TextButton`); head and output stay the engine's DOM on `facts.css`, `run-line.css`, `load-row.css` |
 
-Visual references: `Dialogs`, `Failed`, `Sessions`
-(sessions-confirm), `Media`, `Attachments`, `Lightbox`,
-`SubagentView`, `ViewBar`, `Jobs`, and the foot captures with a
-dialog or an exit. New captures for 4a, 4b, 6, 7, 14, 15, 16.
+**The bar.** `dockModel`: `error` when `hasFailed()`; `warning`
+while `state.dialogs.length` or the confirm shows; `accent` with the
+keys or a drop; else `none`; `none` in a job's view and while
+editing. The draft under a question or an exit is at 45%
+(`ko-band-off` on the draft's part, not on the question).
 
-After U6 `page.ts` holds only the engine, the keys and the models.
+**The question.** `mountQuestion(host, actions)(question)` in the
+band, over the draft:
+
+```ts
+export type Question = { id: string; title: string; detail?: string; expires?: number; queued?: { count: number; next: string }; whilePending: 'locked' | 'cancel' }
+  & ({ method: 'select'; options: readonly string[] } | { method: 'confirm' | 'close' } | { method: 'input'; placeholder: string } | { method: 'editor'; prefill: string });
+export function mountQuestion(host: HTMLElement, actions: { answer(id: string, value: { cancelled: true } | { confirmed: true } | { value: string }): Promise<boolean> }): (question: Question | undefined) => void
+```
+
+`whilePending` says what the question permits while its answer is
+in flight: `locked` (an extension's dialog: both actions off, as
+today) or `cancel` (the session confirm: Cancel and Escape still
+cancel, which aborts the held request, as today). The pending fact
+is the component's state; one `answer` action serves both, and the
+page routes by the id.
+
+The title at 600; the detail in the secondary tone; for a timed
+question the seconds left as faint code-font text at the title's
+right, no burning line; the options as a `List` (the digit in a
+fixed slot; the marked option has the cursor's lines over the
+band's width); `input` is a `LineField`; `editor` is the answer of
+several lines, to 6 lines (see "missing" below); Cancel and the main
+action are `TextButton`s with today's words (Select, Submit, Yes,
+No, Close, Cancel) and the key's mark as faint code-font text after
+the word; "+N queued · title" is a faint row under it. The marked
+option and the typed answer are the component's state; the keys are
+today's (:1543-1549). Delete `dialogs()`'s DOM, `button`, `cursor`
+and `page.css:33, 40-65`. The confirm becomes a `Question` of method
+`confirm` with its two texts (:2196) and "Switch"; `#session-picker`
+leaves the page.
+
+**pi exited.** `mountExit(host, start)(exit)`,
+`Exit = { at: string; message: string; fresh: boolean }`: the title
+"koa could not start the agent" in the error colour at 600, the time
+at the right (faint), the message in the code font with the 140 cap
+and its own scroll, "No session file was saved…" as a secondary
+line, "Start again" as the main `TextButton`. Delete `exited()`'s
+DOM and `page.css:72-83`.
+
+**Chips.** `attach.ts` keeps its state machine and its uploads; its
+`create`/`render` DOM becomes one render of `Chip`s into
+`#attachments` (`mountChips(host)(chips)`, each
+`{ key, icon: 'file' | 'pending' | { image: string }, name, detail, tone, open?, remove }`).
+Refused: the name and the reason in the error colour. Uploading:
+the dots in the size's place. The notice line beside the chips
+stays.
+
+**Images.** `thumbnails` writes `ko-image` on the button, with
+`ko-image-loading` until the image loads; the `.sz` node goes (no
+hover label); a gone image keeps its reserved box and shows today's
+words "Image unavailable" as `ko-image-gone` text. The box sizes
+(`--w`, `--r`, the 118 x 78 fallback) stay: a row is sized once.
+
+**The open image.** `preview.ts` renders `Overlay` into a host of
+its own with the image and one `ko-overlay-caption`: the name and
+the size in px, with today's "click or ⎋ to close" (today's words;
+the bytes are not known to the page). Only in browser mode: under
+Kido `window.ko.preview` shows it.
+
+**The path row.** A host `#path` replaces `#bar` and `#bar-menu`.
+`renderBar` gives `crumbs` (each ancestor with `onClick: viewTo`,
+the last without), `onBack` (the parent's view) and `onMore`, which
+opens a `Popup` at the "…" word with the cut names as
+`ko-row ko-row-fill` rows. `drawBar`, `layoutBar`, `openBarMenu`,
+`closeBarMenu`, the `cap`/`shrink`/`noback` classes and their
+`ResizeObserver` part (`resized`) go: `PathRow` measures and cuts
+itself. A job's last name has no "@". `.viewing #transcript` takes
+`--h-path` plus 14 design px plus the inset as its top padding (the
+scroll's `lead` reads it; 10 under 750 as today). The sessions page
+keeps its own `PathRow`.
+
+**The job's view.** `Dock` gains
+`job: { word: string; tone: 'ok' | 'error' | 'rest'; dot: boolean; time: string; count: string; act: 'Stop' | 'Clear' | undefined } | undefined`
+(it replaces `job: boolean`); `job.ts` loses its `foot` argument and
+`drawFoot` returns that record through a `foot(record)` callback.
+The band shows `FootCells` (the green dot while it runs and no dot
+when it ended; the word in the ok or the error tone; the time; the
+count) and the action as a `TextButton` (Stop in the error colour),
+with no bar. The head: the name at 600 with "service" as plain
+secondary text; the command in the code font after a faint "$ ";
+the facts as `ko-facts`; "Load earlier output · N on disk" as a
+`ko-load-row`; the output and its escape-code colours as today.
+`#jobfoot` leaves `page.html`.
+
+**Delete at the end of U6.** The hidden holder of `page.html` and
+`DockSlots.legacy`; the legacy variables of `page.css:30`
+(`--side-pad`, `--pad`, `--size`, `--muted`, `--faint`, `--hair`,
+`--hair2`, `--well`, `--well2`, `--prose`) with their last readers
+in `page.css` and `transcript.css` (the thumbs and the job rules);
+`body`'s font becomes `var(--fs-ui)/var(--lh-ui)`; `.btn`, `.k`,
+`.dialogs`, `.composer`, `.field`, `.exited`, `.lightbox`, `.bar`,
+`.bar-menu`, `.jfoot`, `.jhd` rules.
+
+**Missing in the library** (report; a minimal rule in koa's sheet
+from the rulings until the designer adds it): `LineField` is one
+line (the `editor` answer needs several lines, to 6); `Chip`'s
+`detail` is a string (the uploading dots need a node); the digit
+slot of an option; the job's dot.
+
+**Tests.** Node: the harness gives recorders for `mountQuestion`,
+`mountExit`, `mountChips`; the tests of dialogs
+(`koa-dom.test.ts:447, 614, 1094, 1171, 1233, 1315, 1555, 1560,
+1597, 2903`), the exit (:1613), the confirm (:765, 819, 835, 867),
+the chips (:119, 515, 1002, 1026, 2576), the path row (:3358, 3385)
+and the job's foot (:3704) assert the models and call the actions.
+The lightbox (:2382) and the thumbnails (:2405) keep their
+behaviour. Visual gate, no recording: `Dialogs`, `Failed`,
+`Sessions` (sessions-confirm), `Media`, `Attachments`, `Lightbox`,
+`SubagentView`, `ViewBar`, `Jobs`, `ComposerFootStates`; and
+`Completion`, `BangCompletion`, `SendToTop` (the path row changes
+the scroll's `lead`), `EndingRow`.
+
+References that change (section 10): the fixtures above; new
+captures for 4a, 4b, 6, 7, 14, 15, 16, light and dark.
+
+**The demo shows every proposal.** Each row is reachable in a real
+koa and in the replay (`koa/testdata/replay.ts <module> <method>
+<dir>`):
+
+| Proposal | Real koa | Replay scenario |
+| --- | --- | --- |
+| Bar: accent, none | focus the pane, then another pane | `transcript` |
+| Bar: warning; the question with options, a text answer, a timed one | `/resume` while a turn runs (the confirm); an extension's dialog | `dialogs` (`testKoaWebviewDialogs`) |
+| Bar: error; pi exited | `koa --pi /nonexistent` | `failed` (`Failed`) |
+| Images in a message and a step; a gone image | paste an image and send; ask the agent to read an image | `media` (`Media`) |
+| Chips: ready, uploading, refused | paste or drop files; a `!` draft with a file | `attachments` (`Attachments`) |
+| The open image | `koa --browser`, click an image | `lightbox` (`testKoaWebviewLightbox`) |
+| The path row; cut names and the "…" popup | open a subagent's view, and a subagent of a subagent in a narrow pane | `views` (`SubagentView`, `ViewBar`) |
+| The job's view: running, ended, service | start an `async_bash` job, then "open" on its row | `jobs` (`Jobs`) |
 
 ### Docs (the manager writes them)
 
@@ -1625,6 +1738,13 @@ Still the planner's:
    gives a known whole path a second entry with no token parsing, in
    `koa/path-token.ts` and the `/editor/path` route.
 
+3. **A koa whose pi failed to start is `some_agent`.** It publishes its
+   root with `app=koa` but has no `koa.session` (no session exists),
+   so `ko_server/src/pane_kind.rs` classifies it as `SomeAgent`, not
+   `KoaAgent`. It is still an agent pane. Whether such a koa should
+   count as a koa agent (its sidebar row, `ko prompt`) is a design
+   question for the user.
+
 ## 10. Visual references to record at the end
 
 All koa visual references are recorded once, at the end of koa 2
@@ -1654,3 +1774,6 @@ the fixtures that it changes:
 - U5: `Sessions` (differ, and its new captures missing: filtered,
   pick, search-empty, empty, no-match, loading, 400, narrow; light
   and dark).
+- U6: `Dialogs`, `Sessions` (confirm), `Failed`, `Exit`, `Media`,
+  `Attachments`, `Lightbox`, `ViewBar`, `SubagentView`, `Jobs`,
+  `ComposerFootStates` (differ, and their new captures missing).

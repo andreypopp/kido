@@ -424,7 +424,11 @@ is the session gate for them.
 
 Each agent has a feed. The pane selects one agent or job view.
 `switchView` in `koa/koa.ts` is the selection owner. Sidebar record
-actions, page links and the view bar use it. A stop of the viewed
+actions, page links and the view bar use it. The view bar is the
+library's path row (`koa/page/path.tsx`): when the names do not fit,
+the middle ancestors go into one "…" whose popup lists them; a
+change of the row's layout closes that popup, and Escape gives the
+focus back to the "…". A stop of the viewed
 subtree selects the nearest surviving ancestor. A switch publishes
 state before transcript data, since links and image requests need the
 new identity. It cancels the external editor but does not rebuild an
@@ -971,16 +975,27 @@ history. Completion and IME keep their arrow keys. Editing leaves
 history browsing; moving past its newest entry restores the draft.
 
 The dock is one band of the component library (`koa/page/dock.tsx`):
-from the top, the Latest row, the page's dialogs, the queued rows,
-the alert line, the "Drop to attach" row, the attachments, the draft
-and the foot. The page computes one model of it from its state and
-renders it with a synchronous commit, because the frame measures the
-dock's height right after the write (the scroll rule reads it). Only
-a change of the model's inputs renders it again. The page's own nodes
-(the editor, the dialogs, the attachments) stay the page's: the dock
-holds them in slots and never re-creates them, so the editor keeps
+from the top, the Latest row, a question or the exit, the queued
+rows, the alert line, the "Drop to attach" row, the attachments,
+the draft and the foot (or a job's foot in its view). The page
+computes one model of it from its state and renders it with a
+synchronous commit, because the frame measures the dock's height
+right after the write (the scroll rule reads it). Only a change of
+the model's inputs renders it again; a job's tick updates only the
+job's foot. The editor stays the page's node in a slot, so it keeps
 its focus and its state. The band and the transcript have one text
-edge.
+edge. The band's one bar says its state: error after pi exited,
+warning while a question waits, the accent while typing goes to the
+draft, else none; under a question or the exit the draft is at 45%.
+
+An extension's question and the confirm of a session switch share one
+host (`koa/page/question.tsx`), and only one shows at a time. The
+question owns its answer while it is in flight: an extension's
+question is locked until the answer arrives, and the switch confirm
+still cancels, which aborts the held request. Its actions stand at
+the text edge under it (Cancel first); a key's mark is faint
+code-font text (`esc`, `↩`, `⌃↩`). When pi exits, the band shows the
+exit (`koa/page/exit.tsx`) with its main action first.
 
 The composer takes focus only when the document has focus and no
 page control owns it. Printable keys outside a field route there.
@@ -1157,8 +1172,11 @@ host resolves the path from its own item. This lookup is host-side;
 it is not a general runtime file proxy. A routed path must be visible
 on the host for that preview to work.
 
-Kido previews use the native same-origin bridge. In a browser, images
-use the page lightbox and other files open in a tab. Preview and
+Kido previews use the native same-origin bridge, anchored at the
+clicked image or chip. In a browser, images open in the library's
+Overlay, whose caption is the name, the size in pixels and the size
+in bytes when it is known, and other files open in a tab. An image
+that is gone is one line of text in the flow. Preview and
 path-editor actions are distinct: the latter can create a runtime
 editor; the former reads the file available to koa.
 

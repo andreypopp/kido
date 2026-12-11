@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFile } from "node:fs/promises";
 import { Script } from "node:vm";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
 import { Lexer, Marked } from "marked";
 import remend from "remend";
 
@@ -326,12 +329,35 @@ test('incremental markdown matches a fresh render after random chunks, replaceme
   assert.equal(html(split(before + '\nE', false, [], before.length)), html(markdown()(before + '\nE')));
 });
 
-test('the legacy slots keep the job indicators but no composer status cell', async () => {
-  const html = await readFile(new URL('page/page.html', import.meta.url), 'utf8');
-  const css = await readFile(new URL('page/page.css', import.meta.url), 'utf8');
-  assert.doesNotMatch(html, /id="(status|dot)"/);
-  assert.match(html, /id="jobfoot"[^]*id="job-dot"[^]*id="job-word"/);
-  assert.doesNotMatch(css, /\.foot \.(st|dot)\b/);
+test('the composer foot has no status cell and the job foot has its dot and word', async () => {
+  const root = fileURLToPath(new URL('.', import.meta.url));
+  const compiled = await build({
+    stdin: { contents: `
+      import { mountDock } from './page/dock.tsx';
+      const job = {};
+      const host = {ownerDocument:{createElement:()=>job}};
+      const render = mountDock(host, {}, {});
+      render({view:'root',draftOff:false,bar:'none',queue:[],foot:{model:'model',thinking:'high',tokens:'',percent:'',part:0,high:false,extras:[],cwd:['','']},alert:'',drop:false});
+      const composer = host.html;
+      render.job({word:'running',tone:'rest',dot:true,time:'1s',count:'863 B',act:'Stop'});
+      globalThis.markup = {composer,job:job.html};
+    `, resolveDir: root },
+    bundle: true, write: false, platform: 'node', format: 'cjs', jsx: 'automatic',
+    alias: { react: root + '../webview/ui/node_modules/react', 'react-dom': root + '../webview/ui/node_modules/react-dom' },
+    define: { 'process.env.NODE_ENV': '"production"' },
+    plugins: [{ name: 'static-roots', setup(builder) {
+      builder.onLoad({ filter: /react-dom\/client\.js$/ }, () => ({
+        contents: "import {renderToStaticMarkup} from 'react-dom/server';export const createRoot=host=>({render:tree=>{host.html=renderToStaticMarkup(tree)}})",
+        resolveDir: root,
+      }));
+    } }],
+  });
+  const result: { composer: string; job: string } = new Script(compiled.outputFiles[0].text + ';markup').runInNewContext({ require: createRequire(import.meta.url), process, TextEncoder, TextDecoder, queueMicrotask, setImmediate, clearImmediate, setTimeout, clearTimeout, Buffer });
+  assert.doesNotMatch(result.composer, /data-cell="(?:status|state)"|koa-job-state|ko-dot/);
+  assert.match(result.composer, /id="model-cell"/);
+  assert.match(result.job, /class="ko-dot ko-dot-running"/);
+  assert.match(result.job, /running<\/span>/);
+  assert.match(result.job, /863 B/);
 });
 
 test('only the transcript permits elastic overscroll without scroll chaining', async () => {

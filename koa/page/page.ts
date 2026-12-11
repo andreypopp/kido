@@ -1,4 +1,7 @@
 import { mountDock, type Dock } from './dock.tsx';
+import { mountQuestion } from './question.tsx';
+import { mountExit } from './exit.tsx';
+import { mountPath } from './path.tsx';
 import { mountPicker, type Picker, type Choice } from './picker.tsx';
 import { mountSessions, type Sessions } from './sessions.tsx';
 import { marked } from './session-match.ts';
@@ -174,7 +177,7 @@ let divider: HTMLElement | undefined;
 let dockHeight = 0, roomHeight = 0;
 let epoch = '', after = -1, first: number | undefined, delay = 200;
 let escaped = false, dialogId: string | undefined;
-let submitting = false, editorId: string | undefined, dialogTimer: number | undefined, shownExit: number | undefined;
+let submitting = false, editorId: string | undefined, shownExit: number | undefined;
 const transcriptHistory = createTranscriptHistory({
   epoch: () => epoch, session: () => state.sessionId, view: () => state.view.type, first: () => first,
   viewport: () => element('scroll'), has: seq => items.has(seq), accept: rows => acceptHistory(rows),
@@ -183,7 +186,8 @@ const transcriptHistory = createTranscriptHistory({
   changed: schedule, failed: generation => decide({ type: 'load-failed', generation }),
 });
 let editorOpening = false;
-const legacySlots = ['session-picker', 'dialogs', 'exited', 'jobfoot'].map(element);
+const questionHost = node('div'); questionHost.id = 'dialogs';
+const exitHost = node('div'); exitHost.id = 'exited'; exitHost.hidden = true;
 const fieldHost = node('div', undefined, 'ko-draft'); fieldHost.id = 'field';
 const attachmentHost = node('div', undefined, 'chips'); attachmentHost.id = 'attachments'; attachmentHost.hidden = true;
 const promptHost = node('div'); promptHost.id = 'prompt'; fieldHost.append(promptHost);
@@ -648,31 +652,31 @@ function thumbnails(refs: ImageRef[], owner: () => Map<string, Slot>, name?: str
     for (const ref of refs) {
       const key = 'image:' + ref.id;
       const saved = slots.get(key);
-      const thumb = saved?.type === 'image' ? saved.view : node('button', undefined, 'thumb');
-      if (!saved || saved.type !== 'image') { thumb.type = 'button'; thumb.append(node('img'), node('span', undefined, 'sz')); slots.set(key, { type: 'image', view: thumb }); }
-      const image = thumb.firstElementChild, label = thumb.children[1];
-      if (!(image instanceof HTMLImageElement) || !(label instanceof HTMLElement)) throw Error('Invalid image slot');
+      const thumb = saved?.type === 'image' ? saved.view : node('button', undefined, 'thumb ko-image ko-image-loading');
+      if (!saved || saved.type !== 'image') { thumb.type = 'button'; thumb.append(node('img')); slots.set(key, { type: 'image', view: thumb }); }
+      const image = thumb.firstElementChild;
+      if (!(image instanceof HTMLImageElement)) throw Error('Invalid image slot');
       const base = '/images/' + encodeURIComponent(ref.id) + '?e=' + encodeURIComponent(epoch) + '&r=' + ref.revision, src = scoped(base, state.sessionId);
       thumb.setAttribute('data-base', base);
       if (image.getAttribute('src') !== src) {
-        thumb.classList.remove('gone'); thumb.removeAttribute('role'); thumb.removeAttribute('title'); thumb.disabled = false;
-        while (thumb.children.length > 2) thumb.lastElementChild?.remove();
+        thumb.classList.remove('gone', 'ko-image-gone'); thumb.classList.add('ko-image-loading'); thumb.removeAttribute('role'); thumb.removeAttribute('title'); thumb.disabled = false;
+        while (thumb.children.length > 1) thumb.lastElementChild?.remove();
         const size = ref.width && ref.height ? ref.width + '×' + ref.height : '';
-        label.textContent = size; label.hidden = !size;
         thumb.setAttribute('aria-label', 'Preview image' + (size ? ' ' + size : ''));
         image.alt = ''; image.hidden = false;
         if (ref.width && ref.height) { image.width = ref.width; image.height = ref.height; image.style.setProperty('--w', ref.width + 'px'); image.style.setProperty('--r', String(ref.width / ref.height)); }
         else { image.removeAttribute('width'); image.removeAttribute('height'); image.style.removeProperty('--w'); image.style.removeProperty('--r'); }
         const target = thumb;
+        image.onload = () => { target.classList.remove('ko-image-loading'); };
         image.onerror = () => {
           if (target.classList.contains('gone')) return;
-          target.classList.add('gone'); target.setAttribute('role', 'img'); target.setAttribute('aria-label', 'Image unavailable'); target.title = 'Image unavailable'; target.disabled = true;
-          target.append(node('span', 'Image unavailable'));
+          target.classList.remove('ko-image-loading'); target.classList.add('gone', 'ko-image-gone'); target.setAttribute('role', 'img'); target.setAttribute('aria-label', 'Image unavailable'); target.title = 'Image unavailable'; target.disabled = true;
+          image.hidden = true; target.append(node('span', 'Image unavailable'));
         };
         image.setAttribute('src', src);
       }
       const target = thumb;
-      target.onclick = () => { if (!target.disabled) preview(scoped(base, state.sessionId), target, 'image', composerFocus, name); };
+      target.onclick = () => { if (!target.disabled) preview(scoped(base, state.sessionId), target, 'image', composerFocus, name, ref.bytes); };
       view.append(thumb);
     }
   } };
@@ -1484,71 +1488,23 @@ function refreshComposer() {
   editor.placeholder(sessionsOpen() ? 'Search sessions…' : state.life.type === 'starting' ? 'Starting pi…' : state.life.type === 'switching' ? 'Loading…' : running ? 'running… ⎋ cancels' : hasFailed() ? 'koa could not start the agent' : working && state.compaction !== 'running' ? 'Steer ' + addressed + '…' : 'Message ' + addressed + '…');
   renderDock(dockModel());
 }
-function button(label: string, key?: string, primary = false) {
-  const result = node('button', label, 'btn' + (primary ? ' primary' : ''));
-  result.type = 'button';
-  if (key) result.append(node('kbd', key));
-  return result;
-}
-function cursor(rows: HTMLElement[], onMark: (row: HTMLElement, chosen: boolean) => void) {
-  let index = 0;
-  const mark = (value: number) => { index = Math.max(0, Math.min(rows.length - 1, value)); rows.forEach((row, i) => { row.classList.toggle('cur', i === index); onMark(row, i === index); }); rows[index]?.scrollIntoView({ block: 'nearest' }); };
-  return { mark, get index() { return index; } };
-}
+const renderQuestion = mountQuestion(questionHost, { async answer(id, value) {
+  if (id === 'switch') return sessionAnswer?.(id, value) ?? true;
+  try { await fetchJSON('/dialog', { sessionId: state.sessionId, id, ...value }); return true; }
+  catch (error) { reportError(error); return false; }
+} });
 function dialogs() {
   composerFocus();
-  const request = state.dialogs[0], host = element('dialogs');
-  host.querySelector('.queued-next')?.remove();
-  if (state.dialogs.length > 1) {
-    const next = node('div', '+' + (state.dialogs.length - 1) + ' queued ', 'queued-next');
-    next.append(node('b', '·'), node('b', state.dialogs[1].title)); host.append(next);
-  }
-  if (dialogId === request?.id) return;
-  dialogId = request?.id;
-  clearInterval(dialogTimer);
-  host.querySelector('.dialog')?.remove();
-  if (!request) { focusComposer(); return; }
-  const card = node('form', undefined, 'dialog'); card.tabIndex = -1;
-  const head = node('div', undefined, 'head'); head.append(node('span', request.title, 'title')); card.append(head);
-  if ('message' in request && request.message) card.append(node('div', request.message, 'msg2'));
-  if ('timeout' in request && request.timeout) {
-    const count = node('span', undefined, 'count'), fuse = node('span', undefined, 'fuse'); head.append(count); card.append(fuse);
-    const end = request.expires ?? Date.now() + request.timeout;
-    const left = Math.max(0, end - Date.now());
-    fuse.style.width = Math.min(100, left / request.timeout * 100) + '%'; fuse.style.animation = 'burn ' + left + 'ms linear forwards';
-    const tick = () => { count.textContent = Math.ceil(Math.max(0, end - Date.now()) / 1000) + 's'; };
-    tick(); dialogTimer = setInterval(tick, 1000);
-  }
-  let field: HTMLInputElement | HTMLTextAreaElement | undefined, selection: ReturnType<typeof cursor> | undefined;
-  if (request.method === 'select') {
-    const list = node('div', undefined, 'opts'); list.setAttribute('role', 'listbox');
-    const options = request.options.map((text, index) => { const option = node('div', undefined, 'opt'); option.append(node('span', '', 'k'), node('span', text)); option.onclick = () => selection?.mark(index); option.ondblclick = () => answer(false); list.append(option); return option; });
-    selection = cursor(options, (row, chosen) => { if (row.firstElementChild) row.firstElementChild.textContent = chosen ? '›' : ''; });
-    selection.mark(0); card.append(list);
-  } else if (request.method !== 'confirm' && request.method !== 'close') {
-    field = node(request.method === 'editor' ? 'textarea' : 'input', undefined, 'in' + (request.method === 'editor' ? ' multi' : ''));
-    field.value = request.method === 'editor' ? request.prefill || '' : ''; field.placeholder = request.method === 'input' ? request.placeholder || '' : ''; field.setAttribute('aria-label', request.title); card.append(field);
-  }
-  const foot = node('div', undefined, 'foot'); foot.append(node('span', request.method === 'select' ? '↑↓ choose' : request.method === 'editor' ? '⇧↩ newline' : ''), node('span', undefined, 'sp'));
-  const cancel = button(request.method === 'confirm' ? 'No' : 'Cancel', '⎋');
-  const submit = button(request.method === 'close' ? 'Close' : request.method === 'confirm' ? 'Yes' : request.method === 'select' ? 'Select' : 'Submit', request.method === 'editor' ? '⌃↩' : '↩', true);
-  cancel.tabIndex = submit.tabIndex = 0;
-  const answer = async (cancelled: boolean) => {
-    if (submit.disabled) return;
-    submit.disabled = cancel.disabled = true;
-    try { await fetchJSON('/dialog', { sessionId: state.sessionId, id: request.id, ...(cancelled ? { cancelled: true } : request.method === 'confirm' || request.method === 'close' ? { confirmed: true } : { value: field ? field.value : request.method === 'select' && selection ? request.options[selection.index] : undefined }) }); }
-    catch (error) { reportError(error); submit.disabled = cancel.disabled = false; }
-  };
-  card.onsubmit = event => { event.preventDefault(); void answer(false); };
-  submit.onclick = () => answer(false); cancel.onclick = () => answer(true);
-  card.onkeydown = event => {
-    if (event.metaKey || event.isComposing || event.ctrlKey && event.key !== 'Enter') return;
-    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); void answer(true); }
-    else if (request.method === 'select' && ['ArrowUp', 'ArrowDown'].includes(event.key)) { event.preventDefault(); selection?.mark(selection.index + (event.key === 'ArrowDown' ? 1 : -1)); }
-    else if (request.method === 'select' && /^[1-9]$/.test(event.key)) { event.preventDefault(); selection?.mark(Number(event.key) - 1); }
-    else if (event.key === 'Enter' && (request.method !== 'editor' || event.ctrlKey) && event.target !== cancel) { event.preventDefault(); void answer(false); }
-  };
-  foot.append(cancel, submit); card.append(foot); host.prepend(card); (field || card).focus();
+  if (sessionPicker === 'confirm') return;
+  const request = state.dialogs[0];
+  const previous = dialogId; dialogId = request?.id;
+  renderQuestion(request ? {
+    ...(request.method === 'input' ? { ...request, placeholder: request.placeholder ?? '' } : request.method === 'editor' ? { ...request, prefill: request.prefill ?? '' } : request), detail: 'message' in request ? request.message : undefined,
+    whilePending: 'locked',
+    ...('timeout' in request && request.timeout ? { expires: request.expires ?? Date.now() + request.timeout } : {}),
+    queued: state.dialogs.length > 1 ? { count: state.dialogs.length - 1, next: state.dialogs[1].title } : undefined,
+  } : undefined);
+  if (!request && previous) focusComposer();
 }
 function unqueue(kind: 'steer' | 'follow-up', index: number, text: string): Promise<boolean> {
   const origin = state.sessionId;
@@ -1584,22 +1540,17 @@ async function stop() {
   finally { submitting = false; }
 }
 function hasFailed() { return state.life.type === 'failed'; }
+const renderExit = mountExit(exitHost, async () => {
+  try { await fetchJSON('/agent/start', { sessionId: state.sessionId }); return true; }
+  catch (error) { reportError(error); return false; }
+});
 function exited() {
   composerFocus();
-  const host = element('exited'); host.hidden = !hasFailed();
   const life = state.life;
-  const at = life.type === 'failed' ? life.at : undefined;
-  if (shownExit === at) return;
-  shownExit = at; host.replaceChildren();
-  if (life.type !== 'failed') return;
-  closePicker();
-  const card = node('div', undefined, 'card'), head = node('div', undefined, 'head');
-  const title = node('span', 'koa could not start the agent', 'title'); head.append(title, node('span', timestamp(life.at), 'count'));
-  const actions = node('div', 'Start again creates the session again', 'acts'), start = button('Start again', '↩', true);
-  start.onclick = async () => { start.disabled = true; try { await fetchJSON('/agent/start', { sessionId: state.sessionId }); } catch (error) { reportError(error); start.disabled = false; } };
-  actions.append(node('span', undefined, 'sp'), start); card.append(head, node('pre', life.message));
-  if (!state.sessionFile) card.append(node('div', 'No session file was saved. Start again starts a fresh session.', 'fresh'));
-  card.append(actions); host.append(card); start.focus();
+  exitHost.hidden = life.type !== 'failed';
+  if (life.type === 'failed' && shownExit !== life.at) closePicker();
+  shownExit = life.type === 'failed' ? life.at : undefined;
+  renderExit(life.type === 'failed' ? { at: timestamp(life.at), message: life.message, fresh: !state.sessionFile } : undefined);
 }
 let pickerModel: Picker | undefined;
 const renderPicker = mountPicker(element('picker'), choice => { void choosePicker(choice); }, closePicker);
@@ -1743,7 +1694,7 @@ function applyState(record: State, snapshot = false) {
 
 function leaveView(next: string) {
   const previous = state.view.id;
-  closeSessions(); closePicker(); closeLightbox(); closeBarMenu();
+  closeSessions(); closePicker(); closeLightbox(); pathRow.closeMenu();
   editor.resetCompletion(); transcriptHistory.cancel('request'); editorId = undefined; escaped = false; takingBack = undefined;
   setAlert('');
   draft.view(next);
@@ -1755,23 +1706,22 @@ function rescopeImages() {
   for (const thumb of element('items').querySelectorAll<HTMLButtonElement>('[data-base]')) {
     const image = thumb.firstElementChild, src = scoped(thumb.getAttribute('data-base') ?? '', state.sessionId);
     if (!(image instanceof HTMLImageElement) || image.getAttribute('src') === src) continue;
-    thumb.classList.remove('gone'); thumb.removeAttribute('role'); thumb.removeAttribute('title'); thumb.disabled = false;
-    while (thumb.children.length > 2) thumb.lastElementChild?.remove();
+    thumb.classList.remove('gone', 'ko-image-gone'); thumb.classList.add('ko-image-loading'); thumb.removeAttribute('role'); thumb.removeAttribute('title'); thumb.disabled = false;
+    while (thumb.children.length > 1) thumb.lastElementChild?.remove();
     image.hidden = false; image.setAttribute('src', src);
   }
 }
-// The job view: its page module, and the hooks that tie it to the one follow mechanism above.
+let jobFoot: Dock['job'];
 const job = createJobPage({
-  root: element('jobv'), foot: { dot: element('job-dot'), word: element('job-word'), time: element('job-time'), count: element('job-count'), act: element('job-act') }, node, resync, reportError,
+  root: element('jobv'), foot: foot => { jobFoot = foot; commitDock.job(foot); }, node, resync, reportError,
   log: link => previewFile(link, '/job/log'),
   earlier: async (id, jobEpoch, before) => { const result = await fetchJSON('/job/earlier', { sessionId: state.sessionId, id, epoch: jobEpoch, before }); decide({ type: 'history' }); return result; },
-  act: (action, id) => { fetchJSON(action === 'stop' ? '/job/stop' : '/job/clear', { sessionId: state.sessionId, id }).catch(reportError); },
   changed: () => decide({ type: 'layout', cause: 'layout' }),
 });
 function showJobView() {
   const current = state.view.type === 'job' ? state.view : undefined;
   document.body.classList.toggle('jobmode', !!current);
-  element('jobv').hidden = element('jobfoot').hidden = !current;
+  element('jobv').hidden = !current;
   if (current) job.show(current); else job.hide();
 }
 function jobOpen(ref: WireJob) {
@@ -1781,65 +1731,21 @@ function jobOpen(ref: WireJob) {
   return link;
 }
 function jobLog(ref: WireJob) { const result = node('div', 'log: ' + ref.log, 'delta'); result.append(' ', jobOpen(ref)); return result; }
-const bar = element('bar'), barMenu = element('bar-menu');
-let shownBar: string | undefined;
+const pathRow = mountPath(element('path'));
+let shownPath = '';
 const viewedName = () => state.view.path.length > 1 ? '@' + (state.view.path.at(-1)?.name ?? '') : 'koa';
-function closeBarMenu() { barMenu.hidden = true; barMenu.replaceChildren(); }
 function viewTo(id: string) {
-  closeBarMenu();
+  pathRow.closeMenu();
   fetchJSON('/view', { sessionId: transition?.phase.kind === 'snapshot' ? transition.phase.next.sessionId : state.sessionId, id }).catch(error => { if (error?.status !== 409) reportError(error); });
 }
-function drawBar(collapse: boolean) {
-  const path = state.view.path, last = path.length - 1, ancestors = path.slice(0, last), hidden = collapse ? ancestors.slice(1, -1) : [];
-  const part = (label: string, className: string, id?: string, title = label) => {
-    const result = node(id === undefined ? 'span' : 'button', label, className);
-    result.title = title;
-    if (id !== undefined) { result.dataset.view = id; result.onclick = () => viewTo(id); }
-    return result;
-  };
-  const separator = () => { const result = node('span', '›', 'sep'); result.setAttribute('aria-hidden', 'true'); return result; };
-  const back = part('‹', 'back', path[last - 1].id, 'Back to @' + path[last - 1].name);
-  back.setAttribute('aria-label', back.title);
-  bar.replaceChildren(back);
-  ancestors.forEach(ancestor => {
-    if (hidden.includes(ancestor)) {
-      if (ancestor !== hidden[0]) return;
-      const menu = node('button', '…', 'ellipsis'); menu.title = hidden.map(entry => '@' + entry.name).join(' › ');
-      menu.setAttribute('aria-haspopup', 'menu'); menu.onclick = () => openBarMenu(menu, hidden);
-      bar.append(menu, separator());
-      return;
-    }
-    bar.append(part('@' + ancestor.name, 'anc', ancestor.id), separator());
-  });
-  bar.append(part((path[last].type === 'job' ? '' : '@') + path[last].name, 'cur'));
-}
-function openBarMenu(anchor: HTMLElement, hidden: { id: string; name: string }[]) {
-  if (!barMenu.hidden) { closeBarMenu(); return; }
-  barMenu.replaceChildren(...hidden.map(entry => { const row = node('button', '@' + entry.name); row.setAttribute('role', 'menuitem'); row.onclick = () => viewTo(entry.id); return row; }));
-  const rect = anchor.getBoundingClientRect(), bounds = bar.getBoundingClientRect();
-  barMenu.style.left = Math.max(8, Math.min(rect.left - 6, innerWidth - 8 - 140)) + 'px'; barMenu.style.top = bounds.bottom + 4 + 'px';
-  barMenu.hidden = false;
-}
-function layoutBar(column = element('transcript').getBoundingClientRect()) {
-  if (bar.hidden) return;
-  bar.style.left = column.left + 8 + 'px'; bar.style.maxWidth = Math.max(0, column.width - 16) + 'px';
-  bar.classList.remove('cap', 'shrink', 'noback');
-  const overflows = () => bar.scrollWidth > bar.clientWidth + 1.5;
-  drawBar(false);
-  if (!overflows()) return;
-  if (state.view.path.length > 3) { drawBar(true); if (!overflows()) return; }
-  bar.classList.add('cap');
-  if (!overflows()) return;
-  bar.classList.add('shrink');
-  if ((bar.querySelector('.cur')?.getBoundingClientRect().width ?? 40) < 40) bar.classList.add('noback');
-}
 function renderBar() {
-  const signature = JSON.stringify(state.view.path), shown = state.view.path.length > 1;
+  const path = state.view.path, shown = path.length > 1;
+  const signature = JSON.stringify(path.map(entry => [entry.id, entry.name, entry.type]));
+  if (signature === shownPath) return;
+  shownPath = signature;
   document.body.classList.toggle('viewing', shown);
-  bar.hidden = !shown;
-  if (signature === shownBar) return;
-  shownBar = signature; closeBarMenu();
-  if (shown) layoutBar(); else bar.replaceChildren();
+  element('path').hidden = !shown;
+  pathRow.render(shown ? { crumbs: path.map((entry, index) => ({ label: (entry.type === 'job' ? '' : '@') + entry.name, onClick: index < path.length - 1 ? () => viewTo(entry.id) : undefined })), onBack: () => viewTo(path[path.length - 2].id) } : undefined);
 }
 function dockResized(height: number) {
   document.body.style.setProperty('--dock-h', height + 'px');
@@ -2050,7 +1956,7 @@ function connect() {
 }
 window.addEventListener('pagehide', () => { closed = true; source?.close(); clearTimeout(reconnect); });
 window.addEventListener('pageshow', event => { if (event.persisted && closed && !failed) { closed = false; connect(); } });
-const sessionHost = element('session-picker');
+let sessionAnswer: Parameters<typeof mountQuestion>[1]['answer'] | undefined;
 let sessionRows: Partial<Record<SessionScope, SessionRow[]>> = {};
 let sessionList: { source: SessionRow[]; model: Extract<Sessions, { kind: 'list' }> } | undefined;
 let sessionScope: SessionScope = 'current', sessionScan: AbortController | undefined, sessionAction: AbortController | undefined;
@@ -2071,9 +1977,10 @@ function dockModel(): Dock {
   const drop = draft.hover && !state.edit;
   return {
     view: state.view.id,
+    draftOff: hasFailed() || state.dialogs.length > 0 || sessionPicker === 'confirm',
     picking: pickerModel?.kind,
     sessions: sessionsOpen() ? { shown: sessionsModel().kind === 'list' ? sessionList?.model.rows.length ?? 0 : 0, total: sessionRows[sessionScope]?.length ?? 0, scope: sessionScope } : undefined,
-    bar: !state.edit && (drop || composerReceivesKeys()) ? 'accent' : 'none',
+    bar: state.edit || state.view.type === 'job' ? 'none' : hasFailed() ? 'error' : state.dialogs.length || sessionPicker === 'confirm' ? 'warning' : drop || composerReceivesKeys() ? 'accent' : 'none',
     latest: scrollDecision.latest.show ? { unread: scrollDecision.latest.count } : undefined,
     queue: ([['steer', state.queue.steering], ['follow-up', state.queue.followUp]] as const).flatMap(([kind, entries]) => entries.map((entry, index) => ({ kind, index, text: entry.text, attachments: entry.attachments.length }))),
     foot: {
@@ -2084,26 +1991,29 @@ function dockModel(): Dock {
       extras: Object.entries(state.statuses || {}).sort(([a], [b]) => a.localeCompare(b)),
       cwd: [path.slice(0, slash + 1), path.slice(slash + 1)],
     },
-    job: state.view.type === 'job', alert: alertText, drop, editing: state.edit?.editor,
+    job: state.view.type === 'job' ? jobFoot : undefined, alert: alertText, drop, editing: state.edit?.editor,
   };
 }
 let currentDock: Dock;
-const commitDock = mountDock(element('dock'), { draft: fieldHost, attachments: attachmentHost, legacy: legacySlots }, {
+const commitDock = mountDock(element('dock'), { draft: fieldHost, attachments: attachmentHost, question: questionHost, exit: exitHost }, {
   latest: () => decide({ type: 'latest' }), unqueue,
   scope: scope => { void openSessions(scope); },
   pick: kind => { void picker(kind); },
   editorPane: () => { if (state.edit) window.ko?.focus?.(state.edit.pane); },
+  job: () => { if (state.view.type === 'job') void fetchJSON(state.view.job.state.type === 'running' ? '/job/stop' : '/job/clear', { sessionId: state.sessionId, id: state.view.id }).catch(reportError); },
 });
 function renderDock(dock: Dock) { currentDock = dock; commitDock(dock); }
 renderDock(dockModel());
 function closeSessions() {
+  if (sessionPicker === 'confirm') renderQuestion(undefined);
+  sessionAnswer = undefined;
   sessionScan?.abort(); sessionScan = undefined; sessionAction?.abort(); sessionAction = undefined;
   document.removeEventListener('keydown', sessionKeys, { capture: true });
   sessionRows = {}; sessionList = undefined;
-  sessionPicker = 'closed'; sessionHost.hidden = true;
+  sessionPicker = 'closed';
+  dialogs();
   renderSessionPage(undefined, '');
   if (sessionDraft !== undefined) { const text = sessionDraft; sessionDraft = undefined; editor.plain(false); editor.setText(text); }
-  if (document.activeElement instanceof HTMLElement && sessionHost.contains(document.activeElement)) document.activeElement.blur();
   refreshComposer(); focusComposer();
 }
 function sessionsModel(): Sessions {
@@ -2148,7 +2058,6 @@ async function openSessions(scope: SessionScope = 'current') {
   if (editing()) return;
   closePicker(); sessionScan?.abort(); sessionScan = undefined;
   sessionScope = scope; sessionPicker = 'loading';
-  sessionHost.hidden = true;
   document.addEventListener('keydown', sessionKeys, { capture: true });
   if (sessionDraft === undefined) { sessionDraft = editor.text(); editor.plain(true); editor.setText(''); }
   refreshSessions(); refreshComposer(); editor.focus();
@@ -2172,30 +2081,24 @@ async function chooseSession(choice: { type: 'switch'; path: string } | { type: 
   finally { if (sessionPicker === 'switching') closeSessions(); }
 }
 async function sessionCommand(kind: 'resume' | 'new') {
-  const continueSession = async () => { closeSessions(); if (kind === 'resume') { await openSessions(); } else await chooseSession({ type: 'new' }); };
+  const continueSession = async () => { closeSessions(); if (kind === 'resume') await openSessions(); else await chooseSession({ type: 'new' }); };
   const commandRunning = state.bash.some(item => item.phase !== 'completed'), turnRunning = state.working;
   if (!turnRunning && !commandRunning) { await continueSession(); return; }
   const action = new AbortController(); sessionAction = action;
-  sessionPicker = 'confirm'; sessionHost.dataset.state = 'confirm'; sessionHost.hidden = false;
-  const card = node('div', undefined, 'dialog'), head = node('div', undefined, 'head'); head.append(node('span', 'Switch session?', 'title'));
-  const foot = node('div', '⎋ cancel · ↩ switch', 'foot'), cancel = button('Cancel'), confirm = button('Switch', '↩', true);
-  cancel.tabIndex = confirm.tabIndex = 0;
-  const perform = async () => {
-    if (confirm.disabled || action.signal.aborted) return;
-    confirm.disabled = true;
+  sessionPicker = 'confirm';
+  sessionAnswer = async (_id, value) => {
+    if ('cancelled' in value) { closeSessions(); return true; }
+    if (action.signal.aborted) return true;
     try {
       await fetchJSON('/abort', { sessionId: state.sessionId }, 'POST', action.signal);
-      if (action.signal.aborted) return;
+      if (action.signal.aborted) return true;
       if (commandRunning && turnRunning) await fetchJSON('/abort', { sessionId: state.sessionId }, 'POST', action.signal);
       if (!action.signal.aborted) await continueSession();
-    }
-    catch (error) { if (!action.signal.aborted) { closeSessions(); reportError(error); } }
+    } catch (error) { if (!action.signal.aborted) { closeSessions(); reportError(error); } }
+    return true;
   };
-  cancel.onclick = closeSessions; confirm.onclick = () => { void perform(); };
-  foot.append(node('span', undefined, 'sp'), cancel, confirm);
-  card.append(head, node('div', turnRunning ? 'koa is working on a turn; it will be aborted.' : 'a command is running; it will be cancelled.', 'msg2'), foot); sessionHost.replaceChildren(card);
-  sessionHost.onkeydown = event => { if (event.key === 'Escape' || event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); if (event.key === 'Escape') closeSessions(); else void perform(); } };
-  refreshComposer(); confirm.focus();
+  renderQuestion({ id: 'switch', whilePending: 'cancel', method: 'confirm', title: 'Switch session?', detail: turnRunning ? 'koa is working on a turn; it will be aborted.' : 'a command is running; it will be cancelled.', submit: 'Switch' });
+  refreshComposer();
 }
 function canSend(text: string) { if (state.compaction === 'running' || editing()) return false; const bang = editor.bash(); if (bang) return !!bang.command.trim() && !state.bash.some(item => item.phase !== 'completed') && !draft.busy && !draft.count; return /^\/\S+/.test(text.trim()) || !draft.busy && draft.count <= ATTACHMENT_LIMITS.files && (!!text.trim() || draft.count > 0); }
 let noticeTimer: number | undefined;
@@ -2356,12 +2259,11 @@ document.addEventListener('keydown', event => {
       : ['ArrowDown', 'PageDown', 'End', ' '].includes(event.key) ? 'down' : undefined;
     if (direction) decide({ type: 'input', direction });
   }
-  previewHover(event); if (previewKey(event)) return; if (!barMenu.hidden && event.key === 'Escape') { event.preventDefault(); closeBarMenu(); return; } if (state.view.type === 'job') return; if (!event.defaultPrevented && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !event.isComposing && event.key === 'g' && composerReceivesKeys() && !editing()) { event.preventDefault(); void openEditor(); return; } if (!event.defaultPrevented && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !event.isComposing && event.key === 'd' && composerReceivesKeys() && (editor.hasFocus() || !isControl(event.target)) && !pickerModel && sessionPicker === 'closed' && !editor.text()) { event.preventDefault(); quit(); return; } if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.isComposing || state.dialogs.length || pickerModel || sessionPicker !== 'closed') return; if (!event.shiftKey && !editor.composing() && composerReceivesKeys() && (editor.hasFocus() || !isControl(event.target))) {
+  previewHover(event); if (previewKey(event)) return; if (event.key === 'Escape' && pathRow.closeMenu()) { event.preventDefault(); return; } if (state.view.type === 'job') return; if (!event.defaultPrevented && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !event.isComposing && event.key === 'g' && composerReceivesKeys() && !editing()) { event.preventDefault(); void openEditor(); return; } if (!event.defaultPrevented && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !event.isComposing && event.key === 'd' && composerReceivesKeys() && (editor.hasFocus() || !isControl(event.target)) && !pickerModel && sessionPicker === 'closed' && !editor.text()) { event.preventDefault(); quit(); return; } if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.isComposing || state.dialogs.length || pickerModel || sessionPicker !== 'closed') return; if (!event.shiftKey && !editor.composing() && composerReceivesKeys() && (editor.hasFocus() || !isControl(event.target))) {
     if (event.key === 'Enter') { event.preventDefault(); void send(event.altKey ? 'follow_up' : 'prompt'); return; }
     if (event.altKey && event.key === 'ArrowUp') { event.preventDefault(); if (state.life.type === 'ready' && !editing() && !submitting) void takeBack().catch(reportError); return; }
   }
   if (event.key === 'Tab') { event.preventDefault(); if (!element('field').inert) editor.focus(); return; } if (composerReceivesKeys() && !event.altKey && event.key.length === 1 && !(event.key === ' ' && isControl(event.target)) && !isTextInput(event.target)) { event.preventDefault(); editor.focus(); editor.insert(event.key); return; } if (event.key === 'Enter' && hasFailed() && event.target === document.body) element('exited').querySelector('button')?.click(); if (event.key === 'Escape') { event.preventDefault(); if (editing()) return; if (stopRunning()) return; if (escaped) { editor.setText(''); } else { escaped = true; } } });
-document.addEventListener('pointerdown', event => { if (!barMenu.hidden && !barMenu.contains(event.target instanceof Node ? event.target : null) && !(event.target instanceof Element && event.target.closest('.ellipsis'))) closeBarMenu(); });
 element('scroll').onscroll = () => {
   decide({ type: 'scroll' });
   const geo = geometry(), top = geo.top - geo.origin, half = geo.viewport / 2, total = ensureTable().starts[order.length];
@@ -2381,10 +2283,8 @@ element('scroll').addEventListener('touchmove', event => {
 const layoutObserver = new ResizeObserver(entries => probe ? probe.within('ResizeObserver', () => resized(entries)) : resized(entries));
 function resized(entries: ResizeObserverEntry[]) {
   if (fontsReady && transcriptVisible() && (element('items').clientWidth !== measured.width || lineHeight() !== measured.lh)) invalidateExtents();
-  const column = entries.some(({ target }) => target === element('scroll')) && !bar.hidden ? element('transcript').getBoundingClientRect() : undefined;
   for (const { target, borderBoxSize } of entries) {
     if (target === element('dock')) { dockResized(borderBoxSize[0].blockSize); positionPicker(); }
-    if (target === element('scroll') && column) layoutBar(column);
   }
   if (lastMeasurement && (element('scroll').clientHeight !== lastMeasurement.viewport || element('scroll').clientWidth !== lastMeasurement.width)) decide({ type: 'resize' });
   decide({ type: 'layout', cause: 'layout' });

@@ -1,10 +1,10 @@
 import { ATTACHMENT_LIMITS } from '../koa-records.ts';
 import { fetchJSON } from './http.ts';
 import { preview } from './preview.ts';
-import { dots } from './working.ts';
+import { mountChips } from './chips.tsx';
 import type { Attachment } from '../koa-records.ts';
 
-type Chip = { view: HTMLDivElement; icon: HTMLSpanElement; name: HTMLSpanElement; detail: HTMLSpanElement; body: HTMLButtonElement; controller: AbortController; state: { type: 'pending'; name: string; size: number; received: number; id?: string } | { type: 'ready'; file: Attachment } | { type: 'refused'; name: string; reason: string } };
+type Chip = { key: number; controller: AbortController; state: { type: 'pending'; name: string; id?: string } | { type: 'ready'; file: Attachment } | { type: 'refused'; name: string; reason: string } };
 const sizeLabel = (size: number) => size >= 1048576 ? (size / 1048576).toFixed(size >= 10 * 1048576 ? 0 : 1) + ' MB' : size >= 1024 ? Math.ceil(size / 1024) + ' KB' : size + ' B';
 
 const COMMAND_REFUSAL = 'a command takes no attachments';
@@ -12,15 +12,28 @@ const COMMAND_REFUSAL = 'a command takes no attachments';
 export function attach(host: HTMLElement, changed: () => void, refusal: () => 'command' | 'editing' | undefined) {
   const chips: Chip[] = [], saved = new Map<string, Chip[]>();
   let current: string | undefined;
-  const notice = document.createElement('div'); notice.className = 'attach-notice'; notice.hidden = true; host.append(notice);
+  const renderChips = mountChips(host);
+  let nextKey = 0, rendered = '';
   let timer: ReturnType<typeof setTimeout> | undefined, hover = false, depth = 0, transient = '';
   const layout = () => {
     const command = refusal() === 'command';
     if (!command && transient === COMMAND_REFUSAL) transient = '';
     const text = command && chips.length ? COMMAND_REFUSAL : transient;
-    for (const chip of chips) chip.view.classList.toggle('refused', command || chip.state.type === 'refused');
-    notice.textContent = text; notice.hidden = !text;
-    host.hidden = chips.length === 0 && notice.hidden;
+    const signature = JSON.stringify([command, text, chips.map(chip => [chip.key, chip.state.type === 'pending' ? ['pending', chip.state.name] : chip.state])]);
+    if (signature === rendered) return;
+    rendered = signature;
+    renderChips(chips.map(chip => {
+      const state = chip.state, file = state.type === 'ready' ? state.file : undefined;
+      return {
+        key: chip.key, icon: file?.kind === 'image' ? { image: '/attachments/' + file.id } : 'file' as const,
+        name: file?.name ?? (state.type === 'ready' ? '' : state.name),
+        detail: state.type === 'refused' ? state.reason : file ? sizeLabel(file.size) : '',
+        pending: state.type === 'pending', tone: command || state.type === 'refused' ? 'error' as const : 'rest' as const,
+        open: file ? (target: HTMLElement) => preview('/attachments/' + file.id, target, file.kind, changed, file.name, file.size) : undefined,
+        remove: () => remove(chip),
+      };
+    }), text);
+    host.hidden = chips.length === 0 && !text;
   };
   const refresh = () => { layout(); changed(); };
   const hovering = (value: boolean) => { if (hover !== value) { hover = value; changed(); } };
@@ -30,46 +43,25 @@ export function attach(host: HTMLElement, changed: () => void, refusal: () => 'c
   const deleteFile = (id: string) => { void fetchJSON(`/attachments/${id}/delete`).catch(() => {}); };
   const remove = (chip: Chip, erase = true) => {
     const index = chips.indexOf(chip); if (index < 0) return;
-    chips.splice(index, 1); chip.view.remove(); chip.controller.abort();
+    chips.splice(index, 1); chip.controller.abort();
     const id = chip.state.type === 'ready' ? chip.state.file.id : chip.state.type === 'pending' ? chip.state.id : undefined;
     if (erase && id) deleteFile(id);
     refresh();
   };
-  const render = (chip: Chip) => {
-    const state = chip.state, file = state.type === 'ready' ? state.file : undefined;
-    chip.name.textContent = file?.name ?? (state.type === 'ready' ? '' : state.name);
-    chip.body.setAttribute('aria-label', chip.name.textContent);
-    chip.body.disabled = state.type !== 'ready';
-    chip.icon.className = state.type === 'pending' ? 'attach-icon pending' : 'attach-icon';
-    chip.body.onclick = () => { if (chip.state.type === 'ready') preview('/attachments/' + chip.state.file.id, chip.body, chip.state.file.kind, changed, chip.state.file.name); };
-    if (file?.kind === 'image') { const image = document.createElement('img'); image.src = '/attachments/' + file.id; image.alt = ''; chip.icon.replaceChildren(image); }
-    else if (state.type === 'pending') { if (chip.icon.firstElementChild?.className !== 'dots') chip.icon.replaceChildren(dots()); }
-    else chip.icon.innerHTML = '<svg viewBox="0 0 16 16"><path d="M4 1.5h5.5L13 5v9.5H4z"/><path d="M9.5 1.5V5H13"/></svg>';
-    chip.detail.classList.toggle('reason', state.type === 'refused');
-    chip.detail.textContent = state.type === 'refused' ? state.reason : state.type === 'pending' ? (state.size >= 1048576 ? Math.floor(state.received / 1048576) + ' / ' + Math.ceil(state.size / 1048576) + ' MB' : sizeLabel(state.received) + ' / ' + sizeLabel(state.size)) : sizeLabel(state.file.size);
-    refresh();
-  };
   const create = (state: Chip['state']) => {
-    const view = document.createElement('div'); view.className = 'attach-chip';
-    const body = document.createElement('button'); body.type = 'button'; body.tabIndex = -1; body.className = 'attach-body';
-    const icon = document.createElement('span'), name = document.createElement('span'), detail = document.createElement('span');
-    name.className = 'attach-name'; detail.className = 'attach-detail'; body.append(icon, name, detail);
-    const close = document.createElement('button'); close.type = 'button'; close.tabIndex = -1; close.className = 'attach-remove'; close.innerHTML = '<svg viewBox="0 0 10 10"><path d="m2 2 6 6m0-6-6 6"/></svg>'; close.setAttribute('aria-label', 'Remove attachment');
-    view.append(body, close);
-    const chip: Chip = { view, icon, name, detail, body, controller: new AbortController(), state };
-    close.onclick = () => remove(chip);
-    chips.push(chip); host.insertBefore(view, notice); render(chip);
+    const chip: Chip = { key: nextKey++, controller: new AbortController(), state };
+    chips.push(chip); refresh();
     return chip;
   };
   const add = async (source: File) => {
     const name = source.name;
     if (chips.filter(chip => chip.state.type !== 'refused').length >= ATTACHMENT_LIMITS.files) { create({ type: 'refused', name, reason: 'too many' }); return; }
     if (source.size > ATTACHMENT_LIMITS.fileBytes) { create({ type: 'refused', name, reason: 'over ' + ATTACHMENT_LIMITS.fileBytes / 1048576 + ' MB' }); return; }
-    const chip = create({ type: 'pending', name, size: source.size, received: 0 });
+    const chip = create({ type: 'pending', name });
     try {
       const created = await fetchJSON('/attachments', { name, type: source.type, size: source.size });
       if (!chips.includes(chip)) { deleteFile(created.id); return; }
-      chip.state = { type: 'pending', name, size: source.size, received: 0, id: created.id };
+      chip.state = { type: 'pending', name, id: created.id };
       let offset = 0;
       do {
         const bytes = new Uint8Array(await source.slice(offset, offset + ATTACHMENT_LIMITS.chunkBytes).arrayBuffer());
@@ -77,15 +69,15 @@ export function attach(host: HTMLElement, changed: () => void, refusal: () => 'c
         if (!chips.includes(chip)) return;
         if (result.received !== offset + bytes.length) throw Error('Upload offset does not match');
         offset = result.received;
-        if (result.attachment) chip.state = { type: 'ready', file: result.attachment }; else chip.state = { type: 'pending', name, size: source.size, received: offset, id: created.id };
-        render(chip);
+        if (result.attachment) chip.state = { type: 'ready', file: result.attachment }; else chip.state = { type: 'pending', name, id: created.id };
+        if (result.attachment) refresh();
       } while (offset < source.size);
       if (chip.state.type !== 'ready') throw Error('Upload did not finish');
     } catch (error) {
       if (!chips.includes(chip)) return;
       const id = chip.state.type === 'pending' ? chip.state.id : undefined;
       if (id) deleteFile(id);
-      chip.state = { type: 'refused', name, reason: error instanceof Error ? error.name === 'TimeoutError' ? 'upload timed out' : error.message : 'not readable' }; render(chip);
+      chip.state = { type: 'refused', name, reason: error instanceof Error ? error.name === 'TimeoutError' ? 'upload timed out' : error.message : 'not readable' }; refresh();
     }
   };
   const drop = (event: DragEvent) => {
@@ -123,9 +115,8 @@ export function attach(host: HTMLElement, changed: () => void, refusal: () => 'c
       if (previous === undefined) return;
       for (const chip of [...chips]) if (chip.state.type !== 'ready') remove(chip);
       const hidden = chips.splice(0);
-      for (const chip of hidden) chip.view.remove();
       saved.set(previous, hidden);
-      for (const chip of saved.get(id) ?? []) { chips.push(chip); host.insertBefore(chip.view, notice); }
+      for (const chip of saved.get(id) ?? []) chips.push(chip);
       saved.delete(id); beginDrop();
     },
     get hover() { return hover; },

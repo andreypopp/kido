@@ -42,6 +42,15 @@ test('dock model carries the neutral focus, queue, alert and editor state withou
   assert.equal(evaluate('window.dockShown.bar'), 'accent');
 });
 
+test('dock bar gives questions and failures priority and stays off for jobs and editing', async () => {
+  const app = await page(), evaluate = app.repl();
+  const bar = (change: string) => evaluate("state={...state," + change + "};refreshComposer();window.dockShown.bar");
+  assert.equal(bar("life:{type:'ready'},dialogs:[{id:'q',method:'confirm',title:'Question'}]"), 'warning');
+  assert.equal(bar("life:{type:'failed',at:1,message:'Failed'}"), 'error');
+  assert.equal(bar("edit:{editor:'nano',pane:'p'}"), 'none');
+  assert.equal(bar("edit:undefined,view:{type:'job',id:'job'}"), 'none');
+});
+
 test('dock queue removal keeps its kind, index, text and session', async () => {
   const app = await page(), evaluate = app.repl(), requests: unknown[] = [];
   app.context.fetch = async (path?: string, init?: { body?: string }) => { requests.push([path, JSON.parse(init?.body ?? '{}')]); return { ok: true, json: async () => ({}) }; };
@@ -128,7 +137,7 @@ test('attachment queue restores chips and separates sent paths', async () => {
   await evaluate('takeBack()');
   assert.equal(app.text(), 'Review');
   assert.equal(evaluate("draft.count"), 1);
-  assert.equal(evaluate("element('attachments').querySelector('.attach-name').textContent"), 'notes.md');
+  assert.equal(evaluate("window.chipsShown[0].name"), 'notes.md');
   await evaluate('send()');
   assert.deepEqual(requests.at(-1), { path: '/prompt', body: { sessionId: 's', text: 'Review', mode: 'prompt', attachments: ['note'] } });
   assert.equal(evaluate('draft.count'), 0);
@@ -255,10 +264,15 @@ async function page() {
     };
   };
   const history: { state: unknown; replaceState(state: unknown): void } = { state: null, replaceState(state) { this.state = state; } };
-  const mountDock = (_host: unknown, _slots: unknown, actions: unknown) => { Reflect.set(context.window, 'dockActions', actions); return (dock: unknown) => { Reflect.set(context.window, 'dockShown', dock); }; };
+  const mountDock = (_host: unknown, _slots: unknown, actions: unknown) => { Reflect.set(context.window, 'dockActions', actions); return Object.assign((dock: unknown) => { Reflect.set(context.window, 'dockShown', dock); }, { job: (job: unknown) => { Reflect.get(context.window, 'dockShown').job = job; } }); };
   const mountPicker = (_host: unknown, choose: unknown, close: unknown) => { Object.assign(context.window, { pickerChoose: choose, pickerClose: close }); return (picker: unknown) => { Reflect.set(context.window, 'pickerShown', picker); }; };
   const mountSessions = (_host: unknown, actions: unknown) => { Reflect.set(context.window, 'sessionActions', actions); return (sessions: unknown) => { Reflect.set(context.window, 'sessionsShown', sessions); }; };
-  const context = { mountSessions, marked, listKey, mountPicker, mountDock, history, ResizeObserver, matchMedia: () => ({ matches: false, addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, fetch: async () => ({ ok: true, json: async () => ({}) }) };
+  const mountQuestion = (_host: unknown, actions: unknown) => { Object.assign(context.window, { questionActions: actions }); return (question: unknown) => { Object.assign(context.window, { questionShown: question }); }; };
+  const mountExit = (_host: unknown, start: unknown) => { Reflect.set(context.window, 'exitStart', start); return (exit: unknown) => { Reflect.set(context.window, 'exitShown', exit); }; };
+  const mountChips = (_host: unknown) => (chips: unknown, notice: unknown) => { Object.assign(context.window, { chipsShown: chips, chipNotice: notice }); };
+  const mountPreview = (_host: unknown, url: string, name: string, close: unknown, bytes?: number) => { Object.assign(context.window, { previewShown: {url,name,bytes}, previewClose: close }); return () => { Reflect.set(context.window, 'previewShown', undefined); }; };
+  const mountPath = (_host: unknown) => ({ render: (path: unknown) => { Reflect.set(context.window, 'pathShown', path); }, closeMenu: () => false });
+  const context = { mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, history, ResizeObserver, matchMedia: () => ({ matches: false, addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, fetch: async () => ({ ok: true, json: async () => ({}) }) };
   const answersSource = pageSource('page/answers.ts').replace(/^export /gm, '');
   const annotationsSource = pageSource('page/annotations.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(answersSource + '\n' + annotationsSource + '\n({annotations,update,head,quote})', context));
@@ -268,7 +282,7 @@ async function page() {
   Object.assign(context, { NodeFilter: { SHOW_TEXT: 4 }, getSelection: () => context.window.getSelection() });
   const attachSource = pageSource('page/attach.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   const httpSource = pageSource('page/http.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
-  const previewSource = pageSource('page/preview.ts').replace(/^export /gm, '');
+  const previewSource = pageSource('page/preview.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(previewSource + '\n({preview,previewKey,closeLightbox})', context));
   Object.assign(context, { ...runInNewContext(httpSource + '\n({fetchJSON,scoped})', context), attach: runInNewContext(attachSource + '\nattach', context) });
   const jobSource = ['page/job-output.ts', 'page/job.ts'].map(name => pageSource(name).replace(/^import .*;\n/gm, '').replace(/^export /gm, '')).join('\n');
@@ -453,7 +467,7 @@ test('Tab outside the composer returns focus without changing dialog keys', asyn
     assert.equal(prevented, true, 'page Tab must prevent focus navigation');
     assert.equal(app.context.document.activeElement, app.prompt());
   }
-  app.run("state={...state,dialogs:[{id:'q',method:'input',title:'Question'}]};dialogs();element('dialogs').children[0].children[1].focus()");
+  app.run("state={...state,dialogs:[{id:'q',method:'input',title:'Question'}]};dialogs();node('input').focus()");
   const input = app.context.document.activeElement;
   let prevented = false;
   app.listeners.get('keydown')?.({ key: 'Tab', target: input, preventDefault() { prevented = true; } });
@@ -519,15 +533,12 @@ test('bang attachments stay in the draft, turn red with a notice and new file dr
   const leave = app.run(`
     state={...state,life:{type:'ready'}};
     draft.restore([{id:'keep',name:'notes.md',path:'/tmp/notes.md',kind:'file',mimeType:'text/markdown',size:1}]);
-    const chips=element('attachments');
-    if (chips.children[0].classList.contains('refused')) throw Error('chip refused outside a command');
+    if (window.chipsShown[0].tone==='error') throw Error('chip refused outside a command');
     editor.setText('!echo hi');
     if (canSend(editor.text()) || draft.count!==1) throw Error('attachment was sent or removed');
-    if (!chips.children[0].classList.contains('refused')) throw Error('chip not refused');
-    if (chips.children[0].children[0].children[2].classList.contains('reason')) throw Error('command-mode detail keyed red');
-    const line=chips.children.at(-1);
-    if (line.className!=='attach-notice'||line.hidden||line.textContent!=='${notice}') throw Error('missing notice: '+line.textContent);
-    (()=>{editor.setText('normal');return [chips.children[0].classList.contains('refused'),line.hidden]});
+    if (window.chipsShown[0].tone!=='error') throw Error('chip not refused');
+    if (window.chipNotice!=='${notice}') throw Error('missing notice: '+window.chipNotice);
+    (()=>{editor.setText('normal');return [window.chipsShown[0].tone==='error',!window.chipNotice]});
   `);
   let prevented = false;
   app.listeners.get('drop')?.({ defaultPrevented: false, dataTransfer: { files: [{}], items: [] }, preventDefault() { prevented = true; } });
@@ -611,16 +622,18 @@ test('/copy keeps an empty response warning local and does not clear the clipboa
   assert.equal(result, 'No assistant response to copy.');
 });
 
-test('the process close dialog has Close and Cancel with no text input', async () => {
-  const app = await page();
-  const result = app.run(`
-    state={...state,dialogs:[{id:'close',method:'close',title:'Close koa?',message:'Still working'}]};dialogs();
-    const form=element('dialogs').children[0];
-    const nodes=[];const walk=node=>{nodes.push(node);for(const child of node.children)if(typeof child==='object')walk(child)};walk(form);
-    [nodes.filter(node=>['INPUT','TEXTAREA'].includes(node.tagName)).length,nodes.filter(node=>node.tagName==='BUTTON').map(node=>node.textContent)];
-  `);
-  assert.equal(result[0], 0);
-  assert.deepEqual(Array.from(result[1]), ['Cancel', 'Close']);
+test('questions project method, detail, expiry and queued requests and send scoped answers', async () => {
+  const app = await page(), evaluate = app.repl(), requests: unknown[] = [];
+  app.context.fetch = async (path?: string, init?: { body?: string }) => { requests.push([path, JSON.parse(init?.body ?? '{}')]); return { ok: true, json: async () => ({}) }; };
+  evaluate("state={...state,sessionId:'s',dialogs:[{id:'q',method:'input',title:'Question',message:'Detail',placeholder:'Answer',timeout:5000,expires:1700000017000},{id:'next',title:'Next'}]};dialogs()");
+  const question = JSON.parse(String(evaluate('JSON.stringify(window.questionShown)')));
+  assert.equal(question.method, 'input');
+  assert.equal(question.detail, 'Detail');
+  assert.equal(question.placeholder, 'Answer');
+  assert.equal(question.expires, 1700000017000);
+  assert.deepEqual(question.queued, {count:1,next:'Next'});
+  assert.equal(await evaluate("window.questionActions.answer('q',{value:'typed'})"), true);
+  assert.deepEqual(requests, [['/dialog',{sessionId:'s',id:'q',value:'typed'}]]);
 });
 
 test('built-in results keep attachments and open the requested picker', async () => {
@@ -763,17 +776,14 @@ test('session search clears before it closes and Return opens the marked session
 });
 
 test('Escape from session confirmation returns focus to the composer and Enter acts', async () => {
-  const app = await page();
-  await app.run("state={...state,life:{type:'ready'},sessionId:'old',working:true};sessionCommand('resume')");
-  const host = app.elements.get('session-picker');
-  assert.ok(host?.onkeydown);
-  assert.equal(app.context.document.activeElement?.tagName, 'BUTTON');
-  host.onkeydown({ key: 'Escape', preventDefault() {}, stopPropagation() {} });
-  assert.equal(host.hidden, true);
+  const app = await page(), evaluate = app.repl();
+  await evaluate("state={...state,life:{type:'ready'},sessionId:'old',working:true};sessionCommand('resume')");
+  await evaluate("window.questionActions.answer('switch',{cancelled:true})");
+  assert.equal(evaluate('window.questionShown'), undefined);
   assert.equal(app.context.document.activeElement, app.prompt());
-  app.run("globalThis.sent=[];send=async mode=>sent.push(mode)");
+  evaluate("globalThis.sent=[];send=async mode=>sent.push(mode)");
   app.listeners.get('keydown')?.({ key: 'Enter', target: app.context.document.activeElement, preventDefault() {} });
-  assert.deepEqual(Array.from(app.run('sent')), ['prompt']);
+  assert.equal(evaluate('JSON.stringify(sent)'), '["prompt"]');
 });
 
 test('session search matches letters in order, keeps newest first, and restores the draft on a switch', async () => {
@@ -817,30 +827,29 @@ test('session search matches letters in order, keeps newest first, and restores 
 });
 
 test('resume consumes only command text and confirms before aborting a turn', async () => {
-  const app = await page();
+  const app = await page(), evaluate = app.repl();
   const requests: string[] = [];
   app.context.fetch = async (path?: string) => { requests.push(path ?? ''); return { ok: true, json: async () => path === '/prompt' ? { disposition: 'handled', row: false, action: { type: 'session', kind: 'resume' } } : path === '/sessions/list' ? { rows: [] } : {} }; };
-  const saved = app.run("state={...state,life:{type:'ready'},working:true};draft.restore([{id:'draft',name:'note',path:'/tmp/note',size:1,kind:'file'}]);editor.setText('/resume');void send();({files:()=>draft.files})");
+  evaluate("state={...state,life:{type:'ready'},working:true};draft.restore([{id:'draft',name:'note',path:'/tmp/note',size:1,kind:'file'}]);editor.setText('/resume');void send();({files:()=>draft.files})");
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.equal(app.text(), '');
   assert.deepEqual(requests, ['/prompt']);
-  assert.equal(app.elements.get('session-picker')?.children[0].children[0].children[0].textContent, 'Switch session?');
+  assert.equal(evaluate('window.questionShown.title'), 'Switch session?');
   assert.equal(app.elements.get('field')?.inert, true);
-  app.elements.get('session-picker')?.onkeydown?.({ key: 'Enter', preventDefault() {}, stopPropagation() {} });
+  void evaluate("window.questionActions.answer('switch',{confirmed:true})");
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.deepEqual(requests, ['/prompt', '/abort', '/sessions/list']);
-  assert.equal(saved.files()[0].id, 'draft');
+  assert.equal(evaluate('draft.files[0].id'), 'draft');
 });
 
 test('session confirmation cancels commands and concurrent turns before opening the picker', async () => {
   for (const working of [false, true]) {
-    const app = await page(), requests: string[] = [];
+    const app = await page(), evaluate = app.repl(), requests: string[] = [];
     app.context.fetch = async (path?: string) => { requests.push(path ?? ''); return { ok: true, json: async () => ({ rows: [] }) }; };
-    app.run(`state={...state,life:{type:'ready'},working:${working},bash:[{id:'run',phase:'running',command:'echo hi',excludeFromContext:false,started:1,output:{text:'',cut:0}}]};void sessionCommand('resume')`);
-    const card = app.elements.get('session-picker')?.children[0];
-    assert.equal(card?.children[1].textContent, working ? 'koa is working on a turn; it will be aborted.' : 'a command is running; it will be cancelled.');
+    evaluate(`state={...state,life:{type:'ready'},working:${working},bash:[{id:'run',phase:'running',command:'echo hi',excludeFromContext:false,started:1,output:{text:'',cut:0}}]};void sessionCommand('resume')`);
+    assert.equal(evaluate('window.questionShown.detail'), working ? 'koa is working on a turn; it will be aborted.' : 'a command is running; it will be cancelled.');
     assert.deepEqual(requests, []);
-    app.elements.get('session-picker')?.onkeydown?.({ key: 'Enter', preventDefault() {}, stopPropagation() {} });
+    void evaluate("window.questionActions.answer('switch',{confirmed:true})");
     await new Promise<void>(resolve => setImmediate(resolve));
     assert.deepEqual(requests, working ? ['/abort', '/abort', '/sessions/list'] : ['/abort', '/sessions/list']);
   }
@@ -864,18 +873,21 @@ test('session scope loading has no stale choices and cached scopes do not rescan
   assert.deepEqual(Array.from(result.calls), ['/sessions/list', '/sessions/list']);
 });
 
-test('busy confirmation submits once and cancelling a held abort prevents the session action', async () => {
+test('cancelling a held abort prevents the session action', async () => {
   const app = await page();
   const calls: string[] = [];
   let release: () => void = () => {};
-  app.context.fetch = async (path?: string) => {
+  let signal: AbortSignal | undefined;
+  app.context.fetch = async (path?: string, init?: { signal?: AbortSignal }) => {
+    signal = init?.signal;
     calls.push(path ?? '');
     return new Promise<{ ok: boolean; json(): Promise<object> }>(resolve => { release = () => resolve({ ok: true, json: async () => ({}) }); });
   };
-  const saved = app.run("state={...state,life:{type:'ready'},working:true,sessionId:'old'};void sessionCommand('new');({press:key=>sessionHost.onkeydown({key,preventDefault(){},stopPropagation(){}}),closed:()=>sessionPicker==='closed'})");
-  saved.press('Enter'); saved.press('Enter'); saved.press('Escape'); release();
+  const saved = app.run("state={...state,life:{type:'ready'},working:true,sessionId:'old'};void sessionCommand('new');({press:key=>window.questionActions.answer('switch',key==='Escape'?{cancelled:true}:{confirmed:true}),closed:()=>sessionPicker==='closed'})");
+  saved.press('Enter'); saved.press('Escape'); release();
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.deepEqual(calls, ['/abort']); assert.equal(saved.closed(), true);
+  assert.equal(signal?.aborted, true);
 });
 
 
@@ -1004,11 +1016,11 @@ test('/name keeps draft attachments for the next prompt', async () => {
   app.context.fetch = async (path?: string, options?: { body?: string }) => { assert.equal(path, '/prompt'); requests.push(JSON.parse(options?.body ?? '{}')); return { ok: true, json: async () => requests.length === 1 ? ({ disposition: 'handled', row: false, action: { type: 'none' } }) : ({ disposition: 'started' }) }; };
   app.run("state={...state,life:{type:'ready'}};draft.restore([{id:'file',name:'note.txt',path:'/tmp/note.txt',kind:'file',size:4}]);editor.setText('/name saved')");
   app.handlers()?.send('prompt'); await new Promise<void>(resolve => setImmediate(resolve));
-  assert.equal(app.elements.get('attachments')?.children.length, 2); assert.equal(app.text(), '');
+  assert.equal(Reflect.get(app.context.window, 'chipsShown').length, 1); assert.equal(app.text(), '');
   const prompt = app.prompt(); assert.ok(prompt); prompt.value = 'Review';
   app.handlers()?.send('prompt'); await new Promise<void>(resolve => setImmediate(resolve));
   assert.deepEqual(requests.map(request => [request.text, request.attachments]), [['/name saved', ['file']], ['Review', ['file']]]);
-  assert.equal(app.elements.get('attachments')?.children.length, 1);
+  assert.equal(Reflect.get(app.context.window, 'chipsShown').length, 0);
 });
 
 test('user messages use the shared Markdown HTML sink and keep plain paragraphs compact', async t => {
@@ -1058,7 +1070,7 @@ test("composer completion handler sends the selected mode", async () => {
 
 async function connectSource(name: string) {
   const source = stripTypeScriptTypes(await readFile(new URL(name, import.meta.url), "utf8"));
-  return source.slice(source.indexOf("let source"), source.indexOf("const sessionHost"));
+  return source.slice(source.indexOf("let source"), source.indexOf("let sessionAnswer"));
 }
 
 test("starting and switching show a placeholder over an inert field and no status cell", async () => {
@@ -1554,12 +1566,7 @@ test("a held prompt response prevents duplicate draft submissions", async () => 
 
 test("a startup dialog is visible with an inert composer", async () => {
   const app = await page();
-  assert.equal(app.run("apply({type:'state',view:{id:'v',path:[]},bash:[],cwd:'',home:'',life:{type:'starting'},dialogs:[{id:'trust',method:'select',title:'Trust project?',options:['Yes','No']}],queue:{steering:[],followUp:[]}});!element('composer').hidden&&element('field').inert&&element('dialogs').children[0].className==='dialog'"), true);
-});
-
-test("a state record preserves a typed dialog answer", async () => {
-  const app = await page();
-  assert.equal(app.run("state={...state,life:{type:'ready'},working:true,dialogs:[{id:'a',method:'input',title:'Question'}]};refreshComposer();dialogs();const form=element('dialogs').children[0];const input=form.children[1];input.value='typed';state={...state,dialogs:[{id:'a',method:'input',title:'Question'}]};dialogs();apply({type:'reset',epoch:'next',more:false,items:[]});element('dialogs').children[0]===form&&input.value==='typed'&&element('prompt').children[0].placeholder==='Message koa…'&&element('field').inert"), true);
+  assert.equal(app.run("apply({type:'state',view:{id:'v',path:[]},bash:[],cwd:'',home:'',life:{type:'starting'},dialogs:[{id:'trust',method:'select',title:'Trust project?',options:['Yes','No']}],queue:{steering:[],followUp:[]}});!element('composer').hidden&&element('field').inert&&window.questionShown.id==='trust'"), true);
 });
 
 test('a dock that grows or shrinks keeps a bottom view at the bottom and a scrolled-up view in place', async () => {
@@ -1594,26 +1601,10 @@ test("unchanged state acknowledges an editor once", async () => {
   assert.deepEqual(requests, ['/editor/ack']);
 });
 
-test("editor dialogs leave native keys alone and submit with Control Enter", async () => {
-  const app = await page();
-  const requests: object[] = [];
-  app.context.fetch = async (_url?: unknown, options?: { body?: string }) => { requests.push(JSON.parse(options?.body ?? "{}")); return { ok: true, json: async () => ({}) }; };
-  const result = app.run(`(()=>{
-    state={...state,dialogs:[{id:'edit',method:'editor',title:'Draft',prefill:'keep this'}]};dialogs();
-    const form=element('dialogs').children[0];let prevented=0;
-    const event=(key,extra={})=>({key,target:form,preventDefault(){prevented++},stopPropagation(){},...extra});
-    form.onkeydown(event('Enter'));form.onkeydown(event('Enter',{metaKey:true}));form.onkeydown(event('m',{ctrlKey:true}));
-    const native=prevented===0;
-    form.onkeydown(event('Enter',{ctrlKey:true}));return native;
-  })()`);
-  assert.equal(result, true);
-  assert.deepEqual(requests, [{ id: "edit", value: "keep this" }]);
-});
-
 test("the failure card names a fresh start only without a saved session", async () => {
   const app = await page();
-  assert.equal(app.run("state={...state,life:{type:'failed',at:0,message:'x'}};exited();element('exited').children[0].children.some(child=>child.className==='fresh'&&child.textContent.includes('fresh session'))"), true);
-  assert.equal(app.run("state={...state,sessionFile:'saved.jsonl',life:{type:'failed',at:1,message:'x'}};exited();element('exited').children[0].children.some(child=>child.className==='fresh')"), false);
+  assert.equal(app.run("state={...state,life:{type:'failed',at:0,message:'x'}};exited();window.exitShown.fresh"), true);
+  assert.equal(app.run("state={...state,sessionFile:'saved.jsonl',life:{type:'failed',at:1,message:'x'}};exited();window.exitShown.fresh"), false);
 });
 
 test("thinking and aborted steps use live times without inventing replay times", async () => {
@@ -2390,6 +2381,15 @@ test('browser lightbox Escape closes before abort and keeps the draft', async ()
   assert.equal(app.context.document.activeElement, app.prompt());
 });
 
+test('browser image previews receive known bytes without inventing an unknown size', async () => {
+  const app = await page(), evaluate = app.repl();
+  evaluate("window.ko=undefined;const images=thumbnails([{id:'0.0',revision:0,mimeType:'image/png',bytes:1234}],()=>new Map(),'shot.png');images.load();images.view.children[0].onclick()");
+  assert.equal(evaluate('window.previewShown.bytes'), 1234);
+  assert.equal(evaluate('window.previewShown.name'), 'shot.png');
+  evaluate("preview('/other',node('button'),'image',composerFocus,'other.png')");
+  assert.equal(evaluate('window.previewShown.bytes'), undefined);
+});
+
 test('path links keep code paths interactive and literal text plain', async () => {
   const app = await page();
   assert.equal(app.run(`(()=>{const fragment=document.createElement('div'),codes=['koa/koa.ts:120','koa.ts','git add koa.ts'].map(text=>{const code=document.createElement('code');code.textContent=text;fragment.append(code);return code});decoratePaths(fragment);return JSON.stringify(codes.map(code=>code.classList.contains('path-open')))})()`), '[true,true,false]');
@@ -2400,6 +2400,16 @@ test('path preview answers retain their originating view when native preview swi
   app.context.fetch = async () => ({ ok: true, json: async () => ({ type: 'preview', url: '/path-previews/token' }) });
   await app.run(`(async()=>{state.view.id='original';window.ko={preview:url=>{state.view.id='other';window.pathPreview=url}};const fragment=document.createElement('div'),row=document.createElement('div'),code=document.createElement('code');row.dataset.seq='7';code.textContent='file.pdf';fragment.append(code);decoratePaths(fragment);code.closest=()=>row;code.getBoundingClientRect=()=>({x:0,y:0,width:20,height:10});const event={button:0,clientX:0,clientY:0,preventDefault(){},stopPropagation(){}};code.onmousedown(event);await code.onclick(event)})()`);
   assert.equal(app.run('window.pathPreview'), '/path-previews/token?view=original');
+});
+
+test('a failed image rescope resets its loading state and stale failure text', async () => {
+  const app = await page();
+  assert.equal(app.run("const image=thumbnails([{id:'x',revision:0,bytes:1}],()=>new Map());image.load();const thumb=image.view.children[0];element('items').append(image.view);element('items').querySelectorAll=()=>[thumb];thumb.firstElementChild.onerror();state.sessionId='next';rescopeImages();thumb.classList.contains('ko-image-loading')&&!thumb.classList.contains('ko-image-gone')&&thumb.children.length===1"), true);
+});
+
+test('attachment preview uses the clicked chip rather than the focused composer', async () => {
+  const app = await page();
+  assert.equal(app.run("window.ko={preview:(url,rect)=>{window.anchorWidth=rect.width}};draft.restore([{id:'a',kind:'image',name:'a.png',size:1}]);const clicked=node('button');clicked.getBoundingClientRect=()=>({width:17});editor.focus();window.chipsShown[0].open(clicked);window.anchorWidth"), 17);
 });
 
 test('thumbnails call native preview with their resource and rectangle', async () => {
@@ -3353,7 +3363,7 @@ const views = `const root={id:'r',name:'ko'},a={id:'a',name:'reviewer'},b={id:'b
   element('transcript').getBoundingClientRect=()=>({left:130,width:720});
   const calls=[];fetchJSON=async(path,body)=>{calls.push([path,body]);return {};};
   const show=(...path)=>{apply({...state,type:'state',sessionId:path.at(-1).id,view:{id:path.at(-1).id,path},life:{type:'ready'}});apply({type:'reset',epoch:'view',items:[],more:false});for(let frame=0;frame<4;frame++)tick();};
-  const bar=element('bar'),texts=()=>bar.children.map(child=>child.textContent),placeholder=()=>element('prompt').children[0].placeholder;`;
+  const bar=element('path'),texts=()=>window.pathShown.crumbs.map(crumb=>crumb.label),placeholder=()=>element('prompt').children[0].placeholder;`;
 
 test('the view bar names the path, goes to an ancestor through /view and is gone in the root view', async () => {
   const app = await page();
@@ -3365,41 +3375,21 @@ test('the view bar names the path, goes to an ancestor through /view and is gone
     state.working=true;refreshComposer();const steer=placeholder();
     show(root,a,b);
     const grandchild=texts();
-    bar.children[0].onclick();bar.children[1].onclick();bar.children[3].onclick();
+    window.pathShown.onBack();window.pathShown.crumbs[0].onClick();window.pathShown.crumbs[1].onClick();
     const sent=calls.splice(0);
     fetchJSON=async()=>{throw Object.assign(Error('stale'),{status:409})};
-    bar.children[0].onclick();await Promise.resolve();await Promise.resolve();await Promise.resolve();
+    window.pathShown.onBack();await Promise.resolve();await Promise.resolve();await Promise.resolve();
     const stale=window.dockShown.alert;
     show(root);
     return JSON.stringify({rootView,child,steer,grandchild,sent,stale,after:[bar.hidden,document.body.classList.contains('viewing')]});
   })()`));
   assert.deepEqual(result.rootView, [true, false, 'Message koa…']);
-  assert.deepEqual(result.child, [false, true, ['‹', '@ko', '›', '@reviewer'], 'Message @reviewer…']);
+  assert.deepEqual(result.child, [false, true, ['@ko', '@reviewer'], 'Message @reviewer…']);
   assert.equal(result.steer, 'Steer @reviewer…');
-  assert.deepEqual(result.grandchild, ['‹', '@ko', '›', '@reviewer', '›', '@checker']);
+  assert.deepEqual(result.grandchild, ['@ko', '@reviewer', '@checker']);
   assert.deepEqual(result.sent, [['/view', { sessionId: 'b', id: 'a' }], ['/view', { sessionId: 'b', id: 'r' }], ['/view', { sessionId: 'b', id: 'a' }]]);
   assert.equal(result.stale, '');
   assert.deepEqual(result.after, [true, false]);
-});
-
-test('a path with middle ancestors that does not fit shrinks to a menu of the hidden ones', async () => {
-  const app = await page();
-  const result = JSON.parse(await app.run(`(async()=>{${views}
-    const path=['r','a','b','c','d'].map((id,index)=>({id,name:index?'agent-'+id:'ko'}));
-    bar.scrollWidth=400;bar.clientWidth=300;
-    show(...path);
-    const collapsed=texts();
-    const more=bar.children.find(child=>child.className==='ellipsis');
-    more.onclick();
-    const menu=element('bar-menu'),rows=[menu.hidden,menu.children.map(row=>row.textContent)];
-    menu.children[1].onclick();
-    return JSON.stringify({collapsed,rows,menuHidden:menu.hidden,calls,capped:bar.className});
-  })()`));
-  assert.deepEqual(result.collapsed, ['‹', '@ko', '›', '…', '›', '@agent-c', '›', '@agent-d']);
-  assert.deepEqual(result.rows, [false, ['@agent-a', '@agent-b']]);
-  assert.equal(result.menuHidden, true);
-  assert.deepEqual(result.calls, [['/view', { sessionId: 'd', id: 'b' }]]);
-  assert.match(result.capped, /\bcap\b/);
 });
 
 test('a view change keeps each view its own draft and closes what belongs to the old one', async () => {
@@ -3701,17 +3691,26 @@ test('a job view renders the log, follows live output, and shows Latest with no 
   assert.deepEqual(f.lines(), ['one', 'two', 'three'], 'a gap in the byte range is not painted');
 });
 
+test('the shown job foot includes byte counts immediately after reset and append', async () => {
+  const f = await jobPage();
+  f.open('j1');
+  f.reset('j1', 'x'.repeat(863));
+  assert.equal(f.evaluate("window.dockShown.job.count"), '863 B');
+  f.append('j1', 863, 'more\n');
+  assert.equal(f.evaluate("window.dockShown.job.count"), '868 B');
+});
+
 test('the job foot acts on the job: Stop while it runs, Clear after it ends', async () => {
   const f = await jobPage();
   f.open('j1');
-  assert.equal(f.evaluate("element('job-act').textContent"), 'Stop');
-  f.evaluate("element('job-act').onclick()");
+  assert.equal(f.evaluate("window.dockShown.job.act"), 'Stop');
+  f.evaluate("window.dockActions.job()");
   f.open('j1', { type: 'ended', end: { type: 'exit', code: 1 }, at: 1700000130000 });
-  assert.equal(f.evaluate("element('job-act').textContent"), 'Clear');
-  assert.equal(f.evaluate("element('job-word').textContent"), 'exit 1');
+  assert.equal(f.evaluate("window.dockShown.job.act"), 'Clear');
+  assert.equal(f.evaluate("window.dockShown.job.word"), 'exit 1');
   assert.equal(f.evaluate("element('jobv').children[3].hidden"), false);
   assert.equal(f.evaluate("[element('jobv').children[3].children[0].textContent, element('jobv').children[3].children[0].className, String(element('jobv').children[3].children[1]).startsWith(' · ')].join()"), 'exit 1,err,true');
-  f.evaluate("element('job-act').onclick()");
+  f.evaluate("window.dockActions.job()");
   await f.flush();
   assert.deepEqual(f.requests.map(request => [request.path, JSON.parse(request.body)]), [['/job/stop', { sessionId: 's', id: 'j1' }], ['/job/clear', { sessionId: 's', id: 'j1' }]]);
 });
