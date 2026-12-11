@@ -26,7 +26,7 @@ export type State = {
   transcript?: string;
   unread: { candidates: Map<number, Map<string, Candidate>>; lastSeq: number; pendingSend?: Room & { state: 'sent' | 'shown' | 'started' | 'queued' } };
 };
-export type Observation = { top: number; max: number; end: number; anchor?: Anchor; now: number; focused: boolean; visible: boolean; reducedMotion: boolean };
+export type Observation = { top: number; max: number; anchor?: Anchor; now: number; focused: boolean; visible: boolean; reducedMotion: boolean };
 export type ScrollEvent =
   | ({ type: 'input'; direction: 'up' | 'down' } & Observation)
   | ({ type: 'scroll'; layout: boolean } & Observation)
@@ -45,6 +45,7 @@ export type ScrollEvent =
 export type Row = { item: ItemId; top: number; bottom: number; windowTop?: number; leading?: number };
 export type Lookup = { kind: 'mounted'; row: Row } | { kind: 'unmounted'; row: Row } | { kind: 'unloaded' } | { kind: 'removed'; next?: Row };
 export type Measure = Geometry & Observation & {
+  end: number;
   dock: number;
   lead: number;
   tail: number;
@@ -178,6 +179,7 @@ export function reduce(previous: State, events: readonly ScrollEvent[]): { state
         if (event.top < -1 || event.top > event.max + 1) break;
         const mode = state.mode;
         if (mode.kind === 'landing' && mode.target.at === 'sent' || event.direction === 'up' && event.max > 1 && (mode.kind === 'following' || mode.kind === 'landing')) state.mode = { kind: 'reader', anchor: event.anchor };
+        else if (mode.kind === 'reader' && event.direction === 'down' && event.max - event.top <= 2) follow();
         else if (mode.kind === 'landing') state.mode = { kind: 'following' };
         if (mode.kind !== 'reader') state.seen = { top: event.top, max: event.max };
         break;
@@ -188,7 +190,7 @@ export function reduce(previous: State, events: readonly ScrollEvent[]): { state
         state.inTurn = state.turnTop !== undefined && event.top >= state.turnTop - 1;
         const mode = state.mode;
         if ((mode.kind === 'following' || mode.kind === 'landing' && mode.target.at === 'sent') && event.top < Math.min(seen.top, seen.max)) state.mode = { kind: 'reader', anchor: event.anchor };
-        else if (mode.kind === 'reader' && event.top > seen.top && event.max - event.top <= 2 && event.end >= event.max - 1) follow();
+        else if (mode.kind === 'reader' && event.top > seen.top && event.max - event.top <= 2) follow();
         else if (mode.kind === 'reader' && !event.layout) state.mode = { kind: 'reader', anchor: event.anchor };
         else if (mode.kind === 'reader' && mode.anchor) state.mode = { ...mode, anchor: { ...mode.anchor, offset: mode.anchor.offset + seen.top - event.top } };
         scrolled ||= state.mode.kind === 'reader';
@@ -228,9 +230,9 @@ export function place(previous: State, m: Measure): { state: State; decision: De
   if (!elastic) {
     if (mode.kind === 'reader' && !mode.anchor) mode = { ...mode, anchor: m.anchor };
     if (mode.kind === 'reader' && mode.anchor && state.seen && !clamp) mode = { ...mode, anchor: { ...mode.anchor, offset: mode.anchor.offset + state.seen.top - m.top } };
-    if (mode.kind === 'following' && !focused && end - m.top > 1) mode = { kind: 'reader', anchor: m.anchor };
+    if (mode.kind === 'following' && !focused && max - m.top > 1) mode = { kind: 'reader', anchor: m.anchor };
     if (mode.kind === 'following' && focused) {
-      scrollTop = mode.glide ? glide(end, mode.glide) : end;
+      scrollTop = mode.glide ? glide(max, mode.glide) : max;
       if (!frame) mode = { kind: 'following' };
     }
     else if (mode.kind === 'landing' && mode.target.at === 'sent' && roomTop !== undefined) {
@@ -248,12 +250,12 @@ export function place(previous: State, m: Measure): { state: State; decision: De
           if (mode.kind === 'landing' || m.layout === 'toggle' || Math.abs(target - m.top) >= 1) scrollTop = target;
           if (found.kind === 'unmounted') request = { type: 'mount', item: anchor.item };
           else if (mode.kind === 'landing' && m.settled) mode = { kind: 'reader', anchor };
-          if (mode.kind === 'reader' && m.layout === 'toggle' && room === 0 && target >= end) mode = { kind: 'following' };
+          if (mode.kind === 'reader' && m.layout === 'toggle' && target >= max) mode = { kind: 'following' };
         } else if (found.kind === 'unloaded') request = { type: 'load', item: anchor.item, generation: state.generation };
-        else if (mode.kind === 'landing') { scrollTop = end; if (m.settled) mode = { kind: 'following' }; }
+        else if (mode.kind === 'landing') { scrollTop = max; if (m.settled) mode = { kind: 'following' }; }
         else if (found.next) mode = { kind: 'reader', anchor: { item: found.next.item, offset: found.next.top - m.top, edge: 'row' } };
-        else scrollTop = end;
-      } else if (mode.kind === 'landing') { scrollTop = end; if (m.settled) mode = { kind: 'following' }; }
+        else scrollTop = max;
+      } else if (mode.kind === 'landing') { scrollTop = max; if (m.settled) mode = { kind: 'following' }; }
     }
   }
   state.mode = mode;

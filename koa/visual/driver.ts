@@ -8,9 +8,10 @@ import { fixtures } from "./cases.ts";
 import { catalogue } from "./catalogue.ts";
 import { bandComposer } from "./band-composer.ts";
 import { followMonitor } from '../testdata/follow-monitor.ts';
+type CompletionGeometry = { token: {left:number;top:number;bottom:number}; popup: {left:number;top:number;bottom:number;right:number;width:number}; label:number; gap:number; above:boolean };
 type Scenario = "transcript" | "dialogs" | "controls" | "exit" | "failed" | "completion" | "markdown" | "media" | "attachments" | "userMarkdown" | "thinkingMarkdown" | "reveal" | "lightbox" | "agents" | "composer" | "questions" | "bang" | "commands" | "notices" | "latest" | "sessions" | "views" | "jobs" | "paths";
-// complete.ts restores the old field padding until U4.
-const completionFieldPadding = 16;
+const completionFits = `(()=>{const node=document.querySelector('.koa-complete');if(!node||node.style.top==='-10000px')return false;const popup=node.getBoundingClientRect(),inset=parseFloat(getComputedStyle(document.querySelector('.completion-layer')).paddingLeft);return popup.top>=0&&popup.bottom<=innerHeight&&popup.left>=inset-.5&&popup.right<=innerWidth-inset+.5})()`;
+const completionAtToken = `(()=>{const popup=document.querySelector('.koa-complete'),text=window.composer.text(),from=window.lastComplete?.result.from??text.lastIndexOf(' ')+1,parts=text.slice(0,from).split('\\n'),line=document.querySelectorAll('#prompt .cm-line')[parts.length-1];if(!popup||!line)return {error:'missing popup or token line'};let offset=parts.at(-1).length;const walker=document.createTreeWalker(line,NodeFilter.SHOW_TEXT);let node;while(node=walker.nextNode()){if(offset<=node.textContent.length)break;offset-=node.textContent.length}if(!node)return {error:'missing token text'};const range=document.createRange();range.setStart(node,offset);range.setEnd(node,Math.min(node.textContent.length,offset+1));const token=range.getBoundingClientRect(),box=popup.getBoundingClientRect(),label=popup.querySelector('.cm-completionLabel')?.getBoundingClientRect(),gap=Math.round(parseFloat(getComputedStyle(document.documentElement).fontSize) * 4 / 13);return {token:{left:token.left,top:token.top,bottom:token.bottom},popup:{left:box.left,top:box.top,bottom:box.bottom,right:box.right,width:box.width},label:label?.left,gap,above:popup.classList.contains('cm-tooltip-above')}})()`;
 function writeAsset(path: string, bytes: string | Buffer): void { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, bytes); }
 function requireValue<T>(value: T | null | undefined): T { require(value !== undefined && value !== null); return value; }
 function near(actual: number, expected: number, accuracy: number, message = ""): void { require(Math.abs(actual - expected) <= accuracy, `${message}: ${actual} != ${expected} ±${accuracy}`); }
@@ -61,7 +62,7 @@ function captureTarget(name: string, scenario: Scenario): { selector: string; pa
     case "composer/foot-responsive-420-long-model":
       return { selector: ".ko-foot-cells", padding: { top: 4, left: 4, bottom: 4, right: 4 } };
     case "composer/foot-responsive-374-picker":
-      return { selector: "#picker", padding: { top: 8, left: 2, bottom: 8, right: 8 } };
+      return { selector: "#picker > .ko-popup", padding: { top: 8, left: 2, bottom: 8, right: 8 } };
     case "composer/foot-editing":
     case "bang/bang":
     case "bang/bang2":
@@ -88,6 +89,8 @@ function captureTarget(name: string, scenario: Scenario): { selector: string; pa
     case "completion/complete-at-agents":
     case "completion/complete-at-files":
       return { selector: ".koa-complete", padding: { top: 8, left: 8, bottom: 8, right: 8 } };
+    case "completion/complete-multiline":
+      return { selector: ".koa-complete, #field", padding: { top: 8, left: 8, bottom: 8, right: 8 } };
     case "bang/bang-runs":
       return { selector: ".cmdrun:nth-child(1 of .cmdrun)", padding: { top: 4, left: 4, bottom: 4, right: 4 } };
     case "bang/bang-done":
@@ -110,7 +113,7 @@ function captureTarget(name: string, scenario: Scenario): { selector: string; pa
       return { selector: ".nrow", padding: { top: 4, left: 4, bottom: 4, right: 4 } };
     case "controls/picker-model":
     case "controls/picker-thinking":
-      return { selector: "#picker", padding: { top: 8, left: 8, bottom: 8, right: 8 } };
+      return { selector: "#picker > .ko-popup", padding: { top: 8, left: 8, bottom: 8, right: 8 } };
     case "dialogs/dialog-select":
     case "dialogs/dialog-editor":
     case "sessions/sessions-confirm":
@@ -259,12 +262,7 @@ async function assertCaptureWidth(web: Page, name: string, scenario: Scenario) {
         case "completion": case "bang":
             const popup = await webviewJS(web, "document.querySelector('.koa-complete')!==null")
             if (popup == true) {
-                const condition = `(()=>{const popup=document.querySelector('.koa-complete').getBoundingClientRect(),slot=document.querySelector('#field').getBoundingClientRect(),field={left:Math.max(8,slot.left-${completionFieldPadding}),right:Math.min(innerWidth-8,slot.right+${completionFieldPadding}),top:slot.top};return popup.top>=0&&popup.bottom<=field.top-5&&popup.left>=8&&popup.left>=field.left-.5&&popup.right<=field.right+.5})()`;
-                await webviewUntil(web, condition);
-                if (key == "bang-tab-cap") {
-                    const aboveDock = await webviewJS(web, "(()=>{const popup=document.querySelector('.koa-complete').getBoundingClientRect(),dock=document.querySelector('#dock').getBoundingClientRect(),user=document.querySelector('.user').getBoundingClientRect();return popup.top>=user.bottom&&popup.bottom<=dock.top})()")
-                    equal(aboveDock, true, "Shell completion stays between the user and dock at the current width")
-                }
+                await webviewUntil(web, completionFits);
             }
         break;
         case "thinkingMarkdown":
@@ -360,7 +358,7 @@ async function driveComposer(web: Page, phases: string[], stamp: number, capture
         if (name == "picker") {
             await webviewJS(web, "(()=>{document.querySelector('#model').click();return true})()")
             await webviewUntil(web, "!document.querySelector('#picker').hidden")
-            await webviewJS(web, "document.querySelector('#picker').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true,cancelable:true}))")
+            await webviewJS(web, "document.querySelector('#picker [role=listbox]').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true,cancelable:true}))")
         }
         const facts = await webviewJS(web, "Math.abs(document.querySelector('#dock').getBoundingClientRect().bottom-innerHeight)<.1")
         equal(facts, true, "The composer stays at the bottom edge")
@@ -650,11 +648,11 @@ async function testKoaWebviewUnreadGap() {
       await webviewUntil(web,"document.querySelector('.ko-unread')?.dataset.seq==='1'");
       await webviewJS(web,'(()=>{' + followHelpers + "const row=document.querySelector('.ko-unread');moveTo(s.scrollTop+row.getBoundingClientRect().top-dock.getBoundingClientRect().top+6);return true})()");
       await webviewJS(web,"new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))");
-      await webviewUntil(web,"(()=>{const row=document.querySelector('.ko-unread:not(.unread-clearing)');return row&&getComputedStyle(row,'::after').opacity==='1'})()");
+      await webviewUntil(web,"(()=>{const row=document.querySelector('.ko-unread:not(.ko-unread-clearing)');return row&&getComputedStyle(row,'::after').opacity==='1'})()");
       await ready(web);
-      await webviewJS(web,"(()=>{document.querySelector('.ko-unread:not(.unread-clearing)').scrollIntoView({block:'center'});return true})()");
-      await webviewUntil(web,"(()=>{const row=document.querySelector('.ko-unread:not(.unread-clearing)'),r=row?.getBoundingClientRect();return r&&r.top>=14&&r.top<=document.querySelector('#dock').getBoundingClientRect().top})()");
-      await webviewJS(web,"(()=>{const rect=document.querySelector('.ko-unread:not(.unread-clearing)').getBoundingClientRect(),crop=document.createElement('div');crop.id='unread-gap-crop';crop.style.cssText='position:fixed;pointer-events:none;left:'+rect.left+'px;top:'+(rect.top-14)+'px;width:'+rect.width+'px;height:14px';document.body.append(crop);return true})()");
+      await webviewJS(web,"(()=>{document.querySelector('.ko-unread:not(.ko-unread-clearing)').scrollIntoView({block:'center'});return true})()");
+      await webviewUntil(web,"(()=>{const row=document.querySelector('.ko-unread:not(.ko-unread-clearing)'),r=row?.getBoundingClientRect();return r&&r.top>=14&&r.top<=document.querySelector('#dock').getBoundingClientRect().top})()");
+      await webviewJS(web,"(()=>{const rect=document.querySelector('.ko-unread:not(.ko-unread-clearing)').getBoundingClientRect(),crop=document.createElement('div');crop.id='unread-gap-crop';crop.style.cssText='position:fixed;pointer-events:none;left:'+rect.left+'px;top:'+(rect.top-14)+'px;width:'+rect.width+'px;height:14px';document.body.append(crop);return true})()");
       const bounds = await webviewJS<{ x: number; y: number; width: number; height: number; viewport: { width: number; height: number } }>(web,"(()=>{const rect=document.querySelector('#unread-gap-crop').getBoundingClientRect();return {...rect.toJSON(),viewport:{width:innerWidth,height:innerHeight}}})()");
       require(bounds.x >= 0 && bounds.y >= 0 && bounds.x + bounds.width <= bounds.viewport.width && bounds.y + bounds.height <= bounds.viewport.height, 'Unread crop outside viewport: '+JSON.stringify(bounds));
       await context.pageSnapshot('unread-'+kind+appearance,'testKoaWebviewUnreadGap()','#unread-gap-crop');
@@ -1067,7 +1065,22 @@ async function koaBangCompletion(web: Page, width: number, pairedWidths: boolean
             const prefix = width < 750 ? "narrow-" : ""
             await webviewJS(web, "(()=>{window.tabFetch=window.fetch;window.tabRequests=0;window.tabResolve=null;window.tabKind='list';window.fetch=(url,options)=>{if(url!='/complete')return tabFetch(url,options);tabRequests++;const q=JSON.parse(options.body),from=q.text.lastIndexOf(' ')+1;let result={type:'shell',from,to:q.text.length,common:'verify',more:0,options:['verify','verify-app','verify-linux','verify-rs','verify-ts'].map(label=>({label,insert:label+' ',cursor:label.length+1}))};if(tabKind==='none')result.options=[];if(tabKind==='cap'){result.common='/usr/bin/';result.more=184;result.options=['2to3-','AssetCacheLocatorUtil','AssetCacheManagerUtil','AssetCacheTetheratorUtil','DeRez','GetFileInfo','IOAccelMemory','IOMPSCompiler','ResMerger','Rez','SafeEjectGPU','SetFile','SplitForks'].map(label=>({label,insert:'/usr/bin/'+label+' ',cursor:10+label.length}))}return tabKind==='pending'?new Promise(resolve=>{window.tabResolve=()=>resolve({ok:true,json:async()=>result})}):Promise.resolve({ok:true,json:async()=>result})};window.tabKey=key=>document.querySelector('.cm-content').dispatchEvent(new KeyboardEvent('keydown',{key,code:key==='Tab'?'Tab':key,bubbles:true,cancelable:true}));window.composer.setText('!make ver');tabKey('Tab');return true})()")
             await webviewUntil(web, "document.querySelector('.koa-complete.sh')!==null&&window.composer.text()==='!make verify'")
+            const geometry = await webviewJS<CompletionGeometry>(web, completionAtToken);
+            near(geometry.label, geometry.token.left, 1, 'Shell completion text starts at the token: ' + JSON.stringify(geometry));
+            near(geometry.token.top - geometry.popup.bottom, geometry.gap, 1, 'Shell completion clears the token line: ' + JSON.stringify(geometry));
             await capture(prefix + "bang-tab")
+            await webviewJS(web, "(()=>{const dock=document.querySelector('#dock');dock.style.top='0';dock.style.bottom='auto';dispatchEvent(new Event('resize'));return true})()");
+            await webviewUntil(web, "!!document.querySelector('.koa-complete.sh.cm-tooltip-below')");
+            const below = await webviewJS<CompletionGeometry>(web, completionAtToken);
+            near(below.popup.top-below.token.bottom, below.gap, 1, 'Shell completion flips under its token line');
+            await webviewJS(web, "(()=>{const dock=document.querySelector('#dock');dock.style.top='';dock.style.bottom='';window.composer.setText('!make '+'target '.repeat(8)+'ver');tabKey('Tab');dispatchEvent(new Event('resize'));return true})()");
+            await webviewUntil(web, "!!document.querySelector('.koa-complete.sh')&&window.composer.text().endsWith('verify')");
+            const shellWide = await webviewJS<CompletionGeometry>(web, completionAtToken), driving = requireValue(web.viewportSize());
+            await web.setViewportSize({ width: 448, height: driving.height });
+            await webviewUntil(web, `(()=>{const value=${completionAtToken};return value.token&&Math.abs(value.token.left-${shellWide.token.left})>10&&Math.abs(value.label-value.token.left)<1})()`);
+            const shellWrapped = await webviewJS<CompletionGeometry>(web, completionAtToken);
+            near(shellWrapped.token.top-shellWrapped.popup.bottom, shellWrapped.gap, 1, 'Shell completion moves with a wrapped token');
+            await web.setViewportSize(driving);
             const resetClosed = await webviewJS(web, "(()=>{window.composer.resetCompletion();return !document.querySelector('.koa-complete')})()")
             equal(resetClosed, true, "Session reset closes the real editor completion")
             await webviewJS(web, "(()=>{window.composer.setText('!make ver');tabKey('Tab');return true})()")
@@ -1085,12 +1098,11 @@ async function koaBangCompletion(web: Page, width: number, pairedWidths: boolean
             await webviewJS(web, "(()=>{tabKey('Escape');window.tabKind='cap';window.composer.setText('!ls /usr/bin/');tabKey('Tab');return true})()")
             await webviewUntil(web, "document.querySelector('.koa-complete .more')!==null")
             await webviewJS(web, "(()=>{const list=document.querySelector('.koa-complete ul');list.scrollTop=list.scrollHeight;return true})()")
-            const contained = await webviewJS(web, "(()=>{const popup=document.querySelector('.koa-complete').getBoundingClientRect(),dock=document.querySelector('#dock').getBoundingClientRect(),user=document.querySelector('.user').getBoundingClientRect();return popup.top>=user.bottom&&popup.bottom<=dock.top})()")
-            equal(contained, true, "Shell completion stays in the transcript above the dock")
+            await webviewUntil(web, completionFits);
             await capture(prefix + "bang-tab-cap")
             for (const currentWidth of (pairedWidths ? [width, 448] : [width])) {
                 await web.setViewportSize({ width: currentWidth, height: 217 })
-                await webviewUntil(web, "(()=>{const popup=document.querySelector('.koa-complete')?.getBoundingClientRect(),dock=document.querySelector('#dock').getBoundingClientRect(),list=document.querySelector('.koa-complete ul');return innerHeight<250&&!!popup&&popup.top>=0&&popup.bottom<=dock.top&&list.scrollHeight>list.clientHeight})()")
+                await webviewUntil(web, "(()=>{const popup=document.querySelector('.koa-complete')?.getBoundingClientRect(),list=document.querySelector('.koa-complete ul');return innerHeight<250&&!!popup&&popup.top>=0&&popup.bottom<=innerHeight&&list.scrollHeight>list.clientHeight})()")
             }
             await web.setViewportSize({ width: width, height: 217 })
             await koaMeasured(web, "#composer")
@@ -1497,13 +1509,16 @@ echo release
                 const pickerViewportWidth = Number(viewport().width)
                 await webviewUntil(web, `innerWidth===${pickerViewportWidth}&&document.querySelector('#model-cell').offsetParent===null`)
                 await webviewJS(web, "(()=>{window.composer.setText('/model');document.querySelector('.cm-content').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',keyCode:13,bubbles:true,cancelable:true}));return true})()")
-                await webviewUntil(web, "(()=>{const r=document.querySelector('#picker').getBoundingClientRect();return !document.querySelector('#picker').hidden&&Array.from(document.querySelectorAll('#picker .ph')).some(node=>node.textContent==='Thinking')&&r.height>0&&r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth})()").catch(() => {})
-                const modelPickerFits = await webviewJS(web, "(()=>{const r=document.querySelector('#picker').getBoundingClientRect();return r.height>0&&r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth?true:JSON.stringify({picker:r,width:innerWidth,height:innerHeight,field:document.querySelector('#field').getBoundingClientRect()})})()")
+                await webviewUntil(web, "(()=>{const r=document.querySelector('#picker > .ko-popup')?.getBoundingClientRect();return !!r&&!document.querySelector('#picker').hidden&&!!document.querySelector('#picker .ko-row-name')&&r.height>0&&r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth})()")
+                const modelPickerFits = await webviewJS(web, "(()=>{const r=document.querySelector('#picker > .ko-popup').getBoundingClientRect();return r.height>0&&r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth?true:JSON.stringify({picker:r,width:innerWidth,height:innerHeight,field:document.querySelector('#field').getBoundingClientRect()})})()")
                 equal(modelPickerFits, true, "The model picker stays inside the viewport when its foot cell is hidden")
+                const fallback = await webviewJS<{left:number;bottom:number;field:number}>(web, "(()=>{const popup=document.querySelector('#picker .ko-popup').getBoundingClientRect(),field=document.querySelector('#field').getBoundingClientRect();return {left:popup.left,bottom:popup.bottom,field:field.top}})()");
+                near(fallback.left, 8, 1, 'The pane inset wins when the word is hidden');
+                near(fallback.field-fallback.bottom, 4, 1, 'A hidden word anchors its picker over the draft');
                 await capture("foot-responsive-374-picker")
                 await webviewJS(web, "(()=>{document.querySelector('#picker').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));window.composer.setText('/thinking');document.querySelector('.cm-content').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',keyCode:13,bubbles:true,cancelable:true}));return true})()")
-                await webviewUntil(web, "(()=>{const r=document.querySelector('#picker').getBoundingClientRect();return !document.querySelector('#picker').hidden&&document.querySelector('#picker .ph')?.textContent==='Thinking'&&r.height>0&&r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth})()").catch(() => {})
-                const thinkingPickerFits = await webviewJS(web, "(()=>{const r=document.querySelector('#picker').getBoundingClientRect();return r.height>0&&r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth?true:JSON.stringify({picker:r,width:innerWidth,height:innerHeight,field:document.querySelector('#field').getBoundingClientRect()})})()")
+                await webviewUntil(web, "(()=>{const r=document.querySelector('#picker > .ko-popup')?.getBoundingClientRect();return !!r&&!document.querySelector('#picker').hidden&&document.querySelector('#picker [role=dialog]')?.getAttribute('aria-label')==='Thinking'&&r.height>0&&r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth})()")
+                const thinkingPickerFits = await webviewJS(web, "(()=>{const r=document.querySelector('#picker > .ko-popup').getBoundingClientRect();return r.height>0&&r.top>=0&&r.bottom<=innerHeight&&r.left>=0&&r.right<=innerWidth?true:JSON.stringify({picker:r,width:innerWidth,height:innerHeight,field:document.querySelector('#field').getBoundingClientRect()})})()")
                 equal(thinkingPickerFits, true, "The thinking picker stays inside the viewport when its foot cell is hidden")
                 await webviewJS(web, "(()=>{document.querySelector('#picker').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));return true})()")
                 await webviewJS(web, "(()=>{window.composer.setText('!make checks');return true})()")
@@ -1530,14 +1545,14 @@ echo release
         if (phases.includes("geometry")) {
             await webviewJS(web, "(()=>{document.querySelector('#model').focus();return true})()")
             await webviewJS(web, "(()=>{document.activeElement.click();return true})()")
-            await webviewUntil(web, "!document.querySelector('#picker').hidden&&document.querySelector('#picker .ph').textContent==='Model'")
+            await webviewUntil(web, "!document.querySelector('#picker').hidden&&document.querySelector('#picker [role=dialog]')?.getAttribute('aria-label')==='Model'")
             if (width > 750) {
                 await webviewJS(web, "(()=>{document.querySelector('#picker').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));document.querySelector('#model').focus();return true})()")
                 await webviewJS(web, "(()=>{document.querySelector('#thinking').focus();return true})()")
                 await webviewJS(web, "(()=>{document.activeElement.click();return true})()")
-                await webviewUntil(web, "!document.querySelector('#picker').hidden&&document.querySelector('#picker .ph').textContent==='Thinking'")
+                await webviewUntil(web, "!document.querySelector('#picker').hidden&&document.querySelector('#picker [role=dialog]')?.getAttribute('aria-label')==='Thinking'")
             } else {
-                const levels = await webviewJS(web, "Array.from(document.querySelectorAll('#picker .ph')).some(node=>node.textContent==='Thinking')")
+                const levels = await webviewJS(web, "!!document.querySelector('#picker .ko-row-name')")
                 equal(levels, true, "The narrow model picker keeps levels reachable")
             }
             return
@@ -1840,17 +1855,19 @@ echo release
                 const warmed = await webviewJS(web, "(async()=>{const deadline=performance.now()+5000;while(performance.now()<deadline){const result=await(await fetch('/complete',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,text:'@si',pos:3})})).json();if(result.options.filter(o=>o.kind==='agent').length===3)return true}throw Error('agent completion deadline')})()")
                 equal(warmed, true)
                 const prefix = width < 750 ? "narrow-complete-" : "complete-"
-                async function show(before: string, token: string, after = "", empty = false) {
+                async function show(before: string, token: string, after = "", empty = false, aligned = true) {
                     const data = JSON.stringify({ before, token, after })
                     await webviewJS(web, `(()=>{const {before,token,after}=${data};lastComplete=null;window.composer.setText(before+token.slice(0,-1)+after);window.composer.focus();const input=document.querySelector('#prompt .cm-content');for(let i=0;i<after.length;i++)input.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowLeft',keyCode:37,bubbles:true,cancelable:true}));document.execCommand('insertText',false,token.slice(-1));return true})()`)
                     await webviewUntil(web, `lastComplete?.query.text===${JSON.stringify(before + token + after)}&&lastComplete?.query.pos===${before.length + token.length}`)
                     if (empty) { await webviewUntil(web, "!document.querySelector('.koa-complete')") }
                     else {
-                        await webviewUntil(web, "(()=>{const popup=document.querySelector('.koa-complete'),field=document.querySelector('#field');return !!popup&&popup.style.top!=='-10000px'&&popup.getBoundingClientRect().top>=0&&popup.getBoundingClientRect().bottom<=field.getBoundingClientRect().top-5})()")
-                        const contained = await webviewJS<{inside:boolean;popup:number[];field:number[]}>(web, `(()=>{const popup=document.querySelector('.koa-complete').getBoundingClientRect(),slot=document.querySelector('.koa-dock > .ko-band > .ko-band-content #field').getBoundingClientRect(),field={left:Math.max(8,slot.left-${completionFieldPadding}),right:Math.min(innerWidth-8,slot.right+${completionFieldPadding})};return {inside:popup.left>=8&&popup.left>=field.left-.5&&popup.right<=field.right+.5,popup:[popup.left,popup.right],field:[field.left,field.right]}})()`)
-                        equal(contained.inside, true, 'Completion stays inside the field width: ' + JSON.stringify(contained))
-                        const backdropRoot = await webviewJS(web, "(()=>{for(let node=document.querySelector('.koa-complete').parentElement;node;node=node.parentElement){const s=getComputedStyle(node);if((s.backdropFilter&&s.backdropFilter!=='none')||(s.webkitBackdropFilter&&s.webkitBackdropFilter!=='none')||s.filter!=='none'||Number(s.opacity)<1||(s.maskImage&&s.maskImage!=='none')||(s.webkitMaskImage&&s.webkitMaskImage!=='none'))return node.id||node.className||node.tagName}return ''})()")
-                        equal(backdropRoot, "", "Completion has no ancestor that isolates its backdrop")
+                        try { await webviewUntil(web, completionFits); }
+                        catch (error) {
+                            throw new Error(String(error) + ' placement=' + JSON.stringify(await webviewJS(web, `(()=>{const popup=document.querySelector('.koa-complete'),scroller=document.querySelector('#prompt .cm-scroller');return {text:window.composer.text(),query:lastComplete,popup:popup?.getBoundingClientRect(),style:popup?.getAttribute('style'),lines:[...document.querySelectorAll('#prompt .cm-line')].map(line=>({text:line.textContent,box:line.getBoundingClientRect()})),scroller:scroller.getBoundingClientRect(),top:scroller.scrollTop,viewport:[innerWidth,innerHeight]}})()`)));
+                        }
+                        const geometry = await webviewJS<CompletionGeometry>(web, completionAtToken);
+                        if (aligned) near(geometry.label, geometry.token.left, 1, 'Completion text starts at the token: ' + JSON.stringify(geometry));
+                        near(geometry.above ? geometry.token.top - geometry.popup.bottom : geometry.popup.top - geometry.token.bottom, geometry.gap, 1, 'Completion clears the token line: ' + JSON.stringify(geometry));
                     }
                 }
                 async function resize(height: number) {
@@ -1890,6 +1907,36 @@ echo release
                 await capture(prefix + "at-mid")
                 await key("Enter")
                 await webviewUntil(web, "window.composer.text()==='Hand the weight rule to '+lastComplete.result.options[1].insert+' and tell me when it lands'&&completePrompts.length===1")
+                await show("Review the patch\n\nAsk ", "@si", "\n\nKeep this line")
+                await capture(prefix + "multiline")
+                await webviewUntil(web, `(()=>{const value=${completionAtToken};return value.token&&Math.abs(value.label-value.token.left)<1&&Math.abs(value.token.top-value.popup.bottom-value.gap)<1})()`);
+                const beforeGrowth = await webviewJS<CompletionGeometry>(web, completionAtToken);
+                await webviewJS(web, "document.execCommand('insertText',false,'d')")
+                await webviewUntil(web, "lastComplete?.query.text==='Review the patch\\n\\nAsk @sid\\n\\nKeep this line'&&document.querySelector('.koa-complete li')");
+                const afterGrowth = await webviewJS<CompletionGeometry>(web, completionAtToken);
+                near(afterGrowth.popup.left, beforeGrowth.popup.left, 1, 'Typing keeps the completion at the token start');
+                near(afterGrowth.popup.top, beforeGrowth.popup.top, 1, 'Typing keeps the completion over the same line');
+                await key('Escape');
+                await webviewJS(web, "(()=>{const dock=document.querySelector('#dock');dock.style.top='0';dock.style.bottom='auto';dispatchEvent(new Event('resize'));return true})()");
+                await show('Ask ', '@si');
+                equal((await webviewJS<CompletionGeometry>(web, completionAtToken)).above, false, 'Completion flips under a line with no room over it');
+                await webviewJS(web, "(()=>{document.documentElement.style.setProperty('--ko-font-size','16px');dispatchEvent(new Event('resize'));return true})()");
+                await webviewUntil(web, `(()=>{const value=${completionAtToken};return value.gap===5&&Math.abs(value.popup.top-value.token.bottom-value.gap)<1&&Math.abs(value.label-value.token.left)<1})()`);
+                await webviewJS(web, "(()=>{document.documentElement.style.removeProperty('--ko-font-size');dispatchEvent(new Event('resize'));return true})()");
+                await key('Escape');
+                await webviewJS(web, "(()=>{const dock=document.querySelector('#dock');dock.style.top='';dock.style.bottom='';dispatchEvent(new Event('resize'));return true})()");
+                await show('word '.repeat(20), '@si', '', false, false);
+                const edge = await webviewJS<CompletionGeometry>(web, completionAtToken);
+                require(edge.popup.left < edge.token.left - 9, 'Completion moves left at the pane edge: ' + JSON.stringify(edge));
+                await show('word '.repeat(20), '@sid');
+                const wide = await webviewJS<CompletionGeometry>(web, completionAtToken);
+                await web.setViewportSize({ width: 448, height });
+                await webviewUntil(web, `(()=>{const result=${completionAtToken};return result.token&&Math.abs(result.token.left-${wide.token.left})>10&&Math.abs(result.label-result.token.left)<1})()`);
+                const wrapped = await webviewJS<CompletionGeometry>(web, completionAtToken);
+                near(wrapped.label, wrapped.token.left, 1, 'Completion follows the token when the draft wraps');
+                near(wrapped.token.top - wrapped.popup.bottom, wrapped.gap, 1, 'Wrapped completion keeps the line gap');
+                await web.setViewportSize({ width, height });
+                await key('Escape');
                 await resize(297)
                 await show("Read ", "@zzz", "", true)
                 await capture(prefix + "none")
@@ -2027,18 +2074,54 @@ echo release
             await advance()
             await webviewUntil(web, "!document.querySelector('.user')")
             await webviewJS(web, "(()=>{document.querySelector('#model').click();return true})()")
-            await webviewUntil(web, `!document.querySelector('#picker').hidden&&document.querySelectorAll('#picker .row').length===${width > 750 ? 5 : 11}`)
-            await webviewJS(web, "(()=>{document.querySelector('#picker').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true,cancelable:true}));return true})()")
+            await webviewUntil(web, `!document.querySelector('#picker').hidden&&document.querySelectorAll('#picker [role=option]').length===${width > 750 ? 5 : 11}`)
+            await webviewJS(web, "(()=>{document.querySelector('#picker [role=listbox]').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true,cancelable:true}));return true})()")
             await capture("picker-model")
             await capture("narrow-picker-model")
-            await webviewJS(web, "(()=>{document.querySelector('#picker').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));return true})()")
+            if (width <= 750) {
+                equal(await webviewJS(web, "(()=>{const group=document.querySelector('#picker .ko-row-group'),first=group?.nextElementSibling;return group?.textContent==='Thinking'&&group.getAttribute('role')==='presentation'&&first?.querySelector('.ko-row-name')?.textContent==='off'&&Math.abs(group.getBoundingClientRect().left+parseFloat(getComputedStyle(group).paddingLeft)-first.querySelector('.ko-row-check').getBoundingClientRect().left)<1})()"), true, 'The Thinking label is over its first level and starts at the row inset');
+                await web.locator('#picker [role=listbox]').press('Home');
+                for (let index = 0; index < 5; index++) await web.locator('#picker [role=listbox]').press('ArrowDown');
+                await webviewUntil(web, "document.querySelector('#picker [aria-selected=true] .ko-row-name')?.textContent==='off'");
+                await web.locator('#picker [role=listbox]').press('End');
+                await webviewUntil(web, "(()=>{const list=document.querySelector('#picker [role=listbox]'),marked=list.querySelector('[aria-selected=true]'),row=marked.getBoundingClientRect(),box=list.closest('.ko-popup').getBoundingClientRect();return marked.querySelector('.ko-row-name').textContent==='xhigh'&&row.top>=box.top&&row.bottom<=box.bottom})()");
+            }
+            equal(await webviewJS(web, "document.querySelectorAll('#picker .ko-row-check').length===" + (width > 750 ? 5 : 11) + "&&[...document.querySelectorAll('#picker .ko-row-check')].filter(node=>node.textContent==='✓').length===" + (width > 750 ? 1 : 2)), true, 'Each value in use has its own check slot');
+            await webviewJS(web, "(()=>{const list=document.querySelector('#picker [role=listbox]');for(const key of 'openai-codex/gpt-6')list.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}));return true})()");
+            await webviewUntil(web, "document.querySelectorAll('#picker [role=option]').length===2");
+            equal(await webviewJS(web, "[...document.querySelectorAll('#picker .ko-row-name')].every(node=>node.textContent.startsWith('gpt-6'))&&document.querySelectorAll('#picker [aria-selected=true]').length===1&&window.composer.text()===''"), true, 'Typing filters provider/id and marks a selectable row without typing in the draft');
+            await webviewJS(web, "(()=>{const list=document.querySelector('#picker [role=listbox]');for(let i=0;i<'openai-codex/gpt-6'.length;i++)list.dispatchEvent(new KeyboardEvent('keydown',{key:'Backspace',bubbles:true,cancelable:true}));return true})()");
+            await webviewUntil(web, `document.querySelectorAll('#picker [role=option]').length===${width > 750 ? 5 : 11}`);
+            await webviewJS(web, "document.querySelector('#model').dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}))");
+            equal(await webviewJS(web, "!!document.querySelector('#picker .ko-popup')"), true, 'React stops the active word pointerdown before Popup sees it');
+            await web.locator('#model').click();
+            await webviewUntil(web, "document.querySelector('#picker').hidden");
             if (width > 750) {
                 await webviewJS(web, "(()=>{document.querySelector('#thinking').click();return true})()")
-                await webviewUntil(web, "document.querySelector('#picker .ph')?.textContent==='Thinking'")
-                await webviewJS(web, "(()=>{document.querySelector('#picker').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',bubbles:true,cancelable:true}));return true})()")
+                await webviewUntil(web, "document.querySelector('#picker [role=dialog]')?.getAttribute('aria-label')==='Thinking'")
+                await webviewJS(web, "(()=>{document.querySelector('#picker [role=listbox]').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',bubbles:true,cancelable:true}));return true})()")
                 await capture("picker-thinking")
+                const aligned = await webviewJS<{name:number;word:number;bottom:number;top:number;left:number}>(web, "(()=>{const popup=document.querySelector('#picker .ko-popup').getBoundingClientRect(),word=document.querySelector('#thinking').getBoundingClientRect();return {name:document.querySelector('#picker .ko-row-name').getBoundingClientRect().left,word:word.left,bottom:popup.bottom,top:word.top,left:popup.left}})()");
+                near(aligned.name, aligned.word, 1, 'Thinking names start at the foot word');
+                near(aligned.top-aligned.bottom, 4, 1, 'Picker clears its word by the popup gap');
                 await webviewJS(web, "(()=>{document.querySelector('#picker').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));return true})()")
             }
+            await advance();
+            await webviewUntil(web, "document.querySelector('#model').textContent.startsWith('model-19-')");
+            await web.locator('#model').click();
+            await webviewUntil(web, "(()=>{const row=document.querySelector('#picker [aria-selected=true]'),marked=row?.getBoundingClientRect(),popup=row?.closest('.ko-popup').getBoundingClientRect();return row?.querySelector('.ko-row-name').textContent.startsWith('model-19-')&&marked.top>=popup.top&&marked.bottom<=popup.bottom})()");
+            const review = await webviewJS(web, "(()=>{const list=document.querySelector('#picker [role=listbox]'),row=list.querySelector('[aria-selected=true]'),box=list.closest('.ko-popup').getBoundingClientRect(),marked=row.getBoundingClientRect(),tag=row.querySelector('.ko-row-tag').getBoundingClientRect();return {visible:marked.top>=box.top&&marked.bottom<=box.bottom,fits:list.closest('.ko-popup').scrollWidth<=list.closest('.ko-popup').clientWidth&&tag.right<=box.right}})()");
+            equal(review, { visible: true, fits: true }, 'The current model opens in view and long names leave room for their provider');
+            await web.locator('#picker [role=listbox]').pressSequentially('model-19-');
+            await webviewUntil(web, "document.querySelectorAll('#picker .ko-row-name').length===1");
+            for (let index = 0; index < 'model-19-'.length; index++) await web.locator('#picker [role=listbox]').press('Backspace');
+            await webviewUntil(web, "(()=>{const list=document.querySelector('#picker [role=listbox]'),row=list.querySelector('[aria-selected=true]'),box=list.closest('.ko-popup').getBoundingClientRect(),marked=row.getBoundingClientRect();return document.querySelectorAll('#picker .ko-row-name').length>=20&&row.querySelector('.ko-row-name').textContent.startsWith('model-19-')&&marked.top>=box.top&&marked.bottom<=box.bottom})()");
+            await web.locator('#picker [role=listbox]').press('Enter');
+            await webviewUntil(web, "document.querySelector('#picker').hidden");
+            await web.locator('#model').click();
+            await webviewUntil(web, "!document.querySelector('#picker').hidden");
+            await web.locator('#scroll').click({ position: { x: width - 2, y: 2 } });
+            await webviewUntil(web, "document.querySelector('#picker').hidden&&document.activeElement===document.querySelector('.cm-content')");
             await advance()
             await webviewUntil(web, "document.querySelector('.nrow')&&document.querySelectorAll('.ko-foot-cells .koa-extra').length===2")
             await capture("toast-info")

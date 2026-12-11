@@ -13,9 +13,7 @@ class Pending extends WidgetType {
   toDOM() { return dots(); }
 }
 
-export function completion(host: HTMLElement, send: () => void, mode: StateField<ReturnType<typeof bashCommand>>) {
-  const field = host.parentElement;
-  if (!field) throw new Error('The composer host must have a parent');
+export function completion(send: () => void, mode: StateField<ReturnType<typeof bashCommand>>) {
   const layer = document.createElement('div');
   layer.className = 'completion-layer';
   const options = new WeakMap<Completion, CompletionOption>();
@@ -30,7 +28,7 @@ export function completion(host: HTMLElement, send: () => void, mode: StateField
     provide: field => [
       showTooltip.compute([field], state => state.field(field) === 'none' ? { pos: state.selection.main.head, above: true, create: () => {
         const dom = document.createElement('div');
-        dom.className = 'cm-tooltip-autocomplete koa-complete empty'; dom.textContent = 'no completions';
+        dom.className = 'cm-tooltip-autocomplete koa-complete ko-row-group empty'; dom.textContent = 'no completions';
         return { dom };
       } } : null),
       EditorView.decorations.of(view => view.state.field(field) === 'pending' && !currentCompletions(view.state).length ? Decoration.set([Decoration.widget({ widget: new Pending(), side: 1 }).range(view.state.selection.main.head)]) : Decoration.none),
@@ -139,7 +137,7 @@ export function completion(host: HTMLElement, send: () => void, mode: StateField
         if (!list) return;
         if (shell.type === 'list' && shell.result.more && !list.querySelector('.row.more')) {
           const more = document.createElement('div');
-          more.className = 'row more'; more.textContent = `… ${shell.result.more} more, type to narrow`;
+          more.className = 'row more ko-row-group'; more.textContent = `… ${shell.result.more} more, type to narrow`;
           more.setAttribute('role', 'presentation'); more.onmousedown = event => event.preventDefault();
           list.append(more);
         }
@@ -147,24 +145,20 @@ export function completion(host: HTMLElement, send: () => void, mode: StateField
         if (update.state.field(feedback) !== 'pending') row?.remove();
         else if (!row) {
           const pending = document.createElement('div');
-          pending.className = 'row pending'; pending.setAttribute('role', 'presentation'); pending.onmousedown = event => event.preventDefault();
+          pending.className = 'row pending ko-row-group'; pending.setAttribute('role', 'presentation'); pending.onmousedown = event => event.preventDefault();
           pending.append(dots()); list.append(pending);
         } else if (list.lastElementChild !== row) list.append(row);
       }),
       feedback,
       tooltips({ position: 'absolute', parent: layer, tooltipSpace() {
-        const slot = field.getBoundingClientRect(), left = Math.max(8, slot.left - 16), right = Math.min(window.innerWidth - 8, slot.right + 16), bounds = { left, right, top: slot.top, width: right - left };
-        const top = Math.min(bounds.top, document.querySelector('#dock')?.getBoundingClientRect().top ?? bounds.top);
-        layer.style.setProperty('--complete-top', `${top}px`);
-        layer.style.setProperty('--complete-left', `${bounds.left + 12}px`);
-        layer.style.setProperty('--complete-width', `${bounds.width}px`);
-        return { left: bounds.left + 9, right: bounds.right + 9, top: 0, bottom: window.innerHeight };
+        const style = getComputedStyle(layer), inset = parseFloat(style.paddingLeft), row = parseFloat(style.paddingRight), gap = parseFloat(style.paddingTop);
+        return { left: inset + row, right: innerWidth - inset + row, top: gap, bottom: innerHeight - gap };
       } }),
-      autocompletion({ override: [source], defaultKeymap: false, icons: false, aboveCursor: true, activateOnTypingDelay: 20, interactionDelay: 0, maxRenderedOptions: 200, tooltipClass: () => 'koa-complete' + (shell.type === 'list' ? ' sh' : ''), optionClass: completion => { const item = options.get(completion); return item ? 'cm-completion-' + item.kind : ''; }, addToOptions: [{ position: 90, render(completion) {
+      autocompletion({ override: [source], defaultKeymap: false, icons: false, aboveCursor: true, activateOnTypingDelay: 20, interactionDelay: 0, maxRenderedOptions: 200, tooltipClass: () => 'koa-complete' + (shell.type === 'list' ? ' sh' : ''), optionClass: completion => { const item = options.get(completion); return 'ko-row ko-row-fill' + (item ? ' cm-completion-' + item.kind : ''); }, addToOptions: [{ position: 90, render(completion) {
         const item = options.get(completion);
         if (!item || (item.kind !== 'command' && item.kind !== 'agent')) return null;
         const tag = document.createElement('span');
-        tag.className = 'cm-completionKind';
+        tag.className = 'cm-completionKind ko-row-tag';
         tag.textContent = item.kind === 'command' ? item.source === 'prompt' ? 'template' : item.source === 'builtin' ? 'built-in' : item.source : item.kind === 'agent' ? 'agent' : '';
         return tag;
       } }] }),

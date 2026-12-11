@@ -1,4 +1,5 @@
 import { mountDock, type Dock } from './dock.tsx';
+import { mountPicker, type Picker, type Choice } from './picker.tsx';
 import { annotations, update } from './annotations.ts';
 import { head, quote } from './answers.ts';
 import { scrollInitial, scrollMemory, type Saved, scrollStored, reduce, place, scrollWindow, type ItemId, type ScrollEvent, type Measure, type Decision, type Row, type Lookup } from './scroll.ts';
@@ -17,7 +18,7 @@ import { createJobPage } from './job.ts';
 import { dots } from './working.ts';
 import { install } from './metrics.ts';
 import { ATTACHMENT_LIMITS, pathArg } from '../koa-records.ts';
-import type { State, WireJob, WireItem, QueuedPrompt, Patch, PageRecord, MetricsSample, Stages, PromptMode, ImageRef, Bash, SessionRow, SessionScope, ThinkingLevel } from '../koa-records.ts';
+import type { State, WireJob, WireItem, QueuedPrompt, Patch, PageRecord, MetricsSample, Stages, PromptMode, ImageRef, Bash, SessionRow, SessionScope } from '../koa-records.ts';
 import type { AgentRef, Relation } from '../records.ts';
 import { createTranscriptHistory } from './transcript-history.ts';
 
@@ -170,7 +171,7 @@ let divider: HTMLElement | undefined;
 let dockHeight = 0, roomHeight = 0;
 let epoch = '', after = -1, first: number | undefined, delay = 200;
 let escaped = false, dialogId: string | undefined;
-let submitting = false, editorId: string | undefined, dialogTimer: number | undefined, shownExit: number | undefined, pickerButton: HTMLElement | undefined;
+let submitting = false, editorId: string | undefined, dialogTimer: number | undefined, shownExit: number | undefined;
 const transcriptHistory = createTranscriptHistory({
   epoch: () => epoch, session: () => state.sessionId, view: () => state.view.type, first: () => first,
   viewport: () => element('scroll'), has: seq => items.has(seq), accept: rows => acceptHistory(rows),
@@ -560,15 +561,15 @@ function applyScroll(decision: Decision) {
   if (divider !== view) {
     if (divider) {
       const old = divider;
-      const remove = () => { old.classList.remove('ko-unread', 'unread-clearing'); };
+      const remove = () => { old.classList.remove('ko-unread', 'ko-unread-clearing'); };
       if (view || reducedMotion()) remove();
       else {
-        old.classList.add('unread-clearing');
-        old.addEventListener('transitionend', () => { if (old.classList.contains('unread-clearing')) remove(); }, { once: true });
+        old.classList.add('ko-unread-clearing');
+        old.addEventListener('transitionend', () => { if (old.classList.contains('ko-unread-clearing')) remove(); }, { once: true });
       }
     }
     divider = view;
-    divider?.classList.remove('unread-clearing');
+    divider?.classList.remove('ko-unread-clearing');
     divider?.classList.add('ko-unread');
   }
   if (decision.room !== roomHeight) { roomHeight = decision.room; element('room').style.height = roomHeight + 'px'; }
@@ -1597,21 +1598,31 @@ function exited() {
   if (!state.sessionFile) card.append(node('div', 'No session file was saved. Start again starts a fresh session.', 'fresh'));
   card.append(actions); host.append(card); start.focus();
 }
-function closePicker() { element('picker').hidden = true; const trigger = pickerButton; pickerButton = undefined; if (trigger) { trigger.classList.remove('pick'); focusComposer(); } composerFocus(); }
+let pickerModel: Picker | undefined;
+const renderPicker = mountPicker(element('picker'), choice => { void choosePicker(choice); }, closePicker);
+async function choosePicker(choice: Choice) {
+  try {
+    if (choice.kind === 'model') await fetchJSON('/model', { sessionId: state.sessionId, provider: choice.provider, modelId: choice.id });
+    else await fetchJSON('/thinking', { sessionId: state.sessionId, level: choice.id });
+    closePicker();
+  } catch (error) { reportError(error); }
+}
+function closePicker() { const open = pickerModel !== undefined; element('picker').hidden = true; pickerModel = undefined; renderPicker(undefined); if (open) { focusComposer(); requestAnimationFrame(focusComposer); } composerFocus(); }
+function pickerAnchor(word: HTMLElement) {
+  const rect = (word.offsetParent === null ? element('field') : word).getBoundingClientRect();
+  return { left: rect.left, top: rect.top, bottom: rect.bottom };
+}
 function positionPicker() {
-  if (!pickerButton) return;
-  const host = element('picker'), cell = element('model-cell'), rect = (cell.offsetParent === null ? element('field') : cell).getBoundingClientRect();
-  host.style.left = Math.max(0, Math.min(rect.left - 6, innerWidth - 244)) + 'px';
-  host.style.bottom = (innerHeight - rect.top + 8) + 'px';
-  host.style.maxHeight = Math.max(0, rect.top - 16) + 'px';
+  if (!pickerModel) return;
+  pickerModel = { ...pickerModel, anchor: pickerAnchor(element(pickerModel.kind)) };
+  renderPicker(pickerModel);
 }
 async function picker(kind: 'model' | 'thinking', search = '') {
   if (editing()) return;
   if (state.life.type !== 'ready') return;
-  const trigger = element(kind), host = element('picker');
-  if (pickerButton === trigger) { closePicker(); return; }
+  if (pickerModel?.kind === kind) { closePicker(); return; }
   closePicker();
-  let choices: ({ kind: 'model'; id: string; provider: string } | { kind: 'thinking'; id: ThinkingLevel })[] = [];
+  const choices: Choice[] = [];
   try {
     if (kind === 'model') {
       const origin = state.view.id, models = (await fetchJSON('/models', undefined, 'GET', undefined, state.sessionId)).models;
@@ -1620,25 +1631,11 @@ async function picker(kind: 'model' | 'thinking', search = '') {
       if (element('thinking').offsetParent === null) choices.push(...state.levels.map(id => ({ kind: 'thinking' as const, id })));
     } else choices.push(...state.levels.map(id => ({ kind: 'thinking' as const, id })));
   } catch (error) { reportError(error); return; }
-  if (search) {
-    const query = search.toLowerCase();
-    choices = choices.filter(choice => (choice.kind === 'model' ? choice.provider + '/' + choice.id : choice.id).toLowerCase().includes(query));
-  }
-  pickerButton = trigger; trigger.classList.add('pick'); host.replaceChildren(); host.hidden = false; host.tabIndex = -1;
-  positionPicker();
-  host.append(node('div', kind === 'model' ? 'Model' : 'Thinking', 'ph'));
-  const current = (choice: typeof choices[number]) => choice.kind === 'model' ? choice.id === state.model?.id && choice.provider === state.model?.provider : choice.id === state.thinking;
-  const rows = choices.map((choice, index) => {
-    if (kind === 'model' && choice.kind === 'thinking' && choices[index - 1]?.kind !== 'thinking') host.append(node('div', 'Thinking', 'ph'));
-    const row = node('button', undefined, 'row'); row.type = 'button'; row.tabIndex = -1;
-    row.append(node('span', current(choice) ? '✓' : '', 'tick'), node('span', choice.id, 'n'));
-    if (choice.kind === 'model') row.append(node('span', choice.provider, 'p'));
-    row.onmouseenter = () => selection.mark(index); row.onclick = () => choose(index); host.append(row); return row;
-  });
-  const selection = cursor(rows, () => {});
-  const choose = async (index: number) => { const choice = choices[index]; if (!choice) return; try { if (choice.kind === 'model') await fetchJSON('/model', { sessionId: state.sessionId, provider: choice.provider, modelId: choice.id }); else await fetchJSON('/thinking', { sessionId: state.sessionId, level: choice.id }); closePicker(); } catch (error) { reportError(error); } };
-  host.append(node('div', '↑↓ move · ↩ choose · ⎋ close', 'hints')); selection.mark(Math.max(0, choices.findIndex(current))); host.focus(); composerFocus();
-  host.onkeydown = event => { if (event.metaKey || event.ctrlKey || event.isComposing) return; if (['ArrowUp', 'ArrowDown', 'Enter', 'Escape'].includes(event.key)) { event.preventDefault(); event.stopPropagation(); if (event.key === 'Escape') { closePicker(); } else if (event.key === 'Enter') void choose(selection.index); else selection.mark(selection.index + (event.key === 'ArrowDown' ? 1 : -1)); } };
+  const current = choices.flatMap((choice, index) => (choice.kind === 'model' ? choice.id === state.model?.id && choice.provider === state.model?.provider : choice.id === state.thinking) ? [index] : []);
+  pickerModel = { kind, choices, current, anchor: pickerAnchor(element(kind)), search };
+  element('picker').hidden = false;
+  renderPicker(pickerModel);
+  composerFocus();
 }
 function resync() {
   transcriptHistory.cancel('request'); refreshItems(); epoch = ''; after = -1;
@@ -2069,6 +2066,7 @@ function dockModel(): Dock {
   const drop = draft.hover && !state.edit;
   return {
     view: state.view.id,
+    picking: pickerModel?.kind,
     bar: !state.edit && (drop || composerReceivesKeys()) ? 'accent' : 'none',
     latest: scrollDecision.latest.show ? { unread: scrollDecision.latest.count } : undefined,
     queue: ([['steer', state.queue.steering], ['follow-up', state.queue.followUp]] as const).flatMap(([kind, entries]) => entries.map((entry, index) => ({ kind, index, text: entry.text, attachments: entry.attachments.length }))),
@@ -2264,7 +2262,7 @@ function isTextInput(target: EventTarget | null) { return target instanceof HTML
 const isControl = (target: EventTarget | null) => isTextInput(target) || target instanceof HTMLElement && !!target.closest('button,[role=button],[role=option],[role=listbox],[role=menuitem],a[href]');
 function composerReceivesKeys() { return document.hasFocus() && !fieldHost.inert && !state.dialogs.length && !document.querySelector('.lightbox') && (editor.hasFocus() || !isTextInput(document.activeElement)); }
 function composerFocus() { renderDock(dockModel()); }
-function focusComposer() { composerFocus(); if (composerReceivesKeys() && !pickerButton && sessionPicker === 'closed' && (!isControl(document.activeElement) || editor.hasFocus())) editor.focus(); }
+function focusComposer() { composerFocus(); if (composerReceivesKeys() && !pickerModel && sessionPicker === 'closed' && (!isControl(document.activeElement) || editor.hasFocus())) editor.focus(); }
 window.addEventListener('focus', () => { focusComposer(); decide({ type: 'focus' }); });
 matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change', () => schedule());
 window.addEventListener('load', focusComposer);
@@ -2338,7 +2336,7 @@ function stopRunning(): boolean {
   return false;
 }
 document.addEventListener('keydown', event => {
-  if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && (event.key.toLowerCase() === 'c' || /[^\x00-\x7f]/.test(event.key) && event.code === 'KeyC')) { event.preventDefault(); if (state.view.type !== 'job' && !state.dialogs.length && !pickerButton && sessionPicker === 'closed' && !editing()) stopRunning(); return; }
+  if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && (event.key.toLowerCase() === 'c' || /[^\x00-\x7f]/.test(event.key) && event.code === 'KeyC')) { event.preventDefault(); if (state.view.type !== 'job' && !state.dialogs.length && !pickerModel && sessionPicker === 'closed' && !editing()) stopRunning(); return; }
   if (!window.ko && !event.defaultPrevented && !event.isComposing && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'o' && (/Mac|iPhone|iPad/.test(navigator.platform) ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)) {
     event.preventDefault(); quoteSelection(); return;
   }
@@ -2347,12 +2345,12 @@ document.addEventListener('keydown', event => {
       : ['ArrowDown', 'PageDown', 'End', ' '].includes(event.key) ? 'down' : undefined;
     if (direction) decide({ type: 'input', direction });
   }
-  previewHover(event); if (previewKey(event)) return; if (!barMenu.hidden && event.key === 'Escape') { event.preventDefault(); closeBarMenu(); return; } if (state.view.type === 'job') return; if (!event.defaultPrevented && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !event.isComposing && event.key === 'g' && composerReceivesKeys() && !editing()) { event.preventDefault(); void openEditor(); return; } if (!event.defaultPrevented && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !event.isComposing && event.key === 'd' && composerReceivesKeys() && (editor.hasFocus() || !isControl(event.target)) && !pickerButton && sessionPicker === 'closed' && !editor.text()) { event.preventDefault(); quit(); return; } if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.isComposing || state.dialogs.length || pickerButton || sessionPicker !== 'closed') return; if (!event.shiftKey && !editor.composing() && composerReceivesKeys() && (editor.hasFocus() || !isControl(event.target))) {
+  previewHover(event); if (previewKey(event)) return; if (!barMenu.hidden && event.key === 'Escape') { event.preventDefault(); closeBarMenu(); return; } if (state.view.type === 'job') return; if (!event.defaultPrevented && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !event.isComposing && event.key === 'g' && composerReceivesKeys() && !editing()) { event.preventDefault(); void openEditor(); return; } if (!event.defaultPrevented && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !event.isComposing && event.key === 'd' && composerReceivesKeys() && (editor.hasFocus() || !isControl(event.target)) && !pickerModel && sessionPicker === 'closed' && !editor.text()) { event.preventDefault(); quit(); return; } if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.isComposing || state.dialogs.length || pickerModel || sessionPicker !== 'closed') return; if (!event.shiftKey && !editor.composing() && composerReceivesKeys() && (editor.hasFocus() || !isControl(event.target))) {
     if (event.key === 'Enter') { event.preventDefault(); void send(event.altKey ? 'follow_up' : 'prompt'); return; }
     if (event.altKey && event.key === 'ArrowUp') { event.preventDefault(); if (state.life.type === 'ready' && !editing() && !submitting) void takeBack().catch(reportError); return; }
   }
   if (event.key === 'Tab') { event.preventDefault(); if (!element('field').inert) editor.focus(); return; } if (composerReceivesKeys() && !event.altKey && event.key.length === 1 && !(event.key === ' ' && isControl(event.target)) && !isTextInput(event.target)) { event.preventDefault(); editor.focus(); editor.insert(event.key); return; } if (event.key === 'Enter' && hasFailed() && event.target === document.body) element('exited').querySelector('button')?.click(); if (event.key === 'Escape') { event.preventDefault(); if (editing()) return; if (stopRunning()) return; if (escaped) { editor.setText(''); } else { escaped = true; } } });
-document.addEventListener('pointerdown', event => { if (!barMenu.hidden && !barMenu.contains(event.target instanceof Node ? event.target : null) && !(event.target instanceof Element && event.target.closest('.ellipsis'))) closeBarMenu(); if (!element('picker').contains(event.target instanceof Node ? event.target : null) && !pickerButton?.contains(event.target instanceof Node ? event.target : null)) closePicker(); });
+document.addEventListener('pointerdown', event => { if (!barMenu.hidden && !barMenu.contains(event.target instanceof Node ? event.target : null) && !(event.target instanceof Element && event.target.closest('.ellipsis'))) closeBarMenu(); });
 element('scroll').onscroll = () => {
   decide({ type: 'scroll' });
   const geo = geometry(), top = geo.top - geo.origin, half = geo.viewport / 2, total = ensureTable().starts[order.length];

@@ -253,7 +253,8 @@ async function page() {
   };
   const history: { state: unknown; replaceState(state: unknown): void } = { state: null, replaceState(state) { this.state = state; } };
   const mountDock = (_host: unknown, _slots: unknown, actions: unknown) => { Reflect.set(context.window, 'dockActions', actions); return (dock: unknown) => { Reflect.set(context.window, 'dockShown', dock); }; };
-  const context = { mountDock, history, ResizeObserver, matchMedia: () => ({ matches: false, addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, fetch: async () => ({ ok: true, json: async () => ({}) }) };
+  const mountPicker = (_host: unknown, choose: unknown, close: unknown) => { Object.assign(context.window, { pickerChoose: choose, pickerClose: close }); return (picker: unknown) => { Reflect.set(context.window, 'pickerShown', picker); }; };
+  const context = { mountPicker, mountDock, history, ResizeObserver, matchMedia: () => ({ matches: false, addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, fetch: async () => ({ ok: true, json: async () => ({}) }) };
   const answersSource = pageSource('page/answers.ts').replace(/^export /gm, '');
   const annotationsSource = pageSource('page/annotations.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(answersSource + '\n' + annotationsSource + '\n({annotations,update,head,quote})', context));
@@ -430,15 +431,13 @@ test('browser quote shortcut prevents the default on each modifier platform', as
   }
 });
 
-test('an open picker follows the field after the dock resizes', async () => {
+test('an open picker is anchored to its word after the dock resizes', async () => {
   const app = await page(), evaluate = app.repl();
-  evaluate("state={...state,life:{type:'ready'},levels:['off','low']};element('model-cell').offsetParent=null;element('field').getBoundingClientRect=()=>({left:20,top:300})");
+  evaluate("state={...state,life:{type:'ready'},levels:['off','low']};element('thinking').getBoundingClientRect=()=>({left:20,top:300,bottom:318})");
   await evaluate("picker('thinking')");
-  assert.equal(evaluate("element('picker').style.bottom"), '268px');
-  evaluate("element('field').getBoundingClientRect=()=>({left:30,top:400});resized([{target:element('dock'),borderBoxSize:[{blockSize:160}]}])");
-  assert.equal(evaluate("element('picker').style.bottom"), '168px');
-  assert.equal(evaluate("element('picker').style.left"), '24px');
-  assert.equal(evaluate("element('picker').style.maxHeight"), '384px');
+  assert.equal(evaluate("JSON.stringify(window.pickerShown.anchor)"), JSON.stringify({ left: 20, top: 300, bottom: 318 }));
+  evaluate("element('thinking').getBoundingClientRect=()=>({left:30,top:400,bottom:418});resized([{target:element('dock'),borderBoxSize:[{blockSize:160}]}])");
+  assert.equal(evaluate("JSON.stringify(window.pickerShown.anchor)"), JSON.stringify({ left: 30, top: 400, bottom: 418 }));
 });
 
 test('Tab outside the composer returns focus without changing dialog keys', async () => {
@@ -1058,7 +1057,7 @@ test("async send and dialog completion preserve focus while the document lacks f
     const pending = action === 'send' ? app.run("state={...state,life:{type:'ready'}};editor.setText('draft');send()") : undefined;
     if (action === 'send') { release(); await pending; }
     else if (action === 'dialog') app.run("dialogId='done';state.dialogs=[];dialogs()");
-    else app.run("pickerButton=element('model');closePicker()");
+    else await app.run("state.life={type:'ready'};picker('thinking');closePicker()");
     assert.equal(app.context.document.activeElement, undefined, action);
   });
 });
@@ -1247,7 +1246,7 @@ test("Space on a fold control toggles once without typing or losing focus", asyn
   assert.equal(app.context.document.activeElement, line);
 });
 
-test("an open picker keeps letters and window focus and still handles Enter and Escape", async () => {
+test("an open picker keeps composer keys out and its callbacks choose or close", async () => {
   for (const key of ['Enter', 'Escape']) {
     const app = await page();
     const requests: string[] = [];
@@ -1257,11 +1256,12 @@ test("an open picker keeps letters and window focus and still handles Enter and 
     assert.ok(host);
     app.listeners.get('keydown')?.({ key: 'z', target: host, preventDefault() {} });
     assert.equal(app.text() ?? '', '');
-    assert.equal(app.context.document.activeElement, host);
     app.windowListeners.get('focus')?.();
-    assert.equal(app.context.document.activeElement, host);
-    assert.ok(host.onkeydown);
-    host.onkeydown({ key, preventDefault() {}, stopPropagation() {} });
+    const model = Reflect.get(app.context.window, 'pickerShown');
+    assert.equal(model.kind, 'thinking');
+    assert.deepEqual(Array.from(model.current), [0]);
+    if (key === 'Enter') Reflect.get(app.context.window, 'pickerChoose')(model.choices[0]);
+    else Reflect.get(app.context.window, 'pickerClose')();
     await new Promise<void>(resolve => setImmediate(resolve));
     assert.deepEqual(requests, key === 'Enter' ? ['/thinking'] : []);
     assert.equal(host.hidden, true);
@@ -1271,7 +1271,7 @@ test("an open picker keeps letters and window focus and still handles Enter and 
 
 test("closing a picker or a dialog returns focus to the composer", async () => {
   const app = await page();
-  app.run("state.life={type:'ready'};pickerButton=element('model');element('model').focus();closePicker()");
+  await app.run("state.life={type:'ready'};picker('thinking');element('model').focus();closePicker()");
   assert.equal(app.context.document.activeElement, app.prompt());
   app.run("state.life={type:'ready'};dialogId='question';state.dialogs=[];element('model').focus();dialogs()");
   assert.equal(app.context.document.activeElement, app.prompt());
@@ -1447,9 +1447,19 @@ test("model picker matches provider and id", async () => {
   const app = await page();
   const selected: object[] = [];
   app.context.fetch = async (_path?: string, options?: {body?: string}) => { if (options?.body) selected.push(JSON.parse(options.body)); return {ok:true,json:async()=>({models:[{id:'same',provider:'one'},{id:'same',provider:'two'}]})}; };
-  const result = await app.run("state={...state,life:{type:'ready'},model:{id:'same',provider:'two'}};picker('model').then(()=>{const host=element('picker');const ticks=host.children.filter(child=>child.classList.contains('row')).map(row=>row.children[0].textContent).join(',');host.onkeydown({key:'Enter',preventDefault(){},stopPropagation(){}});return ticks})");
-  assert.equal(result, ',✓');
+  const result = await app.run("state={...state,life:{type:'ready'},model:{id:'same',provider:'two'}};picker('model').then(()=>{const model=window.pickerShown;window.pickerChoose(model.choices[model.current[0]]);return JSON.stringify(model.current)})");
+  assert.equal(result, '[1]');
   assert.deepEqual(selected, [{provider:'two',modelId:'same'}]);
+});
+
+test('a narrow picker keeps both values in use and passes its initial filter to the view', async () => {
+  const app = await page(), evaluate = app.repl();
+  app.context.fetch = async () => ({ ok: true, json: async () => ({ models: [{ id: 'same', provider: 'one' }, { id: 'same', provider: 'two' }] }) });
+  await evaluate("state={...state,life:{type:'ready'},model:{id:'same',provider:'two'},levels:['off','low'],thinking:'low'};element('thinking').offsetParent=null;element('model').offsetParent=null;element('field').getBoundingClientRect=()=>({left:24,top:200,bottom:240});picker('model','two/same')");
+  assert.equal(evaluate('JSON.stringify(window.pickerShown.current)'), '[1,3]');
+  assert.equal(evaluate('window.pickerShown.search'), 'two/same');
+  assert.equal(evaluate('JSON.stringify(window.pickerShown.choices.map(choice=>choice.kind))'), '["model","model","thinking","thinking"]');
+  assert.equal(evaluate('JSON.stringify(window.pickerShown.anchor)'), '{"left":24,"top":200,"bottom":240}');
 });
 
 test("Escape takes back queued work before aborting", { timeout: 1000 }, async () => {
@@ -1929,11 +1939,13 @@ test("failed and aborted runs keep their outcomes", async () => {
 
 test('a pointer on the active picker trigger child keeps it open until the click toggles it', async () => {
   const app = await page();
-  app.run("state.life={type:'ready'};const trigger=element('model'),child=node('span','model');trigger.append(child);pickerButton=trigger;element('picker').hidden=false");
-  app.listeners.get('pointerdown')?.({ target: app.elements.get('model')?.children[0] });
+  await app.run("state={...state,life:{type:'ready'},levels:['off','low']};picker('thinking')");
+  assert.equal(Reflect.get(app.context.window, 'dockShown').picking, 'thinking');
+  app.listeners.get('pointerdown')?.({ target: app.elements.get('thinking') });
   assert.equal(app.elements.get('picker')?.hidden, false);
-  Reflect.get(app.context.window, 'dockActions').pick('model');
+  Reflect.get(app.context.window, 'dockActions').pick('thinking');
   assert.equal(app.elements.get('picker')?.hidden, true);
+  assert.equal(Reflect.get(app.context.window, 'dockShown').picking, undefined);
 });
 
 test('notice lines wrap and a long notice expands after three source lines', async () => {
@@ -2552,7 +2564,7 @@ async function latestPage() {
   const own = (seq: number) => ({ seq, revision: 0, at: 1, kind: 'user', text: 'mine', images: [], attachments: [] });
   const add = (item: object) => { evaluate(`apply({type:'item',item:${JSON.stringify(item)}})`); fixture.step(0); };
   const scroll = (top: number, height = 1000) => { evaluate(`Object.assign(element('scroll'),{scrollHeight:${height},clientHeight:100});decide({type:'input',direction:${top}<element('scroll').scrollHeight-element('scroll').clientHeight?'up':'down'});element('scroll').scrollTop=${top};element('scroll').onscroll();frame()`); };
-  const dividers = () => String(evaluate("element('items').children.flatMap(node => node.classList.contains('ko-unread') && !node.classList.contains('unread-clearing') ? ['divider', node.dataset.seq] : [node.dataset.seq]).join()"));
+  const dividers = () => String(evaluate("element('items').children.flatMap(node => node.classList.contains('ko-unread') && !node.classList.contains('ko-unread-clearing') ? ['divider', node.dataset.seq] : [node.dataset.seq]).join()"));
   const latest = () => String(evaluate("[window.dockShown.latest?.unread ? '↓ '+window.dockShown.latest.unread+' new' : '↓ Latest', !!window.dockShown.latest].join()"));
   const focus = (value: boolean) => { doc.hasFocus = () => value; app.windowListeners.get(value ? 'focus' : 'blur')?.(); evaluate('frame()'); };
   const go = (id: string, session = id === 'r' ? 's' : 'c') => evaluate(`apply({...state,type:'state',sessionId:'${session}',view:{id:'${id}',path:[{id:'r',name:'ko'}${id === 'r' ? '' : ",{id:'" + id + "',name:'x'}"}]},life:{type:'ready'}})`);

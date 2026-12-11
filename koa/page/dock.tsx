@@ -9,6 +9,7 @@ import { markdownLine } from '../markdown-line.ts';
 
 export type Dock = {
   view: string;
+  picking: 'model' | 'thinking' | undefined;
   bar: 'accent' | 'none';
   latest: { unread: number } | undefined;
   queue: readonly { kind: 'steer' | 'follow-up'; index: number; text: string; attachments: number }[];
@@ -51,7 +52,7 @@ export function mountDock(host: HTMLElement, slots: DockSlots, actions: DockActi
           <div ref={attachmentSlot} />
           <div ref={draftSlot} />
           <FootCells cells={[
-            { key: 'model', content: <span id="model-cell" className="koa-model-cell"><button id="model" type="button" className="ko-text-button ko-text-button-rest" aria-label="Choose model" onClick={() => actions.pick('model')}>{dock.foot.model}</button><button id="thinking" type="button" className="ko-text-button ko-text-button-rest" aria-label="Choose thinking level" onClick={() => actions.pick('thinking')}>{dock.foot.thinking ? '· ' + dock.foot.thinking : ''}</button></span> },
+            { key: 'model', content: <span id="model-cell" className="koa-model-cell"><button id="model" type="button" className="ko-text-button ko-text-button-rest" aria-label="Choose model" onPointerDown={dock.picking === 'model' ? event => event.stopPropagation() : undefined} onClick={() => actions.pick('model')}>{dock.foot.model}</button><button id="thinking" type="button" className="ko-text-button ko-text-button-rest" aria-label="Choose thinking level" onPointerDown={dock.picking === 'thinking' ? event => event.stopPropagation() : undefined} onClick={() => actions.pick('thinking')}>{dock.foot.thinking ? '· ' + dock.foot.thinking : ''}</button></span> },
             { key: 'context', content: <span className="koa-context"><span id="context-bar"><Meter part={dock.foot.part} tone={dock.foot.high ? 'warning' : 'rest'} /></span><span id="tokens" className="koa-tokens">{dock.foot.tokens}</span><span id="percent" className="koa-percent">{dock.foot.percent}</span></span> },
             ...dock.foot.extras.map(([key, text]) => ({ key: 'extra:' + key, content: <span className="koa-extra"><span>{key}</span> {text}</span> })),
             { key: 'cwd', content: <span id="cwd" className="koa-cwd"><span className="lead">{dock.foot.cwd[0]}</span>{dock.foot.cwd[1]}</span> },

@@ -462,7 +462,7 @@ Events (`reduce`, `scroll.ts:129`):
 | any `input` during `landing sent` | reader at `event.anchor`. |
 | `input` down during a following glide | nothing (today it ends the travel). |
 | `scroll` up (under `seen.top`) | following (with or without a glide) and `landing sent` become reader at `event.anchor`. |
-| `scroll` down in reader, `event.max - event.top <= 2` and `event.end >= event.max - 1` | following; unread cleared. The second condition means "no room": in the room the content's end is over the view's bottom, so no scroll starts following. |
+| `scroll` down in reader, `event.max - event.top <= 2`; a down `input` in reader at the same place | following; unread cleared ("Following at the scroller's end", below, replaces the first rule that also needed "no room"). |
 | other `scroll` in reader | as today (new anchor, or offset upkeep). |
 | `latest` | `following { glide: { from: top, start: now } }` (no glide with reduced motion); unread cleared. So the row hides in the same frame and the view follows from the click. |
 | a glide whose distance is over two view heights | no glide: the position is written at once (the designer's ruling). `place` decides it from `abs(target - from) > 2 * m.viewport`. |
@@ -535,6 +535,58 @@ follows, or while the view's top row is in the last sent turn. It is
 unread without focus, in a view that is not shown, and for a reader
 over the sent message. So the tests of `latestPage()` in
 `koa/koa-dom.test.ts:2573` keep their meaning.
+
+### Following at the scroller's end (a fix, in U4)
+
+The user found: a wheel or trackpad scroll down to the end does not
+always start following; a Latest click does.
+
+Cause: the planner's rule "a scroll starts following only when the
+room is 0" (`scroll.ts:191`, the term `event.end >= event.max - 1`).
+After a send the reply is in the room and the view is at the
+scroller's end. There, a scroll down from above ends at `max` and is
+refused by that term, and a wheel down at `max` makes no scroll
+event at all. So the view stays a reader, and when the reply later
+passes the view's bottom nothing follows. Latest works because it
+sets following without that test. With no room the rule works.
+
+The rule now: **following is "at the scroller's end"**, and the
+scroller's end is `max` (the content's end, or the sent message at
+the top while the room is not 0). So following in the room moves
+nothing, and follows the content from the frame where it passes the
+view's bottom.
+
+- `reduce`, `scroll` (:191): the test is
+  `mode.kind === 'reader' && event.top > seen.top && event.max - event.top <= 2`.
+- `reduce`, `input` (:177-184): a new branch,
+  `mode.kind === 'reader' && event.direction === 'down' && event.max - event.top <= 2`
+  gives following (through `follow()`): a wheel, a key or a touch
+  down at the end, where no scroll event comes.
+- `place`: a follower writes `glide(max)`, not `end` (:232-234);
+  the unfocused test is `max - m.top > 1` (:231); a landing at the
+  end writes `max` (:253, :256); the toggle's promotion is
+  `target >= max` without the room term (:251). `latest.show` keeps
+  `end - top > 2`.
+- The own send still ends as a reader (the user's rule: after a
+  send the view does not follow by itself).
+
+Tests that fail first (`koa/koa-scroll.test.ts`; view 300, lead 14,
+the turn's row at 1000, `end` 760, so room 226 and `max` 986):
+
+- "a scroll down to the scroller's end in the room starts
+  following": a reader at 900; `scroll` with top 986, max 986,
+  end 760. Expect `following` and no move; then a layout with `end`
+  990 (`max` 990) writes 990. Today: `reader`, `scrollTop`
+  undefined, `latest.show` true.
+- "a down input at the end starts following": a reader at 986 after
+  the send's landing; `input` down with top 986, max 986. Expect
+  `following`; a layout with `end` 1100 writes 1100. Today:
+  `reader` and no write.
+
+Tests that change: added test 7 loses "not from a scroll to `max`
+while the room is not 0" (growth alone still does not start
+following); test 12's last part becomes "a landing at the end with
+a room writes `max`"; the Latest tests' target is `max`.
 
 ### The epoch of a scope (a fix of present behaviour, in U1)
 
@@ -1116,59 +1168,119 @@ and dark, and 1 at 400. `followMonitor` and the ending-row checks of
 `EndingRow` are the gate that a run in the slot's place changes no
 height.
 
-### U4: popups (approved)
+### U4: popups (approved), and the follow fix
 
-- `koa/page/complete.ts:152-162`: `tooltipSpace` returns the pane
-  less 8 px on each side and sets no property. `tooltipClass` adds
-  `ko-popup`; `optionClass` adds `ko-row ko-row-fill`. Delete the
-  three `--complete-*` properties.
-- `page.css:106-125`: delete the forced position (:107-108, :118),
-  the glass surface (:109), both hint lines (:122, :125) and the
-  row radius. Keep: the label, the detail, the kind tag, the
-  directory's "/", the pending row, "… N more", "no completions".
-  Add `translate: 0 -4 design px` on `.cm-tooltip-above` and
-  `0 4` on `.cm-tooltip-below`, and a left margin of minus (1 px
-  edge + 8 row padding), so the rows' text is at the token's x.
-  `.sh` only sets the code font.
-  The implementer checks in WebKit that CodeMirror keeps the
-  tooltip at the completion's start while the token grows, and
-  flips it under the line by itself.
-- `koa/page/picker.tsx`:
+Written against HEAD 31a0cf911 (U3). Line numbers are of that tree.
 
-  ```ts
-  export type Choice = { kind: 'model'; id: string; provider: string } | { kind: 'thinking'; id: ThinkingLevel };
-  export type Picker = { kind: 'model' | 'thinking'; choices: readonly Choice[]; current: number | undefined; anchor: Anchor; search: string };
-  export function mountPicker(host: HTMLElement, choose: (choice: Choice) => void, close: () => void): (picker: Picker | undefined) => void
-  ```
+**The library.** `webview/ui/popup.tsx` (`Popup`, `Anchor`):
+absolute in its offset parent, places itself, closes on Escape and
+on a pointer outside it (listeners on its `ownerDocument` while it
+is open). `popup.css` also dresses every CodeMirror tooltip
+(`.ko-ui .cm-tooltip`: edge, square, page colour). `cursor-row.css`:
+`ko-row`, `ko-row-fill`, `ko-row-check`, `ko-row-name`,
+`ko-row-info`, `ko-row-tag`, `ko-row-group`, `ko-match`.
+`webview/ui/list.tsx` (`List`) and `list-key.ts`. `page.css` imports
+`popup.css`, `cursor-row.css`, `list.css`.
 
-  A Popup with a List from the top: a check slot in the accent
-  colour, the name in the code font, the provider at the right in
-  the secondary tone. The marked row and the typed filter are the
-  component's state; typing filters the models. `page.ts`
-  `picker()` (:1620-1654) keeps the fetch and the two requests, and
-  loses its DOM; `positionPicker` (:1613) gives the anchor (the
-  word's box; the rows' text at the word's x). Delete
-  `.picker` (`page.css:86-92`) and the hover fill of the foot's
-  word (`page.css:22`): under the pointer it takes the text colour.
-- The path bar's menu (`openBarMenu`, :1837; `.bar-menu`
-  `page.css:203-204`) takes `ko-popup` and `ko-row-fill` classes
-  (section 7).
+**Completion** (5a, 5b, 21), `koa/page/complete.ts`:
 
-Tests: as U2, no markup test file; the DOM assertions (the check,
-the marked row, the filtered list) are in the `Controls` fixture;
-the page tests of the picker assert the recorded `Picker`.
-U4 deletes `tooltipSpace`'s field box and the U3 fix with it. It
-runs `Completion` and `BangCompletion` with every change, as each
-later change of the dock or the composer does (U5, U6).
+- :155-162 `tooltipSpace`: delete the slot box of U3's fix and the
+  three `--complete-*` properties. It returns
+  `{ left: 8, right: innerWidth - 8, top: 0, bottom: innerHeight }`
+  (the pane less the inset; read the inset from the computed
+  `--popup-inset` of the layer through a real property, not a
+  literal, if the scale check fails at 16 px).
+- :163 `tooltipClass`: `'koa-complete'` and `' sh'` stay as hooks;
+  do not add `ko-popup` (its margin and text indent are for the
+  React Popup's own placement). `optionClass` adds
+  `ko-row ko-row-fill`; CodeMirror sets `aria-selected="true"` on
+  the marked `li`.
+- The kind tag (:164-170) gets `ko-row-tag`; "… N more" (:143-147),
+  the pending row (:148-152) and "no completions" (:29-33) get
+  `ko-row-group` (rows that the keys skip, as today).
+- `page.css:98-117`: delete :99-100 (the forced box and position),
+  the surface of :101, the radius and fill of :103-104, both hint
+  lines (:114, :117) and :110 (`.sh` position). Keep, on the tokens:
+  the list's limit of 8 rows (`max-height: calc(var(--h-row) * 8)`),
+  the row's height and inset (`height: var(--h-row); padding: 0
+  var(--popup-row-inset)`), the label in the code font, the detail
+  as `ko-row-info`'s look, the directory's "/". New:
+  `.koa-complete.cm-tooltip-above{translate:0 calc(var(--popup-gap) * -1)}`,
+  `.koa-complete.cm-tooltip-below{translate:0 var(--popup-gap)}`,
+  `margin-inline-start: calc(-1px - var(--popup-row-inset))`, so the
+  rows' text is at the token's x; the matched text
+  (`.cm-completionMatchedText`) in the accent colour with weight
+  400; `.sh` only sets the code font on the rows.
+- Check in WebKit, do not assume: CodeMirror keeps the tooltip at
+  the completion's `from` while the token grows; it flips under the
+  line when there is no room over it; it stays inside the space at
+  the pane's right edge.
 
-Visual references that change: `Completion`, `BangCompletion`,
-`Controls` (picker-model, picker-thinking), `NarrowControls`
-(narrow-picker-model), `ComposerFootResponsive`
-(foot-responsive-374-picker), `ViewBar` (viewbar-menu). New
-captures for 5a, 5b, 17a, 17b, 21. Geometry: the popup's bottom is 4
-over the token's line; its rows' text x equals the token's x; it
-opens under the line in a view with no room; it does not move while
-the token grows.
+**Pickers** (17a, 17b), new `koa/page/picker.tsx`:
+
+```ts
+export type Choice = { kind: 'model'; id: string; provider: string } | { kind: 'thinking'; id: ThinkingLevel };
+export type Picker = { kind: 'model' | 'thinking'; choices: readonly Choice[]; current: readonly number[]; anchor: Anchor; search: string };
+export function mountPicker(host: HTMLElement, choose: (choice: Choice) => void, close: () => void): (picker: Picker | undefined) => void
+```
+
+- The view: `Popup` with a `List from="top"`; a row is
+  `ko-row-check` ("✓" for the value in use), `ko-row-name` in the
+  code font, and for a model the provider as `ko-row-tag`. The
+  levels inside the model's list (when `#thinking` is hidden, under
+  540) follow a `ko-row-group` row "Thinking". `List` has no row
+  that the keys skip yet: the label waits for a `group` prop of
+  `List` (the designer's file), and until then the combined list
+  has no label. `current` holds the indexes in use (the model, and
+  the level when both are in one list); each has the check. No title row and no
+  hint row. The marked row and the typed filter are the component's
+  state: a printable key adds to the filter, Backspace removes; the
+  filter matches `provider/id` without case, as `page.ts:1623-1626`
+  does for `search`.
+- `#picker` (`page.html:8`) is the host: a fixed layer over the
+  pane with no pointer events of its own, so the Popup's offset
+  parent is the pane.
+- `page.ts`: `picker()` (:1608-1642) keeps the guards, the fetch of
+  `/models`, the choices and the two requests (`/model`,
+  `/thinking`), and renders `{ kind, choices, current, anchor,
+  search }`; its DOM, `cursor` use, `host.onkeydown` and the hint go.
+  `positionPicker` (:1601) becomes the anchor: the word's box
+  (`left`, `top`, `bottom` of `#model` or `#thinking`). `closePicker`
+  (:1600) renders `undefined` and gives the focus back. Keep
+  `pickerButton` as the "a picker is open" fact that the key
+  handler (:2341-2355) and `focusComposer` (:2267) read; delete the
+  picker part of the `pointerdown` listener (:2355): the Popup
+  closes itself. The class `pick` on the word goes.
+  The Popup closes on a pointerdown outside it, also on its own
+  word, and the click would then open it again. So `Dock` gains
+  `picking: 'model' | 'thinking' | undefined`, and the word of the
+  open picker stops its pointerdown (`stopPropagation`, only while
+  it is open); the click then closes through `picker()`'s toggle.
+  When the word has no box (hidden under 340), the anchor is the
+  draft slot's box, as today's fallback to the field.
+- `page.css:78-84` (`.picker`) is deleted; the foot's word has no
+  hover fill (TextButton's rule).
+- The path bar's menu (`openBarMenu` :1816, `page.css:132-133`) is
+  not changed in U4: PathRow owns it in U6.
+
+**Tests.** Node: the harness gives
+`mountPicker: () => picker => { shown = picker; }`; the picker
+tests (`koa-dom.test.ts:433, 623, 1250, 1272, 1446, 1930`) assert
+the recorded `Picker` and call `choose` and `close`. Visual gate
+(geometry and DOM, no recording): `Completion` and `BangCompletion`
+with every change; the popup's bottom is `--popup-gap` over the
+token's line; its rows' text x equals the token's x; it opens
+under the line with no room; it does not move while the token
+grows; the picker's rows' text x equals the word's x and its
+bottom is `--popup-gap` over the word.
+
+References that change (section 10): `Completion`,
+`BangCompletion`, `Controls` (picker-model, picker-thinking),
+`NarrowControls` (narrow-picker-model), `ComposerFootResponsive`
+(foot-responsive-374-picker). New captures for 5a, 5b, 17a, 17b, 21.
+
+**The follow fix** (a user-found fault; section 3, "Following at the
+scroller's end"). Fail-first, in this unit.
 
 ### U5: sessions as a page (approved: 13c, the composer is the search, the list from the bottom)
 
@@ -1390,11 +1502,9 @@ unread rule; a view at the end follows; the tones.
 
 Still the planner's:
 
-1. **Following by scroll needs "no room".** The ruling says that a
-   view at the end follows however it came there. In the room the
-   content's end is over the view's bottom, and a pin to the end
-   there would move the sent message from the top. So a scroll
-   starts following only when the room is 0.
+1. **Following is "at the scroller's end"** (U4's fix). The first
+   rule, "a scroll starts following only when the room is 0", was
+   the planner's and was the cause of a user-found fault.
 2. **Draft and Prose hold no parser.** The library has no
    CodeMirror and no Markdown parser: kodiff's 3.5 MB cap.
 3. **The scale also takes the measure, the paddings and the gaps**
@@ -1445,3 +1555,13 @@ the fixtures that it changes:
   `ComposerFootStates`, `ComposerFootResponsive`, `Bang`,
   `Attachments`, `Latest`, `Controls`, `NarrowControls`,
   `NarrowStates`, `Jobs`, `ComposerMarkdown` (differ).
+- U3: `Transcript` (main, main-400, open, bang, ann, odd; light and
+  dark; missing), and the transcript captures of `Dots`,
+  `RevealTail`, `ThinkingCaret`, `UnreadGap`, `BangTail`, `WorkedRun`,
+  `EndingRow`, `RunStepsTransitions`, `Bang`, `CommandsNarrow`,
+  `MockupStates`, `Notices`, `Latest`, `NarrowStates`, `Controls`,
+  `Exit`, `Agents`, `Paths`, `Media`, `Attachments`, `UserMarkdown`,
+  `Reveal`, `ThinkingMarkdown`, `Questions`, `Sessions` (differ).
+- U4: `Completion`, `BangCompletion`, `Controls`, `NarrowControls`,
+  `ComposerFootResponsive` (differ, and their new picker and
+  completion captures missing).

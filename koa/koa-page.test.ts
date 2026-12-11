@@ -505,7 +505,7 @@ test('a pending request in an open popup is the last row of the list, not an inl
   f.key('Tab');
   t.mock.timers.tick(150);
   assert.deepEqual(f.widgets(), []);
-  assert.deepEqual(list.children.map(child => child.className), ['row more', 'row pending']);
+  assert.deepEqual(list.children.map(child => child.className), ['row more', 'row pending ko-row-group']);
   assert.equal(list.children.at(-1)?.attributes.get('role'), 'presentation');
   assert.equal(list.children.at(-1)?.children[0]?.className, 'ko-dots');
   f.key('Escape');
@@ -516,7 +516,7 @@ test('no completions shows in a tooltip from the reply until 1500 ms and goes wi
   const f = await feedbackFixture(t);
   const empty = async () => { f.key('Tab'); f.replies.at(-1)?.(shellReply([])); await settle(); };
   await empty();
-  assert.deepEqual(f.tooltips(), [{ className: 'cm-tooltip-autocomplete koa-complete empty', text: 'no completions' }]);
+  assert.deepEqual(f.tooltips(), [{ className: 'cm-tooltip-autocomplete koa-complete ko-row-group empty', text: 'no completions' }]);
   assert.deepEqual(f.widgets(), []);
   t.mock.timers.tick(1499);
   assert.equal(f.tooltips().length, 1);

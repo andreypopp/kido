@@ -765,10 +765,13 @@ reader into a follower by itself.
   reader at the place it shows, so output never moves a pane that
   the user does not look at, and the user finds the place on return.
   Focus alone does not resume following.
-- A reader becomes a follower in two ways: a scroll down that ends
-  within 2 px of the end while there is no room ("The sent turn"),
-  and Latest. A reader that content brings to the bottom (a shrink,
-  a clamp, growth) stays a reader.
+- A reader becomes a follower in three ways: a scroll down that ends
+  within 2 px of the scroller's end, an input down there (a wheel at
+  the end makes no scroll event), and Latest. The scroller's end
+  includes the room ("The sent turn"): a follower in the room keeps
+  the sent turn at the top until the reply passes the view's bottom,
+  and then follows the reply. A reader that content brings to the
+  bottom (a shrink, a clamp, growth) stays a reader.
 - The user's send does not follow: it puts the sent turn at the top
   ("The sent turn"), and the view is then a reader.
 - A follower becomes a reader on a scroll or an input up. An input
@@ -1061,6 +1064,17 @@ It parses input as data and refuses constructs that could require
 execution. It converts the returned byte span to UTF-16 offsets once
 at the page boundary. Typing, selection and session changes cancel
 pending feedback; a late reply cannot restore it.
+
+A completion, prompt or shell, is the library's popup at the caret:
+CodeMirror places it over the token's line, with its rows' text at
+the token's first character, or under the line when there is no room
+over it, and at least 8 design px inside the pane. It does not move
+while the token grows, and it moves with the token when the draft
+wraps. The model and thinking pickers are the library's Popup with a
+List, over their word in the foot: the names start at the word's x,
+and the check of the value in use hangs left of them. Typing filters
+the list. A word that the narrow foot hides anchors its picker at the
+draft. A click on the open picker's word closes it.
 
 Control-G opens a private draft through `koa/koa-editor.ts` and
 `koa/koa-float.ts`. The editor is a child float of the koa pane, with

@@ -56,6 +56,22 @@ function sentTurn(changes: Partial<FixtureMeasure> = {}) {
   return f;
 }
 const sentAnchor = { item: { kind: 'message' as const, seq: 2 }, offset: 14, edge: 'row' as const };
+test('a scroll down to the scroller end in the room starts following', () => {
+  const f = sentTurn({ viewport: 300, end: 760, max: 986, rows: [row(2, 1000)], reducedMotion: true });
+  f.step([{ type: 'input', direction: 'up' }, { type: 'scroll' }], { top: 900 });
+  const result = f.step([{ type: 'scroll' }], { top: 986 });
+  assert.equal(result.state.mode.kind, 'following');
+  assert.equal(result.decision.latest.show, false);
+  assert.equal(f.step([{ type: 'layout', cause: 'layout' }], { end: 990, max: 990 }).decision.scrollTop, 990);
+});
+test('a down input at the scroller end starts following', () => {
+  const f = sentTurn({ viewport: 300, end: 760, max: 986, rows: [row(2, 1000)], reducedMotion: true });
+  assert.equal(f.state().mode.kind, 'reader');
+  assert.equal(f.state().seen?.top, 986);
+  const result = f.step([{ type: 'input', direction: 'down' }]);
+  assert.equal(result.state.mode.kind, 'following');
+  assert.equal(f.step([{ type: 'layout', cause: 'layout' }], { end: 1100, max: 1100 }).decision.scrollTop, 1100);
+});
 test('U1 glides longer than two views jump for sends and Latest', () => {
   const sent = sentTurn({ viewport: 300 });
   assert.deepEqual(sent.state().mode, { kind: 'reader', anchor: sentAnchor });
@@ -145,15 +161,15 @@ test('U1 agent messages and job notices leave the reader in place', () => {
   const f = sentTurn(); f.step([], { now: 1150 });
   assert.equal(f.step([item(3), { type: 'item', seq: 4, kind: 'other', appended: true, visible: true }]).decision.scrollTop, undefined);
 });
-test('U1 only a user scroll to the end without room starts following', () => {
+test('only user input at the scroller end starts following', () => {
   const f = fixture(); f.step([intent], { top: 100 });
   assert.equal(f.step([layout], { end: 100, max: 100 }).state.mode.kind, 'reader');
   f.step([], { top: 90, end: 100, max: 100 });
   assert.equal(f.step([scroll], { top: 98 }).state.mode.kind, 'following');
   const room = sentTurn(); room.step([], { now: 1150 }); room.step([scroll], { top: 800, max: 800 });
-  assert.equal(room.state().mode.kind, 'reader');
+  assert.equal(room.state().mode.kind, 'following');
 });
-test('U1 Latest hides at the click and glides toward the moving content end', () => {
+test('U1 Latest hides at the click and glides toward the moving scroller end', () => {
   const f = fixture(); f.step([intent], { top: 100 });
   const click = f.step([{ type: 'latest' }], { end: 500 });
   assert.deepEqual([click.state.mode.kind, click.decision.latest.show], ['following', false]);
@@ -236,14 +252,14 @@ test('U1 room survives memory round trips and same epoch but not replacement', (
   f.step([{ type: 'reset', epoch: 'b' }]); assert.equal(f.state().room, undefined);
   const removed = sentTurn(); removed.step([], { rows: [], tail: 800 }); assert.deepEqual(removed.state().room, { after: 1, epoch: 'a' });
 });
-test('U1 resize recomputes room and end landing uses the content end', () => {
+test('U1 resize recomputes room and end landing uses the scroller end', () => {
   const f = sentTurn(); f.step([], { now: 1150 });
   assert.equal(f.step([{ type: 'resize' }], { end: 450 }).decision.room, 336);
   assert.equal(f.step([layout], { end: 400, dock: 200 }).decision.room, 386);
   f.step([{ type: 'load-failed', generation: f.state().generation }]);
   const state = { ...f.state(), mode: { kind: 'landing' as const, target: { at: 'end' as const } } };
   const result = place(state, { now: 1200, top: 786, max: 900, end: 400, lead: 14, tail: 1000, viewport: 300, width: 700, dock: 200, origin: 0, focused: true, visible: true, reducedMotion: false, settled: true, layout: 'none', scrolled: false, lookup: () => ({ kind: 'mounted', row: row(2, 800) }) });
-  assert.equal(result.decision.scrollTop, 400);
+  assert.equal(result.decision.scrollTop, 786);
 });
 test('U1 any input cancels a send glide at the reached anchor', () => {
   const f = sentTurn(); f.step([], { now: 1075 });

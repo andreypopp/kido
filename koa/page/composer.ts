@@ -30,7 +30,7 @@ export function composer(host: HTMLElement, handlers: { input(user: boolean): vo
     create: () => undefined,
     update(value, transaction) { return !transaction.docChanged ? value : transaction.newDoc.sliceString(0, 1) === '!' ? bashCommand(transaction.newDoc.toString()) : undefined; },
   });
-  const completions = completion(host, () => handlers.send('prompt'), mode);
+  const completions = completion(() => handlers.send('prompt'), mode);
   const refreshMode = () => host.parentElement?.classList.toggle('ko-draft-code', !!view.state.field(mode) || running && empty());
   const empty = () => view.state.doc.length === 0;
   const prompts = promptHistory(async () => {

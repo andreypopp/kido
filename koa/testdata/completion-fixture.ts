@@ -54,9 +54,8 @@ export async function feedbackFixture(t: TestContext, menus = false) {
     fetch: () => new Promise(resolve => replies.push(value => resolve({ ok: true, json: async () => value }))),
   };
   const fixture = runInNewContext(await read('page/working.ts') + await read('page/complete.ts') + `
-    const host = { parentElement: { getBoundingClientRect: () => ({ left: 0, right: 0, top: 0, width: 0 }) } };
     const mode = StateField.define({ create: state => bashCommand(state.doc.toString()), update: (value, transaction) => transaction.docChanged ? bashCommand(transaction.newDoc.toString()) : value });
-    const completions = completion(host, () => {}, mode);
+    const completions = completion(() => {}, mode);
     const plugins = [], rendered = new Map();
     const view = {
       composing: false,
