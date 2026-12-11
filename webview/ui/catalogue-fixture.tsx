@@ -20,12 +20,14 @@ function TopicsFixture(props: { action(name: string): void }): ReactNode {
   const [rows, setRows] = useState(() => [topic('a'), topic('b'), topic('c'), topic('d', true)]);
   const [current, setCurrent] = useState('a');
   const [shown, setShown] = useState(true);
+  const [keep, setKeep] = useState(false);
   return <>
+    <button type="button" onClick={() => setKeep(true)}>Keep source</button>
     {['a', 'b', 'c'].map(id => <button type="button" key={id} onClick={() => setRows(old => old.filter(row => row.id !== id))}>Remove {id}</button>)}
-    {['m', 'n'].map(id => <button type="button" key={id} onClick={() => setRows(old => [...old, topic(id)])}>Add {id}</button>)}
+    {['m', 'n', 'c'].map(id => <button type="button" key={id} onClick={() => setRows(old => [...old, topic(id)])}>Add {id}</button>)}
     <button type="button" onClick={() => setRows(old => [...old].reverse())}>Reverse</button>
     <button type="button" onClick={() => setShown(false)}>Unmount</button>
-    {shown && <TopicsList rows={rows} current={current} newId="new" form="wide" onShow={id => { props.action('show:' + id); setCurrent(id); }} onName={(id, name) => { props.action('name:' + id + ':' + name); setRows(old => old.map(row => row.id === id ? { ...row, name } : row)); }} onArchive={(id, archived) => { props.action('archive:' + id + ':' + archived); setRows(old => old.map(row => row.id === id ? { ...row, archived } : row)); }} onMerge={(from, into) => { props.action('merge:' + from + '>' + into); setRows(old => old.filter(row => row.id !== from)); }} onDrag={id => props.action('drag:' + id)} />}
+    {shown && <TopicsList rows={rows} current={current} newId="new" form="wide" onShow={id => { props.action('show:' + id); setCurrent(id); }} onName={(id, name) => { props.action('name:' + id + ':' + name); setRows(old => old.map(row => row.id === id ? { ...row, name } : row)); }} onArchive={(id, archived) => { props.action('archive:' + id + ':' + archived); setRows(old => old.map(row => row.id === id ? { ...row, archived } : row)); }} onMerge={(from, into) => { props.action('merge:' + from + '>' + into); if (!keep) setRows(old => old.filter(row => row.id !== from)); }} onDrag={id => props.action('drag:' + id)} />}
   </>;
 }
 

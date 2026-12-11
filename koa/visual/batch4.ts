@@ -193,6 +193,9 @@ export async function batch4(context: Context, page: Page): Promise<void> {
           await field.fill('Gone');
           await press('Remove c');
           await field.waitFor({ state: 'detached' });
+          await press('Add c');
+          await list.getByText('Topic c').waitFor();
+          equal(await field.count(), 0, 'A topic that comes back has no old edit');
           await list.focus();
           await web.keyboard.press('Home');
           equal((await marked())[0], '+ new topic', 'The keys work after the edited topic went away');
@@ -232,10 +235,19 @@ export async function batch4(context: Context, page: Page): Promise<void> {
           await press('Remove a');
           await web.waitForFunction(() => JSON.parse(document.querySelector('.ko-fixture-events')?.textContent ?? '[]').length === 5);
           equal((await events()).slice(3), ['drag:a', 'drag:undefined'], 'A drag ends when its topic goes away');
+          await press('Keep source');
+          await fire('Topic c', 'dragstart');
+          await fire('Topic d', 'drop');
+          await fire('Topic c', 'dragend');
+          equal((await events()).slice(5), ['drag:c', 'drag:undefined', 'merge:c>d'], 'A source that stays ends its drag once');
+          await press('Add m');
+          await list.getByText('Topic m').waitFor();
+          await list.getByText('Topic m').dragTo(list.getByText('Topic d'));
+          equal((await events()).slice(8), ['drag:m', 'drag:undefined', 'merge:m>d'], 'A native drag merges and ends once');
           await fire('Topic c', 'dragstart');
           await press('Unmount');
-          await web.waitForFunction(() => JSON.parse(document.querySelector('.ko-fixture-events')?.textContent ?? '[]').length === 7);
-          equal((await events()).slice(5), ['drag:c', 'drag:undefined'], 'A drag ends when the list goes away');
+          await web.waitForFunction(() => JSON.parse(document.querySelector('.ko-fixture-events')?.textContent ?? '[]').length === 13);
+          equal((await events()).slice(11), ['drag:c', 'drag:undefined'], 'A drag ends when the list goes away');
         }
       }
       console.log('PASS Catalogue/b4-' + scenario);

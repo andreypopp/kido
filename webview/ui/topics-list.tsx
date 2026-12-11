@@ -36,6 +36,7 @@ export function TopicsList(props: { rows: readonly TopicRow[]; current: string; 
   const now = new Date();
   const all = [props.newId, ...ids];
   const mark = marked !== undefined && all.includes(marked) ? marked : undefined;
+  if (edit && !ids.includes(edit.id)) setEdit(undefined);
   const editing = edit && ids.includes(edit.id) ? edit : undefined;
   const done = (keep: boolean) => {
     const name = editing?.name.trim();
