@@ -4353,7 +4353,7 @@ test('a scrollbar jump mounts the reader and preserves its offset', async () => 
   assert.equal(page.padding() > 0, true);
 });
 
-test('a fractional virtual origin restores a reader with integer scroll positions', async () => {
+test('fractional virtual extents restore a reader with integer scroll positions', async () => {
   for (const [saved, restored] of [[.03, .97], [.97, .03]]) {
     const page = await windowPage();
     page.layout.truncate = true;
@@ -4363,10 +4363,10 @@ test('a fractional virtual origin restores a reader with integer scroll position
     origin(saved); page.settle(8);
     page.reader(page.top()); page.settle(8);
     const seq = Number(page.evaluate('scrolling.mode.anchor.item.seq')), offset = page.offset(seq);
-    assert.ok(Math.abs(Number(page.evaluate('extentOrigin(ensureTable())')) - (1-saved)) < 1e-9);
+    assert.ok(Math.abs(Number(page.evaluate('extentRemainder(ensureTable())')) - (1-saved)) < 1e-9);
     page.go('a'); page.open([page.text(1000)]); page.settle(8);
     page.go('r'); page.open(page.rows(0, 100)); origin(restored); page.settle(8);
-    assert.ok(Math.abs(Number(page.evaluate('extentOrigin(ensureTable())')) - (1-restored)) < 1e-9);
+    assert.ok(Math.abs(Number(page.evaluate('extentRemainder(ensureTable())')) - (1-restored)) < 1e-9);
     const error = Math.abs(page.offset(seq)-offset);
     assert.ok(error < 1, JSON.stringify({saved,restored,seq,offset,after:page.offset(seq),error}));
   }

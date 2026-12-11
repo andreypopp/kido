@@ -709,11 +709,11 @@ WebKit keeps scroll positions in whole pixels, while measured and
 estimated extents are fractional. If the content's height had a
 fraction that depends on the estimates of absent rows, a change of
 those estimates would change that fraction and move every bottom-aligned row by part
-of a pixel. So the padding before the mounted rows also takes the
+of a pixel. So the padding after the mounted rows also takes the
 correction that makes the content, with a visible ending row, a whole
-number of pixels. One function computes it, and layout and every
-reader of table positions use the same corrected origin; rows keep
-their fractional extents.
+number of pixels. It is below the rows, not above them: above them,
+each change of the streaming tail's fractional height moved every
+row over it by part of a pixel. Rows keep their fractional extents.
 
 A row is sized once. Its height is known when it is inserted, and
 koa measures it then, because only layout knows the height of

@@ -1724,19 +1724,13 @@ Still the planner's:
 
 ## 9. Follow-ups after U1
 
-1. **Streaming text shifts by about 1 px.** The user saw that text
-   that streams in moves back and forth by 1 px or by a fraction of
-   a pixel. The user does not require a repeatable test and doubts
-   that one can reproduce it. After the units, diagnose it from the
-   code and from measurements in a real WebKit run (for example the
-   row tops and offsets logged in each frame during a replay), fix
-   the cause found, and let the user confirm.
-2. **An attached path with a space does not open.** `pathToken`
-   (`koa/path-token.ts`) refuses whitespace, so an attached file whose
-   path has a space shows as a path line but a click does not open
-   it (today it is plain text, so nothing got worse in U3). A fix
-   gives a known whole path a second entry with no token parsing, in
-   `koa/path-token.ts` and the `/editor/path` route.
+1. **Streaming text shifts by about 1 px.** Fixed: the rounding
+   correction of the content's height moved from the padding above
+   the mounted rows to the padding below them (docs/design-koa.md);
+   the user confirms in the closing demo.
+2. **An attached path with a space does not open.** Fixed: a click
+   names the attachment, and the server takes its path from the
+   transcript (docs/design-koa.md).
 
 3. **A koa whose pi failed to start is `some_agent`.** It publishes its
    root with `app=koa` but has no `koa.session` (no session exists),
@@ -1744,6 +1738,13 @@ Still the planner's:
    `KoaAgent`. It is still an agent pane. Whether such a koa should
    count as a koa agent (its sidebar row, `ko prompt`) is a design
    question for the user.
+
+4. **A flake outside koa 2:** `koa/koa-agent-reload.test.ts:61` ("a
+   job that ends between instances is announced at adopt") counted
+   0 notices instead of 1 once in a full `make -C koa check`; alone
+   it passes. A guess: the test waits for the job's in-memory state
+   `ended`, but the second instance adopts from what the first wrote;
+   under load that write can come after the wait. Not reproduced.
 
 ## 10. Visual references to record at the end
 

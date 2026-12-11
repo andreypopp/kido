@@ -915,6 +915,8 @@ async function testKoaWebviewSendToTop() {
   await advanceReplay(web);
   await webviewUntil(web, "!!document.querySelector('#items>[data-seq=\"3\"]')&&" + koaIdle);
   near(await webviewJS<number>(web, "document.querySelector('#items>[data-seq=\"2\"]').getBoundingClientRect().top"), before, 1, 'A reply in the room holds the sent row');
+  const stable = await webviewJS<number[]>(web, '(async()=>{' + followHelpers + `const tops=[];const style=document.createElement('style');style.textContent='#items>[data-seq="3"] {line-height:22.25px}';document.head.append(style);for(let n=2;n<=7;n++){push({type:'item',item:{seq:3,revision:n,at:1700000000003,kind:'assistant',final:false,stop:'',error:'',blocks:[{type:'text',text:Array(n).fill('streaming inline code  ').join('\\n')+'\\nlast'}]}});for(let frame=0;frame<4;frame++){await new Promise(resolve=>requestAnimationFrame(resolve));tops.push(document.querySelector('#items>[data-seq="2"]').getBoundingClientRect().top)}}push({type:'item',item:{seq:3,revision:8,at:1700000000003,kind:'assistant',final:true,stop:'stop',error:'',blocks:[{type:'text',text:Array(7).fill('streaming inline code  ').join('\\n')+'\\nlast'}]}});return tops})()`);
+  equal(Math.max(...stable) - Math.min(...stable), 0, 'Fractional streaming line boxes do not move the sent row');
   await advanceReplay(web);
   await webviewUntil(web, "document.querySelector('#latest').classList.contains('show')&&" + koaIdle);
   near(await webviewJS<number>(web, "document.querySelector('#items>[data-seq=\"2\"]').getBoundingClientRect().top"), before, 1, 'A reply past the dock holds the sent row');
