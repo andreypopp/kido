@@ -80,12 +80,19 @@ impl Locked {
     fn take(path: &str) -> Locked {
         let lock = format!("{path}.lock");
         let deadline = Instant::now() + GATE_DEADLINE;
-        while OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&lock)
-            .is_err()
-        {
+        while let Err(error) = OpenOptions::new().write(true).create_new(true).open(&lock) {
+            let parent = Path::new(&lock)
+                .parent()
+                .filter(|path| !path.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            if error.kind() == std::io::ErrorKind::NotFound
+                && parent
+                    .metadata()
+                    .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+            {
+                eprintln!("fake ko: lock directory is missing: {}", parent.display());
+                std::process::exit(1);
+            }
             if Instant::now() >= deadline {
                 eprintln!("fake ko: timed out waiting for {lock}");
                 std::process::exit(1);
@@ -762,15 +769,21 @@ fn stream_webview() -> ExitCode {
 
 fn stream_messages(pane: &str) -> ExitCode {
     set_inbox(pane, true);
-    std::thread::spawn(|| {
+    let (ended, input) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines().map_while(Result::ok) {
             if let Ok(message) = protocol::decode::<StreamRequest>(line.as_bytes()) {
                 append("KO_FAKE_ACKS", &protocol::json(&message));
             }
         }
+        let _ = ended.send(());
     });
     let mut printed = BTreeSet::new();
     loop {
+        if input.try_recv().is_ok() {
+            set_inbox(pane, false);
+            return ExitCode::SUCCESS;
+        }
         if dropped("KO_FAKE_STREAM_DROP") {
             set_inbox(pane, false);
             eprintln!("ko api: closed: 1011 dropped");
@@ -1300,6 +1313,23 @@ fn api(argv: &[String]) -> ExitCode {
 
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    let gate = env("KO_FAKE_STATUS_GATE");
+    let _gate = if !gate.is_empty() && argv.last().is_some_and(|arg| arg.ends_with("/status")) {
+        let Ok(address) = gate.parse() else {
+            return ExitCode::FAILURE;
+        };
+        let Ok(mut stream) = std::net::TcpStream::connect_timeout(&address, GATE_DEADLINE) else {
+            return ExitCode::FAILURE;
+        };
+        if stream.set_read_timeout(Some(GATE_DEADLINE)).is_err()
+            || stream.read_exact(&mut [0]).is_err()
+        {
+            return ExitCode::FAILURE;
+        }
+        Some(stream)
+    } else {
+        None
+    };
     append("KO_FAKE_LOG", &json!(argv).to_string());
     match argv.first().map(String::as_str) {
         Some("api") => api(&argv),

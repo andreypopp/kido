@@ -1,4 +1,3 @@
-import type { TestContext } from "node:test";
 import type { components } from "../webview/ko-api.d.ts";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -43,7 +42,7 @@ export async function serveChild(t: After, dir: string, args: string[], options:
   const pattern = new RegExp(`${options.label}: (http://127\\.0\\.0\\.1:\\d+/)`);
   child.stderr.on("data", bytes => { stderr += bytes; const match = stderr.match(pattern); if (match?.[1]) ready(match[1]); });
   const close = once(child, "close");
-  t.after(async () => { await stopChild(child, close); await rm(dir, { recursive: true, force: true }); });
+  t.after(() => stopChild(child, close));
   const base = await Promise.race([options.ready ?? url, close.then(() => { throw new Error(`${options.label} exited before serving: ${stderr}`); }), new Promise<never>((_, reject) => { setTimeout(reject, 8000, new Error(`${options.label} did not serve within 8 s: ${stderr}`)).unref(); })]);
   return { child, base, close, stdout: () => stdout, stderr: () => stderr };
 }
@@ -104,7 +103,7 @@ export const assistantMessage = { ...assistant("stop"), api: "test", provider: "
 const isApiCall = (value: unknown): value is { method: string; path: string; body: string } => typeof value === "object" && value !== null && "method" in value && typeof value.method === "string" && "path" in value && typeof value.path === "string" && "body" in value && typeof value.body === "string";
 export const realPi = fileURLToPath(new URL("./node_modules/.bin/pi", import.meta.url));
 export type Real = { page?: boolean; resources?: boolean; discover?: boolean; panes?: object[]; replies: Reply[]; models?: Model[]; args?: string[]; env?: NodeJS.ProcessEnv; extensions?: Record<string, string>; settings?: object; program?: string; setup?: (paths: { dir: string; cwd: string; sessions: string }) => Promise<string[] | void>; start?: boolean };
-export async function realFixture(t: TestContext, options: Real) {
+export async function realFixture(t: After, options: Real) {
   const hooks: (() => unknown)[] = [];
   t.after(async () => {
     let first: unknown;
@@ -113,7 +112,10 @@ export async function realFixture(t: TestContext, options: Real) {
   });
   const scope: After = { after: hook => { hooks.push(hook); } };
   const dir = await mkdtemp(join(tmpdir(), "koa-real-"));
-  scope.after(() => rm(dir, { recursive: true, force: true }));
+  scope.after(() => {
+    // A fake ko can create its log during removal, but it cannot create the directory again.
+    return rm(dir, { recursive: true, force: true, maxRetries: 3 });
+  });
   const provider = await startProvider(options.replies, 10000, options.models?.map(model => model.id));
   scope.after(() => provider.close());
   const agentDir = join(dir, "agent"), sessions = join(dir, "sessions");

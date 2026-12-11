@@ -1,7 +1,7 @@
 import type { TestContext } from "node:test";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -14,7 +14,10 @@ const replay = fileURLToPath(new URL("./testdata/replay.ts", import.meta.url));
 
 async function start(t: TestContext, name: string) {
   const dir = await mkdtemp(join(tmpdir(), "koa-replay-test-"));
-  const { base } = await serveChild(t, dir, [replay, "--browser", "selftest", name, dir], { env: { HOME: dir, OPEN_LOG: join(dir, "urls") }, label: "replay" });
+  let shutdown: (() => unknown) | undefined;
+  t.after(async () => { try { await shutdown?.(); } finally { await rm(dir, { recursive: true, force: true, maxRetries: 3 }); } });
+  const scope = { after(hook: () => unknown) { shutdown = hook; } };
+  const { base } = await serveChild(scope, dir, [replay, "--browser", "selftest", name, dir], { env: { HOME: dir, OPEN_LOG: join(dir, "urls") }, label: "replay" });
   const json = async (path: string, body?: object) => {
     const response = await fetch(base + path, body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     return { status: response.status, body: await response.json() };
