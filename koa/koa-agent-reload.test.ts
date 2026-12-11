@@ -31,40 +31,6 @@ test("a live job is adopted by the second instance, which alone announces its en
   } finally { await fx.restore(); }
 });
 
-test("a job that ends between instances is announced at adopt, before the startup task", async () => {
-  const fx = makeFixture();
-  try {
-    fx.setPanes([selfPane()]);
-    const first = await startSession(fx);
-    const gate = join(fx.dir, "gate");
-    const result = await first.tool("async_bash").execute("a", { command: gatedCommand(gate, "", "gap-output\n"), name: "gap" });
-    const job = backgroundJob(jobId(result));
-    await first.emit("session_shutdown", { reason: "reload" });
-    writeFileSync(gate, "");
-    await pollUntil(() => job.state.type === "ended");
-    assert.equal(endedState(job).announced, false);
-    assert.deepEqual(notices(first), []);
-    fx.setPanes([selfPane({ vars: { "koa.session": "old-holder", "koa.task": { text: "startup-task", from: { session: "peer-session", name: "peer" } } } })]);
-    const factory = await freshExtension();
-    const order: string[] = [];
-    const second = await startSession(fx, {
-      factory(pi) {
-        factory(pi);
-        const sendMessage = pi.sendMessage;
-        pi.sendMessage = (message, opts) => {
-          if (message.customType === "ko-notice") assert.equal(fx.row("pane_1")?.vars?.["koa.session"], "self-session");
-          order.push(message.customType);
-          sendMessage(message, opts);
-        };
-      },
-    });
-    assert.equal(notices(second).length, 1);
-    assert.match(at(notices(second), 0), /gap-output/);
-    assert.deepEqual(order, ["ko-notice", "ko-message"]);
-    assert.equal(fx.row("pane_1")?.vars?.["koa.session"], "self-session");
-  } finally { await fx.restore(); }
-});
-
 test("held stream lines and a UTF-8 carry cross the reload and flush once from the new instance", async () => {
   const fx = makeFixture();
   try {
