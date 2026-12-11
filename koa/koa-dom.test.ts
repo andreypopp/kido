@@ -23,36 +23,30 @@ import { jobEndText } from "./records.ts";
 import type { PromptMode } from "./koa-records.ts";
 import { scrollInitial, scrollMemory, scrollStored, reduce, place, scrollWindow } from "./page/scroll.ts";
 
-async function pageMarkup() {
-  const html = await readFile(new URL('page/page.html', import.meta.url), 'utf8');
-  type Element = { tag: string; id: string; classes: string[]; children: Element[] };
-  const root: Element = { tag: '', id: '', classes: [], children: [] };
-  const stack = [root];
-  const elements: Element[] = [];
-  for (const token of html.matchAll(/<\/?([a-z][\w-]*)\b([^>]*)>/gi)) {
-    if (token[0].startsWith('</')) { stack.pop(); continue; }
-    const node: Element = { tag: token[1], id: token[2].match(/\bid="([^"]*)"/)?.[1] ?? '', classes: (token[2].match(/\bclass="([^"]*)"/)?.[1] ?? '').split(/\s+/), children: [] };
-    const parent = stack.at(-1);
-    assert.ok(parent);
-    parent.children.push(node);
-    elements.push(node);
-    if (!['meta', 'link', 'img', 'input', 'br', 'hr'].includes(node.tag)) stack.push(node);
-  }
-  return { root, elements };
-}
+test('dock model carries the neutral focus, queue, alert and editor state without a status cell', async () => {
+  const app = await page(), evaluate = app.repl();
+  evaluate("state={...state,life:{type:'ready'},model:{id:'model'},thinking:'high',context:{tokens:88000,window:200000,percent:76},cwd:'/home/test/project',home:'/home/test',statuses:{tests:'ok'},queue:{steering:[{text:'**Review**\\nnext',attachments:[{},{}]}],followUp:[]}};refreshComposer();setAlert('Problem')");
+  const model = JSON.parse(String(evaluate('JSON.stringify(window.dockShown)')));
+  assert.equal(model.bar, 'accent');
+  assert.equal(model.alert, 'Problem');
+  assert.deepEqual(model.queue, [{kind:'steer',index:0,text:'**Review**\nnext',attachments:2}]);
+  assert.deepEqual(model.foot, {model:'model',thinking:'high',tokens:'88k / 200k',percent:'76%',part:.76,high:true,extras:[['tests','ok']],cwd:['~/','project']});
+  evaluate("state={...state,edit:{editor:'nano',pane:'p'}};refreshComposer()");
+  assert.equal(evaluate('window.dockShown.editing'), 'nano');
+  assert.equal(evaluate('window.dockShown.bar'), 'none');
+  evaluate("state={...state,edit:undefined};refreshComposer()");
+  app.listeners.get('dragenter')?.({ dataTransfer: { types: ['Files'] } });
+  assert.equal(evaluate('window.dockShown.drop'), true);
+  assert.equal(evaluate('window.dockShown.bar'), 'accent');
+});
 
-test('composer puts queue before attachments and field; footer contains its three facts and no legacy controls', async () => {
-  const { elements } = await pageMarkup();
-  const composer = elements.find(node => node.id === 'composer');
-  assert.ok(composer);
-  assert.deepEqual(composer.children.map(node => node.id), ['queue', 'attachments', 'field', 'error']);
-  const foot = elements.find(node => node.classes.includes('foot'));
-  assert.ok(foot);
-  assert.deepEqual(foot.children.filter(node => node.classes.includes('cell')).map(node => node.id || node.classes[0]), ['model-cell', 'ctxc', 'cwd']);
-  const model = elements.find(node => node.id === 'model-cell');
-  assert.ok(model);
-  assert.deepEqual(model.children.map(node => node.id), ['model', 'thinking']);
-  assert.equal(elements.some(node => ['send', 'notice'].includes(node.id) || node.tag === 'footer' && node.classes.includes('status')), false);
+test('dock queue removal keeps its kind, index, text and session', async () => {
+  const app = await page(), evaluate = app.repl(), requests: unknown[] = [];
+  app.context.fetch = async (path?: string, init?: { body?: string }) => { requests.push([path, JSON.parse(init?.body ?? '{}')]); return { ok: true, json: async () => ({}) }; };
+  evaluate("state={...state,sessionId:'s1',life:{type:'ready'}};editor.setText('draft')");
+  assert.equal(await evaluate("window.dockActions.unqueue('follow-up',2,'later')"), true);
+  assert.deepEqual(requests, [['/queue/remove', {sessionId:'s1',kind:'follow-up',index:2,text:'later'}]]);
+  assert.equal(app.text(), 'draft');
 });
 
 test('completion variants retain selection and suppress empty/pending menus', async t => {
@@ -120,28 +114,6 @@ test('question answers replace quotes and preserve selected options', async () =
   assert.deepEqual(options.map(node => node.classList.contains('sel')), [false, true]);
 });
 
-test('footer states retain facts and page order', async () => {
-  const app = await page(), evaluate = app.repl(), { elements } = await pageMarkup();
-  const markup = elements.find(node => node.classes.includes('foot'));
-  assert.ok(markup);
-  const mount = (source: typeof markup): InstanceType<typeof app.context.Node> => {
-    const node = source.id ? app.context.document.getElementById(source.id) : app.context.document.createElement(source.tag);
-    Object.assign(node, { id: source.id });
-    node.className = source.classes.join(' ');
-    node.replaceChildren(...source.children.map(mount));
-    return node;
-  };
-  const foot = mount(markup);
-  app.context.document.getElementById('field').append(foot);
-  evaluate("window.footerState={...state,life:{type:'ready'},model:{provider:'anthropic',id:'claude-opus-5-5'},thinking:'high',context:{tokens:88000,window:200000,percent:44},home:'/home/test',cwd:'/home/test/project'}");
-  for (const change of ["working:false", "working:true", "edit:{editor:'vim'}", "compaction:'running'"]) {
-    evaluate('state={...window.footerState,' + change + '};refreshComposer()');
-    assert.deepEqual(foot.children.filter(node => node.classList.contains('cell')).map(node => Reflect.get(node, 'id') || node.className.split(' ')[0]), ['model-cell', 'ctxc', 'cwd']);
-    assert.deepEqual(['model-name', 'thinking', 'tokens', 'percent'].map(id => app.elements.get(id)?.textContent), ['claude-opus-5-5', '· high', '88k / 200k', '44%']);
-    assert.deepEqual(app.elements.get('cwd')?.children.map(node => node.textContent), ['~/', 'project']);
-  }
-});
-
 test('attachment queue restores chips and separates sent paths', async () => {
   const app = await page(), evaluate = app.repl(), requests: { path: string; body: unknown }[] = [];
   const file = { id: 'note', name: 'notes.md', path: '/tmp/uploads/notes.md', kind: 'file', size: 12 };
@@ -149,8 +121,8 @@ test('attachment queue restores chips and separates sent paths', async () => {
     requests.push({ path, body: options?.body ? JSON.parse(options.body) : undefined });
     return { ok: true, json: async () => path === '/queue/clear' ? { steering: [{ text: 'Review', attachments: [file] }], followUp: [] } : { disposition: 'started' } };
   };
-  evaluate('state={...state,sessionId:"s",life:{type:"ready"},queue:{steering:[{text:"Review",attachments:[' + JSON.stringify(file) + ']}],followUp:[]}};refreshComposer();queue()');
-  assert.equal(evaluate("element('queue').children[0].querySelector('.att').children.at(-1).textContent"), '1');
+  evaluate('state={...state,sessionId:"s",life:{type:"ready"},queue:{steering:[{text:"Review",attachments:[' + JSON.stringify(file) + ']}],followUp:[]}};refreshComposer()');
+  assert.equal(evaluate("window.dockShown.queue[0].attachments"), 1);
   await evaluate('takeBack()');
   assert.equal(app.text(), 'Review');
   assert.equal(evaluate("draft.count"), 1);
@@ -174,8 +146,9 @@ function pageSource(name: string): string {
 }
 
 async function page() {
-  const source = pageSource('page/page.ts');
+  const source = pageSource('page/page.ts').replace("const fieldHost = node('div', undefined, 'ko-draft')", "const fieldHost = element('field')").replace("const promptHost = node('div')", "const promptHost = element('prompt')").replace("const attachmentHost = node('div', undefined, 'chips')", "const attachmentHost = element('attachments')");
   class Node {
+    private nodeId = ""; get id() { return this.nodeId; } set id(value: string) { this.nodeId = value; elements.set(value, this); }
     value = ""; private text = ""; style: Record<string, unknown> = { setProperty: (name: string, value: string) => { this.style[name] = value; }, getPropertyValue: (name: string) => this.style[name] ?? '', removeProperty: (name: string) => { delete this.style[name]; } }; innerHTML = ''; clientWidth = 320; scrollTop = 0; scrollWidth = 0; clientHeight = 100; offsetHeight = 20; disabled = false; placeholder = ""; scrollHeight = 20; children: Node[] = []; dataset = {}; rects: { top: number; bottom: number }[] = [];
     get textContent() { return this.text; }
     set textContent(value: unknown) { this.text = String(value); this.children = []; }
@@ -257,7 +230,7 @@ async function page() {
     prompt = content;
     text = () => content.value;
     let running = false;
-    const refresh = () => host.parent?.classList.toggle('bash-mode', !!bashCommand(content.value) || running && !content.value.length);
+    const refresh = () => host.parent?.classList.toggle('ko-draft-code', !!bashCommand(content.value) || running && !content.value.length);
     return {
       text,
       empty: () => content.value.length === 0,
@@ -274,7 +247,8 @@ async function page() {
     };
   };
   const history: { state: unknown; replaceState(state: unknown): void } = { state: null, replaceState(state) { this.state = state; } };
-  const context = { history, ResizeObserver, matchMedia: () => ({ matches: false, addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::before' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, fetch: async () => ({ ok: true, json: async () => ({}) }) };
+  const mountDock = (_host: unknown, _slots: unknown, actions: unknown) => { Reflect.set(context.window, 'dockActions', actions); return (dock: unknown) => { Reflect.set(context.window, 'dockShown', dock); }; };
+  const context = { mountDock, history, ResizeObserver, matchMedia: () => ({ matches: false, addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::before' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, fetch: async () => ({ ok: true, json: async () => ({}) }) };
   const answersSource = pageSource('page/answers.ts').replace(/^export /gm, '');
   const annotationsSource = pageSource('page/annotations.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(answersSource + '\n' + annotationsSource + '\n({annotations,update,head,quote})', context));
@@ -509,7 +483,7 @@ test('bang composer mode and live command render without blocking agent controls
   const tick = fixture.run(`
     state={...state,life:{type:'ready'}};
     editor.setText('!!echo hi');
-    if (!element('field').classList.contains('bash-mode')) throw Error('missing bang font');
+    if (!element('field').classList.contains('ko-draft-code')) throw Error('missing bang font');
     state.bash=[{id:'run',phase:'running',command:'echo hi',excludeFromContext:true,started:1000,output:{text:'live',cut:0}}];
     editor.setText(''); refreshBash(); refreshComposer();
     if (element('prompt').children[0].placeholder !== 'running… ⎋ cancels') throw Error('missing running placeholder');
@@ -550,9 +524,9 @@ test('bang attachments stay in the draft, turn red with a notice and new file dr
   let prevented = false;
   app.listeners.get('drop')?.({ defaultPrevented: false, dataTransfer: { files: [{}], items: [] }, preventDefault() { prevented = true; } });
   assert.equal(prevented, true);
-  assert.equal(app.elements.get('error')?.textContent ?? '', '');
+  assert.equal(Reflect.get(app.context.window, 'dockShown').alert ?? '', '');
   assert.deepEqual(JSON.parse(JSON.stringify(leave())), [false, true]);
-  assert.equal(app.elements.get('error')?.textContent ?? '', '');
+  assert.equal(Reflect.get(app.context.window, 'dockShown').alert ?? '', '');
 });
 
 test('Escape cancels a command before taking back and aborting a concurrent turn', async () => {
@@ -596,12 +570,12 @@ test('/copy starts a promised clipboard write in the submit handler and keeps it
     `);
     assert.ok(pending && typeof pending === 'object' && 'reply' in pending && typeof pending.reply === 'function' && 'sent' in pending);
     assert.ok(write, 'the write starts before the command answers');
-    assert.equal(run("element('error').textContent"), '');
+    assert.equal(run("window.dockShown.alert"), '');
     pending.reply();
     assert.equal(await (await write).text(), '**raw** tail');
-    if (switched) run("state={...state,view:{...state.view,id:'another-view'}};element('error').textContent='new view notice'");
+    if (switched) run("state={...state,view:{...state.view,id:'another-view'}};window.dockShown.alert='new view notice'");
     assert.ok(finish); finish(); await pending.sent;
-    assert.equal(run("element('error').textContent"), switched ? 'new view notice' : 'Copied 12 characters');
+    assert.equal(run("window.dockShown.alert"), switched ? 'new view notice' : 'Copied 12 characters');
   }
 });
 
@@ -611,7 +585,7 @@ test('/copy warns when the clipboard refuses a write', async () => {
   const result = await app.run(`
     state={...state,life:{type:'ready'}};editor.setText('/copy');
     fetchJSON=async()=>({disposition:'handled',action:{type:'copy',text:'raw'}});
-    send().then(()=>element('error').textContent);
+    send().then(()=>window.dockShown.alert);
   `);
   assert.equal(result, 'Copy failed: denied');
 });
@@ -623,7 +597,7 @@ test('/copy keeps an empty response warning local and does not clear the clipboa
   const result = await app.run(`
     state={...state,life:{type:'ready'}};editor.setText('/copy');
     fetchJSON=async()=>({disposition:'handled',action:{type:'warning',text:'No assistant response to copy.'}});
-    send().then(()=>element('error').textContent);
+    send().then(()=>window.dockShown.alert);
   `);
   assert.equal(writes, 0);
   assert.equal(result, 'No assistant response to copy.');
@@ -658,7 +632,7 @@ test('a reload action blocks the composer and keeps its text through a lost stre
   const result = await f.run(`
     state={...state,life:{type:'ready'}};
     editor.setText('/reload');fetchJSON=async()=>({disposition:'handled',action:{type:'reload'}});
-    send().then(()=>[element('error').textContent,element('field').inert]);
+    send().then(()=>[window.dockShown.alert,element('field').inert]);
   `);
   assert.deepEqual(Array.from(result), ['Reloading…', true]);
   const connect = await connectSource('page/page.ts');
@@ -697,7 +671,7 @@ test('an extension-handled prompt retains its attachments with a none action', a
     state={...state,life:{type:'ready'}};
     draft.restore([{id:'file',name:'notes',path:'/tmp/notes',size:2,kind:'file'}]);
     editor.setText('/custom');fetchJSON=async()=>({disposition:'handled',action:{type:'none'}});
-    send().then(()=>[draft.count,editor.text(),element('error').textContent]);
+    send().then(()=>[draft.count,editor.text(),window.dockShown.alert]);
   `);
   assert.deepEqual(Array.from(result), [1, '', '']);
 });
@@ -1098,7 +1072,7 @@ test('composer focus border follows key routing, not the active element', async 
     exit(){state.life={type:'failed',at:1,message:''};refreshComposer();exited()}
   })`);
   const field = app.elements.get('field'); assert.ok(field);
-  const border = () => field.classList.contains('focus');
+  const border = () => Reflect.get(app.context.window, 'dockShown').bar === 'accent';
   assert.equal(border(), true);
   app.context.document.body.focus();
   assert.equal(border(), true);
@@ -1292,9 +1266,9 @@ test("an open picker keeps letters and window focus and still handles Enter and 
 
 test("closing a picker or a dialog returns focus to the composer", async () => {
   const app = await page();
-  app.run("pickerButton=element('model');element('model').focus();closePicker()");
+  app.run("state.life={type:'ready'};pickerButton=element('model');element('model').focus();closePicker()");
   assert.equal(app.context.document.activeElement, app.prompt());
-  app.run("dialogId='question';state.dialogs=[];element('model').focus();dialogs()");
+  app.run("state.life={type:'ready'};dialogId='question';state.dialogs=[];element('model').focus();dialogs()");
   assert.equal(app.context.document.activeElement, app.prompt());
 });
 
@@ -1320,7 +1294,7 @@ test("the transcript page hands each SSE record to apply at intake and reconnect
       received.push(record);
       if (record.epoch) context.epoch = record.epoch;
       if (record.after !== undefined) context.after = record.after;
-    }, element: () => error, schedule() {}, setTimeout(callback: () => void) { retries.push(callback); }, clearTimeout() {} };
+    }, setAlert(text: string) { error.textContent = text; }, element: () => error, schedule() {}, setTimeout(callback: () => void) { retries.push(callback); }, clearTimeout() {} };
     runInNewContext(connect + ";connect()", context);
     sources[0].onopen?.();
     sources[0].onmessage?.({ data: '{"type":"state","epoch":"new","after":3}' });
@@ -1530,20 +1504,6 @@ test("a state record preserves a typed dialog answer", async () => {
   assert.equal(app.run("state={...state,life:{type:'ready'},working:true,dialogs:[{id:'a',method:'input',title:'Question'}]};refreshComposer();dialogs();const form=element('dialogs').children[0];const input=form.children[1];input.value='typed';state={...state,dialogs:[{id:'a',method:'input',title:'Question'}]};dialogs();apply({type:'reset',epoch:'next',more:false,items:[]});element('dialogs').children[0]===form&&input.value==='typed'&&element('prompt').children[0].placeholder==='Message koa…'&&element('field').inert"), true);
 });
 
-test("a queued block's × removes that entry only and leaves the draft alone", async () => {
-  const app = await page();
-  const requests: { path: string; body: unknown }[] = [];
-  app.context.fetch = async (path?: string, options?: { body?: string }) => { requests.push({ path: path ?? '', body: JSON.parse(options?.body ?? '{}') }); return { ok: true, json: async () => ({}) }; };
-  app.run("dialogs=()=>{};exited=()=>{};editor.setText('draft');apply({...state,type:'state',sessionId:'s1',life:{type:'ready'},queue:{steering:[{text:'a',attachments:[]},{text:'b',attachments:[]}],followUp:[{text:'c',attachments:[]}]}})");
-  assert.deepEqual(app.run("element('queue').children.map(row=>row.dataset.kind+':'+row.children[1].textContent)"), ['steer:steer', 'steer:steer', 'follow-up:follow-up']);
-  assert.deepEqual(JSON.parse(String(app.run("apply({...state,type:'state',queue:{steering:[{text:'**bold** first\\nsecond',attachments:[{id:'a',kind:'file'},{id:'b',kind:'file'}]}],followUp:[]}});const row=element('queue').children[0];JSON.stringify([row.children.map(c=>c.className),row.children[0].textContent,row.children[1].children.at(-1).textContent])"))), [['t', 'att', 'kind'], 'bold first', '2']);
-  app.run("apply({...state,type:'state',sessionId:'s1',queue:{steering:[{text:'a',attachments:[]},{text:'b',attachments:[]}],followUp:[{text:'c',attachments:[]}]}})");
-  app.run("element('queue').children[2].querySelector('.attach-remove').onclick()");
-  await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(requests, [{ path: '/queue/remove', body: { sessionId: 's1', kind: 'follow-up', index: 0, text: 'c' } }]);
-  assert.equal(app.text(), 'draft');
-});
-
 test('a dock that grows or shrinks keeps a bottom view at the bottom and a scrolled-up view in place', async () => {
   const page = await flowPage();
   page.pad.value = 400;
@@ -1563,17 +1523,16 @@ test('a dock that grows or shrinks keeps a bottom view at the bottom and a scrol
 test('a remove that leaves unsent entries puts them into the draft and reports the error', async () => {
   const app = await page();
   app.context.fetch = async () => ({ ok: false, json: async () => ({ error: 'refused', unsent: { steering: [{ text: 'first', attachments: [] }], followUp: [{ text: 'later', attachments: [] }] } }) });
-  app.run("dialogs=()=>{};exited=()=>{};editor.setText('draft');apply({...state,type:'state',sessionId:'s1',life:{type:'ready'},queue:{steering:[{text:'x',attachments:[]}],followUp:[]}});element('queue').children[0].querySelector('.attach-remove').onclick()");
+  app.run("dialogs=()=>{};exited=()=>{};editor.setText('draft');apply({...state,type:'state',sessionId:'s1',life:{type:'ready'},queue:{steering:[{text:'x',attachments:[]}],followUp:[]}});unqueue('steer',0,'x')");
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(app.text(), 'draft\n\nfirst\n\nlater');
-  assert.equal(app.run("element('error').textContent"), 'refused');
+  assert.equal(Reflect.get(app.context.window, 'dockShown').alert, 'refused');
 });
 
-test("unchanged state keeps queue controls and status nodes and acknowledges editor once", async () => {
-  const app = await page();
-  const requests: string[] = [];
+test("unchanged state acknowledges an editor once", async () => {
+  const app = await page(), requests: string[] = [];
   app.context.fetch = async (path?: string) => { requests.push(path ?? ''); return {ok:true,json:async()=>({})}; };
-  assert.equal(app.run("dialogs=()=>{};exited=()=>{};const record={...state,type:'state',life:{type:'starting'},queue:{steering:[{text:'queued',attachments:[]}],followUp:[]},statuses:{tests:'ok'},editor:{id:'one',text:'draft'}};apply(record);const deferred=editorId===undefined;record.life={type:'ready'};apply(record);const back=element('queue').children[0].querySelector('.attach-remove');apply({...record});deferred&&back===element('queue').children[0].querySelector('.attach-remove')&&back.title==='Remove from the queue'&&element('queue').children[0].dataset.kind==='steer'&&element('queue').children[0].className==='qmsg user'&&element('status-extras').children.length===1"), true);
+  app.run("dialogs=()=>{};exited=()=>{};const record={...state,type:'state',life:{type:'starting'},editor:{id:'one',text:'draft'}};apply(record);record.life={type:'ready'};apply(record);apply({...record})");
   assert.deepEqual(requests, ['/editor/ack']);
 });
 
@@ -1950,7 +1909,7 @@ test('a pointer on the active picker trigger child keeps it open until the click
   app.run("state.life={type:'ready'};const trigger=element('model'),child=node('span','model');trigger.append(child);pickerButton=trigger;element('picker').hidden=false");
   app.listeners.get('pointerdown')?.({ target: app.elements.get('model')?.children[0] });
   assert.equal(app.elements.get('picker')?.hidden, false);
-  app.elements.get('model')?.onclick?.();
+  Reflect.get(app.context.window, 'dockActions').pick('model');
   assert.equal(app.elements.get('picker')?.hidden, true);
 });
 
@@ -2478,7 +2437,7 @@ test('C-g sends the draft to the editor route and focuses the float, and a refus
   refuse = true;
   app.listeners.get('keydown')?.({ key: 'g', ctrlKey: true, preventDefault() {} });
   await new Promise<void>(resolve => setImmediate(resolve));
-  assert.equal(app.run("element('error').textContent"), 'C-g needs a ko pane');
+  assert.equal(Reflect.get(app.context.window, 'dockShown').alert, 'C-g needs a ko pane');
 });
 
 test('while an editor is open the draft is read-only, sending and Escape do nothing and the composer names the editor', async () => {
@@ -2487,7 +2446,7 @@ test('while an editor is open the draft is read-only, sending and Escape do noth
   const result = app.run(`
     state={...state,life:{type:'ready'},working:true,sessionId:'s1',edit:{pane:'pane_10',editor:'nano'}};
     editor.setText('draft');refreshComposer();
-    const open={title:element('composer').getAttribute('title'),send:canSend('draft')};
+    const open={title:window.dockShown.editing ? 'Editing in '+window.dockShown.editing : null,send:canSend('draft')};
     [open,()=>{apply({type:'state',...state,edit:undefined});return element('composer').getAttribute('title')}];
   `);
   assert.equal(app.prompt()?.readOnly, true);
@@ -2541,18 +2500,16 @@ test('while an editor is open the composer is dimmed, a click focuses the editor
     () => { apply({type:'state',...state,edit:undefined}); };
   `);
   assert.equal(field.inert, true);
-  assert.equal(field.classList.contains('editing'), true);
+  assert.equal(Reflect.get(app.context.window, 'dockShown').editing, 'nano');
   const target = app.context.document.getElementById('model');
   app.context.document.getElementById('composer').append(target);
-  let down = false, click = false;
-  app.listeners.get('mousedown')?.({ target, preventDefault() { down = true; } });
-  app.listeners.get('click')?.({ target, preventDefault() { click = true; } });
-  assert.deepEqual([down, click, focused], [true, true, ['pane_10']]);
+  Reflect.get(app.context.window, 'dockActions').editorPane();
+  assert.deepEqual(focused, ['pane_10']);
   app.listeners.get('keydown')?.({ key: 'Enter', target: app.prompt(), preventDefault() {} });
   assert.deepEqual(requests, []);
   assert.equal(app.text(), 'draft');
   end();
-  assert.equal(field.classList.contains('editing'), false);
+  assert.equal(Reflect.get(app.context.window, 'dockShown').editing, undefined);
   app.listeners.get('click')?.({ target, preventDefault() {} });
   assert.deepEqual(focused, ['pane_10']);
 });
@@ -2592,7 +2549,7 @@ async function latestPage() {
   const add = (item: object) => { evaluate(`apply({type:'item',item:${JSON.stringify(item)}})`); fixture.step(0); };
   const scroll = (top: number, height = 1000) => { evaluate(`Object.assign(element('scroll'),{scrollHeight:${height},clientHeight:100});decide({type:'input',direction:${top}<element('scroll').scrollHeight-element('scroll').clientHeight?'up':'down'});element('scroll').scrollTop=${top};element('scroll').onscroll();frame()`); };
   const dividers = () => String(evaluate("element('items').children.flatMap(node => node.classList.contains('unread-first') && !node.classList.contains('unread-clearing') ? ['divider', node.dataset.seq] : [node.dataset.seq]).join()"));
-  const latest = () => String(evaluate("[element('latest').textContent, element('latest').classList.contains('show')].join()"));
+  const latest = () => String(evaluate("[window.dockShown.latest?.unread ? '↓ '+window.dockShown.latest.unread+' new' : '↓ Latest', !!window.dockShown.latest].join()"));
   const focus = (value: boolean) => { doc.hasFocus = () => value; app.windowListeners.get(value ? 'focus' : 'blur')?.(); evaluate('frame()'); };
   const go = (id: string, session = id === 'r' ? 's' : 'c') => evaluate(`apply({...state,type:'state',sessionId:'${session}',view:{id:'${id}',path:[{id:'r',name:'ko'}${id === 'r' ? '' : ",{id:'" + id + "',name:'x'}"}]},life:{type:'ready'}})`);
   evaluate("apply({type:'reset',epoch:'a',more:false,items:[]});element('dock').getBoundingClientRect=()=>({top:100})");
@@ -3353,7 +3310,7 @@ test('the view bar names the path, goes to an ancestor through /view and is gone
     const sent=calls.splice(0);
     fetchJSON=async()=>{throw Object.assign(Error('stale'),{status:409})};
     bar.children[0].onclick();await Promise.resolve();await Promise.resolve();await Promise.resolve();
-    const stale=element('error').textContent;
+    const stale=window.dockShown.alert;
     show(root);
     return JSON.stringify({rootView,child,steer,grandchild,sent,stale,after:[bar.hidden,document.body.classList.contains('viewing')]});
   })()`));
@@ -3392,9 +3349,9 @@ test('a view change keeps each view its own draft and closes what belongs to the
     const file={id:'f',name:'note',path:'/tmp/note',size:1,kind:'file'};
     show(root);
     editor.setText('root draft');draft.restore([file]);decide({type:'input',direction:'up'});frame();
-    element('picker').hidden=false;element('error').textContent='old error';
+    element('picker').hidden=false;window.dockShown.alert='old error';
     show(root,a);
-    const child=[editor.text(),draft.count,element('picker').hidden,element('error').textContent,scrolling.mode.kind==='following'];
+    const child=[editor.text(),draft.count,element('picker').hidden,window.dockShown.alert,scrolling.mode.kind==='following'];
     editor.setText('child draft');
     show(root,a);
     const same=editor.text();

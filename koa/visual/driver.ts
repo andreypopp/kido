@@ -6,6 +6,7 @@ import { js, ready, type Insets } from "./capture.ts";
 import { image } from "./images.ts";
 import { fixtures } from "./cases.ts";
 import { catalogue } from "./catalogue.ts";
+import { bandComposer } from "./band-composer.ts";
 import { followMonitor } from '../testdata/follow-monitor.ts';
 type Scenario = "transcript" | "dialogs" | "controls" | "exit" | "failed" | "completion" | "markdown" | "media" | "attachments" | "userMarkdown" | "thinkingMarkdown" | "reveal" | "lightbox" | "agents" | "composer" | "questions" | "bang" | "commands" | "notices" | "latest" | "sessions" | "views" | "jobs" | "paths";
 function writeAsset(path: string, bytes: string | Buffer): void { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, bytes); }
@@ -16,6 +17,7 @@ function requireLess(a: number, b: number, message = ""): void { require(a < b, 
 function requireLessEqual(a: number, b: number, message = ""): void { require(a <= b, message); }
 function requireGreaterEqual(a: number, b: number, message = ""): void { require(a >= b, message); }
 export async function run(context: Context, browser: Browser, shared?: Page): Promise<void> {
+if (context.fixture === "BandComposer") { await bandComposer(context, browser); return; }
 if (context.fixture === "Catalogue") { await catalogue(context, browser); return; }
 const fixture = requireValue(fixtures.find(value => value.name === context.fixture));
 const webviewJS = js, webviewUntil = context.until.bind(context), koaMeasured = context.measured.bind(context), setTheme = context.setTheme.bind(context), replayRoot = context.replayRoot.bind(context);
@@ -55,7 +57,7 @@ function captureTarget(name: string, scenario: Scenario): { selector: string; pa
     case "composer/foot-responsive-250-idle":
     case "composer/foot-responsive-190-idle":
     case "composer/foot-responsive-420-long-model":
-      return { selector: ".field .foot", padding: { top: 4, left: 4, bottom: 4, right: 4 } };
+      return { selector: ".ko-foot-cells", padding: { top: 4, left: 4, bottom: 4, right: 4 } };
     case "composer/foot-responsive-374-picker":
       return { selector: "#picker", padding: { top: 8, left: 2, bottom: 8, right: 8 } };
     case "composer/foot-editing":
@@ -268,7 +270,7 @@ async function assertCaptureWidth(web: Page, name: string, scenario: Scenario) {
             equal(styles, true, "Thinking geometry follows the current width")
         break;
         case "composer":
-            const fits = await webviewJS(web, "(()=>{const foot=document.querySelector('.field .foot'),field=document.querySelector('#field');return foot.scrollWidth<=foot.clientWidth&&foot.getBoundingClientRect().right<=field.getBoundingClientRect().right&&Math.abs(document.querySelector('#dock').getBoundingClientRect().bottom-innerHeight)<.1})()")
+            const fits = await webviewJS(web, "(()=>{const foot=document.querySelector('.ko-foot-cells'),field=document.querySelector('#field');return foot.scrollWidth<=foot.clientWidth&&foot.getBoundingClientRect().right<=field.getBoundingClientRect().right&&Math.abs(document.querySelector('#dock').getBoundingClientRect().bottom-innerHeight)<.1})()")
             equal(fits, true, "The footer fits its field and bottom edge at the current width")
         break;
         case "transcript": case "dialogs": case "controls": case "exit": case "failed": case "markdown": case "media": case "attachments": case "reveal": case "lightbox": case "questions": case "commands": case "notices": case "latest": case "sessions": case "jobs": case "paths":
@@ -289,7 +291,7 @@ async function settleKoa(web: Page, measured: boolean) {
 async function prepareCapture(name: string, scenario: Scenario, measured: boolean, latestText: string) {
         const web = requireValue(context.browser)
         await webviewJS(web, `(async()=>{${scenario == "reveal" ? "" : "for(let i=0;i<100&&document.querySelector('#items .hold');i++)await new Promise(resolve=>setTimeout(resolve,20));if(document.querySelector('#items .hold'))throw Error('hold deadline');document.getAnimations().filter(animation=>animation.animationName==='grow'&&animation.effect?.target?.closest('#items')).forEach(animation=>animation.finish());document.querySelectorAll('#items .grow').forEach(block=>block.classList.remove('grow'));"}await document.fonts.ready;await new Promise(resolve=>koaPaintFrame(()=>koaPaintFrame(resolve)));return true})()`)
-        if (scenario == "dialogs") { await webviewUntil(web, "document.querySelector('#tokens').textContent==='88k / 200k'&&document.querySelector('#percent').textContent==='44%'") }
+        if (scenario == "dialogs") { await webviewUntil(web, "document.querySelector('.koa-tokens').textContent==='88k / 200k'&&document.querySelector('.koa-percent').textContent==='44%'") }
         const ordered = name == "questions-ordered" || name == "narrow-questions-ordered"
         const aboveBottom = scenario == "jobs" && name.includes("service")
         const top = scenario == "questions" || scenario == "media" || scenario == "lightbox" || scenario == "agents" || scenario == "composer" || scenario == "views"
@@ -314,8 +316,8 @@ async function prepareCapture(name: string, scenario: Scenario, measured: boolea
         const lastAboveDock = await webviewJS(web, "(()=>{const last=document.querySelector('#items').lastElementChild;return !last||last.getBoundingClientRect().bottom<=document.querySelector('#dock').getBoundingClientRect().top})()")
         if (!top && scenario != "latest") { equal(lastAboveDock, true, "dock space keeps the last message above the composer") }
         if (name.endsWith("queue")) {
-            const order = await webviewJS(web, "(()=>{const queue=document.querySelector('#queue'),attachments=document.querySelector('#attachments'),field=document.querySelector('#field');return Math.abs(queue.getBoundingClientRect().bottom+8-(attachments.hidden?field:attachments).getBoundingClientRect().top)<.5})()")
-            equal(order, true, "The queue has an 8px gap above the attachment chips or composer field")
+            const order = await webviewJS(web, "(()=>{const queue=document.querySelector('#queue'),attachments=document.querySelector('#attachments'),field=document.querySelector('#field');return queue.getBoundingClientRect().bottom<=(attachments.hidden?field:attachments).getBoundingClientRect().top+.5})()")
+            equal(order, true, "The queue precedes the attachment chips or draft")
         }
         await settleKoa(web, measured)
         await assertCaptureWidth(web, name, scenario)
@@ -350,9 +352,9 @@ async function driveComposer(web: Page, phases: string[], stamp: number, capture
         if (name == "toast" || name == "toast-err") { await webviewUntil(web, "document.querySelector('.nrow')!==null") }
         if (name == "editing") {
             await webviewJS(web, "(()=>{window.composer.setText('Make the sweep keep a start failure');footSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({...footState,edit:{pane:'pane_2',editor:'nvim'}})}));return true})()")
-            await webviewUntil(web, "document.querySelector('#composer').title==='Editing in nvim'&&document.querySelector('#field').classList.contains('editing')&&document.querySelector('#field').inert")
+            await webviewUntil(web, "document.querySelector('.koa-dock').title==='Editing in nvim'&&document.querySelector('.koa-dock').classList.contains('ko-band-off')&&document.querySelector('#field').inert")
         }
-        if (name == "extras") { await webviewUntil(web, "document.querySelectorAll('.foot .ext').length===2") }
+        if (name == "extras") { await webviewUntil(web, "document.querySelectorAll('.ko-foot-cells .koa-extra').length===2") }
         if (name == "picker") {
             await webviewJS(web, "(()=>{document.querySelector('#model').click();return true})()")
             await webviewUntil(web, "!document.querySelector('#picker').hidden")
@@ -880,7 +882,7 @@ async function testKoaWebviewSendToTop() {
   await advanceReplay(web);
   await webviewUntil(web, "document.querySelector('#latest').classList.contains('show')&&" + koaIdle);
   near(await webviewJS<number>(web, "document.querySelector('#items>[data-seq=\"2\"]').getBoundingClientRect().top"), before, 1, 'A reply past the dock holds the sent row');
-  await web.locator('#latest').click();
+  await web.locator('#latest button').click();
   await webviewUntil(web, "(()=>{const s=document.querySelector('#scroll');return Math.abs(s.scrollHeight-s.clientHeight-s.scrollTop)<=1})()&&" + koaIdle);
   await webviewJS(web, "(()=>{window.koaFollowEnabled=true;window.koaFollowSample();return true})()");
   await webviewJS(web, '(()=>{' + followHelpers + "push({type:'item',item:{seq:5,revision:0,at:1700000000005,kind:'assistant',final:true,blocks:[{type:'text',text:'Following still holds after Latest.'}],stop:'stop',error:''}});return true})()");
@@ -938,7 +940,7 @@ async function testKoaWebviewExplicitRowExtents() {
           window.extentRows=Array.from({length:80},(_,seq)=>({kind:'assistant',seq,revision:0,at:1700000000000,final:seq!==77,blocks:[{type:'text',text:'Row '+seq+' '+Array(seq===79?12:1).fill('A stable reader paragraph. '.repeat(12)).join('\\n\\n')}],stop:'stop',error:''}));
           push(view(root,[root]));push({type:'reset',epoch:'extents',more:false,items:extentRows});
           window.extentFrames=async()=>{for(let i=0;i<6;i++)await new Promise(requestAnimationFrame)};
-          await extentFrames();document.querySelector('#latest').click();
+          await extentFrames();document.querySelector('#latest button').click();
           await until(()=>document.querySelector('#items>[data-seq="79"]')&&gap()<=1,5000);
           if(!document.querySelector('#items>[data-seq="79"]'))throw Error('Tail not mounted '+JSON.stringify({top:s.scrollTop,height:s.scrollHeight,rows:[...document.querySelectorAll('#items>[data-seq]')].map(row=>row.dataset.seq)}));
           await extentFrames();moveTo(s.scrollTop-120);await extentFrames();window.extentReads=[];
@@ -1061,12 +1063,12 @@ async function koaBangCompletion(web: Page, width: number, pairedWidths: boolean
             await webviewUntil(web, "document.querySelector('.koa-complete.empty')?.textContent==='no completions'")
             await capture(prefix + "bang-tab-none")
             await webviewJS(web, "(()=>{window.setTimeout=window.tabTimeout;tabNone();return true})()")
-            await webviewUntil(web, "document.querySelector('#field').classList.contains('bash-mode')&&!document.querySelector('.koa-complete')")
+            await webviewUntil(web, "document.querySelector('#field').classList.contains('ko-draft-code')&&!document.querySelector('.koa-complete')")
             await webviewJS(web, "(()=>{window.tabKind='pending';window.composer.setText('!git checkout kido-');tabKey('Tab');tabKey('Tab');return true})()")
             await webviewUntil(web, "document.querySelector('#prompt .dots')!==null&&!document.querySelector('.koa-complete')")
             await capture(prefix + "bang-tab-pending")
             await webviewJS(web, "(()=>{window.composer.setText('!git checkout other');tabResolve();return true})()")
-            await webviewUntil(web, "document.querySelector('#field').classList.contains('bash-mode')&&document.querySelector('#prompt .dots')===null&&!document.querySelector('.koa-complete')")
+            await webviewUntil(web, "document.querySelector('#field').classList.contains('ko-draft-code')&&document.querySelector('#prompt .dots')===null&&!document.querySelector('.koa-complete')")
             const stale = await webviewJS(web, "window.composer.text()==='!git checkout other'&&tabRequests===4")
             equal(stale, true)
     }
@@ -1178,7 +1180,7 @@ echo release
         } else if (scenario == "jobs") {
             await webviewUntil(web, "document.body.classList.contains('jobmode')")
         } else {
-            await webviewUntil(web, `${koaIdle}&&document.querySelector('#model-name').textContent==='claude-opus-5-5'`)
+            await webviewUntil(web, `${koaIdle}&&document.querySelector('#model').textContent==='claude-opus-5-5'`)
         }
         await webviewJS(web, `(()=>{const NativeDate=Date;window.Date=class extends NativeDate{constructor(...args){super(...(args.length?args:[${stamp + 12000}]))}static now(){return ${stamp + 12000}}};const style=document.createElement('style');style.textContent='.caret,.dot.on,.cm-cursorLayer${scenario == "reveal" ? "" : ",.grow"}{animation:none!important}${scenario == "reveal" ? ".grow{animation-play-state:paused!important;animation-delay:-110ms!important}" : ""}.info .chev,#latest{transition:none!important}#transcript{transform:none!important}';document.head.append(style);return true})()`)
         if (scenario == "reveal") {
@@ -1305,6 +1307,8 @@ echo release
             await webviewUntil(web, "document.querySelector('#latest').textContent==='↓ 1 new'")
             latestText = "↓ 1 new"
             await capture(prefix + "divider")
+            await web.locator('#latest button').click()
+            await webviewUntil(web, "!document.querySelector('#latest').classList.contains('show')&&(()=>{const s=document.querySelector('#scroll');return Math.abs(s.scrollHeight-s.clientHeight-s.scrollTop)<=1})()&&" + koaIdle)
             return
         }
         if (scenario == "commands") {
@@ -1434,7 +1438,7 @@ echo release
                         await web.setViewportSize({ width: size, height: height })
                         const viewportWidth = Number(viewport().width)
                         await webviewUntil(web, `innerWidth===${viewportWidth}`)
-                        const fits = await webviewJS(web, "(()=>{const foot=document.querySelector('.field .foot'),field=document.querySelector('#field');return foot.scrollWidth<=foot.clientWidth&&foot.getBoundingClientRect().right<=field.getBoundingClientRect().right})()")
+                        const fits = await webviewJS(web, "(()=>{const foot=document.querySelector('.ko-foot-cells'),field=document.querySelector('#field');return foot.scrollWidth<=foot.clientWidth&&foot.getBoundingClientRect().right<=field.getBoundingClientRect().right})()")
                         equal(fits, true, `The foot stays inside the field at pane width ${viewportWidth}`)
                         let afterLight: (() => Promise<void>) | undefined
                         if (state == "working" && label == 674) {
@@ -1462,7 +1466,7 @@ echo release
                 equal(thinkingPickerFits, true, "The thinking picker stays inside the viewport when its foot cell is hidden")
                 await webviewJS(web, "(()=>{document.querySelector('#picker').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));return true})()")
                 await webviewJS(web, "(()=>{window.composer.setText('!make checks');return true})()")
-                await webviewUntil(web, "document.querySelector('#field').classList.contains('bash-mode')")
+                await webviewUntil(web, "document.querySelector('#field').classList.contains('ko-draft-code')")
                 await widths("run")
                 await webviewJS(web, "(()=>{const nativeFetch=window.fetch;window.fetch=(url,options)=>url==='/complete'?new Promise((resolve,reject)=>options.signal.addEventListener('abort',()=>reject(new DOMException('Aborted','AbortError')),{once:true})):nativeFetch(url,options);window.composer.setText('!git checkout kido-');document.querySelector('.cm-content').dispatchEvent(new KeyboardEvent('keydown',{key:'Tab',keyCode:9,bubbles:true,cancelable:true}));return true})()")
                 await webviewUntil(web, "document.querySelector('#prompt .dots')!==null")
@@ -1610,7 +1614,7 @@ echo release
                 equal(pasted, "Attach these to the review", "File paste does not insert text")
                 await capture(prefix + "chips")
                 await webviewJS(web, "(()=>{clearAttachments();const transfer=new DataTransfer();transfer.items.add(attachFiles.shot);document.dispatchEvent(new DragEvent('dragenter',{bubbles:true,cancelable:true,dataTransfer:transfer}));document.dispatchEvent(new DragEvent('dragover',{bubbles:true,cancelable:true,dataTransfer:transfer}));return true})()")
-                await webviewUntil(web, "document.querySelector('#field').classList.contains('drop')&&document.querySelector('.cm-placeholder').textContent==='Drop to attach'")
+                await webviewUntil(web, "document.querySelector('.koa-drop')?.textContent==='Drop to attach'&&document.querySelector('.ko-band-bar-accent')!==null")
                 await capture(prefix + "drop")
                 await webviewJS(web, "(()=>{const transfer=new DataTransfer();const folder=transfer.items.add(new File([],'fixtures'));Object.defineProperty(folder,'webkitGetAsEntry',{value:()=>({isDirectory:true})});transfer.items.add(attachFiles.diagram);transfer.items.add(attachFiles.readme);document.dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:transfer}));return true})()")
                 await webviewUntil(web, "document.querySelectorAll('.attach-chip').length===2&&!document.querySelector('.attach-notice').hidden&&document.querySelectorAll('.attach-icon img').length===1&&document.querySelectorAll('.attach-icon.pending').length===0")
@@ -1621,11 +1625,11 @@ echo release
                 await advance()
                 await webviewUntil(web, `${koaWorking}&&document.querySelector('.run')!==null`)
                 await webviewJS(web, "(()=>{const run=document.querySelector('.run');if(run.classList.contains('open'))run.querySelector('.line').click();window.composer.setText(\"skip the Linux check, I'll run it in CI\");document.querySelector('.cm-content').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',bubbles:true}));return true})()")
-                await webviewUntil(web, "document.querySelectorAll('.queue .qmsg').length===1&&window.composer.text()===''")
+                await webviewUntil(web, "document.querySelectorAll('#queue .ko-band-row').length===1&&window.composer.text()===''")
                 await webviewJS(web, "(()=>{dropAttachments([attachFiles.shot,attachFiles.diagram]);window.composer.setText('then compare with these two renders');return true})()")
                 await webviewUntil(web, "document.querySelectorAll('.attach-chip').length===2&&document.querySelectorAll('.attach-icon img').length===2")
                 await webviewJS(web, "(()=>{document.querySelector('.cm-content').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',altKey:true,bubbles:true}));return true})()")
-                await webviewUntil(web, "document.querySelectorAll('.queue .qmsg').length===2&&document.querySelector('.queue .att')?.textContent==='2'&&document.querySelectorAll('.attach-chip').length===0")
+                await webviewUntil(web, "document.querySelectorAll('#queue .ko-band-row').length===2&&document.querySelector('#queue .ko-band-row-count')?.textContent.trim()==='· 2 files'&&document.querySelectorAll('.attach-chip').length===0")
                 await capture(prefix + "queue")
                 await webviewJS(web, "(()=>{document.querySelector('.cm-content').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',code:'ArrowUp',altKey:true,bubbles:true}));return true})()")
                 await advance()
@@ -1899,7 +1903,7 @@ echo release
         await webviewJS(web, "(()=>{window.composer.setText('');return true})()")
         await advance()
         await webviewUntil(web, `${koaWorking}`)
-        const workingState = await webviewJS(web, `document.querySelector('#status')===null&&document.querySelector('.foot .dot')===null&&document.querySelector('.foot').firstElementChild.id==='model-cell'&&${koaWorking}&&document.querySelector('#hint')===null&&document.querySelector('#send')===null&&getComputedStyle(document.querySelector('#field'),'::after').content==='none'`)
+        const workingState = await webviewJS(web, `document.querySelector('#status')===null&&document.querySelector('.ko-foot-cells .dot')===null&&document.querySelector('.ko-foot-cells').firstElementChild.querySelector('#model-cell')!==null&&${koaWorking}&&document.querySelector('#hint')===null&&document.querySelector('#send')===null&&getComputedStyle(document.querySelector('#field'),'::after').content==='none'`)
         equal(workingState, true)
         await capture("user-well")
         await advance()
@@ -1970,11 +1974,11 @@ echo release
         }
         async function controlsScenario() {
             await advance()
-            await webviewUntil(web, "document.querySelectorAll('#queue .qmsg').length===3")
+            await webviewUntil(web, "document.querySelectorAll('#queue .ko-band-row').length===3")
             await capture("queue")
             await capture("narrow-queue")
             await webviewJS(web, "(()=>{document.querySelector('.cm-content').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',code:'ArrowUp',altKey:true,bubbles:true}));return true})()")
-            await webviewUntil(web, "!document.querySelector('#queue .qmsg')&&window.composer.text().includes('release notes')")
+            await webviewUntil(web, "!document.querySelector('#queue .ko-band-row')&&window.composer.text().includes('release notes')")
             await webviewJS(web, "(()=>{window.composer.setText('');return true})()")
             await advance()
             await webviewUntil(web, "!document.querySelector('.user')")
@@ -1992,7 +1996,7 @@ echo release
                 await webviewJS(web, "(()=>{document.querySelector('#picker').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));return true})()")
             }
             await advance()
-            await webviewUntil(web, "document.querySelector('.nrow')&&document.querySelectorAll('.foot .ext').length===2")
+            await webviewUntil(web, "document.querySelector('.nrow')&&document.querySelectorAll('.ko-foot-cells .koa-extra').length===2")
             await capture("toast-info")
             await advance()
             await webviewUntil(web, "document.querySelector('.nrow.warning')")

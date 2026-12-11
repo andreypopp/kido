@@ -943,13 +943,31 @@ shell commands, when browsing begins. It is not a second saved
 history. Completion and IME keep their arrow keys. Editing leaves
 history browsing; moving past its newest entry restores the draft.
 
+The dock is one band of the component library (`koa/page/dock.tsx`):
+from the top, the Latest row, the page's dialogs, the queued rows,
+the alert line, the "Drop to attach" row, the attachments, the draft
+and the foot. The page computes one model of it from its state and
+renders it with a synchronous commit, because the frame measures the
+dock's height right after the write (the scroll rule reads it). Only
+a change of the model's inputs renders it again. The page's own nodes
+(the editor, the dialogs, the attachments) stay the page's: the dock
+holds them in slots and never re-creates them, so the editor keeps
+its focus and its state. The band and the transcript have one text
+edge.
+
 The composer takes focus only when the document has focus and no
 page control owns it. Printable keys outside a field route there.
-The border indicates where typing goes, not simply which DOM element
-has focus. The composer and its dock determine transcript bottom
-padding; queue and attachment growth must not cover the last item.
-The foot drops information by available field width, not window
-width. Hidden picker cells remain available through commands.
+The band's accent bar indicates where typing goes, not simply which
+DOM element has focus. While an editor (Ctrl-G) owns the draft, the
+band's content is at 45% once, with no bar and no word; the editor's
+name is its tooltip, and a click goes to the editor's pane. The
+alert line shows three lines at most, with the whole text as its
+tooltip. A queued row's removal is pending until its request ends,
+and only that row's control waits. The composer and its dock
+determine transcript bottom padding; queue and attachment growth must
+not cover the last item. The foot drops information by available
+field width, not window width. Hidden picker cells remain available
+through commands.
 
 `koa/koa-commands.ts` intercepts pi's built-ins before prompt
 submission. A known but unsupported built-in is refused, never sent

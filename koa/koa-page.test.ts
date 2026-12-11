@@ -326,10 +326,9 @@ test('incremental markdown matches a fresh render after random chunks, replaceme
   assert.equal(html(split(before + '\nE', false, [], before.length)), html(markdown()(before + '\nE')));
 });
 
-test('the composer foot keeps has no agent status cell', async () => {
+test('the legacy slots keep the job indicators but no composer status cell', async () => {
   const html = await readFile(new URL('page/page.html', import.meta.url), 'utf8');
   const css = await readFile(new URL('page/page.css', import.meta.url), 'utf8');
-  assert.match(html, /<div class="foot"><span id="model-cell"/);
   assert.doesNotMatch(html, /id="(status|dot)"/);
   assert.match(html, /id="jobfoot"[^]*id="job-dot"[^]*id="job-word"/);
   assert.doesNotMatch(css, /\.foot \.(st|dot)\b/);

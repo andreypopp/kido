@@ -891,6 +891,38 @@ tooltip (`Dock.editor`, today's "Editing in <name>" title of
 `page.ts:1463`); a click goes to the editor's pane (today's
 `onEditingComposer`, :2262).
 
+Corrections from the code as U0 and U1 left it (they replace the
+text above where they differ):
+
+- `ko-ui` goes on `html`, not on `body`: `tokens.css` sets `font`,
+  `color` and `container-type` on `.ko-ui`, and its `--muted` and
+  `--faint` are percentages, while `page.css:6` has colours of the
+  same names on `body`. With the class on `html`, the library's
+  tones (`--secondary`, `--faint-text`, `--line-color`) are computed
+  there and inherit, `body` keeps its own font and its legacy tone
+  variables, and the transcript's pixels do not change in U2. U3
+  deletes the legacy variables.
+- `complete.ts:17` needs the editor's host to have a parent, and
+  `composer.ts:34` puts `bash-mode` on that parent. So the page
+  makes a slot node with the host inside it, `composer.ts:34`
+  toggles `ko-draft-code` on the parent, and the slot node has the
+  class `ko-draft`. The slot node also takes today's `inert` of
+  `#field`.
+- The legacy elements stay in `page.html`, in a hidden holder
+  outside `#dock`; `mountDock` moves them into their slots once. A
+  slot's ref callback is stable, so React calls it once: a second
+  move of the editor's node would lose its focus.
+- The React nodes keep today's ids where the visual driver and the
+  page name them (`composer`, `latest`, `queue`, `model`,
+  `thinking`, `cwd`, `percent`, `tokens`, `context-bar`).
+- `Dock.draft` and `Dock.editor` become one field,
+  `editing: string | undefined` (the editor's name).
+- The library has sheets but no component for the notice line, the
+  band row and the count (`ko-notice`, `ko-band-row`, `ko-count`):
+  `dock.tsx` writes those classes. FootCells gives no class by key:
+  the foot's limits (540, 340, 200) select a cell by a class of its
+  content with `:has()`.
+
 Tests:
 
 - `koa/koa-dom.test.ts`: the harness gives
@@ -898,9 +930,13 @@ Tests:
   queue, the foot, the statuses, the Latest label and the focus
   (for example :1087 "composer focus border follows key routing")
   assert `shown`. Tests of legacy parts do not change.
-- `koa/page/dock.test.tsx` (bundled as the library's tests): the
-  markup of `Dock` for idle, working with a queue, editing, a job's
-  view, "↓ 2 new".
+- No markup test file: `dock.tsx` exports only `mountDock` and its
+  types, and no view is exported for a test. The DOM assertions
+  (role, id, words, `aria-*`, the bar's class) are in the visual
+  fixtures that U2 drives anyway: ShortStates, Controls,
+  ComposerFootStates, Attachments, Latest, Jobs. A capture is added
+  only for a state that none of them reaches. The model's logic is
+  in the Node tests on the recorded model.
 - The size cap of `koa-build.test.ts` is set from this unit's
   measurement.
 
@@ -1014,8 +1050,9 @@ for mockup states 1, 2, 8, 18 and 19, light and dark, and 1 at 400.
   `page.css:203-204`) takes `ko-popup` and `ko-row-fill` classes
   (section 7).
 
-Tests: `picker.test.tsx` (markup: check, marked row, the filtered
-list); the page tests of the picker assert the recorded `Picker`.
+Tests: as U2, no markup test file; the DOM assertions (the check,
+the marked row, the filtered list) are in the `Controls` fixture;
+the page tests of the picker assert the recorded `Picker`.
 Visual references that change: `Completion`, `BangCompletion`,
 `Controls` (picker-model, picker-thinking), `NarrowControls`
 (narrow-picker-model), `ComposerFootResponsive`
@@ -1076,8 +1113,8 @@ the token grows.
   :2160-2185) keeps today's card until U6.
 
 Tests: the page tests of the picker's list assert the recorded
-`Sessions` (order, marked row, scope, the draft's return);
-`sessions.test.tsx` for the markup. Visual references: all of
+`Sessions` (order, marked row, scope, the draft's return); the DOM
+assertions are in the `Sessions` fixture, as U2. Visual references: all of
 `Sessions` are recorded again but sessions-confirm; new captures
 for 13c with a search, with no match, and the empty search; geometry:
 the best match is the lowest row and stands on the band; the view of
@@ -1286,7 +1323,12 @@ All koa visual references are recorded once, at the end of koa 2
 difference or a missing reference for these captures. Each unit adds
 the fixtures that it changes:
 
-- U0 and the library batches: `Catalogue/light`, `Catalogue/dark`
-  (missing).
+- U0 and the library batches: `Catalogue/light`, `Catalogue/dark`,
+  `Catalogue/overlay-light` (missing).
 - U1: none (`SendToTop` has geometry checks only; the scroll
   captures compare equal).
+- U2: `BandComposer` (work, work-400, edit; light and dark; missing),
+  and the dock captures of `ShortStates`, `MockupStates`,
+  `ComposerFootStates`, `ComposerFootResponsive`, `Bang`,
+  `Attachments`, `Latest`, `Controls`, `NarrowControls`,
+  `NarrowStates`, `Jobs`, `ComposerMarkdown` (differ).

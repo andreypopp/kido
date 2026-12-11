@@ -1,0 +1,26 @@
+.koa-dock { width: 100%; max-width: var(--measure); font: var(--fs-ui)/var(--lh-ui) var(--prose); }
+.koa-dock > .ko-band { width: 100%; container-type: inline-size; font-size: var(--ko-font-size); }
+.koa-dock #composer { padding: 0; width: 100%; max-width: none; font: var(--fs-ui)/var(--lh-ui) var(--prose); }
+.koa-dock #field { padding: var(--s-3) 0; }
+.koa-dock .ko-band:not(.ko-band-off) #field[inert] .cm-content { color: var(--faint-text); }
+.koa-dock .ko-band-row { align-items: baseline; gap: var(--s-3); min-height: var(--h-row); }
+.koa-dock .koa-drop { color: var(--ko-fg); }
+.koa-latest { min-height: var(--h-row); }
+.koa-dock .ko-foot-cells { margin-top: var(--s-1); }
+.koa-dock .ko-foot-cell:first-child { flex: 0 1 auto; }
+.koa-dock .ko-foot-cell:last-child { min-width: 0; max-width: 40cqw; }
+.koa-model-cell, .koa-context { display: inline-flex; align-items: center; gap: var(--s-3); min-width: 0; }
+.koa-model-cell button { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.koa-model-cell button.pick { color: var(--ko-fg); }
+.koa-model-cell #thinking { flex: none; color: var(--faint-text); }
+.koa-tokens, .koa-extra > span, .koa-cwd .lead { color: var(--faint-text); }
+.koa-cwd, .koa-extra { overflow: hidden; text-overflow: ellipsis; }
+.koa-extra { max-width: round(calc(var(--px) * 180), 1px); }
+.koa-dock .dialogs, .koa-dock .exited, .koa-dock #jobfoot { padding-left: 0; padding-right: 0; }
+.koa-dock .queued-next { color: var(--faint-text); }
+.koa-dock .queued-next b { font-weight: 400; }
+.koa-dock .cm-monospace { line-height: 1; }
+@container (width < calc(630em / 13)) { .koa-dock .ko-foot-cell:has(.koa-extra) { display: none; } }
+@container (width < calc(540em / 13)) { .koa-dock #thinking, .koa-dock .koa-cwd .lead, .koa-dock .koa-tokens { display: none; } }
+@container (width < calc(340em / 13)) { .koa-dock .ko-foot-cell:has(.koa-model-cell), .koa-dock .ko-foot-cell:has(.koa-cwd) { display: none; } .koa-dock .ko-foot-cell:has(.koa-context) { margin-left: auto; } }
+@container (width < calc(200em / 13)) { .koa-dock .ko-foot-cell:has(.koa-context) { display: none; } }

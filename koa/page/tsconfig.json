@@ -5,6 +5,7 @@
     "paths": {
       "react": ["../../webview/ui/node_modules/@types/react"],
       "react/jsx-runtime": ["../../webview/ui/node_modules/@types/react/jsx-runtime"],
+      "react-dom": ["../../webview/ui/node_modules/@types/react-dom"],
       "react-dom/client": ["../../webview/ui/node_modules/@types/react-dom/client"]
     },
     "module": "ESNext",

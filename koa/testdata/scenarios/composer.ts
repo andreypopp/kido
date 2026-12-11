@@ -184,6 +184,13 @@ const phases = {
 const order: (keyof typeof phases)[] = ["ComposerFootIdle", "ComposerFootWorking", "ComposerFootEditing", "ComposerFootPicker", "ComposerFootNotice", "ComposerFootErrorNotice", "ComposerFootLongWorking", "ComposerFootStatuses", "ComposerFootWaiting", "ComposerFootExited"];
 
 export const scenarios: Scenarios = {
+  BandComposer: dir => ({
+    open: [
+      { type: 'reset', epoch: 'band', items: [{ seq: 0, revision: 0, at: 1794330720000, final: true, kind: 'user', text: 'Check the composer and its queued work.', images: [], attachments: [] }], more: false },
+      { ...stateIdleSixth(dir), working: true, queue: { steering: [{ text: 'Keep the focus in the draft', attachments: [] }], followUp: [{ text: 'Then check the tests', attachments: [] }] } },
+    ],
+    steps: [], files: {},
+  }),
   ComposerFootStates: dir => sequence(order.map(key => phases[key](dir))),
   testKoaWebviewComposerFootResponsive: phases.testKoaWebviewComposerFootResponsive,
 };

@@ -1,0 +1,63 @@
+import { memo, useMemo, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { flushSync } from 'react-dom';
+import { Band } from '../../webview/ui/band.tsx';
+import { TextButton } from '../../webview/ui/text-button.tsx';
+import { FootCells } from '../../webview/ui/foot-cells.tsx';
+import { Meter } from '../../webview/ui/meter.tsx';
+import { markdownLine } from '../markdown-line.ts';
+
+export type Dock = {
+  view: string;
+  bar: 'accent' | 'none';
+  latest: { unread: number } | undefined;
+  queue: readonly { kind: 'steer' | 'follow-up'; index: number; text: string; attachments: number }[];
+  foot: { model: string; thinking: string; tokens: string; percent: string; part: number; high: boolean; extras: readonly [key: string, text: string][]; cwd: readonly [lead: string, name: string] };
+  job: boolean;
+  alert: string;
+  drop: boolean;
+  editing: string | undefined;
+};
+export type DockActions = { latest(): void; unqueue(kind: 'steer' | 'follow-up', index: number, text: string): Promise<boolean>; pick(kind: 'model' | 'thinking'): void; editorPane(): void };
+export type DockSlots = { draft: HTMLElement; attachments: HTMLElement; legacy: readonly HTMLElement[] };
+
+const QueueRow = memo(function QueueRow({ kind, index, text, attachments, unqueue }: Dock['queue'][number] & { unqueue: DockActions['unqueue'] }) {
+  const [pending, setPending] = useState(false);
+  const display = useMemo(() => markdownLine(text), [text]);
+  return <div className="ko-band-row">
+    <span className="ko-band-row-text">{display}{attachments > 0 && <span className="ko-band-row-count"> · {attachments} {attachments === 1 ? 'file' : 'files'}</span>}</span>
+    <span className="ko-band-row-label">{kind}</span>
+    <button type="button" className="ko-text-button ko-text-button-rest ko-band-row-remove" disabled={pending} aria-label="Remove from the queue" title="Remove from the queue" onClick={() => {
+      setPending(true);
+      void unqueue(kind, index, text).finally(() => setPending(false));
+    }}>×</button>
+  </div>;
+});
+
+export function mountDock(host: HTMLElement, slots: DockSlots, actions: DockActions): (dock: Dock) => void {
+  const root = createRoot(host);
+  const draftSlot = (node: HTMLDivElement | null) => { if (node) node.append(slots.draft); };
+  const attachmentSlot = (node: HTMLDivElement | null) => { if (node) node.append(slots.attachments); };
+  const legacySlots = slots.legacy.map(slot => (node: HTMLDivElement | null) => { if (node) node.append(slot); });
+  return dock => flushSync(() => root.render(
+    <div className="koa-dock" title={dock.editing ? 'Editing in ' + dock.editing : undefined} onMouseDown={event => { if (dock.editing) event.preventDefault(); }} onClickCapture={event => { if (dock.editing) { event.preventDefault(); event.stopPropagation(); actions.editorPane(); } }}>
+      <Band tint="neutral" bar={dock.bar} width="measure" off={dock.editing !== undefined}>
+        <div id="latest" hidden={!dock.latest} className={dock.latest ? "koa-latest show" : "koa-latest"} onMouseDown={event => event.preventDefault()}><TextButton kind="rest" onClick={actions.latest}>{dock.latest?.unread ? <>↓ <span className="ko-count">{dock.latest.unread}</span> new</> : '↓ Latest'}</TextButton></div>
+        {legacySlots.map((ref, index) => <div key={index} ref={ref} />)}
+        <div id="composer" hidden={dock.job}>
+          <div id="queue" className="koa-queue">{dock.queue.map(row => <QueueRow key={JSON.stringify([dock.view, row.kind, row.index, row.text])} {...row} unqueue={actions.unqueue} />)}</div>
+          {dock.alert && <div className="ko-notice ko-notice-error ko-notice-clamp" role="alert" title={dock.alert}><span className="ko-notice-text">{dock.alert}</span></div>}
+          {dock.drop && <div className="ko-band-row koa-drop">Drop to attach</div>}
+          <div ref={attachmentSlot} />
+          <div ref={draftSlot} />
+          <FootCells cells={[
+            { key: 'model', content: <span id="model-cell" className="koa-model-cell"><button id="model" type="button" className="ko-text-button ko-text-button-rest" aria-label="Choose model" onClick={() => actions.pick('model')}>{dock.foot.model}</button><button id="thinking" type="button" className="ko-text-button ko-text-button-rest" aria-label="Choose thinking level" onClick={() => actions.pick('thinking')}>{dock.foot.thinking ? '· ' + dock.foot.thinking : ''}</button></span> },
+            { key: 'context', content: <span className="koa-context"><span id="context-bar"><Meter part={dock.foot.part} tone={dock.foot.high ? 'warning' : 'rest'} /></span><span id="tokens" className="koa-tokens">{dock.foot.tokens}</span><span id="percent" className="koa-percent">{dock.foot.percent}</span></span> },
+            ...dock.foot.extras.map(([key, text]) => ({ key: 'extra:' + key, content: <span className="koa-extra"><span>{key}</span> {text}</span> })),
+            { key: 'cwd', content: <span id="cwd" className="koa-cwd"><span className="lead">{dock.foot.cwd[0]}</span>{dock.foot.cwd[1]}</span> },
+          ]} />
+        </div>
+      </Band>
+    </div>,
+  ));
+}

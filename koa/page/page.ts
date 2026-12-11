@@ -1,3 +1,4 @@
+import { mountDock, type Dock } from './dock.tsx';
 import { annotations, update } from './annotations.ts';
 import { head, quote } from './answers.ts';
 import { scrollInitial, scrollMemory, type Saved, scrollStored, reduce, place, scrollWindow, type ItemId, type ScrollEvent, type Measure, type Decision, type Row, type Lookup } from './scroll.ts';
@@ -170,7 +171,7 @@ let divider: HTMLElement | undefined;
 let dockHeight = 0, roomHeight = 0;
 let epoch = '', after = -1, first: number | undefined, delay = 200;
 let escaped = false, dialogId: string | undefined;
-let submitting = false, editorId: string | undefined, dialogTimer: number | undefined, shownExit: number | undefined, pickerButton: HTMLElement | undefined, shownQueue: string | undefined, shownStatuses: string | undefined;
+let submitting = false, editorId: string | undefined, dialogTimer: number | undefined, shownExit: number | undefined, pickerButton: HTMLElement | undefined;
 const transcriptHistory = createTranscriptHistory({
   epoch: () => epoch, session: () => state.sessionId, view: () => state.view.type, first: () => first,
   viewport: () => element('scroll'), has: seq => items.has(seq), accept: rows => acceptHistory(rows),
@@ -179,11 +180,15 @@ const transcriptHistory = createTranscriptHistory({
   changed: schedule, failed: generation => decide({ type: 'load-failed', generation }),
 });
 let editorOpening = false;
-const draft = attach(element('attachments'), () => refreshComposer(), () => state.edit ? 'editing' : editor.bash() ? 'command' : undefined);
+const legacySlots = ['session-picker', 'dialogs', 'exited', 'jobfoot'].map(element);
+const fieldHost = node('div', undefined, 'ko-draft'); fieldHost.id = 'field';
+const attachmentHost = node('div', undefined, 'chips'); attachmentHost.id = 'attachments'; attachmentHost.hidden = true;
+const promptHost = node('div'); promptHost.id = 'prompt'; fieldHost.append(promptHost);
+const draft = attach(attachmentHost, () => refreshComposer(), () => state.edit ? 'editing' : editor.bash() ? 'command' : undefined);
 const pendingBash = new Map<string, ReturnType<typeof commandRun>>();
 const commandTails = new Map<HTMLElement, number>();
 function quit() { if (!draft.count && !draft.busy) void fetchJSON('/quit', { sessionId: state.sessionId }); }
-const editor = composer(element('prompt'), {
+const editor = composer(promptHost, {
   drop: draft.drop, paste: draft.paste,
   input(user) { if (user) escaped = false; refreshComposer(); },
   send(mode) { void send(mode); },
@@ -558,9 +563,7 @@ function measure(): Measure {
 }
 function applyScroll(decision: Decision) {
   let stored: number | undefined;
-  const latest = element('latest'), label = decision.latest.count ? '↓ ' + decision.latest.count + ' new' : '↓ Latest';
-  if (latest.textContent !== label) latest.textContent = label;
-  latest.classList.toggle('show', decision.latest.show);
+  if (currentDock.latest?.unread !== (decision.latest.show ? decision.latest.count : undefined)) renderDock(dockModel());
   const before = decision.divider?.seq, inside = before !== undefined && decision.divider?.row && !sameRow(unitRows(before)[0], decision.divider?.row);
   const view = before === undefined ? undefined : inside ? rowOf({ kind: 'message', seq: before, row: decision.divider?.row }) : views.get(before)?.view;
   if (divider !== view) {
@@ -1457,27 +1460,14 @@ function refreshComposer() {
   const blocked = composerBlocked(), working = state.working && !blocked;
   const available = element('field').inert && !blocked;
   element('field').inert = blocked;
-  element('field').classList.toggle('editing', !!state.edit);
-  composerFocus();
   if (available) focusComposer();
-  element('field').classList.toggle('drop', draft.hover && !state.edit);
   const running = state.bash.some(item => item.phase !== 'completed') && !working && editor.empty();
   editor.running(running);
   editor.readonly(editing());
   draft.refresh();
   const addressed = viewedName();
-  editor.placeholder(state.life.type === 'starting' ? 'Starting pi…' : state.life.type === 'switching' ? 'Loading…' : running ? 'running… ⎋ cancels' : draft.hover && !state.edit ? 'Drop to attach' : hasFailed() ? 'koa could not start the agent' : working && state.compaction !== 'running' ? 'Steer ' + addressed + '…' : 'Message ' + addressed + '…');
-  if (state.edit) element('composer').setAttribute('title', 'Editing in ' + state.edit.editor); else element('composer').removeAttribute('title');
-  element('model-name').textContent = state.model?.id ?? '';
-  element('thinking').textContent = state.thinking ? '· ' + state.thinking : '';
-  const context = state.context, percent = context?.percent;
-  element('tokens').textContent = context ? (context.tokens === null ? '—' : Math.round(context.tokens / 1000) + 'k') + ' / ' + Math.round(context.window / 1000) + 'k' : '';
-  element('percent').textContent = percent === null || percent === undefined ? '—' : Math.round(percent) + '%';
-  element('context-bar').classList.toggle('high', percent !== null && percent !== undefined && percent > 75);
-  const bar = element('context-bar').firstElementChild;
-  if (bar instanceof HTMLElement) bar.style.width = Math.min(100, Math.max(0, percent ?? 0)) + '%';
-  const path = displayPath(state.cwd).replace(/\/$/, ''), slash = path.lastIndexOf('/');
-  element('cwd').replaceChildren(node('span', path.slice(0, slash + 1), 'lead k'), node('span', path.slice(slash + 1)));
+  editor.placeholder(state.life.type === 'starting' ? 'Starting pi…' : state.life.type === 'switching' ? 'Loading…' : running ? 'running… ⎋ cancels' : hasFailed() ? 'koa could not start the agent' : working && state.compaction !== 'running' ? 'Steer ' + addressed + '…' : 'Message ' + addressed + '…');
+  renderDock(dockModel());
 }
 function button(label: string, key?: string, primary = false) {
   const result = node('button', label, 'btn' + (primary ? ' primary' : ''));
@@ -1545,35 +1535,14 @@ function dialogs() {
   };
   foot.append(cancel, submit); card.append(foot); host.prepend(card); (field || card).focus();
 }
-function queue() {
-  const entries = [...state.queue.steering.map((entry, index) => ({ kind: 'steer', index, entry }) as const), ...state.queue.followUp.map((entry, index) => ({ kind: 'follow-up', index, entry }) as const)];
-  const signature = JSON.stringify(entries);
-  if (shownQueue === signature) return;
-  shownQueue = signature;
-  const host = element('queue'); host.replaceChildren();
-  const pendingRow = (kind: string, entry: QueuedPrompt) => {
-    const row = node('div', undefined, 'qmsg user');
-    row.dataset.kind = kind;
-    row.append(node('div', markdownLine(entry.text), 't'));
-    if (entry.attachments.length) { const count = node('span', undefined, 'att'); count.innerHTML = '<svg viewBox="0 0 16 16"><path d="M10.5 5.5 6 10a1.6 1.6 0 0 0 2.3 2.3l5-5a3.2 3.2 0 0 0-4.5-4.5l-5.2 5.2a4.8 4.8 0 0 0 6.8 6.8l4-4"/></svg>'; count.append(document.createTextNode(String(entry.attachments.length))); row.append(count); }
-    return row;
-  };
-  for (const { kind, index, entry } of entries) {
-    const row = pendingRow(kind, entry), close = node('button', undefined, 'attach-remove');
-    close.type = 'button'; close.title = 'Remove from the queue'; close.setAttribute('aria-label', 'Remove from the queue');
-    close.innerHTML = '<svg viewBox="0 0 10 10"><path d="m2 2 6 6m0-6-6 6"/></svg>';
-    close.onclick = () => {
-      close.disabled = true;
-      const origin = state.sessionId;
-      fetchJSON('/queue/remove', { sessionId: origin, kind, index, text: entry.text }).catch(error => {
-        const unsent = error?.body?.unsent;
-        if (unsent && state.sessionId === origin) restoreQueued([...unsent.steering, ...unsent.followUp]);
-        reportError(error); close.disabled = false;
-      });
-    };
-    const label = node('span', kind, 'kind'); label.append(close); row.append(label);
-    host.append(row);
-  }
+function unqueue(kind: 'steer' | 'follow-up', index: number, text: string): Promise<boolean> {
+  const origin = state.sessionId;
+  return fetchJSON('/queue/remove', { sessionId: origin, kind, index, text }).then(() => true, error => {
+    const unsent = error?.body?.unsent;
+    if (unsent && state.sessionId === origin) restoreQueued([...unsent.steering, ...unsent.followUp]);
+    reportError(error);
+    return false;
+  });
 }
 function restoreQueued(entries: QueuedPrompt[]) {
   editor.setText([editor.text(), ...entries.map(entry => entry.text)].filter(Boolean).join('\n\n'));
@@ -1659,14 +1628,6 @@ async function picker(kind: 'model' | 'thinking', search = '') {
   const choose = async (index: number) => { const choice = choices[index]; if (!choice) return; try { if (choice.kind === 'model') await fetchJSON('/model', { sessionId: state.sessionId, provider: choice.provider, modelId: choice.id }); else await fetchJSON('/thinking', { sessionId: state.sessionId, level: choice.id }); closePicker(); } catch (error) { reportError(error); } };
   host.append(node('div', '↑↓ move · ↩ choose · ⎋ close', 'hints')); selection.mark(Math.max(0, choices.findIndex(current))); host.focus(); composerFocus();
   host.onkeydown = event => { if (event.metaKey || event.ctrlKey || event.isComposing) return; if (['ArrowUp', 'ArrowDown', 'Enter', 'Escape'].includes(event.key)) { event.preventDefault(); event.stopPropagation(); if (event.key === 'Escape') { closePicker(); } else if (event.key === 'Enter') void choose(selection.index); else selection.mark(selection.index + (event.key === 'ArrowDown' ? 1 : -1)); } };
-}
-function statuses() {
-  const entries = Object.entries(state.statuses || {}).sort(([a], [b]) => a.localeCompare(b)), signature = JSON.stringify(entries);
-  if (shownStatuses === signature) return;
-  shownStatuses = signature;
-  element('status-extras').replaceChildren(...entries.map(([key, text]) => {
-    const segment = node('span', undefined, 'ext'); segment.append(node('i', undefined, 'sep'), node('span', key, 'k'), node('span', text)); return segment;
-  }));
 }
 function resync() {
   transcriptHistory.cancel('request'); refreshItems(); epoch = ''; after = -1;
@@ -1759,14 +1720,13 @@ function applyState(record: State, snapshot = false) {
     showJobView();
     if (!transcriptWasVisible && transcriptVisible()) invalidateExtents();
     if (viewChanged) rescopeImages();
-    renderBar(); refreshBash(); reconcileWorking(); refreshComposer(); dialogs(); queue(); exited();
+    renderBar(); refreshBash(); reconcileWorking(); refreshComposer(); dialogs(); exited();
     if (state.life.type === 'ready' && state.editor && editorId !== state.editor.id) {
       if (state.editor.attachments) restoreQueued([{ text: state.editor.text, attachments: state.editor.attachments }]);
       else editor.setText(state.editor.text);
       editorId = state.editor.id;
       void fetchJSON('/editor/ack', { sessionId: state.sessionId, id: state.editor.id }).catch(reportError);
     }
-    statuses();
     if (wasEditing && !state.edit) focusComposer();
 }
 
@@ -1774,7 +1734,7 @@ function leaveView(next: string) {
   const previous = state.view.id;
   closeSessions(); closePicker(); closeLightbox(); closeBarMenu();
   editor.resetCompletion(); transcriptHistory.cancel('request'); editorId = undefined; escaped = false; takingBack = undefined;
-  element('error').textContent = '';
+  setAlert('');
   draft.view(next);
   if (previous && (!transition || !transition.outgoingDraftSaved)) drafts.set(previous, editor.text());
   if (transition) transition.outgoingDraftSaved = true;
@@ -2035,10 +1995,10 @@ function connect() {
   const lost = () => {
     source.onmessage = source.onerror = source.onopen = null;
     source.close();
-    if (!reloading) element('error').textContent = 'Connection lost. Reconnecting…';
+    if (!reloading) setAlert('Connection lost. Reconnecting…');
     reconnect = setTimeout(connect, delay); delay = Math.min(delay * 2, 5000);
   };
-  source.onopen = () => { delay = 200; if (!reloading) element('error').textContent = ''; };
+  source.onopen = () => { delay = 200; if (!reloading) setAlert(''); };
   source.onerror = lost;
   source.onmessage = event => {
     const received = metrics ? performance.timeOrigin + performance.now() : 0, visibility = metrics && document.hidden ? 'hidden' : 'visible';
@@ -2073,7 +2033,7 @@ function connect() {
       console.error(error);
       source.onmessage = source.onerror = source.onopen = null;
       source.close();
-      element('error').textContent = `This page cannot show koa's state: ${error instanceof Error ? error.message : String(error)}. Reload the pane.`;
+      setAlert(`This page cannot show koa's state: ${error instanceof Error ? error.message : String(error)}. Reload the pane.`);
     }
   };
 }
@@ -2090,6 +2050,36 @@ let sessionRows: Partial<Record<SessionScope, (SessionRow & { search: string[] }
 let visibleSessions: SessionRow[] = [], sessionCursor: ReturnType<typeof cursor> | undefined;
 let sessionScope: SessionScope = 'current', sessionScan: AbortController | undefined, sessionAction: AbortController | undefined;
 let sessionPicker: 'closed' | 'loading' | 'list' | 'filtered' | 'empty' | 'error' | 'switching' | 'confirm' = 'closed';
+let alertText = '';
+function setAlert(text: string) { alertText = text; renderDock(dockModel()); }
+function dockModel(): Dock {
+  const context = state.context, percent = context?.percent;
+  const path = displayPath(state.cwd).replace(/\/$/, ''), slash = path.lastIndexOf('/');
+  const drop = draft.hover && !state.edit;
+  return {
+    view: state.view.id,
+    bar: !state.edit && (drop || composerReceivesKeys()) ? 'accent' : 'none',
+    latest: scrollDecision.latest.show ? { unread: scrollDecision.latest.count } : undefined,
+    queue: ([['steer', state.queue.steering], ['follow-up', state.queue.followUp]] as const).flatMap(([kind, entries]) => entries.map((entry, index) => ({ kind, index, text: entry.text, attachments: entry.attachments.length }))),
+    foot: {
+      model: state.model?.id ?? '', thinking: state.thinking ?? '',
+      tokens: context ? (context.tokens === null ? '—' : Math.round(context.tokens / 1000) + 'k') + ' / ' + Math.round(context.window / 1000) + 'k' : '',
+      percent: percent === null || percent === undefined ? '—' : Math.round(percent) + '%',
+      part: (percent ?? 0) / 100, high: percent !== null && percent !== undefined && percent > 75,
+      extras: Object.entries(state.statuses || {}).sort(([a], [b]) => a.localeCompare(b)),
+      cwd: [path.slice(0, slash + 1), path.slice(slash + 1)],
+    },
+    job: state.view.type === 'job', alert: alertText, drop, editing: state.edit?.editor,
+  };
+}
+let currentDock: Dock;
+const commitDock = mountDock(element('dock'), { draft: fieldHost, attachments: attachmentHost, legacy: legacySlots }, {
+  latest: () => decide({ type: 'latest' }), unqueue,
+  pick: kind => { void picker(kind); },
+  editorPane: () => { if (state.edit) window.ko?.focus?.(state.edit.pane); },
+});
+function renderDock(dock: Dock) { currentDock = dock; commitDock(dock); }
+renderDock(dockModel());
 function closeSessions() {
   sessionScan?.abort(); sessionScan = undefined; sessionAction?.abort(); sessionAction = undefined;
   sessionRows = {}; visibleSessions = []; sessionCursor = undefined;
@@ -2195,8 +2185,8 @@ function canSend(text: string) { if (state.compaction === 'running' || editing()
 let noticeTimer: number | undefined;
 function notice(text: string) {
   clearTimeout(noticeTimer);
-  element('error').textContent = text;
-  noticeTimer = setTimeout(() => { if (element('error').textContent === text) element('error').textContent = ''; }, 4000);
+  setAlert(text);
+  noticeTimer = setTimeout(() => { if (alertText === text) setAlert(''); }, 4000);
 }
 function editing() { return !!state.edit || editorOpening; }
 async function openEditor() {
@@ -2207,7 +2197,7 @@ async function openEditor() {
   catch (error) { notice(error instanceof Error ? error.message : String(error)); }
   finally { editorOpening = false; refreshComposer(); }
 }
-function reportError(error: unknown) { element('error').textContent = error instanceof Error ? error.message : String(error); }
+function reportError(error: unknown) { setAlert(error instanceof Error ? error.message : String(error)); }
 async function send(mode: PromptMode = 'prompt') {
   const text = editor.text(), files = draft.files;
   if (!canSend(text) || submitting) return;
@@ -2235,12 +2225,12 @@ async function send(mode: PromptMode = 'prompt') {
     if (state.sessionId !== sendingSession || scrolling.generation !== generation) return;
     decide({ type: 'send-result', result: result.disposition === 'handled' && result.row ? 'row' : result.disposition });
     if (editor.text() === text) editor.setText('');
-    refreshComposer(); focusComposer(); element('error').textContent = '';
+    refreshComposer(); focusComposer(); setAlert('');
     if (result.disposition === 'handled') {
       switch (result.action.type) {
         case 'picker': await picker(result.action.kind, result.action.search); break;
         case 'session': await sessionCommand(result.action.kind); break;
-        case 'reload': reloading = true; element('error').textContent = 'Reloading…'; refreshComposer(); break;
+        case 'reload': reloading = true; setAlert('Reloading…'); refreshComposer(); break;
         case 'warning': notice(result.action.text); break;
         case 'copy': case 'none': case 'quit': break;
       }
@@ -2259,18 +2249,15 @@ for (const type of ['click', 'pointerdown', 'mousedown', 'keydown', 'wheel', 'to
   if (target instanceof HTMLElement && target.dataset.view) viewTo(target.dataset.view);
   event.preventDefault(); event.stopImmediatePropagation();
 }, { capture: true, passive: false });
-const isTextInput = (target: EventTarget | null) => target instanceof HTMLElement && (target.isContentEditable || !!target.closest('input,textarea,select'));
+function isTextInput(target: EventTarget | null) { return target instanceof HTMLElement && (target.isContentEditable || !!target.closest('input,textarea,select')); }
 const isControl = (target: EventTarget | null) => isTextInput(target) || target instanceof HTMLElement && !!target.closest('button,[role=button],[role=option],[role=listbox],[role=menuitem],a[href]');
-function composerReceivesKeys() { return document.hasFocus() && !element('field').inert && !state.dialogs.length && !document.querySelector('.lightbox') && (editor.hasFocus() || !isTextInput(document.activeElement)); }
-function composerFocus() { element('field').classList.toggle('focus', composerReceivesKeys()); }
+function composerReceivesKeys() { return document.hasFocus() && !fieldHost.inert && !state.dialogs.length && !document.querySelector('.lightbox') && (editor.hasFocus() || !isTextInput(document.activeElement)); }
+function composerFocus() { renderDock(dockModel()); }
 function focusComposer() { composerFocus(); if (composerReceivesKeys() && !pickerButton && sessionPicker === 'closed' && (!isControl(document.activeElement) || editor.hasFocus())) editor.focus(); }
 window.addEventListener('focus', () => { focusComposer(); decide({ type: 'focus' }); });
 matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change', () => schedule());
 window.addEventListener('load', focusComposer);
-const onEditingComposer = (event: Event) => !!state.edit && event.target instanceof Element && element('composer').contains(event.target);
-document.addEventListener('mousedown', event => { if (onEditingComposer(event)) event.preventDefault(); });
 document.addEventListener('click', event => {
-  if (state.edit && onEditingComposer(event)) { event.preventDefault(); window.ko?.focus?.(state.edit.pane); return; }
   const link = event.target instanceof Element ? event.target.closest('a') : null;
   if (!link?.classList.contains('who')) return;
   event.preventDefault();
@@ -2354,7 +2341,6 @@ document.addEventListener('keydown', event => {
     if (event.altKey && event.key === 'ArrowUp') { event.preventDefault(); if (state.life.type === 'ready' && !editing() && !submitting) void takeBack().catch(reportError); return; }
   }
   if (event.key === 'Tab') { event.preventDefault(); if (!element('field').inert) editor.focus(); return; } if (composerReceivesKeys() && !event.altKey && event.key.length === 1 && !(event.key === ' ' && isControl(event.target)) && !isTextInput(event.target)) { event.preventDefault(); editor.focus(); editor.insert(event.key); return; } if (event.key === 'Enter' && hasFailed() && event.target === document.body) element('exited').querySelector('button')?.click(); if (event.key === 'Escape') { event.preventDefault(); if (editing()) return; if (stopRunning()) return; if (escaped) { editor.setText(''); } else { escaped = true; } } });
-element('model').onclick = () => picker('model'); element('thinking').onclick = () => picker('thinking');
 document.addEventListener('pointerdown', event => { if (!barMenu.hidden && !barMenu.contains(event.target instanceof Node ? event.target : null) && !(event.target instanceof Element && event.target.closest('.ellipsis'))) closeBarMenu(); if (!element('picker').contains(event.target instanceof Node ? event.target : null) && !pickerButton?.contains(event.target instanceof Node ? event.target : null)) closePicker(); });
 element('scroll').onscroll = () => {
   decide({ type: 'scroll' });
@@ -2372,8 +2358,6 @@ element('scroll').addEventListener('touchmove', event => {
   if (y !== touchY) decide({ type: 'input', direction: y > touchY ? 'up' : 'down' });
   touchY = y;
 }, { passive: true });
-element('latest').onmousedown = event => event.preventDefault();
-element('latest').onclick = () => decide({ type: 'latest' });
 const layoutObserver = new ResizeObserver(entries => probe ? probe.within('ResizeObserver', () => resized(entries)) : resized(entries));
 function resized(entries: ResizeObserverEntry[]) {
   if (fontsReady && transcriptVisible() && (element('items').clientWidth !== measured.width || lineHeight() !== measured.lh)) invalidateExtents();
