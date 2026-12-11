@@ -124,9 +124,18 @@ A failed switch that has invalidated the old session leaves a failed
 view; it never reuses that session object.
 
 The page asks before it switches away from a running turn or user
-shell command. The picker lists top-level sessions only and searches
-names and first messages. Subagent files are outside pi's resume
-search tree. `koa/koa-session-dir.ts` supplies the directory rule to
+shell command. The picker lists top-level sessions only. It is a page
+(`koa/page/sessions.tsx`), a layer over the transcript that leaves
+the transcript's scroll state alone: the list stands at the bottom
+over the composer's band, newest lowest, and the composer's draft is
+its search. The page keeps the user's draft, with its mode, and puts
+it back when the sessions page closes; while it is open the search
+is plain text (no `!` mode, no completion), the composer keeps the
+keys, and an open picker has the keys first. The search matches the
+letters of the query in order, case-blind, in the name, the first
+message or the directory, and keeps the newest-first order (no
+ranking), so the newest match is the lowest row. Subagent files are
+outside pi's resume search tree. `koa/koa-session-dir.ts` supplies the directory rule to
 both pickers.
 
 `koa --resume` has a separate terminal picker before the webview

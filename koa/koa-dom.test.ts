@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { IncomingMessage, ServerResponse } from 'node:http';
 import { Socket } from 'node:net';
+import { marked } from './page/session-match.ts';
+import { listKey } from '../webview/ui/list-key.ts';
 import { sessionEntryToContextMessages } from '@earendil-works/pi-coding-agent';
 import { transcript } from './koa-transcript.ts';
 import { readFile } from "node:fs/promises";
@@ -223,7 +225,7 @@ async function page() {
   const listeners = new Map<string, (event: unknown) => void>(), captures = new Map<string, (event: unknown) => void>();
   const windowListeners = new Map<string, (event?: unknown) => void>();
   let activeElement: Node | undefined;
-  const document = { timeline: { currentTime: 100000 }, hidden: false, visibilityState: 'visible', documentElement: new Node(), body: new Node(), hasFocus: () => true, get activeElement() { return activeElement; }, set activeElement(node: Node | undefined) { if (activeElement === node) return; const previous = activeElement; activeElement = node; if (previous) listeners.get('focusout')?.({ target: previous }); if (node) listeners.get('focusin')?.({ target: node }); }, querySelector: (selector?: string): Node | null => selector === '.cm-content' ? document.getElementById('prompt').children[0] ?? null : selector === '.lightbox' ? document.body.children.find(node => node.classList.contains('lightbox')) ?? null : null, getElementById(id: string) { let node = elements.get(id); if (!node) { node = new Node(); elements.set(id, node); if (id === 'prompt') document.getElementById('field').append(node); if (id === 'composer') node.hidden = false; } return node; }, createElement: (tag: string) => { const node = new Node(); node.hidden = false; node.tagName = tag.toUpperCase(); return node; }, createDocumentFragment: () => { const node = new Node(); node.tagName = '#fragment'; return node; }, createElementNS: () => new Node(), createTextNode: (text: string) => { const node = new Node(); node.tagName = '#text'; node.textContent = text; return node; }, addEventListener(type: string, handler: (event: unknown) => void, options?: { capture?: boolean }) { (options?.capture ? captures : listeners).set(type, handler); }, querySelectorAll: (): Node[] => [] };
+  const document = { timeline: { currentTime: 100000 }, hidden: false, visibilityState: 'visible', documentElement: new Node(), body: new Node(), hasFocus: () => true, get activeElement() { return activeElement; }, set activeElement(node: Node | undefined) { if (activeElement === node) return; const previous = activeElement; activeElement = node; if (previous) listeners.get('focusout')?.({ target: previous }); if (node) listeners.get('focusin')?.({ target: node }); }, querySelector: (selector?: string): Node | null => selector === '.cm-content' ? document.getElementById('prompt').children[0] ?? null : selector === '.lightbox' ? document.body.children.find(node => node.classList.contains('lightbox')) ?? null : null, getElementById(id: string) { let node = elements.get(id); if (!node) { node = new Node(); elements.set(id, node); if (id === 'prompt') document.getElementById('field').append(node); if (id === 'composer') node.hidden = false; } return node; }, createElement: (tag: string) => { const node = new Node(); node.hidden = false; node.tagName = tag.toUpperCase(); return node; }, createDocumentFragment: () => { const node = new Node(); node.tagName = '#fragment'; return node; }, createElementNS: () => new Node(), createTextNode: (text: string) => { const node = new Node(); node.tagName = '#text'; node.textContent = text; return node; }, addEventListener(type: string, handler: (event: unknown) => void, options?: { capture?: boolean }) { (options?.capture ? captures : listeners).set(type, handler); }, removeEventListener(type: string, handler: (event: unknown) => void, options?: { capture?: boolean }) { const map = options?.capture ? captures : listeners; if (map.get(type) === handler) map.delete(type); }, querySelectorAll: (): Node[] => [] };
   type Handlers = { input(user: boolean): void; send(mode: PromptMode): void };
   let handlers: Handlers | undefined;
   let text = () => '';
@@ -234,13 +236,14 @@ async function page() {
     const content = host.children[0] ?? new Node(); content.isContentEditable = true; if (!host.children.length) host.append(content);
     prompt = content;
     text = () => content.value;
-    let running = false;
-    const refresh = () => host.parent?.classList.toggle('ko-draft-code', !!bashCommand(content.value) || running && !content.value.length);
+    let running = false, plain = false;
+    const refresh = () => host.parent?.classList.toggle('ko-draft-code', !plain && !!bashCommand(content.value) || running && !content.value.length);
     return {
       text,
       empty: () => content.value.length === 0,
       resetCompletion() { completionResets++; },
-      bash: () => bashCommand(content.value),
+      bash: () => plain ? undefined : bashCommand(content.value),
+      plain(value: boolean) { plain = value; refresh(); },
       running(value: boolean) { running = value; refresh(); },
       setText(text: string) { content.value = text; content.selectionStart = content.selectionEnd = text.length; refresh(); callbacks.input(false); },
       insert(text: string) { content.setRangeText(text); refresh(); callbacks.input(true); },
@@ -254,7 +257,8 @@ async function page() {
   const history: { state: unknown; replaceState(state: unknown): void } = { state: null, replaceState(state) { this.state = state; } };
   const mountDock = (_host: unknown, _slots: unknown, actions: unknown) => { Reflect.set(context.window, 'dockActions', actions); return (dock: unknown) => { Reflect.set(context.window, 'dockShown', dock); }; };
   const mountPicker = (_host: unknown, choose: unknown, close: unknown) => { Object.assign(context.window, { pickerChoose: choose, pickerClose: close }); return (picker: unknown) => { Reflect.set(context.window, 'pickerShown', picker); }; };
-  const context = { mountPicker, mountDock, history, ResizeObserver, matchMedia: () => ({ matches: false, addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, fetch: async () => ({ ok: true, json: async () => ({}) }) };
+  const mountSessions = (_host: unknown, actions: unknown) => { Reflect.set(context.window, 'sessionActions', actions); return (sessions: unknown) => { Reflect.set(context.window, 'sessionsShown', sessions); }; };
+  const context = { mountSessions, marked, listKey, mountPicker, mountDock, history, ResizeObserver, matchMedia: () => ({ matches: false, addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, fetch: async () => ({ ok: true, json: async () => ({}) }) };
   const answersSource = pageSource('page/answers.ts').replace(/^export /gm, '');
   const annotationsSource = pageSource('page/annotations.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(answersSource + '\n' + annotationsSource + '\n({annotations,update,head,quote})', context));
@@ -722,18 +726,40 @@ test('command results show session facts without a fold', async () => {
   assert.deepEqual(Array.from(result), ['ko-run nrow', 'nrow']);
 });
 
-test('Escape from session search returns focus to the composer and Enter acts', async () => {
-  const app = await page();
-  await app.run("state={...state,life:{type:'ready'},sessionId:'old'};fetchJSON=async()=>({rows:[]});openSessions()");
-  const host = app.elements.get('session-picker');
-  assert.ok(host?.onkeydown);
-  assert.equal(app.context.document.activeElement?.tagName, 'INPUT');
-  host.onkeydown({ key: 'Escape', preventDefault() {}, stopPropagation() {} });
-  assert.equal(host.hidden, true);
+test('the foot picker owns keys over Sessions', async () => {
+  const app = await page(), run = app.repl();
+  await run("state={...state,life:{type:'ready'}};fetchJSON=async()=>({rows:[]});openSessions()");
+  run("pickerModel={kind:'thinking',choices:[],current:[],anchor:{left:0,top:0,bottom:0},search:''}");
+  let stopped = false;
+  app.captures.get('keydown')?.({ key: 'Escape', preventDefault() { stopped = true; }, stopImmediatePropagation() {} });
+  assert.equal(stopped, false);
+  assert.equal(run('sessionsOpen()'), true);
+});
+
+test('typing from the page body filters Sessions without sending or scrolling', async () => {
+  const app = await page(), run = app.repl();
+  await run("state={...state,life:{type:'ready'}};fetchJSON=async()=>({rows:[]});openSessions()");
+  run("document.activeElement=document.body;globalThis.before=JSON.stringify(scrolling)");
+  app.listeners.get('keydown')?.({ key: 's', target: app.context.document.body, preventDefault() {} });
+  assert.equal(app.text(), 's');
+  assert.equal(run('JSON.stringify(scrolling)===before'), true);
+});
+
+test('session search clears before it closes and Return opens the marked session', async () => {
+  const app = await page(), run = app.repl();
+  await run("state={...state,life:{type:'ready'},sessionId:'old'};fetchJSON=async()=>({rows:[{id:'one',path:'/one',cwd:'/work',firstMessage:'hello',modified:1,messageCount:2}]});openSessions()");
   assert.equal(app.context.document.activeElement, app.prompt());
-  app.run("globalThis.sent=[];send=async mode=>sent.push(mode)");
-  app.listeners.get('keydown')?.({ key: 'Enter', target: app.context.document.activeElement, preventDefault() {} });
-  assert.deepEqual(Array.from(app.run('sent')), ['prompt']);
+  run("editor.setText('hello')");
+  app.captures.get('keydown')?.({ key: 'Escape', preventDefault() {}, stopImmediatePropagation() {} });
+  assert.equal(app.text(), '');
+  assert.equal(run('sessionsModel().kind'), 'list');
+  app.captures.get('keydown')?.({ key: 'Escape', preventDefault() {}, stopImmediatePropagation() {} });
+  assert.equal(run('sessionPicker'), 'closed');
+  assert.equal(app.context.document.activeElement, app.prompt());
+  await run("openSessions()");
+  run("globalThis.chosen=undefined;chooseSession=async choice=>chosen=choice");
+  app.captures.get('keydown')?.({ key: 'Enter', preventDefault() {}, stopImmediatePropagation() {} });
+  assert.equal(run('chosen.path'), '/one');
 });
 
 test('Escape from session confirmation returns focus to the composer and Enter acts', async () => {
@@ -750,21 +776,41 @@ test('Escape from session confirmation returns focus to the composer and Enter a
   assert.deepEqual(Array.from(app.run('sent')), ['prompt']);
 });
 
-test('session picker filters locally and keeps the draft on a switch', async () => {
-  const fixture = await page();
-  const result = await fixture.run(`(async()=>{
+test('session search matches letters in order, keeps newest first, and restores the draft on a switch', async () => {
+  const app = await page();
+  const result = await app.run(`(async()=>{
     state={...state,life:{type:'ready'},sessionId:'old'};
     editor.setText('keep my draft');
     const calls=[];
-    fetchJSON=async(path,body)=>{calls.push([path,body]);return path==='/sessions/list'?{rows:[{id:'one',path:'/tmp/one',cwd:'/work/a',name:'First',firstMessage:'hello',modified:1,messageCount:2},{id:'two',path:'/tmp/two',cwd:'/work/b',firstMessage:'other',modified:2,messageCount:1}]}:{};};
+    fetchJSON=async(path,body)=>{calls.push([path,body]);return path==='/sessions/list'?{rows:[
+      {id:'old',path:'/old',cwd:'/work',name:'Current',firstMessage:'today',modified:5,messageCount:3},
+      {id:'three',path:'/three',cwd:'/side',firstMessage:'directory',modified:4,messageCount:1},
+      {id:'two',path:'/two',cwd:'/work',firstMessage:'side note',modified:3,messageCount:1},
+      {id:'four',path:'/four',cwd:'/work',name:'slide',firstMessage:'not a substring',modified:2,messageCount:1},
+      {id:'one',path:'/one',cwd:'/work',name:'SIDE project',firstMessage:'hello',modified:1,messageCount:2}
+    ]}:{};};
     await openSessions();
-    sessionSearch.value='other';sessionSearch.oninput();
-    const shown=sessionResults.children.map(row=>row.children[0].textContent);
-    await chooseSession({type:'switch',path:'/tmp/two'});
+    const initial=sessionsModel();
+    editor.setText('sde');
+    const shown=sessionsModel();
+    sessionKeys({key:'ArrowUp',preventDefault(){},stopImmediatePropagation(){}});
+    sessionKeys({key:'ArrowUp',preventDefault(){},stopImmediatePropagation(){}});
+    sessionKeys({key:'ArrowUp',preventDefault(){},stopImmediatePropagation(){}});
+    const marked=sessionsModel().marked;
+    const sameRows=shown.rows===sessionsModel().rows;
+    const sameModel=sessionsModel();markSession(marked);
+    const unchanged=sameModel===sessionsModel();
+    await chooseSession({type:'switch',path:'/two'});
     apply({type:'state',...state,sessionId:'two'});
-    return {shown,calls,text:editor.text()};
+    return {initial,shown,marked,sameRows,unchanged,calls,text:editor.text()};
   })()`);
-  assert.deepEqual(Array.from(result.shown), ['other']);
+  assert.deepEqual(Array.from(result.initial.rows, (row: {path:string}) => row.path), ['/old','/three','/two','/four','/one']);
+  assert.equal(result.initial.marked, 1);
+  assert.deepEqual(Array.from(result.shown.rows, (row: {path:string}) => row.path), ['/three','/two','/four','/one']);
+  assert.equal(result.shown.marked, 0);
+  assert.equal(result.marked, 3);
+  assert.equal(result.sameRows, true);
+  assert.equal(result.unchanged, true);
   assert.equal(result.text, 'keep my draft');
   assert.equal(result.calls[0][0], '/sessions/list');
   assert.equal(result.calls[1][0], '/sessions/switch');
@@ -805,18 +851,15 @@ test('session scope loading has no stale choices and cached scopes do not rescan
   const result = await app.run(`(async()=>{
     state={...state,life:{type:'ready'},sessionId:'old'};
     const calls=[];let release;
-    fetchJSON=async(path,body)=>{calls.push(path);if(calls.length===1)return {rows:[{id:'one',path:'/tmp/one',cwd:'/work',firstMessage:'keep one',modified:2,messageCount:1},{id:'two',path:'/tmp/two',cwd:'/work',firstMessage:'keep two',modified:1,messageCount:1}]};return new Promise(resolve=>{release=resolve})};
+    fetchJSON=async(path,body)=>{calls.push(path);if(calls.length===1)return {rows:[{id:'one',path:'/one',cwd:'/work',firstMessage:'keep one',modified:2,messageCount:1},{id:'two',path:'/two',cwd:'/work',firstMessage:'keep two',modified:1,messageCount:1}]};return new Promise(resolve=>{release=resolve})};
     await openSessions();
-    const row=sessionResults.children[0];
-    sessionHost.onkeydown({key:'ArrowDown',preventDefault(){},stopPropagation(){}});
-    const same=row===sessionResults.children[0];
-    const loading=openSessions('all');sessionSearch.value='keep';sessionSearch.oninput();
-    sessionHost.onkeydown({key:'Enter',preventDefault(){},stopPropagation(){}});
-    const hidden=visibleSessions.length===0&&sessionPicker==='loading';
+    const loading=openSessions('all');editor.setText('keep');
+    sessionKeys({key:'Enter',preventDefault(){},stopImmediatePropagation(){}});
+    const hidden=sessionsModel().kind==='loading';
     release({rows:[]});await loading;await openSessions('current');
-    return {same,hidden,calls,rows:visibleSessions.length};
+    return {hidden,calls,rows:sessionsModel().rows.length};
   })()`);
-  assert.equal(result.same, true); assert.equal(result.hidden, true);
+  assert.equal(result.hidden, true);
   assert.equal(result.rows, 2);
   assert.deepEqual(Array.from(result.calls), ['/sessions/list', '/sessions/list']);
 });

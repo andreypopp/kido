@@ -484,6 +484,20 @@ test('windowOf includes every item that the clamped range touches and no other',
   }
 });
 
+test('plain search suppresses shell, slash and mention completion requests', async t => {
+  const f = await feedbackFixture(t);
+  f.enabled(false);
+  f.key('Tab');
+  for (const text of ['!ls', '/model', '@agent']) {
+    f.dispatch({ changes: { from: 0, to: f.state().doc.length, insert: text }, selection: { anchor: text.length } });
+    f.prompt();
+  }
+  await settle();
+  assert.equal(f.replies.length, 0);
+  assert.deepEqual(f.widgets(), []);
+  assert.deepEqual(f.tooltips(), []);
+});
+
 test('shell Tab shows the dots after the caret once the wait passes 150 ms and drops them with the reply', async t => {
   const f = await feedbackFixture(t);
   f.key('Tab');

@@ -1,0 +1,27 @@
+#sessions{position:absolute;inset:0 0 var(--dock-h);background:var(--ko-bg);display:flex;flex-direction:column;font:var(--fs-ui)/var(--lh-ui) var(--prose)}
+#sessions>.ko-path-row{flex:none;padding-top:var(--ko-inset-top,0px)}
+.koa-sessions-scroll{flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column}
+.koa-sessions-bottom{flex:none;margin-top:auto;width:100%;max-width:var(--measure);--ko-columns:round(calc(var(--px) * 230),1px) minmax(0,1fr) round(calc(var(--px) * 150),1px) round(calc(var(--px) * 32),1px) round(calc(var(--px) * 48),1px)}
+.koa-sessions-bottom .ko-row,.koa-sessions-bottom>.ko-empty,.koa-sessions-bottom>.ko-notice,.koa-sessions-bottom>.ko-dots,.koa-sessions-bottom>.ko-text-button{padding-inline:var(--side)}
+.koa-session-columns{width:100%}
+.koa-session-count,.koa-session-columns>.ko-time{text-align:right}
+.koa-session-first,.koa-session-directory{color:var(--secondary)}
+.koa-session-directory{font:var(--fs-small)/var(--lh-ui) var(--code);direction:rtl;text-align:left}
+.koa-session-directory>bdi{unicode-bidi:isolate;direction:ltr}
+.koa-session-current,.koa-session-count{color:var(--faint-text);font:var(--fs-mini)/var(--lh-ui) var(--code)}
+.koa-session-controls{display:flex;align-items:center;justify-content:space-between;gap:var(--s-4);min-height:var(--h-row);color:var(--secondary);font:var(--fs-small)/var(--lh-ui) var(--code)}
+@container (width < calc(560em / 13)){
+  .koa-sessions-bottom{--ko-columns:minmax(0,1fr) round(calc(var(--px) * 48),1px)}
+  .koa-sessions-bottom .ko-row{padding-bottom:var(--s-2)}
+  .koa-session-columns{grid-template-rows:auto auto;column-gap:var(--s-4)}
+  .koa-session-first,.koa-session-directory{font-size:var(--fs-small)}
+  .koa-session-name{grid-column:1;grid-row:1}
+  .koa-session-columns>.ko-time{grid-column:2;grid-row:1}
+  .koa-session-first{grid-column:1 / -1;grid-row:2}
+  .koa-session-columns>.koa-session-count,.koa-session-columns>.koa-session-directory{display:none}
+  .koa-sessions-scope-all{--ko-columns:round(calc(var(--px) * 120),1px) minmax(0,1fr) round(calc(var(--px) * 48),1px)}
+  .koa-session-scope-all>.koa-session-name{grid-column:1 / 3}
+  .koa-session-scope-all>.ko-time{grid-column:3}
+  .koa-session-scope-all>.koa-session-directory{display:block;grid-column:1;grid-row:2}
+  .koa-session-scope-all>.koa-session-first{grid-column:2 / -1}
+}

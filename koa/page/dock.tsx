@@ -4,12 +4,15 @@ import { flushSync } from 'react-dom';
 import { Band } from '../../webview/ui/band.tsx';
 import { TextButton } from '../../webview/ui/text-button.tsx';
 import { FootCells } from '../../webview/ui/foot-cells.tsx';
+import { ToggleWords } from '../../webview/ui/toggle-words.tsx';
+import type { SessionScope } from '../koa-records.ts';
 import { Meter } from '../../webview/ui/meter.tsx';
 import { markdownLine } from '../markdown-line.ts';
 
 export type Dock = {
   view: string;
   picking: 'model' | 'thinking' | undefined;
+  sessions: { shown: number; total: number; scope: SessionScope } | undefined;
   bar: 'accent' | 'none';
   latest: { unread: number } | undefined;
   queue: readonly { kind: 'steer' | 'follow-up'; index: number; text: string; attachments: number }[];
@@ -19,7 +22,7 @@ export type Dock = {
   drop: boolean;
   editing: string | undefined;
 };
-export type DockActions = { latest(): void; unqueue(kind: 'steer' | 'follow-up', index: number, text: string): Promise<boolean>; pick(kind: 'model' | 'thinking'): void; editorPane(): void };
+export type DockActions = { scope(scope: SessionScope): void; latest(): void; unqueue(kind: 'steer' | 'follow-up', index: number, text: string): Promise<boolean>; pick(kind: 'model' | 'thinking'): void; editorPane(): void };
 export type DockSlots = { draft: HTMLElement; attachments: HTMLElement; legacy: readonly HTMLElement[] };
 
 const QueueRow = memo(function QueueRow({ kind, index, text, attachments, unqueue }: Dock['queue'][number] & { unqueue: DockActions['unqueue'] }) {
@@ -43,13 +46,14 @@ export function mountDock(host: HTMLElement, slots: DockSlots, actions: DockActi
   return dock => flushSync(() => root.render(
     <div className="koa-dock" title={dock.editing ? 'Editing in ' + dock.editing : undefined} onMouseDown={event => { if (dock.editing) event.preventDefault(); }} onClickCapture={event => { if (dock.editing) { event.preventDefault(); event.stopPropagation(); actions.editorPane(); } }}>
       <Band tint="neutral" bar={dock.bar} width="measure" off={dock.editing !== undefined}>
-        <div id="latest" hidden={!dock.latest} className={dock.latest ? "koa-latest show" : "koa-latest"} onMouseDown={event => event.preventDefault()}><TextButton kind="rest" onClick={actions.latest}>{dock.latest?.unread ? <>↓ <span className="ko-count">{dock.latest.unread}</span> new</> : '↓ Latest'}</TextButton></div>
+        {dock.sessions && <div className="koa-session-controls" onMouseDown={event => event.preventDefault()}><span>{dock.sessions.shown} of {dock.sessions.total} sessions</span><ToggleWords words={[{ value: 'current', label: 'this folder' }, { value: 'all', label: 'all' }]} value={dock.sessions.scope} onChange={actions.scope} /></div>}
+        <div id="latest" hidden={!dock.latest || !!dock.sessions} className={dock.latest ? "koa-latest show" : "koa-latest"} onMouseDown={event => event.preventDefault()}><TextButton kind="rest" onClick={actions.latest}>{dock.latest?.unread ? <>↓ <span className="ko-count">{dock.latest.unread}</span> new</> : '↓ Latest'}</TextButton></div>
         {legacySlots.map((ref, index) => <div key={index} ref={ref} />)}
         <div id="composer" hidden={dock.job}>
           <div id="queue" className="koa-queue">{dock.queue.map(row => <QueueRow key={JSON.stringify([dock.view, row.kind, row.index, row.text])} {...row} unqueue={actions.unqueue} />)}</div>
           {dock.alert && <div className="ko-notice ko-notice-error ko-notice-clamp" role="alert" title={dock.alert}><span className="ko-notice-text">{dock.alert}</span></div>}
           {dock.drop && <div className="ko-band-row koa-drop">Drop to attach</div>}
-          <div ref={attachmentSlot} />
+          <div ref={attachmentSlot} hidden={!!dock.sessions} />
           <div ref={draftSlot} />
           <FootCells cells={[
             { key: 'model', content: <span id="model-cell" className="koa-model-cell"><button id="model" type="button" className="ko-text-button ko-text-button-rest" aria-label="Choose model" onPointerDown={dock.picking === 'model' ? event => event.stopPropagation() : undefined} onClick={() => actions.pick('model')}>{dock.foot.model}</button><button id="thinking" type="button" className="ko-text-button ko-text-button-rest" aria-label="Choose thinking level" onPointerDown={dock.picking === 'thinking' ? event => event.stopPropagation() : undefined} onClick={() => actions.pick('thinking')}>{dock.foot.thinking ? '· ' + dock.foot.thinking : ''}</button></span> },

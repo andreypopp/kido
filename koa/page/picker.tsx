@@ -24,7 +24,10 @@ function PickerView({ picker, choose, close }: { picker: Picker; choose(choice: 
     const frame = requestAnimationFrame(() => ref.current?.querySelectorAll<HTMLElement>('[role="option"]')[next]?.scrollIntoView({ block: 'nearest', inline: 'nearest' }));
     return () => cancelAnimationFrame(frame);
   }, [choices, picker.choices, picker.current]);
-  useLayoutEffect(() => { ref.current?.querySelector<HTMLElement>('[role="listbox"]')?.focus(); }, []);
+  useLayoutEffect(() => {
+    const frame = requestAnimationFrame(() => ref.current?.querySelector<HTMLElement>('[role="listbox"]')?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, []);
   useLayoutEffect(() => {
     const row = check?.parentElement;
     if (!check || !row) return;

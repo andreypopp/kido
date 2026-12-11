@@ -75,7 +75,6 @@ function captureTarget(name: string, scenario: Scenario): { selector: string; pa
     case "markdown/composer-markdown-paragraph":
     case "markdown/composer-markdown":
     case "markdown/composer-markdown-code":
-    case "sessions/sessions-loading":
     case "transcript/idle":
     case "transcript/composer-multi":
     case "transcript/composer-working":
@@ -176,7 +175,12 @@ function captureTarget(name: string, scenario: Scenario): { selector: string; pa
       return { selector: "#items > [data-seq=\"3\"] .msg.ko-prose", padding: { top: 8, left: 8, bottom: 8, right: 8 } };
     case "sessions/sessions-pick":
     case "sessions/sessions-empty":
-      return { selector: "#session-picker > .sess", padding: { top: 8, left: 8, bottom: 8, right: 8 } };
+    case "sessions/sessions-filtered":
+    case "sessions/sessions-no-match":
+    case "sessions/sessions-search-empty":
+    case "sessions/sessions-loading":
+    case "sessions/sessions-400":
+      return undefined;
     case "transcript/user-well":
       return { selector: "#items > .user[data-seq=\"0\"]", padding: { top: 4, left: 4, bottom: 4, right: 4 } };
     case "transcript/lines":
@@ -1418,24 +1422,79 @@ echo release
 
                 const prefix = width < 600 ? "narrow-sessions-" : "sessions-"
                 await webviewJS(web, "(()=>{window.composer.setText('/resume');document.querySelector('.cm-content').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',bubbles:true}));return true})()")
-                await webviewUntil(web, "document.querySelector('#session-picker').dataset.state==='list'")
+                await webviewJS(web, "window.composer.setText('!printf first\\nsecond\\nthird')")
+                await release("session-prompt")
+                await webviewUntil(web, "!document.querySelector('#sessions').hidden&&!!document.querySelector('#sessions .ko-dots')")
+                await capture(prefix + "loading")
+                await release("session-list")
+                await webviewUntil(web, "document.querySelectorAll('#sessions [role=option]').length===9")
+                equal(await webviewJS(web, "(()=>{const rows=[...document.querySelectorAll('#sessions [role=option]')],bottom=rows[0].getBoundingClientRect(),dock=document.querySelector('#dock').getBoundingClientRect();return rows[0].textContent.includes('sidebar-right')&&rows[1].getAttribute('aria-selected')==='true'&&Math.abs(bottom.bottom-dock.top)<1&&rows[1].getBoundingClientRect().top<bottom.top&&document.activeElement===document.querySelector('.cm-content')})()"), true, 'The newest row is at the band, the first other session is marked, and keys stay in the composer')
+                equal(await webviewJS(web, "(()=>{const list=document.querySelector('.koa-sessions-bottom').getBoundingClientRect(),row=document.querySelector('#sessions [aria-selected=true]').getBoundingClientRect(),text=document.querySelector('#sessions [aria-selected=true] .koa-session-name').getBoundingClientRect(),band=document.querySelector('#dock .ko-band').getBoundingClientRect(),side=parseFloat(getComputedStyle(document.querySelector('#dock .ko-band')).paddingLeft);return Math.abs(list.left)<1&&Math.abs(list.right-band.right)<1&&Math.abs(row.left)<1&&Math.abs(row.right-list.right)<1&&Math.abs(text.left-side)<1})()"), true, 'The list shares the band measure; marked lines start at the pane edge and text starts at the side padding')
                 await capture(prefix + "pick")
-                await webviewJS(web, "(()=>{document.querySelector('.sess .scope button:last-child').click();return true})()")
-                await webviewUntil(web, "document.querySelectorAll('.sess .row').length===10")
-                await capture(prefix + "all")
-                await webviewJS(web, "(()=>{const q=document.querySelector('.sess .q');q.value='side';q.dispatchEvent(new Event('input'));return true})()")
-                await webviewUntil(web, "document.querySelector('#session-picker').dataset.state==='filtered'&&document.querySelectorAll('.sess .row').length>0&&document.querySelectorAll('.sess .row').length<10")
-                await capture(prefix + "filtered")
-                await webviewJS(web, "(()=>{const q=document.querySelector('.sess .q');q.value='no-such-session';q.dispatchEvent(new Event('input'));return true})()")
-                await webviewUntil(web, "document.querySelector('.sess .empty')?.textContent.includes('no match')")
-                await capture(prefix + "no-match")
+                await webviewJS(web, "(()=>{window.sessionScroll=JSON.stringify({top:document.querySelector('#scroll').scrollTop,memory:history.state?.scroll});const native=window.fetch;window.sessionRequests=[];window.fetch=(...args)=>{window.sessionRequests.push(String(args[0]));return native(...args)};return true})()")
+                for (const [key,index] of [['ArrowUp',2],['ArrowDown',1],['Home',8],['End',0],['ArrowUp',1]] as const) {
+                    await web.keyboard.press(key)
+                    if (key === 'End') { await web.keyboard.press('Enter'); equal(await webviewJS(web, "!document.querySelector('#sessions').hidden"), true, 'Return on the current session does not send or switch'); }
+                    equal(await webviewJS(web, `(()=>{const rows=[...document.querySelectorAll('#sessions [role=option]')];return rows[${index}].getAttribute('aria-selected')==='true'&&window.composer.text()===''})()`), true, 'Session keys select without editing the search')
+                }
+                await web.locator('#thinking').click()
+                await webviewUntil(web, "!document.querySelector('#picker').hidden")
+                await webviewUntil(web, "!!document.activeElement?.closest('#picker')")
+                await web.keyboard.press('Enter')
+                await webviewUntil(web, "document.querySelector('#picker').hidden||!!document.querySelector('[role=alert]')")
+                equal(await webviewJS(web, "(()=>{const picker=document.querySelector('#picker');return picker.hidden?true:JSON.stringify({focus:document.activeElement?.outerHTML,selected:picker.querySelector('[aria-selected=true]')?.textContent,error:document.querySelector('[role=alert]')?.textContent,requests:window.sessionRequests})})()"), true, 'Return chooses a thinking level, not a session')
+                await web.locator('#thinking').click()
+                await webviewUntil(web, "!document.querySelector('#picker').hidden")
                 await web.keyboard.press('Escape')
-                await web.locator('#session-picker').waitFor({ state: 'hidden' })
+                equal(await webviewJS(web, "!document.querySelector('#sessions').hidden&&document.querySelector('#picker').hidden"), true, 'Escape closes the foot picker before Sessions')
+                await webviewJS(web, "(()=>{document.querySelector('.cm-content').blur();document.body.focus();document.body.dispatchEvent(new KeyboardEvent('keydown',{key:'s',bubbles:true,cancelable:true}));return true})()")
+                equal(await webviewJS(web, "window.composer.text()==='s'&&document.activeElement===document.querySelector('.cm-content')"), true, 'Typing from the path row returns to the composer')
+                await web.keyboard.press('Escape')
+                equal(await webviewJS(web, "JSON.stringify({top:document.querySelector('#scroll').scrollTop,memory:history.state?.scroll})===window.sessionScroll&&!window.sessionRequests.some(path=>path.includes('/prompt')||path.includes('/history'))"), true, 'Search keys neither send, recall history nor move the transcript')
+                await web.setViewportSize({width, height:260})
+                await webviewUntil(web, "innerHeight===260")
+                await web.keyboard.press('Tab')
+                await webviewUntil(web, "document.querySelectorAll('#sessions [role=option]').length===10")
+                await webviewUntil(web, "(()=>{const s=document.querySelector('.koa-sessions-scroll');return s.scrollHeight>s.clientHeight&&Math.abs(s.scrollHeight-s.clientHeight-s.scrollTop)<1})()")
+                equal(await webviewJS(web, "(()=>{const s=document.querySelector('.koa-sessions-scroll');return s.scrollTop>0})()"), true, 'A long list starts at its bottom')
+                await web.setViewportSize({width, height})
+                async function columnsAlign() {
+                    equal(await webviewJS(web, "(()=>{const range=document.createRange(),right=node=>{range.selectNodeContents(node);return range.getBoundingClientRect().right},counts=[...document.querySelectorAll('#sessions .koa-session-count')].filter(node=>getComputedStyle(node).display!=='none').map(right);return counts.every(value=>Math.abs(value-counts[0])<.5)})()"), true, 'Count text ends at the same x across rows')
+                    equal(await webviewJS(web, "(()=>{const range=document.createRange(),right=node=>{range.selectNodeContents(node);return range.getBoundingClientRect().right},edge=right(document.querySelector('.koa-session-controls .ko-toggle-word:last-child'));return [...document.querySelectorAll('#sessions .ko-time')].every(node=>Math.abs(right(node)-edge)<.5)})()"), true, 'Time text ends at the band scope text edge')
+                    equal(await webviewJS(web, "(()=>{const rows=[...document.querySelectorAll('#sessions .ko-columns')],cells=['.koa-session-name','.koa-session-first','.koa-session-directory','.koa-session-count','.ko-time'];return cells.every(selector=>{const lefts=rows.map(row=>row.querySelector(selector)).filter(cell=>getComputedStyle(cell).display!=='none').map(cell=>cell.getBoundingClientRect().left);return lefts.every(left=>Math.abs(left-lefts[0])<.5)})})()"), true, 'Every session column starts at one x across all rows')
+                    equal(await webviewJS(web, "(()=>{const cell=[...document.querySelectorAll('#sessions .koa-session-directory')].find(cell=>cell.textContent.includes('a-very-long-directory')),style=getComputedStyle(cell);return cell.scrollWidth>cell.clientWidth&&style.direction==='rtl'&&style.textOverflow==='ellipsis'&&getComputedStyle(cell.querySelector('bdi')).direction==='ltr'&&style.fontFamily===getComputedStyle(document.querySelector('#cwd')).fontFamily})()"), true, 'A long path uses the code font and start ellipsis around isolated text')
+                }
+                await columnsAlign()
+                await capture(prefix + "all")
+                await webviewJS(web, "window.composer.setText('sde')")
+                await webviewUntil(web, "document.querySelectorAll('#sessions [role=option]').length>0&&document.querySelectorAll('#sessions [role=option]').length<10")
+                equal(await webviewJS(web, "document.querySelector('#sessions [role=option]').textContent.includes('sidebar-right')&&!!document.querySelector('#sessions .ko-match')"), true, 'The newest letters-in-order match is the lowest row')
+                await capture(prefix + "filtered")
+                await webviewJS(web, "window.composer.setText('no-such-session')")
+                await webviewUntil(web, "document.querySelector('#sessions .ko-empty')?.textContent==='No sessions match'")
+                await capture(prefix + "no-match")
+                for (const search of ['!ls', '/model', '@agent']) {
+                    await webviewJS(web, `window.composer.setText(${JSON.stringify(search)})`)
+                    equal(await webviewJS(web, "!window.composer.bash()&&!document.querySelector('.koa-complete')"), true, 'Session search is plain text')
+                }
+                await web.keyboard.press('Escape')
+                await webviewUntil(web, "document.querySelectorAll('#sessions [role=option]').length===10&&window.composer.text()===''")
+                await capture(prefix + "search-empty")
+                if (width >= 600) {
+                    await web.setViewportSize({width:400,height})
+                    await columnsAlign()
+                    await capture("sessions-400")
+                    equal(await webviewJS(web, "(()=>{const row=document.querySelector('#sessions .ko-columns'),name=row.querySelector('.koa-session-name').getBoundingClientRect(),first=row.querySelector('.koa-session-first').getBoundingClientRect();return first.top>=name.bottom&&getComputedStyle(row.querySelector('.koa-session-count')).display==='none'})()"), true, 'A 400-wide session row has two lines and no count')
+                    await web.setViewportSize({width,height})
+                }
+                await web.keyboard.press('Escape')
+                await web.locator('#sessions').waitFor({ state: 'hidden' })
+                equal(await webviewJS(web, "window.composer.text()==='!printf first\\nsecond\\nthird'&&!!window.composer.bash()"), true, 'Closing Sessions restores the exact multiline command and bash mode')
                 await webviewJS(web, "window.composer.setText('/resume')")
                 await web.keyboard.press('Enter')
-                await webviewUntil(web, "document.querySelector('.sess .empty')?.textContent.includes('no sessions')")
+                await webviewUntil(web, "document.querySelector('#sessions .ko-empty')?.textContent.includes('no sessions')")
                 await capture(prefix + "empty")
-                await webviewJS(web, "(()=>{document.querySelector('#session-picker').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));return true})()")
+                await web.keyboard.press('Escape')
                 await webviewJS(web, `(()=>{void fetch('/sessions/switch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,path:${JSON.stringify(home + "/sessions/2026-11-10T09-00-00-000Z_00000000-0000-7000-8000-000000000002.jsonl")}})});return true})()`)
                 await webviewUntil(web, "!!document.querySelector('#presentation')")
                 equal(await webviewJS(web, "(()=>{const shown=document.querySelector('#presentation').shadowRoot;return shown.querySelector('body').dataset.sessionId==='00000000-0000-7000-8000-000000000001'&&shown.querySelector('#items').textContent.includes('Verify the sidebar unit')&&!shown.querySelector('#items').textContent.includes('Agent cards render Markdown')&&document.body.dataset.sessionId==='00000000-0000-7000-8000-000000000001'&&!document.querySelector('#items').textContent.includes('Agent cards render Markdown')})()"), true, 'A held session switch keeps the old session visible and uncommitted')

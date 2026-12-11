@@ -1,5 +1,8 @@
 import { mountDock, type Dock } from './dock.tsx';
 import { mountPicker, type Picker, type Choice } from './picker.tsx';
+import { mountSessions, type Sessions } from './sessions.tsx';
+import { marked } from './session-match.ts';
+import { listKey } from '../../webview/ui/list-key.ts';
 import { annotations, update } from './annotations.ts';
 import { head, quote } from './answers.ts';
 import { scrollInitial, scrollMemory, type Saved, scrollStored, reduce, place, scrollWindow, type ItemId, type ScrollEvent, type Measure, type Decision, type Row, type Lookup } from './scroll.ts';
@@ -190,12 +193,12 @@ const commandTails = new Map<HTMLElement, number>();
 function quit() { if (!draft.count && !draft.busy) void fetchJSON('/quit', { sessionId: state.sessionId }); }
 const editor = composer(promptHost, {
   drop: draft.drop, paste: draft.paste,
-  input(user) { if (user) escaped = false; refreshComposer(); },
+  input(user) { if (user) escaped = false; refreshSessions(); refreshComposer(); },
   send(mode) { void send(mode); },
 });
 window.composer = editor;
 let reloading = false;
-const composerBlocked = () => reloading || !!state.edit || state.life.type !== 'ready' || state.dialogs.length > 0 || sessionPicker !== 'closed';
+const composerBlocked = () => reloading || !!state.edit || state.life.type !== 'ready' || state.dialogs.length > 0 || sessionPicker === 'switching' || sessionPicker === 'confirm';
 
 if (!window.ko) {
   const scheme = matchMedia('(prefers-color-scheme: dark)');
@@ -1478,7 +1481,7 @@ function refreshComposer() {
   editor.readonly(editing());
   draft.refresh();
   const addressed = viewedName();
-  editor.placeholder(state.life.type === 'starting' ? 'Starting pi…' : state.life.type === 'switching' ? 'Loading…' : running ? 'running… ⎋ cancels' : hasFailed() ? 'koa could not start the agent' : working && state.compaction !== 'running' ? 'Steer ' + addressed + '…' : 'Message ' + addressed + '…');
+  editor.placeholder(sessionsOpen() ? 'Search sessions…' : state.life.type === 'starting' ? 'Starting pi…' : state.life.type === 'switching' ? 'Loading…' : running ? 'running… ⎋ cancels' : hasFailed() ? 'koa could not start the agent' : working && state.compaction !== 'running' ? 'Steer ' + addressed + '…' : 'Message ' + addressed + '…');
   renderDock(dockModel());
 }
 function button(label: string, key?: string, primary = false) {
@@ -2048,16 +2051,18 @@ function connect() {
 window.addEventListener('pagehide', () => { closed = true; source?.close(); clearTimeout(reconnect); });
 window.addEventListener('pageshow', event => { if (event.persisted && closed && !failed) { closed = false; connect(); } });
 const sessionHost = element('session-picker');
-const sessionSearch = node('input', undefined, 'q'); sessionSearch.placeholder = 'Search sessions…'; sessionSearch.setAttribute('aria-label', 'Search sessions');
-const sessionResults = node('div', undefined, 'rows'); sessionResults.setAttribute('role', 'listbox'); sessionResults.setAttribute('aria-label', 'Sessions');
-const sessionCurrent = button('this folder'), sessionAll = button('all');
-const sessionHints = node('div', undefined, 'hints');
-const sessionCard = node('div', undefined, 'sess'), sessionTop = node('div', undefined, 'top'), sessionScopes = node('span', undefined, 'scope');
-sessionScopes.append(sessionCurrent, sessionAll); sessionTop.append(sessionSearch, sessionScopes); sessionCard.append(sessionTop, sessionResults, sessionHints);
-let sessionRows: Partial<Record<SessionScope, (SessionRow & { search: string[] })[]>> = {};
-let visibleSessions: SessionRow[] = [], sessionCursor: ReturnType<typeof cursor> | undefined;
+let sessionRows: Partial<Record<SessionScope, SessionRow[]>> = {};
+let sessionList: { source: SessionRow[]; model: Extract<Sessions, { kind: 'list' }> } | undefined;
 let sessionScope: SessionScope = 'current', sessionScan: AbortController | undefined, sessionAction: AbortController | undefined;
-let sessionPicker: 'closed' | 'loading' | 'list' | 'filtered' | 'empty' | 'error' | 'switching' | 'confirm' = 'closed';
+let sessionPicker: 'closed' | 'loading' | 'list' | 'error' | 'switching' | 'confirm' = 'closed';
+let sessionDraft: string | undefined, sessionError = '';
+const sessionsOpen = () => sessionPicker === 'loading' || sessionPicker === 'list' || sessionPicker === 'error';
+const renderSessionPage = mountSessions(element('sessions'), {
+  open: openSessionRow,
+  mark: markSession,
+  retry() { void openSessions(sessionScope); },
+  close: closeSessions,
+});
 let alertText = '';
 function setAlert(text: string) { alertText = text; renderDock(dockModel()); }
 function dockModel(): Dock {
@@ -2067,6 +2072,7 @@ function dockModel(): Dock {
   return {
     view: state.view.id,
     picking: pickerModel?.kind,
+    sessions: sessionsOpen() ? { shown: sessionsModel().kind === 'list' ? sessionList?.model.rows.length ?? 0 : 0, total: sessionRows[sessionScope]?.length ?? 0, scope: sessionScope } : undefined,
     bar: !state.edit && (drop || composerReceivesKeys()) ? 'accent' : 'none',
     latest: scrollDecision.latest.show ? { unread: scrollDecision.latest.count } : undefined,
     queue: ([['steer', state.queue.steering], ['follow-up', state.queue.followUp]] as const).flatMap(([kind, entries]) => entries.map((entry, index) => ({ kind, index, text: entry.text, attachments: entry.attachments.length }))),
@@ -2084,6 +2090,7 @@ function dockModel(): Dock {
 let currentDock: Dock;
 const commitDock = mountDock(element('dock'), { draft: fieldHost, attachments: attachmentHost, legacy: legacySlots }, {
   latest: () => decide({ type: 'latest' }), unqueue,
+  scope: scope => { void openSessions(scope); },
   pick: kind => { void picker(kind); },
   editorPane: () => { if (state.edit) window.ko?.focus?.(state.edit.pane); },
 });
@@ -2091,70 +2098,70 @@ function renderDock(dock: Dock) { currentDock = dock; commitDock(dock); }
 renderDock(dockModel());
 function closeSessions() {
   sessionScan?.abort(); sessionScan = undefined; sessionAction?.abort(); sessionAction = undefined;
-  sessionRows = {}; visibleSessions = []; sessionCursor = undefined;
+  document.removeEventListener('keydown', sessionKeys, { capture: true });
+  sessionRows = {}; sessionList = undefined;
   sessionPicker = 'closed'; sessionHost.hidden = true;
+  renderSessionPage(undefined, '');
+  if (sessionDraft !== undefined) { const text = sessionDraft; sessionDraft = undefined; editor.plain(false); editor.setText(text); }
   if (document.activeElement instanceof HTMLElement && sessionHost.contains(document.activeElement)) document.activeElement.blur();
   refreshComposer(); focusComposer();
 }
-function renderSessions(selected?: number) {
-  const rows = sessionRows[sessionScope];
-  if (!rows) return;
-  const query = sessionSearch.value.trim().toLocaleLowerCase(), today = new Date();
-  visibleSessions = rows.filter(row => row.search.some(text => {
-    let offset = 0;
-    for (const char of query) { const found = text.indexOf(char, offset); if (found < 0) return false; offset = found + 1; }
-    return true;
-  }));
-  sessionPicker = !visibleSessions.length ? 'empty' : query ? 'filtered' : 'list'; sessionHost.dataset.state = sessionPicker;
-  sessionResults.replaceChildren();
-  const choices = visibleSessions.map(row => {
-    const choice = button(''); choice.className = 'row';
-    choice.setAttribute('role', 'option');
-    const name = node('span', row.name || row.firstMessage || row.id, 'n');
-    if (row.id === state.sessionId) name.append(node('span', 'current', 'tag'));
-    if (sessionScope === 'all' && row.cwd !== state.cwd) name.append(node('span', displayPath(row.cwd), 'dir'));
-    const meta = node('span', undefined, 'm'); meta.append(node('span', timestamp(row.modified, today, 'session')), node('br'), node('span', String(row.messageCount)));
-    choice.append(name, node('span', row.name ? row.firstMessage : '', 'f'), meta);
-    choice.dataset.path = row.path; choice.onclick = () => { if (row.id !== state.sessionId) void chooseSession({ type: 'switch', path: row.path }); };
-    sessionResults.append(choice); return choice;
+function sessionsModel(): Sessions {
+  if (sessionPicker === 'loading') return { kind: 'loading' };
+  if (sessionPicker === 'error') return { kind: 'error', message: sessionError };
+  const query = editor.text().trim().toLocaleLowerCase(), source = sessionRows[sessionScope] ?? [];
+  if (sessionList?.source === source && sessionList.model.query === query && sessionList.model.scope === sessionScope) return sessionList.model;
+  const rows = source.flatMap(row => {
+    const texts = [row.name || row.firstMessage || row.id, row.name ? row.firstMessage : '', displayPath(row.cwd)];
+    const parts = texts.map(text => marked(text, query));
+    if (parts.every(part => part === undefined)) return [];
+    const [name, first, directory] = parts.map((part, index) => part ?? [{ text: texts[index], match: false }]);
+    return [{ path: row.path, name, first, directory, count: row.messageCount, time: timestamp(row.modified, new Date(), 'session'), current: row.id === state.sessionId }];
   });
-  sessionCursor = cursor(choices, (row, chosen) => row.setAttribute('aria-selected', String(chosen)));
-  sessionCursor.mark(selected ?? Math.max(0, visibleSessions.findIndex(row => row.id !== state.sessionId)));
-  if (!visibleSessions.length) { const empty = node('div', query ? 'no match' : 'no sessions in this folder', 'empty'); empty.append(node('div', '⇥ all folders', 'h')); sessionResults.append(empty); }
+  const selected = query ? 0 : Math.max(0, rows.findIndex(row => !row.current));
+  const model: Extract<Sessions, { kind: 'list' }> = { kind: 'list', query, scope: sessionScope, marked: selected, rows };
+  sessionList = { source, model };
+  return model;
 }
-sessionSearch.oninput = () => renderSessions(0);
-sessionCurrent.onclick = () => { void openSessions('current'); }; sessionAll.onclick = () => { void openSessions('all'); };
+function refreshSessions() {
+  if (sessionsOpen()) renderSessionPage(sessionsModel(), '@' + (state.view.path[0]?.name ?? 'koa'));
+}
+function markSession(index: number) {
+  const model = sessionsModel();
+  if (model.kind !== 'list' || model.marked === index) return;
+  if (sessionList) sessionList.model = { ...model, marked: index };
+  refreshSessions();
+}
+function openSessionRow(index: number) {
+  const model = sessionsModel(), row = model.kind === 'list' ? model.rows[index] : undefined;
+  if (sessionPicker === 'list' && row && !row.current) void chooseSession({ type: 'switch', path: row.path });
+}
+function sessionKeys(event: KeyboardEvent) {
+  if (!sessionsOpen() || pickerModel || event.isComposing || event.metaKey || event.ctrlKey || event.altKey || !['ArrowUp', 'ArrowDown', 'Home', 'End', 'Tab', 'Enter', 'Escape'].includes(event.key)) return;
+  event.preventDefault(); event.stopImmediatePropagation();
+  if (event.key === 'Escape') { if (editor.text()) editor.setText(''); else closeSessions(); }
+  else if (event.key === 'Tab') void openSessions(sessionScope === 'current' ? 'all' : 'current');
+  else if (event.key === 'Enter') openSessionRow(sessionList?.model.marked ?? 0);
+  else { const model = sessionsModel(); if (model.kind === 'list') { const next = listKey(event.key, model.marked, model.rows.length, 'bottom'); if (next !== undefined) markSession(next); } }
+}
 async function openSessions(scope: SessionScope = 'current') {
   if (editing()) return;
   closePicker(); sessionScan?.abort(); sessionScan = undefined;
-  sessionScope = scope; sessionPicker = 'loading'; visibleSessions = []; sessionCursor = undefined;
-  sessionHost.dataset.state = sessionPicker; sessionHost.hidden = false;
-  sessionCurrent.className = scope === 'current' ? 'on' : ''; sessionAll.className = scope === 'all' ? 'on' : '';
-  sessionCurrent.setAttribute('aria-pressed', String(scope === 'current')); sessionAll.setAttribute('aria-pressed', String(scope === 'all'));
-  sessionHints.replaceChildren(node('span', '↑↓ move · ↩ open · ⎋ close'), node('span', undefined, 'sp'), node('span', '⇥ ' + (scope === 'all' ? 'this folder' : 'all folders')));
-  if (sessionHost.firstElementChild !== sessionCard) sessionHost.replaceChildren(sessionCard);
-  sessionHost.onkeydown = event => {
-    if (event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
-    if (['Escape', 'Tab', 'ArrowUp', 'ArrowDown', 'Enter'].includes(event.key)) { event.preventDefault(); event.stopPropagation(); }
-    if (event.key === 'Escape') closeSessions();
-    else if (event.key === 'Tab') void openSessions(sessionScope === 'current' ? 'all' : 'current');
-    else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') sessionCursor?.mark(sessionCursor.index + (event.key === 'ArrowUp' ? -1 : 1));
-    else if (event.key === 'Enter' && sessionCursor) { const row = visibleSessions[sessionCursor.index]; if (row && row.id !== state.sessionId) void chooseSession({ type: 'switch', path: row.path }); }
-  };
-  refreshComposer(); sessionSearch.focus();
-  if (sessionRows[scope]) { renderSessions(); return; }
+  sessionScope = scope; sessionPicker = 'loading';
+  sessionHost.hidden = true;
+  document.addEventListener('keydown', sessionKeys, { capture: true });
+  if (sessionDraft === undefined) { sessionDraft = editor.text(); editor.plain(true); editor.setText(''); }
+  refreshSessions(); refreshComposer(); editor.focus();
+  if (sessionRows[scope]) { sessionPicker = 'list'; refreshSessions(); refreshComposer(); return; }
   const scan = new AbortController(); sessionScan = scan;
-  sessionResults.replaceChildren(node('div', 'loading sessions…', 'empty'));
   try {
     const result = await fetchJSON('/sessions/list', { sessionId: state.sessionId, scope }, 'POST', scan.signal);
     if (scan.signal.aborted || sessionScan !== scan) return;
-    sessionRows[scope] = result.rows.map(row => ({ ...row, search: [row.name ?? '', row.firstMessage].map(text => text.toLocaleLowerCase()) }));
-    renderSessions();
+    sessionRows[scope] = result.rows;
+    sessionPicker = 'list'; refreshSessions(); refreshComposer();
   } catch (error) {
     if (scan.signal.aborted || sessionScan !== scan) return;
-    sessionPicker = 'error'; sessionHost.dataset.state = sessionPicker;
-    sessionResults.replaceChildren(node('p', error instanceof Error ? error.message : String(error), 'session-error'));
-    const retry = button('Try again'); retry.onclick = () => { void openSessions(scope); }; sessionResults.append(retry);
+    sessionPicker = 'error'; sessionError = error instanceof Error ? error.message : String(error); refreshSessions(); refreshComposer();
   }
 }
 async function chooseSession(choice: { type: 'switch'; path: string } | { type: 'new' }) {
@@ -2165,7 +2172,7 @@ async function chooseSession(choice: { type: 'switch'; path: string } | { type: 
   finally { if (sessionPicker === 'switching') closeSessions(); }
 }
 async function sessionCommand(kind: 'resume' | 'new') {
-  const continueSession = async () => { closeSessions(); if (kind === 'resume') { sessionSearch.value = ''; await openSessions(); } else await chooseSession({ type: 'new' }); };
+  const continueSession = async () => { closeSessions(); if (kind === 'resume') { await openSessions(); } else await chooseSession({ type: 'new' }); };
   const commandRunning = state.bash.some(item => item.phase !== 'completed'), turnRunning = state.working;
   if (!turnRunning && !commandRunning) { await continueSession(); return; }
   const action = new AbortController(); sessionAction = action;
@@ -2262,7 +2269,7 @@ function isTextInput(target: EventTarget | null) { return target instanceof HTML
 const isControl = (target: EventTarget | null) => isTextInput(target) || target instanceof HTMLElement && !!target.closest('button,[role=button],[role=option],[role=listbox],[role=menuitem],a[href]');
 function composerReceivesKeys() { return document.hasFocus() && !fieldHost.inert && !state.dialogs.length && !document.querySelector('.lightbox') && (editor.hasFocus() || !isTextInput(document.activeElement)); }
 function composerFocus() { renderDock(dockModel()); }
-function focusComposer() { composerFocus(); if (composerReceivesKeys() && !pickerModel && sessionPicker === 'closed' && (!isControl(document.activeElement) || editor.hasFocus())) editor.focus(); }
+function focusComposer() { composerFocus(); if (composerReceivesKeys() && !pickerModel && (sessionPicker === 'closed' || sessionsOpen()) && (!isControl(document.activeElement) || editor.hasFocus())) editor.focus(); }
 window.addEventListener('focus', () => { focusComposer(); decide({ type: 'focus' }); });
 matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change', () => schedule());
 window.addEventListener('load', focusComposer);
@@ -2339,6 +2346,10 @@ document.addEventListener('keydown', event => {
   if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && (event.key.toLowerCase() === 'c' || /[^\x00-\x7f]/.test(event.key) && event.code === 'KeyC')) { event.preventDefault(); if (state.view.type !== 'job' && !state.dialogs.length && !pickerModel && sessionPicker === 'closed' && !editing()) stopRunning(); return; }
   if (!window.ko && !event.defaultPrevented && !event.isComposing && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'o' && (/Mac|iPhone|iPad/.test(navigator.platform) ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)) {
     event.preventDefault(); quoteSelection(); return;
+  }
+  if (sessionsOpen() && !pickerModel) {
+    if (!event.defaultPrevented && !event.metaKey && !event.ctrlKey && !event.altKey && !event.isComposing && event.key.length === 1 && !isTextInput(event.target)) { event.preventDefault(); editor.focus(); editor.insert(event.key); }
+    return;
   }
   if (!isControl(event.target)) {
     const direction = ['ArrowUp', 'PageUp', 'Home'].includes(event.key) || event.key === ' ' && event.shiftKey ? 'up'

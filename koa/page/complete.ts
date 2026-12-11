@@ -13,7 +13,7 @@ class Pending extends WidgetType {
   toDOM() { return dots(); }
 }
 
-export function completion(send: () => void, mode: StateField<ReturnType<typeof bashCommand>>) {
+export function completion(send: () => void, mode: StateField<ReturnType<typeof bashCommand>>, enabled: () => boolean) {
   const layer = document.createElement('div');
   layer.className = 'completion-layer';
   const options = new WeakMap<Completion, CompletionOption>();
@@ -46,7 +46,7 @@ export function completion(send: () => void, mode: StateField<ReturnType<typeof 
   const show = (value: Feedback) => { if (editor && editor.state.field(feedback) !== value) editor.dispatch({ effects: setFeedback.of(value) }); };
   const reset = () => { if (shell.type === 'pending') shell.controller.abort(); clearTimeout(pendingTimer); clearTimeout(noneTimer); promptRequest?.abort(); promptRequest = undefined; shell = { type: 'idle' }; if (editor) { show('idle'); closeCompletion(editor); } };
   const shellTab: Command = view => {
-    if (!view.state.field(mode)) return false;
+    if (!enabled() || !view.state.field(mode)) return false;
     if (shell.type === 'pending') return true;
     if (shell.type === 'list' && completionStatus(view.state) === 'active') return moveCompletionSelection(true)(view);
     reset();
@@ -81,6 +81,7 @@ export function completion(send: () => void, mode: StateField<ReturnType<typeof 
     return true;
   };
   const source = async (context: CompletionContext) => {
+    if (!enabled()) return null;
     const bang = context.state.field(mode), text = context.state.doc.toString();
     if (bang) {
       if (shell.type !== 'list' || !context.explicit) return null;

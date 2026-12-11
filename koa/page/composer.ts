@@ -1,4 +1,4 @@
-import { Compartment, EditorState, EditorSelection, Prec, Transaction, StateField } from '@codemirror/state';
+import { Compartment, EditorState, EditorSelection, Prec, Transaction, StateField, StateEffect } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin, drawSelection, keymap, placeholder, type Command } from '@codemirror/view';
 import { history, historyKeymap, standardKeymap, insertNewline, insertNewlineAndIndent, isolateHistory } from '@codemirror/commands';
 import { markdownLanguage, insertNewlineContinueMarkup, deleteMarkupBackward } from '@codemirror/lang-markdown';
@@ -25,12 +25,13 @@ const outsideComposition = (command: Command): Command => view => !view.composit
 
 export function composer(host: HTMLElement, handlers: { input(user: boolean): void; send(mode: PromptMode): void; drop(event: DragEvent): boolean; paste(event: ClipboardEvent): boolean }) {
   const hint = new Compartment(), language = new Compartment(), locked = new Compartment();
-  let label = 'Message koa…', running = false;
+  let label = 'Message koa…', running = false, plain = false;
+  const setPlain = StateEffect.define<boolean>();
   const mode = StateField.define<ReturnType<typeof bashCommand>>({
     create: () => undefined,
-    update(value, transaction) { return !transaction.docChanged ? value : transaction.newDoc.sliceString(0, 1) === '!' ? bashCommand(transaction.newDoc.toString()) : undefined; },
+    update(value, transaction) { return plain ? undefined : !transaction.docChanged && !transaction.effects.some(effect => effect.is(setPlain)) ? value : transaction.newDoc.sliceString(0, 1) === '!' ? bashCommand(transaction.newDoc.toString()) : undefined; },
   });
-  const completions = completion(() => handlers.send('prompt'), mode);
+  const completions = completion(() => handlers.send('prompt'), mode, () => !plain);
   const refreshMode = () => host.parentElement?.classList.toggle('ko-draft-code', !!view.state.field(mode) || running && empty());
   const empty = () => view.state.doc.length === 0;
   const prompts = promptHistory(async () => {
@@ -185,6 +186,7 @@ export function composer(host: HTMLElement, handlers: { input(user: boolean): vo
   return {
     empty,
     resetCompletion: completions.reset,
+    plain(value: boolean) { plain = value; completions.reset(); view.dispatch({ effects: setPlain.of(value) }); refreshMode(); },
     bash: () => view.state.field(mode),
     running(value: boolean) { running = value; refreshMode(); },
     text: () => view.state.doc.toString(),

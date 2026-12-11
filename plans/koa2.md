@@ -1284,61 +1284,144 @@ scroller's end"). Fail-first, in this unit.
 
 ### U5: sessions as a page (approved: 13c, the composer is the search, the list from the bottom)
 
-- `koa/page/sessions.tsx`:
+Written against HEAD 8bd0d400b (U4). Line numbers are of that tree.
+The rule: `app/design/koa2/NOTES.md`, "Sessions are a page, with
+search", and the rulings (Dock C, "Sessions"). Today's words stand.
 
-  ```ts
-  export type Sessions =
-    | { kind: 'loading' } | { kind: 'error'; message: string }
-    | { kind: 'list'; rows: readonly SessionRow[]; total: number; query: string; marked: number; scope: SessionScope; current: string | undefined };
-  export function mountSessions(host: HTMLElement, actions: { open(path: string): void; scope(scope: SessionScope): void; mark(index: number): void; retry(): void; close(): void }): (sessions: Sessions | undefined, crumbs: readonly string[]) => void
-  ```
+**Today** (`koa/page/page.ts`): the card's nodes :2050-2056
+(`sessionSearch`, `sessionResults`, `sessionCard`, `sessionHints`,
+the scope buttons); the state :2057-2060; `closeSessions` :2092;
+`renderSessions` :2099-2124; the listeners :2125-2126;
+`openSessions` :2127-2159; `chooseSession` :2160-2166;
+`sessionCommand` :2167-2191 (the confirm); readers of
+`sessionPicker`: `composerBlocked` :198, `focusComposer` :2265, the
+key handler :2339-2348. The card's CSS: `page.css:38-55`. The host
+`#session-picker` is in the hidden holder of `page.html` and is a
+legacy slot of the dock.
 
-  The host is a new `#sessions` beside `#scroll` in `page.html`:
-  absolute, from the pane's top to the dock's top, on the page's
-  colour. It does not use the transcript's scroller, so the
-  transcript keeps its place for the return. The view: PathRow
-  ("@name › Sessions"), then `List from="bottom"` with one row for
-  each session in four columns (name, first message, directory,
-  time), the matched text in the accent colour. No match: "No
-  sessions match" in the secondary tone.
-- `page.ts`: `sessionPicker` keeps its states; `'filtered'` and
-  `'empty'` go (they are facts of the list). `sessionSearch`,
-  `sessionCard`, `sessionHints` and the DOM of `renderSessions`
-  (:2066-2112) are deleted. `renderSessions` becomes
-  `sessionsModel(): Sessions`:
-  the match is a substring of the name, the first message or the
-  directory, without case; the order is the rank of the field
-  (name, first message, directory) and then the time, the best
-  last; with an empty search, the time, the newest last (planner's,
-  section 8 item 4). The marked row is the last one at each change
-  of the search.
-- The draft is the search: on open, the page keeps the draft's text
-  and clears the editor; the placeholder is "Search sessions…"; the
-  editor's `input` handler (:188) renders the model; on close the
-  text comes back. `composerBlocked` (:193) no longer includes the
-  list states.
+**New file `koa/page/sessions.tsx`**, on the pattern of
+`picker.tsx:53-56`:
+
+```ts
+export type Marked = readonly { text: string; match: boolean }[];
+export type SessionLine = { path: string; name: Marked; first: Marked; directory: Marked; count: number; time: string; current: boolean };
+export type Sessions =
+  | { kind: 'loading' }
+  | { kind: 'error'; message: string }
+  | { kind: 'list'; rows: readonly SessionLine[]; marked: number; query: string; scope: SessionScope };
+export function mountSessions(host: HTMLElement, actions: { open(index: number): void; mark(index: number): void; retry(): void; close(): void }): (sessions: Sessions | undefined, root: string) => void
+```
+
+- The host is a new `<div id="sessions" hidden>` after `#scroll` in
+  `page.html`: absolute, from the pane's top to the dock's top
+  (`bottom: var(--dock-h)`), on the page's colour. It covers the
+  transcript and does not touch its scroller, so the scroll state
+  needs no change and the transcript is at its place on the return.
+- The view, top to bottom: `PathRow` with
+  `crumbs={[{ label: root, onClick: close }, { label: 'Sessions' }]}`
+  and `onBack={close}` (`root` is `'@' + state.view.path[0].name`);
+  then a scroller that holds `List from="bottom"`, pushed to the
+  bottom with an auto top margin; an effect puts the scroller at its
+  end when the rows or the query change, so the view of a long list
+  starts at its bottom. The layer and the path row span the pane;
+  the list's content has the measure (`max-width: var(--measure)`,
+  `padding-inline: var(--side)`), as the band under it.
+- `List` gets `rows` with the best match FIRST: with
+  `from="bottom"` the first row is the lowest (`list.css`
+  column-reverse), and `listKey` gives ↑ = the next index. `row` is
+  `span.ko-columns` with five cells: the name (and a faint
+  "current" word after it), the first message, the directory, the
+  count of messages (faint), the time (`ko-time`). `--ko-columns`
+  is set in koa's sheet in design px (230, 1fr, 150, auto, auto).
+  The matched text is wrapped in `span.ko-match`. No group rows.
+- `loading`: `ko-dots` at the list's place, at the bottom. `error`:
+  `ko-notice ko-notice-error` with the message, and a `TextButton`
+  "Try again". An empty list: one `ko-empty` line with today's
+  words ("no match"; "no sessions in this folder"); the hint
+  "⇥ all folders" goes (no hint lines).
+- Under 560 (koa's sheet, the container query of the tokens): a row
+  is two lines, the name and the time, then the first message; the
+  directory shows only in the "all" scope, before the first
+  message; the count hides.
+
+**`page.ts`**
+
+- `sessionPicker` becomes
+  `'closed' | 'loading' | 'list' | 'error' | 'switching' | 'confirm'`
+  (`filtered` and `empty` are facts of the list).
+- Delete :2050-2056, the DOM of `renderSessions`, the listeners
+  :2125-2126, `sessionHost.onkeydown` of `openSessions` (:2136-2143),
+  `sessionCursor`, and `page.css:38-55` but the rules that the
+  confirm's `.dialog` still reads. `sessionHost` stays for the
+  confirm only (U6).
+- `renderSessions` becomes `sessionsModel(): Sessions`: the query is
+  `editor.text().trim()` in lower case. The match is today's
+  (:2103-2107): the query's letters in order, without case, inside
+  one field; the fields are now three: the name, the first message
+  and the directory. A row shows when one field matches. Today's
+  code gives no score: the rows keep the order of the scan, the
+  newest first, with and without a query; that order stays, so the
+  newest match is the lowest row. In each field that matches, the
+  matched letters are in `span.ko-match` (neighbours joined in one
+  span); `SessionLine`'s three texts are then lists of
+  `{ text: string; match: boolean }`. `marked`: 0 after each change
+  of the query; with an empty query, the first row that is not the
+  present session, as today (:2122). Return on the present session
+  does nothing, as today.
+- The draft is the search. On open: keep `editor.text()` in a
+  variable, `editor.plain(true)`, clear the editor, focus it. The
+  editor's `input` handler (:191) also renders the sessions. On
+  close: `editor.plain(false)`, put the text back. The placeholder
+  (:1481) is "Search sessions…" while the list shows. The chips are
+  hidden, not removed.
+- `composerBlocked` (:198) and `focusComposer` (:2265) block only
+  for `switching` and `confirm`. In the key handler (:2339-2348)
+  the list state counts as an open composer (a printable key goes
+  to the editor).
 - Keys: one `keydown` listener on `document` in the capture phase,
-  active while the page shows: ↑ and ↓ through `listKey`, Tab
-  changes the scope, Return opens, Escape clears the search and
-  then closes. It stops the event, so CodeMirror and `send` do not
-  see it.
-- `composer.ts`: the completion source and `shellTab` return
-  nothing while the page shows (one new handler,
-  `completes(): boolean`).
-- `Dock` gains `sessions: { shown: number; total: number; scope:
-  SessionScope } | undefined`: the band's first row ("N of M
-  sessions" at the left, Toggle words at the right). The Latest row
-  and the attachments are hidden while it is set.
-- The confirm of a switch while koa works (`sessionCommand`,
-  :2160-2185) keeps today's card until U6.
+  added at open and removed at close. ↑, ↓, Home, End through
+  `listKey(key, marked, rows.length, 'bottom')`; Tab changes the
+  scope (`openSessions` with the other scope); Return opens the
+  marked row; Escape clears a search, and with an empty search
+  closes. Each handled key gets `preventDefault` and
+  `stopImmediatePropagation`, so CodeMirror, the page's Enter and
+  the Escape of a running turn do not see it.
+- `openSessions`: its fetch and the cache by scope stay (:2145-2158);
+  it renders through `mountSessions`. `chooseSession` and
+  `sessionCommand` keep their logic; the confirm keeps today's card
+  until U6.
 
-Tests: the page tests of the picker's list assert the recorded
-`Sessions` (order, marked row, scope, the draft's return); the DOM
-assertions are in the `Sessions` fixture, as U2. Visual references that change: all of
-`Sessions` but sessions-confirm; new captures
-for 13c with a search, with no match, and the empty search; geometry:
-the best match is the lowest row and stands on the band; the view of
-a long list starts at its bottom.
+**`composer.ts`**: one new method `plain(value: boolean)`. While it
+is set, the `mode` field (:29-32) is undefined, so a search that
+starts with "!" is plain text, and the completion source and
+`shellTab` (`complete.ts`) return nothing, so "/" and "@" open no
+popup. One state effect makes the field read the flag again.
+
+**`dock.tsx`**: `Dock` gains
+`sessions: { shown: number; total: number; scope: SessionScope } | undefined`.
+While it is set, the band's first row is "N of M sessions" at the
+left and `ToggleWords` ("this folder", "all") at the right
+(`DockActions.scope(scope)`), and the Latest row and the
+attachments are hidden. `page.css` imports `path-row.css`,
+`toggle-words.css`.
+
+**Tests.** Node: the harness gives
+`mountSessions: () => sessions => { shown = sessions; }`. Rewrite
+on the recorded model: `koa-dom.test.ts:725` (Escape: clears, then
+closes, focus in the composer; Return opens), `:753` (the filter,
+the order, the draft's return on a switch), `:803` (loading has no
+stale rows; a cached scope does not scan again). `:739`, `:789`,
+`:824` (the confirm) do not change. New: a search that starts with
+"!", "/" or "@" gives no bash mode and no completion request; ↑
+moves to the next match and stops at the last. Visual gate (no
+recording): `Sessions` (the best match is the lowest row and stands
+on the band; a long list starts at its bottom; the two-line row
+under 560), and `Completion` and `BangCompletion` with every
+change, because the composer changes.
+
+References that change (section 10): all of `Sessions` but
+sessions-confirm; new captures for 13c with a search, with no
+match, with an empty search, loading, and at 400.
 
 ### U6: the proposals (awaiting user)
 
@@ -1509,7 +1592,9 @@ Still the planner's:
    CodeMirror and no Markdown parser: kodiff's 3.5 MB cap.
 3. **The scale also takes the measure, the paddings and the gaps**
    (720, 24, 14).
-4. **The order of a session search** (U5).
+4. **Sessions keep today's match and order** (the manager's
+   correction): letters in order, now over three fields; the scan's
+   order, newest first; the code has no score.
 5. **The send's HTTP answer starts the move, not the row.** The
    room is a position (`after`), so the answer and the row can come
    in any order, and a queued delivery never moves the view. The
@@ -1528,10 +1613,11 @@ Still the planner's:
 
 1. **Streaming text shifts by about 1 px.** The user saw that text
    that streams in moves back and forth by 1 px or by a fraction of
-   a pixel. Diagnose it after U1 with a deterministic regression (a
-   replay that streams fixed blocks and asserts that the positions of
-   the rows above the tail do not change between frames), not with
-   repeated runs.
+   a pixel. The user does not require a repeatable test and doubts
+   that one can reproduce it. After the units, diagnose it from the
+   code and from measurements in a real WebKit run (for example the
+   row tops and offsets logged in each frame during a replay), fix
+   the cause found, and let the user confirm.
 2. **An attached path with a space does not open.** `pathToken`
    (`koa/path-token.ts`) refuses whitespace, so an attached file whose
    path has a space shows as a path line but a click does not open
@@ -1565,3 +1651,6 @@ the fixtures that it changes:
 - U4: `Completion`, `BangCompletion`, `Controls`, `NarrowControls`,
   `ComposerFootResponsive` (differ, and their new picker and
   completion captures missing).
+- U5: `Sessions` (differ, and its new captures missing: filtered,
+  pick, search-empty, empty, no-match, loading, 400, narrow; light
+  and dark).
