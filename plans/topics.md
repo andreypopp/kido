@@ -1,0 +1,1151 @@
+# koa topics
+
+koa units (`docs/dev-koa.md`) that land on `main` one by one
+(section 8). The mechanism is the user's
+(`app/design/koa2/NOTES.md`, "Topics come back, simpler"). The UI is
+the designer's (`~/Workspace/kido-design/app/design/topics/NOTES.md`
+with `topics.tsx`; the user approved the look). The
+removed feature is `7a1fb35bd^`; this plan names what to take from
+it. All line numbers are of `048b797be`.
+
+Differences from the removed feature, which decide the design:
+
+- A topic is an id, not a name: the user makes a topic before it has
+  a name, and two topics can have one name.
+- The topic belongs to a turn, not to a text section. No marker
+  syntax in a message, no agent labels, no `list_topics`, no index.
+- One pi run has one topic (the gate, section 4). So a row's topic
+  is the topic of its turn, and nothing splits an item.
+- There is no view of all messages. A topic is a projection with its
+  own history cursor and its own scroll memory.
+
+## 1. Data model
+
+### Ids
+
+`koa/koa-topics.ts` (new) owns the types and the fold.
+
+```ts
+export type TopicId = string & { readonly topic: unique symbol };  // parseTopicId: /^[0-9a-f-]{8,36}$/
+export type TurnId = string & { readonly turn: unique symbol };    // a UUID that koa mints at a turn's start
+export type TopicName = string & { readonly name: unique symbol }; // parseTopicName: take it from 7a1fb35bd^:koa/records.ts
+```
+
+The page mints the id of a new topic (`crypto.randomUUID()`). A
+request that names an id that the session does not know makes that
+topic. So no request has a "new" case, no answer returns an id, and
+the view of "+ new topic" has its scope key before the first send.
+
+### Session entries
+
+Three entry kinds, all in the root's pi session. Nothing else stores
+a topic.
+
+1. **The turn marker**: a hidden custom message, `customType:
+   'koa.turn'`, `display: false`, written with
+   `session.sendCustomMessage` while the session is idle, directly
+   before the input that starts the run (pi's `_appendCustomMessage`,
+   `agent-session.js:1985`, persists it and puts it in the model's
+   context).
+
+   ```ts
+   type TurnDetails = { turn: TurnId; origin: { type: 'topic'; topic: TopicId } | { type: 'turn'; turn: TurnId } };
+   // content: `[topic ${id}]`; the model sees the text of "How koa tells the agent"
+   ```
+
+   `origin.topic` is the user's choice (or the result of section 7).
+   `origin.turn` is inheritance: the turn that started the subagent
+   or the job whose message starts this turn. Inheritance is stored
+   as inheritance, and an inherited input never joins a turn of
+   another lineage (section 4), so a moved turn takes every turn
+   that it caused with it.
+   The marker is also how koa tells the agent the topic (below).
+   A marker whose run did not start (a `handled` command, a failed
+   preflight) stays as an empty turn.
+
+2. **`koa.topic`** (a `custom` entry, `sessionManager.appendCustomEntry`):
+
+   ```ts
+   type TopicEdit = { topic: TopicId; change: { type: 'made' } | { type: 'dropped' } | { type: 'name'; name: TopicName; by: 'user' | 'model' | 'command' } | { type: 'archive'; archived: boolean } | { type: 'merge'; into: TopicId } };
+   ```
+
+3. **`koa.turn-topic`** (a `custom` entry): `{ turn: TurnId; topic: TopicId }`,
+   the move of one turn by a drag.
+
+### The fold
+
+```ts
+export type Topic = { id: TopicId; name?: TopicName; archived: boolean; at: number; colour: 0 | 1 | 2 | 3 | 4 | 5 };  // wire type, in koa-records.ts
+// Topics is plain data. Unit 1 (section 8) has the exported functions:
+// foldTopics, stepTopics, touchTopics, topicList, topicOf, resolveTopic,
+// newestTopic, lineage, nameable, bashTopic.
+// Below, `of(turn)`, `resolve(topic)`, `list` and `newest` name topicOf,
+// resolveTopic, topicList and newestTopic.
+```
+
+Rules of the fold, in branch order (take the merge chain and the
+archive rules from `7a1fb35bd^:koa/topic-list.ts`):
+
+- A turn is the entries from its marker to the next marker.
+  `of(turn)` is: the newest `koa.turn-topic` of that turn; else
+  `origin.topic`; else `of(origin.turn)`; each then through
+  `resolve`. A turn whose origin does not resolve (its parent is on
+  another branch) has the topic of the turn before it.
+- **Messages before any topic are the first topic.** When a message
+  entry that belongs to no other topic stands before the first
+  marker (a `!` command's message that has its `koa.bash` pair
+  belongs to the pair's topic and does not count; the pair can come
+  before or after it, so this is decided when the list is read), the list starts with a topic
+  whose id is the id of the branch's first entry (deterministic, so
+  nothing is written at a resume). `of(undefined)` is that id. It
+  takes edits and markers as every topic. Its rows have no turn, so
+  they move only by a merge. With no `name` edit its name is the
+  session's name (the newest session info entry), else the first
+  line of its first user message, as the session list shows it (the
+  designer's D8); the model never names it.
+- A topic exists from its `made` edit, which the gate appends when
+  it accepts the first input of an unknown topic, held or not (a
+  `custom` entry can be appended while a run works). So a topic
+  whose first message still waits is a topic as every other: it has
+  its row, its colour, and can be renamed, archived and merged. A
+  marker that names an unknown topic also makes it. Any other edit
+  of an unknown topic is ignored.
+- A `dropped` edit takes a topic away: it leaves the list, as a
+  merged topic does. The fold takes it only for a topic that has no
+  marker and no `!` row; else it is ignored, so a topic that had a
+  turn stays. The gate appends it when a take-back or a removal
+  leaves a topic that it made with no held input and no turn (the
+  designer's D10). The topic still counts in the making order, so
+  no other topic's colour changes.
+- `colour`: the number of topics that the branch made before this
+  one (its `made` edits, and the first topic), modulo six. The first
+  topic takes its place in that order at the first message entry
+  before the first marker, of any kind, also a `!` command's that
+  has a pair: the place depends only on the entries' order, so a
+  pair that comes late changes no colour. A first topic that does
+  not exist keeps its place unused. The count includes the first topic and the topics
+  that a merge removed later, so a merge, an archive, a restore and
+  a rename change no topic's colour, and a merge's target keeps its
+  own. The page cannot derive it (a merged topic is absent from the
+  list), so the fold does and the wire carries it.
+- `name`: the newest `name` edit. `by` says who gave it. The model
+  may name a topic (`nameable`) when it has no name or its name is
+  `by: 'command'`, and never the session's first topic. A `!`
+  command that makes a topic names it with the command's first
+  line, `by: 'command'`, with no model call (the designer's D12). `archived`: the newest `archive`
+  edit; a send does not restore. `merge`: `from` resolves to `into`
+  (a chain resolves to its end); `into` keeps its name and its
+  archived state; a merge into itself or into a merged topic's own
+  source is ignored.
+- `at`: the newest `message.timestamp` of the user, assistant, tool
+  result and `!` command messages of the topic. It is the message's
+  own time, not the entry's, so the live value and a rebuild's are
+  equal.
+- `lineage(turn)`: the turn and the chain of its `origin.turn`s.
+
+The view (`koa/koa-view.ts`) keeps the fold of the current branch,
+a cache of a derivation with one owner. The view owns one `Topics`
+value and the step functions change it in place (a copy for each
+live entry would cost the size of the state each time); a rebuild
+and a tree navigation replace it with a new fold. pi emits `message_end`
+BEFORE it appends the message's entry (`agent-session.js:810`), and
+emits no `entry_appended` for an ordinary message, so the view never
+reads the branch in a message event. Its sync points are:
+
+- an entry that koa appends itself (a marker, a `koa.topic`, a
+  `koa.turn-topic`): `stepTopics` with that entry, read back by the
+  id that the append returns (for the marker: the leaf after
+  `sendCustomMessage` resolves);
+- `message_end` of a user, assistant or tool result message:
+  `touchTopics(topics, turn cursor, message.timestamp)`, which moves
+  only `at`; `stepTopics` on a message entry does the same, so the
+  two paths agree;
+- a rebuild and a tree navigation: `foldTopics` of the branch.
+
+### A row's topic
+
+`koa/koa-transcript.ts` keeps a turn cursor: `applyMessage` (:298),
+in `case 'custom'` before the `display` test (:330), reads a
+`koa.turn` message and sets the cursor; `rebuild` (:388) starts with
+no turn. The live path and the rebuild both pass the marker through
+`applyMessage`, so they agree by construction.
+
+Host `Item` (`koa/koa-records.ts:31`) gets `turn?: TurnId` on the
+kinds `user`, `assistant`, `agent`, `job`, `notice`. `wireItem`
+replaces it with `topic: TopicId` (`topics.of(turn)`), computed when
+the record is written, so a history page always has current topics.
+In a subagent's feed the field is absent: absent means "this view
+has no topics".
+
+**Session-wide rows** are the kinds without the field: `notify`,
+`command`, `summary`. `annotations` follows its reply. They
+show in every topic (section 3). No field marks them; the kind does.
+
+**A `!` command** belongs to the topic in which the user typed it
+(the designer's D3), and it is not part of a turn: it runs at once,
+also while another topic's turn works, and pi records its message
+later, at the turn's settlement, with no place for koa's data. So:
+
+- `/prompt` with a `!` text carries the topic as every prompt; in
+  "+ new topic" the gate's `made` edit makes the topic. The command
+  does not pass the gate's states.
+- The live card (`Bash`, `koa/koa-records.ts`) gets `topic: TopicId`.
+- When a command completes, koa appends a `custom` entry `koa.bash`
+  `{ topic: TopicId }`. pi records completed commands in their
+  order of completion, so the fold and the transcript pair the n-th
+  `koa.bash` entry of the branch with its n-th `bashExecution`
+  message. The live transcript takes the topic from the view's
+  queue of completed cards in the same order. A `bashExecution`
+  with no pair (an older session) has the topic of the turn before
+  it.
+- The wire `bash` item gets `topic`. It has no turn, so a drag does
+  not move it; a merge does.
+
+**A provider's error** is not an item of its own: it is the `error`
+of an assistant item (`koa/koa-transcript.ts:212`). An assistant
+item with `stop: 'error'` shows whole in its topic and as its error
+line alone in every other topic. The item is not copied: the page
+projects it (section 3), and the host's topic window includes it for
+every topic.
+
+### Inheritance
+
+- **Subagent.** `ENTRY_AGENT` data (`koa/koa-agent.ts:1990`, and the
+  peer form :1985) gets `turn?: TurnId`, the root's turn cursor at
+  the spawn. A report, a notice or a stop of that child enters with
+  `{ type: 'turn', turn }`. Only the root's children carry it; a
+  child's own children report to the child, which has no topics.
+- **Job.** `Job` (`koa/koa-agent.ts:231`) gets `turn?: TurnId`, set at
+  the start from `createJobs`' new option `turn(): TurnId | undefined`
+  (:385). The end notice and the stream batches of a root's job enter
+  with `{ type: 'turn', turn }`.
+- **The turn that such a message starts** gets a marker with `origin:
+  { type: 'turn', turn }`, so it has that topic and follows a later
+  move of the origin turn.
+
+### How koa tells the agent
+
+The marker is a model-visible message before the turn's input, and
+every message up to the next marker is in its topic. The model must
+see what the fold says, also after a move, a merge, a rename and a
+compaction, and pi puts no `custom` entry in the context. So the
+root's extension has a `context` handler (pi's
+`extensions/runner.js:1014` calls it before each request) that:
+
+- writes each `koa.turn` message's content again as `[topic <id>:
+  <name>]` (or `[topic <id>: not named yet]`) from the view's fold,
+  with the topic of `of(details.turn)`. The id is there because two
+  topics can have one name.
+- when no marker stands before the first kept message (a compaction
+  dropped it, `session-manager.js:166`), inserts the marker that is
+  in effect at the newest compaction entry's `firstKeptEntryId`,
+  found by a walk of the branch.
+
+A copied child has the root's markers: a fork copies the root's
+session into the child (`koa/koa-agents.ts:415`), and they would
+stand in its context with their raw content. So the handler is in
+every agent's extension and depends on the role: a child's handler
+removes every `koa.turn` message from the context. The child's
+transcript already shows none (`display: false`) and has no topics.
+
+The context changes only when the fold changes, so the prompt cache
+breaks once for each rename, move or merge. One guideline for the
+root (`before_agent_start`, `koa/koa-agent.ts:2554`; not for
+`host.self.parent`): a hidden line `[topic …]` names the topic of
+the messages after it; topics are separate lines of work; answer in
+the topic of the message. `make -C koa prompts` regenerates the
+fixture.
+
+### The user's changes
+
+All are routes of the root view (`koa/koa.ts`, `scope: "agent"`,
+refused for a child), serial with the prompt routes (`v.serial`),
+and each appends one entry, folds, and publishes state:
+
+| Route | Body | Entry |
+| --- | --- | --- |
+| `POST /topics/name` | `{ topic, name }` | `koa.topic` name (an empty name is refused) |
+| `POST /topics/archive` | `{ topic, archived }` | `koa.topic` archive; refused while the topic's turn runs |
+| `POST /topics/merge` | `{ from, into }` | `koa.topic` merge |
+| `POST /topics/turn` | `{ epoch, seq, topic }` | `koa.turn-topic` for `items[seq].turn`; 409 when `epoch` is not the feed's epoch; 400 when the row has no turn |
+
+A seq names a row only inside its epoch: a tree navigation rebuilds
+the feed in the same session and uses the seqs again
+(`koa/koa-view.ts:289`, `koa/koa-transcript.ts:388`). So the move
+carries the epoch of the page's rows, checked inside `v.serial`.
+
+A merge and a turn's move also append one feed item (section 2).
+
+## 2. Wire and feed
+
+`koa/koa-records.ts`:
+
+```ts
+export type Topic = { id: TopicId; name?: string; archived: boolean; at: number; colour: 0 | 1 | 2 | 3 | 4 | 5 };
+export type HeldPrompt = QueuedPrompt & { topic: TopicId };
+export type RootState = StateData & { view: …; topics: Topic[]; turn?: { topic: TopicId }; held: HeldPrompt[] };
+// Item kinds user | assistant | agent | job | notice: + topic?: TopicId   (wire)
+// new Item kind:
+{ kind: 'retopic'; change: { type: 'turns'; ranges: [first: number, last: number][] } | { type: 'merge'; from: TopicId }; topic: TopicId }
+export type PromptResult = … // unchanged
+```
+
+- `topics`: the fold's list. A held prompt's topic is in it, because
+  the gate made it at the acceptance (section 1).
+- **Colours.** koa supplies the index only: `Topic.colour`, in the
+  widget's rows, and as `data-topic-colour` on the root view's
+  transcript and dock for the topic on the screen (absent in a
+  subagent's and a job's view, and for no other element); on
+  "+ new topic" its value is `new`, which has no topic colour. The
+  designer's batch supplies the rest: the six colours from the
+  theme's accent, the rule from the attribute to a custom property,
+  the Band's tone from that property (the user's band and the
+  composer's focus bar), and the widget's bars, names and counts.
+  koa's code has no colour and no palette.
+- `turn`: present while the gate is `starting` or `running`
+  (section 4): the topic of that turn. It
+  is derived at each publish from the turn cursor, so a moved running
+  turn changes it.
+- `retopic`: a metadata item, as `annotations` is, for the cursor
+  reason that the removed design gives: a correction changes rows
+  that a reconnect cursor has passed. The page applies it to the
+  loaded rows (every row with a topic in one of `ranges`, or every
+  row of `from`); rows that it loads later already have the new
+  topic. A move's `ranges` hold every turn whose `of` changed: the
+  moved turn and the turns of its lineage, which other turns can
+  separate. The host compares `of` of each turn before and after
+  the entry.
+  It is idempotent and ordered by seq. A rebuild folds the entries
+  and makes no `retopic` item. `transcript-history` buffers it as it
+  buffers a patch, and applies it after the page of a pending
+  request.
+- `POST /prompt` (`koa/page/http.ts:8`, `promptBody` `koa/koa.ts:70`):
+  `topic: TopicId`, required in the root view, refused in a child's.
+- `GET /items` (`koa/page/http.ts:11`, `koa/koa-transcript.ts:490`):
+  `topic: TopicId` beside `before`, required in the root view
+  (section 3).
+- `/queue/clear` gets `topic`; `/queue/remove`'s `kind` gets `'held'`
+  (section 4).
+- The reset window, the catch-up and the live records stay
+  unfiltered: the page needs every topic's live rows for the marks.
+
+### iOS
+
+The phone's decoder is not on `main`. It is
+`ios/App/Koa/KoaRecords.swift` on the branch `ios-native`
+(`12f44bbd7`, 2026-11-22): `KoaItem.init` (:299-:310) and
+`KoaRecord.init` (:421-:431) throw `koaUnknown` for an unknown
+discriminator, and `KoaConnection` then stops as `incompatible`.
+Swift's `Decodable` ignores an unknown field, so `topic`, `topics`,
+`turn` and `held` do not break it. Two things do:
+
+- the item kind `retopic` (the first merge or move ends the phone's
+  connection);
+- `/prompt` without `topic` is refused.
+
+There is no fallback on koa's side, and the phone is not part of
+this effort (the user's decision): it is a follow-up (section 8).
+Its history request (`ios/App/Koa/KoaPaneSession.swift:276`) is
+unfiltered, so it must also project by topic.
+
+## 3. The page: projection and scroll
+
+`koa/page/topics.ts` (new; the removed file of that name is the
+reference for its memory and its interactions) owns the page's topic
+state: the topic on the screen for each session, the per-topic
+history state, the drag, and the model that it gives to the widget.
+
+### Projection
+
+- `items` (`koa/page/page.ts:71`) stays the one store of every loaded
+  row, of every topic.
+- The topic on the screen is a `TopicId` that is in `state.topics`,
+  or the page's minted id of "+ new topic". At a page's start with
+  no memory it is the live topic with the newest `at`, or "+ new
+  topic" when there is none.
+- Each topic has a coverage cursor `covered` (History, below): the
+  page holds every row of the topic, and every session-wide row,
+  from that seq up. A row shows when its seq is at or above
+  `covered` and either its `topic` is the topic on the screen, or
+  it is session-wide (or an errored assistant item of another
+  topic, as its error line) and its seq is above the lowest shown
+  row of the topic. So session-wide rows stand at their time in the
+  topic's order, a topic's view starts at its first row, a new
+  topic's view is empty with no special case, and a row that a
+  `retopic` brings in under `covered` does not show before the
+  history between is loaded.
+- Runs, the position table, find and copy work on the projection.
+  `koa/runs.ts` walks adjacent seqs (`ownersAt`, `at--`,
+  `koa/runs.ts:21`), which is wrong over hidden rows. `RunContext`
+  gets `previous(seq): number | undefined`, the shown row before a
+  row (the host's unfiltered window gives `seq - 1`), and `items`
+  answers only for shown rows; the run walk uses it. So a run is a
+  run of the topic's own order, and a notice can join different
+  runs in different topics. The page and the host's topic window use
+  this one rule.
+- A topic switch builds the rendering model again from `items` in
+  one batch, as `acceptHistory` does (`koa/page/page.ts:1049`),
+  which clears the run owners, the table and the extents: a row's
+  run, and so its box, can differ between topics. The rows are
+  measured again under the cover. A `retopic` clears the same for
+  the rows of its ranges and their neighbours in both topics.
+- The working indicator (the dots of the end row and of a running
+  run, `reconcileWorking`, `koa/page/page.ts:894`) shows only when
+  `state.turn?.topic` is the topic on the screen. In another topic's
+  chat nothing says "working" and the composer is ready; the
+  widget's row is the only sign. A compaction outside a turn has no
+  `turn`; its row is session-wide and shows in every topic.
+- A question and a dialog show only when `turn` is absent or is the
+  topic on the screen. The queue's rows show
+  `state.queue` in the running turn's topic and the `held` rows of
+  the topic on the screen ("waits for <name of turn.topic>").
+
+### History
+
+`koa/page/transcript-history.ts` keeps `{ covered, more }` per topic,
+as it keeps `before` and `more` today (:13): the cursor is what the
+page fetched, not its lowest row. A reset sets `covered` to the
+window's lowest seq and `more` to the reset's `more`, for every
+topic. The page asks `GET /items?topic=T&before=covered`, and the
+answer sets `covered` to the lowest seq that the host looked at for
+that page (the answer gets `from: number`), also when the page holds
+no row. A `retopic` does not move a cursor: a row that it puts
+under a topic's `covered` waits for that topic's history. But it
+can end the topic's exhaustion: a move with a range under the
+destination's `covered`, and every merge, set the destination's
+`more` to true, so the page asks again (one empty answer sets it
+back). The
+host's `window` (`koa/koa-transcript.ts:182`) takes an optional
+topic and applies the same rule to the topic's projection: back to
+the hundredth counted message of the topic, back to the start of
+that run (by the projection's run rule), with the session-wide rows
+and the errored replies of other topics above the page's lowest
+topic row. `more` is "an older row of this topic exists". It is a linear
+filter of the in-memory items; no index. `fill`, the anchor load of
+a restore and find's load use the same request, so each stays inside
+the topic on the screen. A reset whose window holds no row of the
+topic is filled by `fill` before the landing settles.
+
+### Scroll
+
+The contract of `docs/design-koa.md`, "The scroll contract", holds
+unchanged; a topic is one more key of a view's scope. Take the
+`scroll.ts` part of `git show 7a1fb35bd -- koa/page/scroll.ts` in
+reverse:
+
+- `Scope` (`koa/page/scroll.ts:6`) gets `topic?: TopicId`;
+  `scopeKey` is the view and the topic. So `Saved` (the mode's
+  intent, the anchor, `last`, the room) is per topic, and
+  `scrollMemory` writes it to `history.state` as today. Nothing new
+  is stored for the scroll.
+- **A topic switch is a view switch**: the `scope` event, the cover
+  (`beginTransition`, `koa/page/page.ts:140`), the landing, one
+  write. The landing's target (the designer's D2, the rule of the
+  removed topics): a topic with unread messages opens as a reader
+  at the unread line above its first unread message (the removed
+  target `{ at: 'unread' }` and `firstUnread`, from the same diff);
+  a topic with none opens at its saved anchor, or at its end if it
+  was left following, with no line. The switch and the way back
+  give the same rows at the same places, by the rule "A fresh render
+  equals the live view".
+- A `scope` event that changes only the topic keeps
+  `unread.candidates` and `transcript` (the epoch), and sets every
+  candidate invisible; the shown rows then report again as known
+  rows, which keep their status.
+- An appended counted message of a topic that is not on the screen
+  is a candidate with `visible: false` and the status `unread` (or
+  `own`). The `item` event gets `shown: boolean`; the line that
+  makes an invisible unread candidate `read` (`scroll.ts`, in
+  `unread`, the `!keys.has(key)` loop) applies only to a shown row.
+- **The empty new topic** (the user's approved look): while the
+  topic on the screen is the page's minted id and has no row and no
+  held prompt, the dock stands in the middle of the chat's column,
+  not at the bottom. It is one derived state of the page's layout
+  (a class on the root, from the facts above; nothing stored). The
+  page's own submit ends it at once, before the answer, with no
+  animation, so the sent turn's landing measures the dock at the
+  bottom. The transcript has no rows in that state, so no scroll
+  rule reads a moved row. Unit 6 builds it.
+- The view of "+ new topic" has no rows: its landing at the end
+  settles at once. Its first send needs no scope change, because the
+  minted id is already its key; the page then mints the next id.
+- A `retopic` that removes the reader's anchor row uses the existing
+  `Lookup` case `removed`.
+- A reset with another epoch clears the saved positions of every
+  topic of the session (the existing rule, by session).
+
+`PageMemory` (`koa/page/page.ts:58`) gets `topics: [sessionId:
+string, topic: TopicId][]`, and a root draft's key is the view and
+the topic (the draft of "+ new topic" has one fixed key, so a draft
+that is not sent stays with it).
+
+## 4. A message in another topic waits
+
+One rule, one owner: `createGate` in `koa/koa-topics.ts`, one gate
+for the root view (`AgentView.gate`; a child's view has none).
+
+```ts
+export type TopicSource =
+  | { type: 'chosen'; topic: TopicId }                   // the page's prompt
+  | { type: 'turn'; turn: TurnId | undefined }           // a subagent's or a job's message
+  | { type: 'peer'; from: AgentRef; text: string; steer: boolean }  // section 7
+  | { type: 'current' };                                 // no choice exists: ko prompt, a command-line message, a system notice
+export type Input = { source: TopicSource; send(): Promise<'run' | 'none'>; prompt?: HeldPrompt };
+type GateState = { type: 'idle' } | { type: 'starting'; turn: TurnId } | { type: 'running'; turn: TurnId } | { type: 'compacting' };
+// gate.enter(input): Promise<'sent' | 'held'>; gate.event(event: 'agent_start' | 'agent_settled' | 'compaction_start' | 'compaction_end'): void;
+// gate.held(): HeldPrompt[]; gate.takeBack(topic): HeldPrompt[]; gate.remove(index, text): boolean; gate.suspend(): void; gate.resume(): void; gate.reset(): void
+```
+
+The gate has one state, because pi has a time between a send and
+its run: `prompt` awaits the extension commands, the input hooks
+and the auth check before `_startRun` (`agent-session.js:1695`),
+and it refuses a prompt during a compaction (:1712).
+
+- `idle`: no run and no reserved turn.
+- `starting`: the gate wrote a marker and called `send()`; pi has
+  not emitted `agent_start`. Every input is held, also one of the
+  same topic, so no second marker and no second run can start.
+- `running`: from `agent_start` to `agent_settled`.
+- `compacting`: a compaction outside a run (`compaction_start` while
+  `idle`). Every input is held. pi also compacts inside
+  `_prepareRun` and inside a running turn
+  (`agent-session.js:1544`): a `compaction_start` or
+  `compaction_end` in `starting` or `running` changes nothing.
+
+`enter` runs on the gate's own promise chain (not `view.serial`,
+which some callers already hold) and does this:
+
+1. It resolves the topic `T`, at this time and again when a held
+   input is taken (the branch can change between): `chosen` through
+   `resolve`; `turn` through `of`; `current` is the running turn's
+   topic, else `newest`, else a new id. A `peer` source is `current`
+   when it is a steer in `running`; else its topic is `pending`
+   until `peerTopic` answers, and step 4 applies (section 7).
+2. `idle`: it reserves the turn: it appends the marker (`origin` is
+   the topic, or the turn for a `turn` source), sets `starting`, and
+   calls `send()`. `send` resolves `none` when pi started no run (a
+   `handled` command) and rejects when the preflight fails; both
+   set `idle` and take the next held input.
+3. `running`, and the input may join: it calls `send()`; pi steers
+   or queues as the caller asked. This is the only steer. An input
+   may join when `T` is the running turn's topic and, for a `turn`
+   source, the running turn is in the same lineage (it is the
+   source's turn, or `lineage(running)` holds it). So a report
+   never joins a turn that its origin did not cause, and a move of
+   the origin moves it.
+4. Else it holds the input, in order.
+
+**One turn, one topic, never merged.** Today a job's end, a report
+and a notice are `steer` with `triggerTurn`
+(`koa/koa-agent.ts:1656`, :1661), so the first of several that come
+together starts a run and the others join it, whatever their
+topics. The gate is the one place that splits them: every delivery
+of the root enters it, the first reserves its turn, and the others
+are held because the state is `starting`. At `agent_start` only
+those of the same topic and lineage join; each other one starts its
+own turn, with its own marker, in the order of arrival. pi's own
+queue never holds an input of another topic. A job's stream batch
+enters the same way.
+
+At `agent_start` (`starting` to `running`) the gate takes the held
+inputs in order and sends those that may join. At `agent_settled`,
+and at a `compaction_end` that leaves `compacting` (both handled
+after the event, because pi defers a run that starts inside the
+emission, `agent-session.js:1968`), it sets `idle` and takes the
+oldest held input through step 2. So each
+held input starts its own turn after the running turn and after
+pi's own queue, which holds only inputs that joined.
+
+`gate.reset()` (from `resetSession`: a session replacement, a
+rebind, a failed session) drops the held inputs with pi's queue, as
+today, and sets `idle`; a pending `peerTopic` call ends on the
+view's `sessionStop` signal and its input is dropped. A tree
+navigation keeps the held inputs; step 1 resolves them on the new
+branch.
+
+**A stop and a switch are different.** A stop (`/abort`, Escape)
+ends only the running turn: at its settlement the gate takes the
+next held input, of any topic. The page takes back the running
+topic's own queue before the abort, as today. The page sends the
+stop only from the chat of the running turn's topic. In another
+topic's chat Escape and the stop take back that topic's held rows
+and never stop the turn; with none waiting they do nothing. A session switch must
+not start held work in the session that it leaves: today the page
+aborts and then asks for the switch (`koa/page/page.ts:2096`), and
+the gate would start a held input between the two. So the abort
+moves into the host's switch (`switchSession`, `koa/koa.ts`): it
+calls `gate.suspend()`, aborts, and switches. While suspended the
+gate holds every input and takes none. `replaced` resets the gate
+(the held inputs go with the old session); a cancelled or failed
+switch that keeps the session (`replaceFailed` with `torn` false)
+calls `gate.resume()`, which takes the oldest held input. The
+page's two `/abort` calls before `continueSession` go.
+
+The queue code to change:
+
+- `queuePrompt` (`koa/koa.ts:493`): its body from `v.prompts.add`
+  (:503) is the `send` of an input; the `sending` choice (:502) stays
+  inside it. `/prompt` (:637-:641) calls `gate.enter` and answers
+  `queued` for `held`. Its attachments are consumed as `queued`.
+- `koa/koa-queue.ts` does not change: it mirrors pi's queue, and a
+  held prompt enters it only at its `send`.
+- `own()` (`koa/koa-view.ts`) adds `held: gate.held()`; `reloadBusy`
+  (:277) counts a held input; `resetSession` calls `gate.reset()`.
+- `/queue/clear` (`koa/koa.ts:650`): with the running turn's topic
+  it does what it does today; with another topic it returns
+  `gate.takeBack(topic)`. `/queue/remove` (:659): kind `held` calls
+  `gate.remove`. The page's `takeBack` and `unqueue`
+  (`koa/page/page.ts:1512`, :1528) send the topic on the screen.
+- The command-line messages (`koa/koa.ts:849`) and the inbox's
+  `user` (`koa/koa-agents.ts:519`) enter with `current`.
+- The extension (`koa/koa-agent.ts`). pi's extension send methods
+  catch their own errors (`agent-session.js:2861`), so a `send():
+  void` could leave the gate in `starting` for ever. The host owns
+  the delivery: `AgentHost` (`koa/koa-agents.ts:98`) gets
+
+  ```ts
+  type Delivery = { type: 'user'; text: string } | { type: 'custom'; message: CustomMessage; as: 'steer' | 'followUp' };
+  deliver(source: TopicSource, delivery: Delivery, sent: () => void): void;
+  ```
+
+  The host sends it on the agent's `AgentSession` (`sendUserMessage`,
+  `sendCustomMessage` with `triggerTurn`), whose promise rejects on
+  a failed preflight; that is the gate's `send`. It resolves `run`
+  when `agent_start` came, and `none` when the promise ended without
+  one. A rejection is a notice of the error and `idle`. For a child
+  the host sends at once, with no gate. `sent` runs directly before
+  the send and holds the caller's bookkeeping (`workStarted`,
+  `queuedInput`), so a held input has done nothing yet. The bodies
+  of `deliver` (:1645), `jobStream` (:1650), `deliverNotice` (:1659),
+  `deliverAgentMessage` (:1666) and the `steer` and `system` cases
+  of `receive` (:1697) become one `host.deliver` call each. An
+  `interrupt` aborts the run of any topic and then enters as a
+  peer's message.
+
+A held notice (a job's end, a report) is not shown until its turn
+starts. The transcript's turn cursor and `state.turn` follow the
+marker, so `state.turn` is set from the reserve, not from
+`agent_start`.
+
+## 5. Marks: derive, do not store
+
+| Fact | Source of truth | Derivation, in the page |
+| --- | --- | --- |
+| working | `state.working`, `state.turn` | `turn?.topic === id` |
+| waits for the user | `state.dialogs`, `state.turn` | `dialogs.length > 0 && turn?.topic === id` |
+| queued | `state.held` | `held.some(row => row.topic === id)` |
+| unread count | the scroll state's candidates (`koa/page/scroll.ts`), the one store of unread | the count of items with an `unread` candidate whose `topic` is `id` |
+| time | `Topic.at` (the fold, stepped on every appended entry) | none |
+
+koa gives these facts and the rows' order to the widget. The widget
+chooses the one mark (working, waiting, queued, unread, time),
+formats the time and shows "New topic" for a row with no name; koa
+has no code for those. The host stores none of the facts. Unread is in the page's memory only,
+as today, and ends as today; the rows of a topic that is not on the
+screen become read only when that topic shows them. A dialog that
+no turn owns (an extension's at `session_start`) shows in every
+topic and marks none.
+
+## 6. The name of a new topic
+
+- A `Topic` without `name` reads "New topic". The widget shows that
+  text; where koa's own rows name a topic (a held row's "waits for
+  …"), the page uses the same words.
+- `koa/koa-topics.ts`: `nameTopic(runtime, model, text, signal):
+  Promise<TopicName>`, built from `7a1fb35bd^:koa/koa-classify.ts`:
+  `classify`'s call (`runtime.completeSimple`, low reasoning, no
+  retry, no tools) with the naming sentence of `classifierPrompt`
+  and with `parseClassification`. The setting is `koa.topics.model`
+  in pi's global settings (`provider/id` or `off`; the removed
+  default and its parser are in `git show 7a1fb35bd --
+  koa/koa-agents.ts`), the deadline 15 s
+  (`TreeOptions.namingDeadlineMs` for tests).
+- When: the gate, after it wrote a marker for a topic that is
+  `nameable`, starts the call with the text of that turn's input, and does
+  not wait for it. One call for each topic at a time: the gate
+  keeps `naming: Map<TopicId, AbortController>` and starts none
+  while one is there. A merge of the topic into another, a user's
+  name for it and `gate.reset()` abort its call. The answer goes
+  through `view.serial`: it appends the `name` edit only when the
+  session is the same and the fold of the current branch still
+  lists the topic (not merged) with no name. So a name that the
+  user gave first stays.
+- Failure or `off`: the topic stays "New topic"; one warning notice
+  for each process, with the error; the next turn start of that
+  topic asks again; a double click names it.
+
+## 7. A peer's message: the classifier
+
+The user's decision: a turn that a PEER agent's message starts, with
+no turn of this session behind it, gets its topic from a small
+model. This is the only place where a topic is classified. A user's
+message has the user's choice, and a subagent's report and a job's
+end inherit; none of them reaches this function.
+
+```ts
+// koa/koa-topics.ts; called only by the gate, only for a `peer` source that is not a steer into a running turn
+export function peerTopic(input: { topics: Topics; items: readonly Item[]; branch: readonly SessionEntry[]; from: AgentRef; text: string }, small: Small | undefined, signal: AbortSignal): Promise<TopicId | undefined>;
+export type Small = { complete(context: Context, signal: AbortSignal): Promise<string> };
+```
+
+`undefined` is "a new topic". The function never throws: a failure
+is `undefined`, and the gate's `onWarning` gets its text (one
+warning notice for each process, as the name's).
+
+- **Model.** `Small` is one call path for this and for the name
+  (section 6): the model of `koa.topics.model` (default
+  `openai-codex/gpt-6-luna`), through `runtime.completeSimple` with
+  low reasoning, no retry and no tools, as `classify` of
+  `7a1fb35bd^:koa/koa-classify.ts` did. `off` gives `small:
+  undefined`, and every peer's message is then a new topic.
+- **Context.** `topicContext` of the removed file, by `item.topic`
+  in place of the text label: the live topics (not archived, not
+  merged), each with its number in this request, its name ("not
+  named yet" without one) and its three newest user and reply
+  texts of 300 characters; the five newest topics have their
+  messages and the others only their names. Then the sender's name
+  and relation, and one line of evidence when it exists: the number
+  of the topic in which this session last sent a message to that
+  agent or got one from it (the walk of `branch` for
+  `from.session`, or for its pane; it uses the
+  resolved `agent` that unit 7 adds to the result details of
+  `message_agent` and `spawn_agent`, because the result holds only
+  `{ to: name, outcome }` today, `koa/koa-agent.ts:2201`, :2207).
+  Then the message, 2000 bytes at most.
+- **Answer.** One line: a topic's number, or `none`. The request
+  numbers the topics because names are not unique and a model
+  copies a long id badly; the function maps the number to the id.
+  The parser takes the first line that is not empty without quotes,
+  brackets and a final period (`parseClassification`'s cleaning).
+  Any other answer, a tool call, an error stop and a number of no
+  listed topic are failures.
+- **A new topic.** For `none` the gate mints the id, as for
+  `current` with no topic. Its name comes from the one naming call
+  of section 6, with the peer's message as the text. The classifier
+  does not name.
+- **Deadline.** 5 s (`TreeOptions.classifierDeadlineMs`), which the
+  function adds to `signal`. A timeout, a failure and an answer
+  that cannot be used are a new topic (the user's decision).
+- **The UI** shows nothing of the choice. A wrong choice is fixed
+  with the existing move: the drag of a topic's row onto the peer's
+  message (`POST /topics/turn` with that row's seq). So an inbound
+  `agent` row of a peer is a drop target as a user message is.
+
+### The gate while the classifier runs
+
+The gate does not wait on its chain for the model. A `peer` input
+is held at once, at its place in the order of arrival, with its
+topic `pending`, and `peerTopic` starts at the same time. So a held
+input is `{ input; topic: TopicId | 'pending' }`.
+
+- A pending input is not on the screen and has no row in a queue.
+- Every rule that takes "the oldest held input" skips a pending
+  one. So a user's message, a report or a job's end that comes
+  later starts its turn while the classifier works; the gate never
+  stands still for the deadline.
+- When the answer comes (`T`, or a minted id for `none`), the input
+  is an ordinary held input at its old place: if the gate is `idle`
+  it starts its turn; if a turn runs in `T` it joins (a peer's
+  message has no lineage); else it waits for its turn in the order.
+- A peer's steer into a running turn is `current` and makes no
+  call. An `interrupt` aborts the run and then enters as a peer's
+  message, classified.
+- `gate.reset()` aborts the call and drops the input. A tree
+  navigation aborts the call and starts it again on the new branch.
+- `reloadBusy` counts a pending input.
+
+## 8. Units
+
+Process:
+
+- The units run through unit 7 with no demo for the user between
+  them. One closing demo comes at the end.
+- For a visible change, the designer reviews key screenshots in
+  light and in dark before the unit is reported.
+- The visual references are recorded once, at the very end, after
+  the closing demo is approved. Until then a unit runs the visual
+  cases that it affects without `RECORD`, and lists their diffs and
+  the missing references under "Visual diffs to record" below.
+- Each unit runs `make -C koa check` once, at its end.
+
+Each unit has one implementer and lands on `main` alone. After each unit `main` is installable and koa
+works: a wire field that the page does not read yet is fine, and a
+field that a route requires lands with the page that sends it. The
+tests named here fail before the unit.
+
+**1. The fold.** Pure code that nothing calls yet.
+
+Files:
+
+- `koa/records.ts` (shared with the page, no pi import): the ids
+  and the name. Take `TopicName`, `TOPIC_NAME_PATTERN` and
+  `parseTopicName` unchanged from `7a1fb35bd^:koa/records.ts:3-11`.
+
+  ```ts
+  export type TopicId = string & { readonly [topicId]: true };   // parseTopicId(value: unknown): TopicId | undefined, /^[0-9a-f-]{8,36}$/
+  export type TurnId = string & { readonly [turnId]: true };     // parseTurnId, the same pattern
+  ```
+
+- `koa/koa-records.ts`: `export type Colour = 0 | 1 | 2 | 3 | 4 | 5`
+  and `Topic` (section 2). Nothing else of section 2 yet.
+- `koa/koa-topics.ts` (new, host only; `SessionEntry` is a type
+  import from pi):
+
+  ```ts
+  export const TURN = 'koa.turn', TOPIC = 'koa.topic', TURN_TOPIC = 'koa.turn-topic', BASH = 'koa.bash';
+  export type TurnDetails = { turn: TurnId; origin: { type: 'topic'; topic: TopicId } | { type: 'turn'; turn: TurnId } };
+  export type TopicEdit = { topic: TopicId; change: { type: 'made' } | { type: 'dropped' } | { type: 'name'; name: TopicName; by: 'user' | 'model' | 'command' } | { type: 'archive'; archived: boolean } | { type: 'merge'; into: TopicId } };
+  export function turnDetails(value: unknown): TurnDetails | undefined;      // the one parser of a marker's details
+  export type Topics;                                                         // plain data that its one owner mutates; its fields are private to this module
+  export function noTopics(): Topics;                                         // fresh storage
+  export function stepTopics(topics: Topics, entry: SessionEntry): void;      // one entry, in place
+  export function touchTopics(topics: Topics, turn: TurnId | undefined, at: number): void;
+  export function foldTopics(branch: readonly SessionEntry[]): Topics;        // noTopics(), then stepTopics for each entry
+  export function topicList(topics: Topics): Topic[];                          // making order; merged topics absent
+  export function nameable(topics: Topics, topic: TopicId): boolean;         // the model may name it
+  export function topicOf(topics: Topics, turn: TurnId | undefined): TopicId | undefined;
+  export function resolveTopic(topics: Topics, topic: TopicId): TopicId;
+  export function newestTopic(topics: Topics): TopicId | undefined;
+  export function lineage(topics: Topics, turn: TurnId): TurnId[];             // the turn, then its origin turns
+  export function bashTopic(topics: Topics, index: number): TopicId | undefined;  // of the index-th bashExecution message of the branch
+  ```
+
+  `stepTopics` reads four things and ignores every other entry:
+  a `custom_message` entry with `customType` `TURN` (its `details`
+  through `turnDetails`); a `custom` entry with `customType`
+  `TOPIC`, `TURN_TOPIC` or `BASH` (its `data`, parsed here; a bad
+  shape is ignored); a `message` entry (`at` from
+  `message.timestamp` for the roles `user`, `assistant`,
+  `toolResult` and `bashExecution`; the count of `bashExecution`;
+  the first topic's existence and its first user line); a
+  `session_info` entry (the first topic's name). The rules are
+  those of section 1, "The fold", "A row's topic" (the `!`
+  command) and of the colours. Also: a marker with a turn id that
+  the fold has is ignored; a second `made` of one topic is ignored;
+  a move to an unknown topic is ignored; a merge moves `at` (the
+  newer of the two) and keeps the target's colour.
+- `koa/koa-topics.test.ts` (new, pure; entries are built by a
+  small helper in the test file).
+
+Tests, each with exact values (`assert.deepEqual` on `topicList`
+and on `topicOf`):
+
+1. A `made` edit and a marker make one topic; a marker alone, with
+   an unknown topic, makes it too.
+2. `origin.turn` inherits; a `koa.turn-topic` of the origin turn
+   moves the inheriting turn; a `koa.turn-topic` of the inheriting
+   turn moves only it.
+3. A merge chain A into B, B into C resolves A to C; a merge into
+   itself and a merge of an unknown topic change nothing.
+4. `archived` across a merge: the target keeps its own state; a
+   marker in an archived topic does not restore it.
+5. The first topic: a branch with a user message before the first
+   marker lists a topic with the id of the branch's first entry;
+   `topicOf(undefined)` is that id; a branch that starts with a
+   marker has none.
+6. The first topic's name: the session's name; with none, or with
+   koa's default name "koa" (D13), the first line of the first user
+   message; a `name` edit wins.
+7. An origin turn that the branch does not hold: the topic of the
+   turn before it.
+8. `lineage` of a turn two inheritances deep.
+9. `colour`: three made topics have 0, 1, 2; after a merge of the
+   first into the third, an archive and a rename, the second and
+   the third keep theirs; a fourth topic has 3 also after the second
+   was dropped; the seventh topic has 0.
+10. A `made` topic with no marker is in the list and takes a name,
+    an archive and a merge. A `dropped` edit removes it; a `dropped`
+    edit of a topic with a marker, or with a paired `!` command,
+    changes nothing.
+15. `nameable`: true with no name and with a name `by: 'command'`;
+    false after a name `by: 'user'` or `by: 'model'`, and for the
+    first topic.
+11. `at`: an assistant message entry after the marker moves its
+    topic's `at` to `message.timestamp`; a custom entry does not;
+    `touchTopics` gives the same value as the step of that entry.
+12. `bashTopic`: two `koa.bash` entries and two `bashExecution`
+    messages pair in order, through a merge; a third message with
+    no pair has the topic of the turn before it.
+13. `foldTopics(branch)` equals a fresh `noTopics()` stepped one
+    entry at a time (compared through the read functions), for the
+    branch of each test above.
+14. The parsers: a bad id, a name with `]` or over 200 characters,
+    and a marker's details with a missing `origin` are refused.
+
+Delete: nothing.
+
+**2. Turns, the gate, the state.** `createGate`; the marker; the
+turn cursor and `topic` in `koa/koa-transcript.ts`; `topics`, `turn`,
+`held` in the state (`compose`, `koa/koa.ts`); `/prompt`'s `topic`;
+the queue routes with their `topic`; the abort inside the host's
+switch; the guideline and the `context` handler; the `!` command's
+topic. The page changes in the same unit, so `main` works: it sends
+`topic` in `/prompt` and in the queue routes (a module variable
+until unit 5: the newest topic of `state.topics`, else a minted
+id), and drops its aborts before a switch. Every session then has
+one topic, and the page shows every row as today. Tests: `koa/koa-program-topics.test.ts`
+(the program fixture, scripted model): a prompt writes the marker
+and its rows carry the topic, the same after a rebuild; while a
+turn runs in A, a prompt in B answers `queued`, is in `held`, the
+model's next request has no steer, and after A's end a turn runs in
+B with B's marker; a prompt in A steers; a take-back in B returns
+the held prompt; a prompt without `topic` is 400. The event orders
+of section 4 with the real pi: two prompts of one topic while the
+first is in its preflight (a fixture extension whose `input`
+handler waits for a gate) make one marker and one run, and the
+second joins after `agent_start`; a prompt during `/compact` is
+held and runs after it, and an automatic compaction inside a
+running turn of A does not start a held prompt of B before A
+ends; a prompt whose preflight fails (no API key) leaves `idle`
+and the next held input starts; a session switch from a running
+turn with a held prompt starts no turn in the old session, and a
+cancelled switch starts it; a stop starts the held prompt; a
+take-back of a new topic's only held prompt appends `dropped` and
+the topic leaves `topics`, and a take-back in a topic that had a
+turn does not; a `!` command in a new topic names it with its
+first line; a held
+`!` command typed in B while A's turn runs has B's topic on its
+card and on its row, the same after a rebuild; a held
+prompt's new topic is in `topics` with its colour, takes a rename
+and keeps both after its turn starts; a `handled` command leaves `idle` and the
+next held input starts; a session switch drops a held prompt; the
+state's `at` is the reply's `message.timestamp` after the reply,
+with no rebuild, and a rebuild gives the same value. The `context`
+handler: after a rename the model's next request has the new name
+in the old marker; a forked child's request has no marker; after a compaction the request has a marker
+before its first kept message. Pure, `koa/koa-topics.test.ts`: the
+gate's states with a fake `send`. `koa/koa-prompt.test.ts`: the
+guideline.
+
+**3. Inheritance and the split.** `turn` in `ENTRY_AGENT` and in `Job`;
+`AgentHost.deliver`; the extension's deliveries through it;
+a peer's message enters as `current` until unit 7. Tests,
+`koa/koa-agent-fixture.ts`: a
+child spawned in turn P of A reports while an unrelated turn of A
+runs: the notice is held and starts its own turn with `origin.turn`
+P, and it joins when the running turn is P; a
+child spawned in A reports while B's turn runs: the notice is held
+and then starts a turn whose marker has `origin.turn`; the same for
+a job's end. `koa/koa-program-agents.test.ts`: the report's rows
+carry A's topic. The split, which fails today: with the root idle,
+a job of topic A and a job of topic B end in one tick, and a child
+of topic C reports in the same tick; the session gets three markers
+and three runs in the order of arrival, the messages that each
+run's first model request adds to the request before it are that
+run's marker and its one notice, and each notice's rows carry its
+topic.
+
+**4. The user's changes.** The four routes; `retopic`, which the
+page takes as a metadata item with no row until unit 5. No page
+calls the routes before unit 6. Tests: `koa/koa-program-topics.test.ts`: each
+route's entry and state; a merge and a move send one `retopic` and
+a later `/items` has the new topics; a move of a turn sends the
+ranges of that turn and of a later turn that inherits from it,
+with another turn between them, and a rebuild gives the same
+topics; a move with the epoch of before a tree navigation is 409;
+archive is
+refused for the
+running topic.
+
+**5. The page's model and the topic's history.** `koa/page/topics.ts`;
+the projection; the per-topic history, with the host's `window` by
+topic and the required `topic` of `/items` in the same unit (the
+page that sends it lands with it); `Scope.topic`; the memory; the held rows; the
+dialog rule; `retopic`. Tests: `koa/koa-scroll.test.ts`: a topic
+`scope` event keeps the candidates, restores the saved anchor,
+lands at the unread line when the topic has unread messages, and
+a message of a topic that is not shown stays unread until shown;
+`koa/koa-page.test.ts`: a topic with `covered` 200 and `more` false
+asks again after a move of seq 10 into it, and shows the row when
+the page comes; the projection rule (session-wide rows, an
+empty new topic, an errored reply of another topic as its error
+line, a row under `covered`), a run does not cross a hidden row,
+the cursor after a `retopic` of seq 10 into a topic covered from
+200 still asks from 200, the marks of section 5;
+`koa/koa-dom.test.ts`
+with a `topics` replay scenario (`koa/testdata/scenarios/topics.ts`;
+the removed one is the form): a switch through the module's
+`show(id)` shows only that topic's rows, the queue row of a held
+prompt shows only in its topic, a `retopic` moves a turn's rows.
+`koa/koa-program-topics.test.ts`: `/items?topic=` returns the
+topic's hundred, its session-wide rows and no other topic's row; an
+errored reply is in the window of every topic; `/items` without
+`topic` is 400. `koa/koa-transcript.test.ts`: the window of a
+sparse topic does not cut a run. Until unit 6 a session still has
+one topic, so the page shows what it showed before.
+
+**6. The widget and the look.** After `webview/ui/topics-list.tsx`
+is on `main` (the contract is in section 9, D1). `page.css` imports
+`topic-colour.css` and `topics-list.css`; the narrow form's Popup
+is koa's (`onOpen`); the focus stays in the composer; Control-Tab
+and Control-Shift-Tab change the topic (section 9, D11). The
+centred dock of the empty new topic and `data-topic-colour` are in
+this unit. koa mounts it
+(`mountTopics` in `koa/page/topics.tsx`, as `mountPath`), feeds it
+the model of unit 5 and connects its events to the routes; the drop
+of a topic on a user message is koa's (the transcript is the
+target). Tests: `koa/koa-dom.test.ts`: a click shows the topic, a
+rename, an archive, a merge and a move send their requests;
+`onOpen` shows the Popup with the list, and a choice closes it; the
+composer has the focus after a choice; Control-Tab from the
+composer shows the next topic of the list, wraps through "+ new
+topic", skips archived topics, leaves the focus in the composer
+and does not open the narrow list; `data-topic-colour` is the
+topic's index, and `new` on "+ new topic"; a take-back of a new
+topic's only held message shows "+ new topic" with the text in its
+draft; the
+root has the empty-topic class only with no row and no held
+prompt, and loses it at the submit; a
+peer's inbound message is a drop target of the move; a
+visual fixture `Topics` with one capture for each of the mockup's
+ten screens, and a geometry case: a switch to another topic and
+back gives the same row boxes and scroll position, for a reader
+and for a follower (`make -C koa visual ONLY=Topics`, with no
+`RECORD`; see "Process"); `koa/koa-build.test.ts`'s byte cap moves by the component's
+size.
+
+**7. The small model: the name and the classifier.** `Small`, the
+setting, `nameTopic` and the gate's call of it; the `peer` source,
+the gate's pending input, `peerTopic`, and `agent` in the result
+details of `message_agent` and `spawn_agent`. Tests, `koa/koa-program-topics.test.ts`: the scripted
+provider answers the naming request and the state gets the name; a
+user's name that comes first stays; a topic that a `!` command
+named gets the model's name at its first turn; a failure gives one warning and
+no name; two fast turns of an unnamed topic make one naming
+request; an answer that comes after the topic was merged writes
+nothing. `koa/koa-agent-fixture.ts` with the scripted provider
+(`koa/koa-fake-provider.ts`, which refuses a request that its script
+does not expect): a peer's message with the answer `2` starts its
+turn in the second listed topic, and the request holds the topics'
+numbers, names and newest messages, the evidence line and the
+message; `none` starts a new topic, and one naming request follows
+with the peer's text; an answer that is no number, a number of no
+topic, and no answer within the deadline each give a new topic and
+one warning; an archived topic is not in the request; a user's
+prompt, a child's report and a job's end make no classifier request
+(the script expects none, so one would fail the test). The result details of `message_agent` and `spawn_agent` hold the
+recipient's session. Pure, `koa/koa-topics.test.ts`: the parser's
+cases; with a `peerTopic` that the test resolves: a later user
+input starts its turn while a peer input is pending; the peer input
+then starts its own turn; it joins a running turn of its answered
+topic; a reset aborts the call.
+
+**Docs** (the manager, after unit 6, and again after unit 7): the sections "Views",
+"Transcript model", "The scroll contract" and "Composer, commands
+and queue" of `docs/design-koa.md`, and a section "Topics"; this
+plan is then deleted.
+
+Delete: nothing of the removed feature is in the tree. Do not bring
+back `koa/topic-run.ts`, `koa/text.ts`'s marker scan, `list_topics`,
+the topic index of the transcript, or `koa/page/topics.ts`'s chips
+and filters.
+
+### Visual diffs to record
+
+Each unit adds its lines here: the fixture and capture, and whether
+it is a diff or a missing reference. They are recorded together
+after the closing demo (`make -C koa visual ONLY=… RECORD=1`).
+
+- None yet.
+
+### The order and `main`
+
+- After unit 2 every session has one topic: the page sends the
+  newest topic, the first message of a session makes it, and no
+  other source makes one. The page shows every row.
+- Units 3 and 4 add no way to make a second topic (the routes have
+  no caller; a peer's message is `current`).
+- Unit 5 projects by topic. With one topic that is every row.
+- Unit 6 gives the user the widget: from here a session can have
+  several topics. A new topic reads "New topic" until the user
+  names it.
+- Unit 7 adds the model: the names, and a peer's message can make
+  a topic.
+
+### Follow-up, not in this effort
+
+- The phone (`ios-native`): its decoder needs the item kind
+  `retopic`, and its requests need the required `topic` (`/prompt`,
+  `/items`, the queue routes); it must project by topic (section 2,
+  "iOS").
+
+## 9. Open questions
+
+### For the user
+
+None. The answers (2026-12-11), which the plan has:
+
+- U1: a classifier that fails, times out or gives no usable answer
+  gives a new topic; the deadline is 5 s.
+- U2: a report that the running turn did not cause waits for its
+  own turn, also inside one topic.
+- U3: the phone is a follow-up; the units land on `main` one by one.
+- U4: a message with no choice goes to the running turn's topic,
+  else the newest topic, else a new one.
+- U5: a subagent keeps the topic of the turn that spawned it.
+
+### For the designer
+
+The user approved the look (2026-12-11): colours in form D, the
+topic on the screen as a band in the widget, the centred composer
+of the empty new topic. The designer answered D1 to D9
+(`NOTES.md`, "Answers to the plan's questions D1 to D9"; the
+designer's, not the user's), and the plan follows them:
+
+- D1: the contract, as the component has it
+  (`webview/ui/topics-list.tsx` and `webview/ui/topic-row.ts` in
+  `~/Workspace/kido-webview-ui`, not on `main` yet):
+
+  ```ts
+  TopicsList { rows: readonly TopicRow[]; current: string; newId: string; form: 'wide' | 'narrow';
+               onShow(id); onName(id, name); onArchive(id, archived); onMerge(from, into); onDrag(id | undefined); onOpen?(word: HTMLElement) }
+  type TopicRow = { id: string; name: string | undefined; colour: 0 | 1 | 2 | 3 | 4 | 5; archived: boolean; working: boolean; waiting: boolean; queued: boolean; unread: number; at: number };
+  ```
+
+  koa gives the facts of each row and the order (the newest
+  activity first, changed only at the user's own send). The
+  component ranks the marks, formats the time, shows "New topic",
+  holds its order under the pointer, and owns the rename field,
+  the "×" and "↺", and the keys of D11. The narrow form is only the
+  top row: a button that calls `onOpen(word)`; koa then shows the
+  library's Popup at that word with the component inside in its
+  `wide` form.
+- D2: the landing of section 3. D3: session-wide rows from the
+  topic's first row on; a `!` command belongs to its topic
+  (section 1). D4: "working" is the root's turn only; a topic with
+  background work can be archived. D5: Escape and the stop act on
+  the topic on the screen only. D6: a draft for each topic. D7: the
+  first screen. D8: the first topic's name (section 1).
+- D9, with the user's change: `data-topic-colour` on the transcript
+  and on the dock is `"0"` to `"5"`, or `"new"` on "+ new topic",
+  which has no topic colour (neutral grey; the colour comes with the
+  first send). So the state has no `nextColour`. koa's `page.css`
+  imports `topic-colour.css` and `topics-list.css`.
+- D10: a topic whose only message is taken back before its turn
+  started goes away (the `dropped` edit, section 1). The page then
+  shows "+ new topic" with the text in its draft. A topic that had
+  a turn stays.
+- D11 (revised): the widget is not a Tab stop (the component sets
+  `tabIndex` -1), and koa never gives it the focus; its own keys
+  (Up, Down, Return, F2, Delete) stay for a later use. koa's keys,
+  in `koa/page/page.ts`'s keydown handler before its plain Tab rule
+  (:2269): **Control-Tab** shows the next topic down the widget's
+  list and **Control-Shift-Tab** the one before. The list is "+ new
+  topic" and the live topics in the widget's shown order, and it
+  wraps. The focus stays in the composer. The same keys work in the
+  narrow form, and do not open its list. Rename, archive, restore,
+  merge and move have no keys now.
+
+  Control-Tab and Control-Shift-Tab reach the page in Kido's page
+  pane, and the web view keeps the first responder: the app's test
+  `WebviewPaneTests/testControlTabReachesPage` pins it.
+- D12: the first line of a `!` command names the topic that it
+  makes, with no model call; the topic's first turn asks the model
+  unless the user renamed it (`by`, section 1).
+
+- D13: koa's default session name "koa" is not a name: an old
+  session's first topic takes the first line of its first message,
+  and only a name that the user gave counts.
+
+Still open: nothing for koa. The designer owes keys for rename,
+archive, merge and move, later.

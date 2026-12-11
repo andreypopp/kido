@@ -1,4 +1,7 @@
-import type { AgentRef, AgentOutcome, JobRef, JobEnd, JobSnapshot, Inbound } from "./records.ts";
+import type { AgentRef, AgentOutcome, JobRef, JobEnd, JobSnapshot, Inbound, TopicId } from "./records.ts";
+
+export type Colour = 0 | 1 | 2 | 3 | 4 | 5;
+export type Topic = { id: TopicId; name?: string; archived: boolean; at: number; colour: Colour };
 
 export const ATTACHMENT_LIMITS = { files: 16, fileBytes: 64 * 1024 * 1024, chunkBytes: 768 * 1024, pendingBytes: 256 * 1024 * 1024 };
 
