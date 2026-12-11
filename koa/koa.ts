@@ -31,7 +31,7 @@ import { wholePath } from "./path-token.ts";
 import { pathPreviews } from './koa-path-preview.ts';
 import { findOnPath, apiArgs } from "./runtime-exec.ts";
 import { fileSource, jobView, liveSource } from "./koa-job-view.ts";
-import { parseTopicId, type JobSnapshot } from "./records.ts";
+import { parseTopicId, parseTopicName, type TopicId, type JobSnapshot } from "./records.ts";
 import type { Agent, Selection, Tree } from "./koa-agents.ts";
 import { jobRecord } from "./koa-status.ts";
 import type { AgentView, Own } from "./koa-view.ts";
@@ -514,7 +514,35 @@ Everything after -- is message text.
       };
     };
     type Req = { address: ViewAddress; selection: Selection; agent: Agent; valid(): boolean };
-    const routes: Record<string, { method: "GET" | "POST"; access: Access; scope: "agent" | "view" | "job"; handle(value: unknown, response: ServerResponse, req: Req): void | Promise<void> }> = {
+    type Route = { method: 'GET' | 'POST'; access: Access; scope: 'agent' | 'view' | 'job'; handle(value: unknown, response: ServerResponse, req: Req): void | Promise<void> };
+    const topicRoute = (handle: (value: Record<string, unknown>, response: ServerResponse, view: AgentView) => ReturnType<AgentView['nameTopic']> | undefined): Route => ({
+      method: 'POST', access: 'session', scope: 'agent', handle: (value, response, req) => {
+        const { agent } = req, view = agent.view, owner = agent.session;
+        return view.serial(async () => {
+          owned(req, owner);
+          if (agent.parent) { respond(response, 409, JSON.stringify({ error: 'Topics belong to the root view' })); return; }
+          if (!isRecord(value)) { respond(response, 400, JSON.stringify({ error: 'A topic request is required' })); return; }
+          const result = handle(value, response, view);
+          if (!result) return;
+          switch (result.type) {
+            case 'changed': case 'unchanged': respond(response, 200, '{}'); break;
+            case 'unknown': respond(response, 404, JSON.stringify({ error: 'The topic does not exist' })); break;
+            case 'refused': switch (result.reason) {
+              case 'running': respond(response, 409, JSON.stringify({ error: 'The running topic cannot be archived' })); break;
+              case 'same': respond(response, 400, JSON.stringify({ error: 'A topic cannot merge into itself' })); break;
+              case 'stale': respond(response, 409, JSON.stringify({ error: 'The transcript changed' })); break;
+              case 'row': respond(response, 400, JSON.stringify({ error: 'The row has no turn' })); break;
+            }
+          }
+        });
+      },
+    });
+    const topicId = (value: unknown, response: ServerResponse): TopicId | undefined => {
+      const id = parseTopicId(value);
+      if (!id) respond(response, 400, JSON.stringify({ error: 'A valid topic id is required' }));
+      return id;
+    };
+    const routes: Record<string, Route> = {
       "/view": { method: "POST", access: "any", scope: "view", handle: (value, response) => {
         const id = idBody(value);
         if ("error" in id) { respond(response, 400, JSON.stringify(id)); return; }
@@ -666,6 +694,29 @@ Everything after -- is message text.
         if (running) agent.session.abortBash(); else return agent.session.abort().then(() => respond(response, 200, "{}"));
         respond(response, 200, "{}");
       } },
+      '/topics/name': topicRoute((value, response, view) => {
+        const id = topicId(value.topic, response); if (!id) return;
+        const name = parseTopicName(value.name);
+        if (!name) { respond(response, 400, JSON.stringify({ error: 'A valid topic name is required' })); return; }
+        return view.nameTopic(id, name);
+      }),
+      '/topics/archive': topicRoute((value, response, view) => {
+        const id = topicId(value.topic, response); if (!id) return;
+        const archived = value.archived;
+        if (typeof archived !== 'boolean') { respond(response, 400, JSON.stringify({ error: 'An archived state is required' })); return; }
+        return view.archiveTopic(id, archived);
+      }),
+      '/topics/merge': topicRoute((value, response, view) => {
+        const source = topicId(value.from, response); if (!source) return;
+        const target = topicId(value.into, response); if (!target) return;
+        return view.mergeTopic(source, target);
+      }),
+      '/topics/turn': topicRoute((value, response, view) => {
+        const id = topicId(value.topic, response); if (!id) return;
+        const { epoch, seq } = value;
+        if (typeof epoch !== 'string' || typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq < 0) { respond(response, 400, JSON.stringify({ error: 'An epoch and a non-negative row number are required' })); return; }
+        return view.moveTurn(epoch, seq, id);
+      }),
       "/queue/clear": { method: "POST", access: "session", scope: "agent", handle: (value, response, req) => { const { agent } = req, v = agent.view, owner = agent.session; return v.serial(async () => {
         owned(req, owner);
         const topic = isRecord(value) ? parseTopicId(value.topic) : undefined;

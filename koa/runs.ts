@@ -9,7 +9,7 @@ export type RunContext = { items: (seq: number) => WireItem | undefined; owners:
 export const visibleText = (block: Block) => block.type === 'text' && block.text.trim() !== '';
 export const sourceKey = (source: Source) => source.seq + ':' + (source.kind === 'block' ? source.index : 'item');
 export function runParts(item: WireItem | undefined): RunPart[] {
-  if (item?.kind === 'annotations') return [];
+  if (item?.kind === 'annotations' || item?.kind === 'retopic') return [];
   if (!item) return [{ kind: 'boundary' }];
   const notice = isRunNotice(item) ? [{ kind: 'notice' as const, source: { kind: 'item' as const, seq: item.seq } }] : [];
   switch (item.kind) {

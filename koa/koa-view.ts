@@ -1,5 +1,5 @@
-import { createGate, noTopics, foldTopics, stepTopics, touchTopics, topicList, TURN, TOPIC, BASH, type TopicEdit, type Topics } from './koa-topics.ts';
-import { parseTopicName, normalizeTopicName, type TopicId } from './records.ts';
+import { createGate, noTopics, foldTopics, stepTopics, touchTopics, topicList, movedTurns, resolveTopic, topicOf, TURN, TOPIC, TURN_TOPIC, BASH, type TopicEdit, type Topics } from './koa-topics.ts';
+import { parseTopicName, normalizeTopicName, type TopicId, type TopicName } from './records.ts';
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import type { AgentSession, AgentSessionEvent, AgentSessionRuntime } from "@earendil-works/pi-coding-agent";
@@ -19,6 +19,7 @@ type DialogAnswer = { cancelled: true } | { confirmed: boolean } | { value: stri
 type Root = { value: "idle" | "working" | "done" | "error"; message: string };
 export type Own = Omit<StateData, "agents" | "edit" | "pathEditor">;
 type Replaced = "new" | "resume" | "fork" | undefined;
+type TopicResult = { type: 'changed' | 'unchanged' | 'unknown' } | { type: 'refused'; reason: 'running' | 'same' | 'stale' | 'row' };
 
 type ViewOptions = {
   root?: boolean;
@@ -60,6 +61,10 @@ export function createView(options: ViewOptions) {
   };
   const appendTopic = (customType: string, data: unknown) => syncTopics(options.agent().session.sessionManager.appendCustomEntry(customType, data));
   const editTopic = (edit: TopicEdit) => appendTopic(TOPIC, edit);
+  const lookupTopic = (id: TopicId) => {
+    const topic = resolveTopic(topics, id);
+    return (listed ??= topicList(topics)).find(row => row.id === topic);
+  };
   const gate = options.root ? createGate({
     topics: () => topics, id: randomUUID,
     made: topic => editTopic({ topic, change: { type: 'made' } }),
@@ -351,6 +356,38 @@ export function createView(options: ViewOptions) {
       }
     },
     completeCommand(topic: TopicId) { appendTopic(BASH, { topic }); completedTopics.push(topic); },
+    nameTopic(id: TopicId, name: TopicName): TopicResult {
+      const row = lookupTopic(id); if (!row) return { type: 'unknown' };
+      if (row.name === name) return { type: 'unchanged' };
+      editTopic({ topic: row.id, change: { type: 'name', name, by: 'user' } }); publish();
+      return { type: 'changed' };
+    },
+    archiveTopic(id: TopicId, archived: boolean): TopicResult {
+      const row = lookupTopic(id); if (!row) return { type: 'unknown' };
+      if (archived && gate?.turn() === row.id) return { type: 'refused', reason: 'running' };
+      if (row.archived === archived) return { type: 'unchanged' };
+      editTopic({ topic: row.id, change: { type: 'archive', archived } }); publish();
+      return { type: 'changed' };
+    },
+    mergeTopic(source: TopicId, target: TopicId): TopicResult {
+      const from = lookupTopic(source), into = lookupTopic(target);
+      if (!from || !into) return { type: 'unknown' };
+      if (from.id === into.id) return { type: 'refused', reason: 'same' };
+      editTopic({ topic: from.id, change: { type: 'merge', into: into.id } });
+      feed.retopic({ type: 'merge', from: from.id }, into.id); publish();
+      return { type: 'changed' };
+    },
+    moveTurn(epoch: string, seq: number, target: TopicId): TopicResult {
+      if (epoch !== feed.epoch) return { type: 'refused', reason: 'stale' };
+      const row = lookupTopic(target); if (!row) return { type: 'unknown' };
+      const turn = feed.turnAt(seq);
+      if (turn === undefined) return { type: 'refused', reason: 'row' };
+      if (topicOf(topics, turn) === row.id) return { type: 'unchanged' };
+      const turns = new Set(movedTurns(topics, turn));
+      appendTopic(TURN_TOPIC, { turn, topic: row.id });
+      feed.retopic({ type: 'turns', turns }, row.id); publish();
+      return { type: 'changed' };
+    },
     get topics(): Topics { return topics; },
     topicsState: () => { const topic = gate?.turn(); return { topics: listed ??= topicList(topics), held: gate?.held() ?? [], ...(topic ? { turn: { topic } } : {}) }; },
     get life() { return life; },

@@ -1175,7 +1175,7 @@ function renderItem(item: WireItem) {
       const slot: Slot = saved?.type === 'run' ? saved : { type: 'run', view: node('div') };
       slots.set(key, slot); children.push(slot.view);
     }
-    else if (item.kind === 'annotations') { view.hidden = true; }
+    else if (item.kind === 'annotations' || item.kind === 'retopic') { view.hidden = true; }
     else if (item.kind === 'bash') { view.className = ''; children.push(commandRun(item, 'bash:' + item.seq).view); }
     else { const row = noticeOf(item); view.className = ''; if (row) children.push(noticeRow(row)); }
   }

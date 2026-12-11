@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 import { parseTopicId, parseTurnId, parseTopicName } from './records.ts';
-import { TURN, TOPIC, TURN_TOPIC, BASH, createGate, noTopics, foldTopics, stepTopics, touchTopics, topicList, topicOf, resolveTopic, hasTopic, nameable, lineage, bashTopic, turnDetails } from './koa-topics.ts';
+import { TURN, TOPIC, TURN_TOPIC, BASH, createGate, noTopics, foldTopics, stepTopics, touchTopics, topicList, topicOf, resolveTopic, hasTopic, nameable, lineage, movedTurns, bashTopic, turnDetails } from './koa-topics.ts';
 
 function topic(value: string) {
   const id = parseTopicId(value);
@@ -88,6 +88,36 @@ test('7. missing origin falls back to preceding turn', () => {
 test('8. lineage', () => {
   assert.deepEqual(lineage(fold([marker(), marker(Q, { type: 'turn', turn: P }), marker(R, { type: 'turn', turn: Q })]), R), [R, Q, P]);
 });
+test('moved turns stop at explicit moves and include fallback inheritance', () => {
+  assert.deepEqual(movedTurns(fold([marker(), marker(Q, { type: 'turn', turn: P }), marker(R, { type: 'turn', turn: Q })]), P), [P, Q, R]);
+  assert.deepEqual(movedTurns(fold([marker(), made(B), marker(Q, { type: 'turn', turn: P }), marker(R, { type: 'turn', turn: Q }), move(Q, B)]), P), [P]);
+  assert.deepEqual(movedTurns(fold([marker(), marker(Q, { type: 'topic', topic: B }), marker(R, { type: 'turn', turn: P })]), P), [P, R]);
+  assert.deepEqual(movedTurns(fold([marker(), marker(Q, { type: 'turn', turn: R })]), P), [P, Q]);
+});
+test('moved turns memoise a long inherited chain', () => {
+  const turns = Array.from({ length: 2000 }, (_, index) => { const turn = parseTurnId(String(index).padStart(8, '0')); assert.ok(turn); return turn; });
+  const topics = fold(turns.map((turn, index) => marker(turn, index ? { type: 'turn', turn: turns[index - 1] } : { type: 'topic', topic: A })));
+  assert.deepEqual(movedTurns(topics, turns[0]), turns);
+});
+test('moved turns equal the topics changed by a move to a fresh topic', () => {
+  const branches = [
+    [marker(), marker(Q, { type: 'turn', turn: P }), marker(R, { type: 'turn', turn: Q })],
+    [marker(), made(B), marker(Q, { type: 'turn', turn: P }), marker(R, { type: 'turn', turn: Q }), move(Q, B)],
+    [marker(), marker(Q, { type: 'topic', topic: B }), marker(R, { type: 'turn', turn: P })],
+    [marker(), marker(Q, { type: 'turn', turn: R })],
+    [marker(), marker(Q, { type: 'turn', turn: turn('99999999') }), marker(R, { type: 'turn', turn: turn('88888888') })],
+    [marker(), marker(Q, { type: 'turn', turn: R }), marker(R, { type: 'turn', turn: Q })],
+    [marker(), marker(Q, { type: 'turn', turn: R }), marker(R, { type: 'turn', turn: turn('99999999') })],
+    [marker(P, { type: 'turn', turn: Q }), marker(Q, { type: 'turn', turn: P }), marker(R, { type: 'turn', turn: P })],
+  ];
+  const fresh = topic('eeeeeeee');
+  for (const branch of branches) for (const target of [P, Q, R]) {
+    const topics = fold([...branch, made(fresh)]), before = [P, Q, R].map(turn => topicOf(topics, turn));
+    const inherited = movedTurns(topics, target);
+    stepTopics(topics, move(target, fresh));
+    assert.deepEqual(inherited, [P, Q, R].filter((turn, index) => topicOf(topics, turn) !== before[index]));
+  }
+});
 test('9. colours survive edits and wrap', () => {
   const branch = [made(A), made(B), made(C), edit(A, { type: 'merge', into: C }), edit(B, { type: 'archive', archived: true }), edit(C, { type: 'name', name: 'Third', by: 'user' })];
   assert.deepEqual(topicList(fold(branch)), [row(B, 1, 0, { archived: true }), row(C, 2, 0, { name: 'Third' })]);
@@ -171,6 +201,8 @@ test('12. bash pairs by completion order, aliases and fallback', () => {
   const late = fold([marker(), made(B), message('bashExecution', 11), bash(B)]);
   assert.deepEqual(bashTopic(late, 0), B);
   assert.deepEqual(topicList(late), [row(), row(B, 1, 11)]);
+  stepTopics(topics, move(P, B));
+  assert.deepEqual(bashTopic(topics, 2), topicOf(topics, P));
 });
 test('13. empty fold and incremental folds agree', () => {
   assert.deepEqual(fold([]), noTopics());

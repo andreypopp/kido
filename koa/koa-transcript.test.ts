@@ -10,6 +10,8 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { transcript, appendBashOutput } from "./koa-transcript.ts";
 import type { WireItem } from "./koa-records.ts";
 import { countedMessage } from './runs.ts';
+import { foldTopics, stepTopics, TURN, TOPIC, TURN_TOPIC } from './koa-topics.ts';
+import { parseTopicId, parseTurnId } from './records.ts';
 
 function directory(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "koa-transcript-test-"));
@@ -37,6 +39,50 @@ function record(line: string | undefined) {
 
 
 
+test('an unpaired bash row moves live, on reconnect and on rebuild', t => {
+  const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'), P = parseTurnId('11111111'); assert.ok(A && B && P);
+  const entries: SessionEntry[] = [
+    { type: 'custom_message', id: '00000001', parentId: null, timestamp: new Date(1).toISOString(), customType: TURN, content: '', display: false, details: { turn: P, origin: { type: 'topic', topic: A } } },
+    { type: 'message', id: '00000002', parentId: '00000001', timestamp: new Date(2).toISOString(), message: { role: 'user', content: 'first', timestamp: 2 } },
+    { type: 'message', id: '00000003', parentId: '00000002', timestamp: new Date(3).toISOString(), message: { role: 'bashExecution', command: 'old command', output: '', exitCode: 0, cancelled: false, truncated: false, timestamp: 3 } },
+  ];
+  entries.push({ type: 'custom', id: '00000004', parentId: '00000003', timestamp: new Date(4).toISOString(), customType: TOPIC, data: { topic: B, change: { type: 'made' } } });
+  const topics = foldTopics(entries), view = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages, topics: () => topics }); t.after(() => view.close());
+  view.rebuild(entries, 'session', '00000004');
+  const lines = request(view, '/events'), epoch = view.epoch;
+  const move: SessionEntry = { type: 'custom', id: '00000005', parentId: '00000004', timestamp: new Date(5).toISOString(), customType: TURN_TOPIC, data: { turn: P, topic: B } };
+  entries.push(move); stepTopics(topics, move); view.retopic({ type: 'turns', turns: new Set([P]) }, B);
+  const correction = lines.map(record).findLast(row => row.type === 'item' && row.item.kind === 'retopic');
+  assert.deepEqual(correction.item.change, { type: 'turns', ranges: [[0, 1]] });
+  const live = JSON.parse(request(view, '/items?before=3').join('')).items.find((item: WireItem) => item.kind === 'bash');
+  assert.deepEqual(live.topic, B);
+  const replay = request(view, `/events?epoch=${epoch}&after=-1`).map(record).find(row => row.type === 'item' && row.item.kind === 'bash');
+  assert.deepEqual(replay.item.topic, B);
+  view.rebuild(entries, 'session', '00000005');
+  const rebuilt = JSON.parse(request(view, '/items?before=2').join('')).items.find((item: WireItem) => item.kind === 'bash');
+  assert.deepEqual(rebuilt.topic, B);
+});
+test('retopic ranges span neutral metadata, exclude bash rows and replay by cursor', t => {
+  const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'), P = parseTurnId('11111111'); assert.ok(A && B && P);
+  const marker: SessionEntry = { type: 'custom_message', id: '00000001', parentId: null, timestamp: new Date(1).toISOString(), customType: TURN, content: '', display: false, details: { turn: P, origin: { type: 'topic', topic: A } } };
+  const topics = foldTopics([marker, { type: 'custom', id: '00000002', parentId: marker.id, timestamp: new Date(1).toISOString(), customType: TOPIC, data: { topic: B, change: { type: 'made' } } }]);
+  const view = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages, topics: () => topics, completedBash: () => B }); t.after(() => view.close());
+  const lines = request(view, '/events'), epoch = view.epoch;
+  view.message({ role: 'custom', customType: TURN, content: '', display: false, details: marker.details, timestamp: 1 }, 'end');
+  view.message({ role: 'user', content: 'first', timestamp: 2 }, 'end');
+  view.message({ role: 'compactionSummary', summary: 'neutral', tokensBefore: 10, timestamp: 3 }, 'end');
+  view.message({ role: 'user', content: 'second', timestamp: 4 }, 'end');
+  view.message({ role: 'bashExecution', command: 'printf other', output: '', exitCode: 0, cancelled: false, truncated: false, timestamp: 5 }, 'end');
+  view.message({ role: 'user', content: 'third', timestamp: 6 }, 'end');
+  stepTopics(topics, { type: 'custom', id: '00000003', parentId: '00000002', timestamp: new Date(7).toISOString(), customType: TURN_TOPIC, data: { turn: P, topic: B } });
+  view.retopic({ type: 'turns', turns: new Set([P]) }, B);
+  const changes = lines.map(record).filter(row => row.type === 'item' && row.item.kind === 'retopic');
+  assert.deepEqual(changes.length, 1);
+  assert.deepEqual(changes[0].item.change, { type: 'turns', ranges: [[0, 2], [4, 4]] });
+  assert.deepEqual(changes[0].item.topic, B);
+  const replay = request(view, `/events?epoch=${epoch}&after=4`).map(record).filter(row => row.type === 'item');
+  assert.deepEqual(replay, changes);
+});
 test('large resets keep a stalled stream open until live output exceeds the cap', t => {
   const parent = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages });
   const child = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages });

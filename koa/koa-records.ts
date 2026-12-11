@@ -43,15 +43,16 @@ export type Item = { seq: number; revision: number; at: number; final: boolean }
   { kind: "agent"; turn?: TurnId; direction: "in"; from: AgentRef; text: Text; inbound: Inbound } |
   { kind: "job"; turn?: TurnId; job: WireJob; event: { type: "ended"; end: JobEnd; tail: Text } | { type: "stream"; batch: Text; omitted: number; cut: boolean } } |
   { kind: "annotations"; reply: { seq: number; block: number }; annotations: Annotation[] } |
+  { kind: 'retopic'; change: { type: 'turns'; ranges: [first: number, last: number][] } | { type: 'merge'; from: TopicId }; topic: TopicId } |
   { kind: "notify"; level: NotifyLevel; text: Text } |
   { kind: 'command'; result: CommandResult } |
   { kind: "notice"; turn?: TurnId; customType: string; from: string; text: string } |
-  { kind: "bash"; topic?: TopicId; command: string; excludeFromContext: boolean; result: BashResult } |
+  { kind: "bash"; source: { type: 'turn'; turn: TurnId | undefined } | { type: 'topic'; topic: TopicId }; command: string; excludeFromContext: boolean; result: BashResult } |
   { kind: "summary"; source: "branch" | "compaction"; text: string }
 );
 export type Assistant = Extract<Item, { kind: "assistant" }>;
 export type WireAssistant = Extract<WireItem, { kind: 'assistant' }>;
-export type WireItem = { [K in Item['kind']]: Omit<Extract<Item, { kind: K }>, 'turn' | 'lifecycle'> & (K extends 'user' | 'assistant' | 'agent' | 'job' | 'notice' ? { topic?: TopicId } : {}) }[Item['kind']];
+export type WireItem = { [K in Item['kind']]: Omit<Extract<Item, { kind: K }>, 'turn' | 'lifecycle' | (K extends 'bash' ? 'source' : never)> & (K extends 'user' | 'assistant' | 'agent' | 'job' | 'notice' | 'bash' ? { topic?: TopicId } : {}) }[Item['kind']];
 export type Life = { type: "starting" } | { type: "ready" } | { type: "switching" } | { type: "reloading" } | { type: "failed"; at: number; message: string };
 export type Dialog = { id: string; title: string; expires?: number } & (
   { method: "select"; options: string[]; timeout?: number } |

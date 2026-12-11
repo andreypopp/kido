@@ -67,6 +67,10 @@ export function resolveTopic(topics: Topics, topic: TopicId): TopicId {
 function firstExists(data: Data): boolean {
   return data.firstOwned || (data.first !== undefined && data.rows.get(data.first)?.creation === 'explicit') || data.bash.some((message, index) => message.turn === undefined && data.pairs[index] === undefined);
 }
+function ancestor(data: Data, record: Turn, path: ReadonlySet<TurnId>): TurnId | undefined {
+  if (record.move || record.origin.type === 'topic') return undefined;
+  return data.turns.has(record.origin.turn) && !path.has(record.origin.turn) ? record.origin.turn : record.fallback;
+}
 function resolver(topics: Topics, first: boolean): (turn: TurnId | undefined) => TopicId | undefined {
   const data = topics[state], memo = new Map<TurnId, TopicId | undefined>();
   const initial = data.first === undefined || !first ? undefined : resolveTopic(topics, data.first);
@@ -80,7 +84,7 @@ function resolver(topics: Topics, first: boolean): (turn: TurnId | undefined) =>
       if (!record) { topic = undefined; break; }
       if (record.move) { topic = resolveTopic(topics, record.move); break; }
       if (record.origin.type === 'topic') { topic = resolveTopic(topics, record.origin.topic); break; }
-      turn = data.turns.has(record.origin.turn) && !path.has(record.origin.turn) ? record.origin.turn : record.fallback;
+      turn = ancestor(data, record, path);
     }
     for (const id of path) memo.set(id, topic);
     return topic;
@@ -99,11 +103,35 @@ export function lineage(topics: Topics, turn: TurnId): TurnId[] {
   }
   return [...seen];
 }
+export function movedTurns(topics: Topics, target: TurnId): TurnId[] {
+  const data = topics[state];
+  if (!data.turns.has(target)) return [];
+  const memo = new Map<TurnId, boolean>([[target, true]]);
+  return [...data.turns.keys()].filter(turn => {
+    let current: TurnId | undefined = turn, reaches = false, cyclic = false;
+    const path = new Set<TurnId>();
+    while (current !== undefined && !path.has(current)) {
+      const known = memo.get(current);
+      if (known !== undefined) { reaches = known; break; }
+      path.add(current);
+      const record = data.turns.get(current);
+      if (!record) break;
+      if (!record.move && record.origin.type === 'turn' && data.turns.has(record.origin.turn) && path.has(record.origin.turn)) cyclic = true;
+      current = ancestor(data, record, path);
+    }
+    if (current !== undefined && path.has(current)) cyclic = true;
+    if (!cyclic) for (const id of path) memo.set(id, reaches);
+    return reaches;
+  });
+}
+export function pairedBashTopic(topics: Topics, index: number): TopicId | undefined {
+  const pair = topics[state].pairs[index];
+  return pair === undefined ? undefined : resolveTopic(topics, pair);
+}
 export function bashTopic(topics: Topics, index: number): TopicId | undefined {
   const data = topics[state], message = data.bash[index];
   if (!message) return;
-  const pair = data.pairs[index];
-  return pair === undefined ? topicOf(topics, message.turn) : resolveTopic(topics, pair);
+  return pairedBashTopic(topics, index) ?? topicOf(topics, message.turn);
 }
 export function topicList(topics: Topics): Topic[] {
   const data = topics[state], first = firstExists(data), of = resolver(topics, first);

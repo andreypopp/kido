@@ -998,6 +998,20 @@ test('streamed prose in a run follower does not rewrite a later run', async () =
 
 
 
+test('retopic metadata preserves the cursor and run without a visible row', async () => {
+  const app = await page(), requests: string[] = [];
+  Object.assign(app.context, { EventSource: class { constructor(url: string) { requests.push(url); } } });
+  const result = JSON.parse(String(app.run(`(()=>{
+    const reply=(seq,final,revision=0)=>({kind:'assistant',seq,revision,at:1,final,stop:final?'stop':'',error:'',topic:'aaaaaaaa',blocks:[{type:'thinking',text:'work'}]});
+    put(reply(0,false));put(reply(2,true));
+    const correction={kind:'retopic',seq:1,revision:0,at:2,final:true,change:{type:'turns',ranges:[[0,2]]},topic:'bbbbbbbb'};
+    put(correction);const pending=after;
+    put(reply(0,true,1));epoch='metadata';connect();
+    return JSON.stringify({pending,after,hidden:views.get(1)?.view.hidden??false,extent:estimateExtent(correction,20,runContext()),owner:runOwner(runContext(),{kind:'block',seq:2,index:0}).seq,topics:[items.get(0).topic,items.get(2).topic]});
+  })()`)));
+  assert.deepEqual(result, { pending: -1, after: 2, hidden: true, extent: 0, owner: 0, topics: ['aaaaaaaa', 'aaaaaaaa'] });
+  assert.deepEqual(new URL(requests[0], 'http://koa').searchParams.get('after'), '2');
+});
 test('annotation map attaches a late reply, hides items and re-renders final text only for a new annotation item', async () => {
   const fixture = await page();
   const result = fixture.run(`

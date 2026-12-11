@@ -221,10 +221,12 @@ later, at the turn's settlement, with no place for koa's data. So:
   `koa.bash` entry of the branch with its n-th `bashExecution`
   message. The live transcript takes the topic from the view's
   queue of completed cards in the same order. A `bashExecution`
-  with no pair (an older session) has the topic of the turn before
-  it.
-- The wire `bash` item gets `topic`. It has no turn, so a drag does
-  not move it; a merge does.
+  with no pair (an older session) belongs to the turn in which it
+  stands: the host's item has that `turn`, so it follows a move of
+  the turn, and the live path, a reconnect and a rebuild agree.
+  Before the first marker it belongs to the first topic.
+- The wire `bash` item gets `topic`. A paired row has no turn, so a
+  drag does not move it; a merge does.
 
 **A provider's error** is not an item of its own: it is the `error`
 of an assistant item (`koa/koa-transcript.ts:212`). An assistant
@@ -301,6 +303,39 @@ the feed in the same session and uses the seqs again
 carries the epoch of the page's rows, checked inside `v.serial`.
 
 A merge and a turn's move also append one feed item (section 2).
+
+The routes' edges (unit 4). Every id goes through `parseTopicId`
+(400) and `resolveTopic`, so a merged id acts on its target; an id
+that `hasTopic` does not know (unknown or dropped) is 404. A request
+that changes nothing answers 200 and appends no entry.
+
+- `name`: the name through `parseTopicName` (whitespace normalised;
+  empty or bad is 400); the edit has `by: 'user'`.
+- `archive`: `archived: true` is 409 while `gate.turn()` is that
+  topic (`starting` or `running`); a restore is always taken.
+- `merge`: both ids resolved; equal after that is 400 (a merge into
+  itself, and a cycle). The entry holds the resolved ids. A running
+  topic and the first topic can be the source. `gate.held()`
+  resolves its topics, so a held prompt of the source shows in the
+  target.
+- `turn`: another `epoch` is 409; a seq with no row, or a row with
+  no `turn`, is 400; the row can be of any kind that has a turn.
+
+The feed item: the view owns the entry and the fold, the transcript
+owns the rows. For a move the view takes `movedTurns(topics, turn)`
+(new in `koa/koa-topics.ts`: exactly the turns whose `topicOf`
+passes through that turn: the turn, and every turn with no move of
+its own that reaches it by the resolver's own steps, which are
+`origin.turn`, or the turn before for an origin that the branch
+does not hold; one private function gives that step to both), appends the entry, steps the fold, and calls
+`feed.retopic({ type: 'turns', turns }, topic)`; the transcript
+makes the ranges: the spans of consecutive rows whose `turn` is in
+the set (an unpaired `!` row is in its turn). A row that is not of
+those turns and has a topic (a paired `!` command, of any topic)
+ends a span, so a range never holds a row
+that did not move; rows with no topic do not end one. For a merge
+the view calls `feed.retopic({ type: 'merge', from }, into)` with
+resolved ids. The item goes out before the state that follows.
 
 ## 2. Wire and feed
 
@@ -975,6 +1010,7 @@ Files:
   export function foldTopics(branch: readonly SessionEntry[]): Topics;        // noTopics(), then stepTopics for each entry
   export function topicList(topics: Topics): Topic[];                          // making order; merged topics absent
   export function nameable(topics: Topics, topic: TopicId): boolean;         // the model may name it
+  export function movedTurns(topics: Topics, turn: TurnId): TurnId[];        // unit 4: the turn and the turns that follow its topic
   export function hasTopic(topics: Topics, topic: TopicId): boolean;         // it is in the list, itself or through a merge; false for a dropped id
   export function topicOf(topics: Topics, turn: TurnId | undefined): TopicId | undefined;
   export function resolveTopic(topics: Topics, topic: TopicId): TopicId;
@@ -1146,9 +1182,16 @@ one emission are both sent. `koa/koa-view.test.ts`: `wait`'s list
 reset).
 
 **4. The user's changes.** The four routes; `retopic`, which the
-page takes as a metadata item with no row until unit 5. No page
+page keeps in `items` as it keeps an `annotations` item (so its
+cursor passes it), with no row, no run part and no extent, and
+does not apply to the loaded rows until unit 5. No page
 calls the routes before unit 6. Tests: `koa/koa-program-topics.test.ts`: each
-route's entry and state; a held prompt's new topic takes a rename
+route's entry and state, and its edges (an unknown and a dropped
+id 404, a merged id acts on its target, a request with no change
+appends nothing, a merge into itself or its own source 400, a
+restore of the running topic is taken); a move's ranges do not
+hold a `!` command's row of another topic that stands inside the
+turn; a held prompt's new topic takes a rename
 and keeps it after its turn starts; after a rename, and after a
 move of the turn, the model's next request has the new name or
 topic in the old marker; a merge and a move send one `retopic` and

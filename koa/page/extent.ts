@@ -13,7 +13,7 @@ export function estimateExtent(item: WireItem, lh: number, context: RunContext):
   const runs = runParts(item).filter(part => part.kind === 'step' && sourceKey(part.source) === sourceKey(runOwner(context, part.source))).length;
   switch (item.kind) {
     case 'user': return lineCount(item.text) * lh + 30;
-    case 'annotations': return 0;
+    case 'annotations': case 'retopic': return 0;
     case 'assistant': return (runs + (item.error && !runOf(context, { kind: 'item', seq: item.seq }) ? 1 : 0)) * (lh + 16) + item.blocks.reduce((total, block) => total + (block.type === 'text' && visibleText(block) ? lineCount(block.text) * lh : 0), 0);
     case 'agent': case 'job': return runs * (lh + 16);
     case 'notify': case 'command': case 'notice': case 'bash': case 'summary': return runOf(context, { kind: 'item', seq: item.seq }) ? 0 : lh + 16;

@@ -22,6 +22,10 @@ export type Routes = {
   '/editor/path': { request: Session & ({ text: string } | { attachment: { seq: number; index: number } }); response: { type: 'opened'; pane: string } | { type: 'preview'; url: string } | { type: 'warning'; text: string } };
   '/editor/open': { request: Session & { text: string }; response: { pane: string } };
   '/editor/ack': { request: Session & { id: string }; response: Empty };
+  '/topics/name': { request: Session & { topic: TopicId; name: string }; response: Empty };
+  '/topics/archive': { request: Session & { topic: TopicId; archived: boolean }; response: Empty };
+  '/topics/merge': { request: Session & { from: TopicId; into: TopicId }; response: Empty };
+  '/topics/turn': { request: Session & { epoch: string; seq: number; topic: TopicId }; response: Empty };
   '/queue/clear': { request: Session & { topic?: TopicId }; response: { steering: QueuedPrompt[]; followUp: QueuedPrompt[] } };
   '/queue/remove': { request: Session & { kind: 'steer' | 'follow-up' | 'held'; index: number; text: string; topic?: TopicId }; response: Empty };
   '/agent/start': { request: Session; response: Empty };

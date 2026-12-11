@@ -1,4 +1,4 @@
-import { TURN, turnDetails, topicOf, resolveTopic, bashTopic, type Topics } from './koa-topics.ts';
+import { TURN, turnDetails, topicOf, resolveTopic, pairedBashTopic, type Topics } from './koa-topics.ts';
 import type { TurnId, TopicId } from './records.ts';
 import { countedMessage, runParts } from './runs.ts';
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -151,7 +151,10 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
         const { turn, ...wire } = item;
         return { ...wire, ...(topics ? { topic: topicOf(topics(), turn) } : {}) };
       }
-      case 'bash': return { ...item, ...(topics && item.topic ? { topic: resolveTopic(topics(), item.topic) } : {}) };
+      case 'bash': {
+        const { source, ...wire } = item;
+        return { ...wire, ...(topics ? { topic: source.type === 'topic' ? resolveTopic(topics(), source.topic) : topicOf(topics(), source.turn) } : {}) };
+      }
       default: return item;
     }
   };
@@ -358,9 +361,9 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
         break;
       }
       case "bashExecution": {
-        const topic = topics ? branch ? bashTopic(topics(), bashIndex) : completedBash?.() ?? topicOf(topics(), turn) : undefined;
+        const topic = topics ? branch ? pairedBashTopic(topics(), bashIndex) : completedBash?.() : undefined;
         bashIndex++;
-        item = { seq, revision: 0, at: message.timestamp, final: true, kind: "bash", ...(topic ? { topic } : {}), command: message.command, excludeFromContext: message.excludeFromContext ?? false, result: bashResult(message) }; break;
+        item = { seq, revision: 0, at: message.timestamp, final: true, kind: "bash", source: topic ? { type: 'topic', topic } : { type: 'turn', turn }, command: message.command, excludeFromContext: message.excludeFromContext ?? false, result: bashResult(message) }; break;
       }
       case "branchSummary": case "compactionSummary": item = { seq, revision: 0, at: message.timestamp, final: true, kind: "summary", source: message.role === "branchSummary" ? "branch" : "compaction", text: message.summary }; break;
       default: return;
@@ -466,7 +469,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     const block = item?.kind === "assistant" ? item.blocks[index] : undefined;
     if (block?.type === "thinking" && item) { block[edge] = at; publish(item); schedule(); }
   };
-  const append = (value: { kind: 'notify'; level: NotifyLevel; text: Text } | { kind: 'command'; result: CommandResult }): void => {
+  const append = (value: { kind: 'notify'; level: NotifyLevel; text: Text } | { kind: 'command'; result: CommandResult } | Pick<Extract<Item, { kind: 'retopic' }>, 'kind' | 'change' | 'topic'>): void => {
     flush();
     const item: Item = { seq: items.length, revision: 0, at: Date.now(), final: !(value.kind === 'command' && value.result.type === 'compaction' && value.result.state.type === 'running'), ...value };
     items.push(item); publish(item); flush();
@@ -551,5 +554,28 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     const file = item?.kind === 'user' ? item.attachments[index] : undefined;
     return file?.kind === 'file' ? file.path : undefined;
   };
-  return { get turn() { return turn; }, command, jobFacts, attachmentPath, itemFile, release, show, expire: (parent: string) => expire(subscribers, parent), message, thinking, annotation, rebuild, toolRunning, toolPartial, toolDone, state, notify, handle, close, get metrics() { return counters && { ...counters, subscribers: subscribers.size }; } };
+  return {
+    get epoch() { return epoch; },
+    get turn() { return turn; },
+    turnAt(seq: number): TurnId | undefined { const item = items[seq]; return item?.kind === 'bash' ? item.source.type === 'turn' ? item.source.turn : undefined : item && 'turn' in item ? item.turn : undefined; },
+    retopic(change: { type: 'turns'; turns: ReadonlySet<TurnId> } | { type: 'merge'; from: TopicId }, topic: TopicId) {
+      flush();
+      const ranges: [number, number][] = [];
+      if (change.type === 'turns') {
+        let range: [number, number] | undefined;
+        for (const item of items) {
+          let owner: TurnId | undefined;
+          switch (item.kind) {
+            case 'user': case 'assistant': case 'agent': case 'job': case 'notice': owner = item.turn; break;
+            case 'bash': owner = item.source.type === 'turn' ? item.source.turn : undefined; break;
+            case 'annotations': case 'retopic': case 'notify': case 'command': case 'summary': continue;
+          }
+          if (owner !== undefined && change.turns.has(owner)) {
+            if (range) range[1] = item.seq; else ranges.push(range = [item.seq, item.seq]);
+          } else range = undefined;
+        }
+      }
+      append({ kind: 'retopic', change: change.type === 'merge' ? change : { type: 'turns', ranges }, topic });
+    },
+    command, jobFacts, attachmentPath, itemFile, release, show, expire: (parent: string) => expire(subscribers, parent), message, thinking, annotation, rebuild, toolRunning, toolPartial, toolDone, state, notify, handle, close, get metrics() { return counters && { ...counters, subscribers: subscribers.size }; } };
 }
