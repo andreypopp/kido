@@ -11,6 +11,8 @@ import XCTest
     func testTransportFailureCanRetry() throws { try documentFailure(.transport) }
     func testPageFirstLoadFailureCanReload() throws { try documentFailure(.http, pageOnly: true) }
 
+    func testControlTabReachesPage() throws { try documentFailure(.success, pageOnly: true, keys: true) }
+
     func testPageInputFontAndEvictionWithoutTerminal() throws {
         let dir = try server()
         try put(#"{"revision":0,"layout":{"sessions":[{"name":"pages","windows":[{"tree":{"pane":{"new":{"command":{"type":"page","argv":["/bin/sleep","60"]}}}}}]}]}}"#, dir: dir)
@@ -116,7 +118,7 @@ import XCTest
         return try XCTUnwrap(result).get()
     }
 
-    private func documentFailure(_ failure: DocumentServer.Reply, pageOnly: Bool = false) throws {
+    private func documentFailure(_ failure: DocumentServer.Reply, pageOnly: Bool = false, keys: Bool = false) throws {
         let dir = try stateDir(), socket = dir + "/document.sock"
         let toy = try DocumentServer(path: socket, reply: failure)
         try toy.start()
@@ -152,6 +154,19 @@ import XCTest
         window.orderFront(nil)
         defer { window.close() }
         view.update(path: "/", serving: true)
+        if keys {
+            wait("the page loads") { !view.browser.isLoading && !view.browser.isHidden && window.firstResponder === view.browser }
+            _ = try javascript(view.browser, "window.keys = []; addEventListener('keydown', e => { window.keys.push([e.key, e.ctrlKey, e.shiftKey]); e.preventDefault() }, true)")
+            for (shift, flags) in [(false, NSEvent.ModifierFlags.control), (true, [.control, .shift])] {
+                let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, characters: shift ? "\u{19}" : "\t", charactersIgnoringModifiers: shift ? "\u{19}" : "\t", isARepeat: false, keyCode: 48))
+                window.sendEvent(event)
+            }
+            wait("the page got both keys") { ((try? self.javascript(view.browser, "return window.keys.length") as? Int) ?? 0) == 2 }
+            XCTAssertEqual(try javascript(view.browser, "return JSON.stringify(window.keys)") as? String, #"[["Tab",true,false],["Tab",true,true]]"#)
+            XCTAssertTrue(window.firstResponder === view.browser)
+            return
+        }
         let placeholder = try XCTUnwrap(view.subviews.compactMap { $0 as? PagePlaceholder }.first)
         wait("the failed document shows its native error") { !placeholder.isHidden && placeholder.subviews.compactMap { $0 as? NSTextField }.contains { $0.stringValue.contains(failure == .http ? "502" : "could not") } }
         let message = try XCTUnwrap(placeholder.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue.contains(failure == .http ? "502" : "could not") })
