@@ -525,5 +525,10 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       if (item.kind === 'assistant') for (const block of item.blocks) if (block.type === 'tool' && block.job?.id === id) return block.job;
     }
   };
-  return { command, jobFacts, itemFile, release, show, expire: (parent: string) => expire(subscribers, parent), message, thinking, annotation, rebuild, toolRunning, toolPartial, toolDone, state, notify, handle, close, get metrics() { return counters && { ...counters, subscribers: subscribers.size }; } };
+  const attachmentPath = (seq: number, index: number): string | undefined => {
+    const item = items[seq];
+    const file = item?.kind === 'user' ? item.attachments[index] : undefined;
+    return file?.kind === 'file' ? file.path : undefined;
+  };
+  return { command, jobFacts, attachmentPath, itemFile, release, show, expire: (parent: string) => expire(subscribers, parent), message, thinking, annotation, rebuild, toolRunning, toolPartial, toolDone, state, notify, handle, close, get metrics() { return counters && { ...counters, subscribers: subscribers.size }; } };
 }

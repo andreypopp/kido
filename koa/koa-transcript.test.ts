@@ -444,18 +444,22 @@ test("bash exit codes come from structured results or the status footer", t => {
 test("delivered attachment paths are data and a rebuild never guesses them", t => {
   const view = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1 });
   const lines = request(view, "/events");
-  const file = { id: "upload", name: "data.txt", size: 4, path: "/tmp/copy/data.txt", kind: "file" as const };
+  const file = { id: "upload", name: "data.txt", size: 4, path: "/tmp/copy/my data.txt", kind: "file" as const };
   const message = { role: "user" as const, timestamp: 1, content: "Inspect\n" + file.path };
   view.message(message, "start");
   view.message(message, "end", undefined, [file]);
   const item = lines.map(record).filter(record => record.type === "item").at(-1)?.item;
   assert.equal(item?.text, "Inspect");
   assert.deepEqual(item?.attachments, [file]);
+  assert.equal(view.attachmentPath(0, 0), file.path);
+  assert.equal(view.attachmentPath(0, 1), undefined);
+  assert.equal(view.attachmentPath(1, 0), undefined);
   lines.length = 0;
   view.rebuild(...linked([message]));
   const rebuilt = lines.map(record).find(record => record.type === "reset")?.items[0];
   assert.equal(rebuilt?.text, message.content);
   assert.deepEqual(rebuilt?.attachments, []);
+  assert.equal(view.attachmentPath(0, 0), undefined);
   view.close();
 });
 

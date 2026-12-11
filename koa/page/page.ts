@@ -258,9 +258,9 @@ function timestamp(at: number, today = new Date(), kind: 'message' | 'session' =
   return (date.getFullYear() === today.getFullYear() ? '' : date.getFullYear() + ' ') + date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) + (kind === 'session' ? '' : ' ' + time);
 }
 
-function decoratePaths(fragment: DocumentFragment) {
+function decoratePaths(fragment: DocumentFragment, attachment?: { seq: number; index: number }) {
   for (const code of fragment.querySelectorAll<HTMLElement>('code')) {
-    if (code.closest('pre, a') || !pathToken(code.textContent ?? '')) continue;
+    if (code.closest('pre, a') || !attachment && !pathToken(code.textContent ?? '')) continue;
     code.classList.add('ko-path', 'ko-path-open', 'path-open');
     let press: { x: number; y: number } | undefined;
     code.onmousedown = event => { press = event.button === 0 ? { x: event.clientX, y: event.clientY } : undefined; };
@@ -271,7 +271,7 @@ function decoratePaths(fragment: DocumentFragment) {
       const row = code.closest<HTMLElement>('[data-seq]'), seq = Number(row?.dataset.seq), origin = state.view.id, sessionId = state.sessionId, generation = pathWarningEpoch;
       if (!row || !Number.isSafeInteger(seq)) return;
       try {
-        const result = await fetchJSON('/editor/path', { sessionId, view: origin, text: code.textContent ?? '' });
+        const result = await fetchJSON('/editor/path', { sessionId, view: origin, ...(attachment ? { attachment } : { text: code.textContent ?? '' }) });
         if (state.view.id !== origin || state.sessionId !== sessionId || generation !== pathWarningEpoch) return;
         if (result.type === 'opened') window.ko?.focus?.(result.pane);
         else if (result.type === 'preview') preview(scoped(result.url + '?view=' + encodeURIComponent(origin), sessionId), code, 'file', composerFocus);
@@ -1156,11 +1156,14 @@ function renderItem(item: WireItem) {
       messageTime(message, item.at);
       const text = node('div', undefined, 't'); text.append(message);
       if (item.images.length) { const images = thumbnails(item.images, () => slots); images.load(); text.append(images.view); }
-      const paths = item.attachments.filter(file => file.kind === 'file').map(file => file.path);
-      if (paths.length) {
+      if (item.attachments.some(file => file.kind === 'file')) {
         const attached = node('div', undefined, 'paths'), fragment = document.createDocumentFragment();
-        for (const path of paths) { const line = node('div'); line.append(node('code', path, 'ko-path')); fragment.append(line); }
-        if (state.pathEditor) decoratePaths(fragment);
+        for (const [index, file] of item.attachments.entries()) {
+          if (file.kind !== 'file') continue;
+          const line = document.createDocumentFragment(), row = node('div'); row.append(node('code', file.path, 'ko-path')); line.append(row);
+          if (state.pathEditor) decoratePaths(line, { seq: item.seq, index });
+          fragment.append(line);
+        }
         attached.append(fragment); text.append(attached);
       }
       children.push(text);

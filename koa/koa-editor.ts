@@ -39,9 +39,11 @@ export function pathEditorCommand(argv: string[], path: string, line?: number): 
 
 const keepFailedPath = 's=$?; if [ "$s" -ne 0 ] && [ "$s" -le 128 ]; then printf \'{"close":"keep"}\' | "$k" api -X PATCH --input - "/panes/$KO_PANE" >/dev/null; fi; exit "$s"';
 
-export async function openPathEditor(text: string, context: CompletionContext, agentDir: string, self: string, valid: () => boolean, preview: (path: string, context: Exclude<CompletionContext, { type: 'unavailable' }>, name: string) => string): Promise<Routes['/editor/path']['response']> {
+export async function openPathEditor(input: string | { path: string }, context: CompletionContext, agentDir: string, self: string, valid: () => boolean, preview: (path: string, context: Exclude<CompletionContext, { type: 'unavailable' }>, name: string) => string): Promise<Routes['/editor/path']['response']> {
+  const text = typeof input === 'string' ? input : input.path;
   const warn = (reason: string) => ({ type: 'warning' as const, text: `${text}: ${reason}` });
-  const token = pathToken(text), ko = findOnPath("ko");
+  const token: ReturnType<typeof pathToken> = typeof input === 'string' ? pathToken(input) : input;
+  const ko = findOnPath("ko");
   if (!token || !ko) return warn('cannot open the editor');
   let argv: string[], cwd: string, runtime: string | undefined;
   switch (context.type) {

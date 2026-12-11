@@ -30,8 +30,8 @@ async function editing(t: TestContext, env: NodeJS.ProcessEnv = {}, args: string
     return { ...row, command: row.command, file: row.command.at(-1) ?? "" };
   };
   const open = async (text: string) => { const response = await app.post("editor/open", { text }); return { status: response.status, body: await response.json() }; };
-  const path = async (text: string, context: CompletionContext = { type: 'host', cwd: app.cwd }): Promise<Routes['/editor/path']['response']> => {
-    const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `import { openPathEditor } from ${JSON.stringify(new URL('./koa-editor.ts', import.meta.url).href)}; console.log(JSON.stringify(await openPathEditor(process.argv[1], JSON.parse(process.argv[2]), process.argv[3], 'pane_1', () => true, () => '/path-previews/test'))) ;`, text, JSON.stringify(context), app.agentDir], { env: { ...process.env, KO_PANE: 'pane_1', KO_SOCKET: '', KO_PANE_TOKEN: '', KO_RUNTIME: '', KO_FAKE_PANES: panes, KO_FAKE_API_LOG: apiLog, ...env, PATH: `${dir}:${process.env.PATH}`, VISUAL: '', EDITOR: 'myeditor --flag' }, timeout: 10000 });
+  const path = async (text: string | { path: string }, context: CompletionContext = { type: 'host', cwd: app.cwd }): Promise<Routes['/editor/path']['response']> => {
+    const { stdout } = await promisify(execFile)(process.execPath, ['--input-type=module', '-e', `import { openPathEditor } from ${JSON.stringify(new URL('./koa-editor.ts', import.meta.url).href)}; console.log(JSON.stringify(await openPathEditor(JSON.parse(process.argv[1]), JSON.parse(process.argv[2]), process.argv[3], 'pane_1', () => true, () => '/path-previews/test'))) ;`, JSON.stringify(text), JSON.stringify(context), app.agentDir], { env: { ...process.env, KO_PANE: 'pane_1', KO_SOCKET: '', KO_PANE_TOKEN: '', KO_RUNTIME: '', KO_FAKE_PANES: panes, KO_FAKE_API_LOG: apiLog, ...env, PATH: `${dir}:${process.env.PATH}`, VISUAL: '', EDITOR: 'myeditor --flag' }, timeout: 10000 });
     return JSON.parse(stdout);
   };
   const dead = (pane: string, cause: object) => appendFile(feed, JSON.stringify({ type: "dead", pane, dead: { at: 1, cause } }) + "\n");
@@ -79,6 +79,7 @@ test('each path click opens a new float beside the draft; missing paths warn and
   const browser = await f.app.post('editor/path', { text: 'review.ts' });
   assert.deepEqual(await browser.json(), { type: 'warning', text: 'review.ts: cannot open an editor here' });
   assert.equal((await f.rows()).filter(row => row.float).length, 0);
+  await f.app.post('editor/path', { attachment: { seq: -1, index: 0 } }).then(response => assert.equal(response.status, 400));
   await f.open('draft stays');
   const draft = await f.float();
   const first = await open('review.ts:12:3'), second = await open('review.ts:12:3');
@@ -99,6 +100,15 @@ test('each path click opens a new float beside the draft; missing paths warn and
   assert.equal(directory.type, 'opened');
   if (directory.type !== 'opened') return;
   assert.equal((await f.rows()).find(row => row.id === directory.pane)?.command?.at(-1), f.app.cwd);
+  const attachedFile = join(f.app.cwd, 'my notes:12.txt');
+  await writeFile(attachedFile, 'attached');
+  assert.deepEqual(await open(attachedFile), { type: 'warning', text: `${attachedFile}: cannot open the editor` });
+  const attached = await open({ path: attachedFile });
+  assert.equal(attached.type, 'opened');
+  if (attached.type !== 'opened') return;
+  assert.equal((await f.rows()).find(row => row.id === attached.pane)?.command?.at(-1), attachedFile);
+  await f.app.post('editor/path', { attachment: { seq: 0, index: 0 }, text: attachedFile }).then(response => assert.equal(response.status, 400));
+  await f.app.post('editor/path', { attachment: { path: attachedFile } }).then(response => assert.equal(response.status, 400));
 });
 
 test("an edit with exit 0 replaces the draft, does not send it and leaves nothing behind", { timeout: 15000 }, async t => {

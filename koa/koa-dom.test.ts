@@ -127,7 +127,7 @@ test('question answers replace quotes and preserve selected options', async () =
 
 test('attachment queue restores chips and separates sent paths', async () => {
   const app = await page(), evaluate = app.repl(), requests: { path: string; body: unknown }[] = [];
-  const file = { id: 'note', name: 'notes.md', path: '/tmp/uploads/notes.md', kind: 'file', size: 12 };
+  const file = { id: 'note', name: 'notes.md', path: '/tmp/uploads/my notes.md', kind: 'file', size: 12 };
   app.context.fetch = async (path = '', options?: { body?: string }) => {
     requests.push({ path, body: options?.body ? JSON.parse(options.body) : undefined });
     return { ok: true, json: async () => path === '/queue/clear' ? { steering: [{ text: 'Review', attachments: [file] }], followUp: [] } : { disposition: 'started' } };
@@ -143,11 +143,13 @@ test('attachment queue restores chips and separates sent paths', async () => {
   assert.equal(evaluate('draft.count'), 0);
   evaluate('put({kind:"user",seq:0,at:1,revision:0,final:true,text:"Review",images:[],attachments:[' + JSON.stringify(file) + ']})');
   assert.equal(evaluate("views.get(0).view.querySelector('.attach-chip')===undefined"), true);
-  assert.equal(evaluate("views.get(0).view.querySelector('.paths').children[0].children[0].textContent"), '/tmp/uploads/notes.md');
+  assert.equal(evaluate("views.get(0).view.querySelector('.paths').children[0].children[0].textContent"), '/tmp/uploads/my notes.md');
   assert.equal(evaluate("views.get(0).view.querySelector('.paths').children[0].children[0].tagName"), 'CODE');
   assert.equal(evaluate("views.get(0).view.querySelector('.paths').children[0].children[0].onclick"), undefined);
   evaluate('state={...state,pathEditor:true};put({...items.get(0),revision:1})');
   assert.equal(evaluate("views.get(0).view.querySelector('.paths').children[0].children[0].classList.contains('ko-path-open')"), true);
+  await evaluate("(async()=>{const code=views.get(0).view.querySelector('.paths').children[0].children[0];code.closest=()=>views.get(0).view;const event={button:0,clientX:0,clientY:0,preventDefault(){},stopPropagation(){}};code.onmousedown(event);await code.onclick(event)})()");
+  assert.deepEqual(requests.at(-1), { path: '/editor/path', body: { sessionId: 's', view: '', attachment: { seq: 0, index: 0 } } });
 });
 
 const pageSources = new Map<string, string>();
@@ -2392,7 +2394,7 @@ test('browser image previews receive known bytes without inventing an unknown si
 
 test('path links keep code paths interactive and literal text plain', async () => {
   const app = await page();
-  assert.equal(app.run(`(()=>{const fragment=document.createElement('div'),codes=['koa/koa.ts:120','koa.ts','git add koa.ts'].map(text=>{const code=document.createElement('code');code.textContent=text;fragment.append(code);return code});decoratePaths(fragment);return JSON.stringify(codes.map(code=>code.classList.contains('path-open')))})()`), '[true,true,false]');
+  assert.equal(app.run(`(()=>{const fragment=document.createElement('div'),codes=['koa/koa.ts:120','koa.ts','git add koa.ts','/tmp/my notes.md'].map(text=>{const code=document.createElement('code');code.textContent=text;fragment.append(code);return code});decoratePaths(fragment);return JSON.stringify(codes.map(code=>code.classList.contains('path-open')))})()`), '[true,true,false,false]');
 });
 
 test('path preview answers retain their originating view when native preview switches selection', async () => {

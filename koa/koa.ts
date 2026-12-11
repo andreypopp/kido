@@ -27,6 +27,7 @@ import { commandCatalog, parseCommand, dispatchCommand } from './koa-commands.ts
 import { installedIdentity } from './koa-identity.ts';
 import { bashCommand } from "./prompt.ts";
 import { koaEditor, openPathEditor } from "./koa-editor.ts";
+import { wholePath } from "./path-token.ts";
 import { pathPreviews } from './koa-path-preview.ts';
 import { findOnPath, apiArgs } from "./runtime-exec.ts";
 import { fileSource, jobView, liveSource } from "./koa-job-view.ts";
@@ -712,12 +713,21 @@ Everything after -- is message text.
         agent.view.removeDialog(dialog.id, answer); respond(response, 200, "{}");
       } },
       "/editor/path": { method: "POST", access: "session", scope: "agent", handle: async (value, response, { agent, valid }) => {
-        if (!isRecord(value) || typeof value.text !== "string") { respond(response, 400, JSON.stringify({ error: "A path text is required" })); return; }
+        if (!isRecord(value)) { respond(response, 400, JSON.stringify({ error: "A path is required" })); return; }
+        let input: string | { path: string };
+        if ("attachment" in value) {
+          const ref = value.attachment;
+          const path = isRecord(ref) && Number.isSafeInteger(ref.seq) && Number.isSafeInteger(ref.index) && Number(ref.seq) >= 0 && Number(ref.index) >= 0 ? agent.view.feed.attachmentPath(Number(ref.seq), Number(ref.index)) : undefined;
+          if (path === undefined) { respond(response, 400, JSON.stringify({ error: "An attached file is required" })); return; }
+          input = wholePath(path);
+        } else if (typeof value.text === "string") input = value.text;
+        else { respond(response, 400, JSON.stringify({ error: "A path text is required" })); return; }
+        const text = typeof input === "string" ? input : input.path;
         const self = process.env.KO_PANE;
-        if (!pathEditor || !self) { respond(response, 200, JSON.stringify({ type: "warning", text: `${value.text}: cannot open an editor here` })); return; }
+        if (!pathEditor || !self) { respond(response, 200, JSON.stringify({ type: "warning", text: `${text}: cannot open an editor here` })); return; }
         const context = await agent.extension?.completionContext(AbortSignal.timeout(5000)) ?? { type: 'unavailable' as const };
         if (!valid()) { respond(response, 409, JSON.stringify({ error: "the session changed" })); return; }
-        const result = await openPathEditor(value.text, context, agentDir, self, valid, (path, place, name) => previews.add(path, place, agent.view.state.sessionId, name, agent));
+        const result = await openPathEditor(input, context, agentDir, self, valid, (path, place, name) => previews.add(path, place, agent.view.state.sessionId, name, agent));
         respond(response, 200, JSON.stringify(result));
       } },
       "/editor/open": { method: "POST", access: "session", scope: "agent", handle: async (value, response, { agent }) => {

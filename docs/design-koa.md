@@ -1115,6 +1115,10 @@ cannot open this host draft editor.
 Inline code paths use `koa/path-token.ts`. Each span must contain a
 complete path, relative to the session directory or absolute, with
 an optional line location. The server parses it again before acting.
+An attached file's path is not parsed: its click names the
+attachment by its message and index, and the server takes the path
+from that agent's transcript, so a path with a space or a colon
+opens as it is; the server refuses a reference to no attached file.
 A click opens a separate child float on the real file; it reads no
 draft back. Routed files open an editor in a runtime pane after a
 runtime path check. Each click can open another editor; there is no
