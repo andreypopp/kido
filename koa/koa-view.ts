@@ -108,7 +108,15 @@ export function createView(options: ViewOptions) {
   };
   const background = (work: Promise<unknown>) => { void work.catch(error => { if (!stopping()) process.stderr.write(`koa: ${errorText(error)}\n`); }); };
   let sessionStop = new AbortController();
-  const newSessionScope = () => { sessionStop.abort(); sessionStop = new AbortController(); };
+  let waiters: { event: 'agent_start' | 'agent_settled'; resolve(result: 'event' | 'stopped'): void }[] = [];
+  const wake = (event: 'agent_start' | 'agent_settled' | 'stopped') => {
+    const ready = waiters; waiters = [];
+    for (const waiter of ready) {
+      if (event === 'stopped' || waiter.event === event) waiter.resolve(event === 'stopped' ? 'stopped' : 'event');
+      else waiters.push(waiter);
+    }
+  };
+  const newSessionScope = () => { wake('stopped'); sessionStop.abort(); sessionStop = new AbortController(); };
   const pending = new Map<string, (answer: DialogAnswer) => void>();
   const dialogTimers = new Map<string, NodeJS.Timeout>();
   const cancelDialogs = () => {
@@ -189,7 +197,6 @@ export function createView(options: ViewOptions) {
   let userAttachments: Attachment[] = [];
   let userWarning: string | undefined;
   let outcome: "done" | "error" = "done";
-  let settleWaiter: (() => void) | undefined;
   const event = (event: AgentSessionEvent): void => {
     if (life.type === "failed" || stopping()) return;
     switch (event.type) {
@@ -234,12 +241,12 @@ export function createView(options: ViewOptions) {
       case "tool_execution_start": feed.toolRunning(event.toolCallId, Date.now()); break;
       case "tool_execution_update": feed.toolPartial(event.toolCallId, event.partialResult.content); break;
       case "tool_execution_end": if (["spawn_agent", "message_agent", "list_agents", "stop_agent"].includes(event.toolName)) options.agentsChanged(); feed.toolDone(event.toolCallId, event.result.content, event.isError, Date.now(), event.durationMs, event.result.structuredContent, event.result.details); break;
-      case "agent_start": gate?.event('agent_start'); state.working = true; state.since = Date.now(); state.aborted = false; outcome = "done"; status("working", lastText); publish(); break;
+      case "agent_start": gate?.event('agent_start'); state.working = true; state.since = Date.now(); state.aborted = false; outcome = "done"; status("working", lastText); publish(); wake('agent_start'); break;
       case "compaction_start": gate?.event('compaction_start'); compaction ??= { value: root.value, working: state.working, since: state.since }; feed.command({ type: "compaction", state: { type: "running" } }); state.working = true; state.since ??= Date.now(); status("working", lastText); publish(); break;
       case "agent_settled":
         gate?.event('agent_settled');
-        settleWaiter?.(); settleWaiter = undefined; state.working = false; delete state.since; state.aborted = event.aborted;
-        status(event.aborted ? "idle" : outcome, lastText); publish(); stats(); settleBash();
+        state.working = false; delete state.since; state.aborted = event.aborted;
+        status(event.aborted ? "idle" : outcome, lastText); publish(); stats(); settleBash(); wake('agent_settled');
         break;
       case "queue_update": pendingPrompts.update({ steering: event.steering, followUp: event.followUp }); publish(); break;
       case "thinking_level_changed": state.thinking = event.level; publish(); break;
@@ -262,6 +269,7 @@ export function createView(options: ViewOptions) {
     }
   };
   const resetSession = () => {
+    wake('stopped');
     topics = noTopics(); listed = undefined; completedTopics.length = 0; gate?.reset();
     state.working = false; state.aborted = false; delete state.since; delete state.editor; delete state.context;
     options.cancelEditor(); dropBash(); pendingPrompts.reset(); userAttachments = []; userWarning = undefined; attached.reset();
@@ -352,15 +360,19 @@ export function createView(options: ViewOptions) {
     get compaction() { return compaction; },
     get compactRequest() { return compactRequest; },
     set compactRequest(next: { ended: boolean } | undefined) { compactRequest = next; },
-    settleWait: () => new Promise<void>(resolve => { settleWaiter = resolve; }),
-    clearSettleWait: () => { settleWaiter = undefined; },
+    wait(event: 'agent_start' | 'agent_settled') {
+      const { promise: done, resolve } = Promise.withResolvers<'event' | 'stopped'>();
+      const entry = { event, resolve };
+      if (sessionStop.signal.aborted) resolve('stopped'); else waiters.push(entry);
+      return { done, cancel: () => { waiters = waiters.filter(waiter => waiter !== entry); } };
+    },
     nextBash: () => String(++bashSerial),
     title: () => options.title(own()),
     publish, status, background, running, stopping, newSessionScope, cancelDialogs, removeDialog, finishCompaction, fail, stats, levels, rebuild, refresh, resetSession,
     replaySwitching, setModel, announce, serial, queue, reloadBusy, settleBash, dropBash,
     clearBashTimer: () => { clearTimeout(bashTimer); bashTimer = undefined; },
     begin: () => { switchingUI = []; },
-    close: () => { closed = true; cancelDialogs(); sessionStop.abort(); dropBash(); feed.close(); rmSync(options.dir, { recursive: true, force: true }); },
+    close: () => { closed = true; cancelDialogs(); wake('stopped'); sessionStop.abort(); dropBash(); feed.close(); rmSync(options.dir, { recursive: true, force: true }); },
   };
 }
 

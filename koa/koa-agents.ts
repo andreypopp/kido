@@ -10,9 +10,10 @@ import { openInbox, type Inbox } from "./koa-inbox.ts";
 import type { SessionRow, SessionScope } from "./koa-records.ts";
 import type { AgentEnd, JobPlace, JobRef, InProcessMessage } from "./records.ts";
 import type { AgentRow } from "./agents.ts";
-import { errorText } from "./text.ts";
+import { errorText, isRecord } from "./text.ts";
 import { agentPath, createPublisher, deriveRecords, jobsPath } from "./koa-status.ts";
 import { findOnPath } from "./runtime-exec.ts";
+import type { TopicSource } from './koa-topics.ts';
 import type { CompletionContext } from "./completion-context.ts";
 
 export type Dialogs = Pick<ExtensionUIContext, "select" | "input" | "confirm" | "editor" | "notify" | "setStatus" | "setEditorText">;
@@ -95,6 +96,8 @@ export type JobsView = {
 
 type Records = Pick<ReturnType<typeof createPublisher>, "active" | "changed" | "drain">;
 
+export type Delivery = { type: 'user'; text: string } | { type: 'custom'; message: Parameters<AgentSession['sendCustomMessage']>[0]; mode: 'steer' | 'followUp' };
+
 export type AgentHost = {
   readonly self: Agent;
   readonly facts: HostFacts;
@@ -103,6 +106,7 @@ export type AgentHost = {
   readonly trusted: string | undefined;
   readonly records: Records;
   readonly jobs: Jobs;
+  deliver(source: TopicSource, delivery: Delivery, sent: () => void): void;
   extension: Extension | undefined;
   notify(message: string, level?: "info" | "warning" | "error"): void;
   panesChanged(): void;
@@ -172,6 +176,17 @@ async function sessionManagerFor(sdk: Sdk, parsed: Args, cwd: string, dir: strin
     if (existing) return SessionManager.open(existing.path, dir, cwd);
   }
   return SessionManager.create(cwd, dir, parsed.sessionId !== undefined ? { id: parsed.sessionId } : undefined);
+}
+
+export function alive(agent: Agent, owner: AgentSession): boolean {
+  return agent.runtime?.session === owner && !agent.torn.has(owner);
+}
+
+export function emittingSettled(session: AgentSession): boolean {
+  // pi 1.5.2 agent-session.js:1968 defers a custom message during settled emission and resolves at once.
+  const record: unknown = session;
+  if (!isRecord(record) || typeof record._isEmittingAgentSettled !== 'boolean') throw new Error('pi changed: _isEmittingAgentSettled is not a boolean');
+  return record._isEmittingAgentSettled;
 }
 
 let queuePatched = false;
@@ -369,11 +384,42 @@ export function createTree(options: TreeOptions): Tree {
   const makeHost = (agent: () => Agent, trusted: string | undefined): AgentHost => {
     const host: AgentHost = {
       get self() { return agent(); },
-      facts, browser: options.browser, pathEditor: options.pathEditor, trusted, get records() { return records; }, jobs: createJobs({ changed: () => records?.changed(), path: () => jobsPath(agent()), sink: () => host.extension, place: facts.place, view: {
+      facts, browser: options.browser, pathEditor: options.pathEditor, trusted, get records() { return records; }, jobs: createJobs({ turn: () => agent().parent ? undefined : agent().view.feed.turn, changed: () => records?.changed(), path: () => jobsPath(agent()), sink: () => host.extension, place: facts.place, view: {
         watched: job => options.jobWatched(job),
         output: job => options.jobOutput(job),
         changed: job => options.jobChanged(agent(), job),
       } }), extension: undefined,
+      deliver(source, delivery, sent) {
+        const target = agent();
+        if (!target.runtime) return;
+        const owner = target.session, view = target.view, signal = view.sessionStop;
+        const notify = (error: unknown) => view.hooks.notify(errorText(error), 'error');
+        const send = async (): Promise<'run' | 'none'> => {
+          if (!alive(target, owner) || signal.aborted) return 'none';
+          if (delivery.type === 'user') {
+            sent();
+            const result = await submitPrompt(view.hooks.notify, owner, delivery.text, { source: 'extension', expandPromptTemplates: false, ...(owner.isStreaming ? { streamingBehavior: 'followUp' } : {}) });
+            return result === 'handled' ? 'none' : 'run';
+          }
+          if (emittingSettled(owner) && await view.wait('agent_settled').done === 'stopped') return 'none';
+          if (!alive(target, owner) || signal.aborted) return 'none';
+          if (owner.isStreaming) { sent(); await owner.sendCustomMessage(delivery.message, { deliverAs: delivery.mode, triggerTurn: true }); return 'run'; }
+          return new Promise<'run' | 'none'>((resolve, reject) => {
+            let accepted = false;
+            const started = view.wait('agent_start');
+            void started.done.then(result => { started.cancel(); accepted = result === 'event'; resolve(accepted ? 'run' : 'none'); });
+            try {
+              sent();
+              void owner.sendCustomMessage(delivery.message, { deliverAs: delivery.mode, triggerTurn: true }).then(
+                () => { started.cancel(); if (!accepted) resolve('none'); },
+                error => { started.cancel(); if (accepted) notify(error); else reject(error); },
+              );
+            } catch (error) { started.cancel(); reject(error); }
+          });
+        };
+        if (view.gate) void view.gate.enter({ source, send }).then(decision => { if (decision.type === 'sent') void decision.accepted.catch(notify); }, notify);
+        else void send().catch(notify);
+      },
       notify: (message, level = "info") => agent().view.hooks.notify(message, level),
       panesChanged: () => options.changed(),
       scope: () => scopeOf(agent()),
@@ -534,7 +580,8 @@ export function createTree(options: TreeOptions): Tree {
             return "ack";
           }
           if (!parent || agent.stopping) return "ack";
-          void stop(agent, "stopped").then(() => parent.extension?.receive({ kind: "system", text: `the user stopped subagent @${agent.name}` })).catch(() => {});
+          const child = agent.id;
+          void stop(agent, "stopped").then(() => parent.extension?.receive({ kind: "system", child, text: `the user stopped subagent @${agent.name}` })).catch(() => {});
           return "ack";
         },
         stop: () => { setImmediate(options.shutdown); },
@@ -591,10 +638,10 @@ export function createTree(options: TreeOptions): Tree {
   return tree;
 }
 
-export function submitPrompt(notify: (message: string, level: "info" | "warning" | "error") => void, session: AgentSession, message: string, options: { images?: ImageContent[]; streamingBehavior?: "steer" | "followUp"; accepted?(disposition: 'started' | 'queued' | 'handled'): void }): Promise<"started" | "queued" | "handled"> {
+export function submitPrompt(notify: (message: string, level: "info" | "warning" | "error") => void, session: AgentSession, message: string, options: { images?: ImageContent[]; streamingBehavior?: "steer" | "followUp"; source?: "extension"; expandPromptTemplates?: false; accepted?(disposition: 'started' | 'queued' | 'handled'): void }): Promise<"started" | "queued" | "handled"> {
   return new Promise((resolve, reject) => {
     let accepted = false;
-    session.prompt(message, { ...options, source: "rpc", preflightResult: disposition => { accepted = true; options.accepted?.(disposition); resolve(disposition); } })
+    session.prompt(message, { ...options, source: options.source ?? "rpc", preflightResult: disposition => { accepted = true; options.accepted?.(disposition); resolve(disposition); } })
       .catch(error => { if (accepted) notify(errorText(error), "error"); else reject(error); });
   });
 }

@@ -222,7 +222,7 @@ export function foldTopics(branch: readonly SessionEntry[]): Topics {
   return topics;
 }
 
-export type TopicSource = { type: 'chosen'; topic: TopicId } | { type: 'current' };
+export type TopicSource = { type: 'chosen'; topic: TopicId } | { type: 'turn'; turn: TurnId | undefined } | { type: 'current' };
 export type Input = { source: TopicSource; send(): Promise<'run' | 'none'>; prompt?: QueuedPrompt };
 type GateState = { type: 'idle' } | { type: 'starting' | 'running'; turn: TurnId | undefined } | { type: 'compacting' };
 type GateEntry = { type: 'held' } | { type: 'sent'; accepted: Promise<'run' | 'none'> };
@@ -248,7 +248,9 @@ export function createGate(options: {
   const turn = (): TopicId | undefined => state.type === 'starting' || state.type === 'running' ? state.turn === undefined ? newestTopic(topicList(options.topics())) : topicOf(options.topics(), state.turn) : undefined;
   const resolve = (source: TopicSource): TopicId => {
     if (source.type === 'chosen') return resolveTopic(options.topics(), source.topic);
-    const current = turn() ?? newestTopic(topicList(options.topics()));
+    const inherited = source.type === 'turn' ? topicOf(options.topics(), source.turn) : undefined;
+    if (inherited) return inherited;
+    const current = (source.type === 'turn' && source.turn === undefined ? undefined : turn()) ?? newestTopic(topicList(options.topics()));
     if (current) return current;
     const topic = parseTopicId(options.id());
     if (!topic) throw new Error('Invalid minted topic id');
@@ -258,7 +260,7 @@ export function createGate(options: {
     if (hasTopic(options.topics(), topic)) return;
     options.made(topic); unused.add(topic); options.changed();
   };
-  const mayJoin = (topic: TopicId) => !suspended && state.type === 'running' && topic === turn();
+  const mayJoin = (input: Input, topic: TopicId) => !suspended && state.type === 'running' && topic === turn() && (input.source.type !== 'turn' || input.source.turn === undefined || topicOf(options.topics(), input.source.turn) === undefined || state.turn !== undefined && lineage(options.topics(), state.turn).includes(input.source.turn));
   const prompt = (input: Input): HeldPrompt | undefined => input.prompt ? { ...input.prompt, topic: resolve(input.source) } : undefined;
   const dropUnused = (removed: readonly TopicId[]) => {
     for (const topic of unused) if (removed.includes(resolveTopic(options.topics(), topic)) && !held.some(input => resolve(input.source) === resolveTopic(options.topics(), topic))) {
@@ -283,10 +285,10 @@ export function createGate(options: {
       error => serial(async () => { if (epoch === generation && delivery === 'held') options.failed(error, prompt(input)); await finish('none'); throw error; }),
     );
   };
-  const accept = async (input: Input, delivery: 'direct' | 'held'): Promise<GateEntry | { type: 'joining'; accepted: Promise<'run' | 'none'> }> => {
-    const topic = resolve(input.source), epoch = generation;
+  const accept = async (input: Input, topic: TopicId, delivery: 'direct' | 'held'): Promise<GateEntry | { type: 'joining'; accepted: Promise<'run' | 'none'> }> => {
+    const epoch = generation;
     ensure(topic);
-    if (suspended || state.type !== 'idle' && !mayJoin(topic)) {
+    if (suspended || state.type !== 'idle' && !mayJoin(input, topic)) {
       held.push(input); options.changed();
       return { type: 'held' };
     }
@@ -295,7 +297,7 @@ export function createGate(options: {
       if (!id) throw new Error('Invalid minted turn id');
       state = { type: 'starting', turn: id };
       const reserved = state;
-      try { await options.mark({ turn: id, origin: { type: 'topic', topic } }); }
+      try { await options.mark({ turn: id, origin: input.source.type === 'turn' && input.source.turn !== undefined && topicOf(options.topics(), input.source.turn) !== undefined ? { type: 'turn', turn: input.source.turn } : { type: 'topic', topic } }); }
       catch (error) { if (epoch === generation && state === reserved) { state = { type: 'idle' }; options.changed(); void serial(drain).catch(error => options.failed(error, undefined)); } throw error; }
       if (epoch !== generation) return { type: 'sent', accepted: Promise.resolve('none') };
       unused.delete(topic); options.changed();
@@ -306,19 +308,19 @@ export function createGate(options: {
   const drain = async (): Promise<void> => {
     if (suspended) return;
     for (let index = 0; index < held.length;) {
-      const input = held[index];
-      if (state.type !== 'idle' && !mayJoin(resolve(input.source))) { index++; continue; }
+      const input = held[index], topic = resolve(input.source);
+      if (state.type !== 'idle' && !mayJoin(input, topic)) { index++; continue; }
       held.splice(index, 1); options.changed();
       const epoch = generation;
       try {
-        const result = await accept(input, 'held');
+        const result = await accept(input, topic, 'held');
         if (result.type !== 'held') void result.accepted.catch(() => undefined);
       } catch (error) { if (epoch === generation) options.failed(error, prompt(input)); }
       if (state.type === 'starting') return;
     }
   };
   return {
-    enter: (input: Input): Promise<GateEntry> => serial(() => accept(input, 'direct')).then(async decision => decision.type === 'joining' ? { type: 'sent', accepted: Promise.resolve(await decision.accepted) } : decision),
+    enter: (input: Input): Promise<GateEntry> => serial(() => accept(input, resolve(input.source), 'direct')).then(async decision => decision.type === 'joining' ? { type: 'sent', accepted: Promise.resolve(await decision.accepted) } : decision),
     event: (event: 'agent_start' | 'agent_settled' | 'compaction_start' | 'compaction_end'): void => {
       void serial(async () => {
         switch (event) {
@@ -333,7 +335,7 @@ export function createGate(options: {
     ensure, turn,
     held: (): HeldPrompt[] => held.flatMap(input => { const value = prompt(input); return value ? [value] : []; }),
     takeBack: (topic: TopicId): HeldPrompt[] => {
-      const selected = held.filter(input => resolve(input.source) === resolveTopic(options.topics(), topic));
+      const selected = held.filter(input => input.prompt !== undefined && resolve(input.source) === resolveTopic(options.topics(), topic));
       held = held.filter(input => !selected.includes(input));
       dropUnused(selected.map(input => resolve(input.source))); options.changed();
       return selected.flatMap(input => { const value = prompt(input); return value ? [value] : []; });

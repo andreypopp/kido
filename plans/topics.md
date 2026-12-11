@@ -235,8 +235,9 @@ every topic.
 
 ### Inheritance
 
-- **Subagent.** `ENTRY_AGENT` data (`koa/koa-agent.ts:1990`, and the
-  peer form :1985) gets `turn?: TurnId`, the root's turn cursor at
+- **Subagent.** `ENTRY_AGENT` data of a subagent (`ChildData`,
+  `koa/koa-agent.ts:1990`; not the peer form :1985, because a
+  peer's message is classified, section 7) gets `turn?: TurnId`, the root's turn cursor at
   the spawn. A report, a notice or a stop of that child enters with
   `{ type: 'turn', turn }`. Only the root's children carry it; a
   child's own children report to the child, which has no topics.
@@ -713,6 +714,14 @@ The queue code to change:
   `gate.takeBack(topic)`. `/queue/remove` (:659): kind `held` calls
   `gate.remove`. The page's `takeBack` and `unqueue`
   (`koa/page/page.ts:1512`, :1528) send the topic on the screen.
+- The `turn` source (unit 3), by what the fold knows of its turn:
+  a known turn gives its topic, the marker's `origin` is that turn,
+  and the join rule is the lineage rule. No turn (`undefined`: the
+  child or the job started before any marker) gives the first
+  topic, else the newest, else a new one; the marker's `origin` is
+  that topic, and the input joins a running turn of the same topic.
+  A turn that the branch does not hold is `current` in every
+  respect.
 - The command-line messages (`koa/koa.ts:849`) enter with `current`
   in unit 2, and the inbox's `user` (`koa/koa-agents.ts:519`) in
   unit 3, through `host.deliver`.
@@ -722,15 +731,56 @@ The queue code to change:
   the delivery: `AgentHost` (`koa/koa-agents.ts:98`) gets
 
   ```ts
-  type Delivery = { type: 'user'; text: string } | { type: 'custom'; message: CustomMessage; as: 'steer' | 'followUp' };
+  type Delivery = { type: 'user'; text: string } | { type: 'custom'; message: CustomMessage; mode: 'steer' | 'followUp' };
   deliver(source: TopicSource, delivery: Delivery, sent: () => void): void;
   ```
 
-  The host sends it on the agent's `AgentSession` (`sendUserMessage`,
-  `sendCustomMessage` with `triggerTurn`), whose promise rejects on
-  a failed preflight; that is the gate's `send`. It resolves `run`
-  when `agent_start` came, and `none` when the promise ended without
-  one. A rejection is a notice of the error and `idle`. For a child
+  The host sends it on the agent's `AgentSession`; that is the
+  gate's `send`, with the acceptance of `Input.send`:
+
+  - `user`: `submitPrompt` with `source: 'extension'` and
+    `expandPromptTemplates: false` (what pi's `sendUserMessage`
+    passes, `agent-session.js:2034`), and `streamingBehavior:
+    'followUp'` when the session streams. Its `preflightResult`
+    is the acceptance, as for a page's prompt.
+  - `custom`: `session.sendCustomMessage(message, { deliverAs: mode,
+    triggerTurn: true })`, which has no acceptance callback. When
+    the session streams at the call, pi queues the message and the
+    promise resolves at once: `run`. Else pi starts a run and the
+    promise ends with that run: the host subscribes to the
+    session's events BEFORE the call and resolves `run` at the
+    first `agent_start`; a rejection before it rejects (a failed
+    `_prepareRun`); a promise that ends with no `agent_start` is
+    `none`. The wait for `agent_start` also ends on the view's
+    `sessionStop` (the delivery is dropped). An error after the acceptance is a notice
+    (`view.hooks.notify`), as `submitPrompt` does.
+  - While pi emits `agent_settled` it does not send a custom
+    message: it defers the call and resolves at once
+    (`agent-session.js:1968`), which would read as `none`. The
+    extension's handlers run inside that emission and a job's end
+    can land in it. So before a `custom` send the host reads pi's
+    flag (`emittingSettled(session)`, one function beside the
+    `clearQueue` patch in `koa/koa-agents.ts`, with one comment
+    line that names pi's quirk and its line; a test on a real pi
+    session asserts that the field exists and is a boolean, so a
+    pi update that renames it fails) and, when it is set, waits for the view's
+    `agent_settled` event and then sends. For the gate that input
+    is a join in flight or a start; the late-join rule covers it.
+  - The host waits for these two events through the view, which
+    is the session's one subscriber: `view.wait(event:
+    'agent_start' | 'agent_settled'): { done: Promise<'event' |
+    'stopped'>; cancel(): void }`, one list of waiters that the
+    view resolves after its own handling of the event and after
+    `gate.event`, and resolves as `stopped` at a session reset. It
+    replaces the view's one-slot `settleWait` and `clearSettleWait`
+    (the command-line messages use it too). The host makes no
+    subscription of its own: a listener that leaves during pi's
+    emission changes pi's listener array and another listener is
+    skipped.
+  - A held delivery's `send` checks only the session's life
+    (`alive`); for a session that is gone it does nothing.
+
+  For a child
   the host sends at once, with no gate. `sent` runs directly before
   the send and holds the caller's bookkeeping (`workStarted`,
   `queuedInput`), so a held input has done nothing yet. The bodies
@@ -1072,12 +1122,28 @@ child spawned in A reports while B's turn runs: the notice is held
 and then starts a turn whose marker has `origin.turn`; the same for
 a job's end. `koa/koa-program-agents.test.ts`: the report's rows
 carry A's topic. The split, which fails today: with the root idle,
-a job of topic A and a job of topic B end in one tick, and a child
-of topic C reports in the same tick; the session gets three markers
-and three runs in the order of arrival, the messages that each
-run's first model request adds to the request before it are that
-run's marker and its one notice, and each notice's rows carry its
-topic.
+a job of topic A and a job of topic B end, and a child of topic C
+reports, all while the first run's model request is gated (the
+test waits for the two other arrivals before it opens the gate; it
+does not depend on the order that the OS gives); the session gets
+three markers and three runs (the exact order of arrival is a pure
+gate test); the messages that each
+run's first model request adds to the request before it are the
+reply of that earlier request, then that run's marker and its one
+notice, and nothing else; and each notice's rows carry its topic.
+The three-way split runs on the real pi
+(`koa/koa-program-agents.test.ts`), with one lineage case end to
+end. The lineage rule itself is a pure gate test
+(`koa/koa-topics.test.ts`). The agent fixture has no gate: its
+host's `deliver` records the source and the delivery and sends at
+once, as the product does for a child, and its tests assert what
+the extension decides: the source of each delivery, the `turn` in
+`ENTRY_AGENT` and in a job, and that the bookkeeping runs in
+`sent`. A custom delivery made while `emittingSettled` is
+true is sent only after `agent_settled`, and two such deliveries of
+one emission are both sent. `koa/koa-view.test.ts`: `wait`'s list
+(two waiters of one event, another event's waiter, `cancel`, the
+reset).
 
 **4. The user's changes.** The four routes; `retopic`, which the
 page takes as a metadata item with no row until unit 5. No page

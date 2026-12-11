@@ -206,6 +206,65 @@ function pendingSend() {
   const accepted = Promise.withResolvers<'run' | 'none'>(), called = Promise.withResolvers<void>();
   return { send: () => { called.resolve(); return accepted.promise; }, accepted, called: called.promise };
 }
+test('inherited deliveries reserve separate turns in arrival order', { timeout: 1000 }, async () => {
+  const { gate, topics, marks } = gateFixture();
+  stepTopics(topics, marker(P)); stepTopics(topics, marker(Q, { type: 'topic', topic: B })); stepTopics(topics, marker(R, { type: 'topic', topic: C }));
+  const inputs = [P, Q, R].map(origin => ({ origin, ...pendingSend() }));
+  for (const [index, input] of inputs.entries()) {
+    const decision = await gate.enter({ source: { type: 'turn', turn: input.origin }, send: input.send });
+    assert.deepEqual(decision.type, index === 0 ? 'sent' : 'held');
+  }
+  assert.deepEqual(marks.length, 1);
+  for (const input of inputs) {
+    await input.called;
+    input.accepted.resolve('run'); gate.event('agent_start'); gate.event('agent_settled');
+  }
+  assert.deepEqual(marks.map(mark => turnDetails(mark)?.origin), [P, Q, R].map(turn => ({ type: 'turn', turn })));
+});
+for (const running of [A, B] as const) test(`an inherited input cannot join an unrelated turn in ${running}`, { timeout: 1000 }, async () => {
+  const { gate, topics, marks } = gateFixture();
+  stepTopics(topics, marker(P));
+  const first = await gate.enter({ source: { type: 'chosen', topic: running }, send: async () => 'run' });
+  assert.ok(first.type === 'sent'); await first.accepted;
+  gate.event('agent_start');
+  const report = pendingSend();
+  assert.deepEqual(await gate.enter({ source: { type: 'turn', turn: P }, send: report.send }), { type: 'held' });
+  gate.event('agent_settled'); await report.called;
+  assert.deepEqual(marks.at(-1), { turn: turn('00000002'), origin: { type: 'turn', turn: P } });
+  assert.deepEqual(gate.turn(), A);
+  report.accepted.resolve('run');
+});
+test('an inherited input joins a descendant of its source', async () => {
+  const { gate, topics, marks } = gateFixture();
+  stepTopics(topics, marker(P));
+  const first = await gate.enter({ source: { type: 'turn', turn: P }, send: async () => 'run' });
+  assert.ok(first.type === 'sent'); await first.accepted; gate.event('agent_start');
+  const joined = await gate.enter({ source: { type: 'turn', turn: P }, send: async () => 'run' });
+  assert.ok(joined.type === 'sent'); await joined.accepted;
+  assert.deepEqual(marks, [{ turn: turn('00000001'), origin: { type: 'turn', turn: P } }]);
+});
+test('an undefined origin uses the first topic, and an unknown origin uses current', async () => {
+  const { gate, topics, marks } = gateFixture();
+  stepTopics(topics, message('user', 9, 'Legacy'));
+  const first = await gate.enter({ source: { type: 'chosen', topic: A }, send: async () => 'run' });
+  assert.ok(first.type === 'sent'); await first.accepted; gate.event('agent_start');
+  const joined = await gate.enter({ source: { type: 'turn', turn: P }, send: async () => 'run' });
+  assert.ok(joined.type === 'sent'); await joined.accepted;
+  const inherited = pendingSend();
+  assert.deepEqual(await gate.enter({ source: { type: 'turn', turn: undefined }, send: inherited.send }), { type: 'held' });
+  gate.event('agent_settled'); await inherited.called;
+  assert.deepEqual(marks.at(-1), { turn: turn('00000002'), origin: { type: 'topic', topic: topic('dddddddd') } });
+  inherited.accepted.resolve('run');
+});
+test('an inherited input joins its own source turn', async () => {
+  const { gate, marks } = gateFixture();
+  const first = await gate.enter({ source: { type: 'chosen', topic: A }, send: async () => 'run' });
+  assert.ok(first.type === 'sent'); await first.accepted;
+  gate.event('agent_start');
+  const joined = await gate.enter({ source: { type: 'turn', turn: turn('00000001') }, send: async () => 'run' });
+  assert.ok(joined.type === 'sent'); await joined.accepted;
+  assert.deepEqual(marks.length, 1);
+});
 for (const outcome of ['run', 'none', 'error'] as const) test(`an in-flight join survives settlement: ${outcome}`, { timeout: 1000 }, async () => {
   const { gate, nextChange, marks } = gateFixture();
   const first = pendingSend(), join = pendingSend(), other = pendingSend();
@@ -295,6 +354,24 @@ test('gate suspension preserves held inputs until resume; reset drops them', asy
   gate.reset(); send.accepted.resolve('none');
   assert.deepEqual(gate.turn(), undefined);
   assert.deepEqual(gate.held(), []);
+});
+test('taking back a prompt keeps held reports and job notices', { timeout: 1000 }, async () => {
+  const { gate, topics, marks } = gateFixture();
+  stepTopics(topics, marker(P)); stepTopics(topics, marker(Q));
+  const first = await gate.enter({ source: { type: 'chosen', topic: B }, send: async () => 'run' });
+  assert.ok(first.type === 'sent'); await first.accepted; gate.event('agent_start');
+  await gate.enter({ source: { type: 'chosen', topic: A }, send: async () => 'run', prompt: { text: 'take back', attachments: [] } });
+  const report = pendingSend(), job = pendingSend(), probe = pendingSend();
+  await gate.enter({ source: { type: 'turn', turn: P }, send: report.send });
+  await gate.enter({ source: { type: 'turn', turn: Q }, send: job.send });
+  assert.deepEqual(gate.takeBack(A), [{ topic: A, text: 'take back', attachments: [] }]);
+  gate.event('agent_settled');
+  await gate.enter({ source: { type: 'chosen', topic: C }, send: probe.send });
+  assert.deepEqual(gate.turn(), A);
+  await report.called; report.accepted.resolve('run'); gate.event('agent_start'); gate.event('agent_settled');
+  await job.called; job.accepted.resolve('run'); gate.event('agent_start'); gate.event('agent_settled');
+  await probe.called; probe.accepted.resolve('none');
+  assert.deepEqual(marks.map(mark => turnDetails(mark)?.origin), [{ type: 'topic', topic: B }, { type: 'turn', turn: P }, { type: 'turn', turn: Q }, { type: 'topic', topic: C }]);
 });
 test('gate take-back and removal drop only unused new topics', async () => {
   const { gate, topics } = gateFixture();

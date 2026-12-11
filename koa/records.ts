@@ -51,5 +51,5 @@ export type InProcessMessage =
   | { kind: "user"; text: string }
   | { kind: "message" | "steer" | "interrupt"; text: string; agent: AgentRef; relation: Relation | undefined; runtime?: string; returnTo?: { session: string; pane: string } }
   | { kind: "notice"; text: string; agent: AgentRef }
-  | { kind: "system"; text: string };
+  | { kind: "system"; text: string; child?: string };
 

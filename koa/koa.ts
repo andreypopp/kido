@@ -490,7 +490,7 @@ Everything after -- is message text.
       } else feed.notify(busy ? `reload: not while ${blocked}` : "reloaded", busy ? "warning" : "info");
       answer(busy || !page);
     };
-    const alive = (agent: Agent, owner: AgentSession) => { if (agent.session !== owner || agent.torn.has(owner)) throw new Error('pi session changed'); };
+    const alive = (agent: Agent, owner: AgentSession) => { if (!koaAgents.alive(agent, owner)) throw new Error('pi session changed'); };
     const owned = ({ agent, valid }: Req, owner: AgentSession) => { alive(agent, owner); if (!valid()) throw new Error('pi session changed'); };
     const restoreAttachments = (v: AgentView, prompts: readonly QueuedPrompt[]) => v.attached.restore(prompts.flatMap(prompt => prompt.attachments.map(file => file.id)));
     const preparePrompt = async (agent: Agent, session: AgentSession, text: string, requested: PromptMode | "steer", files: Awaited<ReturnType<AgentView["attached"]["prepare"]>>, validate: () => void) => {
@@ -882,11 +882,12 @@ Everything after -- is message text.
         for (const text of messages) {
           const v = root().view;
           if (!v.running()) break;
-          const done = v.settleWait();
-          const send = async () => (await koaAgents.submitPrompt(v.hooks.notify, root().session, text, {})) === 'handled' ? 'none' as const : 'run' as const;
-          const decision = await v.serial(() => v.gate ? v.gate.enter({ source: { type: 'current' }, send }) : Promise.resolve({ type: 'sent' as const, accepted: send() }));
-          if (decision.type === 'sent' && await decision.accepted === 'none') v.clearSettleWait();
-          else await done;
+          const waiter = v.wait('agent_settled');
+          try {
+            const send = async () => (await koaAgents.submitPrompt(v.hooks.notify, root().session, text, {})) === 'handled' ? 'none' as const : 'run' as const;
+            const decision = await v.serial(() => v.gate ? v.gate.enter({ source: { type: 'current' }, send }) : Promise.resolve({ type: 'sent' as const, accepted: send() }));
+            if (decision.type !== 'sent' || await decision.accepted !== 'none') await waiter.done;
+          } finally { waiter.cancel(); }
         }
       })());
     }
