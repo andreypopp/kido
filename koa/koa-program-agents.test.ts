@@ -80,6 +80,8 @@ test('two jobs and a child arriving together get separate inherited turns', { ti
     const file = state(app).sessionFile; assert.ok(file);
     const markers = SessionManager.open(file).getBranch().filter(entry => entry.type === 'custom_message' && entry.customType === TURN);
     assert.deepEqual(markers.length, 6);
+    await Promise.all(['job-A', 'job-B'].map(name => app.until(ofType('item', record => record.item.kind === 'job' && record.item.job.name === name && record.item.event.type === 'ended'))));
+    await app.until(ofType('item', record => record.item.kind === 'agent' && record.item.from.name === 'kid' && record.item.inbound.form === 'report'));
     const notices = app.records().filter(ofType('item', record => record.item.kind === 'agent' && record.item.inbound.form === 'report' || record.item.kind === 'job' && record.item.event.type === 'ended')).map(record => record.item);
     assert.deepEqual(notices.flatMap(item => item.kind === 'agent' ? [[item.from.name, item.topic]] : item.kind === 'job' ? [[item.job.name, item.topic]] : []).sort(), [['job-A', ids[0]], ['job-B', ids[1]], ['kid', ids[2]]]);
   } finally { app.provider.release('child'); app.provider.release('notice1'); app.provider.release('notice2'); }
