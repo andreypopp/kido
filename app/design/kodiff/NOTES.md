@@ -611,3 +611,37 @@ with the font, as every size).
 - When a resize or a layout change hides or shows the column, the
   cursor's row keeps its height on the screen. An open floating
   tree closes when the column comes back.
+
+## The page on the shared library (the user accepted it, 2026-12-12)
+
+kodiff's page takes the look of `webview/ui` where the two differ.
+The plan is `plans/kodiff-react.md`; its section 4 has every row.
+These change what the sections above say, and hold over them:
+
+- The Send menu, the floating tree, the tree button's surface and
+  the keys card are square, with the library's surface: a 1 px
+  edge at 18% and a soft shadow in light; no shadow and an edge at
+  30% in dark. ("Hiding the tree" and "The list of keys" gave them
+  radii 8 to 12 and one shadow in both themes.)
+- A menu's rows are 22 high, square, with no padding round them,
+  and the menu is as wide as its content. It closes on a press
+  outside it.
+- A text control's focus mark is a 2 px accent underline, not an
+  outline. The outline stays for the tree's and the diff's own
+  controls.
+- Edit and Delete on a comment have no underline.
+- The gap between the layout words is 12.
+- The main text action (Comment, Save) keeps its colour rule, now
+  the library's `--action`: the accent in light, 70% accent with
+  30% text in dark. The Send button's text is white (`--on-accent`)
+  and its radius 6 (`--r-control`); a key chip's radius is 4
+  (`--r-chip`).
+- Not changed: the three neutral lines, the control height, the
+  line heights of small text, the band with no tint and its bar on
+  the gutter, the range tint, the added and deleted fills, the
+  filter with no line at rest, the Comments word's underline when
+  on, the tree's and the sent band's opacities, a comment's text
+  as typed, the foot's words at 11.
+
+`mockup.html` is changed for each of these before the unit that
+builds it; until then it shows the look before this decision.
