@@ -27,6 +27,27 @@ export function createFind(host: HTMLElement, surface: {
     pending?: { backwards: boolean; index?: number; navigated: boolean };
   };
   let find: Find | undefined;
+  let highlight: { node: Node; nodeOffset: number; offset: number; file: number; element(): Element | null | undefined } | undefined;
+  function selectionRange() {
+    const shadowRoots = [...host.querySelectorAll("diffs-container")].flatMap(node => node.shadowRoot ? [node.shadowRoot] : []);
+    return document.getSelection()?.getComposedRanges({ shadowRoots })[0];
+  }
+  document.addEventListener("selectionchange", () => {
+    if (!highlight?.node.isConnected) return;
+    const range = selectionRange();
+    if (range?.startContainer !== highlight.node || range.startOffset !== highlight.nodeOffset
+      || range.endContainer !== highlight.node || range.endOffset !== highlight.nodeOffset) highlight = undefined;
+  });
+  window.addEventListener("keydown", () => { highlight = undefined; }, true);
+  window.addEventListener("pointerdown", () => { highlight = undefined; }, true);
+  function collapse(element: Element, offset: number): Node | undefined {
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const length = node.textContent?.length ?? 0;
+      if (offset <= length) { document.getSelection()?.collapse(node, offset); return node; }
+      offset -= length;
+    }
+  }
   const cuts = new Map<number, { value: SearchLineCuts; stamp: string }>();
   const unexpanded = new LineCuts();
   function rendered(test: () => boolean): Promise<void> {
@@ -53,9 +74,10 @@ export function createFind(host: HTMLElement, surface: {
   }
   async function koFind(query: string, backwards: boolean) {
     if (surface.composing()) return { cancelled: true };
-    if (!query) { find = undefined; view.closeSearch(); return { index: 0, count: 0, loading: false }; }
-    if (find?.query !== query) find = { query };
+    if (!query) { find = undefined; highlight = undefined; view.closeSearch(); return { index: 0, count: 0, loading: false }; }
+    if (find?.query !== query) { find = { query }; highlight = undefined; }
     const mine = find;
+    if (!mine.pending) highlight = undefined;
     const pending = mine.pending ??= { backwards, navigated: false };
     if (!mine.scan) {
       mine.scan = new CodeViewSearchScan({ text: query, replaceText: "", caseSensitive: false, wholeWord: false, regex: false },
@@ -175,19 +197,15 @@ export function createFind(host: HTMLElement, surface: {
       }
       surface.revealRange(element, range);
     }
-    let offset = target.type === "comment" ? pending.backwards ? target.end : target.start
+    const offset = target.type === "comment" ? pending.backwards ? target.end : target.start
       : pending.backwards ? target.match.endCharacter : target.match.startCharacter;
-    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      const length = node.textContent?.length ?? 0;
-      if (offset <= length) {
-        host.focus({ preventScroll: true });
-        document.getSelection()?.collapse(node, offset);
-        mine.current = target;
-        mine.pending = undefined;
-        return { index: index + 1, count: list.length, loading: false };
-      }
-      offset -= length;
+    host.focus({ preventScroll: true });
+    const node = collapse(element, offset);
+    if (node) {
+      highlight = { node, nodeOffset: selectionRange()?.startOffset ?? 0, offset, file: target.type === "comment" ? target.comment.file : Number(target.match.itemId), element: matchElement };
+      mine.current = target;
+      mine.pending = undefined;
+      return { index: index + 1, count: list.length, loading: false };
     }
     throw Error("Find match is outside its rendered text");
   }
@@ -195,6 +213,16 @@ export function createFind(host: HTMLElement, surface: {
     invalidate: invalidateFind,
     onSearchStateChange(state: SearchPanelState | undefined) { search = state; },
     onPostRender(file: number, value: SearchLineCuts) {
+      const selected = highlight;
+      if (selected?.file === file) queueMicrotask(() => {
+        if (highlight !== selected || selected.node.isConnected || document.activeElement !== host || surface.composing()) return;
+        const range = selectionRange();
+        if (range && (range.startContainer !== range.endContainer || range.startOffset !== range.endOffset
+          || range.startContainer.nodeType === Node.TEXT_NODE)) return;
+        const element = selected.element();
+        const node = element && collapse(element, selected.offset);
+        if (node) { selected.node = node; selected.nodeOffset = selectionRange()?.startOffset ?? 0; }
+      });
       const stamp = `${value.cutLength}:${[...value.expandedLines.additions]}:${[...value.expandedLines.deletions]}`;
       if (cuts.get(file)?.stamp !== stamp && find?.scan) {
         const position = context.files.findIndex(item => item.index === file);
@@ -208,6 +236,7 @@ export function createFind(host: HTMLElement, surface: {
     __koFindCancel() {
       if (surface.composing()) return;
       find = undefined;
+      highlight = undefined;
       view.closeSearch();
       host.focus({ preventScroll: true });
       window.dispatchEvent(new Event("kodiff-render"));

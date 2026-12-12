@@ -236,7 +236,6 @@ else {
     const footer = footerNode;
     const footRoot = createRoot(footer);
     const surfaceRoot = createRoot(element("surface-toast"));
-    const menu = document.createElement("div"); menu.className = "send-menu"; menu.hidden = true; menu.setAttribute("role", "menu"); sidebar.append(menu);
     let opener: HTMLElement = host;
     let menuRows: ({ type: "agent"; agent: AgentRow } | { type: "copy" })[] = [];
     const unsent = () => accepted.review.comments.filter(comment => !comment.sent);
@@ -257,12 +256,31 @@ else {
           count, comments: view.getDisplay() === "comments", layout: accepted.review.layout, wrap: accepted.review.wrap,
           sendLabel: agent ? `Send to @${agent.title.replace(/^@/, "")}` : agentList ? "No agent" : "",
           sendDisabled: !agent || !unsentCount || pending || message === undefined || mode.type === "composer",
-          composer: mode.type === "composer", expanded: !menu.hidden,
+          composer: mode.type === "composer",
+          menu: mode.type === "send_menu" ? (() => {
+            const arrow = element("send-button").querySelector<HTMLButtonElement>("button[aria-haspopup]");
+            if (!arrow) throw Error("Missing Send arrow");
+            const rect = arrow.getBoundingClientRect();
+            const parent = presentation === "column" ? sidebar : treeDialog;
+            const origin = parent.getBoundingClientRect();
+            let group = "";
+            return { container: sidebar, opener: arrow,
+              anchor: { left: rect.left - origin.left - parent.clientLeft, right: rect.right - origin.left - parent.clientLeft, top: rect.top - origin.top - parent.clientTop, bottom: rect.bottom - origin.top - parent.clientTop },
+              marked: mode.marked, close: closeMenu, select: selectMenu,
+              rows: menuRows.map(row => {
+                if (row.type === "copy") return { label: "Copy as Markdown", rule: menuRows.length > 1 };
+                const agent = row.agent, label = agent.window === "this" ? "This window" : `Session ${agent.session}`;
+                const heading = label !== group ? label : undefined; group = label;
+                return { label: `@${agent.title.replace(/^@/, "")}`, group: heading,
+                  state: agent.state?.type === "running" ? "working" : agent.state?.type,
+                  chosen: agent.target === chosen()?.target };
+              }) };
+          })() : undefined,
           summary: latest && !unsentCount ? `${accepted.review.comments.filter(comment => comment.sent?.at === latest.at).length} sent to @${latest.title.replace(/^@/, "")} ${deliveryTime(latest.at)}` : undefined,
           toast: presentation === "hidden-closed" ? undefined : toastMessage,
           onComments: toggleComments, onLayout: layout => mutate(review => ({ ...review, layout })),
           onWrap: () => mutate(review => ({ ...review, wrap: !review.wrap })), onSend: () => send(),
-          onMenu: () => { if (!menu.hidden) closeMenu(); else void openMenu(); },
+          onMenu: () => { if (mode.type === "send_menu") closeMenu(); else void openMenu(); },
         }));
         surfaceRoot.render(presentation === "hidden-closed" ? createElement(Toast, { message: toastMessage }) : null);
       });
@@ -282,7 +300,7 @@ else {
       if (active instanceof HTMLElement) active.focus({ preventScroll: true });
       toast(copied ? "Copied" : "Could not copy the review.", undefined, 2000);
     }
-    function closeMenu() { menu.hidden = true; updateControls(); restoreFocus(opener); }
+    function closeMenu() { restoreFocus(opener); updateControls(); }
     function send(target = chosen()?.target) {
       if (!target || pending || message === undefined || !unsent().length || mode.type === "composer") return;
       backToDiff();
@@ -319,40 +337,20 @@ else {
     function markMenu(marked: number) {
       if (mode.type !== "send_menu") return;
       mode.marked = (marked + menuRows.length) % menuRows.length;
-      [...menu.querySelectorAll<HTMLButtonElement>("button")].forEach((button, index) => {
-        button.classList.toggle("marked", mode.type === "send_menu" && index === mode.marked);
-        button.setAttribute("aria-selected", String(mode.type === "send_menu" && index === mode.marked));
-      });
+      updateControls();
     }
     async function openMenu(keyboard = false) {
       if (mode.type === "composer") return;
       showFiles();
       const openingMode = mode;
       const openingOverlay = overlay;
-      opener = document.activeElement instanceof HTMLElement ? document.activeElement : host;
+      opener = keyboard ? document.activeElement instanceof HTMLElement ? document.activeElement : host
+        : element("send-button").querySelector<HTMLButtonElement>("button[aria-haspopup]") ?? host;
       await refreshAgents();
       if (mode !== openingMode || overlay !== openingOverlay) return;
-      menu.replaceChildren(); menuRows = [];
-      if (agentList?.type === "agents") {
-        let group = "";
-        for (const agent of agentList.rows) {
-          const label = agent.window === "this" ? "This window" : `Session ${agent.session}`;
-          if (label !== group) { const heading = document.createElement("p"); heading.textContent = label; menu.append(heading); group = label; }
-          const index = menuRows.length; menuRows.push({ type: "agent", agent });
-          const button = document.createElement("button"); button.setAttribute("role", "menuitem"); button.append(`@${agent.title.replace(/^@/, "")}`);
-          const state = document.createElement("span"); state.textContent = agent.state?.type === "running" ? "working" : agent.state?.type ?? ""; button.append(state);
-          button.classList.toggle("chosen", agent.target === chosen()?.target);
-          button.onclick = () => selectMenu(index); menu.append(button);
-        }
-      }
-      const index = menuRows.length; menuRows.push({ type: "copy" });
-      const button = document.createElement("button"); button.className = "copy-row"; button.textContent = "Copy as Markdown"; button.setAttribute("role", "menuitem"); button.onclick = () => selectMenu(index); menu.append(button);
-      mode = { type: "send_menu", marked: 0 }; menu.hidden = false; updateControls();
-      const arrow = element("send-button").querySelector<HTMLButtonElement>("button[aria-haspopup]");
-      if (!arrow) throw Error("Missing Send arrow");
-      const rect = arrow.getBoundingClientRect(), width = menu.offsetWidth;
-      menu.style.left = `${Math.max(8, Math.min(rect.right - width, innerWidth - width - 8))}px`;
-      menu.style.top = `${rect.top > innerHeight / 2 ? Math.max(4, rect.top - menu.offsetHeight - 4) : rect.bottom + 4}px`;
+      menuRows = agentList?.type === "agents" ? agentList.rows.map(agent => ({ type: "agent", agent })) : [];
+      menuRows.push({ type: "copy" });
+      mode = { type: "send_menu", marked: 0 }; updateControls();
       const selected = menuRows.findIndex(row => row.type === "agent" && row.agent.target === chosen()?.target);
       if (keyboard || selected >= 0) markMenu(Math.max(0, selected));
     }
@@ -405,7 +403,7 @@ else {
       const hidden = forced || accepted.review.tree === "hidden";
       if (!hidden) overlay = "closed";
       const next = hidden ? overlay === "tree" ? "hidden-open" : "hidden-closed" : "column";
-      if (next !== presentation && !menu.hidden) closeMenu();
+      if (next !== presentation && mode.type === "send_menu") closeMenu();
       const change = () => {
         document.body.classList.toggle("compact", width < widths.stacked * metrics.px);
         document.body.classList.toggle("tight", width < widths.headerToolbar * metrics.px);
@@ -472,7 +470,7 @@ else {
     }
     dismissOutside(card, closeCard);
     function backToDiff() {
-      if (!menu.hidden) closeMenu();
+      if (mode.type === "send_menu") closeMenu();
       overlay = "closed";
       resize();
       if (mode.type === "composer") return;
@@ -489,7 +487,7 @@ else {
       if (width < widths.tree[layout] * metrics.px) return;
       mutate(review => ({ ...review, tree: review.tree === "column" ? "hidden" : "column" }));
     }
-    treeDialog.addEventListener("cancel", event => { event.preventDefault(); if (!menu.hidden) closeMenu(); else backToDiff(); });
+    treeDialog.addEventListener("cancel", event => { event.preventDefault(); if (mode.type === "send_menu") closeMenu(); else backToDiff(); });
     dismissOutside(treeDialog, backToDiff);
     function focusMode(target: Node): Mode {
       return filter.contains(target) ? { type: "filter" }

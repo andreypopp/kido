@@ -37,11 +37,11 @@ try {
     await page.keyboard.press('Tab'); await page.getByRole('menu').waitFor({ state: 'hidden' });
     await page.locator('#diff').focus(); await page.keyboard.press('S'); await page.getByRole('menu').waitFor();
     const secondItem = page.getByRole('menuitem').nth(1);
-    const selectedFill = await page.evaluate<string>("getComputedStyle(document.querySelector('.send-menu button.chosen')).backgroundColor");
+    const selectedFill = await page.evaluate<string>("getComputedStyle(document.querySelector('.ko-popup button.chosen')).backgroundColor");
     await page.keyboard.press('ArrowDown');
-    await page.waitForFunction("document.querySelectorAll('.send-menu button')[1].getAttribute('aria-selected')==='true'", undefined, { timeout: 5000 });
-    assert.equal(await page.evaluate("getComputedStyle(document.querySelectorAll('.send-menu button')[1]).backgroundColor"), selectedFill);
-    assert.notEqual(await page.evaluate("getComputedStyle(document.querySelectorAll('.send-menu button')[0]).backgroundColor"), selectedFill);
+    await page.waitForFunction("document.querySelectorAll('.ko-popup button')[1].getAttribute('aria-selected')==='true'", undefined, { timeout: 5000 });
+    assert.equal(await page.evaluate("getComputedStyle(document.querySelectorAll('.ko-popup button')[1]).backgroundColor"), selectedFill);
+    assert.notEqual(await page.evaluate("getComputedStyle(document.querySelectorAll('.ko-popup button')[0]).backgroundColor"), selectedFill);
     assert.equal(await secondItem.getAttribute('aria-selected'), 'true');
     await page.keyboard.press('Enter');
     await page.getByRole('status').filter({ hasText: 'Sent 1 comment to @reviewer' }).waitFor();

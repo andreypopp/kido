@@ -266,6 +266,24 @@ try {
       assert.equal(await page.locator('#cursor-description').textContent(), before);
       assert.notEqual(await js(page, 'window.kodiff.tree.getFocusedItem()?.getPath()'), focused);
     } },
+    { name: "Send popup closes outside and returns to its arrow", async run(page) {
+      const arrow = page.getByRole('button', { name: 'Choose an agent' });
+      await arrow.click();
+      await page.getByRole('menu').waitFor();
+      await arrow.click();
+      await page.getByRole('menu').waitFor({ state: 'hidden' });
+      assert.equal(await js(page, "document.activeElement===document.querySelector('#send-button button[aria-haspopup]')"), true);
+      await arrow.click();
+      await page.getByRole('menu').waitFor();
+      await page.locator('#sidebar').dispatchEvent('pointerdown');
+      await page.getByRole('menu').waitFor({ state: 'hidden' });
+      assert.equal(await js(page, "document.activeElement===document.querySelector('#send-button button[aria-haspopup]')"), true);
+      await arrow.click();
+      await page.getByRole('menu').waitFor();
+      await page.keyboard.press('Escape');
+      await page.getByRole('menu').waitFor({ state: 'hidden' });
+      assert.equal(await js(page, "document.activeElement===document.querySelector('#send-button button[aria-haspopup]')"), true);
+    } },
     { name: "regression IME does not change mode", async run(page) {
       await page.locator('#diff').focus();
       const before = await page.locator('#cursor-description').textContent();
@@ -542,21 +560,60 @@ try {
       await find(page, "for pane in state.panes", true);
       const backward = await selection(page);
       assert.equal(backward?.offset, (backward?.text.indexOf("for pane in state.panes") ?? 0) + "for pane in state.panes".length);
-      const deletion = await js(page, `(async()=>{
-        const deadline = performance.now() + 1500;
+      await js(page, `(async()=>{
+        const deadline=performance.now()+1500;
         do {
-          const answer = await window.__koFind('legacy 1', false);
-          if (!answer.loading) {
-            const roots = window.kodiff.view.getRenderedItems().map(item => item.element.shadowRoot);
-            const range = document.getSelection()?.getComposedRanges({ shadowRoots: roots })[0];
-            const line = range?.startContainer.parentElement?.closest('[data-line]');
-            return { type: line?.dataset.lineType, text: line?.textContent.trim() };
+          const answer=await window.__koFind('legacy 1',false);
+          if(!answer.loading){
+            const roots=window.kodiff.view.getRenderedItems().map(item=>item.element.shadowRoot);
+            const range=document.getSelection().getComposedRanges({shadowRoots:roots})[0];
+            window.findAnchor=range.startContainer;
+            window.findRow=range.startContainer.parentElement.closest('[data-line]');
+            if(!window.findRow)throw Error('Find settled without its selection');
+            window.findRangeText=document.getSelection().toString();
+            window.findCollapsed=document.getSelection().isCollapsed;
+            return;
           }
           await new Promise(requestAnimationFrame);
-        } while (performance.now() < deadline);
+        }while(performance.now()<deadline);
         throw Error('Find did not finish');
       })()`);
-      assert.deepEqual(deletion, { type: "change-deletion", text: "legacy 1" });
+      await js(page, `(()=>{
+        const k=window.kodiff;
+        k.view.setOptions({...k.options,disableLineNumbers:true});
+        k.view.render(true);
+      })()`);
+      await page.waitForFunction("!window.findRow.isConnected && !window.findAnchor.isConnected", undefined, { timeout: 5000 });
+      const identities = await js(page, `(()=>{
+        const roots=window.kodiff.view.getRenderedItems().map(item=>item.element.shadowRoot);
+        const range=document.getSelection().getComposedRanges({shadowRoots:roots})[0];
+        return { rowConnected:window.findRow.isConnected, anchorConnected:window.findAnchor.isConnected,
+          sameRow:window.findRow===range?.startContainer.parentElement?.closest('[data-line]'), sameAnchor:window.findAnchor===range?.startContainer };
+      })()`);
+      process.stdout.write(`Find render identities: ${JSON.stringify(identities)}\n`);
+      assert.deepEqual(identities, { rowConnected: false, anchorConnected: false, sameRow: false, sameAnchor: false });
+      const deletion = await selection(page);
+      assert.equal(deletion?.type, "change-deletion");
+      assert.equal(deletion?.text.trim(), "legacy 1");
+      assert.deepEqual(await js(page, "({text:document.getSelection().toString(),collapsed:document.getSelection().isCollapsed})"),
+        await js(page, "({text:window.findRangeText,collapsed:window.findCollapsed})"));
+      assert.equal(deletion?.offset, deletion?.text.indexOf('legacy 1'));
+    } },
+    { name: "Find replay leaves a later user selection untouched", async run(page) {
+      await find(page, 'legacy 1');
+      await js(page, `(()=>{
+        const k=window.kodiff;
+        window.findOldRow=k.view.getRenderedItems().flatMap(item=>[...item.element.shadowRoot.querySelectorAll('[data-line]')]).find(row=>row.textContent.trim()==='legacy 1');
+        const text=document.createTextNode('user selection');
+        document.getElementById('sidebar').append(text);
+        window.userSelectionNode=text;
+        const range=document.createRange();range.setStart(text,0);range.setEnd(text,text.length);
+        document.getSelection().removeAllRanges();document.getSelection().addRange(range);
+        k.view.setOptions({...k.options,disableLineNumbers:true});k.view.render(true);
+      })()`);
+      await page.waitForFunction("!window.findOldRow.isConnected", undefined, { timeout: 5000 });
+      assert.deepEqual(await js(page, `({text:document.getSelection().toString(),node:document.getSelection().anchorNode===window.userSelectionNode,collapsed:document.getSelection().isCollapsed})`),
+        { text: 'user selection', node: true, collapsed: false });
     } },
     { name: "Find uses the library line cuts", patch: `diff --git a/long.ts b/long.ts
 --- a/long.ts

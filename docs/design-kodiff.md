@@ -311,7 +311,12 @@ breaks it. The design's answers to the libraries' gaps:
   gives counts, not places: the module also scans the code with the
   library's scan and merges the comments' matches in row order. The
   library's search panel is hidden, and the focus goes back to the
-  diff after the library opens a search (user). While a comment
+  diff after the library opens a search (user). Find puts a caret at
+  the match's start (its end when it searches backwards). A render of
+  the library can replace the match's row, which takes the caret with
+  it, so `find.ts` puts the caret back after such a render, until
+  the user presses a key or a pointer or selects other text, or Find
+  moves or is cancelled. While a comment
   editor is open, Find is off (user): `__koFind` answers `cancelled`,
   so the app runs no native find, and `__koFindCancel` does nothing,
   so the editor keeps its focus, mode and caret.
@@ -403,8 +408,13 @@ require of a copy.
   `review.tree` decides, so a column that the user hid stays hidden
   when the pane grows. There is one tree: while it floats, the same
   `#sidebar`, with its foot, is in a native modal `dialog`, so the
-  diff behind it is inert; the Send menu is inside the sidebar, so
-  it is in the dialog's layer too. The floating tree closes on
+  diff behind it is inert; the Send menu (the library's `Popup`,
+  which the foot's island renders into `#sidebar`) is inside the
+  sidebar, so it is in the dialog's layer too, and it places itself
+  against the sidebar or the dialog, whichever holds it. The menu
+  closes on a press outside it, but not on a press on its arrow,
+  which toggles it; Escape reaches it only through the page's one
+  `keydown` listener. The floating tree closes on
   Escape, `t`, a click that starts and ends outside it, a file
   (the cursor goes to its header), Send, and when the column comes
   back; Comments, Wrap and the layout keep it open. A close without
