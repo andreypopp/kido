@@ -1979,7 +1979,7 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
                 return
             }
             if case .disabled = page.presentation { releaseWebview() }
-            path = "/"
+            path = value.page.path
             serving = value.serving
         case (.terminal, .page), (.page, .terminal): return
         }

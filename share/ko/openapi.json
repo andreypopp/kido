@@ -798,6 +798,26 @@
               "pane": {
                 "$ref": "#/components/schemas/PaneId"
               },
+              "path": {
+                "$ref": "#/components/schemas/PageLocation"
+              },
+              "type": {
+                "const": "page",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "pane",
+              "path"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "pane": {
+                "$ref": "#/components/schemas/PaneId"
+              },
               "request": {
                 "$ref": "#/components/schemas/NavigationId"
               },
@@ -3159,6 +3179,12 @@
         ],
         "type": "object"
       },
+      "PageLocation": {
+        "maxLength": 2048,
+        "minLength": 1,
+        "pattern": "^/[\\x20-\\x22\\x24-\\x7e]*$",
+        "type": "string"
+      },
       "PaneDead": {
         "properties": {
           "dead": {
@@ -5207,6 +5233,9 @@
         "oneOf": [
           {
             "properties": {
+              "page": {
+                "$ref": "#/components/schemas/Page"
+              },
               "serving": {
                 "type": "boolean"
               },
@@ -5217,7 +5246,8 @@
             },
             "required": [
               "type",
-              "serving"
+              "serving",
+              "page"
             ],
             "type": "object"
           },

@@ -208,7 +208,12 @@ mod tests {
                 ("koa.session", json!("session")),
             ],
         );
-        let page = ko_wire::protocol::Surface::Page { serving: false };
+        let page = ko_wire::protocol::Surface::Page {
+            serving: false,
+            page: ko_wire::protocol::webview::Page {
+                path: "/".to_owned().try_into().unwrap(),
+            },
+        };
         let plain = classify(
             None,
             fixture.telemetry.foreground.as_ref(),

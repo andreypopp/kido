@@ -42,6 +42,7 @@ pub(crate) enum SavedBody {
     Terminal {},
     Page {
         command: Command,
+        page: protocol::webview::PageLocation,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         fixed_title: Option<Name>,
         close_confirm: CloseConfirm,
@@ -884,6 +885,7 @@ fn project(pane: &Pane, hostname: &str) -> Option<SavedPane> {
             Body::Terminal { .. } => SavedBody::Terminal {},
             Body::Page { command, .. } => SavedBody::Page {
                 command: command.clone(),
+                page: pane.webview().page_location()?.clone(),
                 fixed_title: pane.fixed_title().cloned(),
                 close_confirm: pane.close_confirm(),
             },
@@ -1235,6 +1237,7 @@ mod tests {
         assert_eq!(protocol::decode::<Saved>(&bytes).unwrap(), saved);
         saved.panes[0].body = SavedBody::Page {
             command: protocol::decode(br#"{"type":"page","argv":["/bin/echo","saved"]}"#).unwrap(),
+            page: "/saved?topic=two".to_owned().try_into().unwrap(),
             fixed_title: None,
             close_confirm: CloseConfirm::default(),
         };

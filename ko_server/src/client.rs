@@ -47,6 +47,10 @@ pub(crate) enum Change {
     Select(NavigationId, Selection),
     Switch(NavigationId, Switch),
     Claim,
+    Page {
+        pane: PaneId,
+        path: ko_wire::protocol::webview::PageLocation,
+    },
     Resize {
         previous: Sizing,
     },
@@ -140,6 +144,7 @@ impl Client {
             (Some(_), ClientRequest::ClipboardAnswer { id, served }) => {
                 Ok(Change::Answer { id, served })
             }
+            (Some(_), ClientRequest::Page { pane, path }) => Ok(Change::Page { pane, path }),
             (Some(_), ClientRequest::Hello(_)) => Err("hello already received"),
         }
     }

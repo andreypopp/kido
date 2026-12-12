@@ -74,10 +74,9 @@ pub(crate) enum Spawn<'a> {
 pub(crate) enum Body {
     Terminal {
         proc: Box<PaneProc>,
-        page: Option<ko_wire::protocol::webview::Page>,
     },
     Page {
-        process: crate::page_program::PageProgram,
+        process: Box<crate::page_program::PageProgram>,
         command: ko_wire::protocol::Command,
     },
 }
@@ -147,7 +146,6 @@ impl Pane {
                 launch.size,
                 Body::Terminal {
                     proc: Box::new(PaneProc::spawn(config, &launch, stamps, io)?),
-                    page: None,
                 },
             ),
             Spawn::Page { id, size, env, cwd } => (
@@ -160,15 +158,21 @@ impl Pane {
                             return Err(io::Error::other("terminal launch for page"));
                         }
                     },
-                    process: crate::page_program::PageProgram::spawn(
+                    process: Box::new(crate::page_program::PageProgram::spawn(
                         &birth.program.argv,
                         env,
                         birth.program.cwd,
                         cwd,
                         io.poll,
-                    )?,
+                    )?),
                 },
             ),
+        };
+        let location = match &body {
+            Body::Terminal { .. } => crate::webview::Location::Terminal { page: None },
+            Body::Page { .. } => crate::webview::Location::Page {
+                path: "/".to_owned().try_into().map_err(io::Error::other)?,
+            },
         };
         Ok(Pane {
             id,
@@ -189,7 +193,11 @@ impl Pane {
             token,
             model: PaneModel::default(),
             inbox: Inbox::default(),
-            webview: crate::webview::PaneWebview::default(),
+            webview: crate::webview::PaneWebview {
+                location,
+                serial: 0,
+                serving: None,
+            },
         })
     }
 
@@ -301,15 +309,15 @@ impl Pane {
     }
 
     pub(crate) fn page(&self) -> Option<&ko_wire::protocol::webview::Page> {
-        match &self.body {
-            Body::Terminal { page, .. } => page.as_ref(),
-            Body::Page { .. } => None,
+        match &self.webview.location {
+            crate::webview::Location::Terminal { page } => page.as_ref(),
+            crate::webview::Location::Page { .. } => None,
         }
     }
 
     pub(crate) fn set_page(&mut self, next: Option<ko_wire::protocol::webview::Page>) -> bool {
-        match &mut self.body {
-            Body::Terminal { page, .. } if *page != next => {
+        match &mut self.webview.location {
+            crate::webview::Location::Terminal { page } if *page != next => {
                 *page = next;
                 true
             }
@@ -319,9 +327,14 @@ impl Pane {
 
     pub(crate) fn surface(&self) -> ko_wire::protocol::Surface {
         let serving = self.webview.serving.is_some();
-        match &self.body {
-            Body::Page { .. } => ko_wire::protocol::Surface::Page { serving },
-            Body::Terminal { page, .. } => ko_wire::protocol::Surface::Terminal {
+        match &self.webview.location {
+            crate::webview::Location::Page { path } => ko_wire::protocol::Surface::Page {
+                serving,
+                page: ko_wire::protocol::webview::Page {
+                    path: path.clone().into(),
+                },
+            },
+            crate::webview::Location::Terminal { page } => ko_wire::protocol::Surface::Terminal {
                 webview: (page.is_some() || serving).then(|| ko_wire::protocol::webview::Webview {
                     page: page.clone(),
                     serving,

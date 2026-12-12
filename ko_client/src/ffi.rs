@@ -1459,6 +1459,31 @@ pub unsafe extern "C" fn ko_client_focus(client_: *const Client, focused: bool) 
 
 /// # Safety
 ///
+/// `client` is a live handle; `pane` and `path` are NUL-terminated strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ko_client_page(
+    client_: *const Client,
+    pane: *const c_char,
+    path: *const c_char,
+) -> Code {
+    let client = client_call!(client_);
+    let scope = ();
+    // SAFETY: ko_client.h requires these strings to remain readable for this call.
+    let (pane, path) = unsafe { (text_of(pane, &scope), text_of(path, &scope)) };
+    let (Some(pane), Some(path)) = (pane, path) else {
+        return Code::Argument;
+    };
+    let (Ok(pane), Ok(path)) = (pane.parse(), path.to_owned().try_into()) else {
+        return Code::Argument;
+    };
+    request(
+        &client,
+        Command::Request(ClientRequest::Page { pane, path }),
+    )
+}
+
+/// # Safety
+///
 /// `client` is a live handle. `panes` is null with `count` 0, or points to
 /// `count` NUL-terminated strings.
 #[unsafe(no_mangle)]
@@ -5162,7 +5187,12 @@ mod tests {
         {
             let connected = super::client(client).unwrap();
             let mut row = pane_row(1, None).row;
-            row.surface = ko_wire::protocol::Surface::Page { serving: true };
+            row.surface = ko_wire::protocol::Surface::Page {
+                serving: true,
+                page: ko_wire::protocol::webview::Page {
+                    path: "/".to_owned().try_into().unwrap(),
+                },
+            };
             locked(&connected.shared.model)
                 .as_mut()
                 .unwrap()

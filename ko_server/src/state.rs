@@ -566,6 +566,7 @@ impl State {
         read: &Read,
     ) -> Result<Snapshot, PutFailure> {
         let restoring = matches!(panes, NewPanes::Restored(_));
+        let mut locations = BTreeMap::new();
         let created = match panes {
             NewPanes::Requested(created) => created,
             NewPanes::Restored(panes) => panes
@@ -575,9 +576,13 @@ impl State {
                         crate::saved::SavedBody::Terminal {} => (None, None, Default::default()),
                         crate::saved::SavedBody::Page {
                             command,
+                            page,
                             fixed_title,
                             close_confirm,
-                        } => (Some(command), fixed_title, close_confirm),
+                        } => {
+                            locations.insert(pane.id, page);
+                            (Some(command), fixed_title, close_confirm)
+                        }
                     };
                     let request = CreatePane {
                         cwd: pane.cwd.map(protocol::Cwd::Path),
@@ -678,6 +683,11 @@ impl State {
                         AddError::Io(error) => PutFailure::Io(error.to_string()),
                     });
                 }
+            }
+        }
+        for (id, path) in locations {
+            if let Some(pane) = self.panes.find_mut(id) {
+                pane.webview_mut().set_location(path);
             }
         }
         if !restoring {
@@ -2141,6 +2151,7 @@ impl State {
                 }
                 return;
             }
+            Change::Page { pane, path } => return self.webview_location(poll, index, pane, path),
             Change::Nothing => return self.refocus(poll),
             Change::Answer { id: read, served } => {
                 return self.clipboard_answered(poll, id, read, served);

@@ -1465,7 +1465,12 @@ mod tests {
     fn program_failure_survives_coalesced_removal() {
         let mut model = model(Layout { sessions: vec![] });
         let mut listing = entry(1, &[]);
-        listing.row.surface = protocol::Surface::Page { serving: false };
+        listing.row.surface = protocol::Surface::Page {
+            serving: false,
+            page: ko_wire::protocol::webview::Page {
+                path: "/".to_owned().try_into().unwrap(),
+            },
+        };
         listing.row.title = "Configuration draft".to_owned();
         listing.row.command = vec![
             "/usr/bin/konfigure".to_owned(),
@@ -1495,11 +1500,21 @@ mod tests {
     fn page_failure_keeps_the_row_until_layout_removes_it() {
         let mut model = model(Layout { sessions: vec![] });
         let mut listing = entry(1, &[]);
-        listing.row.surface = protocol::Surface::Page { serving: false };
+        listing.row.surface = protocol::Surface::Page {
+            serving: false,
+            page: protocol::webview::Page {
+                path: "/".to_owned().try_into().unwrap(),
+            },
+        };
         model.apply(announced(one_pane_layout(&[1]), vec![listing]));
         model.apply(ClientEvent::Surface {
             pane: pane(1),
-            surface: protocol::Surface::Page { serving: true },
+            surface: protocol::Surface::Page {
+                serving: true,
+                page: protocol::webview::Page {
+                    path: "/".to_owned().try_into().unwrap(),
+                },
+            },
         });
         let before = model.panes.clone();
         assert_eq!(
@@ -1523,7 +1538,12 @@ mod tests {
         assert_eq!(model.panes, before);
         assert_eq!(
             model.panes[0].row.surface,
-            protocol::Surface::Page { serving: true }
+            protocol::Surface::Page {
+                serving: true,
+                page: protocol::webview::Page {
+                    path: "/".to_owned().try_into().unwrap()
+                }
+            }
         );
         model.apply(announced(one_pane_layout(&[]), vec![]));
         assert_eq!(model.panes, vec![]);

@@ -719,6 +719,11 @@ export interface components {
             /** @constant */
             type: "hello";
         } & components["schemas"]["Hello"]) | {
+            pane: components["schemas"]["PaneId"];
+            path: components["schemas"]["PageLocation"];
+            /** @constant */
+            type: "page";
+        } | {
             pane?: components["schemas"]["PaneId"];
             request: components["schemas"]["NavigationId"];
             session?: components["schemas"]["SessionId"];
@@ -1370,6 +1375,7 @@ export interface components {
         Page: {
             path: components["schemas"]["WebviewPath"];
         };
+        PageLocation: string;
         PaneDead: {
             dead: components["schemas"]["Dead"];
             pane: components["schemas"]["PaneId"];
@@ -1948,6 +1954,7 @@ export interface components {
             type: "refuse";
         };
         Surface: {
+            page: components["schemas"]["Page"];
             serving: boolean;
             /** @constant */
             type: "page";

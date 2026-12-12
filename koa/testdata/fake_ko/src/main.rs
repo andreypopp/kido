@@ -485,7 +485,12 @@ fn new_pane(body: &str) -> ExitCode {
             | None => false,
         };
         let surface = if page {
-            protocol::Surface::Page { serving: false }
+            protocol::Surface::Page {
+                serving: false,
+                page: ko_wire::protocol::webview::Page {
+                    path: fixture(&json!("/")),
+                },
+            }
         } else {
             protocol::Surface::Terminal { webview: None }
         };

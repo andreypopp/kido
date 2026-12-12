@@ -285,6 +285,12 @@ private final class UploadReader: @unchecked Sendable {
         }
     }
 
+    public func page(pane: PaneID, url: URL) throws {
+        let path = try webviewPath(url)
+        let code = try handle.call { ko_client_page($0, pane.description, path) }
+        guard code == KO_OK else { throw KoError(code: code) }
+    }
+
     func webviewFetch(pane: PaneID, request: URLRequest, callbacks: inout ko_webview_fetch_callbacks) throws -> OpaquePointer {
         var out: OpaquePointer?
         let headers = (request.allHTTPHeaderFields ?? [:]).map { (strdup($0.key)!, strdup($0.value)!) }

@@ -279,7 +279,8 @@ the viewport and the windows that it displays with their sizes. It also reports 
 limits and the runtimes with their link states (section 15), then the
 full layout document with every pane's row (section 7), then events
 (section 6). Later the client sends a selection, a relative switch, a size
-report, a focus change or a clipboard answer, all on this connection.
+report, a focus change, a clipboard answer or a page pane's location
+(section 16), all on this connection.
 A size has at least one column and row and at most
 `MAX_DIMENSION` (`ko_pane_wire/src/frame.rs`) of each; the server refuses
 a hello or a size outside that range, and a report that names a window
@@ -1678,11 +1679,30 @@ pane's page, its serve stream and its requests in flight. The wire
 form is `Webview` in `ko_wire/src/protocol/webview.rs`: the page, if the
 program entered one, and `serving`, derived from the open stream. A terminal pane's surface (`Surface`) carries it as
 `webview`, absent when there is no page and no stream; a page pane's
-surface carries only `serving`. A `surface`
+surface carries `serving` and its location, `page`. A `surface`
 event carries the pane's whole surface on each change (section 6). `leave`, the pane's death, RIS and a primary
 prompt start (OSC 133 `A`) remove the page; the death also closes the
-serve stream. The alternate screen does not touch it. Nothing
-persists. The status model does not read it.
+serve stream. The alternate screen does not touch it. A terminal
+pane's page does not persist; a page pane's location is saved with its
+session. The status model does not read it.
+
+**The location of a page pane.** It is `/` at birth and never
+absent. The server cannot see it change: a page changes it with
+`history.replaceState` or `pushState` without a request, and a
+fragment never reaches a server. So the client that shows the page
+reports it with the client message `page`: the pane and the path with
+its query, never the fragment, when the main frame's location changed.
+The server stores it, sends `surface`, and saves the session. A report
+for a pane that no longer exists is ignored, as a size report that
+crosses a removal; a terminal pane or a path with `#` is refused
+(section 3). A report of the stored path changes nothing. The last
+report wins when two clients show the pane. A `surface` event does not
+navigate a page that a client shows: a client loads `page.path` only
+when it makes the page's web view. After a restore the pane has its
+saved location before its program can open its serve stream, so the
+first `surface` message carries it. The location is in every client's
+`surface` event and in the saved file, so a program does not put a
+secret or a draft there.
 
 **The serve stream**, `GET /panes/{id}/webview_serve`, a WebSocket of
 JSON text messages (`ServeIn` and `ServeOut` in

@@ -2357,8 +2357,15 @@ its Ghostty surface and an optional page over it, or a page, with no
 surface, no view of the pane (`ko_view_open` refuses one) and no
 feed. The look of each state is in `app/design/page-panes/NOTES.md`.
 
-- The page is `/`, and the web view is the pane's input for its
-  life. The cell and the font come from the session's metric
+- The page is the row's location (`page.path`), and the web view
+  is the pane's input for its life. A new web view loads it: at the
+  first show, after a restore and after a release. A `surface` event
+  that only changes the location does not navigate a live page.
+  The view observes its web view's URL (a navigation, a `pushState`
+  or a `replaceState`) and sends the path and the query, never the
+  fragment, with `ko_client_page`, at most one report on the main
+  queue at a time, with the newest URL when it runs
+  (protocol.md, section 16). The cell and the font come from the session's metric
   ("The session's metric"), and the theme from the owner's Ghostty
   configuration and the pane's paper, as for a page over a terminal
   (`updateTheme` in `app/App/WebviewPaneView.swift`).

@@ -2721,8 +2721,10 @@ public enum KoSchema {
     }
 
     public struct SurfacePage: Codable, Equatable, Sendable {
+        public var page: Page
         public var serving: Bool
-        public init(serving: Bool) {
+        public init(page: Page, serving: Bool) {
+            self.page = page
             self.serving = serving
         }
     }

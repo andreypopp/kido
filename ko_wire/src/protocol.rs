@@ -847,6 +847,7 @@ pub struct Progress {
 pub enum Surface {
     Page {
         serving: bool,
+        page: webview::Page,
     },
     Terminal {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2029,6 +2030,10 @@ pub struct Switch {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientRequest {
     Hello(Hello),
+    Page {
+        pane: PaneId,
+        path: webview::PageLocation,
+    },
     Select {
         request: NavigationId,
         #[serde(flatten)]

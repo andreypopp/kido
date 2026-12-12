@@ -5,6 +5,64 @@ use crate::harness::{poll, start};
 use crate::outer::{Keys, Outer};
 
 #[test]
+fn saved_page_location_is_restored_before_serving() {
+    let mut server = start(&[]);
+    let made = crate::panes::post(
+        &server,
+        None,
+        "/panes",
+        &json!({"command":{"type":"page","argv":["/bin/sh","-c","printf '%s' \"$KO_PANE_TOKEN\" > token; exec cat"]},"cwd":server.scratch.to_str().unwrap()}),
+    );
+    let pane = made["pane"].as_str().unwrap();
+    let (mut client, _) = server.client(None);
+    client.send(&json!({"type":"page","pane":pane,"path":"/restored?topic=two"}));
+    assert_eq!(
+        client.event("surface")["surface"]["page"]["path"],
+        "/restored?topic=two"
+    );
+    let file = server
+        .dir
+        .join("sessions")
+        .join(made["session"].as_str().unwrap())
+        .join("layout.json");
+    poll("saved page location", || {
+        std::fs::read(&file)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .is_some_and(|saved| saved["panes"][0]["body"]["page"] == "/restored?topic=two")
+    });
+    assert_eq!(server.ko(&["kill-server"], "").exit, Exit::Exited(0));
+    std::fs::remove_file(server.scratch.join("token")).unwrap();
+    server.start_again(&[]);
+    let (mut client, _) = server.client(None);
+    client.send(&json!({"type":"select","request":1,"session":made["session"]}));
+    client.event("selected");
+    assert_eq!(
+        server.row(pane)["surface"]["page"]["path"],
+        "/restored?topic=two"
+    );
+    poll("restored token", || {
+        std::fs::read_to_string(server.scratch.join("token")).is_ok_and(|token| !token.is_empty())
+    });
+    let mut headers = server.headers();
+    headers.push(("Ko-Pane".into(), pane.into()));
+    headers.push((
+        "Ko-Pane-Token".into(),
+        std::fs::read_to_string(server.scratch.join("token")).unwrap(),
+    ));
+    let mut serving = server
+        .dial_ws(&format!("/panes/{pane}/webview_serve"), Some(headers), 101)
+        .unwrap();
+    match serving.read() {
+        crate::harness::Message::Text(text) => assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap()["surface"]["page"]["path"],
+            "/restored?topic=two"
+        ),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
 fn saved_id_space_survives_restarts_and_does_not_reuse_deleted_ids() {
     use crate::harness::write_config;
 

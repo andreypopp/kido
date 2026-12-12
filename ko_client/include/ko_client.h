@@ -680,6 +680,12 @@ ko_code ko_client_size(const ko_client *client, ko_size viewport, const ko_windo
 
 ko_code ko_client_focus(const ko_client *client, bool focused);
 
+/* Report the main-frame location of a page pane. pane and path are readable
+   NUL-terminated UTF-8 strings. path includes the query, not the fragment.
+   Invalid ids or paths, including a fragment, return KO_ERR_ARGUMENT.
+   KO_OK means queued; the server can refuse the report. */
+ko_code ko_client_page(const ko_client *client, const char *pane, const char *path);
+
 /*
  * Answers the clipboard read `id` of a KO_EVENT_CLIPBOARD_READ. `contents` NULL refuses the read;
  * an array (also of `count` 0) answers it with exactly those representations, and `available`
