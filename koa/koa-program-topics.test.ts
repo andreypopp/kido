@@ -4,7 +4,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { realFixture, writeSession } from './koa-program-fixture.ts';
-import { ofType, pollUntil } from './koa-agent-fixture.ts';
+import { ofType, pollUntil, gatedCommand } from './koa-agent-fixture.ts';
 import { parseTopicId } from './records.ts';
 import type { Routes } from './page/http.ts';
 import { contentText } from './text.ts';
@@ -35,10 +35,74 @@ async function finished(app: App, text: string, topic = A) {
   await app.until(ofType('state', record => !record.working), app.count() - 1);
 }
 async function pageItems(app: App): Promise<Routes['/items']['response']> {
-  const response = await fetch(app.url(`items?before=${Number.MAX_SAFE_INTEGER}`));
-  assert.deepEqual(response.status, 200);
-  return response.json();
+  const current = state(app), topics = 'topics' in current && current.topics.length ? current.topics.map(row => row.id) : [undefined];
+  const pages: Routes['/items']['response'][] = await Promise.all(topics.map(async topic => {
+    const response = await fetch(app.url(`items?before=${Number.MAX_SAFE_INTEGER}${topic ? '&topic=' + topic : ''}`));
+    assert.deepEqual(response.status, 200); return response.json();
+  }));
+  const rows = new Map<number, WireItem>();
+  for (const page of pages) for (const item of page.items) if (rows.get(item.seq)?.kind !== 'assistant' || item.kind !== 'notify') rows.set(item.seq, item);
+  return { epoch: pages[0].epoch, from: Math.min(...pages.map(page => page.from)), more: pages.some(page => page.more), items: [...rows.values()].sort((a, b) => a.seq - b.seq) };
 }
+test('a typed command owns its row without making its unknown topic, also after rebuild', {timeout:15000}, async t => {
+  const app=await realFixture(t,{replies:[{text:'answer'}],extensions:{'back.ts':`export default function(pi){pi.registerCommand('back',{description:'fixture rebuild',handler:async(_args,ctx)=>{const entry=ctx.sessionManager.getBranch().find(entry=>entry.type==='message'&&entry.message.role==='assistant');if(!entry)throw Error('missing assistant');await ctx.navigateTree(entry.id,{summarize:false})}})}`}});
+  await finished(app,'first',A);const cursor=app.count();
+  assert.deepEqual((await send(app,'/session',B)).status,200);
+  const item=await app.until(ofType('item',record=>record.item.kind==='command'),cursor);assert.ok('topic' in item.item);assert.deepEqual(item.item.topic,B);
+  const current=state(app);assert.ok('topics' in current);assert.equal(current.topics.some(topic=>topic.id===B),false);
+  const fetchItems=async(topic:string):Promise<Routes['/items']['response']>=>(await fetch(app.url(`items?topic=${topic}&before=${Number.MAX_SAFE_INTEGER}`))).json();
+  assert.equal((await fetchItems(B)).items.some(row=>row.kind==='command'),true);assert.equal((await fetchItems(A)).items.some(row=>row.kind==='command'),false);
+  const start=app.count();await send(app,'/back',A);await app.until(ofType('reset'),start);
+  assert.equal((await fetchItems(B)).items.some(row=>row.kind==='command'&&'topic' in row&&row.topic===B),true);
+});
+test('the first topic window includes startup notices and a later topic does not',{timeout:15000},async t=>{
+  const app=await realFixture(t,{replies:[{text:'Alpha'},{text:'Beta'}],extensions:{'startup.ts':`export default function(pi){pi.on('session_start',(_event,ctx)=>{ctx.ui.notify('Startup wide notice','info')})}`}});
+  await finished(app,'Alpha',A);await finished(app,'Beta',B);
+  for(const topic of [A,B]){const result:Routes['/items']['response']=await(await fetch(app.url(`items?topic=${topic}&before=${Number.MAX_SAFE_INTEGER}`))).json();assert.equal(result.items.some(item=>item.kind==='notify'&&item.text.text==='Startup wide notice'),topic===A)}
+});
+test('abort requires a target', { timeout: 10000 }, async t => {
+  const app = await realFixture(t, { replies: [] });
+  assert.deepEqual((await app.post('abort', {})).status, 400);
+});
+test('abort command and turn are independent across topics', { timeout: 15000 }, async t => {
+  const app = await realFixture(t, { replies: [{ gate: 'A', text: 'A done' }] });
+  await send(app, 'A working'); await pollUntil(() => app.provider.requests.length === 1, 5000, 'A request');
+  try {
+    await send(app, '!' + gatedCommand('command-one'), B);
+    await app.until(ofType('state', record => record.bash.some(card => card.phase === 'running')));
+    assert.deepEqual((await app.post('abort', { target: 'command' })).status, 200);
+    const stopped = await app.until(ofType('state', record => record.bash.some(card => card.phase === 'completed')));
+    assert.deepEqual(stopped.working, true);
+    const cursor = app.count(); await send(app, '!' + gatedCommand('command-two'), B);
+    await app.until(ofType('state', record => record.bash.some(card => card.phase === 'running')), cursor);
+    assert.deepEqual((await app.post('abort', { target: 'turn' })).status, 200);
+    const idle = await app.until(ofType('state', record => !record.working && record.bash.some(card => card.phase === 'running')), cursor);
+    assert.ok(idle.bash.some(card => card.phase === 'running'));
+  } finally { await writeFile(join(app.cwd, 'command-two'), 'release'); app.provider.release('A'); }
+});
+test('items requires a root topic and returns its hundred, shared summary and foreign error', { timeout: 15000 }, async t => {
+  const app = await realFixture(t, { replies: [], setup: async ({ cwd, sessions }) => {
+    const manager = SessionManager.create(cwd, sessions);
+    for (let index = 0; index < 56; index++) {
+      const topic = index === 20 ? B : A;
+      manager.appendCustomMessageEntry(TURN, '', false, { turn: String(index).padStart(8, '0'), origin: { type: 'topic', topic } });
+      manager.appendMessage({ role: 'user', content: `${topic} ${index}`, timestamp: index * 2 });
+      manager.appendMessage({ role: 'assistant', content: [{ type: 'text', text: `${topic} reply ${index}` }], api: 'openai-completions', provider: 'fake', model: 'fake-model', usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: index === 20 ? 'error' : 'stop', ...(index === 20 ? { errorMessage: 'B failed' } : {}), timestamp: index * 2 + 1 });
+      if (index === 20) manager.appendCompaction('session-wide summary', null, 1);
+    }
+    manager.appendSessionInfo('topics history'); const file = manager.getSessionFile(); assert.ok(file); return ['--session', file];
+  } });
+  const missing = new URL(app.url(`items?before=${Number.MAX_SAFE_INTEGER}`)); missing.searchParams.delete('topic');
+  assert.deepEqual((await fetch(missing)).status, 400);
+  const response = await fetch(app.url(`items?topic=${A}&before=${Number.MAX_SAFE_INTEGER}`)); assert.deepEqual(response.status, 200);
+  const page: Routes['/items']['response'] = await response.json();
+  const messages = page.items.filter(item => (item.kind === 'user' || item.kind === 'assistant') && item.topic === A);
+  assert.deepEqual(messages.length, 100); assert.equal(page.items.some(item => item.kind === 'user' && item.topic === B), false); assert.deepEqual(page.more, true);
+  assert.ok(page.items.some(item => item.kind === 'summary' && item.text === 'session-wide summary'));
+  assert.ok(page.items.some(item => item.kind === 'assistant' && item.topic === B && item.error === 'B failed'));
+  const other: Routes['/items']['response'] = await (await fetch(app.url(`items?topic=${B}&before=${Number.MAX_SAFE_INTEGER}`))).json();
+  assert.ok(other.items.some(item => item.kind === 'assistant' && item.topic === B && item.error === 'B failed'));
+});
 test('topic routes name, archive, move and merge record changes and publish state', { timeout: 15000 }, async t => {
   const app = await realFixture(t, { replies: [{ text: 'first answer' }, { text: 'other answer' }] });
   await finished(app, 'first'); await finished(app, 'other', B);
@@ -53,9 +117,13 @@ test('topic routes name, archive, move and merge record changes and publish stat
     assert.ok(custom?.type === 'custom');
     assert.deepEqual(custom.data, kind === 'name' ? { topic: A, change: { type: 'name', name: 'Alpha name', by: 'user' } } : kind === 'archive' ? { topic: A, change: { type: 'archive', archived: true } } : kind === 'merge' ? { topic: A, change: { type: 'merge', into: B } } : { turn, topic: B });
     await app.until(ofType('state', record => 'topics' in record && (kind === 'name' ? record.topics.some(row => row.id === A && row.name === 'Alpha name') : kind === 'archive' ? record.topics.some(row => row.id === A && row.archived) : kind === 'merge' ? !record.topics.some(row => row.id === A) : record.topics.some(row => row.id === A && row.at === 0))), cursor);
+    if (kind === 'merge') {
+      assert.deepEqual(app.records().slice(cursor).filter(ofType('item', record => record.item.kind === 'retopic')), []);
+      const current = state(app); assert.ok('merged' in current); assert.deepEqual(current.merged, [[A, B]]);
+    }
     if (kind === 'merge' || kind === 'turn') {
-      await app.until(ofType('item', record => record.item.kind === 'retopic'), cursor);
-      assert.deepEqual(app.records().slice(cursor).filter(ofType('item', record => record.item.kind === 'retopic')).length, 1);
+      if (kind === 'turn') await app.until(ofType('item', record => record.item.kind === 'retopic'), cursor);
+      assert.deepEqual(app.records().slice(cursor).filter(ofType('item', record => record.item.kind === 'retopic')).length, kind === 'turn' ? 1 : 0);
       const after = await pageItems(app);
       assert.ok(after.items.filter(item => item.kind === 'user' || item.kind === 'assistant').every(item => item.topic === B));
     }
@@ -87,7 +155,8 @@ test('topic route edges reject invalid, unknown and dropped ids and preserve no-
     assert.deepEqual((await app.post('topics/archive', { topic: A, archived: false })).status, 200);
     const latest = branch(app).findLast(entry => entry.type === 'custom' && entry.customType === TOPIC); assert.ok(latest?.type === 'custom');
     assert.deepEqual(latest.data, { topic: B, change: { type: 'archive', archived: false } });
-    const page = await pageItems(app), metadata = page.items.find(item => item.kind === 'retopic'), first = page.items.find(item => item.kind === 'user'); assert.ok(metadata && first);
+    assert.deepEqual((await send(app, '/session', B)).status, 200);
+    const page = await pageItems(app), metadata = page.items.find(item => item.kind === 'command'), first = page.items.find(item => item.kind === 'user'); assert.ok(metadata && first);
     for (const [seq, epoch, topic, status] of [[metadata.seq, page.epoch, B, 400], [Number.MAX_SAFE_INTEGER, page.epoch, B, 400], [-1, page.epoch, B, 400], [0, 'stale', B, 409], [0, page.epoch, 'dddddddd', 404]] as const) assert.deepEqual((await app.post('topics/turn', { seq, epoch, topic })).status, status);
     const before = branch(app).length;
     assert.deepEqual((await app.post('topics/turn', { epoch: page.epoch, seq: first.seq, topic: B })).status, 200);
@@ -103,6 +172,8 @@ test('all topic routes refuse a child view', { timeout: 15000 }, async t => {
   const listed = await app.until(ofType('state', record => record.agents.some(agent => agent.name === 'kid'))), kid = listed.agents.find(agent => agent.name === 'kid'); assert.ok(kid?.target.type === 'view');
   const child = await app.subscribe(kid.target.id); assert.deepEqual(child.status, 200);
   const reset = await child.until(ofType('reset'));
+  assert.deepEqual((await child.get(`items?before=${Number.MAX_SAFE_INTEGER}&topic=${A}`)).status, 400);
+  assert.deepEqual((await child.get(`items?before=${Number.MAX_SAFE_INTEGER}`)).status, 200);
   try {
     for (const [path, body] of [['name', { topic: A, name: 'Name' }], ['archive', { topic: A, archived: true }], ['merge', { from: A, into: B }], ['turn', { topic: A, epoch: reset.epoch, seq: 0 }]] as const) assert.deepEqual((await child.post(`topics/${path}`, body)).status, 409);
   } finally { app.provider.release('child'); }
@@ -157,7 +228,7 @@ test('a move emits disjoint inherited ranges and rebuild keeps the new topics wi
   const start = app.count();
   assert.deepEqual((await app.post('topics/turn', { epoch: before.epoch, seq: user.seq, topic: B })).status, 200);
   const correction = await app.until(ofType('item', record => record.item.kind === 'retopic'), start); assert.ok(correction.item.kind === 'retopic');
-  assert.deepEqual(correction.item.change, { type: 'turns', ranges: [[user.seq, replyNamed(before.items, 'P done').seq], [report.seq, replyNamed(before.items, 'R done').seq]] });
+  assert.deepEqual(correction.item.ranges, [[user.seq, replyNamed(before.items, 'P done').seq], [report.seq, replyNamed(before.items, 'R done').seq]]);
   const changed = await pageItems(app);
   assert.ok(changed.items.filter(item => item.kind === 'user' || item.kind === 'assistant' || item.kind === 'agent').every(item => item.topic === B));
   const file = state(app).sessionFile; assert.ok(file); const switching = app.count();
@@ -304,7 +375,7 @@ test('another topic waits outside pi; take-back drops an unused topic; stop star
   assert.deepEqual((await (await app.post('queue/clear', { topic: B })).json()).followUp.map((row: { text: string }) => row.text), ['other']);
   await app.until(ofType('state', record => 'topics' in record && !record.topics.some(row => row.id === B)));
   assert.deepEqual((await send(app, 'again', 'cccccccc')).status, 200);
-  assert.deepEqual((await app.post('abort')).status, 200);
+  assert.deepEqual((await app.post('abort', { target: 'turn' })).status, 200);
   await pollUntil(() => app.provider.requests.length === 2, 5000, 'held turn after stop');
   assert.match(JSON.stringify(app.provider.requests[1]?.body.messages), /again/);
   assert.deepEqual((await send(app, 'return to A')).status, 200);

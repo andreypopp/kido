@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 import { parseTopicId, parseTurnId, parseTopicName } from './records.ts';
-import { TURN, TOPIC, TURN_TOPIC, BASH, createGate, noTopics, foldTopics, stepTopics, touchTopics, topicList, topicOf, resolveTopic, hasTopic, nameable, lineage, movedTurns, bashTopic, turnDetails } from './koa-topics.ts';
+import { TURN, TOPIC, TURN_TOPIC, BASH, createGate, noTopics, foldTopics, stepTopics, touchTopics, topicList, topicOf, resolveTopic, mergedTopics, firstTopic, hasTopic, nameable, lineage, movedTurns, bashTopic, turnDetails } from './koa-topics.ts';
 
 function topic(value: string) {
   const id = parseTopicId(value);
@@ -24,6 +24,11 @@ function entry(value: EntryInput): SessionEntry {
 }
 const edit = (topic: typeof A, change: object) => entry({ type: 'custom', customType: TOPIC, data: { topic, change } });
 const made = (topic: typeof A) => edit(topic, { type: 'made' });
+test('first topic follows the earliest surviving making ordinal through merges',()=>{
+  assert.equal(firstTopic(noTopics()),undefined);assert.equal(firstTopic(foldTopics([made(B),made(A)])),B);
+  assert.equal(firstTopic(foldTopics([made(B),made(A),edit(B,{type:'merge',into:A})])),A);
+  assert.equal(firstTopic(foldTopics([made(B),made(A),edit(B,{type:'dropped'})])),A);
+});
 const marker = (turn = P, origin: object = { type: 'topic', topic: A }) => entry({ type: 'custom_message', customType: TURN, details: { turn, origin }, content: '', display: false });
 const move = (turn: typeof P, topic: typeof A) => entry({ type: 'custom', customType: TURN_TOPIC, data: { turn, topic } });
 function message(role: 'user' | 'assistant' | 'bashExecution' = 'assistant', timestamp = 42, content = ''): SessionEntry {
@@ -87,6 +92,10 @@ test('7. missing origin falls back to preceding turn', () => {
 });
 test('8. lineage', () => {
   assert.deepEqual(lineage(fold([marker(), marker(Q, { type: 'turn', turn: P }), marker(R, { type: 'turn', turn: Q })]), R), [R, Q, P]);
+});
+test('merged topic aliases report their resolved targets', () => {
+  const topics = fold([made(A), made(B), made(C), edit(A, { type: 'merge', into: B }), edit(B, { type: 'merge', into: C })]);
+  assert.deepEqual(mergedTopics(topics), [[A, C], [B, C]]);
 });
 test('moved turns stop at explicit moves and include fallback inheritance', () => {
   assert.deepEqual(movedTurns(fold([marker(), marker(Q, { type: 'turn', turn: P }), marker(R, { type: 'turn', turn: Q })]), P), [P, Q, R]);

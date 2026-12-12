@@ -13,7 +13,7 @@ import { pathToken } from '../path-token.ts';
 import { markdown, type Tail } from './markdown.ts';
 import { revealHeight, unitsOf, type Unit } from './reveal.ts';
 import { estimateExtent, groupAt, windowOf, rowKey, sameRow, type RowId, type SeqRange } from './extent.ts';
-import { countedMessage, visibleText, runParts, runOwner, runOf, invalidateRuns, sourceKey, type RunContext } from '../runs.ts';
+import { selectTopicRows, shownInTopic, placeInTopic, countedMessage, visibleText, runParts, runOwner, runOf, invalidateRuns, sourceKey, type RunContext } from '../runs.ts';
 import { composer } from './composer.ts';
 import { stepInfo, stepParts, toolArgs, noticeOf, noticeText, sessionFields, type NoticeData, type StepInput } from './steps.ts';
 import { exportText, findSegments, lowered, matchesIn, type Segment } from './find.ts';
@@ -23,11 +23,17 @@ import { fetchJSON, scoped } from './http.ts';
 import { createJobPage } from './job.ts';
 import { dots } from './working.ts';
 import { install } from './metrics.ts';
-import { ATTACHMENT_LIMITS, pathArg, newestTopic } from '../koa-records.ts';
+import { ATTACHMENT_LIMITS, pathArg } from '../koa-records.ts';
 import type { State, WireJob, WireItem, QueuedPrompt, Patch, PageRecord, MetricsSample, Stages, PromptMode, ImageRef, Bash, SessionRow, SessionScope } from '../koa-records.ts';
 import { parseTopicId, type TopicId, type AgentRef, type Relation } from '../records.ts';
-let topic: TopicId | undefined;
-const topicBody = () => state.view.type === 'root' ? { topic: topic ??= parseTopicId(crypto.randomUUID()) } : {};
+import { createTopics } from './topics.ts';
+const activeTopic = () => state.view.type === 'root' ? topics.shown() : undefined;
+const topicBody = () => state.view.type === 'root' ? { topic: topics.shown() } : {};
+const draftKey = (view = state.view.id, topic = activeTopic()) => view + (topic ? '\n' + topic : '');
+const keyTopic = (key: string) => key.includes('\n') ? parseTopicId(key.slice(key.indexOf('\n') + 1)) : undefined;
+const here = () => state.view.type !== 'root' || !('turn' in state) || !state.turn || state.turn.topic === topics.shown();
+const workingHere = () => state.working && here();
+const bashHere = () => state.bash.filter(card => state.view.type !== 'root' || card.topic === topics.shown());
 import { createTranscriptHistory } from './transcript-history.ts';
 
 type Step = StepInput & { key: string; slots: Map<string, Slot> };
@@ -57,20 +63,22 @@ const node = <K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, clas
   return result;
 };
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
-type PageMemory = { scroll: Saved[]; drafts: [view: string, text: string][] };
+type PageMemory = { scroll: Saved[]; drafts: [view: string, text: string][]; topics: [sessionId: string, topic: TopicId][]; since: [TopicId, string, number][] };
 const stored: unknown = history.state;
 const pageMemory = (stored: unknown): stored is PageMemory => isRecord(stored) && Array.isArray(stored.scroll) && stored.scroll.every(saved => {
-  if (!isRecord(saved) || !isRecord(saved.scope) || typeof saved.scope.view !== 'string' || saved.scope.sessionId !== undefined && typeof saved.scope.sessionId !== 'string' || !Number.isInteger(saved.last) || saved.transcript !== undefined && typeof saved.transcript !== 'string' || saved.room !== undefined && (!isRecord(saved.room) || saved.room.after !== undefined && !Number.isInteger(saved.room.after) || typeof saved.room.epoch !== 'string')) return false;
+  if (!isRecord(saved) || !isRecord(saved.scope) || typeof saved.scope.view !== 'string' || saved.scope.topic !== undefined && !parseTopicId(saved.scope.topic) || saved.scope.sessionId !== undefined && typeof saved.scope.sessionId !== 'string' || !Number.isInteger(saved.last) || saved.transcript !== undefined && typeof saved.transcript !== 'string' || saved.room !== undefined && (!isRecord(saved.room) || saved.room.after !== undefined && !Number.isInteger(saved.room.after) || typeof saved.room.epoch !== 'string')) return false;
   if (!('anchor' in saved)) return true;
   if (!isRecord(saved.anchor) || saved.anchor.edge !== 'row' && saved.anchor.edge !== 'divider' || typeof saved.anchor.offset !== 'number' || !Number.isFinite(saved.anchor.offset) || !isRecord(saved.anchor.item)) return false;
   const item = saved.anchor.item;
   return item.kind === 'message' && Number.isInteger(item.seq) && (item.row === undefined || isRecord(item.row) && isRecord(item.row.source) && Number.isInteger(item.row.source.seq) && (item.row.kind === 'text' && item.row.source.kind === 'block' && Number.isInteger(item.row.source.index) || item.row.kind === 'run' && (item.row.source.kind === 'item' || item.row.source.kind === 'block' && Number.isInteger(item.row.source.index)))) || item.kind === 'job' && Number.isInteger(item.byte);
-}) && Array.isArray(stored.drafts) && stored.drafts.every(entry => Array.isArray(entry) && entry.length === 2 && entry.every(value => typeof value === 'string'));
+}) && Array.isArray(stored.since) && stored.since.every(entry => Array.isArray(entry) && entry.length === 3 && parseTopicId(entry[0]) !== undefined && typeof entry[1] === 'string' && Number.isInteger(entry[2]) && entry[2] >= 0) && Array.isArray(stored.topics) && stored.topics.every(entry => Array.isArray(entry) && entry.length === 2 && typeof entry[0] === 'string' && parseTopicId(entry[1]) !== undefined) && Array.isArray(stored.drafts) && stored.drafts.every(entry => Array.isArray(entry) && entry.length === 2 && entry.every(value => typeof value === 'string'));
 const memory = pageMemory(stored) ? stored : undefined;
 
 const rhythmPending = new Set<HTMLElement>();
 const annotationItems = new Map<number, Map<number, Extract<WireItem, { kind: 'annotations' }>>>();
 const items = new Map<number, WireItem>();
+const projection = new Map<number, WireItem>();
+const shown = (seq: number) => state.view.type === 'root' ? projection.get(seq) : items.get(seq);
 const views = new Map<number, { view: HTMLElement; item: WireItem; warning?: string; slots: Map<string, Slot>; runs: string }>();
 const openers = new Map<string, { view: HTMLElement; open: () => void }>(), fenceOpeners = new Map<string, { view: HTMLElement; open: () => void }>(), patched = new Set<number>(), live = new Set<number>(), order: number[] = [], extents = new Map<number, Extent>(), openFences = new Set<string>(), animating = new Map<HTMLElement, { seq: number; until: number }>();
 type Extent = { kind: 'measured'; width: number; lh: number; px: number } | { kind: 'estimated'; px: number };
@@ -90,7 +98,9 @@ const runMarks = new WeakMap<HTMLElement, RunMarks>();
 const liveMarks = new Map<string, RunMarks>();
 type WorkingPlace = { kind: 'bare'; row: HTMLElement; line: HTMLElement; sum: HTMLElement } | { kind: 'run' };
 let working: { view: string; since: number; primary: HTMLElement; place: WorkingPlace; extra: Map<string, HTMLElement> } | undefined;
-const runContext = (): RunContext => ({ items: seq => items.get(seq), owners });
+const previousSeq = (seq: number): number | undefined => order[orderIndex(seq) - 1];
+const nextSeq = (seq: number): number | undefined => order[orderIndex(seq) + 1];
+const runContext = (): RunContext => ({ items: shown, previous: previousSeq, next: nextSeq, owners });
 type Spot = { key: string; parent: HTMLElement; before: ChildNode | null };
 const revealing = new Set<TextMemo>(), revealPreparation = new Set<TextMemo>();
 let capTimer: number | undefined;
@@ -104,7 +114,8 @@ const growing: HTMLElement[] = [], measuredHolds = new Map<HTMLElement, number>(
 let fontsReady = false;
 const pathWarnings = new Map<number, string>();
 let pathWarningEpoch = 0;
-let state: State = { topics: [], held: [], pathEditor: false, view: { id: '', path: [], type: 'root' }, agents: [], bash: [], compaction: 'idle', life: { type: 'starting' }, working: false, aborted: false, name: '', levels: [], cwd: '', home: '', statuses: {}, queue: { steering: [], followUp: [] }, dialogs: [] };
+let state: State = { topics: [], merged: [], held: [], pathEditor: false, view: { id: '', path: [], type: 'root' }, agents: [], bash: [], compaction: 'idle', life: { type: 'starting' }, working: false, aborted: false, name: '', levels: [], cwd: '', home: '', statuses: {}, queue: { steering: [], followUp: [] }, dialogs: [] };
+const topics = createTopics({ since: memory?.since, mint() { const id = parseTopicId(crypto.randomUUID()); if (!id) throw Error('Invalid topic id'); return id; }, changed: schedule });
 type Transition = {
   cover: HTMLElement; memory: PageMemory; outgoingDraftSaved: boolean; generation: number;
   phase: { kind: 'snapshot'; next: State } | { kind: 'state' } | { kind: 'layout' };
@@ -139,7 +150,7 @@ function cover(): HTMLElement {
   });
   return host;
 }
-function beginTransition(next?: State) {
+function beginTransition(next?: State, outgoingKey = draftKey()) {
   textBirths.clear();
   if (transition && next) {
     lastMeasurement = undefined; scrollEvents.length = 0;
@@ -148,40 +159,54 @@ function beginTransition(next?: State) {
   const phase: Transition['phase'] = next ? { kind: 'snapshot', next } : { kind: 'layout' };
   if (transition) { transition.phase = phase; transition.generation = ++transitionGeneration; }
   else {
-    const current = new Map(drafts); current.set(state.view.id, editor.text());
-    transition = { cover: cover(), memory: { scroll: scrollMemory(scrolling), drafts: [...current] }, outgoingDraftSaved: false, generation: ++transitionGeneration, phase };
+    const current = new Map(drafts); current.set(outgoingKey, editor.text());
+    transition = { cover: cover(), memory: { scroll: scrollMemory(scrolling), drafts: [...current], topics: topics.memory(), since: topics.sinceMemory() }, outgoingDraftSaved: false, generation: ++transitionGeneration, phase };
   }
   schedule();
 }
 function scrollSettled() {
-  return (!transition || transition.phase.kind === 'layout') && state.life.type !== 'switching' && !transcriptHistory.pending && !job.pending && (state.view.type === 'job' || !(windowDirty || resetting || dirty.size || extentDirty.size || revealPreparation.size || growing.length || measuredHolds.size));
+  return (!transition || transition.phase.kind === 'layout') && state.life.type !== 'switching' && !transcriptHistory.pending && !job.pending && scrollEvents.length === 0 && (state.view.type === 'job' || !(windowDirty || resetting || dirty.size || extentDirty.size || revealPreparation.size || growing.length || measuredHolds.size));
 }
 function commitTransition(settled: boolean) {
   if (!transition || transition.phase.kind !== 'layout') return;
-  if (settled && !scrollDecision.request) { drafts.delete(state.view.id); transition.cover.remove(); transition = undefined; }
+  if (settled && !scrollDecision.request) { drafts.delete(draftKey()); transition.cover.remove(); transition = undefined; }
 }
 function refreshItems(outgoing?: { anchor: Measure['anchor'] }) {
   const anchor = outgoing ? outgoing.anchor : measure().anchor;
   textBirths.clear();
   reduceEvents();
-  const scope = { view: state.view.id, sessionId: state.sessionId };
-  if (scrolling.scope.view !== scope.view || scrolling.scope.sessionId !== scope.sessionId) scrolling = reduce(scrolling, [{ type: 'scope', scope, anchor }]).state;
-  segmentCache.clear(); owners.clear(); find = undefined; selected = undefined;
+  const scope = { view: state.view.id, sessionId: state.sessionId, ...(activeTopic() ? { topic: activeTopic() } : {}) };
+  if (scrolling.scope.view !== scope.view || scrolling.scope.sessionId !== scope.sessionId || scrolling.scope.topic !== scope.topic) { scrolling = reduce(scrolling, [{ type: 'scope', scope, anchor }]).state; find = undefined; selected = undefined; }
+  segmentCache.clear(); owners.clear();
   order.length = 0; extents.clear(); table = undefined;
-  for (const seq of [...items.keys()].sort((a, b) => a - b)) { order.push(seq); dirty.add(seq); }
-  for (const seq of views.keys()) if (!items.get(seq)) unmountRow(seq);
-  windowDirty = true; schedule();
+  projection.clear();
+  const rows = [...items.values()].sort((a, b) => a.seq - b.seq);
+  for (const original of state.view.type === 'root' ? selectTopicRows(rows.filter(item => item.seq >= transcriptHistory.covered), item => item, item => item.kind === 'annotations' ? item.reply.seq : undefined, topics.shown(), 'topics' in state && (!state.topics.length || state.first === topics.shown()) ? 0 : scrolling.transcript === epoch ? topics.since(topics.shown(), epoch) : undefined) : rows) { const item = state.view.type === 'root' ? shownInTopic(original, topics.shown()) : original; projection.set(item.seq, item); order.push(item.seq); dirty.add(item.seq); }
+  for (const seq of views.keys()) if (!shown(seq)) unmountRow(seq);
+  decide({ type: 'layout', cause: 'layout' }); windowDirty = true; schedule();
 }
 let scrolling = scrollInitial({ view: '', sessionId: undefined }, memory?.scroll);
 let scrollDecision: Decision = { room: 0, latest: { show: false, count: 0 }, windowTop: 0, frame: false };
 let lastMeasurement: Measure | undefined;
 let divider: HTMLElement | undefined;
 let dockHeight = 0, roomHeight = 0;
-let epoch = '', after = -1, first: number | undefined, delay = 200;
+let epoch = '', after = -1, floor: number | undefined, delay = 200;
 let escaped = false, dialogId: string | undefined;
-let submitting = false, editorId: string | undefined, shownExit: number | undefined;
+const submissions = new Map<string, { sessionId: string | undefined; submitting: Set<string>; takingBack: Map<string, Promise<void>>; deferred: Map<string, TopicId> }>();
+function pendingSubmissions() {
+  let owner = submissions.get(state.view.id);
+  if (!owner || owner.sessionId !== state.sessionId) { owner = { sessionId: state.sessionId, submitting: new Set(), takingBack: new Map(), deferred: new Map() }; submissions.set(state.view.id, owner); }
+  return owner;
+}
+function isSubmitting() {
+  const owner = pendingSubmissions(), pending = [...owner.submitting, ...owner.takingBack.keys()];
+  if (pending.includes(draftKey())) return true;
+  const topic = activeTopic();
+  return topic !== undefined && [...pending].some(key => { const from = keyTopic(key); return from !== undefined && topics.resolve(state.sessionId, from) === topic; });
+}
+let sendId = 0, editorId: string | undefined, shownExit: number | undefined;
 const transcriptHistory = createTranscriptHistory({
-  epoch: () => epoch, session: () => state.sessionId, view: () => state.view.type, first: () => first,
+  epoch: () => epoch, session: () => state.sessionId, view: () => state.view.type, topic: activeTopic,
   viewport: () => element('scroll'), has: seq => items.has(seq), accept: rows => acceptHistory(rows),
   apply: record => { if (record.type === 'patch') applyPatch(record, false); else apply(record, 'landing'); },
   history: () => decide({ type: 'history' }), rendered: () => rendered(), error: reportError,
@@ -204,7 +229,7 @@ const editor = composer(promptHost, {
 });
 window.composer = editor;
 let reloading = false;
-const composerBlocked = () => reloading || !!state.edit || state.life.type !== 'ready' || state.dialogs.length > 0 || sessionPicker === 'switching' || sessionPicker === 'confirm';
+const composerBlocked = () => reloading || !!state.edit || state.life.type !== 'ready' || here() && state.dialogs.length > 0 || sessionPicker === 'switching' || sessionPicker === 'confirm';
 
 if (!window.ko) {
   const scheme = matchMedia('(prefers-color-scheme: dark)');
@@ -462,7 +487,7 @@ const unitView = (row: RowId) => row.kind === 'run' ? openers.get(rowKey(row))?.
 const rowOf = (item: ItemId): HTMLElement | undefined => {
   if (item.kind === 'job') return job.row(item.byte);
   if (item.row) return sameRow(unitRows(item.seq)[0], item.row) ? views.get(item.seq)?.view : unitView(item.row);
-  const parts = runParts(items.get(item.seq)), first = parts[0];
+  const parts = runParts(shown(item.seq)), first = parts[0];
   const seq = first && first.kind !== 'boundary' ? runOf(runContext(), first.source)?.seq ?? item.seq : item.seq;
   return views.get(seq)?.view;
 };
@@ -543,7 +568,7 @@ function measure(): Measure {
           const y = origin + rowTop(item.seq);
           return { kind: 'unmounted', row: { item, top: y, bottom: y + extentOf(item.seq), windowTop: y } };
         }
-        if (transcriptHistory.more && first !== undefined && item.seq < first) return { kind: 'unloaded' };
+        if (transcriptHistory.more && (order[0] === undefined || item.seq < order[0])) return { kind: 'unloaded' };
         let low = 0, high = order.length;
         while (low < high) {
           const middle = (low + high) >> 1;
@@ -620,15 +645,23 @@ function decide(event: PageScrollEvent) {
   schedule();
 }
 function unitRows(seq: number): RowId[] {
-  const item = items.get(seq), context = runContext(), keys: RowId[] = [];
+  const item = shown(seq), context = runContext(), keys: RowId[] = [];
   if (!item) return keys;
   if (item.kind === 'assistant') item.blocks.forEach((block, index) => { if (visibleText(block)) keys.push({ kind: 'text', source: { kind: 'block', seq, index } }); });
   for (const part of runParts(item)) if (part.kind === 'step' && sourceKey(part.source) === sourceKey(runOwner(context, part.source))) keys.push({ kind: 'run', source: part.source });
   return keys.sort((a, b) => (a.source.kind === 'block' ? a.source.index : 0) - (b.source.kind === 'block' ? b.source.index : 0));
 }
 function changedItem(seq: number, appended: boolean) {
-  const item = items.get(seq), shown = new Set(unitRows(seq).map(rowKey));
-  if (item) decide({ type: 'item', seq, kind: item.kind === 'user' ? 'user' : item.kind === 'assistant' ? 'assistant' : 'other', visible: countedMessage(items.get(seq)), rows: item.kind === 'assistant' ? unitRows(seq).filter(row => row.kind === 'text').map(row => ({ row, visible: shown.has(rowKey(row)) })) : item.kind === 'user' && countedMessage(item) ? [{ visible: countedMessage(items.get(seq)) }] : undefined, appended });
+  const stored = items.get(seq);
+  if (!stored) return;
+  if (appended && state.view.type === 'root' && placeInTopic(stored, topics.shown()) === 'wide' && topics.notice(epoch, seq)) refreshItems();
+  const item = shown(seq), visible = new Set(unitRows(seq).map(rowKey));
+  const topic = state.view.type === 'root' && 'topic' in stored ? stored.topic : undefined;
+  if (!item || stored.kind === 'assistant' && item.kind !== 'assistant') {
+    decide({ type: 'item', seq, topic, shown: false, kind: countedMessage(stored) ? stored.kind === 'user' ? 'user' : 'assistant' : 'other', visible: false, appended });
+    return;
+  }
+  decide({ type: 'item', seq, topic, shown: true, kind: item.kind === 'user' ? 'user' : item.kind === 'assistant' ? 'assistant' : 'other', visible: countedMessage(item), rows: item.kind === 'assistant' ? unitRows(seq).filter(row => row.kind === 'text').map(row => ({ row, visible: visible.has(rowKey(row)) })) : item.kind === 'user' && countedMessage(item) ? [{ visible: true }] : undefined, appended });
 }
 function revealStep(memo: TextMemo, now: number, viewport: number) {
   const { reveal } = memo, tail = reveal?.tail;
@@ -760,6 +793,15 @@ function stepDetail(marks: StepMarks, step: Step & { args: Record<string, unknow
   const line = marks.child.firstElementChild;
   if (!disclosure) { marks.child.classList.remove('ko-run-open'); folds.delete(step.key); line?.removeAttribute('role'); line?.removeAttribute('aria-expanded'); }
   else { line?.setAttribute('role', 'button'); line?.setAttribute('aria-expanded', String(folds.get(step.key) === true)); }
+  noticeDisclosure(marks);
+}
+function noticeDisclosure(marks: StepMarks) {
+  if (marks.current.kind !== 'notice') return;
+  const full = (marks.detail.textContent ?? '').replace(/\s+/g, ' ').trim(), label = (marks.label.textContent ?? '').replace(/\s+/g, ' ').trim();
+  const more = !!full && (!label.includes(full) || marks.sum.scrollWidth > marks.sum.clientWidth), line = marks.child.firstElementChild;
+  marks.child.classList.toggle('no-detail', !more);
+  if (more) { line?.setAttribute('role', 'button'); line?.setAttribute('aria-expanded', String(folds.get(marks.key) === true)); }
+  else { marks.child.classList.remove('ko-run-open'); folds.delete(marks.key); line?.removeAttribute('role'); line?.removeAttribute('aria-expanded'); }
 }
 function stepTime(marks: StepMarks, step: Step, info: ReturnType<typeof stepInfo>) {
   const block = step.kind === 'block' ? step.block : undefined, error = stepFailed(step) || info.failed;
@@ -808,11 +850,11 @@ function patchStep(marks: StepMarks, step: Step & { args: Record<string, unknown
 }
 function patchRunLine(marks: RunMarks, input: Step[], links = JSON.stringify(state.agents)) {
   const entries = input.map(step => { const block = step.kind === 'block' ? step.block : undefined; const value = { ...step, args: block?.type === 'tool' ? toolArgs(block) : {}, file: block ? pathArg(block) : undefined }; return { step, value, info: stepInfo(value) }; });
-  const failed = new Set(entries.filter(({ step, info }) => stepFailed(step) || info.failed).map(({ info }) => info.kind));
+  const failed = new Set(entries.filter(({ step, info }) => (step.kind !== 'notice' || step.item.kind === 'assistant') && (stepFailed(step) || info.failed)).map(({ info }) => info.kind));
   marks.names.className = 'names worked' + (failed.size ? ' ko-run-error' : '');
   const aborted = input.some(step => step.kind === 'block' && step.item.stop === 'aborted' && step.item.blocks.slice(step.index + 1).every(block => block.type !== 'text' || !block.text));
   const owner = trailingOwner();
-  const active = input.some(isLive) || state.working && state.view.type !== 'job' && state.compaction !== 'running' && state.since !== undefined && !!owner && rowKey({ kind: 'run', source: owner }) === marks.key && !aborted;
+  const active = input.some(isLive) || workingHere() && state.view.type !== 'job' && state.compaction !== 'running' && state.since !== undefined && !!owner && rowKey({ kind: 'run', source: owner }) === marks.key && !aborted;
   const counts = new Map<string, { count: number; info: ReturnType<typeof stepInfo> }>();
   for (const { info } of entries) { const old = counts.get(info.kind); counts.set(info.kind, { count: (old?.count ?? 0) + 1, info }); }
   const namesKey = [...counts].map(([kind, { count }]) => kind + ':' + count + (failed.has(kind) ? '!' : '')).join(',') + ':' + links;
@@ -869,7 +911,7 @@ function bareRun(): Extract<WorkingPlace, { kind: 'bare' }> {
 }
 function trailingOwner() {
   for (const seq of [...order].reverse()) {
-    const item = items.get(seq), part = item && runParts(item).at(-1);
+    const item = shown(seq), part = item && runParts(item).at(-1);
     if (part) { const owner = part.kind !== 'boundary' ? runOf(runContext(), part.source) : undefined; return owner; }
   }
 }
@@ -894,7 +936,7 @@ function clearWorking() {
 }
 function lastRun() { const source = trailingOwner(); return source ? openers.get(rowKey({ kind: 'run', source }))?.view : undefined; }
 function reconcileWorking() {
-  const since = state.working && state.view.type !== 'job' && state.compaction !== 'running' ? state.since : undefined;
+  const since = workingHere() && state.view.type !== 'job' && state.compaction !== 'running' ? state.since : undefined;
   const tail = lastRun();
   for (const view of new Set([tail, working?.primary.parentElement?.parentElement?.parentElement])) {
     const marks = view && runMarks.get(view);
@@ -934,9 +976,9 @@ function reconcileRuns() {
   for (const seq of [...views.keys()].sort((a, b) => a - b)) {
     touched.add(seq);
     const entry = views.get(seq); if (!entry) continue;
-    for (const part of runParts(items.get(seq))) if (part.kind !== 'boundary' && runOf(context, part.source)) {
+    for (const part of runParts(shown(seq))) if (part.kind !== 'boundary' && runOf(context, part.source)) {
       const key = sourceKey(part.source), owner = sourceKey(runOwner(context, part.source)), steps = groups.get(owner) ?? [];
-      const item = items.get(seq); if (!item) continue;
+      const item = shown(seq); if (!item) continue;
       let step: StepInput | undefined;
       if (part.kind === 'notice') { const row = noticeOf(item); if (row) step = { kind: 'notice', item, row }; }
       else if (part.source.kind === 'block' && item.kind === 'assistant') {
@@ -996,7 +1038,7 @@ function noticeRow(input: NoticeRow | NoticeData, bodyOnly = false) {
   else if (content.type === 'markdown') text.append(prose(undefined, content.text, true));
   else if (content.type === 'details') text.textContent = content.text;
   else text.append(...content.head());
-  if (bodyOnly) { if (content.type === 'details') text.append(content.body); return text; }
+  if (bodyOnly) { if (level === 'error') text.classList.add('ko-run-error'); if (content.type === 'details') text.append(content.body); return text; }
   line.append(text, node('time', timestamp(at), 'ko-time')); row.append(line);
   if (content.type === 'text' || content.type === 'markdown') {
     const lines = content.text.split(/\r\n?|\n/).length;
@@ -1034,11 +1076,20 @@ function commandNotice(item: Pick<Extract<WireItem, { kind: 'command' }>, 'seq' 
     }
   }
 }
-function installItem(item: WireItem) {
-  const old = items.get(item.seq);
+function canonicalItem(item: WireItem): WireItem {
+  if (state.view.type !== 'root') return item;
+  switch (item.kind) {
+    case 'user': case 'assistant': case 'agent': case 'job': case 'notice': case 'bash': case 'notify': case 'command': {
+      const topic = item.topic && topics.aliases(state.sessionId).get(item.topic);
+      return topic ? { ...item, topic } : item;
+    }
+    default: return item;
+  }
+}
+function installItem(value: WireItem, source: 'snapshot' | 'update' = 'update') {
+  const item = source === 'snapshot' ? value : canonicalItem(value);
   items.set(item.seq, item);
   if (item.kind === 'assistant' && !item.final || item.kind === 'command' && item.result.type === 'compaction' && item.result.state.type === 'running') live.add(item.seq); else live.delete(item.seq);
-  first = first === undefined ? item.seq : Math.min(first, item.seq);
   let related: number | undefined;
   if (item.kind === 'annotations') {
     let blocks = annotationItems.get(item.reply.seq);
@@ -1046,47 +1097,59 @@ function installItem(item: WireItem) {
     const previous = blocks.get(item.reply.block);
     if (!previous || previous.seq < item.seq) { blocks.set(item.reply.block, item); related = item.reply.seq; annotated = true; }
   }
-  return { old, related };
+  return { related, item };
 }
-function acceptHistory(rows: readonly WireItem[]) {
-  if (!rows.length) return;
-  const related = new Set<number>();
-  for (const item of rows) { const result = installItem(item); if (result.related !== undefined) related.add(result.related); }
-  for (const seq of related) { const item = items.get(seq); if (item) items.set(seq, { ...item }); }
-  segmentCache.clear(); owners.clear(); extents.clear(); table = undefined;
-  order.length = 0;
-  for (const seq of [...items.keys()].sort((a, b) => a - b)) { order.push(seq); dirty.add(seq); }
-  for (const seq of views.keys()) if (!items.get(seq)) unmountRow(seq);
-  for (const item of rows) changedItem(item.seq, false);
-  windowDirty = true;
-  after = Math.max(after, (first ?? 0) - 1);
+function advanceAfter() {
+  after = Math.max(after, (floor ?? 0) - 1);
   while (items.get(after + 1)?.final) after++;
-  schedule();
 }
-function accept(item: WireItem) {
-  const { old, related } = installItem(item);
-  if (!old) order.splice(orderIndex(item.seq), 0, item.seq);
+function acceptHistory(rows: readonly WireItem[], source: 'snapshot' | 'update' = 'update') {
+  const related = new Set<number>();
+  for (const item of rows) { const result = installItem(item, source); if (result.related !== undefined) related.add(result.related); }
+  for (const seq of related) { const item = items.get(seq); if (item) items.set(seq, { ...item }); }
+  refreshItems();
+  for (const item of rows) changedItem(item.seq, false);
+  advanceAfter(); schedule();
+}
+function accept(value: WireItem) {
+  const previous = shown(value.seq), { item, related } = installItem(value);
+  if (item.kind === 'retopic') {
+    for (const [seq, row] of items) {
+      switch (row.kind) {
+        case 'user': case 'assistant': case 'agent': case 'job': case 'notice': case 'bash':
+          if (item.ranges.some(([first, last]) => seq >= first && seq <= last)) items.set(seq, canonicalItem({ ...row, topic: item.topic }));
+          break;
+      }
+    }
+    if (item.ranges.length) transcriptHistory.reopen(item.topic, item.ranges.reduce((lowest, [first]) => Math.min(lowest, first), Infinity));
+    find = undefined; selected = undefined;
+    refreshItems(); advanceAfter(); return;
+  }
+  const topic = activeTopic(), place = topic ? placeInTopic(item, topic) : 'own';
+  if (topic && item.kind === 'annotations') { if (related !== undefined) { const target = items.get(related); if (target) items.set(related, { ...target }); } refreshItems(); advanceAfter(); return; }
+  if (topic && (item.seq < transcriptHistory.covered || place === 'none')) {
+    if (previous) refreshItems();
+    advanceAfter(); return;
+  }
+  if (topic && place === 'wide' && (item.kind === 'assistant' || !order.length) || !previous && order.length && item.seq < order[order.length - 1]) {
+    refreshItems(); advanceAfter(); return;
+  }
+  if (state.view.type === 'root') projection.set(item.seq, item);
+  if (!previous) order.splice(orderIndex(item.seq), 0, item.seq);
   if (!views.has(item.seq)) extents.delete(item.seq);
   const topology = (item: WireItem) => runParts(item).map(part => part.kind === 'boundary' ? 'boundary' : part.kind + ':' + sourceKey(part.source)).join('|');
-  const same = old && topology(old) === topology(item);
-  const appended = !old && table && order.at(-1) === item.seq;
+  const same = previous && topology(previous) === topology(item);
+  const appended = !previous && table && order.at(-1) === item.seq;
   const affected = same ? item.seq : invalidateRuns(runContext(), item.seq);
-  for (let at = item.seq; at <= affected; at++) { segmentCache.delete(at); if (!views.has(at)) extents.delete(at); }
+  for (let at: number | undefined = item.seq; at !== undefined && at <= affected; at = nextSeq(at)) { segmentCache.delete(at); if (!views.has(at)) extents.delete(at); }
   if (!same && !appended) table = undefined;
   else if (appended && table) appendRow(table, item.seq);
   else if (table) patched.add(item.seq);
   windowDirty = true;
-  if (related !== undefined) {
-    const target = items.get(related);
-    if (target) { accept({ ...target }); }
-  }
+  if (related !== undefined) { const target = items.get(related); if (target) accept({ ...target }); }
   dirty.add(item.seq);
-  for (const seq of views.keys()) {
-    if (seq > item.seq) dirty.add(seq);
-  }
-  after = Math.max(after, (first ?? 0) - 1);
-  while (items.get(after + 1)?.final) after++;
-  schedule();
+  for (const seq of views.keys()) if (seq > item.seq) dirty.add(seq);
+  advanceAfter(); schedule();
 }
 function syncChildren(parent: HTMLElement, children: HTMLElement[]) {
   children.forEach((child, index) => { if (parent.childNodes[index] !== child) parent.insertBefore(child, parent.childNodes[index] ?? null); });
@@ -1202,12 +1265,12 @@ const lineHeight = () => parseFloat(getComputedStyle(element('items')).lineHeigh
 function readMetrics() { measured = { width: element('items').clientWidth, lh: lineHeight() }; }
 function extentOf(seq: number) {
   let extent = extents.get(seq);
-  if (!extent) { const item = items.get(seq); extent = { kind: 'estimated', px: !item ? 0 : estimateExtent(item, measured.lh, runContext()) }; extents.set(seq, extent); }
+  if (!extent) { const item = shown(seq); extent = { kind: 'estimated', px: !item ? 0 : estimateExtent(item, measured.lh, runContext()) }; extents.set(seq, extent); }
   return extent.px;
 }
 function groupsAfter(t: Table, seq: number) {
   const context = runContext();
-  for (const part of runParts(items.get(seq))) if (part.kind !== 'boundary') {
+  for (const part of runParts(shown(seq))) if (part.kind !== 'boundary') {
     const owner = runOf(context, part.source);
     if (!owner) continue;
     if (owner.seq === seq) continue;
@@ -1273,6 +1336,7 @@ function flushExtents() {
   let changed = false;
   for (const row of rows) {
     if (!row.isConnected || row.hidden || row.dataset.seq === undefined) continue;
+    for (const run of row.querySelectorAll<HTMLElement>('.transcript-run')) { const marks = runMarks.get(run); if (marks) for (const step of marks.steps) noticeDisclosure(step); }
     const seq = Number(row.dataset.seq), after = next(row), joined = after instanceof HTMLElement && after.dataset.seq !== undefined;
     const earlier = extents.get(seq), bounds = row.getBoundingClientRect();
     const px = joined ? after.getBoundingClientRect().top - bounds.top : bounds.height + (parseFloat(getComputedStyle(row).marginBottom) || 0);
@@ -1286,7 +1350,7 @@ function flushExtents() {
   return changed;
 }
 function liveRange(t: Table) {
-  let from = order.length && (state.working && state.view.type !== 'job' || state.bash.length) ? order[order.length - 1] : Infinity;
+  let from = order.length && (workingHere() && state.view.type !== 'job' || bashHere().length) ? order[order.length - 1] : Infinity;
   for (const seq of live) from = Math.min(from, seq);
   for (const [target, { seq }] of animating) if (element('items').contains(target)) from = Math.min(from, seq); else animating.delete(target);
   const at = t.index.get(from), group = groupAt(t.groups, from);
@@ -1313,7 +1377,7 @@ function windowStep(geo: Geo, rendered: number[]) {
   const mount = (index: number) => {
     const seq = order[index];
     if (views.has(seq)) return;
-    const item = items.get(seq);
+    const item = shown(seq);
     if (item && renderItem(item)) rendered.push(seq);
   };
   const bounds = (index: number): [number, number] => { const group = groupAt(t.groups, order[index]); return group ? [at(group.from) ?? index, at(group.to) ?? index] : [index, index]; };
@@ -1395,7 +1459,7 @@ function renderDirty(geo: Geo = geometry()) {
     resetting = false;
     const list = element('items');
     extentDirty.clear();
-    if (working && working.view === state.view.id && working.since === state.since && state.working) {
+    if (working && working.view === state.view.id && working.since === state.since && workingHere()) {
       working.extra.forEach(mark => mark.remove()); working.extra.clear();
     } else clearWorking();
     views.clear(); texts.clear(); openers.clear(); fenceOpeners.clear(); liveMarks.clear(); revealing.clear(); revealPreparation.clear(); growing.length = 0; measuredHolds.clear(); animating.clear(); openFences.clear();
@@ -1406,12 +1470,12 @@ function renderDirty(geo: Geo = geometry()) {
   const seqs = [...dirty].sort((a, b) => a - b), rendered: number[] = [];
   dirty.clear();
   if (windowDirty && state.view.type !== 'job') windowStep(geo, rendered);
-  for (const seq of seqs) { const item = items.get(seq); if (item && views.has(seq) && renderItem(item)) rendered.push(seq); }
+  for (const seq of seqs) { const item = shown(seq); if (item && views.has(seq) && renderItem(item)) rendered.push(seq); }
   const touched = rendered.length || seqs.length ? reconcileRuns() : [];
   if (annotated) { annotated = false; update(editor.text()); }
-  if (reset) { refreshBash(state.bash.filter(card => state.working || card.phase !== 'completed')); refreshComposer(); }
+  if (reset) { refreshBash(bashHere().filter(card => workingHere() || card.phase !== 'completed')); refreshComposer(); }
   reconcileWorking(); rhythm(new Set([...seqs, ...rendered].flatMap(seq => { const view = views.get(seq)?.view; return view ? [view] : []; })));
-  for (const seq of new Set([...seqs, ...seqs.map(seq => seq + 1), ...touched])) changedItem(seq, false);
+  for (const seq of new Set([...seqs, ...seqs.flatMap(seq => { const next = nextSeq(seq); return next === undefined ? [] : [next]; }), ...touched])) changedItem(seq, false);
   textBirths.clear();
   const older = element('older');
   if (older.hidden === transcriptHistory.more) older.hidden = !transcriptHistory.more;
@@ -1467,7 +1531,7 @@ function commandRun(value: Extract<WireItem, { kind: 'bash' }> | Bash, key: stri
   update(value, measure(value));
   return { view, update, measure };
 }
-function refreshBash(cards = state.bash) {
+function refreshBash(cards = bashHere()) {
   const updates = cards.map(item => { const card = pendingBash.get(item.id); return { item, card, measurement: card?.measure(item) }; });
   const ids = new Set(cards.map(item => item.id));
   for (const [id, card] of pendingBash) if (!ids.has(id)) { removeRow(card.view); pendingBash.delete(id); }
@@ -1481,11 +1545,11 @@ function refreshBash(cards = state.bash) {
 function refreshComposer() {
   if (state.view.type === 'job') { element('field').inert = true; composerFocus(); return; }
   update(editor.text());
-  const blocked = composerBlocked(), working = state.working && !blocked;
+  const blocked = composerBlocked(), working = workingHere() && !blocked;
   const available = element('field').inert && !blocked;
   element('field').inert = blocked;
   if (available) focusComposer();
-  const running = state.bash.some(item => item.phase !== 'completed') && !working && editor.empty();
+  const running = bashHere().some(item => item.phase !== 'completed') && !working && editor.empty();
   editor.running(running);
   editor.readonly(editing());
   draft.refresh();
@@ -1501,7 +1565,7 @@ const renderQuestion = mountQuestion(questionHost, { async answer(id, value) {
 function dialogs() {
   composerFocus();
   if (sessionPicker === 'confirm') return;
-  const request = state.dialogs[0];
+  const request = here() ? state.dialogs[0] : undefined;
   const previous = dialogId; dialogId = request?.id;
   renderQuestion(request ? {
     ...(request.method === 'input' ? { ...request, placeholder: request.placeholder ?? '' } : request.method === 'editor' ? { ...request, prefill: request.prefill ?? '' } : request), detail: 'message' in request ? request.message : undefined,
@@ -1511,38 +1575,51 @@ function dialogs() {
   } : undefined);
   if (!request && previous) focusComposer();
 }
-function unqueue(kind: 'steer' | 'follow-up', index: number, text: string): Promise<boolean> {
-  const origin = state.sessionId;
+function unqueue(kind: 'steer' | 'follow-up' | 'held', index: number, text: string): Promise<boolean> {
+  const origin = state.sessionId, view = state.view.id, topic = activeTopic(), owner = pendingSubmissions();
   return fetchJSON('/queue/remove', { sessionId: origin, kind, index, text, ...topicBody() }).then(() => true, error => {
-    const unsent = error?.body?.unsent;
-    if (unsent && state.sessionId === origin) restoreQueued([...unsent.steering, ...unsent.followUp]);
-    reportError(error);
+    if (submissions.get(view) !== owner) return false;
+    const unsent = error?.body?.unsent, key = restoreKey(view, topic, origin);
+    if (unsent) restoreQueued([...unsent.steering, ...unsent.followUp], key);
+    if (key === draftKey()) reportError(error); else notice(error instanceof Error ? error.message : String(error));
     return false;
   });
 }
-function restoreQueued(entries: QueuedPrompt[]) {
-  editor.setText([editor.text(), ...entries.map(entry => entry.text)].filter(Boolean).join('\n\n'));
-  draft.restore(entries.flatMap(entry => entry.attachments));
-  refreshComposer(); editor.focus();
+function restoreKey(view: string, topic: TopicId | undefined, sessionId = state.sessionId) {
+  return topic === undefined ? view : draftKey(view, topics.resolve(sessionId, topic));
 }
-let takingBack: Promise<void> | undefined;
-const drafts = new Map<string, string>(memory?.drafts);
+function restoreQueued(entries: QueuedPrompt[], key = draftKey()) {
+  const visible = key === draftKey(), text = [visible ? editor.text() : drafts.get(key), ...entries.map(entry => entry.text)].filter(Boolean).join('\n\n');
+  if (visible) editor.setText(text); else drafts.set(key, text);
+  draft.restore(entries.flatMap(entry => entry.attachments), key);
+  if (visible) { refreshComposer(); editor.focus(); }
+}
+let restoreStoredDrafts = memory !== undefined;
+const drafts = new Map<string, string>(memory?.drafts.map(([key, text]): [string, string] => [key.endsWith('\nnew') ? key.slice(0, -3) + topics.newId() : key, text]));
 function takeBack(): Promise<void> {
-  if (state.life.type !== 'ready' || state.dialogs.length) return Promise.resolve();
-  return takingBack ??= (async () => {
-    const session = state.sessionId, generation = transitionGeneration;
+  if (state.life.type !== 'ready' || here() && state.dialogs.length) return Promise.resolve();
+  const owner = pendingSubmissions(), key = draftKey(), existing = owner.takingBack.get(key);
+  if (existing) return existing;
+  const session = state.sessionId, view = state.view.id, topic = activeTopic();
+  const done = (async () => {
     const result = await fetchJSON('/queue/clear', { sessionId: session, ...topicBody() });
-    if (state.sessionId !== session || transitionGeneration !== generation) return;
-    restoreQueued([...result.steering, ...result.followUp]);
-  })().finally(() => { takingBack = undefined; });
+    if (submissions.get(view) === owner) restoreQueued([...result.steering, ...result.followUp], restoreKey(view, topic, session));
+  })().finally(() => { owner.takingBack.delete(key); if (submissions.get(view) === owner && state.view.id === view) refreshComposer(); });
+  owner.takingBack.set(key, done); return done;
 }
 async function stop() {
-  if (submitting || state.life.type !== 'ready' || state.dialogs.length) return;
-  submitting = true;
+  const owner = pendingSubmissions(), key = draftKey();
+  if (isSubmitting() || state.life.type !== 'ready' || here() && state.dialogs.length) return;
+  const command = bashHere().some(item => item.phase === 'running'), turn = workingHere();
+  if (!command && !turn) { if ('held' in state && state.held.some(row => row.topic === activeTopic())) await takeBack(); return; }
+  owner.submitting.add(key);
   const origin = state.view.id, session = state.sessionId, generation = transitionGeneration;
-  try { if (!state.bash.some(item => item.phase === 'running')) await takeBack(); if (state.view.id !== origin || transitionGeneration !== generation) return; await fetchJSON('/abort', { sessionId: session }); }
-  catch (error) { reportError(error); }
-  finally { submitting = false; }
+  try {
+    if (!command) await takeBack();
+    if (state.view.id !== origin || transitionGeneration !== generation) return;
+    await fetchJSON('/abort', { sessionId: session, target: command ? 'command' : 'turn' });
+  } catch (error) { reportError(error); }
+  finally { finishSubmission(origin, key, owner); }
 }
 function hasFailed() { return state.life.type === 'failed'; }
 const renderExit = mountExit(exitHost, async () => {
@@ -1622,37 +1699,39 @@ function applyPatch(record: Patch, buffer: boolean) {
       if (block.type !== 'tool') item.blocks[change.index] = { ...block, text: block.text + change.suffix };
     }
   }
-  accept(item);
+  accept(item); changedItem(item.seq, !countedMessage(current) && countedMessage(item) || buffer && state.view.type === 'root' && placeInTopic(current, topics.shown()) !== 'wide' && placeInTopic(item, topics.shown()) === 'wide');
 }
 function apply(record: PageRecord, origin: RenderOrigin = 'live') {
   if ((record.type === 'reset' || record.type === 'job-reset') && transition?.phase.kind === 'snapshot') {
     const next = transition.phase.next;
     transition.phase = next.life.type === 'switching' ? { kind: 'state' } : { kind: 'layout' };
-    applyState(next, true);
+    applyState(next);
   }
   if (record.type === 'reset') {
     textBirths.clear();
     pathWarnings.clear(); pathWarningEpoch++;
     editor.resetCompletion();
-    find = undefined; selected = undefined; segmentCache.clear(); owners.clear(); epoch = record.epoch; after = -1; first = undefined; items.clear(); order.length = 0; extents.clear(); live.clear(); dirty.clear(); stale.clear(); annotationItems.clear(); folds.clear(); transcriptHistory.cancel('request');
+    find = undefined; selected = undefined; segmentCache.clear(); owners.clear(); epoch = record.epoch; after = -1; floor = record.items.length ? record.items.reduce((lowest, item) => Math.min(lowest, item.seq), Infinity) : undefined; items.clear(); projection.clear(); order.length = 0; extents.clear(); live.clear(); dirty.clear(); stale.clear(); annotationItems.clear(); folds.clear(); transcriptHistory.cancel('request');
     decide({ type: 'reset', epoch: record.epoch });
     lastMeasurement = undefined;
     resetting = true;
-    refreshItems();
-    acceptHistory(record.items);
     transcriptHistory.reset(record);
+    acceptHistory(record.items, 'snapshot');
+    if (!order.length && transcriptHistory.more) void transcriptHistory.earlier();
     schedule();
   } else if (record.type === 'item') {
     const current = items.get(record.item.seq);
     if (!current && transcriptHistory.outside(record.item.seq)) { transcriptHistory.buffer(record); return; }
-    if (!current || record.item.revision > current.revision) {
+    if (!current || record.item.revision > current.revision || record.item.kind === 'retopic' && origin === 'landing') {
       if (origin === 'live' && record.item.kind === 'assistant') record.item.blocks.forEach((block, index) => { if ((block.type === 'text' || block.type === 'thinking') && (current?.kind !== 'assistant' || !current.blocks[index])) textBirths.add(record.item.seq + ':' + index); });
-      accept(record.item); changedItem(record.item.seq, !current);
+      if (record.item.kind === 'retopic' && origin === 'live') transcriptHistory.buffer(record);
+      accept(record.item); changedItem(record.item.seq, !current || !countedMessage(current) && countedMessage(record.item) || origin === 'live' && state.view.type === 'root' && placeInTopic(current, topics.shown()) !== 'wide' && placeInTopic(record.item, topics.shown()) === 'wide');
     }
   } else if (record.type === 'patch') applyPatch(record, true);
   else if (record.type === 'reload') location.reload();
   else if (record.type === 'job-reset') { refreshItems(); decide({ type: 'reset', epoch: record.epoch }); epoch = record.epoch; job.reset(record); after = job.cursor(); }
-  else if (record.type === 'job-gone') job.gone(record);
+  else if (record.type === 'view_gone') { submissions.delete(record.view); for (const key of drafts.keys()) if (key === record.view || key.startsWith(record.view + '\n')) drafts.delete(key); }
+  else if (record.type === 'job-gone') { submissions.delete(record.view); drafts.delete(record.view); job.gone(record); }
   else if (record.type === 'job-append') { job.append(record); after = job.cursor(); }
   else if (record.type === 'state') {
     if (transition?.phase.kind === 'state' && record.view.id === state.view.id && record.sessionId === state.sessionId) {
@@ -1670,46 +1749,102 @@ function apply(record: PageRecord, origin: RenderOrigin = 'live') {
     applyState(record);
   }
 }
-function applyState(record: State, snapshot = false) {
-    if (state.sessionId !== record.sessionId || state.life.type !== record.life.type) editor.resetCompletion();
-    if (state.sessionId && state.sessionId !== record.sessionId) { closeSessions(); closePicker(); editorId = undefined; }
-    const agentsChanged = JSON.stringify(state.agents) !== JSON.stringify(record.agents);
-    const wasEditing = !!state.edit, viewChanged = state.view.id !== record.view.id, transcriptWasVisible = transcriptVisible();
-    if (viewChanged) leaveView(record.view.id);
-    if (viewChanged || state.sessionId !== record.sessionId) { textBirths.clear(); pathWarnings.clear(); pathWarningEpoch++; }
-    const scopeChanged = viewChanged || state.sessionId !== record.sessionId;
-    const outgoingAnchor = scopeChanged ? measure().anchor : undefined;
-    if ('topics' in record) {
-      if (record.sessionId !== state.sessionId) topic = undefined;
-      topic = newestTopic(record.topics) ?? topic;
-    }
-    state = record;
-    reportComposer();
-    if (scopeChanged) transcriptHistory.cancel('scope');
-    if (scopeChanged) refreshItems({ anchor: outgoingAnchor });
-    windowDirty = true; schedule(); if (agentsChanged || viewChanged) { for (const seq of views.keys()) dirty.add(seq); } document.body.dataset.sessionId = state.sessionId ?? ''; element('items').hidden = state.life.type === 'switching';
-    showJobView();
-    if (!transcriptWasVisible && transcriptVisible()) invalidateExtents();
-    if (viewChanged) rescopeImages();
-    renderBar(); refreshBash(); reconcileWorking(); refreshComposer(); dialogs(); exited();
-    if (state.life.type === 'ready' && state.editor && editorId !== state.editor.id) {
-      if (state.editor.attachments) restoreQueued([{ text: state.editor.text, attachments: state.editor.attachments }]);
-      else editor.setText(state.editor.text);
-      editorId = state.editor.id;
-      void fetchJSON('/editor/ack', { sessionId: state.sessionId, id: state.editor.id }).catch(reportError);
-    }
-    if (wasEditing && !state.edit) focusComposer();
+function moveDraft(source: string, target: string) {
+  if (source === target) return;
+  drafts.set(target, [drafts.get(target), drafts.get(source)].filter(Boolean).join('\n\n')); drafts.delete(source);
+  draft.move(source, target);
 }
-
-function leaveView(next: string) {
+function finishSubmission(view: string, key: string, owner: ReturnType<typeof pendingSubmissions>) {
+  owner.submitting.delete(key);
+  const to = owner.deferred.get(key); owner.deferred.delete(key);
+  if (submissions.get(view) !== owner) return;
+  if (to !== undefined) {
+    const target = draftKey(view, topics.resolve(owner.sessionId, to));
+    drafts.set(draftKey(), editor.text()); moveDraft(key, target);
+    if (target === draftKey()) editor.setText(drafts.get(target) ?? '');
+  }
+  if (state.view.id === view) refreshComposer();
+}
+function moveDrafts(moves: readonly { from: TopicId; to: TopicId }[]) {
+  const owner = pendingSubmissions();
+  for (const { from, to } of moves) {
+    const source = draftKey(state.view.id, from), target = draftKey(state.view.id, to);
+    if (owner.submitting.has(source)) owner.deferred.set(source, to); else moveDraft(source, target);
+  }
+}
+function topicChanged(from: TopicId, to: TopicId, moves: readonly { from: TopicId; to: TopicId }[] = []) {
+  const previous = draftKey(state.view.id, from);
+  if (!transition) beginTransition(undefined, previous);
+  drafts.set(previous, editor.text()); moveDrafts(moves);
+  if (transition) transition.memory.drafts = [...drafts];
+  draft.view(draftKey(state.view.id, to));
+  transcriptHistory.cancel('request');
+  refreshItems(); editor.setText(drafts.get(draftKey()) ?? '');
+  refreshBash(); refreshComposer(); dialogs();
+  if (!order.length && transcriptHistory.more) void transcriptHistory.earlier(); else transcriptHistory.fill();
+}
+function applyState(record: State) {
+  if (state.sessionId !== record.sessionId || state.life.type !== record.life.type) editor.resetCompletion();
+  if (state.sessionId && state.sessionId !== record.sessionId) { closeSessions(); closePicker(); editorId = undefined; }
+  const agentsChanged = JSON.stringify(state.agents) !== JSON.stringify(record.agents);
+  const wasEditing = !!state.edit, viewChanged = state.view.id !== record.view.id, transcriptWasVisible = transcriptVisible();
+  const bindSnapshot = state.sessionId === undefined && epoch !== '', wasFirst = 'topics' in state && (!state.topics.length || state.first === topics.shown());
+  const previousKey = draftKey(), scopeChanged = viewChanged || state.sessionId !== record.sessionId, outgoingAnchor = scopeChanged ? measure().anchor : undefined;
+  if (scopeChanged) leaveView();
+  if (scopeChanged) { textBirths.clear(); pathWarnings.clear(); pathWarningEpoch++; }
+  const previous = topics.aliases(state.sessionId);
+  const topicState = record.view.type === 'root' && 'topics' in record ? topics.state(record.sessionId, record.topics, record.merged, memory?.topics.find(([id]) => id === record.sessionId)?.[1]) : undefined;
+  const change = topicState?.selection, aliases = topics.aliases(record.sessionId), merged = [...aliases], aliasesChanged = JSON.stringify([...previous]) !== JSON.stringify(merged);
+  const moves = [...topicState?.moves ?? []];
+  if (restoreStoredDrafts && record.view.type === 'root' && record.sessionId !== undefined) {
+    for (const key of drafts.keys()) if (key.startsWith(record.view.id + '\n')) {
+      const from = keyTopic(key);
+      if (from) { const to = topics.resolve(record.sessionId, from); if (from !== to) moves.push({ from, to }); }
+    }
+    restoreStoredDrafts = false;
+  }
+  state = record; pendingSubmissions();
+  if (!change || scopeChanged) {
+    if (!scopeChanged && moves.length) drafts.set(previousKey, editor.text());
+    moveDrafts(moves);
+    if (!scopeChanged && moves.some(move => draftKey(record.view.id, move.to) === previousKey)) editor.setText(drafts.get(draftKey()) ?? '');
+  }
+  if (aliasesChanged) decide({ type: 'merged', aliases: merged });
+  if (aliasesChanged && aliases.size) {
+    for (const [seq, item] of items) items.set(seq, canonicalItem(item));
+    if (!scopeChanged) for (const [from, to] of aliases) if (previous.get(from) !== to) transcriptHistory.reopen(to, undefined);
+  }
+  reportComposer();
+  if (scopeChanged) {
+    transcriptHistory.cancel(bindSnapshot ? 'request' : 'scope');
+    draft.view(draftKey()); editor.setText(drafts.get(draftKey()) ?? '');
+    if (!transition) drafts.delete(draftKey());
+    refreshItems({ anchor: outgoingAnchor });
+  } else if (change) topicChanged(change.from, change.to, moves);
+  else if (aliasesChanged || wasFirst !== ('topics' in state && (!state.topics.length || state.first === topics.shown()))) { find = undefined; selected = undefined; refreshItems(); }
+  windowDirty = true; schedule(); if (agentsChanged || viewChanged) for (const seq of views.keys()) dirty.add(seq);
+  document.body.dataset.sessionId = state.sessionId ?? ''; element('items').hidden = state.life.type === 'switching';
+  showJobView();
+  if (!transcriptWasVisible && transcriptVisible()) invalidateExtents();
+  if (viewChanged) rescopeImages();
+  renderBar(); refreshBash(); reconcileWorking(); refreshComposer(); dialogs(); exited();
+  if (state.life.type === 'ready' && state.editor && editorId !== state.editor.id) {
+    const key = state.editor.topic ? restoreKey(state.view.id, state.editor.topic) : draftKey();
+    if (state.editor.attachments) restoreQueued([{ text: state.editor.text, attachments: state.editor.attachments }], key);
+    else if (key === draftKey()) editor.setText(state.editor.text);
+    else drafts.set(key, [drafts.get(key), state.editor.text].filter(Boolean).join('\n\n'));
+    editorId = state.editor.id;
+    void fetchJSON('/editor/ack', { sessionId: state.sessionId, id: state.editor.id }).catch(reportError);
+  }
+  if (wasEditing && !state.edit) focusComposer();
+}
+function leaveView() {
   const previous = state.view.id;
   closeSessions(); closePicker(); closeLightbox(); pathRow.closeMenu();
-  editor.resetCompletion(); transcriptHistory.cancel('request'); editorId = undefined; escaped = false; takingBack = undefined;
+  editor.resetCompletion(); transcriptHistory.cancel('request'); editorId = undefined; escaped = false;
   setAlert('');
-  draft.view(next);
-  if (previous && (!transition || !transition.outgoingDraftSaved)) drafts.set(previous, editor.text());
+  if (previous && (!transition || !transition.outgoingDraftSaved)) drafts.set(draftKey(), editor.text());
   if (transition) transition.outgoingDraftSaved = true;
-  editor.setText(drafts.get(next) ?? ''); if (!transition) drafts.delete(next);
 }
 function rescopeImages() {
   for (const thumb of element('items').querySelectorAll<HTMLButtonElement>('[data-base]')) {
@@ -1768,7 +1903,7 @@ type FindAnswer = { index: number; count: number; loading: boolean } | { cancell
 let find: Find | undefined;
 type Cached = { item: WireItem; previous: WireItem | undefined; segments: Segment[]; needle?: string; starts?: number[][] };
 const segmentCache = new Map<number, Cached>(), owners: RunContext['owners'] = new Map();
-const findContext = () => ({ items: (at: number) => items.get(at), fold: REVEAL.fold, cwd: displayPath(state.cwd), owners });
+const findContext = () => ({ ...runContext(), fold: REVEAL.fold, cwd: displayPath(state.cwd) });
 let selected: { from: number; to: number } | undefined;
 function rowSeq(node: Node | null) {
   for (let at = node; at; at = at.parentNode) if (at.parentNode === element('items') && at instanceof HTMLElement && at.dataset.seq !== undefined) return Number(at.dataset.seq);
@@ -1797,10 +1932,10 @@ function pinnedRows() {
 }
 function transcriptText() {
   const context = findContext();
-  return order.flatMap(seq => { const item = items.get(seq), text = item ? exportText(item, context) : ''; return text ? [text] : []; }).join('\n\n');
+  return order.flatMap(seq => { const item = shown(seq), text = item ? exportText(item, context) : ''; return text ? [text] : []; }).join('\n\n');
 }
 function cached(seq: number) {
-  const item = items.get(seq), previous = items.get(seq - 1), entry = segmentCache.get(seq);
+  const before = previousSeq(seq), item = shown(seq), previous = before === undefined ? undefined : shown(before), entry = segmentCache.get(seq);
   if (!item) return undefined;
   if (entry?.item === item && entry.previous === previous) return entry;
   const fresh: Cached = { item, previous, segments: findSegments(item, findContext()) };
@@ -1874,8 +2009,8 @@ async function koFind(query: string, backwards: boolean): Promise<FindAnswer> {
   const mine = find, list = allMatches(needle);
   if (transcriptHistory.more) {
     if (!transcriptHistory.pending) {
-      if (mine.started && mine.loadedFrom === first) { find = undefined; throw Error('Could not load earlier messages'); }
-      mine.started = true; mine.loadedFrom = first;
+      if (mine.started && mine.loadedFrom === transcriptHistory.covered) { find = undefined; throw Error('Could not load earlier messages'); }
+      mine.started = true; mine.loadedFrom = transcriptHistory.covered;
       void transcriptHistory.earlier();
     }
     return { index: 0, count: list.length, loading: true };
@@ -1981,17 +2116,23 @@ const renderSessionPage = mountSessions(element('sessions'), {
 let alertText = '';
 function setAlert(text: string) { alertText = text; renderDock(dockModel()); }
 function dockModel(): Dock {
+  const queue: Dock['queue'][number][] = [];
+  if (state.view.type !== 'root' || 'turn' in state && state.turn?.topic === topics.shown()) for (const [kind, entries] of [['steer', state.queue.steering], ['follow-up', state.queue.followUp]] as const) entries.forEach((entry, index) => queue.push({ kind, index, text: entry.text, attachments: entry.attachments.length }));
+  if (state.view.type === 'root' && 'held' in state) {
+    const turn = state.turn?.topic, waitsFor = state.topics.find(row => row.id === turn)?.name ?? 'New topic';
+    state.held.forEach((entry, index) => { if (entry.topic === topics.shown()) queue.push({ kind: 'held', index, text: entry.text, attachments: entry.attachments.length, waitsFor }); });
+  }
   const context = state.context, percent = context?.percent;
   const path = displayPath(state.cwd).replace(/\/$/, ''), slash = path.lastIndexOf('/');
   const drop = draft.hover && !state.edit;
   return {
     view: state.view.id,
-    draftOff: hasFailed() || state.dialogs.length > 0 || sessionPicker === 'confirm',
+    draftOff: hasFailed() || here() && state.dialogs.length > 0 || sessionPicker === 'confirm',
     picking: pickerModel?.kind,
     sessions: sessionsOpen() ? { shown: sessionsModel().kind === 'list' ? sessionList?.model.rows.length ?? 0 : 0, total: sessionRows[sessionScope]?.length ?? 0, scope: sessionScope } : undefined,
-    bar: state.edit || state.view.type === 'job' ? 'none' : hasFailed() ? 'error' : state.dialogs.length || sessionPicker === 'confirm' ? 'warning' : drop || composerReceivesKeys() ? 'accent' : 'none',
+    bar: state.edit || state.view.type === 'job' ? 'none' : hasFailed() ? 'error' : here() && state.dialogs.length || sessionPicker === 'confirm' ? 'warning' : drop || composerReceivesKeys() ? 'accent' : 'none',
     latest: scrollDecision.latest.show ? { unread: scrollDecision.latest.count } : undefined,
-    queue: ([['steer', state.queue.steering], ['follow-up', state.queue.followUp]] as const).flatMap(([kind, entries]) => entries.map((entry, index) => ({ kind, index, text: entry.text, attachments: entry.attachments.length }))),
+    queue,
     foot: {
       model: state.model?.id ?? '', thinking: state.thinking ?? '',
       tokens: context ? (context.tokens === null ? '—' : Math.round(context.tokens / 1000) + 'k') + ' / ' + Math.round(context.window / 1000) + 'k' : '',
@@ -2106,7 +2247,7 @@ async function sessionCommand(kind: 'resume' | 'new') {
   renderQuestion({ id: 'switch', whilePending: 'cancel', method: 'confirm', title: 'Switch session?', detail: turnRunning ? 'koa is working on a turn; it will be aborted.' : 'a command is running; it will be cancelled.', submit: 'Switch' });
   refreshComposer();
 }
-function canSend(text: string) { if (state.compaction === 'running' || editing()) return false; const bang = editor.bash(); if (bang) return !!bang.command.trim() && !state.bash.some(item => item.phase !== 'completed') && !draft.busy && !draft.count; return /^\/\S+/.test(text.trim()) || !draft.busy && draft.count <= ATTACHMENT_LIMITS.files && (!!text.trim() || draft.count > 0); }
+function canSend(text: string) { if (isSubmitting() || here() && state.compaction === 'running' || editing()) return false; const bang = editor.bash(); if (bang) return !!bang.command.trim() && !state.bash.some(item => item.phase !== 'completed') && !draft.busy && !draft.count; return /^\/\S+/.test(text.trim()) || !draft.busy && draft.count <= ATTACHMENT_LIMITS.files && (!!text.trim() || draft.count > 0); }
 let noticeTimer: number | undefined;
 function notice(text: string) {
   clearTimeout(noticeTimer);
@@ -2115,7 +2256,7 @@ function notice(text: string) {
 }
 function editing() { return !!state.edit || editorOpening; }
 async function openEditor() {
-  if (state.life.type !== 'ready' || state.dialogs.length || submitting || editorOpening) return;
+  if (state.life.type !== 'ready' || here() && state.dialogs.length || isSubmitting() || editorOpening) return;
   editorOpening = true; refreshComposer();
   const origin = state.view.id;
   try { const { pane } = await fetchJSON('/editor/open', { sessionId: state.sessionId, text: editor.text() }); if (state.view.id === origin) window.ko?.focus?.(pane); }
@@ -2125,10 +2266,13 @@ async function openEditor() {
 function reportError(error: unknown) { setAlert(error instanceof Error ? error.message : String(error)); }
 async function send(mode: PromptMode = 'prompt') {
   const text = editor.text(), files = draft.files;
-  if (!canSend(text) || submitting) return;
-  const sendingSession = state.sessionId, origin = state.view.id, generation = scrolling.generation;
-  submitting = true;
-  decide({ type: 'submit', after: order.at(-1), epoch });
+  const owner = pendingSubmissions();
+  if (!canSend(text) || isSubmitting()) return;
+  const id = ++sendId, sendingSession = state.sessionId, origin = state.view.id, sendingTopic = activeTopic(), key = draftKey(), generation = scrolling.generation;
+  owner.submitting.add(key);
+  let boundary: number | undefined;
+  for (const seq of items.keys()) if (boundary === undefined || seq > boundary) boundary = seq;
+  decide({ type: 'submit', id, topic: sendingTopic, after: boundary, epoch });
   const response = fetchJSON('/prompt', { sessionId: sendingSession, text, mode, attachments: files.map(file => file.id), ...topicBody() });
   let copied: Promise<{ characters: number } | { error: unknown }> | undefined;
   if (/^\/copy(?:\s|$)/.test(text.trim())) {
@@ -2145,10 +2289,13 @@ async function send(mode: PromptMode = 'prompt') {
   }
   try {
     const result = await response;
+    if (submissions.get(origin) !== owner) return;
     if (result.disposition !== 'handled') draft.sent(files);
-    if (state.view.id !== origin) { if (drafts.get(origin) === text) drafts.delete(origin); return; }
-    if (state.sessionId !== sendingSession || scrolling.generation !== generation) return;
-    decide({ type: 'send-result', result: result.disposition === 'handled' && result.row ? 'row' : result.disposition });
+    if (drafts.get(key) === text) drafts.delete(key);
+    if (state.view.id !== origin) { if (drafts.get(key) === text) drafts.delete(key); return; }
+    if (state.sessionId !== sendingSession) return;
+    decide({ type: 'send-result', id, result: result.disposition === 'handled' && result.row ? 'row' : result.disposition });
+    if (scrolling.generation !== generation || activeTopic() !== sendingTopic) { if (drafts.get(key) === text) drafts.delete(key); return; }
     if (editor.text() === text) editor.setText('');
     refreshComposer(); focusComposer(); setAlert('');
     if (result.disposition === 'handled') {
@@ -2164,8 +2311,14 @@ async function send(mode: PromptMode = 'prompt') {
     if (state.view.id !== origin || state.sessionId !== sendingSession || scrolling.generation !== generation) return;
     if (outcome && !(result.disposition === 'handled' && result.action.type === 'warning')) notice('error' in outcome ? `Copy failed: ${outcome.error instanceof Error ? outcome.error.message : String(outcome.error)}` : `Copied ${outcome.characters} characters`);
   }
-  catch (error) { if (state.view.id === origin && state.sessionId === sendingSession && scrolling.generation === generation) decide({ type: 'send-result', result: 'failed' }); reportError(error); }
-  finally { submitting = false; }
+  catch (error) {
+    if (submissions.get(origin) !== owner) return;
+    const destination = restoreKey(origin, sendingTopic, sendingSession), target = owner.deferred.has(key) ? key : destination, current = draftKey() === target ? editor.text() : drafts.get(target);
+    restoreQueued([{ text: current === text ? '' : text, attachments: files }], target);
+    if (state.view.id === origin && state.sessionId === sendingSession) decide({ type: 'send-result', id, result: 'failed' });
+    if (draftKey() === destination) reportError(error); else notice(error instanceof Error ? error.message : String(error));
+  }
+  finally { finishSubmission(origin, key, owner); }
 }
 element('older').onclick = () => { void transcriptHistory.earlier(); };
 for (const type of ['click', 'pointerdown', 'mousedown', 'keydown', 'wheel', 'touchstart', 'touchmove', 'beforeinput', 'drop', 'paste', 'dragenter', 'dragover', 'dragleave']) document.addEventListener(type, event => {
@@ -2176,7 +2329,7 @@ for (const type of ['click', 'pointerdown', 'mousedown', 'keydown', 'wheel', 'to
 }, { capture: true, passive: false });
 function isTextInput(target: EventTarget | null) { return target instanceof HTMLElement && (target.isContentEditable || !!target.closest('input,textarea,select')); }
 const isControl = (target: EventTarget | null) => isTextInput(target) || target instanceof HTMLElement && !!target.closest('button,[role=button],[role=option],[role=listbox],[role=menuitem],a[href]');
-function composerReceivesKeys() { return document.hasFocus() && !fieldHost.inert && !state.dialogs.length && !document.querySelector('.lightbox') && (editor.hasFocus() || !isTextInput(document.activeElement)); }
+function composerReceivesKeys() { return document.hasFocus() && !fieldHost.inert && !(here() && state.dialogs.length) && !document.querySelector('.lightbox') && (editor.hasFocus() || !isTextInput(document.activeElement)); }
 function composerFocus() { renderDock(dockModel()); }
 function focusComposer() { composerFocus(); if (composerReceivesKeys() && !pickerModel && (sessionPicker === 'closed' || sessionsOpen()) && (!isControl(document.activeElement) || editor.hasFocus())) editor.focus(); }
 window.addEventListener('focus', () => { focusComposer(); decide({ type: 'focus' }); });
@@ -2195,9 +2348,10 @@ window.addEventListener('pagehide', () => {
   const scroll = scrollMemory(scrolling.mode.kind === 'reader' ? { ...scrolling, mode: { kind: 'reader', anchor: measure().anchor } } : scrolling);
   decide({ type: 'visibility' }); stopFrames();
   const current = new Map(drafts);
-  current.set(state.view.id, editor.text());
-  const memory: PageMemory = transition?.memory ?? { scroll, drafts: [...current].filter(([view, text]) => !!view && !!text) };
-  history.replaceState(memory, '');
+  current.set(draftKey(), editor.text());
+  const saved: PageMemory = { scroll: transition?.memory.scroll ?? scroll, drafts: [...current].filter(([view, text]) => !!view && !!text), topics: topics.memory(), since: topics.sinceMemory() };
+  const fresh = '\n' + topics.newId();
+  history.replaceState({ ...saved, drafts: saved.drafts.map(([key, text]) => [key.endsWith(fresh) ? key.slice(0, -fresh.length) + '\nnew' : key, text]) }, '');
 });
 document.addEventListener('visibilitychange', () => { decide({ type: 'visibility' }); cancelPending(); if (!document.hidden) { revealDirty ||= revealing.size > 0; windowDirty = true; armCap(); } schedule(); });
 document.addEventListener('focusin', composerFocus);
@@ -2247,12 +2401,12 @@ document.addEventListener('copy', event => {
   event.clipboardData?.setData('text/plain', transcriptText());
 });
 function stopRunning(): boolean {
-  if (state.bash.some(item => item.phase === 'running')) { escaped = false; void stop(); return true; }
-  if (state.working) { escaped = true; void stop(); return true; }
+  if (bashHere().some(item => item.phase === 'running')) { escaped = false; void stop(); return true; }
+  if (workingHere() || 'held' in state && state.held.some(row => row.topic === activeTopic())) { escaped = true; void stop(); return true; }
   return false;
 }
 document.addEventListener('keydown', event => {
-  if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && (event.key.toLowerCase() === 'c' || /[^\x00-\x7f]/.test(event.key) && event.code === 'KeyC')) { event.preventDefault(); if (state.view.type !== 'job' && !state.dialogs.length && !pickerModel && sessionPicker === 'closed' && !editing()) stopRunning(); return; }
+  if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && (event.key.toLowerCase() === 'c' || /[^\x00-\x7f]/.test(event.key) && event.code === 'KeyC')) { event.preventDefault(); if (state.view.type !== 'job' && !(here() && state.dialogs.length) && !pickerModel && sessionPicker === 'closed' && !editing()) stopRunning(); return; }
   if (!window.ko && !event.defaultPrevented && !event.isComposing && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'o' && (/Mac|iPhone|iPad/.test(navigator.platform) ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)) {
     event.preventDefault(); quoteSelection(); return;
   }
@@ -2265,9 +2419,9 @@ document.addEventListener('keydown', event => {
       : ['ArrowDown', 'PageDown', 'End', ' '].includes(event.key) ? 'down' : undefined;
     if (direction) decide({ type: 'input', direction });
   }
-  previewHover(event); if (previewKey(event)) return; if (event.key === 'Escape' && pathRow.closeMenu()) { event.preventDefault(); return; } if (state.view.type === 'job') return; if (!event.defaultPrevented && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !event.isComposing && event.key === 'g' && composerReceivesKeys() && !editing()) { event.preventDefault(); void openEditor(); return; } if (!event.defaultPrevented && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !event.isComposing && event.key === 'd' && composerReceivesKeys() && (editor.hasFocus() || !isControl(event.target)) && !pickerModel && sessionPicker === 'closed' && !editor.text()) { event.preventDefault(); quit(); return; } if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.isComposing || state.dialogs.length || pickerModel || sessionPicker !== 'closed') return; if (!event.shiftKey && !editor.composing() && composerReceivesKeys() && (editor.hasFocus() || !isControl(event.target))) {
+  previewHover(event); if (previewKey(event)) return; if (event.key === 'Escape' && pathRow.closeMenu()) { event.preventDefault(); return; } if (state.view.type === 'job') return; if (!event.defaultPrevented && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !event.isComposing && event.key === 'g' && composerReceivesKeys() && !editing()) { event.preventDefault(); void openEditor(); return; } if (!event.defaultPrevented && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !event.isComposing && event.key === 'd' && composerReceivesKeys() && (editor.hasFocus() || !isControl(event.target)) && !pickerModel && sessionPicker === 'closed' && !editor.text()) { event.preventDefault(); quit(); return; } if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.isComposing || here() && state.dialogs.length || pickerModel || sessionPicker !== 'closed') return; if (!event.shiftKey && !editor.composing() && composerReceivesKeys() && (editor.hasFocus() || !isControl(event.target))) {
     if (event.key === 'Enter') { event.preventDefault(); void send(event.altKey ? 'follow_up' : 'prompt'); return; }
-    if (event.altKey && event.key === 'ArrowUp') { event.preventDefault(); if (state.life.type === 'ready' && !editing() && !submitting) void takeBack().catch(reportError); return; }
+    if (event.altKey && event.key === 'ArrowUp') { event.preventDefault(); if (state.life.type === 'ready' && !editing() && !isSubmitting()) void takeBack().catch(reportError); return; }
   }
   if (event.key === 'Tab') { event.preventDefault(); if (!element('field').inert) editor.focus(); return; } if (composerReceivesKeys() && !event.altKey && event.key.length === 1 && !(event.key === ' ' && isControl(event.target)) && !isTextInput(event.target)) { event.preventDefault(); editor.focus(); editor.insert(event.key); return; } if (event.key === 'Enter' && hasFailed() && event.target === document.body) element('exited').querySelector('button')?.click(); if (event.key === 'Escape') { event.preventDefault(); if (editing()) return; if (stopRunning()) return; if (escaped) { editor.setText(''); } else { escaped = true; } } });
 element('scroll').onscroll = () => {
@@ -2299,7 +2453,7 @@ for (const id of ['scroll', 'items', 'jobv', 'dock']) layoutObserver.observe(ele
 let runClock = Math.floor(Date.now() / 1000);
 function clock() {
   job.tick();
-  if (state.view.type !== 'job') for (const item of state.bash) pendingBash.get(item.id)?.update(item, undefined);
+  if (state.view.type !== 'job') for (const item of bashHere()) pendingBash.get(item.id)?.update(item, undefined);
   if (liveMarks.size) schedule();
   setTimeout(clock, 1000 - Date.now() % 1000);
 }

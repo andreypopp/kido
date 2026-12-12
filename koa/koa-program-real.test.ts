@@ -72,7 +72,7 @@ test("manual compaction ends once as cancelled when aborted, as failed and as a 
   assert.equal((await (await send(app, "/compact")).json()).row, true);
   await app.until(ofType("state", record => record.compaction === "running"), cursor);
   await pollUntil(() => app.provider.requests.length === 1, 5000, "held compaction request");
-  assert.equal((await app.post("abort")).status, 200);
+  assert.equal((await app.post("abort", { target: "turn" })).status, 200);
   await app.until(compaction("cancelled"), cursor);
   await app.until(idle(), cursor);
   for (const state of ["failed", "done"]) {
@@ -123,7 +123,7 @@ test("a queued prompt is cleared and the turn aborted", { timeout: 20000 }, asyn
   await app.until(ofType("state", record => record.queue.steering.length === 1));
   assert.equal((await app.post("queue/clear")).status, 200);
   await app.until(ofType("state", record => record.queue.steering.length === 0));
-  assert.equal((await app.post("abort")).status, 200);
+  assert.equal((await app.post("abort", { target: "turn" })).status, 200);
   await app.until(ofType("state", record => record.working === false));
   app.provider.release("turn");
 });
@@ -178,7 +178,7 @@ test("a cancelled bang command keeps the output it wrote before the cancel in th
   const app = await realFixture(t, { replies: [] });
   await send(app, "!printf 'one\\ntwo\\n'; sleep 30");
   await app.until(ofType("state", record => record.bash.some(item => item.phase === "running" && item.output.text.includes("two"))));
-  assert.equal((await app.post("abort")).status, 200);
+  assert.equal((await app.post("abort", { target: "command" })).status, 200);
   await app.until(ofType("state", record => record.bash.some(item => item.phase === "completed" && item.result.cancelled)));
   const controller = new AbortController();
   t.after(() => controller.abort());
@@ -193,7 +193,7 @@ test("a turn aborted while the model streams ends as aborted, not as an error", 
   const app = await realFixture(t, { replies: [{ reasoning: "thinking it over", text: "partial answer", midGate: "hold", tools: [{ name: "read", args: { path: "x" } }] }] });
   await send(app, "go");
   await app.until(ofType("item", record => record.item.kind === "assistant" && JSON.stringify(record.item.blocks).includes("partial answer")));
-  assert.equal((await app.post("abort")).status, 200);
+  assert.equal((await app.post("abort", { target: "turn" })).status, 200);
   await app.until(ofType("state", record => record.aborted === true && record.working === false));
   const controller = new AbortController();
   t.after(() => controller.abort());

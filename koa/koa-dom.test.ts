@@ -24,6 +24,9 @@ import { webcrypto } from 'node:crypto';
 import { ATTACHMENT_LIMITS, pathArg, newestTopic } from "./koa-records.ts";
 import { jobEndText, parseTopicId } from "./records.ts";
 import type { PromptMode } from "./koa-records.ts";
+import { singleTopicTypedFixture, fixtureTopic } from './testdata/single-topic.ts';
+import { createTopics } from './page/topics.ts';
+import { scenarios, A, B, session } from './testdata/scenarios/topics.ts';
 import { scrollInitial, scrollMemory, scrollStored, reduce, place, scrollWindow } from "./page/scroll.ts";
 
 test('dock model carries the neutral focus, queue, alert and editor state without a status cell', async () => {
@@ -57,7 +60,7 @@ test('dock queue removal keeps its kind, index, text and session', async () => {
   app.context.fetch = async (path?: string, init?: { body?: string }) => { requests.push([path, JSON.parse(init?.body ?? '{}')]); return { ok: true, json: async () => ({}) }; };
   evaluate("state={...state,sessionId:'s1',life:{type:'ready'}};editor.setText('draft')");
   assert.equal(await evaluate("window.dockActions.unqueue('follow-up',2,'later')"), true);
-  assert.deepEqual(requests, [['/queue/remove', {sessionId:'s1',kind:'follow-up',index:2,text:'later',topic:parseTopicId(evaluate('topic'))}]]);
+  assert.deepEqual(requests, [['/queue/remove', {sessionId:'s1',kind:'follow-up',index:2,text:'later',topic:fixtureTopic}]]);
   assert.equal(app.text(), 'draft');
 });
 
@@ -133,14 +136,14 @@ test('attachment queue restores chips and separates sent paths', async () => {
     requests.push({ path, body: options?.body ? JSON.parse(options.body) : undefined });
     return { ok: true, json: async () => path === '/queue/clear' ? { steering: [{ text: 'Review', attachments: [file] }], followUp: [] } : { disposition: 'started' } };
   };
-  evaluate('state={...state,sessionId:"s",life:{type:"ready"},queue:{steering:[{text:"Review",attachments:[' + JSON.stringify(file) + ']}],followUp:[]}};refreshComposer()');
+  evaluate('apply({...state,type:"state",view:{type:"root",id:"root",path:[]},sessionId:"s",life:{type:"ready"},queue:{steering:[{text:"Review",attachments:[' + JSON.stringify(file) + ']}],followUp:[]}});refreshComposer()');
   assert.equal(evaluate("window.dockShown.queue[0].attachments"), 1);
   await evaluate('takeBack()');
   assert.equal(app.text(), 'Review');
   assert.equal(evaluate("draft.count"), 1);
   assert.equal(evaluate("window.chipsShown[0].name"), 'notes.md');
   await evaluate('send()');
-  assert.deepEqual(requests.at(-1), { path: '/prompt', body: { sessionId: 's', text: 'Review', mode: 'prompt', attachments: ['note'], topic: parseTopicId(evaluate('topic')) } });
+  assert.deepEqual(requests.at(-1), { path: '/prompt', body: { sessionId: 's', text: 'Review', mode: 'prompt', attachments: ['note'], topic: fixtureTopic } });
   assert.equal(evaluate('draft.count'), 0);
   evaluate('put({kind:"user",seq:0,at:1,revision:0,final:true,text:"Review",images:[],attachments:[' + JSON.stringify(file) + ']})');
   assert.equal(evaluate("views.get(0).view.querySelector('.attach-chip')===undefined"), true);
@@ -150,7 +153,7 @@ test('attachment queue restores chips and separates sent paths', async () => {
   evaluate('state={...state,pathEditor:true};put({...items.get(0),revision:1})');
   assert.equal(evaluate("views.get(0).view.querySelector('.paths').children[0].children[0].classList.contains('ko-path-open')"), true);
   await evaluate("(async()=>{const code=views.get(0).view.querySelector('.paths').children[0].children[0];code.closest=()=>views.get(0).view;const event={button:0,clientX:0,clientY:0,preventDefault(){},stopPropagation(){}};code.onmousedown(event);await code.onclick(event)})()");
-  assert.deepEqual(requests.at(-1), { path: '/editor/path', body: { sessionId: 's', view: '', attachment: { seq: 0, index: 0 } } });
+  assert.deepEqual(requests.at(-1), { path: '/editor/path', body: { sessionId: 's', view: 'root', attachment: { seq: 0, index: 0 } } });
 });
 
 const pageSources = new Map<string, string>();
@@ -163,7 +166,7 @@ function pageSource(name: string): string {
   return source;
 }
 
-async function page() {
+async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single') {
   const source = pageSource('page/page.ts').replace("const fieldHost = node('div', undefined, 'ko-draft')", "const fieldHost = element('field')").replace("const promptHost = node('div')", "const promptHost = element('prompt')").replace("const attachmentHost = node('div', undefined, 'chips')", "const attachmentHost = element('attachments')");
   class Node {
     private nodeId = ""; get id() { return this.nodeId; } set id(value: string) { this.nodeId = value; elements.set(value, this); }
@@ -266,7 +269,7 @@ async function page() {
       placeholder(text: string) { content.placeholder = text; },
     };
   };
-  const history: { state: unknown; replaceState(state: unknown): void } = { state: null, replaceState(state) { this.state = state; } };
+  const history: { state: unknown; replaceState(state: unknown): void } = { state: stored !== null && typeof stored === 'object' && !Array.isArray(stored) ? { ...stored, ...(mode === 'single' && !('topics' in stored) ? { topics: [] } : {}), ...(!('since' in stored) ? { since: [] } : {}) } : stored, replaceState(state) { this.state = state; } };
   const mountDock = (_host: unknown, _slots: unknown, actions: unknown) => { Reflect.set(context.window, 'dockActions', actions); return Object.assign((dock: unknown) => { Reflect.set(context.window, 'dockShown', dock); }, { job: (job: unknown) => { Reflect.get(context.window, 'dockShown').job = job; } }); };
   const mountPicker = (_host: unknown, choose: unknown, close: unknown) => { Object.assign(context.window, { pickerChoose: choose, pickerClose: close }); return (picker: unknown) => { Reflect.set(context.window, 'pickerShown', picker); }; };
   const mountSessions = (_host: unknown, actions: unknown) => { Reflect.set(context.window, 'sessionActions', actions); return (sessions: unknown) => { Reflect.set(context.window, 'sessionsShown', sessions); }; };
@@ -275,7 +278,7 @@ async function page() {
   const mountChips = (_host: unknown) => (chips: unknown, notice: unknown) => { Object.assign(context.window, { chipsShown: chips, chipNotice: notice }); };
   const mountPreview = (_host: unknown, url: string, name: string, close: unknown, bytes?: number) => { Object.assign(context.window, { previewShown: {url,name,bytes}, previewClose: close }); return () => { Reflect.set(context.window, 'previewShown', undefined); }; };
   const mountPath = (_host: unknown) => ({ render: (path: unknown) => { Reflect.set(context.window, 'pathShown', path); }, closeMenu: () => false });
-  const context = { crypto: webcrypto, parseTopicId, newestTopic, mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, history, ResizeObserver, matchMedia: () => ({ matches: false, addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, fetch: async () => ({ ok: true, json: async () => ({}) }) };
+  const context = { singleTopicTypedFixture, fixtureTopic, createTopics, fixtureMode: mode, crypto: webcrypto, parseTopicId, newestTopic, mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, history, ResizeObserver, matchMedia: () => ({ matches: false, addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, fetch: async () => ({ ok: true, json: async () => ({}) }) };
   const answersSource = pageSource('page/answers.ts').replace(/^export /gm, '');
   const annotationsSource = pageSource('page/annotations.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(answersSource + '\n' + annotationsSource + '\n({annotations,update,head,quote})', context));
@@ -293,7 +296,7 @@ async function page() {
   const revealSource = pageSource('page/reveal.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(revealSource + '\n({revealHeight,unitsOf})', context));
   const runSource = pageSource('runs.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
-  Object.assign(context, runInNewContext(runSource + '\n({runParts,runOwner,runOf,invalidateRuns,sourceKey,visibleText,countedMessage})', context));
+  Object.assign(context, runInNewContext(runSource + '\n({selectTopicRows,shownInTopic,placeInTopic,runParts,runOwner,runOf,invalidateRuns,sourceKey,visibleText,countedMessage})', context));
   const extentSource = pageSource('page/extent.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(extentSource + '\n({estimateExtent,windowOf,groupAt,rowKey,sameRow})', context));
   const stepsSource = pageSource('page/steps.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
@@ -302,10 +305,10 @@ async function page() {
   Object.assign(context, { markdownPlain }, runInNewContext(findSource + '\n({findSegments,matchesIn})', context));
   {
     const moduleSource = pageSource('page/transcript-history.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
-    const debugSource = moduleSource.replace('return { get more()', `return { debug: {
+    const debugSource = moduleSource.replace('return {\n    get more()', `return { debug: {
       get request() { return request; }, set request(value) { request = value; },
-      get before() { return before; }, set before(value) { before = value; },
-      get more() { return more; }, set more(value) { more = value; },
+      get before() { return read(key()).covered; }, set before(value) { byKey.set(key(), {...read(key()),covered:value}); },
+      get more() { return read(key()).more; }, set more(value) { byKey.set(key(), {...read(key()),more:value}); },
     }, get more()`);
     Object.assign(context, runInNewContext(debugSource + '\n({createTranscriptHistory})', context));
   }
@@ -313,11 +316,346 @@ async function page() {
   Object.assign(context, runInNewContext(workingSource + '\n({dots})', context));
   Object.assign(context, { scrollInitial, scrollMemory, scrollStored, reduce, place, scrollWindow });
   Object.assign(document, { fonts: { ready: { then(resolve: () => void) { resolve(); } } } });
-  const body = source.replace(/^import .*;\n/gm, "").replace('refreshComposer(); focusComposer(); void connect();', '') + "\nfunction dispatch(event, measurement) { const original = measure; measure = () => ({ ...original(), ...measurement }); try { decide(event); } finally { measure = original; } }\nfunction frame(measurement) { const original = measure; if (measurement) { lastMeasurement = undefined; measure = () => lastMeasurement = ({ ...original(), ...measurement }); } try { tick(); } finally { measure = original; } }\nfunction put(item) { if(item.kind==='assistant')item.blocks.forEach((block,index)=>{if((block.type==='text'||block.type==='thinking')&&!items.get(item.seq)?.blocks?.[index])textBirths.add(item.seq+':'+index)}); accept(item); renderDirty(); return views.get(item.seq)?.view; }\nlet agentTestSeq=10000;function agentStep(card,at,key,slots=new Map()){let seq=slots.get(key);if(seq===undefined){seq=agentTestSeq++;slots.set(key,seq)}const base={seq,revision:0,at,final:true};accept(card.direction==='in'?{...base,kind:'agent',...card}:{...base,kind:'assistant',stop:'stop',error:'',blocks:[{type:'tool',id:key,name:'spawn_agent',args:{text:'{}'},state:{type:'done',error:false,result:{text:'',images:[]}},agent:card}]});live.add(seq);renderDirty();live.delete(seq);const owner=runOwner(runContext(),card.direction==='in'?{kind:'item',seq}:{kind:'block',seq,index:0});return openers.get(sourceKey(card.direction==='in'?{kind:'item',seq}:{kind:'block',seq,index:0})).view;}";
+  const fixtureSource = `
+const fixture = fixtureMode === 'single' ? singleTopicTypedFixture([{...state,type:'state'}]) : undefined;
+function fixtureMemory(record) {
+  if (record.type!=='state' || record.view.type!=='root' || !record.view.id || record.topics?.length!==1 || record.topics[0].id!==fixtureTopic) return;
+  if(memory)memory.scroll=memory.scroll.map(saved=>saved.scope.view===record.view.id&&saved.scope.topic===undefined?{...saved,scope:{...saved.scope,topic:fixtureTopic}}:saved);
+  const key=record.view.id, target=draftKey(key,fixtureTopic);
+  if(drafts.has(key)){drafts.set(target,[drafts.get(target),drafts.get(key)].filter(Boolean).join('\\n\\n'));drafts.delete(key)}
+}
+let fixtureSession=state.sessionId;
+function fixtureSync(){if(!fixture)return;state=fixture.records([{...state,type:'state'}])[0];fixtureMemory(state);if(state.view.type==='root'&&state.sessionId!==fixtureSession){fixtureSession=state.sessionId;topics.state(state.sessionId,state.topics,state.merged,undefined)}}
+function fixtureUI(run){return(...args)=>{fixtureSync();return run(...args)}}
+function fixtureRecord(record) {
+  if (!fixture) return record;
+  fixtureSync();
+  const next=fixture.records([record])[0];fixtureMemory(next);return next;
+}
+if(fixture){state=fixture.records([{...state,type:'state'}])[0];topics.state(state.sessionId,state.topics,state.merged,undefined);scrolling=scrollInitial({...scrolling.scope,topic:topics.shown()},memory?.scroll)}
+const applyRecord=apply;apply=(record,origin)=>applyRecord(fixtureRecord(record),origin);
+if(fixture){dockModel=fixtureUI(dockModel);stop=fixtureUI(stop);refreshComposer=fixtureUI(refreshComposer);refreshBash=fixtureUI(refreshBash);renderDirty=fixtureUI(renderDirty);reconcileRuns=fixtureUI(reconcileRuns);const acceptItem=accept;accept=item=>acceptItem(fixtureRecord({type:'item',item}).item);const historyItems=acceptHistory;acceptHistory=(rows,origin)=>historyItems(rows.map(item=>fixtureRecord({type:'item',item}).item),origin)}
+`;
+  const body = source.replace(/^import .*;\n/gm, "").replace('refreshComposer(); focusComposer(); void connect();', '') + fixtureSource + "\nfunction dispatch(event, measurement) { const original = measure; measure = () => ({ ...original(), ...measurement }); try { decide(event); } finally { measure = original; } }\nfunction frame(measurement) { const original = measure; if (measurement) { lastMeasurement = undefined; measure = () => lastMeasurement = ({ ...original(), ...measurement }); } try { tick(); } finally { measure = original; } }\nfunction put(item) { item=fixtureRecord({type:'item',item}).item;if(item.kind==='assistant')item.blocks.forEach((block,index)=>{if((block.type==='text'||block.type==='thinking')&&!items.get(item.seq)?.blocks?.[index])textBirths.add(item.seq+':'+index)}); accept(item); renderDirty(); return views.get(item.seq)?.view; }\nlet agentTestSeq=10000;function agentStep(card,at,key,slots=new Map()){let seq=slots.get(key);if(seq===undefined){seq=agentTestSeq++;slots.set(key,seq)}const base={seq,revision:0,at,final:true};accept(card.direction==='in'?{...base,kind:'agent',...card}:{...base,kind:'assistant',stop:'stop',error:'',blocks:[{type:'tool',id:key,name:'spawn_agent',args:{text:'{}'},state:{type:'done',error:false,result:{text:'',images:[]}},agent:card}]});live.add(seq);renderDirty();live.delete(seq);const owner=runOwner(runContext(),card.direction==='in'?{kind:'item',seq}:{kind:'block',seq,index:0});return openers.get(sourceKey(card.direction==='in'?{kind:'item',seq}:{kind:'block',seq,index:0})).view;}";
   return { observers, repl: (): ((code: string) => unknown) => runInNewContext("(() => {\n" + body + "\nreturn code => eval(code);\n})()", context), context, elements, listeners, captures, windowListeners, completionResets: () => completionResets, handlers: () => handlers, prompt: () => prompt, text: () => text(), run: (code: string) => runInNewContext("{\n" + body + "\n" + code + "\n}", context) };
 }
 
 
+function idleTopicRecords() { return scenarios.topics('/tmp/topics-fixture').open.map(record => record.type === 'state' ? { ...record, working: false, turn: undefined, since: undefined, dialogs: [], queue: { steering: [], followUp: [] }, held: [] } : record.type === 'reset' ? { ...record, items: record.items.map(item => item.kind === 'assistant' && !item.final ? { ...item, final: true, stop: 'stop' as const } : item) } : record); }
+for (const topic of [A, B]) test(`saved topic ${topic} projects the chat, queue and dialog`, async () => {
+  const app = await page({ scroll: [], drafts: [], topics: [[session, topic]] }, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { topicRecords: scenarios.topics('/tmp/topics-fixture').open });
+  const result = JSON.parse(String(evaluate(`for(const record of topicRecords)apply(record);renderDirty();JSON.stringify({order,stored:items.size,foreign:views.get(4)?.item.kind,queue:window.dockShown.queue,blocked:composerBlocked(),working:working!==undefined})`)));
+  assert.deepEqual(result.order, topic === A ? [0, 1, 2, 4, 5, 6, 7] : [3, 4, 5]);
+  assert.deepEqual(result.stored, 8);
+  assert.deepEqual(result.foreign, topic === A ? 'notify' : 'assistant');
+  assert.deepEqual(result.blocked, topic === A); assert.deepEqual(result.working, topic === A);
+  assert.deepEqual(result.queue.map((row: { kind: string; index: number; text: string }) => [row.kind, row.index, row.text]), topic === A ? [['steer', 0, 'Alpha steering']] : [['held', 1, 'Beta held']]);
+});
+test('retopic changes the loaded projection and a merge switches with the cover', async () => {
+  const scenario = scenarios.topics('/tmp/topics-fixture'), app = await page({ scroll: [], drafts: [], topics: [[session, A]] }, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { topicRecords: scenario.open, topicMove: scenario.steps[0], topicMerge: scenario.steps[1] });
+  evaluate('for(const record of topicRecords)apply(record);renderDirty()');
+  assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify(order)'))), [0, 1, 2, 4, 5, 6, 7]);
+  evaluate('for(const record of topicMove.records)apply(record);renderDirty()');
+  assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify(order)'))), [6, 7]);
+  assert.deepEqual(evaluate('items.get(0).topic'), B);
+  evaluate('for(const record of topicMerge.records)apply(record);renderDirty()');
+  assert.deepEqual(evaluate('topics.shown()'), B); assert.deepEqual(evaluate('transition?.cover.isConnected'), true);
+  assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify(order)'))), [0, 1, 2, 3, 4, 5, 6, 7]);
+});
+test('reset rows are authoritative before a rollback state replaces aliases', async () => {
+  const app = await page({ scroll: [], drafts: [], topics: [[session, 'cccccccc']] }, 'raw'), evaluate = app.repl();
+  const records = scenarios.topics('/tmp/topics-fixture').open;
+  Object.assign(app.context, { topicRecords: records });
+  evaluate(`const initial=topicRecords[0];apply({...initial,topics:initial.topics.filter(row=>row.id!=='aaaaaaaa'),merged:[['aaaaaaaa','bbbbbbbb']],turn:{topic:'bbbbbbbb'}});apply({...topicRecords[1],items:topicRecords[1].items.map(item=>item.topic==='aaaaaaaa'?{...item,topic:'bbbbbbbb'}:item)});renderDirty();`);
+  evaluate(`apply({type:'reset',epoch:'rollback',more:false,items:[{kind:'user',seq:0,revision:0,at:1,final:true,topic:'aaaaaaaa',text:'Restored Alpha',images:[],attachments:[]}]});apply({...topicRecords[0],merged:[]});renderDirty();`);
+  assert.deepEqual(evaluate('items.get(0).topic'), A);
+  evaluate(`apply({...topicRecords[0],topics:topicRecords[0].topics.filter(row=>row.id!=='cccccccc'),merged:[['cccccccc','aaaaaaaa']]});renderDirty();`);
+  assert.deepEqual(evaluate('topics.shown()'), A);
+  assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify(order)'))), [0]);
+  assert.deepEqual(evaluate('projection.get(0).text'), 'Restored Alpha');
+});
+test('incoming history and live rows resolve the current merged aliases', async () => {
+  const app = await page({ scroll: [], drafts: [], topics: [[session, B]] }, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { topicRecords: scenarios.topics('/tmp/topics-fixture').open, fetch: async (path: string) => {
+    const url = new URL(path, 'http://koa'); assert.deepEqual(url.pathname, '/items'); assert.deepEqual(url.searchParams.get('topic'), B); assert.deepEqual(url.searchParams.get('before'), '10');
+    return { ok: true, json: async () => ({ epoch: 'topics', from: 7, more: false, items: [{ kind: 'user', seq: 7, revision: 0, at: 1, final: true, topic: A, text: 'Historical Alpha', images: [], attachments: [] }] }) };
+  } });
+  evaluate(`rendered=()=>Promise.resolve();for(const record of topicRecords)apply(record.type==='reset'?{...record,more:true,items:record.items.map(item=>({...item,seq:item.seq+10}))}:record);apply({...topicRecords[0],topics:topicRecords[0].topics.filter(row=>row.id!=='aaaaaaaa'),merged:[['aaaaaaaa','bbbbbbbb']],turn:{topic:'bbbbbbbb'}});
+    const user=(seq,text)=>({kind:'user',seq,revision:0,at:1,final:true,topic:'aaaaaaaa',text,images:[],attachments:[]});apply({type:'item',item:user(18,'Live Alpha')});renderDirty();`);
+  await evaluate('transcriptHistory.earlier()');
+  assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify([items.get(7).topic,items.get(18).topic])'))), [B, B]);
+  assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify(order)'))), [7, 10, 11, 12, 13, 14, 15, 16, 17, 18]);
+});
+for (const fails of [false, true]) test(`a pending send stays owned through a merge (${fails})`, async () => {
+  const app = await page({ scroll: [], drafts: [], topics: [[session, B]] }, 'raw'), evaluate = app.repl();
+  const records = idleTopicRecords();
+  Object.assign(app.context, { topicRecords: records });
+  evaluate('rendered=()=>Promise.resolve();for(const record of topicRecords)apply(record);renderDirty();editor.setText("Beta pending")');
+  const requests: string[] = []; let release: ((response: object) => void) | undefined;
+  Object.assign(app.context, { fetch: async (path: string, options?: { body?: string }) => {
+    if (path.startsWith('/items?')) { assert.deepEqual(new URL(path, 'http://koa').searchParams.get('topic'), 'cccccccc'); return { ok: true, json: async () => ({ epoch: 'topics', from: 0, more: false, items: [] }) }; }
+    assert.deepEqual(path, '/prompt'); const body = JSON.parse(options?.body ?? '{}'); requests.push(body.topic);
+    if (requests.length === 1) return new Promise(resolve => { release = resolve; });
+    return { ok: true, json: async () => ({ disposition: 'queued' }) };
+  } });
+  const first = evaluate('send()');
+  await evaluate('send()'); assert.deepEqual(requests, [B]);
+  evaluate(`applyState({...state,topics:state.topics.filter(row=>row.id!=='bbbbbbbb'),merged:[['bbbbbbbb','cccccccc']],turn:{topic:'cccccccc'}});renderDirty();editor.setText('Gamma draft')`);
+  try { await evaluate('send()'); assert.deepEqual(requests, [B]); }
+  finally { assert.ok(release); release({ ok: !fails, json: async () => fails ? { error: 'Beta send failed' } : { disposition: 'queued' } }); await first; }
+  assert.deepEqual(evaluate('topics.shown()'), 'cccccccc');
+  assert.deepEqual(evaluate('editor.text()'), fails ? 'Gamma draft\n\nBeta pending' : 'Gamma draft');
+});
+test('a root send stays pending across a child view and the child can send', async () => {
+  const app = await page({ scroll: [], drafts: [], topics: [[session, B]] }, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { rootRecords: idleTopicRecords() }); evaluate('for(const record of rootRecords)apply(record);editor.setText("Root pending")');
+  const requests: string[] = []; let release: ((response: object) => void) | undefined;
+  Object.assign(app.context, { fetch: async (path: string, options?: { body?: string }) => {
+    assert.deepEqual(path, '/prompt'); const body = JSON.parse(options?.body ?? '{}'); requests.push(body.sessionId);
+    if (body.sessionId === session) { assert.deepEqual(body.topic, B); return new Promise(resolve => { release = resolve; }); }
+    assert.deepEqual(body.sessionId, 'child-session'); assert.equal('topic' in body, false); return { ok: true, json: async () => ({ disposition: 'queued' }) };
+  } });
+  const root = evaluate('send()');
+  try {
+    evaluate(`const {topics,merged,held,turn,...shared}=rootRecords[0];apply({...shared,sessionId:'child-session',view:{id:'00000000-0000-7000-8000-000000000002',type:'subagent',path:[...shared.view.path,{id:'00000000-0000-7000-8000-000000000002',name:'Child',type:'agent'}]}});apply({type:'reset',epoch:'child',items:[],more:false});editor.setText('Child ready')`);
+    await evaluate('send()'); assert.deepEqual(requests, [session, 'child-session']);
+    evaluate('for(const record of rootRecords)apply(record)'); await evaluate('send()');
+    assert.deepEqual(requests, [session, 'child-session']);
+  } finally { assert.ok(release); release({ ok: true, json: async () => ({ disposition: 'queued' }) }); await root; }
+  assert.deepEqual(evaluate('isSubmitting()'), false);
+});
+test('an old session response cannot clear the new session submission', async () => {
+  const app = await page({ scroll: [], drafts: [], topics: [[session, B], ['next-session', B]] }, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { rootRecords: idleTopicRecords() }); evaluate('for(const record of rootRecords)apply(record);editor.setText("Old session")');
+  const replies: ((response: object) => void)[] = [], requests: string[] = [];
+  Object.assign(app.context, { fetch: async (path: string, options?: { body?: string }) => {
+    assert.deepEqual(path, '/prompt'); const body = JSON.parse(options?.body ?? '{}'); assert.deepEqual(body.topic, B); requests.push(body.sessionId);
+    return new Promise(resolve => { replies.push(resolve); });
+  } });
+  const old = evaluate('send()');
+  evaluate(`for(const record of rootRecords)apply(record.type==='state'?{...record,sessionId:'next-session'}:{...record,epoch:'next'});editor.setText('New session')`);
+  const current = evaluate('send()');
+  try {
+    assert.deepEqual(requests, [session, 'next-session']); replies[0]({ ok: true, json: async () => ({ disposition: 'queued' }) }); await old;
+    await evaluate('send()'); assert.deepEqual(requests, [session, 'next-session']); assert.deepEqual(evaluate('editor.text()'), 'New session');
+  } finally { for (const reply of replies) reply({ ok: true, json: async () => ({ disposition: 'queued' }) }); await current; }
+});
+for (const dropFirst of [true, false]) test(`taking back an unmarked topic keeps the draft (${dropFirst})`, async () => {
+  const app = await page({ scroll: [], drafts: [], topics: [[session, B]] }, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { topicRecords: scenarios.topics('/tmp/topics-fixture').open });
+  evaluate(`for(const record of topicRecords)apply(record.type==='state'?{...record,topics:record.topics.map(row=>row.id==='bbbbbbbb'?{...row,at:0}:row)}:{...record,items:record.items.filter(item=>item.topic!=='bbbbbbbb').map((item,seq)=>({...item,seq}))});editor.setText('Unsent Beta')`);
+  const drop = () => evaluate(`apply({...state,topics:state.topics.filter(row=>row.id!=='bbbbbbbb'),held:state.held.filter(row=>row.topic!=='bbbbbbbb')})`);
+  let requests = 0;
+  Object.assign(app.context, { fetch: async (path: string, options?: { body?: string }) => {
+    assert.deepEqual(path, '/queue/clear'); const body = JSON.parse(options?.body ?? '{}'); assert.deepEqual(body.topic, B); requests++;
+    if (dropFirst) drop();
+    return { ok: true, json: async () => ({ steering: [{ text: 'Beta held', attachments: [] }], followUp: [] }) };
+  } });
+  await evaluate('stop()'); if (!dropFirst) drop();
+  assert.deepEqual(requests, 1); assert.deepEqual(evaluate('topics.shown()===topics.newId()'), true);
+  assert.deepEqual(evaluate('editor.text()'), 'Unsent Beta\n\nBeta held');
+  app.windowListeners.get('pagehide')?.();
+  const saved = JSON.parse(JSON.stringify(app.context.history.state));
+  assert.deepEqual(saved.drafts, [[String(evaluate('state.view.id')) + '\nnew', 'Unsent Beta\n\nBeta held']]);
+});
+test('a hidden merged draft appends its text and attachments to the shown draft', async () => {
+  const app = await page({ scroll: [], drafts: [], topics: [[session, B]] }, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { rootRecords: idleTopicRecords() });
+  evaluate(`for(const record of rootRecords)apply(record);editor.setText('Beta draft');drafts.set(draftKey(state.view.id,'aaaaaaaa'),'Alpha draft');draft.restore([{id:'b',name:'b.txt',path:'/tmp/b.txt',kind:'file',mimeType:'text/plain',size:1}]);draft.restore([{id:'a',name:'a.txt',path:'/tmp/a.txt',kind:'file',mimeType:'text/plain',size:1}],draftKey(state.view.id,'aaaaaaaa'));apply({...state,topics:state.topics.filter(row=>row.id!=='aaaaaaaa'),merged:[['aaaaaaaa','bbbbbbbb']]})`);
+  assert.deepEqual(evaluate('topics.shown()'), B); assert.deepEqual(evaluate('editor.text()'), 'Beta draft\n\nAlpha draft');
+  assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify(draft.files.map(file=>file.id))'))), ['b', 'a']);
+});
+test('a hidden dropped draft moves into the new draft without selecting it', async () => {
+  const app = await page({ scroll: [], drafts: [], topics: [[session, B]] }, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { rootRecords: idleTopicRecords() });
+  evaluate(`for(const record of rootRecords)apply(record);editor.setText('Beta draft');drafts.set(draftKey(state.view.id,'cccccccc'),'Gamma draft');draft.restore([{id:'c',name:'c.txt',path:'/tmp/c.txt',kind:'file',mimeType:'text/plain',size:1}],draftKey(state.view.id,'cccccccc'));apply({...state,topics:state.topics.filter(row=>row.id!=='cccccccc')})`);
+  assert.deepEqual(evaluate('topics.shown()'), B); assert.deepEqual(evaluate('editor.text()'), 'Beta draft');
+  assert.deepEqual(evaluate('drafts.get(draftKey(state.view.id,topics.newId()))'), 'Gamma draft');
+  assert.deepEqual(JSON.parse(String(evaluate('draft.view(draftKey(state.view.id,topics.newId()));JSON.stringify(draft.files.map(file=>file.id))'))), ['c']);
+});
+test('an editor restoration names its hidden topic and does not change the shown draft', async () => {
+  const app = await page({ scroll: [], drafts: [], topics: [[session, B]] }, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { rootRecords: idleTopicRecords() }); evaluate(`for(const record of rootRecords)apply(record);editor.setText('Beta draft');drafts.set(draftKey(state.view.id,'aaaaaaaa'),'Alpha draft')`);
+  let acknowledgements = 0;
+  Object.assign(app.context, { fetch: async (path: string) => { assert.deepEqual(path, '/editor/ack'); acknowledgements++; return { ok: true, json: async () => ({}) }; } });
+  evaluate(`apply({...state,editor:{id:'restore-alpha',topic:'aaaaaaaa',text:'Failed Alpha',attachments:[]}})`);
+  assert.deepEqual(evaluate('editor.text()'), 'Beta draft'); assert.deepEqual(evaluate('topics.shown()'), B);
+  assert.deepEqual(evaluate("drafts.get(draftKey(state.view.id,'aaaaaaaa'))"), 'Alpha draft\n\nFailed Alpha'); assert.deepEqual(acknowledgements, 1);
+});
+for (const target of ['other', 'turn', 'command']) test(`stop is topic-scoped (${target})`, async () => {
+  const shown = target === 'turn' ? A : B, app = await page({ scroll: [], drafts: [], topics: [[session, shown]] }, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { rootRecords: idleTopicRecords(), commandTarget: target === 'command' });
+  evaluate(`for(const record of rootRecords)apply(record);apply({...state,working:true,turn:{topic:'aaaaaaaa'},held:[{topic:'bbbbbbbb',text:'Beta held',attachments:[]}],queue:{steering:[{text:'Alpha queued',attachments:[]}],followUp:[]},bash:commandTarget?[{id:'command',topic:'bbbbbbbb',phase:'running',command:'echo wait',excludeFromContext:false,started:1,output:{text:'',cut:0}}]:[]})`);
+  const requests: { path: string; topic?: string; target?: string }[] = [];
+  Object.assign(app.context, { fetch: async (path: string, options?: { body?: string }) => {
+    const body = JSON.parse(options?.body ?? '{}'); requests.push({ path, ...(body.topic ? { topic: body.topic } : {}), ...(body.target ? { target: body.target } : {}) });
+    assert.ok(path === '/queue/clear' || path === '/abort'); return { ok: true, json: async () => path === '/queue/clear' ? { steering: [], followUp: [] } : {} };
+  } });
+  await evaluate('stop()');
+  assert.deepEqual(requests, target === 'command' ? [{ path: '/abort', target: 'command' }] : target === 'turn' ? [{ path: '/queue/clear', topic: A }, { path: '/abort', target: 'turn' }] : [{ path: '/queue/clear', topic: B }]);
+});
+test('reload keeps every text draft and gives the stored new draft a fresh id', async () => {
+  const records = idleTopicRecords(), app = await page({ scroll: [], drafts: [], topics: [[session, B]] }, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { rootRecords: records });
+  evaluate(`for(const record of rootRecords)apply(record);editor.setText('Beta draft');drafts.set(draftKey(state.view.id,'aaaaaaaa'),'Alpha draft');drafts.set(draftKey(state.view.id,topics.newId()),'New draft')`);
+  app.windowListeners.get('pagehide')?.();
+  const saved = app.context.history.state, loaded = await page(saved, 'raw'), again = loaded.repl(); Object.assign(loaded.context, { rootRecords: records });
+  again('for(const record of rootRecords)apply(record)');
+  assert.deepEqual(again('editor.text()'), 'Beta draft'); assert.deepEqual(again("drafts.get(draftKey(state.view.id,'aaaaaaaa'))"), 'Alpha draft');
+  assert.deepEqual(again('drafts.get(draftKey(state.view.id,topics.newId()))'), 'New draft');
+});
+test('a stored unknown topic draft joins the new draft on the first root state', async () => {
+  const records = idleTopicRecords(), root = records.find(record => record.type === 'state'); assert.ok(root);
+  const app = await page({ scroll: [], drafts: [[root.view.id + '\ncccccccc', 'Gamma draft']], topics: [[session, 'cccccccc']] }, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { rootRecords: records }); evaluate(`for(const record of rootRecords)apply(record.type==='state'?{...record,topics:record.topics.filter(row=>row.id!=='cccccccc')}:record)`);
+  assert.deepEqual(evaluate('topics.shown()===topics.newId()'), true); assert.deepEqual(evaluate('editor.text()'), 'Gamma draft');
+});
+test('an empty shown projection requests its older topic history before layout', async () => {
+  const app = await page({ scroll: [], drafts: [], topics: [[session, 'cccccccc']] }, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { rootRecords: idleTopicRecords() }); const requests: string[] = [];
+  Object.assign(app.context, { fetch: async (path: string) => {
+    const url = new URL(path, 'http://koa'); assert.deepEqual(url.pathname, '/items'); assert.deepEqual(url.searchParams.get('topic'), 'cccccccc'); assert.deepEqual(url.searchParams.get('before'), '20'); requests.push(path);
+    return { ok: true, json: async () => ({ epoch: 'topics', from: 1, more: false, items: [{ kind: 'user', seq: 1, revision: 1, at: 0, final: true, topic: 'cccccccc', text: 'Earlier Gamma', images: [], attachments: [] }] }) };
+  } });
+  evaluate(`rendered=()=>Promise.resolve();for(const record of rootRecords)apply(record.type==='reset'?{...record,more:true,items:record.items.map(item=>({...item,seq:item.seq+20}))}:record)`);
+  await evaluate('transcriptHistory.earlier()');
+  assert.deepEqual(requests.length, 1); assert.deepEqual(evaluate('items.get(1).text'), 'Earlier Gamma'); assert.deepEqual(evaluate('transcriptHistory.covered'), 1);
+  assert.deepEqual(evaluate('after'), 27);
+});
+test('an upload in progress finishes in the merged draft', async () => {
+  const app = await page({ scroll: [], drafts: [], topics: [[session, B]] }, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { rootRecords: idleTopicRecords() }); evaluate('rendered=()=>Promise.resolve();for(const record of rootRecords)apply(record)');
+  let release: ((response: object) => void) | undefined, finish: (() => void) | undefined, timer: ReturnType<typeof setTimeout> | undefined;
+  const done = new Promise<void>((resolve, reject) => { finish = resolve; timer = setTimeout(() => reject(Error('The merged upload did not finish')), 5000); });
+  Object.defineProperty(app.context.window, 'chipsShown', { configurable: true, set(values: { name: string; pending: boolean }[]) { if (values.some(value => value.name === 'note.txt' && !value.pending)) finish?.(); } });
+  Object.assign(app.context, { fetch: async (path: string, options?: { body?: unknown; signal?: AbortSignal }) => {
+    if (path.startsWith('/items?')) return { ok: true, json: async () => ({ epoch: 'topics', from: 0, more: false, items: [] }) };
+    if (path === '/attachments') { assert.deepEqual(JSON.parse(String(options?.body)), { name: 'note.txt', type: 'text/plain', size: 1 }); return new Promise(resolve => { release = resolve; }); }
+    assert.deepEqual(path, '/attachments/upload/0'); assert.ok(options && ArrayBuffer.isView(options.body)); assert.deepEqual(options.body.byteLength, 1); assert.deepEqual(options.signal?.aborted, false);
+    return { ok: true, json: async () => ({ received: 1, attachment: { id: 'upload', name: 'note.txt', path: '/tmp/note.txt', kind: 'file', mimeType: 'text/plain', size: 1 } }) };
+  } });
+  try {
+    app.listeners.get('drop')?.({ defaultPrevented: false, dataTransfer: { files: [new File(['x'], 'note.txt', { type: 'text/plain' })], items: [] }, preventDefault() {} });
+    assert.deepEqual(evaluate('draft.busy'), true);
+    evaluate(`apply({...state,topics:state.topics.filter(row=>row.id!=='bbbbbbbb'),merged:[['bbbbbbbb','cccccccc']]})`);
+    assert.ok(release); release({ ok: true, json: async () => ({ id: 'upload', path: '/tmp/note.txt' }) }); await done;
+    assert.deepEqual(evaluate('topics.shown()'), 'cccccccc'); assert.deepEqual(evaluate('draft.busy'), false);
+    assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify(draft.files.map(file=>file.id))'))), ['upload']);
+  } finally { clearTimeout(timer); }
+});
+test('a foreign errored reply remounts from its shown notification', async () => {
+  const app = await page({ scroll: [], drafts: [], topics: [[session, A]] }, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { rootRecords: scenarios.topics('/tmp/topics-fixture').open }); evaluate('for(const record of rootRecords)apply(record);renderDirty()');
+  assert.deepEqual(evaluate('views.get(4).item.kind'), 'notify');
+  evaluate('unmountRow(4);windowStep({top:0,origin:0,viewport:10000},[])');
+  assert.deepEqual(evaluate('views.get(4).item.kind'), 'notify');
+  assert.equal(String(evaluate('views.get(4).view.textContent')).includes('Beta reply, visible only in Beta.'), false);
+});
+test('first topic and its merged target show startup wide rows while later topics do not',async()=>{
+  for(const [selected,empty] of [[A,false],[B,false],[A,true]] as const){
+    const app=await page({scroll:[],drafts:[],topics:[[session,selected]]},'raw'),evaluate=app.repl();Object.assign(app.context,{rootRecords:idleTopicRecords()});
+    evaluate(`apply({...rootRecords[0],topics:${empty?'[]':"rootRecords[0].topics"},first:${empty?'undefined':"'aaaaaaaa'"}});apply({type:'reset',epoch:'topics',more:false,items:[{kind:'notify',seq:0,revision:0,at:1,final:true,level:'info',text:{text:'Startup',cut:0}},...${empty?'[]':"['aaaaaaaa','bbbbbbbb'].map((topic,index)=>({kind:'user',topic,seq:index+1,revision:0,at:2,final:true,text:'Question',images:[],attachments:[]}))"}]})`);
+    assert.equal(evaluate('order.includes(0)'),empty||selected===A);
+    if(!empty){evaluate(`apply({...state,topics:state.topics.filter(row=>row.id!=='aaaaaaaa'),first:'bbbbbbbb',merged:${selected===A?"[['aaaaaaaa','bbbbbbbb']]":"[]"}})`);assert.equal(evaluate('order.includes(0)'),true)}
+  }
+});
+test('a live subagent notice enters its unfiltered projection', async () => {
+  const app=await page(),evaluate=app.repl();evaluate(`apply({...state,type:'state',view:{id:'child',type:'subagent',path:[]},sessionId:'child',life:{type:'ready'}});apply({type:'reset',epoch:'child',more:false,items:[]});apply({type:'item',item:{kind:'notify',seq:0,revision:0,at:1,final:true,level:'warning',text:{text:'Only in root',cut:0}}})`);
+  assert.equal(evaluate('shown(0)?.kind'),'notify');
+  evaluate('windowStep({top:0,origin:0,viewport:10000},[]);renderDirty()');
+  assert.equal(evaluate('views.get(0)?.item.kind'),'notify');
+});
+test('single topic notices after assistant text stay standalone after reset before state', async () => {
+  const app=await page(),evaluate=app.repl();
+  evaluate(`apply({type:'reset',epoch:'odd',more:false,items:[{kind:'user',seq:0,revision:0,at:1,final:true,text:'Question',images:[],attachments:[]},{kind:'assistant',seq:1,revision:0,at:1,final:true,stop:'stop',error:'',blocks:[{type:'thinking',text:'Thinking'},{type:'text',text:'Answer'}]},...[2,3,4].map(seq=>({kind:'notify',seq,revision:0,at:1,final:true,level:'info',text:{text:'Notice '+seq,cut:0}})),{kind:'summary',seq:5,revision:0,at:1,final:true,source:'compaction',text:'Summary'}]});apply({...state,type:'state',view:{id:'root',type:'root',path:[]},sessionId:'s',life:{type:'ready'}});windowStep({top:0,origin:0,viewport:10000},[]);renderDirty()`);
+  assert.equal(evaluate('order.length'),6);
+  assert.equal(evaluate("element('items').querySelectorAll('*').filter(node=>node.classList.contains('nrow')).length"),4);
+});
+test('foreign error steps stay red without failing the run summary but an own tool does',async()=>{
+  const app=await page({scroll:[],drafts:[],topics:[[session,A]]},'raw'),evaluate=app.repl();Object.assign(app.context,{rootRecords:idleTopicRecords()});
+  evaluate(`apply(rootRecords[0]);apply({type:'reset',epoch:'topics',more:false,items:[{kind:'assistant',topic:'aaaaaaaa',seq:0,revision:0,at:1,final:true,stop:'stop',error:'',blocks:[{type:'thinking',text:'Alpha'}]},{kind:'assistant',topic:'bbbbbbbb',seq:1,revision:0,at:2,final:true,stop:'error',error:'Beta failed',blocks:[]}]});renderDirty()`);
+  assert.equal(evaluate("views.get(0).view.querySelector('.notice').classList.contains('ko-run-error')"),true);
+  assert.equal(evaluate("views.get(0).view.querySelector('.names').classList.contains('ko-run-error')"),false);
+  evaluate(`apply({type:'item',item:{kind:'assistant',topic:'aaaaaaaa',seq:2,revision:0,at:3,final:true,stop:'stop',error:'',blocks:[{type:'tool',id:'bad',name:'bash',args:{text:'{}'},state:{type:'done',error:true,result:{text:'failed',images:[]}}}]}});renderDirty()`);
+  assert.equal(evaluate("views.get(0).view.querySelector('.names').classList.contains('ko-run-error')"),true);
+});
+test('a long compaction notice keeps its disclosure and opens the complete summary',async()=>{
+  const app=await page(),evaluate=app.repl();
+  evaluate(`apply({type:'reset',epoch:'compaction',more:false,items:[{kind:'assistant',seq:0,revision:0,at:1,final:true,stop:'stop',error:'',blocks:[{type:'thinking',text:'Work'}]},{kind:'summary',seq:1,revision:0,at:2,final:true,source:'compaction',text:'First summary line\\n\\nThe implementation details remain available here.\\n\\nThe final paragraph must also remain visible.'}]});renderDirty();window.summaryMark=runMarks.get(views.get(0).view.querySelector('.transcript-run')).steps.find(step=>step.current.kind==='notice')`);
+  evaluate(`Object.defineProperty(window.summaryMark.detail,'textContent',{get(){const collect=node=>typeof node==='string'?node:[node.textContent,...node.children.map(collect)].join(' ');return this.children.map(collect).join(' ')}});noticeDisclosure(window.summaryMark)`);
+  assert.equal(evaluate("window.summaryMark.child.classList.contains('no-detail')"),false);
+  assert.equal(evaluate("window.summaryMark.child.firstElementChild.getAttribute('aria-expanded')"),'false');
+  evaluate('openers.get(window.summaryMark.key).open()');
+  assert.equal(evaluate("window.summaryMark.child.firstElementChild.getAttribute('aria-expanded')"),'true');
+  assert.equal(evaluate("window.summaryMark.detail.textContent.includes('The implementation details remain available here.')&&window.summaryMark.detail.textContent.includes('The final paragraph must also remain visible.')"),true);
+});
+test('measured notice disclosure keeps its empty mark slot and follows width changes',async()=>{
+  const app=await page(),evaluate=app.repl();evaluate(`apply({type:'reset',epoch:'e',more:false,items:[{kind:'assistant',seq:0,revision:0,at:1,final:true,stop:'stop',error:'',blocks:[{type:'thinking',text:'Work'}]},{kind:'notify',seq:1,revision:0,at:2,final:true,level:'info',text:{text:'Short note',cut:0}}]});renderDirty()`);
+  evaluate(`window.noticeMark=runMarks.get(views.get(0).view.querySelector('.transcript-run')).steps.find(step=>step.current.kind==='notice');window.noticeMark.detail.textContent='Short note';window.noticeMark.sum.scrollWidth=80;window.noticeMark.sum.clientWidth=100;noticeDisclosure(window.noticeMark)`);
+  assert.equal(evaluate("window.noticeMark.child.classList.contains('no-detail')"),true);
+  evaluate('window.noticeMark.sum.clientWidth=40;noticeDisclosure(window.noticeMark)');assert.equal(evaluate("window.noticeMark.child.classList.contains('no-detail')"),false);
+  evaluate('window.noticeMark.sum.clientWidth=100;noticeDisclosure(window.noticeMark)');assert.equal(evaluate("window.noticeMark.child.classList.contains('no-detail')"),true);
+  assert.equal(evaluate("window.noticeMark.child.firstElementChild.querySelector('.ko-run-mark')!==undefined"),true);
+});
+test('provider errors keep the run error class in their own and another topic', async () => {
+  for(const topic of [A,B]){
+    const app=await page({scroll:[],drafts:[],topics:[[session,topic]]},'raw'),evaluate=app.repl();Object.assign(app.context,{rootRecords:idleTopicRecords()});
+    evaluate(`apply(rootRecords[0]);apply({type:'reset',epoch:'topics',more:false,items:[{kind:'assistant',topic:'aaaaaaaa',seq:0,revision:0,at:1,final:true,stop:'stop',error:'',blocks:[{type:'thinking',text:'Alpha work'}]},{kind:'assistant',topic:'bbbbbbbb',seq:1,revision:0,at:2,final:true,stop:'stop',error:'',blocks:[{type:'thinking',text:'Beta work'}]},{kind:'assistant',topic:'bbbbbbbb',seq:2,revision:0,at:3,final:true,stop:'error',error:'Provider failed',blocks:[]}]});renderDirty()`);
+    assert.equal(evaluate(`views.get(${topic===A?0:1}).view.querySelector('.notice')?.classList.contains('ko-run-error')`),true,topic);
+    assert.equal(evaluate(`views.get(${topic===A?0:1}).view.querySelector('.notice')?.textContent`),'Provider failed',topic);
+    assert.equal(evaluate(`noticeRow(noticeOf(shown(2)),true).classList.contains('ko-run-error')`),true,topic);
+  }
+});
+test('a successful merged send removes only its submitted draft text', async () => {
+  const app = await page({ scroll: [], drafts: [], topics: [[session, B]] }, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { rootRecords: idleTopicRecords() }); evaluate(`rendered=()=>Promise.resolve();for(const record of rootRecords)apply(record);editor.setText('Beta sent');drafts.set(draftKey(state.view.id,'cccccccc'),'Gamma earlier')`);
+  let release: ((response: object) => void) | undefined;
+  Object.assign(app.context, { fetch: async (path: string) => path.startsWith('/items?') ? { ok: true, json: async () => ({ epoch:'topics',from:0,more:false,items:[] }) } : new Promise(resolve => { assert.equal(path,'/prompt');release=resolve; }) });
+  const sent = evaluate('send()'); evaluate(`apply({...state,topics:state.topics.filter(row=>row.id!=='bbbbbbbb'),merged:[['bbbbbbbb','cccccccc']]})`);
+  assert.ok(release); release({ok:true,json:async()=>({disposition:'queued'})}); await sent;
+  assert.deepEqual(evaluate('editor.text()'), 'Gamma earlier');
+});
+test('history keeps a foreign assistant original for its owning topic after a merge', async () => {
+  const app=await page({scroll:[],drafts:[],topics:[[session,A]]},'raw'),evaluate=app.repl();
+  Object.assign(app.context,{rootRecords:idleTopicRecords(),fetch:async()=>({ok:true,json:async()=>({epoch:'topics',from:0,more:false,items:[{kind:'user',seq:0,revision:0,at:1,final:true,topic:A,text:'Old Alpha',images:[],attachments:[]},{kind:'assistant',seq:1,revision:0,at:2,final:true,topic:B,blocks:[{type:'text',text:'Private Beta history'},{type:'thinking',text:'Beta analysis'}],stop:'error',error:'Beta error'}]})})});
+  evaluate(`rendered=()=>Promise.resolve();for(const record of rootRecords)apply(record.type==='reset'?{...record,more:true,items:record.items.map(item=>({...item,seq:item.seq+10}))}:record)`);await evaluate('transcriptHistory.earlier()');
+  assert.deepEqual(evaluate('shown(1).kind'),'notify');assert.deepEqual(evaluate('items.get(1).kind'),'assistant');
+  evaluate(`apply({...state,topics:state.topics.filter(row=>row.id!=='aaaaaaaa'),merged:[['aaaaaaaa','bbbbbbbb']]})`);await evaluate('transcriptHistory.earlier()');
+  assert.deepEqual(evaluate('shown(1).kind'),'assistant');assert.deepEqual(evaluate('shown(1).blocks[0].text'),'Private Beta history');assert.deepEqual(evaluate('shown(1).blocks[1].text'),'Beta analysis');
+});
+test('a live wide notice on the new chat stays above its first owned row', async () => {
+  const app=await page({scroll:[],drafts:[],topics:[[session,'ffffffff']]},'raw'),evaluate=app.repl();Object.assign(app.context,{rootRecords:idleTopicRecords()});evaluate('for(const record of rootRecords)apply(record)');
+  assert.deepEqual(evaluate('order.length'),0);
+  evaluate(`apply({type:'item',item:{kind:'notify',seq:8,revision:0,at:1,final:true,level:'info',text:{text:'Live global notice',cut:0}}})`);
+  assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify(order)'))),[8]);
+  Object.assign(app.context,{acceptedTopic:evaluate('topics.shown()')});
+  evaluate(`apply({type:'item',item:{kind:'notify',topic:acceptedTopic,seq:9,revision:0,at:2,final:true,level:'info',text:{text:'Typed command',cut:0}}});apply({...state,topics:[...state.topics,{id:acceptedTopic,colour:3,archived:false,at:2}]});apply({type:'item',item:{kind:'user',topic:acceptedTopic,seq:10,revision:0,at:3,final:true,text:'First send',images:[],attachments:[]}})`);
+  assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify(order)'))),[8,9,10]);assert.deepEqual(evaluate("topics.since(acceptedTopic,'topics')"),8);
+});
+test('stored live notice coverage waits for the matching initial snapshot epoch', async () => {
+  const app=await page({scroll:[],drafts:[],topics:[[session,A]],since:[[A,'topics',0]]},'raw'),evaluate=app.repl();Object.assign(app.context,{rootRecords:idleTopicRecords()});
+  evaluate(`apply(rootRecords[0]);apply({type:'reset',epoch:'topics',more:false,items:[{kind:'notify',seq:0,revision:0,at:1,final:true,level:'info',text:{text:'Before first send',cut:0}},{kind:'user',topic:'aaaaaaaa',seq:1,revision:0,at:2,final:true,text:'First send',images:[],attachments:[]}]})`);
+  assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify(order)'))),[0,1]);
+});
+test('a live notice outside a reload snapshot is not recovered by topic history', async () => {
+  const app=await page({scroll:[],drafts:[],topics:[[session,A]],since:[[A,'topics',0]]},'raw'),evaluate=app.repl();
+  Object.assign(app.context,{rootRecords:idleTopicRecords(),fetch:async(path:string)=>{const url=new URL(path,'http://koa');assert.equal(url.pathname,'/items');assert.equal(url.searchParams.get('before'),'1');return{ok:true,json:async()=>({epoch:'topics',from:1,more:false,items:[]})}}});
+  evaluate(`rendered=()=>Promise.resolve();apply(rootRecords[0]);editor.setText('Unsent Alpha');apply({type:'reset',epoch:'topics',more:true,items:[{kind:'user',topic:'aaaaaaaa',seq:1,revision:0,at:2,final:true,text:'First send',images:[],attachments:[]}]})`);await evaluate('transcriptHistory.earlier()');
+  assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify(order)'))),[1]);assert.deepEqual(evaluate('topics.shown()'),A);assert.deepEqual(evaluate('editor.text()'),'Unsent Alpha');
+});
+test('two deferred draft keys finish independently at their merged destination', async () => {
+  const app=await page({scroll:[],drafts:[],topics:[[session,'cccccccc']]},'raw'),evaluate=app.repl();Object.assign(app.context,{rootRecords:idleTopicRecords()});evaluate(`for(const record of rootRecords)apply(record);editor.setText('Gamma draft');drafts.set(draftKey(state.view.id,'aaaaaaaa'),'');drafts.set(draftKey(state.view.id,'bbbbbbbb'),'Failed Beta');pendingSubmissions().submitting.add(draftKey(state.view.id,'aaaaaaaa'));pendingSubmissions().submitting.add(draftKey(state.view.id,'bbbbbbbb'));apply({...state,topics:state.topics.filter(row=>row.id==='cccccccc'),merged:[['aaaaaaaa','cccccccc'],['bbbbbbbb','cccccccc']]})`);
+  assert.deepEqual(evaluate('pendingSubmissions().deferred.size'),2);
+  evaluate(`finishSubmission(state.view.id,draftKey(state.view.id,'aaaaaaaa'),pendingSubmissions())`);assert.deepEqual(evaluate('editor.text()'),'Gamma draft');assert.deepEqual(evaluate('pendingSubmissions().deferred.size'),1);
+  evaluate(`finishSubmission(state.view.id,draftKey(state.view.id,'bbbbbbbb'),pendingSubmissions())`);assert.deepEqual(evaluate('editor.text()'),'Gamma draft\n\nFailed Beta');assert.deepEqual(evaluate('pendingSubmissions().deferred.size'),0);
+});
+test('attachment drafts move into an active or hidden destination', async () => {
+  const app = await page(undefined, 'raw'), evaluate = app.repl();
+  const result = evaluate(`draft.view('from');draft.restore([{id:'a',name:'a.txt',path:'/tmp/a.txt',kind:'file',mimeType:'text/plain',size:1}]);draft.view('to');draft.restore([{id:'b',name:'b.txt',path:'/tmp/b.txt',kind:'file',mimeType:'text/plain',size:1}]);draft.move('from','to');const joined=draft.files.map(file=>file.id);draft.move('to','hidden');draft.view('hidden');const moved=draft.files.map(file=>file.id);draft.view('to');JSON.stringify([joined,moved,draft.files])`);
+  assert.deepEqual(JSON.parse(String(result)), [['b', 'a'], ['b', 'a'], []]);
+});
 test('quota history keeps the complete leading run like the live feed', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'koa-run-window-'));
   const view = transcript({ dir, flushMs: 1, sessionEntryToContextMessages });
@@ -351,15 +689,15 @@ test('quota history keeps the complete leading run like the live feed', async t 
 
 test('row identities keep block order and distinguish item sources', async () => {
   const app = await page(), evaluate = app.repl();
-  evaluate(`items.set(0,{kind:'assistant',seq:0,blocks:[{type:'thinking',text:'work'},{type:'text',text:'answer'},{type:'thinking',text:'more'}]});
-    items.set(1,{kind:'agent',seq:1});`);
+  evaluate(`accept({kind:'assistant',seq:0,blocks:[{type:'thinking',text:'work'},{type:'text',text:'answer'},{type:'thinking',text:'more'}]});
+    accept({kind:'agent',seq:1});refreshItems();`);
   assert.equal(evaluate(`JSON.stringify(unitRows(0,'all'))`), JSON.stringify([
     { kind: 'run', source: { kind: 'block', seq: 0, index: 0 } },
     { kind: 'text', source: { kind: 'block', seq: 0, index: 1 } },
     { kind: 'run', source: { kind: 'block', seq: 0, index: 2 } },
   ]));
   assert.equal(evaluate(`JSON.stringify(unitRows(1,'all'))`), '[]');
-  evaluate(`items.set(2,{kind:'user',seq:2});items.set(3,{kind:'agent',seq:3});`);
+  evaluate(`accept({kind:'user',seq:2,text:'',images:[],attachments:[]});accept({kind:'agent',seq:3});refreshItems();`);
   assert.equal(evaluate(`JSON.stringify(unitRows(3,'all'))`), JSON.stringify([{ kind: 'run', source: { kind: 'item', seq: 3 } }]));
   assert.equal(evaluate(`sameRow(unitRows(3,'all')[0], JSON.parse(JSON.stringify(unitRows(3,'all')[0])))`), true);
 });
@@ -401,11 +739,11 @@ test('quoteSelection appends transcript quotes, preserves composer selections an
   assert.equal(evaluate('window.composerState.type'), 'prompt');
   assert.equal(app.text(), before);
   assert.notEqual(app.context.document.activeElement, app.prompt());
-  evaluate("state={...state,view:{type:'subagent',id:'child',path:[]}};editor.setText('Child draft');window.getSelection=()=>({anchorNode:element('items'),focusNode:element('items'),isCollapsed:false,toString:()=> 'Child quote',removeAllRanges(){}});quoteSelection()");
+  evaluate("apply({...state,type:'state',view:{type:'subagent',id:'child',path:[]}});apply({type:'reset',epoch:'child',items:[],more:false});for(let i=0;i<8;i++)frame();editor.setText('Child draft');window.getSelection=()=>({anchorNode:element('items'),focusNode:element('items'),isCollapsed:false,toString:()=> 'Child quote',removeAllRanges(){}});quoteSelection()");
   assert.equal(app.text(), 'Child draft\n\n> Child quote\n\n');
-  evaluate("leaveView('root');state={...state,view:{type:'root',id:'root',path:[]}};editor.setText('Root draft');leaveView('child');state={...state,view:{type:'subagent',id:'child',path:[]}}");
+  evaluate("apply({...state,type:'state',view:{type:'root',id:'root',path:[]}});apply({type:'reset',epoch:'root',items:[],more:false});for(let i=0;i<8;i++)frame();editor.setText('Root draft');apply({...state,type:'state',view:{type:'subagent',id:'child',path:[]}});apply({type:'reset',epoch:'child',items:[],more:false});for(let i=0;i<8;i++)frame()");
   assert.equal(app.text(), 'Child draft\n\n> Child quote\n\n');
-  evaluate("leaveView('root')");
+  evaluate("apply({...state,type:'state',view:{type:'root',id:'root',path:[]}});apply({type:'reset',epoch:'root',items:[],more:false});for(let i=0;i<8;i++)frame()");
   assert.equal(app.text(), 'Root draft');
 });
 
@@ -790,9 +1128,9 @@ test('Escape from session confirmation returns focus to the composer and Enter a
 });
 
 test('session search matches letters in order, keeps newest first, and restores the draft on a switch', async () => {
-  const app = await page();
+  const app = await page(undefined,'raw');
   const result = await app.run(`(async()=>{
-    state={...state,life:{type:'ready'},sessionId:'old'};
+    apply({...state,type:'state',view:{id:'root',type:'root',path:[]},life:{type:'ready'},sessionId:'old',topics:[{id:'aaaaaaaa',colour:0,archived:false,at:1}]});
     editor.setText('keep my draft');
     const calls=[];
     fetchJSON=async(path,body)=>{calls.push([path,body]);return path==='/sessions/list'?{rows:[
@@ -814,8 +1152,9 @@ test('session search matches letters in order, keeps newest first, and restores 
     const sameModel=sessionsModel();markSession(marked);
     const unchanged=sameModel===sessionsModel();
     await chooseSession({type:'switch',path:'/two'});
-    apply({type:'state',...state,sessionId:'two'});
-    return {initial,shown,marked,sameRows,unchanged,calls,text:editor.text()};
+    apply({type:'state',...state,sessionId:'two',topics:[]});apply({type:'reset',epoch:'two',more:false,items:[]});
+    const text=editor.text();apply({...state,type:'state',sessionId:'old',topics:[{id:'aaaaaaaa',colour:0,archived:false,at:1}]});apply({type:'reset',epoch:'old',more:false,items:[]});
+    return {initial,shown,marked,sameRows,unchanged,calls,text,returned:editor.text()};
   })()`);
   assert.deepEqual(Array.from(result.initial.rows, (row: {path:string}) => row.path), ['/old','/three','/two','/four','/one']);
   assert.equal(result.initial.marked, 1);
@@ -824,7 +1163,7 @@ test('session search matches letters in order, keeps newest first, and restores 
   assert.equal(result.marked, 3);
   assert.equal(result.sameRows, true);
   assert.equal(result.unchanged, true);
-  assert.equal(result.text, 'keep my draft');
+  assert.equal(result.text, '');assert.equal(result.returned,'keep my draft');
   assert.equal(result.calls[0][0], '/sessions/list');
   assert.equal(result.calls[1][0], '/sessions/switch');
 });
@@ -999,17 +1338,18 @@ test('streamed prose in a run follower does not rewrite a later run', async () =
 
 
 test('retopic metadata preserves the cursor and run without a visible row', async () => {
-  const app = await page(), requests: string[] = [];
+  const app = await page({ scroll: [], drafts: [], topics: [['metadata', B]] }, 'raw'), requests: string[] = [];
   Object.assign(app.context, { EventSource: class { constructor(url: string) { requests.push(url); } } });
   const result = JSON.parse(String(app.run(`(()=>{
+    applyState({...state,sessionId:'metadata',view:{id:'root',type:'root',path:[]},topics:[{id:'aaaaaaaa',colour:0,archived:false,at:1},{id:'bbbbbbbb',colour:1,archived:false,at:0}],merged:[]});
     const reply=(seq,final,revision=0)=>({kind:'assistant',seq,revision,at:1,final,stop:final?'stop':'',error:'',topic:'aaaaaaaa',blocks:[{type:'thinking',text:'work'}]});
     put(reply(0,false));put(reply(2,true));
-    const correction={kind:'retopic',seq:1,revision:0,at:2,final:true,change:{type:'turns',ranges:[[0,2]]},topic:'bbbbbbbb'};
+    const correction={kind:'retopic',seq:1,revision:0,at:2,final:true,ranges:[[0,2]],topic:'bbbbbbbb'};
     put(correction);const pending=after;
-    put(reply(0,true,1));epoch='metadata';connect();
-    return JSON.stringify({pending,after,hidden:views.get(1)?.view.hidden??false,extent:estimateExtent(correction,20,runContext()),owner:runOwner(runContext(),{kind:'block',seq:2,index:0}).seq,topics:[items.get(0).topic,items.get(2).topic]});
+    put({...reply(0,true,1),topic:'bbbbbbbb'});epoch='metadata';connect();
+    return JSON.stringify({pending,after,hidden:!views.has(1),extent:estimateExtent(correction,20,runContext()),owner:runOwner(runContext(),{kind:'block',seq:2,index:0}).seq,topics:[items.get(0).topic,items.get(2).topic]});
   })()`)));
-  assert.deepEqual(result, { pending: -1, after: 2, hidden: true, extent: 0, owner: 0, topics: ['aaaaaaaa', 'aaaaaaaa'] });
+  assert.deepEqual(result, { pending: -1, after: 2, hidden: true, extent: 0, owner: 0, topics: ['bbbbbbbb', 'bbbbbbbb'] });
   assert.deepEqual(new URL(requests[0], 'http://koa').searchParams.get('after'), '2');
 });
 test('annotation map attaches a late reply, hides items and re-renders final text only for a new annotation item', async () => {
@@ -1019,7 +1359,7 @@ test('annotation map attaches a late reply, hides items and re-renders final tex
     const entry={kind:'annotations',seq:1,at:2,final:true,reply:{seq:0,block:0},annotations:[{type:'question',range:[0,9],kind:'ko-run-open',options:[]}]};
     put(entry); put(reply);
     const memo=texts.get('0:0'), kept=memo.blocks.at(-1).block, touched=memo.blocks[0].block;
-    const attached=memo.annotationItem===entry&&views.get(1).view.hidden;
+    const attached=memo.annotationItem===entry&&!views.has(1);
     put({...entry,seq:2,annotations:[{type:'question',range:[0,9],kind:'yes_no',options:[]}]});
     const replaced=memo.annotationItem.seq===2&&memo.blocks.at(-1).block!==kept&&memo.blocks[0].block!==touched&&memo.source===undefined;
     put(entry);
@@ -1072,7 +1412,7 @@ test("file drops attach bytes without inserting text and send their ids", async 
   await complete; await new Promise<void>(resolve => setImmediate(resolve));
   assert.equal(prevented, true); assert.equal(app.text(), 'draft');
   app.handlers()?.send('prompt'); await new Promise<void>(resolve => setImmediate(resolve));
-  assert.deepEqual(requests.at(-1), { path: '/prompt', body: { text: 'draft', mode: 'prompt', attachments: ['copy'], topic: parseTopicId(evaluate('topic')) } });
+  assert.deepEqual(requests.at(-1), { path: '/prompt', body: { text: 'draft', mode: 'prompt', attachments: ['copy'], topic: fixtureTopic } });
 });
 
 test("composer completion handler sends the selected mode", async () => {
@@ -1082,7 +1422,7 @@ test("composer completion handler sends the selected mode", async () => {
   evaluate("state={...state,life:{type:'ready'}};refreshComposer();editor.setText('draft')");
   app.handlers()?.send('follow_up');
   await new Promise<void>(resolve => setImmediate(resolve));
-  assert.deepEqual(requests, [{ path: '/prompt', body: { text: 'draft', mode: 'follow_up', attachments: [], topic: parseTopicId(evaluate('topic')) } }]);
+  assert.deepEqual(requests, [{ path: '/prompt', body: { text: 'draft', mode: 'follow_up', attachments: [], topic: fixtureTopic } }]);
 });
 
 async function connectSource(name: string) {
@@ -1605,7 +1945,7 @@ test('a dock that grows or shrinks keeps a bottom view at the bottom and a scrol
 test('a remove that leaves unsent entries puts them into the draft and reports the error', async () => {
   const app = await page();
   app.context.fetch = async () => ({ ok: false, json: async () => ({ error: 'refused', unsent: { steering: [{ text: 'first', attachments: [] }], followUp: [{ text: 'later', attachments: [] }] } }) });
-  app.run("dialogs=()=>{};exited=()=>{};editor.setText('draft');apply({...state,type:'state',sessionId:'s1',life:{type:'ready'},queue:{steering:[{text:'x',attachments:[]}],followUp:[]}});unqueue('steer',0,'x')");
+  app.run("dialogs=()=>{};exited=()=>{};apply({...state,type:'state',sessionId:'s1',life:{type:'ready'},queue:{steering:[{text:'x',attachments:[]}],followUp:[]}});editor.setText('draft');unqueue('steer',0,'x')");
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(app.text(), 'draft\n\nfirst\n\nlater');
   assert.equal(Reflect.get(app.context.window, 'dockShown').alert, 'refused');
@@ -2907,7 +3247,7 @@ async function flowPage(margin = 0) {
   const reader = (value: number) => evaluate(`decide({type:'input',direction:${value}<element('scroll').scrollHeight-element('scroll').clientHeight?'up':'down'});element('scroll').scrollTop=${value};element('scroll').onscroll();frame()`);
   const offset = (seq: number) => Number(evaluate(`views.get(${seq}).view.getBoundingClientRect().top`));
   const open = (items: object[], more = false) => { evaluate(`apply({type:'reset',epoch:'a',more:${more},items:${JSON.stringify(items)}})`); page.step(0); };
-  const gate = (items: object[]) => { let release = () => {}; Object.assign(app.context, { fetch: () => new Promise(resolve => { release = () => resolve({ ok: true, json: async () => ({ type: 'reset', epoch: 'a', more: false, items }) }); }) }); return () => release(); };
+  const gate = (items: {seq:number}[]) => { let release = () => {}; Object.assign(app.context, { fetch: () => new Promise(resolve => { release = () => resolve({ ok: true, json: async () => ({ type: 'reset', epoch: 'a', from: items[0]?.seq, more: false, items }) }); }) }); return () => release(); };
   const settled = () => new Promise<void>(resolve => setImmediate(resolve));
   const checkFollowing = followMonitor(), monitor: { exemption?: FollowSample['exemption']; enabled: boolean; samples: FollowSample[] } = { enabled: true, samples: [] };
   let priorFolds = '', priorLive = '';
@@ -3313,7 +3653,7 @@ test('a reload restores an unloaded reader anchor after reset arrives before sta
   assert.ok(requests.length > 0);
   assert.ok(requests.every(path => path.includes('sessionId=s')), JSON.stringify(requests));
   assert.equal(page.evaluate('scrolling.mode.kind'), 'landing');
-  for (const release of held) release({ ok: true, json: async () => ({ epoch: 'a', more: false, items: Array.from({ length: 18 }, (_, seq) => page.text(seq + 2)) }) });
+  for (const release of held) release({ ok: true, json: async () => ({ epoch: 'a', from: 2, more: false, items: Array.from({ length: 18 }, (_, seq) => page.text(seq + 2)) }) });
   await page.settled(); page.settle(); await page.settled(); page.settle();
   assert.equal(page.evaluate('scrolling.mode.kind'), 'reader');
   assert.equal(page.offset(2), anchor);
@@ -3330,12 +3670,12 @@ test('a reset replaces an in-flight anchor load without accepting its late resul
   assert.equal(held.length, 1);
   page.open([page.text(20)], true); page.settle(3);
   assert.equal(held.length, 2, 'the new snapshot starts its own anchor load');
-  held[0]?.({ ok: true, json: async () => ({ epoch: 'old', more: false, items: [] }) });
+  held[0]?.({ ok: true, json: async () => ({ epoch: 'old', from: 0, more: false, items: [] }) });
   await page.settled(); page.settle(3);
   assert.equal(page.evaluate('scrolling.mode.kind'), 'landing', 'the old load must not follow');
-  held[1]?.({ ok: true, json: async () => ({ epoch: 'a', more: false, items: Array.from({ length: 16 }, (_, seq) => page.text(seq + 5)) }) });
+  held[1]?.({ ok: true, json: async () => ({ epoch: 'a', from: 5, more: false, items: Array.from({ length: 16 }, (_, seq) => page.text(seq + 5)) }) });
   await page.settled(); page.settle(); await page.settled(); page.settle();
-  assert.equal(page.evaluate('scrolling.mode.kind'), 'reader', String(page.evaluate('JSON.stringify({scrolling,pending:transcriptHistory.pending,generation:scrolling.generation,first,request:scrollDecision.request,events:scrollEvents})')));
+  assert.equal(page.evaluate('scrolling.mode.kind'), 'reader', String(page.evaluate('JSON.stringify({scrolling,pending:transcriptHistory.pending,generation:scrolling.generation,floor,request:scrollDecision.request,events:scrollEvents})')));
   assert.equal(page.evaluate('transition === undefined'), true, String(page.evaluate('JSON.stringify({transition,pending:transcriptHistory.pending,scrolling,decision:scrollDecision,windowDirty,resetting,dirty:dirty.size,extentDirty:extentDirty.size,fits:0,reveal:revealPreparation.size,growing:growing.length,holds:measuredHolds.size})')));
 });
 
@@ -3623,7 +3963,7 @@ test('reads of a view carry the session that they were made for', async () => {
 test('a stop whose take-back ends after a view change aborts nothing in the new view', async () => {
   const app = await page();
   const result = JSON.parse(await app.run(`(async()=>{${views}
-    show(root,a);
+    show(root,a);apply({...state,type:'state',working:true,view:{...state.view,type:'subagent'}});
     let release;const held=new Promise(resolve=>{release=resolve});
     fetchJSON=async(path,body)=>{calls.push([path,body]);if(path==='/queue/clear')await held;return {steering:[],followUp:[]};};
     const stopping=stop();
@@ -4516,7 +4856,7 @@ test('a short reset fills the viewport from older pages and stops at the end or 
     Object.assign(page.app.context, { fetch: async (path: string) => {
       const before = Number(path.match(/before=(\d+)/)?.[1]); requests.push(before);
       if (outcome === 'throws') throw Error('offline');
-      return { ok: outcome !== 'failed', json: async () => ({ type: 'reset', epoch: 'a', more: outcome !== 'end', items: page.rows(outcome === 'filled' ? 0 : before - 1, before) }) };
+      return { ok: outcome !== 'failed', json: async () => ({ type: 'reset', epoch: 'a', from: outcome === 'filled' ? 0 : before - 1, more: outcome !== 'end', items: page.rows(outcome === 'filled' ? 0 : before - 1, before) }) };
     } });
     page.open(page.rows(20, outcome === 'already filled' ? 100 : 21), true);
     for (let turn = 0; turn < 6; turn++) { page.settle(4); await page.settled(); }
@@ -4530,7 +4870,7 @@ test('a reset followed by its initial state still fills short history', async ()
   page.evaluate("element('scroll').clientHeight=1000");
   Object.assign(page.app.context, { fetch: async (path: string) => {
     requests.push(path);
-    return { ok: true, json: async () => ({ type: 'reset', epoch: 'a', more: false, items: page.rows(0, 20) }) };
+    return { ok: true, json: async () => ({ type: 'reset', epoch: 'a', from: 0, more: false, items: page.rows(0, 20) }) };
   } });
   page.evaluate(`apply({type:'reset',epoch:'a',more:true,items:${JSON.stringify(page.rows(20, 21))}});apply({...state,type:'state',sessionId:'initial',view:{id:'initial',type:'root',path:[]}})`);
   for (let turn = 0; turn < 6; turn++) { page.settle(4); await page.settled(); }
@@ -4543,7 +4883,7 @@ test('a short reset continues through multiple older pages', async () => {
   page.evaluate("element('scroll').clientHeight=1000");
   Object.assign(page.app.context, { fetch: async (path: string) => {
     const before = Number(path.match(/before=(\d+)/)?.[1]); requests.push(before);
-    return { ok: true, json: async () => ({ type: 'reset', epoch: 'a', more: before > 19, items: page.rows(before - 1, before) }) };
+    return { ok: true, json: async () => ({ type: 'reset', epoch: 'a', from: before - 1, more: before > 19, items: page.rows(before - 1, before) }) };
   } });
   page.open(page.rows(20, 21), true);
   for (let turn = 0; turn < 8; turn++) { page.settle(4); await page.settled(); }
@@ -4556,7 +4896,7 @@ test('returning to an absent anchor loads older pages until it is loaded, mounts
   Object.assign(page.app.context, { fetch: async (path: string) => {
     const before = Number(path.match(/before=(\d+)/)?.[1]), from = Math.max(0, before - 60);
     requests.push(before);
-    return { ok: true, json: async () => ({ type: 'reset', epoch: 'a', more: from > 0, items: page.rows(from, before) }) };
+    return { ok: true, json: async () => ({ type: 'reset', epoch: 'a', from, more: from > 0, items: page.rows(from, before) }) };
   } });
   page.go('r'); page.open(page.rows(100, 300), true);
   page.settle(8);
@@ -4571,7 +4911,7 @@ test('returning to an absent anchor loads older pages until it is loaded, mounts
   for (let turn = 0; turn < 6; turn++) { await page.settled(); page.settle(4); }
   assert.deepEqual(requests, [280, 220, 160].slice(0, requests.length));
   assert.ok(requests.length >= 1 && (requests.at(-1) ?? Infinity) <= anchor + 60, 'the requests stop once the anchor is loaded: ' + requests);
-  assert.equal(page.evaluate('scrolling.mode.kind'), 'reader', String(page.evaluate('JSON.stringify({scrolling,pending:transcriptHistory.pending,generation:scrolling.generation,first,request:scrollDecision.request,events:scrollEvents})')));
+  assert.equal(page.evaluate('scrolling.mode.kind'), 'reader', String(page.evaluate('JSON.stringify({scrolling,pending:transcriptHistory.pending,generation:scrolling.generation,floor,request:scrollDecision.request,events:scrollEvents})')));
   assert.ok(page.seqs().includes(anchor) && page.seqs().length < 40);
   assert.equal(page.offset(anchor), offset);
   assert.equal(page.latest(), '↓ 2 new,true');
@@ -4756,7 +5096,7 @@ test('a collapsed thinking step counts and renders its markdown when current', a
 test('while history remains the answer is loading, and the count grows as older pages arrive', async () => {
   const page = await findPage();
   const requests: number[] = [];
-  Object.assign(page.app.context, { fetch: async (path: string) => { const before = Number(path.match(/before=(\d+)/)?.[1]); requests.push(before); const from = Math.max(0, before - 20); return { ok: true, json: async () => ({ type: 'reset', epoch: 'a', more: from > 0, items: page.history({ [from + 2]: 'zyx hit' }, before).slice(from) }) }; } });
+  Object.assign(page.app.context, { fetch: async (path: string) => { const before = Number(path.match(/before=(\d+)/)?.[1]); requests.push(before); const from = Math.max(0, before - 20); return { ok: true, json: async () => ({ type: 'reset', epoch: 'a', from, more: from > 0, items: page.history({ [from + 2]: 'zyx hit' }, before).slice(from) }) }; } });
   page.open(page.history({}, 100).slice(60), true);
   page.settle(8);
   const first = await page.answer('zyx');
@@ -4767,13 +5107,14 @@ test('while history remains the answer is loading, and the count grows as older 
   assert.ok(requests.length >= 2);
 });
 
-test('an older request that makes no progress ends the find as an error and a job view has no hook answer', async () => {
-  const page = await findPage();
-  Object.assign(page.app.context, { fetch: async () => ({ ok: true, json: async () => ({ type: 'reset', epoch: 'a', more: true, items: [] }) }) });
+test('an older request that makes no progress ends the find as an error and a job view has no hook answer', {timeout:5000}, async () => {
+  const page = await findPage();page.evaluate('transcriptHistory.fill=()=>{}');let release:((value:object)=>void)|undefined;
+  Object.assign(page.app.context, { fetch: () => new Promise(resolve=>{release=resolve}) });
   page.open(page.history({}, 100).slice(60), true);
-  page.settle(8);
   assert.equal((await page.answer('zyx'))?.loading, true);
-  await assert.rejects(page.answer('zyx'), /Could not load earlier messages/);
+  const before=page.evaluate('JSON.stringify({find,covered:transcriptHistory.covered,more:transcriptHistory.more,pending:transcriptHistory.pending,epoch})');
+  const loaded=page.evaluate('transcriptHistory.earlier()');assert.ok(release);release({ok:true,json:async()=>({epoch:'a',from:60,more:true,items:[]})});for(let i=0;i<20;i++){page.step(16);await page.settled()}await loaded;
+  await assert.rejects(page.answer('zyx'), /Could not load earlier messages/,String(before)+' '+String(page.evaluate('JSON.stringify({find,covered:transcriptHistory.covered,more:transcriptHistory.more,pending:transcriptHistory.pending,epoch})')));
   page.evaluate("state={...state,view:{...state.view,type:'job'}}");
   assert.equal(await page.answer('zyx'), null);
 });

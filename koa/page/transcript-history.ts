@@ -1,55 +1,67 @@
 import type { PageRecord, Patch, WireItem } from '../koa-records.ts';
+import type { TopicId } from '../records.ts';
+import type { Routes } from './http.ts';
 import { scoped } from './http.ts';
 
 type Snapshot = Extract<PageRecord, { type: 'reset' }>;
 type Buffered = Patch | Extract<PageRecord, { type: 'item' }>;
-type Request = { before: number; patches: Buffered[]; done: Promise<void>; anchor?: { seq: number; generation: number } };
+type Coverage = { covered: number; more: boolean; stopped?: number };
+type Request = { key: string; topic: TopicId | undefined; before: number; patches: Buffered[]; done: Promise<void>; anchor?: { seq: number; generation: number } };
 export function createTranscriptHistory(deps: {
-  epoch(): string; session(): string | undefined; view(): 'root' | 'job' | 'subagent'; first(): number | undefined;
+  epoch(): string; session(): string | undefined; view(): 'root' | 'job' | 'subagent'; topic(): TopicId | undefined;
   viewport(): { scrollHeight: number; clientHeight: number; scrollTop: number };
   has(seq: number): boolean; accept(items: readonly WireItem[]): void; apply(record: Buffered): void;
   history(): void; rendered(): Promise<void>; error(error: unknown): void; changed(): void; failed(generation: number): void;
 }) {
-  let before: number | undefined, filled: number | undefined, more = false, request: Request | undefined;
-  function cancel(mode: 'request' | 'scope') { request = undefined; deps.changed(); if (mode === 'scope') { before = undefined; filled = undefined; } }
+  let base: Coverage = { covered: 0, more: false }, request: Request | undefined;
+  const byKey = new Map<string, Coverage>();
+  const key = () => deps.topic() ?? '';
+  const read = (key: string) => byKey.get(key) ?? base;
+  function cancel(mode: 'request' | 'scope') {
+    request = undefined;
+    if (mode === 'scope') { byKey.clear(); base = { covered: 0, more: false }; }
+    deps.changed();
+  }
   function reset(snapshot: Snapshot) {
-    request = undefined; filled = undefined; more = snapshot.more;
-    before = snapshot.items.reduce((lowest, item) => Math.min(lowest, item.seq), Infinity);
+    request = undefined; byKey.clear();
+    base = { covered: snapshot.items.length ? snapshot.items.reduce((lowest, item) => Math.min(lowest, item.seq), Infinity) : 0, more: snapshot.items.length > 0 && snapshot.more };
   }
   function fill() {
-    if (deps.view() === 'job' || !more || request || deps.first() === filled) return;
+    if (deps.view() === 'job' || !read(key()).more || read(key()).stopped === read(key()).covered || request) return;
     const scroll = deps.viewport(); if (scroll.scrollHeight <= scroll.clientHeight || scroll.scrollTop < 80) void earlier();
   }
   function earlier() {
-    const first = deps.first();
-    if (deps.view() === 'job' || !more || first === undefined) return;
-    if (!request) { filled = first; const mine = request = { before: before ?? first, patches: [], done: Promise.resolve() }; mine.done = load(mine); }
+    const current = key(), coverage = read(current);
+    if (deps.view() === 'job' || !coverage.more) return;
+    if (!request) { const mine = request = { key: current, topic: deps.topic(), before: coverage.covered, patches: [], done: Promise.resolve() }; mine.done = load(mine); }
     return request.done;
   }
   async function load(mine: Request) {
     try {
-      const response = await fetch(scoped('/items?before=' + mine.before, deps.session())); if (!response.ok) throw Error('Could not load earlier messages');
-      const result: Snapshot = await response.json();
+      const response = await fetch(scoped('/items?before=' + mine.before + (mine.topic ? '&topic=' + encodeURIComponent(mine.topic) : ''), deps.session()));
+      if (!response.ok) throw Error('Could not load earlier messages');
+      const result: Routes['/items']['response'] = await response.json();
       if (request === mine && result.epoch === deps.epoch()) {
-        deps.history(); more = result.more;
-        before = result.items.reduce((lowest, item) => Math.min(lowest, item.seq), mine.before);
+        deps.history(); byKey.set(mine.key, { covered: result.from, more: result.more, ...(result.from >= mine.before ? { stopped: result.from } : {}) });
         deps.accept(result.items.filter(item => !deps.has(item.seq)));
         for (const patch of mine.patches) {
           if (patch.type === 'patch' || deps.has(patch.item.seq)) deps.apply(patch);
           if (request !== mine) return;
         }
-        if (mine.anchor && before >= mine.before && !deps.has(mine.anchor.seq)) deps.failed(mine.anchor.generation);
+        if (mine.anchor && result.from >= mine.before && !deps.has(mine.anchor.seq)) deps.failed(mine.anchor.generation);
         await deps.rendered();
       }
-    } catch (error) { if (request === mine) { if (mine.anchor) deps.failed(mine.anchor.generation); deps.error(error); } } finally { if (request === mine) { request = undefined; deps.history(); deps.changed(); } }
+    } catch (error) { if (request === mine) { byKey.set(mine.key, { ...read(mine.key), stopped: mine.before }); if (mine.anchor) deps.failed(mine.anchor.generation); deps.error(error); } }
+    finally { if (request === mine) { request = undefined; deps.history(); deps.changed(); } }
   }
-  return { get more() { return more; }, get pending() { return request !== undefined; }, cancel, reset, earlier, fill,
-    anchor(seq: number, generation: number) {
-      void earlier();
-      if (request) request.anchor = { seq, generation };
-      else deps.failed(generation);
+  return {
+    get more() { return read(key()).more; }, get covered() { return read(key()).covered; }, get pending() { return request !== undefined; }, cancel, reset, earlier, fill,
+    reopen(destination: TopicId, lowest: number | undefined) {
+      const current = read(destination);
+      byKey.set(destination, { covered: current.covered, more: current.more || lowest === undefined || lowest < current.covered });
     },
+    anchor(seq: number, generation: number) { if (read(key()).stopped === read(key()).covered) { deps.failed(generation); return; } void earlier(); if (request) request.anchor = { seq, generation }; else deps.failed(generation); },
     buffer(record: Buffered) { request?.patches.push(record); },
-    outside(seq: number) { return before !== undefined && Number.isFinite(before) && seq < before; },
+    outside(seq: number) { return seq < read(key()).covered; },
   };
 }

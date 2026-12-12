@@ -228,6 +228,22 @@ later, at the turn's settlement, with no place for koa's data. So:
 - The wire `bash` item gets `topic`. A paired row has no turn, so a
   drag does not move it; a merge does.
 
+**A typed command's row** (the designer's D14). A row that a
+built-in command makes (`/model`, `/session`, `/compact`'s row, a
+reload's line: every `notify` and `command` item that the `/prompt`
+route's handlers write for that request) belongs to the topic in
+which it was typed and shows in no other. These items are koa's
+own, not pi's entries, so the topic is on the item: the host's
+`notify` and `command` items get `topic?: TopicId`, set from the
+request's `topic`, and the wire carries it resolved through merges.
+With the field the row is the topic's own row; without it the row
+is session-wide. The row lives as the item does: it stays over a
+page's reload and a rebuild of the same session, and goes with a
+restart, as today. A typed command never makes a topic: on "+ new
+topic" the item has the page's `newId`, which no fold knows; the
+first message later makes the topic with that id, and the rows are
+then its rows, above that message.
+
 **A provider's error** is not an item of its own: it is the `error`
 of an assistant item (`koa/koa-transcript.ts:212`). An assistant
 item with `stop: 'error'` shows whole in its topic and as its error
@@ -302,7 +318,8 @@ the feed in the same session and uses the seqs again
 (`koa/koa-view.ts:289`, `koa/koa-transcript.ts:388`). So the move
 carries the epoch of the page's rows, checked inside `v.serial`.
 
-A merge and a turn's move also append one feed item (section 2).
+A turn's move also appends one feed item (section 2). A merge
+appends none: the state's `merged` is its one mechanism.
 
 The routes' edges (unit 4). Every id goes through `parseTopicId`
 (400) and `resolveTopic`, so a merged id acts on its target; an id
@@ -333,9 +350,8 @@ makes the ranges: the spans of consecutive rows whose `turn` is in
 the set (an unpaired `!` row is in its turn). A row that is not of
 those turns and has a topic (a paired `!` command, of any topic)
 ends a span, so a range never holds a row
-that did not move; rows with no topic do not end one. For a merge
-the view calls `feed.retopic({ type: 'merge', from }, into)` with
-resolved ids. The item goes out before the state that follows.
+that did not move; rows with no topic do not end one. The item goes
+out before the state that follows. A merge makes no item.
 
 ## 2. Wire and feed
 
@@ -344,15 +360,29 @@ resolved ids. The item goes out before the state that follows.
 ```ts
 export type Topic = { id: TopicId; name?: string; archived: boolean; at: number; colour: 0 | 1 | 2 | 3 | 4 | 5 };
 export type HeldPrompt = QueuedPrompt & { topic: TopicId };
-export type RootState = StateData & { view: …; topics: Topic[]; turn?: { topic: TopicId }; held: HeldPrompt[] };
+export type RootState = StateData & { view: …; topics: Topic[]; first?: TopicId; merged: [from: TopicId, into: TopicId][]; turn?: { topic: TopicId }; held: HeldPrompt[] };
 // Item kinds user | assistant | agent | job | notice: + topic?: TopicId   (wire)
 // new Item kind:
-{ kind: 'retopic'; change: { type: 'turns'; ranges: [first: number, last: number][] } | { type: 'merge'; from: TopicId }; topic: TopicId }
+{ kind: 'retopic'; ranges: [first: number, last: number][]; topic: TopicId }   // a move of turns; a merge has no item
 export type PromptResult = … // unchanged
 ```
 
 - `topics`: the fold's list. A held prompt's topic is in it, because
   the gate made it at the acceptance (section 1).
+- `first`: the session's first topic (`firstTopic(topics)` of the
+  fold; absent with no topic), for the rule of section 3. The page
+  cannot derive it from the list when the first topic was merged.
+- `merged`: each merged topic with the topic that it resolves to
+  (`mergedTopics(topics)` of the fold). A connection gets the state
+  before the replay of its items, so a page whose topic is not in
+  the list must know from the state alone whether the topic was
+  merged (show its target) or dropped (show "+ new topic"). The
+  page also sets the topic of its loaded rows through `merged`:
+  when `merged` changes, and for each row that it installs later (a
+  history answer or a replayed item can still carry a merged id).
+  So no order of the state, the replay and a history answer leaves
+  an old id. A merge has no feed item. A page that starts with a saved topic that
+  was merged meanwhile also gets the target.
 - **Colours.** koa supplies the index only: `Topic.colour`, in the
   widget's rows, and as `data-topic-colour` on the root view's
   transcript and dock for the topic on the screen (absent in a
@@ -369,10 +399,10 @@ export type PromptResult = … // unchanged
   turn changes it.
 - `retopic`: a metadata item, as `annotations` is, for the cursor
   reason that the removed design gives: a correction changes rows
-  that a reconnect cursor has passed. The page applies it to the
-  loaded rows (every row with a topic in one of `ranges`, or every
-  row of `from`); rows that it loads later already have the new
-  topic. A move's `ranges` hold every turn whose `of` changed: the
+  that a reconnect cursor has passed. It is only for a move of
+  turns. The page applies it to the loaded rows (every row that owns
+  a topic in one of `ranges`); rows that it loads later already
+  have the new topic. A move's `ranges` hold every turn whose `of` changed: the
   moved turn and the turns of its lineage, which other turns can
   separate. The host compares `of` of each turn before and after
   the entry.
@@ -400,7 +430,7 @@ discriminator, and `KoaConnection` then stops as `incompatible`.
 Swift's `Decodable` ignores an unknown field, so `topic`, `topics`,
 `turn` and `held` do not break it. Two things do:
 
-- the item kind `retopic` (the first merge or move ends the phone's
+- the item kind `retopic` (the first move of a turn ends the phone's
   connection);
 - `/prompt` without `topic` is refused.
 
@@ -424,6 +454,31 @@ history state, the drag, and the model that it gives to the widget.
   or the page's minted id of "+ new topic". At a page's start with
   no memory it is the live topic with the newest `at`, or "+ new
   topic" when there is none.
+- **A notice as a step** (the designer's decision). A notice that
+  joins a run is a step of it. Its step has the "›" only when it has
+  more than its label: a notice whose whole text shows in its label
+  has no "›" and cannot be opened, and it keeps the mark's slot
+  empty, so its label stands in line with the other steps'. This
+  holds for every notice step, also the error line of another
+  topic's reply. Whether the whole text shows is measured: the
+  body against the label, and the label's own overflow, in the
+  frame's extent pass. Only a failed step of the run's own turn marks the
+  run's line as failed: a failed tool, and an errored reply of that
+  turn. A session-wide row and another topic's error line inside
+  the run keep their red step and do not mark the run.
+- **The session's first topic shows the session-wide rows from the
+  session's start; the cut-off at a topic's first row (D3) is only
+  for the topics that were made later** (the manager's decision). A
+  session's startup notices (an extension's warning, a model or an
+  auth notice, a reload's line) stand before the first user
+  message, and a resumed session must not hide them. The first
+  topic is `state.first`: the topic of the lowest place in the
+  making order that the list still has, through merges (so when the
+  first topic is merged, its target shows those rows). With no
+  topic in the session, "+ new topic" is the first topic to be and
+  shows them. In code this is `since` 0 for that topic in
+  `selectTopicRows`, on the page and in the host's window, with no
+  second rule.
 - Each topic has a coverage cursor `covered` (History, below): the
   page holds every row of the topic, and every session-wide row,
   from that seq up. A row shows when its seq is at or above
@@ -435,6 +490,21 @@ history state, the drag, and the model that it gives to the widget.
   topic's view is empty with no special case, and a row that a
   `retopic` brings in under `covered` does not show before the
   history between is loaded.
+- "+ new topic" (D14): a typed command's row shows there because
+  it is the chat's own row. A session-wide row that arrives while
+  that chat is on the screen shows there too. This part is the
+  page's own: the page keeps `since`, the epoch and the seq of the
+  first such row, for that id, and the projection shows the wide
+  rows from `since` on, also under the chat's first own row; so
+  they stay above the first message when the send makes the topic,
+  and nothing moves. `since` is in the page's memory
+  (`history.state`), so a reload keeps it while the epoch is the
+  same; a rebuild drops it, and the host's topic window does not
+  know it, so such a row older than the reset's window does not
+  come back. When the user leaves "+ new topic" with no send, the
+  page mints a new `newId` (the draft moves to it): the typed rows
+  and `since` of the old id are gone from that screen, and a notice
+  still shows in the other topics by D3.
 - Runs, the position table, find and copy work on the projection.
   `koa/runs.ts` walks adjacent seqs (`ownersAt`, `at--`,
   `koa/runs.ts:21`), which is wrong over hidden rows. `RunContext`
@@ -444,6 +514,12 @@ history state, the drag, and the model that it gives to the widget.
   run of the topic's own order, and a notice can join different
   runs in different topics. The page and the host's topic window use
   this one rule.
+  A hole in the seqs does not split a run any more. The feed has
+  no hole: the store holds every row from the reset's floor up, and
+  under it the host sends every row of the topic's projection, so
+  a missing seq there is another topic's row. The one real gap, the
+  unloaded history above a topic's lowest row, still ends the walk,
+  because that row has no row before it.
 - A topic switch builds the rendering model again from `items` in
   one batch, as `acceptHistory` does (`koa/page/page.ts:1049`),
   which clears the run owners, the table and the extents: a row's
@@ -473,7 +549,8 @@ that page (the answer gets `from: number`), also when the page holds
 no row. A `retopic` does not move a cursor: a row that it puts
 under a topic's `covered` waits for that topic's history. But it
 can end the topic's exhaustion: a move with a range under the
-destination's `covered`, and every merge, set the destination's
+destination's `covered`, and a new alias of the state's `merged`
+for its target, set the destination's
 `more` to true, so the page asks again (one empty answer sets it
 back). The
 host's `window` (`koa/koa-transcript.ts:182`) takes an optional
@@ -525,8 +602,11 @@ reverse:
   (a class on the root, from the facts above; nothing stored). The
   page's own submit ends it at once, before the answer, with no
   animation, so the sent turn's landing measures the dock at the
-  bottom. The transcript has no rows in that state, so no scroll
-  rule reads a moved row. Unit 6 builds it.
+  bottom. The centre holds only while the chat has no row: the
+  first row of any kind (a typed command's row, a notice of D14)
+  puts the dock at the bottom at once, as the first send does. The
+  transcript has no rows in that state, so no scroll rule reads a
+  moved row. Unit 6 builds it.
 - The view of "+ new topic" has no rows: its landing at the end
   settles at once. Its first send needs no scope change, because the
   minted id is already its key; the page then mints the next id.
@@ -1011,6 +1091,8 @@ Files:
   export function topicList(topics: Topics): Topic[];                          // making order; merged topics absent
   export function nameable(topics: Topics, topic: TopicId): boolean;         // the model may name it
   export function movedTurns(topics: Topics, turn: TurnId): TurnId[];        // unit 4: the turn and the turns that follow its topic
+  export function firstTopic(topics: Topics): TopicId | undefined;          // unit 5: the lowest place of the making order that the list has, resolved
+  export function mergedTopics(topics: Topics): [from: TopicId, into: TopicId][];   // unit 5: every merged id with its resolved target
   export function hasTopic(topics: Topics, topic: TopicId): boolean;         // it is in the list, itself or through a merge; false for a dropped id
   export function topicOf(topics: Topics, turn: TurnId | undefined): TopicId | undefined;
   export function resolveTopic(topics: Topics, topic: TopicId): TopicId;
@@ -1194,8 +1276,9 @@ hold a `!` command's row of another topic that stands inside the
 turn; a held prompt's new topic takes a rename
 and keeps it after its turn starts; after a rename, and after a
 move of the turn, the model's next request has the new name or
-topic in the old marker; a merge and a move send one `retopic` and
-a later `/items` has the new topics; a move of a turn sends the
+topic in the old marker; a move sends one `retopic`, a merge sends
+none and the state has it in `merged`, and a later `/items` has the
+new topics after both; a move of a turn sends the
 ranges of that turn and of a later turn that inherits from it,
 with another turn between them, and a rebuild gives the same
 topics; a move with the epoch of before a tree navigation is 409;
@@ -1211,24 +1294,306 @@ dialog rule; `retopic`. Tests: `koa/koa-scroll.test.ts`: a topic
 `scope` event keeps the candidates, restores the saved anchor,
 lands at the unread line when the topic has unread messages, and
 a message of a topic that is not shown stays unread until shown;
-`koa/koa-page.test.ts`: a topic with `covered` 200 and `more` false
+a send in B is held, then a send in A is made and its row lands,
+then B's row arrives and is the page's own, and a user row of
+another topic takes no slot;
+`koa/koa-page.test.ts`: the first topic shows a wide row that
+stands before its first own row, a later topic does not, and after
+a merge of the first topic its target does; with no topic, "+ new
+topic" shows the session's wide rows; a `notify` and a `command` with a topic
+are own rows of it and of no other topic; on `newId` a wide row
+that arrives shows, stays above the first own row after the send,
+and is gone after a leave with no send; a topic with `covered` 200 and `more` false
 asks again after a move of seq 10 into it, and shows the row when
 the page comes; the projection rule (session-wide rows, an
 empty new topic, an errored reply of another topic as its error
-line, a row under `covered`), a run does not cross a hidden row,
+line, a row under `covered`), a run joins the steps that are
+adjacent in the topic's order, also over hidden rows of another
+topic, and holds none of those rows,
 the cursor after a `retopic` of seq 10 into a topic covered from
 200 still asks from 200, the marks of section 5;
 `koa/koa-dom.test.ts`
 with a `topics` replay scenario (`koa/testdata/scenarios/topics.ts`;
-the removed one is the form): a switch through the module's
-`show(id)` shows only that topic's rows, the queue row of a held
+the removed one is the form): a page that starts with a saved
+topic shows only that topic's rows, and a merge of the shown topic
+switches to the target with the cover, also when the state comes
+before the replayed `retopic` (a reconnect) and when the page
+starts with a saved topic that was merged; the queue row of a held
 prompt shows only in its topic, a `retopic` moves a turn's rows.
-`koa/koa-program-topics.test.ts`: `/items?topic=` returns the
+`koa/koa-program-topics.test.ts`: a built-in command typed in topic
+A writes its row with A's topic, the same after a rebuild, and it
+is in A's window and in no other; typed with an unknown id it
+makes no topic; `/items?topic=` returns the
 topic's hundred, its session-wide rows and no other topic's row; an
 errored reply is in the window of every topic; `/items` without
 `topic` is 400. `koa/koa-transcript.test.ts`: the window of a
 sparse topic does not cut a run. Until unit 6 a session still has
 one topic, so the page shows what it showed before.
+
+Unit 5 also removes `retopic`'s merge variant, which unit 4 landed:
+from the host (`feed.retopic` and the merge route's call), the wire
+type, the page and unit 4's tests. `retopic` is then
+`{ ranges, topic }`, for a move of turns only.
+
+Unit 5 in code. The removed page is the reference for the switch
+(`7a1fb35bd^:koa/page/page.ts`: `projections`, `shown`,
+`refreshTopicItems`, `filterChanged`).
+
+*The shared rule* (`koa/runs.ts`, used by the host's window and by
+the page):
+
+```ts
+export type Placed = { kind: WireItem['kind']; topic?: TopicId; stop?: string; error?: string };   // what the rule reads; a wire item and a host item both give it
+export function placeInTopic(item: Placed, topic: TopicId): 'own' | 'wide' | 'none';
+// own: the item's `topic` is the topic (also a notify or a command that has one, a typed command's
+// row). wide: notify and command with no topic, summary, and an assistant item of
+// another topic with stop 'error' and an error text (with no text its own topic shows no line either).
+// none: every other row of another topic, retopic, and annotations (an annotations item goes with
+// its reply). The kind is read first: a retopic item's `topic` is its target, not its place.
+export function selectTopicRows<T extends { seq: number }>(rows: Iterable<T>, placed: (row: T) => Placed, reply: (row: T) => number | undefined, topic: TopicId, since?: number): T[];
+// ascending seq in; the ORIGINAL rows of the topic out: every own row; every wide row above the
+// lowest own row or from `since` on (the caller gives 0 for the session's first topic, and the
+// page's D14 seq for a topic that began on "+ new topic"); an annotations row whose reply is a selected own row.
+export function shownInTopic(item: WireItem, topic: TopicId): WireItem;
+// display only, for the page's projection: an errored assistant of another topic becomes
+// { kind: 'notify', level: 'error', text: its error }; every other row is itself.
+export type RunContext = { items(seq: number): WireItem | undefined; previous(seq: number): number | undefined; next(seq: number): number | undefined; owners: … };
+```
+
+`ownersAt` walks `previous`, `invalidateRuns` walks `next`; no
+`at--`, `at++` or `seq - 1` stays in `koa/runs.ts`,
+`koa/page/find.ts` or `koa/page/page.ts` (:1803).
+
+The wire and the page's store always hold the original rows; only
+the projection's value is the displayed form. The host selects its
+own items with `selectTopicRows` (the topic from a cheap function
+of the item, not from `wireItem`), counts and finds the run's start
+on the selection with the displayed row's run parts (an errored
+reply of another topic is a notice there), and only then writes the
+selected rows with `wireItem` and one `seen` map, so no row that
+the page does not get is serialised.
+
+*The host* (`koa/koa-transcript.ts`): `window(before, topic?)`.
+With a topic: go back from `before` over `selectTopicRows`' rule (the
+host places its own items with the same function, on the topic
+that `wireItem` gives) to the hundredth counted own message, then
+to the run's start by `runParts` of the placed rows, and cut the
+wide rows under the page's lowest own row. Every answer of
+`/items`, with and without a topic, gets `from`: the seq of the
+page's lowest row, or `before` for an empty page; `more` with a
+topic is "an own row is under `from`". `/items` needs `topic` when
+the feed has topics (the root) and refuses it in a child's feed
+(400 both ways). The reset and the cursor replay do not change.
+
+*The page's store and view* (`koa/page/page.ts`):
+
+- `items` stays the store of every loaded row. `first` goes; the
+  store gets `floor`, the lowest seq of the last reset's window,
+  which only a reset sets (a reset with no row: no floor, and
+  every topic's `covered` is 0 with `more` false). `after` starts from `floor - 1`
+  (:1062, :1087): a topic's older pages are sparse and must not
+  move the reconnect cursor.
+- `shown(seq): WireItem | undefined` is the one read of the view:
+  the row as the topic on the screen shows it, from a `projection:
+  Map<number, WireItem>` that `selectTopicRows` and `shownInTopic` fill from the rows at or
+  above the topic's `covered`. In a subagent's view the projection
+  is `items`. `order` holds only shown seqs. Every read of
+  `items.get` that serves rendering, runs, extents, find, copy and
+  the scroll's `item` event reads `shown` (:93, :465, :623, :630,
+  :872, :937, :939, :1205, :1210, :1316, :1409, :1771, :1800,
+  :1803); the reads that serve the store keep `items` (:1038-:1063,
+  :1080, :1087, :1606, :1646, :1914). The lookup's `unloaded` case
+  (:546) and find's load (:1877) use `order[0]` and the topic's
+  `more`.
+- A live item: install in `items`; then if it is the newest and its
+  place is own, or wide with an own row shown, add it to the
+  projection and take the existing incremental path of `accept`;
+  an item of another topic takes no render path, only the scroll's
+  `item` event with `shown: false`. Every other change (a history
+  page, a `retopic`, a topic switch, a reset) builds the projection
+  again and takes `refreshItems`' batch path.
+- `retopic`: set the new `topic` on the loaded rows of its ranges
+  that own a topic; tell the history (below). A merge is not a
+  `retopic`: the state's `merged` sets the rows' topics (section 2)
+  and, through `topics.state`, the topic on the screen, and the
+  page then runs `topicChanged`.
+
+*The topics module* (`koa/page/topics.ts`, no DOM, tested in
+`koa/koa-page.test.ts`):
+
+```ts
+export function createTopics(deps: { mint(): TopicId; changed(): void }): {
+  shown(): TopicId; newId(): TopicId;                       // shown is a topic of the state, or newId
+  state(sessionId: string | undefined, topics: readonly Topic[], merged: readonly [TopicId, TopicId][], saved: TopicId | undefined): { selection?: { from: TopicId; to: TopicId }; moves: { from: TopicId; to: TopicId }[] };  // at each state record
+  show(topic: TopicId, sending: boolean): { moves: { from: TopicId; to: TopicId }[] };   // sending: the topic that it leaves has a send in flight
+  notice(epoch: string, seq: number): void; since(topic: TopicId, epoch: string): number | undefined;   // D14
+  resolve(sessionId: string | undefined, topic: TopicId): TopicId;   // through that session's aliases; then a known topic or newId is itself, any other is newId
+  aliases(sessionId: string | undefined): ReadonlyMap<TopicId, TopicId>;
+  memory(): [sessionId: string, topic: TopicId][];
+};
+// one record for each session: { shown: TopicId; known: Set<TopicId>; aliases: Map<TopicId, TopicId> }
+export function topicFacts(state: RootState, topic: TopicId, unread: number): { working: boolean; waiting: boolean; queued: boolean; unread: number };  // section 5
+```
+
+`state`: a saved or shown topic goes through `merged` first. A new
+session takes its saved topic if the state has it, else
+`newestTopic`, else `newId`; a shown topic that is not in the list
+after that and is not `newId` (dropped) becomes `newId`; when `newId` is in
+the list (the first send made it), `newId` becomes a new mint.
+`page.ts`'s `topic` variable and `topicBody` (:29-:30, :1682-:1684)
+read `shown()`.
+
+*D14 in code*. Host: `feed.notify(text, level, topic?)` and
+`feed.command(result, topic?)`; the `/prompt` route gives the
+request's topic to every handler of a built-in command (`notify`,
+`outcome`, `stats`, `announce`, the compaction's row); `wireItem`
+writes it through `resolveTopic`. The topics module, which owns
+`newId`, owns `since`: `notice(epoch, seq)` records the first wide
+row that arrives while the shown topic is a `newId` that the list
+does not have; `since(topic, epoch)` reads it and deletes an entry
+of another epoch; `memory()` gets it. `show(topic, sending)`
+returns `{ moves }`. When it leaves a `newId` that the list does
+not have and `sending` is false, it mints a new one, drops the old
+id's `since` and returns the move of the old id's draft to it.
+With `sending` true (the page passes whether the key that it
+leaves has a send in flight) it does none of that: the state that
+comes will list the id, and an id whose send made no topic stays
+the reserved `newId` with its draft and its rows. A merge and a
+drop of a topic remove its `since`; nothing is combined, and the
+target's rows follow the normal rule. `selectTopicRows` takes
+`since` and selects the wide rows from that seq on.
+
+*The history* (`koa/page/transcript-history.ts`): `before`, `more`
+and `filled` become one record for each key, `Map<string, {
+covered: number; more: boolean }>`, where the key is the topic in
+the root view and `''` elsewhere; an unknown key reads the reset's
+values. New dep `topic(): TopicId | undefined`; the request adds
+`&topic=`; the answer sets `covered` to `from`. `reopen(topic, lowest?)` sets a
+destination's `more` (a move with a row under its `covered`, or a
+new alias). `fill`
+stops when an answer did not lower `covered`.
+
+*The scroll* (`koa/page/scroll.ts`; the removed diff is the form):
+
+- `Scope` gets `topic?: TopicId`; `scopeKey` is the view and the
+  topic.
+- The `scope` event with the same view and session: keep
+  `unread.candidates` (all not visible) and `transcript`; the mode
+  is `{ kind: 'landing', target: { at: 'unread', otherwise } }`,
+  where `otherwise` is the saved anchor's landing or the end. It
+  is a pending target: at the end of each `reduce`, as the removed
+  code did, a landing at `unread` becomes a reader's landing at the
+  divider of the first visible unread candidate when there is one;
+  until then `place` writes `otherwise`'s target, and a landing
+  that settles while it is pending ends as `otherwise`. The shown
+  rows report in later batches than the `scope` event, so the page
+  is not settled while it holds scroll events that are not reduced.
+- The `item` event gets `shown: boolean`. Not shown: with no
+  candidate for the seq, an appended counted message gets one
+  candidate, not visible, `unread` (or `own`); with candidates,
+  nothing changes. Shown: as today.
+- The page's own row: one pending send for each topic.
+  `unread.pendingSend` becomes `pendingSends`, a list of `{ id;
+  topic; after; epoch; state }` (the empty topic outside the root
+  view). The page numbers its sends. `submit` (with the id and the
+  topic) removes the records of that topic and adds one, so a
+  second send in a topic still replaces; `send-result` names the id
+  and changes that record only. The `item` event gets the row's
+  topic: an appended user row is `own` when an unconsumed record has its
+  topic (a record in the state `shown` already took its row and
+  only waits for its answer), and takes one such record: one that
+  is not `queued` first (a started send's row comes before a
+  waiting one's), else the oldest. So a
+  send in B that waits, then a send in A whose row lands, leaves
+  B's record, and B's row is the page's own when its turn starts
+  later, on the screen or not. A merge does not lose a record: the
+  page, which owns the aliases, sends the event `merged` with them
+  when the state's `merged` changes, and the reducer sets the
+  records' topics to their targets; two records can then have one
+  topic, and each row takes one. The sent turn's landing and its
+  room read the newest record of the scope's topic that is not
+  `queued`. A reset with another epoch and a change of view or
+  session clear the list; a topic-only `scope` event keeps it.
+- `unreadSeqs(state): number[]`, the seqs with an unread candidate;
+  the page counts them by `items.get(seq).topic` for the marks.
+
+*The switch* (`topicChanged(from, to)` in `page.ts`, private): it
+runs after the model changed, at once and before any render, on the
+path of a view switch with no request: `beginTransition()`, save
+the draft under `from`'s key,
+`transcriptHistory.cancel('request')`, build the projection for
+`to`, `refreshItems` (whose scope has the topic; the scroll's
+reducer saves the scope that it leaves), put `to`'s draft back,
+`fill`. The cover goes on `scrollSettled`, as for a view. Its two
+callers: `applyState`, when `topics.state` returns a change in the
+same session, and unit 6's `onShow` after `topics.show`. A change of
+session keeps the existing transition. Unit 5 adds no control and
+no test hook (`koaMetrics` exists only with the metrics meta and
+stays so). Two real paths reach the switch before the widget: a
+page that starts with a saved topic in its `history.state`, and a
+state whose `merged` names the topic on the screen, which shows the
+target. The tests and the designer's screenshots use those.
+
+*Memory and drafts*: `PageMemory` gets `topics: [sessionId: string,
+topic: TopicId][]`. A draft's key is the view's id, and in the root
+view the view's id and the topic's id; for "+ new topic" that id is
+`newId` itself, so the first send changes no key and nothing is
+renamed. The text and the attachments of a draft use the same key
+(`draft.view(key)`), so a topic keeps its attachments as a view
+does. The module keeps, for each session, the shown topic, the set of
+the topic ids of its last state (ids, not rows) and the aliases of
+its `merged`. It is the one owner of the aliases: the rows'
+topics, the guard of a send in flight, the scroll's `merged` event
+and the key of a draft that gets text back all read `resolve` or
+`aliases`, and the page keeps no alias map. A child's state has no
+topics, so the root's record stays while a child's view shows, and
+an answer that comes then is resolved against the last root state
+and goes to the root's draft by its key. `state` returns in
+`moves` every id of that session's set that left the list, with
+its `merged` target or `newId`; a session's first state has no
+moves. The page saves the editor's text when the selection
+changes, applies every move to the drafts (`draft.move(fromKey,
+toKey)` in `koa/page/attach.ts` moves the chips and the uploads in
+progress), and then runs `topicChanged`. A draft whose key has a send in flight does not move until that
+send ends: the move waits in the view's record, the send's end
+keeps today's rules on its own key (a success clears the draft
+only if it is still the sent text), and then the move takes what
+is left. So a merge during a send never puts the sent text into
+the target's draft, and no text is matched to find it. A draft follows its topic
+and is never thrown away: when the
+state's `merged` gives a topic a target, its text and attachments
+are added to the target's draft; when a topic is dropped, they are
+added to `newId`'s draft. An answer that gives text back (a
+take-back, a removal's unsent rows, a failed send) goes to the
+draft of the topic that the request named, resolved the same way
+at the time of the answer: through `merged`, and to `newId` when
+the topic is not in the state. So the D10 take-back needs no field
+in its answer and no order between the answer and the state: if
+the state comes first, the old draft has moved to `newId` and the
+text joins it; if the answer comes first, the text is in the old
+draft and moves with it. Only the stored form differs: `pagehide` writes `newId`'s
+draft under the fixed word `new`, and the start gives that draft
+to the page's new `newId` (attachments do not survive a reload, as
+today).
+
+*The dock and the marks*: `here = state.view.type !== 'root' ||
+!state.turn || state.turn.topic === shown`. The working mark
+(`reconcileWorking`) and the dialogs (`dialogs`, `composerBlocked`)
+use `state.working && here` and `here`. The queue's rows:
+`state.queue` when `state.turn?.topic === shown`, then the `held`
+rows of the shown topic, each with "waits for <the turn's topic's
+name, or New topic>" and its index in `state.held` for `/queue/remove`
+(kind `held`). The `!` cards: those of `state.bash` whose `topic`
+is the shown one. `stop` (Escape, the stop) acts on the chat on
+the screen, in this order: a running `!` command whose card shows
+here is cancelled; else a turn of the shown topic is stopped (after
+the take-back of its queue, as today); else the shown topic's held
+rows are taken back (`/queue/clear`); else nothing. Today `/abort`
+cancels a running command before a turn whatever the page meant,
+so it gets a required `target: 'command' | 'turn'` and does only
+that: `command` never stops a turn, and `turn` never cancels a
+command of another topic. The page never sends `turn` from another
+topic's chat.
 
 **6. The widget and the look.** After `webview/ui/topics-list.tsx`
 is on `main` (the contract is in section 9, D1). `page.css` imports
@@ -1243,7 +1608,11 @@ of a topic on a user message is koa's (the transcript is the
 target). Tests: `koa/koa-dom.test.ts`: a click shows the topic, a
 rename, an archive, a merge and a move send their requests;
 `onOpen` shows the Popup with the list, and a choice closes it; the
-composer has the focus after a choice; Control-Tab from the
+composer has the focus after a choice; a send in A is pending,
+the user shows B through the widget and sends, and A's answer
+comes while B shows: B's view does not move and A's record gets
+the result (unit 5 cannot reach this without a control);
+Control-Tab from the
 composer shows the next topic of the list, wraps through "+ new
 topic", skips archived topics, leaves the focus in the composer
 and does not open the narrow list; `data-topic-colour` is the
@@ -1251,7 +1620,7 @@ topic's index, and `new` on "+ new topic"; a take-back of a new
 topic's only held message shows "+ new topic" with the text in its
 draft; the
 root has the empty-topic class only with no row and no held
-prompt, and loses it at the submit; a
+prompt, and loses it at the submit and at the first row of D14; a
 peer's inbound message is a drop target of the move; a
 visual fixture `Topics` with one capture for each of the mockup's
 ten screens, and a geometry case: a switch to another topic and
@@ -1302,7 +1671,51 @@ Each unit adds its lines here: the fixture and capture, and whether
 it is a diff or a missing reference. They are recorded together
 after the closing demo (`make -C koa visual ONLY=… RECORD=1`).
 
-- None yet.
+Unit 5, second run (the failed and blank cases only, no `RECORD`):
+pass 122, diff 5, missing 8, errors 5.
+
+- `MISSING Topics/alpha-light`
+- `MISSING Topics/alpha-dark`
+- `MISSING Topics/beta-light`
+- `MISSING Topics/beta-dark`
+- `MISSING Topics/moved-light`
+- `MISSING Topics/moved-dark`
+- `MISSING Topics/merged-light`
+- `MISSING Topics/merged-dark`
+- `DIFF Transcript/banglight max_delta=254 actual=1920x1400 reference=1920x1400`
+- `DIFF WorkedRun/failedlight max_delta=130 actual=1360x1114 reference=1360x1114`
+- `DIFF WorkedRun/faileddark max_delta=139 actual=1360x1114 reference=1360x1114`
+- `DIFF NarrowStates/narrow-details-light max_delta=dimension-change actual=832x52 reference=832x872`
+- `DIFF Agents/agents-in-light max_delta=189 actual=1328x394 reference=1328x394`
+
+Unit 5, third run (`Topics` and `WorkedRun` only, after the fix of
+the provider error's styling, no `RECORD`): pass 12, diff 2,
+missing 8, errors 0. The two diffs are the `WorkedRun` lines above
+with the same values, and the eight missing are the `Topics`
+captures above; the list does not change.
+
+Unit 5, fourth run (no `RECORD`), the lines that it adds
+(`Transcript/banglight` is in the list above with the same values):
+
+- `DIFF Transcript/main-400light max_delta=254 actual=800x1400 reference=800x1400`
+- `DIFF Transcript/bangdark max_delta=189 actual=1920x1400 reference=1920x1400`
+- `DIFF Transcript/main-400dark max_delta=178 actual=800x1400 reference=800x1400`
+
+Unit 5, last run (`Notices` and `SubagentView`, no `RECORD`): pass
+10, diff 0, missing 0, errors 0.
+
+State after unit 5's last changes (the implementer's report). Seven
+of the eight diffs above were faults of the fixtures' readiness and
+are equal to their references again (`Transcript`, `WorkedRun`,
+`NarrowStates`: pass 29, diff 0). What is left to record or decide:
+
+- the eight `MISSING Topics/…` captures above;
+- `DIFF Agents/agents-in-light`: to record. It is not an artifact:
+  the fixture's rows jump from seq 4 to seq 7, which the feed never
+  does. The old run walk stopped at that hole; the walk over the
+  shown order joins seq 7 to the run, so the run's line names one
+  more recipient ("@ko-pi"), and the descenders of the added text
+  reach the crop's top 3 px. The component's bounds are the same.
 
 ### The order and `main`
 
@@ -1323,7 +1736,8 @@ after the closing demo (`make -C koa visual ONLY=… RECORD=1`).
 - The phone (`ios-native`): its decoder needs the item kind
   `retopic`, and its requests need the required `topic` (`/prompt`,
   `/items`, the queue routes); it must project by topic (section 2,
-  "iOS").
+  "iOS"). Its decoder ignores the state's new field `merged`, so it
+  needs nothing for it beyond this list.
 
 ## 9. Open questions
 
@@ -1403,5 +1817,10 @@ designer's, not the user's), and the plan follows them:
   session's first topic takes the first line of its first message,
   and only a name that the user gave counts.
 
-Still open: nothing for koa. The designer owes keys for rename,
-archive, merge and move, later.
+Still open:
+
+- D14 is closed: a typed command's row belongs to its topic
+  (section 1), and "+ new topic" shows its own typed rows and the
+  notices that arrive while it is on the screen (section 3).
+- The designer owes keys for rename, archive, merge and move,
+  later.

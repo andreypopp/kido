@@ -39,6 +39,23 @@ function record(line: string | undefined) {
 
 
 
+test('a sparse topic window keeps a run over hidden rows and reports coverage', t => {
+  const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'), P = parseTurnId('11111111'), Q = parseTurnId('22222222'); assert.ok(A && B && P && Q);
+  const entries: SessionEntry[] = [P, Q].map((turn, index): SessionEntry => ({ type: 'custom_message', id: String(index).padStart(8, '0'), parentId: null, timestamp: new Date(1).toISOString(), customType: TURN, content: '', display: false, details: { turn, origin: { type: 'topic', topic: index ? B : A } } }));
+  const topics = foldTopics(entries), view = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages, topics: () => topics }); t.after(() => view.close());
+  const mark = (turn: string, topic: string) => view.message({ role: 'custom', customType: TURN, content: '', display: false, timestamp: 1, details: { turn, origin: { type: 'topic', topic } } }, 'end');
+  mark(P, A); view.message({ role: 'user', content: 'older A', timestamp: 1 }, 'end');
+  view.message({ ...assistant(''), content: [{ type: 'thinking', thinking: 'A step' }] }, 'end');
+  mark(Q, B); view.message({ role: 'user', content: 'hidden B boundary', timestamp: 2 }, 'end');
+  view.message({ ...assistant(''), stopReason: 'error', errorMessage: '' }, 'end');
+  mark(P, A); view.message({ ...assistant(''), content: [{ type: 'thinking', thinking: 'A continuation' }, { type: 'text', text: 'first counted answer' }] }, 'end');
+  for (let index = 0; index < 99; index++) view.message(assistant('later A ' + index), 'end');
+  const page = JSON.parse(request(view, `/items?topic=${A}&before=104`).join(''));
+  assert.deepEqual(page.from, 1); assert.deepEqual(page.more, true);
+  assert.deepEqual(page.items[0].seq, 1); assert.equal(page.items.some((item: WireItem) => item.seq === 3), false); assert.ok(!page.items.some((item: WireItem) => 'topic' in item && item.topic === B));
+  const empty = JSON.parse(request(view, `/items?topic=${B}&before=2`).join(''));
+  assert.deepEqual(empty, { epoch: view.epoch, from: 2, more: false, items: [] });
+});
 test('an unpaired bash row moves live, on reconnect and on rebuild', t => {
   const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'), P = parseTurnId('11111111'); assert.ok(A && B && P);
   const entries: SessionEntry[] = [
@@ -51,15 +68,15 @@ test('an unpaired bash row moves live, on reconnect and on rebuild', t => {
   view.rebuild(entries, 'session', '00000004');
   const lines = request(view, '/events'), epoch = view.epoch;
   const move: SessionEntry = { type: 'custom', id: '00000005', parentId: '00000004', timestamp: new Date(5).toISOString(), customType: TURN_TOPIC, data: { turn: P, topic: B } };
-  entries.push(move); stepTopics(topics, move); view.retopic({ type: 'turns', turns: new Set([P]) }, B);
+  entries.push(move); stepTopics(topics, move); view.retopic(new Set([P]), B);
   const correction = lines.map(record).findLast(row => row.type === 'item' && row.item.kind === 'retopic');
-  assert.deepEqual(correction.item.change, { type: 'turns', ranges: [[0, 1]] });
-  const live = JSON.parse(request(view, '/items?before=3').join('')).items.find((item: WireItem) => item.kind === 'bash');
+  assert.deepEqual(correction.item.ranges, [[0, 1]]);
+  const live = JSON.parse(request(view, `/items?topic=${B}&before=3`).join('')).items.find((item: WireItem) => item.kind === 'bash');
   assert.deepEqual(live.topic, B);
   const replay = request(view, `/events?epoch=${epoch}&after=-1`).map(record).find(row => row.type === 'item' && row.item.kind === 'bash');
   assert.deepEqual(replay.item.topic, B);
   view.rebuild(entries, 'session', '00000005');
-  const rebuilt = JSON.parse(request(view, '/items?before=2').join('')).items.find((item: WireItem) => item.kind === 'bash');
+  const rebuilt = JSON.parse(request(view, `/items?topic=${B}&before=2`).join('')).items.find((item: WireItem) => item.kind === 'bash');
   assert.deepEqual(rebuilt.topic, B);
 });
 test('retopic ranges span neutral metadata, exclude bash rows and replay by cursor', t => {
@@ -75,10 +92,10 @@ test('retopic ranges span neutral metadata, exclude bash rows and replay by curs
   view.message({ role: 'bashExecution', command: 'printf other', output: '', exitCode: 0, cancelled: false, truncated: false, timestamp: 5 }, 'end');
   view.message({ role: 'user', content: 'third', timestamp: 6 }, 'end');
   stepTopics(topics, { type: 'custom', id: '00000003', parentId: '00000002', timestamp: new Date(7).toISOString(), customType: TURN_TOPIC, data: { turn: P, topic: B } });
-  view.retopic({ type: 'turns', turns: new Set([P]) }, B);
+  view.retopic(new Set([P]), B);
   const changes = lines.map(record).filter(row => row.type === 'item' && row.item.kind === 'retopic');
   assert.deepEqual(changes.length, 1);
-  assert.deepEqual(changes[0].item.change, { type: 'turns', ranges: [[0, 2], [4, 4]] });
+  assert.deepEqual(changes[0].item.ranges, [[0, 2], [4, 4]]);
   assert.deepEqual(changes[0].item.topic, B);
   const replay = request(view, `/events?epoch=${epoch}&after=4`).map(record).filter(row => row.type === 'item');
   assert.deepEqual(replay, changes);
@@ -529,7 +546,7 @@ test("identical image partials emit no patch and changed bytes advance the wire 
 
 test("rebuild sends reset then exactly one caller-supplied state and keeps the epoch format", t => {
   const view = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1000 });
-  const state = { topics: [], held: [], pathEditor: false, agents: [], bash: [], compaction: 'idle' as const, working: false, name: "before", model: { provider: "test", id: "test" }, aborted: false, levels: [], cwd: "/tmp", home: "/tmp", dialogs: [], statuses: {}, queue: { steering: [], followUp: [] }, view: { id: "root", path: [{ id: "root", name: "pi", type: "agent" as const }], type: 'root' as const }, life: { type: "ready" as const } };
+  const state = { topics: [], merged: [], held: [], pathEditor: false, agents: [], bash: [], compaction: 'idle' as const, working: false, name: "before", model: { provider: "test", id: "test" }, aborted: false, levels: [], cwd: "/tmp", home: "/tmp", dialogs: [], statuses: {}, queue: { steering: [], followUp: [] }, view: { id: "root", path: [{ id: "root", name: "pi", type: "agent" as const }], type: 'root' as const }, life: { type: "ready" as const } };
   view.state(state);
   const lines = request(view, "/events");
   assert.deepEqual(lines.map(record).map(record => record.type), ['state', 'reset']);
@@ -626,7 +643,7 @@ test("an aborted turn shows no provider error text and a real error still shows"
 
 test("show moves the open pages to this feed, sends its state before the reset under a fresh epoch", t => {
   const before = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1000 }), after = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1000 });
-  const state = { topics: [], held: [], pathEditor: false, agents: [], bash: [], compaction: 'idle' as const, working: false, name: "a", aborted: false, levels: [], cwd: "/tmp", home: "/tmp", dialogs: [], statuses: {}, queue: { steering: [], followUp: [] }, view: { id: "a", path: [{ id: "a", name: "a", type: "agent" as const }], type: 'root' as const }, life: { type: "ready" as const } };
+  const state = { topics: [], merged: [], held: [], pathEditor: false, agents: [], bash: [], compaction: 'idle' as const, working: false, name: "a", aborted: false, levels: [], cwd: "/tmp", home: "/tmp", dialogs: [], statuses: {}, queue: { steering: [], followUp: [] }, view: { id: "a", path: [{ id: "a", name: "a", type: "agent" as const }], type: 'root' as const }, life: { type: "ready" as const } };
   before.state(state);
   after.state({ ...state, name: "b", view: { id: "b", path: [{ id: "a", name: "a", type: "agent" as const }, { id: "b", name: "b", type: "agent" as const }], type: 'root' as const } });
   after.message(assistant("from b"), "end");

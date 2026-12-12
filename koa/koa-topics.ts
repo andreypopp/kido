@@ -64,6 +64,25 @@ export function resolveTopic(topics: Topics, topic: TopicId): TopicId {
   while ((next = topics[state].merges.get(topic)) !== undefined) topic = next;
   return topic;
 }
+export function firstTopic(topics: Topics): TopicId | undefined {
+  const visible = new Set(topicList(topics).map(row => row.id));
+  for (const row of topics[state].rows.values()) { const id = resolveTopic(topics, row.id); if (!row.dropped && visible.has(id)) return id; }
+}
+export function mergedTopics(topics: Topics): [TopicId, TopicId][] {
+  const merges = topics[state].merges, memo = new Map<TopicId, TopicId>(), result: [TopicId, TopicId][] = [];
+  for (const from of merges.keys()) {
+    let into = from;
+    const path: TopicId[] = [];
+    for (;;) {
+      const known = memo.get(into); if (known !== undefined) { into = known; break; }
+      const next = merges.get(into); if (next === undefined) break;
+      path.push(into); into = next;
+    }
+    for (const id of path) memo.set(id, into);
+    result.push([from, into]);
+  }
+  return result;
+}
 function firstExists(data: Data): boolean {
   return data.firstOwned || (data.first !== undefined && data.rows.get(data.first)?.creation === 'explicit') || data.bash.some((message, index) => message.turn === undefined && data.pairs[index] === undefined);
 }

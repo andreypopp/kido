@@ -63,7 +63,7 @@ const atomic = (dir: string): Scenario => {
     steps: [
       switchTo(dir, reviewer, root, [root], 'atomic2', rootItems, { agents: links(reviewer) }),
       expect({ on: { method: 'POST', path: '/view' }, reply: { status: 200, json: {} }, after: [viewState(dir, [root, reviewer]), { type: 'reset', epoch: 'atomic3', more: true, items: history.slice(90) }] }),
-      expect({ on: { method: 'GET', path: '/items' }, reply: { status: 200, json: { epoch: 'atomic3', more: false, items: history.slice(0, 90) }, hold: 'atomic-history' } }),
+      expect({ on: { method: 'GET', path: '/items' }, reply: { status: 200, json: { epoch: 'atomic3', from: 0, more: false, items: history.slice(0, 90) }, hold: 'atomic-history' } }),
     ],
     files: {},
   };

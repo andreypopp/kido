@@ -109,6 +109,17 @@ export function attach(host: HTMLElement, changed: () => void, refusal: () => 'c
   document.addEventListener('dragleave', () => { depth = Math.max(0, depth - 1); if (!depth) hovering(false); });
   return {
     drop, paste, refresh: layout,
+    move(from: string, to: string) {
+      if (from === to) return;
+      const source = from === current ? chips.splice(0) : saved.get(from) ?? [];
+      saved.delete(from);
+      if (from === current) {
+        chips.push(...saved.get(to) ?? [], ...source); saved.delete(to); current = to;
+      } else if (source.length) {
+        if (to === current) chips.push(...source); else saved.set(to, [...saved.get(to) ?? [], ...source]);
+      } else return;
+      refresh();
+    },
     view(id: string) {
       if (id === current) return;
       const previous = current; current = id;
@@ -128,6 +139,11 @@ export function attach(host: HTMLElement, changed: () => void, refusal: () => 'c
       for (const chip of [...chips]) if (chip.state.type === 'ready' && ids.has(chip.state.file.id)) remove(chip, false);
       for (const [id, list] of saved) saved.set(id, list.filter(chip => chip.state.type !== 'ready' || !ids.has(chip.state.file.id)));
     },
-    restore(files: readonly Attachment[]) { for (const file of files) if (!chips.some(chip => chip.state.type === 'ready' && chip.state.file.id === file.id)) create({ type: 'ready', file }); },
+    restore(files: readonly Attachment[], scope = current) {
+      const target = scope === current || scope === undefined ? chips : saved.get(scope) ?? [];
+      if (scope !== undefined && scope !== current) saved.set(scope, target);
+      for (const file of files) if (!target.some(chip => chip.state.type === 'ready' && chip.state.file.id === file.id)) target.push({ key: nextKey++, controller: new AbortController(), state: { type: 'ready', file } });
+      refresh();
+    },
   };
 }

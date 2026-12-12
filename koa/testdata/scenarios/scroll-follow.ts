@@ -7,13 +7,13 @@ const open: PageRecord[] = [
     { seq: 0, revision: 0, at: stamp, final: true, kind: "user", text: Array(80).fill("Earlier message").join("\n\n"), images: [], attachments: [] },
     { seq: 1, revision: 0, at: stamp + 1, final: true, kind: "assistant", blocks: [{ type: "text", text: Array(40).fill("Earlier reply").join("\n\n") }], stop: "stop", error: "" },
   ] },
-  { type: "state", topics: [], held: [], pathEditor: false, compaction: "idle", view: { id: "s1", path: [{ id: "s1", name: "ko", type: "agent" }], type: 'root' }, agents: [], bash: [], working: false, aborted: false, name: "trace", levels: [], cwd: "/work", home: "/home", sessionId: "s1", queue: { steering: [], followUp: [] }, dialogs: [], statuses: {}, life: { type: "ready" } },
+  { type: "state", topics: [], merged: [], held: [], pathEditor: false, compaction: "idle", view: { id: "s1", path: [{ id: "s1", name: "ko", type: "agent" }], type: 'root' }, agents: [], bash: [], working: false, aborted: false, name: "trace", levels: [], cwd: "/work", home: "/home", sessionId: "s1", queue: { steering: [], followUp: [] }, dialogs: [], statuses: {}, life: { type: "ready" } },
 ];
 const shortUser = { seq: 1, revision: 0, at: stamp + 1, final: true, kind: 'user' as const, text: 'A short turn.', images: [], attachments: [] };
 const shortOpen: PageRecord[] = open.map(record => record.type === 'reset' ? { ...record, epoch: 'short', items: [{ seq: 0, revision: 0, at: stamp, final: true, kind: 'assistant', blocks: [{ type: 'text', text: 'Short history.' }], stop: 'stop', error: '' }] } : record);
 const sent = expect({ on: { method: "POST", path: "/prompt" }, reply: { status: 200, json: { disposition: "started" } } });
 
-const older = expect({ on: { method: "GET", path: "/items" }, reply: { status: 200, json: { epoch: "e1", more: false, items: [
+const older = expect({ on: { method: "GET", path: "/items" }, reply: { status: 200, json: { epoch: "e1", from: 0, more: false, items: [
   { seq: 8, revision: 0, at: stamp - 2, final: true, kind: "user", text: Array(60).fill("Oldest message").join("\n\n"), images: [], attachments: [] },
   { seq: 9, revision: 0, at: stamp - 1, final: true, kind: "assistant", blocks: [{ type: "text", text: Array(30).fill("Oldest reply").join("\n\n") }], stop: "stop", error: "" },
 ] } } });

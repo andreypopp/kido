@@ -82,9 +82,15 @@ async function launch(t: After, dir: string, cwd: string, env: NodeJS.ProcessEnv
   const response = await fetch(base + "events", { signal: controller.signal });
   assert.ok(response.body);
   const { state: stream, until } = sse(Readable.from(response.body));
-  const sessionId = () => stream.records.filter(record => record.type === 'state').at(-1)?.sessionId;
-  const url = (path: string) => base + path + (path.includes('?') ? '&' : '?') + 'sessionId=' + encodeURIComponent(sessionId() ?? '');
   const mintedTopic = randomUUID();
+  const fixtureUrl = (path: string, records: readonly PageRecord[], view?: string) => {
+    const latest = records.filter(record => record.type === 'state').at(-1), url = new URL(path, base);
+    if (view) url.searchParams.append('view', view);
+    url.searchParams.append('sessionId', latest?.sessionId ?? '');
+    if (url.pathname === '/items' && !url.searchParams.has('topic') && ((!latest && !url.searchParams.has('view')) || latest?.view.type === 'root' && 'topics' in latest && (!url.searchParams.has('view') || url.searchParams.get('view') === latest.view.id))) url.searchParams.set('topic', latest && 'topics' in latest ? newestTopic(latest.topics) ?? mintedTopic : mintedTopic);
+    return url.href;
+  };
+  const url = (path: string) => fixtureUrl(path, stream.records);
   const withTopic = (path: string, body: object, records: readonly PageRecord[]): object => {
     if (Array.isArray(body) || 'topic' in body || !['prompt', 'queue/clear', 'queue/remove'].includes(path.replace(/^\//, ''))) return body;
     const latest = records.filter(record => record.type === 'state').at(-1);
@@ -98,10 +104,13 @@ async function launch(t: After, dir: string, cwd: string, env: NodeJS.ProcessEnv
     const named = await fetch(base + "events?view=" + encodeURIComponent(view) + query, { signal: viewer.signal });
     const opened = sse(Readable.from(named.ok && named.body ? named.body : []));
     const own = () => opened.state.records.filter(record => record.type === 'state').at(-1)?.sessionId;
-    const scoped = (path: string) => base + path + (path.includes('?') ? '&' : '?') + 'view=' + encodeURIComponent(view) + '&sessionId=' + encodeURIComponent(own() ?? '');
+    const scoped = (path: string) => fixtureUrl(path, opened.state.records, view);
     return {
       status: named.status, error: named.ok ? undefined : await named.json(), until: opened.until, records: () => opened.state.records, ended: () => opened.state.ended, close: () => viewer.abort(),
-      get: (path: string) => fetch(scoped(path)),
+      get: async (path: string) => {
+        if (named.ok && new URL(path, base).pathname === '/items' && !opened.state.records.some(record => record.type === 'state')) await opened.until(ofType('state'));
+        return fetch(scoped(path));
+      },
       post: (path: string, body: object = {}) => fetch(base + path, { method: "POST", headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sessionId: own(), view, ...withTopic(path, body, opened.state.records) }) }),
     };
   };

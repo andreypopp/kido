@@ -8,6 +8,10 @@ import { fixtures } from "./cases.ts";
 import { shellParts } from "./shell-parts.ts";
 import { catalogue } from "./catalogue.ts";
 import { bandComposer } from "./band-composer.ts";
+import { A, B, now, session } from '../testdata/scenarios/topics.ts';
+import { fixtureTopic, singleTopicTypedFixture } from '../testdata/single-topic.ts';
+import { isRecord } from '../text.ts';
+const fixtureTopicJSON = JSON.stringify(fixtureTopic);
 import { followMonitor } from '../testdata/follow-monitor.ts';
 type CompletionGeometry = { token: {left:number;top:number;bottom:number}; popup: {left:number;top:number;bottom:number;right:number;width:number}; label:number; gap:number; above:boolean };
 type Scenario = "transcript" | "dialogs" | "controls" | "exit" | "failed" | "completion" | "markdown" | "media" | "attachments" | "userMarkdown" | "thinkingMarkdown" | "reveal" | "lightbox" | "agents" | "composer" | "questions" | "bang" | "commands" | "notices" | "latest" | "sessions" | "views" | "jobs" | "paths";
@@ -20,6 +24,25 @@ function requireLess(a: number, b: number, message = ""): void { require(a < b, 
 function requireLessEqual(a: number, b: number, message = ""): void { require(a <= b, message); }
 function requireGreaterEqual(a: number, b: number, message = ""): void { require(a >= b, message); }
 export async function run(context: Context, browser: Browser, shared?: Page): Promise<void> {
+if (context.fixture === 'Topics') {
+  const initial = `history.replaceState({scroll:[],drafts:[],since:[],topics:[[${JSON.stringify(session)},new URL(location.href).searchParams.has('beta')?${JSON.stringify(B)}:${JSON.stringify(A)}]]},'');Date.now=()=>${now};`;
+  const web = await context.start(browser, 'topics', 'topics', context.replayRoot(), { width: 680, height: 900 }, [initial]);
+  async function capture(name: string) { for (const theme of ['light', 'dark'] as const) { await context.setTheme(theme); await context.pageSnapshot(name + '-' + theme, 'testKoaWebviewTopics()'); } }
+  await context.until(web, `document.body.dataset.sessionId===${JSON.stringify(session)}&&!!document.querySelector('#dialogs .koa-question')`);
+  equal(await js(web, "document.querySelector('#items').textContent.includes('Beta reply, visible only in Beta.')"), false);
+  await capture('alpha');
+  const url = new URL(web.url()); url.searchParams.set('beta', '1');
+  await web.goto(url.href, { waitUntil: 'load', timeout: 15000 });
+  await context.until(web, "!document.querySelector('#dialogs .koa-question')&&document.querySelector('#items').textContent.includes('Beta reply, visible only in Beta.')");
+  equal(await js(web, "document.querySelector('#items').textContent.includes('Work on Alpha')"), false);
+  await capture('beta');
+  await js(web, "fetch('/replay/next',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(r=>r.status)");
+  await context.until(web, "document.querySelector('#items').textContent.includes('Work on Alpha')");
+  await capture('moved');
+  await js(web, "fetch('/replay/next',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(r=>r.status)");
+  await context.until(web, "!!document.querySelector('#dialogs .koa-question')&&document.querySelector('#items').textContent.includes('Check the Alpha implementation.')");
+  await capture('merged'); return;
+}
 if (context.fixture === "BandComposer") { await bandComposer(context, browser); return; }
 if (context.fixture === "Catalogue") { await catalogue(context, browser); return; }
 const fixture = requireValue(fixtures.find(value => value.name === context.fixture));
@@ -207,6 +230,7 @@ async function takeKoaSnapshot(name: string, appearance: string, scenario: Scena
 }
 const followingChecks = `window.koaFollowCheck=(${followMonitor.toString()})();window.koaFollowSample=()=>{const scroll=document.querySelector('#scroll'),slot=document.querySelector('#tail-slot'),dock=document.querySelector('#dock');if(!scroll||!slot||!dock)return;const ending=slot.hidden?[...document.querySelectorAll('#items .transcript-run')].at(-1):slot;const bounds=dock.getBoundingClientRect(),rows=[...document.querySelectorAll('#items>[data-seq]')].flatMap(root=>[...root.querySelectorAll('.msg.ko-prose,.transcript-run,.cmdrun,.nrow,.user')].map((row,index)=>{const rect=row.getBoundingClientRect();return {key:root.dataset.seq+':'+index,top:rect.top,bottom:rect.bottom}}));const reveals=document.querySelectorAll('.reveal').length,exemption=window.koaFollowExemption??(window.koaPriorReveals>reveals?'completion':undefined);window.koaFollowExemption=undefined;window.koaPriorReveals=reveals;koaFollowCheck({scope:document.body.dataset.sessionId+':'+document.querySelector('#path')?.textContent,viewport:scroll.clientHeight,width:scroll.clientWidth,dock:bounds.top,following:window.koaFollowEnabled===true,covered:!!document.querySelector('#presentation')||!ending,max:scroll.scrollHeight-scroll.clientHeight,rows,bottomSpace:bounds.top-(ending?.getBoundingClientRect().bottom??bounds.top),exemption})};document.addEventListener('click',event=>{if(event.target.closest('.ko-run-line,button.ko-more'))window.koaFollowExemption='fold'},true);`;
 const followingTick = "window.koaTickRequests=0;const followRequest=requestAnimationFrame;window.requestAnimationFrame=callback=>{if(callback.name==='tick')koaTickRequests++;return followRequest(time=>{callback(time);if(callback.name==='tick')koaFollowSample()})};";
+const fixtureStateSource = "(()=>{const Source=EventSource;window.EventSource=class extends Source{constructor(...args){super(...args);window.scrollSource=this;this.addEventListener('message',event=>{const record=JSON.parse(event.data);if(record.type==='state')window.koaFixtureState=record})}}})();";
 async function scrollPage(module: string, key: string, condition = "", follow = false): Promise<Page> {
   if (shared && module === 'dots') {
     context.browser = shared;
@@ -215,18 +239,19 @@ async function scrollPage(module: string, key: string, condition = "", follow = 
     await webviewJS(shared, '(()=>{' + followHelpers + "window.koaFocused=true;window.dispatchEvent(new Event('focus'));window.koaFollowEnabled=true;push(view(root,[root]));push({type:'reset',epoch:'shared-'+Math.random(),more:false,items:[]});window.koaFollowCheck=(" + followMonitor.toString() + ")();return true})()");
     return shared;
   }
-  const initial = paneFocus + `window.koaFollowEnabled=${follow};` + "const ClockDate=Date;window.Date=class extends ClockDate{constructor(...args){super(...(args.length?args:[1700000012000]))}static now(){return 1700000012000}};" + (['ExplicitRowExtents', 'ViewSwitchAtomic'].includes(key) ? '' : 'window.requestAnimationFrame=callback=>setTimeout(()=>callback(performance.now()),16);window.cancelAnimationFrame=clearTimeout;') + "const Source=EventSource;window.EventSource=class extends Source{constructor(...args){super(...args);window.scrollSource=this}};";
+  const initial = paneFocus + `window.koaFollowEnabled=${follow};` + "const ClockDate=Date;window.Date=class extends ClockDate{constructor(...args){super(...(args.length?args:[1700000012000]))}static now(){return 1700000012000}};" + (['ExplicitRowExtents', 'ViewSwitchAtomic'].includes(key) ? '' : 'window.requestAnimationFrame=callback=>setTimeout(()=>callback(performance.now()),16);window.cancelAnimationFrame=clearTimeout;') + fixtureStateSource;
   const web = await context.start(browser, module, key, replayRoot(), { width: 680, height: 557 }, [initial, followingChecks + followingTick, ...(key === 'SendToTop' ? [] : [hideLatest])]);
   await webviewUntil(web, `window.composer&&${condition}${koaIdle}&&document.querySelector('#items').childElementCount>0`);
   return web;
 }
-const followHelpers = `        const s=document.querySelector('#scroll'),dock=document.querySelector('#dock'),wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
-        const push=record=>{if(record.type==='reset')window.koaFollowExemption='source';scrollSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(record)}))};
+const followHelpers = `        const fixtureTopic=${fixtureTopicJSON},isRecord=${isRecord};const fixture=window.koaSingleTopicTypedFixture??=((${singleTopicTypedFixture})(window.koaFixtureState?[window.koaFixtureState]:[]));if(window.koaFixtureState)fixture.records([window.koaFixtureState]);
+        const s=document.querySelector('#scroll'),dock=document.querySelector('#dock'),wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+        const push=record=>{if(record.type==='reset')window.koaFollowExemption='source';scrollSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(fixture.records([record])[0])}))};
         const gap=()=>s.scrollHeight-s.scrollTop-s.clientHeight;
         const until=async(test,ms=60000)=>{const end=performance.now()+ms;while(!test()&&performance.now()<end)await wait(50)};
         const moveTo=value=>{window.koaFollowEnabled=false;s.dispatchEvent(new WheelEvent('wheel',{deltaY:value<s.scrollTop?-1:1,bubbles:true}));s.scrollTop=value;s.dispatchEvent(new Event('scroll'))};
         const root={id:'s1',name:'ko',type:'agent'};
-        const view=(node,path,extra={})=>({type:'state',view:{id:node.id,path,type:node.type},agents:[],bash:[],compaction:'idle',life:{type:'ready'},working:false,aborted:false,name:'t',levels:[],cwd:'/w',home:'/h',statuses:{},queue:{steering:[],followUp:[]},dialogs:[],sessionId:'s1',...extra});
+        const view=(node,path,extra={})=>({type:'state',view:{id:node.id,path,type:node.type==='agent'&&path.length===1?'root':node.type},...(node.type==='agent'&&path.length===1?{topics:[],merged:[],held:[]}:{}),agents:[],bash:[],compaction:'idle',life:{type:'ready'},working:false,aborted:false,name:'t',levels:[],cwd:'/w',home:'/h',statuses:{},queue:{steering:[],followUp:[]},dialogs:[],sessionId:'s1',...extra});
         `;
 async function assertCaptureWidth(web: Page, name: string, scenario: Scenario) {
         const key = name.startsWith("narrow-") ? name.slice(7) : name
@@ -626,7 +651,7 @@ async function testKoaWebviewThinkingCaret() {
     await setTheme(appearance);
     for(const [name,text,selector] of [['list','- first\n- last','li'],['table','| a | b |\n| - | - |\n| c | last |','td'],['fence','```ts\nconst value = 1;\n','code']]) {
       await webviewJS(web,'(()=>{'+followHelpers+`push(view(root,[root],{working:true,since:1700000000000}));push({type:'reset',epoch:'caret-${name}-${appearance}',more:false,items:[{seq:0,at:0,revision:0,kind:'assistant',final:false,stop:'',error:'',blocks:[{type:'thinking',text:${JSON.stringify(text)},started:1700000000000}]}]});return true})()`);
-      await webviewUntil(web,"!!document.querySelector('.transcript-run:not(.working) .step')");
+      await webviewUntil(web,`!!document.querySelector('.transcript-run:not(.working) .step')&&document.querySelector('#items').textContent.includes(${JSON.stringify(name==='list'?'first':name==='table'?'| a | b |':'const value')})`);
       await webviewJS(web,"document.querySelectorAll('#items .transcript-run>.ko-run-line,#items .step>.ko-run-line').forEach(line=>{if(!line.parentElement.classList.contains('ko-run-open'))line.click()})");
       await webviewUntil(web,"!!document.querySelector('.think .caret')");
       equal(await webviewJS(web,`!!document.querySelector('.think .caret').parentElement.closest('${selector}')`),true,'The caret stays in the last text-bearing element');
@@ -712,9 +737,11 @@ async function testKoaWebviewTranscript() {
       const rows = [{seq:0,revision:0,at,kind:'user',final:true,text:'Verify the transcript and tell me what is left',images:[],attachments:[]}, {seq:1,revision:0,at,kind:'assistant',final:true,stop:'stop',error:'',blocks}];
       const extra = mode === 'ann' ? [{seq:2,revision:0,at,kind:'annotations',final:true,reply:{seq:1,block:1},annotations:[{type:'question',kind:'choice',range:[0,text.length],options:[[9,17],[22,33]]}]}] : mode === 'odd' ? [{seq:2,revision:0,at,kind:'notify',final:true,level:'info',text:{text:'Reloaded',cut:0}},{seq:3,revision:0,at,kind:'notify',final:true,level:'warning',text:{text:'The provider is busy.',cut:0}},{seq:4,revision:0,at,kind:'notify',final:true,level:'error',text:{text:'The provider refused the request.',cut:0}},{seq:5,revision:0,at,kind:'summary',final:true,source:'compaction',text:'The transcript checks pass.\n\nThe current work is the transcript look.'}] : mode === 'bang' ? [{seq:2,revision:0,at,kind:'bash',final:true,command:'make verify',excludeFromContext:false,result:{output:{text:'All checks pass.\n212 tests passed.',cut:0},exit:0,cancelled:false,truncated:false}}] : [];
       await webviewJS(web, '(()=>{' + followHelpers + `window.composer.setText('');push(view(root,[root]));push({type:'reset',epoch:${JSON.stringify('transcript-'+mode+'-'+appearance)},more:false,items:${JSON.stringify([...rows,...extra])}});return true})()`);
+      await webviewJS(web,"new Promise(resolve=>requestAnimationFrame(resolve))");
       await webviewUntil(web, "!!document.querySelector('.user.ko-band')&&!document.querySelector('#presentation')");
       if (mode === 'open') await webviewJS(web, "document.querySelectorAll('.ko-run-line[aria-expanded=\"false\"]').forEach(line=>line.click())");
       if (mode === 'odd') {
+        await webviewUntil(web,"document.querySelectorAll('.nrow').length===4");
         await webviewJS(web, "(()=>{document.querySelector('.transcript-run>.ko-run-line').click();document.querySelector('.step>.ko-run-line').click();document.querySelector('.nrow').classList.add('ko-unread');return true})()");
         await webviewUntil(web, "(()=>{const more=document.querySelector('.ko-more').getBoundingClientRect(),dock=document.querySelector('#dock').getBoundingClientRect();return more.top>=0&&more.bottom<=dock.top})()");
       }
@@ -742,6 +769,7 @@ async function testKoaWebviewWorkedRun() {
       await webviewJS(web, '(()=>{' + followHelpers + `push(view(root,[root],{working:${active},since:${start}}));push({type:'reset',epoch:'worked-${mode}',more:false,items:[{seq:0,revision:0,at:${start},kind:'user',final:true,text:'Check the result',images:[],attachments:[]},${JSON.stringify(item)}]});return true})()`);
       await webviewUntil(web, "!!document.querySelector('#items .transcript-run>.ko-run-line')&&!document.querySelector('#presentation')");
       if (mode === 'open') await web.locator('#items .transcript-run>.ko-run-line').click();
+      await webviewJS(web,"new Promise(resolve=>requestAnimationFrame(resolve))");
       const expected = active ? '12s' : mode === 'moment' ? 'from @palette' : mode === 'aborted' ? 'Worked for 1h 12m · aborted' : mode === 'long' ? 'Worked for 1h 12m' : 'Worked for 12s';
       await webviewUntil(web, `document.querySelector('#items .transcript-run>.ko-run-line').textContent===${JSON.stringify('›' + expected)}&&document.querySelectorAll('#items .ko-dots').length===${mode === 'open' ? 2 : active ? 1 : 0}`);
       await pinComposerCaret(web, false);
@@ -1150,7 +1178,7 @@ async function koaWebview(key: string, width: number, height: number, scenario: 
         }
         const measurementClock = `window.koaPaintFrame=requestAnimationFrame.bind(window);const ClockDate=Date;window.Date=class extends ClockDate{constructor(...args){super(...(args.length?args:[${stamp + 12000}]))}static now(){return ${stamp + 12000}}};`
         let initialScript = measurementClock
-        if (scenario === 'notices') initialScript += "const NoticeSource=EventSource;window.EventSource=class extends NoticeSource{constructor(...args){super(...args);window.scrollSource=this}};";
+        if (scenario === 'notices') initialScript += fixtureStateSource;
         
         if (measured) {
             initialScript = measurementClock + "window.koaPendingFrames=new Set();window.requestAnimationFrame=callback=>{const id=setTimeout(()=>{koaPendingFrames.delete(id);callback(performance.now())},0);koaPendingFrames.add(id);return id};window.cancelAnimationFrame=id=>{koaPendingFrames.delete(id);clearTimeout(id)};"
@@ -1323,20 +1351,20 @@ echo release
                 await advance()
                 await webviewUntil(web, "document.querySelectorAll('.cmdrun').length===0")
                 await resize(217)
-                await webviewJS(web, "fetch('/prompt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,text:'!make verify STAGES=unit',mode:'prompt',attachments:[]})}).then(r=>r.json())")
+                await webviewJS(web, "fetch('/prompt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,topic:" + fixtureTopicJSON + ",text:'!make verify STAGES=unit',mode:'prompt',attachments:[]})}).then(r=>r.json())")
                 await webviewUntil(web, "document.querySelector('.cmdrun .live')?.textContent.includes('running 212 tests')&&document.querySelector('.cmdrun .ko-dots')!==null")
                 await capture(prefix + "bang-running")
-                await webviewJS(web, "fetch('/abort',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId})}).then(r=>r.json())")
+                await webviewJS(web, "fetch('/abort',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,target:'command'})}).then(r=>r.json())")
                 await webviewUntil(web, "!document.querySelector('.cmdrun .live')")
                 await advance()
                 await webviewUntil(web, `${koaWorking}`)
                 await webviewJS(web, "(()=>{window.composer.setText('!git status --short');return true})()")
                 await capture(prefix + "bang-typing")
                 await webviewJS(web, `(()=>{Date.now=()=>${stamp + 14000};return true})()`)
-                await webviewJS(web, "fetch('/prompt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,text:'!git status --short',mode:'prompt',attachments:[]})}).then(r=>{window.composer.setText('');return r.json()})")
+                await webviewJS(web, "fetch('/prompt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,topic:" + fixtureTopicJSON + ",text:'!git status --short',mode:'prompt',attachments:[]})}).then(r=>{window.composer.setText('');return r.json()})")
                 await webviewUntil(web, "document.querySelector('.cmdrun .live')?.textContent.includes('SidebarRow.swift')")
                 await capture(prefix + "bang-busy")
-                await webviewJS(web, "fetch('/abort',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId})}).then(r=>r.json())")
+                await webviewJS(web, "fetch('/abort',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,target:'command'})}).then(r=>r.json())")
                 await advance()
                 await webviewUntil(web, "document.querySelector('.cmdrun .ex')?.textContent==='cancelled'")
                 await resize(327)
@@ -1386,7 +1414,7 @@ echo release
                 const prefix = width < 600 ? "narrow-commands-" : "commands-"
                 async function submit(text: string) {
                     const value = JSON.stringify(text)
-                    await webviewJS(web, `fetch('/prompt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,text:${value},mode:'prompt',attachments:[]})}).then(async r=>{const body=await r.json();if(!r.ok)throw Error(body.error);return body})`)
+                    await webviewJS(web, `fetch('/prompt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,topic:${fixtureTopicJSON},text:${value},mode:'prompt',attachments:[]})}).then(async r=>{const body=await r.json();if(!r.ok)throw Error(body.error);return body})`)
                 }
                 await submit("/export " + join(home, "export.html"))
                 await webviewUntil(web, "document.querySelectorAll('.nrow').length===1")
@@ -1414,7 +1442,7 @@ echo release
                 await advance()
                 await submit("/compact")
                 await webviewUntil(web, "document.querySelector('#items').textContent.includes('compacting')&&document.querySelector('#items [aria-label=working]')!==null")
-                await webviewJS(web, "fetch('/abort',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId})}).then(r=>r.json())")
+                await webviewJS(web, "fetch('/abort',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,target:'turn'})}).then(r=>r.json())")
                 await webviewUntil(web, "Array.from(document.querySelectorAll('.nrow')).some(node=>node.textContent.includes('compaction cancelled'))")
                 await capture(prefix + "compact-cancelled")
                 await advance()
@@ -1510,12 +1538,12 @@ echo release
                 await release("session-switch")
                 await webviewUntil(web, `${koaIdle}&&document.querySelector('#items').textContent.includes('session: koa-md · 96 messages')`)
                 await capture(prefix + "after")
-                await webviewJS(web, "fetch('/prompt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,text:'!make verify STAGES=unit',mode:'prompt',attachments:[]})}).then(r=>r.json())")
+                await webviewJS(web, "fetch('/prompt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,topic:" + fixtureTopicJSON + ",text:'!make verify STAGES=unit',mode:'prompt',attachments:[]})}).then(r=>r.json())")
                 await webviewUntil(web, "document.querySelector('.cmdrun .ko-dots')!==null&&document.querySelector('.cmdrun .live')?.textContent.trim()==='running 212 tests'")
                 await webviewJS(web, "(()=>{window.composer.setText('/resume');document.querySelector('.cm-content').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',bubbles:true}));return true})()")
                 await webviewUntil(web, "document.querySelector('#dialogs .koa-question-detail')?.textContent==='a command is running; it will be cancelled.'")
                 await capture(prefix + "confirm-bash")
-                await webviewJS(web, "(()=>{document.querySelector('#dialogs .koa-question').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));return fetch('/abort',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId})}).then(r=>r.json())})()")
+                await webviewJS(web, "(()=>{document.querySelector('#dialogs .koa-question').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));return fetch('/abort',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,target:'command'})}).then(r=>r.json())})()")
                 await webviewUntil(web, `document.querySelectorAll('.cmdrun').length===0&&${koaIdle}`)
                 await advance()
                 await webviewUntil(web, `${koaWorking}&&!document.querySelector('#presentation')`)
@@ -1523,7 +1551,7 @@ echo release
                 await webviewJS(web, "(()=>{window.composer.setText('/resume');document.querySelector('.cm-content').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',bubbles:true}));return true})()")
                 await webviewUntil(web, "!!document.querySelector('#dialogs .koa-question')&&document.querySelector('#dialogs .koa-question-head>:first-child')?.textContent==='Switch session?'&&document.querySelector('#dialogs .koa-question-detail')?.textContent==='koa is working on a turn; it will be aborted.'")
                 await capture(prefix + "confirm")
-                await webviewJS(web, "(()=>{document.querySelector('#dialogs .koa-question').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));return fetch('/abort',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId})}).then(r=>r.json())})()")
+                await webviewJS(web, "(()=>{document.querySelector('#dialogs .koa-question').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));return fetch('/abort',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sessionId:document.body.dataset.sessionId,target:'turn'})}).then(r=>r.json())})()")
                 await webviewUntil(web, "document.querySelector('#items').textContent.includes('aborted')")
                 await webviewJS(web, "(()=>{window.composer.setText('/new');document.querySelector('.cm-content').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',code:'Enter',bubbles:true}));return true})()")
                 await webviewUntil(web, "document.querySelector('#items').textContent.includes('new session')&&!document.querySelector('#items').textContent.includes('Done:')")
@@ -2097,7 +2125,8 @@ echo release
         await webviewJS(web, "(()=>{document.querySelector('.transcript-run>.ko-run-line').click();return true})()")
         await capture("lines")
         await advance()
-        await webviewUntil(web, "document.querySelector('.transcript-run')&&!document.querySelector('#items').textContent.includes('three sweep tests pass')")
+        await webviewUntil(web, "document.querySelector('.transcript-run')&&document.querySelector('#items').textContent.includes('The sweep needs to distinguish')")
+        await webviewJS(web,"new Promise(resolve=>requestAnimationFrame(resolve))")
         await webviewJS(web, "(()=>{document.querySelector('.transcript-run>.ko-run-line').click();document.querySelectorAll('.step>.ko-run-line').forEach((row,index)=>{if(index===0||index===2||index===3)row.click()});const scroll=document.querySelector('#scroll');scroll.scrollTop=scroll.scrollHeight;return true})()")
         await capture("details")
         await capture("narrow-details")

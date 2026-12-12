@@ -6,7 +6,7 @@ const open: PageRecord[] = [
   { type: "reset", epoch: "e1", more: false, items: [
     { seq: 0, revision: 0, at: stamp, final: true, kind: "user", text: "Read the sweep", images: [], attachments: [] },
   ] },
-  { type: "state", topics: [], held: [], pathEditor: false, compaction: "idle", view: { id: "s1", path: [{ id: "s1", name: "ko", type: "agent" }], type: 'root' }, agents: [], bash: [], life: { type: "ready" }, working: false, aborted: false, name: "dots", levels: [], cwd: "/work", home: "/home", sessionId: "s1", statuses: {}, queue: { steering: [], followUp: [] }, dialogs: [] },
+  { type: "state", topics: [], merged: [], held: [], pathEditor: false, compaction: "idle", view: { id: "s1", path: [{ id: "s1", name: "ko", type: "agent" }], type: 'root' }, agents: [], bash: [], life: { type: "ready" }, working: false, aborted: false, name: "dots", levels: [], cwd: "/work", home: "/home", sessionId: "s1", statuses: {}, queue: { steering: [], followUp: [] }, dialogs: [] },
 ];
 
 const initial = () => ({ open, steps: [], files: {} });

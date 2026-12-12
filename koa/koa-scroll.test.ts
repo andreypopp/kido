@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { parseTopicId } from './records.ts';
 import { test } from 'node:test';
 import { scrollInitial, scrollMemory, scrollStored, reduce, place, type State, type Row, type ItemId, type Lookup } from './page/scroll.ts';
 
@@ -21,6 +22,78 @@ function scrollUpdate(state: State, events: readonly TestEvent[], m: Measure) {
   const reduced = reduce(state, observations);
   return place(reduced.state, { ...measured, settled: m.settled ?? true, layout: events.some(event => event.type === 'layout' && event.cause === 'toggle') ? 'toggle' : layout ? 'layout' : 'none', scrolled: reduced.scrolled });
 }
+test('topic scope keeps candidates and transcript and restores its own anchor', () => {
+  const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'); assert.ok(A && B);
+  let state = scrollInitial({ view: 'root', sessionId: 's', topic: A });
+  const anchor = { item: { kind: 'message' as const, seq: 1 }, edge: 'row' as const, offset: -12 };
+  state.mode = { kind: 'reader', anchor }; state.transcript = 'epoch';
+  state.unread.candidates.set(10, new Map([['', { index: 0, visible: true, status: 'unread' }]]));
+  state = reduce(state, [{ type: 'scope', scope: { view: 'root', sessionId: 's', topic: B } }]).state;
+  assert.deepEqual(state.scope.topic, B); assert.deepEqual(state.transcript, 'epoch');
+  assert.deepEqual(state.unread.candidates.get(10)?.get('')?.visible, false);
+  state = reduce(state, [{ type: 'scope', scope: { view: 'root', sessionId: 's', topic: A } }]).state;
+  assert.deepEqual(state.mode, { kind: 'landing', target: { at: 'unread', otherwise: { at: 'anchor', saved: state.saved.get('root:' + A) } } });
+});
+test('a hidden topic message stays unread until shown and wins over the saved anchor', () => {
+  const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'); assert.ok(A && B);
+  let state = scrollInitial({ view: 'root', sessionId: 's', topic: A }); state.mode = { kind: 'following' }; state.transcript = 'epoch';
+  state = reduce(state, [{ type: 'item', seq: 10, kind: 'assistant', shown: false, visible: false, appended: true, focused: true }]).state;
+  assert.deepEqual(state.unread.candidates.get(10)?.get('')?.status, 'unread');
+  const saved = { scope: { view: 'root', sessionId: 's', topic: B }, anchor: { item: { kind: 'message' as const, seq: 2 }, edge: 'row' as const, offset: 0 }, last: 2, transcript: 'epoch' };
+  state.saved.set('root:' + B, saved);
+  state = reduce(state, [{ type: 'scope', scope: saved.scope }]).state;
+  assert.deepEqual(state.mode.kind === 'landing' && state.mode.target.at, 'unread');
+  state = reduce(state, [{ type: 'item', seq: 10, kind: 'assistant', shown: true, visible: true, appended: false, focused: false }]).state;
+  assert.deepEqual(state.mode, { kind: 'landing', target: { at: 'reader', anchor: { item: { kind: 'message', seq: 10 }, edge: 'divider', offset: 0 } } });
+  assert.deepEqual(state.unread.candidates.get(10)?.get('')?.status, 'unread');
+});
+for (const shown of [false, true]) test(`pending sends of other topics survive an active send (${shown})`, () => {
+  const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'), C = parseTopicId('cccccccc'); assert.ok(A && B && C);
+  let state = scrollInitial({ view: 'root', sessionId: 's', topic: A });
+  state = reduce(state, [
+    { type: 'submit', id: 1, topic: B, after: 0, epoch: 'e' }, { type: 'send-result', id: 1, result: 'queued' },
+    { type: 'submit', id: 2, topic: A, after: 0, epoch: 'e' }, { type: 'send-result', id: 2, result: 'started' },
+    { type: 'item', topic: A, seq: 1, kind: 'user', shown: true, visible: true, appended: true, focused: true },
+    { type: 'item', topic: C, seq: 2, kind: 'user', shown: false, visible: false, appended: true, focused: true },
+  ]).state;
+  assert.deepEqual(state.unread.candidates.get(2)?.get('')?.status, 'unread');
+  assert.deepEqual(state.unread.pendingSends.some(send => send.topic === B), true);
+  if (shown) state = reduce(state, [{ type: 'scope', scope: { view: 'root', sessionId: 's', topic: B } }]).state;
+  state = reduce(state, [{ type: 'item', topic: B, seq: 3, kind: 'user', shown, visible: shown, appended: true, focused: true }]).state;
+  assert.deepEqual(state.unread.candidates.get(3)?.get('')?.status, 'own');
+});
+test('merged topics keep both pending sends and route late results by id', () => {
+  const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'); assert.ok(A && B);
+  let state = scrollInitial({ view: 'root', sessionId: 's', topic: B });
+  state = reduce(state, [
+    { type: 'submit', id: 1, topic: A, after: 0, epoch: 'e' }, { type: 'send-result', id: 1, result: 'queued' },
+    { type: 'submit', id: 2, topic: B, after: 0, epoch: 'e' }, { type: 'send-result', id: 2, result: 'started' },
+    { type: 'merged', aliases: [[A, B]] },
+  ]).state;
+  assert.deepEqual(Array.from(state.unread.pendingSends).map(send => send.topic), [B, B]);
+  const user = (seq: number): Event => ({ type: 'item', topic: B, seq, kind: 'user', shown: true, visible: true, appended: true, focused: false });
+  state = reduce(state, [user(1), { type: 'send-result', id: 1, result: 'queued' }, user(2), user(3)]).state;
+  assert.deepEqual([1, 2, 3].map(seq => state.unread.candidates.get(seq)?.get('')?.status), ['own', 'own', 'unread']);
+  assert.deepEqual(state.unread.pendingSends, []);
+});
+test('a shown pending send cannot take a second row before its result', () => {
+  const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'); assert.ok(A && B);
+  let state = scrollInitial({ view: 'root', sessionId: 's', topic: B });
+  state = reduce(state, [{ type: 'submit', id: 1, topic: A, after: 0, epoch: 'e' }, { type: 'submit', id: 2, topic: B, after: 0, epoch: 'e' }, { type: 'merged', aliases: [[A, B]] },
+    { type: 'item', topic: B, seq: 1, kind: 'user', shown: true, visible: true, appended: true, focused: false },
+    { type: 'item', topic: B, seq: 2, kind: 'user', shown: true, visible: true, appended: true, focused: false },
+  ]).state;
+  assert.deepEqual(Array.from(state.unread.pendingSends).map(send => [send.id, send.state]), [[1, 'shown'], [2, 'shown']]);
+  state = reduce(state, [{ type: 'send-result', id: 1, result: 'started' }, { type: 'send-result', id: 2, result: 'queued' }]).state;
+  assert.deepEqual(state.unread.pendingSends, []);
+});
+for (const queued of [true, false]) test(`same epoch reset keeps a pending send (${queued})`, () => {
+  const B = parseTopicId('bbbbbbbb'); assert.ok(B);
+  let state = scrollInitial({view:'root',sessionId:'s',topic:B});
+  state = reduce(state,[{type:'reset',epoch:'e'},{type:'submit',id:10,topic:B,after:0,epoch:'e'},...(queued?[{type:'send-result',id:10,result:'queued'} as const]:[]),{type:'reset',epoch:'e'}]).state;
+  if(queued) { state=reduce(state,[{type:'item',topic:B,seq:1,kind:'user',shown:true,visible:true,appended:true,focused:false}]).state;assert.deepEqual(state.unread.candidates.get(1)?.get('')?.status,'own'); }
+  else { state=reduce(state,[{type:'send-result',id:10,result:'started'}]).state;assert.deepEqual(state.room,{after:0,epoch:'e'}); }
+});
 const scope = { view: 'root', sessionId: 's' };
 const row = (seq: number, top: number, bottom = top + 100): Row => ({ item: { kind: 'message', seq }, top, bottom });
 type FixtureMeasure = Omit<Measure, 'lookup'> & { rows: readonly Row[]; loaded: readonly ItemId[]; mounted?: readonly ItemId[]; more: boolean };
@@ -52,7 +125,7 @@ function fixture() {
 function sentTurn(changes: Partial<FixtureMeasure> = {}) {
   const f = fixture();
   f.step([item(1, true, false)]);
-  f.step([{ type: 'submit', after: 1, epoch: 'a' }, { type: 'send-result', result: 'started' }, { type: 'item', seq: 2, kind: 'user', visible: true, appended: true }], { top: 100, max: 900, end: 500, rows: [row(1, 100), row(2, 800)], now: 1000, anchor: sentAnchor, ...changes });
+  f.step([{ type: 'submit', id: 0, after: 1, epoch: 'a' }, { type: 'send-result', id: 0, result: 'started' }, { type: 'item', shown: true, seq: 2, kind: 'user', visible: true, appended: true }], { top: 100, max: 900, end: 500, rows: [row(1, 100), row(2, 800)], now: 1000, anchor: sentAnchor, ...changes });
   return f;
 }
 const sentAnchor = { item: { kind: 'message' as const, seq: 2 }, offset: 14, edge: 'row' as const };
@@ -80,45 +153,45 @@ test('U1 glides longer than two views jump for sends and Latest', () => {
   assert.deepEqual([latest.decision.scrollTop, latest.decision.frame, latest.state.mode], [900, false, { kind: 'following' }]);
 });
 test('U1 HTTP answers own the landing in either user-item order', () => {
-  const user: TestEvent = { type: 'item', seq: 2, kind: 'user', visible: true, appended: true };
-  for (const events of [[user, { type: 'send-result', result: 'started' }], [{ type: 'send-result', result: 'started' }, user]] satisfies TestEvent[][]) {
-    const f = fixture(); f.step([item(1, true, false), { type: 'submit', after: 1, epoch: 'a' }]);
+  const user: TestEvent = { type: 'item', shown: true, seq: 2, kind: 'user', visible: true, appended: true };
+  for (const events of [[user, { type: 'send-result', id: 0, result: 'started' }], [{ type: 'send-result', id: 0, result: 'started' }, user]] satisfies TestEvent[][]) {
+    const f = fixture(); f.step([item(1, true, false), { type: 'submit', id: 0, after: 1, epoch: 'a' }]);
     const result = f.step(events, { top: 100, end: 500, rows: [row(2, 800)], reducedMotion: true, focused: false });
     assert.deepEqual(result.state.room, { after: 1, epoch: 'a' });
     assert.equal(result.decision.scrollTop, 786);
-    assert.equal(result.state.unread.pendingSend, undefined);
+    assert.equal(result.state.unread.pendingSends.find(send => send.topic === ''), undefined);
     assert.equal(result.state.unread.candidates.get(2)?.get('')?.status, 'own');
   }
 });
 test('U1 row commands land before their row exists and handled commands do not', () => {
   const f = fixture(); f.step([item(1, true, false), intent], { top: 100 });
-  const command = f.step([{ type: 'submit', after: 1, epoch: 'a' }, { type: 'send-result', result: 'row' }], { end: 500, tail: 800, rows: [row(1, 100)], reducedMotion: true });
-  assert.deepEqual([command.decision.scrollTop, command.decision.room, command.state.unread.pendingSend], [786, 286, undefined]);
+  const command = f.step([{ type: 'submit', id: 0, after: 1, epoch: 'a' }, { type: 'send-result', id: 0, result: 'row' }], { end: 500, tail: 800, rows: [row(1, 100)], reducedMotion: true });
+  assert.deepEqual([command.decision.scrollTop, command.decision.room, command.state.unread.pendingSends.find(send => send.topic === '')], [786, 286, undefined]);
   assert.deepEqual(command.state.mode, { kind: 'landing', target: { at: 'sent', glide: { from: 100, start: 1000 } } });
-  const arrives = f.step([{ type: 'item', seq: 2, kind: 'other', appended: true, visible: true }, layout], { rows: [row(1, 100), row(2, 801.25)] });
+  const arrives = f.step([{ type: 'item', shown: true, seq: 2, kind: 'other', appended: true, visible: true }, layout], { rows: [row(1, 100), row(2, 801.25)] });
   assert.equal(arrives.decision.scrollTop, 787.25);
   assert.deepEqual(arrives.state.mode, { kind: 'reader', anchor: sentAnchor });
   assert.equal(arrives.decision.room, 287.25);
   const quiet = fixture(); quiet.step([intent], { top: 100 });
-  assert.equal(quiet.step([{ type: 'submit', after: 1, epoch: 'a' }, { type: 'send-result', result: 'handled' }]).decision.scrollTop, undefined);
+  assert.equal(quiet.step([{ type: 'submit', id: 0, after: 1, epoch: 'a' }, { type: 'send-result', id: 0, result: 'handled' }]).decision.scrollTop, undefined);
 });
 test('U1 a started send waits for the mounted row and corrects its estimated place', () => {
-  const f = fixture(); f.step([item(1, true, false), { type: 'submit', after: 1, epoch: 'a' }]);
-  const answer = f.step([{ type: 'send-result', result: 'started' }], { top: 100, end: 500, tail: 800, rows: [row(1, 100)], reducedMotion: true });
+  const f = fixture(); f.step([item(1, true, false), { type: 'submit', id: 0, after: 1, epoch: 'a' }]);
+  const answer = f.step([{ type: 'send-result', id: 0, result: 'started' }], { top: 100, end: 500, tail: 800, rows: [row(1, 100)], reducedMotion: true });
   assert.equal(answer.state.mode.kind, 'landing');
   assert.equal(answer.decision.frame, false);
   assert.equal(answer.decision.scrollTop, 786);
-  const mounted = f.step([{ type: 'item', seq: 2, kind: 'user', appended: true, visible: true }], { rows: [row(1, 100), row(2, 801.25)] });
+  const mounted = f.step([{ type: 'item', shown: true, seq: 2, kind: 'user', appended: true, visible: true }], { rows: [row(1, 100), row(2, 801.25)] });
   assert.equal(mounted.decision.scrollTop, 787.25);
   assert.deepEqual(mounted.state.mode, { kind: 'reader', anchor: sentAnchor });
   assert.equal(f.step().decision.scrollTop, undefined);
 });
 test('U1 a queued delivery before its answer does not move', () => {
   const f = fixture(); f.step([intent], { top: 100 });
-  f.step([{ type: 'submit', after: 1, epoch: 'a' }, { type: 'item', seq: 2, kind: 'user', visible: true, appended: true }]);
-  assert.equal(f.state().unread.pendingSend?.state, 'shown');
-  const result = f.step([{ type: 'send-result', result: 'queued' }]);
-  assert.deepEqual([result.decision.scrollTop, result.state.unread.pendingSend, result.state.room], [undefined, undefined, undefined]);
+  f.step([{ type: 'submit', id: 0, after: 1, epoch: 'a' }, { type: 'item', shown: true, seq: 2, kind: 'user', visible: true, appended: true }]);
+  assert.equal(f.state().unread.pendingSends.find(send => send.topic === '')?.state, 'shown');
+  const result = f.step([{ type: 'send-result', id: 0, result: 'queued' }]);
+  assert.deepEqual([result.decision.scrollTop, result.state.unread.pendingSends.find(send => send.topic === ''), result.state.room], [undefined, undefined, undefined]);
 });
 test('U1 own send glides to lead with room and then stops writing', () => {
   const f = sentTurn();
@@ -145,21 +218,21 @@ test('U1 reduced motion and hidden sends land in one frame', () => {
 test('U1 own send ends following but a queued send keeps it', () => {
   assert.equal(sentTurn().state().mode.kind, 'landing');
   const f = fixture();
-  assert.equal(f.step([{ type: 'submit', after: 1, epoch: 'a' }, { type: 'send-result', result: 'queued' }, { type: 'item', seq: 2, kind: 'user', visible: true, appended: true }]).state.mode.kind, 'following');
+  assert.equal(f.step([{ type: 'submit', id: 0, after: 1, epoch: 'a' }, { type: 'send-result', id: 0, result: 'queued' }, { type: 'item', shown: true, seq: 2, kind: 'user', visible: true, appended: true }]).state.mode.kind, 'following');
 });
 test('U1 queued delivery handled failed and a view switch do not move a reader', () => {
   for (const result of ['queued', 'handled', 'failed'] as const) {
     const f = fixture(); f.step([intent], { top: 100 });
-    const sent = f.step([{ type: 'submit', after: 1, epoch: 'a' }, { type: 'send-result', result }]);
+    const sent = f.step([{ type: 'submit', id: 0, after: 1, epoch: 'a' }, { type: 'send-result', id: 0, result }]);
     assert.equal(sent.decision.scrollTop, undefined);
-    assert.equal(f.step([{ type: 'item', seq: 2, kind: 'user', visible: true, appended: true }]).decision.scrollTop, undefined);
+    assert.equal(f.step([{ type: 'item', shown: true, seq: 2, kind: 'user', visible: true, appended: true }]).decision.scrollTop, undefined);
   }
-  const f = fixture(); f.step([{ type: 'submit', after: 1, epoch: 'a' }, { type: 'scope', scope: { view: 'child', sessionId: 'c' } }]);
-  assert.equal(f.state().unread.pendingSend, undefined);
+  const f = fixture(); f.step([{ type: 'submit', id: 0, after: 1, epoch: 'a' }, { type: 'scope', scope: { view: 'child', sessionId: 'c' } }]);
+  assert.equal(f.state().unread.pendingSends.find(send => send.topic === ''), undefined);
 });
 test('U1 agent messages and job notices leave the reader in place', () => {
   const f = sentTurn(); f.step([], { now: 1150 });
-  assert.equal(f.step([item(3), { type: 'item', seq: 4, kind: 'other', appended: true, visible: true }]).decision.scrollTop, undefined);
+  assert.equal(f.step([item(3), { type: 'item', shown: true, seq: 4, kind: 'other', appended: true, visible: true }]).decision.scrollTop, undefined);
 });
 test('only user input at the scroller end starts following', () => {
   const f = fixture(); f.step([intent], { top: 100 });
@@ -203,7 +276,7 @@ test('U1 a scroll before an item in the same batch updates whether it is read', 
 });
 test('U1 a reply in the started-answer batch is read before placement', () => {
   const f = fixture(); f.step([item(1, true, false), intent], { top: 100 });
-  const state = reduce(f.state(), [{ type: 'submit', after: 1, epoch: 'a' }, { type: 'send-result', result: 'started' }, { type: 'item', seq: 3, kind: 'assistant', visible: true, appended: true, focused: true }]).state;
+  const state = reduce(f.state(), [{ type: 'submit', id: 0, after: 1, epoch: 'a' }, { type: 'send-result', id: 0, result: 'started' }, { type: 'item', shown: true, seq: 3, kind: 'assistant', visible: true, appended: true, focused: true }]).state;
   assert.equal(state.inTurn, true);
   assert.equal(state.unread.candidates.get(3)?.get('')?.status, 'read');
 });
@@ -214,7 +287,7 @@ test('an initial snapshot of another epoch does not restore an old room', () => 
   assert.equal(state.room, undefined);
 });
 test('the first rebuild after a page load clears the old transcript', () => {
-  const items = Array.from({ length: 6 }, (_, seq): Event => ({ type: 'item', seq, kind: 'assistant', appended: false, visible: true, focused: true }));
+  const items = Array.from({ length: 6 }, (_, seq): Event => ({ type: 'item', shown: true, seq, kind: 'assistant', appended: false, visible: true, focused: true }));
   const initial = reduce(scrollInitial({ view: '', sessionId: undefined }), [{ type: 'reset', epoch: 'e1' }, ...items, { type: 'scope', scope }, ...items]).state;
   const rebuilt = reduce(initial, [{ type: 'reset', epoch: 'e2' }, ...items.slice(0, 2)]).state;
   assert.equal(rebuilt.unread.lastSeq, 1);
@@ -232,7 +305,7 @@ test('U1 submit uses the current page boundary and epoch after reset before scop
   const f = fixture();
   f.step([{ type: 'reset', epoch: 'e1' }, { type: 'scope', scope: { view: 'child', sessionId: 'c' } }, item(5)]);
   f.step([{ type: 'reset', epoch: 'e2' }], { top: 0, end: -100, max: 0, rows: [row(0, 0)] });
-  const sent = f.step([{ type: 'submit', after: 0, epoch: 'e2' }, { type: 'send-result', result: 'started' }, { type: 'item', seq: 1, kind: 'user', appended: true, visible: true }], { rows: [row(0, 0), row(1, 50)], reducedMotion: true });
+  const sent = f.step([{ type: 'submit', id: 0, after: 0, epoch: 'e2' }, { type: 'send-result', id: 0, result: 'started' }, { type: 'item', shown: true, seq: 1, kind: 'user', appended: true, visible: true }], { rows: [row(0, 0), row(1, 50)], reducedMotion: true });
   assert.deepEqual(sent.state.room, { after: 0, epoch: 'e2' });
   assert.equal(sent.decision.scrollTop, 36);
   f.state().transcript = 'e1';
@@ -401,7 +474,7 @@ test('a toggle holds its anchor, cancels travel, and follows only at the bottom'
 const layout: ScrollEvent = { type: 'layout', cause: 'layout' };
 const intent: ScrollEvent = { type: 'input', direction: 'up' };
 const scroll: ScrollEvent = { type: 'scroll' };
-const item = (seq: number, visible = true, appended = true): ScrollEvent => ({ type: 'item', seq, kind: 'assistant', visible, appended });
+const item = (seq: number, visible = true, appended = true): ScrollEvent => ({ type: 'item', shown: true, seq, kind: 'assistant', visible, appended });
 
 test('fractional bottom rounding still follows and writes the bottom', () => {
   const f = fixture();
@@ -568,7 +641,7 @@ test('unread eligibility is data input, counts once after empty growth, and can 
   assert.equal(f.step([item(2, true, false), item(3)]).decision.latest.count, 2);
   assert.deepEqual(f.step([item(2, false, false)]).decision.latest, { show: true, count: 1 });
   assert.equal(f.step([item(2, true, false)]).decision.latest.count, 2);
-  assert.equal(f.step([{ type: 'item', seq: 4, kind: 'other', visible: true, appended: true }]).decision.latest.count, 2);
+  assert.equal(f.step([{ type: 'item', shown: true, seq: 4, kind: 'other', visible: true, appended: true }]).decision.latest.count, 2);
 });
 
 test('Latest travel retargets the moving bottom, is interrupted by intent, and completes', () => {
@@ -670,7 +743,7 @@ test('job byte anchors use the same reader corrections and never add unread mess
 test('replacing a transcript discards candidates and saved sequence boundaries', () => {
   const anchor = { item: { kind: 'message' as const, seq: 39 }, edge: 'row' as const, offset: 0 };
   let state = scrollInitial(scope, [{ scope, anchor, last: 59 }, { scope: { ...scope }, anchor, last: 39 }]);
-  state = reduce(state, [{ type: 'item', seq: 59, kind: 'assistant', visible: true, appended: false, focused: true }]).state;
+  state = reduce(state, [{ type: 'item', shown: true, seq: 59, kind: 'assistant', visible: true, appended: false, focused: true }]).state;
   state.mode = { kind: 'landing', target: { at: 'anchor', saved: { scope, anchor, last: 59 } } };
   state.transcript = 'a';
   state.room = { after: 38, epoch: 'a' };
@@ -680,6 +753,6 @@ test('replacing a transcript discards candidates and saved sequence boundaries',
   assert.equal(replaced.saved.size, 0);
   assert.equal(replaced.room, undefined);
   assert.deepEqual(replaced.mode, { kind: 'landing', target: { at: 'reader', anchor } });
-  const accepted = reduce(replaced, [{ type: 'item', seq: 60, kind: 'assistant', visible: true, appended: false, focused: false }]).state;
+  const accepted = reduce(replaced, [{ type: 'item', shown: true, seq: 60, kind: 'assistant', visible: true, appended: false, focused: false }]).state;
   assert.equal(accepted.unread.candidates.get(60)?.get('')?.status, 'read');
 });

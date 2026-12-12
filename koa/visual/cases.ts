@@ -1,5 +1,6 @@
 type Policy = "geometry" | "light" | "dark" | "both";
 export const fixtures: { name: string; setup?: "dots"; captures: Record<string, Policy> }[] = [
+  {"name":"Topics","captures":{"alpha-light":"light","alpha-dark":"dark","beta-light":"light","beta-dark":"dark","moved-light":"light","moved-dark":"dark","merged-light":"light","merged-dark":"dark"}},
   {"name": "Catalogue", "captures": {"geometry": "geometry", "collections": "geometry", "paths": "geometry", "quiet": "geometry", "group-bottom": "geometry", "topics": "geometry", "popup-regression": "geometry", "popup-rule": "geometry", "field-metrics": "geometry", "field-layout": "geometry", "fields": "geometry", "light": "light", "dark": "dark", "overlay-light": "light"}},
   {"name": "BandComposer", "captures": {"work-light":"light","work-dark":"dark","work-400-light":"light","work-400-dark":"dark","edit-light":"light","edit-dark":"dark"}},
   {"name": "Transcript", "setup": "dots", "captures": {"main":"both","open":"both","bang":"both","ann":"both","odd":"both","main-400":"both"}},

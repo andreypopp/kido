@@ -54,7 +54,7 @@ export function toolArgs(block: Extract<Block, { type: 'tool' }>): Record<string
   catch { return {}; }
 }
 export function stepInfo(step: StepInput & { args: Record<string, unknown> }) {
-  if (step.kind === 'notice') return { label: markdownLine(noticeText(step.row).split(/\r\n?|\n/)[0]), labelClass: 'notice' + (step.row.level ? ' ' + step.row.level : ''), detail: '', kind: step.row.name };
+  if (step.kind === 'notice') return { label: markdownLine(noticeText(step.row).split(/\r\n?|\n/)[0]), labelClass: 'notice' + (step.row.level ? ' ' + step.row.level : ''), detail: '', kind: step.row.name, failed: step.row.level === 'error' };
   const card = step.kind === 'agent' ? step.item : step.kind === 'block' && step.block.type === 'tool' ? step.block.agent : undefined;
   if (card) {
     const inbound = card.direction === 'in', ref = inbound ? card.from : card.to;
