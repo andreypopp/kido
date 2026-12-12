@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { KeysCard } from "../../webview/ui/keys-card.tsx";
 import { FailurePage } from "./failure.tsx";
+import { Foot, Toast, type ToastMessage } from "./foot.tsx";
 import { createView } from "./view.ts";
 import { createTree } from "./tree.ts";
 import { totals } from "./files.ts";
@@ -32,11 +33,12 @@ function mutate(operation: (review: Review) => Review) {
 }
 let deleted: { comment: Comment; index: number } | undefined;
 let expiry: ReturnType<typeof setTimeout> | undefined;
+let toastMessage: ToastMessage = { text: "" };
+let renderToast = () => {};
 function toast(text: string, action?: { label: string; run: () => void }, lifetime = 5000) {
   clearTimeout(expiry); deleted = undefined;
-  const message = document.createElement("span"); message.textContent = text;
-  element("toast").replaceChildren(...(text ? [message] : []));
-  if (action) { const button = document.createElement("button"); button.textContent = action.label; button.setAttribute("aria-label", action.label); button.onclick = action.run; element("toast").append(button); }
+  toastMessage = { text, action };
+  renderToast();
   if (text) expiry = setTimeout(() => toast(""), lifetime);
 }
 function undo() {
@@ -229,15 +231,11 @@ else {
     let pending = false;
     let message: string | undefined;
     let closeUntil = 0;
-    function button(id: string): HTMLButtonElement {
-      const node = element(id); if (!(node instanceof HTMLButtonElement)) throw Error(`Missing button: ${id}`); return node;
-    }
-    const commentsButton = button("comments-button");
-    const sendButton = button("send-button");
-    const arrow = button("send-arrow");
     const footerNode = element("sidebar").querySelector("footer");
     if (!footerNode) throw Error("Missing review footer");
     const footer = footerNode;
+    const footRoot = createRoot(footer);
+    const surfaceRoot = createRoot(element("surface-toast"));
     const menu = document.createElement("div"); menu.className = "send-menu"; menu.hidden = true; menu.setAttribute("role", "menu"); sidebar.append(menu);
     let opener: HTMLElement = host;
     let menuRows: ({ type: "agent"; agent: AgentRow } | { type: "copy" })[] = [];
@@ -251,21 +249,26 @@ else {
       const count = accepted.review.comments.length;
       const unsentCount = unsent().length;
       treeButton.toggleAttribute("disabled", mode.type === "composer");
-      commentsButton.textContent = `Comments${count ? ` ${count}` : ""}`; commentsButton.disabled = !count;
-      commentsButton.setAttribute("aria-pressed", String(view.getDisplay() === "comments"));
       const agent = chosen();
-      sendButton.textContent = agent ? `Send to @${agent.title.replace(/^@/, "")}` : agentList ? "No agent" : "";
       element("unsent-count").textContent = unsentCount ? String(unsentCount) : "";
-      sendButton.setAttribute("aria-label", agent ? `Send review to @${agent.title.replace(/^@/, "")}` : "No agent");
-      sendButton.disabled = !agent || !unsentCount || pending || message === undefined || mode.type === "composer";
-      arrow.disabled = mode.type === "composer";
       const latest = accepted.review.comments.flatMap(comment => comment.sent ? [comment.sent] : []).sort((a, b) => b.at - a.at)[0];
-      const summary = element("sent-summary"); summary.hidden = !latest || !!unsentCount;
-      const split = element("send-controls").querySelector<HTMLElement>(".send-split");
-      if (split) split.hidden = !summary.hidden;
-      if (latest) summary.textContent = `${accepted.review.comments.filter(comment => comment.sent?.at === latest.at).length} sent to @${latest.title.replace(/^@/, "")} ${deliveryTime(latest.at)}`;
+      flushSync(() => {
+        footRoot.render(createElement(Foot, {
+          count, comments: view.getDisplay() === "comments", layout: accepted.review.layout, wrap: accepted.review.wrap,
+          sendLabel: agent ? `Send to @${agent.title.replace(/^@/, "")}` : agentList ? "No agent" : "",
+          sendDisabled: !agent || !unsentCount || pending || message === undefined || mode.type === "composer",
+          composer: mode.type === "composer", expanded: !menu.hidden,
+          summary: latest && !unsentCount ? `${accepted.review.comments.filter(comment => comment.sent?.at === latest.at).length} sent to @${latest.title.replace(/^@/, "")} ${deliveryTime(latest.at)}` : undefined,
+          toast: presentation === "hidden-closed" ? undefined : toastMessage,
+          onComments: toggleComments, onLayout: layout => mutate(review => ({ ...review, layout })),
+          onWrap: () => mutate(review => ({ ...review, wrap: !review.wrap })), onSend: () => send(),
+          onMenu: () => { if (!menu.hidden) closeMenu(); else void openMenu(); },
+        }));
+        surfaceRoot.render(presentation === "hidden-closed" ? createElement(Toast, { message: toastMessage }) : null);
+      });
     }
     updateReviewControls = updateControls;
+    renderToast = updateControls;
     async function refreshAgents() { agentList = await fetch("/agents").then(response => response.json()); updateControls(); }
     function copy() {
       const text = message;
@@ -279,7 +282,7 @@ else {
       if (active instanceof HTMLElement) active.focus({ preventScroll: true });
       toast(copied ? "Copied" : "Could not copy the review.", undefined, 2000);
     }
-    function closeMenu() { menu.hidden = true; arrow.setAttribute("aria-expanded", "false"); restoreFocus(opener); }
+    function closeMenu() { menu.hidden = true; updateControls(); restoreFocus(opener); }
     function send(target = chosen()?.target) {
       if (!target || pending || message === undefined || !unsent().length || mode.type === "composer") return;
       backToDiff();
@@ -344,7 +347,9 @@ else {
       }
       const index = menuRows.length; menuRows.push({ type: "copy" });
       const button = document.createElement("button"); button.className = "copy-row"; button.textContent = "Copy as Markdown"; button.setAttribute("role", "menuitem"); button.onclick = () => selectMenu(index); menu.append(button);
-      mode = { type: "send_menu", marked: 0 }; menu.hidden = false; arrow.setAttribute("aria-expanded", "true");
+      mode = { type: "send_menu", marked: 0 }; menu.hidden = false; updateControls();
+      const arrow = element("send-button").querySelector<HTMLButtonElement>("button[aria-haspopup]");
+      if (!arrow) throw Error("Missing Send arrow");
       const rect = arrow.getBoundingClientRect(), width = menu.offsetWidth;
       menu.style.left = `${Math.max(8, Math.min(rect.right - width, innerWidth - width - 8))}px`;
       menu.style.top = `${rect.top > innerHeight / 2 ? Math.max(4, rect.top - menu.offsetHeight - 4) : rect.bottom + 4}px`;
@@ -356,7 +361,6 @@ else {
       view.setDisplay(view.getDisplay() === "full" ? "comments" : "full"); updateControls();
       if (presentation !== "hidden-open") host.focus({ preventScroll: true });
     }
-    commentsButton.onclick = toggleComments; sendButton.onclick = () => send(); arrow.onclick = () => { if (!menu.hidden) closeMenu(); else void openMenu(); };
     void refreshAgents();
     let previousViewed = [...accepted.review.viewed];
     let previousComments = "";
@@ -367,12 +371,8 @@ else {
       view.setFolded(folded);
       view.setReview(accepted.review);
       view.setWrap(accepted.review.wrap);
-      element("wrap").setAttribute("aria-pressed", String(accepted.review.wrap));
       tree?.setReview(accepted.review);
       viewedTotal.textContent = accepted.review.viewed.length ? ` · ${accepted.review.viewed.length} viewed` : "";
-      for (const button of document.querySelectorAll<HTMLButtonElement>("[data-layout]")) {
-        button.setAttribute("aria-pressed", String(button.dataset.layout === accepted.review.layout));
-      }
       const stamp = JSON.stringify(accepted.review.comments);
       if (stamp !== previousComments) {
         previousComments = stamp; message = undefined;
@@ -425,11 +425,6 @@ else {
         }
         treeSurface.hidden = !hidden;
         treeButton.setAttribute("aria-expanded", String(next === "hidden-open"));
-        const toastHost = next === "hidden-closed" ? treeSurface : footer;
-        if (element("toast").parentElement !== toastHost) {
-          if (next === "hidden-closed") toastHost.append(element("toast"));
-          else toastHost.prepend(element("toast"));
-        }
         presentation = next;
       };
       const columnChanged = (presentation === "column") !== (next === "column");
@@ -441,11 +436,6 @@ else {
       }
       updateControls();
     }
-    for (const button of document.querySelectorAll<HTMLButtonElement>("[data-layout]")) button.onclick = () => {
-      const layout = button.dataset.layout;
-      if (layout === "split" || layout === "stacked") mutate(review => ({ ...review, layout }));
-    };
-    element("wrap").onclick = () => mutate(review => ({ ...review, wrap: !review.wrap }));
     new ResizeObserver(resize).observe(document.body);
     applyReview();
     view.setCursor(view.getCursor(), false);
@@ -521,9 +511,8 @@ else {
         controls = [...host.querySelectorAll<HTMLElement>(".composer textarea,.composer button:not(:disabled)")];
       } else {
         controls = [...(presentation === "hidden-open" ? [] : [host]),
-          ...(presentation === "hidden-closed" ? [treeButton] : [filter, treeHost, element("column-toggle"), commentsButton,
-            ...document.querySelectorAll<HTMLElement>("[data-layout]"), element("wrap"), sendButton, arrow]),
-          ...element("toast").querySelectorAll<HTMLButtonElement>("button")]
+          ...(presentation === "hidden-closed" ? [treeButton, ...element("surface-toast").querySelectorAll<HTMLButtonElement>("button")] : [filter, treeHost, element("column-toggle"),
+            ...footer.querySelectorAll<HTMLButtonElement>("button")])]
           .filter(control => !(control instanceof HTMLButtonElement && control.disabled) && control.getClientRects().length > 0);
       }
       const active = document.activeElement;

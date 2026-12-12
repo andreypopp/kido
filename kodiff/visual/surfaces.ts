@@ -18,7 +18,7 @@ try {
     if (kind === "edit") await page.getByRole("button", { name: "Edit", exact: true }).first().click();
     else { await page.locator("#diff").focus(); await page.keyboard.press(kind === "file" ? "C" : "c"); }
     await page.getByRole("textbox", { name: "Comment for the agent" }).fill("Readable comment");
-    for (const selector of [".composer .primary", ".composer .primary kbd", "#send-button", "#send-arrow"])  {
+    for (const selector of [".composer .primary", ".composer .primary kbd", "#send-button .ko-filled-main", "#send-button .ko-filled-arrow"])  {
       const button = page.locator(selector);
       await button.hover({ force: true });
       const result = await js<{ color: string; background: string; ratio: number; fill: string }>(page, `(()=>{ const element=document.querySelector('${selector}');

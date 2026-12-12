@@ -248,10 +248,10 @@ try {
       await page.keyboard.press('c');
       assert.equal(await page.locator('.composer').count(), 0);
       assert.equal(await page.locator('#cursor-description').textContent(), before);
-      assert.equal(await js(page, 'document.activeElement.id'), 'wrap');
-      const wrap = await page.locator('#wrap').getAttribute('aria-pressed');
+      assert.equal(await js(page, "document.activeElement===document.querySelector('#wrap button')"), true);
+      const wrap = await page.locator('#wrap').getByRole('button').getAttribute('aria-pressed');
       await page.keyboard.press('Enter');
-      await page.waitForFunction(`document.getElementById('wrap').getAttribute('aria-pressed')!==${JSON.stringify(wrap)}`, undefined, { timeout: 5000 });
+      await page.waitForFunction(`document.querySelector('#wrap button').getAttribute('aria-pressed')!==${JSON.stringify(wrap)}`, undefined, { timeout: 5000 });
       assert.equal(await js(page, "document.getElementById('tree-dialog').open"), true);
     } },
     { name: "regression Send restores tree mode", review: { ...initial, comments: [
@@ -315,7 +315,7 @@ try {
       assert.equal(await js(page,"window.kodiff.view.getScrollTop()"),0,"a metrics rebuild keeps the first file at the top");
       assert.deepEqual(await js(page,"({selected:window.kodiff.tree.getSelectedPaths(),query:window.kodiff.tree.getSearchValue(),expanded:window.kodiff.tree.getItem('app/').isExpanded()})"),before);
       assert.equal(await page.locator('.fh[data-file="4"] .viewed input').isChecked(),true);
-      assert.equal(await page.locator('#comments-button').textContent(),'Comments 1');
+      assert.equal(await page.locator('#comments-button').getByRole('button').textContent(),'Comments 1');
     } },
     { name: "saving an older draft keeps a newer composer", async run(page) {
       let release = () => {};
@@ -467,7 +467,7 @@ try {
       assert.deepEqual(intents.prevented, [true, true, true, true]);
       await page.getByRole("textbox", { name: "Comment for the agent" }).waitFor();
       assert.equal(await page.locator(".composer-label").textContent(), "Line 115");
-      assert.equal(await js(page, "document.querySelector('[data-layout=split]').getAttribute('aria-pressed')"), "true");
+      assert.equal(await js(page, "document.querySelector('#layout button:nth-child(1)').getAttribute('aria-pressed')"), "true");
       assert.equal(await js(page, "document.getElementById('totals').textContent.includes('viewed')"), false);
       assert.equal(quits, 0);
       await page.keyboard.press("Escape");
@@ -480,7 +480,7 @@ try {
       assert.match(await editor.inputValue(), /^q?s?v?j?$/);
       assert.equal(await page.locator(".composer-label").textContent(), "Line 116");
       assert.equal(await js(page, "document.getElementById('cursor-description').textContent.startsWith('new, 116,')"), true);
-      assert.equal(await js(page, "document.querySelector('[data-layout=split]').getAttribute('aria-pressed')"), "true");
+      assert.equal(await js(page, "document.querySelector('#layout button:nth-child(1)').getAttribute('aria-pressed')"), "true");
       assert.equal(await js(page, "document.getElementById('totals').textContent.includes('viewed')"), false);
       assert.equal(quits, 0);
     } },
@@ -519,7 +519,7 @@ try {
       assert.deepEqual(await js(page, "window.kodiff.view.getSelectedLines()"),
         { id: "4", range: { start: 115, end: 116, side: "deletions" } });
       await page.keyboard.press("s");
-      await page.waitForFunction("document.querySelector('[data-layout=stacked]').getAttribute('aria-pressed')==='true'");
+      await page.waitForFunction("document.querySelector('#layout button:nth-child(2)').getAttribute('aria-pressed')==='true'");
       assert.deepEqual(await js(page, "window.kodiff.view.getSelectedLines()"),
         { id: "4", range: { start: 115, end: 116, side: "deletions" } });
     } },
@@ -542,8 +542,21 @@ try {
       await find(page, "for pane in state.panes", true);
       const backward = await selection(page);
       assert.equal(backward?.offset, (backward?.text.indexOf("for pane in state.panes") ?? 0) + "for pane in state.panes".length);
-      await find(page, "legacy 1");
-      assert.equal((await selection(page))?.type, "change-deletion");
+      const deletion = await js(page, `(async()=>{
+        const deadline = performance.now() + 1500;
+        do {
+          const answer = await window.__koFind('legacy 1', false);
+          if (!answer.loading) {
+            const roots = window.kodiff.view.getRenderedItems().map(item => item.element.shadowRoot);
+            const range = document.getSelection()?.getComposedRanges({ shadowRoots: roots })[0];
+            const line = range?.startContainer.parentElement?.closest('[data-line]');
+            return { type: line?.dataset.lineType, text: line?.textContent.trim() };
+          }
+          await new Promise(requestAnimationFrame);
+        } while (performance.now() < deadline);
+        throw Error('Find did not finish');
+      })()`);
+      assert.deepEqual(deletion, { type: "change-deletion", text: "legacy 1" });
     } },
     { name: "Find uses the library line cuts", patch: `diff --git a/long.ts b/long.ts
 --- a/long.ts
@@ -569,7 +582,7 @@ try {
     { name: "Find keeps same-query progress across layout changes", async run(page) {
       const first = await find(page, "match req");
       await page.keyboard.press("s");
-      await page.waitForFunction("document.querySelector('[data-layout=stacked]').getAttribute('aria-pressed')==='true'");
+      await page.waitForFunction("document.querySelector('#layout button:nth-child(2)').getAttribute('aria-pressed')==='true'");
       const next = await find(page, "match req");
       const previous = await find(page, "match req", true);
       assert.ok(first);

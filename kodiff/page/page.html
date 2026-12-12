@@ -16,21 +16,10 @@
         <kbd>/</kbd>
       </div>
       <div id="tree"></div>
-      <footer>
-        <div id="toast" role="status" aria-live="polite"></div>
-        <div id="review-controls">
-          <button id="comments-button" class="btn" aria-pressed="false">Comments 0</button>
-          <div id="layout" class="seg">
-            <button data-layout="split" aria-pressed="true">Split</button>
-            <button data-layout="stacked" aria-pressed="false">Stacked</button>
-          </div>
-          <button id="wrap" aria-pressed="true">Wrap</button>
-          <div id="send-controls"><div class="send-split"><button id="send-button" class="btn primary" disabled></button><button id="send-arrow" class="btn primary" aria-label="Choose an agent" aria-expanded="false"></button></div><div id="sent-summary" hidden></div></div>
-        </div>
-      </footer>
+      <footer></footer>
     </aside>
     <div id="diff" role="listbox" tabindex="0" aria-label="Diff" aria-activedescendant="cursor-description"><span id="cursor-description" class="sr-only" role="option" aria-selected="true"></span></div>
   </main>
   <dialog id="tree-dialog" aria-label="Files"></dialog>
-  <div id="tree-surface" hidden><button id="tree-button" aria-label="Open the tree" aria-expanded="false"><span class="tree-glyph" aria-hidden="true"></span><span id="file-count"></span><span id="unsent-count"></span></button></div>
+  <div id="tree-surface" hidden><button id="tree-button" aria-label="Open the tree" aria-expanded="false"><span class="tree-glyph" aria-hidden="true"></span><span id="file-count"></span><span id="unsent-count"></span></button><div id="surface-toast"></div></div>
 </body>

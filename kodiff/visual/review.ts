@@ -24,7 +24,7 @@ try {
     await comment("<b>literal</b> <script>literal</script>");
     assert.equal(await page.locator(".comment-text b,.comment-text script").count(), 0);
     await page.locator('#diff').focus(); await page.keyboard.press('r');
-    await page.waitForFunction("document.getElementById('comments-button').getAttribute('aria-pressed')==='true'", undefined, { timeout: 5000 });
+    await page.waitForFunction("document.querySelector('#comments-button button').getAttribute('aria-pressed')==='true'", undefined, { timeout: 5000 });
     assert.equal(await page.locator('.fh').count(), 1);
     let copied = '';
     await page.evaluate("window.addEventListener('copy', event => { document.documentElement.dataset.copied = event.clipboardData?.getData('text/plain') ?? ''; })");
@@ -60,7 +60,7 @@ try {
     await page.getByRole('button', { name: 'Retry', exact: true }).click();
     await page.getByRole('status').filter({ hasText: 'Sent 1 comment to @kido-main' }).waitFor();
     await comment('Uncertain round');
-    await page.getByRole('button', { name: 'Send review to @kido-main' }).click();
+    await page.getByRole('button', { name: 'Send to @kido-main' }).click();
     await page.getByRole('status').filter({ hasText: 'may have arrived; not resent' }).waitFor();
     assert.equal(await page.getByRole('button', { name: 'Retry', exact: true }).count(), 0);
     await page.getByRole('button', { name: 'Copy', exact: true }).click();
@@ -68,7 +68,7 @@ try {
     const last = calls.slice(-4).map(call => JSON.parse(call.input)); assert.equal(new Set(last.map(body => body.id)).size, 4);
     assert.equal(await readFile(join(run.scratch, 'ko-count'), 'utf8'), '4');
     await page.route('**/send', route => route.fulfill({ json: { type: 'too_large' } }));
-    await page.getByRole('button', { name: 'Send review to @kido-main' }).click();
+    await page.getByRole('button', { name: 'Send to @kido-main' }).click();
     await page.getByRole('status').filter({ hasText: 'The review exceeds 1 MiB; it was not sent.' }).waitFor();
     assert.equal(await page.getByRole('button', { name: 'Retry', exact: true }).count(), 0);
     await page.getByRole('button', { name: 'Copy', exact: true }).click();
@@ -108,8 +108,8 @@ try {
     });
     await page.route('**/patch', route => route.fulfill({ contentType: 'text/plain', body: mockup }));
     await page.goto(run.url); await ready(page);
-    await page.waitForFunction("!document.getElementById('send-button').disabled");
-    await page.getByRole('button', { name: 'Send review to @kido-main' }).click();
+    await page.waitForFunction("!document.querySelector('#send-button button').disabled");
+    await page.getByRole('button', { name: 'Send to @kido-main' }).click();
     await page.getByRole('status').filter({ hasText: 'Sent 4 comments to @kido-main' }).waitFor();
     const band = "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDiff.name==='ko_server/src/router.rs')?.element.querySelector('.comment-band[data-comment-id=\"router-file\"]')";
     const visibleBand = `(()=>{const band=${band};const header=document.querySelector('.fh[data-file=\"4\"]');return band&&header&&band.getBoundingClientRect().top>=header.getBoundingClientRect().bottom-1&&band.getBoundingClientRect().height>0&&band.textContent.includes('sent ')})()`;
@@ -141,7 +141,7 @@ try {
   await context.getByRole('textbox', { name: 'Comment for the agent' }).fill('Context after reload');
   await context.keyboard.press('Meta+Enter'); await context.getByText('Context after reload', { exact: true }).waitFor();
   await context.reload(); await ready(context);
-  await context.waitForFunction("!document.getElementById('send-button').disabled");
+  await context.waitForFunction("!document.querySelector('#send-button button').disabled");
   await context.locator('#diff').focus(); await context.keyboard.press('r');
   await context.getByText('Context after reload', { exact: true }).waitFor();
   await context.locator(`[data-additions] [data-column-number="${contextLine}"]`).first().waitFor();

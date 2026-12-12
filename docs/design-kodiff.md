@@ -523,11 +523,14 @@ require of a copy.
   that does not move keeps it (user).
 - **One toast.** Every writer (delete with Undo, an error, a send
   result, Copy, the close warning) uses one page function, and every
-  toast has a lifetime, because it covers content. In the column it
-  is one line drawn over the bottom of the tree's list, directly
-  above the foot's controls, so it moves nothing. While the tree is
-  hidden and closed, the same element is in the floating surface at the bottom
-  left, after the tree's button (the tree glyph, the count of files
+  toast has a lifetime, because it covers content. The page holds
+  one message, and the presentation decides the one island that
+  shows it. In the column it is one line drawn over the bottom of
+  the tree's list, directly above the foot's controls, so it moves
+  nothing; in the DOM it follows the foot's controls, so Tab reaches
+  its action after the Send arrow. While the tree is hidden and
+  closed, it is in the floating surface at the bottom left, after
+  the tree's button (the tree glyph, the count of files
   and, in the accent colour, the count of comments that are not
   sent); the action is a sibling of the button, never in it. Only
   its message is cut; its action stays whole.

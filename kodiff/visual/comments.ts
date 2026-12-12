@@ -118,7 +118,7 @@ try {
   const second = await run.browser.newPage({ viewport: { width: 1100, height: 820 } });
   await second.goto(run.url); await ready(second);
   await second.getByRole("button", { name: "Stacked", exact: true }).click();
-  await until(page, "document.querySelector('[data-layout=stacked]').getAttribute('aria-pressed')==='true' && document.querySelector('textarea')?.value==='File comment'");
+  await until(page, "document.querySelector('#layout button:nth-child(2)').getAttribute('aria-pressed')==='true' && document.querySelector('textarea')?.value==='File comment'");
   await textarea.press("Meta+Enter"); await saved(page, 1);
   const fileIndex = await js<number>(page, "fetch('/state').then(r=>r.json()).then(s=>s.review.comments[0].file)");
   await until(second, "window.kodiff.items.some(item=>item.annotations?.some(a=>a.metadata.content.type==='comment'&&a.metadata.content.comment.text==='File comment'))");
@@ -158,11 +158,11 @@ try {
   await second.reload(); await ready(second);
   const oldRevision = await js<number>(page, "fetch('/state').then(r=>r.json()).then(s=>s.revision)");
   await page.getByRole("button", { name: "Split", exact: true }).click();
-  await until(page, "document.querySelector('[data-layout=split]').getAttribute('aria-pressed')==='true'");
+  await until(page, "document.querySelector('#layout button:nth-child(1)').getAttribute('aria-pressed')==='true'");
   const conflict = second.waitForResponse(response => response.url().endsWith("/review"));
   await second.getByRole("button", { name: "Stacked", exact: true }).click();
   assert.equal((await conflict).status(), 409);
-  await until(second, "document.querySelector('[data-layout=split]').getAttribute('aria-pressed')==='true'");
+  await until(second, "document.querySelector('#layout button:nth-child(1)').getAttribute('aria-pressed')==='true'");
   assert.equal(await js<number>(page, "fetch('/state').then(r=>r.json()).then(s=>s.revision)"), oldRevision + 1);
   process.stdout.write("PASS comments stale page takes 409 without replay\n");
   await second.unroute("**/events"); await second.reload(); await ready(second);
@@ -174,7 +174,7 @@ try {
   await textarea.fill("Keep this local draft");
   await js(page, "document.querySelector('.composer textarea').setSelectionRange(3,8)");
   await second.getByRole("button", { name: "Stacked", exact: true }).click();
-  await until(page, "document.querySelector('[data-layout=stacked]').getAttribute('aria-pressed')==='true'");
+  await until(page, "document.querySelector('#layout button:nth-child(2)').getAttribute('aria-pressed')==='true'");
   assert.deepEqual(await js<(string | number | boolean)[]>(page, "(()=>{const t=document.querySelector('.composer textarea');return [document.activeElement===t,t.value,t.selectionStart,t.selectionEnd]})()"), [true, "Keep this local draft", 3, 8]);
   await page.getByRole("textbox", { name: "Filter files" }).focus();
   await second.locator(".comment-band").filter({ hasText: "Expanded context" }).getByRole("button", { name: "Delete", exact: true }).click();

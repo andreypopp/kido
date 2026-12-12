@@ -15,7 +15,7 @@ try {
   const row = page.locator("file-tree-container").locator('[data-item-path="ko_server/src/stop.rs"]');
   assert.ok((await row.textContent() ?? "").includes("+14"));
   assert.equal(await row.locator('[data-item-section="git"]').textContent(), "A");
-  assert.deepEqual(await js(page, `['#totals .sum','.counts','#comments-button','#tree-button'].map(selector=>getComputedStyle(document.querySelector(selector)).fontVariantNumeric).concat(getComputedStyle(document.querySelector('file-tree-container').shadowRoot.querySelector('[data-item-section="decoration"]')).fontVariantNumeric)`), Array(5).fill('tabular-nums'));
+  assert.deepEqual(await js(page, `['#totals .sum','.counts','#comments-button button','#tree-button'].map(selector=>getComputedStyle(document.querySelector(selector)).fontVariantNumeric).concat(getComputedStyle(document.querySelector('file-tree-container').shadowRoot.querySelector('[data-item-section="decoration"]')).fontVariantNumeric)`), Array(5).fill('tabular-nums'));
   await row.click();
   await page.waitForFunction("window.kodiff.view.getRenderedItems().some(i=>i.id==='5'&&i.element.querySelector('.fh'))");
   await page.waitForFunction("(()=>{const header=document.querySelector('.fh[data-file=\"5\"]').getBoundingClientRect(),viewport=document.getElementById('diff').getBoundingClientRect();return header.top>=viewport.top&&header.bottom<=viewport.bottom})()");
@@ -45,15 +45,15 @@ try {
   await page.setViewportSize({ width: 440, height: 820 });
   await page.locator("#tree-button").click();
   await page.locator('#sidebar').waitFor({ state: 'visible', timeout: 5000 });
-  const narrowWrap = page.locator('#sidebar footer #wrap');
+  const narrowWrap = page.locator('#sidebar footer #wrap button');
   assert.equal(await narrowWrap.isVisible(), true, 'Files menu has a Wrap foot');
   await narrowWrap.click();
-  await page.waitForFunction("document.getElementById('wrap').getAttribute('aria-pressed')==='false'");
+  await page.waitForFunction("document.querySelector('#wrap button').getAttribute('aria-pressed')==='false'");
   assert.equal(await narrowWrap.isVisible(), true);
   await narrowWrap.focus();
   await page.keyboard.press('Shift+Tab');
   await page.keyboard.press('Tab');
-  await page.waitForFunction("document.activeElement.id==='wrap'", undefined, { timeout: 5000 });
+  await page.waitForFunction("document.activeElement===document.querySelector('#wrap button')", undefined, { timeout: 5000 });
   assert.equal(await page.locator('#sidebar').isVisible(), true);
   await page.locator("file-tree-container").locator('[data-item-path="ko_server/src/router.rs"]').click();
   await page.locator('#sidebar').waitFor({ state: 'hidden', timeout: 5000 });
@@ -72,7 +72,7 @@ try {
   assert.ok(wrap.boundaries.every(boundary => /\s/.test(boundary)), JSON.stringify(wrap));
   await wrapping.locator('#diff').focus();
   await wrapping.keyboard.press('w');
-  await wrapping.waitForFunction("document.getElementById('wrap').getAttribute('aria-pressed')==='false'", undefined, { timeout: 5000 });
+  await wrapping.waitForFunction("document.querySelector('#wrap button').getAttribute('aria-pressed')==='false'", undefined, { timeout: 5000 });
   const unwrapped = await js<number>(wrapping, `(()=>{const line=window.kodiff.view.getRenderedItems()[0].element.shadowRoot.querySelector('[data-line-type=change-addition][data-line]');return line.getBoundingClientRect().height/parseFloat(getComputedStyle(line).lineHeight)})()`);
   assert.equal(unwrapped, 1);
   await wrapping.keyboard.press('L');
@@ -80,7 +80,7 @@ try {
   await wrapping.keyboard.press('0');
   await wrapping.waitForFunction("document.querySelector('#horizontal-scroll').scrollLeft===0", undefined, { timeout: 5000 });
   await wrapping.keyboard.press('w');
-  await wrapping.waitForFunction("document.getElementById('wrap').getAttribute('aria-pressed')==='true'", undefined, { timeout: 5000 });
+  await wrapping.waitForFunction("document.querySelector('#wrap button').getAttribute('aria-pressed')==='true'", undefined, { timeout: 5000 });
   await wrapping.close(); process.stdout.write("PASS code wraps at spaces; w toggles, L scrolls and 0 resets\n");
   const shared = await run.browser.newPage({ viewport: { width: 1100, height: 820 } });
   const sharedPatch = [0, 1, 2].map(file => `diff --git a/shared${file}.js b/shared${file}.js\n--- a/shared${file}.js\n+++ b/shared${file}.js\n@@ -1,80 +1,80 @@\n${Array.from({ length: 80 }, (_, row) => `-${file === 2 ? 'short' : longLine} // old ${row}`).join('\n')}\n${Array.from({ length: 80 }, (_, row) => `+${file > 0 ? 'short' : longLine} // new ${row}`).join('\n')}\n`).join('');
@@ -91,7 +91,7 @@ try {
   const cursorTop = () => js<number>(shared, `window.kodiff.view.getRenderedItems()[0].element.shadowRoot.querySelector('[data-line][data-kodiff-cursor="line"]').getBoundingClientRect().top`);
   const beforeWrap = await cursorTop();
   await shared.keyboard.press('w');
-  await shared.waitForFunction("document.getElementById('wrap').getAttribute('aria-pressed')==='false'");
+  await shared.waitForFunction("document.querySelector('#wrap button').getAttribute('aria-pressed')==='false'");
   const afterWrap = await cursorTop();
   assert.ok(Math.abs(afterWrap - beforeWrap) <= 1, `w keeps cursor screen top: ${beforeWrap} -> ${afterWrap}`);
   const positions = () => js<{ text: number[]; fixed: number[]; indent: number[] }>(shared, `(()=>{const root=window.kodiff.view.getRenderedItems().find(item=>item.id==='0').element.shadowRoot;const lines=[...root.querySelectorAll('[data-line="40"]')];return {text:lines.map(line=>{const range=document.createRange();const text=document.createTreeWalker(line,NodeFilter.SHOW_TEXT).nextNode();range.setStart(text,0);range.setEnd(text,1);return range.getBoundingClientRect().left}),fixed:[...root.querySelectorAll('[data-column-number="40"], [data-line="40"]')].map(node=>node.getBoundingClientRect().left).concat([...document.querySelectorAll('.comment-band')].map(node=>node.getBoundingClientRect().left)),indent:lines.map(line=>parseFloat(getComputedStyle(line,'::before').textIndent))}})()`);
@@ -126,7 +126,7 @@ try {
   await shared.keyboard.press('0');
   await shared.waitForFunction("document.getElementById('horizontal-scroll').scrollLeft===0", undefined, { timeout: 5000 });
   await shared.keyboard.press('w');
-  await shared.waitForFunction("document.getElementById('wrap').getAttribute('aria-pressed')==='true'", undefined, { timeout: 5000 });
+  await shared.waitForFunction("document.querySelector('#wrap button').getAttribute('aria-pressed')==='true'", undefined, { timeout: 5000 });
   await shared.keyboard.press('L');
   assert.equal(await js(shared, "document.getElementById('horizontal-scroll').scrollLeft"), 0, 'horizontal keys are ignored while wrapped');
   await shared.close(); process.stdout.write('PASS shared horizontal offset, fixed chrome, cursor anchor and native scroller geometry\n');

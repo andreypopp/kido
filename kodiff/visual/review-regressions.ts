@@ -19,7 +19,7 @@ try {
   await page.goto(run.url); await ready(page);
   await page.evaluate(`window.kodiff.view.scrollTo({type:'item',id:'${file}',align:'start'})`);
   await page.getByText("Before edit", { exact: true }).waitFor();
-  await page.waitForFunction("!document.getElementById('send-button').disabled");
+  await page.waitForFunction("!document.querySelector('#send-button button').disabled");
   await page.locator('.comment-band').filter({ hasText: 'Before edit' }).getByRole('button', { name: 'Edit', exact: true }).click();
   assert.equal(await page.getByRole('button', { name: 'Choose an agent' }).isDisabled(), true);
   await page.getByRole('textbox', { name: 'Comment for the agent' }).fill('After queued edit');
@@ -33,7 +33,7 @@ try {
   const planPath = join(run.scratch, 'ko-plan.json');
   const plan = JSON.parse(await readFile(planPath, 'utf8')); plan.expectedText = expected;
   await writeFile(planPath, JSON.stringify(plan));
-  await page.getByRole('button', { name: 'Send review to @kido-main' }).click(); release();
+  await page.getByRole('button', { name: 'Send to @kido-main' }).click(); release();
   await page.getByRole('status').filter({ hasText: 'Sent 1 comment to @kido-main' }).waitFor();
   const calls = (await readFile(join(run.scratch, 'ko-calls.jsonl'), 'utf8')).trim().split('\n').map(text => JSON.parse(text));
   assert.equal(JSON.parse(calls.find(call => call.args.at(-1) === '/prompt').input).text, expected);
@@ -54,7 +54,7 @@ try {
   await receiver.goto(run.url); await ready(receiver);
   await receiver.waitForFunction("document.getElementById('comments-button').textContent==='Comments 1'");
   await receiver.locator('#diff').focus(); await receiver.keyboard.press('r');
-  await receiver.waitForFunction("document.getElementById('comments-button').getAttribute('aria-pressed')==='true'");
+  await receiver.waitForFunction("document.querySelector('#comments-button button').getAttribute('aria-pressed')==='true'");
   await page.evaluate(async file => {
     const state = await fetch('/state').then(async response => JSON.parse(await response.text()));
     await fetch('/review', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ revision: state.revision, review: { ...state.review, comments: [...state.review.comments, { id: 'remote-context', file, place: { type: 'lines', side: 'new', first: 1, last: 1 }, text: 'Remote context comment' }] } }) });
@@ -79,7 +79,7 @@ try {
   await receiver.getByText('Remote context comment', { exact: true }).waitFor();
   await receiver.locator('.comment-band').filter({ hasText: 'Remote context comment' }).getByRole('button', { name: 'Edit', exact: true }).click();
   assert.equal(await receiver.getByRole('button', { name: 'Choose an agent' }).isDisabled(), true);
-  await receiver.evaluate("document.getElementById('send-arrow').click()");
+  await receiver.evaluate("document.querySelector('#send-button button[aria-haspopup]').click()");
   assert.equal(await receiver.getByRole('menu').isVisible(), false);
   await receiver.getByRole('textbox', { name: 'Comment for the agent' }).press('Escape');
   await receiver.getByRole('textbox', { name: 'Comment for the agent' }).press('Escape');
@@ -91,7 +91,7 @@ try {
   await receiver.locator('#diff').focus(); await receiver.keyboard.press('S'); await deadline('agent refresh', 5, agentsArrived);
   await receiver.keyboard.press('c'); await receiver.getByRole('textbox', { name: 'Comment for the agent' }).waitFor();
   const refreshed = receiver.waitForResponse(response => response.url().endsWith('/agents')); releaseAgents(); await refreshed;
-  await receiver.waitForFunction("document.getElementById('send-arrow').disabled");
+  await receiver.waitForFunction("document.querySelector('#send-button button[aria-haspopup]').disabled");
   assert.equal(await receiver.getByRole('menu').isVisible(), false);
   await receiver.getByRole('textbox', { name: 'Comment for the agent' }).press('Escape');
   process.stdout.write('PASS remote context rebuilds comments-only after contents arrive; Find uses active indices; composer keeps its mode\n');

@@ -83,7 +83,7 @@ const root = "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDif
   await pin('native horizontal owner keeps library columns fixed', 'production', async page => {
     await page.locator('#diff').focus();
     await page.keyboard.press('w');
-    await until(page, "document.getElementById('wrap').getAttribute('aria-pressed')==='false'");
+    await until(page, "document.querySelector('#wrap button').getAttribute('aria-pressed')==='false'");
     assert.equal(await js(page, 'window.kodiff.options.overflow'), 'wrap');
     const columns = await js<{ overflow: string; offset: number; width: number; scroll: number }[]>(page, `(()=>[...${root}.querySelectorAll('[data-code]')].map(node=>({overflow:getComputedStyle(node).overflowX,offset:node.scrollLeft,width:node.clientWidth,scroll:node.scrollWidth})))()`);
     assert.ok(columns.every(column => column.offset === 0));
@@ -97,7 +97,7 @@ const root = "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDif
     await js(page, `(()=>{document.documentElement.style.setProperty('--ko-font-size','${size}px');window.dispatchEvent(new Event('ko-theme'))})()`);
     await js(page, "new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))");
     const measure = () => js<{gutters:{side:string;width:number}[];rows:{y:number;height:number;font:number;line:number}[]}>(page, `(()=>{const root=${root};return {gutters:[...root.querySelectorAll('[data-column-number],[data-gutter-buffer]')].map(n=>({side:n.closest('[data-code]')?.getAttribute('data-code'),width:n.getBoundingClientRect().width})),rows:[...root.querySelectorAll('[data-line]')].map(n=>({y:n.getBoundingClientRect().y,height:n.getBoundingClientRect().height,font:parseFloat(getComputedStyle(n).fontSize),line:parseFloat(getComputedStyle(n).lineHeight)}))}})()`);
-    const controlHeights = await js<number[]>(page, `(()=>{const probe=document.createElement('div');probe.style.width='var(--h-control)';document.body.append(probe);const height=probe.getBoundingClientRect().width;probe.remove();return [height,...[...document.querySelectorAll('#comments-button,#layout,.send-split')].map(n=>n.getBoundingClientRect().height)]})()`);
+    const controlHeights = await js<number[]>(page, `(()=>{const probe=document.createElement('div');probe.style.width='var(--h-control)';document.body.append(probe);const height=probe.getBoundingClientRect().width;probe.remove();return [height,...[...document.querySelectorAll('#review-controls .ko-toggle-word,#send-button button')].map(n=>n.getBoundingClientRect().height)]})()`);
     assert.ok(controlHeights.every(height=>height===controlHeights[0]), 'all controls use the control token');
     await until(page, `!!window.kodiff.tree.getFileTreeContainer().shadowRoot.querySelector('[data-item-path="src/block.ts"]')`, "window.kodiff.tree.getItem('src/block.ts').select();window.kodiff.tree.scrollToPath('src/block.ts',{focus:false})");
     const treeText = () => js<number[]>(page, `(()=>{const row=window.kodiff.tree.getFileTreeContainer().shadowRoot.querySelector('[data-item-path="src/block.ts"]'),name=row.querySelector('[data-item-section="content"] > :first-child'),r=name.getBoundingClientRect(),p=row.getBoundingClientRect();return [r.x-p.x,r.y-p.y,r.width,r.height]})()`);
@@ -156,7 +156,7 @@ const root = "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDif
     const boxes = () => js(page, "['diff'].map(id=>document.getElementById(id).getBoundingClientRect().toJSON())");
     const before = await boxes();
     await page.locator('#tree-button').click();
-    await page.locator('#send-button').click();
+    await page.getByRole('button', { name: 'Send to @kido-main' }).click();
     await page.locator('#toast button').waitFor();
     assert.deepEqual(await boxes(), before, 'toast does not move the bar or diff');
     for (const width of [440, 1200]) {

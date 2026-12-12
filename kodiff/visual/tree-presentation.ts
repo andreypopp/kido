@@ -99,7 +99,7 @@ try {
   await page.locator("#toast button").waitFor();
   await page.locator("#tree-button").click();
   await page.waitForFunction("document.getElementById('toast').closest('footer')!==null", undefined, { timeout: 5000 });
-  await page.locator("#send-arrow").focus();
+  await page.getByRole("button", { name: "Choose an agent" }).focus();
   await page.keyboard.press("Tab");
   await page.waitForFunction("document.activeElement.textContent==='Undo'", undefined, { timeout: 5000 });
   await page.keyboard.press("Enter");

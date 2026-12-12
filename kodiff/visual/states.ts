@@ -86,10 +86,10 @@ try {
         }
       }
       if (["line", "range", "edit"].includes(state)) await page.getByRole("textbox", { name: "Comment for the agent" }).waitFor();
-      if (!failures[state] && state !== "noagent") await page.waitForFunction("document.getElementById('send-button').getAttribute('aria-label')==='Send review to @kido-main'");
+      if (!failures[state] && state !== "noagent") await page.waitForFunction("document.querySelector('#send-button button').textContent==='Send to @kido-main'");
       if (["review", "pick", "noagent"].includes(state)) {
         await page.locator("#diff").focus(); await page.keyboard.press("r");
-        await page.waitForFunction("document.getElementById('comments-button').getAttribute('aria-pressed')==='true'");
+        await page.waitForFunction("document.querySelector('#comments-button button').getAttribute('aria-pressed')==='true'");
         await page.getByText('@@ line 6', { exact: true }).filter({ visible: true }).first().waitFor();
       }
       if (["pick", "noagent"].includes(state)) { if (width === 440) await page.locator("#tree-button").click(); await page.getByRole("button", { name: "Choose an agent" }).click(); await page.getByRole("menu").waitFor(); }
