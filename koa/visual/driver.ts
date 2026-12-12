@@ -64,10 +64,10 @@ if (context.fixture === 'TopicsWidget') {
     equal(await js(web,"(()=>{const title=document.querySelector('#topics>.ko-topics-line').getBoundingClientRect(),user=document.querySelector('#items .user').getBoundingClientRect(),measure=parseFloat(getComputedStyle(document.querySelector('#transcript')).maxWidth);return title.width<=measure+.5&&Math.abs(title.width-user.width)<.5})()"),true,'The title is capped at the measure and matches the user band');
   }
   await js(web,"document.querySelector('#scroll').scrollTop=0"); await ready(web);
-  await capture('main');
+  await context.until(web,"document.querySelector('#topics').dataset.form==='wide'&&!!document.querySelector('#topics>.ko-topics .ko-topic')");await capture('main');
   const boxes = () => js(web,"JSON.stringify({top:document.querySelector('#scroll').scrollTop,rows:Array.from(document.querySelectorAll('#items .user,#items .assistant')).map(row=>{const r=row.getBoundingClientRect();return [row.dataset.seq,r.top,r.height]})})");
   await web.setViewportSize({width:1080,height:240});await context.until(web,"(()=>{const s=document.querySelector('#scroll');return Math.abs(s.scrollHeight-s.clientHeight-s.scrollTop)<1})()");await ready(web);
-  await capture('main-scrolled');
+  await context.until(web,"getComputedStyle(document.querySelector('#topics .ko-topics-line'),'::after').opacity==='1'");await capture('main-scrolled');
   for (const reader of [false,true]) {
     if(reader){await js(web,"(()=>{const scroll=document.querySelector('#scroll');scroll.dispatchEvent(new WheelEvent('wheel',{deltaY:-100,bubbles:true}));scroll.scrollTop=20;scroll.dispatchEvent(new Event('scroll'));return true})()");await ready(web)}
     const before=await boxes();await show('1');await show('0');equal(await boxes(),before,reader?'Reader geometry survives a topic switch':'Follower geometry survives a topic switch');
@@ -80,8 +80,8 @@ if (context.fixture === 'TopicsWidget') {
   equal(await js(web,"document.activeElement.closest('#prompt')!==null"),true,'Rename Escape returns focus to the composer');
   await js(web,"(()=>{const dt=new DataTransfer(),from=document.querySelector('#topics .ko-topic[data-topic-colour=\"5\"]'),into=document.querySelector('#topics .ko-topic[data-topic-colour=\"1\"]');from.dispatchEvent(new DragEvent('dragstart',{bubbles:true,dataTransfer:dt}));into.dispatchEvent(new DragEvent('dragover',{bubbles:true,cancelable:true,dataTransfer:dt}));return true})()");await capture('merge');
   await js(web,"document.querySelector('#topics .ko-topic[data-topic-colour=\"5\"]').dispatchEvent(new DragEvent('dragend',{bubbles:true}))");await show('0');await js(web,"(()=>{const s=document.querySelector('#scroll');s.scrollTop=0;s.dispatchEvent(new Event('scroll'));return true})()");await ready(web);
-  await js(web,"(()=>{const dt=new DataTransfer(),from=document.querySelector('#topics .ko-topic[data-topic-colour=\"1\"]'),into=document.querySelector('#items .user');from.dispatchEvent(new DragEvent('dragstart',{bubbles:true,dataTransfer:dt}));into.dispatchEvent(new DragEvent('dragover',{bubbles:true,cancelable:true,dataTransfer:dt}));return true})()");await context.until(web,"!!document.querySelector('.topic-over')");await capture('move');await js(web,"document.querySelector('#topics .ko-topic[data-topic-colour=\"1\"]').dispatchEvent(new DragEvent('dragend',{bubbles:true}))");
-  await advance();await show('1');await context.until(web,"document.querySelector('#items').textContent.includes('provider answered')");await capture('session');
+  await js(web,"(()=>{const dt=new DataTransfer(),from=document.querySelector('#topics .ko-topic[data-topic-colour=\"1\"]'),into=document.querySelector('#items .user');from.dispatchEvent(new DragEvent('dragstart',{bubbles:true,dataTransfer:dt}));into.dispatchEvent(new DragEvent('dragover',{bubbles:true,cancelable:true,dataTransfer:dt}));return true})()");await context.until(web,"!!document.querySelector('.topic-over')");await web.mouse.move(700,500);await context.until(web,"JSON.stringify(Array.from(document.querySelectorAll('#topics>.ko-topics .ko-topic:not(.ko-topic-archived):not(.ko-topic-new)'),row=>row.dataset.topicColour))===JSON.stringify(['5','0','1','2','3'])");await capture('move');await js(web,"document.querySelector('#topics .ko-topic[data-topic-colour=\"1\"]').dispatchEvent(new DragEvent('dragend',{bubbles:true}))");
+  await advance();await show('1');await web.mouse.move(700,500);await context.until(web,"document.querySelector('#items').textContent.includes('provider answered')");equal(await js(web,"document.querySelector('#topics .ko-topic:hover')===null"),true,'No topic row is hovered in the session capture');await capture('session');
   await show('2');await web.mouse.move(700,500);await context.until(web,"document.querySelector('#dock').textContent.includes('Use the short form')&&!!document.querySelector('#topics .ko-topic[data-topic-colour=\"0\"] .ko-dot-waiting')");equal(await js(web,"document.querySelector('#topics .ko-dots')===null&&document.querySelector('#dock').textContent.includes('waits for Stop the server on exit')&&getComputedStyle(document.querySelector('#topics .ko-topic[data-topic-colour=\"2\"] .ko-topic-mark-rest')).display!=='none'"),true,'The held row waits for the dialog-owning topic, which is waiting rather than working');await capture('waiting');
   await advance();await show('0');await web.setViewportSize({width:520,height:800});await context.until(web,"document.querySelector('#topics').dataset.form==='narrow'&&!!document.querySelector('.ko-topics-line .ko-dot-waiting')");equal(await js(web,"getComputedStyle(document.querySelector('#transcript')).paddingTop"),'50px','The narrow transcript uses the same title spacing');await capture('narrow');
   await web.locator('.ko-topics-line').click();await context.until(web,"!!document.querySelector('#topics .ko-popup')");equal(await js(web,"document.activeElement.closest('#prompt')!==null"),true,'Opening the popup leaves the composer focused');await capture('narrow-open');
@@ -129,12 +129,13 @@ async function koaComponentSnapshot(capture: string, selector: string, padding: 
   const web = requireValue(context.browser), drivingSize = viewport(), encoded = JSON.stringify(selector);
   try {
     for (let attempt = 0; attempt < 3; attempt++) {
-      const [growth] = await js<number[]>(web, `(()=>{const nodes=[...document.querySelectorAll(${encoded})],scroll=document.querySelector('#scroll');if(!nodes.length||!nodes.every(node=>scroll.contains(node)))return [0];const rects=nodes.map(node=>node.getBoundingClientRect()),height=Math.max(...rects.map(r=>r.bottom))-Math.min(...rects.map(r=>r.top)),inset=parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--ko-inset-top'))||0;return [height+document.querySelector('#dock').getBoundingClientRect().height+inset+${padding.top + padding.bottom}+32-innerHeight]})()`);
+      const [growth] = await js<number[]>(web, `(()=>{const nodes=[...document.querySelectorAll(${encoded})],scroll=document.querySelector('#scroll');if(!nodes.length||!nodes.every(node=>scroll.contains(node)))return [0];const rects=nodes.map(node=>node.getBoundingClientRect()),height=Math.max(...rects.map(r=>r.bottom))-Math.min(...rects.map(r=>r.top)),lead=parseFloat(getComputedStyle(document.querySelector('#transcript')).paddingTop);return [height+document.querySelector('#dock').getBoundingClientRect().height+lead+${padding.top + padding.bottom}+32-innerHeight]})()`);
       if (Number.isFinite(growth) && growth > 0) await resizeKoa(web, drivingSize.width, viewport().height + Math.ceil(growth));
-      await js(web, `(()=>{const nodes=[...document.querySelectorAll(${encoded})],scroll=document.querySelector('#scroll');if(!nodes.length||!nodes.every(node=>scroll.contains(node)))return true;const rects=nodes.map(node=>node.getBoundingClientRect()),top=Math.min(...rects.map(r=>r.top)),bottom=Math.max(...rects.map(r=>r.bottom));if(top<${padding.top}||bottom>document.querySelector('#dock').getBoundingClientRect().top-${padding.bottom}){window.koaFollowEnabled=false;scroll.dispatchEvent(new WheelEvent('wheel',{deltaY:-1,bubbles:true}));scroll.scrollTop+=top-scroll.getBoundingClientRect().top-${padding.top + 8}}return true})()`);
+      await js(web, `(()=>{const nodes=[...document.querySelectorAll(${encoded})],scroll=document.querySelector('#scroll');if(!nodes.length||!nodes.every(node=>scroll.contains(node)))return true;const rects=nodes.map(node=>node.getBoundingClientRect()),top=Math.min(...rects.map(r=>r.top)),bottom=Math.max(...rects.map(r=>r.bottom)),lead=parseFloat(getComputedStyle(document.querySelector('#transcript')).paddingTop);if(top<scroll.getBoundingClientRect().top+lead+${padding.top}||bottom>document.querySelector('#dock').getBoundingClientRect().top-${padding.bottom}){window.koaFollowEnabled=false;scroll.dispatchEvent(new WheelEvent('wheel',{deltaY:-1,bubbles:true}));scroll.scrollTop+=top-scroll.getBoundingClientRect().top-lead-${padding.top + 8};scroll.dispatchEvent(new Event('scroll'))}return true})()`);
       await ready(web);
       if (await js(web, `(()=>{const nodes=[...document.querySelectorAll(${encoded})];return nodes.length>0&&nodes.every(node=>{const r=node.getBoundingClientRect();return r.top>=${padding.top}&&r.bottom+${padding.bottom}<=innerHeight&&r.left>=${padding.left}&&r.right+${padding.right}<=innerWidth})})()`) === true) break;
     }
+    equal(await js(web, `(()=>{const scroll=document.querySelector('#scroll'),nodes=[...document.querySelectorAll(${encoded})];if(!nodes.every(node=>scroll.contains(node)))return true;const lead=parseFloat(getComputedStyle(document.querySelector('#transcript')).paddingTop);return nodes.every(node=>node.getBoundingClientRect().top>=scroll.getBoundingClientRect().top+lead-.5)})()`), true, 'A revealed component starts below the topic title at ' + capture);
     await context.pageSnapshot(capture, owner, selector, padding);
   } finally { if (viewport().width !== drivingSize.width || viewport().height !== drivingSize.height) await resizeKoa(web, drivingSize.width, drivingSize.height); }
 }
@@ -325,7 +326,7 @@ async function assertCaptureWidth(web: Page, name: string, scenario: Scenario) {
         case "views":
             const narrow = viewport().width < 750
             const root = key == "subagent-root"
-            const expectedPadding = root ? (narrow ? "10px" : "14px") : (narrow ? "36px" : "40px")
+            const expectedPadding = root ? "50px" : (narrow ? "36px" : "40px")
             const padding = await webviewJS(web, "getComputedStyle(document.querySelector('#transcript')).paddingTop")
             equal(padding, expectedPadding, "View padding follows the current width")
             if (root) {
@@ -552,7 +553,7 @@ async function driveViews(web: Page, width: number, height: number, bar: boolean
         await resizeKoa(web, width, height)
         const rootDock = await dock()
         const rootPadding = await text("getComputedStyle(document.querySelector('#transcript')).paddingTop")
-        equal(rootPadding, narrow ? "10px" : "14px", "The root view has no bar and no extra padding")
+        equal(rootPadding, "50px", "The root transcript clears the topic title in both forms")
         const rootBar = await webviewJS(web, "document.querySelector('#path').hidden&&!document.body.classList.contains('viewing')&&document.querySelector('#prompt .cm-placeholder')?.textContent==='Message koa…'")
         equal(rootBar, true, "The root view shows no bar and the composer keeps koa")
         await click(".assistant a.ko-mention")
@@ -581,7 +582,7 @@ async function driveViews(web: Page, width: number, height: number, bar: boolean
         await webviewUntil(web, "document.querySelector('#path').hidden&&!document.body.classList.contains('viewing')&&document.querySelector('#prompt .cm-placeholder')?.textContent==='Message koa…'")
         await followed()
         const backPadding = await text("getComputedStyle(document.querySelector('#transcript')).paddingTop")
-        equal(backPadding, narrow ? "10px" : "14px", "The root view takes the padding back")
+        equal(backPadding, "50px", "Returning to the root restores topic title spacing")
         const backDock = await dock()
         equal(backDock, rootDock, "The dock stays where it was")
         await capture(prefix + "root")
@@ -2138,8 +2139,8 @@ echo release
         await capture("composer-working")
         await webviewJS(web, "(()=>{window.composer.setText('');return true})()")
         await capture("narrow-stream")
-        const caretCount = await webviewJS(web, "document.querySelectorAll('.ko-dots').length")
-        equal(caretCount, 1)
+        const caretCount = await webviewJS(web, "document.querySelectorAll('#transcript .ko-dots').length")
+        equal(caretCount, 1, 'The streaming transcript has one caret; topic activity is separate')
         await webviewUntil(web, "(()=>{document.querySelector('#scroll').scrollTop=0;return document.querySelector('.user .t')!==null})()")
         await webviewJS(web, "(()=>{document.querySelector('#prompt .cm-content').blur();window.savedUser=document.querySelector('.user .t');window.savedText=[...savedUser.querySelector('p').childNodes].find(node=>node.nodeType===Node.TEXT_NODE);const range=document.createRange();range.setStart(savedText,0);range.setEnd(savedText,4);getSelection().removeAllRanges();getSelection().addRange(range);return true})()")
         const initialSelection = await webviewJS(web, "getSelection().toString()")
@@ -2257,7 +2258,7 @@ echo release
             await webviewUntil(web, "document.querySelector('#picker').hidden");
             await web.locator('#model').click();
             await webviewUntil(web, "!document.querySelector('#picker').hidden");
-            await web.locator('#scroll').click({ position: { x: width - 2, y: 2 } });
+            await web.locator('#scroll').click({ position: { x: width - 2, y: width <= 750 ? 60 : height - 2 } });
             await webviewUntil(web, "document.querySelector('#picker').hidden&&document.activeElement===document.querySelector('.cm-content')");
             await advance()
             await webviewUntil(web, "document.querySelector('.nrow')&&document.querySelectorAll('.ko-foot-cells .koa-extra').length===2")
@@ -2276,7 +2277,7 @@ echo release
                 await advance()
                 if (ready) { await webviewUntil(web, ready) }
             }
-            await webviewUntil(web, "document.querySelectorAll('.transcript-run').length===1&&document.querySelector('.transcript-run .step')?.textContent.includes('where the rule belongs')&&document.querySelector('.transcript-run .worked.ko-run-error')?.textContent.startsWith('Worked for ')&&document.querySelector('#items').textContent.includes('This operation was aborted')")
+            await webviewUntil(web, "document.querySelectorAll('.transcript-run').length===1&&document.querySelector('.transcript-run .step')?.textContent.includes('where the rule belongs')&&document.querySelector('.transcript-run .worked.ko-run-error')?.textContent.startsWith('Worked for ')&&!document.querySelector('.transcript-run .step .notice.ko-run-error')&&document.querySelector('#items').textContent.includes('This operation was aborted')")
             const expanded = await webviewJS(web, "(()=>{const line=document.querySelector('.transcript-run>.ko-run-line');if(line.getAttribute('aria-expanded')!=='true')line.click();return line.getAttribute('aria-expanded')==='true'})()")
             equal(expanded, true)
             await capture("times")

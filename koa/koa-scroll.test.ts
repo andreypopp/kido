@@ -44,14 +44,22 @@ test('a hidden topic message stays unread until shown and wins over the saved an
   state = reduce(state, [{ type: 'scope', scope: saved.scope }]).state;
   assert.deepEqual(state.mode.kind === 'landing' && state.mode.target.at, 'unread');
   state = reduce(state, [{ type: 'item', seq: 10, kind: 'assistant', shown: true, visible: true, appended: false, focused: false }]).state;
-  assert.deepEqual(state.mode, { kind: 'landing', target: { at: 'reader', anchor: { item: { kind: 'message', seq: 10 }, edge: 'row', offset: 0 } } });
+  assert.deepEqual(state.mode, { kind: 'landing', target: { at: 'reader', lead: true, anchor: { item: { kind: 'message', seq: 10 }, edge: 'row', offset: 0 } } });
   assert.deepEqual(state.unread.candidates.get(10)?.get('')?.status, 'unread');
   const landed = scrollUpdate(state, [], {
-    now: 1000, top: 0, max: 1000, viewport: 500, width: 700, dock: 250, origin: 0,
+    now: 1000, top: 0, max: 1000, viewport: 500, width: 700, dock: 250, origin: 0, lead: 54,
     focused: true, visible: true, reducedMotion: true,
-    lookup: () => ({ kind: 'mounted', row: row(10, 620) }),
+    lookup: () => ({ kind: 'mounted', row: row(10, 600) }),
   });
-  assert.equal(landed.decision.scrollTop, 620);
+  assert.equal(landed.decision.scrollTop, 546);
+  assert.deepEqual(landed.state.mode, { kind: 'reader', anchor: { item: { kind: 'message', seq: 10 }, edge: 'row', offset: 54 } });
+});
+test('a moved-turn navigation lands at the measured lead and then keeps its true offset', () => {
+  const f = fixture(), anchor = { item: { kind: 'message' as const, seq: 10 }, offset: 0, edge: 'row' as const };
+  const landed = f.step([{ type: 'navigate', anchor, lead: true }], { top: 0, lead: 54, rows: [row(10, 600)], loaded: [anchor.item] });
+  assert.equal(landed.decision.scrollTop, 546);
+  assert.deepEqual(landed.state.mode, { kind: 'reader', anchor: { ...anchor, offset: 54 } });
+  assert.equal(f.step([{ type: 'layout', cause: 'layout' }], { lead: 70, rows: [row(10, 650)] }).decision.scrollTop, 596);
 });
 for (const shown of [false, true]) test(`pending sends of other topics survive an active send (${shown})`, () => {
   const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'), C = parseTopicId('cccccccc'); assert.ok(A && B && C);
