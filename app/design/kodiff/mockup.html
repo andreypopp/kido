@@ -343,7 +343,7 @@ const KEYS=[['Move',[['j ↓','Next row'],['k ↑','Previous row'],['h ←','Old
  ['In the composer',[['⌘ Return','Add or save the comment'],['Escape','Cancel; twice discards text']]],
  ['Review',[['v','Mark the file viewed'],['r','Comments only, or all'],['S','Send menu'],['y','Copy as Markdown']]],
  ['View',[['s','Split or stacked'],['/','Filter the files'],['t','Open or close the tree'],['T','Hide or show the tree column'],['?','This list'],['q','Close kodiff']]],
- ['In the filter',[['↓ Return','First matching file'],['Escape','Clear; back to the diff']]],
+ ['In the filter',[['↓','First match in the tree'],['Return','Go to the first match'],['Escape','Clear; back to the diff']]],
  ['In the tree',[['j ↓','Next row'],['k ↑','Previous row'],['h ←','Fold the directory'],['l →','Unfold the directory'],['Return Space','Go to the file in the diff'],['v','Mark the file viewed'],['Escape','Back to the diff']]],
  ['Everywhere',[['Tab','Next region or control'],['Shift Tab','Previous region or control']]]];
 const keycard=w=>`<div class="kc"><h3>Keys<i>✕</i></h3><div class="kg ${w<592?'c1':w<892?'c2':''}">${KEYS.map(g=>`<div class="kgr"><h4>${g[0]}</h4>${g[1].map(r=>`<div class="kr"><span>${r[0].split(' ').map(k=>`<kbd>${k}</kbd>`).join('')}</span><span>${r[1]}</span></div>`).join('')}</div>`).join('')}</div></div>`;

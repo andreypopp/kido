@@ -213,16 +213,18 @@ cancels; with text, the composer's foot says "Discard the comment?
 Escape again discards, any other key goes on". Tab goes to Cancel,
 then Comment. After a cancel the cursor is on the line it was on.
 
-**The filter** (`/`): typing filters the tree. Down or Return goes
-to the tree's first match; Escape empties the filter and goes back
+**The filter** (`/`): typing filters the tree. Down puts the
+tree's cursor on the first match; Return goes to the first match in
+the diff, its header at the top of the view, and the keys go back to
+the diff (the user, 2026-12-12); Escape empties the filter and goes back
 to the diff's cursor. While the tree is hidden, `/` opens the
 floating tree with the filter in focus.
 
-**The tree** (`t`, or Return or Down from the filter): `j` and `k`
+**The tree** (`t`, or Down from the filter): `j` and `k`
 (or Down and Up) move over the rows; `h` and `l` (or Left and
 Right) fold and unfold a directory;
 Return goes to the file in the diff, with the cursor on its
-header, and the keys go back to the diff; `v` marks the file;
+header and the header at the top of the view (also on a click), and the keys go back to the diff; `v` marks the file;
 Escape goes back to the diff's cursor without a move. The tree's
 cursor has a 1 px accent line above and below its row; the row of
 the file in view has its bar and its 12% fill ("Fewer surfaces").
