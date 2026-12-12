@@ -295,7 +295,20 @@ breaks it. The design's answers to the libraries' gaps:
   own elements in the library's slot under a line. A file comment is
   a file annotation in its side's column, so in the split layout it
   has the column's width (user). "Renamed with no change" and the
-  binary notice are file annotations too.
+  binary notice are file annotations too. These elements, and the
+  file header, are DOM that `view.ts` and `comments.ts` build, not
+  React: the library makes and removes them in its own frame with no
+  callback, and the no-jump rules depend on that order of events.
+  They take the component library's look by its class names (the
+  band, the text button, the count, the checkbox), and `page.css`
+  imports those sheets as page CSS; the light DOM of a slot needs no
+  shadow copy. The band has no tint and no bar of its own: its accent
+  bar is on the gutter, one line with the range's bar, and its text
+  starts at the code column (`--side` is `--indent` on `#diff`). A
+  page check (`visual/markup.ts`) renders each such component in
+  React with the properties that kodiff's markup must have and
+  compares it with the page's DOM, so the hand-written markup cannot
+  drift from the library.
 - **Comments only.** The library has no filter of lines, so
   `page/excerpt.ts` makes a small patch for each file with comments
   (real line numbers, one hunk for each group) and the mode is a

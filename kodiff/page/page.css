@@ -3,6 +3,9 @@
 @import "../../webview/ui/cursor-row.css";
 @import "../../webview/ui/keys-card.css";
 @import "../../webview/ui/text-button.css";
+@import "../../webview/ui/band.css";
+@import "../../webview/ui/count.css";
+@import "../../webview/ui/checkbox.css";
 @import "../../webview/ui/toggle-words.css";
 @import "../../webview/ui/filled-button.css";
 @import "../../webview/ui/notice-line.css";
@@ -41,7 +44,7 @@ button:focus-visible,input:focus-visible{outline:var(--s-1) solid var(--ko-color
 #sent-summary{font-size:var(--fs-small);color:var(--secondary)}
 .comment-band.sent{opacity:.7}
 #sidebar .ko-popup .chosen{color:var(--ko-color-4)}
-#diff{flex:1;min-width:0;height:100%;overflow:auto;outline:none;container-type:inline-size;contain:strict;overflow-anchor:none;will-change:scroll-position}
+#diff{--side:var(--indent);flex:1;min-width:0;height:100%;overflow:auto;outline:none;container-type:inline-size;contain:strict;overflow-anchor:none;will-change:scroll-position}
 #diff diffs-container{contain:layout paint style;overflow:clip}
 .fold{background:none;border:0;padding:0;flex:none;color:var(--secondary)}
 .A,.add{color:var(--ko-color-2)}
@@ -52,18 +55,11 @@ button:focus-visible,input:focus-visible{outline:var(--s-1) solid var(--ko-color
 .dir{color:var(--secondary)}
 .path b{font-weight:600}
 .fold-info{position:absolute;color:var(--secondary)}
-.show{border:0;background:none;padding:0;text-decoration:underline;font:inherit}
 .bubble{display:block;position:relative;width:var(--s-5);height:round(calc(var(--px) * 10),1px);border:1px solid currentColor;border-radius:round(calc(var(--px) * 3),1px)}
 .bubble::after{content:"";position:absolute;left:var(--s-1);bottom:round(calc(var(--px) * -4),1px);border:var(--s-1) solid transparent;border-top-color:currentColor;border-left-color:currentColor}
-.viewed input:checked{background:var(--ko-color-4);border-color:var(--ko-color-4)}
-.viewed input:checked::after{content:"✓";display:block;font:round(calc(var(--px) * 10),1px)/round(calc(var(--px) * 10),1px) -apple-system,system-ui,sans-serif;text-align:center}
 .comment-text{flex:1;min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}
-.comment-controls button{border:0;background:none;color:inherit;padding:0;text-decoration:underline;text-decoration-color:var(--line-color);text-underline-offset:var(--s-1);font:inherit}
-.comment-controls button:last-child:hover{color:var(--ko-color-1)}
 .composer textarea::placeholder{color:var(--faint-text)}
 .composer .primary kbd{font:var(--fs-mini)/var(--lh-mini) var(--ko-font-family);margin-left:round(calc(var(--px) * 10),1px)}
-.btn.primary{background:none;color:var(--action);font-weight:600}
-.btn:disabled{opacity:.5}
 #toast:empty{visibility:hidden}
 .notice{padding:var(--s-3) var(--s-5) round(calc(var(--px) * 10),1px) var(--indent);font:var(--fs-ui)/var(--lh-ui) -apple-system,system-ui,sans-serif;color:var(--secondary);text-align:left}
 [data-kodiff-rename] .notice{padding-left:calc(var(--gutter) + var(--indent))}
@@ -110,24 +106,20 @@ footer{display:flex;justify-content:flex-end;flex-wrap:wrap;padding:var(--s-4);g
 #layout{display:flex;align-items:center}
 #surface-toast{display:contents}
 #toast .ko-text-button::before{content:"· ";white-space:pre}
-.btn{white-space:nowrap;border:0;background:none;border-radius:var(--r-control);padding:0 var(--s-4);height:var(--h-control);font:var(--fs-ui)/var(--lh-ui) -apple-system,system-ui,sans-serif}
 .status{font:600 var(--fs-mini)/var(--lh-mini) var(--ko-font-family)}
 .counts,.fold-info,.viewed{font:var(--fs-small)/var(--lh-small) -apple-system,system-ui,sans-serif}
 .viewed{display:flex;align-items:center;color:var(--secondary);gap:var(--s-3)}
-.viewed input{appearance:none;border:1px solid var(--faint-text);margin:0;width:var(--mark);height:var(--mark);border-radius:var(--r-1)}
-.comment{border:0;background:none;color:var(--secondary);display:flex;align-items:center;padding:0 var(--s-4);height:var(--h-row);gap:var(--s-3);font:var(--fs-small)/var(--lh-small) -apple-system,system-ui,sans-serif}
-.comment-band{display:flex;align-items:flex-start;background:var(--ko-bg);gap:var(--s-5);padding:var(--s-3) var(--s-4) var(--s-3) var(--indent);font:var(--fs-ui)/var(--lh-ui) -apple-system,system-ui,sans-serif}
+.comment{display:flex;align-items:center;padding:0 var(--s-4);height:var(--h-row);gap:var(--s-3);font:var(--fs-small)/var(--lh-small) -apple-system,system-ui,sans-serif}
+.comment-band>.ko-band-content{display:flex;align-items:flex-start;flex-wrap:wrap;gap:var(--s-5)}
+.comment-band,.composer{font:var(--fs-ui)/var(--lh-ui) -apple-system,system-ui,sans-serif}
 .comment-text code{background:none;padding:0 round(calc(var(--px) * 3),1px);font:var(--fs-small)/var(--lh-code) var(--ko-font-family);border-radius:var(--r-1)}
 .comment-controls{display:flex;align-items:center;flex:none;white-space:nowrap;color:var(--secondary);gap:var(--s-4);font:var(--fs-small)/var(--lh-ui) -apple-system,system-ui,sans-serif}
-.composer{background:var(--ko-bg);padding:var(--s-4) var(--s-4) var(--s-4) var(--indent);font:var(--fs-ui)/var(--lh-ui) -apple-system,system-ui,sans-serif}
 .composer-label{color:var(--secondary);font-size:var(--fs-small);line-height:var(--lh-small)}
 .composer textarea{display:block;width:100%;resize:none;border:0;padding:0;outline:none;background:none;color:var(--ko-fg);font:inherit;min-height:calc(2 * var(--lh-ui))}
 .composer-footer{display:flex;align-items:center;justify-content:flex-end;gap:var(--s-4);min-height:var(--h-control)}
 .discard-warning{flex:1;color:var(--secondary);font:var(--fs-small)/var(--lh-small) -apple-system,system-ui,sans-serif;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 footer{position:relative}
 footer #toast{position:absolute;z-index:10;bottom:100%;left:var(--s-4);right:var(--s-4);width:auto;background:var(--ko-bg)}
-.composer .btn{padding:0 var(--s-1);color:var(--secondary)}
-.composer .btn.primary{color:var(--action);font-weight:600}
 
 .fh .fold,.fh .comment{height:100%}
 .fh{position:relative;display:flex;align-items:center;background:var(--ko-bg);white-space:nowrap;overflow:hidden;height:var(--h-header);gap:var(--s-4);padding:0 var(--s-4);font:var(--ko-font-size)/var(--lh-code) var(--ko-font-family);padding-right:var(--toolbar)}
@@ -136,10 +128,8 @@ footer #toast{position:absolute;z-index:10;bottom:100%;left:var(--s-4);right:var
 .counts,.fold-info,.viewed,.comment,.secondary,#comments-button,#tree-button,#sent-summary,#toast,#send-button{font-variant-numeric:tabular-nums}.status{width:var(--mark);text-align:center}.viewed{width:calc(var(--px) * 65)}.comment{width:calc(var(--px) * 56)}
 .fold{width:var(--mark);height:var(--h-row);display:grid;place-items:center;font-size:var(--fs-ui)}.fold::before{content:"";width:round(calc(var(--px) * 5),1px);height:round(calc(var(--px) * 5),1px);border:solid currentColor;border-width:0 1px 1px 0;transform:rotate(45deg)}.fold[aria-expanded=false]::before{transform:rotate(-45deg)}
 .fold-info{overflow:hidden;flex:0 0 auto;max-width:100%}
-.comment-band{flex-wrap:wrap}.comment-text{flex:1 1 calc(var(--px) * 200)}.comment-controls{margin-left:auto}
-.viewed input:checked::after{color:var(--on-accent)}
-.comment:hover,.fold:hover{color:var(--ko-fg)}
-.btn:not(.primary):hover,.comment-controls button:hover{color:var(--ko-fg)}
+.comment-text{flex:1 1 calc(var(--px) * 200)}.comment-controls{margin-left:auto}
+.fold:hover{color:var(--ko-fg)}
 .filter:focus-within{box-shadow:inset 0 -1px var(--ko-color-4)}
 .comment[aria-pressed=true]{color:var(--ko-fg)}
 #totals{display:flex}#totals .dir{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;direction:rtl}#totals .dir bdi{direction:ltr;unicode-bidi:isolate}#totals .sum{flex:none;font-variant-numeric:tabular-nums}
