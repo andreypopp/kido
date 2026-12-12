@@ -1538,3 +1538,41 @@ This replaces choice 2 ("the connection string under its name")
 for that list. In the current-session mode and with the sidebar
 closed, the title keeps the host line under the name, because no
 location label is on the screen there.
+
+## The strip's height and its alignment (user, 2026-12-12)
+
+The user, at the closing demo: "can we make things more compact
+vertically?", then "38 is good but make sure you review all
+alignments". `strip.html` shows 52, 38 and 28 pt; its "Centre line"
+switch draws the line the rule below names.
+
+- The window's top strip is the compact toolbar, about 38 pt (the
+  system's height; measure it on macOS 27 and use what the window
+  gives, as the cells already do). The open sidebar's top strip has
+  the same height.
+- The session name is 14 pt 600 (it was 16 pt) with its ⌄ as before.
+  The remote title is one line: the name, then the connection string
+  at D+1 in the secondary colour on the name's baseline; the string
+  is cut first, at its end.
+- The band, its 2 pt accent foot and the 1 pt foot line do not
+  change; they are the strip's height.
+
+One alignment rule for the strip and for the rows; it replaces form
+A where the two differ:
+
+1. A strip or a row's first line has one centre line. In the strip
+   it is the strip's middle. In a row it is the middle of the
+   title's capitals.
+2. The main text (session name, tab title, row title) has the
+   middle of its capitals on the centre line.
+3. Text that is read with the main text stands on its baseline: the
+   window number before a title (row and tab), the connection
+   string after the session name, the ⌄ (its lowest ink on the
+   baseline).
+4. Everything that is not text has its ink's middle on the centre
+   line: the window buttons, the sidebar toggle, the status marks,
+   the working dots at rest, the check, the ×, the +.
+5. Small text that stands beside marks and not beside the main text
+   has its digits' middle on the centre line: the clock and "+N".
+
+The tests measure the drawn ink, with 0.5 pt of tolerance.
