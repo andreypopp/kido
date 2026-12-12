@@ -1652,8 +1652,12 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
     return child ? { type: 'turn', turn: child.turn } : { type: 'current' };
   };
 
-  const deliver = (text: string): void => {
-    host.deliver({ type: 'current' }, { type: 'user', text }, () => {
+  const messageSource = (agent: AgentRef, text: string, steer: boolean, relation?: Relation): TopicSource => {
+    const source = inherited(agent.session);
+    return source.type === 'turn' ? source : { type: 'peer', from: agent, relation, text, steer };
+  };
+  const deliver = (text: string, source: TopicSource = { type: 'current' }): void => {
+    host.deliver(source, { type: 'user', text }, () => {
       queuedInput.push({ type: 'user', text, work: true });
       workStarted();
     });
@@ -1677,7 +1681,7 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
 
   const deliverAgentMessage = (agent: AgentRef, relation: Relation, text: string, work: boolean, runtime?: string, returnTo?: { session: string; pane: string }): void => {
     const from = agent.name, header = senderHeader(from, relation, runtime, returnTo);
-    host.deliver(inherited(agent.session), { type: 'custom', mode: 'followUp', message:
+    host.deliver(messageSource(agent, text, false, relation), { type: 'custom', mode: 'followUp', message:
       { customType: MESSAGE_CUSTOM_TYPE, content: `${header}\n${text}`, display: true, details: { from, work, agent, body: text, inbound: { form: 'message', relation, ...(runtime ? { runtime } : {}) } } satisfies MessageDetails },
     }, () => { queuedInput.push({ type: MESSAGE_CUSTOM_TYPE, text, work }); });
   };
@@ -1688,7 +1692,7 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
   const deliverMessage = (held: Held): void => {
     if (!held.text) return;
     if (!held.relation) {
-      deliver(held.text);
+      deliver(held.text, messageSource(held.agent, held.text, false, held.relation));
       return;
     }
     deliverAgentMessage(held.agent, held.relation, held.text, held.relation === "parent", held.runtime, held.returnTo);
@@ -1716,7 +1720,7 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
       case "steer": {
         if (!m.text) return;
         const from = m.agent.name;
-        host.deliver(inherited(m.agent.session), { type: 'custom', mode: 'steer', message:
+        host.deliver(messageSource(m.agent, m.text, true, m.relation), { type: 'custom', mode: 'steer', message:
           { customType: STEER_CUSTOM_TYPE, content: steerHeader(from, m.returnTo, m.runtime) + m.text, display: true, details: { from, work: m.relation === "parent", agent: m.agent, body: m.text, inbound: { form: 'steer', ...(m.relation ? { relation: m.relation } : {}) } } satisfies SteerDetails },
         }, () => { queuedInput.push({ type: STEER_CUSTOM_TYPE, text: m.text, work: m.relation === 'parent' }); workStarted(); });
         return;
@@ -2168,7 +2172,7 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
         const result = await sendIntent(explicit[1], kind, params.message, { data: sendData({ to: explicit[2] }) });
         const sent = deliveryText(params.to, mode, result);
         const outcome: AgentOutcome = sent.ok ? { ok: true } : { ok: false, failure: isAgentFailure(result.state) ? result.state : 'error', message: 'message' in result ? result.message : sent.text };
-        return reply(sent.ok ? sent.text : `could not message ${params.to}: ${sent.text}`, { to: params.to, outcome });
+        return reply(sent.ok ? sent.text : `could not message ${params.to}: ${sent.text}`, { to: params.to, agent: { name: params.to, session: explicit[2], pane: explicit[1] } satisfies AgentRef, outcome });
       }
       const snapshot = await discovery();
       const resolved = resolveIn(snapshot, normalizeAddress(params.to));
@@ -2182,13 +2186,13 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
         if (known.role === "peer") {
           const restarted = await restartPeer(known, params.message);
           if ("error" in restarted) return refuse(restarted.error, 'error', name);
-          if ("placement" in restarted) return reply(`restarted ${name} in pane ${restarted.placement.pane}; ${PEER_RESULT_RULE}`, { to: name, outcome: { ok: true } satisfies AgentOutcome });
+          if ("placement" in restarted) return reply(`restarted ${name} in pane ${restarted.placement.pane}; ${PEER_RESULT_RULE}`, { to: name, agent: { name, session: known.session, pane: restarted.placement.pane } satisfies AgentRef, outcome: { ok: true } satisfies AgentOutcome });
           target = restarted.running;
         } else {
           markChildWork(known);
           const resumed = await resumeChild(known, params.message);
           if ("error" in resumed) return refuse(resumed.error, 'error', name);
-          if (!("running" in resumed)) return reply(`restarted ${name} (session ${known.session}); ${liveRunRule(SPAWN_RESULT_RULE)}`, { to: name, outcome: { ok: true } satisfies AgentOutcome });
+          if (!("running" in resumed)) return reply(`restarted ${name} (session ${known.session}); ${liveRunRule(SPAWN_RESULT_RULE)}`, { to: name, agent: { name, session: known.session } satisfies AgentRef, outcome: { ok: true } satisfies AgentOutcome });
           const live = (await discovery()).all.find((row) => row.id === known.session);
           if (!live) return refuse(`${name} is no longer running`, 'not_running', name);
           target = live;
@@ -2199,13 +2203,13 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
         if (!recipient?.extension) return refuse(`${name} is no longer running`, 'not_running', name);
         if (known?.role === "subagent") markChildWork(known);
         await recipient.extension.receive({ kind: delivery, text: params.message, agent: sender, relation: relationOf(host.self, recipient), ...(routed && !("refusal" in routed) ? { runtime: routed.name } : {}) });
-        return reply(`delivered to ${name}`, { to: name, outcome: { ok: true } satisfies AgentOutcome });
+        return reply(`delivered to ${name}`, { to: name, agent: { name, session: target.id } satisfies AgentRef, outcome: { ok: true } satisfies AgentOutcome });
       }
       const data = sendData({});
       const result = await sendIntent(paneOf(target), kind, params.message, data === undefined ? {} : { data });
       const sent = deliveryText(name, mode, result, target.status === "working", true);
       const outcome: AgentOutcome = sent.ok ? { ok: true } : { ok: false, failure: isAgentFailure(result.state) ? result.state : 'error', message: 'message' in result ? result.message : sent.text };
-      return reply(sent.ok ? sent.text : `could not message ${params.to}: ${sent.text}`, { to: name, outcome });
+      return reply(sent.ok ? sent.text : `could not message ${params.to}: ${sent.text}`, { to: name, agent: { name, session: target.id, pane: paneOf(target) } satisfies AgentRef, outcome });
     },
   });
 
@@ -2337,7 +2341,7 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
             const inRuntime = childRuntime?.name ?? host.facts.runtime;
             return reply(
               `spawned ${name} (session ${childSession}, window ${window}, pane ${childPane}${inRuntime ? `, in runtime ${inRuntime}` : ""})${mode.kind === "copy" ? `, forked from session ${source?.id ?? ownSessionId}` : ""}; session id is what resume_from takes later; ${PEER_RESULT_RULE}`,
-              { session: childSession, name, window, pane: childPane, fork: mode.kind === "copy", outcome: { ok: true } satisfies AgentOutcome },
+              { session: childSession, name, agent: { name, session: childSession, pane: childPane } satisfies AgentRef, window, pane: childPane, fork: mode.kind === "copy", outcome: { ok: true } satisfies AgentOutcome },
             );
           }
           const made = await startChild({ id: childSession, name, cwd, model, runtime: childRuntime?.name, trusted: await trustedCwd(cwd), mode, fork: mode.kind === "copy" }, task);
@@ -2345,7 +2349,7 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
           const inRuntime = childRuntime?.name ?? host.facts.runtime;
           return reply(
             `spawned ${name} (session ${childSession}${inRuntime ? `, in runtime ${inRuntime}` : ""})${mode.kind === "copy" ? `, forked from session ${source?.id ?? ownSessionId}` : ""}; session id is what resume_from takes later; ${task ? liveRunRule(SPAWN_RESULT_RULE) : SPAWN_RESULT_RULE}`,
-            { session: childSession, name, fork: mode.kind === "copy", outcome: { ok: true } satisfies AgentOutcome },
+            { session: childSession, name, agent: { name, session: childSession } satisfies AgentRef, fork: mode.kind === "copy", outcome: { ok: true } satisfies AgentOutcome },
           );
         } finally { releaseName(name); }
       });

@@ -1,7 +1,10 @@
+import type { Context } from '@earendil-works/pi-ai';
+import type { Item } from './koa-records.ts';
+import { relationWords, type Relation, type AgentRef } from './records.ts';
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 import { newestTopic, type Topic, type QueuedPrompt, type HeldPrompt } from './koa-records.ts';
 import { parseTopicId, parseTurnId, parseTopicName, normalizeTopicName, type TopicId, type TurnId, type TopicName } from './records.ts';
-import { contentText, isRecord } from './text.ts';
+import { contentText, isRecord, cleanLine, utf8Prefix } from './text.ts';
 
 export const TURN = 'koa.turn', TOPIC = 'koa.topic', TURN_TOPIC = 'koa.turn-topic', BASH = 'koa.bash';
 export type TurnDetails = { turn: TurnId; origin: { type: 'topic'; topic: TopicId } | { type: 'turn'; turn: TurnId } };
@@ -269,13 +272,82 @@ export function foldTopics(branch: readonly SessionEntry[]): Topics {
   return topics;
 }
 
-export type TopicSource = { type: 'chosen'; topic: TopicId } | { type: 'turn'; turn: TurnId | undefined } | { type: 'current' };
-export type Input = { source: TopicSource; send(): Promise<'run' | 'none'>; prompt?: QueuedPrompt };
+export type Small = { complete(context: Context, signal: AbortSignal): Promise<string> };
+function answerLine(reply: string): string {
+  const line = (reply.split('\n').map(line => line.trim()).find(Boolean) ?? '').replace(/\.$/, '').trim();
+  return (/^\[topic: ([^\]]*)\]$/.exec(line)?.[1] ?? line).replace(/^\[(.*)\]$/, '$1').replace(/^(["'`*]+)(.*)\1$/, '$2').replace(/^(?:topic:\s*)?#?/i, '').replace(/\.$/, '').trim();
+}
+export function parseTopicAnswer(reply: string): TopicName | undefined {
+  const words = normalizeTopicName(answerLine(reply)).split(' ');
+  while (words.length > 1 && words.join(' ').length > 200) words.pop();
+  return parseTopicName(words.join(' '));
+}
+export function parsePeerChoice(reply: string, ids: readonly TopicId[]): TopicId | undefined {
+  const value = answerLine(reply);
+  if (value === 'none') return undefined;
+  if (!/^[1-9][0-9]*$/.test(value) || !ids[Number(value) - 1]) throw Error('Invalid topic choice: ' + JSON.stringify(utf8Prefix(reply, 200)));
+  return ids[Number(value) - 1];
+}
+async function completeSmall(small: Small, context: Context, signal: AbortSignal, deadlineMs: number): Promise<string> {
+  const timeout = new AbortController(), combined = AbortSignal.any([signal, timeout.signal]);
+  combined.throwIfAborted();
+  const timer = setTimeout(() => timeout.abort(Error('Topic model timed out')), deadlineMs);
+  let cancel = () => {};
+  const aborted = new Promise<never>((_resolve, reject) => { cancel = () => reject(combined.reason); combined.addEventListener('abort', cancel, { once: true }); });
+  try { return await Promise.race([small.complete(context, combined), aborted]); }
+  finally { clearTimeout(timer); combined.removeEventListener('abort', cancel); }
+}
+export async function nameTopic(small: Small, text: string, signal: AbortSignal, deadlineMs: number): Promise<TopicName> {
+  const reply = await completeSmall(small, { systemPrompt: 'Name this subject as a short, clear topic of 2 to 6 words and at most 60 characters, without a final period. Answer with the topic name and nothing else.', messages: [{ role: 'user', content: utf8Prefix(text, 2000), timestamp: Date.now() }] }, signal, deadlineMs);
+  signal.throwIfAborted();
+  const name = parseTopicAnswer(reply);
+  if (!name) throw Error('Invalid topic name: ' + JSON.stringify(utf8Prefix(reply, 200)));
+  return name;
+}
+export async function peerTopic(input: { topics: Topics; items: readonly Item[]; branch: readonly SessionEntry[]; from: AgentRef; relation?: Relation; text: string; warning(error: unknown): void; deadlineMs: number }, small: Small | undefined, signal: AbortSignal): Promise<TopicId | undefined> {
+  if (!small) return undefined;
+  try {
+    const rows = topicList(input.topics).filter(row => !row.archived).sort((a, b) => b.at - a.at), newest = new Set(rows.slice(0, 5).map(row => row.id));
+    const messages = new Map<TopicId, string[]>(), of = resolver(input.topics, firstExists(input.topics[state]));
+    let filled = 0;
+    for (let index = input.items.length - 1; index >= 0 && filled < newest.size; index--) {
+      const item = input.items[index];
+      if (item.kind !== 'user' && item.kind !== 'assistant') continue;
+      const topic = of(item.turn);
+      if (!topic || !newest.has(topic) || messages.get(topic)?.length === 3) continue;
+      const text = item.kind === 'user' ? item.text : item.blocks.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n');
+      if (text.trim()) {
+        const texts = messages.get(topic) ?? [];
+        texts.push(item.kind + ': ' + cleanLine(text, 300)); messages.set(topic, texts);
+        if (texts.length === 3) filled++;
+      }
+    }
+    for (const texts of messages.values()) texts.reverse();
+    let turn: TurnId | undefined, evidence: TopicId | undefined;
+    for (const entry of input.branch) {
+      if (entry.type === 'custom_message' && entry.customType === TURN) { turn = turnDetails(entry.details)?.turn; continue; }
+      const details = entry.type === 'custom_message' ? entry.details : entry.type === 'message' && entry.message.role === 'toolResult' ? entry.message.details : undefined;
+      if (entry.type === 'message' && (!isRecord(details) || !isRecord(details.outcome) || details.outcome.ok !== true)) continue;
+      if (isRecord(details) && isRecord(details.agent) && (input.from.session !== undefined && typeof details.agent.session === 'string' ? details.agent.session === input.from.session : input.from.pane !== undefined && details.agent.pane === input.from.pane)) evidence = of(turn);
+    }
+    const index = evidence === undefined ? -1 : rows.findIndex(row => row.id === evidence);
+    const content = [...rows.flatMap((row, index) => [`${index + 1}. ${row.name ?? 'not named yet'}`, ...messages.get(row.id) ?? []]), `Sender: ${input.from.name}${input.relation ? ' (' + relationWords[input.relation] + ')' : ''}`, ...(index < 0 ? [] : [`This session last exchanged a message with this sender in topic ${index + 1}.`]), 'New message:', utf8Prefix(input.text, 2000)].join('\n');
+    const answer = await completeSmall(small, { systemPrompt: 'Choose the topic for this peer message. Answer with one listed topic number, or none for a new subject. Answer with nothing else.', messages: [{ role: 'user', content, timestamp: Date.now() }] }, signal, input.deadlineMs);
+    signal.throwIfAborted();
+    return parsePeerChoice(answer, rows.map(row => row.id));
+  } catch (error) { if (!signal.aborted) input.warning(error); return undefined; }
+}
+
+export type TopicSource = { type: 'chosen'; topic: TopicId } | { type: 'turn'; turn: TurnId | undefined } | { type: 'current' } | { type: 'peer'; from: AgentRef; relation?: Relation; text: string; steer: boolean };
+export type Input = { source: TopicSource; send(): Promise<'run' | 'none'>; prompt?: QueuedPrompt; text?: string };
+type Held = { type: 'ready'; input: Input; topic: TopicId } | { type: 'pending'; input: Input & { source: Extract<TopicSource, { type: 'peer' }> }; abort: AbortController };
 type GateState = { type: 'idle' } | { type: 'starting' | 'running'; turn: TurnId | undefined } | { type: 'compacting' };
 type GateEntry = { type: 'held' } | { type: 'sent'; accepted: Promise<'run' | 'none'> };
 export type Gate = ReturnType<typeof createGate>;
 export function createGate(options: {
   topics(): Topics;
+  classify(sender: { from: AgentRef; relation?: Relation }, text: string, signal: AbortSignal): Promise<TopicId | undefined>;
+  named(topic: TopicId, text: string): void;
   id(): string;
   made(topic: TopicId): void;
   dropped(topic: TopicId): void;
@@ -284,7 +356,7 @@ export function createGate(options: {
   failed(error: unknown, prompt: HeldPrompt | undefined): void;
 }) {
   let state: GateState = { type: 'idle' }, suspended = false, generation = 0, joins = 0;
-  let held: Input[] = [];
+  let held: Held[] = [];
   const unused = new Set<TopicId>();
   let chain: Promise<unknown> = Promise.resolve();
   const serial = <T>(run: () => T | Promise<T>): Promise<T> => {
@@ -308,9 +380,10 @@ export function createGate(options: {
     options.made(topic); unused.add(topic); options.changed();
   };
   const mayJoin = (input: Input, topic: TopicId) => !suspended && state.type === 'running' && topic === turn() && (input.source.type !== 'turn' || input.source.turn === undefined || topicOf(options.topics(), input.source.turn) === undefined || state.turn !== undefined && lineage(options.topics(), state.turn).includes(input.source.turn));
-  const prompt = (input: Input): HeldPrompt | undefined => input.prompt ? { ...input.prompt, topic: resolve(input.source) } : undefined;
+  const entryTopic = (entry: Extract<Held, { type: 'ready' }>) => entry.input.source.type === 'peer' ? resolveTopic(options.topics(), entry.topic) : resolve(entry.input.source);
+  const prompt = (input: Input, topic = resolve(input.source)): HeldPrompt | undefined => input.prompt ? { ...input.prompt, topic } : undefined;
   const dropUnused = (removed: readonly TopicId[]) => {
-    for (const topic of unused) if (removed.includes(resolveTopic(options.topics(), topic)) && !held.some(input => resolve(input.source) === resolveTopic(options.topics(), topic))) {
+    for (const topic of unused) if (removed.includes(resolveTopic(options.topics(), topic)) && !held.some(entry => entry.type === 'ready' && entryTopic(entry) === resolveTopic(options.topics(), topic))) {
       unused.delete(topic); options.dropped(topic); options.changed();
     }
   };
@@ -336,7 +409,7 @@ export function createGate(options: {
     const epoch = generation;
     ensure(topic);
     if (suspended || state.type !== 'idle' && !mayJoin(input, topic)) {
-      held.push(input); options.changed();
+      held.push({ type: 'ready', input, topic }); options.changed();
       return { type: 'held' };
     }
     if (state.type === 'idle') {
@@ -348,6 +421,7 @@ export function createGate(options: {
       catch (error) { if (epoch === generation && state === reserved) { state = { type: 'idle' }; options.changed(); void serial(drain).catch(error => options.failed(error, undefined)); } throw error; }
       if (epoch !== generation) return { type: 'sent', accepted: Promise.resolve('none') };
       unused.delete(topic); options.changed();
+      if (input.text !== undefined && nameable(options.topics(), topic)) options.named(topic, input.text);
       return { type: 'sent', accepted: dispatch(input, 'start', delivery) };
     }
     return { type: 'joining', accepted: dispatch(input, 'join', delivery) };
@@ -355,7 +429,9 @@ export function createGate(options: {
   const drain = async (): Promise<void> => {
     if (suspended) return;
     for (let index = 0; index < held.length;) {
-      const input = held[index], topic = resolve(input.source);
+      const entry = held[index];
+      if (entry.type === 'pending') { index++; continue; }
+      const input = entry.input, topic = entryTopic(entry);
       if (state.type !== 'idle' && !mayJoin(input, topic)) { index++; continue; }
       held.splice(index, 1); options.changed();
       const epoch = generation;
@@ -366,8 +442,26 @@ export function createGate(options: {
       if (state.type === 'starting') return;
     }
   };
+  const classify = (entry: Extract<Held, { type: 'pending' }>) => {
+    const controller = entry.abort;
+    void options.classify({ from: entry.input.source.from, relation: entry.input.source.relation }, entry.input.source.text, controller.signal).then(topic => serial(async () => {
+      if (controller.signal.aborted || !held.includes(entry)) return;
+      const selected = topic === undefined ? parseTopicId(options.id()) : resolveTopic(options.topics(), topic);
+      if (!selected) throw Error('Invalid minted topic id');
+      ensure(selected); held[held.indexOf(entry)] = { type: 'ready', input: entry.input, topic: selected }; options.changed(); await drain();
+    })).catch(error => { if (!controller.signal.aborted) options.failed(error, undefined); });
+  };
   return {
-    enter: (input: Input): Promise<GateEntry> => serial(() => accept(input, resolve(input.source), 'direct')).then(async decision => decision.type === 'joining' ? { type: 'sent', accepted: Promise.resolve(await decision.accepted) } : decision),
+    enter: (input: Input): Promise<GateEntry> => serial(() => {
+      if (input.source.type === 'peer') {
+        if (input.source.steer && state.type === 'running') input = { ...input, source: { type: 'current' } };
+        else {
+          const entry: Extract<Held, { type: 'pending' }> = { type: 'pending', input: { ...input, source: input.source }, abort: new AbortController() };
+          held.push(entry); options.changed(); classify(entry); return { type: 'held' as const };
+        }
+      }
+      return accept(input, resolve(input.source), 'direct');
+    }).then(async decision => decision.type === 'joining' ? { type: 'sent', accepted: Promise.resolve(await decision.accepted) } : decision),
     event: (event: 'agent_start' | 'agent_settled' | 'compaction_start' | 'compaction_end'): void => {
       void serial(async () => {
         switch (event) {
@@ -380,20 +474,22 @@ export function createGate(options: {
       }).catch(error => options.failed(error, undefined));
     },
     ensure, turn,
-    held: (): HeldPrompt[] => held.flatMap(input => { const value = prompt(input); return value ? [value] : []; }),
+    busy: () => held.length > 0,
+    held: (): HeldPrompt[] => held.flatMap(entry => { const value = entry.type === 'ready' ? prompt(entry.input, entryTopic(entry)) : undefined; return value ? [value] : []; }),
     takeBack: (topic: TopicId): HeldPrompt[] => {
-      const selected = held.filter(input => input.prompt !== undefined && resolve(input.source) === resolveTopic(options.topics(), topic));
-      held = held.filter(input => !selected.includes(input));
-      dropUnused(selected.map(input => resolve(input.source))); options.changed();
-      return selected.flatMap(input => { const value = prompt(input); return value ? [value] : []; });
+      const selected = held.filter((entry): entry is Extract<Held, { type: 'ready' }> => entry.type === 'ready' && entry.input.prompt !== undefined && entryTopic(entry) === resolveTopic(options.topics(), topic));
+      held = held.filter(entry => !selected.some(value => value === entry));
+      dropUnused(selected.map(entryTopic)); options.changed();
+      return selected.flatMap(entry => { const value = prompt(entry.input, entryTopic(entry)); return value ? [value] : []; });
     },
     remove: (index: number, text: string): boolean => {
-      const input = held.filter(input => input.prompt)[index];
-      if (!input || input.prompt?.text !== text) return false;
-      held.splice(held.indexOf(input), 1); dropUnused([resolve(input.source)]); options.changed(); return true;
+      const entry = held.filter((entry): entry is Extract<Held, { type: 'ready' }> => entry.type === 'ready' && entry.input.prompt !== undefined)[index];
+      if (!entry || entry.input.prompt?.text !== text) return false;
+      held.splice(held.indexOf(entry), 1); dropUnused([entryTopic(entry)]); options.changed(); return true;
     },
     suspend: (): void => { suspended = true; },
     resume: (): void => { suspended = false; void serial(drain).catch(error => options.failed(error, undefined)); },
-    reset: (): void => { generation++; joins = 0; state = { type: 'idle' }; held = []; unused.clear(); suspended = false; options.changed(); },
+    rebase: (): void => { for (const entry of held) if (entry.type === 'pending') { entry.abort.abort(); entry.abort = new AbortController(); classify(entry); } },
+    reset: (): void => { for (const entry of held) if (entry.type === 'pending') entry.abort.abort(); generation++; joins = 0; state = { type: 'idle' }; held = []; unused.clear(); suspended = false; options.changed(); },
   };
 }

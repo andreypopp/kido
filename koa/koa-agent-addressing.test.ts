@@ -130,7 +130,7 @@ test("message_agent resolves by name, session id, unique prefix and pane, delive
     const s = await startSession(fx, { name: "Self", channel });
     const message = s.tool("message_agent");
     const outcomes = new Map<string, unknown>();
-    const send = async (to: string) => { const result = await message.execute('c', { to, message: 'x' }); outcomes.set(to, get(result.details, "outcome")); return text(result); };
+    const send = async (to: string) => { const result = await message.execute('c', { to, message: 'x' }); outcomes.set(to, get(result.details, "outcome")); if(to==='peer')assert.deepEqual(get(result.details,'agent'),{name:'Peer',session:'peer-session'}); return text(result); };
 
     assert.equal(await send("peer"), "delivered to Peer", "a name is caseless");
     assert.equal(await send("@Peer"), "delivered to Peer", "a leading @ is ignored");
@@ -186,7 +186,7 @@ test("a send to a pane resends the same id on a delivered or io answer, and repo
 
     const lost = await call([delivered, io, acked]);
     assert.equal(lost.said, "delivered to rootpeer");
-    assert.deepEqual(lost.details, { to: 'rootpeer', outcome: { ok: true } });
+    assert.deepEqual(lost.details, { to: 'rootpeer', agent:{name:'rootpeer',session:'rootpeer-session',pane:'pane_6'}, outcome: { ok: true } });
     assert.equal(lost.posts.length, 3);
     assert.equal(new Set(lost.posts.map((post) => post.id)).size, 1, "the resends carry the one id");
     const stuck = await call([delivered, delivered, delivered]);

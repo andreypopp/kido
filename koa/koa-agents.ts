@@ -5,15 +5,15 @@ import type { AgentSession, AgentSessionRuntime, Args, ExtensionUIContext, Sessi
 import type { Sdk } from "./koa-sdk.ts";
 import { agentExtension, createJobs, type BackgroundJob, type Jobs, type JobSink } from "./koa-agent.ts";
 import { sessionDir } from "./koa-session-dir.ts";
-import type { AgentView } from "./koa-view.ts";
+import type { AgentView, TopicModels } from "./koa-view.ts";
 import { openInbox, type Inbox } from "./koa-inbox.ts";
 import type { SessionRow, SessionScope } from "./koa-records.ts";
 import type { AgentEnd, JobPlace, JobRef, InProcessMessage } from "./records.ts";
 import type { AgentRow } from "./agents.ts";
-import { errorText, isRecord } from "./text.ts";
+import { errorText, isRecord, contentText } from "./text.ts";
 import { agentPath, createPublisher, deriveRecords, jobsPath } from "./koa-status.ts";
 import { findOnPath } from "./runtime-exec.ts";
-import type { TopicSource } from './koa-topics.ts';
+import type { Small, TopicSource } from './koa-topics.ts';
 import type { CompletionContext } from "./completion-context.ts";
 
 export type Dialogs = Pick<ExtensionUIContext, "select" | "input" | "confirm" | "editor" | "notify" | "setStatus" | "setEditorText">;
@@ -141,6 +141,8 @@ export type Tree = {
 
 type TreeOptions = {
   sdk: Sdk;
+  namingDeadlineMs?: number;
+  classifierDeadlineMs?: number;
   args: Args;
   cwd: string;
   agentDir: string;
@@ -150,7 +152,7 @@ type TreeOptions = {
   jobWatched(job: BackgroundJob): boolean;
   jobChanged(agent: Agent, job: BackgroundJob): void;
   facts: HostFacts;
-  makeView(agent: () => Agent, parent: Agent | undefined, name: string | undefined, cwd: string): AgentView;
+  makeView(agent: () => Agent, parent: Agent | undefined, name: string | undefined, cwd: string, topics: TopicModels | undefined): AgentView;
   beforeStop(agent: Agent): void;
   changed(): void;
   select(selection: Selection): void;
@@ -227,6 +229,24 @@ export function createTree(options: TreeOptions): Tree {
   const trustStore = new pi.ProjectTrustStore(agentDir);
   const trustByCwd = new Map<string, boolean>();
   const startupSettings: SettingsManager = pi.SettingsManager.create(options.cwd, agentDir, { projectTrusted: false });
+  const global: unknown = startupSettings.getGlobalSettings();
+  const koa = isRecord(global) && isRecord(global.koa) ? global.koa : undefined;
+  const configured: unknown = koa && isRecord(koa.topics) ? koa.topics.model : undefined;
+  const modelName = configured === undefined ? 'openai-codex/gpt-6-luna' : configured;
+  const parts = typeof modelName === 'string' ? /^([^/]+)\/(.+)$/.exec(modelName) : null;
+  const setting: { type: 'off' } | { type: 'model'; provider: string; id: string } | { type: 'invalid'; value: unknown } = modelName === 'off' ? { type: 'off' } : parts ? { type: 'model', provider: parts[1], id: parts[2] } : { type: 'invalid', value: modelName };
+  const selected = setting.type === 'off' ? undefined : setting;
+  const small: Small | undefined = selected === undefined ? undefined : { async complete(context, signal) {
+    if (selected.type === 'invalid') throw Error(`invalid koa.topics.model: ${JSON.stringify(selected.value)}`);
+    const runtime = await getModelRuntime(), model = runtime.getModel(selected.provider, selected.id);
+    if (!model) throw Error(`unknown topic model ${selected.provider}/${selected.id}`);
+    const reply = await runtime.completeSimple(model, context, { reasoning: 'low', maxRetries: 0, signal });
+    signal.throwIfAborted();
+    if (reply.stopReason === 'error' || reply.stopReason === 'aborted') throw Error(reply.errorMessage ?? reply.stopReason);
+    if (reply.content.some(block => block.type === 'toolCall')) throw Error('Topic model returned a tool call');
+    return contentText(reply.content);
+  } };
+  let topicWarned = false;
   const paths = (values: string[] | undefined) => values?.map(value => sdk.isLocalPath(value) ? sdk.resolvePath(value, options.cwd) : value);
   const reserved = new Map<string, Agent>();
   const plans = new WeakMap<Agent, SpawnPlan>();
@@ -417,7 +437,7 @@ export function createTree(options: TreeOptions): Tree {
             } catch (error) { started.cancel(); reject(error); }
           });
         };
-        if (view.gate) void view.gate.enter({ source, send }).then(decision => { if (decision.type === 'sent') void decision.accepted.catch(notify); }, notify);
+        if (view.gate) void view.gate.enter({ source, send, text: source.type === 'peer' ? source.text : delivery.type === 'user' ? delivery.text : contentText(delivery.message.content) }).then(decision => { if (decision.type === 'sent') void decision.accepted.catch(notify); }, notify);
         else void send().catch(notify);
       },
       notify: (message, level = "info") => agent().view.hooks.notify(message, level),
@@ -436,7 +456,7 @@ export function createTree(options: TreeOptions): Tree {
       get id() { return agent.runtime?.session.sessionId ?? id ?? ""; },
       get session() { if (!agent.runtime) throw new Error("the agent is not started"); return agent.runtime.session; },
       parent, children: [], name, runtime: undefined, get extension() { return agent.host.extension; }, stopping: false, unsubscribe: undefined, torn: new WeakSet(),
-      view: options.makeView(() => agent, parent, parent ? name : undefined, cwd),
+      view: options.makeView(() => agent, parent, parent ? name : undefined, cwd, parent ? undefined : { small, namingDeadlineMs: options.namingDeadlineMs ?? 15000, classifierDeadlineMs: options.classifierDeadlineMs ?? 5000, warning(error) { if (topicWarned) return; topicWarned = true; agent.view.hooks.notify('Topic names: ' + errorText(error), 'warning'); } }),
       host: makeHost(() => agent, trusted),
     };
     return agent;

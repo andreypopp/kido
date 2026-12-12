@@ -32,6 +32,8 @@ const spawn = (name: string, task: string) => ({ tools: [{ name: "spawn_agent", 
 const kidScript = [spawn("kid", "work"), { when: "spawn", text: "spawned" }, { when: "work", text: "kid done" }, { when: "notice from kid", text: "noted" }];
 const posted = async (app: App) => (await app.apiCalls()).filter(call => call.method === "POST" && call.path === "/panes");
 
+const inheritedChild = `export default function(pi) { pi.on('session_start', (_event, ctx) => { pi.appendEntry('koa.agent', {owner:ctx.sessionManager.getSessionId(),role:'subagent',name:'kid',session:'child-session',model:'fake/fake-model',cwd:ctx.cwd,fork:false}); }); }`;
+
 const requestText = (content: unknown): string => { assert.ok(typeof content === 'string' || Array.isArray(content)); return contentText(content); };
 
 test('two jobs and a child arriving together get separate inherited turns', { timeout: 25000 }, async t => {
@@ -113,13 +115,13 @@ test('a child report cannot join an unrelated turn of its own topic', { timeout:
   } finally { app.provider.release('child'); app.provider.release('unrelated'); app.provider.release('report'); }
 });
 test('two custom deliveries waiting for one settled event both send exactly once', { timeout: 20000 }, async t => {
-  const app = await realFixture(t, { panes: [selfPane()], extensions: { 'settled-gate.ts': `import { watch, existsSync, writeFileSync } from 'node:fs'; import { join } from 'node:path'; export default function(pi) { let held=false; pi.on('agent_settled', async (_event, ctx) => { if(held)return; held=true; await new Promise((resolve,reject) => { const path=join(ctx.cwd,'release-settled'); const finish=error=>{clearTimeout(timer);watcher.close();error?reject(error):resolve()}; const check=()=>{if(existsSync(path))finish()}; const watcher=watch(ctx.cwd,check); const timer=setTimeout(()=>finish(new Error('settled gate timed out')),5000); writeFileSync(join(ctx.cwd,'entered-settled'),'entered'); check(); }); }); }` }, replies: [
+  const app = await realFixture(t, { panes: [selfPane()], extensions: { 'child.ts': inheritedChild, 'settled-gate.ts': `import { watch, existsSync, writeFileSync } from 'node:fs'; import { join } from 'node:path'; export default function(pi) { let held=false; pi.on('agent_settled', async (_event, ctx) => { if(held)return; held=true; await new Promise((resolve,reject) => { const path=join(ctx.cwd,'release-settled'); const finish=error=>{clearTimeout(timer);watcher.close();error?reject(error):resolve()}; const check=()=>{if(existsSync(path))finish()}; const watcher=watch(ctx.cwd,check); const timer=setTimeout(()=>finish(new Error('settled gate timed out')),5000); writeFileSync(join(ctx.cwd,'entered-settled'),'entered'); check(); }); }); }` }, replies: [
     { when: 'initial A', gate: 'initial', text: 'aborted' }, { when: 'first waiter', gate: 'first', text: 'one' }, { when: 'second waiter', gate: 'second', text: 'two' }, { when: 'held B', text: 'B done' },
   ] });
   await app.post('prompt', { topic: 'aaaaaaaa', text: 'initial A', mode: 'prompt', attachments: [] });
   await pollUntil(() => app.provider.requests.length === 1, 5000, 'initial run');
   await app.post('prompt', { topic: 'bbbbbbbb', text: 'held B', mode: 'prompt', attachments: [] });
-  const cursor = app.count(), from = { type: 'pane', pane: 'pane_2', session: 'peer', name: 'peer' };
+  const cursor = app.count(), from = { type: 'pane', pane: 'pane_2', session: 'child-session', name: 'kid' };
   try {
     await app.feed({ id: 'first-waiter', kind: 'interrupt', text: 'first waiter', from });
     await pollUntil(() => existsSync(join(app.cwd, 'entered-settled')), 5000, 'paused settled emission');
@@ -140,13 +142,13 @@ test('two custom deliveries waiting for one settled event both send exactly once
   } finally { app.provider.release('initial'); app.provider.release('first'); app.provider.release('second'); await writeFile(join(app.cwd, 'release-settled'), 'release').catch(() => undefined); }
 });
 test('an interrupt delivered during settled emission waits for the view event before its run', { timeout: 20000 }, async t => {
-  const app = await realFixture(t, { panes: [selfPane()], replies: [{ gate: 'A', text: 'late A' }, { when: 'interrupt A', gate: 'interrupted', text: 'interrupt done' }, { when: 'held B', text: 'B done' }] });
+  const app = await realFixture(t, { panes: [selfPane()], extensions: { 'child.ts': inheritedChild }, replies: [{ gate: 'A', text: 'late A' }, { when: 'interrupt A', gate: 'interrupted', text: 'interrupt done' }, { when: 'held B', text: 'B done' }] });
   await app.post('prompt', { topic: 'aaaaaaaa', text: 'first A', mode: 'prompt', attachments: [] });
   await pollUntil(() => app.provider.requests.length === 1, 5000, 'A request');
   await app.post('prompt', { topic: 'bbbbbbbb', text: 'held B', mode: 'prompt', attachments: [] });
   const cursor = app.count();
   try {
-    await app.feed({ id: 'interrupt', kind: 'interrupt', text: 'interrupt A', from: { type: 'pane', pane: 'pane_2', session: 'peer', name: 'peer' } });
+    await app.feed({ id: 'interrupt', kind: 'interrupt', text: 'interrupt A', from: { type: 'pane', pane: 'pane_2', session: 'child-session', name: 'kid' } });
     await pollUntil(async () => (await app.acks()).some(row => row.id === 'interrupt'), 5000, 'interrupt acknowledgment');
     assert.deepEqual((await app.acks()).find(row => row.id === 'interrupt')?.type, 'ack');
     await pollUntil(() => app.provider.requests.length >= 2, 5000, 'interrupt continuation');
@@ -157,7 +159,7 @@ test('an interrupt delivered during settled emission waits for the view event be
     assert.deepEqual(running.held.map(row => row.topic), ['bbbbbbbb']);
     const records = app.records().slice(cursor);
     const settled = records.findIndex(ofType('state', record => !record.working));
-    const message = records.findIndex(ofType('item', record => record.item.kind === 'agent' && record.item.from.name === 'peer'));
+    const message = records.findIndex(ofType('item', record => record.item.kind === 'agent' && record.item.from.name === 'kid'));
     assert.ok(settled >= 0 && message > settled, JSON.stringify(records));
     app.provider.release('interrupted');
     await pollUntil(() => app.provider.requests.length === 3, 5000, 'B after interrupt');

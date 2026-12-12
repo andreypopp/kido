@@ -26,7 +26,7 @@ import { dots } from './working.ts';
 import { install } from './metrics.ts';
 import { ATTACHMENT_LIMITS, pathArg } from '../koa-records.ts';
 import type { State, WireJob, WireItem, QueuedPrompt, Patch, PageRecord, MetricsSample, Stages, PromptMode, ImageRef, Bash, SessionRow, SessionScope } from '../koa-records.ts';
-import { parseTopicId, type TopicId, type AgentRef, type Relation } from '../records.ts';
+import { parseTopicId, relationWords, type TopicId, type AgentRef } from '../records.ts';
 import { createTopics, topicFacts } from './topics.ts';
 const activeTopic = () => state.view.type === 'root' ? topics.shown() : undefined;
 const topicBody = () => state.view.type === 'root' ? { topic: topics.shown() } : {};
@@ -239,7 +239,6 @@ if (!window.ko) {
   theme();
 }
 
-const relationWords: Record<Relation, string> = { parent: 'parent', child: 'subagent', sibling: 'peer', descendant: 'subagent', sibling_descendant: 'peer' };
 const htmlEscape = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 const mentionOf = (agent: State['agents'][number]) => agent.target.type === 'view' ? { kind: 'view', id: agent.target.id, title: 'Open @' + agent.name } : { kind: 'pane', id: agent.target.pane, title: 'Focus the pane of @' + agent.name };
 function who(ref: AgentRef) {

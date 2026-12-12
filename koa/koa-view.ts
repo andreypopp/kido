@@ -1,4 +1,4 @@
-import { createGate, noTopics, foldTopics, stepTopics, touchTopics, topicList, mergedTopics, firstTopic, movedTurns, resolveTopic, topicOf, TURN, TOPIC, TURN_TOPIC, BASH, type TopicEdit, type Topics } from './koa-topics.ts';
+import { createGate, noTopics, foldTopics, stepTopics, touchTopics, topicList, mergedTopics, firstTopic, movedTurns, resolveTopic, topicOf, TURN, TOPIC, TURN_TOPIC, BASH, type TopicEdit, type Topics, type Small, nameTopic, peerTopic, nameable } from './koa-topics.ts';
 import { parseTopicName, normalizeTopicName, type TopicId, type TopicName } from './records.ts';
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
@@ -21,8 +21,9 @@ export type Own = Omit<StateData, "agents" | "edit" | "pathEditor">;
 type Replaced = "new" | "resume" | "fork" | undefined;
 type TopicResult = { type: 'changed' | 'unchanged' | 'unknown' } | { type: 'refused'; reason: 'running' | 'same' | 'stale' | 'row' };
 
+export type TopicModels = { small: Small | undefined; warning(error: unknown): void; namingDeadlineMs: number; classifierDeadlineMs: number };
 type ViewOptions = {
-  root?: boolean;
+  root?: TopicModels;
   sessionEntryToContextMessages: typeof import('@earendil-works/pi-coding-agent').sessionEntryToContextMessages;
   dir: string;
   metrics: boolean;
@@ -55,19 +56,35 @@ export function createView(options: ViewOptions) {
   let topics = noTopics(), listed: { topics: ReturnType<typeof topicList>; merged: ReturnType<typeof mergedTopics>; first: ReturnType<typeof firstTopic> } | undefined;
   const topicSnapshot = () => listed ??= { topics: topicList(topics), merged: mergedTopics(topics), first: firstTopic(topics) };
   const completedTopics: TopicId[] = [];
+  const naming = new Map<TopicId, AbortController>();
+  const cancelNames = () => { for (const controller of naming.values()) controller.abort(); naming.clear(); };
   const feed = transcript({ dir: options.dir, flushMs: FLUSH_MS, metrics: options.metrics, sessionEntryToContextMessages: options.sessionEntryToContextMessages, ...(options.root ? { topics: () => topics, completedBash: () => completedTopics.shift() } : {}) });
   const syncTopics = (id: string | null) => {
     const entry = id === null ? undefined : options.agent().session.sessionManager.getEntry(id);
     if (entry) { stepTopics(topics, entry); listed = undefined; }
   };
   const appendTopic = (customType: string, data: unknown) => syncTopics(options.agent().session.sessionManager.appendCustomEntry(customType, data));
-  const editTopic = (edit: TopicEdit) => appendTopic(TOPIC, edit);
+  const editTopic = (edit: TopicEdit) => {
+    if (edit.change.type === 'merge' || edit.change.type === 'dropped' || edit.change.type === 'name' && edit.change.by === 'user') { naming.get(edit.topic)?.abort(); naming.delete(edit.topic); }
+    appendTopic(TOPIC, edit);
+  };
   const lookupTopic = (id: TopicId) => {
     const topic = resolveTopic(topics, id);
     return topicSnapshot().topics.find(row => row.id === topic);
   };
-  const gate = options.root ? createGate({
+  const topicModels = options.root;
+  const gate = topicModels ? createGate({
     topics: () => topics, id: randomUUID,
+    classify: (sender, text, signal) => topicModels.small ? peerTopic({ topics, items: feed.items(), branch: options.agent().session.sessionManager.getBranch(), ...sender, text, warning: topicModels.warning, deadlineMs: topicModels.classifierDeadlineMs }, topicModels.small, signal) : Promise.resolve(undefined),
+    named: (topic, text) => {
+      const config = options.root;
+      if (!config?.small || naming.has(topic)) return;
+      const owner = options.agent().session, controller = new AbortController(); naming.set(topic, controller);
+      void nameTopic(config.small, text, controller.signal, config.namingDeadlineMs).then(name => serial(async () => {
+        if (controller.signal.aborted || stopping() || options.agent().session !== owner || resolveTopic(topics, topic) !== topic || !nameable(topics, topic)) return;
+        editTopic({ topic, change: { type: 'name', name, by: 'model' } }); publish();
+      })).catch(error => { if (!controller.signal.aborted) config.warning(error); }).finally(() => { if (naming.get(topic) === controller) naming.delete(topic); });
+    },
     made: topic => editTopic({ topic, change: { type: 'made' } }),
     dropped: topic => editTopic({ topic, change: { type: 'dropped' } }),
     mark: async details => {
@@ -122,7 +139,7 @@ export function createView(options: ViewOptions) {
       else waiters.push(waiter);
     }
   };
-  const newSessionScope = () => { wake('stopped'); sessionStop.abort(); sessionStop = new AbortController(); };
+  const newSessionScope = () => { cancelNames(); wake('stopped'); sessionStop.abort(); sessionStop = new AbortController(); };
   const pending = new Map<string, (answer: DialogAnswer) => void>();
   const dialogTimers = new Map<string, NodeJS.Timeout>();
   const cancelDialogs = () => {
@@ -144,7 +161,7 @@ export function createView(options: ViewOptions) {
     publish();
   };
   const fail = (error: unknown) => {
-    cancelDialogs();
+    cancelNames(); cancelDialogs();
     life = { type: "failed", at: Date.now(), message: errorText(error) };
     state.working = false; delete state.since; state.statuses = {}; dropBash(); gate?.reset();
     process.stderr.write(`koa: ${life.message}\n`);
@@ -275,7 +292,7 @@ export function createView(options: ViewOptions) {
     }
   };
   const resetSession = () => {
-    wake('stopped');
+    cancelNames(); wake('stopped');
     topics = noTopics(); listed = undefined; completedTopics.length = 0; gate?.reset();
     state.working = false; state.aborted = false; delete state.since; delete state.editor; delete state.context;
     options.cancelEditor(); dropBash(); pendingPrompts.reset(); userAttachments = []; userWarning = undefined; attached.reset();
@@ -331,7 +348,7 @@ export function createView(options: ViewOptions) {
     queueChain = next.catch(() => undefined);
     return next;
   };
-  const reloadBusy = () => !!gate?.held().length || !running() || state.working || compaction || compactRequest && !compactRequest.ended || state.bash.some(item => item.phase !== "completed") || pendingPrompts.view().steering.length || pendingPrompts.view().followUp.length || state.dialogs.length;
+  const reloadBusy = () => !!gate?.busy() || !running() || state.working || compaction || compactRequest && !compactRequest.ended || state.bash.some(item => item.phase !== "completed") || pendingPrompts.view().steering.length || pendingPrompts.view().followUp.length || state.dialogs.length;
   const hooks = {
     ui: dialogApi,
     onEvent: event,
@@ -343,7 +360,7 @@ export function createView(options: ViewOptions) {
     replacing: () => { cancelDialogs(); newSessionScope(); switchingUI = []; life = { type: "switching" }; publish(); },
     replaced,
     replaceFailed: (error: unknown, torn: boolean) => { replaySwitching(); if (torn) fail(error); else { life = { type: "ready" }; gate?.resume(); publish(); } },
-    treeNavigated: (editorText: string | undefined) => { restoreMessage(); rebuild(); if (editorText) state.editor = { id: randomUUID(), text: editorText }; publish(); },
+    treeNavigated: (editorText: string | undefined) => { cancelNames(); restoreMessage(); rebuild(); gate?.rebase(); if (editorText) state.editor = { id: randomUUID(), text: editorText }; publish(); },
     notify: (message: string, level: "info" | "warning" | "error") => feed.notify(message, level),
     shutdown: () => options.shutdown(),
   };
@@ -421,7 +438,7 @@ export function createView(options: ViewOptions) {
     replaySwitching, setModel, announce, serial, queue, reloadBusy, settleBash, dropBash,
     clearBashTimer: () => { clearTimeout(bashTimer); bashTimer = undefined; },
     begin: () => { switchingUI = []; },
-    close: () => { closed = true; cancelDialogs(); wake('stopped'); sessionStop.abort(); dropBash(); feed.close(); rmSync(options.dir, { recursive: true, force: true }); },
+    close: () => { closed = true; cancelNames(); gate?.reset(); cancelDialogs(); wake('stopped'); sessionStop.abort(); dropBash(); feed.close(); rmSync(options.dir, { recursive: true, force: true }); },
   };
 }
 

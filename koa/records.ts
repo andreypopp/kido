@@ -21,6 +21,7 @@ export const parseTurnId = (value: unknown): TurnId | undefined => typeof value 
 
 export type Relation = components["schemas"]["Relation"];
 const relations = new Set<string>(["parent", "child", "sibling", "descendant", "sibling_descendant"] satisfies Relation[]);
+export const relationWords: Record<Relation, string> = { parent: 'parent', child: 'subagent', sibling: 'peer', descendant: 'subagent', sibling_descendant: 'peer' };
 export const isRelation = (value: unknown): value is Relation => typeof value === "string" && relations.has(value);
 export type AgentEnd = 'stopped' | 'koa restarted' | 'its session ended on an error';
 export type AgentRef = { name: string; session?: string; pane?: string };

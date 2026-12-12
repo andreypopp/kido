@@ -580,6 +580,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     return file?.kind === 'file' ? file.path : undefined;
   };
   return {
+    items: (): readonly Item[] => items,
     get epoch() { return epoch; },
     get turn() { return turn; },
     turnAt(seq: number): TurnId | undefined { const item = items[seq]; return item?.kind === 'bash' ? item.source.type === 'turn' ? item.source.turn : undefined : item && 'turn' in item ? item.turn : undefined; },

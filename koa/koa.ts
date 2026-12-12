@@ -34,7 +34,7 @@ import { fileSource, jobView, liveSource } from "./koa-job-view.ts";
 import { parseTopicId, parseTopicName, type TopicId, type JobSnapshot } from "./records.ts";
 import type { Agent, Selection, Tree } from "./koa-agents.ts";
 import { jobRecord } from "./koa-status.ts";
-import type { AgentView, Own } from "./koa-view.ts";
+import type { AgentView, Own, TopicModels } from "./koa-view.ts";
 import { agentCompletionItems, type AgentRow } from "./agents.ts";
 import { ATTACHMENT_LIMITS, type ViewGone, type QueuedPrompt, type PromptMode, type PageRecord, type State, type ThinkingLevel, type Dialog, type CompletionCommand, type CompletionQuery, type SessionStats, type Bash, type View, metricsRequest } from "./koa-records.ts";
 
@@ -311,10 +311,10 @@ Everything after -- is message text.
       const common = { ...own, dialogs: closeDialog ? [closeDialog, ...own.dialogs] : own.dialogs, pathEditor, ...(agent === tree.selected() ? { edit: edits.view() } : {}), agents: agentsFor(agent) };
       return view.type === 'root' ? { ...common, ...agent.view.topicsState(), view: { ...view, type: 'root' } } : { ...common, view: { ...view, type: 'subagent' } };
     };
-    const makeView = (agentRef: () => Agent, parent: Agent | undefined, name: string | undefined, cwd: string): AgentView => {
+    const makeView = (agentRef: () => Agent, parent: Agent | undefined, name: string | undefined, cwd: string, topics: TopicModels | undefined): AgentView => {
       const first = !parent;
       return createView({
-        root: first,
+        root: topics,
         sessionEntryToContextMessages: sdk.pi.sessionEntryToContextMessages,
         dir: join(dir, randomUUID()), metrics: metricsFile !== undefined, attached, name, cwd: first ? process.cwd() : cwd, home: homedir(),
         agent: () => { const agent = agentRef(); if (!agent.runtime) throw new Error("the agent is not started"); return { session: agent.runtime.session, runtime: agent.runtime }; },
@@ -679,7 +679,7 @@ Everything after -- is message text.
         const decision = await v.serial(async () => {
           const submit = await preparePrompt(agent, owner, prompt.text, prompt.mode, files, () => owned(req, owner));
           const send = async () => { accepted = await submit(); return accepted === 'handled' ? 'none' as const : 'run' as const; };
-          return v.gate && topic ? v.gate.enter({ source: { type: 'chosen', topic }, send, prompt: { text: prompt.text, attachments: files.files } }) : { type: 'sent' as const, accepted: send() };
+          return v.gate && topic ? v.gate.enter({ source: { type: 'chosen', topic }, send, text: prompt.text, prompt: { text: prompt.text, attachments: files.files } }) : { type: 'sent' as const, accepted: send() };
         });
         if (decision.type === 'sent') await decision.accepted;
         const disposition = decision.type === 'held' ? 'queued' : accepted;
@@ -936,7 +936,7 @@ Everything after -- is message text.
           const waiter = v.wait('agent_settled');
           try {
             const send = async () => (await koaAgents.submitPrompt(v.hooks.notify, root().session, text, {})) === 'handled' ? 'none' as const : 'run' as const;
-            const decision = await v.serial(() => v.gate ? v.gate.enter({ source: { type: 'current' }, send }) : Promise.resolve({ type: 'sent' as const, accepted: send() }));
+            const decision = await v.serial(() => v.gate ? v.gate.enter({ source: { type: 'current' }, send, text }) : Promise.resolve({ type: 'sent' as const, accepted: send() }));
             if (decision.type !== 'sent' || await decision.accepted !== 'none') await waiter.done;
           } finally { waiter.cancel(); }
         }

@@ -140,7 +140,7 @@ export async function realFixture(t: After, options: Real) {
   let cwd = join(dir, "project");
   await Promise.all([mkdir(join(dir, "home")), mkdir(cwd), mkdir(sessions)]);
   cwd = realpathSync(cwd);
-  await writeAgentDir(agentDir, provider.baseUrl, { images: { autoResize: false }, ...options.settings }, options.models);
+  await writeAgentDir(agentDir, provider.baseUrl, { images: { autoResize: false }, koa: { topics: { model: 'off' } }, ...options.settings }, options.models);
   const extensions = await Promise.all(Object.entries(options.extensions ?? {}).map(async ([name, source]) => { const file = join(dir, name); await writeFile(file, source); return ["--extension", file]; }));
   const extra = (await options.setup?.({ dir, cwd, sessions })) ?? [];
   if (options.panes || options.page) {

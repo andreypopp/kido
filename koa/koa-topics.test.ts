@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 import { parseTopicId, parseTurnId, parseTopicName } from './records.ts';
-import { TURN, TOPIC, TURN_TOPIC, BASH, createGate, noTopics, foldTopics, stepTopics, touchTopics, topicList, topicOf, resolveTopic, mergedTopics, firstTopic, hasTopic, nameable, lineage, movedTurns, bashTopic, turnDetails } from './koa-topics.ts';
+import { TURN, TOPIC, TURN_TOPIC, BASH, createGate, noTopics, foldTopics, stepTopics, touchTopics, topicList, topicOf, resolveTopic, mergedTopics, firstTopic, hasTopic, nameable, lineage, movedTurns, bashTopic, turnDetails, parsePeerChoice, parseTopicAnswer, nameTopic, peerTopic } from './koa-topics.ts';
 
 function topic(value: string) {
   const id = parseTopicId(value);
@@ -227,12 +227,34 @@ test('14. parsers refuse invalid data', () => {
   assert.deepEqual(topicList(fold([made(A), edit(A, { type: 'name', name: 'Bad', by: 'other' })])), [row()]);
 });
 
-function gateFixture() {
+test('small model answers use the first cleaned line and reject unusable choices',()=>{
+  assert.equal(parsePeerChoice('\n"2".\nignored',[A,B]),B);assert.equal(parsePeerChoice('[none]',[A,B]),undefined);
+  for(const text of ['', '0','3','2 extra'])assert.throws(()=>parsePeerChoice(text,[A,B]));
+  assert.equal(parseTopicAnswer('[topic: Clear subject.]'),'Clear subject');assert.equal(parseTopicAnswer(''),undefined);
+});
+test('peer evidence ignores a newer failed send to the same agent',async()=>{
+  const from={name:'Peer',session:'peer-session'},branch=[marker(P,{type:'topic',topic:A}),edit(A,{type:'name',name:'Alpha',by:'user'}),entry({type:'message',message:{role:'toolResult',toolCallId:'one',toolName:'message_agent',content:[],isError:false,timestamp:1,details:{agent:from,outcome:{ok:true}}}}),marker(Q,{type:'topic',topic:B}),edit(B,{type:'name',name:'Beta',by:'user'}),entry({type:'message',message:{role:'toolResult',toolCallId:'two',toolName:'message_agent',content:[],isError:false,timestamp:2,details:{agent:from,outcome:{ok:false}}}})];let context='';
+  await peerTopic({topics:foldTopics(branch),items:[],branch,from,text:'message',deadlineMs:100,warning(error){throw error}},{async complete(value){context=JSON.stringify(value);return '1'}},new AbortController().signal);assert.match(context,/1\. Beta/);assert.match(context,/2\. Alpha/);assert.match(context,/last exchanged a message with this sender in topic 2/);
+});
+test('peer evidence separates sessions that share a remote pane',async()=>{
+  const peers=[{name:'One',session:'one-session',pane:'remote-pane'},{name:'Two',session:'two-session',pane:'remote-pane'}];
+  const branch=[marker(P,{type:'topic',topic:A}),edit(A,{type:'name',name:'Alpha',by:'user'}),entry({type:'message',message:{role:'toolResult',toolCallId:'one',toolName:'message_agent',content:[],isError:false,timestamp:1,details:{agent:peers[0],outcome:{ok:true}}}}),marker(Q,{type:'topic',topic:B}),edit(B,{type:'name',name:'Beta',by:'user'}),entry({type:'message',message:{role:'toolResult',toolCallId:'two',toolName:'message_agent',content:[],isError:false,timestamp:2,details:{agent:peers[1],outcome:{ok:true}}}})];
+  for(const [index,from] of peers.entries()){
+    let context='';await peerTopic({topics:foldTopics(branch),items:[],branch,from,text:'message',deadlineMs:100,warning(error){throw error}},{async complete(value){context=JSON.stringify(value);return '1'}},new AbortController().signal);
+    assert.match(context,/1\. Beta/);assert.match(context,/2\. Alpha/);assert.match(context,new RegExp('last exchanged a message with this sender in topic '+(index===0?2:1)));
+  }
+});
+test('small model deadlines abort even an uncooperative completion',{timeout:100},async()=>{
+  let signal:AbortSignal|undefined;const warnings:unknown[]=[],small={complete:(_context:unknown,abort:AbortSignal)=>{signal=abort;return new Promise<string>(()=>{})}};
+  assert.equal(await peerTopic({topics:noTopics(),items:[],branch:[],from:{name:'peer'},text:'report',warning:error=>warnings.push(error),deadlineMs:2},small,new AbortController().signal),undefined);assert.equal(signal?.aborted,true);assert.equal(warnings.length,1);
+  await assert.rejects(nameTopic(small,'subject',new AbortController().signal,2),/timed out/);assert.equal(signal?.aborted,true);
+});
+function gateFixture(classify: Parameters<typeof createGate>[0]['classify'] = async () => undefined) {
   const topics = noTopics(), marks: object[] = [], failures: unknown[] = [];
   let id = 0;
   const changed: (() => void)[] = [];
   const gate = createGate({
-    topics: () => topics,
+    topics: () => topics, classify, named: () => {},
     id: () => (++id).toString(16).padStart(8, '0'),
     made: topic => stepTopics(topics, made(topic)),
     dropped: topic => stepTopics(topics, edit(topic, { type: 'dropped' })),
@@ -243,6 +265,31 @@ function gateFixture() {
   const nextChange = () => new Promise<void>(resolve => changed.push(resolve));
   return { gate, topics, marks, failures, nextChange };
 }
+test('a pending peer skips to later input and joins its classified topic', {timeout:1000},async()=>{
+  const answer=Promise.withResolvers<typeof A|undefined>(),called=Promise.withResolvers<void>();const {gate,marks}=gateFixture(async()=>answer.promise);
+  assert.equal((await gate.enter({source:{type:'peer',from:{name:'peer',session:'peer'},text:'report',steer:false},send:()=>{called.resolve();return Promise.resolve('run')}})).type,'held');
+  const later=await gate.enter({source:{type:'chosen',topic:A},send:async()=> 'run'});assert.equal(later.type,'sent');gate.event('agent_start');await gate.enter({source:{type:'chosen',topic:A},send:async()=> 'run'});
+  answer.resolve(A);await called.promise;assert.equal(marks.length,1);
+});
+test('user, inherited report and job sources never enter the classifier',{timeout:1000},async()=>{
+  let calls=0;const {gate,topics}=gateFixture(async()=>{calls++;return A});stepTopics(topics,marker(P));
+  for(const source of [{type:'chosen' as const,topic:A},{type:'current' as const},{type:'turn' as const,turn:P},{type:'turn' as const,turn:undefined}]){const result=await gate.enter({source,send:async()=> 'none'});assert.equal(result.type,'sent');if(result.type==='sent')await result.accepted}assert.equal(calls,0);
+});
+test('a none peer choice starts a new topic and a running steer makes no call',{timeout:1000},async()=>{
+  let calls=0;const delivered=Promise.withResolvers<void>(),fixture=gateFixture(async()=>{calls++;return undefined});
+  await fixture.gate.enter({source:{type:'peer',from:{name:'peer'},text:'new subject',steer:false},send:async()=>{delivered.resolve();return 'run'}});await delivered.promise;const topic=fixture.gate.turn();assert.ok(topic);assert.equal(calls,1);fixture.gate.event('agent_start');await fixture.gate.enter({source:{type:'peer',from:{name:'peer'},text:'steer',steer:true},send:async()=> 'run'});assert.equal(calls,1);assert.equal(fixture.gate.turn(),topic);
+});
+test('reset aborts a pending peer and ignores a late answer',{timeout:1000},async()=>{
+  const answer=Promise.withResolvers<typeof A|undefined>();let signal:AbortSignal|undefined,sent=false;const {gate}=gateFixture(async(_from,_text,abort)=>{signal=abort;return answer.promise});
+  await gate.enter({source:{type:'peer',from:{name:'peer'},text:'report',steer:false},send:async()=>{sent=true;return 'run'}});gate.reset();assert.equal(signal?.aborted,true);answer.resolve(A);await gate.enter({source:{type:'chosen',topic:B},send:async()=> 'none'});assert.equal(sent,false);
+});
+test('rebase keeps held inputs and restarts only a pending peer',{timeout:1000},async()=>{
+  const calls:{signal:AbortSignal;answer:ReturnType<typeof Promise.withResolvers<typeof A|undefined>>}[]=[],order:string[]=[];const {gate,nextChange}=gateFixture(async(_from,_text,signal)=>{const answer=Promise.withResolvers<typeof A|undefined>();calls.push({signal,answer});return answer.promise});
+  const active=pendingSend();await gate.enter({source:{type:'chosen',topic:A},send:active.send});
+  await gate.enter({source:{type:'peer',from:{name:'peer'},text:'report',steer:false},send:async()=>{order.push('peer');return 'none'}});
+  await gate.enter({source:{type:'chosen',topic:B},send:async()=>{order.push('user');return 'none'}});gate.rebase();assert.equal(calls[0].signal.aborted,true);assert.equal(calls.length,2);calls[0].answer.resolve(A);const changed=nextChange();calls[1].answer.resolve(B);await changed;active.accepted.resolve('none');
+  const flushed=Promise.withResolvers<void>();await gate.enter({source:{type:'chosen',topic:C},send:async()=>{flushed.resolve();return 'none'}});await flushed.promise;assert.deepEqual(order,['peer','user']);
+});
 function pendingSend() {
   const accepted = Promise.withResolvers<'run' | 'none'>(), called = Promise.withResolvers<void>();
   return { send: () => { called.resolve(); return accepted.promise; }, accepted, called: called.promise };

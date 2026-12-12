@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { writeFileSync } from 'node:fs';
 import { makeFixture, selfPane, startSession, createChannel, stubAgent, entriesOf, gatedCommand, jobId, jobOf, pollUntil, assistant } from './koa-agent-fixture.ts';
+import { isRecord } from './text.ts';
 import { parseTurnId } from './records.ts';
 
 const P = parseTurnId('11111111');
@@ -15,10 +16,11 @@ test('a child records its spawn turn and its reports and notices inherit it', as
     const channel = createChannel(); channel.turn = P;
     Object.assign(channel.host, { spawn: async (plan: { id: string }) => stubAgent({ id: plan.id, extension: { receive: async () => {} } }) });
     const s = await startSession(fx, { channel });
-    await s.tool('spawn_agent').execute('spawn', { name: 'kid', task: 'work', model: 'acme/m' });
+    const spawned=await s.tool('spawn_agent').execute('spawn', { name: 'kid', task: 'work', model: 'acme/m' });
     const child = entriesOf(s, 'koa.agent').find(entry => entry.role === 'subagent');
     assert.ok(child);
     assert.deepEqual(child.turn, P);
+    assert.ok(isRecord(spawned.details));assert.deepEqual(spawned.details.agent,{name:'kid',session:child.session});
     const extension = channel.host.extension; assert.ok(extension);
     channel.turn = parseTurnId('22222222');
     extension.receiveReport({ name: 'kid', session: String(child.session) }, 'done', false);
@@ -27,7 +29,7 @@ test('a child records its spawn turn and its reports and notices inherit it', as
     assert.deepEqual(channel.deliveries.slice(-3).map(entry => entry.source), [{ type: 'turn', turn: P }, { type: 'turn', turn: P }, { type: 'turn', turn: P }]);
   } finally { await fx.restore(); }
 });
-test('users and peers enter as current rather than inheriting the cursor', async () => {
+test('users stay current while peer messages carry classification context', async () => {
   const fx = makeFixture();
   try {
     fx.setPanes([selfPane()]);
@@ -36,7 +38,7 @@ test('users and peers enter as current rather than inheriting the cursor', async
     const extension = s.channel.host.extension; assert.ok(extension);
     await extension.receive({ kind: 'user', text: 'typed' });
     await extension.receive({ kind: 'message', agent: { name: 'peer', session: 'peer-session' }, relation: 'sibling', text: 'hello' });
-    assert.deepEqual(channel.deliveries.slice(-2).map(entry => entry.source), [{ type: 'current' }, { type: 'current' }]);
+    assert.deepEqual(channel.deliveries.slice(-2).map(entry => entry.source), [{ type: 'current' }, { type: 'peer', from: {name:'peer',session:'peer-session'}, relation:'sibling',text:'hello',steer:false }]);
   } finally { await fx.restore(); }
 });
 test('held parent work changes bookkeeping only when sent runs', async () => {

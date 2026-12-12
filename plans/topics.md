@@ -793,8 +793,15 @@ pi's own queue, which holds only inputs that joined.
 rebind, a failed session) drops the held inputs with pi's queue, as
 today, and sets `idle`; a pending `peerTopic` call ends on the
 view's `sessionStop` signal and its input is dropped. A tree
-navigation keeps the held inputs; step 1 resolves them on the new
-branch.
+navigation keeps every held input in its place (a command that
+navigates runs inside its own reserved start, and a prompt can be
+held meanwhile): `gate.rebase()` (from `treeNavigated`, after the
+view's fold of the new branch) changes no ordinary input, because
+step 1 resolves its topic on the new branch when it is taken, and
+for a peer's `pending` input it aborts the classifier's call and
+starts it again. The view aborts every naming call in flight at a
+navigation and starts none again; the next turn start of a topic
+that can still be named asks.
 
 **A stop and a switch are different.** A stop (`/abort`, Escape)
 ends only the running turn: at its settlement the gate takes the
@@ -957,9 +964,11 @@ topic and marks none.
   session is the same and the fold of the current branch still
   lists the topic (not merged) with no name. So a name that the
   user gave first stays.
-- Failure or `off`: the topic stays "New topic"; one warning notice
-  for each process, with the error; the next turn start of that
-  topic asks again; a double click names it.
+- `off`: no call and no warning; the topic stays "New topic" until
+  the user names it.
+- Failure: the topic stays "New topic"; one warning notice for each
+  process, with the error; the next turn start of that topic asks
+  again; a double click names it.
 
 ## 7. A peer's message: the classifier
 
@@ -1702,9 +1711,13 @@ does not expect): a peer's message with the answer `2` starts its
 turn in the second listed topic, and the request holds the topics'
 numbers, names and newest messages, the evidence line and the
 message; `none` starts a new topic, and one naming request follows
-with the peer's text; an answer that is no number, a number of no
-topic, and no answer within the deadline each give a new topic and
-one warning; an archived topic is not in the request; a user's
+with the peer's text; an answer that is no number and a number of
+no topic each give a new topic and one warning (the deadline is a
+pure test: `peerTopic` and `nameTopic` take it as an argument, and
+a `Small` that never answers with a deadline of a few ms gives a
+new topic, or a rejection, and an aborted signal; no test waits
+for the product's 5 s); with `off` there is no request and no
+notice; an archived topic is not in the request; a user's
 prompt, a child's report and a job's end make no classifier request
 (the script expects none, so one would fail the test). The result details of `message_agent` and `spawn_agent` hold the
 recipient's session. Pure, `koa/koa-topics.test.ts`: the parser's
@@ -1712,6 +1725,71 @@ cases; with a `peerTopic` that the test resolves: a later user
 input starts its turn while a peer input is pending; the peer input
 then starts its own turn; it joins a running turn of its answered
 topic; a reset aborts the call.
+
+Unit 7 in code.
+
+*`Small`* (`koa/koa-topics.ts`: the type, `nameTopic`, `peerTopic`,
+their prompts and parsers; no pi import but types). The tree
+(`koa/koa-agents.ts`) makes the one value, because it owns the
+shared `ModelRuntime` and the startup settings:
+
+```ts
+type SmallSetting = { type: 'off' } | { type: 'model'; provider: string; id: string } | { type: 'invalid'; setting: string };   // koa.topics.model, parsed once at the tree's start
+export type Small = { complete(context: Context, signal: AbortSignal): Promise<string> };   // rejects on an unknown model, an error stop, a tool call
+```
+
+`off` gives the view `small: undefined`. `invalid` and an unknown
+model give a `Small` whose `complete` rejects with the setting's
+text, so the one-warning path reports it. The view gets `small` and
+the two deadlines as options (`TreeOptions.namingDeadlineMs`,
+`classifierDeadlineMs`); a child's view gets none.
+
+*Naming* (owner: the view; the gate only says when). `createGate`
+gets `named(topic: TopicId, text: string): void`, which it calls
+after `mark` for a topic that is `nameable`, with the text of the
+input (`Input` gets `text?: string`: the prompt's text, or a
+delivery's body). The view keeps `naming: Map<TopicId,
+AbortController>`: it starts no call while one is there, aborts on
+the user's name, a merge or a drop of that topic (in `editTopic`)
+and on `resetSession`, and writes the answer inside `view.serial`:
+the `name` edit `by: 'model'`, only when the session is the same
+and the topic is still `nameable`. A failure is the view's one
+warning for the process (`Topic names: …`), shared with the
+classifier.
+
+*The peer source*. `TopicSource` gets `{ type: 'peer'; from:
+AgentRef; relation?: Relation; text: string; steer: boolean }` (the
+relation is in the classifier's request; a steer can have none). The extension gives it
+where it gives `current` for an agent's message today: `inherited`
+(`koa/koa-agent.ts:1652`) returns it when the sender is not an own
+child, for `deliverAgentMessage` and the `steer` case; the user's
+inbox message, a system notice with no child and the command line
+stay `current`.
+
+*The gate* (the held list stays one list; no second queue). A held
+entry is `{ input; topic: TopicId | 'pending' }`. `createGate` gets
+`classify(sender: { from: AgentRef; relation?: Relation }, text:
+string, signal: AbortSignal): Promise<TopicId | undefined>` (the view binds `peerTopic` to its
+fold, its items, its branch and `small`).
+
+- A `peer` input with `steer` true in `running`: `current`, no call.
+- Any other `peer` input: push it as `pending` at its place and
+  call `classify` with a signal that `reset` and a tree navigation
+  abort. Its settlement is a step on the chain: `undefined` becomes
+  `options.id()`; an unknown topic is `made`; the entry gets its
+  topic; then the same decision as for every held input (start if
+  `idle`, join if it may, else stay). A rejection cannot happen
+  (`peerTopic` does not throw); an aborted call removes the entry,
+  and a tree navigation starts the call again for it.
+- Each "take the oldest held input" skips a `pending` entry.
+  `held()` and `takeBack` never show one. `reloadBusy` counts it.
+
+*Evidence*. The result details of `message_agent` (both returns,
+`koa/koa-agent.ts:2201`, :2207) and of `spawn_agent` get `agent:
+AgentRef`, the resolved recipient (session, or pane). `peerTopic`'s
+evidence line reads the branch for the newest of: an inbound custom
+message whose `details.agent` is the sender, or a tool result with
+that `agent`; its turn's topic, if it is live, is the line.
 
 **Docs** (the manager, after unit 6, and again after unit 7): the sections "Views",
 "Transcript model", "The scroll contract" and "Composer, commands
