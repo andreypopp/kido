@@ -2,7 +2,7 @@ import { FileTree, type FileTreeOptions, type FileTreePreparedInput } from "@pie
 import type { File } from "./files.ts";
 import { initial, type Review } from "../review.ts";
 
-export function createTree(host: HTMLElement, files: File[], preparedInput: FileTreePreparedInput, rowHeight: number, onFile: (index: number, input: "pointer" | "keyboard") => void) {
+export function createTree(host: HTMLElement, files: File[], preparedInput: FileTreePreparedInput, rowHeight: number, onFile: (index: number) => void) {
   let review = initial;
   const indices = new Map<string, number>();
   for (const [index, path] of preparedInput.paths.entries()) indices.set(path, index);
@@ -90,7 +90,7 @@ ${deletedRules.join("\n")}
       return;
     }
     const index = indices.get(row.dataset.itemPath ?? "");
-    if (index !== undefined) onFile(index, "pointer");
+    if (index !== undefined) onFile(index);
   };
   host.addEventListener("click", click, { capture: true });
   mount();
@@ -151,7 +151,7 @@ ${deletedRules.join("\n")}
       if (item && "toggle" in item) item.toggle();
       else {
         const index = indices.get(item?.getPath() ?? "");
-        if (index !== undefined) onFile(index, "keyboard");
+        if (index !== undefined) onFile(index);
       }
     },
     focusedFile() { return indices.get(tree.getFocusedItem()?.getPath() ?? ""); },

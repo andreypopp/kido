@@ -514,6 +514,14 @@ require of a copy.
 - **The tree's selection** follows the diff's scroll, and the tree
   scrolls to it. In a row, only the name shrinks, with an ellipsis;
   the counts and the status keep their width. Only a file takes the selection.
+  Choosing a file in the tree (a click, Return or Space on its row,
+  Return in the filter, which chooses the first matching file, or a
+  choice in the floating tree) puts the cursor on its header and the
+  header at the diff's top edge, or as high as the diff can scroll
+  for a file near the end, wherever the file was before (user). The
+  reader asked for that file, so it starts at the top; the diff's
+  own motions keep the four-row margin. The filter's ArrowDown only
+  moves the focus to the first matching file.
 - **The totals** show the directory with `~` for the home
   directory, which the program reads and puts in the source record;
   the sent Markdown uses the same form. The directory is cut at its

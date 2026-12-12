@@ -5,6 +5,77 @@ import { initial } from "../review.ts";
 
 const run = await harness();
 try {
+  const navigation = await run.browser.newPage({ viewport: { width: 1100, height: 820 } });
+  const navigationPatch = Array.from({ length: 10 }, (_, index) => {
+    const name = `file-${index}.txt`;
+    const count = index === 9 ? 2 : 18;
+    return `diff --git a/${name} b/${name}\n--- a/${name}\n+++ b/${name}\n@@ -1,${count} +1,${count} @@\n${"-old\n".repeat(count)}${"+new\n".repeat(count)}`;
+  }).join("");
+  await routeInput(navigation, { type: "diff", source: { type: "stdin" } }, navigationPatch);
+  await navigation.goto(run.url); await ready(navigation);
+  const settleNavigation = () => navigation.evaluate(`new Promise((resolve, reject) => {
+    const deadline = performance.now() + 5000;
+    const host = document.getElementById("diff");
+    let previous = "", stable = 0;
+    function frame() {
+      if (performance.now() > deadline) { reject(new Error("tree navigation did not settle")); return; }
+      const current = [host.scrollTop, host.scrollHeight, document.getElementById("cursor-description").textContent].join(":");
+      stable = current === previous ? stable + 1 : 0;
+      previous = current;
+      if (stable === 3) resolve(); else requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+  })`);
+  const treeRow = (index: number) => navigation.locator(`file-tree-container [data-item-path="file-${index}.txt"]`);
+  const alignment = () => js<{ offset: number; top: number; maximum: number }>(navigation, `(()=>{
+    const host=document.getElementById('diff'), name=document.getElementById('cursor-description').textContent.split(',')[0],
+      index=Number(name.match(/file-(\\d+)/)?.[1]), item=window.kodiff.view.getScrollTargetRect({type:'item',id:String(index)});
+    return {offset:item.top-host.scrollTop,top:host.scrollTop,maximum:host.scrollHeight-host.clientHeight};
+  })()`);
+  for (const [index, action] of [[1, "click"], [6, "return"], [3, "space"], [0, "filter"], [9, "floating"]] as const) {
+    if (action === "click") {
+      assert.ok((await js<number>(navigation, "window.kodiff.view.getScrollTargetRect({type:'item',id:'1'}).top")) < 700, "the next header is already visible below the top");
+      await treeRow(index).click();
+    } else if (action === "return" || action === "space") {
+      await treeRow(index).focus(); await navigation.keyboard.press(action === "return" ? "Enter" : "Space");
+    } else if (action === "filter") {
+      await navigation.getByRole("textbox", { name: "Filter files" }).fill(`file-${index}.txt`);
+      await navigation.keyboard.press("Enter");
+    } else {
+      await navigation.getByRole("textbox", { name: "Filter files" }).fill("");
+      await navigation.locator("#diff").focus(); await navigation.keyboard.press("T");
+      await navigation.keyboard.press("t");
+      await navigation.locator("#tree-dialog").waitFor({ state: "visible" });
+      await treeRow(index).click();
+      await navigation.locator("#tree-dialog").waitFor({ state: "hidden" });
+    }
+    await settleNavigation();
+    assert.equal(await navigation.locator("#cursor-description").textContent(), `file-${index}.txt, file header`);
+    const result = await alignment();
+    if (index === 9) {
+      assert.equal(result.top, result.maximum, "last file clamps at the maximum scroll");
+      assert.ok(result.offset > 0, "the short last file cannot reach the top");
+    } else assert.equal(result.offset, 0, `${action}: the item's natural header top, not its sticky painted top, equals the diff's top edge`);
+  }
+  await navigation.locator("#diff").focus(); await navigation.keyboard.press("T");
+  await navigation.waitForFunction("document.body.dataset.tree==='column'");
+  await treeRow(0).click(); await settleNavigation();
+  await navigation.locator("#diff").focus();
+  await navigation.keyboard.press("J"); await settleNavigation();
+  assert.equal(await navigation.locator("#cursor-description").textContent(), "file-1.txt, file header");
+  const fileMotion = await alignment();
+  assert.ok(fileMotion.offset > 0, "J retains its keyboard margin instead of top alignment");
+  const beforeLine = fileMotion.top;
+  await navigation.keyboard.press("j"); await settleNavigation();
+  assert.match(await navigation.locator("#cursor-description").textContent() ?? "", /^new, 1,/);
+  const lineMotion = await js<{ offset: number; top: number; height: number }>(navigation, `(()=>{
+    const host=document.getElementById('diff'), row=window.kodiff.view.getRenderedItems().flatMap(item=>[...item.element.shadowRoot.querySelectorAll('[data-line][data-kodiff-cursor]')])[0],box=row.getBoundingClientRect();
+    return {offset:box.top-host.getBoundingClientRect().top,top:host.scrollTop,height:box.height};
+  })()`);
+  assert.ok(lineMotion.offset > 4 * lineMotion.height, "j does not top-align a visible row");
+  assert.ok(lineMotion.top >= beforeLine && lineMotion.top - beforeLine <= 2 * lineMotion.height, "j scrolls only far enough to restore its margin");
+  process.stdout.write("PASS tree choices align headers and preserve J/j margins\n");
+  await navigation.close();
   const page = await run.browser.newPage({ viewport: { width: 1100, height: 820 } });
   const patch = `diff --git a/wrap.js b/wrap.js\n--- a/wrap.js\n+++ b/wrap.js\n@@ -1,100 +1,100 @@\n${Array.from({ length: 100 }, (_, row) => `-${row < 50 ? "wide word ".repeat(12) : "old"}`).join("\n")}\n${Array.from({ length: 100 }, (_, row) => `+${row < 50 ? "wide word ".repeat(12) : "new"}`).join("\n")}\n`;
   await routeInput(page, { type: "diff", source: { type: "stdin" } }, patch);

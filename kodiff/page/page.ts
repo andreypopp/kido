@@ -201,10 +201,10 @@ else {
     let columnForced = false;
     let overlay: "closed" | "tree" = "closed";
     let presentation: "column" | "hidden-closed" | "hidden-open" = "column";
-    const onTreeFile = (index: number, input: "pointer" | "keyboard") => {
+    const onTreeFile = (index: number) => {
       if (view.getDisplay() === "comments" && !view.context.files.some(file => file.index === index)) view.setDisplay("full");
-      view.setCursor({ type: "header", file: index }, input === "pointer" ? "target" : "keyboard");
       backToDiff();
+      view.setCursor({ type: "header", file: index }, "target");
     };
     tree = createTree(element("tree"), files, view.treeInput, metrics.row, onTreeFile);
     resizeTheme = () => { tree?.setRowHeight(metrics.row); resize(); };
@@ -563,7 +563,11 @@ else {
           break;
         case "activate":
           if (mode.type === "send_menu") selectMenu(mode.marked);
-          else if (activeMode === "tree") tree?.activate();
+          else if (activeMode === "filter") {
+            tree?.focus();
+            const first = tree?.focusedFile();
+            if (first !== undefined) onTreeFile(first);
+          } else if (activeMode === "tree") tree?.activate();
           else if (cursor.type === "header") setFileFolded(file, !folded.has(file));
           else if (cursor.type === "gap") view.expandGap();
           else if (cursor.type === "comment") actions.edit(cursor.id);

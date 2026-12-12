@@ -400,6 +400,10 @@ try {
       assert.deepEqual(rows[27], { chips: ["⌘", "Return"], text: "Add or save the comment" });
       assert.deepEqual(rows.slice(4, 7), [{ chips: ['H'], text: 'Scroll left' }, { chips: ['L'], text: 'Scroll right' }, { chips: ['0'], text: 'First column' }]);
       assert.deepEqual(rows.find(row => row.chips.includes('w')), { chips: ['w'], text: 'Wrap long lines' });
+      assert.deepEqual(rows.filter(row => row.text?.endsWith('first matching file')), [
+        { chips: ['↓'], text: 'Focus the first matching file' },
+        { chips: ['Return'], text: 'Go to the first matching file' },
+      ]);
       const reference = await run.browser.newPage();
       try {
         for (const [width, height, dark, columns] of [
@@ -416,8 +420,8 @@ try {
           await reference.goto(new URL(`../../app/design/kodiff/mockup.html#s=keys&w=${width}${dark ? "&dark" : ""}`, import.meta.url).href);
           if (height === 400) await js(reference, "document.getElementById('pane').style.height='400px'");
           await reference.locator("#pane").screenshot({ path: `/tmp/kodiff-keys/mockup-${suffix}.png` });
-          assert.deepEqual(rows.filter(row => !row.chips.some(chip => ['H', 'L', '0', 'w'].includes(chip ?? ''))), await js(reference, `[...document.querySelectorAll('.kr')].map(row=>({
-            chips:[...row.querySelectorAll('kbd')].map(chip=>chip.textContent),text:row.lastElementChild.textContent}))`));
+          assert.deepEqual(rows.filter(row => !row.chips.some(chip => ['H', 'L', '0', 'w'].includes(chip ?? '')) && !row.text.endsWith('first matching file')), await js(reference, `[...document.querySelectorAll('.kr')].map(row=>({
+            chips:[...row.querySelectorAll('kbd')].map(chip=>chip.textContent),text:row.lastElementChild.textContent})).filter(row=>row.text!=='First matching file')`));
         }
       } finally { await reference.close(); }
       for (const [width, columns] of [[591, 1], [592, 2], [891, 2], [892, 3]] as const) {
