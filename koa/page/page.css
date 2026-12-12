@@ -47,8 +47,7 @@ button,textarea,input,select{font:inherit;color:inherit}button{appearance:none;c
 
 #topics{position:fixed;inset:0;z-index:6;pointer-events:none}
 #topics[data-form=wide]>.ko-topics{position:absolute;top:calc((var(--h-title) - var(--h-row)) / 2 + var(--ko-inset-top,0px));left:calc(var(--measure) + var(--s-6));right:var(--s-4);max-width:round(calc(var(--px) * 300),1px);max-height:calc(100% - var(--s-6));overflow:auto;pointer-events:auto}
-#topics>.ko-topics-line{position:absolute;top:var(--ko-inset-top,0px);background:var(--ko-bg);pointer-events:auto}
-#topics[data-form=wide]>.ko-topics-line{width:var(--measure)}
+#topics>.ko-topics-line{position:absolute;top:var(--ko-inset-top,0px);left:0;max-width:var(--measure);background:var(--ko-bg);pointer-events:auto}
 #topics>.ko-popup{pointer-events:auto}
 .koa-topics-popup{min-width:round(calc(var(--px) * 260),1px)}
 #transcript{padding-top:calc(var(--h-title) + round(calc(var(--px) * 14),1px) + var(--ko-inset-top,0px))}

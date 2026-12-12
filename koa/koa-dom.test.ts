@@ -507,6 +507,26 @@ test('retopic changes the loaded projection and a merge switches with the cover'
   assert.deepEqual(evaluate('topics.shown()'), B); assert.deepEqual(evaluate('transition?.cover.isConnected'), true);
   assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify(order)'))), [0, 1, 2, 3, 4, 5, 6, 7]);
 });
+test('topic titles track scrolling and restored topic positions', async () => {
+  const fixture = await flowPage(), { app, evaluate } = fixture;
+  fixture.monitor.enabled = false;
+  Object.assign(app.context, { records: idleTopicRecords() });
+  evaluate("for(const record of records)apply(record);showTopic('aaaaaaaa')"); fixture.settle();
+  const scrolled = () => evaluate("element('topics').classList.contains('ko-topics-scrolled')");
+  fixture.reader(0);
+  assert.equal(scrolled(), false);
+  fixture.reader(50);
+  assert.equal(scrolled(), true);
+  fixture.reader(0);
+  assert.equal(scrolled(), false);
+  fixture.reader(50);
+  evaluate("showTopic('bbbbbbbb')"); fixture.settle(); fixture.reader(0);
+  for (const [topic, top] of [[A, 50], [B, 0]] as const) {
+    evaluate(`showTopic('${topic}');frame();frame()`);
+    assert.equal(fixture.top(), top);
+    assert.equal(scrolled(), top > 0, 'The restored position updates before a browser scroll event');
+  }
+});
 test('an emptied topic switches with its draft and lands on the moved turn', async () => {
   const app = await page({ scroll: [], drafts: [], topics: [[session, A]] }, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords() });

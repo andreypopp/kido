@@ -469,6 +469,7 @@ function tick() {
   if (scrollDecision.windowTop !== result.decision.windowTop) windowDirty = true;
   scrollDecision = result.decision;
   const stored = applyScroll(scrollDecision);
+  element('topics').classList.toggle('ko-topics-scrolled', (stored ?? fresh.top) > 0);
   if (stored !== undefined) scrolling = scrollStored(scrolling, stored);
   if (state.view.type !== 'job' && !resetting && !windowDirty && scrolling.mode.kind !== 'landing') transcriptHistory.fill();
   commitTransition(settled);
@@ -641,7 +642,9 @@ function decide(event: PageScrollEvent) {
     case 'input': case 'focus': case 'visibility': case 'latest': case 'resize': scrollEvents.push({ ...measure(), ...event }); break;
     case 'scroll': {
       const input = scrollEvents.findLastIndex(event => event.type === 'input');
-      scrollEvents.push({ ...measure(), ...event, layout: scrollEvents.some((event, index) => index > input && (event.type === 'layout' || event.type === 'history' || event.type === 'resize')) });
+      const observation = measure();
+      element('topics').classList.toggle('ko-topics-scrolled', observation.top > 0);
+      scrollEvents.push({ ...observation, ...event, layout: scrollEvents.some((event, index) => index > input && (event.type === 'layout' || event.type === 'history' || event.type === 'resize')) });
       break;
     }
     case 'item': scrollEvents.push({ ...event, focused: (window.koaFocused ?? document.hasFocus()) && (window.koaFocused ?? document.visibilityState === 'visible') }); break;

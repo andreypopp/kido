@@ -59,9 +59,15 @@ if (context.fixture === 'TopicsWidget') {
   equal(await js(web,"getComputedStyle(document.querySelector('#transcript')).paddingTop"),'50px','The wide transcript starts 14 px below the 36 px title');
   equal(await js(web,"(()=>{const title=document.querySelector('#topics>div.ko-topics-line').getBoundingClientRect(),list=document.querySelector('#topics>.ko-topics').getBoundingClientRect();return title.left===0&&title.top===0&&title.height===36&&title.right<=list.left})()"),true,'The pinned wide title does not cover the widget');
   equal(await js(web,"(()=>{const title=document.querySelector('#topics>div.ko-topics-line').getBoundingClientRect(),row=document.querySelector('#topics>.ko-topics .ko-topic').getBoundingClientRect();return Math.abs(title.top+title.height/2-row.top-row.height/2)<=1})()"),true,'The title and first widget row share a centre line');
+  for (const width of [800, 1080]) {
+    await web.setViewportSize({ width, height: 800 }); await context.until(web, `document.querySelector('#topics').dataset.form==='${width < 960 ? 'narrow' : 'wide'}'`); await ready(web);
+    equal(await js(web,"(()=>{const title=document.querySelector('#topics>.ko-topics-line').getBoundingClientRect(),user=document.querySelector('#items .user').getBoundingClientRect(),measure=parseFloat(getComputedStyle(document.querySelector('#transcript')).maxWidth);return title.width<=measure+.5&&Math.abs(title.width-user.width)<.5})()"),true,'The title is capped at the measure and matches the user band');
+  }
+  await js(web,"document.querySelector('#scroll').scrollTop=0"); await ready(web);
   await capture('main');
   const boxes = () => js(web,"JSON.stringify({top:document.querySelector('#scroll').scrollTop,rows:Array.from(document.querySelectorAll('#items .user,#items .assistant')).map(row=>{const r=row.getBoundingClientRect();return [row.dataset.seq,r.top,r.height]})})");
   await web.setViewportSize({width:1080,height:240});await context.until(web,"(()=>{const s=document.querySelector('#scroll');return Math.abs(s.scrollHeight-s.clientHeight-s.scrollTop)<1})()");await ready(web);
+  await capture('main-scrolled');
   for (const reader of [false,true]) {
     if(reader){await js(web,"(()=>{const scroll=document.querySelector('#scroll');scroll.dispatchEvent(new WheelEvent('wheel',{deltaY:-100,bubbles:true}));scroll.scrollTop=20;scroll.dispatchEvent(new Event('scroll'));return true})()");await ready(web)}
     const before=await boxes();await show('1');await show('0');equal(await boxes(),before,reader?'Reader geometry survives a topic switch':'Follower geometry survives a topic switch');
