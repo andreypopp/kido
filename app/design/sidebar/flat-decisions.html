@@ -1,0 +1,125 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Flat sidebar: the open decisions, with variants</title>
+<style>
+.th{--bg:#FFF9EC;--fg:#424242;--c1:#a4002e;--c2:#008550;--c3:#dc682a;--c4:#014ca6;--shade:#F3EEE1}
+.th.dark{--bg:#171717;--fg:#C9C9C9;--c1:#d4003c;--c2:#05ab69;--c3:#ccbc00;--c4:#2466b5;--shade:#232323}
+.th{--accent:var(--c4);--sec:color-mix(in srgb,var(--fg) 65%,var(--bg));--faint:color-mix(in srgb,var(--fg) 45%,var(--bg));
+  --line:color-mix(in srgb,var(--fg) 18%,var(--bg));--strong:color-mix(in srgb,var(--fg) 30%,var(--bg));
+  --prose:-apple-system,BlinkMacSystemFont,sans-serif;--code:"SF Mono",Menlo,monospace}
+body{margin:0;font:13px -apple-system,system-ui,sans-serif;background:#8a8a8a;color:#111}
+.controls{padding:10px 16px;background:#eee;display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+.grid{display:flex;gap:18px;padding:18px;flex-wrap:wrap;align-items:flex-start}
+.col h2{font-size:13px;margin:0 0 2px;color:#fff}.col p{margin:0 0 8px;color:#eee;font-size:11px;max-width:760px;line-height:1.35}
+.app{display:flex;width:860px;height:660px;background:var(--bg);color:var(--fg);box-shadow:0 2px 12px rgba(0,0,0,.3);border-radius:10px;overflow:hidden;font:13px/18px var(--prose)}
+.app.solo{width:292px}.app.part{width:470px}
+.pair{display:flex;gap:18px;align-items:flex-start}.pair h3{font-size:12px;margin:0 0 4px;color:#fff;font-weight:600}.pair h3 i{font-weight:400;font-style:normal;color:#ddd}
+.sec{border-top:1px solid #aaa;padding-top:14px;width:100%}.sec>h2{font-size:15px;margin:0 0 2px;color:#fff}.sec>p{margin:0 0 10px;color:#eee;font-size:12px;max-width:820px;line-height:1.4}
+.grid{flex-direction:column}
+.t14 .t{font-size:14px;line-height:19px}.t14 .l1{height:19px}.t14 .r{height:41px}
+.below .sh.two{height:48px;align-items:flex-start;padding-top:8px}.below .sh.two .n{display:flex;flex-direction:column}.below .sh.two .h{margin-left:0;line-height:14px}.below .sh.two .p{line-height:22px}
+/* an approximation of the shipped look, for the comparison only */
+.old .side{--sb:var(--shade);box-shadow:none}.old .ic{display:block}.old .t{font-size:14px}
+.old .r.focus{background:color-mix(in srgb,var(--fg) 10%,var(--sb));border-radius:7px;margin:0 6px;padding-left:6px;padding-right:2px}.old .r.focus::before{display:none}
+.old .win.on.multi::before{display:none}.old .win.on.multi{background:color-mix(in srgb,var(--fg) 3%,var(--sb));border-radius:7px;margin-left:0;margin-right:0}
+.old .win+.win{border-top:1px solid var(--line);margin-top:4px;padding-top:4px}.old .win{margin-bottom:4px}
+.old .sh:not(.loc) .n{font:600 11px/18px var(--prose);color:var(--sec)}.old .sh:not(.loc){height:26px;align-items:center;padding-top:0}
+.old .dots i{background:var(--c2)}.old .new{display:none}
+.side{width:292px;flex:none;box-shadow:inset -1px 0 0 var(--line);display:flex;flex-direction:column;--sb:var(--bg);background:var(--sb)}
+.shade .side{--sb:var(--shade);box-shadow:none}
+.bar{height:44px;flex:none;display:flex;align-items:center;padding:0 12px;gap:7px}
+.tl{width:12px;height:12px;border-radius:50%;background:var(--line)}
+.sp{flex:1}
+.tb{color:var(--sec);font:11px/18px var(--code)}
+.list{flex:1;overflow:hidden;padding-bottom:8px}
+/* session heads and labels: the small code-font label of the list groups */
+.sh{display:flex;align-items:center;height:26px;padding:6px 8px 0 12px;box-sizing:border-box;font:10px/18px var(--code);color:var(--sec);white-space:nowrap;margin-top:6px}
+.sh .n{flex:1;overflow:hidden;text-overflow:ellipsis}.sh .h{color:var(--faint);margin-left:8px}
+.sh:not(.loc){height:34px;margin-top:10px;padding-top:8px;align-items:baseline}.sh:not(.loc) .n{font:600 16px/22px var(--prose);color:var(--fg)}.sh:not(.loc) .h{font:10px/18px var(--code);font-weight:400}
+.sh .p,.new{color:var(--faint)}
+.loc{margin-top:10px;padding-top:4px;border-top:1px solid var(--line);color:var(--faint)}
+.new{height:22px;padding:0 12px;font:11px/22px var(--prose);color:var(--sec)}
+/* a window: its rows, with a gap to the next window */
+.win{position:relative;margin-bottom:6px}
+.win.on.multi::before{content:"";position:absolute;inset:0 auto 0 0;width:2px;background:var(--strong)}
+.r{position:relative;display:flex;flex-direction:column;justify-content:flex-start;height:40px;padding:4px 8px 0 12px;box-sizing:border-box;white-space:nowrap}
+.one .r{height:auto;min-height:22px;padding-top:2px;padding-bottom:2px}
+.r.d1{padding-left:38px}.r.d2{padding-left:52px}
+.r.focus{background:color-mix(in srgb,var(--accent) 12%,var(--sb))}
+.r.focus::before{content:"";position:absolute;inset:0 auto 0 0;width:3px;background:var(--accent)}
+.l1{display:flex;align-items:center;gap:6px;height:18px}
+.num{width:14px;flex:none;text-align:right;font:10px/18px var(--code);color:var(--faint)}
+.d1 .num,.d2 .num{display:none}
+.ic{width:14px;height:14px;flex:none;stroke:var(--sec);fill:none;stroke-width:1.2;stroke-linecap:round;stroke-linejoin:round;display:none}
+.icons .ic{display:block}
+.t{min-width:0;overflow:hidden;text-overflow:ellipsis;color:var(--fg)}
+.t.quiet{color:var(--sec)}
+.tg{display:inline-flex;align-items:center;gap:4px;flex:none;color:var(--faint);font:10px/18px var(--code)}
+.fx{flex:1}
+.mark{display:inline-flex;align-items:center;justify-content:flex-end;gap:6px;flex:none;color:var(--faint);font:10px/18px var(--code);font-variant-numeric:tabular-nums}
+.l2{height:14px;padding-left:20px;font:10px/14px var(--prose);color:var(--sec);overflow:hidden;text-overflow:ellipsis}
+.d1 .l2,.d2 .l2{padding-left:0}
+.err .l2,.err .t{color:var(--c1)}
+.dot{width:6px;height:6px;border-radius:50%;flex:none;background:var(--faint)}
+.dot.run{background:var(--c2)}.dot.wait{background:var(--c3)}.dot.err{background:var(--c1)}
+.dots{display:inline-flex;gap:3px}.dots i{width:3px;height:3px;border-radius:50%;background:var(--faint);animation:b 1.1s infinite}.dots i:nth-child(2){animation-delay:.18s}.dots i:nth-child(3){animation-delay:.36s}
+@keyframes b{0%,60%,100%{transform:none}30%{transform:translateY(-2px)}}
+.ok{color:var(--c2);font:11px/18px var(--code)}
+/* the pane beside it: a koa page, drawn only to show the two together */
+.pane{flex:1;display:flex;flex-direction:column;min-width:0}
+.tabs{height:44px;flex:none;display:flex;align-items:center;gap:18px;padding:0 24px;font:11px/18px var(--prose);color:var(--sec)}
+.tabs b{color:var(--fg);font-weight:400;box-shadow:0 2px 0 var(--accent)}
+.tr{flex:1;padding:8px 0;overflow:hidden}
+.tr p{margin:10px 24px;color:var(--fg);font-size:13px;max-width:472px}
+.band{position:relative;padding:6px 24px;margin:10px 0;width:520px;box-sizing:border-box;background:color-mix(in srgb,var(--accent) 9%,var(--bg))}
+.band::before{content:"";position:absolute;inset:0 auto 0 0;width:2px;background:var(--accent)}
+.band.n{background:color-mix(in srgb,var(--fg) 5%,var(--bg));margin:0;padding:10px 24px 6px}
+.rl{margin:6px 24px;color:var(--sec);font-size:12px}
+.foot{font:10px/18px var(--code);color:var(--faint);margin-top:6px;display:flex;gap:16px}
+</style>
+<div class="controls"><b>Flat sidebar: six open decisions (nothing here is approved)</b>
+ <label><input type="checkbox" id="dk"> Dark</label>
+ <span>Each pair differs in one thing only. The base is <a href="flat.html">flat.html</a>; the shipped look is <a href="all-sessions.html">all-sessions.html</a>.</span></div>
+<div class="grid" id="grid"></div>
+<script>
+const IC={term:'<rect x="1.5" y="2.5" width="13" height="11"/><path d="M4.5 6.2l2 1.8-2 1.8M8.5 10h3"/>',agent:'<path d="M1.5 2.8h13v9H7.6L4.4 14v-2.2H1.5z"/>'};
+const mark=p=>p.st=='run'&&p.agent?'<span class="dots"><i></i><i></i><i></i></span>':p.st=='done'?'<span class="ok">✓</span>':`<span class="dot ${p.st||''}"></span>`;
+const rank={err:0,run:1};
+const cluster=ks=>{const s=[...ks].sort((a,b)=>(rank[a.st]??2)-(rank[b.st]??2));return s.slice(0,6).map(k=>`<span class="dot ${k.st=='wait'?'':k.st||''}"></span>`).join('')+(s.length>6?`+${s.length-6}`:'')};
+function rows(p,n,d,out){
+ const kids=p.kids||[],shown=p.open?kids:kids.filter(k=>k.st=='wait'),hid=kids.filter(k=>!shown.includes(k));
+ out.push(`<div class="r d${d} ${p.focus?'focus':''} ${p.st=='err'?'err':''}"><div class="l1"><span class="num">${n}</span><svg class="ic" viewBox="0 0 16 16">${IC[p.agent?'agent':'term']}</svg><span class="t ${p.quiet?'quiet':''}">${p.t}</span>${kids.length?`<span class="tg">${p.open?'⌄':'›'} ${cluster(hid)}</span>`:''}<span class="fx"></span><span class="mark">${p.clock||''}${mark(p)}</span></div>${p.sub?`<div class="l2">${p.sub}</div>`:''}</div>`);
+ shown.forEach(k=>rows(k,'',d+1,out));}
+const has=p=>p.focus||(p.kids||[]).some(has);
+const lst=ws=>ws.map((w,i)=>{const out=[];w.forEach((p,j)=>rows(p,j?'':i+1,0,out));return `<div class="win ${w.some(has)?'on':''} ${out.length>1?'multi':''}">${out.join('')}</div>`}).join('');
+const kids=()=>[{t:'@lint',agent:1,st:'run',sub:'checking Rows.swift'},{t:'make test',st:'run',clock:'2m10s'},{t:'@docs',agent:1,sub:'idle'},{t:'cargo build',st:'err',sub:'exit 101'}];
+const kido=(open,f)=>{const ws=[
+ [{t:'@ko',agent:1,sub:'reviewing the sidebar unit',st:'run',kids:kids(),open}],
+ [{t:'@review',agent:1,sub:'running the visual tests',st:'run'},{t:'make verify',st:'run',clock:'6m08s'},{t:'Terminal',quiet:1}],
+ [{t:'Terminal',quiet:1}],
+ [{t:'npm run dev',st:'run',clock:'41m12s'},{t:'@docs',agent:1,sub:'waiting for your answer',st:'wait'},{t:'@fmt',agent:1,st:'done'}]];
+ ws[f[0]][f[1]].focus=1;return ws};
+const head=(n,h,fold)=>`<div class="sh ${h?'two':''}"><span class="n">${n}${h?`<span class="h">${h}</span>`:''}</span>${fold?`<span class="tg">${fold}</span>&nbsp;&nbsp;`:''}<span class="p">+</span></div>`;
+const side=(body)=>`<div class="side"><div class="bar"><i class="tl"></i><i class="tl"></i><i class="tl"></i><span class="sp"></span><span class="tb">⌘P</span></div><div class="list">${body}</div></div>`;
+const A=head('kido')+lst(kido(false,[1,0]))+head('web','','› '+cluster([{st:'wait'},{st:'run'},{}]))+head('notes','','› '+cluster([{st:'run'}]))+'<div class="new">+ new session</div>';
+const B=head('kido')+lst(kido(true,[0,0]));
+const C=head('kido')+lst([[{t:'@ko',agent:1,sub:'reviewing the sidebar unit',st:'run',focus:1}],[{t:'Terminal',quiet:1}]])+'<div class="new">+ new session</div><div class="sh loc"><span class="n">dev-box</span><span class="p">+</span></div>'+head('api','andrey@dev-box')+lst([[{t:'@api',agent:1,sub:'running the migration tests',st:'run'},{t:'psql',st:'run'}],[{t:'cargo build',st:'err',sub:'exit 101'}]])+'<div class="sh loc"><span class="n">ci.example.org</span></div>';
+const pane=`<div class="pane"><div class="tabs"><span>1 @ko</span><b>2 @review</b><span>3 Terminal</span><span>4 npm run dev</span></div><div class="tr">
+ <div class="band">Run the visual tests for the sidebar unit and tell me what differs.</div>
+ <div class="rl">› Worked for 48s</div>
+ <p>Two references differ, both in the session header. The header is 2 pt taller than the reference, so every row below it moves.</p>
+ <div class="rl">› bash x3 <span class="dots"><i></i><i></i><i></i></span></div></div>
+ <div class="band n">Steer koa…<div class="foot"><span>fable-5.2</span><span>high</span><span>38%</span><span>~/Workspace/kido</span></div></div></div>`;
+const solo=(body,cls,t,note)=>`<div><h3>${t} <i>${note||''}</i></h3><div class="th app solo ${cls}">${side(body)}</div></div>`;
+const part=(body,cls,t,note)=>`<div><h3>${t} <i>${note||''}</i></h3><div class="th app part ${cls}">${side(body)}${pane}</div></div>`;
+const sec=(t,p,a,b)=>`<div class="sec"><h2>${t}</h2><p>${p}</p><div class="pair">${a}${b}</div></div>`;
+document.getElementById('grid').innerHTML=
+ sec('1. The look as a whole','Left: the flat look. The focused row is a tinted band with an accent bar; windows are apart by space; the working mark is the three dots; the session name is large. Right: the look that ships now, redrawn here by hand, so small details differ from the app: a rounded gray fill on the focused row, a line between windows, a shaded background, icons, small gray session names.',part(A,'','A. Flat'),part(A,'old','B. As shipped','(approximate)'))+
+ sec('2. A remote session: where its connection string goes','You approved "under the name" before the flat look; the flat drawing put it beside the large name.',solo(C,'','A. Beside the name'),solo(C,'below','B. Under the name','(approved earlier)'))+
+ sec('3. Icons','The shipped sidebar has a terminal or agent icon before each title. The flat drawing has none: the name and the mark carry it.',solo(A,'','A. No icons'),solo(A,'icons','B. Icons'))+
+ sec('4. Background','A: the sidebar has the pane\'s own background and one line at its edge. B: the shipped shade (a little darker than the pane), no line.',part(A,'','A. Pane background, a line'),part(A,'shade','B. Shaded','(as shipped)'))+
+ sec('5. Title size','13 pt is the size of Koa\'s text. 14 pt is the size you approved for the sidebar earlier; the rows are 1 pt taller with it.',solo(A,'','A. 13 pt'),solo(A,'t14','B. 14 pt','(approved earlier)'))+
+ sec('6. A row with nothing on its second line','A: every row keeps the second line, so all rows have one height (approved earlier). B: a row with nothing to say is one line high; the list is shorter and rows differ in height.',solo(A,'','A. Line reserved','(approved earlier)'),solo(A,'one','B. One line when empty'));
+document.getElementById('dk').onchange=e=>document.querySelectorAll('.app').forEach(a=>a.classList.toggle('dark',e.target.checked));
+if(location.hash.includes('dark'))document.getElementById('dk').click();
+</script>

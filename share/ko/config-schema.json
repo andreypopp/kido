@@ -35,11 +35,9 @@
           }
         },
         "sidebar": {
-          "density": "regular",
-          "detail_font_size": 11.0,
+          "detail_font_size": 10.0,
           "font_size": 14.0,
-          "sessions": "current",
-          "shade": 5.0
+          "sessions": "current"
         },
         "theme": {
           "dark": "kido-dark",
@@ -162,11 +160,9 @@
         "sidebar": {
           "$ref": "#/$defs/SidebarSettings",
           "default": {
-            "density": "regular",
-            "detail_font_size": 11.0,
+            "detail_font_size": 10.0,
             "font_size": 14.0,
-            "sessions": "current",
-            "shade": 5.0
+            "sessions": "current"
           }
         },
         "theme": {
@@ -963,13 +959,6 @@
       },
       "additionalProperties": false
     },
-    "SidebarDensity": {
-      "type": "string",
-      "enum": [
-        "regular",
-        "compact"
-      ]
-    },
     "SidebarDetailFontSize": {
       "description": "A number of at least 8 and at most 16.",
       "type": "number",
@@ -992,15 +981,10 @@
     "SidebarSettings": {
       "type": "object",
       "properties": {
-        "density": {
-          "description": "The vertical padding of rows and headers.",
-          "$ref": "#/$defs/SidebarDensity",
-          "default": "regular"
-        },
         "detail_font_size": {
           "description": "The size of the sidebar's other text in points; at most font_size where it is used.",
           "$ref": "#/$defs/SidebarDetailFontSize",
-          "default": 11.0
+          "default": 10.0
         },
         "font_size": {
           "description": "The size of pane titles and runtime names in points.",
@@ -1010,20 +994,9 @@
         "sessions": {
           "$ref": "#/$defs/SidebarSessions",
           "default": "current"
-        },
-        "shade": {
-          "description": "The shade of the sidebar in percent. The sign follows the theme.",
-          "$ref": "#/$defs/SidebarShade",
-          "default": 5.0
         }
       },
       "additionalProperties": false
-    },
-    "SidebarShade": {
-      "description": "A number of at least -100 and at most 100.",
-      "type": "number",
-      "maximum": 100.0,
-      "minimum": -100.0
     },
     "Source": {
       "oneOf": [

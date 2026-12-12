@@ -1,7 +1,41 @@
 import AppKit
 import KoModel
+import SidebarFeed
 
 enum Chrome {
+    struct Theme: Equatable {
+        let paper, ink, secondary, faint, strong, line, edge: NSColor
+        let accent, band, error, running, waiting: NSColor
+        let dark: Bool
+        var outageAlpha: CGFloat { dark ? 0.65 : 0.5 }
+        init(background: NSColor, foreground: NSColor, palette: [NSColor]) {
+            paper = background
+            ink = foreground
+            dark = background.isDark
+            secondary = background.mixed(toward: foreground, amount: 0.65)
+            faint = background.mixed(toward: foreground, amount: 0.45)
+            strong = background.mixed(toward: foreground, amount: 0.30)
+            line = background.mixed(toward: foreground, amount: 0.18)
+            edge = background.mixed(toward: foreground, amount: dark ? 0.18 : 0.28)
+            accent = palette[4]
+            band = background.mixed(toward: palette[4], amount: 0.12)
+            error = palette[1]
+            running = palette[2]
+            waiting = palette[3]
+        }
+        func status(_ status: SidebarRow.Status) -> NSColor {
+            switch status {
+            case .quiet, .working: faint
+            case .endedClean, .endedFailed: secondary
+            case .running, .done: running
+            case .waiting: waiting
+            case .error: error
+            }
+        }
+    }
+    static var defaultTheme: Theme {
+        Theme(background: defaultPaper, foreground: ink, palette: [ink, statusError, statusRunning, statusWaiting, .controlAccentColor])
+    }
     static var fieldInk: NSColor { .controlTextColor }
     static var themeRadioInk: NSColor { NSColor.labelColor.withAlphaComponent(0.4) }
     static var themeRadioSelection: NSColor { .controlAccentColor }
@@ -19,9 +53,15 @@ enum Chrome {
     static var hairline: NSColor { .separatorColor }
     static var defaultPaper: NSColor { .windowBackgroundColor }
     static var closeHover: NSColor { NSColor.labelColor.withAlphaComponent(0.1) }
-    static var windowSelection: NSColor { NSColor.quaternarySystemFill }
-    static var sidebarOutageAlpha: CGFloat { 0.45 }
-    static func sidebarStatus(_ color: NSColor, alpha: CGFloat) -> NSColor { color.withAlphaComponent(color.alphaComponent * alpha) }
+    static func systemStatus(_ status: SidebarRow.Status) -> NSColor {
+        switch status {
+        case .quiet: sidebarIdleCircle
+        case .endedClean, .endedFailed: inkSecondary
+        case .working, .running, .done: statusRunning
+        case .waiting: statusWaiting
+        case .error: statusError
+        }
+    }
     static func sessionName(selected: Bool, available: Bool) -> NSColor { selected && available ? ink : inkSecondary }
     static var sidebarIdleCircle: NSColor { inkSecondary.withAlphaComponent(inkSecondary.alphaComponent * 0.5) }
     static var rowSelection: NSColor { NSColor.systemFill }

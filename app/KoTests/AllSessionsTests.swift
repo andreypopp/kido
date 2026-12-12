@@ -5,6 +5,47 @@ import XCTest
 @testable import Kido
 
 @MainActor final class AllSessionsTests: XCTestCase {
+    func testFoldedSessionClusterFollowsThemeChanges() throws {
+        let session = SessionID(number: 0), window = WindowID(number: 0)
+        let instance = ServerInstance("1/1")
+        let target = SessionMenuRow.Target(place: UUID(), instance: instance, session: session)
+        let pane = KoSchema.PaneJson(command: [], cwd: "", id: .init(number: 0), label: "work", mark: .running, recordsSeen: false, started: 0, surface: .terminal(.init()), title: "work", vars: [:])
+        let snapshot = Snapshot(clock: .init(now: 0, local: 0), client: .init(session: session, window: window, pane: pane.id), serverInstance: instance,
+                                sessions: [.init(id: session, name: "work", nodes: [.item(Item(pane: pane, window: window))])])
+        let section = SessionSection(target: target, name: "work", place: .local, presence: .unshown, snapshot: snapshot,
+                                     scope: SidebarScope(session: session, presentation: .unselected, windows: [window]), projection: PaneProjection(snapshot))
+        let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
+        list.frame = NSRect(x: 0, y: 0, width: 320, height: 100)
+        let first = Chrome.Theme(background: .white, foreground: .black, palette: [.black, .red, .green, .orange, .blue])
+        let second = Chrome.Theme(background: .black, foreground: .white, palette: [.white, .orange, .blue, .red, .green])
+        list.theme = first
+        list.show(.all([.local(.ready, [section])]))
+        list.toggleSession(target)
+        list.layoutSubtreeIfNeeded()
+        list.table.tile()
+        let cell = try XCTUnwrap(list.table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? SessionHeaderCell)
+        let children = try XCTUnwrap(cell.subviews.compactMap { $0 as? SidebarChildren }.first)
+        XCTAssertEqual(children.content, [.init(status: .running)])
+        for (theme, expected) in [(first, NSColor.green), (second, NSColor.blue)] {
+            list.theme = theme
+            cell.layoutSubtreeIfNeeded()
+            XCTAssertEqual(children.theme, theme)
+            XCTAssertTrue(list.table.view(atColumn: 0, row: 0, makeIfNecessary: false) === cell)
+            let context = try XCTUnwrap(CGContext(data: nil, width: Int(children.bounds.width * 2), height: Int(children.bounds.height * 2), bitsPerComponent: 8, bytesPerRow: 0, space: try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB)), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
+            context.scaleBy(x: 2, y: 2)
+            children.draw(children.bounds)
+            NSGraphicsContext.restoreGraphicsState()
+            let pixels = NSBitmapImageRep(cgImage: try XCTUnwrap(context.makeImage()))
+            let color = try XCTUnwrap(pixels.colorAt(x: 6, y: pixels.pixelsHigh / 2))
+            let rgb = try XCTUnwrap(expected.usingColorSpace(.sRGB))
+            XCTAssertEqual(color.redComponent, rgb.redComponent, accuracy: 0.01)
+            XCTAssertEqual(color.greenComponent, rgb.greenComponent, accuracy: 0.01)
+            XCTAssertEqual(color.blueComponent, rgb.blueComponent, accuracy: 0.01)
+        }
+    }
+
     func testRemoteOutageIsNotRepeatedInSessionHeaders() throws {
         let metrics = SidebarMetrics(try AppConfig.defaults().config.app.sidebar)
         for folded in [false, true] {
@@ -37,43 +78,40 @@ import XCTest
         XCTAssertEqual(SidebarContent.all([.location(header, [])]).entries(folded: []), [.location(header)])
         XCTAssertEqual(SidebarEntry.recent(.init(host: host, name: "host", state: .connecting)).id, SidebarEntry.location(header).id)
         XCTAssertEqual(SidebarContent.all([.local(.ready, [first])]).entries(folded: []), [.session(.init(target: first.target, name: "same", place: .local, presence: .selected, availability: .ready, disclosure: .open))])
-        for density in [KoSchema.SidebarDensity.regular, .compact] {
-            var settings = try AppConfig.defaults().config.app.sidebar
-            settings.density = density
-            let metrics = SidebarMetrics(settings)
-            let list = SidebarView(metrics: metrics)
-            list.frame = NSRect(x: 0, y: 0, width: 280, height: 400)
-            list.show(content)
-            list.layoutSubtreeIfNeeded()
-            list.table.tile()
-            for index in [1, 4] {
-                let cell = try XCTUnwrap(list.table.view(atColumn: 0, row: index, makeIfNecessary: true) as? LocationCell)
-                XCTAssertEqual(cell.frame.minX, 0)
-                XCTAssertEqual(cell.frame.width, list.table.bounds.width)
-                XCTAssertFalse(list.tableView(list.table, shouldSelectRow: index))
-                XCTAssertNil(list.tableView(list.table, pasteboardWriterForRow: index))
-            }
-            for index in [2, 3] {
-                let sessionCell = try XCTUnwrap(list.table.view(atColumn: 0, row: index, makeIfNecessary: true) as? SessionHeaderCell)
-                XCTAssertFalse(sessionCell.subviews.contains { ($0 as? NSTextField)?.stringValue == "Denied" && !$0.isHidden })
-                XCTAssertFalse(sessionCell.subviews.contains { $0 is NSProgressIndicator && !$0.isHidden })
-            }
-            let cell = LocationCell(metrics)
-            cell.configure(.connected(header))
-            cell.frame = NSRect(x: 0, y: 0, width: 160, height: metrics.locationHeight(header.state))
-            cell.layoutSubtreeIfNeeded()
-            let reason = try XCTUnwrap(cell.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == "Denied" })
-            XCTAssertEqual(reason.frame.minX, metrics.locationNameX)
-            XCTAssertEqual(reason.maximumNumberOfLines, 1)
-            let button = try XCTUnwrap(cell.subviews.compactMap { $0 as? ActionButton }.first)
-            let name = try XCTUnwrap(cell.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == "user@host" })
-            XCTAssertLessThanOrEqual(name.frame.maxX, button.frame.minX)
-            XCTAssertGreaterThanOrEqual(button.frame.width, metrics.locationControl.width)
-            settings.detailFontSize += 1
-            cell.metrics = SidebarMetrics(settings)
-            cell.layoutSubtreeIfNeeded()
-            XCTAssertEqual(reason.frame.minX, cell.metrics.locationNameX)
+        var settings = try AppConfig.defaults().config.app.sidebar
+        let metrics = SidebarMetrics(settings)
+        let list = SidebarView(metrics: metrics)
+        list.frame = NSRect(x: 0, y: 0, width: 280, height: 400)
+        list.show(content)
+        list.layoutSubtreeIfNeeded()
+        list.table.tile()
+        for index in [1, 4] {
+            let cell = try XCTUnwrap(list.table.view(atColumn: 0, row: index, makeIfNecessary: true) as? LocationCell)
+            XCTAssertEqual(cell.frame.minX, 0)
+            XCTAssertEqual(cell.frame.width, list.table.bounds.width)
+            XCTAssertFalse(list.tableView(list.table, shouldSelectRow: index))
+            XCTAssertNil(list.tableView(list.table, pasteboardWriterForRow: index))
         }
+        for index in [2, 3] {
+            let sessionCell = try XCTUnwrap(list.table.view(atColumn: 0, row: index, makeIfNecessary: true) as? SessionHeaderCell)
+            XCTAssertFalse(sessionCell.subviews.contains { ($0 as? NSTextField)?.stringValue == "Denied" && !$0.isHidden })
+            XCTAssertFalse(sessionCell.subviews.contains { $0 is NSProgressIndicator && !$0.isHidden })
+        }
+        let cell = LocationCell(metrics)
+        cell.configure(.connected(header))
+        cell.frame = NSRect(x: 0, y: 0, width: 160, height: metrics.locationHeight(header.state))
+        cell.layoutSubtreeIfNeeded()
+        let reason = try XCTUnwrap(cell.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == "Denied" })
+        XCTAssertEqual(reason.frame.minX, metrics.locationNameX)
+        XCTAssertEqual(reason.maximumNumberOfLines, 1)
+        let button = try XCTUnwrap(cell.subviews.compactMap { $0 as? ActionButton }.first)
+        let name = try XCTUnwrap(cell.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == "user@host" })
+        XCTAssertLessThanOrEqual(name.frame.maxX, button.frame.minX)
+        XCTAssertGreaterThanOrEqual(button.frame.width, metrics.locationControl.width)
+        settings.detailFontSize += 1
+        cell.metrics = SidebarMetrics(settings)
+        cell.layoutSubtreeIfNeeded()
+        XCTAssertEqual(reason.frame.minX, cell.metrics.locationNameX)
     }
 
     func testLocationHoverIgnoresGapAndSeparator() throws {
@@ -198,47 +236,44 @@ import XCTest
 
     func testHeaderCapitalAlignmentAndFoldedRemoteDots() throws {
         let target = SessionMenuRow.Target(place: UUID(), instance: ServerInstance("1/1"), session: SessionID(number: 0))
-        for density in [KoSchema.SidebarDensity.regular, .compact] {
-            var settings = try AppConfig.defaults().config.app.sidebar
-            settings.density = density
-            let metrics = SidebarMetrics(settings)
-            for remote in [false, true] {
-                let cell = SessionHeaderCell(metrics)
-                let header = SessionHeader(target: target, name: "KIDO", place: remote ? .remote("HOST") : .local, presence: .selected, availability: .ready, disclosure: .folded([.init(status: .running)]))
-                cell.configure(header)
-                cell.frame = NSRect(x: 0, y: 0, width: 320, height: metrics.sessionHeight(header))
-                cell.layoutSubtreeIfNeeded()
-                let labels = cell.subviews.compactMap { $0 as? NSTextField }
-                let name = try XCTUnwrap(labels.first { $0.stringValue == "KIDO" })
-                let identity = try XCTUnwrap(labels.first { $0.stringValue == (remote ? "HOST" : "") })
-                name.textColor = .black
-                identity.textColor = .black
-                let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 640, pixelsHigh: Int(cell.bounds.height * 2), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
-                bitmap.size = cell.bounds.size
-                cell.cacheDisplay(in: cell.bounds, to: bitmap)
-                func ink(_ rect: NSRect) throws -> ClosedRange<CGFloat> {
-                    var rows: [Int] = []
-                    for y in 0..<bitmap.pixelsHigh {
-                        for x in max(0, Int(rect.minX * 2))..<min(bitmap.pixelsWide, Int(rect.maxX * 2)) {
-                            let point = NSPoint(x: (CGFloat(x) + 0.5) / 2, y: (CGFloat(y) + 0.5) / 2)
-                            if rect.contains(point), let color = bitmap.colorAt(x: x, y: y), color.alphaComponent > 0.5 { rows.append(y); break }
-                        }
+        var settings = try AppConfig.defaults().config.app.sidebar
+        let metrics = SidebarMetrics(settings)
+        for remote in [false, true] {
+            let cell = SessionHeaderCell(metrics)
+            let header = SessionHeader(target: target, name: "KIDO", place: remote ? .remote("HOST") : .local, presence: .selected, availability: .ready, disclosure: .folded([.init(status: .running)]))
+            cell.configure(header)
+            cell.frame = NSRect(x: 0, y: 0, width: 320, height: metrics.sessionHeight(header))
+            cell.layoutSubtreeIfNeeded()
+            let labels = cell.subviews.compactMap { $0 as? NSTextField }
+            let name = try XCTUnwrap(labels.first { $0.stringValue == "KIDO" })
+            let identity = try XCTUnwrap(labels.first { $0.stringValue == (remote ? "HOST" : "") })
+            name.textColor = .black
+            identity.textColor = .black
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 640, pixelsHigh: Int(cell.bounds.height * 2), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+            bitmap.size = cell.bounds.size
+            cell.cacheDisplay(in: cell.bounds, to: bitmap)
+            func ink(_ rect: NSRect) throws -> ClosedRange<CGFloat> {
+                var rows: [Int] = []
+                for y in 0..<bitmap.pixelsHigh {
+                    for x in max(0, Int(rect.minX * 2))..<min(bitmap.pixelsWide, Int(rect.maxX * 2)) {
+                        let point = NSPoint(x: (CGFloat(x) + 0.5) / 2, y: (CGFloat(y) + 0.5) / 2)
+                        if rect.contains(point), let color = bitmap.colorAt(x: x, y: y), color.alphaComponent > 0.5 { rows.append(y); break }
                     }
-                    return CGFloat(try XCTUnwrap(rows.min())) / 2...CGFloat(try XCTUnwrap(rows.max()) + 1) / 2
                 }
-                let nameInk = try ink(name.frame)
-                let center = cell.bounds.midY
-                if remote {
-                    let identityInk = try ink(identity.frame)
-                    XCTAssertEqual((nameInk.lowerBound + identityInk.upperBound) / 2, center, accuracy: 0.5, "remote ink \(density)")
-                } else {
-                    XCTAssertEqual((nameInk.lowerBound + nameInk.upperBound) / 2, center, accuracy: 0.5, "local ink \(density)")
-                }
-                let dots = try XCTUnwrap(cell.subviews.compactMap { $0 as? SidebarChildren }.first)
-                let dotInk = try ink(dots.frame)
-                XCTAssertEqual((dotInk.lowerBound + dotInk.upperBound) / 2, (nameInk.lowerBound + nameInk.upperBound) / 2, accuracy: 0.5, "dot ink \(remote) \(density)")
-                XCTAssertEqual(dots.frame.minX, name.frame.maxX + 8, accuracy: 0.5)
+                return CGFloat(try XCTUnwrap(rows.min())) / 2...CGFloat(try XCTUnwrap(rows.max()) + 1) / 2
             }
+            let nameInk = try ink(name.frame)
+            let center = cell.bounds.midY
+            if remote {
+                let identityInk = try ink(identity.frame)
+                XCTAssertEqual((nameInk.lowerBound + identityInk.upperBound) / 2, center, accuracy: 0.5, "remote ink")
+            } else {
+                XCTAssertEqual((nameInk.lowerBound + nameInk.upperBound) / 2, center, accuracy: 0.5, "local ink")
+            }
+            let dots = try XCTUnwrap(cell.subviews.compactMap { $0 as? SidebarChildren }.first)
+            let dotInk = try ink(dots.frame)
+            XCTAssertEqual((dotInk.lowerBound + dotInk.upperBound) / 2, (nameInk.lowerBound + nameInk.upperBound) / 2, accuracy: 0.5, "dot ink \(remote)")
+            XCTAssertEqual(dots.frame.minX, name.frame.maxX + 8, accuracy: 0.5)
         }
     }
 

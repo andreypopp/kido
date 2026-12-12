@@ -122,9 +122,9 @@ final class WindowTabs: NSView {
         slide(from: start)
     }
     var select: (WindowStep) -> Void = { _ in }
-    var theme: (background: NSColor, appearance: NSAppearance?) = (Chrome.defaultPaper, nil) {
+    var theme: (background: Chrome.Theme, appearance: NSAppearance?) = (Chrome.defaultTheme, nil) {
         didSet {
-            headerBackground.color = theme.background
+            headerBackground.color = theme.background.paper
             synchronizeHost()
             needsDisplay = true
         }
@@ -309,7 +309,7 @@ final class WindowTabs: NSView {
                 let rect = NSRect(x: x + 2, y: bounds.midY - 14, width: tabWidth - 3, height: 28)
                 guard rect.intersects(bounds) else { return }
                 if index == dragged {
-                    theme.background.setFill()
+                    theme.background.paper.setFill()
                     NSBezierPath(roundedRect: rect, xRadius: 7, yRadius: 7).fill()
                 }
                 if tab.active || index == dragged {
@@ -325,7 +325,7 @@ final class WindowTabs: NSView {
                     withAttributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: tab.active ? Chrome.ink : Chrome.inkSecondary,
                                      .paragraphStyle: paragraph])
                 if status != .quiet && hovered != index {
-                    drawStatusMark(status, at: NSPoint(x: rect.minX + 15, y: rect.midY), flipped: false)
+                    drawStatusMark(status, at: NSPoint(x: rect.minX + 15, y: rect.midY), flipped: false, color: theme.background.status(status))
                 }
             }
             for index in entries.indices where index != dragged { drawTab(index) }
@@ -360,7 +360,7 @@ extension SidebarRow.Status {
         switch self {
         case .error: " — error"
         case .waiting: " — waiting"
-        case .running: " — running"
+        case .working, .running: " — running"
         case .done: " — done"
         case .quiet, .endedClean, .endedFailed: ""
         }

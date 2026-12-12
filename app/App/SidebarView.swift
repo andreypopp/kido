@@ -76,6 +76,18 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
     var uptime: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
     var closeTimeout: TimeInterval = 5
     var captionDelay: TimeInterval = 0.2
+    var theme = Chrome.defaultTheme {
+        didSet {
+            guard theme != oldValue else { return }
+            for index in items.indices {
+                switch items[index] {
+                case .pane: (table.view(atColumn: 0, row: index, makeIfNecessary: false) as? SidebarCell)?.theme = theme
+                case .session: (table.view(atColumn: 0, row: index, makeIfNecessary: false) as? SessionHeaderCell)?.theme = theme
+                case .location, .recent: break
+                }
+            }
+        }
+    }
     var terminalDark = false { didSet { if terminalDark != oldValue { table.reloadData() } } }
     let runtimeSection: RuntimeSection
     let table = Table()
@@ -139,8 +151,6 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         scroll.autohidesScrollers = true
         scroll.drawsBackground = false
         scroll.automaticallyAdjustsContentInsets = false
-        scroll.contentInsets = NSEdgeInsets(top: 0, left: 10, bottom: 0, right: 10)
-        scroll.scrollerInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: -10)
         for view in [scroll, runtimeSection] { addSubview(view) }
         runtimeSection.changed = { [weak self] in self?.needsLayout = true }
         runtimeSection.selected = { [weak self] in self?.table.deselectAll(nil) }
@@ -172,14 +182,14 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
     override func setFrameSize(_ newSize: NSSize) { super.setFrameSize(newSize); needsLayout = true }
     override func layout() {
         super.layout()
-        let top = safeAreaInsets.top + 6
+        let top = safeAreaInsets.top + (content.showsRuntimes ? 8 : 0)
         let footer = content.showsRuntimes ? runtimeSection.height : 0
         let bottom = content.showsRuntimes ? metrics.footerBottom : 0
         runtimeSection.isHidden = footer == 0
         runtimeSection.frame = CGRect(x: 0, y: max(top, bounds.height - footer - bottom), width: bounds.width, height: footer)
         runtimeSection.dark = terminalDark
         scroll.frame = CGRect(x: 0, y: top, width: bounds.width, height: max(0, bounds.height - top - bottom - footer))
-        table.setFrameSize(NSSize(width: max(0, scroll.contentSize.width - (content.showsRuntimes ? 20 : 0)), height: table.frame.height))
+        table.setFrameSize(NSSize(width: scroll.contentSize.width, height: table.frame.height))
         positionInsertion()
     }
     private func entry(_ index: Int) -> SidebarEntry? { items.indices.contains(index) ? items[index] : nil }
@@ -208,7 +218,7 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         switch (rows[index - 1], rows[index]) {
         case (.location, .session): return 0
         case (_, .session): return metrics.sessionGap
-        case (.pane(_, let before), .pane(_, let after)): return before.root == after.root ? 0 : 8
+        case (.pane(_, let before), .pane(_, let after)): return before.root == after.root ? 0 : 6
         default: return 0
         }
     }
@@ -226,8 +236,6 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         let recenter = content.selected != next.selected || content.selected.flatMap { content.snapshot(for: $0)?.client } != next.selected.flatMap { next.snapshot(for: $0)?.client }
         let availabilityChanged = Set(next.targets.filter { content.availability(for: $0) != next.availability(for: $0) })
         content = next
-        scroll.contentInsets = NSEdgeInsets(top: 0, left: next.showsRuntimes ? 10 : 0, bottom: 0, right: next.showsRuntimes ? 10 : 0)
-        scroll.scrollerInsets = NSEdgeInsets(top: 0, left: 0, bottom: 0, right: next.showsRuntimes ? -10 : 0)
         if !next.showsRuntimes {
             runtimeSection.selection = nil
             if footerHadFocus { window?.makeFirstResponder(table) }
@@ -524,8 +532,7 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
     private func positionInsertion() {
         guard let row = insertionRow, !items.isEmpty else { return }
         let line = row < items.count ? table.rect(ofRow: row).minY : table.rect(ofRow: items.count - 1).maxY
-        let inset: CGFloat = content.showsRuntimes ? 0 : metrics.locationHoverInset
-        insertion.frame = NSRect(x: inset, y: line - 4, width: max(0, table.bounds.width - 2 * inset), height: 8)
+        insertion.frame = NSRect(x: 0, y: line - 4, width: table.bounds.width, height: 8)
     }
     private func dropPerformed(_ info: any NSDraggingInfo) -> Bool {
         insertionRow = nil
@@ -537,11 +544,6 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         guard row >= 0, point.y >= table.rect(ofRow: row).minY + gap(before: row, in: items) else { return -1 }
         if case .location = items[row], point.y >= table.rect(ofRow: row).maxY - metrics.locationLine - metrics.locationLineGap { return -1 }
         return row
-    }
-    fileprivate func cellFrame(_ row: Int) -> NSRect {
-        let rect = table.rect(ofRow: row)
-        guard !content.showsRuntimes else { return rect }
-        switch entry(row) { case .session, .pane: return rect.insetBy(dx: metrics.locationHoverInset, dy: 0); default: return rect }
     }
     func numberOfRows(in tableView: NSTableView) -> Int { items.count }
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat { height(items[row]) + gap(before: row, in: items) }
@@ -568,7 +570,7 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
             return cell
         case .session(let header):
             let cell = tableView.makeView(withIdentifier: SessionHeaderCell.id, owner: nil) as? SessionHeaderCell ?? SessionHeaderCell(metrics)
-            cell.metrics = metrics; cell.gap = gap(before: index, in: items); cell.configure(header)
+            cell.metrics = metrics; cell.gap = gap(before: index, in: items); cell.theme = theme; cell.configure(header)
             cell.fold = { [weak self] in self?.toggleSession($0) }
             cell.contextMenu = { [weak self] target in self?.sessionMenu(target) }
             cell.action = { [weak self] target, action in self?.sessionAction(target, action) }
@@ -576,6 +578,7 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         case .pane(let target, let row):
             let cell = tableView.makeView(withIdentifier: SidebarCell.id, owner: nil) as? SidebarCell ?? SidebarCell(metrics)
             cell.metrics = metrics; cell.gap = gap(before: index, in: items); cell.terminalDark = terminalDark
+            cell.theme = theme
             cell.appearanceState = content.availability(for: target) == .ready ? .ready : .outage
             cell.configure(row, now: now(target), closing: isClosing(target, row.id))
             cell.press = { [weak self] in if let index = self?.items.firstIndex(where: { $0.id == .pane(target, row.id) }) { self?.activate(index, focus: .pane) } }
@@ -664,8 +667,7 @@ final class Table: NSTableView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
     #endif
     override func frameOfCell(atColumn column: Int, row: Int) -> NSRect {
-        guard let sidebar = delegate as? SidebarView else { return rect(ofRow: row) }
-        return sidebar.cellFrame(row)
+        rect(ofRow: row)
     }
     override func menu(for event: NSEvent) -> NSMenu? {
         (delegate as? SidebarView).flatMap { $0.menu(forRowAt: $0.contentRow(at: convert(event.locationInWindow, from: nil))) } ?? super.menu(for: event)

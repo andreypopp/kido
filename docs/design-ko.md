@@ -1135,9 +1135,9 @@ terminal panes as they are. `sidebar.font_size` and
 its own range; the file can hold a detail size larger than the title
 size, and the app clamps it to the title size where it uses it, so a
 later change of the title size does not invalidate the file.
-`sidebar.density` is an enum, and `sidebar.shade` is the sidebar's
-shade. A removed key, such as the old `window.sidebar_shade`, is the
-plain unknown-field error. The server does not decode `app:`.
+A removed key, such as the old `window.sidebar_shade`,
+`sidebar.shade` or `sidebar.density`, is the plain unknown-field
+error. The server does not decode `app:`.
 
 **The C ABI.** Kido.app reads the file through `ko_client`, because
 the app must work without a server. `ko_config_defaults` returns the

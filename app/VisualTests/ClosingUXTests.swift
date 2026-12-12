@@ -222,8 +222,8 @@ import SnapshotTesting
         XCTAssertEqual(tabs.addWindow.frame.maxX, tabs.bounds.maxX)
         XCTAssertEqual(tabs.addWindow.frame.width, 28)
 
-        let snapshot = fixtureSnapshot(window: 7, pane: 4, [("s", [.item(fixtureItem(4, window: 7, "shell", shellLifecycle(.unknown),
-                                                                                       records: [.working(.init(id: "child"))]))])])
+        let snapshot = fixtureSnapshot(window: 7, pane: 4, [("s", [.item(fixtureItem(4, window: 7, "agent", piLifecycle(.running(.init())),
+                                                                                       records: [.working(.init(id: "child"))], mark: .running))])])
         let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
         list.frame = NSRect(x: 0, y: 0, width: 300, height: 110)
         window.contentView!.addSubview(list)
@@ -236,16 +236,32 @@ import SnapshotTesting
         list.activateDestination = { _, _ in activations += 1 }
         cell.layoutSubtreeIfNeeded()
         cell.updateTrackingAreas()
-        XCTAssertEqual(cell.trackingAreas.first?.rect, cell.close.frame)
+        let firstDot = NSPoint(x: cell.visualMarkCenter.x - 6, y: cell.visualMarkCenter.y)
+        XCTAssertFalse(cell.close.frame.contains(firstDot))
+        XCTAssertTrue(try XCTUnwrap(cell.trackingAreas.first).rect.contains(firstDot))
         for point in [NSPoint(x: 60, y: cell.close.frame.midY), NSPoint(x: 20, y: cell.bounds.maxY - 1)] {
             cell.mouseEntered(with: mouse(.mouseEntered, at: cell.convert(point, to: nil), in: window))
             XCTAssertTrue(cell.close.isHidden)
         }
-        cell.mouseEntered(with: mouse(.mouseEntered, at: cell.convert(NSPoint(x: cell.close.frame.midX, y: cell.close.frame.midY), to: nil), in: window))
+        cell.mouseEntered(with: mouse(.mouseEntered, at: cell.convert(firstDot, to: nil), in: window))
         cell.layoutSubtreeIfNeeded()
         XCTAssertFalse(cell.close.isHidden)
         XCTAssertEqual(cell.close.frame.size, NSSize(width: 12, height: 12))
-        XCTAssertEqual(cell.close.frame.midX, cell.bounds.maxX - cell.metrics.indicatorTrailing)
+        XCTAssertEqual(cell.close.frame.maxX, cell.bounds.maxX - 8)
+        let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 24, pixelsHigh: 24, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        let graphics = try XCTUnwrap(NSGraphicsContext(bitmapImageRep: bitmap))
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = graphics
+        graphics.cgContext.scaleBy(x: 2, y: 2)
+        cell.close.draw(cell.close.bounds)
+        NSGraphicsContext.restoreGraphicsState()
+        XCTAssertEqual(bitmap.colorAt(x: 0, y: 0)?.alphaComponent, 0)
+        var rightmost: Int?
+        for x in 0..<bitmap.pixelsWide {
+            for y in 0..<bitmap.pixelsHigh where (bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.1 { rightmost = x; break }
+        }
+        let inkRight = cell.close.frame.minX + CGFloat(try XCTUnwrap(rightmost) + 1) * cell.close.bounds.width / CGFloat(bitmap.pixelsWide)
+        XCTAssertEqual(inkRight, cell.bounds.maxX - 8, accuracy: 1)
         try click(cell.close)
         XCTAssertEqual(paneCloses, [PaneID(number: 4)])
         XCTAssertEqual(activations, 0)

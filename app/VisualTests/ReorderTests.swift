@@ -190,7 +190,7 @@ import PaneGeometry
         try press(table, grabbed, drag: true)
         let item = try XCTUnwrap(table.visualDrag?.items.first)
         var span = table.rect(ofRow: block.first!).union(table.rect(ofRow: block.last!))
-        if block.first! > 0 { span.origin.y += 8; span.size.height -= 8 }
+        if block.first! > 0 { span.origin.y += 6; span.size.height -= 6 }
         XCTAssertEqual(item.draggingFrame.minY, span.minY, accuracy: 0.5, "the image starts at the window's first row")
         XCTAssertEqual(item.draggingFrame.height, span.height, accuracy: 0.5, "the image covers every row of the window")
         XCTAssertEqual(item.imageComponents?.first?.frame.height ?? 0, span.height, accuracy: 0.5)

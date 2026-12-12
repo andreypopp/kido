@@ -468,7 +468,7 @@ import XCTest
         changed.panes[index].label = "Changed remote pane"
         directory.testDirectoryModel = changed
         mainQueueDrained()
-        XCTAssertTrue(owner.sidebar.list.visualEntries.contains { if case .pane(let key, let row) = $0 { key == target && row.title == "Changed remote pane" && !row.focused && row.block == nil } else { false } })
+        XCTAssertTrue(owner.sidebar.list.visualEntries.contains { if case .pane(let key, let row) = $0 { key == target && row.title == "Changed remote pane" && !row.focused && !row.grouped } else { false } })
         XCTAssertNil(directory.model?.selection.pane)
         owner.sidebar.list.toggleSession(target)
         directory.testDirectoryModel = changed
