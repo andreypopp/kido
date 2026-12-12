@@ -60,7 +60,7 @@ export function TopicsList(props: { rows: readonly TopicRow[]; current: string; 
       const sign = topicMark(row, now);
       return <div key={row.id} role="presentation">
         {index === label && <div className="ko-topic-label" role="presentation">archived</div>}
-        <div className={`ko-row ko-topic${row.id === props.current ? ' ko-topic-current' : ''}${row.archived ? ' ko-topic-archived' : ''}`} id={`${id}-${index + 1}`} role="option" data-topic-colour={row.colour} aria-selected={mark === row.id || over === row.id} aria-current={row.id === props.current} draggable={editing?.id !== row.id} onClick={() => props.onShow(row.id)} onDragStart={event => { event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', row.id); dragging.current = row.id; props.onDrag(row.id); }} onDragEnd={endDrag} onDragOver={event => { if (dragging.current === undefined || dragging.current === row.id) return; event.preventDefault(); event.dataTransfer.dropEffect = 'move'; setOver(row.id); }} onDragLeave={() => setOver(undefined)} onDrop={event => {
+        <div className={`ko-row ko-topic${row.id === props.current ? ' ko-topic-current' : ''}${row.archived ? ' ko-topic-archived' : ''}${mark === row.id ? ' ko-topic-marked' : ''}`} id={`${id}-${index + 1}`} role="option" data-topic-colour={row.colour} aria-selected={mark === row.id || over === row.id} aria-current={row.id === props.current} draggable={editing?.id !== row.id} onClick={() => props.onShow(row.id)} onDragStart={event => { event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('text/plain', row.id); dragging.current = row.id; props.onDrag(row.id); }} onDragEnd={endDrag} onDragOver={event => { if (dragging.current === undefined || dragging.current === row.id) return; event.preventDefault(); event.dataTransfer.dropEffect = 'move'; setOver(row.id); }} onDragLeave={() => setOver(undefined)} onDrop={event => {
           const from = dragging.current;
           if (from === undefined || from === row.id) return;
           event.preventDefault();
@@ -80,7 +80,7 @@ export function TopicsList(props: { rows: readonly TopicRow[]; current: string; 
             : <span className="ko-topic-name" onDoubleClick={() => { keyed.current = false; setEdit({ id: row.id, name: row.name ?? '' }); }}>{row.name ?? 'New topic'}</span>}
           <span className="ko-topic-mark">
             <span className="ko-topic-mark-rest">{sign.type === 'working' ? <span className="ko-dots" role="img" aria-label="working"><span /><span /><span /></span> : sign.type === 'waiting' ? <span className="ko-dot ko-dot-waiting" role="img" aria-label="waits for you" /> : sign.type === 'queued' ? 'queued' : sign.type === 'unread' ? <span className="ko-count" aria-label={`${sign.count} new`}>{sign.count}</span> : sign.text}</span>
-            {!row.working && !row.waiting && <button type="button" className="ko-topic-act" tabIndex={-1} aria-label={row.archived ? 'Restore' : 'Archive'} onClick={event => { event.stopPropagation(); props.onArchive(row.id, !row.archived); }}>{row.archived ? '↺' : '×'}</button>}
+            {!row.working && !row.waiting && <button type="button" className="ko-topic-act" tabIndex={-1} aria-label={`${row.archived ? 'Restore' : 'Archive'} ${row.name ?? 'New topic'}`} onClick={event => { event.stopPropagation(); props.onArchive(row.id, !row.archived); }}>{row.archived ? 'restore' : 'archive'}</button>}
           </span>
         </div>
       </div>;

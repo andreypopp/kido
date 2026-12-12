@@ -40,8 +40,10 @@ test('the wide list marks the topic on the screen and gives each row its colour'
   assert.match(markup, /class="ko-row ko-topic ko-topic-new"[^>]*data-topic-colour="new"[^>]*aria-current="false"/);
   assert.match(markup, /data-topic-colour="5"[^>]*>.*?New topic<\/span>/);
   assert.match(markup, /aria-label="3 new">3</);
-  assert.equal((markup.match(/aria-label="Archive"/g) ?? []).length, 1);
-  assert.equal((markup.match(/aria-label="Restore"/g) ?? []).length, 1);
+  assert.equal((markup.match(/aria-label="Archive a"/g) ?? []).length, 1);
+  assert.equal((markup.match(/aria-label="Restore c"/g) ?? []).length, 1);
+  assert.match(markup, />archive<\/button>/);
+  assert.match(markup, />restore<\/button>/);
   assert.ok(markup.indexOf('>archived<') > markup.indexOf('New topic') && markup.indexOf('>archived<') < markup.indexOf('>c<'));
   assert.match(list([row('a')], 'new'), /ko-topic-new ko-topic-current/);
   assert.doesNotMatch(list([row('a')], 'new'), />archived</);
