@@ -48,7 +48,7 @@ test('the wide list marks the topic on the screen and gives each row its colour'
 
 test('the narrow line names the topic and counts the other live ones', () => {
   const markup = list([row('a', { colour: 1 }), row('b', { waiting: true, unread: 2 }), row('c', { unread: 1 }), row('d', { archived: true, unread: 9 })], 'a', 'narrow');
-  assert.match(markup, /^<button type="button" class="ko-topics-line" data-topic-colour="1"/);
+  assert.match(markup, /^<button type="button" tabindex="-1" class="ko-topics-line" data-topic-colour="1"/);
   assert.match(markup, /ko-topics-line-name">a</);
   assert.match(markup, /ko-dot ko-dot-waiting/);
   assert.match(markup, /ko-count">3</);

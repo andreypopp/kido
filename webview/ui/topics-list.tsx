@@ -28,7 +28,7 @@ export function TopicsList(props: { rows: readonly TopicRow[]; current: string; 
     const current = rows.find(row => row.id === props.current);
     const others = rows.filter(row => row.id !== props.current && !row.archived);
     const unread = others.reduce((sum, row) => sum + row.unread, 0);
-    return <button type="button" className="ko-topics-line" data-topic-colour={current ? current.colour : 'new'} aria-haspopup="dialog" onClick={event => props.onOpen?.(event.currentTarget)}>
+    return <button type="button" tabIndex={-1} className="ko-topics-line" data-topic-colour={current ? current.colour : 'new'} aria-haspopup="dialog" onClick={event => props.onOpen?.(event.currentTarget)}>
       <span className="ko-topics-line-name">{current ? current.name ?? 'New topic' : '+ new topic'}</span>
       {others.length > 0 && <span className="ko-topics-line-rest">{others.some(row => row.waiting) && <span className="ko-dot ko-dot-waiting" />}{unread > 0 && <span className="ko-count">{unread}</span>}<span>{others.length} more</span></span>}
     </button>;

@@ -1,4 +1,4 @@
-.ko-topics { outline: 0; font-size: var(--fs-small); }
+.ko-topics { outline: 0; font-size: var(--fs-small); text-indent: 0; }
 .ko-topic {
   position: relative;
   height: var(--h-row);

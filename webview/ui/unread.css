@@ -6,7 +6,7 @@
   right: calc(var(--mark) * -1);
   left: calc(var(--mark) * -1);
   height: 1px;
-  background: var(--accent);
+  background: var(--ko-topic, var(--accent));
   pointer-events: none;
   transition: opacity 120ms ease-out;
 }
