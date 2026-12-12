@@ -79,7 +79,7 @@ test("another extension's bash is not replaced and async_bash still works", asyn
     const s = await startSession(fx, { bashSource: "/extensions/other.ts" });
     assert.equal(s.tools.has("bash"), false);
     assert.equal(s.pi.getAllTools().find((tool) => tool.name === "bash")?.sourceInfo.path, "/extensions/other.ts");
-    await s.tool("async_bash").execute("a", { command: "printf async", name: "still-available" });
+    await s.tool("async_bash").execute("a", { topic: '00000000', command: "printf async", name: "still-available" });
     await pollUntil(() => notices(s).length === 1);
     assert.match(at(notices(s), 0), /async/);
   } finally { await fx.restore(); }

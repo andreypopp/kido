@@ -1,10 +1,11 @@
 import childProcess from "node:child_process";
+import { randomUUID } from "node:crypto";
 
 import { EventEmitter, once } from "node:events";
 import type { TestContext } from "node:test";
 import { hostFacts, type Agent, type AgentHost, type Delivery } from "./koa-agents.ts";
-import type { TopicSource } from './koa-topics.ts';
-import type { TurnId } from './records.ts';
+import { foldTopics, resolveTopicRef, stepTopics, TOPIC, allTopics, topicLabel } from './koa-topics.ts';
+import { parseTopicId } from './records.ts';
 import type { CompletionContext } from "./completion-context.ts";
 import { createPublisher, deriveRecords } from "./koa-status.ts";
 import type { PageRecord } from "./koa-records.ts";
@@ -442,12 +443,21 @@ export const stubAgent = (fields: object): Agent => {
 export function createChannel(active = true) {
   const unused = (): never => { throw new Error("this fixture has no agent tree"); };
   const facts = hostFacts(process.env);
-  let turn: TurnId | undefined;
-  const deliveries: { source: TopicSource; delivery: Delivery }[] = [];
-  const self = stubAgent({ id: "self-session", parent: undefined, children: [], name: "Self", runtime: undefined, extension: undefined, stopping: false, view: { feed: { get turn() { return turn; } }, state: { name: "Self", cwd: process.cwd(), dialogs: [] }, root: { value: "idle" } } });
+  const topics = foldTopics(['00000000', 'aaaaaaaa', 'bbbbbbbb', 'cccccccc'].map(topic => ({ type: 'custom', id: topic, parentId: null, timestamp: new Date().toISOString(), customType: TOPIC, data: { topic, change: { type: 'made' } } })));
+  const deliveries: { delivery: Delivery }[] = [];
+  const self = stubAgent({ id: "self-session", parent: undefined, children: [], name: "Self", runtime: undefined, extension: undefined, stopping: false, view: { topics, workTopic(text: string) {
+    const ref = resolveTopicRef(topics, text);
+    if (ref.type === 'known') return ref.topic;
+    if (ref.type !== 'new') throw Error((ref.type === 'ambiguous' ? 'Ambiguous' : 'Unknown') + ' topic: ' + text + '\n' + allTopics(topics).map(row => topicLabel(topics, row.id)).join('\n'));
+    const topic = parseTopicId(randomUUID());
+    if (!topic) throw Error('Invalid minted topic id');
+    stepTopics(topics, { type: 'custom', id: '00000000', parentId: null, timestamp: new Date().toISOString(), customType: TOPIC, data: { topic, change: { type: 'made' } } });
+    stepTopics(topics, { type: 'custom', id: '00000000', parentId: null, timestamp: new Date().toISOString(), customType: TOPIC, data: { topic, change: { type: 'name', name: ref.name, by: 'model' } } });
+    return topic;
+  }, feed: {}, state: { name: "Self", cwd: process.cwd(), dialogs: [] }, root: { value: "idle" } } });
   const records = createPublisher({ active: active && !!facts.pane && facts.insideKo, pane: facts.pane ?? "", derive: budget => deriveRecords(self, viewing.job ? { type: "job", agent: self, job: viewing.job } : { type: "agent", agent: self }, budget) });
   const host: AgentHost = {
-    self, get facts() { return hostFacts(process.env); }, browser: false, pathEditor: true, trusted: undefined, records, jobs: createJobs({ turn: () => self.parent ? undefined : turn, changed: () => records.changed(), path: () => "jobs", sink: () => host.extension, place: { type: "machine" }, view: { watched: job => viewing.watched.has(job), output() {}, changed() {} } }), extension: undefined,
+    self, get facts() { return hostFacts(process.env); }, browser: false, pathEditor: true, trusted: undefined, records, jobs: createJobs({ changed: () => records.changed(), path: () => "jobs", sink: () => host.extension, place: { type: "machine" }, view: { watched: job => viewing.watched.has(job), output() {}, changed() {} } }), extension: undefined,
     deliver: unused,
     panesChanged() {}, notify() {}, scope: () => [], find: () => undefined, spawn: unused, stop: unused, stopDescendants: async () => {},
   };
@@ -456,7 +466,6 @@ export function createChannel(active = true) {
   liveHosts.push(host);
   return {
     host, deliveries,
-    set turn(value: TurnId | undefined) { turn = value; },
     ask: async (query: { type: "completion_context" }): Promise<{ type: "completion_context"; context: CompletionContext }> => {
       if (!host.extension) throw new Error("the extension is not registered");
       return { type: query.type, context: await host.extension.completionContext(new AbortController().signal) };
@@ -531,8 +540,8 @@ export function createFakePi(sessionDir = "/tmp/koa-agent-no-sessions/caller", e
     if (!found) throw new Error(`no tool ${name}`);
     return found;
   };
-  channel.host.deliver = (source, delivery, sent) => {
-    channel.deliveries.push({ source, delivery });
+  channel.host.deliver = (delivery, sent) => {
+    channel.deliveries.push({ delivery });
     sent();
     if (delivery.type === 'user') pi.sendUserMessage(delivery.text, { deliverAs: 'followUp' });
     else { assert.ok(typeof delivery.message.content === 'string'); pi.sendMessage({ ...delivery.message, content: delivery.message.content }, { deliverAs: delivery.mode, triggerTurn: true }); }

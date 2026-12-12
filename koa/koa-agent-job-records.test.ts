@@ -14,7 +14,7 @@ for (const mode of ["interactive", "rpc"]) test(`job snapshots and retention sur
     fx.setPanes([selfPane()]);
     const first = await startSession(fx, { ctx: { hasUI: true, mode } });
     const gate = join(fx.dir, "done");
-    const id = jobId(await first.tool("async_bash").execute("a", { command: gatedCommand(gate), name: "build" }));
+    const id = jobId(await first.tool("async_bash").execute("a", { topic: '00000000', command: gatedCommand(gate), name: "build" }));
     await pollUntil(() => latest(id)?.state === "working");
     assert.equal(latest(id)?.title, "build");
     assert.equal(latest(id)?.msg, gatedCommand(gate));
@@ -22,7 +22,7 @@ for (const mode of ["interactive", "rpc"]) test(`job snapshots and retention sur
     await pollUntil(() => latest(id)?.state === "done");
     assert.equal(latest(id)?.msg, "exit 0");
     assert.equal(backgroundJob(id).mode.retention.type, "lingering");
-    const failed = jobId(await first.tool("async_bash").execute("c", { command: "exit 7", name: "failed" }));
+    const failed = jobId(await first.tool("async_bash").execute("c", { topic: '00000000', command: "exit 7", name: "failed" }));
     await pollUntil(() => latest(failed)?.state === "error");
     assert.equal(latest(failed)?.msg, "exit 7");
     await first.emit("session_shutdown", { reason: "reload" });
@@ -43,7 +43,7 @@ test("the registry exit handler stops only owned jobs", async () => {
     fx.setPanes([selfPane()]);
     const s = await startSession(fx);
     const gate = join(fx.dir, "gate");
-    await s.tool("async_bash").execute("a", { command: gatedCommand(gate), name: "live" });
+    await s.tool("async_bash").execute("a", { topic: '00000000', command: gatedCommand(gate), name: "live" });
     await pollUntil(async () => !(await processGone(gate)));
     liveRegistry().exit();
     await pollUntil(() => processGone(gate));
@@ -58,7 +58,7 @@ test("service snapshots stay idle, text is bounded, and synthetic jobs must be r
   try {
     fx.setPanes([selfPane()]);
     const s = await startSession(fx);
-    const id = jobId(await s.tool("async_bash").execute("s", { command: gatedCommand(join(fx.dir, "service")), name: "server", service: true }));
+    const id = jobId(await s.tool("async_bash").execute("s", { topic: '00000000', command: gatedCommand(join(fx.dir, "service")), name: "server", service: true }));
     await pollUntil(() => latest(id)?.state === "idle");
     const job = backgroundJob(id), registry = liveRegistry();
     assert.ok(registry.owner);
@@ -84,7 +84,7 @@ test("actual watchers cancel expiry, selection alone does not, and dismissal is 
     fx.setPanes([selfPane()]);
     const s = await startSession(fx);
     const gate = join(fx.dir, "gate");
-    const id = jobId(await s.tool("async_bash").execute("a", { command: gatedCommand(gate), name: "watched" }));
+    const id = jobId(await s.tool("async_bash").execute("a", { topic: '00000000', command: gatedCommand(gate), name: "watched" }));
     const job = backgroundJob(id);
     viewing.job = job; viewing.watched.add(job); liveJobs().viewChanged();
     writeFileSync(gate, "");
@@ -115,7 +115,7 @@ test("close stops live jobs and dismisses ended jobs", async () => {
     process.env.KO_JOB_KILL_MS = "100";
     fx.setPanes([selfPane()]);
     const s = await startSession(fx);
-    const id = jobId(await s.tool("async_bash").execute("a", { command: gatedCommand(join(fx.dir, "live")), name: "live" }));
+    const id = jobId(await s.tool("async_bash").execute("a", { topic: '00000000', command: gatedCommand(join(fx.dir, "live")), name: "live" }));
     assert.equal(liveJobs().close(`jobs/${id}`), true);
     await pollUntil(() => backgroundJob(id).state.type === "ended");
     assert.equal(backgroundJob(id).mode.retention.type, "lingering");

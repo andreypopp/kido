@@ -1,4 +1,4 @@
-import { newestTopic, type Topic, type RootState } from '../koa-records.ts';
+import { newestTopic, type Topic } from '../koa-records.ts';
 import type { TopicId } from '../records.ts';
 
 export function createTopics(deps: { mint(): TopicId; changed(): void; since?: readonly [TopicId, string, number][] }) {
@@ -56,8 +56,4 @@ export function createTopics(deps: { mint(): TopicId; changed(): void; since?: r
     },
     memory: (): [string, TopicId][] => [...sessions].flatMap<[string, TopicId]>(([id, value]) => id === undefined ? [] : [[id, value.shown]]),
   };
-}
-export function topicFacts(state: RootState, topic: TopicId, unread: number, queued = state.held.some(row => row.topic === topic)) {
-  const owns = state.turn?.topic === topic;
-  return { working: state.working && owns && state.dialogs.length === 0, waiting: state.dialogs.length > 0 && owns, queued, unread };
 }

@@ -65,6 +65,11 @@ as the one formatter.
     answer goes, and can make a topic by a post to a new name.
 17. Older sessions lose their topics: every message of them shows
     in the first topic.
+18. The topics widget reorders on ANY activity, newest first: the
+    agent's posts, notices, merges and the user's sends. This
+    replaces "the order changes only at the user's own send".
+    The user approved the designer's details ("The widget's
+    order").
 
 ## The model
 
@@ -103,7 +108,7 @@ replaces the turn marker (`koa.turn`) and the turn's move
 (`koa.turn-topic`):
 
     type MessageTopic = { topic: TopicId; at: number } & (
-      | { type: 'user' }               // `at` is the user message's timestamp
+      | { type: 'user'; index: number } // `at` is the user message's timestamp; `index` counts the user messages of that timestamp
       | { type: 'post'; call: string } // the tool call's id; `at` is the post's time
     );
 
@@ -114,7 +119,15 @@ is a second entry and needs no kind of its own.
 
 - **A user's message.** pi delivers a queued message later than its
   send, and gives the extension no entry id, so the message's own
-  timestamp is the key, as it is for reply annotations. The view
+  timestamp is the key, as it is for reply annotations. pi stamps a
+  queued message with `Date.now()`, and the check on the real pi
+  showed two queued messages with one timestamp. So the key is the
+  timestamp and the message's place among the user messages that
+  have it (`index`, from 0, in the order of delivery, which is the
+  branch's order). The transcript counts the same way in a rebuild.
+  The `context` handler counts the user messages of one timestamp
+  in the context and, because a compaction keeps the newest
+  messages, gives them the last of that timestamp's topics. The view
   appends the entry at the `message_start` of the user's message.
   The record of `koa/koa-queue.ts`, which already matches a starting
   user message to its send, gets the topic.
@@ -124,6 +137,19 @@ is a second entry and needs no kind of its own.
   is session-wide, as a step is, and it has no line in the context.
   It is never unread: only a row with a topic is a candidate of a
   topic's count.
+- **The first topic** is the chat of a session that has rows and no
+  chat. `stepTopics` claims it at a user's, an assistant's or a `!`
+  command's message entry when no topic holds a message yet; its id
+  is the id of the branch's first entry, as today. So a session
+  whose first input is a `ko prompt` has one chat, an older session
+  has its first topic, and a session that starts with a composer
+  send has none: that send's `koa.message` entry stands before its
+  message. A topic-less message that comes later claims nothing; it
+  shows in the chats that exist. On the live path pi appends a
+  message's entry after its `message_end`, so the view steps the
+  fold there with an entry that it makes from the message, through
+  the same `stepTopics`; when the branch is still empty, it steps at
+  the session's next event, so the first entry's id is the real one.
 - **An older session's messages** have no entry, so they are
   session-wide too. A session-wide row shows in the session's first
   topic from the session's start, so they all show there.
@@ -221,6 +247,15 @@ goes back to the planner.
   button of a queue row takes that row only. pi has only
   `clearQueue` (`koa/koa.ts:727`), so koa clears the queue and sends
   the messages of the other chats again in their order.
+- **A send that fails after the clear** gives every message that
+  was removed and not delivered back to the draft of its own topic,
+  by the rule that drafts have today. A topic that such a message
+  made and that now holds no message is dropped, and its draft is
+  added to the draft of "+ new topic"; two such topics add their
+  texts there in the order of their sends, with a blank line
+  between. koa keeps no topic alive for a draft and has no store
+  for unsent messages. While a message waits in the queue, its
+  topic stays listed, as a held one did.
 
 ## Where a run's steps show
 
@@ -312,6 +347,10 @@ parser, for `post_message`, `spawn_agent` and `async_bash`:
   `unknown`, an error with the list: it is a wrong id, not a name.
 - A post into an archived topic appends the edit that restores it,
   with no notice. `spawn_agent` and `async_bash` restore nothing.
+- `spawn_agent` and `async_bash` make a topic for a `new` name, as
+  a post does. That topic has no message, so it is hidden as empty
+  until its first post; the parser still finds it by its name and
+  the line still names it.
 - An empty message is an error.
 
 `list_topics()` returns one string for each listed topic, archived
@@ -508,24 +547,42 @@ changes", "Open thinking", "A code block over 15 lines").
 4. **A failed post** is the same step with the name in the error
    colour. Open: the tool's error line, then the text.
 
+## The widget's order
+
+The user's decision 18, for unit 3. The order of the topics list is
+newest activity first, and it changes on each activity, not only at
+the user's own send (`docs/design-koa.md`, "Topics", "The page",
+gives the rule that this replaces). `@kido-app-design` specifies the
+details: what counts as activity, and the hold of the order while
+the pointer is over the list or a drag runs. The proposal is the
+last section of `~/Workspace/kido-design/app/design/topics/NOTES.md`
+(the design checkout), "The list's order follows every activity".
+The user approved those details as they stand, so they are the
+user's decision and unit 3 builds them. The reorder is built only
+on this feature's branch, in unit 3, and not on `main`. The fold already gives each topic's
+newest activity (`at`), which a post now moves; the page's stable
+order and its "first seen" rule in `koa/page/topics.ts` are what
+the unit replaces.
+
 ## Units
 
 Each unit is a koa unit (`docs/dev-koa.md`). The feature lands on a
 branch and merges into `main` whole, after the closing demo.
 
 1. **Topics of messages.** The `koa.message` entry and the fold; the
-   deletion of the turn, the gate and the peer's choice; the line of
+   deletion of the turn, the gate and the peer's choice;
+   `resolveTopicRef` and `topicLabel`; the line of
    the handler; `topic` on `spawn_agent` and `async_bash` with the
    records and details; steps as session-wide rows; the message's
    move; the topic on a queued prompt; the dots and the widget's
    facts. After this unit the agent's prose is session-wide, so the
    branch runs but every chat shows every answer until unit 2.
-2. **Posts, session side.** `resolveTopicRef` for a post,
-   `topicLabel`, the `output` block and the post item, live and
+2. **Posts, session side.** The `output` block and the post item, live and
    rebuilt; `view.post`; `post_message` and `list_topics`; the
    sidebar line; `/copy`; the replaced guideline and `make prompts`.
 3. **Page.** The `output` step and the post step, by "The look"; the
-   alias pass; the visual states.
+   alias pass; the widget's order, by the designer's notes; the
+   visual states.
 4. **The archive notice.** Small.
 
 Docs, by the manager, in `docs/design-koa.md`: "Topics" is rewritten
@@ -607,7 +664,10 @@ plan's assumption goes back to the planner:
    text given back. The gate held these; the plan keeps no hold.
 2. A user's message that pi delivers from its queue has, at its
    `message_start`, the timestamp that its entry and the context
-   keep, and two queued messages have different timestamps.
+   keep. Done: it holds. Two queued messages can have one
+   timestamp, which the key's `index` covers; the check is now that
+   two such messages are delivered and recorded in the order of
+   their sends.
 3. A tool call's partial arguments are in the message of each
    `message_update`, and an aborted message stores them.
 4. `sendCustomMessage` with no `triggerTurn` appends at once with no

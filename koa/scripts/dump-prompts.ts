@@ -79,6 +79,11 @@ koaExtension(root.pi);
 const rootGuidelines: string[] = [], rootSections: Record<string, string> = {};
 await root.emit('before_agent_start', { systemPromptOptions: { promptGuidelines: rootGuidelines, sections: rootSections } });
 out.push('## Root agent additions', '', 'Guidelines:', '', '```', ...rootGuidelines.filter(rule => !event.systemPromptOptions.promptGuidelines.includes(rule)), '```', '', 'Sections:', '', '```', ...Object.values(rootSections), '```', '');
+out.push('### Root-only tool parameters', '');
+for (const name of ['spawn_agent', 'async_bash']) {
+  const tool = root.tools.get(name) as Tool | undefined, schema = tool?.parameters?.properties?.topic;
+  if (schema) out.push(`- \`${name}.topic\` (${typeName(schema)}${tool?.parameters?.required?.includes('topic') ? ', required' : ''}): ${schema.description}`, '');
+}
 out.push("## Messages the extension injects at runtime", "");
 out.push(`Built inside koa/koa-agent.ts's closures. \`<from>\` is the sender's name, else its session id, else its pane, else "another agent".`, "");
 const relations = Object.entries(RELATION_TEXT).map(([relation, text]) => `${relation}: (${text}):`).join("\n");

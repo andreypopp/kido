@@ -1,10 +1,11 @@
 import type { Attachment, QueuedPrompt } from './koa-records.ts';
+import type { TopicId } from './records.ts';
 import { decodePrompt } from './prompt.ts';
 
-type Sent = { text: string; mode: 'prompt' | 'steer' | 'followUp'; attachments: Attachment[]; warning?: string };
+type Sent = { text: string; mode: 'prompt' | 'steer' | 'followUp'; attachments: Attachment[]; warning?: string; topic?: TopicId };
 type Queue = { steering: readonly string[]; followUp: readonly string[] };
 
-export function prompts() {
+export function prompts(topicOf: (topic: TopicId) => TopicId = topic => topic) {
   const sent: Sent[] = [];
   let queue: Queue = { steering: [], followUp: [] };
   let next: { text: string; entry?: Sent } | undefined;
@@ -23,12 +24,12 @@ export function prompts() {
     const available = sent.filter(entry => entry.mode === mode && entry !== next?.entry);
     return freshTexts(texts, mode).map(text => {
       const index = available.findIndex(entry => entry.text === text);
-      const attachments = index < 0 ? [] : available.splice(index, 1)[0]?.attachments ?? [];
-      return { ...decodePrompt(text, attachments), attachments };
+      const entry = index < 0 ? undefined : available.splice(index, 1)[0], attachments = entry?.attachments ?? [];
+      return { ...decodePrompt(text, attachments), attachments, ...(entry?.topic ? { topic: topicOf(entry.topic) } : {}) };
     }).filter(entry => entry.text !== '' || entry.attachments.length > 0);
   };
   return {
-    add(text: string, mode: Sent['mode'], attachments: Attachment[], warning?: string) { const entry: Sent = { text, mode, attachments, ...(warning ? { warning } : {}) }; sent.push(entry); return entry; },
+    add(text: string, mode: Sent['mode'], attachments: Attachment[], warning?: string, topic?: TopicId) { const entry: Sent = { text, mode, attachments, ...(topic ? { topic } : {}), ...(warning ? { warning } : {}) }; sent.push(entry); return entry; },
     started(entry: Sent) { entry.mode = 'prompt'; },
     reject(entry: Sent) { const index = sent.indexOf(entry); if (index >= 0) sent.splice(index, 1); },
     start(text: string) {
@@ -54,6 +55,7 @@ export function prompts() {
       queue = value;
     },
     view() { return { steering: entries(queue.steering, 'steer'), followUp: entries(queue.followUp, 'followUp') }; },
+    topics() { return new Set([...entries(queue.steering, 'steer'), ...entries(queue.followUp, 'followUp'), ...(next?.entry ? [next.entry] : [])].flatMap(entry => entry.topic ? [topicOf(entry.topic)] : [])); },
     beginClear() { if (phase === 'clearing') throw Error('Queue take-back is in progress'); phase = 'clearing'; },
     endClear() { phase = 'live'; usedEmpty.steer = Math.min(usedEmpty.steer, queue.steering.filter(text => text === '').length); usedEmpty.followUp = Math.min(usedEmpty.followUp, queue.followUp.filter(text => text === '').length); },
     takeBack(value: Queue) {

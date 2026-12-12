@@ -2,10 +2,11 @@ import type { Block, WireItem } from './koa-records.ts';
 import type { TopicId } from './records.ts';
 
 export type Placed = { kind: WireItem['kind']; topic?: TopicId; stop?: string; error?: string };
-export function placeInTopic(item: Placed, topic: TopicId): 'own' | 'wide' | 'none' {
+export function placeInTopic(item: Placed, topic: TopicId, fresh = false): 'own' | 'wide' | 'none' {
+  if (fresh && item.kind !== 'notify' && item.kind !== 'command') return 'none';
   switch (item.kind) {
-    case 'assistant': return item.topic === topic ? 'own' : item.stop === 'error' && item.error ? 'wide' : 'none';
-    case 'user': case 'agent': case 'job': case 'notice': case 'bash': return item.topic === topic ? 'own' : 'none';
+    case 'assistant': case 'agent': case 'job': case 'notice': return 'wide';
+    case 'user': case 'bash': return item.topic ? item.topic === topic ? 'own' : 'none' : 'wide';
     case 'notify': case 'command': return item.topic ? item.topic === topic ? 'own' : 'none' : 'wide';
     case 'summary': return 'wide';
     case 'retopic': case 'annotations': return 'none';
@@ -21,10 +22,6 @@ export function selectTopicRows<T extends { seq: number }>(items: Iterable<T>, p
     return place === 'own' || place === 'wide' && floor !== undefined && item.seq >= floor;
   });
 }
-export function shownInTopic(item: WireItem, topic: TopicId): WireItem {
-  return item.kind === 'assistant' && placeInTopic(item, topic) === 'wide' ? { kind: 'notify', seq: item.seq, revision: item.revision, at: item.at, final: true, level: 'error', text: { text: item.error, cut: 0 } } : item;
-}
-
 const isRunNotice = (item: WireItem) => item.kind === 'assistant' ? !!item.error : item.kind === 'notify' || item.kind === 'notice' || item.kind === 'summary' || item.kind === 'command';
 export type Source = { kind: 'item'; seq: number } | { kind: 'block'; seq: number; index: number };
 type RunPart = { kind: 'step' | 'notice'; source: Source } | { kind: 'boundary' };

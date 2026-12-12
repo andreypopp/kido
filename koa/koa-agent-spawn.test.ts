@@ -12,7 +12,7 @@ test("a toplevel spawn is one POST with the session and neither parent nor close
   try {
     fx.setPanes([selfPane({ session: "session_3" })]);
     const s = await startSession(fx);
-    const reply = text(await s.tool("spawn_agent").execute("c", { name: "peer", task: "go", toplevel: true }));
+    const reply = text(await s.tool("spawn_agent").execute("c", { topic: '00000000', name: "peer", task: "go", toplevel: true }));
     const [body] = fx.posts("/panes");
     assert.equal(fx.posts("/panes").length, 1);
     assert.deepEqual({ session: body.session, parent: body.parent, close: body.close }, { session: "session_3", parent: undefined, close: undefined });
@@ -40,14 +40,14 @@ test("invalid session headers and unreadable files return tool errors for resume
     s.entries.push({ type: "custom", customType: "koa.agent", data: { role: "subagent", owner: "self-session", name: "kid", session: id, model: "acme/m:low", fork: false, cwd: fx.dir } });
     writeFileSync(file, "{}");
     await withEnv({ PI_CODING_AGENT_DIR: fx.dir }, async () => {
-      assert.equal(text(await s.tool("spawn_agent").execute("c", { name: "again", task: "", resume_from: id })), `could not spawn agent: invalid session header: ${file}`);
+      assert.equal(text(await s.tool("spawn_agent").execute("c", { topic: '00000000', name: "again", task: "", resume_from: id })), `could not spawn agent: invalid session header: ${file}`);
       assert.equal(text(await s.tool("message_agent").execute("c", { to: "kid", message: "continue" })), `could not message kid: invalid session header: ${file}`);
     });
     assert.equal(readFileSync(file, "utf8"), "{}");
     unlinkSync(file);
     mkdirSync(file);
     await withEnv({ PI_CODING_AGENT_DIR: fx.dir }, async () => {
-      assert.ok(text(await s.tool("spawn_agent").execute("c", { name: "again", task: "", resume_from: id })).startsWith(`could not spawn agent: could not read session file ${file}: `));
+      assert.ok(text(await s.tool("spawn_agent").execute("c", { topic: '00000000', name: "again", task: "", resume_from: id })).startsWith(`could not spawn agent: could not read session file ${file}: `));
       assert.ok(text(await s.tool("message_agent").execute("c", { to: "kid", message: "continue" })).startsWith(`could not message kid: could not read session file ${file}: `));
     });
     assert.deepEqual(fx.posts("/panes"), []);
@@ -102,9 +102,9 @@ test("a tool call to spawn in a host without a tree is the host's refusal, and n
   try {
     fx.setPanes([selfPane()]);
     const s = await startSession(fx, { name: "Self" });
-    assert.match(text(await s.tool("spawn_agent").execute("c", { name: "bad/name", task: "x" })), /^could not spawn agent: refusing agent name "bad\/name"/);
-    assert.match(text(await s.tool("spawn_agent").execute("c", { name: "x".repeat(65), task: "x" })), /^could not spawn agent: refusing agent name .* it is over 64 bytes/);
-    assert.match(text(await s.tool("spawn_agent").execute("c", { name: "worker", task: "x", model: "acme/nonexistent" })), /^could not spawn agent: model "acme\/nonexistent" is not a model of a configured provider/);
+    assert.match(text(await s.tool("spawn_agent").execute("c", { topic: '00000000', name: "bad/name", task: "x" })), /^could not spawn agent: refusing agent name "bad\/name"/);
+    assert.match(text(await s.tool("spawn_agent").execute("c", { topic: '00000000', name: "x".repeat(65), task: "x" })), /^could not spawn agent: refusing agent name .* it is over 64 bytes/);
+    assert.match(text(await s.tool("spawn_agent").execute("c", { topic: '00000000', name: "worker", task: "x", model: "acme/nonexistent" })), /^could not spawn agent: model "acme\/nonexistent" is not a model of a configured provider/);
     assert.deepEqual(fx.posts("/panes"), []);
     assert.deepEqual(entriesOf(s, "koa.agent"), []);
   } finally {
@@ -119,7 +119,7 @@ test("a toplevel spawn in a runtime names the runtime and leaves where koa runs 
     const s = await startSession(fx);
     for (const [koa, name] of [["host", "routed"], ["runtime", "inside"]]) {
       fx.setRuntimes({ dev: { paths: [], koa } });
-      assert.match(text(await s.tool("spawn_agent").execute("c", { name, task: "go", toplevel: true, runtime: "dev" })), /^spawned/);
+      assert.match(text(await s.tool("spawn_agent").execute("c", { topic: '00000000', name, task: "go", toplevel: true, runtime: "dev" })), /^spawned/);
     }
     assert.deepEqual(fx.posts("/panes").map((body) => [body.runtime, get(body.command, "type"), get(body.command, "name")]), [["dev", "koa", "routed"], ["dev", "koa", "inside"]]);
   } finally {

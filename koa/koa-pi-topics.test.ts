@@ -1,0 +1,111 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { loadSdk } from './koa-sdk.ts';
+import type { ExtensionFactory } from '@earendil-works/pi-coding-agent';
+import type { Reply } from './koa-fake-provider.ts';
+import { startProvider, writeAgentDir } from './koa-fake-provider.ts';
+import { pollUntil } from './koa-agent-fixture.ts';
+import { contentText } from './text.ts';
+
+async function fixture(t: { after(hook: () => unknown): void }, replies: Reply[], extension?: ExtensionFactory) {
+  const dir = await mkdtemp('/tmp/koa-pi-topics-');
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const provider = await startProvider(replies);
+  t.after(() => provider.close());
+  await writeAgentDir(dir, provider.baseUrl, { compaction: { enabled: false, keepRecentTokens: 1 } });
+  const { pi } = await loadSdk(fileURLToPath(new URL('./node_modules/@earendil-works/pi-coding-agent', import.meta.url)));
+  const manager = pi.SessionManager.inMemory(dir);
+  const settingsManager = pi.SettingsManager.create(dir, dir);
+  const resourceLoader = new pi.DefaultResourceLoader({ cwd: dir, agentDir: dir, settingsManager, noExtensions: true, noSkills: true, noContextFiles: true, extensionFactories: extension ? [extension] : [] });
+  await resourceLoader.reload();
+  const { session } = await pi.createAgentSession({ cwd: dir, agentDir: dir, noTools: 'all', sessionManager: manager, settingsManager, resourceLoader });
+  t.after(() => session.dispose());
+  await session.bindExtensions({ mode: 'rpc' });
+  return { session, manager, provider };
+}
+
+test('real pi queued user timestamps remain stable and messages keep send order', { timeout: 15000 }, async t => {
+  const { session, manager, provider } = await fixture(t, [{ gate: 'first', text: 'first reply' }, { text: 'second reply' }, { text: 'third reply' }]);
+  const starts = new Map<string, number>();
+  session.subscribe(event => {
+    if (event.type === 'message_start' && event.message.role === 'user') starts.set(contentText(event.message.content), event.message.timestamp);
+  });
+  const running = session.prompt('initial');
+  await pollUntil(() => provider.requests.length === 1, 5000, 'first request');
+  await Promise.all(['queued one', 'queued two'].map(text => session.prompt(text, { streamingBehavior: 'steer' })));
+  provider.release('first');
+  await running;
+  assert.deepEqual([...starts.keys()], ['initial', 'queued one', 'queued two']);
+  for (const text of ['queued one', 'queued two']) {
+    const entry = manager.getBranch().find(entry => entry.type === 'message' && entry.message.role === 'user' && contentText(entry.message.content) === text);
+    assert.ok(entry?.type === 'message' && entry.message.role === 'user');
+    assert.equal(entry.message.timestamp, starts.get(text));
+    const context = session.messages.find(message => message.role === 'user' && contentText(message.content) === text);
+    assert.ok(context?.role === 'user');
+    assert.equal(context.timestamp, starts.get(text));
+  }
+  assert.deepEqual(manager.getBranch().flatMap(entry => entry.type === 'message' && entry.message.role === 'user' ? [contentText(entry.message.content)] : []), ['initial', 'queued one', 'queued two']);
+  assert.deepEqual(provider.violations, []);
+});
+
+test('real pi refuses a prompt during manual compaction without accepting its text', { timeout: 15000 }, async t => {
+  const { session, provider } = await fixture(t, [{ text: 'history one' }, { text: 'history two' }, { gate: 'summary', text: 'Summary' }, { text: 'Split-turn summary' }]);
+  await session.prompt('history one');
+  await session.prompt('history two');
+  const compaction = session.compact();
+  await pollUntil(() => provider.requests.length === 3, 5000, 'summary request');
+  let accepted = false;
+  try {
+    await assert.rejects(session.prompt('during compaction', { streamingBehavior: 'steer', preflightResult: () => { accepted = true; } }), /Cannot submit a prompt while compaction is in progress/);
+    assert.equal(accepted, false);
+    assert.equal(session.messages.some(message => message.role === 'user' && contentText(message.content) === 'during compaction'), false);
+  } finally { provider.release('summary'); }
+  await compaction;
+  assert.deepEqual(provider.violations, []);
+});
+
+test('real pi retains a prompt sent before another prompt starts its run', { timeout: 15000 }, async t => {
+  let release = () => {};
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let entered = false;
+  const { session, provider } = await fixture(t, [{ gate: 'second', text: 'second reply' }, { text: 'first reply' }], pi => {
+    pi.on('input', async event => {
+      if (event.text === 'first') { entered = true; await gate; }
+    });
+  });
+  const first = session.prompt('first', { streamingBehavior: 'steer' });
+  await pollUntil(() => entered, 5000, 'first input hook');
+  const second = session.prompt('second', { streamingBehavior: 'steer' });
+  await pollUntil(() => provider.requests.length === 1, 5000, 'second starts before first');
+  release();
+  await first;
+  assert.deepEqual(session.getSteeringMessages(), ['first']);
+  provider.release('second');
+  await second;
+  const users = session.messages.flatMap(message => message.role === 'user' ? [contentText(message.content)] : []);
+  assert.deepEqual(users, ['second', 'first']);
+  assert.deepEqual(provider.violations, []);
+});
+
+test('real pi stop clearQueue and resend keep the other chats messages in order', { timeout: 15000 }, async t => {
+  const { session, provider } = await fixture(t, [{ gate: 'running', text: 'aborted' }, { gate: 'resend', text: 'resumed' }, { text: 'followed' }]);
+  const running = session.prompt('initial');
+  await pollUntil(() => provider.requests.length === 1, 5000, 'running request');
+  for (const [text, streamingBehavior] of [['A remove', 'steer'], ['B first', 'steer'], ['B second', 'followUp']] as const) await session.prompt(text, { streamingBehavior });
+  await session.abort();
+  const cleared = session.clearQueue();
+  assert.deepEqual(cleared, { steering: ['A remove', 'B first'], followUp: ['B second'] });
+  provider.release('running');
+  await running;
+  const resumed = session.prompt(cleared.steering[1], { streamingBehavior: 'steer' });
+  await pollUntil(() => provider.requests.length === 2, 5000, 'resend request');
+  await session.prompt(cleared.followUp[0], { streamingBehavior: 'followUp' });
+  assert.deepEqual(session.getFollowUpMessages(), ['B second']);
+  provider.release('resend');
+  await resumed;
+  assert.deepEqual(session.messages.flatMap(message => message.role === 'user' ? [contentText(message.content)] : []), ['initial', 'B first', 'B second']);
+  assert.deepEqual(session.clearQueue(), { steering: [], followUp: [] });
+  assert.deepEqual(provider.violations, []);
+});

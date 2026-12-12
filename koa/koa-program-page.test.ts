@@ -78,7 +78,7 @@ test("stdin end shuts down a page koa and its live registry job's descendant", {
     const child = join(dir, "descendant.cjs"), leader = join(dir, "leader.cjs");
     await writeFile(child, `require('node:fs').writeFileSync(${JSON.stringify(pidPath)},String(process.pid));setInterval(()=>{},1000);`);
     await writeFile(leader, `require('node:fs').writeFileSync(${JSON.stringify(leaderPath)},String(process.pid));require('node:child_process').spawn(process.execPath,[${JSON.stringify(child)}],{stdio:'inherit'});setInterval(()=>{},1000);`);
-    replies.push({ tools: [{ name: "async_bash", args: { name: "live-job", command: `'${process.execPath}' '${leader}'`, service: true } }] }, { text: "job ready" });
+    replies.push({ tools: [{ name: "async_bash", args: { topic: 'Work', name: "live-job", command: `'${process.execPath}' '${leader}'`, service: true } }] }, { text: "job ready" });
   } });
   await app.post("prompt", { text: "start the job", mode: "prompt", attachments: [] });
   await pollUntil(async () => !!(await readFile(pidPath, "utf8").catch(() => "")), 5000, "live descendant readiness");

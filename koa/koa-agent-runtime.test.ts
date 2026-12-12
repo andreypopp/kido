@@ -419,7 +419,7 @@ test("a runtime that is missing or runs pi itself refuses every routed tool and 
         await assert.rejects(run(s, tool, params), refusal, tool);
       }
       await assert.rejects(async () => at(s.handlers.get("user_bash") ?? [], 0)({ command: "pwd", cwd: t.hostCwd, excludeFromContext: false }), refusal);
-      assert.match(text(await run(s, "async_bash", { command: "true", name: "x" })), refusal);
+      assert.match(text(await run(s, "async_bash", { topic: '00000000', command: "true", name: "x" })), refusal);
       assert.equal(fx.row("pane_1")?.vars?.["koa.runtime"], undefined);
       assert.equal(fx.execLog().length, 0, "nothing reached the runtime");
       const event: PromptEvent = { systemPromptOptions: { promptGuidelines: [], sections: {}, contextFiles: [], cwd: "/host" } };
@@ -485,7 +485,7 @@ test("a routed async_bash is an exec session with a host log, a notice, and canc
     const baseline = fx.running();
     const gate = join(t.rt, "gate");
     const command = `env; printf 'before\\n'; ${gatedCommand(gate, "", "after\n", 3)}`;
-    const result = await withEnv({ HOST_SECRET: "host-only" }, () => run(s, "async_bash", { command, name: "build", stream: true }));
+    const result = await withEnv({ HOST_SECRET: "host-only" }, () => run(s, "async_bash", { topic: '00000000', command, name: "build", stream: true }));
     const records = () => fx.posts(`/panes/${process.env.KO_PANE}/status`).flatMap(report => getRows(report, "records")).filter(record => record.id === `jobs/${jobId(result)}`);
     await pollUntil(() => records()[0]?.state === "working");
     await pollUntil(() => fx.running() === baseline + 1);
@@ -511,7 +511,7 @@ test("a routed async_bash is an exec session with a host log, a notice, and canc
     assert.deepEqual(output, []);
     assert.match(at(notices(s), 0), /before\nafter/);
     await pollUntil(() => fx.running() === baseline);
-    const service = await run(s, "async_bash", { command: `printf 'ready\\n'; ${gatedCommand(join(t.rt, "service"))}`, name: "service" });
+    const service = await run(s, "async_bash", { topic: '00000000', command: `printf 'ready\\n'; ${gatedCommand(join(t.rt, "service"))}`, name: "service" });
     await pollUntil(() => logHas(jobLog(service), "ready"));
     await run(s, "stop_async_bash", { job: jobId(service) });
     await pollUntil(() => fx.running() === baseline);
@@ -623,13 +623,13 @@ for (const reason of ["quit", "new", "resume", "fork", "reload"]) {
       const count = fx.execLog().length;
       const command = gatedCommand(jobGate, `must-not-run-${reason}`);
       let settled = false;
-      const work = run(first, "async_bash", { command, name: "monitor" }).then((result) => { settled = true; return result; });
+      const work = run(first, "async_bash", { topic: '00000000', command, name: "monitor" }).then((result) => { settled = true; return result; });
       await pollUntil(() => fx.execLog().length > count);
       await first.emit("session_shutdown", { reason });
       delete process.env.KO_FAKE_EXEC_GATE;
       const second = reason === "reload" ? await startSession(fx, { factory: await freshExtension(), flags: { runtime: "dev" }, ctx: { cwd: t.hostCwd } }) : undefined;
       if (second) {
-        const result = await run(second, "async_bash", { command: gatedCommand(jobGate), name: "monitor" });
+        const result = await run(second, "async_bash", { topic: '00000000', command: gatedCommand(jobGate), name: "monitor" });
         assert.match(text(result), /started job/);
       }
       await pollUntil(() => settled, 2000, "the pending start to return its refusal before its probe is released");
@@ -713,7 +713,7 @@ test("the exec client drives a real ko server with a command-kind runtime the wa
       assert.equal(s.notifications.length, 1);
       assert.equal(text(await run(s, "bash", { command: "pwd; echo \"$KO_RUNTIME\"" })).trim(), `${join(t.rt, "proj")}\ndev`);
       assert.match(text(await run(s, "bash", { command: "exit 5" })), /exited with code 5/);
-      const job = await run(s, "async_bash", { command: "printf real-runtime-job; exit 3", name: "real-job" });
+      const job = await run(s, "async_bash", { topic: '00000000', command: "printf real-runtime-job; exit 3", name: "real-job" });
       assert.match(text(job), /^started job j[a-z0-9]{7}/);
       await pollUntil(() => notices(s).length === 1, 5000, "the real runtime job notice");
       assert.match(at(notices(s), 0), /exit 3/);

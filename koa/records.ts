@@ -11,13 +11,9 @@ export const parseTopicName = (value: unknown): TopicName | undefined => {
   return name !== undefined && isTopicName(name) ? name : undefined;
 };
 declare const topicId: unique symbol;
-declare const turnId: unique symbol;
 export type TopicId = string & { readonly [topicId]: true };
-export type TurnId = string & { readonly [turnId]: true };
 const isTopicId = (value: string): value is TopicId => /^[0-9a-f-]{8,36}$/.test(value);
-const isTurnId = (value: string): value is TurnId => /^[0-9a-f-]{8,36}$/.test(value);
 export const parseTopicId = (value: unknown): TopicId | undefined => typeof value === 'string' && isTopicId(value) ? value : undefined;
-export const parseTurnId = (value: unknown): TurnId | undefined => typeof value === 'string' && isTurnId(value) ? value : undefined;
 
 export type Relation = components["schemas"]["Relation"];
 const relations = new Set<string>(["parent", "child", "sibling", "descendant", "sibling_descendant"] satisfies Relation[]);
@@ -33,11 +29,11 @@ export type JobEnd = { type: 'exit'; code: number } | { type: 'signal'; signal: 
 export type JobPlace = { type: 'runtime'; name: string } | { type: 'mac' } | { type: 'machine' } | { type: 'remote'; host: string };
 export type JobSnapshot = { name: string; command: string; service: boolean; startedAt: number; place: JobPlace; log: string; state: { type: 'running' } | { type: 'ended'; end: JobEnd; at: number } | { type: 'cleared' } };
 export type JobRef = { id: string; name: string; service: boolean; log: string; command: string; startedAt: number; place: JobPlace };
-export type AgentDetails = { agent: AgentRef; body: string; inbound: Inbound };
+export type AgentDetails = { topic?: TopicId; agent: AgentRef; body: string; inbound: Inbound };
 export type MessageDetails = AgentDetails & { from?: string; work?: boolean; inbound: Extract<Inbound, { form: 'message' }> };
 export type SteerDetails = AgentDetails & { from?: string; work?: boolean; inbound: Extract<Inbound, { form: 'steer' }> };
-export type NoticeDetails = ((AgentDetails & { inbound: Extract<Inbound, { form: 'notice' | 'report' }> }) | { kind: 'job'; job: JobRef & { end: JobEnd }; tail: string }) & { from?: string };
-export type StreamDetails = { from?: string; job: JobRef; batch: string; omitted: number; cut: boolean };
+export type NoticeDetails = ((AgentDetails & { inbound: Extract<Inbound, { form: 'notice' | 'report' }> }) | { kind: 'job'; job: JobRef & { end: JobEnd }; tail: string }) & { from?: string; topic?: TopicId };
+export type StreamDetails = { topic?: TopicId; from?: string; job: JobRef; batch: string; omitted: number; cut: boolean };
 export function jobEndText(end: JobEnd): string {
   switch (end.type) {
     case 'exit': return `exit ${end.code}`;

@@ -40,7 +40,7 @@ test("peers observed only on /client can end and resume as independent peers", a
     assert.deepEqual(body.command, { type: "koa", start: { type: "resume", session: file }, model: "acme/saved", browser: false });
     assert.equal(get(body.vars, "koa.task", "text"), "continue");
     fx.setPanes([selfPane()]);
-    assert.match(text(await s.tool("spawn_agent").execute("c", { name: "Peer", resume_from: id, task: "again" })), /independent peer/);
+    assert.match(text(await s.tool("spawn_agent").execute("c", { topic: '00000000', name: "Peer", resume_from: id, task: "again" })), /independent peer/);
     assert.equal(at(fx.posts("/panes"), 1).parent, undefined);
     assert.deepEqual(entriesOf(s, "koa.work"), []);
     assert.deepEqual(entriesOf(s, "koa.ended"), []);
@@ -55,7 +55,7 @@ test("a restarted toplevel peer keeps its runtime", async () => {
     fx.setClientPanes([selfPane()]);
     const s = await startSession(fx);
     await pollUntil(() => fx.clientLayouts().length > 0, 2000, "client snapshot before spawning the peer");
-    assert.match(text(await s.tool("spawn_agent").execute("c", { name: "Routed", task: "go", toplevel: true, runtime: "dev" })), /^spawned/);
+    assert.match(text(await s.tool("spawn_agent").execute("c", { topic: '00000000', name: "Routed", task: "go", toplevel: true, runtime: "dev" })), /^spawned/);
     const peer = entriesOf(s, "koa.agent").find((entry) => entry.role === "peer");
     assert.equal(typeof peer?.session, "string");
     const id = String(peer?.session);
@@ -75,12 +75,12 @@ test("spawn_agent resumes a recorded peer in its runtime unless explicitly chang
     fx.setPanes([selfPane()]);
     fx.setRuntimes({ dev: { paths: [], koa: "host" }, other: { paths: [], koa: "host" } });
     const s = await startSession(fx);
-    assert.match(text(await s.tool("spawn_agent").execute("c", { name: "Routed", task: "go", toplevel: true, runtime: "dev" })), /^spawned/);
+    assert.match(text(await s.tool("spawn_agent").execute("c", { topic: '00000000', name: "Routed", task: "go", toplevel: true, runtime: "dev" })), /^spawned/);
     const id = String(entriesOf(s, "koa.agent").find((entry) => entry.role === "peer")?.session);
     savedSession(join(fx.dir, "sessions", "peer"), process.cwd(), id);
     for (const runtime of [undefined, "other"]) {
       fx.setPanes([selfPane()]);
-      assert.match(text(await s.tool("spawn_agent").execute("c", { name: "Routed", resume_from: id, task: "continue", ...(runtime ? { runtime } : {}) })), /^spawned/);
+      assert.match(text(await s.tool("spawn_agent").execute("c", { topic: '00000000', name: "Routed", resume_from: id, task: "continue", ...(runtime ? { runtime } : {}) })), /^spawned/);
     }
     assert.deepEqual(fx.posts("/panes").map((body) => body.runtime), ["dev", "dev", "other"]);
   } finally { await fx.restore(); }

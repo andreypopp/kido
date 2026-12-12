@@ -21,7 +21,7 @@ async function viewing(t: TestContext, before = "hello\n", env: NodeJS.ProcessEn
   const gate = join(aux, "gate");
   const output = join(aux, "before");
   await writeFile(output, before);
-  const tools = [{ name: "async_bash", args: { command: `cat '${output}'; ${gatedCommand(gate, "", "bye\n", 1)}`, name: "one" } }];
+  const tools = [{ name: "async_bash", args: { topic: 'Work', command: `cat '${output}'; ${gatedCommand(gate, "", "bye\n", 1)}`, name: "one" } }];
   const app = await realFixture(t, { panes: [selfPane()], replies: [{ tools }, { text: "started" }], env: { KO_RUNTIME: "", ...env } });
   await app.post("prompt", { text: "run a job", mode: "prompt", attachments: [] });
   const statuses = async () => (await app.statusRevisions()).flatMap(revision => revision.status.records);
@@ -147,7 +147,7 @@ test("a reconnect with a byte cursor catches up from the log in bounded steps an
 const cards = (records: PageRecord[]) => records.flatMap(record => record.type === "item" ? [record.item] : record.type === "reset" ? record.items : []).flatMap(item => item.kind === "assistant" ? item.blocks.flatMap(block => block.type === "tool" && block.job ? [block.job] : []) : []);
 
 test("a card whose job left the registry opens a read-only view from its stored facts, and its open link goes once the log does", { timeout: 60000 }, async t => {
-  const tools = Array.from({ length: 22 }, (_, i) => ({ name: "async_bash", args: { command: `echo hi-${i}`, name: `n${i}` } }));
+  const tools = Array.from({ length: 22 }, (_, i) => ({ name: "async_bash", args: { topic: 'Work', command: `echo hi-${i}`, name: `n${i}` } }));
   const app = await realFixture(t, { panes: [selfPane()], replies: [{ tools }, ...Array.from({ length: 40 }, () => ({ text: "ok" }))], env: { KO_RUNTIME: "", KO_JOB_RECORD_LINGER_MS: "1" } });
   await app.post("prompt", { text: "run jobs", mode: "prompt", attachments: [] });
   await pollUntil(() => app.records().filter(record => record.type === "item" && record.item.kind === "job" && record.item.event.type === "ended").length >= 22, 30000, "every job is announced");

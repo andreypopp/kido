@@ -14,9 +14,9 @@ import { followMonitor, type FollowSample } from './testdata/follow-monitor.ts';
 import { markdownLine } from "./markdown-line.ts";
 import { revealHeight, type Unit } from "./page/reveal.ts";
 import { estimateExtent, windowOf } from "./page/extent.ts";
-import { selectTopicRows, shownInTopic, placeInTopic, runOwner, runOf, invalidateRuns, type RunContext } from "./runs.ts";
-import type { Block, WireItem, RootState } from "./koa-records.ts";
-import { createTopics, topicFacts } from './page/topics.ts';
+import { selectTopicRows, placeInTopic, runOwner, runOf, invalidateRuns, type RunContext } from "./runs.ts";
+import type { Block, WireItem } from "./koa-records.ts";
+import { createTopics } from './page/topics.ts';
 import { createTranscriptHistory } from './page/transcript-history.ts';
 import { parseTopicId, type TopicId } from './records.ts';
 import { type JobRef } from "./records.ts";
@@ -38,33 +38,12 @@ test('topic projection starts at its first own row, hides history gaps and share
     { kind: 'assistant', seq: 4, revision: 1, at: 4, final: true, topic: B, blocks: [{ type: 'text', text: 'private B' }], stop: 'error', error: 'failed B' },
     { kind: 'retopic', seq: 5, revision: 1, at: 5, final: true, topic: A, ranges: [[2, 2]] },
   ];
-  const projected = selectTopicRows(rows, row => row, row => row.kind === 'annotations' ? row.reply.seq : undefined, A).map(row => shownInTopic(row, A));
+  const projected = selectTopicRows(rows, row => row, row => row.kind === 'annotations' ? row.reply.seq : undefined, A);
   assert.deepEqual(projected.map(row => row.seq), [1, 3, 4]);
-  assert.deepEqual(projected[2], { kind: 'notify', seq: 4, revision: 1, at: 4, final: true, level: 'error', text: { text: 'failed B', cut: 0 } });
+  assert.deepEqual(projected[2], rows[4]);
   assert.deepEqual(placeInTopic(rows[5], A), 'none');
   assert.deepEqual(selectTopicRows(rows, row => row, row => row.kind === 'annotations' ? row.reply.seq : undefined, topicId('cccccccc')), []);
   assert.deepEqual(selectTopicRows(rows.filter(row => row.seq >= 2), row => row, row => row.kind === 'annotations' ? row.reply.seq : undefined, A), []);
-});
-test('an empty error in another topic adds no notification', () => {
-  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
-  const rows: WireItem[] = [{ kind: 'user', seq: 0, revision: 1, at: 1, final: true, topic: A, text: 'A', images: [], attachments: [] }, { kind: 'assistant', seq: 1, revision: 1, at: 2, final: true, topic: B, blocks: [], stop: 'error', error: '' }];
-  assert.deepEqual(selectTopicRows(rows, row => row, row => row.kind === 'annotations' ? row.reply.seq : undefined, A).map(row => row.seq), [0]);
-  assert.deepEqual(selectTopicRows(rows, row => row, row => row.kind === 'annotations' ? row.reply.seq : undefined, B), [rows[1]]);
-});
-test('topic runs join adjacent shown steps over a hidden boundary and invalidate by shown order', () => {
-  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
-  const all: WireItem[] = [
-    { kind: 'assistant', seq: 0, revision: 1, at: 0, final: true, topic: A, blocks: [{ type: 'thinking', text: 'first' }], stop: 'stop', error: '' },
-    { kind: 'user', seq: 1, revision: 1, at: 1, final: true, topic: B, text: 'hidden boundary', images: [], attachments: [] },
-    { kind: 'assistant', seq: 2, revision: 1, at: 2, final: true, topic: A, blocks: [{ type: 'thinking', text: 'second' }], stop: 'stop', error: '' },
-  ];
-  const rows = selectTopicRows(all, row => row, row => row.kind === 'annotations' ? row.reply.seq : undefined, A), sources = new Map(rows.map(item => [item.seq, item]));
-  const context: RunContext = { items: seq => sources.get(seq), previous: seq => rows[rows.findIndex(item => item.seq === seq) - 1]?.seq, next: seq => rows[rows.findIndex(item => item.seq === seq) + 1]?.seq, owners: new Map() };
-  assert.deepEqual(runOwner(context, { kind: 'block', seq: 2, index: 0 }), { kind: 'block', seq: 0, index: 0 });
-  sources.set(0, { ...all[0], kind: 'assistant', blocks: [{ type: 'text', text: 'own prose boundary' }], stop: 'stop', error: '' });
-  invalidateRuns(context, 0);
-  assert.deepEqual(runOwner(context, { kind: 'block', seq: 2, index: 0 }), { kind: 'block', seq: 2, index: 0 });
-  assert.deepEqual(context.items(1), undefined);
 });
 test('a submitted fresh topic enters the widget order exactly once',()=>{
   const A=topicId('aaaaaaaa'),N=topicId('dddddddd'),M=topicId('eeeeeeee'),ids=[N,M],model=createTopics({mint:()=>{const id=ids.shift();assert.ok(id);return id},changed(){}});
@@ -173,16 +152,6 @@ test('topic history preserves coverage after a move and loads an already stored 
   await history.earlier(); assert.deepEqual(requests.map(url => new URL(url, 'http://koa').searchParams.get('before')), ['200', '200']);
   assert.ok(requests.every(url => new URL(url, 'http://koa').searchParams.get('topic') === B));
   assert.deepEqual(shown, [10]); selected = A; assert.deepEqual(history.covered, 200);
-});
-test('topic marks derive only from the owning turn, held rows and unread count', () => {
-  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
-  const state: RootState = { view: { id: 'root', type: 'root', path: [] }, topics: [], merged: [], turn: { topic: A }, working: true,
-    dialogs: [{ id: 'dialog', title: 'Question', method: 'confirm', message: 'Continue?' }], held: [{ topic: B, text: 'held', attachments: [] }],
-    pathEditor: false, agents: [], bash: [], compaction: 'idle', life: { type: 'ready' }, aborted: false, name: '', levels: [], cwd: '/', home: '/', statuses: {}, queue: { steering: [], followUp: [] } };
-  assert.deepEqual(topicFacts(state, A, 2), { working: false, waiting: true, queued: false, unread: 2 });
-  assert.deepEqual(topicFacts({ ...state, dialogs: [] }, A, 2), { working: true, waiting: false, queued: false, unread: 2 });
-  assert.deepEqual(topicFacts(state, B, 3), { working: false, waiting: false, queued: true, unread: 3 });
-  assert.deepEqual(topicFacts({ ...state, turn: undefined }, B, 0), { working: false, waiting: false, queued: true, unread: 0 });
 });
 test('Markdown previews strip first-line syntax and use the first fenced code line', () => {
   for (const [source, expected] of [
@@ -774,4 +743,20 @@ test('a prompt request shows the dots after 150 ms and an aborted one leaves non
   f.dispatch({ changes: { from: 3, insert: 'c' }, selection: { anchor: 4 } });
   t.mock.timers.tick(100);
   assert.deepEqual(f.widgets(), []);
+});
+
+test('session-wide steps join across a hidden user and a changed boundary invalidates their owner', () => {
+  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
+  const all: WireItem[] = [
+    { kind: 'assistant', seq: 0, revision: 1, at: 0, final: true, blocks: [{ type: 'thinking', text: 'first' }], stop: 'stop', error: '' },
+    { kind: 'user', seq: 1, revision: 1, at: 1, final: true, topic: B, text: 'hidden boundary', images: [], attachments: [] },
+    { kind: 'assistant', seq: 2, revision: 1, at: 2, final: true, blocks: [{ type: 'thinking', text: 'second' }], stop: 'stop', error: '' },
+  ];
+  const rows = selectTopicRows(all, row => row, () => undefined, A, 0), sources = new Map(rows.map(item => [item.seq, item]));
+  const context: RunContext = { items: seq => sources.get(seq), previous: seq => rows[rows.findIndex(item => item.seq === seq) - 1]?.seq, next: seq => rows[rows.findIndex(item => item.seq === seq) + 1]?.seq, owners: new Map() };
+  assert.deepEqual(runOwner(context, { kind: 'block', seq: 2, index: 0 }), { kind: 'block', seq: 0, index: 0 });
+  sources.set(0, { ...all[0], kind: 'assistant', blocks: [{ type: 'text', text: 'prose boundary' }], stop: 'stop', error: '' });
+  invalidateRuns(context, 0);
+  assert.deepEqual(runOwner(context, { kind: 'block', seq: 2, index: 0 }), { kind: 'block', seq: 2, index: 0 });
+  assert.equal(context.items(1), undefined);
 });
