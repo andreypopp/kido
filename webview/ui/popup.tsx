@@ -1,10 +1,15 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-export type Anchor = { left: number; top: number; bottom: number };
-export function Popup(props: { anchor: Anchor; label: string; onClose(): void; children: ReactNode }): ReactNode {
+export type Anchor = { left: number; right?: number; top: number; bottom: number };
+export function Popup(props: { anchor: Anchor; label: string; role?: 'dialog' | 'menu'; align?: 'start' | 'end'; opener?: Element | null; closeOnEscape?: boolean; onClose(): void; children: ReactNode }): ReactNode {
   const ref = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const close = useRef(props.onClose);
   close.current = props.onClose;
+  const opener = useRef(props.opener);
+  opener.current = props.opener;
+  const escape = useRef(props.closeOnEscape);
+  escape.current = props.closeOnEscape;
+  const end = props.align === 'end' ? props.anchor.right ?? props.anchor.left : undefined;
   const [position, setPosition] = useState<{ left: number; top: number; height: number }>();
   const place = useRef<() => void>(undefined);
   useLayoutEffect(() => {
@@ -21,7 +26,7 @@ export function Popup(props: { anchor: Anchor; label: string; onClose(): void; c
       const rowInset = parseFloat(style.textIndent);
       const width = node.getBoundingClientRect().width;
       const whole = natural.getBoundingClientRect().height + node.offsetHeight - node.clientHeight;
-      const left = Math.max(inset, Math.min(props.anchor.left - rowInset - node.clientLeft, parent.clientWidth - width - inset));
+      const left = Math.max(inset, Math.min(end === undefined ? props.anchor.left - rowInset - node.clientLeft : end - width, parent.clientWidth - width - inset));
       const over = props.anchor.top - gap - inset, under = parent.clientHeight - props.anchor.bottom - gap - inset;
       const above = whole <= over || (whole > under && over >= under);
       const height = Math.floor(Math.max(0, Math.min(whole, above ? over : under)));
@@ -33,10 +38,10 @@ export function Popup(props: { anchor: Anchor; label: string; onClose(): void; c
     observer.observe(parent);
     observer.observe(natural);
     const key = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') { event.preventDefault(); close.current(); }
+      if (event.key === 'Escape' && escape.current !== false) { event.preventDefault(); close.current(); }
     };
     const outside = (event: PointerEvent) => {
-      if (event.target instanceof view.Node && !node.contains(event.target)) close.current();
+      if (event.target instanceof view.Node && !node.contains(event.target) && !opener.current?.contains(event.target)) close.current();
     };
     owner.addEventListener('keydown', key);
     owner.addEventListener('pointerdown', outside);
@@ -46,7 +51,7 @@ export function Popup(props: { anchor: Anchor; label: string; onClose(): void; c
       owner.removeEventListener('keydown', key);
       owner.removeEventListener('pointerdown', outside);
     };
-  }, [props.anchor.left, props.anchor.top, props.anchor.bottom]);
+  }, [props.anchor.left, props.anchor.top, props.anchor.bottom, end]);
   useLayoutEffect(() => place.current?.());
-  return <div ref={ref} className="ko-popup" role="dialog" aria-label={props.label} style={{ left: position?.left, top: position?.top, maxHeight: position?.height, visibility: position ? undefined : 'hidden' }}><div ref={content} className="ko-popup-content">{props.children}</div></div>;
+  return <div ref={ref} className="ko-popup" role={props.role ?? 'dialog'} aria-label={props.label} style={{ left: position?.left, top: position?.top, maxHeight: position?.height, visibility: position ? undefined : 'hidden' }}><div ref={content} className="ko-popup-content">{props.children}</div></div>;
 }

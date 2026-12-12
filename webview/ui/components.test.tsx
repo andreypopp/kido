@@ -89,3 +89,12 @@ test('ToggleWord is one pressed word, with the same markup on and off but its st
   assert.equal(off, on.replace('aria-pressed="true"', 'aria-pressed="false"'));
   assert.match(renderToStaticMarkup(<ToggleWord on={false} disabled onChange={() => {}}>Wrap</ToggleWord>), /class="ko-toggle-word" aria-pressed="false" disabled=""/);
 });
+
+test('LineField takes a hint and a form with no line at rest, and keeps its one input', () => {
+  const plain = renderToStaticMarkup(<LineField value="" state="rest" label="Filter files" onChange={() => {}} />);
+  assert.match(plain, /^<input class="ko-line-field" aria-label="Filter files"/);
+  const bare = renderToStaticMarkup(<LineField value="" state="rest" label="Filter files" rest="none" hint="/" onChange={() => {}} />);
+  assert.match(bare, /^<span class="ko-line-field-row ko-line-field-bare" aria-invalid="false"><input class="ko-line-field ko-line-field-in" aria-label="Filter files"/);
+  assert.match(bare, /<span class="ko-line-field-hint" aria-hidden="true">\/<\/span><\/span>$/);
+  assert.equal((bare.match(/<input/g) ?? []).length, 1);
+});

@@ -183,8 +183,10 @@ function Parts(): ReactNode {
       <span className="ko-image-gone">shot-3.png · removed</span>
       {shown && <Overlay label="files-light.png" onClose={() => setShown(false)}><span className="ko-image ko-image-loading ko-catalogue-big" /><span className="ko-overlay-caption">files-light.png · 1140 × 1000 · 212 KB</span></Overlay>}
     </section>
-    <h2>A foot: notice line, ToggleWord, FilledButton</h2>
+    <h2>A foot: bare LineField with a hint, checkbox, notice line, ToggleWord, FilledButton</h2>
     <div className="ko-catalogue-foot" data-component="filled-button">
+      <LineField value="" state="rest" label="Filter files" placeholder="Filter files" rest="none" hint="/" onChange={() => {}} />
+      <div className="ko-catalogue-foot-row"><label className="ko-catalogue-check"><input type="checkbox" className="ko-checkbox" defaultChecked />Viewed</label><label className="ko-catalogue-check"><input type="checkbox" className="ko-checkbox" />Viewed</label></div>
       <div className="ko-notice ko-notice-line"><span className="ko-notice-text">Deleted the comment on ko_server/src/router.rs, lines 115 to 117</span><button type="button" className="ko-text-button ko-text-button-rest">Undo</button></div>
       <div className="ko-catalogue-foot-row"><ToggleWord on mark="underline" onChange={() => {}}>Comments 4</ToggleWord><ToggleWord on={false} onChange={() => {}}>Wrap</ToggleWord><ToggleWord on={false} disabled mark="underline" onChange={() => {}}>Comments</ToggleWord></div>
       <FilledButton onClick={() => {}} arrow={{ label: 'Send menu', expanded: false, onClick: () => {} }}>Send to @kido-main</FilledButton>

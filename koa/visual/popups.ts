@@ -18,13 +18,30 @@ export async function popups(context: Context, page: Page): Promise<void> {
     }
   });
   const frames = () => web.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve)))));
-  for (const scenario of context.selection?.has('popup-regression') ? ['list', 'growth'] : context.selection?.has('popup-rule') ? ['rule'] : ['list', 'growth', 'rule']) {
+  for (const scenario of context.selection?.has('popup-regression') ? ['list', 'growth'] : context.selection?.has('popup-rule') ? ['rule'] : ['list', 'growth', 'rule', 'menu']) {
     try {
       await web.goto('http://popups.test/popup-' + scenario);
-      const popup = web.getByRole('dialog');
+      const popup = web.getByRole(scenario === 'menu' ? 'menu' : 'dialog');
       await popup.waitFor();
       await frames();
-      if (scenario === 'list') {
+      if (scenario === 'menu') {
+        const events = async (): Promise<string[]> => JSON.parse(await web.locator('.ko-fixture-events').innerText());
+        const right = await popup.evaluate(node => { const r = node.getBoundingClientRect(), opener = node.parentElement?.querySelector('button')?.getBoundingClientRect(); if (!opener) throw Error('No opener'); return { right: r.right, width: r.width, opener: opener.right, under: r.top >= opener.bottom || r.bottom <= opener.top }; });
+        require(right.width > 40, 'The menu is wider than its opener');
+        require(Math.abs(right.right - right.opener) <= 1, 'An end-aligned Popup ends at the anchor right edge: ' + right.right + ' against ' + right.opener);
+        require(right.under, 'The menu does not cover its opener');
+        equal(await popup.getByRole('menuitem').count(), 1);
+        await web.keyboard.press('Escape');
+        equal(await events(), [], 'Escape is the caller\'s when closeOnEscape is false');
+        equal(await popup.count(), 1);
+        await web.getByRole('button', { name: 'Open menu' }).click();
+        equal(await events(), ['toggle'], 'A press on the opener is not a press outside');
+        equal(await popup.count(), 0);
+        await web.getByRole('button', { name: 'Open menu' }).click();
+        await popup.waitFor();
+        await web.locator('.ko-fixture-before').click();
+        equal(await events(), ['toggle', 'toggle', 'close'], 'A press outside closes it');
+      } else if (scenario === 'list') {
         const wrapper = await popup.locator(':scope > .ko-popup-content').evaluate(node => { const s = getComputedStyle(node); return { display: s.display, edges: [s.marginTop, s.marginBottom, s.paddingTop, s.paddingRight, s.paddingBottom, s.paddingLeft, s.borderTopWidth, s.borderRightWidth, s.borderBottomWidth, s.borderLeftWidth] }; });
         equal(wrapper.display, 'flow-root'); require(wrapper.edges.every(value => value === '0px'), 'Natural wrapper adds no margin, padding or border');
         const list = web.getByRole('listbox', { name: 'Tall choices' });
