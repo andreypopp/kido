@@ -166,7 +166,7 @@ impl Client {
         let (session, window) = match (selection.window, selection.session) {
             (Some(window), _) => layout.window(window)?,
             (None, Some(session)) => {
-                let session = layout.session(session)?;
+                let session = layout.session(session)?.open()?;
                 let window = self
                     .window_history
                     .get(&session.id)
@@ -201,18 +201,15 @@ impl Client {
                 }
             }
             Over::Session => {
-                let from = current.and_then(|c| {
-                    layout
-                        .sessions
-                        .iter()
-                        .position(|session| session.id == c.session)
-                });
-                if layout.sessions.is_empty() {
+                let sessions: Vec<_> = layout.open_sessions().collect();
+                let from = current
+                    .and_then(|c| sessions.iter().position(|session| session.id == c.session));
+                if sessions.is_empty() {
                     return None;
                 }
-                let at = step(layout.sessions.len(), from, switch.direction);
+                let at = step(sessions.len(), from, switch.direction);
                 Selection {
-                    session: Some(layout.sessions[at].id),
+                    session: Some(sessions[at].id),
                     ..Selection::default()
                 }
             }
@@ -313,7 +310,7 @@ mod tests {
                 None,
             )
             .unwrap();
-        document.publish();
+        document.publish(None);
         document
     }
 
@@ -416,7 +413,15 @@ mod tests {
 
     #[test]
     fn a_switch_moves_in_document_order_wraps_and_starts_at_either_end() {
-        let layout = three();
+        let mut layout = three();
+        layout.sessions.insert(
+            1,
+            ko_wire::protocol::Session::Closed(ko_wire::protocol::ClosedSession {
+                id: SessionId::new(9),
+                name: ko_wire::ids::Name::try_from("closed".to_owned()).unwrap(),
+                windows: vec![],
+            }),
+        );
         let switch = |over, direction| Switch { over, direction };
         let windows = |from: Option<Current>, direction| {
             let mut client = Client::new(ClientId::new(1));

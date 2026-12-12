@@ -5,6 +5,7 @@
     "layout" : {
       "sessions" : [
         {
+          "state" : "open",
           "id" : "session_1",
           "name" : "main",
           "vars" : {

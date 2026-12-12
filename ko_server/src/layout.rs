@@ -6,8 +6,9 @@ use ko_pane_wire::frame::{Dim, Size};
 
 use ko_wire::ids::{Name, PaneId, SessionId, WindowId};
 use ko_wire::protocol::{
-    Axis, CellPixels, Cells, Command, CreatePane, DraftFloat, DraftLayout, DraftLeaf, DraftWindow,
-    Float, Layout, Leaf, Node, PaneRef, PutLayout, Revision, Session, Snapshot, Tile, Window, pick,
+    Axis, CellPixels, Cells, ClosedSession, Command, CreatePane, DraftFloat, DraftLayout,
+    DraftLeaf, DraftWindow, Float, Layout, Leaf, Node, OpenSession, PaneRef, PutLayout, Revision,
+    Session, Snapshot, Tile, Window, pick,
 };
 use ko_wire::vars::Vars;
 
@@ -23,23 +24,25 @@ struct Ids {
     window: u64,
 }
 
-fn mint(counter: &mut u64) -> u64 {
+fn mint(counter: &mut u64) -> Result<u64, String> {
     let id = *counter;
-    *counter = counter.saturating_add(1);
-    id
+    *counter = counter
+        .checked_add(1)
+        .ok_or_else(|| "layout id space exhausted".to_owned())?;
+    Ok(id)
 }
 
 impl Ids {
-    fn pane(&mut self) -> PaneId {
-        PaneId::new(mint(&mut self.pane))
+    fn pane(&mut self) -> Result<PaneId, String> {
+        mint(&mut self.pane).map(PaneId::new)
     }
 
-    fn session(&mut self) -> SessionId {
-        SessionId::new(mint(&mut self.session))
+    fn session(&mut self) -> Result<SessionId, String> {
+        mint(&mut self.session).map(SessionId::new)
     }
 
-    fn window(&mut self) -> WindowId {
-        WindowId::new(mint(&mut self.window))
+    fn window(&mut self) -> Result<WindowId, String> {
+        mint(&mut self.window).map(WindowId::new)
     }
 }
 
@@ -53,8 +56,15 @@ pub(crate) enum PutError {
 pub(crate) struct Document {
     revision: Revision,
     unpublished: bool,
+    pending: BTreeSet<SessionId>,
     layout: Layout,
     ids: Ids,
+}
+
+#[derive(Debug)]
+pub(crate) struct Changes {
+    pub(crate) sessions: BTreeSet<SessionId>,
+    pub(crate) order: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,10 +88,59 @@ pub(crate) enum Resized {
 }
 
 impl Document {
+    pub(crate) fn restore(
+        closed: Vec<ClosedSession>,
+        high: (u64, u64, u64),
+    ) -> Result<Document, String> {
+        let next = |id: u64| {
+            id.checked_add(1)
+                .ok_or_else(|| "saved id space exhausted".to_owned())
+        };
+        let mut document = Self::new();
+        document.ids = Ids {
+            session: next(high.0)?,
+            window: next(high.1)?,
+            pane: next(high.2)?,
+        };
+        document.layout.sessions = closed.into_iter().map(Session::Closed).collect();
+        Ok(document)
+    }
+
+    pub(crate) fn open(&mut self, session: OpenSession) -> Result<(), PutError> {
+        let mut candidate = self.layout.clone();
+        let entry = candidate
+            .sessions
+            .iter_mut()
+            .find(|entry| entry.id() == session.id)
+            .filter(|entry| matches!(entry, Session::Closed(_)))
+            .ok_or_else(|| PutError::Invalid(format!("{} is not closed", session.id)))?;
+        *entry = Session::Open(session);
+        let normalized = normalize(
+            (&candidate).into(),
+            &candidate,
+            self.ids,
+            &|| None,
+            UNSIZED_WINDOW,
+        )
+        .map_err(PutError::Invalid)?;
+        let mut layout = normalized.layout;
+        for (at, entry) in candidate.sessions.iter().enumerate() {
+            if matches!(entry, Session::Closed(_)) {
+                layout.sessions.insert(at, entry.clone());
+            }
+        }
+        settle(&candidate, &mut layout, &|_| None);
+        self.layout = layout;
+        self.ids = normalized.ids;
+        self.unpublished = true;
+        Ok(())
+    }
+
     pub(crate) fn new() -> Document {
         Document {
             revision: Revision::FIRST,
             unpublished: false,
+            pending: BTreeSet::new(),
             layout: Layout { sessions: vec![] },
             ids: Ids {
                 pane: 1,
@@ -161,6 +220,13 @@ impl Document {
         target: Remove,
         parent_of: &dyn Fn(PaneId) -> Option<PaneId>,
     ) -> Option<Removal> {
+        if let Remove::Session(id) = target
+            && matches!(self.layout.session(id), Some(Session::Closed(_)))
+        {
+            return Some(self.removal(vec![], parent_of, |layout| {
+                layout.sessions.retain(|session| session.id() != id);
+            }));
+        }
         let mut pending: Vec<_> = match target {
             Remove::Pane(pane) => {
                 self.layout.locate(pane)?;
@@ -177,6 +243,7 @@ impl Document {
             Remove::Session(session) => self
                 .layout
                 .session(session)?
+                .open()?
                 .windows
                 .iter()
                 .flat_map(Window::panes)
@@ -213,11 +280,32 @@ impl Document {
         self.unpublished
     }
 
-    pub(crate) fn publish(&mut self) {
+    pub(crate) fn publish(&mut self, before: Option<&Layout>) -> Changes {
+        let mut changes = Changes {
+            sessions: std::mem::take(&mut self.pending),
+            order: false,
+        };
+        if let Some(before) = before {
+            changes.order = !before.sessions.iter().map(Session::id).eq(self
+                .layout
+                .sessions
+                .iter()
+                .map(Session::id));
+            for session in before.sessions.iter().chain(&self.layout.sessions) {
+                let id = session.id();
+                if before.session(id) != self.layout.session(id)
+                    && (before.session(id).and_then(Session::open).is_some()
+                        || self.layout.session(id).and_then(Session::open).is_some())
+                {
+                    changes.sessions.insert(id);
+                }
+            }
+        }
         if self.unpublished {
             self.unpublished = false;
             self.revision = self.revision.next();
         }
+        changes
     }
 
     pub(crate) fn focus(&mut self, window: WindowId, pane: PaneId) -> bool {
@@ -225,6 +313,7 @@ impl Document {
             .layout
             .sessions
             .iter_mut()
+            .filter_map(Session::open_mut)
             .flat_map(|session| &mut session.windows)
             .find(|candidate| candidate.id == window)
             .filter(|found| found.focus != pane && found.has(pane))
@@ -251,6 +340,7 @@ impl Document {
             .layout
             .sessions
             .iter_mut()
+            .filter_map(Session::open_mut)
             .flat_map(|session| &mut session.windows)
             .find(|candidate| candidate.id == window)
         else {
@@ -258,6 +348,9 @@ impl Document {
         };
         let wanted = (usize::from(cols.get()), usize::from(rows.get()));
         if resize(found, wanted, cell_px) {
+            if let Some((session, _)) = self.layout.window(window) {
+                self.pending.insert(session.id);
+            }
             self.unpublished = true;
             Resized::Changed
         } else {
@@ -266,6 +359,22 @@ impl Document {
     }
 
     fn replace(&mut self, mut layout: Layout, parent_of: &dyn Fn(PaneId) -> Option<PaneId>) {
+        let mut insert = 0;
+        for session in &self.layout.sessions {
+            match session {
+                Session::Closed(_) => {
+                    layout.sessions.insert(insert, session.clone());
+                    insert += 1;
+                }
+                Session::Open(_) => {
+                    insert = layout
+                        .sessions
+                        .iter()
+                        .position(|candidate| candidate.id() == session.id())
+                        .map_or(0, |at| at + 1);
+                }
+            }
+        }
         settle(&self.layout, &mut layout, parent_of);
         if layout != self.layout {
             self.layout = layout;
@@ -292,9 +401,11 @@ fn base_name(word: &str) -> Option<Name> {
 }
 
 fn prune(layout: &mut Layout) {
-    layout
-        .sessions
-        .retain(|session| !session.windows.is_empty());
+    layout.sessions.retain(|session| {
+        session
+            .open()
+            .is_none_or(|session| !session.windows.is_empty())
+    });
 }
 
 fn settle(before: &Layout, after: &mut Layout, parent_of: &dyn Fn(PaneId) -> Option<PaneId>) {
@@ -305,6 +416,7 @@ fn settle(before: &Layout, after: &mut Layout, parent_of: &dyn Fn(PaneId) -> Opt
     for window in after
         .sessions
         .iter_mut()
+        .filter_map(Session::open_mut)
         .flat_map(|session| &mut session.windows)
     {
         let Some(old) = olds.get(&window.id) else {
@@ -615,13 +727,17 @@ fn remove_leaf(node: Node<Leaf>, pane: PaneId) -> Option<Node<Leaf>> {
 }
 
 fn remove_pane(layout: &mut Layout, pane: PaneId) {
-    let Some((session, window)) = layout.sessions.iter().enumerate().find_map(|(s, session)| {
-        let w = session.windows.iter().position(|window| window.has(pane))?;
-        Some((s, w))
-    }) else {
+    let Some((windows, window)) = layout
+        .sessions
+        .iter_mut()
+        .filter_map(Session::open_mut)
+        .find_map(|session| {
+            let at = session.windows.iter().position(|window| window.has(pane))?;
+            Some((&mut session.windows, at))
+        })
+    else {
         return;
     };
-    let windows = &mut layout.sessions[session].windows;
     let target = &mut windows[window];
     if let Some(index) = target.floats.iter().position(|float| float.pane == pane) {
         target.floats.remove(index);
@@ -696,7 +812,7 @@ impl Claims<'_> {
             PaneRef::Existing(pane) => return Err(format!("{pane} is not a live pane")),
             PaneRef::New { mut new } => {
                 let vars = Vars::checked(std::mem::take(&mut new.vars))?;
-                let pane = self.ids.pane();
+                let pane = self.ids.pane()?;
                 self.created.push((pane, *new, vars));
                 pane
             }
@@ -827,9 +943,9 @@ fn normalize(
     let mut sessions = vec![];
     for draft in draft.sessions {
         let id = match draft.id {
-            Some(id) if current.session(id).is_some() => id,
+            Some(id) if current.session(id).and_then(Session::open).is_some() => id,
             Some(id) => return Err(format!("{id} is not a session")),
-            None => claims.ids.session(),
+            None => claims.ids.session()?,
         };
         if !session_ids.insert(id) {
             return Err(format!("{id} is in the layout twice"));
@@ -842,7 +958,7 @@ fn normalize(
             let id = match draft.id {
                 Some(id) if current.window(id).is_some() => id,
                 Some(id) => return Err(format!("{id} is not a window")),
-                None => claims.ids.window(),
+                None => claims.ids.window()?,
             };
             if !window_ids.insert(id) {
                 return Err(format!("{id} is in the layout twice"));
@@ -855,12 +971,12 @@ fn normalize(
                 &mut claims,
             )?);
         }
-        sessions.push(Session {
+        sessions.push(Session::Open(OpenSession {
             id,
             name: draft.name,
             vars: Vars::checked(draft.vars)?,
             windows,
-        });
+        }));
     }
     if let Some(pane) = live.iter().find(|pane| !claims.seen.contains(pane)) {
         return Err(format!("{pane} is in no window"));
@@ -880,6 +996,126 @@ mod tests {
     use super::*;
     use ko_config::values::AbsPath;
     use ko_wire::protocol::Cwd;
+
+    #[test]
+    fn publication_reports_only_the_resized_session_and_an_order_only_edit() {
+        let mut document = Document::new();
+        document.put(ko_wire::protocol::decode(br#"{"revision":0,"layout":{"sessions":[{"name":"a","windows":[{"tree":{"pane":{"new":{}}}}]},{"name":"b","windows":[{"tree":{"pane":{"new":{}}}}]}]}}"#).unwrap(), None).unwrap();
+        document.publish(None);
+        let first = document.layout().open_sessions().next().unwrap();
+        let id = first.id;
+        let window = first.windows[0].id;
+        assert_eq!(
+            document.resize_window(window, Cells::clamped(101), Cells::clamped(31), None),
+            Resized::Changed
+        );
+        let changes = document.publish(None);
+        assert_eq!(changes.sessions, BTreeSet::from([id]));
+        assert!(!changes.order);
+        let before = document.layout().clone();
+        let mut draft = DraftLayout::from(&before);
+        draft.sessions.reverse();
+        document
+            .put(
+                PutLayout {
+                    revision: document.revision(),
+                    layout: draft,
+                },
+                None,
+            )
+            .unwrap();
+        let changes = document.publish(Some(&before));
+        assert!(changes.sessions.is_empty());
+        assert!(changes.order);
+    }
+
+    #[test]
+    fn opening_preserves_ids_focus_and_geometry_and_is_a_put_fixed_point() {
+        let source = document_of(window(split(
+            "h",
+            vec![leaf(new_pane(), 40, 24), leaf(new_pane(), 39, 24)],
+        )));
+        let saved = source.layout().sessions[0].open().unwrap().clone();
+        let closed = ClosedSession {
+            id: saved.id,
+            name: saved.name.clone(),
+            windows: saved
+                .windows
+                .iter()
+                .map(|window| window.name.clone())
+                .collect(),
+        };
+        let other = ClosedSession {
+            id: SessionId::new(9),
+            name: base_name("other").unwrap(),
+            windows: vec![],
+        };
+        let mut restored = Document::restore(vec![closed, other], (9, 1, 2)).unwrap();
+        restored.open(saved.clone()).unwrap();
+        assert_eq!(
+            restored.layout().session(saved.id).unwrap().open(),
+            Some(&saved)
+        );
+        restored.publish(None);
+        let before = restored.snapshot();
+        restored
+            .put(
+                PutLayout {
+                    revision: before.revision,
+                    layout: (&before.layout).into(),
+                },
+                None,
+            )
+            .unwrap();
+        restored.publish(None);
+        assert_eq!(restored.snapshot(), before);
+        let mut draft = ko_wire::protocol::DraftLayout::from(restored.layout());
+        draft.sessions.insert(
+            0,
+            ko_wire::protocol::DraftSession::single(
+                base_name("new").unwrap(),
+                &serde_json::from_value(json!({})).unwrap(),
+            ),
+        );
+        let created = restored
+            .put(
+                PutLayout {
+                    revision: restored.revision(),
+                    layout: draft,
+                },
+                None,
+            )
+            .unwrap();
+        assert_eq!(created[0].0, PaneId::new(3));
+        assert_eq!(
+            restored
+                .layout()
+                .sessions
+                .iter()
+                .map(Session::id)
+                .collect::<Vec<_>>(),
+            vec![SessionId::new(10), saved.id, SessionId::new(9)]
+        );
+    }
+
+    #[test]
+    fn deleting_a_closed_session_has_no_panes() {
+        let closed = ClosedSession {
+            id: SessionId::new(9),
+            name: base_name("closed").unwrap(),
+            windows: vec![],
+        };
+        let mut document = Document::restore(vec![closed], (9, 0, 0)).unwrap();
+        assert!(
+            document
+                .remove(Remove::Session(SessionId::new(9)), &|_| None)
+                .unwrap()
+                .panes
+                .is_empty()
+        );
+        assert!(document.layout().sessions.is_empty());
+        assert!(Document::restore(vec![], (u64::MAX, 0, 0)).is_err());
+    }
 
     fn new_pane() -> Value {
         json!({"new": {}})
@@ -918,7 +1154,7 @@ mod tests {
         document
             .put(request(&document, vec![session(vec![window])]), None)
             .unwrap();
-        document.publish();
+        document.publish(None);
         document
     }
 
@@ -931,12 +1167,16 @@ mod tests {
         let mut named = session(vec![edited]);
         named["id"] = json!("session_1");
         let created = document.put(request(document, vec![named]), None)?;
-        document.publish();
+        document.publish(None);
         Ok(created)
     }
 
     fn first_window(document: &Document) -> Window {
-        document.snapshot().layout.sessions[0].windows[0].clone()
+        document.snapshot().layout.sessions[0]
+            .open()
+            .unwrap()
+            .windows[0]
+            .clone()
     }
 
     fn shape(node: &Node<Leaf>) -> String {
@@ -998,7 +1238,7 @@ mod tests {
 
     fn check(layout: &Layout) {
         let mut seen = BTreeSet::new();
-        for window in layout.sessions.iter().flat_map(|session| &session.windows) {
+        for window in layout.open_sessions().flat_map(|session| &session.windows) {
             assert_eq!(
                 dims(&window.tree),
                 (
@@ -1421,7 +1661,7 @@ mod tests {
         );
         assert_eq!(tree_shape(&document), "v[2:200x20 3:200x59]");
         assert_eq!(document.snapshot().revision, revision);
-        document.publish();
+        document.publish(None);
         assert_eq!(document.snapshot().revision, revision.next());
         assert!(
             document
@@ -1516,7 +1756,7 @@ mod tests {
         document.remove(crate::layout::Remove::Pane(PaneId::new(1)), &|_| None);
         assert_eq!(first_window(&document).zoom, None);
         document.remove(crate::layout::Remove::Pane(PaneId::new(2)), &|_| None);
-        let remaining = &document.snapshot().layout.sessions[0].windows;
+        let remaining = &document.layout().sessions[0].open().unwrap().windows;
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].id.to_string(), "window_2");
     }
@@ -1706,7 +1946,7 @@ mod tests {
                 None,
             )
             .unwrap();
-        document.publish();
+        document.publish(None);
         document
     }
 
@@ -1733,16 +1973,19 @@ mod tests {
                 .map(|removed| removed.panes),
             Some(vec![PaneId::new(1), PaneId::new(2)])
         );
-        document.publish();
+        document.publish(None);
         assert_eq!(document.revision(), revision.next());
-        assert_eq!(document.layout().sessions[0].windows.len(), 1);
+        assert_eq!(
+            document.layout().sessions[0].open().unwrap().windows.len(),
+            1
+        );
         assert_eq!(
             document
                 .remove(crate::layout::Remove::Window(WindowId::new(3)), &|_| None)
                 .map(|removed| removed.panes),
             Some(vec![PaneId::new(4)])
         );
-        document.publish();
+        document.publish(None);
         assert_eq!(document.revision(), revision.next().next());
         assert_eq!(document.layout().sessions.len(), 1);
         assert_eq!(
@@ -1760,7 +2003,7 @@ mod tests {
             Some(vec![PaneId::new(1), PaneId::new(2), PaneId::new(3)])
         );
         assert_eq!(document.layout().sessions.len(), 1);
-        assert_eq!(document.layout().sessions[0].id, SessionId::new(2));
+        assert_eq!(document.layout().sessions[0].id(), SessionId::new(2));
     }
 
     #[test]
@@ -1823,7 +2066,7 @@ mod tests {
         document
             .put(serde_json::from_value(moved).unwrap(), None)
             .unwrap();
-        let windows = &document.layout().sessions[0].windows;
+        let windows = &document.layout().sessions[0].open().unwrap().windows;
         assert_eq!(windows[0].focus, PaneId::new(1));
         assert_eq!(windows[1].focus, PaneId::new(3));
     }
@@ -1848,6 +2091,8 @@ mod tests {
             .unwrap();
         let names = |document: &Document| -> Vec<String> {
             document.layout().sessions[0]
+                .open()
+                .unwrap()
                 .windows
                 .iter()
                 .map(|window| String::from(window.name.clone()))
@@ -1881,7 +2126,7 @@ mod tests {
         document
             .put(serde_json::from_value(moved).unwrap(), None)
             .unwrap();
-        let windows = &document.layout().sessions[0].windows;
+        let windows = &document.layout().sessions[0].open().unwrap().windows;
         assert_eq!(String::from(windows[5].name.clone()), "vim");
     }
 
@@ -2007,7 +2252,7 @@ mod tests {
                 let equalized = document.snapshot().layout;
                 check(&equalized);
                 prop_assert_eq!(equalized.panes(), before.panes());
-                let (old, new) = (&before.sessions[0].windows[0], &equalized.sessions[0].windows[0]);
+                let (old, new) = (&before.sessions[0].open().unwrap().windows[0], &equalized.sessions[0].open().unwrap().windows[0]);
                 prop_assert_eq!((new.cols, new.rows), (old.cols, old.rows));
                 let (mut leaves, mut was) = (vec![], vec![]);
                 new.tree.leaves(&mut leaves);
@@ -2091,7 +2336,7 @@ mod tests {
                 prop_assert_eq!(after.panes(), expected);
                 let order = |layout: &Layout| {
                     let mut panes = vec![];
-                    if let Some(window) = layout.sessions.first().and_then(|session| session.windows.first()) {
+                    if let Some(window) = layout.open_sessions().next().and_then(|session| session.windows.first()) {
                         let mut tiled = vec![];
                         window.tree.leaves(&mut tiled);
                         panes.extend(tiled.into_iter().map(|leaf| leaf.pane));
@@ -2104,8 +2349,8 @@ mod tests {
                 if !promoted {
                     prop_assert_eq!(order(&after), tiled);
                 }
-                if let Some(window) = after.sessions.first().and_then(|session| session.windows.first()) {
-                    let old = &before.sessions[0].windows[0];
+                if let Some(window) = after.open_sessions().next().and_then(|session| session.windows.first()) {
+                    let old = &before.sessions[0].open().unwrap().windows[0];
                     prop_assert_eq!((window.cols, window.rows), (old.cols, old.rows));
                 }
             }

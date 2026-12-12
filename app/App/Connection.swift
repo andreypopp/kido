@@ -338,7 +338,7 @@ import SidebarFeed
             let valid = validDrafts()
             promptDrafts = promptDrafts.filter { key, _ in valid(key) }
         }
-        if previous?.instance != model.instance || previous?.layout.layout.sessions.map(\.id) != model.layout.layout.sessions.map(\.id) || previous?.layout.layout.sessions.map(\.name) != model.layout.layout.sessions.map(\.name) { directoryChanged(.sessions(becameGroup: becameGroup)) }
+        if previous?.instance != model.instance || previous?.layout.layout.openSessions.map(\.id) != model.layout.layout.openSessions.map(\.id) || previous?.layout.layout.openSessions.map(\.name) != model.layout.layout.openSessions.map(\.name) { directoryChanged(.sessions(becameGroup: becameGroup)) }
         else { directoryChanged(.content) }
     }
 

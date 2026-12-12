@@ -194,7 +194,7 @@ private class AlertEscape: NSView {
     private(set) var shownWindow: WindowID?
     private var model: SessionModel {
         guard let shownWindow, let koModel,
-              let location = koModel.layout.layout.sessions.first(where: { $0.windows.contains { $0.id == shownWindow } }) else { return received.model }
+              let location = koModel.layout.layout.openSessions.first(where: { $0.windows.contains { $0.id == shownWindow } }) else { return received.model }
         var value = received.model
         value.session = location.id
         value.window = shownWindow
@@ -332,7 +332,7 @@ private class AlertEscape: NSView {
         case .session(let target):
             if case .pane = target.intent { initialSelection = .requested(target) }
             else { initialSelection = .restoring(target) }
-            attachingTitle = next.model?.layout.layout.sessions.first { $0.id == target.session }?.name
+            attachingTitle = next.model?.layout.layout.openSessions.first { $0.id == target.session }?.name
         case .create:
             attachingTitle = nil
             initialSelection = .create
@@ -1220,7 +1220,7 @@ private class AlertEscape: NSView {
         }
         view.floatTitle = { [weak self] pane, window in
             guard let self,
-                  let location = koModel?.layout.layout.sessions.first(where: { $0.windows.contains { $0.id == window } }),
+                  let location = koModel?.layout.layout.openSessions.first(where: { $0.windows.contains { $0.id == window } }),
                   let child = location.windows.first(where: { $0.id == window }) else { return "" }
             let title = projection.items[pane]?.item.rowTitle ?? pane.description
             return "\(title) — \(location.name) / \(child.name)"
@@ -1439,7 +1439,7 @@ private class AlertEscape: NSView {
         switch initialSelection {
         case .requested(let target), .awaiting(let target, _), .selected(let target, _):
             if ServerInstance(ko.instance) != target.instance || ko.layout.layout.session(target.session) == nil {
-                if let first = ko.layout.layout.sessions.first {
+                if let first = ko.layout.layout.openSessions.first {
                     let fallback = InitialTarget(instance: ServerInstance(ko.instance), session: first.id)
                     if let existing = initialDestination(fallback) {
                         existing.reveal()
@@ -1456,7 +1456,7 @@ private class AlertEscape: NSView {
             }
         case .restoring(let target), .awaitingRestore(let target, _):
             if ServerInstance(ko.instance) != target.instance || ko.layout.layout.session(target.session) == nil {
-                guard let first = ko.layout.layout.sessions.first else { break }
+                guard let first = ko.layout.layout.openSessions.first else { break }
                 initialSelection = .restoring(.init(instance: ServerInstance(ko.instance), session: first.id))
             } else if case .pane(let position, _, _) = target.intent, ko.layout.layout.locate(position.pane)?.session.id != target.session {
                 notice("The pane is no longer available", "This window shows the session.")
@@ -1473,7 +1473,7 @@ private class AlertEscape: NSView {
                 guard let self, accepts(generation) else { return }
                 switch result {
                 case .success(let edited):
-                    guard case .session(let created)? = edited.created else { return }
+                    guard case .session(let created)? = edited.target else { return }
                     initialSelection = .requested(.init(instance: ServerInstance(ko.instance), session: created.session))
                     receiveSoon()
                 case .failure(let error): failed("Could not create a session: \(error)")
@@ -1483,7 +1483,7 @@ private class AlertEscape: NSView {
         case .creating: return
         case .requested(let target), .restoring(let target):
             let cause: VisitCause = if case .restoring = initialSelection { .automatic } else { .user }
-            if ko.layout.layout.sessions.isEmpty { break }
+            if ko.layout.layout.openSessions.isEmpty { break }
             if case .session = target.intent, target.matches(ko.selection) {
                 completedInitial = (target, cause)
                 initialSelection = .complete
@@ -1513,7 +1513,7 @@ private class AlertEscape: NSView {
             completedInitial = (target, cause)
             initialSelection = .complete
         case .automatic:
-            if ko.selection.session == nil, let first = ko.layout.layout.sessions.first {
+            if ko.selection.session == nil, let first = ko.layout.layout.openSessions.first {
                 if let existing = initialDestination(.init(instance: ServerInstance(ko.instance), session: first.id)) {
                     existing.reveal()
                     close()
@@ -1557,7 +1557,7 @@ private class AlertEscape: NSView {
             }
         }
         guard welcomed else { return }
-        if ko.layout.layout.sessions.isEmpty {
+        if ko.layout.layout.openSessions.isEmpty {
             switch layoutSeen {
             case .none:
                 layoutSeen = .empty
@@ -1774,7 +1774,7 @@ private class AlertEscape: NSView {
                 done?(nil)
                 if let client = attachment.client {
                     let request: UInt64?
-                    switch edited.created {
+                    switch edited.target {
                     case .session(let created)?: request = try? client.select(KO_SELECT_SESSION, created.session)
                     case .window(let created)?: request = try? client.select(KO_SELECT_WINDOW, created.window)
                     case .pane?, nil: request = nil
@@ -1798,7 +1798,7 @@ private class AlertEscape: NSView {
     }
 
     private func newSessionName(_ model: KoModel?) -> String {
-        let names = Set(model?.layout.layout.sessions.map(\.name) ?? [])
+        let names = Set(model?.layout.layout.openSessions.map(\.name) ?? [])
         return (1...).lazy.map { $0 == 1 ? "session" : "session \($0)" }.first { !names.contains($0) }!
     }
     @objc func newSession() {
@@ -1942,7 +1942,7 @@ private class AlertEscape: NSView {
 
     func runtimeLabel(_ key: RuntimeKey) -> String {
         guard case .session(let source) = key.source else { return key.name }
-        let session = koModel?.layout.layout.sessions.first { $0.id == source.id }
+        let session = koModel?.layout.layout.openSessions.first { $0.id == source.id }
         return key.name + " — " + (session?.name ?? source.id.description)
     }
 

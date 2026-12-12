@@ -202,6 +202,10 @@ impl Server {
         })
     }
 
+    pub fn take_saved_failures(&mut self) -> Vec<crate::saved::Failure> {
+        self.state.take_saved_failures()
+    }
+
     pub fn take_diagnostics(&mut self) -> Vec<crate::diagnostics::Event> {
         self.state.take_diagnostics()
     }
@@ -306,6 +310,7 @@ fn halt(
     if stopping.is_some() {
         return Ok(());
     }
+    state.saved.freeze(poll);
     if let Some(listener) = listener.take() {
         match std::fs::remove_file(&state.config.socket) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),

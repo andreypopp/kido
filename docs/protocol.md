@@ -381,6 +381,19 @@ child pane is a window like any other. A client selects only
 over its own connection: there is no route that moves another client
 (decided 2026-11-03).
 
+A closed session (section 7) opens only by a direct pick: a hello or
+a `select` whose `session` names it. The server opens it, then
+resolves the selection as for an open session: a window or a pane
+that the message names is used when the opened session has it, else
+the session's first window and its focus. The opening is one change on the loop thread, so a second
+client's `select` finds an open session and only selects it; the
+server keeps no opening state. The answer is the usual `selected`,
+with the request's id for a `select`; a failed opening answers with
+the client's unchanged selection, and the reason is only in the
+server's log. A `switch` never opens: it moves over open sessions
+only, and a window step that crosses sessions passes a closed one.
+No route opens a session.
+
 The input focus of a pane is derived, not sent as input: a pane is
 focused while at least one client whose `focused` is true has it as
 its current pane. On a change the server sends focus in or out to the
@@ -825,10 +838,22 @@ invariants.
   2026-11-02). A pane whose `ko-pane` process ends
   leaves the document by itself, and so does a page pane whose
   program ends; a terminal pane whose program exits stays,
-  dead, until a `DELETE`. The server starts with an empty
-  document, and it keeps running with an empty document when the
-  last session goes; a client that finds it empty `PUT`s one new
-  session with one new pane.
+  dead, until a `DELETE`. The server keeps running with an empty
+  document when the last session goes.
+- A session is `open` or `closed`, by its `state`. A closed session
+  is a saved session of an earlier server (design-ko.md, "Saved
+  sessions" in 4.5): the server starts with one for each saved
+  session, and it has only its id, its name and the names of its
+  windows. A `PUT` names open sessions only, a closed `id` in it is
+  `invalid`, and the server keeps each closed session directly after
+  the session that was before it, else first. `DELETE
+  /sessions/session_N` of a closed session removes it and its saved
+  directory in one revision. A `POST /panes` whose place names a
+  closed session is `refused`, "session_N is closed". A client that
+  finds no open session selects the first closed one (section 3),
+  and one that finds no session at all `PUT`s one new session with
+  one new pane. A saved session keeps its ids, so a server's id
+  counters start above the largest saved id.
 - Each window's `focus` is read-only: the server sets it and a `PUT`
   ignores it. It names the window's last-focused pane (section 3); a
   new window starts with its first leaf, and when that pane leaves

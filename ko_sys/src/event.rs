@@ -94,7 +94,7 @@ impl Wake {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct Key {
     index: u32,
     generation: u32,
@@ -103,7 +103,7 @@ struct Key {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Token(Key);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Timer(Key);
 
 #[derive(Debug)]

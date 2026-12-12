@@ -1625,7 +1625,7 @@ import PaneGeometry
         stalePanel.palette.sessionName("must-not-rename")
         XCTAssertEqual(stalePanel.palette.error, "That session is gone")
         owner.testReceiveDirectoryAndWindow(originalSnapshot)
-        XCTAssertEqual(try XCTUnwrap(owner.testClient).model().layout.layout.sessions.first?.name, originalSnapshot.sessions.first { $0.id == first }?.name)
+        XCTAssertEqual(try XCTUnwrap(owner.testClient).model().layout.layout.openSessions.first?.name, originalSnapshot.sessions.first { $0.id == first }?.name)
         app.closePalette()
         app.renameSession()
         let latePanel = try XCTUnwrap(app.palettePanel)

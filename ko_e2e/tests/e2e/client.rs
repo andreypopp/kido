@@ -1121,7 +1121,7 @@ fn client_incompatible_server_reports_restart_command_and_both_versions() {
     );
     assert!(
         run.stderr
-            .contains("then start again. All sessions and panes will end."),
+            .contains("then start again. All panes will end; the sessions come back closed."),
         "{}",
         run.stderr
     );

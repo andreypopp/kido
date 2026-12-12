@@ -240,11 +240,14 @@ fn runtime_page_sdk_serves_through_the_client_proxy_and_owns_its_root() {
         .join("../share/ko/webview/index.ts")
         .canonicalize()
         .unwrap();
+    let started = s.scratch.join("node-started");
     let source = format!(
-        "import {{ createServer }} from 'node:http';\nimport {{ webview }} from {};\nconst server = createServer((req, res) => res.end('runtime sdk page'));\nconst view = await webview(server);\nif (view.surface.type !== 'page') throw new Error('not page');\nawait view.status({{state:'idle',app:'koa',title:'Runtime SDK'}});\nview.on('end', async () => {{ await view.close(); process.exit(0); }});\n",
-        serde_json::to_string(text_of(&sdk)).unwrap()
+        "import {{ createServer }} from 'node:http';\nimport {{ writeFileSync }} from 'node:fs';\nimport {{ webview }} from {};\nwriteFileSync({}, 'started');\nconst server = createServer((req, res) => res.end('runtime sdk page'));\nconst view = await webview(server);\nif (view.surface.type !== 'page') throw new Error('not page');\nawait view.status({{state:'idle',app:'koa',title:'Runtime SDK'}});\nview.on('end', async () => {{ await view.close(); process.exit(0); }});\n",
+        serde_json::to_string(text_of(&sdk)).unwrap(),
+        serde_json::to_string(text_of(&started)).unwrap()
     );
     let pane = s.new_pane(json!({"runtime":"dev", "vars":{"koa.session":"runtime-sdk"}, "command":{"type":"page","argv":[text_of(&node),"--input-type=module","-e",source]}}));
+    poll("the runtime Node program to start", || started.is_file());
     let row = s.wait_row(&pane, "runtime SDK root and bridge", |row| {
         row["surface"]["serving"] == true && row["status"]["kind"]["pane"]["type"] == "koa_agent"
     });

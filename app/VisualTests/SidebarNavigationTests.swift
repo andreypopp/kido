@@ -642,7 +642,7 @@ import XCTest
         let client = try XCTUnwrap(owner.testClient)
         let edit = try client.model().newSession("other")
         _ = try await Task.detached { try client.edit(edit) }.value
-        try await wait("second named session") { owner.connection.model?.layout.layout.sessions.count == 2 }
+        try await wait("second named session") { owner.connection.model?.layout.layout.openSessions.count == 2 }
         let other = try XCTUnwrap(app.open(.local, initialTarget: .init(instance: try XCTUnwrap(owner.snapshot).serverInstance, session: SessionID(number: 2))))
         defer { app.closePalette(); owner.close(); other.close(); NSApp.mainMenu = previous }
         try await wait("both owners ready") {

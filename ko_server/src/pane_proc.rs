@@ -512,6 +512,12 @@ impl PaneProc {
             .unwrap_or_else(|| self.start_dir.as_os_str().as_encoded_bytes())
     }
 
+    pub(crate) fn saved_directory(&self, place: Place<'_>) -> Option<PathBuf> {
+        self.reported_dir
+            .as_deref()
+            .and_then(|uri| file_uri_path(uri, place))
+    }
+
     pub(crate) fn directory(
         &self,
         place: Place<'_>,
@@ -519,12 +525,7 @@ impl PaneProc {
         mut resolve: impl FnMut(PathBuf) -> Option<PathBuf>,
     ) -> Option<PathBuf> {
         let host = matches!(place, Place::Host(_));
-        if let Some(path) = self
-            .reported_dir
-            .as_deref()
-            .and_then(|uri| file_uri_path(uri, place))
-            .and_then(&mut resolve)
-        {
+        if let Some(path) = self.saved_directory(place).and_then(&mut resolve) {
             return Some(path);
         }
         if !host {

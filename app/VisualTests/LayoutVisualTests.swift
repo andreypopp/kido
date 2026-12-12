@@ -58,7 +58,7 @@ import XCTest
 
     private var terminal: WindowView? { owner.testSession?.windows.values.first { !$0.isHidden } }
 
-    private var window: KoSchema.Window? { owner.testModel?.layout.layout.sessions.first?.windows.first }
+    private var window: KoSchema.Window? { owner.testModel?.layout.layout.openSessions.first?.windows.first }
 
     // The server took the client's size and the owner placed what it sent.
     private func placed(_ description: String, _ condition: @escaping @MainActor (KoSchema.Window) -> Bool = { _ in true }) async throws {
@@ -215,7 +215,7 @@ import XCTest
         try await wait("the sheet", within: 5) { host.hostedSheet != nil }
         let sheet = try XCTUnwrap(host.hostedSheet)
         let other = try XCTUnwrap(owner.testModel?.layout.layout.windows.first { $0.id != self.window?.id })
-        owner.perform(.jump(Snapshot.Position(session: try XCTUnwrap(owner.testModel?.layout.layout.sessions.first?.id), window: other.id, pane: other.focus)))
+        owner.perform(.jump(Snapshot.Position(session: try XCTUnwrap(owner.testModel?.layout.layout.openSessions.first?.id), window: other.id, pane: other.focus)))
         try await wait("the other tab is shown", within: 5) { session.windows[other.id]?.isHidden == false }
         XCTAssertTrue(host.hostedSheet === sheet)
         XCTAssertNotNil(owner.preparedAlert)
@@ -327,7 +327,7 @@ import XCTest
         try await addFloat(window: try XCTUnwrap(window).id.description, parent: "pane_2")
         try await placed("the float") { $0.floats.count == 1 }
         let float = try XCTUnwrap(window?.floats.first?.pane)
-        let session = try XCTUnwrap(owner.testModel?.layout.layout.sessions.first?.id), id = try XCTUnwrap(window).id
+        let session = try XCTUnwrap(owner.testModel?.layout.layout.openSessions.first?.id), id = try XCTUnwrap(window).id
         owner.perform(.jump(Snapshot.Position(session: session, window: id, pane: float)))
         try await wait("the float is selected", within: 5) { self.owner.testModel?.selection.pane == float }
         await mainQueueFence()

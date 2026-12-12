@@ -94,6 +94,12 @@ impl From<PutFailure> for protocol::Error {
     }
 }
 
+#[derive(Debug)]
+enum NewPanes {
+    Requested(Vec<(PaneId, CreatePane, ko_wire::vars::Vars)>),
+    Restored(Vec<crate::saved::SavedPane>),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Stream {
     Messages,
@@ -107,6 +113,8 @@ pub(crate) struct State {
     instance: Instance,
     pub(crate) panes: Panes,
     document: Document,
+    pub(crate) saved: crate::saved::Store,
+    saved_failures: Vec<crate::saved::Failure>,
     sizers: BTreeMap<WindowId, ClientId>,
     pub(crate) conns: Vec<Conn>,
     owners: BTreeMap<(PaneId, Req), Owner>,
@@ -239,7 +247,8 @@ impl State {
         let execs = exec_ops::Execs::new();
         let leaving = Leaving::new(poll);
         let stops = pane_ops::Stops::default();
-        let document = Document::new();
+        let (saved, document, saved_failures) =
+            crate::saved::Store::scan(&config.dir, Read::new(&config.file).server().persist);
         let leaks = Leaks::new(&config.dir);
         leaks.release_all();
         State {
@@ -248,6 +257,8 @@ impl State {
             instance,
             panes: Panes::default(),
             document,
+            saved,
+            saved_failures,
             sizers: BTreeMap::new(),
             conns: Vec::new(),
             owners: BTreeMap::new(),
@@ -271,6 +282,10 @@ impl State {
             held: Vec::new(),
             diagnostics: Vec::new(),
         }
+    }
+
+    pub(crate) fn take_saved_failures(&mut self) -> Vec<crate::saved::Failure> {
+        std::mem::take(&mut self.saved_failures)
     }
 
     pub(crate) fn take_diagnostics(&mut self) -> Vec<diagnostics::Event> {
@@ -458,8 +473,7 @@ impl State {
         let in_layout: usize = self
             .document
             .layout()
-            .sessions
-            .iter()
+            .open_sessions()
             .map(|session| {
                 session.vars.bytes()
                     + session
@@ -510,6 +524,54 @@ impl State {
                 PutError::Stale => PutFailure::Stale(self.document.snapshot()),
                 PutError::Invalid(message) => PutFailure::Invalid(message),
             })?;
+        self.spawn_layout(
+            poll,
+            before,
+            NewPanes::Requested(created),
+            caller,
+            origin,
+            read,
+        )
+    }
+
+    fn spawn_layout(
+        &mut self,
+        poll: &mut Poll,
+        before: Document,
+        panes: NewPanes,
+        caller: Option<PaneId>,
+        origin: &Origin,
+        read: &Read,
+    ) -> Result<Snapshot, PutFailure> {
+        let restoring = matches!(panes, NewPanes::Restored(_));
+        let created = match panes {
+            NewPanes::Requested(created) => created,
+            NewPanes::Restored(panes) => panes
+                .into_iter()
+                .map(|pane| {
+                    let (command, fixed_title, close_confirm) = match pane.body {
+                        crate::saved::SavedBody::Terminal {} => (None, None, Default::default()),
+                        crate::saved::SavedBody::Page {
+                            command,
+                            fixed_title,
+                            close_confirm,
+                        } => (Some(command), fixed_title, close_confirm),
+                    };
+                    let request = CreatePane {
+                        cwd: pane.cwd.map(protocol::Cwd::Path),
+                        runtime: pane.runtime,
+                        command,
+                        env: vec![],
+                        vars: Default::default(),
+                        parent: None,
+                        close: Default::default(),
+                        fixed_title,
+                        close_confirm,
+                    };
+                    (pane.id, request, ko_wire::vars::Vars::default())
+                })
+                .collect(),
+        };
         if let Err(error) = self.validate_runtime_layout(before.layout(), read) {
             self.document.rollback(before);
             return Err(PutFailure::Rejected(error));
@@ -539,7 +601,19 @@ impl State {
             .iter()
             .zip(&destinations)
             .map(|((_, request, _), destination)| {
-                self.start_dir(destination.inside(), request, caller, read)
+                if restoring {
+                    match request.cwd.as_ref() {
+                        Some(protocol::Cwd::Path(path)) if destination.inside().is_some() => {
+                            Dir::Runtime(path.as_str().into())
+                        }
+                        Some(protocol::Cwd::Path(path)) if Path::new(path.as_str()).is_dir() => {
+                            Dir::Host(path.as_str().into())
+                        }
+                        _ => Dir::Default,
+                    }
+                } else {
+                    self.start_dir(destination.inside(), request, caller, read)
+                }
             })
             .collect();
         let added: usize = created.iter().map(|(_, _, vars)| vars.bytes()).sum();
@@ -584,16 +658,107 @@ impl State {
                 }
             }
         }
-        if self.document.unpublished() {
-            self.changed(poll, before.layout(), &[]);
+        if !restoring {
+            if self.document.unpublished() {
+                self.changed(poll, before.layout(), &[], crate::saved::Cause::Change);
+            }
+            self.release(poll);
         }
-        self.release(poll);
         for (name, settings) in chosen {
             self.runtimes.begin(poll, &name, settings);
             self.touch_runtime(poll, &name);
         }
         self.runtimes_changed(poll);
         Ok(self.document.snapshot())
+    }
+
+    fn open_session(&mut self, poll: &mut Poll, id: SessionId, read: &Read) -> Result<(), String> {
+        if self
+            .document
+            .layout()
+            .session(id)
+            .is_none_or(|session| session.open().is_some())
+        {
+            return Ok(());
+        }
+        if self
+            .saved
+            .quarantine_unfinished(poll, id, &mut self.saved_failures)
+        {
+            if let Some(removal) = self.document.remove(layout::Remove::Session(id), &|_| None) {
+                self.changed(poll, &removal.before, &[], crate::saved::Cause::Change);
+            }
+            return Err("unfinished restore".to_owned());
+        }
+        let saved = self.saved.load(id)?;
+        let mut projection = Document::restore(
+            vec![protocol::ClosedSession {
+                id,
+                name: saved.session.name.clone(),
+                windows: vec![],
+            }],
+            (0, 0, 0),
+        )?;
+        projection
+            .open(saved.session)
+            .map_err(|error| format!("{error:?}"))?;
+        let mut panes = vec![];
+        for pane in saved.panes {
+            if let Some(name) = &pane.runtime
+                && self.runtime_key(None, Some(id), name).is_err()
+            {
+                projection.remove(layout::Remove::Pane(pane.id), &|_| None);
+                self.saved_failures.push(self.saved.failure(
+                    id,
+                    crate::saved::Operation::Open,
+                    format!("removed {}: runtime {name} is missing", pane.id),
+                ));
+            } else {
+                panes.push(pane);
+            }
+        }
+        let Some(session) = projection.layout().open_sessions().next().cloned() else {
+            self.delete(
+                poll,
+                layout::Remove::Session(id),
+                crate::saved::Cause::Change,
+            );
+            return Err(format!("{id} has no restorable panes"));
+        };
+        let kept = projection.layout().panes();
+        panes.retain(|pane| kept.contains(&pane.id));
+        self.saved
+            .begin_open(id)
+            .map_err(|error| error.to_string())?;
+        let before = self.document.clone();
+        if let Err(error) = self.document.open(session) {
+            let _ = self.saved.rollback_open(id);
+            return Err(format!("{error:?}"));
+        }
+        if let Err(error) = self.spawn_layout(
+            poll,
+            before.clone(),
+            NewPanes::Restored(panes),
+            None,
+            &Origin::Host,
+            read,
+        ) {
+            let _ = self.saved.rollback_open(id);
+            return Err(format!("{error:?}"));
+        }
+        let written = self
+            .saved
+            .save(poll, id, &self.document, &self.panes, &self.config.hostname)
+            .and_then(|()| self.saved.finish_open(id));
+        self.changed(poll, before.layout(), &[], crate::saved::Cause::Change);
+        self.release(poll);
+        written.map_err(|error| error.to_string())
+    }
+
+    fn mark_saved(&mut self, poll: &mut Poll, pane: PaneId, cause: crate::saved::Cause) {
+        if let Some((session, _)) = self.document.layout().locate(pane) {
+            self.saved.mark(poll, session.id, cause);
+        }
     }
 
     fn release(&mut self, poll: &mut Poll) {
@@ -618,7 +783,7 @@ impl State {
         self.put_layout(poll, PutLayout { revision, layout }, None)?;
         self.document
             .layout()
-            .sessions
+            .open_sessions()
             .last()
             .and_then(|session| session.windows.first())
             .and_then(|window| window.panes().first().copied())
@@ -630,13 +795,36 @@ impl State {
         self.broadcast(event);
     }
 
-    pub(crate) fn delete(&mut self, poll: &mut Poll, target: layout::Remove) -> bool {
+    pub(crate) fn delete(
+        &mut self,
+        poll: &mut Poll,
+        target: layout::Remove,
+        cause: crate::saved::Cause,
+    ) -> bool {
+        let closed = match target {
+            layout::Remove::Session(id) => self
+                .document
+                .layout()
+                .session(id)
+                .is_some_and(|session| session.open().is_none())
+                .then_some(id),
+            _ => None,
+        };
         let Some(Removal { panes, before }) = self
             .document
             .remove(target, &|pane| self.panes.parent(pane))
         else {
             return false;
         };
+        if let Some(id) = closed
+            && let Err(error) = self.saved.delete(poll, id)
+        {
+            self.saved_failures.push(self.saved.failure(
+                id,
+                crate::saved::Operation::Delete,
+                error.to_string(),
+            ));
+        }
         let parents: Vec<_> = panes
             .iter()
             .filter_map(|id| Some((*id, self.panes.parent(*id)?)))
@@ -647,7 +835,7 @@ impl State {
         }
         self.sweep_soon(poll);
         self.settle_stops(poll);
-        self.changed(poll, &before, &parents);
+        self.changed(poll, &before, &parents, cause);
         true
     }
 
@@ -659,7 +847,15 @@ impl State {
         });
     }
 
-    fn changed(&mut self, poll: &mut Poll, before: &Layout, parents: &[(PaneId, PaneId)]) {
+    fn changed(
+        &mut self,
+        poll: &mut Poll,
+        before: &Layout,
+        parents: &[(PaneId, PaneId)],
+        cause: crate::saved::Cause,
+    ) {
+        let changes = self.document.publish(self.saved.active().then_some(before));
+        self.save_changes(poll, changes, cause);
         let State {
             document,
             sizers,
@@ -682,10 +878,9 @@ impl State {
             }
         }
         for (index, _) in &moved {
-            self.note_focus(*index);
+            self.note_focus(poll, *index);
             self.claim(poll, *index);
         }
-        self.document.publish();
         let added: BTreeSet<PaneId> = self
             .document
             .layout()
@@ -802,7 +997,7 @@ impl State {
         self.each_pane(poll, |pane, io| pane.focus(shown.contains(&pane.id()), io));
     }
 
-    fn note_focus(&mut self, index: usize) -> bool {
+    fn note_focus(&mut self, poll: &mut Poll, index: usize) -> bool {
         let Some(active) = self
             .conns
             .get(index)
@@ -812,16 +1007,22 @@ impl State {
         else {
             return false;
         };
-        active
-            .current
-            .is_some_and(|current| self.document.focus(current.window, current.pane))
+        let Some(current) = active.current else {
+            return false;
+        };
+        let changed = self.document.focus(current.window, current.pane);
+        if changed {
+            self.saved
+                .mark(poll, current.session, crate::saved::Cause::Change);
+        }
+        changed
     }
 
     fn arrive(&mut self, poll: &mut Poll, index: usize) {
-        let focused = self.note_focus(index);
+        let focused = self.note_focus(poll, index);
         self.claim(poll, index);
         if self.document.unpublished() {
-            self.publish();
+            self.publish(poll);
         } else if focused
             && let Some(current) = self
                 .conns
@@ -837,8 +1038,23 @@ impl State {
         }
     }
 
-    fn publish(&mut self) {
-        self.document.publish();
+    fn save_changes(
+        &mut self,
+        poll: &mut Poll,
+        changes: layout::Changes,
+        cause: crate::saved::Cause,
+    ) {
+        for id in changes.sessions {
+            self.saved.mark(poll, id, cause);
+        }
+        if changes.order {
+            self.saved.mark_order(poll, cause);
+        }
+    }
+
+    fn publish(&mut self, poll: &mut Poll) {
+        let changes = self.document.publish(None);
+        self.save_changes(poll, changes, crate::saved::Cause::Change);
         let announced = layout_panes(&self.document, &self.panes, |_| false);
         self.broadcast(&ClientEvent::Layout(announced));
     }
@@ -906,17 +1122,18 @@ impl State {
         self.leaving.reap();
         let mut exited = Vec::new();
         for pane in self.panes.iter_mut() {
-            if let crate::pane::Body::Page { process } = pane.body_mut()
+            if let crate::pane::Body::Page { process, .. } = pane.body_mut()
                 && let Some(exit) = process.peek_exit()?
             {
                 exited.push((pane.id(), exit));
             }
         }
         for (id, exit) in exited {
+            self.mark_saved(poll, id, crate::saved::Cause::Exit);
             let Some(pane) = self.panes.find_mut(id) else {
                 continue;
             };
-            let crate::pane::Body::Page { process } = pane.body_mut() else {
+            let crate::pane::Body::Page { process, .. } = pane.body_mut() else {
                 continue;
             };
             let (output, cut) = process.finish_output(poll);
@@ -935,7 +1152,11 @@ impl State {
                     cut,
                 });
             }
-            self.delete(poll, crate::layout::Remove::Pane(id));
+            self.delete(
+                poll,
+                crate::layout::Remove::Pane(id),
+                crate::saved::Cause::Exit,
+            );
         }
         let terminals: Vec<_> = self
             .panes
@@ -1078,13 +1299,15 @@ impl State {
                     self.broadcast(&ClientEvent::Title(Title { pane: id, title }));
                 }
             }
-            Event::Pwd if self.watched() => {
-                if let Some(pane) = self.panes.find(id) {
+            Event::Pwd => {
+                self.mark_saved(poll, id, crate::saved::Cause::Change);
+                if self.watched()
+                    && let Some(pane) = self.panes.find(id)
+                {
                     let pwd = lossy(pane.cwd());
                     self.broadcast(&ClientEvent::Pwd(Pwd { pane: id, pwd }));
                 }
             }
-            Event::Pwd => {}
             Event::Ready => {
                 if let Some(pid) = self.panes.find(id).and_then(|pane| pane.child_pid()) {
                     self.broadcast(&ClientEvent::Pid {
@@ -1094,6 +1317,7 @@ impl State {
                 }
             }
             Event::Dead(death) => {
+                self.mark_saved(poll, id, crate::saved::Cause::Exit);
                 self.end_visit(poll, id, Some("pane ended".to_owned()));
                 self.webview_pane_ended(poll, id);
                 self.pump_views(poll, id);
@@ -1107,7 +1331,11 @@ impl State {
                     dead: (&death).into(),
                 }));
                 if let pane_proc::Cause::Failed(_) = death.cause {
-                    self.delete(poll, crate::layout::Remove::Pane(id));
+                    self.delete(
+                        poll,
+                        crate::layout::Remove::Pane(id),
+                        crate::saved::Cause::Exit,
+                    );
                 }
                 self.runtimes_changed(poll);
                 self.sweep_soon(poll);
@@ -1495,6 +1723,16 @@ impl State {
                 if !poll.current(due) || own(self, poll, Wake::Due(due.timer))? {
                 } else if due.timer == self.ticker {
                     self.tick(poll);
+                } else if let Some(result) = self.saved.save_due(
+                    poll,
+                    due.timer,
+                    &self.document,
+                    &self.panes,
+                    &self.config.hostname,
+                ) {
+                    if let Err(failure) = result {
+                        self.saved_failures.push(failure);
+                    }
                 } else if self.model.is_tick(due.timer) {
                     self.model_tick(poll);
                 } else if self.sweep.is_timer(due.timer) {
@@ -1532,7 +1770,7 @@ impl State {
         };
         self.run(poll, id, |pane, io| match pane.body_mut() {
             crate::pane::Body::Terminal { proc, .. } => proc.ready(ready, io),
-            crate::pane::Body::Page { process } => {
+            crate::pane::Body::Page { process, .. } => {
                 let _ = process.read(io.poll, 64 * 1024);
             }
         });
@@ -1706,29 +1944,16 @@ impl State {
         let supported_before = self.webview_supported();
         let request = protocol::decode::<ClientRequest>(text);
         let read = Read::new(&self.config.file);
-        let runtimes = if matches!(request, Ok(ClientRequest::Hello(_))) {
-            self.client_runtimes(&read)
-        } else {
-            Vec::new()
-        };
         if matches!(request, Ok(ClientRequest::Hello(_)))
             && let Some(client) = self.conns.get(index).and_then(client_of)
         {
             self.record(diagnostics::Event::Hello { client: client.id });
         }
-        let runtimes_error = self.runtimes.config_error().map(str::to_owned);
-        let State {
-            document,
-            conns,
-            panes,
-            ..
-        } = self;
-        let Some((Role::Client(client), wire)) = conns.get_mut(index).and_then(Conn::role_mut)
+        let Some((Role::Client(client), wire)) = self.conns.get_mut(index).and_then(Conn::role_mut)
         else {
             return;
         };
         let id = client.id;
-        let layout = document.layout();
         let change = request
             .map_err(|error| error.to_string())
             .and_then(|request| client.receive(request).map_err(str::to_owned));
@@ -1740,8 +1965,82 @@ impl State {
                 return wire.ws.reject(wire.out, crate::ws::Rejection::Invalid);
             }
         };
+        let prior = client.current();
+        let hello = matches!(change, Change::Hello(_));
+        let selected = match &change {
+            Change::Hello(selection) | Change::Select(_, selection) => selection.session,
+            _ => None,
+        };
+        let closed = selected.filter(|id| {
+            self.document
+                .layout()
+                .session(*id)
+                .is_some_and(|session| session.open().is_none())
+        });
+        let greeting = if hello { client.active.take() } else { None };
+        let failed = if let Some(id) = closed {
+            match self.open_session(poll, id, &read) {
+                Ok(()) => false,
+                Err(message) => {
+                    self.saved_failures.push(self.saved.failure(
+                        id,
+                        crate::saved::Operation::Open,
+                        message,
+                    ));
+                    true
+                }
+            }
+        } else {
+            false
+        };
+        let welcome = if hello {
+            Some(ClientEvent::Welcome(Welcome {
+                client: id,
+                limits: Limits::of(
+                    self.config.settings(&read.server()).limits,
+                    &self.config.media,
+                ),
+                instance: self.instance.clone(),
+                now: ko_sys::clock::Mono::now().nanos(),
+                runtimes: self.client_runtimes(&read),
+                runtimes_error: self.runtimes.config_error().map(str::to_owned),
+            }))
+        } else {
+            None
+        };
+        let Some((Role::Client(client), wire)) = self.conns.get_mut(index).and_then(Conn::role_mut)
+        else {
+            return;
+        };
+        if let Some(active) = greeting {
+            client.active = Some(active);
+        }
+        if let Some(welcome) = welcome {
+            wire.ws.send(wire.out, protocol::json(&welcome));
+        }
+        let layout = self.document.layout();
+        let repair = |mut selection: Selection| {
+            if let Some(id) = closed {
+                if selection.pane.is_some_and(|pane| {
+                    layout
+                        .locate(pane)
+                        .is_none_or(|(session, _)| session.id != id)
+                }) {
+                    selection.pane = None;
+                }
+                if selection.window.is_some_and(|window| {
+                    layout
+                        .window(window)
+                        .is_none_or(|(session, _)| session.id != id)
+                }) {
+                    selection.window = None;
+                }
+            }
+            selection
+        };
         let (current, request) = match change {
             Change::Hello(selection) => {
+                let selection = repair(selection);
                 client.forget(layout);
                 let current = client.select(layout, selection).or_else(|| {
                     client.select(
@@ -1752,24 +2051,14 @@ impl State {
                         },
                     )
                 });
-                let welcome = ClientEvent::Welcome(Welcome {
-                    client: id,
-                    limits: Limits::of(
-                        self.config.settings(&read.server()).limits,
-                        &self.config.media,
-                    ),
-                    instance: self.instance.clone(),
-                    now: ko_sys::clock::Mono::now().nanos(),
-                    runtimes,
-                    runtimes_error,
-                });
-                wire.ws.send(wire.out, protocol::json(&welcome));
-                let announced = ClientEvent::Layout(layout_panes(document, panes, |_| true));
+                let announced =
+                    ClientEvent::Layout(layout_panes(&self.document, &self.panes, |_| true));
                 wire.ws.send(wire.out, protocol::json(&announced));
                 self.claim_sizes(poll, index, &protocol::Sizing::Disabled);
-                (current, None)
+                (if failed { prior } else { current }, None)
             }
-            Change::Select(request, selection) => match client.select(layout, selection) {
+            Change::Select(request, _) if failed => (prior, Some(request)),
+            Change::Select(request, selection) => match client.select(layout, repair(selection)) {
                 Some(current) => (Some(current), Some(request)),
                 None => return wire.ws.reject(wire.out, crate::ws::Rejection::Invalid),
             },
@@ -1783,7 +2072,7 @@ impl State {
                 client.forget(layout);
                 self.claim_sizes(poll, index, &previous);
                 if self.document.unpublished() {
-                    self.publish();
+                    self.publish(poll);
                 }
                 return;
             }
@@ -2041,6 +2330,63 @@ mod tests {
     use std::os::unix::net::UnixStream;
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn opening_drops_a_missing_runtime_without_starting_a_program() {
+        use std::io::Write;
+        use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+        let dir = scratch("state-saved-missing-runtime");
+        let mut document = crate::layout::Document::new();
+        document.put(serde_json::from_value(serde_json::json!({"revision":0,"layout":{"sessions":[{"name":"saved","windows":[{"tree":{"pane":{"new":{}}}}]}]}})).unwrap(), None).unwrap();
+        let session = document.layout().open_sessions().next().unwrap().clone();
+        let id = session.id;
+        let pane = session.windows[0].focus;
+        let path = dir.join("sessions").join(id.to_string());
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&path)
+            .unwrap();
+        let saved = crate::saved::Saved {
+            session,
+            panes: vec![crate::saved::SavedPane {
+                id: pane,
+                cwd: None,
+                runtime: Some(
+                    ko_config::values::RuntimeName::try_from("missing-saved-runtime".to_owned())
+                        .unwrap(),
+                ),
+                body: crate::saved::SavedBody::Terminal {},
+            }],
+        };
+        std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(path.join("layout.json"))
+            .unwrap()
+            .write_all(&serde_json::to_vec(&saved).unwrap())
+            .unwrap();
+        let mut poll = Poll::new();
+        let mut state = super::State::new(
+            crate::config::scratch(&dir, PathBuf::from("/nonexistent/ko-pane")),
+            ko_wire::ids::Instance::mint().unwrap(),
+            &mut poll,
+            Duration::from_secs(60),
+        );
+        let read = super::Read::new(&state.config.file);
+        assert!(state.open_session(&mut poll, id, &read).is_err());
+        assert!(state.document.layout().session(id).is_none());
+        assert!(state.panes.iter().next().is_none());
+        assert!(!path.join("layout.json").exists());
+        assert!(
+            state
+                .take_saved_failures()
+                .iter()
+                .any(|failure| failure.message.contains("missing-saved-runtime"))
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn the_loop_removes_a_lingering_connection_when_its_close_timer_expires() {

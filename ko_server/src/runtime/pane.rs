@@ -197,9 +197,9 @@ pub(crate) fn transport(wrap: &Wrap<'_>, inner: Option<&[Vec<u8>]>) -> Vec<Vec<u
     let mut argv = entry.prefix;
     let mut enter = entry.ko;
     enter.push(text("enter"));
-    if let crate::pane::LaunchKind::Page { command } = launch {
+    if let crate::pane::LaunchKind::Page { command, .. } = launch {
         enter.extend([text("--page"), text(&escalation.as_millis().to_string())]);
-        if *command == crate::pane::PageCommand::Direct {
+        if matches!(command, ko_wire::protocol::Command::Page { .. }) {
             enter.push(text("--direct"));
         }
     }

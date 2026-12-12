@@ -18,7 +18,7 @@ import SidebarFeed
                 }
                 return .init(cols: 80, floats: floats, focus: first.id, id: first.window, name: "", rows: 24, tree: tree, vars: [:])
             }
-            return KoSchema.Session(id: session.id, name: session.name, vars: [:], windows: windows)
+            return KoSchema.Session.open(.init(id: session.id, name: session.name, vars: [:], windows: windows))
         }
         connection.testReadyDirectory(KoModel(instance: snapshot.serverInstance.description, layout: .init(layout: .init(sessions: sessions), revision: 0), now: snapshot.clock.now, outline: [], panes: snapshot.sessions.flatMap { $0.nodes.flatMap(\.items).map(\.pane) }, runtimes: [], selection: .init()))
         testReceive(snapshot)

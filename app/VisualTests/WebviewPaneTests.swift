@@ -156,7 +156,7 @@ import PaneGeometry
         let report = #"printf '%s' '{"type":"set","id":"","state":"idle","title":"Page float"}' | "$1" api -X POST --input - "/panes/$KO_PANE/status" >/dev/null; shift; exec "$@""#
         let argv = ["/bin/sh", "-c", report, "page-float", tools.ko] + row.command
         let edit = try client.edit(.addFloat(.init(cols: 40, new: .init(command: .page(.init(argv: argv))), rows: 12, window: windowID, x: 8, y: 4)))
-        let id = try XCTUnwrap(edit.created.flatMap { if case .pane(let value) = $0 { value.pane } else { nil } })
+        let id = try XCTUnwrap(edit.target.flatMap { if case .pane(let value) = $0 { value.pane } else { nil } })
         try await wait("floating page loaded") { self.session.pane(id)?.webviewView?.browser.isHidden == false && self.session.pane(id)?.webviewView?.browser.isLoading == false }
         let pane = try XCTUnwrap(session.pane(id)), host = try XCTUnwrap(pane.webviewView)
         let float = try XCTUnwrap(pane.window as? FloatWindow)

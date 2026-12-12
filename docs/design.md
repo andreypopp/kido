@@ -27,6 +27,13 @@ facts (protocol.md, section 7):
 Nothing caches these facts. A pane can move between windows and
 sessions while its process runs.
 
+**The saved sessions, for what outlives the server.** Each open
+session's file under `<dir>/sessions/` (design-ko.md, "Saved
+sessions" in 4.5) is derived from the document and the pane records
+and written by the server only. It is read only at the server's start,
+where each file becomes a closed session, and at the opening of that
+session. No client reads it.
+
 **Harness identity and session state.** See [design-koa.md](design-koa.md#extension-boundary-and-identity) for koa's identity publication and registry; ko keeps only pane state.
 
 Only OSC 7501 root records supply status, from the terminal or, in a

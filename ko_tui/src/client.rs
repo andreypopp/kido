@@ -542,10 +542,10 @@ impl Client {
         self.row(pane).and_then(|row| row.dead.clone())
     }
 
-    fn shown(&self) -> Option<(&protocol::Session, &protocol::Window)> {
+    fn shown(&self) -> Option<(&protocol::OpenSession, &protocol::Window)> {
         let (session, window) = self.model.locate(self.pane()?)?;
         Some((
-            self.model.layout.layout.session(session)?,
+            self.model.layout.layout.session(session)?.open()?,
             self.model.layout.layout.window(window)?.1,
         ))
     }
@@ -913,7 +913,25 @@ impl Client {
             return self.sync_views();
         }
         match self.model.order().first().copied() {
-            None => self.create_pane(),
+            None => match self
+                .model
+                .layout
+                .layout
+                .sessions
+                .iter()
+                .find_map(|session| match session {
+                    protocol::Session::Closed(session) => Some(session.id),
+                    protocol::Session::Open(_) => None,
+                }) {
+                Some(session) => self.navigate(None, |request| ClientRequest::Select {
+                    request,
+                    selection: Selection {
+                        session: Some(session),
+                        ..Selection::default()
+                    },
+                }),
+                None => self.create_pane(),
+            },
             Some(pane) => self.switch(pane),
         }
     }
@@ -1176,7 +1194,14 @@ impl Client {
             Action::LastSession => self
                 .last
                 .session
-                .filter(|session| self.model.layout.layout.session(*session).is_some())
+                .filter(|session| {
+                    self.model
+                        .layout
+                        .layout
+                        .session(*session)
+                        .and_then(protocol::Session::open)
+                        .is_some()
+                })
                 .map(|session| Selection {
                     session: Some(session),
                     ..Selection::default()
@@ -1414,9 +1439,9 @@ impl Client {
             }
         };
         if let Some(edited) = self.edit(edit)? {
-            match (command, edited.created) {
+            match (command, edited.target) {
                 (PaneEdit::Break, _) => self.select(pane)?,
-                (_, Some(ko_client::layout::Created::Pane { pane })) => self.select(pane)?,
+                (_, Some(ko_client::layout::Target::Pane { pane })) => self.select(pane)?,
                 _ => {}
             }
         }
@@ -2315,7 +2340,7 @@ fn mismatch(dir: &std::path::Path, host: Option<&str>) -> Option<String> {
         ),
     };
     Some(format!(
-        "The running server is a different version and must be restarted to upgrade. Server: protocol {}, terminal {}, build {}. Client: protocol {}, terminal {}, build {}. {command}. All sessions and panes will end.",
+        "The running server is a different version and must be restarted to upgrade. Server: protocol {}, terminal {}, build {}. Client: protocol {}, terminal {}, build {}. {command}. All panes will end; the sessions come back closed.",
         server.protocol, server.vt, server.build, own.protocol, own.vt, own.build
     ))
 }

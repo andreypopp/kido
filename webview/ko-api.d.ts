@@ -773,6 +773,11 @@ export interface components {
          */
         CloseConfirm: "busy" | "never";
         CloseReason: string;
+        ClosedSession: {
+            id: components["schemas"]["SessionId"];
+            name: components["schemas"]["Name"];
+            windows: components["schemas"]["Name"][];
+        };
         Command: {
             argv: string[];
             /** @constant */
@@ -1335,6 +1340,14 @@ export interface components {
         };
         /** @description A byte offset of the pane's stream. */
         Offset: number;
+        OpenSession: {
+            id: components["schemas"]["SessionId"];
+            name: components["schemas"]["Name"];
+            vars: {
+                [key: string]: unknown;
+            };
+            windows: components["schemas"]["Window"][];
+        };
         /** @description an image reference or a container name */
         Operand: string;
         Origin: {
@@ -1768,14 +1781,13 @@ export interface components {
             status_record_limit: number;
             vt: string;
         };
-        Session: {
-            id: components["schemas"]["SessionId"];
-            name: components["schemas"]["Name"];
-            vars: {
-                [key: string]: unknown;
-            };
-            windows: components["schemas"]["Window"][];
-        };
+        Session: ({
+            /** @constant */
+            state: "open";
+        } & components["schemas"]["OpenSession"]) | ({
+            /** @constant */
+            state: "closed";
+        } & components["schemas"]["ClosedSession"]);
         SessionId: string;
         /** @description A session id, or the name of a session. */
         SessionRef: components["schemas"]["SessionId"] | components["schemas"]["Name"];

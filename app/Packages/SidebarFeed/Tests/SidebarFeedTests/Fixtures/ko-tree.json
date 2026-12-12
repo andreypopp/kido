@@ -4,6 +4,7 @@
     "layout" : {
       "sessions" : [
         {
+          "state" : "open",
           "id" : "session_1",
           "name" : "main",
           "vars" : {
@@ -149,6 +150,7 @@
           ]
         },
         {
+          "state" : "open",
           "id" : "session_2",
           "name" : "other",
           "vars" : {

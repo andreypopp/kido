@@ -88,6 +88,18 @@ impl SessionId {
     }
 }
 
+impl PaneId {
+    pub fn number(self) -> u64 {
+        self.0
+    }
+}
+
+impl WindowId {
+    pub fn number(self) -> u64 {
+        self.0
+    }
+}
+
 fn hex32(text: String) -> Result<String, InvalidId> {
     if text.len() == 32
         && text

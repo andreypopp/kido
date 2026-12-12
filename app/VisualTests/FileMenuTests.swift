@@ -195,7 +195,7 @@ import XCTest
         automatic.connection.start()
         try await wait("directory before automatic attachment") { automatic.connection.model != nil }
         let model = try XCTUnwrap(automatic.connection.model)
-        let target = WindowOwner.InitialTarget(instance: ServerInstance(model.instance), session: try XCTUnwrap(model.layout.layout.sessions.first?.id))
+        let target = WindowOwner.InitialTarget(instance: ServerInstance(model.instance), session: try XCTUnwrap(model.layout.layout.openSessions.first?.id))
         let explicit = try XCTUnwrap(app.open(automatic.host, start: false, initialTarget: target))
         XCTAssertFalse(automatic === explicit)
         automatic.start()

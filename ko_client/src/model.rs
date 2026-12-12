@@ -109,6 +109,7 @@ impl Place {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Item {
     Session { id: SessionId, name: String },
+    ClosedSession { id: SessionId, name: String },
     Pane { id: PaneId, window: WindowId },
 }
 
@@ -435,6 +436,7 @@ impl Model {
                     .layout
                     .sessions
                     .iter_mut()
+                    .filter_map(protocol::Session::open_mut)
                     .flat_map(|session| &mut session.windows)
                     .find(|candidate| candidate.id == window);
                 if let Some(found) = found {
@@ -587,7 +589,7 @@ impl Model {
                     .layout
                     .sessions
                     .first()
-                    .map(|session| session.id)
+                    .map(protocol::Session::id)
             })
     }
 
@@ -625,7 +627,14 @@ impl Model {
 
     pub fn outline(&self) -> Vec<Item> {
         let mut items = Vec::new();
-        for session in &self.layout.layout.sessions {
+        for entry in &self.layout.layout.sessions {
+            let Some(session) = entry.open() else {
+                items.push(Item::ClosedSession {
+                    id: entry.id(),
+                    name: entry.name().clone().into(),
+                });
+                continue;
+            };
             items.push(Item::Session {
                 id: session.id,
                 name: String::from(session.name.clone()),
@@ -645,7 +654,7 @@ impl Model {
             .into_iter()
             .filter_map(|item| match item {
                 Item::Pane { id, .. } => Some(id),
-                Item::Session { .. } => None,
+                Item::Session { .. } | Item::ClosedSession { .. } => None,
             })
             .collect()
     }
@@ -740,49 +749,51 @@ mod tests {
             sessions: sessions
                 .iter()
                 .zip(1..)
-                .map(|(windows, n)| Session {
-                    id: id("session_", n),
-                    name: name(),
-                    vars: Vars::default(),
-                    windows: windows
-                        .iter()
-                        .map(|(shape, floats)| {
-                            window += 1;
-                            let tree = build(shape, &mut pane);
-                            let floats = (0..*floats)
-                                .map(|z| {
-                                    pane += 1;
-                                    Float {
-                                        pane: id("pane_", pane),
-                                        x: 0,
-                                        y: 0,
-                                        cols: cells(),
-                                        rows: cells(),
-                                        z: u32::try_from(z).unwrap(),
-                                        border: false,
-                                        title: String::new(),
-                                    }
-                                })
-                                .collect();
-                            let focus = {
-                                let mut leaves = Vec::new();
-                                tree.leaves(&mut leaves);
-                                leaves[0].pane
-                            };
-                            Window {
-                                id: id("window_", window),
-                                name: name(),
-                                vars: Vars::default(),
-                                cols: cells(),
-                                rows: cells(),
-                                cell_px: None,
-                                zoom: None,
-                                focus,
-                                tree,
-                                floats,
-                            }
-                        })
-                        .collect(),
+                .map(|(windows, n)| {
+                    Session::Open(protocol::OpenSession {
+                        id: id("session_", n),
+                        name: name(),
+                        vars: Vars::default(),
+                        windows: windows
+                            .iter()
+                            .map(|(shape, floats)| {
+                                window += 1;
+                                let tree = build(shape, &mut pane);
+                                let floats = (0..*floats)
+                                    .map(|z| {
+                                        pane += 1;
+                                        Float {
+                                            pane: id("pane_", pane),
+                                            x: 0,
+                                            y: 0,
+                                            cols: cells(),
+                                            rows: cells(),
+                                            z: u32::try_from(z).unwrap(),
+                                            border: false,
+                                            title: String::new(),
+                                        }
+                                    })
+                                    .collect();
+                                let focus = {
+                                    let mut leaves = Vec::new();
+                                    tree.leaves(&mut leaves);
+                                    leaves[0].pane
+                                };
+                                Window {
+                                    id: id("window_", window),
+                                    name: name(),
+                                    vars: Vars::default(),
+                                    cols: cells(),
+                                    rows: cells(),
+                                    cell_px: None,
+                                    zoom: None,
+                                    focus,
+                                    tree,
+                                    floats,
+                                }
+                            })
+                            .collect(),
+                    })
                 })
                 .collect(),
         }
@@ -888,7 +899,12 @@ mod tests {
             .map(|_| vec![(Shape::Leaf, 0)])
             .collect::<Vec<_>>();
         let mut layout = layout_of(&sessions);
-        for (session, number) in layout.sessions.iter_mut().zip(numbers) {
+        for (session, number) in layout
+            .sessions
+            .iter_mut()
+            .filter_map(Session::open_mut)
+            .zip(numbers)
+        {
             session.windows[0].tree = Node::Leaf(Leaf {
                 pane: pane(*number),
                 cols: cells(),
@@ -939,7 +955,9 @@ mod tests {
             .outline()
             .iter()
             .map(|item| match item {
-                Item::Session { id, name } => format!("{id} {name}"),
+                Item::Session { id, name } | Item::ClosedSession { id, name } => {
+                    format!("{id} {name}")
+                }
                 Item::Pane { id, .. } => id.to_string(),
             })
             .collect();
@@ -972,7 +990,7 @@ mod tests {
             .iter()
             .filter_map(|item| match item {
                 Item::Pane { id, .. } => Some(id.to_string()),
-                Item::Session { .. } => None,
+                Item::Session { .. } | Item::ClosedSession { .. } => None,
             })
             .collect()
     }
@@ -1204,7 +1222,7 @@ mod tests {
     fn runtime_sources_keep_equal_names_apart_and_place_uses_the_panes_session() {
         let mut model = model(Layout { sessions: vec![] });
         let snapshot = one_pane_layout(&[1, 2]);
-        let id = snapshot.layout.sessions[0].id;
+        let id = snapshot.layout.sessions[0].id();
         let mut entries = vec![entry(1, &[]), entry(2, &[])];
         for entry in &mut entries {
             entry.row.runtime = Some("dev".parse().unwrap());

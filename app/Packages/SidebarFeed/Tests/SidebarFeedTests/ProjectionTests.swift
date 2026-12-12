@@ -43,7 +43,9 @@ private func items(_ snapshot: Snapshot) -> [PaneID: Item] {
 @Test func placementComesFromTheModelsFloatsWithoutRemovingSnapshotItems() throws {
     var model = try recorded()
     let id = PaneID(number: 2)
-    model.layout.layout.sessions[0].windows[0].floats = [.init(border: false, cols: 20, pane: id, rows: 6, title: "", x: 1, y: 1, z: 0)]
+    var session = try #require(model.layout.layout.openSessions.first)
+    session.windows[0].floats = [.init(border: false, cols: 20, pane: id, rows: 6, title: "", x: 1, y: 1, z: 0)]
+    model.layout.layout.sessions[0] = .open(session)
     let snapshot = try #require(Snapshot(model: model))
     #expect(items(snapshot)[id]?.placement == .floating)
     #expect(items(snapshot)[PaneID(number: 1)]?.placement == .tiled)

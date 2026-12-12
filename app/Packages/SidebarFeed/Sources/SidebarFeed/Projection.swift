@@ -37,6 +37,7 @@ private struct Projection {
             case .session(let session):
                 close()
                 result.append(SessionNodes(id: session.id, name: session.name, nodes: []))
+            case .closedSession: continue
             case .pane(let pane): outline.append(pane)
             }
         }

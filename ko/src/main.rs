@@ -357,6 +357,21 @@ fn server(args: ServerArgs, server: Option<PathBuf>) -> ExitCode {
         .and_then(|listener| Server::new(config, listener, Timing::DEFAULT))
         .and_then(|mut server| {
             loop {
+                for failure in server.take_saved_failures() {
+                    let operation = match failure.operation {
+                        ko_server::saved::Operation::Scan => "scan",
+                        ko_server::saved::Operation::Quarantine => "quarantine",
+                        ko_server::saved::Operation::Write => "write",
+                        ko_server::saved::Operation::Delete => "delete",
+                        ko_server::saved::Operation::Open => "open",
+                    };
+                    let _ = writeln!(
+                        io::stderr().lock(),
+                        "ko server: saved {operation} {}: {}",
+                        failure.path.display(),
+                        failure.message
+                    );
+                }
                 let status = server.turn()?;
                 let events = server.take_diagnostics();
                 if log

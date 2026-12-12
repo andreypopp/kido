@@ -143,12 +143,17 @@ impl Resource {
                 let mut values = Vec::new();
                 for session in &layout.snapshot.layout.sessions {
                     match self {
-                        Self::Sessions => {
-                            values.push((session.id.to_string(), session.name.as_str().to_owned()))
-                        }
-                        Self::Windows => values.extend(session.windows.iter().map(|window| {
-                            (window.id.to_string(), window.name.as_str().to_owned())
-                        })),
+                        Self::Sessions => values
+                            .push((session.id().to_string(), session.name().as_str().to_owned())),
+                        Self::Windows => values.extend(
+                            session
+                                .open()
+                                .into_iter()
+                                .flat_map(|session| &session.windows)
+                                .map(|window| {
+                                    (window.id.to_string(), window.name.as_str().to_owned())
+                                }),
+                        ),
                         Self::Panes | Self::Runtimes => {}
                     }
                 }

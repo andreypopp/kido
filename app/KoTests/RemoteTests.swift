@@ -375,7 +375,7 @@ import XCTest
         let view = try client.openView(pane: leaf.pane, surface: surface.surface) { recorder.view.append($0) }
         addTeardownBlock { @MainActor in view.close() }
         wait("the restored screen") { surface.text.contains("remote-ok") }
-        let session = try XCTUnwrap(owner.testModel?.layout.layout.sessions.first?.id)
+        let session = try XCTUnwrap(owner.testModel?.layout.layout.openSessions.first?.id)
         try run(["api", "-X", "DELETE", "/sessions/\(session)"], dir: scope.dir)
         wait("the remote owner detaches") { !owner.alive }
         let reopened = try self.owner(host, scope)
@@ -505,7 +505,7 @@ import XCTest
         connected(first)
         let firstClient = try XCTUnwrap(first.testClient)
         _ = try firstClient.edit(try firstClient.model().newSession("other"))
-        wait("second shared-host session") { first.connection.model?.layout.layout.sessions.count == 2 }
+        wait("second shared-host session") { first.connection.model?.layout.layout.openSessions.count == 2 }
         let second = try XCTUnwrap(app.open(.remote("h"), initialTarget: .init(instance: try XCTUnwrap(first.snapshot).serverInstance, session: SessionID(number: 2))))
         connected(second)
         let ssh = try XCTUnwrap(first.connection.ssh)

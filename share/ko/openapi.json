@@ -998,6 +998,28 @@
         "maxLength": 123,
         "type": "string"
       },
+      "ClosedSession": {
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/SessionId"
+          },
+          "name": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "windows": {
+            "items": {
+              "$ref": "#/components/schemas/Name"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "windows"
+        ],
+        "type": "object"
+      },
       "Command": {
         "oneOf": [
           {
@@ -3026,6 +3048,33 @@
         "minimum": 0,
         "type": "integer"
       },
+      "OpenSession": {
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/SessionId"
+          },
+          "name": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "vars": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "windows": {
+            "items": {
+              "$ref": "#/components/schemas/Window"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "vars",
+          "windows"
+        ],
+        "type": "object"
+      },
       "Operand": {
         "description": "an image reference or a container name",
         "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/@+-]*$",
@@ -4539,31 +4588,42 @@
         "type": "object"
       },
       "Session": {
-        "properties": {
-          "id": {
-            "$ref": "#/components/schemas/SessionId"
-          },
-          "name": {
-            "$ref": "#/components/schemas/Name"
-          },
-          "vars": {
-            "additionalProperties": true,
+        "oneOf": [
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/OpenSession"
+              }
+            ],
+            "properties": {
+              "state": {
+                "const": "open",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
             "type": "object"
           },
-          "windows": {
-            "items": {
-              "$ref": "#/components/schemas/Window"
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ClosedSession"
+              }
+            ],
+            "properties": {
+              "state": {
+                "const": "closed",
+                "type": "string"
+              }
             },
-            "type": "array"
+            "required": [
+              "state"
+            ],
+            "type": "object"
           }
-        },
-        "required": [
-          "id",
-          "name",
-          "vars",
-          "windows"
-        ],
-        "type": "object"
+        ]
       },
       "SessionId": {
         "pattern": "^session_(0|[1-9][0-9]*)$",

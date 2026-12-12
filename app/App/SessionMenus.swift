@@ -13,7 +13,7 @@ import SidebarFeed
 
     private let zoom = NSMenuItem(title: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
 
-    func update(_ model: SessionModel, sessions: [KoSchema.Session] = []) {
+    func update(_ model: SessionModel, sessions: [KoSchema.OpenSession] = []) {
         window.items = [
             item("Next Window", "}", .switchWindow(next: true)),
             item("Previous Window", "{", .switchWindow(next: false)),

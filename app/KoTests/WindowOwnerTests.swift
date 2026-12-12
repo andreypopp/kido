@@ -409,7 +409,7 @@ import KoModel
         wait("first restart attachment") { first.testBanner.isHidden }
         let client = try XCTUnwrap(first.testClient)
         _ = try client.edit(try client.model().newSession("other"))
-        wait("second restart session") { first.connection.model?.layout.layout.sessions.count == 2 }
+        wait("second restart session") { first.connection.model?.layout.layout.openSessions.count == 2 }
         let second = try XCTUnwrap(app.open(.local, initialTarget: .init(instance: try XCTUnwrap(first.snapshot).serverInstance, session: SessionID(number: 2))))
         wait("both windows receive the first server") { self.names(first) == ["before", "other"] && self.names(second) == ["before", "other"] }
         let clients = (try XCTUnwrap(first.testClient), try XCTUnwrap(second.testClient))
@@ -605,7 +605,7 @@ import KoModel
         for command in [Command.runtime, .pane] {
             let dir = try stateDir()
             try FileManager.default.createDirectory(atPath: dir + "/.config/ko", withIntermediateDirectories: true)
-            try "runtimes:\n  deb: {command: {}}\n".write(toFile: dir + "/.config/ko/config.yaml", atomically: true, encoding: .utf8)
+            try "server:\n  persist: false\nruntimes:\n  deb: {command: {}}\n".write(toFile: dir + "/.config/ko/config.yaml", atomically: true, encoding: .utf8)
             _ = try server(at: dir, environment: ["KO_RUNTIME_COMMAND_KIND": "1"])
             let owner = try owner(dir)
             wait("connected with the first session") { self.names(owner) == ["session"] }

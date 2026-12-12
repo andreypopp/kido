@@ -316,7 +316,7 @@ import XCTest
         XCTAssertGreaterThan(after.cell_height_px, before.cell_height_px)
         XCTAssertNotEqual(after.columns, before.columns)
         let leaf = koModel.flatMap { model -> KoSchema.Leaf? in
-            if case .leaf(let leaf)? = model.layout.layout.sessions.first?.windows.first?.tree { leaf } else { nil }
+            if case .leaf(let leaf)? = model.layout.layout.openSessions.first?.windows.first?.tree { leaf } else { nil }
         }
         XCTAssertEqual(leaf.map { [$0.cols, $0.rows] }, [Int(after.columns), Int(after.rows)], "the server took the new grid")
     }

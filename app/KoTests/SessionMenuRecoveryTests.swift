@@ -19,7 +19,7 @@ import XCTest
         let connection = owner.connection
         let client = try XCTUnwrap(owner.testClient)
         _ = try client.edit(try client.model().newSession("other"))
-        wait("second session") { connection.model?.layout.layout.sessions.count == 2 }
+        wait("second session") { connection.model?.layout.layout.openSessions.count == 2 }
         let other = try XCTUnwrap(app.open(.local, initialTarget: .init(instance: try XCTUnwrap(owner.snapshot).serverInstance, session: SessionID(number: 2))))
         wait("second window") { other.testBanner.isHidden }
         let token = connection.generation
@@ -173,7 +173,7 @@ import XCTest
         wait("first Local attachment") { local.testBanner.isHidden }
         let client = try XCTUnwrap(local.testClient)
         _ = try client.edit(try client.model().newSession("other"))
-        wait("second Local session") { local.connection.model?.layout.layout.sessions.count == 2 }
+        wait("second Local session") { local.connection.model?.layout.layout.openSessions.count == 2 }
         let otherLocal = try XCTUnwrap(app.open(.local, initialTarget: .init(instance: try XCTUnwrap(local.snapshot).serverInstance, session: SessionID(number: 2))))
         let remote = try XCTUnwrap(app.open(.remote("devbox")))
         defer { app.closeSessionMenu(.moved); app.owners.forEach { $0.close() }; app.connections.forEach { $0.close() } }

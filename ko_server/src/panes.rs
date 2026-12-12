@@ -466,11 +466,11 @@ impl Panes {
                     proc.reap(io)?;
                     proc.life() == Life::Reaped
                 }
-                Body::Page { process } => process.peek_exit()?.is_some(),
+                Body::Page { process, .. } => process.peek_exit()?.is_some(),
             };
             if ended {
                 let ending = self.removed.swap_remove(at);
-                if let Body::Page { process } = ending.body {
+                if let Body::Page { process, .. } = ending.body {
                     process.kill()?;
                     process.reap()?;
                 }
@@ -1104,7 +1104,7 @@ mod tests {
                 close: Default::default(),
                 fixed_title: None,
                 close_confirm: Default::default(),
-                runtime: None,
+                destination: crate::pane::Destination::Host,
                 program,
             };
             panes.add(

@@ -250,35 +250,37 @@ fn layout(table: &[Value]) -> LayoutPanes {
     };
     let sessions = sessions
         .iter()
-        .map(|(id, windows)| Session {
-            id: fixture(&json!(id)),
-            name: fixture(&json!(id)),
-            vars: fixture(&json!({})),
-            windows: windows
-                .iter()
-                .map(|(window, panes)| Window {
-                    id: fixture(&json!(window)),
-                    name: fixture(&json!(window)),
-                    vars: fixture(&json!({})),
-                    cols: fixture(&json!(80)),
-                    rows: fixture(&json!(24)),
-                    cell_px: None,
-                    zoom: None,
-                    focus: fixture(&json!(panes[0])),
-                    tree: match panes.as_slice() {
-                        [only] => leaf(only),
-                        many => Node::Split {
-                            split: Axis::Horizontal,
-                            children: many.iter().map(leaf).collect(),
+        .map(|(id, windows)| {
+            Session::Open(ko_wire::protocol::OpenSession {
+                id: fixture(&json!(id)),
+                name: fixture(&json!(id)),
+                vars: fixture(&json!({})),
+                windows: windows
+                    .iter()
+                    .map(|(window, panes)| Window {
+                        id: fixture(&json!(window)),
+                        name: fixture(&json!(window)),
+                        vars: fixture(&json!({})),
+                        cols: fixture(&json!(80)),
+                        rows: fixture(&json!(24)),
+                        cell_px: None,
+                        zoom: None,
+                        focus: fixture(&json!(panes[0])),
+                        tree: match panes.as_slice() {
+                            [only] => leaf(only),
+                            many => Node::Split {
+                                split: Axis::Horizontal,
+                                children: many.iter().map(leaf).collect(),
+                            },
                         },
-                    },
-                    floats: floats
-                        .iter()
-                        .filter(|(owner, _)| owner == window)
-                        .map(|(_, float)| float.clone())
-                        .collect(),
-                })
-                .collect(),
+                        floats: floats
+                            .iter()
+                            .filter(|(owner, _)| owner == window)
+                            .map(|(_, float)| float.clone())
+                            .collect(),
+                    })
+                    .collect(),
+            })
         })
         .collect();
     LayoutPanes {

@@ -5,7 +5,7 @@ use ko_client::status::Mark;
 use ko_vt::render::{Attribute, Attributes, Cell, Colour, CursorShape, Frame, Style};
 use ko_vt::unicode::{clusters, width};
 use ko_wire::ids::{PaneId, WindowId};
-use ko_wire::protocol::{LinkState, Session, Window};
+use ko_wire::protocol::{LinkState, OpenSession as Session, Window};
 
 use crate::differ::Differ;
 use crate::geometry::{Connections, Geometry, Rect};
@@ -349,7 +349,13 @@ fn draw_ui(l: &Layout) -> Vec<Cell> {
             &[
                 part(line.lead.as_str(), Style::default()),
                 part(mark, style),
-                part(line.title.as_str(), Style::default()),
+                part(
+                    line.title.as_str(),
+                    match line.tone {
+                        crate::sidebar::Tone::Normal => Style::default(),
+                        crate::sidebar::Tone::Dim => dim,
+                    },
+                ),
                 part(line.runtime.as_str(), dim),
             ],
         );
@@ -786,6 +792,7 @@ mod tests {
 
     fn line(number: u64, title: &str, selected: bool) -> Line {
         Line {
+            tone: crate::sidebar::Tone::Normal,
             pane: Some(format!("pane_{number}").parse().unwrap()),
             lead: format!("{number} "),
             mark: Mark::None,

@@ -300,7 +300,7 @@ import SidebarFeed
         guard let runtime else { return nil }
         let connection = connection(for: host)
         if let initialTarget, let model = connection.model,
-           model.instance != initialTarget.instance.description || !model.layout.layout.sessions.contains(where: { $0.id == initialTarget.session }) {
+           model.instance != initialTarget.instance.description || !model.layout.layout.openSessions.contains(where: { $0.id == initialTarget.session }) {
             return nil
         }
         if start {
@@ -316,7 +316,7 @@ import SidebarFeed
         }
         let owner = WindowOwner(connection: connection, runtime: runtime, cause: cause)
         if let initialTarget { owner.selectInitially(initialTarget) }
-        else if let model = connection.model, let first = model.layout.layout.sessions.first {
+        else if let model = connection.model, let first = model.layout.layout.openSessions.first {
             owner.selectInitially(.init(instance: ServerInstance(model.instance), session: first.id))
         }
         owners.append(owner)
@@ -431,7 +431,7 @@ import SidebarFeed
         return places.flatMap { connection -> [PaletteEntry] in
             guard connection.sessionPresentation == .ready, let model = connection.model else { return [] }
             let instance = ServerInstance(model.instance)
-            return model.layout.layout.sessions.map { session in
+            return model.layout.layout.openSessions.map { session in
                 let target = SessionMenuRow.Target(place: connection.id, instance: instance, session: session.id)
                 let suffix = selected == target ? " · this window" : shown.contains(target) ? " · in another window" : ""
                 return PaletteEntry(id: .session(target), title: session.name, detail: "Session · " + connection.host.label + suffix, symbol: "rectangle.stack", check: { [weak connection] in connection?.validates(target) == true ? nil : "That session is gone" }, operation: .session(target))
@@ -795,7 +795,7 @@ import SidebarFeed
     }
 
     func updateMenu(_ owner: WindowOwner?, responder: NSResponder? = nil) {
-        menus.update(owner?.navigation ?? SessionModel(), sessions: owner?.connection.model?.layout.layout.sessions ?? [])
+        menus.update(owner?.navigation ?? SessionModel(), sessions: owner?.connection.model?.layout.layout.openSessions ?? [])
         let view = NSApp.mainMenu?.items.first { $0.title == "View" }?.submenu
         for item in view?.items.prefix(2) ?? [].prefix(2) { item.target = owner?.sidebar }
         view?.items.first?.title = owner?.sidebar.isCollapsed == true ? "Show Sidebar" : "Hide Sidebar"
@@ -887,7 +887,7 @@ import SidebarFeed
             } else { owner.perform(navigation) }
         }
         menus.canSend = { [weak self] in (self?.paletteFocus?.owner ?? self?.current)?.canNavigate == true }
-        menus.update(current?.navigation ?? SessionModel(), sessions: current?.connection.model?.layout.layout.sessions ?? [])
+        menus.update(current?.navigation ?? SessionModel(), sessions: current?.connection.model?.layout.layout.openSessions ?? [])
         let app = NSMenu(title: "Kido")
         app.items = [
             NSMenuItem(title: "Hide Kido", action: #selector(NSApplication.hide(_:)), keyEquivalent: ""),
@@ -1263,7 +1263,7 @@ import SidebarFeed
             case .rename(let destination, let original):
                 guard let connection = connections.first(where: { $0.validates(destination) }), let model = connection.model else { return panel.palette.reject("That session is gone") }
                 operation = .rename(destination.session, original: original)
-                sessions = model.layout.layout.sessions.map { .init(id: $0.id, name: $0.name, nodes: []) }
+                sessions = model.layout.layout.openSessions.map { .init(id: $0.id, name: $0.name, nodes: []) }
             }
             switch SessionName(text, operation: operation, sessions: sessions) {
             case .revert: closePalette()

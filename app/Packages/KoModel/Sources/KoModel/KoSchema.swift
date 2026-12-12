@@ -315,6 +315,17 @@ public enum KoSchema {
         case never
     }
 
+    public struct ClosedSession: Codable, Equatable, Sendable {
+        public var id: SessionId
+        public var name: Name
+        public var windows: [Name]
+        public init(id: SessionId, name: Name, windows: [Name]) {
+            self.id = id
+            self.name = name
+            self.windows = windows
+        }
+    }
+
     public enum Command: Codable, Equatable, Sendable {
         case page(CommandPage)
         case argv(CommandArgv)
@@ -466,57 +477,6 @@ public enum KoSchema {
             case parent
             case runtime
             case vars
-        }
-    }
-
-    public enum Created: Codable, Equatable, Sendable {
-        case session(CreatedSession)
-        case window(CreatedWindow)
-        case pane(CreatedPane)
-        private enum Tag: String, CodingKey { case type = "type" }
-        public init(from decoder: Decoder) throws {
-            let container = try decoder.container(keyedBy: Tag.self)
-            switch try container.decode(String.self, forKey: .type) {
-            case "session": self = .session(try CreatedSession(from: decoder))
-            case "window": self = .window(try CreatedWindow(from: decoder))
-            case "pane": self = .pane(try CreatedPane(from: decoder))
-            case let other: throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown Created \(other)")
-            }
-        }
-        public func encode(to encoder: Encoder) throws {
-            var container = encoder.container(keyedBy: Tag.self)
-            switch self {
-            case .session(let value):
-                try container.encode("session", forKey: .type)
-                try value.encode(to: encoder)
-            case .window(let value):
-                try container.encode("window", forKey: .type)
-                try value.encode(to: encoder)
-            case .pane(let value):
-                try container.encode("pane", forKey: .type)
-                try value.encode(to: encoder)
-            }
-        }
-    }
-
-    public struct CreatedPane: Codable, Equatable, Sendable {
-        public var pane: PaneId
-        public init(pane: PaneId) {
-            self.pane = pane
-        }
-    }
-
-    public struct CreatedSession: Codable, Equatable, Sendable {
-        public var session: SessionId
-        public init(session: SessionId) {
-            self.session = session
-        }
-    }
-
-    public struct CreatedWindow: Codable, Equatable, Sendable {
-        public var window: WindowId
-        public init(window: WindowId) {
-            self.window = window
         }
     }
 
@@ -976,11 +936,11 @@ public enum KoSchema {
     }
 
     public struct Edited: Codable, Equatable, Sendable {
-        public var created: Created?
         public var snapshot: Snapshot
-        public init(created: Created? = nil, snapshot: Snapshot) {
-            self.created = created
+        public var target: Target?
+        public init(snapshot: Snapshot, target: Target? = nil) {
             self.snapshot = snapshot
+            self.target = target
         }
     }
 
@@ -1111,12 +1071,14 @@ public enum KoSchema {
 
     public enum Item: Codable, Equatable, Sendable {
         case session(ItemSession)
+        case closedSession(ItemClosedSession)
         case pane(ItemPane)
         private enum Tag: String, CodingKey { case type = "type" }
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: Tag.self)
             switch try container.decode(String.self, forKey: .type) {
             case "session": self = .session(try ItemSession(from: decoder))
+            case "closed_session": self = .closedSession(try ItemClosedSession(from: decoder))
             case "pane": self = .pane(try ItemPane(from: decoder))
             case let other: throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown Item \(other)")
             }
@@ -1127,10 +1089,22 @@ public enum KoSchema {
             case .session(let value):
                 try container.encode("session", forKey: .type)
                 try value.encode(to: encoder)
+            case .closedSession(let value):
+                try container.encode("closed_session", forKey: .type)
+                try value.encode(to: encoder)
             case .pane(let value):
                 try container.encode("pane", forKey: .type)
                 try value.encode(to: encoder)
             }
+        }
+    }
+
+    public struct ItemClosedSession: Codable, Equatable, Sendable {
+        public var id: SessionId
+        public var name: String
+        public init(id: SessionId, name: String) {
+            self.id = id
+            self.name = name
         }
     }
 
@@ -1514,6 +1488,19 @@ public enum KoSchema {
     }
 
     public typealias Name = String
+
+    public struct OpenSession: Codable, Equatable, Sendable {
+        public var id: SessionId
+        public var name: Name
+        public var vars: [String: JSONValue]
+        public var windows: [Window]
+        public init(id: SessionId, name: Name, vars: [String: JSONValue], windows: [Window]) {
+            self.id = id
+            self.name = name
+            self.vars = vars
+            self.windows = windows
+        }
+    }
 
     public enum OptionAsAlt: String, Codable, Equatable, Sendable {
         case off
@@ -2372,16 +2359,28 @@ public enum KoSchema {
         }
     }
 
-    public struct Session: Codable, Equatable, Sendable {
-        public var id: SessionId
-        public var name: Name
-        public var vars: [String: JSONValue]
-        public var windows: [Window]
-        public init(id: SessionId, name: Name, vars: [String: JSONValue], windows: [Window]) {
-            self.id = id
-            self.name = name
-            self.vars = vars
-            self.windows = windows
+    public enum Session: Codable, Equatable, Sendable {
+        case `open`(OpenSession)
+        case closed(ClosedSession)
+        private enum Tag: String, CodingKey { case state = "state" }
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: Tag.self)
+            switch try container.decode(String.self, forKey: .state) {
+            case "open": self = .`open`(try OpenSession(from: decoder))
+            case "closed": self = .closed(try ClosedSession(from: decoder))
+            case let other: throw DecodingError.dataCorruptedError(forKey: .state, in: container, debugDescription: "unknown Session \(other)")
+            }
+        }
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: Tag.self)
+            switch self {
+            case .`open`(let value):
+                try container.encode("open", forKey: .state)
+                try value.encode(to: encoder)
+            case .closed(let value):
+                try container.encode("closed", forKey: .state)
+                try value.encode(to: encoder)
+            }
         }
     }
 
@@ -2493,6 +2492,57 @@ public enum KoSchema {
         public var webview: Webview?
         public init(webview: Webview? = nil) {
             self.webview = webview
+        }
+    }
+
+    public enum Target: Codable, Equatable, Sendable {
+        case session(TargetSession)
+        case window(TargetWindow)
+        case pane(TargetPane)
+        private enum Tag: String, CodingKey { case type = "type" }
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: Tag.self)
+            switch try container.decode(String.self, forKey: .type) {
+            case "session": self = .session(try TargetSession(from: decoder))
+            case "window": self = .window(try TargetWindow(from: decoder))
+            case "pane": self = .pane(try TargetPane(from: decoder))
+            case let other: throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown Target \(other)")
+            }
+        }
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: Tag.self)
+            switch self {
+            case .session(let value):
+                try container.encode("session", forKey: .type)
+                try value.encode(to: encoder)
+            case .window(let value):
+                try container.encode("window", forKey: .type)
+                try value.encode(to: encoder)
+            case .pane(let value):
+                try container.encode("pane", forKey: .type)
+                try value.encode(to: encoder)
+            }
+        }
+    }
+
+    public struct TargetPane: Codable, Equatable, Sendable {
+        public var pane: PaneId
+        public init(pane: PaneId) {
+            self.pane = pane
+        }
+    }
+
+    public struct TargetSession: Codable, Equatable, Sendable {
+        public var session: SessionId
+        public init(session: SessionId) {
+            self.session = session
+        }
+    }
+
+    public struct TargetWindow: Codable, Equatable, Sendable {
+        public var window: WindowId
+        public init(window: WindowId) {
+            self.window = window
         }
     }
 

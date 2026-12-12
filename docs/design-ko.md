@@ -329,7 +329,9 @@ display order, each with windows, each with a split tree of leaves
 with cell geometry, floating panes, a zoom state, a name, a size and
 its cell pixel size. It has no active pane: the current pane is for
 each client. Ids are `session_N`, `window_N`, `pane_N` and
-`client_N`, allocated once for each server life and never reused.
+`client_N`, never reused. A saved session keeps its ids across a
+restart, so each counter of a new server starts above the largest id
+in its saved sessions (below).
 
 The server validates the document's structure and normalizes its
 geometry (`ko_server/src/layout.rs`, a port of the split arithmetic
@@ -372,10 +374,93 @@ minimum stopped a child. A client that does not size the window draws it at the
 server's geometry, anchored top left, clipped where the window is
 larger and blank where it is smaller.
 
-The server starts with an empty document and keeps running with an
-empty one when the last session goes; a client that finds it empty
-`PUT`s one session with one pane. A `POST /panes` window and the
-sweep's removals are server-made changes of the same document.
+A `POST /panes` window and the sweep's removals are server-made
+changes of the same document.
+
+**Saved sessions.** A session is open or closed (`Session` in
+`ko_wire/src/protocol.rs`). An open session is a live one. A closed
+session is only its saved file: its name and the names of its
+windows, with no pane, no process and no runtime. The server saves
+each open session to `<dir>/sessions/<session id>/layout.json`, and
+the order of the sessions to `<dir>/sessions/order`
+(`ko_server/src/saved.rs`, which alone reads and writes
+`sessions/`). The directories are 0700 and the files 0600. A
+session's file exists while the session exists: a session ends by a
+`DELETE` or by the end of its last pane, never by the end of the
+server. A `PUT` cannot end a session, because it must keep every live
+pane.
+
+The file is the session as the layout document shows it, without
+the panes that are not saved, and one record for each saved pane.
+Not saved: a dead pane, a pane with a `parent` and so its
+descendants (its parent's program makes it again when it needs it),
+and a pane born in an ad-hoc runtime, whose definition does not
+outlive the server. A window or a session that holds only such panes
+has no file. A terminal pane comes back as a default pane, `ko shell`
+in its directory: the last OSC 7 directory that the server accepted,
+else its start directory, never a read of the foreground's directory.
+Its command, `close`, title and `close_confirm` are not saved. A page
+pane comes back from its creation command, in its launch directory.
+The pane's runtime is the runtime of its creation request. ko saves
+no token, no environment (a creation `env` can hold a secret of its
+creator) and no pane variable (4.9), and no screen, scrollback or
+status.
+
+A change marks its session dirty. The first mark arms one timer of
+the loop for that session, and a later mark does not move it. The
+delay is the cause's: 200 ms for a published layout change, a
+window's focus and an OSC 7 report; 2 s for a change that an exit
+caused (the sweep's removal of an ended pane, a pane's death, the end
+of a page program). At a logout or a shutdown the programs can end
+just before the server does, and a save at once would leave nothing
+to restore. A save computes the file from the live state and writes
+only bytes that differ from its last write, to a temporary file that
+it then renames; it does not `fsync`, because a file that a power
+loss cut is set aside at the next start.
+
+At its start, before it accepts a connection, the server reads
+`sessions/`. A file that does not belong to the server's uid, has a
+group or other bit, does not decode or does not agree with its
+directory, or names an id that another file has, becomes
+`layout.bad`, and the log names it. Each good file gives one closed
+session, in the order of `order`, then by id. No program and no
+runtime starts. With `server: persist: false` the server reads and
+writes nothing in `sessions/` and leaves its files as they are.
+
+A closed session opens when a client picks it: a `hello` or a
+`select` that names it (protocol.md, section 3). No route opens one,
+and a `switch` passes over it. The opening is one server-made change
+of the document, as a `PUT`: the saved session replaces the closed
+one in its place with its own ids, and its panes start through the
+path of a `PUT`'s new panes (`choose_runtimes`, the birth, the spawn
+and the rollback). A pane whose runtime no longer resolves leaves the
+session first. A saved host directory that is gone gives the default
+directory; a runtime directory that is gone gives `ko enter`'s error
+on the pane, as an explicit bad `cwd` does, and the dead pane is not
+saved. Before the spawn, `layout.json` becomes `layout.restoring`;
+after it, the session is saved at once and the marker goes. A spawn
+failure rolls the change back as a failed `PUT` does, the marker
+becomes `layout.json` again and the session stays closed, so a later
+pick tries again: earlier panes of the opening can have started, and
+a shell is harmless to start twice. A marker that an opening left
+means that the server did not survive it, also when the new
+`layout.json` was written: the whole entry is uncertain, so the
+newest file becomes `layout.bad`, no `layout.json` stays and the
+session goes. A session that stops the server is tried once. The opening is one revision and one layout
+event, and only the client that picked the session moves to it.
+
+The stop freezes the store first (4.13), so the hangup of the panes
+changes nothing on disk and `ko kill-server` keeps every session: it
+is the restart of an upgrade. A user forgets a session by deleting
+it, or every session with `persist: false` and the removal of
+`sessions/`.
+
+The server keeps running with no session when the last one goes. A
+client with no open session selects the first closed session; with
+no session at all it `PUT`s one session with one pane
+(`EnsureSession`, `edit_from` in `ko_client/src/layout.rs`). Not built: a request
+that closes an open session and keeps it, and the default directory
+for a runtime pane whose saved directory is gone.
 
 ### 4.6 Views and flow control
 
@@ -460,7 +545,8 @@ never decides.
 
 Every pane carries arbitrary client-set JSON variables
 (protocol.md, section 7). They live with their pane and never persist
-to disk. The server stores and announces variables and reads only
+to disk: a saved session (4.5) does not hold them, and a restored
+program writes its variables again at its start. The server stores and announces variables and reads only
 these names:
 
 | variable | writer | trust rule |
@@ -924,7 +1010,10 @@ the user started `ko server`: once its configuration is read, the
 server opens `DIR/log` and puts it on its stderr. The coordinator
 records the lifecycle of its connections (`ko_server/src/diagnostics.rs`):
 a client's hello and close, a view's open and close with its pane,
-its client and its cause, and each selection of a client. `ko server`
+its client and its cause, and each selection of a client. A failure
+of the saved sessions (4.5), such as a file set aside as
+`layout.bad` or a failed opening, is one line `ko server: saved
+<operation> <path>: <reason>`. `ko server`
 formats each record as one line, with a UTC timestamp in milliseconds,
 and writes it between the coordinator's turns
 (`ko/src/server_log.rs`). A line that would take the file over its cap
@@ -943,16 +1032,21 @@ an outage that the user saw a while ago is otherwise invisible
 The server runs until `ko kill-server`, which sends
 no HTTP request: it reads the server's pid and uid from the socket's
 peer credentials, refuses another user's server, sends `SIGTERM` and
-waits up to 5 s for that pid to end. `SIGTERM`, `SIGINT` and `SIGHUP` stop the server: it removes
+waits up to 5 s for that pid to end. `SIGTERM`, `SIGINT` and `SIGHUP` stop the server: it first
+freezes its saved sessions (4.5), which cancels each pending save
+without a flush, because a pending save can hold an exit that the
+stop itself caused; then it removes
 its socket, closes its listener, hangs up every pane, waits 500 ms,
-kills the survivors and exits. Because the socket goes first, a server
+kills the survivors and exits. Its sessions come back closed at the
+next start. Because the socket goes first, a server
 that starts during the 500 ms keeps its own socket.
 
 The launcher does not compare versions: a server that another ko build
 started on the directory is used as it is. When that server refuses the
 `/client` upgrade, the terminal client reads `GET /version` and, for
 another protocol or terminal revision, fails with both versions and
-builds, the command `ko kill-server` that ends every session and pane,
+builds, the command `ko kill-server` that ends every pane and keeps
+the sessions closed,
 and the advice to start again (`ko_tui/src/client.rs`); for `ko HOST`
 the command runs on the host. A server that refuses the hello
 (docs/protocol.md, section 3), at the first join or at a reconnect, makes

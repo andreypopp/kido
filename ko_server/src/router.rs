@@ -465,15 +465,27 @@ pub(crate) fn handle(state: &mut State, poll: &mut Poll, index: usize, incoming:
             reply::<routes::PatchPane>(&mut state.conns[index], result);
         }
         Request::DeletePane { id } => {
-            state.delete(poll, crate::layout::Remove::Pane(id));
+            state.delete(
+                poll,
+                crate::layout::Remove::Pane(id),
+                crate::saved::Cause::Change,
+            );
             ok::<routes::DeletePane>(&mut state.conns[index], &Empty {});
         }
         Request::DeleteWindow { id } => {
-            let deleted = state.delete(poll, crate::layout::Remove::Window(id));
+            let deleted = state.delete(
+                poll,
+                crate::layout::Remove::Window(id),
+                crate::saved::Cause::Change,
+            );
             ok_or_missing::<routes::DeleteWindow>(&mut state.conns[index], deleted, "window");
         }
         Request::DeleteSession { id } => {
-            let deleted = state.delete(poll, crate::layout::Remove::Session(id));
+            let deleted = state.delete(
+                poll,
+                crate::layout::Remove::Session(id),
+                crate::saved::Cause::Change,
+            );
             ok_or_missing::<routes::DeleteSession>(&mut state.conns[index], deleted, "session");
         }
         Request::Input { id, body } => {
