@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { TopicsList } from '../../webview/ui/topics-list.tsx';
@@ -8,7 +8,9 @@ import type { TopicRow } from '../../webview/ui/topic-row.ts';
 type Model = { rows: TopicRow[]; current: string; newId: string; form: 'wide' | 'narrow'; focus(): void; onShow(id: string): void; onName(id: string, name: string): void; onArchive(id: string, archived: boolean): void; onMerge(from: string, into: string): void; onDrag(id: string | undefined): void };
 function TopicsView({ model, host, register }: { model: Model; host: HTMLElement; register(close: () => boolean): void }) {
   const [menu, setMenu] = useState<{ word: HTMLElement; anchor: Anchor }>();
-  const after = (callback: () => void) => { callback(); model.focus(); };
+  const gesture = useRef({ active: false, pending: false });
+  const focusComposer = () => { if (gesture.current.active) gesture.current.pending = true; else model.focus(); };
+  const after = (callback: () => void) => { callback(); focusComposer(); };
   const close = () => { if (!menu) return false; after(() => setMenu(undefined)); return true; };
   const callbacks = {
     onShow: (id: string) => after(() => { if (!menu || id !== model.current) { setMenu(undefined); model.onShow(id); } }),
@@ -19,9 +21,15 @@ function TopicsView({ model, host, register }: { model: Model; host: HTMLElement
   };
   useLayoutEffect(() => {
     register(close);
-    const focus = (event: FocusEvent) => { if (event.target instanceof HTMLElement && event.target.getAttribute('role') === 'listbox') model.focus(); };
+    const focus = (event: FocusEvent) => { if (event.target instanceof HTMLElement && event.target.getAttribute('role') === 'listbox') focusComposer(); };
+    const start = () => { gesture.current.active = true; };
+    const end = () => { gesture.current.active = false; if (gesture.current.pending) { gesture.current.pending = false; model.focus(); } };
+    host.addEventListener('pointerdown', start, true);
+    host.addEventListener('mousedown', start, true);
     host.addEventListener('focusin', focus);
-    return () => { host.removeEventListener('focusin', focus); register(() => false); };
+    const endings = ['pointerup', 'mouseup', 'pointercancel', 'click', 'dragend', 'drop'] as const;
+    for (const type of endings) document.addEventListener(type, end);
+    return () => { host.removeEventListener('pointerdown', start, true); host.removeEventListener('mousedown', start, true); host.removeEventListener('focusin', focus); for (const type of endings) document.removeEventListener(type, end); register(() => false); };
   });
   useLayoutEffect(() => {
     if (!menu) return;

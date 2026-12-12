@@ -241,7 +241,7 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single') {
   const windowListeners = new Map<string, (event?: unknown) => void>();
   let activeElement: Node | undefined;
   const document = { timeline: { currentTime: 100000 }, hidden: false, visibilityState: 'visible', documentElement: new Node(), body: new Node(), hasFocus: () => true, get activeElement() { return activeElement; }, set activeElement(node: Node | undefined) { if (activeElement === node) return; const previous = activeElement; activeElement = node; if (previous) listeners.get('focusout')?.({ target: previous }); if (node) listeners.get('focusin')?.({ target: node }); }, querySelector: (selector?: string): Node | null => selector === '.cm-content' ? document.getElementById('prompt').children[0] ?? null : selector === '.lightbox' ? document.body.children.find(node => node.classList.contains('lightbox')) ?? null : null, getElementById(id: string) { let node = elements.get(id); if (!node) { node = new Node(); elements.set(id, node); if (id === 'prompt') document.getElementById('field').append(node); if (id === 'composer') node.hidden = false; } return node; }, createElement: (tag: string) => { const node = new Node(); node.hidden = false; node.tagName = tag.toUpperCase(); return node; }, createDocumentFragment: () => { const node = new Node(); node.tagName = '#fragment'; return node; }, createElementNS: () => new Node(), createTextNode: (text: string) => { const node = new Node(); node.tagName = '#text'; node.textContent = text; return node; }, addEventListener(type: string, handler: (event: unknown) => void, options?: { capture?: boolean }) { (options?.capture ? captures : listeners).set(type, handler); }, removeEventListener(type: string, handler: (event: unknown) => void, options?: { capture?: boolean }) { const map = options?.capture ? captures : listeners; if (map.get(type) === handler) map.delete(type); }, querySelectorAll: (): Node[] => [] };
-  type Handlers = { input(user: boolean): void; send(mode: PromptMode): void };
+  type Handlers = { input(user: boolean): void; send(mode: PromptMode): void; drop(event: unknown): boolean; dragover?(event: unknown): boolean };
   let handlers: Handlers | undefined;
   let text = () => '';
   let prompt: Node | undefined;
@@ -354,6 +354,25 @@ test('the topics widget switches drafts and wires rename archive and merge route
   assert.deepEqual(calls,[['/topics/name',{sessionId:session,topic:A,name:'Renamed'}],['/topics/archive',{sessionId:session,topic:B,archived:true}],['/topics/merge',{sessionId:session,from:B,into:A}]]);
   assert.equal(evaluate('editor.hasFocus()'),true);
 });
+test('topic list focus waits for pointer endings but returns at once without a pointer', () => {
+  const source = readFileSync(new URL('./page/topics.tsx', import.meta.url), 'utf8');
+  const body = source.slice(source.indexOf('type Model ='), source.indexOf('  return <><TopicsList')) + '\nreturn callbacks; }';
+  for (const ending of ['pointerup', 'pointercancel', 'click', 'dragend', 'drop']) {
+    const hostEvents = new Map<string, (event?: unknown) => void>(), documentEvents = new Map<string, () => void>();
+    let focused = 0;
+    class Element { getAttribute() { return 'listbox'; } }
+    const effects: (() => unknown)[] = [];
+    const context = { HTMLElement: Element, useState: () => [undefined, () => {}], useRef: (current: unknown) => ({ current }), useLayoutEffect: (effect: () => unknown) => effects.push(effect), document: { addEventListener: (type: string, handler: () => void) => documentEvents.set(type, handler) } };
+    const callbacks = runInNewContext(stripTypeScriptTypes(body) + '\nTopicsView', context)({ model: { focus: () => focused++, onShow() {} }, host: { addEventListener: (type: string, handler: (event?: unknown) => void) => hostEvents.set(type, handler) }, register() {} });
+    const effect = effects[0]; assert.ok(effect); effect();
+    const focus = hostEvents.get('focusin'); assert.ok(focus);
+    focus({ target: new Element() }); assert.equal(focused, 1, 'Non-pointer and keyboard listbox focus returns at once');
+    const start = hostEvents.get('pointerdown'); assert.ok(start); start(); focus({ target: new Element() });
+    callbacks.onShow('topic'); assert.equal(focused, 1, 'An action cannot take focus during a pointer gesture');
+    const end = documentEvents.get(ending); assert.ok(end); end(); assert.equal(focused, 2, ending + ' returns focus');
+    focus({ target: new Element() }); assert.equal(focused, 3, 'Keyboard focus returns at once after the gesture');
+  }
+});
 test('the widget hands focused controls back to the composer',async()=>{
   const app=await page({scroll:[],drafts:[],topics:[[session,A]]},'raw'),evaluate=app.repl();Object.assign(app.context,{records:idleTopicRecords()});evaluate(`for(const record of records)apply(record);window.control=document.createElement('button');window.control.focus();window.topicsShown.onShow('bbbbbbbb')`);assert.equal(evaluate('editor.hasFocus()'),true);
 });
@@ -375,6 +394,25 @@ test('Control Tab cycles live topics and new topic without opening or focusing t
   press();assert.equal(evaluate('topics.shown()'),ids[from+1]??evaluate('topics.newId()'));
   press();assert.equal(evaluate('topics.shown()'),evaluate('topics.newId()'));press();assert.equal(evaluate('topics.shown()'),A);
   press(true);assert.equal(evaluate('topics.shown()'),evaluate('topics.newId()'));press(true);assert.equal(evaluate('topics.shown()'),B);assert.equal(evaluate('editor.hasFocus()'),true);
+});
+test('topic drops cannot insert text in the composer but external text can', async () => {
+  const app = await page({scroll:[],drafts:[],topics:[[session,A]]}, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, {records: idleTopicRecords()});
+  evaluate(`for(const record of records)apply(record);renderDirty();editor.setText('draft');window.topicsShown.onDrag('bbbbbbbb')`);
+  const event = { dataTransfer: { files: [], items: [], types: ['text/plain'], getData: () => B, dropEffect: 'copy' }, preventDefault() { prevented = true; } };
+  let prevented = false;
+  const drop = () => { if (!app.handlers()?.drop(event)) evaluate(`editor.insert('bbbbbbbb')`); };
+  drop();
+  assert.equal(app.text(), 'draft');
+  assert.equal(prevented, true);
+  assert.equal(event.dataTransfer.dropEffect, 'none');
+  prevented = false; event.dataTransfer.dropEffect = 'copy';
+  assert.equal(app.handlers()?.dragover?.(event), true);
+  assert.equal(prevented, true);
+  assert.equal(event.dataTransfer.dropEffect, 'none');
+  evaluate(`element('items').ondrop({target:element('items'),preventDefault(){throw Error('blank space must not take drop')}});window.topicsShown.onDrag(undefined)`);
+  drop();
+  assert.equal(app.text(), 'draftbbbbbbbb');
 });
 test('topic drag targets a user turn and peer messages but not inherited child reports',async()=>{
   const app=await page({scroll:[],drafts:[],topics:[[session,A]]},'raw'),evaluate=app.repl();Object.assign(app.context,{records:idleTopicRecords()});evaluate(`for(const record of records)apply(record);renderDirty();put({...items.get(0),movable:true});put({kind:'agent',seq:8,revision:0,at:1,final:true,topic:'aaaaaaaa',movable:true,direction:'in',from:{name:'parent'},text:{text:'Peer input',cut:0},inbound:{form:'message',relation:'parent'}});window.topicsShown.onDrag('bbbbbbbb')`);

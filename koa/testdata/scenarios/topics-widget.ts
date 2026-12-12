@@ -3,8 +3,7 @@ import { parseTopicId } from '../../records.ts';
 import { next, expect, same, type Scenarios } from '../scenario.ts';
 import { stateIdle } from '../scenario-parts.ts';
 const ids = ['aaaaaaaa', 'bbbbbbbb', 'cccccccc', 'dddddddd', 'eeeeeeee', 'ffffffff'].map(value => { const id = parseTopicId(value); if (!id) throw Error(value); return id; });
-export const scenarios: Scenarios = {
-  widget: dir => {
+const widget: Scenarios[string] = dir => {
     const topics: Topic[] = ids.map((id, index) => ({ id, name: ['Stop the server on exit', 'Protocol docs, section 4', 'Release notes', 'Sidebar polish', 'Old investigation', undefined][index], colour: index % 6 as Topic['colour'], archived: index === 4, at: 1700000012000 - index * 10000 }));
     const state = { ...stateIdle(dir), sessionId: 'widget-session', first: ids[0], topics, turn: { topic: ids[0]! }, working: true, since: 1700000010000, held: [{ topic: ids[2]!, text: 'Use the short form of the notes.', attachments: [] }] };
     const base = { revision: 0, at: 1700000010000, final: true };
@@ -23,5 +22,5 @@ export const scenarios: Scenarios = {
       expect({ on: { method: 'POST', path: '/topics/name', body: value => same(value, { sessionId: 'widget-session', topic: ids[0], name: 'Renamed stop' }) }, reply: { status: 200, json: {} }, after: [{ ...waiting, topics: topics.map(topic => topic.id === ids[0] ? { ...topic, name: 'Renamed stop' } : topic) }] }),
       expect({ on: { method: 'POST', path: '/topics/name', body: value => same(value, { sessionId: 'widget-session', topic: ids[0], name: 'Rejected' }) }, reply: { status: 409, json: { error: 'Rejected rename' } } }),
     ] };
-  },
-};
+  };
+export const scenarios: Scenarios = { widget, drag: dir => ({ ...widget(dir), steps: [] }) };

@@ -23,7 +23,7 @@ export const composerLanguage = new Language(markdownLanguage.data, parser.confi
 
 const outsideComposition = (command: Command): Command => view => !view.compositionStarted && command(view);
 
-export function composer(host: HTMLElement, handlers: { input(user: boolean): void; send(mode: PromptMode): void; drop(event: DragEvent): boolean; paste(event: ClipboardEvent): boolean }) {
+export function composer(host: HTMLElement, handlers: { input(user: boolean): void; send(mode: PromptMode): void; drop(event: DragEvent): boolean; dragover(event: DragEvent): boolean; paste(event: ClipboardEvent): boolean }) {
   const hint = new Compartment(), language = new Compartment(), locked = new Compartment();
   let label = 'Message koa…', running = false, plain = false;
   const setPlain = StateEffect.define<boolean>();
@@ -66,7 +66,7 @@ export function composer(host: HTMLElement, handlers: { input(user: boolean): vo
     parent: host,
     extensions: [
       history(),
-      EditorView.domEventHandlers({ drop: event => handlers.drop(event), paste: event => handlers.paste(event) }),
+      EditorView.domEventHandlers({ drop: event => handlers.drop(event), dragover: event => handlers.dragover(event), paste: event => handlers.paste(event) }),
       language.of(composerLanguage),
       ViewPlugin.fromClass(class {
         decorations = Decoration.none;

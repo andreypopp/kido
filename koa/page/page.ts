@@ -224,7 +224,7 @@ const pendingBash = new Map<string, ReturnType<typeof commandRun>>();
 const commandTails = new Map<HTMLElement, number>();
 function quit() { if (!draft.count && !draft.busy) void fetchJSON('/quit', { sessionId: state.sessionId }); }
 const editor = composer(promptHost, {
-  drop: draft.drop, paste: draft.paste,
+  drop: event => refuseTopicDrop(event) || draft.drop(event), dragover: refuseTopicDrop, paste: draft.paste,
   input(user) { if (user) escaped = false; refreshSessions(); refreshComposer(); },
   send(mode) { void send(mode); },
 });
@@ -1887,6 +1887,12 @@ function jobLog(ref: WireJob) { const result = node('div', 'log: ' + ref.log, 'd
 const pathRow = mountPath(element('path'));
 const topicsView = mountTopics(element('topics'));
 let topicsDirty = true, topicsForm: 'wide' | 'narrow' = 'narrow', draggedTopic: TopicId | undefined, topicOver: HTMLElement | undefined;
+function refuseTopicDrop(event: DragEvent): boolean {
+  if (draggedTopic === undefined) return false;
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'none';
+  return true;
+}
 function invalidateTopics() { topicsDirty = true; topicPresentation(); schedule(); }
 function resizeTopics() {
   const size = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--ko-font-size'));

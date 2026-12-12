@@ -26,11 +26,35 @@ function requireGreaterEqual(a: number, b: number, message = ""): void { require
 export async function run(context: Context, browser: Browser, shared?: Page): Promise<void> {
 if (context.fixture === 'TopicsWidget') {
   const initial = `const NativeDate=Date;window.Date=class extends NativeDate{constructor(...args){super(...(args.length?args:[1700000012000]))}static now(){return 1700000012000}};history.replaceState({scroll:[],drafts:[],since:[],topics:[['widget-session','aaaaaaaa']]},'');`;
-  const web = await context.start(browser, 'topics-widget', 'widget', context.replayRoot(), { width: 1080, height: 800 }, [initial]);
+  const web = await context.start(browser, 'topics-widget', context.selection?.has('drag-merge') || context.selection?.has('drag-move') ? 'drag' : 'widget', context.replayRoot(), { width: 1080, height: 800 }, [initial]);
   const show = async (colour: string) => { await web.locator('#topics .ko-topic[data-topic-colour="' + colour + '"]').click(); await context.until(web, '!document.querySelector("#presentation")'); await ready(web); };
   const advance = async () => { equal(await js(web, "fetch('/replay/next',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(r=>r.status)"),200); };
   const capture = async (name: string) => { for (const theme of ['light','dark'] as const) { await context.setTheme(theme); await context.pageSnapshot(name + '-' + theme,'testKoaTopicsWidget()'); } };
   await context.until(web,"document.querySelectorAll('#topics .ko-topic').length===7&&!document.querySelector('#presentation')");
+  if (context.selection?.has('drag-merge') || context.selection?.has('drag-move')) {
+    for (const name of ['drag-merge', 'drag-move']) {
+      if (!context.selection.has(name)) continue;
+      const requests: string[] = [];
+      const route = name === 'drag-merge' ? '/topics/merge' : '/topics/turn';
+      await web.route('**' + route, async request => { requests.push(request.request().postData() ?? ''); await request.fulfill({ json: {} }); });
+      await js(web,"(()=>{window.dragEvents=[];for(const type of ['pointerdown','mousedown','focusin','dragstart','pointerup','click'])document.addEventListener(type,event=>window.dragEvents.push([type,event.target.className,document.activeElement?.className]),true);window.dragStarts=0;document.querySelector('#topics').addEventListener('dragstart',()=>window.dragStarts++,{once:true});return true})()");
+      await ready(web);
+      const from = await web.locator('#topics .ko-topic[data-topic-colour="1"]').boundingBox();
+      const into = await web.locator(name === 'drag-merge' ? '#topics .ko-topic[data-topic-colour="2"]' : '#items .user').first().boundingBox();
+      require(from && into);
+      await web.mouse.move(from.x + 30, from.y + from.height / 2);
+      await web.mouse.down();
+      await web.mouse.move(from.x + 42, from.y + from.height / 2, { steps: 4 });
+      await web.mouse.move(into.x + into.width / 2, into.y + into.height / 2, { steps: 12 });
+      await web.mouse.move(into.x + into.width / 2 + 2, into.y + into.height / 2, { steps: 3 });
+      await web.mouse.up();
+      equal(await js(web,'window.dragStarts'),1,'Real pointer input starts a topic drag: ' + JSON.stringify(await js(web,'window.dragEvents')));
+      await context.until(web,"document.activeElement?.closest('#prompt')!==null");
+      equal(requests.length,1,'The drop calls ' + route);
+      context.captured.add(name);
+    }
+    return;
+  }
   await advance(); await context.until(web,"!!document.querySelector('#topics .ko-count')"); await capture('main');
   const boxes = () => js(web,"JSON.stringify({top:document.querySelector('#scroll').scrollTop,rows:Array.from(document.querySelectorAll('#items .user,#items .assistant')).map(row=>{const r=row.getBoundingClientRect();return [row.dataset.seq,r.top,r.height]})})");
   await web.setViewportSize({width:1080,height:240});await context.until(web,"(()=>{const s=document.querySelector('#scroll');return Math.abs(s.scrollHeight-s.clientHeight-s.scrollTop)<1})()");await ready(web);
