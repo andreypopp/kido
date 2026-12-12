@@ -233,7 +233,12 @@ export async function batch4(context: Context, page: Page): Promise<void> {
           equal(await order(), ['+ new topic', 'Topic m', 'Topic n', 'Topic a', 'Topic c', 'Topic b', 'Topic d'], 'The given order shows when the pointer leaves');
         } else {
           const fire = (text: string, type: string) => list.locator('.ko-topic', { hasText: text }).evaluate((node, type) => node.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() })), type);
-          await fire('Topic b', 'dragstart');
+          const payload = await list.locator('.ko-topic', { hasText: 'Topic b' }).evaluate(node => {
+            const dataTransfer = new DataTransfer();
+            node.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer }));
+            return dataTransfer.getData('text/plain');
+          });
+          require(payload.length > 0, 'A topic drag supplies non-empty text/plain');
           await fire('Topic c', 'dragover');
           require((await marked())[0]?.startsWith('Topic c'), 'The target has the cursor lines');
           await fire('Topic c', 'drop');

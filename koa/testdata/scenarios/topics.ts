@@ -10,6 +10,19 @@ export const session = 'topics-session';
 const since = 1700000010000;
 export const now = since + 2000;
 export const scenarios: Scenarios = {
+  nativeDrag: dir => {
+    const state = { ...stateIdle(dir), sessionId: session, first: A, topics: [
+      { id: A, name: 'Alpha', colour: 0 as const, archived: false, at: since },
+      { id: B, name: 'Beta', colour: 1 as const, archived: false, at: since - 10000 },
+      { id: C, name: 'Gamma', colour: 2 as const, archived: false, at: 0 },
+    ] };
+    return { open: [state, { type: 'reset', epoch: 'native-drag', more: false, items: [
+      { seq: 0, revision: 1, at: since, final: true, kind: 'user', topic: A, movable: true, text: 'Move this turn', images: [], attachments: [] },
+    ] }], steps: [
+      expect({ on: { method: 'POST', path: '/topics/turn', body: value => same(value, { sessionId: session, epoch: 'native-drag', seq: 0, topic: B }) }, reply: { status: 200, json: {} } }),
+      expect({ on: { method: 'POST', path: '/topics/merge', body: value => same(value, { sessionId: session, from: C, into: B }) }, reply: { status: 200, json: {} } }),
+    ], files: {} };
+  },
   topics: dir => {
     const state = { ...stateIdle(dir), sessionId: session, first: A, topics: [
       { id: A, name: 'Alpha', colour: 0 as const, archived: false, at: since },
