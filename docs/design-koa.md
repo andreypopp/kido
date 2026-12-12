@@ -74,6 +74,16 @@ is refused; the page's attachments supply files. Positional messages
 run once after startup, in order, with each turn settled before the
 next message. A page connection never starts them again.
 
+In a page pane koa reads the session from its location ("Views")
+before the root's session manager exists. A `session` whose file
+exists wins over the start of the arguments (`--session`, `--fork`,
+`--continue`, `--resume` or a new session), so a koa that was
+created with `fork` or that switched its session in the page opens
+the session that it showed, and a fork does not fork again. Without
+such a file the arguments apply. The restart arguments of
+`koa/koa-args.ts` drop every competing start option when a session
+file is known.
+
 The root's session manager is made before its services. At command-line
 startup the launch directory is authoritative, including when opening
 a saved root session. Resource paths resolve from that directory.
@@ -138,9 +148,12 @@ ranking), so the newest match is the lowest row. Subagent files are
 outside pi's resume search tree. `koa/koa-session-dir.ts` supplies the directory rule to
 both pickers.
 
-`koa --resume` has a separate terminal picker before the webview
-starts, and fails without a terminal; a typed start names its
-session, so a page pane never reaches the picker. `koa/koa-resume.ts` runs as a pi extension in a child process
+`koa --resume` has a separate terminal picker, which runs after
+the webview opens and only when the surface names no session
+("Startup and the SDK boundary"). It fails without a terminal; a
+typed start names its session, so a page pane never reaches the
+picker. In `--browser` mode the terminal check runs before the
+webview opens. `koa/koa-resume.ts` runs as a pi extension in a child process
 that owns the terminal. `koa/koa-child.ts` bounds its readiness and
 exit, validates its reply, forwards signals and reports failures with
 pi's version. Cancellation exits without opening a page. This picker
@@ -217,7 +230,8 @@ leaving webview mode. The pane remains while the app shows its
 not-serving state, and the new serve stream loads a new document.
 The new process starts only the root. Saved children can resume on a
 message. Composer attachments and page-local scroll state do not
-survive. Browser mode opens a new port and tab.
+survive; the new document opens the location's topic and position
+("Views"), and the restart notice belongs to that topic. Browser mode opens a new port and tab.
 
 A failed session start keeps the transcript and offers Start again.
 The root retries from its restart arguments; a child retries from its
@@ -354,6 +368,24 @@ a notice and keep serving. The surface decides only these edges:
 - The root close ("The root close" below) exists only in a page
   pane.
 - The crash's close policy ("Reload, restart and failure").
+- Resume: in a page pane ko restarts koa from its creation command
+  and its location ("Views"). In a terminal pane with
+  `OSC7577_TOKEN`, koa reports itself with OSC 7577 (docs/protocol.md)
+  on stdout: `koa` and its restart arguments on the root session's
+  file, with its directory, when the root first has a session file
+  and on each change of that file. A user quit (`/quit`, Control-C)
+  writes `clear`; `SIGTERM`, `SIGHUP`, the end of the view and
+  `/restart` do not, so the pane comes back with koa. A report
+  that the grammar would refuse (too many arguments, a control
+  character, too long) is not sent.
+
+koa removes `OSC7577_TOKEN` from its environment at the start of
+`main`, before it loads the SDK or starts a child, and keeps the
+token only for its reports. So no job, tool, user shell command or
+helper of koa sees it, and no child can report for koa's pane. Only
+the `/restart` replacement, which is koa again, gets it back. The
+agent extension does not remove it: in plain pi, which does not
+report, a child that reports speaks for the pane.
 
 ### One document, one instance
 
@@ -487,6 +519,26 @@ position of another session is not used. Transcript folds do not survive,
 because their keys depend on the loaded range. Attachments, pickers
 and dialogs do not survive. A process replacement loads a new entry,
 so the memory is gone.
+
+The location is the part of that memory that a restore keeps
+(design-webview.md, "Page panes"). In the root view the page
+puts the root session's file, the shown topic and that topic's
+position (the following intent or a message anchor) into the query
+of its URL with `replaceState`, and keeps `history.state` as it is.
+It writes on a session change, a topic switch and a reader position
+that has settled: no load request is open and the placement is
+done, so an interim position never reaches the location. A
+subagent or job view does not write it. Kido.app reports the
+location to ko, which keeps it in the pane's surface and in the
+saved session. A document with no `history.state` (a restore or a
+`/restart`) takes its shown topic and position from the query, only
+for the session that the query names; a document with
+`history.state` uses its memory, so a reload of the same entry is
+unchanged. A query anchor that is not loaded loads as a saved
+position does. The drafts and the positions of the other topics and
+sessions are not in the location (user decision): it is too small
+for them, and it is not private enough for a draft. A restore loses
+them; koa keeps no file of its own for them.
 
 A client with its own navigation can name a view on each request.
 Named requests do not change the pane's selection. Only the selection

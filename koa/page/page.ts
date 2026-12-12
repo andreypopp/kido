@@ -9,7 +9,7 @@ import { marked } from './session-match.ts';
 import { listKey } from '../../webview/ui/list-key.ts';
 import { annotations, update } from './annotations.ts';
 import { head, quote } from './answers.ts';
-import { scrollInitial, scrollMemory, type Saved, scrollStored, reduce, place, scrollWindow, type ItemId, type ScrollEvent, type Measure, type Decision, type Row, type Lookup } from './scroll.ts';
+import { scrollInitial, scrollMemory, type Saved, type Anchor, scrollStored, reduce, place, scrollWindow, type ItemId, type ScrollEvent, type Measure, type Decision, type Row, type Lookup } from './scroll.ts';
 import { pathToken } from '../path-token.ts';
 import { markdown, type Tail } from './markdown.ts';
 import { revealHeight, unitsOf, type Unit } from './reveal.ts';
@@ -66,12 +66,20 @@ const node = <K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, clas
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 type PageMemory = { scroll: Saved[]; drafts: [view: string, text: string][]; topics: [sessionId: string, topic: TopicId][]; since: [TopicId, string, number][] };
 const stored: unknown = history.state;
+const isAnchor = (anchor: unknown): anchor is Anchor => {
+  if (!isRecord(anchor) || anchor.edge !== 'row' || typeof anchor.offset !== 'number' || !Number.isFinite(anchor.offset) || !isRecord(anchor.item)) return false;
+  const item = anchor.item;
+  return item.kind === 'message' && Number.isInteger(item.seq) && (item.row === undefined || isRecord(item.row) && isRecord(item.row.source) && Number.isInteger(item.row.source.seq) && (item.row.kind === 'text' && item.row.source.kind === 'block' && Number.isInteger(item.row.source.index) || item.row.kind === 'run' && (item.row.source.kind === 'item' || item.row.source.kind === 'block' && Number.isInteger(item.row.source.index)))) || item.kind === 'job' && Number.isInteger(item.byte);
+};
+const query = new URLSearchParams(location.search);
+let queryRestore = stored == null;
+let queryAnchor: Anchor | undefined;
+try { const at: unknown = JSON.parse(query.get('at') ?? 'null'); if (isAnchor(at) && at.item.kind === 'message') queryAnchor = at; } catch {}
+let locationPending = true;
 const pageMemory = (stored: unknown): stored is PageMemory => isRecord(stored) && Array.isArray(stored.scroll) && stored.scroll.every(saved => {
   if (!isRecord(saved) || !isRecord(saved.scope) || typeof saved.scope.view !== 'string' || saved.scope.topic !== undefined && !parseTopicId(saved.scope.topic) || saved.scope.sessionId !== undefined && typeof saved.scope.sessionId !== 'string' || !Number.isInteger(saved.last) || saved.transcript !== undefined && typeof saved.transcript !== 'string' || saved.room !== undefined && (!isRecord(saved.room) || saved.room.after !== undefined && !Number.isInteger(saved.room.after) || typeof saved.room.epoch !== 'string')) return false;
   if (!('anchor' in saved)) return true;
-  if (!isRecord(saved.anchor) || saved.anchor.edge !== 'row' || typeof saved.anchor.offset !== 'number' || !Number.isFinite(saved.anchor.offset) || !isRecord(saved.anchor.item)) return false;
-  const item = saved.anchor.item;
-  return item.kind === 'message' && Number.isInteger(item.seq) && (item.row === undefined || isRecord(item.row) && isRecord(item.row.source) && Number.isInteger(item.row.source.seq) && (item.row.kind === 'text' && item.row.source.kind === 'block' && Number.isInteger(item.row.source.index) || item.row.kind === 'run' && (item.row.source.kind === 'item' || item.row.source.kind === 'block' && Number.isInteger(item.row.source.index)))) || item.kind === 'job' && Number.isInteger(item.byte);
+  return isAnchor(saved.anchor);
 }) && Array.isArray(stored.since) && stored.since.every(entry => Array.isArray(entry) && entry.length === 3 && parseTopicId(entry[0]) !== undefined && typeof entry[1] === 'string' && Number.isInteger(entry[2]) && entry[2] >= 0) && Array.isArray(stored.topics) && stored.topics.every(entry => Array.isArray(entry) && entry.length === 2 && typeof entry[0] === 'string' && parseTopicId(entry[1]) !== undefined) && Array.isArray(stored.drafts) && stored.drafts.every(entry => Array.isArray(entry) && entry.length === 2 && entry.every(value => typeof value === 'string'));
 const memory = pageMemory(stored) ? stored : undefined;
 
@@ -459,7 +467,8 @@ function tick() {
   reduceEvents();
   const scroll = element('scroll'), viewport = scroll.clientHeight;
   const fresh = { now, top: scroll.scrollTop, end: contentEnd(viewport), max: Math.max(0, scroll.scrollHeight - viewport), viewport, width: scroll.clientWidth };
-  const measurement = !lastMeasurement || layout || fresh.end !== lastMeasurement.end || fresh.max !== lastMeasurement.max || fresh.viewport !== lastMeasurement.viewport || fresh.width !== lastMeasurement.width ? measure() : { ...lastMeasurement, ...fresh };
+  const measuredNow = !lastMeasurement || layout || fresh.end !== lastMeasurement.end || fresh.max !== lastMeasurement.max || fresh.viewport !== lastMeasurement.viewport || fresh.width !== lastMeasurement.width;
+  const measurement = measuredNow || !lastMeasurement ? measure() : { ...lastMeasurement, ...fresh };
   const settled = scrollSettled();
   const beforeUnread = scrolling.unread;
   const result = place(scrolling, { ...measurement, settled, layout: events.some(event => event.type === 'layout' && event.cause === 'toggle') ? 'toggle' : layout || events.some(event => event.type === 'layout' || event.type === 'history' || event.type === 'resize') ? 'layout' : 'none', scrolled });
@@ -472,6 +481,8 @@ function tick() {
   if (stored !== undefined) scrolling = scrollStored(scrolling, stored);
   if (state.view.type !== 'job' && !resetting && !windowDirty && scrolling.mode.kind !== 'landing') transcriptHistory.fill();
   commitTransition(settled);
+  if (events.length || scrolled || layout || stored !== undefined || !settled || scrollDecision.request || scrolling.mode.kind === 'landing') locationPending = true;
+  if (locationPending && settled && stored === undefined && !scrollDecision.request && scrolling.mode.kind !== 'landing') { writeLocation({ measurement, fresh: measuredNow }); locationPending = false; }
   renderTopics();
   for (const resolve of waiters.splice(0)) resolve();
   for (const waiter of metrics?.waiting.splice(0) ?? []) waiter();
@@ -1768,6 +1779,19 @@ function moveDrafts(moves: readonly { from: TopicId; to: TopicId }[]) {
     if (owner.submitting.has(source)) owner.deferred.set(source, to); else moveDraft(source, target);
   }
 }
+function writeLocation(live?: { measurement: Measure; fresh: boolean }) {
+  if (state.view.type !== 'root' || !state.sessionFile || !state.sessionId || state.life.type !== 'ready') return;
+  const topic = topics.shown();
+  let anchor: Anchor | undefined;
+  if (live) anchor = scrolling.mode.kind === 'reader' ? (live.fresh ? live.measurement : measure()).anchor : undefined;
+  else {
+    const saved = scrollMemory(scrolling).find(saved => saved.scope.view === state.view.id && saved.scope.sessionId === state.sessionId && saved.scope.topic === topic);
+    anchor = saved && 'anchor' in saved ? saved.anchor : undefined;
+  }
+  const params = new URLSearchParams({ session: state.sessionFile, topic, at: anchor?.item.kind === 'message' ? JSON.stringify(anchor) : 'following' });
+  const path = '/?' + params;
+  if (path !== location.pathname + location.search) history.replaceState(history.state, '', path);
+}
 function topicChanged(from: TopicId, to: TopicId, moves: readonly { from: TopicId; to: TopicId }[] = [], landing?: number) {
   const previous = draftKey(state.view.id, from);
   if (!transition) beginTransition(undefined, previous);
@@ -1779,6 +1803,7 @@ function topicChanged(from: TopicId, to: TopicId, moves: readonly { from: TopicI
   refreshBash(); refreshComposer(); dialogs(); invalidateTopics();
   if (landing !== undefined && shown(landing)) decide({ type: 'navigate', lead: true, anchor: { item: { kind: 'message', seq: landing }, offset: 0, edge: 'row' } });
   if (!order.length && transcriptHistory.more) void transcriptHistory.earlier(); else transcriptHistory.fill();
+  writeLocation();
 }
 function applyState(record: State) {
   if (state.sessionId !== record.sessionId || state.life.type !== record.life.type) editor.resetCompletion();
@@ -1790,7 +1815,14 @@ function applyState(record: State) {
   if (scopeChanged) leaveView();
   if (scopeChanged) { textBirths.clear(); pathWarnings.clear(); pathWarningEpoch++; }
   const previous = topics.aliases(state.sessionId);
-  const topicState = record.view.type === 'root' && 'topics' in record ? topics.state(record.sessionId, record.topics, record.merged, memory?.topics.find(([id]) => id === record.sessionId)?.[1]) : undefined;
+  const restore = queryRestore && record.life.type === 'ready' && record.view.type === 'root' && record.sessionFile === query.get('session') && record.sessionId !== undefined;
+  const queryTopic = restore ? parseTopicId(query.get('topic')) : undefined;
+  const topicState = record.view.type === 'root' && 'topics' in record ? topics.state(record.sessionId, record.topics, record.merged, memory?.topics.find(([id]) => id === record.sessionId)?.[1] ?? queryTopic) : undefined;
+  if (restore && queryTopic && topicState) {
+    const from = topics.shown(), selected = topics.show(topics.resolve(record.sessionId, queryTopic));
+    topicState.moves.push(...selected.moves);
+    if (from !== topics.shown()) topicState.selection = { from: topicState.selection?.from ?? from, to: topics.shown() };
+  }
   const change = topicState?.selection, aliases = topics.aliases(record.sessionId), merged = [...aliases], aliasesChanged = JSON.stringify([...previous]) !== JSON.stringify(merged);
   const landing = movedTurn && change && !scopeChanged && change.from === movedTurn.from && change.to === movedTurn.to ? movedTurn.seq : undefined;
   movedTurn = undefined;
@@ -1803,6 +1835,10 @@ function applyState(record: State) {
     restoreStoredDrafts = false;
   }
   state = record; pendingSubmissions(); invalidateTopics();
+  if (record.view.type === 'root' && record.life.type === 'ready' && record.sessionId && record.sessionFile) queryRestore = false;
+  if (restore) {
+    if (queryTopic === topics.shown() && queryAnchor) scrolling = reduce(scrolling, [{ type: 'restore', saved: { scope: { view: record.view.id, sessionId: record.sessionId, topic: topics.shown() }, anchor: queryAnchor, last: -1 } }]).state;
+  }
   if (!change || scopeChanged) {
     if (!scopeChanged && moves.length) drafts.set(previousKey, editor.text());
     moveDrafts(moves);
@@ -1814,13 +1850,14 @@ function applyState(record: State) {
     if (!scopeChanged) for (const [from, to] of aliases) if (previous.get(from) !== to) transcriptHistory.reopen(to, undefined);
   }
   reportComposer();
-  if (scopeChanged) {
+  if (scopeChanged || restore) {
     transcriptHistory.cancel(bindSnapshot ? 'request' : 'scope');
     draft.view(draftKey()); editor.setText(drafts.get(draftKey()) ?? '');
     if (!transition) drafts.delete(draftKey());
     refreshItems({ anchor: outgoingAnchor });
   } else if (change) topicChanged(change.from, change.to, moves, landing);
   else if (aliasesChanged || wasFirst !== ('topics' in state && (!state.topics.length || state.first === topics.shown()))) { find = undefined; selected = undefined; refreshItems(); }
+  writeLocation();
   windowDirty = true; schedule(); if (agentsChanged || viewChanged) for (const seq of views.keys()) dirty.add(seq);
   document.body.dataset.sessionId = state.sessionId ?? ''; element('items').hidden = state.life.type === 'switching';
   showJobView();
