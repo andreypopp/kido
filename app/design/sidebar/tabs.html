@@ -1,0 +1,71 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Kido window tabs in the Koa look (proposal)</title>
+<style>
+.th{--bg:#FFF9EC;--fg:#424242;--c1:#a4002e;--c2:#008550;--c3:#dc682a;--c4:#014ca6}
+.th.dark{--bg:#171717;--fg:#C9C9C9;--c1:#d4003c;--c2:#05ab69;--c3:#ccbc00;--c4:#2466b5}
+.th{--accent:var(--c4);--sec:color-mix(in srgb,var(--fg) 65%,var(--bg));--faint:color-mix(in srgb,var(--fg) 45%,var(--bg));
+  --line:color-mix(in srgb,var(--fg) 18%,var(--bg));--prose:-apple-system,BlinkMacSystemFont,sans-serif;--code:"SF Mono",Menlo,monospace}
+body{margin:0;font:13px -apple-system,system-ui,sans-serif;background:#8a8a8a;color:#111}
+.controls{padding:10px 16px;background:#eee;display:flex;gap:14px;align-items:center}
+.grid{display:flex;flex-direction:column;gap:18px;padding:18px}
+.col h2{font-size:13px;margin:0 0 2px;color:#fff}.col p{margin:0 0 8px;color:#eee;font-size:11px;max-width:860px;line-height:1.35}
+.app{width:900px;background:var(--bg);color:var(--fg);box-shadow:0 2px 12px rgba(0,0,0,.3);border-radius:10px;overflow:hidden;font:13px/18px var(--prose);margin-bottom:8px}
+.bar{height:44px;display:flex;align-items:stretch;padding-left:12px;white-space:nowrap}
+.lead{display:flex;align-items:center;gap:7px;flex:none;padding-right:16px}
+.tl{width:12px;height:12px;border-radius:50%;background:var(--line)}
+.sn{margin-left:10px;font:600 13px/18px var(--prose)}
+.tabs{display:flex;align-items:stretch;flex:1;min-width:0}
+.tab{position:relative;display:flex;align-items:center;gap:6px;min-width:0;color:var(--sec);font:12px/18px var(--prose);box-sizing:border-box}
+.tab .n{font:10px/18px var(--code);color:var(--faint);flex:none}
+.tab .t{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.tab.on{color:var(--fg)}
+.plus{display:flex;align-items:center;padding:0 14px;color:var(--faint);flex:none}
+.body{height:70px;padding:14px 24px;color:var(--sec);font-size:12px;box-sizing:border-box}
+.dot{width:6px;height:6px;border-radius:50%;flex:none;background:var(--faint)}
+.dot.wait{background:var(--c3)}.dot.err{background:var(--c1)}
+.dots{display:inline-flex;gap:3px;flex:none}.dots i{width:3px;height:3px;border-radius:50%;background:var(--faint)}
+.ok{color:var(--c2);font:11px/18px var(--code);flex:none}
+/* A: band */
+.A .tabs{overflow:hidden}
+.A .tab{padding:0 6px 0 14px;flex:none;width:var(--w)}
+.A .tab .t{flex:1}
+.A .slot{width:16px;flex:none;display:flex;align-items:center;justify-content:center}
+.A .tab:hover:not(.on){color:var(--fg)}
+.A .slot .x{display:none;color:var(--sec);font:12px/16px var(--prose)}
+.A .slot:hover>*{display:none}.A .slot:hover .x,.A .slot.hx .x{display:block}.A .slot.hx>:not(.x){display:none}
+.A .plus:hover{color:var(--fg)}
+.A .nonum .n{display:none}
+.old{opacity:.75}
+.A .tab.on{background:color-mix(in srgb,var(--accent) 12%,var(--bg))}
+.A .tab.on::after{content:"";position:absolute;inset:auto 0 0 0;height:2px;background:var(--accent)}
+.A .bar{box-shadow:inset 0 -1px 0 var(--line)}
+/* B: line */
+.B .tabs{gap:22px}.B .tab{max-width:180px}
+.B .tab.on::after{content:"";position:absolute;inset:auto 0 0 0;height:2px;background:var(--accent)}
+.B .bar{box-shadow:inset 0 -1px 0 var(--line)}
+/* C: words */
+.C .tabs{gap:22px}.C .tab{max-width:180px;color:var(--faint)}.C .tab.on{color:var(--fg)}.C .tab.on .n{color:var(--accent)}
+/* D: the row's band, bar at the left */
+.D .tabs{gap:4px}.D .tab{padding:0 12px;max-width:200px;height:26px;align-self:center}
+.D .tab.on{background:color-mix(in srgb,var(--accent) 12%,var(--bg))}
+.D .tab.on::before{content:"";position:absolute;inset:0 auto 0 0;width:2px;background:var(--accent)}
+</style>
+<div class="controls"><b>Window tabs in the Koa look (proposal, not approved)</b>
+ <label><input type="checkbox" id="dk"> Dark</label><span>Shown with the sidebar closed, where the tab strip is on the screen. Sidebar: <a href="flat.html">flat.html</a>.</span></div>
+<div class="grid" id="grid"></div>
+<script>
+const M={run:'<span class="dots"><i></i><i></i><i></i></span>',wait:'<span class="dot wait"></span>',err:'<span class="dot err"></span>',done:'<span class="ok">✓</span>'};
+const few=[['@ko','run'],['@review','',1],['Terminal'],['npm run dev'],['@docs','wait'],['cargo build','err']];
+const many=[['@ko','run'],['@review reads the visual tests of the sidebar unit','',1],['Terminal'],['npm run dev'],['@docs','wait'],['cargo build','err'],['@fmt','done'],['psql'],['Terminal'],['@api','run'],['make verify']];
+const AVAIL=900-12-112-40;
+const strip=(ts,a,hx)=>{const w=Math.max(85,Math.min(220,Math.floor(AVAIL/ts.length)));return `<div class="bar"><div class="lead"><i class="tl"></i><i class="tl"></i><i class="tl"></i><span class="sn">kido</span></div><div class="tabs ${a&&w<110?'nonum':''}" style="--w:${w}px">${ts.map((t,i)=>`<div class="tab ${t[2]?'on':''}"><span class="n">${i+1}</span><span class="t">${t[0]}</span>${a?`<span class="slot ${hx===i?'hx':''}">${M[t[1]]||''}<span class="x">×</span></span>`:M[t[1]]||''}</div>`).join('')}</div><div class="plus">+</div></div>`};
+const V=[['A','A. Band','The tab on the screen is a band the height of the strip: the tint and a 2 px accent line at its foot, as the focused row of the sidebar turned on its side. One line under the strip.'],
+ ['B','B. Line','Words only. The tab on the screen has the main colour and a 2 px accent line on the strip\'s foot line. No fill.'],
+ ['C','C. Words','No line and no fill. The tab on the screen has the main colour and an accent number; the others are faint.'],
+ ['D','D. Row band','The same band as a sidebar row: 26 pt high, the tint, and the accent bar at its left edge. No line under the strip.']];
+const app=(t,b)=>`<div class="th app A">${t}<div class="body">${b}</div></div>`;
+document.getElementById('grid').innerHTML=`<div class="col"><h2>A, developed (chosen 2026-12-12)</h2><p>Widths as shipped: every tab has the same width, the room divided by the count, not under 85 pt and not over 220 pt; past that the strip scrolls. The name is cut at its end. The mark has a fixed 16 pt slot at the tab's right end, so names do not move; the pointer on that slot shows × in its place (third strip: on tab 4). Hover on a tab: its name takes the main colour, no fill. The marks are those of the sidebar rows.</p>${app(strip(few,1),'Six windows: 122 pt each.')}${app(strip(many,1),'Eleven windows: 85 pt each, the strip scrolls; the last tabs are past the edge. Under 110 pt a tab has no number.')}${app(strip(few,1,3),'The pointer on the mark slot of tab 4.')}</div><div class="col old"><h2>The four first drawings</h2></div>`+V.map(v=>`<div class="col"><h2>${v[1]}</h2><p>${v[2]}</p><div class="th app ${v[0]}">${strip(few)}<div class="body">The pane.</div></div><div class="th app ${v[0]}">${strip(many)}<div class="body">Eleven windows and a long name.</div></div></div>`).join('');
+document.getElementById('dk').onchange=e=>document.querySelectorAll('.app').forEach(a=>a.classList.toggle('dark',e.target.checked));
+if(location.hash.includes('dark'))document.getElementById('dk').click();
+</script>

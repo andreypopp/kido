@@ -9,9 +9,7 @@ final class SidebarSeparator: NSView {
 }
 
 final class SidebarShadow: NSView {
-    static let dockedWidth: CGFloat = 48
-    enum Shape: Equatable { case docked, floating(NSRect) }
-    var shape = Shape.docked { didSet { if shape != oldValue { needsDisplay = true } } }
+    var card = NSRect.zero { didSet { if card != oldValue { needsDisplay = true } } }
     override func setFrameSize(_ newSize: NSSize) {
         let previous = bounds.size
         super.setFrameSize(newSize)
@@ -26,19 +24,12 @@ final class SidebarShadow: NSView {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             bounds.clip()
             let shadow = NSShadow()
-            let path: NSBezierPath
-            switch shape {
-            case .docked:
-                shadow.shadowOffset = NSSize(width: 4, height: 0)
-                path = NSBezierPath(rect: NSRect(x: -66, y: 2, width: 64, height: max(0, bounds.height - 4)))
-            case .floating(let rect):
-                let clip = NSBezierPath(rect: bounds)
-                clip.append(NSBezierPath(roundedRect: rect, xRadius: 18, yRadius: 18))
-                clip.windingRule = .evenOdd
-                clip.addClip()
-                shadow.shadowOffset = NSSize(width: 0, height: -4)
-                path = NSBezierPath(roundedRect: rect.insetBy(dx: 2, dy: 2), xRadius: 16, yRadius: 16)
-            }
+            let clip = NSBezierPath(rect: bounds)
+            clip.append(NSBezierPath(roundedRect: card, xRadius: 18, yRadius: 18))
+            clip.windingRule = .evenOdd
+            clip.addClip()
+            shadow.shadowOffset = NSSize(width: 0, height: -4)
+            let path = NSBezierPath(roundedRect: card.insetBy(dx: 2, dy: 2), xRadius: 16, yRadius: 16)
             let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             let shadowStyle = Chrome.sidebarShadow(dark: dark)
             shadow.shadowBlurRadius = shadowStyle.blur
@@ -422,11 +413,12 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
         let clamped = min(maxSidebarWidth, max(minSidebarWidth, width))
         if !isCollapsed, width != clamped { splitView.setPosition(clamped, ofDividerAt: 0) }
         let background = runtime.background
-        tabs.theme = (runtime.unfocusedPaper, NSAppearance(named: background.isDark ? .darkAqua : .aqua))
-        let shade = background.shifted(runtime.sidebarShade)
-        listBackground = shade
-        separatorColor = runtime.sidebarSeparator
-        list.appearance = NSAppearance(named: shade.luminance < 0.179 ? .darkAqua : .aqua)
+        let theme = runtime.chromeTheme
+        tabs.theme = (theme, NSAppearance(named: background.isDark ? .darkAqua : .aqua))
+        listBackground = background
+        list.theme = theme
+        separatorColor = list.theme.edge
+        list.appearance = NSAppearance(named: background.isDark ? .darkAqua : .aqua)
         list.terminalDark = background.isDark
     }
 
@@ -520,13 +512,9 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
             if shadow.superview !== root { root.addSubview(shadow, positioned: .below, relativeTo: focusEdge) }
             if isFloating {
                 shadow.frame = focusEdge.frame.insetBy(dx: -32, dy: -32).intersection(root.bounds)
-                shadow.shape = .floating(focusEdge.convert(focusEdge.bounds, to: shadow))
-            } else {
-                shadow.frame = NSRect(x: separator.frame.maxX, y: separator.frame.minY,
-                                      width: min(SidebarShadow.dockedWidth, max(0, root.bounds.maxX - separator.frame.maxX)), height: separator.frame.height)
-                shadow.shape = .docked
+                shadow.card = focusEdge.convert(focusEdge.bounds, to: shadow)
             }
-            shadow.isHidden = isCollapsed
+            shadow.isHidden = !isFloating
             focusEdge.floating = isFloating
             updateFocusEdge()
         }

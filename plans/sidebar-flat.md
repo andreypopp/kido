@@ -247,8 +247,9 @@ keeps its look (U): it passes the system status colours, which
 
 Deleted from `Chrome`: `windowSelection`, `tabPill`,
 `sidebarOutageAlpha` (replaced by `Theme.outageAlpha`: 0.5, 0.65
-dark), `sidebarStatus`, `sidebarIdleCircle`, `sessionName`,
-`sidebarShadow`, `shadowMask` when it has no other reader.
+dark), `sidebarStatus`, `sidebarIdleCircle`, `sessionName`.
+`sidebarShadow` and `shadowMask` stay: the floating card's shadow
+reads them.
 `rowSelection`, `rowHover`, `closeHover` and `sessionMenuHover` stay
 for the palette, the runtimes footer and the session menu.
 
@@ -277,7 +278,8 @@ unknown-field error, as `window.sidebar_shade` does today
   and `shade` (254–257), `SidebarDensity` (268–275), the default of
   `SidebarDetailFontSize`, the JSON fixtures (324, 371), the range
   table (433) and `sidebar_sizes_and_density_are_checked` (540).
-- `make schemas` regenerates `share/ko/config-schema.json` and
+- `make schemas` regenerates `share/ko/config-schema.json`, and
+  `make -C app ko-model` then regenerates
   `app/Packages/KoModel/Sources/KoModel/KoSchema.swift`.
 - `GhosttyRuntime.sidebarShade` (39) is deleted.
 - A schema change makes the release a coordinated one: Kido.app
@@ -366,8 +368,11 @@ Files and changes:
   scroller insets, the −20 width and the `locationHoverInset` branches
   of `cellFrame` and `positionInsertion`; `viewWillDraw`'s hairline
   stays for the floating card.
-- `app/App/Sidebar.swift`: delete `SidebarShadow` (11–51), `shadow`
-  (247) and its layout (520–529); `updateAppearance` (412–431) sets
+- `app/App/Sidebar.swift`: only the docked shadow goes.
+  `SidebarShadow` (11–51) stays for the floating card: its `Shape`
+  becomes one `card: NSRect`, and it is hidden when the sidebar is
+  not floating; the native glass shadow stays cleared; the floating
+  references do not change. `updateAppearance` (412–431) sets
   `listBackground = background`, `list.appearance` from
   `background.isDark`, the theme, and no shade.
 - The outage look of pane rows (50% / 65% opacity) is in this unit,
@@ -396,9 +401,10 @@ Tests that fail first:
   equals the title's; the mark's right edge at width − 8; a large
   size (T 18, D 13) keeps the formulas.
 - Visual, deleted with their rule: `ToolbarTests.testSidebarShade`
-  (1104), `testSidebarShadowResize` (832), `testSidebarContrast*`
+  (1104), `testSidebarContrast*`
   (1240–1242) and `SidebarChildrenTests.testWindowBlockLayers` (283).
   `testSidebarDefaultLight/Dark` stay and pin the pure background.
+  `testSidebarShadowResize` (832) loses only its docked assertions.
   `PaneRenderingTests` 304–309 and 801–822 lose their `shade` keys.
 - Visual, new states of the mockups, light and dark, in
   `SidebarChildrenTests` or a new `FlatSidebarTests`: `flat.html`

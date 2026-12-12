@@ -23,7 +23,7 @@ import XCTest
           keyboard: {option_as_alt: left}
           mouse: {scroll_multiplier: {precision: 2, discrete: 4}, hide_while_typing: true}
           clipboard: {read: allow, write: deny, copy_on_select: true, paste_protection: false, trim_trailing_spaces: false}
-          sidebar: {shade: -30}
+          sidebar: {detail_font_size: 12}
           window: {unfocused_shift: -10}
           keys: {ctrl+e: 'text:X', ctrl+v: paste_from_clipboard}
           theme: {light: solarized-light, dark: solarized-dark}
@@ -70,7 +70,7 @@ import XCTest
         let board = NSPasteboard(name: .init(UUID().uuidString))
         defer { board.releaseGlobally() }
         let runtime = try XCTUnwrap(GhosttyRuntime(configFile: file, pasteboard: board))
-        XCTAssertEqual(runtime.sidebarShade, 0.3)
+        XCTAssertEqual(runtime.values.sidebar.detailFontSize, 12)
         XCTAssertEqual(runtime.unfocusedShift, 0.1)
         XCTAssertEqual(runtime.clipboard.read, .allow)
         XCTAssertEqual(runtime.clipboard.write, .deny)
@@ -221,16 +221,16 @@ import XCTest
             wait(for: [done], timeout: 5)
             runtime.onConfigChange = {}
         }
-        reload("app: {font: {size: 20}, sidebar: {shade: 30, sessions: all}}\n")
+        reload("app: {font: {size: 20}, sidebar: {detail_font_size: 12, sessions: all}}\n")
         XCTAssertEqual(runtime.values.font.size, 20)
-        XCTAssertEqual(runtime.sidebarShade, 0.3)
+        XCTAssertEqual(runtime.values.sidebar.detailFontSize, 12)
         XCTAssertNil(runtime.configError)
         XCTAssertEqual(runtime.values.sidebar.sessions, .all)
         reload("app: {sidebar: {sessions: invalid}}\n")
         XCTAssertEqual(runtime.values.sidebar.sessions, .all)
         reload("app: {font: {size: wrong}}\n")
         XCTAssertEqual(runtime.values.font.size, 20)
-        XCTAssertEqual(runtime.sidebarShade, 0.3)
+        XCTAssertEqual(runtime.values.sidebar.detailFontSize, 12)
         XCTAssertNotNil(runtime.configError)
         reload("")
         XCTAssertNil(runtime.configError)
@@ -238,15 +238,70 @@ import XCTest
         XCTAssertEqual(runtime.values.sidebar.sessions, .current)
     }
 
+    func testFlatSidebarGeometry() throws {
+        let defaults = try AppConfig.defaults().config.app.sidebar
+        for settings in [defaults, .init(detailFontSize: 13, fontSize: 18, sessions: .current)] {
+            let metrics = SidebarMetrics(settings)
+            let list = SidebarView(metrics: metrics)
+            list.frame = NSRect(x: 0, y: 0, width: 329, height: 500)
+            list.layoutSubtreeIfNeeded()
+            XCTAssertEqual(list.table.enclosingScrollView?.contentInsets.left, 0)
+            let cases: [(Int, SidebarRow.Status)] = [(0, .running), (1, .running), (2, .running), (0, .working)]
+            for (indent, status) in cases {
+                var row = SidebarRow(id: .pane(SessionID(number: 0), PaneID(number: 0)), kind: .program(nil), indent: indent, title: "Terminal", second: .none, status: status, focused: false, root: WindowID(number: 0), started: 0)
+                row.placement = .first(number: 1)
+                let cell = SidebarCell(metrics)
+                cell.frame = NSRect(x: 0, y: 0, width: 329, height: metrics.height(row))
+                cell.configure(row, now: 65_000_000_000)
+                cell.layoutSubtreeIfNeeded()
+                XCTAssertEqual(metrics.height(row), settings.fontSize == 14 ? 23 : 28)
+                XCTAssertEqual(cell.visualTitleRect.minX, indent == 0 ? 12 + (settings.detailFontSize * 1.4).rounded() + 6 : 38 + CGFloat(indent - 1) * settings.fontSize)
+                if settings.fontSize == 14 { XCTAssertEqual(cell.visualTitleRect.minX, [32, 38, 52][indent]) }
+                let baseline = cell.visualTitleRect.minY + metrics.regular.ascender
+                XCTAssertEqual(cell.clockRect.minY + metrics.code.ascender, baseline)
+                XCTAssertEqual(cell.visualNumberRect.minY + metrics.code.ascender, baseline)
+                XCTAssertEqual(cell.close.frame.maxX, cell.bounds.width - 8)
+                let markWidth: CGFloat = status == .working ? 15 : 6
+                XCTAssertEqual(cell.visualMarkCenter.x + markWidth / 2, cell.bounds.width - 8)
+                XCTAssertEqual(cell.clockRect.maxX + 6, cell.visualMarkCenter.x - markWidth / 2)
+                let second = SidebarRow(id: row.id, kind: row.kind, indent: indent, title: row.title, second: .record(msg: "working"), status: row.status, focused: false, root: row.root)
+                XCTAssertEqual(metrics.height(second), settings.fontSize == 14 ? 37 : 45)
+            }
+        }
+    }
+
+    func testFoldMarksFitAtMaximumDetailSize() throws {
+        let metrics = SidebarMetrics(.init(detailFontSize: 16, fontSize: 20, sessions: .current))
+        let font = NSFont.monospacedSystemFont(ofSize: 16, weight: .regular)
+        for expanded in [false, true] {
+            var row = SidebarRow(id: .pane(.init(number: 0), .init(number: 0)), kind: .program(nil), indent: 0, title: "Parent", second: .none, status: .quiet, focused: false, root: .init(number: 0))
+            row.disclosure = .branch(expanded: expanded, hidden: expanded ? [] : [.init(status: .running)])
+            let cell = SidebarCell(metrics)
+            cell.frame = NSRect(x: 0, y: 0, width: 360, height: metrics.height(row))
+            cell.configure(row, now: 0)
+            cell.layoutSubtreeIfNeeded()
+            let glyph = (expanded ? "⌄" : "›") as NSString
+            let width = ceil(glyph.size(withAttributes: [.font: font]).width)
+            XCTAssertGreaterThan(width, 8)
+            XCTAssertEqual(cell.visualChevronRect.width, width)
+            XCTAssertEqual(cell.visualChevronRect.minX, cell.visualTitleRect.maxX + 6)
+            XCTAssertTrue(cell.disclosure.frame.contains(NSPoint(x: cell.visualChevronRect.midX, y: cell.visualMarkCenter.y)))
+            if !expanded {
+                XCTAssertEqual(cell.children.frame.minX, cell.visualChevronRect.maxX + 4)
+                XCTAssertEqual(cell.disclosure.frame.maxX, cell.children.frame.maxX)
+            }
+        }
+    }
+
     func testSidebarLaunchUsesConfiguredInsetsWithoutAMetricsUpdate() throws {
-        let list = SidebarView(metrics: SidebarMetrics(.init(density: .compact, detailFontSize: 13, fontSize: 18, sessions: .current, shade: 5)))
+        let list = SidebarView(metrics: SidebarMetrics(.init(detailFontSize: 13, fontSize: 18, sessions: .current)))
         list.frame = NSRect(x: 0, y: 0, width: 329, height: 500)
         list.layoutSubtreeIfNeeded()
         let scroll = try XCTUnwrap(list.table.enclosingScrollView)
-        XCTAssertEqual(scroll.contentInsets.left, 10)
-        XCTAssertEqual(scroll.contentInsets.right, 10)
-        XCTAssertEqual(scroll.scrollerInsets.right, -10)
-        XCTAssertEqual(list.table.frame.width, 309)
+        XCTAssertEqual(scroll.contentInsets.left, 0)
+        XCTAssertEqual(scroll.contentInsets.right, 0)
+        XCTAssertEqual(scroll.scrollerInsets.right, 0)
+        XCTAssertEqual(list.table.frame.width, 329)
     }
 
     func testSidebarSizesReloadWithoutReplacingRows() throws {
@@ -278,23 +333,23 @@ import XCTest
             return .item(Item(pane: numberedPane, window: WindowID(number: UInt32(number))))
         }
         let numberedRows = sidebarRows(numbered)
-        XCTAssertEqual(list.metrics.numberWidth, 7)
+        XCTAssertEqual(list.metrics.numberColumn, 14)
         cell.configure(numberedRows[0], now: 0)
         cell.layoutSubtreeIfNeeded()
-        XCTAssertEqual(cell.visualNumberRect.minX, 10, accuracy: 0.5)
+        XCTAssertEqual(cell.visualNumberRect.maxX, 26, accuracy: 0.5)
         cell.configure(numberedRows[9], now: 0)
         cell.layoutSubtreeIfNeeded()
-        XCTAssertLessThan(cell.visualNumberRect.minX, 10)
-        XCTAssertEqual(cell.visualNumberRect.maxX, 17)
+        XCTAssertGreaterThanOrEqual(cell.visualNumberRect.minX, 12)
+        XCTAssertEqual(cell.visualNumberRect.maxX, 26)
         var clockRow = sidebarRows(snapshot)[0]
         clockRow.started = 0
         cell.configure(clockRow, now: 65_000_000_000)
         cell.layoutSubtreeIfNeeded()
         let clock = cell.clock
         let oldWidth = cell.clockRect.width
-        XCTAssertEqual(table.rect(ofRow: 0).height, 28)
-        XCTAssertEqual(table.rect(ofRow: 1).height, 42)
-        XCTAssertEqual(list.runtimeSection.frame.height, 57 + 1 / owner.window.backingScaleFactor)
+        XCTAssertEqual(table.rect(ofRow: 0).height, 23)
+        XCTAssertEqual(table.rect(ofRow: 1).height, 37)
+        XCTAssertEqual(list.runtimeSection.frame.height, 55 + 1 / owner.window.backingScaleFactor)
         func reload(_ text: String) throws {
             let changed = expectation(description: "sidebar config reload")
             runtime.onConfigChange = { owner.updateAppearance(); changed.fulfill() }
@@ -306,32 +361,28 @@ import XCTest
             table.tile()
         }
         try reload("app: {sidebar: {font_size: 18, detail_font_size: 13}}\n")
-        XCTAssertEqual(table.rect(ofRow: 0).height, 33)
-        XCTAssertEqual(table.rect(ofRow: 1).height, 49)
+        XCTAssertEqual(table.rect(ofRow: 0).height, 28)
+        XCTAssertEqual(table.rect(ofRow: 1).height, 45)
         XCTAssertTrue(table.view(atColumn: 0, row: 0, makeIfNecessary: false) === cell)
         XCTAssertEqual(cell.clock, clock)
         XCTAssertEqual(scroll.contentInsets.top, 12)
         XCTAssertEqual(scroll.contentInsets.bottom, 7)
         XCTAssertGreaterThan(cell.clockRect.width, oldWidth)
-        XCTAssertEqual(cell.clockRect.minY + NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular).ascender - NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular).capHeight / 2, 16.5)
+        XCTAssertEqual(cell.clockRect.minY + list.metrics.code.ascender, cell.visualTitleRect.minY + list.metrics.regular.ascender)
         XCTAssertEqual(list.runtimeSection.rowRect(0).height, 33)
         XCTAssertEqual(list.runtimeSection.frame.height, 66 + 1 / owner.window.backingScaleFactor)
         XCTAssertEqual((cell.runtimeText?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.pointSize, 13)
-        try reload("app: {sidebar: {font_size: 18, detail_font_size: 13, density: compact}}\n")
-        XCTAssertEqual(table.rect(ofRow: 0).height, 27)
-        XCTAssertEqual(table.rect(ofRow: 1).height, 43)
-        XCTAssertEqual(list.runtimeSection.rowRect(0).height, 33)
         try reload("app: {sidebar: {font_size: bad}}\n")
-        XCTAssertEqual(table.rect(ofRow: 0).height, 27)
-        try reload("app: {sidebar: {font_size: 10, detail_font_size: 16}}\n")
-        XCTAssertEqual(table.rect(ofRow: 0).height, 23)
-        XCTAssertEqual(table.rect(ofRow: 1).height, 36)
-        try reload("app: {sidebar: {font_size: 20, detail_font_size: 16}}\n")
-        XCTAssertEqual(table.rect(ofRow: 0).height, 36)
-        XCTAssertEqual(table.rect(ofRow: 1).height, 55)
-        try reload("")
         XCTAssertEqual(table.rect(ofRow: 0).height, 28)
-        XCTAssertEqual(table.rect(ofRow: 1).height, 42)
+        try reload("app: {sidebar: {font_size: 10, detail_font_size: 16}}\n")
+        XCTAssertEqual(table.rect(ofRow: 0).height, 18)
+        XCTAssertEqual(table.rect(ofRow: 1).height, 32)
+        try reload("app: {sidebar: {font_size: 20, detail_font_size: 16}}\n")
+        XCTAssertEqual(table.rect(ofRow: 0).height, 31)
+        XCTAssertEqual(table.rect(ofRow: 1).height, 51)
+        try reload("")
+        XCTAssertEqual(table.rect(ofRow: 0).height, 23)
+        XCTAssertEqual(table.rect(ofRow: 1).height, 37)
         var folded = snapshot
         folded.client = .init(session: snapshot.client.session, window: snapshot.client.window, pane: PaneID(number: 99))
         var foldedPane = pane
@@ -348,15 +399,15 @@ import XCTest
         for selected in [false, true, false] {
             if selected { table.selectRowIndexes([0], byExtendingSelection: false) } else { table.deselectAll(nil) }
             foldedCell.layoutSubtreeIfNeeded()
-            let font = selected ? list.metrics.selected : list.metrics.regular
+            let font = list.metrics.regular
             let width = ceil((foldedRow.title as NSString).size(withAttributes: [.font: font]).width)
-            XCTAssertEqual(foldedCell.children.frame.minX, list.metrics.leading(foldedRow) + width + 19)
+            XCTAssertEqual(foldedCell.children.frame.minX, list.metrics.leading(foldedRow) + width + 10 + list.metrics.closedFoldWidth)
         }
         table.selectRowIndexes([0], byExtendingSelection: false)
         table.keyboardSelection = false
         foldedCell.layoutSubtreeIfNeeded()
         let width = ceil((foldedRow.title as NSString).size(withAttributes: [.font: list.metrics.regular]).width)
-        XCTAssertEqual(foldedCell.children.frame.minX, list.metrics.leading(foldedRow) + width + 19)
+        XCTAssertEqual(foldedCell.children.frame.minX, list.metrics.leading(foldedRow) + width + 10 + list.metrics.closedFoldWidth)
     }
 
     func testSidebarDisclosureClicksKeysAndSessionState() throws {
@@ -463,49 +514,47 @@ import XCTest
         XCTAssertEqual(table.numberOfRows, 2)
         XCTAssertEqual(try cell(1).disclosure.accessibilityValue() as? Int, 0, "a recreated record starts folded")
         let base = try XCTUnwrap(sidebarRows(snapshot).first)
-        let deep = SidebarRow(disclosure: base.disclosure, id: .program(snapshot.client.session, pane.id, Data("deep".utf8)), kind: .program(nil), indent: 9, title: "Deep parent", second: .none, status: .running, focused: false, symbol: .terminal, root: snapshot.client.window, started: 0)
+        let deep = SidebarRow(disclosure: base.disclosure, id: .program(snapshot.client.session, pane.id, Data("deep".utf8)), kind: .program(nil), indent: 9, title: "Deep parent", second: .none, status: .running, focused: false, root: snapshot.client.window, started: 0)
         let deepCell = SidebarCell(list.metrics)
         deepCell.frame = NSRect(x: 0, y: 0, width: list.metrics.minimumWidth - 20, height: list.metrics.height(deep))
         deepCell.configure(deep, now: 445_500_000_000_000)
         deepCell.layoutSubtreeIfNeeded()
-        XCTAssertLessThan(deepCell.clockRect.minX - 8 - list.metrics.leading(deep), 13)
-        XCTAssertEqual(deepCell.disclosure.frame.width, 8)
+        XCTAssertTrue(deepCell.visualTitle.isEmpty)
+        XCTAssertEqual(deepCell.disclosure.frame.width, list.metrics.closedFoldWidth)
         XCTAssertLessThanOrEqual(deepCell.disclosure.frame.maxX, deepCell.clockRect.minX - 8)
         XCTAssertLessThanOrEqual(deepCell.disclosure.frame.maxX, deepCell.bounds.maxX)
         var summarized = base
         summarized.disclosure = .branch(expanded: false, hidden: Array(repeating: .init(status: .running), count: 9))
-        for density in [KoSchema.SidebarDensity.regular, .compact] {
-            let metrics = SidebarMetrics(.init(density: density, detailFontSize: 11, fontSize: 14, sessions: .current, shade: 5))
-            let cell = SidebarCell(metrics)
-            cell.frame = NSRect(x: 0, y: 0, width: metrics.minimumWidth - 20, height: metrics.height(summarized))
-            cell.configure(summarized, now: 0)
-            cell.layoutSubtreeIfNeeded()
-            let center: CGFloat = density == .regular ? 14 : 11
-            XCTAssertEqual(cell.children.circleCount, 6)
-            XCTAssertEqual(cell.visualChevronRect.size, NSSize(width: 8, height: 8))
-            XCTAssertEqual(cell.visualChevronRect.minX, cell.visualTitleRect.maxX + 5)
-            XCTAssertEqual(cell.visualChevronRect.midY, center)
-            XCTAssertEqual(cell.children.frame.minX, cell.visualChevronRect.maxX + 6)
-            XCTAssertEqual(cell.disclosure.frame.midY, center)
-            XCTAssertEqual(cell.children.frame.midY, center)
-            XCTAssertEqual(cell.close.frame.midY, center)
-            let glyphCenter = cell.children.countTextOrigin.y + metrics.clock.ascender - metrics.clock.capHeight / 2
-            XCTAssertEqual(cell.children.convert(NSPoint(x: 0, y: glyphCenter), to: cell).y, center)
-        }
-        let narrow = SidebarRow(disclosure: summarized.disclosure, id: deep.id, kind: .program(nil), indent: 3, title: "A long nested record title that truncates before its hidden children", second: .none, status: .running, focused: false, symbol: .terminal, root: base.root, started: 0)
+        let metrics = SidebarMetrics(.init(detailFontSize: 11, fontSize: 14, sessions: .current))
+        let cell = SidebarCell(metrics)
+        cell.frame = NSRect(x: 0, y: 0, width: metrics.minimumWidth - 20, height: metrics.height(summarized))
+        cell.configure(summarized, now: 0)
+        cell.layoutSubtreeIfNeeded()
+        let center: CGFloat = metrics.top + metrics.regular.ascender - metrics.regular.capHeight / 2
+        XCTAssertEqual(cell.children.circleCount, 6)
+        XCTAssertEqual(cell.visualChevronRect.size, NSSize(width: metrics.closedFoldWidth, height: metrics.titleLine))
+        XCTAssertEqual(cell.visualChevronRect.minX, cell.visualTitleRect.maxX + 6)
+        XCTAssertEqual(cell.visualChevronRect.minY + metrics.code.ascender, cell.visualTitleRect.minY + metrics.regular.ascender)
+        XCTAssertEqual(cell.children.frame.minX, cell.visualChevronRect.maxX + 4)
+        XCTAssertEqual(cell.disclosure.frame.midY, center)
+        XCTAssertEqual(cell.children.frame.midY, center)
+        XCTAssertEqual(cell.close.frame.midY, center)
+        let glyphCenter = cell.children.countTextOrigin.y + metrics.code.ascender - metrics.code.capHeight / 2
+        XCTAssertEqual(cell.children.convert(NSPoint(x: 0, y: glyphCenter), to: cell).y, center)
+        let narrow = SidebarRow(disclosure: summarized.disclosure, id: deep.id, kind: .program(nil), indent: 3, title: "A long nested record title that truncates before its hidden children", second: .none, status: .running, focused: false, root: base.root, started: 0)
         let narrowCell = SidebarCell(list.metrics)
         narrowCell.frame = NSRect(x: 0, y: 0, width: list.metrics.minimumWidth - 20, height: list.metrics.height(narrow))
         narrowCell.configure(narrow, now: 3_600_000_000_000)
         narrowCell.layoutSubtreeIfNeeded()
-        XCTAssertEqual(narrowCell.visualTitle, "…")
-        XCTAssertEqual(narrowCell.visualTitleRect.width, ceil(("…" as NSString).size(withAttributes: [.font: list.metrics.regular]).width))
-        XCTAssertEqual(narrowCell.visualChevronRect.size, NSSize(width: 8, height: 8))
-        XCTAssertEqual(narrowCell.visualChevronRect.minX, narrowCell.visualTitleRect.maxX + 5)
-        XCTAssertEqual(narrowCell.disclosure.frame.minX, narrowCell.visualTitleRect.maxX + 5)
-        XCTAssertEqual(narrowCell.children.frame.minX, narrowCell.disclosure.frame.minX + 14)
+        XCTAssertTrue(narrowCell.visualTitle.hasSuffix("…"))
+        XCTAssertLessThan(narrowCell.visualTitleRect.maxX, narrowCell.clockRect.minX - 8)
+        XCTAssertEqual(narrowCell.visualChevronRect.size, NSSize(width: narrowCell.metrics.closedFoldWidth, height: metrics.titleLine))
+        XCTAssertEqual(narrowCell.visualChevronRect.minX, narrowCell.visualTitleRect.maxX + 6)
+        XCTAssertEqual(narrowCell.disclosure.frame.minX, narrowCell.visualTitleRect.maxX + 6)
+        XCTAssertEqual(narrowCell.children.frame.minX, narrowCell.disclosure.frame.minX + narrowCell.metrics.closedFoldWidth + 4)
     }
 
-    func testSidebarFooterUsesItsNewHeaderAndActionRectsInBothDensities() throws {
+    func testSidebarFooterUsesItsNewHeaderAndActionRectsAtLargeSizes() throws {
         let section = RuntimeSection(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 329, height: 240), styleMask: [], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -524,27 +573,25 @@ import XCTest
             let event = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: section.convert(point, to: nil), modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: count, pressure: 0))
             section.mouseDown(with: event)
         }
-        for density in [KoSchema.SidebarDensity.regular, .compact] {
-            section.metrics = SidebarMetrics(.init(density: density, detailFontSize: 13, fontSize: 18, sessions: .current, shade: 5))
-            section.collapsed = false
-            section.layoutSubtreeIfNeeded()
-            XCTAssertEqual(section.rowRect(0).height, 33)
-            XCTAssertEqual(section.height, 66 + 1 / window.backingScaleFactor)
-            try click(NSPoint(x: 30, y: 31))
-            XCTAssertTrue(section.collapsed)
-            try click(NSPoint(x: 30, y: 31))
-            XCTAssertFalse(section.collapsed)
-            let action = section.actionRect(0)
-            XCTAssertEqual(action.width, 24)
-            try click(NSPoint(x: action.minX - 1, y: action.midY))
-            XCTAssertEqual(actions, density == .regular ? 0 : 1)
-            try click(NSPoint(x: action.midX, y: action.midY))
-            XCTAssertEqual(actions, density == .regular ? 1 : 2)
-            section.configError = "Invalid runtime configuration"
-            XCTAssertEqual(section.rowRect(0).minY, 66 + 1 / window.backingScaleFactor)
-            XCTAssertEqual(section.height, 99 + 1 / window.backingScaleFactor)
-            section.configError = nil
-        }
+        section.metrics = SidebarMetrics(.init(detailFontSize: 13, fontSize: 18, sessions: .current))
+        section.collapsed = false
+        section.layoutSubtreeIfNeeded()
+        XCTAssertEqual(section.rowRect(0).height, 33)
+        XCTAssertEqual(section.height, 66 + 1 / window.backingScaleFactor)
+        try click(NSPoint(x: 30, y: 31))
+        XCTAssertTrue(section.collapsed)
+        try click(NSPoint(x: 30, y: 31))
+        XCTAssertFalse(section.collapsed)
+        let action = section.actionRect(0)
+        XCTAssertEqual(action.width, 24)
+        try click(NSPoint(x: action.minX - 1, y: action.midY))
+        XCTAssertEqual(actions, 0)
+        try click(NSPoint(x: action.midX, y: action.midY))
+        XCTAssertEqual(actions, 1)
+        section.configError = "Invalid runtime configuration"
+        XCTAssertEqual(section.rowRect(0).minY, 66 + 1 / window.backingScaleFactor)
+        XCTAssertEqual(section.height, 99 + 1 / window.backingScaleFactor)
+        section.configError = nil
     }
 
     func testConfigNoticeKeepsGeometryAndStaysAboveLinkFailure() throws {

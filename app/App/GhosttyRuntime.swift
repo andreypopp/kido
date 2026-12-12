@@ -36,7 +36,6 @@ extension NSColor {
     let configFile: String
     let home: String
     func abbreviate(_ value: String) -> String { value == home || value.hasPrefix(home + "/") ? "~" + value.dropFirst(home.count) : value }
-    var sidebarShade: Double { abs(values.sidebar.shade) / 100 }
     var unfocusedShift: Double { abs(values.window.unfocusedShift) / 100 }
     private(set) var values: KoSchema.App
     private var loadedText: String
@@ -438,21 +437,24 @@ extension NSColor {
             default: selectionForeground = decoded
             }
         }
+        return (cursor, selectionBackground, selectionForeground, palette)
+    }
+
+    private var palette: [NSColor] {
         var palette = ghostty_config_palette_s()
         _ = ghostty_config_get(config, &palette, "palette", 7)
-        let colors = withUnsafePointer(to: &palette.colors) { pointer in
+        return withUnsafePointer(to: &palette.colors) { pointer in
             pointer.withMemoryRebound(to: ghostty_config_color_s.self, capacity: 256) { entries in
                 (0..<16).map { Self.color(entries[$0]) }
             }
         }
-        return (cursor, selectionBackground, selectionForeground, colors)
     }
 
     var background: NSColor { color("background") }
     var foreground: NSColor { color("foreground") }
     var separator: NSColor { background.mixed(toward: foreground, amount: 0.18) }
     var unfocusedPaper: NSColor { background.shifted(unfocusedShift) }
-    var sidebarSeparator: NSColor { background.isDark ? separator : background.mixed(toward: foreground, amount: 0.28) }
+    var chromeTheme: Chrome.Theme { Chrome.Theme(background: background, foreground: foreground, palette: palette) }
 
     private func color(_ key: String) -> NSColor { Self.color(key, config: config) }
     static func color(_ key: String, config: ghostty_config_t) -> NSColor {

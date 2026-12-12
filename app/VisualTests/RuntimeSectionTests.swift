@@ -117,48 +117,46 @@ import KoModel
             if let defaults { UserDefaults.standard.set(defaults, forKey: "runtimesCollapsed") }
             else { UserDefaults.standard.removeObject(forKey: "runtimesCollapsed") }
         }
-        for density in [KoSchema.SidebarDensity.regular, .compact] {
-            for dark in [false, true] {
-                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 329, height: 686), styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
-                window.isReleasedWhenClosed = false
-                window.colorSpace = .displayP3
-                window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-                let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
-                list.metrics = SidebarMetrics(.init(density: density, detailFontSize: 13, fontSize: 18, sessions: .current, shade: 5))
-                list.captionDelay = 0
-                list.terminalDark = dark
-                window.contentView = list
-                list.wantsLayer = true
-                list.layer?.backgroundColor = (dark ? NSColor(srgbRed: 0.137, green: 0.137, blue: 0.137, alpha: 1) : NSColor(srgbRed: 0.95, green: 0.928, blue: 0.879, alpha: 1)).cgColor
-                let runtime = KoSchema.ClientRuntime(kind: .ssh, name: "buildbox", source: .config, state: .up)
-                var snapshot = fixtureSnapshot(window: 1, pane: 1, [("main", [
-                    .window(.init(id: WindowID(number: 1), children: [
-                        fixtureItem(1, window: 1, "make verify", shellLifecycle(.running(.init(fullscreen: false, origin: .command(.init(command: "make verify", startedAt: fixtureSince))))), records: [.working(.init(id: "compile", started: fixtureSince))], mark: .running),
-                        fixtureItem(2, window: 1, "review", piLifecycle(session: "review"), records: [
-                            .working(.init(id: "checks", title: "Checks")),
-                            .idle(.init(id: "checks/lint", title: "Lint")),
-                            .idle(.init(id: "checks/tests", title: "Tests")),
-                        ]),
-                        fixtureItem(3, window: 1, parent: 2, "unit tests", shellLifecycle()),
-                        fixtureItem(4, window: 1, parent: 2, "checks", shellLifecycle()),
-                    ])),
-                    fixtureNode(5, "Terminal", shellLifecycle()),
-                ])])
-                snapshot.mapItems { if $0.id.number == 1 { $0.runtime = RuntimeMark.known(runtime, routed: false) } }
-                list.showFixture(snapshot)
-                list.runtimeSection.collapsed = false
-                list.runtimeSection.rows = [
-                    .init(runtime: runtime, panes: 3, stopping: false),
-                    .init(runtime: .init(kind: .container, name: "python", source: .config, state: .starting), panes: 0, stopping: false),
-                ]
-                list.layoutSubtreeIfNeeded()
-                XCTAssertEqual(list.visualRows[1].second, .none)
-                XCTAssertEqual(list.visualTable.rect(ofRow: 1).height, density == .compact ? 27 : 33)
-                XCTAssertTrue(list.visualRows.contains { !$0.hidden.isEmpty })
-                XCTAssertTrue(list.visualRows.contains { $0.started != nil })
-                sidebarSnapshot(list, "\(density.rawValue)-\(dark ? "dark" : "light")", testName: "sidebar-large-compact")
-                window.close()
-            }
+        for dark in [false, true] {
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 329, height: 686), styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.colorSpace = .displayP3
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
+            list.metrics = SidebarMetrics(.init(detailFontSize: 13, fontSize: 18, sessions: .current))
+            list.captionDelay = 0
+            list.terminalDark = dark
+            window.contentView = list
+            list.wantsLayer = true
+            list.layer?.backgroundColor = (dark ? NSColor(srgbRed: 0.137, green: 0.137, blue: 0.137, alpha: 1) : NSColor(srgbRed: 0.95, green: 0.928, blue: 0.879, alpha: 1)).cgColor
+            let runtime = KoSchema.ClientRuntime(kind: .ssh, name: "buildbox", source: .config, state: .up)
+            var snapshot = fixtureSnapshot(window: 1, pane: 1, [("main", [
+                .window(.init(id: WindowID(number: 1), children: [
+                    fixtureItem(1, window: 1, "make verify", shellLifecycle(.running(.init(fullscreen: false, origin: .command(.init(command: "make verify", startedAt: fixtureSince))))), records: [.working(.init(id: "compile", started: fixtureSince))], mark: .running),
+                    fixtureItem(2, window: 1, "review", piLifecycle(session: "review"), records: [
+                        .working(.init(id: "checks", title: "Checks")),
+                        .idle(.init(id: "checks/lint", title: "Lint")),
+                        .idle(.init(id: "checks/tests", title: "Tests")),
+                    ]),
+                    fixtureItem(3, window: 1, parent: 2, "unit tests", shellLifecycle()),
+                    fixtureItem(4, window: 1, parent: 2, "checks", shellLifecycle()),
+                ])),
+                fixtureNode(5, "Terminal", shellLifecycle()),
+            ])])
+            snapshot.mapItems { if $0.id.number == 1 { $0.runtime = RuntimeMark.known(runtime, routed: false) } }
+            list.showFixture(snapshot)
+            list.runtimeSection.collapsed = false
+            list.runtimeSection.rows = [
+                .init(runtime: runtime, panes: 3, stopping: false),
+                .init(runtime: .init(kind: .container, name: "python", source: .config, state: .starting), panes: 0, stopping: false),
+            ]
+            list.layoutSubtreeIfNeeded()
+            XCTAssertEqual(list.visualRows[1].second, .none)
+            XCTAssertEqual(list.visualTable.rect(ofRow: 1).height, 28)
+            XCTAssertTrue(list.visualRows.contains { !$0.hidden.isEmpty })
+            XCTAssertTrue(list.visualRows.contains { $0.started != nil })
+            sidebarSnapshot(list, "large-\(dark ? "dark" : "light")", testName: "sidebar-large-compact")
+            window.close()
         }
     }
 
@@ -208,7 +206,7 @@ import KoModel
                 ]
                 if state == "adhoc" { tree.append(fixtureNode(9, "pytest -x", shellLifecycle())) }
                 var sessions: [(name: String, nodes: [Node])] = [("main", tree), ("visa", [fixtureNode(10, "Terminal", shellLifecycle())])]
-                if state == "pinned-long" { for (i, name) in ["website", "tap", "bench", "notes"].enumerated() { sessions[0].nodes += [fixtureNode(UInt32(20 + i * 2), "@" + name, piLifecycle()), fixtureNode(UInt32(21 + i * 2), "Terminal", shellLifecycle())] } }
+                if state == "pinned-long" { for (i, name) in ["website", "tap", "bench", "notes", "docs", "lint", "release", "checks"].enumerated() { sessions[0].nodes += [fixtureNode(UInt32(20 + i * 2), "@" + name, piLifecycle()), fixtureNode(UInt32(21 + i * 2), "Terminal", shellLifecycle())] } }
                 var snapshot = fixtureSnapshot(window: 1, pane: 1, sessions)
                 snapshot.mapItems { item in
                     let index: Int? = switch item.id.number { case 1, 3, 4, 5: 0; case 6: 2; case 7: 3; default: nil }
@@ -224,7 +222,7 @@ import KoModel
                     section.mouseMoved(with: event)
                 }
                 XCTAssertEqual(section.height == 0, state == "none-hidden")
-                if state != "none-hidden" { XCTAssertEqual(section.frame.maxY, list.bounds.maxY - 10) }
+                if state != "none-hidden" { XCTAssertEqual(section.frame.maxY, list.bounds.maxY - list.metrics.footerBottom) }
                 let name = "\(dark ? "dark" : "light")-\(state)"
                 if state == "pinned-long" {
                     list.visualTable.tile()

@@ -363,9 +363,9 @@ final class RuntimeSection: NSView {
         let label = NSRect(x: metrics.inset + metrics.innerInset, y: metrics.inset, width: labelWidth, height: metrics.detail + 5)
         text("Runtimes", rect: label, font: metrics.section, color: Chrome.inkSecondary)
         let available = max(0, bounds.width - metrics.inset - metrics.innerInset - metrics.detail - 8 - label.maxX - 8)
-        let shown = (aggregate as NSString).size(withAttributes: [.font: metrics.clock]).width > available && configError == nil ? narrowAggregate : aggregate
-        let width = min(available, (shown as NSString).size(withAttributes: [.font: metrics.clock]).width)
-        let aggregateText = NSMutableAttributedString(string: shown, attributes: [.font: metrics.clock, .foregroundColor: Chrome.inkSecondary])
+        let shown = (aggregate as NSString).size(withAttributes: [.font: metrics.code]).width > available && configError == nil ? narrowAggregate : aggregate
+        let width = min(available, (shown as NSString).size(withAttributes: [.font: metrics.code]).width)
+        let aggregateText = NSMutableAttributedString(string: shown, attributes: [.font: metrics.code, .foregroundColor: Chrome.inkSecondary])
         if configError != nil {
             aggregateText.addAttribute(.foregroundColor, value: Chrome.errorText, range: NSRange(location: 0, length: aggregateText.length))
         } else if let failedPart, let range = shown.range(of: failedPart) {

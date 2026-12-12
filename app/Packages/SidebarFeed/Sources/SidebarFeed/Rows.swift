@@ -37,12 +37,12 @@ public struct SidebarRow: Equatable, Sendable {
         }
     }
     public enum Status: Comparable, Sendable {
-        case error, waiting, running, done, quiet, endedFailed, endedClean
+        case error, waiting, working, running, done, quiet, endedFailed, endedClean
         var folded: Self {
             switch self {
             case .error, .endedFailed: .error
             case .waiting: .waiting
-            case .running: .running
+            case .working, .running: .running
             case .done, .quiet, .endedClean: .quiet
             }
         }
@@ -94,11 +94,8 @@ public struct SidebarRow: Equatable, Sendable {
     public let status: Status
     public var indicatorDescription = ""
     public let focused: Bool
-    public enum Block: Equatable, Sendable { case single, first, middle, last }
-    public var block: Block?
+    public var grouped = false
     public var quietShell = false
-    public enum Symbol: Equatable, Sendable { case none, terminal, agent }
-    public let symbol: Symbol
     public enum Placement: Equatable, Sendable { case first(number: Int), following }
     public internal(set) var placement: Placement = .following
     public var root: WindowID
@@ -112,7 +109,7 @@ public struct SidebarRow: Equatable, Sendable {
             if let msg, !msg.isEmpty { text = msg }
             else {
                 text = switch status {
-                case .running: "working"
+                case .working, .running: "working"
                 case .waiting: "needs your input"
                 case .error, .endedFailed: "error"
                 case .done, .endedClean: "done"
@@ -194,11 +191,6 @@ extension Item {
         return false
     }
     public var acceptsRootClose: Bool { pane.rootCloseable && pane.inbox == true }
-    var symbol: SidebarRow.Symbol {
-        if isAgent { return .agent }
-        if case .live(let kind) = lifecycle, case .program = kind.local { return .none }
-        return .terminal
-    }
     var isAgent: Bool { agent != nil }
     var isMessageable: Bool {
         if case .live(let kind) = lifecycle, case .koaAgent = kind.local { pane.inbox == true } else { false }
@@ -312,7 +304,7 @@ extension Item {
             return (status, departure.status == .done ? "gone, exited" : "gone, \(departure.caption)")
         }
         switch pane.mark {
-        case .running: return (.running, "running")
+        case .running: return (isAgent ? .working : .running, "running")
         case .waiting: return (.waiting, "waiting")
         case .done: return (.done, "done")
         case .failed: return (.error, "failed")
@@ -397,7 +389,7 @@ public func sidebarRows(_ snapshot: Snapshot?, scope: SidebarScope?, expanded: S
                                  title: item.rowTitle, second: item.second,
                                  runtime: item.runtime,
                                  status: status, indicatorDescription: description, focused: isClient && markedRecord == nil,
-                                 quietShell: item.quietShell, symbol: item.symbol, root: root,
+                                 quietShell: item.quietShell, root: root,
                                  started: { if case .live = item.lifecycle, item.pane.parent != nil { item.pane.started } else { nil } }())
             let recordIDs = Set(records.map { Data($0.id.utf8) })
             var byParent: [Data?: [KoSchema.ProgramRecord]] = [:]
@@ -419,7 +411,7 @@ public func sidebarRows(_ snapshot: Snapshot?, scope: SidebarScope?, expanded: S
             func recordRows(_ parent: Data?, depth: Int) -> [Branch] {
                 (byParent[parent] ?? []).map { record in
                     let (status, description, title, msg, started): (SidebarRow.Status, String, String?, String?, Int?) = switch record {
-                    case .working(let r): (.running, "working", r.title, r.msg, r.started)
+                    case .working(let r): ((item.isKoa ? record.promptable : item.isAgent) ? .working : .running, "working", r.title, r.msg, r.started)
                     case .blocked(let r): (.waiting, "blocked", r.title, r.msg, r.started)
                     case .done(let r): (.done, "done", r.title, r.msg, nil)
                     case .error(let r): (.error, "error", r.title, r.msg, nil)
@@ -430,7 +422,7 @@ public func sidebarRows(_ snapshot: Snapshot?, scope: SidebarScope?, expanded: S
                                          title: title.flatMap { $0.isEmpty ? nil : $0 } ?? record.id,
                                          second: .record(msg: msg), status: [.done, .error].contains(status) && item.pane.recordsSeen ? .quiet : status,
                                          indicatorDescription: description, focused: record.id == markedRecord,
-                                         symbol: (item.isKoa ? record.promptable : item.isAgent) ? .agent : item.symbol == .none ? .none : .terminal, root: root, started: started)
+                                         root: root, started: started)
                     let children = recordRows(id, depth: depth + 1)
                     return finish(row, children: children)
                 }
@@ -447,7 +439,7 @@ public func sidebarRows(_ snapshot: Snapshot?, scope: SidebarScope?, expanded: S
         block[0].placement = .first(number: number + 1)
         if window == scope.window {
             for index in block.indices {
-                block[index].block = block.count == 1 ? .single : index == 0 ? .first : index == block.count - 1 ? .last : .middle
+                block[index].grouped = block.count > 1
             }
         }
         rows.append(contentsOf: block)

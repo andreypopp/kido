@@ -101,7 +101,7 @@ import XCTest
                 let list = SidebarView(metrics: metrics)
                 list.captionDelay = 0
                 window.contentView = list
-                list.layer?.backgroundColor = colors.background.shifted(colors.sidebarShade).cgColor
+                list.layer?.backgroundColor = colors.background.cgColor
                 var snapshot = sidebarChildrenFixture(records: records)
                 switch scenario {
                 case .waitCleared:
@@ -119,7 +119,7 @@ import XCTest
                     let records: [KoSchema.ProgramRecord] = (1...count).map { .working(.init(id: "child-\($0)", title: "A very long hidden child name that must ellipsize")) }
                     snapshot = fixtureSnapshot(window: 99, pane: 99, [("main", [.item(fixtureItem(0, "Parent", piLifecycle(.running(.init()), msg: "A very long activity caption that must ellipsize before the circles"), records: records, mark: .running))])])
                 case .countOnly, .summaryAbsent:
-                    let depth = scenario == .countOnly ? 3 : 4
+                    let depth = scenario == .countOnly ? 8 : 10
                     var path = ""
                     var records: [KoSchema.ProgramRecord] = []
                     for level in 1..<depth {
@@ -196,7 +196,7 @@ import XCTest
                     XCTAssertEqual(window.frame.width, metrics.minimumWidth)
                     XCTAssertFalse(cell.clock.isEmpty)
                     XCTAssertFalse(cell.disclosure.isHidden)
-                    XCTAssertEqual(cell.disclosure.frame.width, scenario == .summaryAbsent ? 8 : 14 + cell.children.frame.width)
+                    XCTAssertEqual(cell.disclosure.frame.width, metrics.closedFoldWidth + (cell.children.isHidden ? 0 : 4 + cell.children.frame.width))
                     XCTAssertEqual(list.visualRows[index].hidden.count, 9)
                     XCTAssertEqual(cell.children.isHidden, scenario == .summaryAbsent, "row width \(cell.bounds.width), leading \(list.metrics.leading(list.visualRows[index])), children \(cell.children.frame)")
                     if scenario == .countOnly { XCTAssertEqual(cell.children.circleCount, 0) }
@@ -276,48 +276,6 @@ import XCTest
                 checkSnapshot { verifyWindowView(content, named: name, record: $0) }
                 let fullscreen = try fullscreenHostImage(owner, root: content)
                 checkSnapshot { verifySnapshot(of: fullscreen, as: .pixels, named: name + "-fullscreen", record: $0) }
-            }
-        }
-    }
-
-    func testWindowBlockLayers() throws {
-        let previousNow = SidebarView.visualNow
-        SidebarView.visualNow = sidebarChildrenNow
-        defer { SidebarView.visualNow = previousNow }
-        for dark in [false, true] {
-            for name in ["single", "records-and-children", "keyboard-other", "keyboard-focused", "scroll-clipped"] {
-                let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 292, height: name == "scroll-clipped" ? 150 : 640), styleMask: [.titled], backing: .buffered, defer: false)
-                window.isReleasedWhenClosed = false
-                window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-                let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
-                list.captionDelay = 0
-                window.contentView = list
-                var snapshot = sidebarChildrenFixture(records: name == "records-and-children")
-                if name == "single" { snapshot = fixtureSnapshot(window: 0, pane: 0, [("main", [fixtureNode(0, "One pane", piLifecycle())])]) }
-                if name == "records-and-children" {
-                    let first = snapshot.sessions[0].nodes[0].item
-                    snapshot.sessions[0].nodes[0] = .window(.init(id: .init(number: 3000), children: [
-                        first, fixtureItem(3001, window: 3000, "Second pane", shellLifecycle()),
-                        fixtureItem(3002, window: 3000, parent: 3000, "Child agent", piLifecycle()),
-                    ]))
-                    snapshot.sessions[0].nodes[0].group.children[2].pane.started = sidebarChildrenNow - 368_000_000_000
-                }
-                if name == "records-and-children" { snapshot.client = .init(session: .init(number: 0), window: .init(number: 3000), pane: .init(number: 3000)) }
-                if name == "scroll-clipped" { snapshot.client = .init(session: .init(number: 0), window: .init(number: 458), pane: .init(number: 936)) }
-                list.showFixture(snapshot, expanded: name == "records-and-children" ? snapshot.sidebarRowIDs : [])
-                if name.hasPrefix("keyboard") {
-                    list.focus()
-                    let row = try XCTUnwrap(list.visualRows.firstIndex { name == "keyboard-focused" ? $0.focused : $0.target?.pane.number == 905 })
-                    list.visualTable.selectRowIndexes([row], byExtendingSelection: false)
-                    (list.visualTable as? Table)?.keyboardSelection = true
-                }
-                if name == "scroll-clipped" {
-                    list.layoutSubtreeIfNeeded()
-                    let row = try XCTUnwrap(list.visualRows.firstIndex { $0.target?.pane.number == 502 })
-                    list.visualScroll.contentView.scroll(to: NSPoint(x: 0, y: list.visualTable.rect(ofRow: row).minY + 8))
-                }
-                sidebarSnapshot(list, "\(name)-\(dark ? "dark" : "light")")
-                window.close()
             }
         }
     }

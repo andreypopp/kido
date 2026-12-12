@@ -108,8 +108,7 @@ ranged!(FontSize, 4.0..=72.0, 13.0);
 ranged!(LineHeight, -50.0..=100.0, 0.0);
 ranged!(FontScale, 0.5..=3.0, 1.0);
 ranged!(SidebarFontSize, 10.0..=20.0, 14.0);
-ranged!(SidebarDetailFontSize, 8.0..=16.0, 11.0);
-ranged!(SidebarShade, -100.0..=100.0, 5.0);
+ranged!(SidebarDetailFontSize, 8.0..=16.0, 10.0);
 ranged!(UnfocusedShift, -100.0..=100.0, 3.0);
 ranged!(PrecisionScroll, 0.01..=100.0, 1.0);
 ranged!(DiscreteScroll, 0.01..=100.0, 3.0);
@@ -251,10 +250,6 @@ pub struct SidebarSettings {
     pub font_size: SidebarFontSize,
     /// The size of the sidebar's other text in points; at most font_size where it is used.
     pub detail_font_size: SidebarDetailFontSize,
-    /// The vertical padding of rows and headers.
-    pub density: SidebarDensity,
-    /// The shade of the sidebar in percent. The sign follows the theme.
-    pub shade: SidebarShade,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -263,14 +258,6 @@ pub enum SidebarSessions {
     #[default]
     Current,
     All,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum SidebarDensity {
-    #[default]
-    Regular,
-    Compact,
 }
 
 #[cfg(test)]
@@ -321,7 +308,7 @@ mod tests {
                 "mouse": {"scroll_multiplier": {"precision": 1.0, "discrete": 3.0}, "hide_while_typing": false},
                 "clipboard": {"read": "ask", "write": "allow", "copy_on_select": false, "paste_protection": true, "trim_trailing_spaces": true},
                 "window": {"unfocused_shift": 3.0},
-                "sidebar": {"sessions": "current", "font_size": 14.0, "detail_font_size": 11.0, "density": "regular", "shade": 5.0},
+                "sidebar": {"sessions": "current", "font_size": 14.0, "detail_font_size": 10.0},
                 "webview": {"enabled": true, "inspector": false, "keep_hidden": 4, "font_scale": 1.0},
                 "keys": {}
             })
@@ -352,7 +339,7 @@ app:
     paste_protection: false
     trim_trailing_spaces: false
   window: {unfocused_shift: 0}
-  sidebar: {shade: -10}
+  sidebar: {detail_font_size: 12}
   keys:
     super+e: text:X
     ctrl+shift+arrow_up: csi:1;5A
@@ -368,7 +355,7 @@ app:
                 "mouse": {"scroll_multiplier": {"precision": 0.5, "discrete": 10.0}, "hide_while_typing": true},
                 "clipboard": {"read": "deny", "write": "deny", "copy_on_select": true, "paste_protection": false, "trim_trailing_spaces": false},
                 "window": {"unfocused_shift": 0.0},
-                "sidebar": {"sessions": "current", "font_size": 14.0, "detail_font_size": 11.0, "density": "regular", "shade": -10.0},
+                "sidebar": {"sessions": "current", "font_size": 14.0, "detail_font_size": 12.0},
                 "webview": {"enabled": true, "inspector": false, "keep_hidden": 4, "font_scale": 1.0},
                 "keys": {"alt+k": "unbind", "ctrl+shift+arrow_up": "csi:1;5A", "super+e": "text:X"}
             })
@@ -430,7 +417,6 @@ app:
         for (key, low, high) in [
             ("font: {size: ", 4.0, 72.0),
             ("font: {line_height: ", -50.0, 100.0),
-            ("sidebar: {shade: ", -100.0, 100.0),
             ("sidebar: {font_size: ", 10.0, 20.0),
             ("sidebar: {detail_font_size: ", 8.0, 16.0),
             ("window: {unfocused_shift: ", -100.0, 100.0),
@@ -537,21 +523,19 @@ app:
     }
 
     #[test]
-    fn sidebar_sizes_and_density_are_checked() {
-        let sidebar = app(
-            "app: {sidebar: {font_size: 10, detail_font_size: 16, density: compact, shade: -20}}\n",
-        )
-        .sidebar;
+    fn sidebar_is_flat() {
+        assert_eq!(f64::from(app("app: {}\n").sidebar.detail_font_size), 10.0);
+        for field in ["shade: 5", "density: compact"] {
+            let error = parse(&format!("app: {{sidebar: {{{field}}}}}\n")).unwrap_err();
+            assert!(error.to_string().contains("unknown field"));
+        }
+    }
+
+    #[test]
+    fn sidebar_sizes_are_checked() {
+        let sidebar = app("app: {sidebar: {font_size: 10, detail_font_size: 16}}\n").sidebar;
         assert_eq!(f64::from(sidebar.font_size), 10.0);
         assert_eq!(f64::from(sidebar.detail_font_size), 16.0);
-        assert_eq!(sidebar.density, super::SidebarDensity::Compact);
-        assert_eq!(f64::from(sidebar.shade), -20.0);
-        for value in ["regular", "compact"] {
-            assert!(parse(&format!("app: {{sidebar: {{density: {value}}}}}\n")).is_ok());
-        }
-        for value in ["Regular", "dense", "true", "12"] {
-            assert!(parse(&format!("app: {{sidebar: {{density: {value}}}}}\n")).is_err());
-        }
         assert!(parse("app: {sidebar: {unknown: 1}}\n").is_err());
         crate::config::refusals::<AppConfig>(&[(
             "app:\n  window: {sidebar_shade: 5}\n",

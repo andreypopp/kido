@@ -18,6 +18,13 @@ final class SessionHeaderCell: NSTableCellView {
     var contextMenu: (SessionMenuRow.Target) -> NSMenu? = { _ in nil }
     var metrics: SidebarMetrics { didSet { if metrics != oldValue { configureSymbols(); update(); needsLayout = true } } }
     var gap: CGFloat = 0 { didSet { needsLayout = true } }
+    var theme = Chrome.defaultTheme {
+        didSet {
+            guard theme != oldValue else { return }
+            children.theme = theme
+            if let header { children.alphaValue = header.availability == .ready ? 1 : theme.outageAlpha }
+        }
+    }
     private var header: SessionHeader?
     private let name = NSTextField(labelWithString: "")
     private let identity = NSTextField(labelWithString: "")
@@ -95,7 +102,7 @@ final class SessionHeaderCell: NSTableCellView {
         case .folded(let summary): children.content = summary; setAccessibilityValue(0)
         }
         children.metrics = metrics
-        children.outage = !available
+        children.alphaValue = available ? 1 : children.theme.outageAlpha
         updateControls()
     }
 

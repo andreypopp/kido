@@ -1413,3 +1413,118 @@ Where these notes and the mockups write `user@host` or "identity
 label" for a remote place, read this string. The mockups'
 `andrey@devbox` stands for a host that the user typed that way.
 Two places with the same string are one place.
+
+## Window tabs in the Koa look (`tabs.html`)
+
+The user chose form A, the band, from four drawings (2026-12-12).
+It is a design choice, not an authorisation to build; it belongs
+with the flat sidebar of `flat.html`, which is not approved.
+
+- The strip is 44 pt high with one 1 pt line (18%) at its foot.
+- A tab is a square cell of the strip's whole height. The tab on
+  the screen has the 12% accent tint and a 2 pt accent line at
+  its foot. No rounded shape, no stroke, no gap between tabs.
+- A tab: 14 pt inset, the window's number (10 pt code font,
+  faint), 6 pt, the name (12 pt, secondary; main colour on the
+  screen's tab and on hover), then a fixed 16 pt slot for the
+  mark, 6 pt from the tab's end. The name is cut at its end.
+- The marks are the sidebar rows': working dots, orange dot, red
+  dot, green check; nothing for a quiet window. The pointer on
+  the slot shows × in the mark's place (as shipped, the slot
+  only, not the whole tab).
+- Widths, scrolling, the plus, drag and Cmd-1..9 stay as shipped
+  (`WindowTabs.swift`: the room divided by the count, 85 to
+  220 pt, then the strip scrolls).
+- When the tabs' width is under 110 pt, no tab shows its number
+  (user, 2026-12-12: "drop the number"), so the name has the
+  room. All tabs change together, because they share one width.
+  Which marks show in which sidebar mode is as shipped.
+
+## The flat sidebar: six choices (user, 2026-12-12)
+
+From `flat-decisions.html`, the user chose 1A 2B 3A 4A 5B 6B.
+`flat.html` has them as its base. They are design choices, not an
+authorisation to build.
+
+1. The flat look: the focused row is a band (12% accent tint, a
+   3 pt accent bar at the edge); windows are apart by space; the
+   working mark is the three dots; the session name is 16 pt 600.
+2. A remote session's connection string is under its name.
+3. No icons before the titles.
+4. The sidebar has the pane's background and one 1 pt line (18%)
+   at its edge; no shade.
+5. Titles are 14 pt on a 19 pt line.
+6. A row with nothing on its second line is one line high. This
+   replaces the earlier rule that every row keeps the second line.
+
+Not drawn yet in this look: the keyboard selection, the hover
+controls, the current-session mode, the floating sidebar, a
+location's reconnecting and needs-action states, removing a recent
+location and the location's menu, and the session title beside the
+tabs with the sidebar closed. The vertical alignment of number and
+title is not settled.
+
+## The flat sidebar: parts (`flat-parts.html`; user, 2026-12-12)
+
+Chosen so far; design choices, not an authorisation to build.
+
+- Keyboard selection: a 1 pt accent outline inside the selected
+  row, no fill and no bar (form B). The focused pane's row keeps
+  its band.
+- One session at a time: the session's name is large (16 pt 600)
+  in the sidebar's top strip, with ⌄. Its menu stays the native
+  rounded macOS menu, not Koa's square Popup. The same holds for
+  the location's right-click menu (designer's reading).
+- The floating sidebar is a rounded card set in from the window
+  (form B), with a 1 pt accent edge while it has the keyboard.
+
+- With the sidebar closed, the session's name before the tabs is
+  large too (16 pt 600, form B), with ⌄ and the same menu.
+
+- Hover controls, as drawn: the pointer on a row's mark shows ×
+  in its place; the pointer on a session's head shows ↗ (open in
+  a new window) before its marks; + is always there. Text only,
+  the main colour under the pointer, no fills.
+- A location that is not connected, as drawn. Reconnecting: the
+  word "reconnecting" after the name and the three dots in place
+  of +, its sessions at half strength, still clickable. Needs
+  action: the reason in the error colour and an accent
+  "Reconnect" word under the name, sessions at half strength. A
+  recent location: its name only, faint; a click connects.
+- A recent location shows × at its right under the pointer; a
+  click removes it with no question (form A). The right-click
+  menus: connected: New Session, Disconnect; recent: Connect,
+  Remove from Recent.
+
+Dark, checked 2026-12-12, two corrections: the sessions of a
+location that is not connected are at 65% in dark (50% in light:
+half strength was too weak on the dark background); the floating
+card has no shadow in dark and a 1 pt edge at 30% on all four
+sides (the Popup's rule), with the accent edge inside it while it
+has the keyboard.
+
+All parts of `flat-parts.html` are chosen.
+
+Vertical alignment (`flat-align.html`; user, 2026-12-12, form A):
+the window number and the clock stand on the title's baseline.
+The status mark's middle is on the middle of the title's
+capitals. This settles the "centred visually" question.
+
+## Answers to the planner (2026-12-12)
+
+The planner's 25 questions and my answers are in the plan
+(`plans/sidebar-flat.md`). Corrections to the notes above: the
+floating card stays the shipped card (AppKit's inset and radius,
+its shadow and accent edge); only its contents are flat, so the
+12 pt radius and the "no shadow in dark" note do not hold. The
+edge line keeps the shipped strengths (28% light, 18% dark). The
+mockup's "⌘P" in the top strip is not a control. The user's answers (from @ko, 2026-12-12): the default
+`detail_font_size` is 10; one density (rows 23 and 37 pt), and
+`app.sidebar.density` goes; in all mode the "+ new session" row
+replaces the strip's +, only the toggle stays there, and the row
+makes the session on Local. Also theirs: the palette keeps its
+green dot and the system colours; the working dots are at rest in
+tabs; the error ink is only for the error status; the reason
+line, "+ new session" and ↗ are D + 1. The plan's "User
+decisions" list is the record; four units land on the branch
+`sidebar-flat` and merge whole.

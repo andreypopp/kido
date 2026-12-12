@@ -84,7 +84,7 @@ private func windowsFixture(_ state: KoSchema.AgentState = waiting(), mark: KoSc
 @Test func tiledTabStatusPrecedence() throws {
     let states: [KoSchema.AgentState] = [idle(), idle(outcome(1, .success)), working(), waiting(), idle(outcome(1, .failure))]
     let marks: [KoSchema.Mark] = [.none_, .done, .running, .waiting, .failed]
-    let expected: [SidebarRow.Status] = [.quiet, .done, .running, .waiting, .error]
+    let expected: [SidebarRow.Status] = [.quiet, .done, .working, .waiting, .error]
     for first in states.indices {
         for second in states.indices {
             let child = pane(1, window: 0, lifecycle: agent(states[second]), mark: marks[second])
