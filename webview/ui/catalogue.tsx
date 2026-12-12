@@ -8,6 +8,7 @@ import { Chip } from './chip.tsx';
 import { FootCells } from './foot-cells.tsx';
 import { LineField } from './line-field.tsx';
 import { Meter } from './meter.tsx';
+import { KeysCard, type KeyGroup } from './keys-card.tsx';
 import { TextButton } from './text-button.tsx';
 import { ToggleWords } from './toggle-words.tsx';
 import { PathRow, type Crumb } from './path-row.tsx';
@@ -21,6 +22,13 @@ const topicRows: TopicRow[] = [
   { id: 'queue', name: undefined, colour: 3, archived: false, working: false, waiting: false, queued: true, unread: 0, at: day },
   { id: 'flake', name: 'The e2e flake on Linux, with a long name that is cut', colour: 4, archived: false, working: false, waiting: false, queued: false, unread: 0, at: day },
   { id: 'old', name: 'Sidebar numbers', colour: 5, archived: true, working: false, waiting: false, queued: false, unread: 0, at: day - 6 * 86400000 },
+];
+const keyGroups: KeyGroup[] = [
+  { name: 'Move', rows: [{ chips: ['j', '↓'], label: 'Next row' }, { chips: ['k', '↑'], label: 'Previous row' }, { chips: ['J'], label: 'Next file' }, { chips: ['n'], label: 'Next change' }] },
+  { name: 'Comment', rows: [{ chips: ['c'], label: 'Comment on the row' }, { chips: ['Shift', '↓'], label: 'Extend the range down' }, { chips: ['⌫', 'Delete'], label: 'Delete the comment' }] },
+  { name: 'In the composer', rows: [{ chips: ['⌘', 'Return'], label: 'Save' }, { chips: ['Esc'], label: 'Cancel' }] },
+  { name: 'View', rows: [{ chips: ['s'], label: 'Split or stacked' }, { chips: ['w'], label: 'Wrap long lines, with a long text that is cut at its end' }, { chips: ['?'], label: 'This list' }] },
+  { name: 'Everywhere', rows: [{ chips: ['Esc'], label: 'Clear; back to the diff' }] },
 ];
 function Topics(): ReactNode {
   const [rows, setRows] = useState(topicRows);
@@ -173,6 +181,9 @@ function Parts(): ReactNode {
       <span className="ko-image-gone">shot-3.png · removed</span>
       {shown && <Overlay label="files-light.png" onClose={() => setShown(false)}><span className="ko-image ko-image-loading ko-catalogue-big" /><span className="ko-overlay-caption">files-light.png · 1140 × 1000 · 212 KB</span></Overlay>}
     </section>
+    <h2>KeysCard, on a surface</h2>
+    <div className="ko-surface ko-catalogue-keys" data-component="keys-card"><KeysCard title="Keys" groups={keyGroups} onClose={() => {}} /></div>
+    <div className="ko-surface ko-catalogue-keys ko-catalogue-keys-narrow"><KeysCard title="Keys" groups={keyGroups.slice(0, 2)} onClose={() => {}} /></div>
     <h2>TextButton</h2>
     <section className="ko-catalogue-row" data-component="text-button">
       <TextButton kind="rest" onClick={() => {}}>Cancel</TextButton>

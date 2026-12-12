@@ -1,0 +1,62 @@
+.ko-keys {
+  box-sizing: border-box;
+  padding: round(calc(var(--px) * 14), 1px) round(calc(var(--px) * 18), 1px) var(--s-6);
+  color: var(--ko-fg);
+  font: var(--ko-font-size)/var(--lh-ui) var(--prose);
+  container-type: inline-size;
+}
+.ko-keys-title {
+  display: flex;
+  margin: 0 0 round(calc(var(--px) * 10), 1px);
+  padding: 0;
+  color: var(--ko-fg);
+  font: 600 var(--fs-title)/var(--lh-title) var(--prose);
+}
+.ko-keys-close {
+  width: var(--lh-title);
+  height: var(--lh-title);
+  margin-inline-start: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--secondary);
+  font: 400 var(--fs-title)/var(--lh-title) var(--prose);
+}
+.ko-keys-close:hover { color: var(--ko-fg); }
+.ko-keys-close:focus-visible { outline: 0; text-decoration: underline 2px var(--accent); text-underline-offset: round(calc(var(--px) * 3), 1px); }
+.ko-keys-groups {
+  columns: 1;
+  column-gap: round(calc(var(--px) * 28), 1px);
+  font: var(--fs-ui)/var(--lh-ui) var(--prose);
+}
+@container (width >= calc(522em / 13)) { .ko-keys-groups { columns: 2; } }
+@container (width >= calc(822em / 13)) { .ko-keys-groups { columns: 3; } }
+.ko-keys-group { break-inside: avoid; margin: 0 0 round(calc(var(--px) * 14), 1px); }
+.ko-keys-name {
+  margin: 0 0 round(calc(var(--px) * 3), 1px);
+  padding: 0;
+  color: var(--secondary);
+  font: 600 var(--fs-small)/var(--lh-ui) var(--prose);
+}
+.ko-keys-rows {
+  display: grid;
+  grid-template-columns: round(calc(var(--px) * 112), 1px) minmax(0, 1fr);
+  grid-auto-rows: var(--h-row);
+  align-items: center;
+  margin: 0;
+}
+.ko-keys-chips { white-space: nowrap; }
+.ko-keys-label { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ko-key {
+  display: inline-block;
+  box-sizing: border-box;
+  min-width: var(--lh-ui);
+  height: var(--lh-ui);
+  margin-inline-end: var(--s-2);
+  padding: 0 round(calc(var(--px) * 5), 1px);
+  border-radius: var(--r-chip);
+  background: color-mix(in srgb, var(--ko-fg) var(--marked), transparent);
+  color: var(--ko-fg);
+  font: var(--fs-small)/var(--lh-ui) var(--code);
+  text-align: center;
+}

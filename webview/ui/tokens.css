@@ -5,6 +5,8 @@
   --lh-ui: round(calc(var(--px) * 18), 1px);
   --fs-small: round(calc(var(--px) * 11), 1px);
   --fs-mini: round(calc(var(--px) * 10), 1px);
+  --fs-title: round(calc(var(--px) * 14), 1px);
+  --lh-title: round(calc(var(--px) * 20), 1px);
   --lh-small: round(calc(var(--px) * 16), 1px);
   --lh-mini: round(calc(var(--px) * 14), 1px);
   --lh-code: round(up, calc(var(--px) * 19), 1px);
