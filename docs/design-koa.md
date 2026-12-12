@@ -622,7 +622,8 @@ the turn it reads "Worked for", in the error colour when a step of
 its own turn failed (a failed tool, an errored reply) and with
 "· aborted" after an abort. A session-wide row or another topic's
 error line inside the run keeps its own colour and does not colour
-the run. A notice as a step has the chevron and opens only when it
+the run. A tool that the user's stop
+cancelled ends as a tool with an error, so it is a failed step. A notice as a step has the chevron and opens only when it
 has more than its label shows; else its slot stays empty. The duration is whole
 seconds rounded up, so it is never zero. The names summary stays in
 the line's title and accessible label. The page's one clock ticks the
@@ -881,7 +882,13 @@ where it was left, at its end if it was following. The scroll
 state's scope has the topic, so each topic keeps its own position
 and room. When the shown topic becomes empty because its last turn
 was moved, the chat goes to the topic that received the turn and
-lands at that turn.
+lands at that turn. Both landings put their row at the lead, the
+transcript's top padding, which is where the first row stands and
+where the sent turn lands: the topic's title is pinned over the
+chat's top, so a row at the viewport's top would be under it. Only
+these placed rows use the lead; a saved anchor is a measured offset
+and restores exactly, also for a row that the user left partly
+under the title.
 
 **A view switch is atomic** ("Views" gives the cover). The
 old presentation stays until the new one is rendered, measured,
@@ -1381,10 +1388,13 @@ field is absent. The kinds:
   on the item and lives as it does (over a reload and a rebuild, not
   over a restart). A typed command never makes a topic.
 - Every other notice, a command's row with no topic and a summary
-  are session-wide. A provider's error is the `error` of a reply: a
-  reply with an error text shows whole in its topic and as its error
-  line alone in every other topic. The item is not copied; the page
-  only shows it so.
+  are session-wide. A provider's error is the `error` of a reply
+  that stopped with an error: such a reply shows whole in its topic,
+  its error line in the error colour, and as that line alone in
+  every other topic. The item is not copied; the page only shows it
+  so. The text of an aborted reply (the user's stop) is not an
+  error: it shows in its own topic only, and not in the error
+  colour.
 
 A session-wide row shows in the session's first topic from the
 session's start, because a session's startup notices stand before

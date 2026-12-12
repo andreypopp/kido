@@ -1777,7 +1777,7 @@ function topicChanged(from: TopicId, to: TopicId, moves: readonly { from: TopicI
   transcriptHistory.cancel('request');
   refreshItems(); editor.setText(drafts.get(draftKey()) ?? '');
   refreshBash(); refreshComposer(); dialogs(); invalidateTopics();
-  if (landing !== undefined && shown(landing)) decide({ type: 'navigate', anchor: { item: { kind: 'message', seq: landing }, offset: 0, edge: 'row' } });
+  if (landing !== undefined && shown(landing)) decide({ type: 'navigate', lead: true, anchor: { item: { kind: 'message', seq: landing }, offset: 0, edge: 'row' } });
   if (!order.length && transcriptHistory.more) void transcriptHistory.earlier(); else transcriptHistory.fill();
 }
 function applyState(record: State) {

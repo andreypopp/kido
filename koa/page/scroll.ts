@@ -11,7 +11,7 @@ export type Saved = ({ scope: Scope; anchor: Anchor; last: number } | { scope: S
 type Geometry = { top: number; max: number; viewport: number; width: number; origin: number };
 type Candidate = { row?: RowId; index: number; visible: boolean; status: 'read' | 'unread' | 'own' };
 type PendingSend = Room & { id: number; topic: string; state: 'sent' | 'shown' | 'started' | 'queued' };
-type Restore = { at: 'end' } | { at: 'reader'; anchor: Anchor } | { at: 'anchor'; saved: Saved & { anchor: Anchor } };
+type Restore = { at: 'end' } | { at: 'reader'; anchor: Anchor; lead?: true } | { at: 'anchor'; saved: Saved & { anchor: Anchor } };
 type Glide = { from: number; start: number };
 type Mode =
   | { kind: 'following'; glide?: Glide }
@@ -45,7 +45,7 @@ export type ScrollEvent =
   | { type: 'reset'; epoch: string }
   | { type: 'scope'; scope: Scope; anchor?: Anchor }
   | { type: 'load-failed'; generation: number }
-  | { type: 'navigate'; anchor: Anchor };
+  | { type: 'navigate'; anchor: Anchor; lead?: true };
 export type Row = { item: ItemId; top: number; bottom: number; windowTop?: number };
 export type Lookup = { kind: 'mounted'; row: Row } | { kind: 'unmounted'; row: Row } | { kind: 'unloaded' } | { kind: 'removed'; next?: Row };
 export type Measure = Geometry & Observation & {
@@ -237,7 +237,7 @@ export function reduce(previous: State, events: readonly ScrollEvent[]): { state
         state.mode = { kind: 'following', ...(event.reducedMotion ? {} : { glide: { from: event.top, start: event.now } }) };
         break;
       case 'visibility': break;
-      case 'navigate': state.mode = { kind: 'landing', target: { at: 'reader', anchor: event.anchor } }; break;
+      case 'navigate': state.mode = { kind: 'landing', target: { at: 'reader', anchor: event.anchor, ...(event.lead ? { lead: true } : {}) } }; break;
       case 'layout':
         if (event.cause === 'toggle') state.mode = { kind: 'reader', anchor: event.anchor };
         break;
@@ -247,7 +247,7 @@ export function reduce(previous: State, events: readonly ScrollEvent[]): { state
   }
   if (state.mode.kind === 'landing' && state.mode.target.at === 'unread') {
     const first = firstUnread(state);
-    if (first) state.mode = { kind: 'landing', target: { at: 'reader', anchor: { item: { kind: 'message', seq: first.seq, ...(first.row ? { row: first.row } : {}) }, offset: 0, edge: 'row' } } };
+    if (first) state.mode = { kind: 'landing', target: { at: 'reader', lead: true, anchor: { item: { kind: 'message', seq: first.seq, ...(first.row ? { row: first.row } : {}) }, offset: 0, edge: 'row' } } };
   }
   return { state, scrolled };
 }
@@ -288,11 +288,12 @@ export function place(previous: State, m: Measure): { state: State; decision: De
       if (anchor) {
         const found = m.lookup(anchor.item);
         if (found.kind === 'mounted' || found.kind === 'unmounted') {
-          const target = Math.max(0, Math.min(max, found.row.top - anchor.offset));
-          if (mode.kind === 'landing' || m.layout === 'toggle' || Math.abs(target - m.top) >= 1) scrollTop = target;
+          const offset = target?.at === 'reader' && target.lead ? m.lead : anchor.offset;
+          const position = Math.max(0, Math.min(max, found.row.top - offset));
+          if (mode.kind === 'landing' || m.layout === 'toggle' || Math.abs(position - m.top) >= 1) scrollTop = position;
           if (found.kind === 'unmounted') request = { type: 'mount', item: anchor.item };
-          else if (mode.kind === 'landing' && m.settled) mode = { kind: 'reader', anchor };
-          if (mode.kind === 'reader' && m.layout === 'toggle' && target >= max) mode = { kind: 'following' };
+          else if (mode.kind === 'landing' && m.settled) mode = { kind: 'reader', anchor: target?.at === 'reader' && target.lead ? { ...anchor, offset: found.row.top - position } : anchor };
+          if (mode.kind === 'reader' && m.layout === 'toggle' && position >= max) mode = { kind: 'following' };
         } else if (found.kind === 'unloaded') request = { type: 'load', item: anchor.item, generation: state.generation };
         else if (mode.kind === 'landing') { scrollTop = max; if (m.settled) mode = { kind: 'following' }; }
         else if (found.next) mode = { kind: 'reader', anchor: { item: found.next.item, offset: found.next.top - m.top, edge: 'row' } };

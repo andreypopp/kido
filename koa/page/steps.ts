@@ -5,7 +5,7 @@ export type NoticeData = { key: string; at: number; name: 'note' | 'notify' | 'c
 export function noticeOf(item: WireItem): NoticeData | undefined {
   const base = { key: item.kind === 'assistant' ? item.seq + ':error' : 'notice:' + item.seq, at: item.at };
   switch (item.kind) {
-    case 'assistant': return item.error ? { ...base, name: 'error', level: 'error', content: { type: 'text', text: item.error } } : undefined;
+    case 'assistant': return item.error ? { ...base, name: 'error', level: item.stop === 'error' ? 'error' : undefined, content: { type: 'text', text: item.error } } : undefined;
     case 'notify': return { ...base, name: 'notify', level: item.level === 'info' ? undefined : item.level, content: { type: 'text', text: item.text.text } };
     case 'notice': return { ...base, name: 'note', content: { type: 'markdown', text: item.text } };
     case 'summary': return { ...base, name: item.source === 'branch' ? 'branch' : 'compacted', content: { type: 'summary', lead: item.source === 'branch' ? 'branch' : 'compacted', text: item.text } };

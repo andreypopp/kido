@@ -534,7 +534,7 @@ test('an emptied topic switches with its draft and lands on the moved turn', asy
   assert.equal(evaluate('topics.shown()'), B);
   assert.equal(evaluate('editor.text()'), 'Alpha draft');
   assert.equal(evaluate('transition?.cover.isConnected'), true);
-  assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify(scrolling.mode)'))), { kind: 'landing', target: { at: 'reader', anchor: { item: { kind: 'message', seq: 0 }, offset: 0, edge: 'row' } } });
+  assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify(scrolling.mode)'))), { kind: 'landing', target: { at: 'reader', lead: true, anchor: { item: { kind: 'message', seq: 0 }, offset: 0, edge: 'row' } } });
   evaluate('renderTopics()');
   assert.equal(evaluate('window.topicsShown.rows.some(row=>row.id==="aaaaaaaa")'), false);
   const key = app.listeners.get('keydown'); assert.ok(key);
@@ -2628,7 +2628,7 @@ test('text suffixes and another tool patch retain completed agent and tool DOM',
 test('notices join an open run but do not open one after prose', async () => {
   const app = await page();
   const result = app.run(`(()=>{
-    const tool=id=>({type:'tool',id,name:'bash',args:{text:'{}'},state:{type:'pending'}}),reply=(seq,blocks,error='')=>({seq,at:seq,revision:0,final:true,kind:'assistant',stop:'stop',error,blocks});
+    const tool=id=>({type:'tool',id,name:'bash',args:{text:'{}'},state:{type:'pending'}}),reply=(seq,blocks,error='')=>({seq,at:seq,revision:0,final:true,kind:'assistant',stop:error?'error':'stop',error,blocks});
     put(reply(0,[{...tool('first')}]));
     put({seq:1,at:1,kind:'notify',final:true,level:'warning',text:{text:'Careful\\nDetails',cut:0}});
     put(reply(2,[tool('second')],'Reply failed'));
@@ -5203,6 +5203,17 @@ test('the count is over every loaded item and markdown syntax does not match', a
   assert.equal((await page.answer('bold'))?.count, 2);
   assert.equal((await page.answer('**'))?.count, 0);
   assert.equal((await page.answer('`'))?.count, 0);
+});
+
+test('an aborted reply notice stays grey and a provider failure stays red', async () => {
+  for (const stop of ['aborted', 'error']) {
+    const page = await findPage();
+    page.open([{ seq: 0, revision: 0, at: 1, final: true, kind: 'assistant', stop, error: stop === 'aborted' ? 'This operation was aborted' : 'Provider failed', blocks: [{ type: 'thinking', text: 'Work' }] }]);
+    page.settle(8);
+    page.evaluate("window.testRun=(()=>{const walk=node=>runMarks.get(node)||[...node.children].map(walk).find(Boolean);return walk(views.get(0).view)})()");
+    assert.equal(page.evaluate("window.testRun.steps.some(step=>step.label.classList.contains('ko-run-error'))"), stop === 'error', stop);
+    assert.equal(page.evaluate("window.testRun.names.classList.contains('ko-run-error')"), stop === 'error', 'summary');
+  }
 });
 
 test('find selects agent and job bodies in their earlier run owner DOM', async () => {
