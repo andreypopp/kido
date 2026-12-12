@@ -1118,13 +1118,17 @@ function acceptHistory(rows: readonly WireItem[], source: 'snapshot' | 'update' 
   for (const item of rows) changedItem(item.seq, false);
   advanceAfter(); schedule();
 }
+let movedTurn: { from: TopicId; to: TopicId; seq: number } | undefined;
 function accept(value: WireItem) {
   const previous = shown(value.seq), { item, related } = installItem(value);
   if (item.kind === 'retopic') {
+    const first = item.ranges[0]?.[0], old = first === undefined ? undefined : items.get(first);
+    movedTurn = undefined;
+    if (first !== undefined && old && 'topic' in old && old.topic && old.topic !== item.topic) movedTurn = { from: old.topic, to: item.topic, seq: first };
     for (const [seq, row] of items) {
       switch (row.kind) {
         case 'user': case 'assistant': case 'agent': case 'job': case 'notice': case 'bash':
-          if (item.ranges.some(([first, last]) => seq >= first && seq <= last)) items.set(seq, canonicalItem({ ...row, topic: item.topic }));
+          if (item.ranges.some(([first, last]) => seq >= first && seq <= last)) items.set(seq, { ...row, topic: item.topic });
           break;
       }
     }
@@ -1780,7 +1784,7 @@ function moveDrafts(moves: readonly { from: TopicId; to: TopicId }[]) {
     if (owner.submitting.has(source)) owner.deferred.set(source, to); else moveDraft(source, target);
   }
 }
-function topicChanged(from: TopicId, to: TopicId, moves: readonly { from: TopicId; to: TopicId }[] = []) {
+function topicChanged(from: TopicId, to: TopicId, moves: readonly { from: TopicId; to: TopicId }[] = [], landing?: number) {
   const previous = draftKey(state.view.id, from);
   if (!transition) beginTransition(undefined, previous);
   drafts.set(previous, editor.text()); moveDrafts(moves);
@@ -1789,6 +1793,7 @@ function topicChanged(from: TopicId, to: TopicId, moves: readonly { from: TopicI
   transcriptHistory.cancel('request');
   refreshItems(); editor.setText(drafts.get(draftKey()) ?? '');
   refreshBash(); refreshComposer(); dialogs(); invalidateTopics();
+  if (landing !== undefined && shown(landing)) decide({ type: 'navigate', anchor: { item: { kind: 'message', seq: landing }, offset: 0, edge: 'row' } });
   if (!order.length && transcriptHistory.more) void transcriptHistory.earlier(); else transcriptHistory.fill();
 }
 function applyState(record: State) {
@@ -1803,6 +1808,8 @@ function applyState(record: State) {
   const previous = topics.aliases(state.sessionId);
   const topicState = record.view.type === 'root' && 'topics' in record ? topics.state(record.sessionId, record.topics, record.merged, memory?.topics.find(([id]) => id === record.sessionId)?.[1]) : undefined;
   const change = topicState?.selection, aliases = topics.aliases(record.sessionId), merged = [...aliases], aliasesChanged = JSON.stringify([...previous]) !== JSON.stringify(merged);
+  const landing = movedTurn && change && !scopeChanged && change.from === movedTurn.from && change.to === movedTurn.to ? movedTurn.seq : undefined;
+  movedTurn = undefined;
   const moves = [...topicState?.moves ?? []];
   if (restoreStoredDrafts && record.view.type === 'root' && record.sessionId !== undefined) {
     for (const key of drafts.keys()) if (key.startsWith(record.view.id + '\n')) {
@@ -1828,7 +1835,7 @@ function applyState(record: State) {
     draft.view(draftKey()); editor.setText(drafts.get(draftKey()) ?? '');
     if (!transition) drafts.delete(draftKey());
     refreshItems({ anchor: outgoingAnchor });
-  } else if (change) topicChanged(change.from, change.to, moves);
+  } else if (change) topicChanged(change.from, change.to, moves, landing);
   else if (aliasesChanged || wasFirst !== ('topics' in state && (!state.topics.length || state.first === topics.shown()))) { find = undefined; selected = undefined; refreshItems(); }
   windowDirty = true; schedule(); if (agentsChanged || viewChanged) for (const seq of views.keys()) dirty.add(seq);
   document.body.dataset.sessionId = state.sessionId ?? ''; element('items').hidden = state.life.type === 'switching';
@@ -1910,7 +1917,6 @@ function topicPresentation() {
   const host = element('topics'), root = state.view.type === 'root' && 'topics' in state ? state : undefined;
   host.hidden = !root;
   host.dataset.form = topicsForm;
-  document.body.classList.toggle('topics-narrow', !!root && topicsForm === 'narrow');
   const current = topics.shown(), topic = root?.topics.find(topic => topic.id === current);
   for (const id of ['transcript', 'dock']) { if (root) element(id).dataset.topicColour = String(topic?.colour ?? 'new'); else delete element(id).dataset.topicColour; }
   document.body.classList.toggle('empty-topic', !!root && !topic && !order.some(seq => { const item = shown(seq); return item && item.kind !== 'annotations' && item.kind !== 'retopic'; }) && !root.held.some(row => row.topic === current) && !isSubmitting() && !scrolling.unread.pendingSends.some(send => send.topic === current));

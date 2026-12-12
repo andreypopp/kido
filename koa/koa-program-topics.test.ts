@@ -157,7 +157,7 @@ test('topic routes name, archive, move and merge record changes and publish stat
     const custom = branch(app).findLast(entry => entry.type === 'custom' && entry.customType === (kind === 'turn' ? TURN_TOPIC : TOPIC));
     assert.ok(custom?.type === 'custom');
     assert.deepEqual(custom.data, kind === 'name' ? { topic: A, change: { type: 'name', name: 'Alpha name', by: 'user' } } : kind === 'archive' ? { topic: A, change: { type: 'archive', archived: true } } : kind === 'merge' ? { topic: A, change: { type: 'merge', into: B } } : { turn, topic: B });
-    await app.until(ofType('state', record => 'topics' in record && (kind === 'name' ? record.topics.some(row => row.id === A && row.name === 'Alpha name') : kind === 'archive' ? record.topics.some(row => row.id === A && row.archived) : kind === 'merge' ? !record.topics.some(row => row.id === A) : record.topics.some(row => row.id === A && row.at === 0))), cursor);
+    await app.until(ofType('state', record => 'topics' in record && (kind === 'name' ? record.topics.some(row => row.id === A && row.name === 'Alpha name') : kind === 'archive' ? record.topics.some(row => row.id === A && row.archived) : !record.topics.some(row => row.id === A))), cursor);
     if (kind === 'merge') {
       assert.deepEqual(app.records().slice(cursor).filter(ofType('item', record => record.item.kind === 'retopic')), []);
       const current = state(app); assert.ok('merged' in current); assert.deepEqual(current.merged, [[A, B]]);
@@ -248,9 +248,42 @@ test('a move rewrites the old marker in the next model request', { timeout: 1500
   await finished(app, 'first'); await finished(app, 'target', B);
   assert.deepEqual((await app.post('topics/name', { topic: B, name: 'Destination' })).status, 200);
   const before = await pageItems(app), first = before.items.find(item => item.kind === 'user' && item.text === 'first'); assert.ok(first);
+  const moving = app.count();
   assert.deepEqual((await app.post('topics/turn', { epoch: before.epoch, seq: first.seq, topic: B })).status, 200);
+  const moved = await app.until(ofType('state', record => 'merged' in record && record.merged.some(([from, to]) => from === A && to === B)), moving); assert.ok('topics' in moved && 'merged' in moved);
+  assert.deepEqual(moved.topics.map(row => row.id), [B]);
+  assert.deepEqual(moved.merged, [[A, B]]);
   await finished(app, 'next', B);
   assert.deepEqual(labels(app, 2), Array(3).fill(`[topic ${B}: Destination]`));
+  assert.deepEqual((await app.post('topics/name', { topic: A, name: 'Restored' })).status, 200);
+  assert.deepEqual((await app.post('topics/archive', { topic: A, archived: true })).status, 200);
+  const after = await pageItems(app);
+  const restoring = app.count();
+  assert.deepEqual((await app.post('topics/turn', { epoch: after.epoch, seq: first.seq, topic: A })).status, 200);
+  const restored = await app.until(ofType('state', record => 'topics' in record && record.topics.some(row => row.id === A)), restoring); assert.ok('topics' in restored);
+  assert.deepEqual(restored.topics.map(row => row.id), [A, B]);
+  assert.equal(restored.topics[0]?.name, 'Restored');
+  assert.equal(restored.topics[0]?.archived, true);
+  assert.equal(restored.topics[0]?.colour, 0);
+});
+test('held inputs keep an emptied topic until take-back', { timeout: 15000 }, async t => {
+  const app = await realFixture(t, { replies: [{ text: 'first answer' }, { gate: 'B', text: 'target answer' }] });
+  await finished(app, 'first');
+  await send(app, 'target', B);
+  await app.until(ofType('state', record => 'turn' in record && record.turn?.topic === B));
+  await send(app, 'held A');
+  await app.until(ofType('state', record => 'held' in record && record.held.some(row => row.topic === A)));
+  const before = await pageItems(app), first = before.items.find(item => item.kind === 'user' && item.text === 'first'); assert.ok(first);
+  const moving = app.count();
+  assert.equal((await app.post('topics/turn', { epoch: before.epoch, seq: first.seq, topic: B })).status, 200);
+  const kept = await app.until(ofType('state'), moving); assert.ok('topics' in kept && 'merged' in kept);
+  assert.deepEqual(kept.topics.map(row => row.id), [A, B]); assert.deepEqual(kept.merged, []);
+  const cursor = app.count();
+  assert.equal((await app.post('queue/clear', { topic: A })).status, 200);
+  const emptied = await app.until(ofType('state', record => 'held' in record && !record.held.length), cursor);
+  assert.ok('topics' in emptied && 'merged' in emptied);
+  assert.deepEqual(emptied.topics.map(row => row.id), [B]); assert.deepEqual(emptied.merged, [[A, B]]);
+  app.provider.release('B');
 });
 function replyNamed(items: readonly WireItem[], text: string) {
   const reply = items.find(item => item.kind === 'assistant' && item.blocks.some(block => block.type === 'text' && block.text === text)); assert.ok(reply); return reply;

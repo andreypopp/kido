@@ -20,8 +20,8 @@ export function createTopics(deps: { mint(): TopicId; changed(): void; since?: r
       if (aliases.has(oldFresh) && !removed.includes(oldFresh)) removed.push(oldFresh);
       const moves = removed.filter(topic => !known.has(topic)).map(topic => ({ from: topic, to: aliases.get(topic) ?? fresh }));
       for (const move of moves) notices.delete(move.from);
-      const newest = topics.filter(topic => !before?.known.has(topic.id)).sort((a, b) => b.at - a.at).map(topic => topic.id), added = new Set(newest);
-      const order = before ? [...newest, ...before.order.filter(id => known.has(id) && !added.has(id))] : newest;
+      const newest = topics.filter(topic => !before?.order.includes(topic.id)).sort((a, b) => b.at - a.at).map(topic => topic.id), added = new Set(newest);
+      const order = before ? [...newest, ...before.order.filter(id => (known.has(id) || aliases.has(id)) && !added.has(id))] : newest;
       session = id; sessions.set(id, { shown: target, known, aliases, order });
       if (from !== target) deps.changed();
       return { ...(same && from !== target ? { selection: { from, to: target } } : {}), moves };

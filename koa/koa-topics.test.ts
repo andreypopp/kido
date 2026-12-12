@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 import { parseTopicId, parseTurnId, parseTopicName } from './records.ts';
-import { TURN, TOPIC, TURN_TOPIC, BASH, createGate, noTopics, foldTopics, stepTopics, touchTopics, topicList, topicOf, resolveTopic, mergedTopics, firstTopic, hasTopic, nameable, lineage, movedTurns, bashTopic, turnDetails, parsePeerChoice, parseTopicAnswer, nameTopic, peerTopic } from './koa-topics.ts';
+import { TURN, TOPIC, TURN_TOPIC, BASH, createGate, noTopics, foldTopics, stepTopics, touchTopics, topicSnapshot, topicList, topicOf, resolveTopic, firstTopic, hasTopic, nameable, lineage, movedTurns, bashTopic, turnDetails, parsePeerChoice, parseTopicAnswer, nameTopic, peerTopic } from './koa-topics.ts';
 
 function topic(value: string) {
   const id = parseTopicId(value);
@@ -25,9 +25,10 @@ function entry(value: EntryInput): SessionEntry {
 const edit = (topic: typeof A, change: object) => entry({ type: 'custom', customType: TOPIC, data: { topic, change } });
 const made = (topic: typeof A) => edit(topic, { type: 'made' });
 test('first topic follows the earliest surviving making ordinal through merges',()=>{
-  assert.equal(firstTopic(noTopics()),undefined);assert.equal(firstTopic(foldTopics([made(B),made(A)])),B);
-  assert.equal(firstTopic(foldTopics([made(B),made(A),edit(B,{type:'merge',into:A})])),A);
-  assert.equal(firstTopic(foldTopics([made(B),made(A),edit(B,{type:'dropped'})])),A);
+  const keep = new Set([A, B]);
+  assert.equal(firstTopic(noTopics()),undefined);assert.equal(firstTopic(foldTopics([made(B),made(A)]), keep),B);
+  assert.equal(firstTopic(foldTopics([made(B),made(A),edit(B,{type:'merge',into:A})]), keep),A);
+  assert.equal(firstTopic(foldTopics([made(B),made(A),edit(B,{type:'dropped'})]), keep),A);
 });
 const marker = (turn = P, origin: object = { type: 'topic', topic: A }) => entry({ type: 'custom_message', customType: TURN, details: { turn, origin }, content: '', display: false });
 const move = (turn: typeof P, topic: typeof A) => entry({ type: 'custom', customType: TURN_TOPIC, data: { turn, topic } });
@@ -45,6 +46,33 @@ function fold(branch: SessionEntry[]) {
   return result;
 }
 
+test('moves hide empty topics, preserve kept and bash topics, and restore identity', () => {
+  const topics = fold([marker(), made(B), edit(A, { type: 'name', name: 'Alpha', by: 'user' }), move(P, B)]);
+  assert.deepEqual(topicList(topics).map(row => row.id), [B]);
+  assert.equal(firstTopic(topics), B);
+  assert.deepEqual(topicSnapshot(topics, new Set()), { topics: [row(B, 1)], merged: [[A, B]], first: B });
+  assert.deepEqual(topicSnapshot(topics, new Set([A])), { topics: [row(A, 0, 0, { name: 'Alpha' }), row(B, 1)], merged: [], first: A });
+  assert.deepEqual(topicSnapshot(topics, new Set()).merged, [[A, B]]);
+  assert.deepEqual(topicSnapshot(topics, new Set([A])).merged, []);
+  assert.equal(hasTopic(topics, A), true);
+  assert.deepEqual(topicList(topics, new Set([A])).map(row => row.id), [A, B]);
+  stepTopics(topics, edit(A, { type: 'archive', archived: true }));
+  assert.deepEqual(topicList(topics).map(row => row.id), [B]);
+  stepTopics(topics, move(P, A));
+  assert.deepEqual(topicList(topics), [row(A, 0, 0, { name: 'Alpha', archived: true })]);
+  stepTopics(topics, entry({ type: 'custom', customType: BASH, data: { topic: B } }));
+  assert.deepEqual(topicList(topics).map(row => row.id), [A, B]);
+});
+test('empty aliases resolve chains and stop at occupied topics', () => {
+  const topics = fold([marker(), made(B), made(C), move(P, B), move(P, C)]);
+  assert.deepEqual(topicSnapshot(topics, new Set()).merged, [[A, C], [B, C]]);
+  stepTopics(topics, move(P, A));
+  stepTopics(topics, marker(Q, { type: 'topic', topic: C }));
+  stepTopics(topics, move(P, B));
+  stepTopics(topics, move(P, A));
+  assert.deepEqual(topicSnapshot(topics, new Set()).merged, [[B, A]]);
+});
+
 test('1. made and markers make topics once', () => {
   assert.deepEqual(topicList(fold([made(A), marker(), made(A), marker(P, { type: 'topic', topic: B }), move(P, C)])), [row()]);
   assert.deepEqual(topicList(fold([marker()])), [row()]);
@@ -58,9 +86,9 @@ test('2. moves follow inheritance, not the reverse', () => {
 });
 test('3. merge chains and invalid merges', () => {
   const topics = fold([made(A), made(B), made(C), edit(A, { type: 'merge', into: B }), edit(B, { type: 'merge', into: C }), edit(C, { type: 'merge', into: A }), edit(C, { type: 'merge', into: C }), edit(topic('eeeeeeee'), { type: 'merge', into: C })]);
-  assert.deepEqual(topicList(topics), [row(C, 2)]);
+  assert.deepEqual(topicList(topics, new Set([C])), [row(C, 2)]);
   assert.deepEqual(resolveTopic(topics, A), C);
-  assert.deepEqual(topicList(fold([made(A), made(B), made(C), edit(A, { type: 'merge', into: B }), edit(A, { type: 'merge', into: C })])), [row(B, 1), row(C, 2)]);
+  assert.deepEqual(topicList(fold([made(A), made(B), made(C), edit(A, { type: 'merge', into: B }), edit(A, { type: 'merge', into: C })]), new Set([B, C])), [row(B, 1), row(C, 2)]);
 });
 test('4. merge keeps target archive; markers do not restore', () => {
   assert.deepEqual(topicList(fold([made(A), made(B), edit(B, { type: 'archive', archived: true }), edit(A, { type: 'merge', into: B }), marker(P, { type: 'topic', topic: B })])), [row(B, 1, 0, { archived: true })]);
@@ -70,6 +98,8 @@ test('5. legacy topic uses first entry id', () => {
   assert.deepEqual(topicList(topics), [row(topic('dddddddd'), 0, 10, { name: 'hello' }), row(A, 1)]);
   assert.deepEqual(topicOf(topics, undefined), 'dddddddd');
   assert.deepEqual(topicOf(fold([marker()]), undefined), undefined);
+  stepTopics(topics, made(B)); stepTopics(topics, move(P, B));
+  assert.deepEqual(topicList(topics).map(row => row.id), [topic('dddddddd'), B]);
 });
 test('6. first topic names', () => {
   for (const name of ['', 'koa', 'Session']) {
@@ -95,7 +125,7 @@ test('8. lineage', () => {
 });
 test('merged topic aliases report their resolved targets', () => {
   const topics = fold([made(A), made(B), made(C), edit(A, { type: 'merge', into: B }), edit(B, { type: 'merge', into: C })]);
-  assert.deepEqual(mergedTopics(topics), [[A, C], [B, C]]);
+  assert.deepEqual(topicSnapshot(topics, new Set()).merged, [[A, C], [B, C]]);
 });
 test('moved turns stop at explicit moves and include fallback inheritance', () => {
   assert.deepEqual(movedTurns(fold([marker(), marker(Q, { type: 'turn', turn: P }), marker(R, { type: 'turn', turn: Q })]), P), [P, Q, R]);
@@ -129,14 +159,15 @@ test('moved turns equal the topics changed by a move to a fresh topic', () => {
 });
 test('9. colours survive edits and wrap', () => {
   const branch = [made(A), made(B), made(C), edit(A, { type: 'merge', into: C }), edit(B, { type: 'archive', archived: true }), edit(C, { type: 'name', name: 'Third', by: 'user' })];
-  assert.deepEqual(topicList(fold(branch)), [row(B, 1, 0, { archived: true }), row(C, 2, 0, { name: 'Third' })]);
+  assert.deepEqual(topicList(fold(branch), new Set([B, C])), [row(B, 1, 0, { archived: true }), row(C, 2, 0, { name: 'Third' })]);
   const topics = fold([...branch, edit(B, { type: 'dropped' }), ...['dddddddd', 'eeeeeeee', 'ffffffff', '00000000'].map(id => made(topic(id)))]);
-  assert.deepEqual(topicList(topics)[1], row(topic('dddddddd'), 3));
-  assert.deepEqual(topicList(topics).at(-1), row(topic('00000000'), 0));
+  const keep = new Set([C, topic('dddddddd'), topic('eeeeeeee'), topic('ffffffff'), topic('00000000')]);
+  assert.deepEqual(topicList(topics, keep)[1], row(topic('dddddddd'), 3));
+  assert.deepEqual(topicList(topics, keep).at(-1), row(topic('00000000'), 0));
 });
 test('10. empty made topics accept edits', () => {
-  assert.deepEqual(topicList(fold([made(A), edit(A, { type: 'name', name: 'Empty', by: 'user' }), edit(A, { type: 'archive', archived: true })])), [row(A, 0, 0, { name: 'Empty', archived: true })]);
-  assert.deepEqual(topicList(fold([made(A), made(B), edit(A, { type: 'merge', into: B })])), [row(B, 1)]);
+  assert.deepEqual(topicList(fold([made(A), edit(A, { type: 'name', name: 'Empty', by: 'user' }), edit(A, { type: 'archive', archived: true })]), new Set([A])), [row(A, 0, 0, { name: 'Empty', archived: true })]);
+  assert.deepEqual(topicList(fold([made(A), made(B), edit(A, { type: 'merge', into: B })]), new Set([B])), [row(B, 1)]);
 });
 test('made after dropped restores the original topic; an earlier duplicate does not', () => {
   const topics = fold([made(A), edit(A, { type: 'name', name: 'Keep', by: 'user' })]);
@@ -145,7 +176,7 @@ test('made after dropped restores the original topic; an earlier duplicate does 
   assert.deepEqual(hasTopic(topics, A), false);
   stepTopics(topics, made(A));
   assert.deepEqual(hasTopic(topics, A), true);
-  assert.deepEqual(topicList(topics), [row(A, 0, 0, { name: 'Keep' })]);
+  assert.deepEqual(topicList(topics, new Set([A])), [row(A, 0, 0, { name: 'Keep' })]);
   assert.deepEqual(topicList(fold([made(A), made(A), edit(A, { type: 'dropped' })])), []);
   assert.deepEqual(hasTopic(fold([made(A), made(B), edit(A, { type: 'merge', into: B })]), A), true);
   assert.deepEqual(hasTopic(noTopics(), A), false);
@@ -156,11 +187,11 @@ test('10b. dropping requires no marker or paired command', () => {
   const bash = entry({ type: 'custom', customType: BASH, data: { topic: A } });
   assert.deepEqual(topicList(fold([made(A), bash, message('bashExecution', 9), edit(A, { type: 'dropped' })])), [row(A, 0, 9)]);
 });
-test('moved direct turns keep their original topic', () => {
-  assert.deepEqual(topicList(fold([marker(), made(B), move(P, B), edit(A, { type: 'dropped' })])), [row(), row(B, 1)]);
+test('moved direct turns hide their original topic', () => {
+  assert.deepEqual(topicList(fold([marker(), made(B), move(P, B), edit(A, { type: 'dropped' })])), [row(B, 1)]);
 });
-test('moved inherited turns keep their original topic', () => {
-  assert.deepEqual(topicList(fold([marker(), marker(Q, { type: 'turn', turn: P }), made(B), move(P, B), edit(A, { type: 'dropped' })])), [row(), row(B, 1)]);
+test('moved inherited turns hide their original topic', () => {
+  assert.deepEqual(topicList(fold([marker(), marker(Q, { type: 'turn', turn: P }), made(B), move(P, B), edit(A, { type: 'dropped' })])), [row(B, 1)]);
 });
 test('a completed bash protects its topic before its message', () => {
   const bash = entry({ type: 'custom', customType: BASH, data: { topic: A } });
@@ -180,7 +211,7 @@ test('a marker explicitly makes the reserved first topic', () => {
 test('a made edit explicitly makes the reserved first topic', () => {
   const D = topic('dddddddd');
   const bash = entry({ type: 'custom', customType: BASH, data: { topic: A } });
-  assert.deepEqual(topicList(fold([made(A), message('bashExecution', 9), bash, made(D)])), [row(A, 0, 9), row(D, 1)]);
+  assert.deepEqual(topicList(fold([made(A), message('bashExecution', 9), bash, made(D)])), [row(A, 0, 9)]);
 });
 test('a marker restores a dropped topic', () => {
   assert.deepEqual(topicList(fold([made(A), edit(A, { type: 'dropped' }), marker()])), [row()]);
@@ -196,7 +227,7 @@ test('11. activity uses message time and touch agrees', () => {
   const start = fold([marker()]);
   const stepped = fold([marker(), message(), entry({ type: 'custom', customType: 'other', data: {} })]);
   assert.deepEqual(topicList(stepped), [row(A, 0, 42)]);
-  assert.deepEqual(topicList(fold([marker(), message(), made(B), move(P, B)])), [row(), row(B, 1, 42)]);
+  assert.deepEqual(topicList(fold([marker(), message(), made(B), move(P, B)])), [row(B, 1, 42)]);
   assert.deepEqual(topicList(fold([marker(), message(), made(B), edit(A, { type: 'merge', into: B })])), [row(B, 1, 42)]);
   touchTopics(start, P, 42);
   assert.deepEqual(topicList(start), topicList(stepped));
@@ -223,8 +254,8 @@ test('14. parsers refuse invalid data', () => {
   assert.deepEqual(parseTopicName('bad]'), 'bad]');
   assert.deepEqual([parseTopicId('bad'), parseTurnId('bad'), parseTopicName('bad\u0001'), parseTopicName('x'.repeat(201)), turnDetails({ turn: P })], Array(5).fill(undefined));
   assert.deepEqual(turnDetails({ turn: P, origin: { type: 'topic', topic: A } }), { turn: P, origin: { type: 'topic', topic: A } });
-  assert.deepEqual(topicList(fold([made(A), entry({ type: 'custom', customType: TOPIC, data: { topic: A, change: { type: 'archive', archived: 'yes' } } })])), [row()]);
-  assert.deepEqual(topicList(fold([made(A), edit(A, { type: 'name', name: 'Bad', by: 'other' })])), [row()]);
+  assert.deepEqual(topicList(fold([made(A), entry({ type: 'custom', customType: TOPIC, data: { topic: A, change: { type: 'archive', archived: 'yes' } } })]), new Set([A])), [row()]);
+  assert.deepEqual(topicList(fold([made(A), edit(A, { type: 'name', name: 'Bad', by: 'other' })]), new Set([A])), [row()]);
 });
 
 test('small model answers use the first cleaned line and reject unusable choices',()=>{
@@ -481,7 +512,7 @@ test('a gate restores a taken-back topic and starts its next input', async () =>
   await gate.enter(input); gate.takeBack(A);
   assert.deepEqual(hasTopic(topics, A), false);
   await gate.enter(input);
-  assert.deepEqual(topicList(topics), [row()]);
+  assert.deepEqual(topicList(topics, new Set(gate.held().map(row => row.topic))), [row()]);
   gate.event('compaction_end'); await sending.called;
   assert.deepEqual(gate.turn(), A);
   assert.deepEqual(topicList(topics), [row()]);
@@ -493,7 +524,8 @@ test('taking back one topic does not drop an ensured command topic', async () =>
   gate.event('compaction_start');
   await gate.enter({ source: { type: 'chosen', topic: B }, send: async () => 'run', prompt: { text: 'held', attachments: [] } });
   gate.takeBack(B);
-  assert.deepEqual(topicList(topics), [row()]);
+  assert.equal(hasTopic(topics, A), true);
+  assert.deepEqual(topicList(topics), []);
 });
 test('a refused held input reports failure and starts the one after it', async () => {
   const { gate, failures } = gateFixture();
@@ -512,7 +544,7 @@ test('a refused held input reports failure and starts the one after it', async (
 });
 test('gate current follows a running external run or the newest topic', async () => {
   const { gate, topics, marks } = gateFixture();
-  stepTopics(topics, made(A));
+  stepTopics(topics, marker());
   gate.event('agent_start');
   const send = pendingSend();
   const sent = gate.enter({ source: { type: 'current' }, send: send.send });

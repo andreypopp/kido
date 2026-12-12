@@ -1,4 +1,4 @@
-import { createGate, noTopics, foldTopics, stepTopics, touchTopics, topicList, mergedTopics, firstTopic, movedTurns, resolveTopic, topicOf, TURN, TOPIC, TURN_TOPIC, BASH, type TopicEdit, type Topics, type Small, nameTopic, peerTopic, nameable } from './koa-topics.ts';
+import { createGate, noTopics, foldTopics, stepTopics, touchTopics, topicSnapshot, allTopics, movedTurns, resolveTopic, topicOf, TURN, TOPIC, TURN_TOPIC, BASH, type TopicEdit, type Topics, type Small, nameTopic, peerTopic, nameable } from './koa-topics.ts';
 import { parseTopicName, normalizeTopicName, type TopicId, type TopicName } from './records.ts';
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
@@ -53,8 +53,8 @@ function messageLine(message: Extract<AgentSessionEvent, { type: 'message_end' }
 }
 
 export function createView(options: ViewOptions) {
-  let topics = noTopics(), listed: { topics: ReturnType<typeof topicList>; merged: ReturnType<typeof mergedTopics>; first: ReturnType<typeof firstTopic> } | undefined;
-  const topicSnapshot = () => listed ??= { topics: topicList(topics), merged: mergedTopics(topics), first: firstTopic(topics) };
+  let topics = noTopics(), listed: ReturnType<typeof topicSnapshot> | undefined;
+  const listedTopics = () => listed ??= topicSnapshot(topics, new Set(gate?.held().map(row => row.topic)));
   const completedTopics: TopicId[] = [];
   const naming = new Map<TopicId, AbortController>();
   const cancelNames = () => { for (const controller of naming.values()) controller.abort(); naming.clear(); };
@@ -70,7 +70,7 @@ export function createView(options: ViewOptions) {
   };
   const lookupTopic = (id: TopicId) => {
     const topic = resolveTopic(topics, id);
-    return topicSnapshot().topics.find(row => row.id === topic);
+    return allTopics(topics).find(row => row.id === topic);
   };
   const topicModels = options.root;
   const gate = topicModels ? createGate({
@@ -92,7 +92,7 @@ export function createView(options: ViewOptions) {
       await session.sendCustomMessage({ customType: TURN, content: `[topic ${details.origin.type === 'topic' ? details.origin.topic : ''}]`, display: false, details });
       syncTopics(session.sessionManager.getLeafId());
     },
-    changed: () => publish(), failed: (error, prompt) => {
+    changed: () => { listed = undefined; publish(); }, failed: (error, prompt) => {
       hooks.notify(errorText(error), 'error');
       const agent = options.agent();
       if (prompt && agent.runtime && agent.session.sessionId === state.sessionId) {
@@ -368,7 +368,7 @@ export function createView(options: ViewOptions) {
     feed, attached, prompts: pendingPrompts, state, hooks, own, gate, editTopic,
     prepareCommand(topic: TopicId, command: string) {
       gate?.ensure(topic);
-      if (!topicList(topics).find(row => row.id === topic)?.name) {
+      if (!allTopics(topics).find(row => row.id === topic)?.name) {
         const name = parseTopicName(normalizeTopicName(replaceControlCharacters(command.split('\n')[0] ?? '')).slice(0, 200));
         if (name) editTopic({ topic, change: { type: 'name', name, by: 'command' } });
       }
@@ -418,7 +418,7 @@ export function createView(options: ViewOptions) {
       return { type: 'changed' };
     },
     get topics(): Topics { return topics; },
-    topicsState: () => { const topic = gate?.turn(); return { ...topicSnapshot(), held: gate?.held() ?? [], ...(topic ? { turn: { topic } } : {}) }; },
+    topicsState: () => { const topic = gate?.turn(); return { ...listedTopics(), held: gate?.held() ?? [], ...(topic ? { turn: { topic } } : {}) }; },
     get life() { return life; },
     set life(next: Life) { life = next; },
     get root() { return root; },

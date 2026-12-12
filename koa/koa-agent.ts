@@ -38,7 +38,7 @@ import { randomBytes } from "node:crypto";
 import { type WriteStream, createWriteStream, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import os from "node:os";
 import type { CompletionContext } from "./completion-context.ts";
-import { TURN, turnDetails, topicOf, topicList, type TopicSource } from './koa-topics.ts';
+import { TURN, turnDetails, topicOf, allTopics, type TopicSource } from './koa-topics.ts';
 import type { AgentHost, Agent, Extension, JobsView, SpawnPlan } from "./koa-agents.ts";
 import { runtimeExec, lineReader, openStream, runCommand, apiCall, apiArgs, KO_TIMEOUT_MS, type Reply, type ExecOptions, type ExecResult } from "./runtime-exec.ts";
 import { contentText, mintId, utf8Prefix, utf8Suffix, errorText, cleanLine, isRecord, isString, str } from "./text.ts";
@@ -2559,7 +2559,7 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
   pi.on('context', (event, ctx) => {
     if (host.self.parent) return { messages: event.messages.filter(message => message.role !== 'custom' || message.customType !== TURN) };
     const topics = host.self.view.topics;
-    const names = new Map(topicList(topics).map(topic => [topic.id, topic.name]));
+    const names = new Map(allTopics(topics).map(topic => [topic.id, topic.name]));
     const label = (details: ReturnType<typeof turnDetails>) => {
       const topic = details ? topicOf(topics, details.turn) : undefined;
       return `[topic ${topic}: ${topic === undefined ? 'not named yet' : names.get(topic) ?? 'not named yet'}]`;

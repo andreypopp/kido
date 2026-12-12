@@ -12,7 +12,9 @@ import { transcript } from './koa-transcript.ts';
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { runInNewContext } from "node:vm";
-import { stripTypeScriptTypes } from "node:module";
+import { createRequire, stripTypeScriptTypes } from "node:module";
+import { fileURLToPath } from 'node:url';
+import { build } from 'esbuild';
 import { markdown, markdownPlain } from "./page/markdown.ts";
 import { markdownLine } from "./markdown-line.ts";
 import { bashCommand } from "./prompt.ts";
@@ -354,16 +356,53 @@ test('the topics widget switches drafts and wires rename archive and merge route
   assert.deepEqual(calls,[['/topics/name',{sessionId:session,topic:A,name:'Renamed'}],['/topics/archive',{sessionId:session,topic:B,archived:true}],['/topics/merge',{sessionId:session,from:B,into:A}]]);
   assert.equal(evaluate('editor.hasFocus()'),true);
 });
+test('wide topic titles are plain text and fresh topics have only a narrow title', async () => {
+  const root = fileURLToPath(new URL('.', import.meta.url));
+  const compiled = await build({
+    stdin: { contents: `
+      import {mountTopics} from './page/topics.tsx';
+      const host={},topics=mountTopics(host),row={id:'aaaaaaaa',name:'Alpha',colour:0,archived:false,unread:2,working:true,waiting:false,queued:false};
+      const model={rows:[row],current:row.id,newId:'bbbbbbbb',form:'wide',focus(){},onShow(){},onName(){},onArchive(){},onMerge(){},onDrag(){}};
+      topics.render(model);const wide=host.html;
+      topics.render({...model,current:model.newId});const fresh=host.html;
+      topics.render({...model,current:model.newId,form:'narrow'});const narrow=host.html;
+      topics.render(undefined);globalThis.markup={wide,fresh,narrow,absent:host.html};
+    `, resolveDir: root },
+    bundle: true, write: false, platform: 'node', format: 'cjs', jsx: 'automatic',
+    alias: { react: root + '../webview/ui/node_modules/react', 'react-dom': root + '../webview/ui/node_modules/react-dom' },
+    define: { 'process.env.NODE_ENV': '"production"' },
+    plugins: [{ name: 'static-roots', setup(builder) {
+      builder.onLoad({ filter: /react-dom\/client\.js$/ }, () => ({
+        contents: "import {renderToStaticMarkup} from 'react-dom/server';export const createRoot=host=>({render:tree=>{host.html=renderToStaticMarkup(tree)}})", resolveDir: root,
+      }));
+    } }],
+  });
+  const markup = runInNewContext(compiled.outputFiles[0].text + ';markup', { require: createRequire(import.meta.url), process, TextEncoder, TextDecoder, queueMicrotask, setImmediate, clearImmediate, setTimeout, clearTimeout, Buffer });
+  assert.match(markup.wide, /<div class="ko-topics-line" data-topic-colour="0"><span class="ko-topics-line-name">Alpha<\/span><\/div>/);
+  assert.doesNotMatch(markup.wide, /<button[^>]*class="ko-topics-line"/);
+  assert.doesNotMatch(markup.fresh, /ko-topics-line/);
+  assert.match(markup.narrow, /<button[^>]*class="ko-topics-line"[^>]*>.*\+ new topic/);
+  assert.equal(markup.absent, '');
+});
+test('path views do not render topic titles or the topic widget', async () => {
+  const app = await page({ scroll: [], drafts: [], topics: [[session, A]] }, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords() });
+  evaluate('for(const record of records)apply(record)');
+  for (const type of ['subagent', 'job']) {
+    evaluate(`applyState({...state,view:{id:'${type}',type:'${type}',path:[],job:{name:'build',command:'make',service:false,startedAt:1,place:{type:'mac'},log:'/tmp/job',state:{type:'running'}}}});renderTopics()`);
+    assert.equal(evaluate('window.topicsShown'), undefined);
+  }
+});
 test('topic list focus waits for pointer endings but returns at once without a pointer', () => {
   const source = readFileSync(new URL('./page/topics.tsx', import.meta.url), 'utf8');
-  const body = source.slice(source.indexOf('type Model ='), source.indexOf('  return <><TopicsList')) + '\nreturn callbacks; }';
+  const body = source.slice(source.indexOf('type Model ='), source.indexOf('  return <>')) + '\nreturn callbacks; }';
   for (const ending of ['pointerup', 'pointercancel', 'click', 'dragend', 'drop']) {
     const hostEvents = new Map<string, (event?: unknown) => void>(), documentEvents = new Map<string, () => void>();
     let focused = 0;
     class Element { getAttribute() { return 'listbox'; } }
     const effects: (() => unknown)[] = [];
     const context = { HTMLElement: Element, useState: () => [undefined, () => {}], useRef: (current: unknown) => ({ current }), useLayoutEffect: (effect: () => unknown) => effects.push(effect), document: { addEventListener: (type: string, handler: () => void) => documentEvents.set(type, handler) } };
-    const callbacks = runInNewContext(stripTypeScriptTypes(body) + '\nTopicsView', context)({ model: { focus: () => focused++, onShow() {} }, host: { addEventListener: (type: string, handler: (event?: unknown) => void) => hostEvents.set(type, handler) }, register() {} });
+    const callbacks = runInNewContext(stripTypeScriptTypes(body) + '\nTopicsView', context)({ model: { rows: [], focus: () => focused++, onShow() {} }, host: { addEventListener: (type: string, handler: (event?: unknown) => void) => hostEvents.set(type, handler) }, register() {} });
     const effect = effects[0]; assert.ok(effect); effect();
     const focus = hostEvents.get('focusin'); assert.ok(focus);
     focus({ target: new Element() }); assert.equal(focused, 1, 'Non-pointer and keyboard listbox focus returns at once');
@@ -467,6 +506,32 @@ test('retopic changes the loaded projection and a merge switches with the cover'
   evaluate('for(const record of topicMerge.records)apply(record);renderDirty()');
   assert.deepEqual(evaluate('topics.shown()'), B); assert.deepEqual(evaluate('transition?.cover.isConnected'), true);
   assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify(order)'))), [0, 1, 2, 3, 4, 5, 6, 7]);
+});
+test('an emptied topic switches with its draft and lands on the moved turn', async () => {
+  const app = await page({ scroll: [], drafts: [], topics: [[session, A]] }, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords() });
+  evaluate(`for(const record of records)apply(record);renderDirty();window.originalOrder=window.topicsShown.rows.map(row=>row.id);editor.setText('Alpha draft');apply({type:'item',item:{kind:'retopic',seq:20,revision:0,at:1,final:true,ranges:[[0,1],[4,5]],topic:'bbbbbbbb'}});applyState({...state,topics:state.topics.filter(row=>row.id!=='aaaaaaaa'),merged:[['aaaaaaaa','bbbbbbbb']]});reduceEvents()`);
+  assert.equal(evaluate('topics.shown()'), B);
+  assert.equal(evaluate('editor.text()'), 'Alpha draft');
+  assert.equal(evaluate('transition?.cover.isConnected'), true);
+  assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify(scrolling.mode)'))), { kind: 'landing', target: { at: 'reader', anchor: { item: { kind: 'message', seq: 0 }, offset: 0, edge: 'row' } } });
+  evaluate('renderTopics()');
+  assert.equal(evaluate('window.topicsShown.rows.some(row=>row.id==="aaaaaaaa")'), false);
+  const key = app.listeners.get('keydown'); assert.ok(key);
+  const seen: unknown[] = [];
+  for (let i = 0; i < 3; i++) { key({ key: 'Tab', ctrlKey: true, preventDefault() {}, target: app.prompt() }); seen.push(evaluate('topics.shown()')); }
+  assert.equal(seen.includes(A), false);
+  evaluate('applyState({...state,topics:records[0].topics,merged:[]});renderTopics()');
+  assert.equal(evaluate('JSON.stringify(window.topicsShown.rows.map(row=>row.id))===JSON.stringify(window.originalOrder)'), true);
+});
+test('a move back restores its rows while the receiver keeps another turn', async () => {
+  const app = await page({ scroll: [], drafts: [], topics: [[session, A]] }, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords() });
+  evaluate(`for(const record of records)apply(record);apply({type:'item',item:{kind:'retopic',seq:20,revision:0,at:1,final:true,ranges:[[0,1]],topic:'bbbbbbbb'}});applyState({...state,topics:state.topics.filter(row=>row.id!=='aaaaaaaa'),merged:[['aaaaaaaa','bbbbbbbb']]});apply({type:'item',item:{kind:'retopic',seq:21,revision:0,at:2,final:true,ranges:[[0,1]],topic:'aaaaaaaa'}});applyState({...state,topics:records[0].topics,merged:[]});window.topicsShown.onShow('aaaaaaaa');renderDirty()`);
+  assert.equal(evaluate('items.get(0).topic'), A);
+  assert.equal(evaluate('items.get(1).topic'), A);
+  assert.equal(evaluate('items.get(3).topic'), B);
+  assert.equal(evaluate('order.includes(0)&&order.includes(1)&&!order.includes(3)'), true);
 });
 test('reset rows are authoritative before a rollback state replaces aliases', async () => {
   const app = await page({ scroll: [], drafts: [], topics: [[session, 'cccccccc']] }, 'raw'), evaluate = app.repl();

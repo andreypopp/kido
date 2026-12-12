@@ -15,6 +15,7 @@ type Data = {
   rows: Map<TopicId, TopicData>;
   turns: Map<TurnId, Turn>;
   merges: Map<TopicId, TopicId>;
+  receivers: Map<TopicId, TopicId>;
   protected: Set<TopicId>;
   bash: { turn: TurnId | undefined; at: number }[];
   pairs: TopicId[];
@@ -29,7 +30,7 @@ type Data = {
 const state = Symbol();
 export type Topics = { readonly [state]: Data };
 export function noTopics(): Topics {
-  return { [state]: { rows: new Map(), turns: new Map(), merges: new Map(), protected: new Set(), bash: [], pairs: [], firstAt: 0, firstOwned: false } };
+  return { [state]: { rows: new Map(), turns: new Map(), merges: new Map(), receivers: new Map(), protected: new Set(), bash: [], pairs: [], firstAt: 0, firstOwned: false } };
 }
 
 export function turnDetails(value: unknown): TurnDetails | undefined {
@@ -67,24 +68,30 @@ export function resolveTopic(topics: Topics, topic: TopicId): TopicId {
   while ((next = topics[state].merges.get(topic)) !== undefined) topic = next;
   return topic;
 }
-export function firstTopic(topics: Topics): TopicId | undefined {
-  const visible = new Set(topicList(topics).map(row => row.id));
-  for (const row of topics[state].rows.values()) { const id = resolveTopic(topics, row.id); if (!row.dropped && visible.has(id)) return id; }
-}
-export function mergedTopics(topics: Topics): [TopicId, TopicId][] {
-  const merges = topics[state].merges, memo = new Map<TopicId, TopicId>(), result: [TopicId, TopicId][] = [];
-  for (const from of merges.keys()) {
-    let into = from;
-    const path: TopicId[] = [];
+export function topicSnapshot(topics: Topics, keep: ReadonlySet<TopicId>) {
+  const rows = topicList(topics, keep), visible = new Set(rows.map(row => row.id));
+  const data = topics[state], edges = new Map(data.merges), result: [TopicId, TopicId][] = [];
+  for (const [from, into] of data.receivers) if (!visible.has(from) && !edges.has(from)) edges.set(from, into);
+  const memo = new Map<TopicId, TopicId | undefined>();
+  for (const from of edges.keys()) {
+    let into: TopicId | undefined = from;
+    const path = new Set<TopicId>();
     for (;;) {
-      const known = memo.get(into); if (known !== undefined) { into = known; break; }
-      const next = merges.get(into); if (next === undefined) break;
-      path.push(into); into = next;
+      if (memo.has(into)) { into = memo.get(into); break; }
+      if (path.has(into)) { into = undefined; break; }
+      const next = edges.get(into); if (next === undefined) break;
+      path.add(into); into = next;
     }
     for (const id of path) memo.set(id, into);
-    result.push([from, into]);
+    if (into !== undefined) result.push([from, into]);
   }
-  return result;
+  return { topics: rows, merged: result, first: firstVisible(topics, visible) };
+}
+export function firstTopic(topics: Topics, keep?: ReadonlySet<TopicId>): TopicId | undefined {
+  return firstVisible(topics, new Set(topicList(topics, keep).map(row => row.id)));
+}
+function firstVisible(topics: Topics, visible: ReadonlySet<TopicId>): TopicId | undefined {
+  for (const row of topics[state].rows.values()) { const id = resolveTopic(topics, row.id); if (!row.dropped && visible.has(id)) return id; }
 }
 function firstExists(data: Data): boolean {
   return data.firstOwned || (data.first !== undefined && data.rows.get(data.first)?.creation === 'explicit') || data.bash.some((message, index) => message.turn === undefined && data.pairs[index] === undefined);
@@ -155,25 +162,35 @@ export function bashTopic(topics: Topics, index: number): TopicId | undefined {
   if (!message) return;
   return pairedBashTopic(topics, index) ?? topicOf(topics, message.turn);
 }
-export function topicList(topics: Topics): Topic[] {
+export function topicList(topics: Topics, keep: ReadonlySet<TopicId> = new Set()): Topic[] {
+  const { rows, occupied } = topicRows(topics);
+  for (const id of keep) occupied.add(resolveTopic(topics, id));
+  return rows.filter(row => occupied.has(row.id));
+}
+export function allTopics(topics: Topics): Topic[] {
+  return topicRows(topics).rows;
+}
+function topicRows(topics: Topics): { rows: Topic[]; occupied: Set<TopicId> } {
   const data = topics[state], first = firstExists(data), of = resolver(topics, first);
-  const rows = new Map<TopicId, Topic>();
+  const rows = new Map<TopicId, Topic>(), occupied = new Set<TopicId>();
   for (const row of data.rows.values()) {
     if (row.dropped || data.merges.has(row.id) || (row.id === data.first && !first)) continue;
     const name = row.naming?.name ?? (row.id === data.first ? data.sessionName || data.firstLine : undefined);
     rows.set(row.id, { id: row.id, ...(name === undefined ? {} : { name }), archived: row.archived, at: 0, colour: row.colour });
   }
   const touch = (id: TopicId | undefined, at: number) => {
+    if (id !== undefined) occupied.add(id);
     const row = id === undefined ? undefined : rows.get(id);
     if (row) row.at = Math.max(row.at, at);
   };
-  touch(of(undefined), data.firstAt);
+  if (data.firstOwned) touch(of(undefined), data.firstAt);
+  for (const id of data.pairs) touch(resolveTopic(topics, id), 0);
   for (const turn of data.turns.values()) touch(of(turn.turn), turn.at);
   data.bash.forEach((message, index) => {
     const pair = data.pairs[index];
     touch(pair === undefined ? of(message.turn) : resolveTopic(topics, pair), message.at);
   });
-  return [...rows.values()];
+  return { rows: [...rows.values()], occupied };
 }
 export function hasTopic(topics: Topics, topic: TopicId): boolean {
   const data = topics[state], row = data.rows.get(resolveTopic(topics, topic));
@@ -242,6 +259,8 @@ export function stepTopics(topics: Topics, entry: SessionEntry): void {
       const turn = parseTurnId(entry.data.turn), topic = parseTopicId(entry.data.topic);
       const record = turn === undefined ? undefined : data.turns.get(turn);
       if (record && topic && data.rows.has(topic) && !data.rows.get(resolveTopic(topics, topic))?.dropped) {
+        const from = topicOf(topics, record.turn), into = resolveTopic(topics, topic);
+        if (from && from !== into) data.receivers.set(from, into);
         record.move = topic;
         data.protected.add(resolveTopic(topics, topic));
       }

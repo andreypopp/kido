@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { flushSync } from 'react-dom';
 import { TopicsList } from '../../webview/ui/topics-list.tsx';
+import { TopicTitle } from '../../webview/ui/topic-title.tsx';
 import { Popup, type Anchor } from '../../webview/ui/popup.tsx';
 import type { TopicRow } from '../../webview/ui/topic-row.ts';
 
@@ -39,7 +40,8 @@ function TopicsView({ model, host, register }: { model: Model; host: HTMLElement
     observer.observe(host); observer.observe(menu.word);
     return () => observer.disconnect();
   }, [menu, model.form, host]);
-  return <><TopicsList {...model} {...callbacks} onOpen={word => after(() => { const rect = word.getBoundingClientRect(); setMenu({ word, anchor: { left: rect.left, top: rect.top, bottom: rect.bottom } }); })} />{menu && <Popup anchor={menu.anchor} label="Topics" onClose={() => { close(); }}><div className="koa-topics-popup"><TopicsList {...model} {...callbacks} form="wide" /></div></Popup>}</>;
+  const current = model.rows.find(row => row.id === model.current);
+  return <>{model.form === 'wide' && current && <TopicTitle row={current} />}<TopicsList {...model} {...callbacks} onOpen={word => after(() => { const rect = word.getBoundingClientRect(); setMenu({ word, anchor: { left: rect.left, top: rect.top, bottom: rect.bottom } }); })} />{menu && <Popup anchor={menu.anchor} label="Topics" onClose={() => { close(); }}><div className="koa-topics-popup"><TopicsList {...model} {...callbacks} form="wide" /></div></Popup>}</>;
 }
 export function mountTopics(host: HTMLElement): { render(model: Model | undefined): void; closeMenu(): boolean } {
   const root = createRoot(host);
