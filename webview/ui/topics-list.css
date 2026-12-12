@@ -80,14 +80,14 @@
   font: var(--fs-small)/var(--lh-ui) var(--prose);
   text-align: start;
   white-space: nowrap;
+  position: relative;
 }
+.ko-topics-line::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 2px; background: var(--ko-topic); }
 .ko-topics-line:focus-visible { outline: 0; }
 .ko-topics-line:focus-visible > .ko-topics-line-name { text-decoration: underline 2px var(--accent); text-underline-offset: round(calc(var(--px) * 3), 1px); }
 .ko-topics-line-name {
   min-width: 0;
   overflow: hidden;
-  padding-inline-start: var(--s-4);
-  box-shadow: inset 2px 0 0 var(--ko-topic);
   color: var(--ko-topic-ink);
   text-overflow: ellipsis;
 }
