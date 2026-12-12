@@ -230,9 +230,8 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
     }
     private let cardEdge = CardEdge()
     private let cardMask = CAShapeLayer()
-    private let focusEdge = FocusEdge()
     #if KIDO_VISUAL
-    var visualFocusEdge: FocusEdge { focusEdge }
+    var visualCard: NSView { cardEdge }
     var visualSeparator: NSView { separator }
     var visualNewWindow: IconButton { toolbarControls.newWindow }
     var visualToggle: NSButton { toolbarControls.toggle }
@@ -529,9 +528,6 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
         let edge = glass.convert(NSPoint(x: glass.bounds.maxX, y: glass.bounds.maxY), to: nil)
         return host.convertPoint(fromScreen: window.convertPoint(toScreen: edge)).x
     }
-    func updateFocusEdge() {
-        focusEdge.isHidden = !list.containsFocus || isCollapsed || (view.window as? OwnerWindow)?.isInputWindow == false
-    }
 
     override func viewDidLayout() {
         super.viewDidLayout()
@@ -542,7 +538,6 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
         }
         tabs.refreshHeader()
         if let root = view.window?.contentView?.superview, let glass = dockedGlass {
-            if focusEdge.superview !== root { root.addSubview(focusEdge, positioned: .above, relativeTo: nil) }
             var edge = glass.convert(glass.bounds, to: root)
             if isFloating, let window = view.window, let content = window.contentView {
                 let contentBounds = content.convert(content.bounds, to: root)
@@ -558,30 +553,27 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
                 edge.origin.y = root.bounds.minY
                 edge.size.height = root.bounds.height
             }
-            if cardEdge.superview !== root { root.addSubview(cardEdge, positioned: .below, relativeTo: focusEdge) }
+            if cardEdge.superview !== root { root.addSubview(cardEdge, positioned: .above, relativeTo: nil) }
             cardEdge.frame = edge
             cardEdge.wantsLayer = true
             cardEdge.layer?.cornerRadius = 18
             cardEdge.layer?.borderWidth = separatorWidth
             list.effectiveAppearance.performAsCurrentDrawingAppearance { cardEdge.layer?.borderColor = Chrome.floatingListHairline.cgColor }
             cardEdge.isHidden = !isFloating
-            focusEdge.frame = edge
             if separator.superview !== root {
                 root.addSubview(separator, positioned: .above, relativeTo: nil)
             }
-            separator.frame = NSRect(x: focusEdge.frame.maxX, y: focusEdge.frame.minY,
-                                     width: separatorWidth, height: focusEdge.frame.height)
+            separator.frame = NSRect(x: edge.maxX, y: edge.minY,
+                                     width: separatorWidth, height: edge.height)
             separator.isHidden = isCollapsed || isFloating
-            if shadow.superview !== root { root.addSubview(shadow, positioned: .below, relativeTo: focusEdge) }
+            if shadow.superview !== root { root.addSubview(shadow, positioned: .below, relativeTo: cardEdge) }
             if isFloating {
-                shadow.frame = focusEdge.frame.insetBy(dx: -32, dy: -32).intersection(root.bounds)
-                shadow.card = focusEdge.convert(focusEdge.bounds, to: shadow)
+                shadow.frame = edge.insetBy(dx: -32, dy: -32).intersection(root.bounds)
+                shadow.card = cardEdge.convert(cardEdge.bounds, to: shadow)
             }
             shadow.isHidden = !isFloating
-            focusEdge.floating = isFloating
-            updateFocusEdge()
         }
-        list.frame = isFloating ? dock.convert(focusEdge.bounds.insetBy(dx: separatorWidth, dy: separatorWidth), from: focusEdge) : dock.bounds
+        list.frame = isFloating ? dock.convert(cardEdge.bounds.insetBy(dx: separatorWidth, dy: separatorWidth), from: cardEdge) : dock.bounds
         list.clipsToBounds = true
         list.layer?.cornerRadius = isFloating ? 18 - separatorWidth : 0
         list.layer?.masksToBounds = isFloating

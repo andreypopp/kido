@@ -1512,11 +1512,14 @@ capitals. This settles the "centred visually" question.
 
 ## Answers to the planner (2026-12-12)
 
-The planner's 25 questions and my answers are in the plan
-(`plans/sidebar-flat.md`). Corrections to the notes above: the
-floating card stays the shipped card (AppKit's inset and radius,
-its shadow and accent edge); only its contents are flat, so the
-12 pt radius and the "no shadow in dark" note do not hold. The
+The planner asked 25 questions; my answers are built into the
+sidebar, and docs/design-app.md describes the result (the colours,
+the surface, the rows, the session heads, the locations, the strip
+and the tabs). Corrections to the notes above: only the floating
+card's contents are flat; it keeps the shipped radius (18 pt),
+hairline and shadow, so the 12 pt radius and the "no shadow in
+dark" note do not hold. Its inset and its edge are in "The floating
+card's inset" and "No focus edge around the sidebar" below. The
 edge line keeps the shipped strengths (28% light, 18% dark). The
 mockup's "⌘P" in the top strip is not a control. The user's answers (from @ko, 2026-12-12): the default
 `detail_font_size` is 10; one density (rows 23 and 37 pt), and
@@ -1525,9 +1528,9 @@ replaces the strip's +, only the toggle stays there, and the row
 makes the session on Local. Also theirs: the palette keeps its
 green dot and the system colours; the working dots are at rest in
 tabs; the error ink is only for the error status; the reason
-line, "+ new session" and ↗ are D + 1. The plan's "User
-decisions" list is the record; four units land on the branch
-`sidebar-flat` and merge whole.
+line, "+ new session" and ↗ are D + 1. It was built in four units
+and one batch of the user's demo feedback on the branch
+`sidebar-flat`.
 
 ## A remote session's host line (the user, 2026-12-12)
 
@@ -1605,3 +1608,45 @@ none. The rule, as form B of `flat-parts.html` drew it:
 - Known and accepted: in full screen AppKit's split view draws its
   1 pt divider at the sidebar's width, beside the card and across
   the gap above it (docs/known-issues-app.md). No cover view.
+
+## No focus edge around the sidebar (user, 2026-12-12)
+
+The user at the batch demo: "let's not render focus ring around
+sidebar both in float and docked mode". The 1 pt accent edge that
+the sidebar showed while its list had the keyboard is gone:
+docked, floating, windowed and full screen. This replaces every
+"accent edge" of the floating card and of the docked sidebar in
+the sections above.
+
+- The floating card keeps its hairline and its shadow, the same
+  with and without the keyboard.
+- The keyboard's cue is the row: the 1 pt accent outline of the
+  selected row (the user's choice of 2026-12-12), and the panes'
+  look under sidebar focus (no pane shows as focused).
+
+## Built values that only these notes hold (2026-12-12)
+
+Approved values from my answers to the planner. The code has the
+numbers; docs/design-app.md does not repeat them, so this is their
+design record. T is `app.sidebar.font_size` (14), D is
+`app.sidebar.detail_font_size` (10).
+
+- The code font is the system's monospaced font (SF Mono), with
+  tabular digits.
+- The theme's mixes, each the ink (the terminal's foreground) mixed
+  into the paper (its background): secondary 65%, faint 45%, strong
+  30%, line 18%.
+- A session head (all-sessions list): 34 pt with 10 pt above; the
+  name at x = 12, T + 2 at weight 600 on a 22 pt line, 8 pt under
+  the head's top. `↗` under the pointer: D + 1, ink, 10 pt before
+  the head's marks.
+- "+ new session": a 22 pt row, D + 1, secondary, at x = 12.
+- A connected location: 26 pt with 10 pt above it; a 1 pt line at
+  its top, across the sidebar; the label at x = 12, code font at D,
+  faint. Reconnecting: the word `reconnecting` 8 pt after the name,
+  faint. Needs action: the reason in the error colour and
+  `Reconnect` in the accent, underlined, 10 pt after the reason;
+  D + 1 on a line D + 6 high.
+- The dragged tab: the same square cell, paper, a 1 pt strong edge;
+  in a light theme the shadow 0 8 24 at 22% black, in a dark theme
+  no shadow.

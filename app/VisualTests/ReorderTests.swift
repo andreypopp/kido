@@ -320,18 +320,15 @@ import PaneGeometry
         window.contentView?.superview?.layoutSubtreeIfNeeded()
         let row = try XCTUnwrap(list.visualRows.firstIndex { $0.target != nil })
         _ = window.makeFirstResponder(window)
-        sidebar.visualFocusEdge.isHidden = true
         var sidebarFocus = 0
         window.focusChanged = { _, _ in
-            sidebar.updateFocusEdge()
-            if list.containsFocus || !sidebar.visualFocusEdge.isHidden { sidebarFocus += 1 }
+            if list.containsFocus { sidebarFocus += 1 }
         }
         try press(table, row, drag: false)
-        XCTAssertEqual(sidebarFocus, 0, "sidebar mouse click must not show its focus edge, even before navigation returns")
+        XCTAssertEqual(sidebarFocus, 0, "sidebar mouse click must not take keyboard focus, even before navigation returns")
         XCTAssertFalse(list.containsFocus)
         sidebar.focusSidebar(nil)
         XCTAssertTrue(list.containsFocus, "keyboard sidebar focus is unchanged")
-        XCTAssertFalse(sidebar.visualFocusEdge.isHidden)
         XCTAssertGreaterThan(sidebarFocus, 0)
     }
 

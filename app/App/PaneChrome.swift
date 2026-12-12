@@ -2,25 +2,6 @@ import AppKit
 import PaneGeometry
 import KoModel
 
-final class FocusEdge: NSView {
-    var floating = false { didSet { if floating != oldValue { needsDisplay = true } } }
-    static func stroke(_ rect: NSRect, floating: Bool = false) {
-        Chrome.focusStroke.setStroke()
-        NSBezierPath(roundedRect: rect.insetBy(dx: floating ? 1 : 0.5, dy: floating ? 1 : 0.5),
-                     xRadius: floating ? 17 : 0, yRadius: floating ? 17 : 0).stroke()
-    }
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-    override func draw(_ dirtyRect: NSRect) {
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            Self.stroke(bounds, floating: floating)
-        }
-    }
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        needsDisplay = true
-    }
-}
-
 extension CGRect {
     func subtracting(_ cuts: [CGRect]) -> [CGRect] {
         cuts.reduce(isNull || isEmpty ? [] : [self]) { rects, cut in

@@ -1377,14 +1377,14 @@ tiled pane takes the shift, no pane has the edge, and Ghostty draws the
 active pane's cursor hollow because its surface is unfocused. Each
 focus-treatment update, and each move of a pane view between windows, sets
 every surface's Ghostty focus from the window's actual first responder, so
-a reparented view does not keep a stale solid cursor. The sidebar
-then has the same 1pt accent stroke around its whole column, including the
-band behind the toolbar, also in a single-pane window. The active pane
+a reparented view does not keep a stale solid cursor. The sidebar has
+no focus edge, docked or floating: the keyboard selection's outline on
+its row is the one sign that the list has the keyboard. The active pane
 stays remembered, and focus that returns to the terminal (a click, Escape)
 restores its edge. Only one surface has the edge at a time. A mouse
 action in the sidebar never makes a sidebar view first responder
 ([Sidebar focus](#sidebar-focus)), and a pane toolbar button does not
-either, so a click does not flash the sidebar edge. The pane grip is the
+either. The pane grip is the
 exception: it takes first responder for its drag and Escape.
 
 The toolbar top line and the pane dividers use the terminal background
@@ -1394,19 +1394,13 @@ edge of the tiled tree is drawn on through the outer margin to the
 terminal area's edge; its hit area and the layout do not change. The sidebar's split divider uses the
 same 18% on a dark background and 28% on a light one. An app-owned
 one-device-pixel line covers AppKit's divider, through the toolbar band.
-The docked sidebar casts a shadow onto the terminal area from its right
-edge: offset 4pt to the right, 14pt blur, spread −2pt, black at 40% on
-a dark background and 18% on a light one. It falls over the paper and the
-toolbar band and never over the sidebar. The shadow, the separator and the
-focus edge are views of the theme frame. With the docked sidebar, their
-horizontal extent comes from the sidebar glass and their vertical extent
-from the theme frame: after a change of the window's height, the glass can
-still have its old height when the sidebar lays out. The floating sidebar
-card has an ambient shadow with the same blur and alpha, offset 4pt
-down, around its 18pt corners. AppKit's glass shadow is cleared, so each mode has one
-shadow. When the floating card's list is first responder, its edge is
-the same stroke inset 1pt inside its hairline border, with a 17pt radius.
-The panes then behave as under docked sidebar focus. Accent and
+The docked sidebar casts no shadow. The separator and the floating
+card's shadow are views of the theme frame. With the docked sidebar, the
+separator's horizontal extent comes from the sidebar glass and its
+vertical extent from the theme frame: after a change of the window's
+height, the glass can still have its old height when the sidebar lays
+out. The floating sidebar card has an ambient shadow, offset 4pt down,
+around its 18pt corners. AppKit's glass shadow is cleared. Accent and
 appearance-dependent colours resolve at draw time.
 
 When the window is not key, no keyboard input goes to a pane, so no pane
@@ -1414,11 +1408,11 @@ looks focused. This occurs when another app is frontmost, another Kido
 window is key, or a panel or sheet over the window is key, such as the
 [command palette](#command-palette). Every tiled pane then takes the
 shift, also in a single-pane window, the active floating pane takes the
-inactive float overlay, no edge shows on a pane or on the sidebar, and
+inactive float overlay, no edge shows on a pane, and
 the active pane's cursor is hollow. A change of key window
 runs the same focus-treatment update as a change of first responder, so
 when the window becomes key again, the previous look returns at once: the
-pane edge, or the sidebar edge if the sidebar list is still first
+pane edge, or no pane edge if the sidebar list is still first
 responder. A window that has never been key counts as key, so off-screen
 test windows keep the focused look.
 
@@ -2721,8 +2715,8 @@ square sidebar. The floating list is a card inset 6pt from the
 window's left, top and bottom edges (in full screen 6pt below the
 strip's foot line), with its right edge at the sidebar's width; the
 margin shows the pane's paper. The card is a rounded mask over AppKit's
-own glass, 18pt radius, with a hairline edge and the accent focus edge
-on all four sides, and it clips the rows. AppKit keeps its frame, the
+own glass, 18pt radius, with a hairline edge on all four sides, and it
+clips the rows. AppKit keeps its frame, the
 collapse animation and the toolbar items; the window buttons, the title
 and the toggle stay in their places, inside the card. A floating card
 has no divider beside it. With the sidebar collapsed, the whole band is themed. No additional glass is installed. AppKit's glass shadow is cleared in both
@@ -3138,7 +3132,7 @@ connected remote host, in the order it connected, as a location header
 (the host's label in the code font, faint, under a full-width line at
 the header's top), then its sessions; last, one row for each recent
 host that is not connected (`WindowRoutes.recent`), its name only,
-faint. With no location the list is the ungrouped one. A connected
+faint, in ink under the pointer. With no location the list is the ungrouped one. A connected
 location with no session shows its header only; without a model yet,
 its header shows the three dots. Every wait of the list (a location
 that connects or recovers, a Local session that recovers) is the three

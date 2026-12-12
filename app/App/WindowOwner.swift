@@ -586,7 +586,6 @@ private class AlertEscape: NSView {
         sidebar.focusTerminal = { [weak self] in self?.focusSelected() }
         let focusChanged: (NSResponder?, NSResponder?) -> Void = { [weak self] old, next in
             guard let self else { return }
-            sidebar.updateFocusEdge()
             session?.windows.values.forEach { $0.updateFocusTreatment() }
             reportFocus()
             if old === next || session?.updating == true { return }

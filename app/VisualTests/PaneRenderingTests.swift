@@ -422,7 +422,6 @@ import XCTest
         session.sidebarFocused = { [weak sidebar] in sidebar?.list.containsFocus == true }
         (window as? OwnerWindow)?.focusChanged = { [weak self, weak sidebar] _, _ in
             self?.terminal?.updateFocusTreatment()
-            sidebar?.updateFocusEdge()
             sidebar?.view.needsLayout = true
             sidebar?.view.layoutSubtreeIfNeeded()
         }
@@ -539,21 +538,17 @@ import XCTest
             try await drain(runtime)
             try await snapshot("window-not-key-\(name)", view: root)
             try await expectLook(false, "window not key")
-            XCTAssertTrue(sidebar.visualFocusEdge.isHidden)
             NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
             try await drain(runtime)
             try await expectLook(true, "window key again")
             sidebar.focusSidebar(nil)
-            XCTAssertFalse(sidebar.visualFocusEdge.isHidden)
             NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
             await mainQueueFence()
             try await drain(runtime)
             try await expectLook(false, "sidebar focused, window not key")
-            XCTAssertTrue(sidebar.visualFocusEdge.isHidden, "no sidebar stroke while the window is not key")
             NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
             try await drain(runtime)
             try await expectLook(false, "sidebar focused, window key again")
-            XCTAssertFalse(sidebar.visualFocusEdge.isHidden, "sidebar stroke returns with the window")
             window.makeFirstResponder(active)
             terminal.updateFocusTreatment()
             if !dark {
@@ -686,28 +681,19 @@ import XCTest
                     check(try color(image, terminal, CGPoint(x: terminal.bounds.maxX - 0.25, y: divider.frame.midY)), line, "horizontal divider reaches outer right margin")
                 }
             }
-            check(try color(image, sidebar.visualFocusEdge, CGPoint(x: sidebar.visualFocusEdge.bounds.maxX + 0.25, y: sidebar.visualFocusEdge.bounds.midY)), dark ? [55, 55, 55] : [202, 198, 188], "full-height sidebar divider")
+            check(try color(image, sidebar.visualCard, CGPoint(x: sidebar.visualCard.bounds.maxX + 0.25, y: sidebar.visualCard.bounds.midY)), dark ? [55, 55, 55] : [202, 198, 188], "full-height sidebar divider")
             let left = try XCTUnwrap(terminal.visualChromes.filter { !$0.isHidden }.min { $0.frame.minX < $1.frame.minX })
             let near = try color(image, left, CGPoint(x: 4, y: left.bounds.midY))
             check(near, shifted, "docked sidebar does not shade pane paper")
-            check(try color(image, sidebar.visualFocusEdge, CGPoint(x: sidebar.visualFocusEdge.bounds.maxX - 4, y: sidebar.visualFocusEdge.bounds.midY)), pure, "shadow must not cover sidebar paper")
-            check(try color(image, sidebar.visualFocusEdge, CGPoint(x: sidebar.visualFocusEdge.bounds.maxX - 4, y: sidebar.visualFocusEdge.bounds.maxY - 20)), pure, "shadow must not cover sidebar toolbar band")
-            let toolbarNear = try color(image, sidebar.visualFocusEdge, CGPoint(x: sidebar.visualFocusEdge.bounds.maxX + 4, y: sidebar.visualFocusEdge.bounds.maxY - 20))
+            check(try color(image, sidebar.visualCard, CGPoint(x: sidebar.visualCard.bounds.maxX - 4, y: sidebar.visualCard.bounds.midY)), pure, "shadow must not cover sidebar paper")
+            check(try color(image, sidebar.visualCard, CGPoint(x: sidebar.visualCard.bounds.maxX - 4, y: sidebar.visualCard.bounds.maxY - 20)), pure, "shadow must not cover sidebar toolbar band")
+            let toolbarNear = try color(image, sidebar.visualCard, CGPoint(x: sidebar.visualCard.bounds.maxX + 4, y: sidebar.visualCard.bounds.maxY - 20))
             check(toolbarNear, pure, "docked sidebar does not shade terminal toolbar paper")
             check(try color(image, left, CGPoint(x: 50, y: left.bounds.midY)), shifted, "sidebar shadow ends before distant paper")
             for chrome in terminal.visualChromes.filter({ !$0.isHidden }) {
                 let pane = try XCTUnwrap(terminal.displayedPanes.first { $0.pane == chrome.pane })
                 check(try color(image, pane, CGPoint(x: pane.bounds.midX, y: 35)), shifted, "sidebar focus shifts all panes")
                 check(try color(image, chrome, CGPoint(x: chrome.bounds.maxX - 0.75, y: chrome.bounds.midY)), shifted, "sidebar focus removes pane edges")
-            }
-            XCTAssertFalse(sidebar.visualFocusEdge.isHidden)
-            for point in [CGPoint(x: 0.25, y: sidebar.visualFocusEdge.bounds.midY),
-                          CGPoint(x: sidebar.visualFocusEdge.bounds.maxX - 0.25, y: sidebar.visualFocusEdge.bounds.midY),
-                          CGPoint(x: sidebar.visualFocusEdge.bounds.midX, y: 0.25),
-                          CGPoint(x: sidebar.visualFocusEdge.bounds.midX, y: sidebar.visualFocusEdge.bounds.maxY - 0.25)] {
-                let edge = try color(image, sidebar.visualFocusEdge, point)
-                let distance = zip([edge.redComponent, edge.greenComponent, edge.blueComponent], shifted).map { abs($0 * 255 - Double($1)) }.max() ?? 0
-                XCTAssertGreaterThan(distance, 5, "sidebar edge on all four sides")
             }
             window.makeFirstResponder(active)
             sidebar.isCollapsed = true
@@ -723,13 +709,11 @@ import XCTest
                 try await drain(runtime)
                 try await snapshot("floating-\(sidebarFocused ? "sidebar" : "pane")-\(name)", view: root)
                 let floating = try capture()
-                let card = sidebar.visualFocusEdge
+                let card = sidebar.visualCard
                 for point in [CGPoint(x: 1.25, y: card.bounds.midY), CGPoint(x: card.bounds.maxX - 1.25, y: card.bounds.midY),
                               CGPoint(x: card.bounds.midX, y: 1.25), CGPoint(x: card.bounds.midX, y: card.bounds.maxY - 1.25)] {
                     let edge = try color(floating, card, point)
-                    if sidebarFocused {
-                        XCTAssertGreaterThan(abs(edge.blueComponent * 255 - Double(shifted[2])), 3, "floating sidebar focus edge")
-                    } else { check(edge, pure, "unfocused floating sidebar has no accent edge") }
+                    check(edge, pure, "floating sidebar has no accent edge")
                 }
                 let paper = sidebarFocused || left.pane != active.pane ? shifted : pure
                 let near = try color(floating, card, CGPoint(x: card.bounds.maxX + 4, y: card.bounds.midY))
@@ -786,7 +770,6 @@ import XCTest
             image = try capture()
             check(try color(image, pane, CGPoint(x: pane.bounds.midX, y: 35)), pure, "single pane stays pure with sidebar focus")
             check(try color(image, chrome, CGPoint(x: chrome.bounds.maxX - 0.75, y: chrome.bounds.midY)), pure, "single pane stays without an edge")
-            XCTAssertFalse(sidebar.visualFocusEdge.isHidden)
         }
         let terminal = try XCTUnwrap(terminal)
         try await toggleZoom(1)

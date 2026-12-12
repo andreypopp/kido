@@ -6,6 +6,61 @@ import XCTest
 @testable import Kido
 
 @MainActor final class FloatingCardInsetTests: AppWindowCase {
+    func testSidebarEdgeIgnoresKeyboardFocus() async throws {
+        try await start()
+        let owner = try sidebarOwner()
+        defer { owner.close() }
+        let sidebar = owner.sidebar
+        owner.window.setContentSize(NSSize(width: 900, height: 560))
+        owner.window.makeKeyAndOrderFront(nil)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("edge-\(UUID().uuidString).yaml")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let board = NSPasteboard(name: .init(UUID().uuidString))
+        defer { board.releaseGlobally() }
+        for dark in [false, true] {
+            try "app: {theme: kido-\(dark ? "dark" : "light")}\n".write(to: file, atomically: true, encoding: .utf8)
+            let runtime = try XCTUnwrap(GhosttyRuntime(configFile: file.path, pasteboard: board))
+            owner.window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            sidebar.updateAppearance(runtime: runtime)
+            for floating in [false, true] {
+                sidebar.dismissFloating()
+                sidebar.isCollapsed = floating
+                sidebar.list.showFixture(fixtureSnapshot(window: 1, pane: 10, [("main", [
+                    .window(.init(id: WindowID(number: 1), children: [fixtureItem(10, window: 1, "Focused", shellLifecycle())])),
+                ])]))
+                sidebar.focusSidebar(nil)
+                try await settle()
+                let root = try XCTUnwrap(owner.window.contentView?.superview)
+                root.layoutSubtreeIfNeeded()
+                sidebar.viewDidLayout()
+                XCTAssertTrue(sidebar.list.containsFocus)
+                func capture() throws -> NSBitmapImageRep {
+                    let bitmap = try XCTUnwrap(root.bitmapImageRepForCachingDisplay(in: root.bounds))
+                    root.cacheDisplay(in: root.bounds, to: bitmap)
+                    return bitmap
+                }
+                let focused = try capture()
+                let card = sidebar.visualCard.convert(sidebar.visualCard.bounds, to: root)
+                let points = [NSPoint(x: card.minX + 0.75, y: card.midY), NSPoint(x: card.maxX - 0.75, y: card.midY), NSPoint(x: card.midX, y: card.minY + 0.75)]
+                owner.window.makeFirstResponder(nil)
+                let unfocused = try capture()
+                for point in points {
+                    let x = Int((point.x - root.bounds.minX) * CGFloat(focused.pixelsWide) / root.bounds.width)
+                    let y = Int((root.bounds.maxY - point.y) * CGFloat(focused.pixelsHigh) / root.bounds.height)
+                    XCTAssertEqual(focused.colorAt(x: x, y: y), unfocused.colorAt(x: x, y: y), "Sidebar edge: floating=\(floating) dark=\(dark) point=\(point)")
+                }
+                let source = try XCTUnwrap(focused.cgImage)
+                let scale = CGFloat(focused.pixelsWide) / root.bounds.width
+                let cropRect = CGRect(x: (card.minX - root.bounds.minX) * scale, y: (root.bounds.maxY - card.maxY) * scale, width: card.width * scale, height: card.height * scale)
+                let crop = NSImage(cgImage: try XCTUnwrap(source.cropping(to: cropRect)), size: card.size)
+                let directory = URL(fileURLWithPath: (ProcessInfo.processInfo.environment["TEST_RUNNER_SNAPSHOT_ARTIFACTS"] ?? "/tmp/kido-sidebar-edge") + "/FloatingCardInsetTests")
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                let bitmap = try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(crop.tiffRepresentation)))
+                try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: directory.appendingPathComponent("\(floating ? "floating" : "docked")-\(dark ? "dark" : "light").png"))
+            }
+        }
+    }
+
     func testFloatingRowsStayInsideCard() async throws {
         try await start()
         let owner = try sidebarOwner()
@@ -84,7 +139,7 @@ import XCTest
                     let y = Int((root.bounds.maxY - middle.y) * 2)
                     var firstInk: Int?
                     for x in 0..<24 where try difference(x: x, y: y) > 0.08 { firstInk = x; break }
-                    let card = sidebar.visualFocusEdge.convert(sidebar.visualFocusEdge.bounds, to: root)
+                    let card = sidebar.visualCard.convert(sidebar.visualCard.bounds, to: root)
                     XCTAssertEqual(CGFloat(try XCTUnwrap(firstInk)) / 2, card.minX + 0.5, accuracy: 0.01, "Grouped bar starts inside the hairline")
                     print("ROW MARGIN fullscreen=\(fullscreen) dark=\(dark) changed=\(changed) groupedStart=\(CGFloat(try XCTUnwrap(firstInk)) / 2) card=\(card) list=\(sidebar.list.convert(sidebar.list.bounds, to: root))")
                     XCTAssertEqual(sidebar.list.convert(sidebar.list.bounds, to: root), card.insetBy(dx: 0.5, dy: 0.5))
@@ -95,6 +150,7 @@ import XCTest
                     let crop = NSRect(x: 0, y: root.bounds.maxY - 180, width: 900, height: 180)
                     let hosts = [sidebar.sessionTitle.window, sidebar.tabs.window].compactMap { $0 }.filter { $0 !== owner.window }
                     let windows = hosts.enumerated().filter { index, window in !hosts.prefix(index).contains { $0 === window } }.map(\.element)
+                    sidebar.sessionTitle.mouseExited(with: NSEvent())
                     let captured = familyImage(of: root, in: crop, hosts: windows)
                     let source = try XCTUnwrap(captured.cgImage(forProposedRect: nil, context: nil, hints: nil))
                     let context = try XCTUnwrap(CGContext(data: nil, width: source.width * 3, height: source.height * 3, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
@@ -160,7 +216,7 @@ import XCTest
                 root.layoutSubtreeIfNeeded()
                 sidebar.viewDidLayout()
                 sidebar.tabs.refreshHeader()
-                let card = sidebar.visualFocusEdge.convert(sidebar.visualFocusEdge.bounds, to: root)
+                let card = sidebar.visualCard.convert(sidebar.visualCard.bounds, to: root)
                 XCTAssertEqual(card.minX, 6, accuracy: 0.5)
                 XCTAssertEqual(card.minY, 6, accuracy: 0.5)
                 XCTAssertEqual(card.maxX, sidebar.list.convert(sidebar.list.bounds, to: root).maxX, accuracy: 0.5)
@@ -193,6 +249,7 @@ import XCTest
                 let crop = NSRect(x: 0, y: root.bounds.maxY - 140, width: 900, height: 140)
                 let hosts = [sidebar.sessionTitle.window, sidebar.tabs.window].compactMap { $0 }.filter { $0 !== owner.window }
                 let windows = hosts.enumerated().filter { index, window in !hosts.prefix(index).contains { $0 === window } }.map(\.element)
+                sidebar.sessionTitle.mouseExited(with: NSEvent())
                 let captured = familyImage(of: root, in: crop, hosts: windows)
                 let source = try XCTUnwrap(captured.cgImage(forProposedRect: nil, context: nil, hints: nil))
                 let context = try XCTUnwrap(CGContext(data: nil, width: source.width * 3, height: source.height * 3, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
@@ -238,9 +295,9 @@ import XCTest
                 for state in ["closed-local", "closed-remote", "open", "floating"] {
                     sidebar.dismissFloating()
                     sidebar.isCollapsed = state != "open"
-                    sidebar.updateSessionTitle("Hxxx", hostLabel: state == "closed-remote" ? "xxx@devbox" : nil)
                     if state == "floating" { sidebar.focusSidebar(nil) }
                     try await settle()
+                    sidebar.updateSessionTitle("Hxxx", hostLabel: state == "closed-remote" ? "xxx@devbox" : nil)
                     let root = try XCTUnwrap(owner.window.contentView?.superview)
                     root.layoutSubtreeIfNeeded()
                     sidebar.viewDidLayout()
@@ -269,6 +326,13 @@ import XCTest
                         return try XCTUnwrap(view.window).convertPoint(toScreen: view.convert(NSPoint(x: view.bounds.midX, y: y), to: nil)).y
                     }
                     let title = sidebar.sessionTitle
+                    try await wait("strip title layout \(fullscreen)-\(dark)-\(state)", within: 5) {
+                        sidebar.updateSessionTitle("Hxxx", hostLabel: state == "closed-remote" ? "xxx@devbox" : nil)
+                        guard let window = title.window, let titleRoot = window.contentView?.superview else { return false }
+                        titleRoot.layoutSubtreeIfNeeded()
+                        window.display()
+                        return title.bounds.width >= title.intrinsicContentSize.width - 0.5
+                    }
                     let nameRect = try XCTUnwrap(title.cell).titleRect(forBounds: title.bounds)
                     let capitals = try ink(title, in: NSRect(x: nameRect.minX, y: 0, width: 9, height: title.bounds.height))
                     let nameMiddle = (capitals.lowerBound + capitals.upperBound) / 2
@@ -319,6 +383,7 @@ import XCTest
                     let crop = NSRect(x: 0, y: root.bounds.maxY - 140, width: 900, height: 140)
                     let toolbarWindows = [title.window, sidebar.tabs.window].compactMap { $0 }.filter { $0 !== owner.window }
                     let hosts = toolbarWindows.enumerated().filter { index, window in !toolbarWindows.prefix(index).contains { $0 === window } }.map(\.element)
+                    title.mouseExited(with: NSEvent())
                     let captured = familyImage(of: root, in: crop, hosts: hosts)
                     let source = try XCTUnwrap(captured.cgImage(forProposedRect: nil, context: nil, hints: nil))
                     let context = try XCTUnwrap(CGContext(data: nil, width: source.width * 3, height: source.height * 3, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
@@ -353,7 +418,7 @@ import XCTest
             let root = try XCTUnwrap(owner.window.contentView?.superview)
             root.layoutSubtreeIfNeeded()
             sidebar.viewDidLayout()
-            let card = sidebar.visualFocusEdge.convert(sidebar.visualFocusEdge.bounds, to: root)
+            let card = sidebar.visualCard.convert(sidebar.visualCard.bounds, to: root)
             let content = try XCTUnwrap(owner.window.contentView)
             let bounds = content.convert(content.bounds, to: root)
             let list = sidebar.list.convert(sidebar.list.bounds, to: root)
