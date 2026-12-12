@@ -1574,7 +1574,12 @@ A where the two differ:
    string after the session name.
 4. Everything that is not text has its ink's middle on the centre
    line: the window buttons, the sidebar toggle, the status marks,
-   the working dots at rest, the check, the ×, the +.
+   the working dots at rest, the check, the ×, the +. A row's
+   fold mark (› folded, ⌄ open) is such a mark too, also when it is
+   drawn as text: it stands beside the folded children's dots, so
+   its ink's middle is on the row's centre line, not on the title's
+   baseline and not on the lowercase middle of rule 6 (user,
+   2026-12-12: the mark sat lower than the dots).
 6. The ⌄ after the session name has its ink's middle on the middle
    of the name's lowercase letters (half the font's x-height above
    the baseline), 6 pt after the name's ink. The user, 2026-12-12:
