@@ -55,6 +55,30 @@ if (context.fixture === 'TopicsWidget') {
     }
     return;
   }
+  if (!context.selection || context.selection.has('cover-scope')) {
+    for (const theme of ['light', 'dark'] as const) {
+      await context.setTheme(theme); await ready(web);
+      await js(web, `(()=>{
+        window.topicAppearance=root=>Array.from(root.querySelectorAll('#topics .ko-topic[data-topic-colour]'),row=>{
+          const box=row.getBoundingClientRect(),bar=getComputedStyle(row,'::before');
+          return {name:getComputedStyle(row.querySelector('.ko-topic-name')).color,background:getComputedStyle(row).backgroundColor,bar:bar.backgroundColor,geometry:[box.x,box.y,box.width,box.height,bar.top,bar.bottom,bar.left,bar.width,bar.height]};
+        });
+        window.outgoingTopics=window.topicAppearance(document);
+        const remove=Element.prototype.remove;
+        Element.prototype.remove=function(){if(this.id==='presentation'){window.releaseCover=()=>{remove.call(this);Element.prototype.remove=remove};return}return remove.call(this)};
+        return true;
+      })()`);
+      await web.locator('#topics .ko-topic[data-topic-colour="1"]').click();
+      await context.until(web, '!!window.releaseCover');
+      equal(await js(web, "JSON.stringify(window.topicAppearance(document.querySelector('#presentation').shadowRoot))"), await js(web, 'JSON.stringify(window.outgoingTopics)'), 'The frozen topics retain outgoing colours and bar geometry in ' + theme);
+      equal(await js(web, "(()=>{const box=document.querySelector('#presentation').shadowRoot.querySelector('body').getBoundingClientRect();return [box.x,box.y,box.width,box.height]})()"), [0,0,1080,800], 'The cover body fills the viewport');
+      await js(web, '(()=>{window.releaseCover();window.releaseCover=undefined;return true})()');
+      await context.until(web, "!!document.querySelector('#topics .ko-topic-current[data-topic-colour=\"1\"]')&&!document.querySelector('#presentation')");
+      await show('0');
+    }
+    await web.mouse.move(700,500);
+    context.captured.add('cover-scope');
+  }
   await advance(); await context.until(web,"!!document.querySelector('#topics .ko-count')");
   equal(await js(web,"getComputedStyle(document.querySelector('#transcript')).paddingTop"),'50px','The wide transcript starts 14 px below the 36 px title');
   equal(await js(web,"(()=>{const title=document.querySelector('#topics>div.ko-topics-line').getBoundingClientRect(),list=document.querySelector('#topics>.ko-topics').getBoundingClientRect();return title.left===0&&title.top===0&&title.height===36&&title.right<=list.left})()"),true,'The pinned wide title does not cover the widget');

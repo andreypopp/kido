@@ -468,6 +468,8 @@ session state.
 A switch of view or session shows once. Until the new
 view is placed, the page shows a frozen copy of the old view as an
 opaque cover: the transcript, the bar, the dock and the composer.
+The copy keeps the attributes of the document element, so the rules
+that `.ko-ui` and the theme scope also match in it.
 Under the cover, the page applies the new state only when its
 snapshot arrives. It then renders and measures the rows, loads the
 required history and catch-up and restores the saved position. It
