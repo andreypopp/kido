@@ -1450,7 +1450,10 @@ child agent has no gate.
   it, also when a turn of another topic messages it later; the
   user's stop of a subagent goes to that subagent's topic.
 - A waiting prompt shows as a row only in its topic's chat; a
-  waiting notice is not shown until its turn starts.
+  waiting notice is not shown until its turn starts. A waiting input
+  stays held until its turn's marker is recorded, and leaves the held
+  list in the same step, so a new topic never disappears from the
+  state between its held input and its turn.
 
 The gate has an explicit state, because pi has a time between a send
 and its run: `prompt` awaits the input hooks and the auth check

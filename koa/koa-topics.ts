@@ -375,7 +375,7 @@ export function createGate(options: {
   failed(error: unknown, prompt: HeldPrompt | undefined): void;
 }) {
   let state: GateState = { type: 'idle' }, suspended = false, generation = 0, joins = 0;
-  let held: Held[] = [];
+  let held: Held[] = [], marking: Held | undefined;
   const unused = new Set<TopicId>();
   let chain: Promise<unknown> = Promise.resolve();
   const serial = <T>(run: () => T | Promise<T>): Promise<T> => {
@@ -424,11 +424,16 @@ export function createGate(options: {
       error => serial(async () => { if (epoch === generation && delivery === 'held') options.failed(error, prompt(input)); await finish('none'); throw error; }),
     );
   };
-  const accept = async (input: Input, topic: TopicId, delivery: 'direct' | 'held'): Promise<GateEntry | { type: 'joining'; accepted: Promise<'run' | 'none'> }> => {
+  const consume = (entry: 'direct' | Held): void => {
+    if (entry === 'direct') return;
+    const index = held.indexOf(entry);
+    if (index >= 0) held.splice(index, 1);
+  };
+  const accept = async (input: Input, topic: TopicId, delivery: 'direct' | Held): Promise<GateEntry | { type: 'joining'; accepted: Promise<'run' | 'none'> }> => {
     const epoch = generation;
     ensure(topic);
     if (suspended || state.type !== 'idle' && !mayJoin(input, topic)) {
-      held.push({ type: 'ready', input, topic }); options.changed();
+      if (delivery === 'direct') { held.push({ type: 'ready', input, topic }); options.changed(); }
       return { type: 'held' };
     }
     if (state.type === 'idle') {
@@ -436,14 +441,17 @@ export function createGate(options: {
       if (!id) throw new Error('Invalid minted turn id');
       state = { type: 'starting', turn: id };
       const reserved = state;
+      marking = delivery === 'direct' ? undefined : delivery;
       try { await options.mark({ turn: id, origin: input.source.type === 'turn' && input.source.turn !== undefined && topicOf(options.topics(), input.source.turn) !== undefined ? { type: 'turn', turn: input.source.turn } : { type: 'topic', topic } }); }
-      catch (error) { if (epoch === generation && state === reserved) { state = { type: 'idle' }; options.changed(); void serial(drain).catch(error => options.failed(error, undefined)); } throw error; }
+      catch (error) { consume(delivery); if (epoch === generation && state === reserved) { state = { type: 'idle' }; options.changed(); void serial(drain).catch(error => options.failed(error, undefined)); } throw error; }
+      finally { if (marking === delivery) marking = undefined; }
       if (epoch !== generation) return { type: 'sent', accepted: Promise.resolve('none') };
-      unused.delete(topic); options.changed();
+      consume(delivery); unused.delete(topic); options.changed();
       if (input.text !== undefined && nameable(options.topics(), topic)) options.named(topic, input.text);
-      return { type: 'sent', accepted: dispatch(input, 'start', delivery) };
+      return { type: 'sent', accepted: dispatch(input, 'start', delivery === 'direct' ? 'direct' : 'held') };
     }
-    return { type: 'joining', accepted: dispatch(input, 'join', delivery) };
+    if (delivery !== 'direct') { consume(delivery); options.changed(); }
+    return { type: 'joining', accepted: dispatch(input, 'join', delivery === 'direct' ? 'direct' : 'held') };
   };
   const drain = async (): Promise<void> => {
     if (suspended) return;
@@ -452,12 +460,12 @@ export function createGate(options: {
       if (entry.type === 'pending') { index++; continue; }
       const input = entry.input, topic = entryTopic(entry);
       if (state.type !== 'idle' && !mayJoin(input, topic)) { index++; continue; }
-      held.splice(index, 1); options.changed();
       const epoch = generation;
       try {
-        const result = await accept(input, topic, 'held');
-        if (result.type !== 'held') void result.accepted.catch(() => undefined);
-      } catch (error) { if (epoch === generation) options.failed(error, prompt(input)); }
+        const result = await accept(input, topic, entry);
+        if (result.type === 'held') index++;
+        else void result.accepted.catch(() => undefined);
+      } catch (error) { consume(entry); if (epoch === generation) { options.changed(); options.failed(error, prompt(input)); } }
       if (state.type === 'starting') return;
     }
   };
@@ -496,14 +504,14 @@ export function createGate(options: {
     busy: () => held.length > 0,
     held: (): HeldPrompt[] => held.flatMap(entry => { const value = entry.type === 'ready' ? prompt(entry.input, entryTopic(entry)) : undefined; return value ? [value] : []; }),
     takeBack: (topic: TopicId): HeldPrompt[] => {
-      const selected = held.filter((entry): entry is Extract<Held, { type: 'ready' }> => entry.type === 'ready' && entry.input.prompt !== undefined && entryTopic(entry) === resolveTopic(options.topics(), topic));
+      const selected = held.filter((entry): entry is Extract<Held, { type: 'ready' }> => entry.type === 'ready' && entry !== marking && entry.input.prompt !== undefined && entryTopic(entry) === resolveTopic(options.topics(), topic));
       held = held.filter(entry => !selected.some(value => value === entry));
       dropUnused(selected.map(entryTopic)); options.changed();
       return selected.flatMap(entry => { const value = prompt(entry.input, entryTopic(entry)); return value ? [value] : []; });
     },
     remove: (index: number, text: string): boolean => {
       const entry = held.filter((entry): entry is Extract<Held, { type: 'ready' }> => entry.type === 'ready' && entry.input.prompt !== undefined)[index];
-      if (!entry || entry.input.prompt?.text !== text) return false;
+      if (!entry || entry === marking || entry.input.prompt?.text !== text) return false;
       held.splice(held.indexOf(entry), 1); dropUnused([entryTopic(entry)]); options.changed(); return true;
     },
     suspend: (): void => { suspended = true; },
