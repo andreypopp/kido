@@ -1,3 +1,8 @@
+import { createElement } from "react";
+import { createRoot } from "react-dom/client";
+import { flushSync } from "react-dom";
+import { KeysCard } from "../../webview/ui/keys-card.tsx";
+import { FailurePage } from "./failure.tsx";
 import { createView } from "./view.ts";
 import { createTree } from "./tree.ts";
 import { totals } from "./files.ts";
@@ -6,7 +11,7 @@ import { markdown } from "../markdown.ts";
 import type { Agents, AgentRow, Sent, Failure, Source, State, ReviewAnswer } from "../records.ts";
 import { add, edit, remove, restore, markViewed, type Review, type Comment, type Place } from "../review.ts";
 import type { CommentActions } from "./comments.ts";
-import { binding, bindings, draftLocation, type Mode, type Action } from "./keys.ts";
+import { binding, bindings, keyGroups, draftLocation, type Mode, type Action } from "./keys.ts";
 import { move, cursorFile, type Cursor } from "./rows.ts";
 
 let accepted: State;
@@ -87,70 +92,12 @@ function label(source: Source): string {
   return source.type === "stdin" ? "patch from stdin" : source.label;
 }
 function showFailure(source: string, failure: Failure) {
+  element("body").hidden = true;
   sidebar.hidden = true;
   host.hidden = true;
   treeSurface.hidden = true;
-  const full = document.createElement("section");
-  full.className = "full";
-  const title = document.createElement("h2");
-  const sentence = document.createElement("p");
-  let detail: string | undefined;
-  switch (failure.type) {
-    case "empty": {
-      title.textContent = "No changes";
-      const range = document.createElement("code"); range.textContent = source;
-      sentence.append(range, " has no difference to show.");
-      break;
-    }
-    case "bad_range":
-      title.textContent = "git could not read the range";
-      sentence.textContent = "Run kodiff again with a range that git knows.";
-      detail = failure.message;
-      break;
-    case "no_repository": {
-      title.textContent = "Not a git repository";
-      const directory = document.createElement("code");
-      const command = document.createElement("code");
-      directory.textContent = failure.directory;
-      command.textContent = "git diff | kodiff";
-      sentence.append("kodiff ran in ", directory, ". Run it inside a repository, or pipe a patch: ", command, ".");
-      detail = failure.message;
-      break;
-    }
-    case "not_a_patch":
-      title.textContent = "The input is not a patch";
-      sentence.textContent = "kodiff reads a unified diff from stdin.";
-      detail = failure.message;
-      break;
-    case "too_large":
-      title.textContent = "The patch is too large";
-      sentence.textContent = `The patch is ${(failure.bytes / 1024 / 1024).toFixed(1)} MiB. The limit is 64 MiB.`;
-      break;
-    case "git":
-      title.textContent = "git could not read the diff";
-      sentence.textContent = "Check git's message, then run kodiff again.";
-      detail = failure.message;
-      break;
-    default: {
-      const unreachable: never = failure;
-      return unreachable;
-    }
-  }
-  const sourceBar = document.createElement("header"); sourceBar.className = "failure-source";
-  const sourceHeading = document.createElement("span"); sourceHeading.className = "source"; sourceHeading.textContent = source;
-  sourceBar.append(sourceHeading); document.body.prepend(sourceBar);
-  full.append(title, sentence);
-  if (detail !== undefined) {
-    const message = document.createElement("pre");
-    message.textContent = detail;
-    full.append(message);
-  }
-  const close = document.createElement("button");
-  close.className = "btn";
-  close.textContent = "Close";
-  close.onclick = quit;
-  full.append(close);
-  element("body").append(full);
+  element("failure").hidden = false;
+  flushSync(() => createRoot(element("failure")).render(createElement(FailurePage, { source, failure, close: quit })));
 }
 const state: State = await fetch("/state").then(response => response.json());
 accepted = state;
@@ -509,54 +456,15 @@ else {
     const filter = input;
     const treeHost = element("tree");
     let returnFocus: HTMLElement = host;
-    const card = document.createElement("dialog");
-    card.className = "keys-card";
-    card.tabIndex = -1;
-    card.setAttribute("aria-label", "Keyboard shortcuts");
-    const title = document.createElement("h2");
-    title.textContent = "Keys";
-    card.append(title);
-    const groups = document.createElement("div");
-    groups.className = "key-groups";
-    for (const group of new Set(bindings.flatMap(entry => entry.group ? [entry.group] : []))) {
-      const section = document.createElement("section");
-      section.dataset.keyGroup = group;
-      const heading = document.createElement("h3");
-      heading.textContent = group;
-      section.append(heading);
-      const table = document.createElement("dl");
-      for (const entry of bindings.filter(entry => entry.group === group)) {
-        const key = document.createElement("dt");
-        for (const name of entry.keys) {
-          const chips = name.replaceAll("Meta+", "⌘ ").replaceAll("Control+", "Ctrl ").replaceAll("Shift+", "Shift ")
-            .replaceAll("ArrowDown", "↓").replaceAll("ArrowUp", "↑").replaceAll("ArrowLeft", "←")
-            .replaceAll("ArrowRight", "→").replaceAll("Enter", "Return").replaceAll("Backspace", "⌫")
-            .replace(/ $/, " Space").trim().split(/\s+/);
-          for (const chip of chips) {
-            const kbd = document.createElement("kbd");
-            kbd.textContent = chip;
-            key.append(kbd);
-          }
-        }
-        const description = document.createElement("dd");
-        description.textContent = entry.label;
-        table.append(key, description);
-      }
-      section.append(table);
-      groups.append(section);
-    }
-    card.append(groups);
-    const close = document.createElement("button");
-    close.className = "keys-close";
-    close.textContent = "✕";
-    close.setAttribute("aria-label", "Close");
+    const cardNode = element("keys-card");
+    if (!(cardNode instanceof HTMLDialogElement)) throw Error("Missing keys dialog");
+    const card = cardNode;
     function closeCard() {
       card.close();
       restoreFocus(returnFocus);
     }
-    close.onclick = closeCard;
-    title.append(close);
-    document.body.append(card);
+    const cardRoot = createRoot(card);
+    flushSync(() => cardRoot.render(createElement(KeysCard, { title: "Keys", groups: keyGroups(bindings), onClose: closeCard })));
     card.addEventListener("cancel", event => { event.preventDefault(); closeCard(); });
     function dismissOutside(dialog: HTMLDialogElement, close: () => void) {
       const outside = (event: MouseEvent) => {
@@ -608,7 +516,7 @@ else {
     function tab(backwards: boolean) {
       if (mode.type === "send_menu") closeMenu();
       let controls: HTMLElement[];
-      if (mode.type === "keys") controls = [close];
+      if (mode.type === "keys") controls = [...card.querySelectorAll<HTMLButtonElement>("button")];
       else if (mode.type === "composer") {
         controls = [...host.querySelectorAll<HTMLElement>(".composer textarea,.composer button:not(:disabled)")];
       } else {

@@ -1,7 +1,17 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { binding, bindings } from "./page/keys.ts";
+import { binding, bindings, keyGroups } from "./page/keys.ts";
 
+test("key groups preserve table order and all chips, without modal-only rows", () => {
+  const groups = keyGroups(bindings);
+  assert.deepEqual(groups.map(group => group.name), ["Move", "Comment", "In the composer", "Review", "View", "In the filter", "In the tree", "Everywhere"]);
+  assert.deepEqual(groups[0].rows[0], { chips: ["j", "↓"], label: "Next row" });
+  assert.deepEqual(groups[2].rows[0], { chips: ["⌘", "Return"], label: "Add or save the comment" });
+  assert.deepEqual(groups[1].rows.find(row => row.label === "Comment, fold, show or edit")?.chips, ["Return", "Space"]);
+  assert.deepEqual(groups[1].rows.find(row => row.label === "Delete the comment")?.chips, ["⌫", "Delete"]);
+  assert.equal(groups.flatMap(group => group.rows).length, bindings.filter(entry => entry.group).length);
+  assert.deepEqual(keyGroups([]), []);
+});
 const plain = { metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, isComposing: false, keyCode: 0 };
 test("bindings are unique within each mode", () => {
   const seen = new Set<string>();

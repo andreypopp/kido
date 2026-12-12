@@ -433,6 +433,47 @@ const root = "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDif
     assert.ok(texts.length > 0 && texts.every(text=>text === "+123 −456"), `mounted decorations: ${JSON.stringify(texts)}`);
     return { decoration: "after", mounted: texts.length };
   });
+  await pin("React keys island under ko CSP", "production", async page => {
+    await page.locator("#diff").focus();
+    await page.keyboard.press("?");
+    const card = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+    await card.waitFor();
+    assert.equal(await card.locator(".ko-keys-title").textContent(), "Keys✕");
+    assert.deepEqual(await card.locator("[data-key-group='In the composer'] kbd").allTextContents(), ["⌘", "Return", "Escape"]);
+    await card.getByRole("button", { name: "Close", exact: true }).click();
+    assert.equal(await card.isVisible(), false);
+    assert.equal(await js(page, "document.activeElement.id"), "diff");
+    return { mounted: true, closed: true };
+  });
+  if (!only.length || only.some(filter => "React failure island under ko CSP".includes(filter))) {
+    const page = await launched.newPage();
+    page.setDefaultTimeout(5000);
+    const violations: string[] = [], errors: string[] = [];
+    await page.exposeFunction("cspViolation", (directive: string) => violations.push(directive));
+    await page.addInitScript("document.addEventListener('securitypolicyviolation', event => window.cspViolation(event.violatedDirective))");
+    page.on("pageerror", error => errors.push(error.message));
+    try {
+      await page.route(url, async route => {
+        const response = await route.fetch();
+        await route.fulfill({ response, headers: { ...response.headers(), "content-security-policy": csp } });
+      });
+      await routeInput(page, { type: "failed", label: "<range>", failure: { type: "no_repository", directory: "<directory>", message: "<git error>" } });
+      await page.goto(url);
+      await page.getByRole("heading", { name: "Not a git repository" }).waitFor();
+      assert.deepEqual(await page.locator(".full code").allTextContents(), ["<directory>", "git diff | kodiff"]);
+      assert.equal(await page.locator(".full pre").textContent(), "<git error>");
+      let quits = 0;
+      await page.route("**/quit", route => { quits++; return route.fulfill({ status: 204 }); });
+      const request = page.waitForRequest("**/quit");
+      await page.getByRole("button", { name: "Close", exact: true }).click();
+      await request;
+      assert.equal(quits, 1);
+      assert.deepEqual(violations, []);
+      assert.deepEqual(errors, []);
+      results.push({ name: "React failure island under ko CSP", result: "PASS", evidence: { quits, violations, errors } });
+      process.stdout.write(`${JSON.stringify(results.at(-1))}\n`);
+    } finally { await page.close(); }
+  }
   await pin("Shiki JS tokens under ko CSP without eval", "instrumented", async page => {
     assert.ok(await js<boolean>(page, "window.kodiffWorkerEvidence.urls.some(url=>new URL(url,location.href).pathname==='/worker.js')"), "same-origin highlighting worker starts");
     await until(page, "window.kodiffWorkerEvidence.replies.some(reply=>reply.type==='success'&&reply.requestType==='diff'&&reply.result.code)");

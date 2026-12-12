@@ -374,6 +374,19 @@ require of a copy.
   metrics and makes a new tree, which has no setter for its row
   height. The scroll room, paging and width limits use the same
   record.
+- **Islands.** The page's shell uses the components of
+  `webview/ui` (design-koa.md, "The component library") as React
+  islands: each is one root on a host element of `page/page.html`,
+  which the controller in `page/page.ts` renders with `flushSync`,
+  so a change is in the DOM when the controller's call returns and
+  no frame shows the old state. The parts that the diff library
+  mounts (the headers, the bands, the composer) are not React:
+  the library makes and removes them with no callback, and the
+  no-jump rules depend on their order of events. The `?` card is the library's `KeysCard` in kodiff's
+  native modal `dialog`, with the library's surface: the dialog
+  keeps the closing rules (a press and a release outside it), the
+  focus and the scroll inside it. The error pages are an island
+  that hides the diff's frame.
 - **Widths.** Under 700 design px the layout is stacked. The tree is
   a column from 1000 design px in the split layout and from 720 in
   the stacked layout (the layout that applies, after the 700 rule);
@@ -476,8 +489,9 @@ require of a copy.
   changes every colour with no new highlight; only the light or dark
   type goes to the libraries again.
 - **Keys.** `page/keys.ts` is one table: for each mode and key, an
-  action and the text of the `?` card. The card and the one `keydown`
-  listener read it. A key changes the mode and the cursor at once,
+  action and the text of the `?` card. The card (through
+  `keyGroups`, which also makes the chips' texts) and the one
+  `keydown` listener read it. A key changes the mode and the cursor at once,
   from the data; the view renders and scrolls after. There is no
   queue of keys. A key that arrives in composer mode before the
   textarea exists is dropped, never run as a command. A key of an IME

@@ -80,6 +80,20 @@ export const bindings: Binding[] = [
   { modes: ["send_menu"], keys: ["Escape"], action: { type: "escape" }, label: "Close the Send menu" },
   { modes: ["keys"], keys: ["?", "Escape"], action: { type: "help" }, label: "Close the list of keys" },
 ];
+export function keyGroups(entries: readonly Binding[]): { name: string; rows: { chips: string[]; label: string }[] }[] {
+  const groups: ReturnType<typeof keyGroups> = [];
+  for (const entry of entries) {
+    if (!entry.group) continue;
+    let group = groups.find(group => group.name === entry.group);
+    if (!group) { group = { name: entry.group, rows: [] }; groups.push(group); }
+    group.rows = [...group.rows, { label: entry.label, chips: entry.keys.flatMap(name => name
+      .replaceAll("Meta+", "⌘ ").replaceAll("Control+", "Ctrl ").replaceAll("Shift+", "Shift ")
+      .replaceAll("ArrowDown", "↓").replaceAll("ArrowUp", "↑").replaceAll("ArrowLeft", "←")
+      .replaceAll("ArrowRight", "→").replaceAll("Enter", "Return").replaceAll("Backspace", "⌫")
+      .replace(/ $/, " Space").trim().split(/\s+/)) }];
+  }
+  return groups;
+}
 export function binding(mode: Mode["type"], event: {
   key: string; metaKey: boolean; ctrlKey: boolean; altKey: boolean; shiftKey: boolean; isComposing: boolean; keyCode: number;
 }): Action | undefined {

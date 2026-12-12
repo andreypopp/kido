@@ -4,17 +4,20 @@ import { once } from 'node:events';
 import { writeFile, mkdtemp, rm } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { deadline } from '../../koa/visual/deadline.ts';
-const args = process.argv.slice(2), scenario = args.pop();
-if (!['mixed', 'folded'].includes(scenario) || !args.length) throw Error('usage: node scripts/bench.mjs BUILD... mixed|folded');
+const args = process.argv.slice(2);
+let runs = 3;
+if (args[0] === '--runs') { args.shift(); runs = Number(args.shift()); }
+const scenario = args.pop();
+if (!Number.isSafeInteger(runs) || runs < 1 || runs % 2 !== 1 || !['mixed', 'folded'].includes(scenario) || !args.length || args.some(arg => arg.startsWith('--'))) throw Error('usage: node scripts/bench.mjs [--runs N] BUILD... mixed|folded');
 const W = await mkdtemp('/tmp/kodiff-bench-');
 let patch='';
 for(let f=0;f<2000;f++) {const p=`src/module${String(Math.floor(f/20)).padStart(3,'0')}/service${f}.ts`; const type=scenario==='folded'?'delete':f%20===0?'add':f%40===1?'delete':'modify';patch+=`diff --git a/${p} b/${p}\n${type==='add'?'new file mode 100644\n':type==='delete'?'deleted file mode 100644\n':''}--- ${type==='add'?'/dev/null':'a/'+p}\n+++ ${type==='delete'?'/dev/null':'b/'+p}\n`;if(type==='modify')for(let h=0;h<4;h++){patch+=`@@ -${h*60+1},20 +${h*60+1},20 @@ function processBatch${h}()\n`;for(let l=0;l<25;l++){let mark=l<5?'-':l<10?'+':' ';patch+=`${mark}  const value${l} = records.map(item => item.amount ${mark==='-'?'+':'*'} ${f+h+l});\n`;}}else {patch+=`@@ -${type==='add'?'0,0':'1,100'} +${type==='delete'?'0,0':'1,100'} @@\n`;for(let l=0;l<100;l++)patch+=`${type==='add'?'+':'-'}export const item${l} = { id: ${f}, label: "record_${l}", enabled: true };\n`;}}
 
 for (const name of ['open', 'xdg-open']) await writeFile(join(W, name),'#!/bin/sh\nexit 0\n',{mode:0o755});
+const results = new Map(args.map(build => [build, []]));
 try {
-for (const build of args) {
-const out=[];
-for(let run=0;run<3;run++){
+for(let run=0;run<runs;run++) for (const build of args) {
+const out = results.get(build);
 const child=spawn(process.execPath,[join(resolve(build), 'share/kodiff/kodiff.js'),'--browser'],{cwd:W,env:{PATH:W+':/usr/bin:/bin',HOME:W},stdio:['pipe','pipe','pipe']});
 let browser;
 try {
@@ -40,6 +43,7 @@ await deadline('program shutdown', 5, exited);
 }
 }
 }
+for (const [build, out] of results) {
 console.log(build, scenario, JSON.stringify(out));
 const median = values => values.sort((a,b) => a-b)[values.length >> 1];
 console.table({ [build]: { first: median(out.map(r => r.first)), j: median(out.map(r => r.j.max)), scroll: median(out.map(r => r.scroll.max)), J: median(out.map(r => r.J.max)) } });

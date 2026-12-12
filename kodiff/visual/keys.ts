@@ -56,9 +56,10 @@ try {
       const check = page.locator('.fh input[type=checkbox]').first();
       await check.focus();
       const checked = await check.isChecked();
+      await js(page, "window.addEventListener('kodiff-review',()=>window.addEventListener('kodiff-render',()=>requestAnimationFrame(()=>{window.viewedReviewRendered=true}),{once:true}),{once:true})");
       await page.keyboard.press('Space');
       await page.waitForFunction(`document.querySelector('.fh input[type=checkbox]').checked===${!checked}`, undefined, { timeout: 5000 });
-      await page.waitForFunction("document.getElementById('totals').textContent.includes('1 viewed')");
+      await page.waitForFunction("window.viewedReviewRendered && document.getElementById('totals').textContent.includes('1 viewed')");
       const fold = page.locator('.fh .fold').first();
       await fold.focus();
       const expanded = await fold.getAttribute('aria-expanded');
@@ -388,7 +389,7 @@ try {
         ] as const) {
           await page.setViewportSize({ width, height });
           await js(page, `(()=>{document.documentElement.toggleAttribute('data-browser-dark',${dark});window.dispatchEvent(new Event('ko-theme'))})()`);
-          await page.waitForFunction(`getComputedStyle(document.querySelector('.key-groups')).columnCount === '${columns}'`);
+          await page.waitForFunction(`getComputedStyle(document.querySelector('.ko-keys-groups')).columnCount === '${columns}'`);
           const suffix = `${width}-${height}-${dark ? "dark" : "light"}`;
           await page.screenshot({ path: `/tmp/kodiff-keys/ours-${suffix}.png` });
           if (height === 400) assert.equal(await card.evaluate(node => node.scrollHeight > node.clientHeight), true);
@@ -403,7 +404,7 @@ try {
       } finally { await reference.close(); }
       for (const [width, columns] of [[591, 1], [592, 2], [891, 2], [892, 3]] as const) {
         await page.setViewportSize({ width, height: 820 });
-        await page.waitForFunction(`getComputedStyle(document.querySelector('.key-groups')).columnCount === '${columns}'`);
+        await page.waitForFunction(`getComputedStyle(document.querySelector('.ko-keys-groups')).columnCount === '${columns}'`);
       }
       await page.setViewportSize({ width: 1100, height: 820 });
       await page.mouse.click(105, 25);
