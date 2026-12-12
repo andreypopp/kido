@@ -21,6 +21,7 @@ mod pane_proc;
 mod pane_status;
 mod panes;
 mod program_status;
+mod resume;
 mod router;
 mod runtime;
 pub mod saved;

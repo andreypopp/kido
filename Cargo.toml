@@ -22,6 +22,7 @@ saphyr-parser = "0.3.3"
 schemars = { version = "1.2.3", default-features = false, features = ["derive"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+sha2 = "0.11.2"
 tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
 verus_state_machines_macros = "=0.0.0-2026-10-25-0158"
 vstd = "=0.0.0-2026-10-25-0158"

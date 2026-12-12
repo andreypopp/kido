@@ -52,6 +52,8 @@ struct Process {
 
 #[derive(Debug)]
 struct Live {
+    resume_token: Option<ko_pane_wire::resume::ResumeToken>,
+    accepted_times: std::collections::BTreeMap<u32, u64>,
     vt: Terminal,
     pty_input: Queue,
     compress: Compress,
@@ -71,80 +73,6 @@ pub struct Pane {
     launch: Launch,
     tmpdir: String,
     scratch: Vec<u8>,
-}
-
-fn frame_of(report: &Report, at: Mono) -> Option<FromPane<'_>> {
-    Some(match report {
-        Report::Prompt {
-            step,
-            exit,
-            command,
-        } => FromPane::Prompt(Prompt {
-            step: *step,
-            exit: *exit,
-            at,
-            command,
-        }),
-        Report::Status {
-            state,
-            kind,
-            progress,
-            id,
-            app,
-            title,
-            msg,
-        } => FromPane::Record(Record {
-            state: *state,
-            kind: *kind,
-            progress: *progress,
-            id,
-            app,
-            title,
-            msg,
-        }),
-        Report::Webview(command) => match command {
-            Some(path) => FromPane::Webview(ko_pane_wire::frame::WebviewReport::Enter {
-                path: path.borrowed(),
-            }),
-            None => FromPane::Webview(ko_pane_wire::frame::WebviewReport::Leave),
-        },
-        Report::Reset => FromPane::Webview(ko_pane_wire::frame::WebviewReport::Leave),
-        Report::Bell => FromPane::Bell,
-        Report::Notify { title, body } => FromPane::Notify { title, body },
-        Report::Progress(report) => FromPane::Progress(*report),
-        Report::ClipboardWrite { .. } | Report::ClipboardRead { .. } => return None,
-    })
-}
-
-fn clipboard_event(report: Report, clipboard: &mut Reads, out: &mut Out) {
-    match report {
-        Report::ClipboardWrite { location, contents } => {
-            let pairs = contents
-                .iter()
-                .map(|(mime, data)| (mime.as_slice(), data.as_slice()));
-            if let Ok(packed) = ContentsBuf::new(pairs) {
-                out.event(&FromPane::ClipboardWrite {
-                    location,
-                    contents: packed.view(),
-                });
-            }
-        }
-        Report::ClipboardRead {
-            location,
-            mimes,
-            list,
-            read,
-        } => {
-            let req = clipboard.open(read);
-            out.event(&FromPane::ClipboardRead {
-                req,
-                location,
-                list,
-                mimes: mimes.view(),
-            });
-        }
-        _ => {}
-    }
 }
 
 fn winsize(size: Size) -> Winsize {
@@ -438,7 +366,11 @@ impl Pane {
         let process = match self.launch {
             Launch::Detached => None,
             Launch::Spawn => {
-                let pty = pty::spawn(winsize(size), &init.cwd, &init.argv, &init.env)
+                let mut env = init.env.to_vec();
+                if let Some(token) = &init.resume_token {
+                    env.push(format!("OSC7577_TOKEN={}", token.as_str()).into_bytes());
+                }
+                let pty = pty::spawn(winsize(size), &init.cwd, &init.argv, &env)
                     .map_err(|setup| Fault::Setup(setup.to_string()))?;
                 let (program, life) = match pty.program {
                     Ok(program) => {
@@ -488,6 +420,8 @@ impl Pane {
             watch.check(master.as_fd(), &mut self.io.out, Instant::now());
         }
         self.live = Some(Live {
+            resume_token: init.resume_token.clone(),
+            accepted_times: std::collections::BTreeMap::new(),
             vt,
             pty_input: Queue::default(),
             compress: Compress::new(Mono::now()),
@@ -718,6 +652,8 @@ impl Pane {
             watch,
             objects,
             clipboard,
+            resume_token,
+            accepted_times,
             ..
         }) = &mut self.live
         else {
@@ -767,18 +703,109 @@ impl Pane {
             out.event(&FromPane::Alternate(on));
         }
         let at = Mono::now();
-        let observe = vt
-            .reports()
-            .iter()
-            .any(|report| matches!(report, Report::Prompt { .. } | Report::Status { .. }));
+        let observe = vt.reports().iter().any(|report| {
+            matches!(
+                report,
+                Report::Prompt { .. } | Report::Status { .. } | Report::Resume(_)
+            )
+        });
         if observe {
             watch.check(process.master.as_fd(), out, Instant::now());
         }
         for report in vt.reports().drain(..) {
-            match frame_of(&report, at) {
-                Some(frame) => out.event(&frame),
-                None => clipboard_event(report, clipboard, out),
-            }
+            let frame = match &report {
+                Report::Resume(body) => {
+                    if let Some(token) = resume_token.as_ref()
+                        && let Ok(now) =
+                            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+                    {
+                        match ko_pane_wire::resume::parse(
+                            body,
+                            token,
+                            now.as_secs(),
+                            accepted_times,
+                        ) {
+                            ko_pane_wire::resume::Outcome::Accepted { pid, time, report } => {
+                                accepted_times.insert(pid, time);
+                                out.event(&FromPane::Resume {
+                                    pid,
+                                    report: Some(report),
+                                });
+                            }
+                            ko_pane_wire::resume::Outcome::Rejected { pid: Some(pid) } => {
+                                out.event(&FromPane::Resume { pid, report: None })
+                            }
+                            _ => {}
+                        }
+                    }
+                    continue;
+                }
+                Report::ClipboardWrite { location, contents } => {
+                    let pairs = contents
+                        .iter()
+                        .map(|(mime, data)| (mime.as_slice(), data.as_slice()));
+                    if let Ok(packed) = ContentsBuf::new(pairs) {
+                        out.event(&FromPane::ClipboardWrite {
+                            location: *location,
+                            contents: packed.view(),
+                        });
+                    }
+                    continue;
+                }
+                Report::ClipboardRead {
+                    location,
+                    mimes,
+                    list,
+                    read,
+                } => {
+                    let req = clipboard.open(*read);
+                    out.event(&FromPane::ClipboardRead {
+                        req,
+                        location: *location,
+                        list: *list,
+                        mimes: mimes.view(),
+                    });
+                    continue;
+                }
+                Report::Prompt {
+                    step,
+                    exit,
+                    command,
+                } => FromPane::Prompt(Prompt {
+                    step: *step,
+                    exit: *exit,
+                    at,
+                    command,
+                }),
+                Report::Status {
+                    state,
+                    kind,
+                    progress,
+                    id,
+                    app,
+                    title,
+                    msg,
+                } => FromPane::Record(Record {
+                    state: *state,
+                    kind: *kind,
+                    progress: *progress,
+                    id,
+                    app,
+                    title,
+                    msg,
+                }),
+                Report::Webview(command) => match command {
+                    Some(path) => FromPane::Webview(ko_pane_wire::frame::WebviewReport::Enter {
+                        path: path.borrowed(),
+                    }),
+                    None => FromPane::Webview(ko_pane_wire::frame::WebviewReport::Leave),
+                },
+                Report::Reset => FromPane::Webview(ko_pane_wire::frame::WebviewReport::Leave),
+                Report::Bell => FromPane::Bell,
+                Report::Notify { title, body } => FromPane::Notify { title, body },
+                Report::Progress(report) => FromPane::Progress(*report),
+            };
+            out.event(&frame);
         }
         for name in objects.retire(vt) {
             out.event(&FromPane::ImageGone(name.as_str().as_bytes()));

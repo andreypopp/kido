@@ -398,7 +398,11 @@ outlive the server. A window or a session that holds only such panes
 has no file. A terminal pane comes back as a default pane, `ko shell`
 in its directory: the last OSC 7 directory that the server accepted,
 else its start directory, never a read of the foreground's directory.
-Its command, `close`, title and `close_confirm` are not saved. A page
+Its command, `close`, title and `close_confirm` are not saved. A
+program that reported a resume command with OSC 7577 (protocol.md,
+section 17) leaves the command and its directory in the pane's
+record, and that command runs again as a job of the restored shell
+at its first prompt. A page
 pane comes back from its creation command, in its launch directory.
 The pane's runtime is the runtime of its creation request. ko saves
 no token, no environment (a creation `env` can hold a secret of its
@@ -408,9 +412,11 @@ status.
 A change marks its session dirty. The first mark arms one timer of
 the loop for that session, and a later mark does not move it. The
 delay is the cause's: 200 ms for a published layout change, a
-window's focus and an OSC 7 report; 2 s for a change that an exit
+window's focus, an OSC 7 report and a change of a resume record;
+2 s for a change that an exit
 caused (the sweep's removal of an ended pane, a pane's death, the end
-of a page program). At a logout or a shutdown the programs can end
+of a page program, the end of a resume record's owner). At a logout
+or a shutdown the programs can end
 just before the server does, and a save at once would leave nothing
 to restore. A save computes the file from the live state and writes
 only bytes that differ from its last write, to a temporary file that

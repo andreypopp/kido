@@ -4,6 +4,305 @@ use serde_json::{Value, json};
 use crate::harness::{poll, start};
 use crate::outer::{Keys, Outer};
 
+fn saved_resume(shell_name: &str, promptvars: bool) {
+    use crate::harness::{quote, start_with, which};
+    use std::os::unix::fs::PermissionsExt;
+    let Some(shell) = which(shell_name) else {
+        return;
+    };
+    let shell_text = shell.to_str().unwrap();
+    let mut server = start_with(
+        &shell,
+        &[
+            ("KO_RUNTIME_COMMAND_KIND", "1"),
+            ("OSC7577_TOKEN", "inherited-token-must-be-removed"),
+        ],
+        &[],
+    );
+    let root = server.dir.to_path_buf();
+    if shell_name == "bash" {
+        std::fs::write(
+            root.join(".bash_profile"),
+            format!(
+                "{}PROMPT_COMMAND='export RESUME_HOOK=ran RESUME_HOOK_CWD=$PWD RESUME_HOOK_ENV=${{KO_RESUME-unset}}'\n",
+                if promptvars {
+                    ""
+                } else {
+                    "shopt -u promptvars\n"
+                }
+            ),
+        )
+        .unwrap();
+    } else {
+        std::fs::write(
+            root.join(".zshrc"),
+            r#"HISTSIZE=100
+resume_test_precmd() { export RESUME_HOOK=ran RESUME_HOOK_CWD=$PWD RESUME_HOOK_ENV=${KO_RESUME-unset}; }
+[[ ! -f $HOME/no-zle-$KO_PANE ]] || unsetopt zle
+precmd_functions+=(resume_test_precmd)
+if [[ -n ${KO_RESUME-} ]]; then
+  resume_test_line_init() {
+    add-zle-hook-widget -d line-init resume_test_line_init
+    BUFFER="printf '%s%s\\n' KEPT- LINE"
+    CURSOR=$((${#BUFFER} - 5))
+  }
+  autoload -Uz add-zle-hook-widget
+  add-zle-hook-widget line-init resume_test_line_init
+fi
+"#,
+        )
+        .unwrap();
+    }
+    let wrapper = root.join("report");
+    let program = root.join("resumed");
+    let result = root.join("result-valid");
+    let cwd = root.join("resume-cwd");
+    std::fs::create_dir(&cwd).unwrap();
+    std::fs::write(
+        &program,
+        "#!/bin/sh\nprintf '%s\\n' \"$PWD\" \"$1\" \"$RESUME_HOOK\" \"$RESUME_HOOK_CWD\" \"$RESUME_HOOK_ENV\" > \"$2\"\n",
+    )
+    .unwrap();
+    std::fs::write(&wrapper, r#"#!/bin/sh
+mode=$1
+shift
+cd "$RESUME_TEST_CWD" || exit 1
+printf '%s' "$OSC7577_TOKEN" > "$HOME/token-$mode"
+args=$(for a in "$@"; do printf '%s' "$a" | base64 | tr -d '\n'; echo; done | paste -sd, -)
+cwd=$(printf '%s' "$PWD" | base64 | tr -d '\n')
+body="pid=$$:time=$(date +%s):argv=$args:cwd=$cwd"
+mac=$(printf '%s:%s' "$body" "$OSC7577_TOKEN" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-64)
+[ "$mode" != wrong ] || mac=0000000000000000000000000000000000000000000000000000000000000000
+printf '\033]7577;%s:mac=%s\033\\' "$body" "$mac"
+if [ "$mode" = clear ]; then
+  body="pid=$$:time=$(date +%s):clear=1"
+  mac=$(printf '%s:%s' "$body" "$OSC7577_TOKEN" | { sha256sum 2>/dev/null || shasum -a 256; } | cut -c1-64)
+  printf '\033]7577;%s:mac=%s\033\\' "$body" "$mac"
+fi
+unset OSC7577_TOKEN
+printf 'REPORT-READY\n'
+read answer
+"#).unwrap();
+    for path in [&wrapper, &program] {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let hostile = "$(touch NOT-RUN); 'literal'";
+    let mut panes = Vec::new();
+    let mut no_zle = None;
+    for mode in ["valid", "wrong", "clear"]
+        .into_iter()
+        .chain((shell_name == "zsh").then_some("no-zle"))
+    {
+        let pane = crate::panes::post(
+            &server,
+            None,
+            "/panes",
+            &json!({"cwd": root.to_str().unwrap()}),
+        );
+        let id = pane["pane"].as_str().unwrap();
+        server.text(
+            id,
+            &format!(
+                "{}; RESUME_TEST_CWD={} {} {} {} {} {}\n",
+                "printf 'TO''KEN<%s>' \"$KO_PANE_TOKEN\"",
+                quote(cwd.to_str().unwrap()),
+                quote(wrapper.to_str().unwrap()),
+                mode,
+                quote(program.to_str().unwrap()),
+                quote(hostile),
+                quote(root.join(format!("result-{mode}")).to_str().unwrap())
+            ),
+        );
+        server.screen_has(id, "REPORT-READY");
+        if mode == "no-zle" {
+            std::fs::write(root.join(format!("no-zle-{id}")), "").unwrap();
+            no_zle = Some(pane);
+        } else {
+            panes.push(pane);
+        }
+    }
+    let first_token = std::fs::read(root.join("token-valid")).unwrap();
+    let second_token = std::fs::read(root.join("token-wrong")).unwrap();
+    assert_eq!(first_token.len(), 22);
+    assert_eq!(second_token.len(), 22);
+    assert_ne!(first_token, second_token);
+    let page_token = root.join("page-token");
+    crate::panes::post(
+        &server,
+        None,
+        "/panes",
+        &json!({"env":[{"name":"OSC7577_TOKEN", "value":"requested-token"}], "command":{"type":"page", "argv":["/bin/sh", "-c", format!("printf '%s' \"${{OSC7577_TOKEN-unset}}\" > {}; exec sleep 60", quote(page_token.to_str().unwrap()))]}}),
+    );
+    poll("the page to check its environment", || page_token.is_file());
+    assert_eq!(std::fs::read_to_string(page_token).unwrap(), "unset");
+    let runtime = server.ko_as(
+        Some(panes[0]["pane"].as_str().unwrap()),
+        &[
+            "api",
+            "--method",
+            "PUT",
+            "--input",
+            "-",
+            "/runtimes/resume-test",
+        ],
+        r#"{"command":{},"env":{"OSC7577_TOKEN":"runtime-token"}}"#,
+    );
+    assert_eq!(runtime.exit, Exit::Exited(0), "{}", runtime.stderr);
+    for env in [
+        json!([]),
+        json!([{"name":"OSC7577_TOKEN", "value":"requested-token"}]),
+    ] {
+        let runtime_pane = crate::panes::post(
+            &server,
+            None,
+            "/panes",
+            &json!({"session":panes[0]["session"], "runtime":"resume-test", "env":env}),
+        );
+        let runtime_id = runtime_pane["pane"].as_str().unwrap();
+        server.text(
+            runtime_id,
+            "printf 'RUNTIME<%s>\\n' \"${OSC7577_TOKEN-unset}\"\n",
+        );
+        server.screen_has(runtime_id, "RUNTIME<unset>");
+    }
+    let saved = |pane: &Value| {
+        root.join("sessions")
+            .join(pane["session"].as_str().unwrap())
+            .join("layout.json")
+    };
+    poll("the authenticated resume command to be saved", || {
+        std::fs::read(saved(&panes[0]))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            .is_some_and(|value| {
+                value["panes"][0]["body"]["resume"]["argv"][0] == program.to_str().unwrap()
+            })
+    });
+    for pane in panes.iter().chain(no_zle.iter()) {
+        poll("each session to be saved", || {
+            std::fs::read(saved(pane))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                .is_some_and(|saved| {
+                    if Some(pane) == no_zle.as_ref() {
+                        !saved["panes"][0]["body"]["resume"].is_null()
+                    } else {
+                        true
+                    }
+                })
+        });
+    }
+    for pane in &panes[1..] {
+        let value: Value = serde_json::from_slice(&std::fs::read(saved(pane)).unwrap()).unwrap();
+        assert!(value["panes"][0]["body"]["resume"].is_null());
+    }
+    assert_eq!(server.ko(&["kill-server"], "").exit, Exit::Exited(0));
+    server.start_again(&[("SHELL", shell_text)]);
+    let (mut client, _) = server.client(None);
+    for (request, pane) in panes.iter().chain(no_zle.iter()).enumerate() {
+        client.send(&json!({"type":"select", "request":request + 1, "session":pane["session"]}));
+        client.event("selected");
+    }
+    crate::harness::poll_detailed(
+        "the resume program to run",
+        (
+            crate::harness::DEADLINE,
+            std::time::Duration::from_millis(10),
+        ),
+        || {
+            if result.is_file() {
+                Ok(())
+            } else {
+                Err(server.screen(panes[0]["pane"].as_str().unwrap()))
+            }
+        },
+    );
+    let output = std::fs::read_to_string(&result).unwrap();
+    let mut lines = output.lines();
+    assert_eq!(
+        std::fs::canonicalize(lines.next().unwrap()).unwrap(),
+        std::fs::canonicalize(&cwd).unwrap()
+    );
+    assert_eq!(lines.next(), Some(hostile));
+    assert_eq!(lines.next(), Some("ran"));
+    assert_eq!(
+        std::fs::canonicalize(lines.next().unwrap()).unwrap(),
+        std::fs::canonicalize(&cwd).unwrap()
+    );
+    assert_eq!(lines.next(), Some("unset"));
+    assert_eq!(lines.next(), None);
+    if let Some(pane) = &no_zle {
+        let id = pane["pane"].as_str().unwrap();
+        server.text(id, "printf '%s%s\\n' NO-ZLE- READY\n");
+        server.screen_has(id, "NO-ZLE-READY");
+        server.text(
+            id,
+            "/bin/sh -c 'printf \"CHILD<%s>\\n\" \"${KO_RESUME-unset}\"'\n",
+        );
+        server.screen_has(id, "CHILD<unset>");
+        assert!(!root.join("result-no-zle").exists());
+        assert!(
+            root.join("sessions")
+                .join(pane["session"].as_str().unwrap())
+                .join("resume")
+                .join(id)
+                .is_file()
+        );
+    }
+    assert!(!cwd.join("NOT-RUN").exists());
+    let id = panes[0]["pane"].as_str().unwrap();
+    if shell_name == "zsh" {
+        server.screen_has(id, "KEPT- LINE");
+        server.text(id, "CURSOR-\x05\n");
+        server.screen_has(id, "KEPT-CURSOR-LINE");
+        let history = root.join("resume-history");
+        server.text(
+            id,
+            &format!(
+                "fc -ln 1 > {}; printf '%s%s\\n' HISTORY- READY\n",
+                quote(history.to_str().unwrap())
+            ),
+        );
+        server.screen_has(id, "HISTORY-READY");
+        let history = std::fs::read_to_string(history).unwrap();
+        assert!(!history.contains("ko shell --resume"), "{history}");
+        assert!(history.contains("KEPT-CURSOR-"), "{history}");
+    }
+    server.text(id, "printf '%s%s\\n' PROMPT- AFTER-RESUME\n");
+    server.screen_has(id, "PROMPT-AFTER-RESUME");
+    for (pane, mode) in panes[1..].iter().zip(["wrong", "clear"]) {
+        let id = pane["pane"].as_str().unwrap();
+        server.text(id, "printf '%s%s\\n' NO- RESUME\n");
+        server.screen_has(id, "NO-RESUME");
+        assert!(!root.join(format!("result-{mode}")).exists());
+    }
+    std::fs::remove_file(&result).unwrap();
+    assert_eq!(server.ko(&["kill-server"], "").exit, Exit::Exited(0));
+    drop(client);
+    server.start_again(&[("SHELL", shell_text)]);
+    let (mut client, _) = server.client(None);
+    client.send(&json!({"type":"select", "request":1, "session":panes[0]["session"]}));
+    client.event("selected");
+    server.text(id, "printf '%s%s\\n' SECOND- PROMPT\n");
+    server.screen_has(id, "SECOND-PROMPT");
+    assert!(!result.exists());
+}
+
+#[test]
+fn saved_resume_bash() {
+    saved_resume("bash", true);
+}
+
+#[test]
+fn saved_resume_bash_without_promptvars() {
+    saved_resume("bash", false);
+}
+
+#[test]
+fn saved_resume_zsh() {
+    saved_resume("zsh", true);
+}
+
 #[test]
 fn saved_page_location_is_restored_before_serving() {
     let mut server = start(&[]);

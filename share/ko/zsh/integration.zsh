@@ -1,4 +1,8 @@
 # zsh shell integration: reports command start/finish via OSC 133 for ko's status.
+if [[ -n ${KO_RESUME-} ]]; then
+  typeset -g +x ko_resume_file=$KO_RESUME
+  unset KO_RESUME
+fi
 typeset -g ko_osc133_ran=0
 ko_osc133_precmd() {
   # Not named status: that is a special parameter in zsh and shadowing it stops this function dead.
@@ -38,3 +42,27 @@ ko_osc133_preexec() {
 autoload -Uz add-zsh-hook
 add-zsh-hook precmd  ko_osc133_precmd
 add-zsh-hook preexec ko_osc133_preexec
+ko_resume_once() {
+  add-zle-hook-widget -d line-init ko_resume_once
+  local resume_file=${ko_resume_file-}
+  unset ko_resume_file
+  [[ -n $resume_file ]] || return 0
+  [[ -z $BUFFER ]] || zle .push-line
+  typeset -g ko_resume_line="command ko shell --resume ${(q)resume_file}"
+  ko_resume_history() {
+    if [[ ${1%$'\n'} == $ko_resume_line ]]; then
+      add-zsh-hook -d zshaddhistory ko_resume_history
+      unset ko_resume_line
+      unfunction ko_resume_history
+      return 1
+    fi
+  }
+  add-zsh-hook zshaddhistory ko_resume_history
+  BUFFER=$ko_resume_line
+  CURSOR=${#BUFFER}
+  zle .accept-line
+}
+if [[ -n ${ko_resume_file-} ]]; then
+  autoload -Uz add-zle-hook-widget
+  add-zle-hook-widget line-init ko_resume_once
+fi

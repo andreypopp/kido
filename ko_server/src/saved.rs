@@ -39,11 +39,48 @@ pub(crate) struct SavedPane {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum SavedBody {
-    Terminal {},
+    Terminal {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resume: Option<SavedCommand>,
+    },
     Page {
         command: Command,
         page: protocol::webview::PageLocation,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        fixed_title: Option<Name>,
+        close_confirm: CloseConfirm,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct SavedCommand {
+    pub(crate) argv: ko_pane_wire::resume::ResumeArgv,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) cwd: Option<ko_pane_wire::resume::ResumeDir>,
+}
+
+#[derive(Debug)]
+pub(crate) struct RestoredPane {
+    pub(crate) id: PaneId,
+    pub(crate) cwd: Option<AbsPath>,
+    pub(crate) runtime: Option<RuntimeName>,
+    pub(crate) body: RestoredBody,
+}
+
+#[derive(Debug)]
+pub(crate) struct PreparedResume {
+    pub(crate) path: PathBuf,
+    pub(crate) cwd: Option<ko_pane_wire::resume::ResumeDir>,
+}
+
+#[derive(Debug)]
+pub(crate) enum RestoredBody {
+    Terminal {
+        resume: Option<PreparedResume>,
+    },
+    Page {
+        command: Command,
+        page: protocol::webview::PageLocation,
         fixed_title: Option<Name>,
         close_confirm: CloseConfirm,
     },
@@ -721,6 +758,70 @@ impl Store {
             .map_err(|failure| failure.message)
     }
 
+    pub(crate) fn prepare_resume(
+        &self,
+        id: SessionId,
+        panes: Vec<SavedPane>,
+    ) -> io::Result<Vec<RestoredPane>> {
+        let root = self.root.join(id.to_string()).join("resume");
+        if fs::symlink_metadata(&root).is_ok() {
+            private(&root, true)?;
+            fs::remove_dir_all(&root)?;
+        }
+        directory(&root)?;
+        panes
+            .into_iter()
+            .map(|pane| {
+                let body = match pane.body {
+                    SavedBody::Terminal { resume } => {
+                        let resume = resume
+                            .map(|command| {
+                                let mut bytes = command
+                                    .cwd
+                                    .as_ref()
+                                    .map_or_else(Vec::new, |cwd| cwd.as_str().as_bytes().to_vec());
+                                bytes.push(0);
+                                for arg in command.argv.as_slice() {
+                                    bytes.extend_from_slice(arg.as_bytes());
+                                    bytes.push(0);
+                                }
+                                let path = root.join(pane.id.to_string());
+                                let mut file = OpenOptions::new()
+                                    .write(true)
+                                    .create_new(true)
+                                    .mode(0o600)
+                                    .open(&path)?;
+                                file.write_all(&bytes)?;
+                                Ok::<_, io::Error>(PreparedResume {
+                                    path,
+                                    cwd: command.cwd,
+                                })
+                            })
+                            .transpose()?;
+                        RestoredBody::Terminal { resume }
+                    }
+                    SavedBody::Page {
+                        command,
+                        page,
+                        fixed_title,
+                        close_confirm,
+                    } => RestoredBody::Page {
+                        command,
+                        page,
+                        fixed_title,
+                        close_confirm,
+                    },
+                };
+                Ok(RestoredPane {
+                    id: pane.id,
+                    cwd: pane.cwd,
+                    runtime: pane.runtime,
+                    body,
+                })
+            })
+            .collect()
+    }
+
     pub(crate) fn begin_open(&self, id: SessionId) -> io::Result<()> {
         let Status::Running { .. } = &self.state else {
             return Err(io::Error::other("session store is not running"));
@@ -882,7 +983,9 @@ fn project(pane: &Pane, hostname: &str) -> Option<SavedPane> {
         cwd,
         runtime: runtime.map(|key| key.name.clone()),
         body: match body {
-            Body::Terminal { .. } => SavedBody::Terminal {},
+            Body::Terminal { resume, .. } => SavedBody::Terminal {
+                resume: resume.as_ref().map(|record| record.command.clone()),
+            },
             Body::Page { command, .. } => SavedBody::Page {
                 command: command.clone(),
                 page: pane.webview().page_location()?.clone(),
@@ -925,11 +1028,22 @@ mod tests {
                     id,
                     cwd: None,
                     runtime: None,
-                    body: SavedBody::Terminal {},
+                    body: SavedBody::Terminal { resume: None },
                 })
                 .collect(),
             session,
         }
+    }
+
+    #[test]
+    fn saved_commands_validate_the_resume_directory() {
+        let decode = |cwd: &str| {
+            serde_json::from_str::<SavedCommand>(&format!(r#"{{"argv":["prog"],"cwd":{cwd}}}"#))
+        };
+        assert!(decode(r#""/tmp/work""#).is_ok());
+        assert!(decode(r#""relative""#).is_err());
+        assert!(decode(r#""/tmp/line\nbreak""#).is_err());
+        assert!(decode(r#""/tmp/\u0080""#).is_err());
     }
 
     #[test]

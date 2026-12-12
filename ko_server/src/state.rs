@@ -109,7 +109,7 @@ impl From<protocol::Error> for OpenFailure {
 #[derive(Debug)]
 enum NewPanes {
     Requested(Vec<(PaneId, CreatePane, ko_wire::vars::Vars)>),
-    Restored(Vec<crate::saved::SavedPane>),
+    Restored(Vec<crate::saved::RestoredPane>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -572,23 +572,38 @@ impl State {
             NewPanes::Restored(panes) => panes
                 .into_iter()
                 .map(|pane| {
-                    let (command, fixed_title, close_confirm) = match pane.body {
-                        crate::saved::SavedBody::Terminal {} => (None, None, Default::default()),
-                        crate::saved::SavedBody::Page {
+                    let (command, fixed_title, close_confirm, resume) = match pane.body {
+                        crate::saved::RestoredBody::Terminal { resume } => {
+                            (None, None, Default::default(), resume)
+                        }
+                        crate::saved::RestoredBody::Page {
                             command,
                             page,
                             fixed_title,
                             close_confirm,
                         } => {
                             locations.insert(pane.id, page);
-                            (Some(command), fixed_title, close_confirm)
+                            (Some(command), fixed_title, close_confirm, None)
                         }
                     };
+                    let cwd = match resume.as_ref().and_then(|resume| resume.cwd.as_ref()) {
+                        Some(cwd) => Path::new(cwd.as_str())
+                            .is_dir()
+                            .then(|| ko_config::values::AbsPath::from(cwd.clone()))
+                            .or(pane.cwd),
+                        None => pane.cwd,
+                    };
                     let request = CreatePane {
-                        cwd: pane.cwd.map(protocol::Cwd::Path),
+                        cwd: cwd.map(protocol::Cwd::Path),
                         runtime: pane.runtime,
                         command,
-                        env: vec![],
+                        env: resume
+                            .map(|resume| protocol::Variable {
+                                name: "KO_RESUME".to_owned(),
+                                value: resume.path.to_string_lossy().into_owned(),
+                            })
+                            .into_iter()
+                            .collect(),
                         vars: Default::default(),
                         parent: None,
                         close: Default::default(),
@@ -777,6 +792,15 @@ impl State {
         self.saved
             .begin_open(id)
             .map_err(|error| protocol::Error::new(protocol::ErrorKind::Io, error.to_string()))?;
+        let panes = match self.saved.prepare_resume(id, panes) {
+            Ok(paths) => paths,
+            Err(error) => {
+                let _ = self.saved.rollback_open(id);
+                return Err(
+                    protocol::Error::new(protocol::ErrorKind::Io, error.to_string()).into(),
+                );
+            }
+        };
         let before = self.document.clone();
         if let Err(error) = self.document.open(session) {
             let _ = self.saved.rollback_open(id);
@@ -1372,6 +1396,9 @@ impl State {
                 }
             }
             Event::Dead(death) => {
+                if let Some(pane) = self.panes.find_mut(id) {
+                    crate::resume::reap(pane);
+                }
                 self.mark_saved(poll, id, crate::saved::Cause::Exit);
                 self.end_visit(poll, id, Some("pane ended".to_owned()));
                 self.webview_pane_ended(poll, id);
@@ -1396,9 +1423,21 @@ impl State {
                 self.sweep_soon(poll);
                 self.settle_stops(poll);
             }
+            Event::Resume { pid, report } => {
+                if self
+                    .panes
+                    .find_mut(id)
+                    .is_some_and(|pane| crate::resume::report(pane, pid, report))
+                {
+                    self.mark_saved(poll, id, crate::saved::Cause::Change);
+                }
+            }
             Event::Webview(page) => self.webview_page(id, page),
             Event::Prompt(prompt) => {
                 if prompt.step == ko_pane_wire::frame::PromptStep::Start {
+                    if self.panes.find_mut(id).is_some_and(crate::resume::reap) {
+                        self.mark_saved(poll, id, crate::saved::Cause::Exit);
+                    }
                     self.webview_page(id, None);
                 }
                 if let Some(pane) = self.panes.find_mut(id) {
@@ -1410,6 +1449,9 @@ impl State {
                 let _ = self.set_status(poll, id, report, crate::telemetry::Writer::Terminal);
             }
             Event::Foreground(foreground) => {
+                if self.panes.find_mut(id).is_some_and(crate::resume::reap) {
+                    self.mark_saved(poll, id, crate::saved::Cause::Exit);
+                }
                 if let Some(pane) = self.panes.find_mut(id)
                     && pane.telemetry_mut().foreground(foreground.clone())
                 {
@@ -2432,7 +2474,7 @@ mod tests {
                     ko_config::values::RuntimeName::try_from("missing-saved-runtime".to_owned())
                         .unwrap(),
                 ),
-                body: crate::saved::SavedBody::Terminal {},
+                body: crate::saved::SavedBody::Terminal { resume: None },
             }],
         };
         std::fs::OpenOptions::new()

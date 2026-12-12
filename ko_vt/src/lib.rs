@@ -115,6 +115,7 @@ pub struct Changes {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Report {
+    Resume(Vec<u8>),
     Webview(Option<ko_pane_wire::frame::OwnedWebviewPath>),
     Reset,
     Prompt {
@@ -264,6 +265,10 @@ unsafe extern "C" fn unknown_sequence(
     };
     // SAFETY: the OSC content is readable for this callback (terminal.h).
     let content = unsafe { entries(osc.content.ptr, osc.content.len) };
+    if let Some(body) = content.strip_prefix(b"7577;") {
+        notes.reports.push(Report::Resume(body.to_vec()));
+        return;
+    }
     use ko_pane_wire::webview::{Command, parse};
     match parse(content) {
         Some(Command::Query) => {
@@ -1907,6 +1912,20 @@ mod tests {
         assert!(vt.alternate().unwrap());
         vt.write(b"\x1b[?1049l");
         assert!(!vt.alternate().unwrap());
+    }
+
+    #[test]
+    fn resume_reports_require_a_complete_sequence() {
+        let mut vt = make(20, 5);
+        vt.serve(&[], "/tmp").unwrap();
+        vt.webview_reports().unwrap();
+        vt.write(b"\x1b]7577;pid=7:clear=1");
+        assert!(vt.reports().is_empty());
+        vt.write(b"\x1b\\");
+        assert_eq!(vt.reports(), &[Report::Resume(b"pid=7:clear=1".to_vec())]);
+        vt.reports().clear();
+        vt.write(format!("\x1b]7577;{}\x07", "x".repeat(4096)).as_bytes());
+        assert!(vt.reports().is_empty());
     }
 
     #[test]

@@ -1395,10 +1395,13 @@ a progress `remove` before its reset. The webview page has no such
 report, so `ko-pane` registers the `RESET` callback and sends a
 `webview` frame with `leave` for it.
 
-OSC 7502 is the one sequence that `ko-pane` parses itself, from the
-unknown-sequence callback (section 16): it sends the `webview` frame with
-the decoded action, and it answers the query from the `supported` value
-that `init` and the `webview_supported` frame give it.
+OSC 7502 and OSC 7577 are the sequences that `ko-pane` parses itself,
+from the unknown-sequence callback. For OSC 7502 (section 16) it sends
+the `webview` frame with the decoded action, and it answers the query
+from the `supported` value that `init` and the `webview_supported`
+frame give it. For OSC 7577 (section 17) it checks the report with the
+token of `init` and sends the `resume` frame; the coordinator never
+sees the report's text or the token.
 
 Rules: `bytes` offsets are consecutive from zero; a `resize` is
 applied by `ko-pane` between two `bytes` records and written as a
@@ -1812,3 +1815,59 @@ closes keeps its queue until the queue drains or `READ_TIMEOUT`
 (`ko_client/src/wire.rs`) ends, so the program gets the close code. Its HTTP client is
 `ko_client/src/webview.rs`, over the response reader of
 `ko_wire/src/http/response.rs`.
+
+## 17. OSC 7577: a program's resume command
+
+ko implements [OSC 7577](https://www.superlogical.com/rex/docs/build/program-resume),
+revision 0.6: a program in a terminal pane reports the command that
+starts it again, and ko runs that command when the pane's session
+opens after a restart (design-ko.md, "Saved sessions").
+
+**The token.** The server mints a token (`ResumeToken` in
+`ko_pane_wire/src/resume.rs`) for each spawn of a host terminal pane
+and sends it in `init`; it keeps no copy. `ko-pane` puts it in its
+program's environment as `OSC7577_TOKEN` and keeps it for the pane's
+life. No token goes to a page pane, a pane born in a runtime (the
+token must not leave the machine, and the server cannot check a pid
+there), or any pane while the server's real uid is root. The server
+removes an `OSC7577_TOKEN` that it inherited or that a creation
+request or a runtime's `env` names, for every pane, and `ko ssh`
+removes it before it execs ssh.
+
+**The check.** `ko-pane` checks each report in the spec's order
+(`parse` in `ko_pane_wire/src/resume.rs`): the `mac`, then `time`
+within 60 s of its wall clock and not before the last accepted time
+of the same pid, then the strict grammar. A failure of the first two
+sends nothing. A report that passes them but fails the grammar is
+rejected: `ko-pane` sends a `resume` frame with its pid and no
+report. A cut sequence never reaches the check (libghostty-vt's
+unknown-sequence callback drops it).
+
+**The record.** A terminal pane has at most one record: the command,
+its `cwd`, and its owner as a pid with its start time
+(`ko_server/src/resume.rs`). A report is accepted only while its pid
+lives in the pane's session; else it counts as rejected. An accepted
+`argv` replaces the record, whatever its owner. An accepted `clear`
+or a rejection removes the record only when that pid owns it. A
+report without `cwd` takes the owner's directory at the report, when
+the OS gives it. On each prompt start, `foreground` frame and `dead`
+frame of the pane the server checks that the owner still lives with
+the same start time, and removes the record when it does not; a
+stopped job keeps it. RIS, a prompt mark and the alternate screen do
+not touch the record. Only the command and its `cwd` are saved: no
+pid, time or token.
+
+**The resume.** When a session opens, the server writes each saved
+command to `sessions/<session id>/resume/<pane id>` (`0600`, the
+directory emptied first): the `cwd` (empty when absent), then each
+argument, each ended by a NUL. The restored pane starts as `ko shell`
+with `KO_RESUME` naming that file, in the command's `cwd` when it has
+one, so the shell's prompt hooks see that directory. The integrations run `command ko
+shell --resume FILE` once at the first prompt, after the user's prompt
+hooks (design.md, "Priming a local shell"). `ko shell --resume`
+accepts only the user's regular `0600` file, removes it before it runs
+anything (a second shell that inherited `KO_RESUME` finds no file),
+changes to the `cwd` (a missing one fails, as the spec asks), finds a
+bare name on the shell's `PATH` and `exec`s the argv; no shell parses
+the command. A restored pane has no record until its program reports
+again, so a second restart without a new report gives a shell.

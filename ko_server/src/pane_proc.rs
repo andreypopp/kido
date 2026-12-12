@@ -133,6 +133,10 @@ pub(crate) enum Event {
         title: Option<String>,
         body: String,
     },
+    Resume {
+        pid: u32,
+        report: Option<ko_pane_wire::resume::Report>,
+    },
     Webview(Option<ko_wire::protocol::webview::Page>),
     Progress(Option<Progress>),
     Image {
@@ -384,6 +388,7 @@ fn store(text: &mut Vec<u8>, value: &[u8]) -> bool {
 
 #[derive(Debug)]
 pub(crate) struct Launch<'a> {
+    pub(crate) resume_token: Option<ko_pane_wire::resume::ResumeToken>,
     pub(crate) id: PaneId,
     pub(crate) cwd: &'a Path,
     pub(crate) argv: &'a [Vec<u8>],
@@ -401,6 +406,7 @@ impl PaneProc {
         io: &mut Io<'_>,
     ) -> io::Result<PaneProc> {
         let Launch {
+            ref resume_token,
             id,
             cwd,
             argv,
@@ -412,6 +418,7 @@ impl PaneProc {
         let mut out = Vec::new();
         let id = id.to_string();
         let init = Init {
+            resume_token: resume_token.clone(),
             webview_supported,
             size,
             limits,
@@ -872,6 +879,7 @@ impl PaneProc {
             return Ok(());
         };
         match frame {
+            FromPane::Resume { pid, report } => io.events.push(Event::Resume { pid, report }),
             FromPane::Ready(raw) => {
                 self.child = match (self.child, Group::verify(self.pid, raw)) {
                     (Claim::Awaiting, Verdict::Gone) => Claim::Reported(None),

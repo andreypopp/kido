@@ -73,6 +73,7 @@ pub(crate) enum Spawn<'a> {
 #[derive(Debug)]
 pub(crate) enum Body {
     Terminal {
+        resume: Option<crate::resume::TerminalResume>,
         proc: Box<PaneProc>,
     },
     Page {
@@ -145,6 +146,7 @@ impl Pane {
                 launch.id,
                 launch.size,
                 Body::Terminal {
+                    resume: None,
                     proc: Box::new(PaneProc::spawn(config, &launch, stamps, io)?),
                 },
             ),

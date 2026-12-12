@@ -186,12 +186,9 @@ pub struct MessageId(String);
 
 impl MessageId {
     pub fn mint() -> io::Result<MessageId> {
-        let text = ko_pane_wire::base64::encode(&ko_sys::entropy::bytes()?);
-        Ok(MessageId(
-            text.trim_end_matches('=')
-                .replace('+', "-")
-                .replace('/', "_"),
-        ))
+        Ok(MessageId(ko_pane_wire::base64::encode_url(
+            &ko_sys::entropy::bytes()?,
+        )))
     }
 }
 

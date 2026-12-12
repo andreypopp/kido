@@ -214,7 +214,13 @@ pub(crate) fn transport(wrap: &Wrap<'_>, inner: Option<&[Vec<u8>]>) -> Vec<Vec<u
         enter.extend([text("--cwd"), bytes(cwd)]);
     }
     let requested = env.iter().map(|Variable { name, value }| (name, value));
-    for (variable, value) in runtime.env.as_map().iter().chain(requested) {
+    for (variable, value) in runtime
+        .env
+        .as_map()
+        .iter()
+        .chain(requested)
+        .filter(|(name, _)| name.as_str() != "OSC7577_TOKEN")
+    {
         enter.extend([text("--env"), text(&format!("{variable}={value}"))]);
     }
     if let Some(inner) = inner {
