@@ -6,8 +6,11 @@ import XCTest
 @testable import Kido
 
 @MainActor final class AllSessionsTests: VisualTestCase {
-    private enum State { case standard, remote, folded, longNames, recovering, needsUser, closed, many, locations, hover, connecting, failed, empty, remoteSelected, noLocations }
+    private enum State { case standard, flatPane, flatHeadHover, flatRecentHover, remote, folded, longNames, recovering, needsUser, closed, many, locations, hover, connecting, failed, empty, remoteSelected, noLocations }
     private func render(_ state: State, file: StaticString = #filePath, testName: String = #function) async throws {
+        let motion = WorkingDots.visualReduceMotion
+        WorkingDots.visualReduceMotion = true
+        defer { WorkingDots.visualReduceMotion = motion }
         let board = NSPasteboard(name: .init("all-session-visual-" + UUID().uuidString))
         defer { board.releaseGlobally() }
         let directory = try koServerDir()
@@ -21,10 +24,10 @@ import XCTest
         owner.sidebar.splitView.setPosition(300, ofDividerAt: 0)
         let instance = ServerInstance("visual")
         func node(_ id: UInt32, _ title: String, _ mark: KoSchema.Mark = .none_, window: UInt32? = nil, agent: Bool = false, message: String? = nil, records: [KoSchema.ProgramRecord] = []) -> SidebarFeed.Node {
-            .item(fixtureItem(id, window: window, title, agent ? piLifecycle(msg: message) : shellLifecycle(), records: records, mark: mark))
+            .item(fixtureItem(id, window: window, title, agent ? piLifecycle(mark == .running ? .running(.init()) : .idle(.init()), msg: message) : shellLifecycle(mark == .running ? .running(.init(fullscreen: false, origin: .command(.init(command: title, startedAt: fixtureSince)))) : mark == .failed ? shellExit(101, command: title) : .idle(.init())), records: records, mark: mark))
         }
         let records: [KoSchema.ProgramRecord] = [
-            .working(.init(id: "lint", msg: "checking Rows.swift", title: "@lint")),
+            .working(.init(id: "lint", msg: "checking Rows.swift", promptable: true, title: "@lint")),
             .working(.init(id: "test", title: "make test")),
             .idle(.init(id: "docs", msg: "idle", title: "@docs")),
             .error(.init(id: "build", msg: "exit 101", title: "cargo build"))
@@ -52,14 +55,21 @@ import XCTest
         if state == .folded { names = ["kido", "website", "api", "notes"]; nodes = [base, web, api, notes]; remote = [2] }
         if state == .longNames { remote = [1] }
         if state == .many { names = ["kido", "website", "api", "notes", "scratch"]; nodes = [base, web, api, notes, [node(40, "nvim todo.md", .running)]]; remote = [2] }
-        let locationStates: Set<State> = [.locations, .hover, .connecting, .failed, .empty, .remoteSelected]
+        let locationStates: Set<State> = [.locations, .flatRecentHover, .hover, .connecting, .failed, .empty, .remoteSelected]
         if locationStates.contains(state) { names = ["kido", "api", "ingest"]; nodes = [base, api, notes]; remote = [1, 2] }
         if state == .locations || state == .remoteSelected { names = ["kido", "website", "api", "ingest"]; nodes = [base, web, api, notes]; remote = [2, 3] }
         if [.connecting, .failed].contains(state) { names = ["kido", "api"]; nodes = [base, api]; remote = [1] }
         if state == .empty { names = ["kido"]; nodes = [base]; remote = [] }
+        if [.flatPane, .flatHeadHover].contains(state) { names = ["kido", "web", "notes"] }
+        if [.remote, .recovering, .needsUser, .hover].contains(state) {
+            names = ["kido", "api"]; nodes = [[node(0, "@ko", .running, agent: true, message: "reviewing the sidebar unit"), node(4, "Terminal")], api]; remote = [1]
+        }
+        if state == .flatRecentHover {
+            names = ["kido"]; nodes = [[node(0, "@ko", .running, agent: true, message: "reviewing the sidebar unit"), node(4, "Terminal")]]; remote = []
+        }
         let selectedIndex = state == .remoteSelected ? 2 : 0
         let remoteID = UUID()
-        let focus: UInt32 = state == .remoteSelected ? 30 : state == .folded ? 4 : 1
+        let focus: UInt32 = state == .remoteSelected ? 30 : [.remote, .recovering, .needsUser, .hover, .flatRecentHover].contains(state) ? 0 : state == .folded ? 4 : 1
         var snapshot = Snapshot(clock: .init(now: fixtureSince, local: Int(clock_gettime_nsec_np(CLOCK_UPTIME_RAW))), client: .init(session: SessionID(number: UInt32(selectedIndex)), window: WindowID(number: focus), pane: PaneID(number: focus)), serverInstance: instance,
                                 sessions: names.indices.map { .init(id: SessionID(number: UInt32($0)), name: names[$0], nodes: nodes[$0]) })
         snapshot.mapItems { item in
@@ -85,17 +95,18 @@ import XCTest
         let localSections = sections.filter { if case .local = $0.place { true } else { false } }
         let header = LocationHeader(host: host, connection: remoteID, name: state == .longNames ? "deploy@ahrefs-devbox-uk.internal" : "andrey@devbox", state: state == .recovering ? .recovering : state == .needsUser ? .needsUser("Permission denied (publickey)") : .ready)
         let recent = RecentLocation(host: recentHost, name: "andrey@buildbox", state: state == .connecting ? .connecting : state == .failed ? .failed("Connection timed out") : .idle)
-        var groups: [SidebarSection] = [.local(.ready, localSections)]
+        var groups: [SidebarSection] = [.local(owner.connection.id, .ready, localSections)]
         if !remoteSections.isEmpty || state == .empty { groups.append(.location(header, remoteSections)) }
-        if locationStates.contains(state) || state == .recovering || state == .needsUser {
+        if locationStates.contains(state) || state == .remote || state == .recovering || state == .needsUser {
             if state != .empty { groups.append(.recent(recent)) }
-            groups.append(.recent(.init(host: .remote("ahrefs-devbox-uk"), name: "ahrefs-devbox-uk", state: .idle)))
+            if state != .flatRecentHover { groups.append(.recent(.init(host: .remote("ahrefs-devbox-uk"), name: "ahrefs-devbox-uk", state: .idle))) }
         }
         owner.sidebarContents = { _ in .all(groups) }
         list.show(.all(groups))
-        if [.hover, .connecting, .failed].contains(state) { for section in remoteSections { list.toggleSession(section.target) } }
+        if [.connecting, .failed].contains(state) { for section in remoteSections { list.toggleSession(section.target) } }
+        if [.flatPane, .flatHeadHover].contains(state) { for section in sections.dropFirst() { list.toggleSession(section.target) } }
         if state == .locations || state == .remoteSelected, let website = sections.first(where: { $0.name == "website" }) { list.toggleSession(website.target) }
-        for section in sections where state == .folded && section.target != sections[0].target || state == .needsUser && section.target != sections[0].target || state == .longNames && section.name == "notes" { list.toggleSession(section.target) }
+        for section in sections where state == .folded && section.target != sections[0].target || state == .longNames && section.name == "notes" { list.toggleSession(section.target) }
         let root = try XCTUnwrap(owner.window.contentView?.superview)
         for dark in [false, true] {
             runtime.previewTheme(dark ? "kido-dark" : "kido-light")
@@ -118,23 +129,26 @@ import XCTest
                 XCTAssertEqual(list.table.visibleRect.minY, 0, accuracy: 0.5)
                 XCTAssertTrue(list.table.visibleRect.contains(list.table.rect(ofRow: 0)))
             }
-            if state == .standard, let index = list.visualEntries.firstIndex(where: { $0.id == .session(sections[1].target) }),
+            if state == .standard || state == .flatHeadHover, let index = list.visualEntries.firstIndex(where: { $0.id == .session(sections[1].target) }),
                let header = list.table.view(atColumn: 0, row: index, makeIfNecessary: true) as? SessionHeaderCell,
                let event = NSEvent.enterExitEvent(with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: owner.window.windowNumber, context: nil, eventNumber: 1, trackingNumber: 0, userData: nil) { header.mouseEntered(with: event); header.layoutSubtreeIfNeeded() }
-            if state == .hover || state == .empty {
+            if [.hover, .empty, .flatRecentHover].contains(state) {
                 for index in list.visualEntries.indices {
                     let id = list.visualEntries[index].id
-                    guard id == .location(host) || state == .hover && id == .location(recentHost),
+                    guard id == .location(host) || [.hover, .flatRecentHover].contains(state) && id == .location(recentHost),
                           let cell = list.table.view(atColumn: 0, row: index, makeIfNecessary: true) as? LocationCell else { continue }
-                    let point = cell.convert(NSPoint(x: cell.metrics.locationNameX, y: cell.gap + cell.metrics.locationHeight / 2), to: nil)
+                    let point = cell.convert(NSPoint(x: cell.metrics.locationInset, y: cell.gap + cell.metrics.locationHeight / 2), to: nil)
                     let event = try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseEntered, location: point, modifierFlags: [], timestamp: 0, windowNumber: owner.window.windowNumber, context: nil, eventNumber: 1, trackingNumber: 0, userData: nil))
                     cell.mouseEntered(with: event)
                     cell.layoutSubtreeIfNeeded()
                 }
             }
-            let width: CGFloat = state == .closed ? root.bounds.width : list.convert(list.bounds, to: root).maxX
-            let image = familyImage(of: root, in: NSRect(x: 0, y: state == .closed ? root.bounds.maxY - 64 : 0, width: width, height: state == .closed ? 64 : root.bounds.height), hosts: [])
-            checkSnapshot(file: file) { verifySnapshot(of: image, as: .pixels, named: dark ? "dark" : "light", record: $0, file: file, testName: testName) }
+            if state == .closed {
+                let image = familyImage(of: root, in: NSRect(x: 0, y: root.bounds.maxY - 64, width: root.bounds.width, height: 64), hosts: [])
+                checkSnapshot(file: file) { verifySnapshot(of: image, as: .pixels, named: dark ? "dark" : "light", record: $0, file: file, testName: testName) }
+            } else {
+                sidebarSnapshot(list, dark ? "dark" : "light", file: file, testName: testName)
+            }
         }
     }
     func testLocationsDefault() async throws { try await render(.locations) }
@@ -170,7 +184,7 @@ import XCTest
             list.table.tile()
             let row = try XCTUnwrap(list.visualEntries.firstIndex { $0.id == .location(connected ? devbox : buildbox) })
             let cell = try XCTUnwrap(list.table.view(atColumn: 0, row: row, makeIfNecessary: true) as? LocationCell)
-            let point = cell.convert(NSPoint(x: cell.metrics.locationNameX, y: cell.gap + cell.metrics.locationHeight / 2), to: nil)
+            let point = cell.convert(NSPoint(x: cell.metrics.locationInset, y: cell.gap + cell.metrics.locationHeight / 2), to: nil)
             let event = try XCTUnwrap(NSEvent.mouseEvent(with: .rightMouseDown, location: point, modifierFlags: [], timestamp: 0, windowNumber: owner.window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
             let menu = try XCTUnwrap(cell.menu(for: event))
             XCTAssertEqual(requests, [expected])
@@ -185,6 +199,9 @@ import XCTest
     func testLocationsRecentMenu() throws { try checkLocationMenus(connected: false) }
     func testLocationsRemoteSelected() async throws { try await render(.remoteSelected) }
     func testLocationsNone() async throws { try await render(.noLocations) }
+    func testFlatWithPane() async throws { try await render(.flatPane) }
+    func testFlatHeadHover() async throws { try await render(.flatHeadHover) }
+    func testFlatRecentHover() async throws { try await render(.flatRecentHover) }
     func testState1Default() async throws { try await render(.standard) }
     func testState2RemoteSessions() async throws { try await render(.remote) }
     func testState3FoldedSessions() async throws { try await render(.folded) }

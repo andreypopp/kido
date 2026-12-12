@@ -1269,7 +1269,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                 try configYAML(at: config, background: hex, unfocusedShift: shift).write(to: config, atomically: true, encoding: .utf8)
                 await fulfillment(of: [changed], timeout: 3)
                 owner.window.display()
-                let expected = headerPaperRGB[hex]!
+                let expected = headerPaperRGB["\(hex)-shifted" + (shift == 10 ? "10" : "")]!
                 let root = try XCTUnwrap(owner.window.contentView?.superview)
                 let image = try XCTUnwrap(root.bitmapImageRepForCachingDisplay(in: root.bounds))
                 root.cacheDisplay(in: root.bounds, to: image)

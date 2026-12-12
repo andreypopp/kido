@@ -83,7 +83,8 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
                 switch items[index] {
                 case .pane: (table.view(atColumn: 0, row: index, makeIfNecessary: false) as? SidebarCell)?.theme = theme
                 case .session: (table.view(atColumn: 0, row: index, makeIfNecessary: false) as? SessionHeaderCell)?.theme = theme
-                case .location, .recent: break
+                case .location, .recent: (table.view(atColumn: 0, row: index, makeIfNecessary: false) as? LocationCell)?.theme = theme
+                case .newSession: (table.view(atColumn: 0, row: index, makeIfNecessary: false) as? NewSessionCell)?.theme = theme
                 }
             }
         }
@@ -103,6 +104,7 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
                 case .pane: (table.view(atColumn: 0, row: index, makeIfNecessary: false) as? SidebarCell)?.metrics = metrics
                 case .location, .recent: (table.view(atColumn: 0, row: index, makeIfNecessary: false) as? LocationCell)?.metrics = metrics
                 case .session: (table.view(atColumn: 0, row: index, makeIfNecessary: false) as? SessionHeaderCell)?.metrics = metrics
+                case .newSession: (table.view(atColumn: 0, row: index, makeIfNecessary: false) as? NewSessionCell)?.metrics = metrics
                 }
             }
             resizeRows(IndexSet(items.indices))
@@ -202,6 +204,7 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
     }
     private func height(_ entry: SidebarEntry) -> CGFloat {
         switch entry {
+        case .newSession: metrics.newSessionHeight
         case .location(let header): metrics.locationHeight(header.state)
         case .recent(let recent): metrics.recentHeight(recent.state)
         case .session(let header): metrics.sessionHeight(header)
@@ -212,11 +215,12 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         if case .location = rows[index] { return metrics.locationGap }
         if case .recent = rows[index] {
             if index > 0, case .recent = rows[index - 1] { return 0 }
-            return metrics.locationGap + metrics.locationLine + metrics.locationLineGap
+            return metrics.locationGap
         }
-        guard index > 0 else { return 0 }
+        guard index > 0 else {
+            switch rows[index] { case .session, .newSession: return metrics.sessionGap; default: return 0 }
+        }
         switch (rows[index - 1], rows[index]) {
-        case (.location, .session): return 0
         case (_, .session): return metrics.sessionGap
         case (.pane(_, let before), .pane(_, let after)): return before.root == after.root ? 0 : 6
         default: return 0
@@ -433,7 +437,7 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
             if row.pick != nil { let item = menu.addItem(withTitle: "Show", action: #selector(showRecord(_:)), keyEquivalent: ""); item.target = self; item.representedObject = items[index].id }
             if row.closing != nil { let item = menu.addItem(withTitle: "Close", action: #selector(closeRecordItem(_:)), keyEquivalent: ""); item.target = self; item.representedObject = items[index].id }
             return menu
-        case nil: return nil
+        case .newSession, nil: return nil
         }
     }
     @objc private func showRecord(_ item: NSMenuItem) { if let id = item.representedObject as? SidebarEntry.ID, let index = items.firstIndex(where: { $0.id == id }) { activate(index, focus: .pane) } }
@@ -542,8 +546,15 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
     fileprivate func contentRow(at point: NSPoint) -> Int {
         let row = table.row(at: point)
         guard row >= 0, point.y >= table.rect(ofRow: row).minY + gap(before: row, in: items) else { return -1 }
-        if case .location = items[row], point.y >= table.rect(ofRow: row).maxY - metrics.locationLine - metrics.locationLineGap { return -1 }
+        if hasSeparator(at: row), point.y < table.rect(ofRow: row).minY + gap(before: row, in: items) + metrics.locationLine { return -1 }
         return row
+    }
+    private func hasSeparator(at index: Int) -> Bool {
+        switch items[index] {
+        case .location: true
+        case .recent: index == 0 || { if case .recent = items[index - 1] { false } else { true } }()
+        default: false
+        }
     }
     func numberOfRows(in tableView: NSTableView) -> Int { items.count }
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat { height(items[row]) + gap(before: row, in: items) }
@@ -555,11 +566,17 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
     }
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row index: Int) -> NSView? {
         switch items[index] {
+        case .newSession(let connection):
+            let cell = tableView.makeView(withIdentifier: NewSessionCell.id, owner: nil) as? NewSessionCell ?? NewSessionCell(metrics)
+            cell.metrics = metrics; cell.theme = theme; cell.gap = gap(before: index, in: items)
+            cell.action = { [weak self] in self?.locationAction(.create(connection)) }
+            return cell
         case .location, .recent:
             let cell = tableView.makeView(withIdentifier: LocationCell.id, owner: nil) as? LocationCell ?? LocationCell(metrics)
             cell.metrics = metrics
+            cell.theme = theme
             cell.gap = gap(before: index, in: items)
-            cell.firstRecent = index == 0 || { if case .recent = items[index - 1] { false } else { true } }()
+            cell.hasSeparator = hasSeparator(at: index)
             switch items[index] {
             case .location(let header): cell.configure(.connected(header))
             case .recent(let recent): cell.configure(.recent(recent))
@@ -639,6 +656,7 @@ final class Table: NSTableView {
     override func mouseDown(with event: NSEvent) {
         guard let sidebar = delegate as? SidebarView, sidebar.contentRow(at: convert(event.locationInWindow, from: nil)) >= 0 else { return }
         let row = sidebar.contentRow(at: convert(event.locationInWindow, from: nil))
+        if let cell = view(atColumn: 0, row: row, makeIfNecessary: true) as? NewSessionCell { cell.press(); return }
         if let location = view(atColumn: 0, row: row, makeIfNecessary: true) as? LocationCell { location.handleMouseDown(event); return }
         if let header = view(atColumn: 0, row: row, makeIfNecessary: true) as? SessionHeaderCell { header.handleMouseDown(event); return }
         if let cell = view(atColumn: 0, row: row, makeIfNecessary: true) as? SidebarCell,

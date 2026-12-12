@@ -561,7 +561,6 @@ private class AlertEscape: NSView {
             self?.menuChanged()
             if case .sessions = change { self?.refreshSidebar() }
         }
-        sidebar.newSession = { [weak self] in self?.newSession() }
         sidebar.list.releaseFocus = { [weak self] in self?.perform(.releaseSideFocus, focus: .pane) }
         sidebar.list.onIntent = { [weak self] in self?.cancelInitialFocus(); self?.supersedeIntent() }
         sidebar.list.commandTarget = { [weak self] in self?.session?.activePane }

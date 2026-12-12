@@ -62,45 +62,43 @@ struct SidebarMetrics: Equatable {
     var minimumWidth: CGFloat { min(400, max(256, (title * 18.3).rounded())) }
     var maximumWidth: CGFloat { max(360, minimumWidth) }
 
-    var sessionLocalFont: NSFont { .systemFont(ofSize: title + 1, weight: .bold) }
-    var sessionRemoteFont: NSFont { .systemFont(ofSize: title - 1, weight: .bold) }
-    var sessionIdentityFont: NSFont { .systemFont(ofSize: detail - 1) }
-    var sessionLocalHeight: CGFloat { titleLine + 11 }
-    var sessionRemoteHeight: CGFloat { sessionLocalHeight + 6 }
+    var sessionNameFont: NSFont { .systemFont(ofSize: title + 2, weight: .semibold) }
+    var sessionLocalHeight: CGFloat { sessionNameLine + 12 }
+    var sessionRemoteHeight: CGFloat { sessionLocalHeight + sessionIdentityLine }
     var sessionGap: CGFloat { 10 }
-    var sessionInset: CGFloat { 10 }
+    var sessionInset: CGFloat { 12 }
     var sessionControlSize: NSSize { NSSize(width: 22, height: 20) }
     var sessionControlGap: CGFloat { 8 }
-    var sessionControlOverhang: CGFloat { 4 }
-    var sessionPlusGlyph: CGFloat { detail - 2 }
+    var sessionTop: CGFloat { 8 }
+    var markInset: CGFloat { 8 }
+    var sessionPlusGap: CGFloat { 12 }
+    var sessionFoldGap: CGFloat { 4 }
+    var sessionOpenGap: CGFloat { 10 }
+    var reasonGap: CGFloat { 10 }
     var sessionWindowGlyph: CGFloat { detail + 1 }
-    var sessionSpinner: CGFloat { 12 }
-    var sessionNameLine: CGFloat { 16 }
-    var sessionIdentityLine: CGFloat { 12 }
+    var sessionNameLine: CGFloat { title + 8 }
+    var sessionIdentityLine: CGFloat { detail + 4 }
+    var actionFont: NSFont { .systemFont(ofSize: detail + 1) }
+    var actionLine: CGFloat { detail + 6 }
+    var newSessionHeight: CGFloat { 22 }
     var sessionMinimumName: CGFloat { 40 }
     func sessionHeight(_ header: SessionHeader) -> CGFloat {
         let base: CGFloat = switch header.place { case .local: sessionLocalHeight; case .remote: sessionRemoteHeight }
-        if case .local = header.place, case .needsUser = header.availability { return base + detailLine }
+        if case .local = header.place, case .needsUser = header.availability { return base + actionLine }
         return base
     }
 
-    var locationHeight: CGFloat { 2 * detail + 4 }
-    var locationGap: CGFloat { 16 }
+    var locationHeight: CGFloat { detail + 16 }
+    var locationGap: CGFloat { 10 }
     var locationLine: CGFloat { 1 }
-    var locationLineGap: CGFloat { 4 }
-    var locationInset: CGFloat { 20 }
-    var locationCloud: CGFloat { detail + 2 }
-    var locationNameGap: CGFloat { 6 }
-    var locationNameX: CGFloat { locationInset + locationCloud + locationNameGap }
-    var locationHoverInset: CGFloat { 10 }
+    var locationInset: CGFloat { 12 }
     var locationControl: NSSize { sessionControlSize }
-    var locationConnectWidth: CGFloat { ("Connect" as NSString).size(withAttributes: [.font: tail]).width.rounded(.up) + 8 }
     func locationHeight(_ state: SessionMenuRow.HeaderState) -> CGFloat {
-        let reason: CGFloat = if case .needsUser = state { detailLine } else { 0 }
-        return locationHeight + reason + locationLine + locationLineGap
+        let reason: CGFloat = if case .needsUser = state { actionLine } else { 0 }
+        return locationHeight + reason
     }
     func recentHeight(_ state: SessionMenuRow.HostState) -> CGFloat {
-        let reason: CGFloat = if case .failed = state { detailLine } else { 0 }
+        let reason: CGFloat = if case .failed = state { actionLine } else { 0 }
         return locationHeight + reason
     }
 

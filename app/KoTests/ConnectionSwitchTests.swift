@@ -247,13 +247,11 @@ import XCTest
         XCTAssertEqual(sidebar.list.metrics, metrics)
         XCTAssertTrue(sidebar.sessionTitle.isHiddenOrHasHiddenAncestor)
         XCTAssertNil(app.sessionMenuPanel)
-        XCTAssertEqual(sidebar.visualNewWindow.toolTip, "New Session")
-        var sessions = 0, windows = 0
-        sidebar.newSession = { sessions += 1 }
+        XCTAssertTrue(sidebar.visualNewWindow.isHidden)
+        let local = try XCTUnwrap(sidebar.list.visualEntries.first { if case .newSession = $0 { true } else { false } })
+        XCTAssertEqual(local, .newSession(owner.connection.id))
+        var windows = 0
         sidebar.tabs.addWindow.invoke = { windows += 1 }
-        sidebar.visualNewWindow.invoke()
-        XCTAssertEqual(sessions, 1)
-        XCTAssertEqual(windows, 0)
         sidebar.isCollapsed = true
         root.layoutSubtreeIfNeeded()
         XCTAssertFalse(sidebar.sessionTitle.isHiddenOrHasHiddenAncestor)
@@ -358,11 +356,11 @@ import XCTest
         app.testConfigureConnection = { $0.testEndpoint = .unix(dir + "/socket") }
         let owner = try XCTUnwrap(app.open(.local))
         defer { app.owners.forEach { $0.close() } }
-        wait("local directory") { owner.snapshot != nil && owner.sidebar.list.visualEntries.count == 2 }
+        wait("local directory") { owner.snapshot != nil && owner.sidebar.list.visualEntries.count == 3 && owner.sidebar.list.visualEntries.last == .newSession(owner.connection.id) }
         app.routes.remember(.remote("recent-only"))
         mainQueueDrained()
         XCTAssertEqual(app.connections.count, 1)
-        XCTAssertEqual(owner.sidebar.list.visualEntries.count, 3, "A recent location appears without a directory connection")
+        XCTAssertEqual(owner.sidebar.list.visualEntries.count, 4, "A recent location appears without a directory connection")
         app.routes.remember(.remote("second-recent"))
         mainQueueDrained()
         let order = app.routes.recent.entries.map(\.host)
@@ -393,7 +391,8 @@ import XCTest
         XCTAssertFalse(app.routes.recent.entries.contains { $0.host == host })
         app.routes.clearRecent()
         mainQueueDrained()
-        XCTAssertEqual(owner.sidebar.list.visualEntries.count, 2)
+        XCTAssertEqual(owner.sidebar.list.visualEntries.count, 3)
+        XCTAssertEqual(owner.sidebar.list.visualEntries.last, .newSession(original.id))
         app.routes.remember(host)
         app.locationAction(.connect(host), in: owner)
         let attempt = try XCTUnwrap(app.connections.first { $0.host == host })
@@ -405,7 +404,8 @@ import XCTest
         XCTAssertFalse(app.connections.contains { $0 === attempt })
         attempt.testDirectoryEvent(.model, generation: attempt.generation)
         mainQueueDrained()
-        XCTAssertEqual(owner.sidebar.list.visualEntries.count, 2)
+        XCTAssertEqual(owner.sidebar.list.visualEntries.count, 3)
+        XCTAssertEqual(owner.sidebar.list.visualEntries.last, .newSession(original.id))
     }
 
     func testLocationCreateUsesAnEmptyDirectoryAndKeepsLocalFirst() throws {
@@ -424,12 +424,13 @@ import XCTest
         app.locationAction(.connect(.remote("empty")), in: owner)
         wait("empty location") {
             guard app.connections.last?.model?.layout.layout.sessions.isEmpty == true,
-                  owner.sidebar.list.visualEntries.count == 3,
-                  case .location(let header) = owner.sidebar.list.visualEntries[2] else { return false }
+                  owner.sidebar.list.visualEntries.count == 4,
+                  owner.sidebar.list.visualEntries[2] == .newSession(original.id),
+                  case .location(let header) = owner.sidebar.list.visualEntries[3] else { return false }
             return header.host == .remote("empty") && header.state == .ready
         }
         let connection = try XCTUnwrap(app.connections.first { $0.host != .local })
-        guard case .location(let header) = owner.sidebar.list.visualEntries[2] else { return XCTFail("Expected empty remote location") }
+        guard case .location(let header) = owner.sidebar.list.visualEntries[3] else { return XCTFail("Expected empty remote location") }
         app.locationContextMenu(.connected(header), in: owner).performActionForItem(at: 0)
         wait("first remote session is created") { owner.connection === connection && owner.snapshot != nil && owner.testBanner.isHidden }
         XCTAssertEqual(connection.model?.layout.layout.sessions.count, 1)
@@ -451,9 +452,9 @@ import XCTest
         app.testConfigureConnection = { connection in connection.testEndpoint = .unix((connection.host == .local ? local : remote) + "/socket") }
         let owner = try XCTUnwrap(app.open(.local))
         defer { app.closePalette(.moved); app.owners.forEach { $0.close() } }
-        wait("local all-session list") { owner.snapshot != nil && owner.sidebar.list.visualEntries.count == 3 }
+        wait("local all-session list") { owner.snapshot != nil && owner.sidebar.list.visualEntries.count == 4 && owner.sidebar.list.visualEntries.last == .newSession(owner.connection.id) }
         app.connectMenuHost(.remote("directory-only"), in: owner)
-        wait("remote directory appears without an owner") { app.connections.count == 2 && owner.sidebar.list.visualEntries.count == 7 }
+        wait("remote directory appears without an owner") { app.connections.count == 2 && owner.sidebar.list.visualEntries.count == 8 }
         XCTAssertEqual(app.owners.count, 1)
         let directory = try XCTUnwrap(app.connections.first { $0.host != .local })
         let model = try XCTUnwrap(directory.model)

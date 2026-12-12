@@ -439,7 +439,7 @@ the nesting step), "Folded children" (the chevron). `docs/design-ko.md`
 `app/App/LocationCell.swift`, `app/App/SidebarSessions.swift`,
 `app/App/SidebarView.swift`, `app/App/SidebarMetrics.swift`,
 `app/App/Sidebar.swift` (the strip's `+`, when 3 is approved),
-`app/App/AppDelegate.swift` (the `newSession` wiring).
+`app/App/WindowOwner.swift:564` (the `newSession` wiring).
 
 - `SessionHeaderCell`: the name T + 2 at 600, ink; the host line in
   the code font; `+` and `↗` as text `ActionButton`s (`create`,

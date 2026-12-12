@@ -59,12 +59,9 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
         static func contentWidth(docked: Bool) -> CGFloat {
             (docked ? Sidebar.toolbarButtonWidth + Sidebar.newWindowGap : 0) + Sidebar.toolbarButtonWidth + Sidebar.toolbarTrailingInset
         }
-        enum Mode { case hidden, session, allSessions }
+        enum Mode { case hidden, session }
         var mode = Mode.hidden { didSet {
             newWindow.isHidden = mode == .hidden
-            let label = mode == .allSessions ? "New Session" : "New Window"
-            newWindow.toolTip = label
-            newWindow.setAccessibilityLabel(label)
             needsLayout = true
         } }
         private var docked: Bool { mode != .hidden }
@@ -89,7 +86,6 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
             newWindow.invoke = { [weak self, weak sidebar] in
                 guard let self, let sidebar else { return }
                 switch mode {
-                case .allSessions: sidebar.newSession()
                 case .session: sidebar.tabs.addWindow.invoke()
                 case .hidden: break
                 }
@@ -210,7 +206,7 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
         func refreshSize() {
             switch mode {
             case .docked(.current): controls.mode = .session
-            case .docked(.all): controls.mode = .allSessions
+            case .docked(.all): controls.mode = .hidden
             case .closed, .floating: controls.mode = .hidden
             }
             title.isHidden = mode == .docked(.all)
@@ -301,7 +297,6 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
     var changed: (Change) -> Void = { _ in }
     var showSessionMenu: () -> Void = {}
     var sessionContextMenu: () -> NSMenu? = { nil }
-    var newSession: () -> Void = {}
     var sessionPresentationChanged: () -> Void = {}
     private(set) var sessions = KoSchema.SidebarSessions.current
     var sessionMenuIsOpen: () -> Bool = { false }

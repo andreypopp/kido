@@ -5,6 +5,153 @@ import XCTest
 @testable import Kido
 
 @MainActor final class AllSessionsTests: XCTestCase {
+    func testFlatHeadMetricsAndPersistentCreate() throws {
+        let metrics = SidebarMetrics(try AppConfig.defaults().config.app.sidebar)
+        XCTAssertEqual(metrics.sessionLocalHeight, 34)
+        XCTAssertEqual(metrics.sessionRemoteHeight, 48)
+        XCTAssertEqual(metrics.sessionGap, 10)
+        XCTAssertEqual(metrics.locationHeight, 26)
+        let cell = SessionHeaderCell(metrics)
+        cell.configure(.init(target: .init(place: UUID(), instance: ServerInstance("1/1"), session: SessionID(number: 0)), name: "web", place: .local, presence: .selected, availability: .ready, disclosure: .open))
+        let create = try XCTUnwrap(cell.subviews.compactMap { $0 as? ActionButton }.first { $0.accessibilityLabel() == "New Window" })
+        XCTAssertFalse(create.isHidden)
+    }
+
+    func testRecentRemoveAndConnectAreSeparateActions() throws {
+        let metrics = SidebarMetrics(try AppConfig.defaults().config.app.sidebar)
+        let cell = LocationCell(metrics)
+        let host = Host.remote("recent")
+        cell.configure(.recent(.init(host: host, name: "recent", state: .idle)))
+        var removed = 0, connected = 0
+        cell.action = { action in
+            switch action {
+            case .removeRecent(let value): XCTAssertEqual(value, host); removed += 1
+            case .connect(let value): XCTAssertEqual(value, host); connected += 1
+            default: XCTFail("Unexpected action")
+            }
+        }
+        let control = try XCTUnwrap(cell.subviews.compactMap { $0 as? ActionButton }.first { $0.accessibilityLabel() == "Remove from Recent" })
+        control.invoke()
+        XCTAssertEqual(removed, 1)
+        XCTAssertEqual(connected, 0)
+        XCTAssertTrue(cell.accessibilityPerformPress())
+        XCTAssertEqual(connected, 1)
+        XCTAssertEqual(removed, 1)
+    }
+
+    func testLongRecentNameReservesRemoveSlot() throws {
+        let cell = LocationCell(SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
+        cell.frame = NSRect(x: 0, y: 0, width: 280, height: 26)
+        cell.configure(.recent(.init(host: .remote("recent"), name: String(repeating: "long-host", count: 10), state: .idle)))
+        cell.layoutSubtreeIfNeeded()
+        let event = try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseEntered, location: NSPoint(x: 12, y: 13), modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 1, trackingNumber: 0, userData: nil))
+        cell.mouseEntered(with: event)
+        cell.layoutSubtreeIfNeeded()
+        let name = try XCTUnwrap(cell.subviews.compactMap { $0 as? NSTextField }.first)
+        let close = try XCTUnwrap(cell.subviews.compactMap { $0 as? ActionButton }.first { $0.accessibilityLabel() == "Remove from Recent" })
+        XCTAssertLessThanOrEqual(name.frame.maxX, close.frame.minX - cell.metrics.sessionControlGap)
+    }
+
+    func testEmptyLocalKeepsNewSessionEntry() throws {
+        let local = UUID()
+        let content = SidebarContent.all([.local(local, .ready, [])])
+        XCTAssertEqual(content.entries(folded: []), [.newSession(local)])
+        let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
+        list.show(content)
+        XCTAssertFalse(list.tableView(list.table, shouldSelectRow: 0))
+        XCTAssertNil(list.tableView(list.table, pasteboardWriterForRow: 0))
+        let cell = try XCTUnwrap(list.tableView(list.table, viewFor: nil, row: 0) as? NewSessionCell)
+        var created: [UUID] = []
+        list.locationAction = { if case .create(let connection) = $0 { created.append(connection) } else { XCTFail("Expected create") } }
+        cell.press()
+        XCTAssertEqual(created, [local])
+    }
+
+    func testLocalNewSessionAvailabilityAndEmptyGap() throws {
+        let local = UUID()
+        for state in [SessionMenuRow.HeaderState.recovering, .needsUser("Disconnected")] {
+            XCTAssertEqual(SidebarContent.all([.local(local, state, [])]).entries(folded: []), [])
+        }
+        XCTAssertEqual(SidebarContent.all([]).entries(folded: []), [])
+        let metrics = SidebarMetrics(try AppConfig.defaults().config.app.sidebar)
+        let list = SidebarView(metrics: metrics)
+        list.show(.all([.local(local, .ready, [])]))
+        XCTAssertEqual(list.tableView(list.table, heightOfRow: 0), metrics.newSessionHeight + 10)
+    }
+
+    func testFoldedHeadInkGaps() throws {
+        let metrics = SidebarMetrics(try AppConfig.defaults().config.app.sidebar)
+        let target = SessionMenuRow.Target(place: UUID(), instance: ServerInstance("1/1"), session: SessionID(number: 0))
+        let cell = SessionHeaderCell(metrics)
+        cell.frame = NSRect(x: 0, y: 0, width: 292, height: 34)
+        let enter = try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil, eventNumber: 1, trackingNumber: 0, userData: nil))
+        func ink(_ view: NSView) throws -> ClosedRange<CGFloat> {
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(ceil(view.bounds.width * 2)), pixelsHigh: Int(ceil(view.bounds.height * 2)), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+            bitmap.size = view.bounds.size
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            var columns: [Int] = []
+            for x in 0..<bitmap.pixelsWide {
+                if (0..<bitmap.pixelsHigh).contains(where: { bitmap.colorAt(x: x, y: $0)?.alphaComponent ?? 0 > 0.5 }) { columns.append(x) }
+            }
+            return view.frame.minX + CGFloat(try XCTUnwrap(columns.min())) / 2...view.frame.minX + CGFloat(try XCTUnwrap(columns.max()) + 1) / 2
+        }
+        let newSession = NewSessionCell(metrics)
+        newSession.frame = NSRect(x: 0, y: 0, width: 292, height: 22)
+        newSession.layoutSubtreeIfNeeded()
+        let newSessionButton = try XCTUnwrap(newSession.subviews.first)
+        let summaries: [[SidebarRow.HiddenChild]] = [[], [.init(status: .running), .init(status: .waiting)]]
+        for summary in summaries {
+            cell.configure(.init(target: target, name: "kido", place: .local, presence: .unshown, availability: .ready, disclosure: .folded(summary)))
+            cell.mouseEntered(with: enter)
+            cell.layoutSubtreeIfNeeded()
+            let create = try XCTUnwrap(cell.subviews.compactMap { $0 as? ActionButton }.first { $0.accessibilityLabel() == "New Window" })
+            let open = try XCTUnwrap(cell.subviews.compactMap { $0 as? ActionButton }.first { $0.accessibilityLabel() == "Open in New Window" })
+            let fold = try XCTUnwrap(cell.subviews.compactMap { $0 as? ActionButton }.first { $0.title == "›" })
+            XCTAssertFalse(fold.isHidden)
+            let plusInk = try ink(create), foldInk = try ink(fold), arrowInk = try ink(open)
+            let name = try XCTUnwrap(cell.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == "kido" })
+            XCTAssertEqual(try ink(newSessionButton).lowerBound, try ink(name).lowerBound, accuracy: 0.5, "New session starts on the head name's ink")
+            XCTAssertEqual(292 - plusInk.upperBound, 8, accuracy: 0.5)
+            XCTAssertEqual(foldInk.lowerBound - arrowInk.upperBound, 10, accuracy: 0.5)
+            cell.theme = Chrome.Theme(background: .black, foreground: .white, palette: [.white, .orange, .blue, .red, .green])
+            XCTAssertEqual(try ink(fold).lowerBound - ink(open).upperBound, 10, accuracy: 0.5, "Theme changes keep the arrow aligned without layout")
+            if summary.isEmpty { XCTAssertEqual(plusInk.lowerBound - foldInk.upperBound, 12, accuracy: 0.5) }
+            else {
+                let children = try XCTUnwrap(cell.subviews.compactMap { $0 as? SidebarChildren }.first)
+                let dots = try ink(children)
+                XCTAssertEqual(plusInk.lowerBound - dots.upperBound, 12, accuracy: 0.5)
+                XCTAssertEqual(dots.lowerBound - foldInk.upperBound, 4, accuracy: 0.5)
+                let point = NSPoint(x: dots.upperBound - 1, y: children.frame.midY)
+                XCTAssertTrue(cell.hitTest(point) === cell, "The last dot folds instead of creating a window")
+            }
+        }
+    }
+
+    func testLocationSeparatorIsAboveContentAndCannotActivate() throws {
+        let metrics = SidebarMetrics(try AppConfig.defaults().config.app.sidebar)
+        let list = SidebarView(metrics: metrics)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 150), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = list
+        defer { window.close() }
+        let host = Host.remote("recent")
+        list.show(.all([.recent(.init(host: host, name: "recent", state: .idle))]))
+        list.layoutSubtreeIfNeeded(); list.table.tile()
+        var connects = 0
+        list.locationAction = { if case .connect = $0 { connects += 1 } }
+        let cell = try XCTUnwrap(list.table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? LocationCell)
+        for (y, expected) in [(cell.gap + 0.5, 0), (cell.gap + 12, 1)] {
+            let event = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: cell.convert(NSPoint(x: 12, y: y), to: nil), modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+            list.table.mouseDown(with: event)
+            XCTAssertEqual(connects, expected)
+        }
+        let image = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 300, pixelsHigh: Int(cell.bounds.height), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        image.size = cell.bounds.size
+        cell.cacheDisplay(in: cell.bounds, to: image)
+        XCTAssertGreaterThan(try XCTUnwrap(image.colorAt(x: 1, y: Int(cell.gap))).alphaComponent, 0)
+        XCTAssertEqual(try XCTUnwrap(image.colorAt(x: 1, y: Int(cell.bounds.height - 1))).alphaComponent, 0)
+    }
+
     func testFoldedSessionClusterFollowsThemeChanges() throws {
         let session = SessionID(number: 0), window = WindowID(number: 0)
         let instance = ServerInstance("1/1")
@@ -19,7 +166,7 @@ import XCTest
         let first = Chrome.Theme(background: .white, foreground: .black, palette: [.black, .red, .green, .orange, .blue])
         let second = Chrome.Theme(background: .black, foreground: .white, palette: [.white, .orange, .blue, .red, .green])
         list.theme = first
-        list.show(.all([.local(.ready, [section])]))
+        list.show(.all([.local(target.place, .ready, [section])]))
         list.toggleSession(target)
         list.layoutSubtreeIfNeeded()
         list.table.tile()
@@ -69,15 +216,15 @@ import XCTest
         let header = LocationHeader(host: host, connection: remote, name: "user@host", state: .needsUser("Denied"))
         let recent = RecentLocation(host: recentHost, name: "recent", state: .idle)
         let third = section(remote, .remote("user@host"), 1)
-        let content = SidebarContent.all([.local(.ready, [first]), .location(header, [second, third]), .recent(recent)])
+        let content = SidebarContent.all([.local(local, .ready, [first]), .location(header, [second, third]), .recent(recent)])
         let entries = content.entries(folded: [second.target])
-        XCTAssertEqual(entries.map(\.id), [.session(first.target), .location(host), .session(second.target), .session(third.target), .location(recentHost)])
+        XCTAssertEqual(entries.map(\.id), [.session(first.target), .newSession, .location(host), .session(second.target), .session(third.target), .location(recentHost)])
         XCTAssertEqual(content.targets, [first.target, second.target, third.target])
         XCTAssertEqual(content.selected, first.target)
         XCTAssertEqual(content.availability(for: second.target), .needsUser("Denied"))
         XCTAssertEqual(SidebarContent.all([.location(header, [])]).entries(folded: []), [.location(header)])
         XCTAssertEqual(SidebarEntry.recent(.init(host: host, name: "host", state: .connecting)).id, SidebarEntry.location(header).id)
-        XCTAssertEqual(SidebarContent.all([.local(.ready, [first])]).entries(folded: []), [.session(.init(target: first.target, name: "same", place: .local, presence: .selected, availability: .ready, disclosure: .open))])
+        XCTAssertEqual(SidebarContent.all([.local(local, .ready, [first])]).entries(folded: []), [.session(.init(target: first.target, name: "same", place: .local, presence: .selected, availability: .ready, disclosure: .open)), .newSession(local)])
         var settings = try AppConfig.defaults().config.app.sidebar
         let metrics = SidebarMetrics(settings)
         let list = SidebarView(metrics: metrics)
@@ -85,14 +232,14 @@ import XCTest
         list.show(content)
         list.layoutSubtreeIfNeeded()
         list.table.tile()
-        for index in [1, 4] {
+        for index in [2, 5] {
             let cell = try XCTUnwrap(list.table.view(atColumn: 0, row: index, makeIfNecessary: true) as? LocationCell)
             XCTAssertEqual(cell.frame.minX, 0)
             XCTAssertEqual(cell.frame.width, list.table.bounds.width)
             XCTAssertFalse(list.tableView(list.table, shouldSelectRow: index))
             XCTAssertNil(list.tableView(list.table, pasteboardWriterForRow: index))
         }
-        for index in [2, 3] {
+        for index in [3, 4] {
             let sessionCell = try XCTUnwrap(list.table.view(atColumn: 0, row: index, makeIfNecessary: true) as? SessionHeaderCell)
             XCTAssertFalse(sessionCell.subviews.contains { ($0 as? NSTextField)?.stringValue == "Denied" && !$0.isHidden })
             XCTAssertFalse(sessionCell.subviews.contains { $0 is NSProgressIndicator && !$0.isHidden })
@@ -102,16 +249,17 @@ import XCTest
         cell.frame = NSRect(x: 0, y: 0, width: 160, height: metrics.locationHeight(header.state))
         cell.layoutSubtreeIfNeeded()
         let reason = try XCTUnwrap(cell.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == "Denied" })
-        XCTAssertEqual(reason.frame.minX, metrics.locationNameX)
+        XCTAssertEqual(reason.frame.minX, metrics.locationInset)
         XCTAssertEqual(reason.maximumNumberOfLines, 1)
         let button = try XCTUnwrap(cell.subviews.compactMap { $0 as? ActionButton }.first)
         let name = try XCTUnwrap(cell.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == "user@host" })
-        XCTAssertLessThanOrEqual(name.frame.maxX, button.frame.minX)
+        XCTAssertLessThanOrEqual(reason.frame.maxX + 10, button.frame.minX)
+        XCTAssertEqual(name.frame.minX, 12)
         XCTAssertGreaterThanOrEqual(button.frame.width, metrics.locationControl.width)
         settings.detailFontSize += 1
         cell.metrics = SidebarMetrics(settings)
         cell.layoutSubtreeIfNeeded()
-        XCTAssertEqual(reason.frame.minX, cell.metrics.locationNameX)
+        XCTAssertEqual(reason.frame.minX, cell.metrics.locationInset)
     }
 
     func testLocationHoverIgnoresGapAndSeparator() throws {
@@ -124,23 +272,24 @@ import XCTest
         let host = Host.remote("hover")
         for content in [LocationCell.Content.connected(.init(host: host, connection: UUID(), name: "hover", state: .ready)), .recent(.init(host: host, name: "hover", state: .idle))] {
             cell.configure(content)
+            cell.hasSeparator = true
             cell.gap = metrics.locationGap
             let height: CGFloat = if case .connected = content { metrics.locationHeight(.ready) } else { metrics.recentHeight(.idle) }
             cell.frame = NSRect(x: 0, y: 0, width: 280, height: cell.gap + height)
             cell.layoutSubtreeIfNeeded()
-            let control = try XCTUnwrap(cell.subviews.compactMap { $0 as? ActionButton }.first)
+            let control = try XCTUnwrap(cell.subviews.compactMap { $0 as? ActionButton }.first { if case .recent = content { $0.accessibilityLabel() == "Remove from Recent" } else { $0.accessibilityLabel() == "New Session" } })
             func enter(_ y: CGFloat) throws {
-                let event = try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseEntered, location: cell.convert(NSPoint(x: metrics.locationNameX, y: y), to: nil), modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 1, trackingNumber: 0, userData: nil))
+                let event = try XCTUnwrap(NSEvent.enterExitEvent(with: .mouseEntered, location: cell.convert(NSPoint(x: metrics.locationInset, y: y), to: nil), modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 1, trackingNumber: 0, userData: nil))
                 cell.mouseEntered(with: event)
                 cell.layoutSubtreeIfNeeded()
             }
             try enter(cell.gap / 2)
-            XCTAssertTrue(control.isHidden, "Gap is not a hover target")
+            XCTAssertEqual(control.isHidden, { if case .recent = content { true } else { false } }(), "Connected + is always visible")
             try enter(cell.gap + metrics.locationHeight / 2)
             XCTAssertFalse(control.isHidden)
             if case .connected = content {
-                try enter(cell.bounds.maxY - metrics.locationLineGap - metrics.locationLine / 2)
-                XCTAssertTrue(control.isHidden, "Separator is not a hover target")
+                try enter(cell.gap + metrics.locationLine / 2)
+                XCTAssertFalse(control.isHidden, "Connected + stays visible over separator")
             }
         }
     }
@@ -154,10 +303,12 @@ import XCTest
                            snapshot: Snapshot(clock: .init(now: 0, local: 0), client: .init(session: $0.session, window: WindowID(number: 0), pane: PaneID(number: 0)), serverInstance: instance, sessions: []),
                            scope: SidebarScope(session: $0.session, presentation: .unselected, windows: []), projection: PaneProjection(nil))
         }
-        let content = SidebarContent.all([.local(.ready, sections)])
+        let content = SidebarContent.all([.local(first.place, .ready, sections)])
         let entries = content.entries(folded: [first])
-        XCTAssertEqual(entries.count, 2)
-        XCTAssertEqual(Set(entries.map(\.id)).count, 2)
+        XCTAssertEqual(entries.count, 3)
+        XCTAssertEqual(Set(entries.map(\.id)).count, 3)
+        XCTAssertEqual(entries.last, .newSession(first.place))
+        XCTAssertEqual(content.entries(folded: [first, second]).last, .newSession(first.place))
         guard case .session(let folded) = entries[0], case .session(let open) = entries[1] else { return XCTFail("Expected session headers") }
         XCTAssertEqual(folded.disclosure, .folded([]))
         XCTAssertEqual(open.disclosure, .open)
@@ -178,7 +329,7 @@ import XCTest
         cell.layoutSubtreeIfNeeded()
         XCTAssertEqual(children.maximumDots, 6)
         XCTAssertFalse(children.isHidden)
-        cell.setFrameSize(NSSize(width: 100, height: metrics.sessionLocalHeight))
+        cell.setFrameSize(NSSize(width: 140, height: metrics.sessionLocalHeight))
         cell.needsLayout = true
         cell.layoutSubtreeIfNeeded()
         XCTAssertEqual(children.maximumDots, 0)
@@ -236,8 +387,7 @@ import XCTest
 
     func testHeaderCapitalAlignmentAndFoldedRemoteDots() throws {
         let target = SessionMenuRow.Target(place: UUID(), instance: ServerInstance("1/1"), session: SessionID(number: 0))
-        var settings = try AppConfig.defaults().config.app.sidebar
-        let metrics = SidebarMetrics(settings)
+        let metrics = SidebarMetrics(try AppConfig.defaults().config.app.sidebar)
         for remote in [false, true] {
             let cell = SessionHeaderCell(metrics)
             let header = SessionHeader(target: target, name: "KIDO", place: remote ? .remote("HOST") : .local, presence: .selected, availability: .ready, disclosure: .folded([.init(status: .running)]))
@@ -263,17 +413,12 @@ import XCTest
                 return CGFloat(try XCTUnwrap(rows.min())) / 2...CGFloat(try XCTUnwrap(rows.max()) + 1) / 2
             }
             let nameInk = try ink(name.frame)
-            let center = cell.bounds.midY
-            if remote {
-                let identityInk = try ink(identity.frame)
-                XCTAssertEqual((nameInk.lowerBound + identityInk.upperBound) / 2, center, accuracy: 0.5, "remote ink")
-            } else {
-                XCTAssertEqual((nameInk.lowerBound + nameInk.upperBound) / 2, center, accuracy: 0.5, "local ink")
-            }
+            XCTAssertEqual(name.frame.minY, 8)
+            XCTAssertEqual(name.frame.height, 22)
+            if remote { XCTAssertEqual(identity.frame.minY, 30) }
             let dots = try XCTUnwrap(cell.subviews.compactMap { $0 as? SidebarChildren }.first)
             let dotInk = try ink(dots.frame)
             XCTAssertEqual((dotInk.lowerBound + dotInk.upperBound) / 2, (nameInk.lowerBound + nameInk.upperBound) / 2, accuracy: 0.5, "dot ink \(remote)")
-            XCTAssertEqual(dots.frame.minX, name.frame.maxX + 8, accuracy: 0.5)
         }
     }
 
@@ -286,7 +431,7 @@ import XCTest
         cell.layoutSubtreeIfNeeded()
         let field = try XCTUnwrap(cell.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == "Aligned" })
         let text = try XCTUnwrap(field.cell).titleRect(forBounds: field.bounds)
-        XCTAssertEqual(field.convert(text, to: cell).minX, 10)
+        XCTAssertEqual(field.convert(text, to: cell).minX, 12)
     }
 
     func testHeaderReconnectAndFoldAreSeparateActions() throws {
@@ -333,20 +478,20 @@ import XCTest
                            snapshot: snapshot, scope: target == first ? selected : SidebarScope(session: session, presentation: .unselected, windows: [root]), projection: PaneProjection(snapshot))
         }
         let location = LocationHeader(host: .remote("keyboard"), connection: second.place, name: "keyboard", state: .ready)
-        let groups: [SidebarSection] = [.local(.ready, [sections[0]]), .location(location, [sections[1]]), .recent(.init(host: .remote("recent"), name: "recent", state: .idle))]
+        let groups: [SidebarSection] = [.local(first.place, .ready, [sections[0]]), .location(location, [sections[1]]), .recent(.init(host: .remote("recent"), name: "recent", state: .idle))]
         list.show(.all(groups))
         let rowID = SidebarRow.ID.pane(session, pane)
         list.setExpanded(first, rowID, true)
-        XCTAssertEqual(list.visualEntries.count, 7)
+        XCTAssertEqual(list.visualEntries.count, 8)
         let record = try XCTUnwrap(list.visualRows.first { if case .program = $0.id { true } else { false } })
         list.beginClosing(first, record)
         XCTAssertTrue(list.isClosing(first, record.id))
         XCTAssertFalse(list.isClosing(second, record.id))
         list.toggleSession(first)
-        XCTAssertEqual(list.visualEntries.count, 5)
+        XCTAssertEqual(list.visualEntries.count, 6)
         list.show(.current(.init(target: first, snapshot: snapshot, scope: selected, projection: PaneProjection(snapshot))))
         list.show(.all(groups))
-        XCTAssertEqual(list.visualEntries.count, 5)
+        XCTAssertEqual(list.visualEntries.count, 6)
         XCTAssertTrue(list.isClosing(first, record.id))
         list.layoutSubtreeIfNeeded()
         XCTAssertTrue(list.runtimeSection.isHidden)
@@ -354,15 +499,15 @@ import XCTest
         list.table.deselectAll(nil)
         let down = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 125))
         list.table.keyDown(with: down)
-        XCTAssertEqual(list.table.selectedRow, 3)
+        XCTAssertEqual(list.table.selectedRow, 4)
         list.toggleSession(first)
-        XCTAssertEqual(list.visualEntries.count, 7)
+        XCTAssertEqual(list.visualEntries.count, 8)
         XCTAssertTrue(list.isClosing(first, record.id))
         let remotePane = try XCTUnwrap(list.visualEntries.firstIndex { if case .pane(let target, _) = $0 { target == second } else { false } })
         let cell = try XCTUnwrap(list.table.view(atColumn: 0, row: remotePane, makeIfNecessary: true) as? SidebarCell)
         XCTAssertEqual(cell.appearanceState, .ready)
         let outage = LocationHeader(host: location.host, connection: location.connection, name: location.name, state: .recovering)
-        list.show(.all([.local(.ready, [sections[0]]), .location(outage, [sections[1]])]))
+        list.show(.all([.local(first.place, .ready, [sections[0]]), .location(outage, [sections[1]])]))
         let dimmed = try XCTUnwrap(list.table.view(atColumn: 0, row: remotePane, makeIfNecessary: true) as? SidebarCell)
         XCTAssertEqual(dimmed.appearanceState, .outage)
         list.show(.all(groups))

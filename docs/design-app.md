@@ -3093,14 +3093,38 @@ the list shows. The approved design, with its states, is "All sessions
 in the list" and "All sessions, grouped by location" in
 `app/design/sidebar/NOTES.md`. In `all` mode the list is a sequence of
 sections (`SidebarSection` in `app/App/SidebarSessions.swift`), in the
-session menu's order: Local's sessions first, with no location name;
-then each connected remote host, in the order it connected, as a
-location header (the `cloud` symbol and the host's label)
-with a full-width line under it, then its sessions; last, one row for
-each recent host that is not connected (`WindowRoutes.recent`). With
-no location the list is the ungrouped one. A connected location with no
-session shows its header and line only; without a model yet, its header
-shows a spinner.
+session menu's order: Local's sessions first, with no location name,
+then the row "+ new session" (`SidebarEntry.newSession`); then each
+connected remote host, in the order it connected, as a location header
+(the host's label in the code font, faint, under a full-width line at
+the header's top), then its sessions; last, one row for each recent
+host that is not connected (`WindowRoutes.recent`), its name only,
+faint. With no location the list is the ungrouped one. A connected
+location with no session shows its header only; without a model yet,
+its header shows the three dots. Every wait of the list (a location
+that connects or recovers, a Local session that recovers) is the three
+dots of a working mark, never a spinner.
+
+A session header is the session's name, title size + 2 at weight 600
+in ink, with 10pt above it; a remote session's header adds the
+connection string under the name in the code font, faint. Its `+`, in
+the code font, faint (ink under the pointer), stands at the right with
+its ink 8pt from the sidebar's edge and is always visible, except in
+an outage. A folded header shows the fold mark `›` and its dots
+right-aligned before `+`; an open header has no mark. The pointer on
+the header of a session that the window does not show shows `↗`
+before the marks; the "shown in another window" mark takes the same
+slot, faint. `SessionHeaderCell` holds the gaps between these glyphs,
+measured on their ink.
+
+The row "+ new session" stands after Local's last session, or alone
+first in the list, with the header's 10pt above it, when Local has
+no session. A click makes a session on Local through
+`AppDelegate.locationAction`, as a location's `+` does on its host. It
+shows only while Local is ready: in a Local outage, or without a Local
+connection, there is no row. It is never selected, takes no drag, and
+the arrow keys skip it. The Local connection's id is part of
+`SidebarSection.local` for this row, also when Local has no session.
 
 The list reads the connections of the registry, their directory models
 and the recent list, and it never connects a host by itself: only a
@@ -3110,12 +3134,15 @@ app-owned host attempt, its sheets and the recent list). The session
 menu and the sidebar take their places and recent hosts from one
 presentation (`AppDelegate.sessionPresentation`), and their host
 commands run through one dispatch (`AppDelegate.locationAction`). A
-recent row keeps its place while it connects and after a failure (its
-reason in red, and Reconnect); a click does not move it in the recent
+click on a recent row's name connects it, and the `×` at its right
+under the pointer removes it from the recent list with no question. A
+recent row keeps its place while it connects (the word `connecting`
+and the three dots) and after a failure (as a location that needs the
+user); a click does not move it in the recent
 list, and the host's last use is refreshed when the attempt becomes a
 connected location, which then follows the other connected locations.
-A connected location's header shows + on hover, New Session on that
-host. Its context menu, on the whole header row: New Session and
+A connected location's header always shows `+`, New Session on that
+host, except during an outage. Its context menu, on the whole header row: New Session and
 Disconnect; Reconnect and Disconnect during an outage. A recent row's:
 Connect (Reconnect after a failure, disabled while it connects) and
 Remove from Recent Hosts. Remove from Recent Hosts and the palette's
@@ -3142,11 +3169,14 @@ A click on a header row, except on its controls, folds the session to
 its name and one dot for each pane row of a tiled pane. The folds
 belong to the window and last for the app's run; a new session starts
 open, and an outage does not change a fold. A remote outage shows once,
-on the location header: a spinner while the link recovers, or the reason
-under the name and Reconnect when it needs the user; the location's
-sessions stay, dimmed, without hover controls. Local has no header, so
-each Local session header keeps its own spinner, or reason and
-Reconnect. Folding the window's
+on the location header: the word `reconnecting` and the three dots in
+the place of `+` while the link recovers, or, when it needs the user,
+the reason in the error colour under the name and the word `Reconnect`
+in the accent, underlined, after it, with no `+`. During an outage the
+sessions of the place, headers and rows, are drawn at 50% opacity (65%
+in a dark theme) and stay clickable, without hover controls. Local has
+no header, so each Local session header shows its own dots, or reason
+and Reconnect. Folding the window's
 session does not change its focus. Arrow keys move over the pane and
 record rows of all open sessions; a header is never selected, and the
 keyboard commands of the window's session do not change. A click on a
@@ -3164,8 +3194,8 @@ close of a session that the window does not show go through the
 session's connection ([One ko client](#one-ko-client)).
 
 In `all` mode, with the docked sidebar open, the toolbar item
-(`ToolbarSectionHost`) has no title and no session menu: its + is New
-Session on the window's connection, with no Option meaning. With the
+(`ToolbarSectionHost`) has no title, no session menu and no `+`: only
+the sidebar toggle. The row "+ new session" takes the place of `+`. With the
 sidebar closed or floating, the title bar is the one of `current`
 mode. The mode has no runtimes footer.
 
