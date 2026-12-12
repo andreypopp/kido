@@ -2248,7 +2248,7 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
         guard let parent = copyLabel.superview else { return }
         let chrome = parent.bounds
         if let pageHost, let paneChrome = parent as? PaneChrome {
-            pageHost.frame = WebviewPaneView.contentFrame(chrome: chrome, top: paneChrome.kind == .floating ? PaneLayout.floatTop : 1,
+            pageHost.frame = WebviewPaneView.contentFrame(chrome: chrome, top: paneChrome.kind == .floating ? PaneLayout.floatTop : chrome.minY,
                 stripeTop: paneChrome.runtimeMark == nil ? nil : paneChrome.stripeTop)
         }
         let contentOrigin = transparentPaper ? .zero : (parent as? PaneChrome)?.content.origin ?? .zero

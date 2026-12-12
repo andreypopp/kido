@@ -142,10 +142,14 @@ import XCTest
             let contentRight = try XCTUnwrap(value["contentRight"] as? Double)
             XCTAssertEqual(right, contentRight, accuracy: 1, diagnostics)
             let frame = browser.convert(browser.bounds, to: chrome)
-            XCTAssertEqual(frame.maxX, chrome.bounds.maxX - 1, accuracy: 0.01,
+            XCTAssertEqual(frame.maxX, chrome.bounds.maxX, accuracy: 0.01,
                 "Browser frame \(frame), chrome \(chrome.bounds). " + diagnostics)
-            XCTAssertEqual(frame.minX, chrome.bounds.minX + 1, accuracy: 0.01,
+            XCTAssertEqual(frame.minX, chrome.bounds.minX, accuracy: 0.01,
                 "Browser frame \(frame), chrome \(chrome.bounds)")
+            XCTAssertEqual(frame.minY, chrome.bounds.minY, accuracy: 0.01,
+                "Browser top \(frame.minY), chrome top \(chrome.bounds.minY)")
+            XCTAssertEqual(frame.maxY, chrome.bounds.maxY, accuracy: 0.01,
+                "Browser bottom \(frame.maxY), chrome bottom \(chrome.bounds.maxY)")
         }
     }
 

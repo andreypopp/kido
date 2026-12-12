@@ -2262,19 +2262,18 @@ page serves and back to the terminal when the page goes, also when the
 program that entered it dies.
 
 The terminal's layer is hidden while a page is shown, so it never shows
-through the page's inset. Its surface keeps its state, its feed and its
+through the page. Its surface keeps its state, its feed and its
 size, so `leave` shows current content at once. Ghostty still draws its
 frames when the content changes: pausing the renderer (its occlusion
 state) redraws asynchronously when it resumes, so the layer would show
 an old frame after `leave`.
 
-The page lies inside the pane's chrome, 1 pt from each edge, below
-the runtime stripe when the pane has one and below a float's move band,
+The page fills the pane's chrome, below the runtime stripe when the
+pane has one and below a float's move band,
 so the stripe and the band, which the chrome draws,
 are never under the page. The page does not keep the terminal's cell
 grid: the grid's remainder at the chrome's edges would show as an empty
-strip beside the page. The inset does
-not change with focus, so a focus change does not resize the page.
+strip beside the page. A focus change does not resize the page.
 Edit → Reload Page (⌘R) reloads the focused pane's page; it is enabled
 only while the pane shows a page.
 

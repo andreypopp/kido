@@ -193,10 +193,10 @@ import PaneGeometry
         let host = try XCTUnwrap(pane.webviewView)
         let float = try XCTUnwrap(pane.window as? FloatWindow)
         let chrome = try XCTUnwrap(host.superview as? PaneChrome)
-        XCTAssertEqual(host.frame.minX, chrome.bounds.minX + 1)
-        XCTAssertEqual(host.frame.maxX, chrome.bounds.maxX - 1)
+        XCTAssertEqual(host.frame.minX, chrome.bounds.minX)
+        XCTAssertEqual(host.frame.maxX, chrome.bounds.maxX)
         XCTAssertEqual(host.frame.minY, PaneLayout.floatTop)
-        XCTAssertEqual(host.frame.maxY, chrome.bounds.maxY - 1)
+        XCTAssertEqual(host.frame.maxY, chrome.bounds.maxY)
         for dark in [false, true] {
             if dark { try await darken() }
             let overlay = NSImageView(frame: host.browser.frame)
@@ -621,12 +621,17 @@ import PaneGeometry
             if dark { try await darken() }
             terminal?.updateFocusTreatment()
             XCTAssertTrue(OwnerWindow.focusedPane === pane, "webview owns focus: \(String(describing: window.firstResponder))")
-            let image = try await webviewSnapshot(pane, dark ? "dark" : "light").chrome
+            let host = try XCTUnwrap(pane.webviewView)
+            let chrome = try XCTUnwrap(host.superview as? PaneChrome)
+            XCTAssertEqual(host.frame, chrome.bounds)
+            XCTAssertEqual(host.browser.frame, host.bounds)
+            let image = try await webviewSnapshot(pane, dark ? "dark" : "light").page
             for (x, y) in [(image.pixelsWide / 2, 0), (image.pixelsWide / 2, image.pixelsHigh - 1), (0, image.pixelsHigh / 2), (image.pixelsWide - 1, image.pixelsHigh / 2)] {
                 let color = try XCTUnwrap(image.colorAt(x: x, y: y))
-                XCTAssertGreaterThan(color.blueComponent - color.redComponent, 0.1, "webview accent edge at \(x),\(y)")
+                for component in [color.redComponent, color.greenComponent, color.blueComponent] {
+                    XCTAssertEqual(component, 1, accuracy: 0.02, "page reaches the chrome edge at \(x),\(y)")
+                }
             }
-            let chrome = try XCTUnwrap(pane.webviewView?.superview as? PaneChrome)
             chrome.runtimeMark = .unavailable(.init(name: "buildbox", source: .config), routed: true)
             pane.needsLayout = true
             pane.layoutSubtreeIfNeeded()
