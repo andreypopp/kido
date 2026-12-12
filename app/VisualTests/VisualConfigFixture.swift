@@ -3,7 +3,7 @@ import KoModel
 @testable import Kido
 
 extension VisualTestCase {
-    func configYAML(at file: URL, background: String? = nil, foreground: String? = nil, size: Int = 13, sidebarShade: String? = nil, unfocusedShift: Int? = nil) throws -> String {
+    func configYAML(at file: URL, background: String? = nil, foreground: String? = nil, size: Int = 13, unfocusedShift: Int? = nil) throws -> String {
         var text = "app:\n  font: {size: \(size)}\n"
         if let background {
             let directory = ThemePaths.directory(configFile: file.path)
@@ -20,7 +20,7 @@ extension VisualTestCase {
             }
             text += "  theme: {light: \(pair.light), dark: \(pair.dark)}\n"
         }
-        if let sidebarShade { text += "  sidebar: {shade: \(sidebarShade.replacingOccurrences(of: "%", with: ""))}\n" }
+
         if let unfocusedShift { text += "  window: {unfocused_shift: \(unfocusedShift)}\n" }
         return text
     }

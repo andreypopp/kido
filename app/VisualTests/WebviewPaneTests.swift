@@ -885,7 +885,9 @@ import PaneGeometry
         defer { owner.window.orderOut(nil); NSApp.setActivationPolicy(policy) }
         owner.window.makeKeyAndOrderFront(nil)
         owner.window.makeFirstResponder(stale)
-        try owner.testClient?.select(KO_SELECT_PANE, PaneID(number: 3))
+        await mainQueueFence()
+        try await wait("main pane setup selected") { NSApp.keyWindow === owner.window && owner.testModel?.selection.pane == stale.pane }
+        try XCTUnwrap(owner.testClient).select(KO_SELECT_PANE, PaneID(number: 3))
         try await wait("float selected") { owner.testModel?.selection.pane == PaneID(number: 3) }
         host.makeKeyAndOrderFront(nil)
         host.makeFirstResponder(session.pane(PaneID(number: 3)))

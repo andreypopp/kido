@@ -55,8 +55,7 @@ import XCTest
             let split = try await edit(.split(KoSchema.EditSplit(axis: .h, new: rawCat, pane: PaneID(number: 1))))
             try await wait("inactive tiled paper") { self.terminal?.displayedPanes.count == 2 }
             let inactive = try XCTUnwrap(terminal?.displayedPanes.first { $0.shiftedBackground })
-            XCTAssertEqual(inactive.paperColor, owner.window.backgroundColor)
-            XCTAssertEqual(inactive.paperColor, owner.sidebar.tabs.theme.background)
+            XCTAssertEqual(inactive.paperColor, runtime.unfocusedPaper)
             let added = try XCTUnwrap(split.createdPane)
             try await ko(["api", "-X", "DELETE", "/panes/" + added.description], dir: directory.path)
             try await wait("single pane restored") { self.terminal?.displayedPanes.count == 1 }
@@ -303,7 +302,7 @@ import XCTest
         let before = ghostty_surface_size(try XCTUnwrap(pane.surface))
         let shaded = expectation(description: "shade-only reload")
         runtime.onConfigChange = { shaded.fulfill() }
-        try "app: {font: {size: 13}, sidebar: {shade: 30}}\n".write(to: config, atomically: false, encoding: .utf8)
+        try "app: {font: {size: 13}}\n".write(to: config, atomically: false, encoding: .utf8)
         await fulfillment(of: [shaded], timeout: 0.3)
         await mainQueueFence()
         XCTAssertEqual(ghostty_surface_size(try XCTUnwrap(pane.surface)).cell_height_px, before.cell_height_px, "a shade-only reload keeps the cell")
@@ -413,7 +412,7 @@ import XCTest
         toolbar.delegate = sidebar
         toolbar.displayMode = .iconOnly
         window.toolbar = toolbar
-        window.toolbarStyle = .unified
+        window.toolbarStyle = .unifiedCompact
         window.setContentSize(NSSize(width: 1000, height: 640))
         window.display()
         let root = try XCTUnwrap(window.contentView?.superview)
@@ -423,7 +422,6 @@ import XCTest
         session.sidebarFocused = { [weak sidebar] in sidebar?.list.containsFocus == true }
         (window as? OwnerWindow)?.focusChanged = { [weak self, weak sidebar] _, _ in
             self?.terminal?.updateFocusTreatment()
-            sidebar?.updateFocusEdge()
             sidebar?.view.needsLayout = true
             sidebar?.view.layoutSubtreeIfNeeded()
         }
@@ -453,7 +451,6 @@ import XCTest
             let name = dark ? "dark" : "light"
             let pure = dark ? [23, 23, 23] : [255, 249, 236]
             let shifted = dark ? [30, 30, 30] : [247, 242, 229]
-            let sidebarShifted = dark ? [35, 35, 35] : [242, 237, 224]
             sidebar.updateAppearance(runtime: runtime)
             window.backgroundColor = runtime.background
             let terminal = try XCTUnwrap(terminal)
@@ -541,21 +538,17 @@ import XCTest
             try await drain(runtime)
             try await snapshot("window-not-key-\(name)", view: root)
             try await expectLook(false, "window not key")
-            XCTAssertTrue(sidebar.visualFocusEdge.isHidden)
             NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
             try await drain(runtime)
             try await expectLook(true, "window key again")
             sidebar.focusSidebar(nil)
-            XCTAssertFalse(sidebar.visualFocusEdge.isHidden)
             NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
             await mainQueueFence()
             try await drain(runtime)
             try await expectLook(false, "sidebar focused, window not key")
-            XCTAssertTrue(sidebar.visualFocusEdge.isHidden, "no sidebar stroke while the window is not key")
             NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
             try await drain(runtime)
             try await expectLook(false, "sidebar focused, window key again")
-            XCTAssertFalse(sidebar.visualFocusEdge.isHidden, "sidebar stroke returns with the window")
             window.makeFirstResponder(active)
             terminal.updateFocusTreatment()
             if !dark {
@@ -606,7 +599,7 @@ import XCTest
                 let kido = firstMouse.filter { !$0.hasPrefix("NS") && !$0.hasPrefix("_") }
                 let toolbarButtons = PaneToolbar(runtime: runtime).subviews.compactMap { $0 as? IconButton }
                 XCTAssertTrue(toolbarButtons.allSatisfy { !$0.acceptsFirstMouse(for: nil) }, "a first click on a hover toolbar button only activates the window")
-                XCTAssertEqual(kido, ["IconButton", "MouseButton", "SessionTitleButton", "PaneView", "Table", "RuntimeSection"], "pane chrome, dividers, tabs and sidebar rows never take first mouse; PaneView, Table and RuntimeSection answer true only in the visual build")
+                XCTAssertEqual(kido, ["IconButton", "MouseButton", "CloseButton", "SessionTitleButton", "PaneView", "Table", "RuntimeSection"], "pane chrome, dividers, tabs and sidebar rows never take first mouse; PaneView, Table and RuntimeSection answer true only in the visual build")
             }
             var image = try capture()
             let textRect = root.convert(CGRect(x: 20, y: active.bounds.maxY - 80, width: 240, height: 75), from: active)
@@ -680,6 +673,7 @@ import XCTest
             image = try capture()
             let line = dark ? [55, 55, 55] : [221, 216, 205]
             for divider in terminal.subviews.compactMap({ $0 as? NSBox }).filter({ $0.bounds.width <= 1 || $0.bounds.height <= 1 }) {
+                if divider.convert(divider.bounds, to: root).minY >= window.contentLayoutRect.maxY { continue }
                 check(try color(image, divider, CGPoint(x: divider.bounds.midX, y: divider.bounds.midY)), line, "top line and pane dividers")
                 if divider.bounds.width <= 1 {
                     check(try color(image, terminal, CGPoint(x: divider.frame.midX, y: terminal.bounds.maxY - 0.25)), line, "vertical divider reaches outer bottom margin")
@@ -687,28 +681,19 @@ import XCTest
                     check(try color(image, terminal, CGPoint(x: terminal.bounds.maxX - 0.25, y: divider.frame.midY)), line, "horizontal divider reaches outer right margin")
                 }
             }
-            check(try color(image, sidebar.visualFocusEdge, CGPoint(x: sidebar.visualFocusEdge.bounds.maxX + 0.25, y: sidebar.visualFocusEdge.bounds.midY)), dark ? [55, 55, 55] : [202, 198, 188], "full-height sidebar divider")
+            check(try color(image, sidebar.visualCard, CGPoint(x: sidebar.visualCard.bounds.maxX + 0.25, y: sidebar.visualCard.bounds.midY)), dark ? [55, 55, 55] : [202, 198, 188], "full-height sidebar divider")
             let left = try XCTUnwrap(terminal.visualChromes.filter { !$0.isHidden }.min { $0.frame.minX < $1.frame.minX })
             let near = try color(image, left, CGPoint(x: 4, y: left.bounds.midY))
-            XCTAssertEqual(near.redComponent * 255, dark ? 25 : 229, accuracy: dark ? 0.75 : 2, "docked shadow strength 4pt from pane edge")
-            check(try color(image, sidebar.visualFocusEdge, CGPoint(x: sidebar.visualFocusEdge.bounds.maxX - 4, y: sidebar.visualFocusEdge.bounds.midY)), sidebarShifted, "shadow must not cover sidebar paper")
-            check(try color(image, sidebar.visualFocusEdge, CGPoint(x: sidebar.visualFocusEdge.bounds.maxX - 4, y: sidebar.visualFocusEdge.bounds.maxY - 20)), sidebarShifted, "shadow must not cover sidebar toolbar band")
-            let toolbarNear = try color(image, sidebar.visualFocusEdge, CGPoint(x: sidebar.visualFocusEdge.bounds.maxX + 4, y: sidebar.visualFocusEdge.bounds.maxY - 20))
-            XCTAssertEqual(toolbarNear.redComponent * 255, near.redComponent * 255, accuracy: dark ? 0.75 : 2, "docked shadow continues beside the top of the terminal")
+            check(near, shifted, "docked sidebar does not shade pane paper")
+            check(try color(image, sidebar.visualCard, CGPoint(x: sidebar.visualCard.bounds.maxX - 4, y: sidebar.visualCard.bounds.midY)), pure, "shadow must not cover sidebar paper")
+            check(try color(image, sidebar.visualCard, CGPoint(x: sidebar.visualCard.bounds.maxX - 4, y: sidebar.visualCard.bounds.maxY - 20)), pure, "shadow must not cover sidebar toolbar band")
+            let toolbarNear = try color(image, sidebar.visualCard, CGPoint(x: sidebar.visualCard.bounds.maxX + 4, y: sidebar.visualCard.bounds.maxY - 20))
+            check(toolbarNear, pure, "docked sidebar does not shade terminal toolbar paper")
             check(try color(image, left, CGPoint(x: 50, y: left.bounds.midY)), shifted, "sidebar shadow ends before distant paper")
             for chrome in terminal.visualChromes.filter({ !$0.isHidden }) {
                 let pane = try XCTUnwrap(terminal.displayedPanes.first { $0.pane == chrome.pane })
                 check(try color(image, pane, CGPoint(x: pane.bounds.midX, y: 35)), shifted, "sidebar focus shifts all panes")
                 check(try color(image, chrome, CGPoint(x: chrome.bounds.maxX - 0.75, y: chrome.bounds.midY)), shifted, "sidebar focus removes pane edges")
-            }
-            XCTAssertFalse(sidebar.visualFocusEdge.isHidden)
-            for point in [CGPoint(x: 0.25, y: sidebar.visualFocusEdge.bounds.midY),
-                          CGPoint(x: sidebar.visualFocusEdge.bounds.maxX - 0.25, y: sidebar.visualFocusEdge.bounds.midY),
-                          CGPoint(x: sidebar.visualFocusEdge.bounds.midX, y: 0.25),
-                          CGPoint(x: sidebar.visualFocusEdge.bounds.midX, y: sidebar.visualFocusEdge.bounds.maxY - 0.25)] {
-                let edge = try color(image, sidebar.visualFocusEdge, point)
-                let distance = zip([edge.redComponent, edge.greenComponent, edge.blueComponent], shifted).map { abs($0 * 255 - Double($1)) }.max() ?? 0
-                XCTAssertGreaterThan(distance, 5, "sidebar edge on all four sides")
             }
             window.makeFirstResponder(active)
             sidebar.isCollapsed = true
@@ -724,19 +709,17 @@ import XCTest
                 try await drain(runtime)
                 try await snapshot("floating-\(sidebarFocused ? "sidebar" : "pane")-\(name)", view: root)
                 let floating = try capture()
-                let card = sidebar.visualFocusEdge
+                let card = sidebar.visualCard
                 for point in [CGPoint(x: 1.25, y: card.bounds.midY), CGPoint(x: card.bounds.maxX - 1.25, y: card.bounds.midY),
                               CGPoint(x: card.bounds.midX, y: 1.25), CGPoint(x: card.bounds.midX, y: card.bounds.maxY - 1.25)] {
                     let edge = try color(floating, card, point)
-                    if sidebarFocused {
-                        XCTAssertGreaterThan(abs(edge.blueComponent * 255 - Double(shifted[2])), 3, "floating sidebar focus edge")
-                    } else { check(edge, sidebarShifted, "unfocused floating sidebar has no accent edge") }
+                    check(edge, pure, "floating sidebar has no accent edge")
                 }
                 let paper = sidebarFocused || left.pane != active.pane ? shifted : pure
                 let near = try color(floating, card, CGPoint(x: card.bounds.maxX + 4, y: card.bounds.midY))
                 XCTAssertEqual(near.redComponent * 255, dark ? (paper[0] == 23 ? 21 : 28) : (paper[0] == 255 ? 246 : 238), accuracy: dark ? 0.75 : 1.1, "floating shadow strength 4pt from card edge")
                 check(try color(floating, card, CGPoint(x: card.bounds.maxX + 50, y: card.bounds.midY)), paper, "floating shadow ends before distant paper")
-                check(try color(floating, card, CGPoint(x: card.bounds.maxX - 4, y: card.bounds.midY)), sidebarShifted, "floating shadow must not fill the card")
+                check(try color(floating, card, CGPoint(x: card.bounds.maxX - 4, y: card.bounds.midY)), pure, "floating shadow must not fill the card")
                 for chrome in terminal.visualChromes.filter({ !$0.isHidden }) {
                     XCTAssertEqual(chrome.treatment, !sidebarFocused && chrome.pane == active.pane ? .edge : .plain)
                 }
@@ -755,7 +738,9 @@ import XCTest
                 for chrome in terminal.visualChromes.filter({ chrome in !chrome.isHidden && terminal.displayedPanes.first(where: { $0.pane == chrome.pane })?.shiftedBackground == true }) {
                     for x in [2.0, 4, 6] {
                         for y in [2.0, chrome.bounds.midY, chrome.bounds.maxY - 2] {
-                            check(try color(expanded, chrome, CGPoint(x: x, y: y)), [30, 30, 30], "expanded inactive left padding is shifted")
+                            let point = CGPoint(x: x, y: y)
+                            if chrome.convert(point, to: root).y >= window.contentLayoutRect.maxY { continue }
+                            check(try color(expanded, chrome, point), [30, 30, 30], "expanded inactive left padding is shifted")
                         }
                     }
                 }
@@ -785,7 +770,6 @@ import XCTest
             image = try capture()
             check(try color(image, pane, CGPoint(x: pane.bounds.midX, y: 35)), pure, "single pane stays pure with sidebar focus")
             check(try color(image, chrome, CGPoint(x: chrome.bounds.maxX - 0.75, y: chrome.bounds.midY)), pure, "single pane stays without an edge")
-            XCTAssertFalse(sidebar.visualFocusEdge.isHidden)
         }
         let terminal = try XCTUnwrap(terminal)
         try await toggleZoom(1)
@@ -798,11 +782,11 @@ import XCTest
             sidebar.updateAppearance(runtime: runtime)
             reloaded.fulfill()
         }
-        try "app: {theme: kido-light, sidebar: {shade: 40}}\n".write(to: config, atomically: false, encoding: .utf8)
+        try "app: {theme: kido-light}\n".write(to: config, atomically: false, encoding: .utf8)
         await fulfillment(of: [reloaded], timeout: 5)
         try await settle()
         try await drain(runtime)
-        XCTAssertEqual(runtime.sidebarShade, 0.4)
+
         try await paint(content: "\u{1b}[48;2;255;249;236m" + String(repeating: " ", count: 40) + "\u{1b}[0m")
         let frames = expectation(description: "reloaded paper presented")
         frames.expectedFulfillmentCount = terminal.displayedPanes.count
@@ -819,7 +803,7 @@ import XCTest
                 self?.session.updateBackground()
                 changed.fulfill()
             }
-            try "app: {theme: kido-light, sidebar: {shade: 40}, window: {unfocused_shift: \(setting)}}\n".write(to: config, atomically: false, encoding: .utf8)
+            try "app: {theme: kido-light, window: {unfocused_shift: \(setting)}}\n".write(to: config, atomically: false, encoding: .utf8)
             await fulfillment(of: [changed], timeout: 5)
             try await settle()
             try await drain(runtime)

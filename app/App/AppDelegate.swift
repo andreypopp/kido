@@ -486,7 +486,7 @@ import SidebarFeed
         let sections = presentation.places.map { place -> SidebarSection in
             let connection = place.connection
             let header = LocationHeader(host: connection.host, connection: connection.id, name: connection.host.label, state: connection.model == nil && connection.sessionPresentation == .ready ? .recovering : connection.sessionPresentation)
-            guard let directory = place.snapshot else { return connection.host == .local ? .local(header.state, []) : .location(header, []) }
+            guard let directory = place.snapshot else { return connection.host == .local ? .local(connection.id, header.state, []) : .location(header, []) }
             let instance = directory.serverInstance
             let projection = place.projection
             if connection.sessionPresentation == .ready {
@@ -504,7 +504,7 @@ import SidebarFeed
                                       snapshot: snapshot, scope: scope,
                                       projection: selected ? current.projection : projection)
             }
-            return connection.host == .local ? .local(header.state, sessions) : .location(header, sessions)
+            return connection.host == .local ? .local(connection.id, header.state, sessions) : .location(header, sessions)
         }
         return .all(sections + presentation.recent.map { .recent($0) })
     }

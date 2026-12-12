@@ -1,32 +1,62 @@
 import AppKit
+import CoreText
 import SidebarFeed
 
-final class SessionHeaderCell: NSTableCellView {
-    private final class Button: ActionButton {
-        override var acceptsFirstResponder: Bool { false }
-        override func mouseEntered(with event: NSEvent) { contentTintColor = Chrome.ink }
-        override func mouseExited(with event: NSEvent) { contentTintColor = Chrome.inkSecondary }
-        override func updateTrackingAreas() {
-            for area in trackingAreas { removeTrackingArea(area) }
-            super.updateTrackingAreas()
-            addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
-        }
+final class NewSessionCell: NSTableCellView {
+    static let id = NSUserInterfaceItemIdentifier("new-session")
+    private let button = SidebarTextButton()
+    var action: () -> Void = {}
+    func press() { action() }
+    var gap: CGFloat = 0 { didSet { needsLayout = true } }
+    var metrics: SidebarMetrics { didSet { update(); needsLayout = true } }
+    var theme = Chrome.defaultTheme { didSet { update() } }
+    override var isFlipped: Bool { true }
+    init(_ metrics: SidebarMetrics) {
+        self.metrics = metrics
+        super.init(frame: .zero)
+        identifier = Self.id
+        button.alignment = .left
+        button.setAccessibilityLabel("New Session on Local")
+        addSubview(button)
+        button.invoke = { [weak self] in self?.press() }
+        update()
     }
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+    private func update() {
+        button.title = "+ new session"
+        button.font = metrics.actionFont
+        button.theme = theme
+        button.ink = .secondary
+    }
+    override func layout() {
+        super.layout()
+        let reference = NSTextField(labelWithString: "k")
+        reference.font = metrics.sessionNameFont
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: "k", attributes: [.font: metrics.sessionNameFont]))
+        let advance = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+        let inset = ((reference.cell?.cellSize.width ?? advance) - advance) / 2
+        let left = metrics.sessionInset + inset + CTLineGetImageBounds(line, nil).minX
+        button.frame = NSRect(x: left, y: gap, width: max(0, bounds.width - left - metrics.markInset), height: max(0, bounds.height - gap))
+    }
+}
+
+final class SessionHeaderCell: NSTableCellView {
     static let id = NSUserInterfaceItemIdentifier("session-header")
     var action: (SessionMenuRow.Target, SessionAction) -> Void = { _, _ in }
     var fold: (SessionMenuRow.Target) -> Void = { _ in }
     var contextMenu: (SessionMenuRow.Target) -> NSMenu? = { _ in nil }
-    var metrics: SidebarMetrics { didSet { if metrics != oldValue { configureSymbols(); update(); needsLayout = true } } }
+    var metrics: SidebarMetrics { didSet { if metrics != oldValue { update(); needsLayout = true } } }
     var gap: CGFloat = 0 { didSet { needsLayout = true } }
+    var theme = Chrome.defaultTheme { didSet { guard theme != oldValue else { return }; updateColors() } }
     private var header: SessionHeader?
     private let name = NSTextField(labelWithString: "")
-    private let identity = NSTextField(labelWithString: "")
     private let reason = NSTextField(labelWithString: "")
+    private let disclosure = SidebarTextButton()
     private let mark = NSImageView()
-    private let spinner = NSProgressIndicator()
-    private let create = Button()
-    private let open = Button()
-    private let reconnect = Button()
+    private let working = WorkingDots()
+    private let create = SidebarTextButton()
+    private let open = SidebarTextButton()
+    private let reconnect = SidebarTextButton()
     private let children: SidebarChildren
     private var hovered = false
     override var isFlipped: Bool { true }
@@ -36,20 +66,17 @@ final class SessionHeaderCell: NSTableCellView {
         children = SidebarChildren(metrics)
         super.init(frame: .zero)
         identifier = Self.id
-        for label in [name, identity, reason] {
+        for label in [name, reason] {
             label.lineBreakMode = .byTruncatingTail
             label.maximumNumberOfLines = 1
             label.isSelectable = false
             label.isEditable = false
         }
-        spinner.style = .spinning
-        spinner.controlSize = .small
-        spinner.isDisplayedWhenStopped = false
-        for view in [name, identity, reason, mark, spinner, create, open, reconnect, children] { addSubview(view) }
-        for button in [create, open, reconnect] { button.imagePosition = .imageOnly }
+        for view in [name, reason, disclosure, mark, working, create, open, reconnect, children] { addSubview(view) }
         create.setAccessibilityLabel("New Window")
         open.setAccessibilityLabel("Open in New Window")
         reconnect.setAccessibilityLabel("Reconnect")
+        disclosure.setAccessibilityElement(false)
         create.invoke = { [weak self] in
             guard let self, let header else { return }
             action(header.target, NSApp.currentEvent?.modifierFlags.contains(.option) == true ? .newAgent : .newWindow)
@@ -62,116 +89,116 @@ final class SessionHeaderCell: NSTableCellView {
             guard let self, let header else { return }
             action(header.target, .reconnect)
         }
-        configureSymbols()
         setAccessibilityElement(true)
         setAccessibilityRole(.disclosureTriangle)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    func configure(_ header: SessionHeader) {
-        self.header = header
-        update()
-        needsLayout = true
-    }
+    func configure(_ header: SessionHeader) { self.header = header; update(); needsLayout = true }
 
     private func update() {
         guard let header else { return }
-        let available = header.availability == .ready
         name.stringValue = header.name
-        name.textColor = Chrome.sessionName(selected: header.presence == .selected, available: available)
-        name.font = switch header.place { case .local: metrics.sessionLocalFont; case .remote: metrics.sessionRemoteFont }
-        identity.stringValue = switch header.place { case .local: ""; case .remote(let label): label }
-        identity.font = metrics.sessionIdentityFont
-        identity.textColor = Chrome.inkSecondary
-        identity.isHidden = identity.stringValue.isEmpty
-        reason.font = metrics.tail
-        reason.textColor = Chrome.errorText
-        if case .local = header.place, case .needsUser(let text) = header.availability { reason.stringValue = text; reason.isHidden = false }
-        else { reason.stringValue = ""; reason.isHidden = true }
-        toolTip = ([header.name, identity.stringValue, reason.stringValue].filter { !$0.isEmpty }).joined(separator: "\n")
+        name.font = metrics.sessionNameFont
+        reason.font = metrics.actionFont
+        if case .local = header.place, case .needsUser(let text) = header.availability { reason.stringValue = text }
+        else { reason.stringValue = "" }
+        reason.isHidden = reason.stringValue.isEmpty
+        toolTip = [header.name, reason.stringValue].filter { !$0.isEmpty }.joined(separator: "\n")
         setAccessibilityLabel(toolTip)
         switch header.disclosure {
-        case .open: children.content = []; setAccessibilityValue(1)
-        case .folded(let summary): children.content = summary; setAccessibilityValue(0)
+        case .open: children.content = []; disclosure.isHidden = true; setAccessibilityValue(1)
+        case .folded(let summary): children.content = summary; disclosure.isHidden = false; setAccessibilityValue(0)
         }
+        disclosure.title = "›"
+        disclosure.font = metrics.code
+        disclosure.verticalAlignment = .inkCenter
+        disclosure.alignment = .right
         children.metrics = metrics
-        children.outage = !available
+        for (button, title, font) in [(create, "+", metrics.code), (open, "↗", metrics.actionFont), (reconnect, "Reconnect", metrics.actionFont)] {
+            button.title = title
+            button.font = font
+            button.imagePosition = .noImage
+            button.ink = button === reconnect ? .reconnect : button === open ? .ink : .faint
+            button.verticalAlignment = button === reconnect ? .capitalBaseline : .inkCenter
+            button.alignment = button === reconnect ? .center : .right
+        }
+        mark.image = NSImage(systemSymbolName: "macwindow", accessibilityDescription: "Open in another window")?.withSymbolConfiguration(.init(pointSize: metrics.sessionWindowGlyph, weight: .regular))
+        updateColors()
         updateControls()
+    }
+
+    private func updateColors() {
+        guard let header else { return }
+        alphaValue = header.availability == .ready ? 1 : theme.outageAlpha
+        name.textColor = theme.ink
+        reason.textColor = theme.error
+        children.theme = theme
+        working.color = theme.faint
+        mark.contentTintColor = theme.faint
+        for button in [disclosure, create, open, reconnect] { button.theme = theme }
     }
 
     private func updateControls() {
         guard let header else { return }
         let available = header.availability == .ready
-        create.isHidden = !available || !hovered
+        create.isHidden = !available
         open.isHidden = !available || !hovered || header.presence == .selected
+        mark.isHidden = !available || !open.isHidden || header.presence != .elsewhere
         reconnect.isHidden = true
-        spinner.isHidden = true
-        mark.isHidden = !available || hovered || header.presence != .elsewhere
-        spinner.stopAnimation(nil)
+        working.isHidden = true
         if case .local = header.place {
             switch header.availability {
             case .ready: break
-            case .recovering: spinner.isHidden = false; spinner.startAnimation(nil)
+            case .recovering: working.isHidden = false
             case .needsUser: reconnect.isHidden = false
             }
         }
     }
 
-    private func configureSymbols() {
-        for (button, symbol, size, weight) in [(create, "plus", metrics.sessionPlusGlyph, NSFont.Weight.semibold),
-                                              (open, "rectangle.on.rectangle", metrics.sessionWindowGlyph, .regular),
-                                              (reconnect, "arrow.clockwise", metrics.sessionPlusGlyph, .semibold)] {
-            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: size, weight: weight))
-            button.contentTintColor = Chrome.inkSecondary
-        }
-        mark.image = NSImage(systemSymbolName: "macwindow", accessibilityDescription: "Open in another window")?.withSymbolConfiguration(.init(pointSize: metrics.sessionWindowGlyph, weight: .regular))
-        mark.contentTintColor = Chrome.inkTertiary
-    }
-
     override func layout() {
         super.layout()
         guard let header else { return }
-        let base: CGFloat = switch header.place { case .local: metrics.sessionLocalHeight; case .remote: metrics.sessionRemoteHeight }
-        let center = gap + base / 2
-        var right = bounds.width - metrics.sessionInset
-        for button in [open, create, reconnect] where !button.isHidden {
-            button.frame = NSRect(x: right - metrics.sessionControlSize.width + metrics.sessionControlOverhang, y: center - metrics.sessionControlSize.height / 2, width: metrics.sessionControlSize.width, height: metrics.sessionControlSize.height)
-            right -= metrics.sessionControlSize.width - 2 * metrics.sessionControlOverhang + metrics.sessionControlGap
-        }
-        if !mark.isHidden {
-            mark.frame = NSRect(x: right - metrics.sessionWindowGlyph, y: center - metrics.sessionControlSize.height / 2, width: metrics.sessionWindowGlyph, height: metrics.sessionControlSize.height)
-            right -= metrics.sessionWindowGlyph + metrics.sessionControlGap
-        }
-        if !spinner.isHidden {
-            spinner.frame = NSRect(x: right - metrics.sessionSpinner, y: center - metrics.sessionSpinner / 2, width: metrics.sessionSpinner, height: metrics.sessionSpinner)
-            right -= metrics.sessionSpinner + metrics.sessionControlGap
-        }
         let left = metrics.sessionInset
-        let available = max(0, right - left)
-        let remote: Bool = if case .remote = header.place { true } else { false }
-        let font = remote ? metrics.sessionRemoteFont : metrics.sessionLocalFont
-        let natural = ceil(name.cell?.cellSize.width ?? name.fittingSize.width)
+        let top = gap + metrics.sessionTop
+        name.frame = NSRect(x: left, y: top, width: 0, height: metrics.sessionNameLine)
+        let baseline = top + name.firstBaselineOffsetFromTop
+        let center = baseline - metrics.sessionNameFont.capHeight / 2
+        var right = bounds.width - metrics.markInset
+        create.frame = NSRect(x: right - metrics.sessionControlSize.width, y: center - metrics.sessionControlSize.height / 2, width: metrics.sessionControlSize.width, height: metrics.sessionControlSize.height)
+        working.frame = NSRect(x: right - metrics.markWidth(.working), y: center - metrics.sessionControlSize.height / 2, width: metrics.markWidth(.working), height: metrics.sessionControlSize.height)
+        if !create.isHidden {
+            create.frame.origin.x = max(create.frame.minX, create.frame.maxX - create.textInk.width - metrics.sessionPlusGap / 2)
+            create.frame.size.width = bounds.width - metrics.markInset - create.frame.minX
+            right = create.frame.maxX - create.textInk.width - metrics.sessionPlusGap
+        }
+        else if !working.isHidden { right = working.frame.minX - metrics.sessionControlGap }
         let full = children.preferredWidth
+        let available = max(0, right - left)
+        let natural = ceil(name.cell?.cellSize.width ?? name.fittingSize.width)
+        let foldWidth: CGFloat = disclosure.isHidden ? 0 : disclosure.textInk.width
+        let openWidth: CGFloat = !open.isHidden || !mark.isHidden ? metrics.sessionControlSize.width + metrics.sessionOpenGap : 0
         let minimum = min(natural, metrics.sessionMinimumName)
         let cluster: CGFloat
-        if full > 0, available >= minimum + metrics.sessionControlGap + full {
-            children.maximumDots = 6
-            cluster = full
-        } else if full > 0, available >= minimum + metrics.sessionControlGap + children.countWidth {
-            children.maximumDots = 0
-            cluster = children.countWidth
-        } else { cluster = 0 }
-        let nameWidth = min(natural, max(0, available - (cluster > 0 ? metrics.sessionControlGap + cluster : 0)))
-        let line: CGFloat = remote ? metrics.sessionNameLine : base
-        name.frame = NSRect(x: left, y: 0, width: nameWidth, height: line)
-        identity.frame = NSRect(x: left, y: 0, width: available, height: metrics.sessionIdentityLine)
-        let baselineGap = metrics.sessionNameLine + identity.firstBaselineOffsetFromTop - name.firstBaselineOffsetFromTop
-        let nameCenter = remote ? center - baselineGap / 2 : center
-        name.frame.origin.y = metrics.capitalBaseline(font, center: nameCenter) - name.firstBaselineOffsetFromTop
-        identity.frame.origin.y = name.frame.minY + metrics.sessionNameLine
-        reason.frame = NSRect(x: left, y: gap + base, width: max(0, bounds.width - 2 * left), height: metrics.detailLine)
+        if full > 0, available >= minimum + openWidth + foldWidth + metrics.sessionFoldGap + full + metrics.sessionControlGap { children.maximumDots = 6; cluster = full }
+        else if full > 0, available >= minimum + openWidth + foldWidth + metrics.sessionFoldGap + children.countWidth + metrics.sessionControlGap { children.maximumDots = 0; cluster = children.countWidth }
+        else { cluster = 0 }
         children.isHidden = cluster == 0
-        children.frame = NSRect(x: left + nameWidth + metrics.sessionControlGap, y: nameCenter - metrics.sessionControlSize.height / 2, width: cluster, height: metrics.sessionControlSize.height)
+        children.frame = NSRect(x: right - cluster, y: center - metrics.sessionControlSize.height / 2, width: cluster, height: metrics.sessionControlSize.height)
+        if cluster > 0 { right = children.frame.minX - metrics.sessionFoldGap }
+        disclosure.frame = NSRect(x: right - metrics.closedFoldWidth, y: center - metrics.sessionControlSize.height / 2, width: metrics.closedFoldWidth, height: metrics.sessionControlSize.height)
+        if foldWidth > 0 { right -= foldWidth }
+        if openWidth > 0 {
+            right -= metrics.sessionOpenGap
+            let rect = NSRect(x: right - metrics.sessionControlSize.width, y: center - metrics.sessionControlSize.height / 2, width: metrics.sessionControlSize.width, height: metrics.sessionControlSize.height)
+            open.frame = rect; mark.frame = rect
+            right = rect.minX
+        }
+        name.frame.size.width = min(natural, max(0, right - left - metrics.sessionControlGap))
+        let base = metrics.sessionBaseHeight
+        let reconnectWidth = ceil((reconnect.title as NSString).size(withAttributes: [.font: metrics.actionFont]).width)
+        reason.frame = NSRect(x: left, y: gap + base, width: min(ceil(reason.cell?.cellSize.width ?? 0), max(0, bounds.width - left - metrics.markInset - reconnectWidth - metrics.reasonGap)), height: metrics.actionLine)
+        reconnect.frame = NSRect(x: reason.frame.maxX + metrics.reasonGap, y: gap + base, width: reconnectWidth, height: metrics.actionLine)
     }
 
     override func updateTrackingAreas() {

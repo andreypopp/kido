@@ -516,14 +516,22 @@ reads the live view or checks the rule.
 
 **Record the snapshots once, at the end.** A visual run costs minutes
 (the host build and the one VM that every unit shares), and its
-duration does not depend on the number of tests. So a unit records
-its snapshots once: after the last code change, after the review
-findings are applied, before the final `scripts/checks.sh`. While it
-iterates, the implementer checks the page or the view through its
-DOM and unit tests and the mockup, not through snapshots. A
+duration does not depend on the number of tests. So the snapshots
+are recorded once. A unit that is a whole feature records them after
+the last code change, after the review findings are applied, before
+the final `scripts/checks.sh`. A feature with several units records
+them for the whole feature, at its end, after the user approves the
+closing demo ("Demos"), with one run of the full visual stage; none
+of its units records. The final `scripts/checks.sh` of such a unit
+still runs the visual stage. There, a snapshot difference in a view
+that the feature changes is expected, and the manager lists each one
+in its report. An assertion failure, an error, or a difference in a
+view that the feature does not change is a fault. Before the
+recording, the page or the view is checked through its DOM and unit
+tests, the mockup and named visual runs without `RECORD`. A
 difference that the manager finds in the recorded snapshots goes
-back in one batch, and the unit records again only the tests that
-batch changes.
+back in one batch, and only the tests that batch changes are
+recorded again. The trivial track records its own few tests.
 
 **Which verification.** Agents verify a unit with `scripts/checks.sh`
 (`make checks`; `make checks DRY=1` or `--dry-run` prints only the
@@ -644,7 +652,9 @@ delegates as its brief says and does not write code.
   that works on `main`, even for a time between two units of one plan,
   lives on a branch until it is whole; the top-level session pushes
   the branch, so CI runs on it, and merges it into `main` when an
-  install of it breaks nothing.
+  install of it breaks nothing. A feature with several units lands
+  on such a branch and merges into `main` whole, after the user
+  approves its closing demo ("Demos").
 - **Models.** Name a model by its fully qualified name in every
   `spawn_agent` call without `resume_from`: without `model`, the
   agent takes the caller's model. A `resume_from`, also with `fork`,
@@ -714,12 +724,19 @@ delegates as its brief says and does not write code.
      types, the signatures, the match arms), so the implementer does
      not explore the code again. The manager checks the design
      against the code, then spawns one implementer with it. For a big
-     feature, the planner stays alive as the implementer's advisor,
-     named in the brief: the implementer asks it with `message_agent`
-     when the code does not fit the design. The planner stays
+     feature, the planner stays alive as an advisor, named in the
+     brief. For a feature with several units, the top-level session
+     spawns the planner, which designs the whole feature before a
+     manager exists and advises every unit; the top-level session
+     stops it after the feature merges into `main`. The planner and the design
+     agent (`@kido-app-design`) are the advisors: the manager and
+     its implementers ask them directly with `message_agent`. A
+     question that the plan and the design notes do not answer goes
+     to an advisor; no agent invents the answer. The planner stays
      read-only, answers only, and reports a change of the design to
-     the manager, which stops it with the implementer. A trivial
-     change goes to the implementer directly.
+     the manager. A manager stops the planner of its one unit with
+     the implementer. A trivial change goes to the implementer
+     directly.
   2. When the change builds and its new tests pass, the implementer
      reports, before any full verification. The manager writes the
      docs that the change needs itself, in `docs/`, this file and
@@ -738,10 +755,14 @@ delegates as its brief says and does not write code.
      `scripts/lint.sh` checks the references in the docs.
   6. The manager reads the diff of every fix itself before it hands
      the fix back or starts a demo. For a visual change, it opens the
-     changed snapshots, crops and zooms the affected area, and
-     compares it with the reference state (windowed and fullscreen,
-     light and dark) for seams, missing or extra lines and steps. The
-     implementer's own inspection is not sufficient. The user must
+     images of the changed views (the recorded snapshots, or the
+     output of the named visual runs), crops and zooms the affected
+     area, and compares it with the reference state (windowed and
+     fullscreen, light and dark) for seams, missing or extra lines
+     and steps. The implementer's own inspection is not sufficient.
+     It sends the key light and dark screenshots of a UI change
+     directly to the design agent for approval; only a question that
+     needs the user goes to the top-level session. The user must
      never be the first to find a visible bug in a demo.
   7. It owns the final verification. It reports to the top-level
      session: the result of the verification, and each finding with
@@ -749,7 +770,9 @@ delegates as its brief says and does not write code.
      implementer.
 - **Subagents.** Only a manager spawns subagents, for its own unit:
   its implementer, its reviewers, and parallel workers only when the
-  work has a real parallelization opportunity. By default one
+  work has a real parallelization opportunity. The one exception is
+  the planner of a feature with several units, which the top-level
+  session spawns (step 1 above). By default one
   implementer edits the code in the unit's worktree and builds in its
   normal `target/`. Implementers that run in parallel each get their
   own worktree. Read-only reviewers and researchers can share a
@@ -757,10 +780,13 @@ delegates as its brief says and does not write code.
 - **Mockups.** When the work follows a mockup, the implementer adds
   visual snapshot tests for every state of the mockup. Tests that
   only read state or frames are not sufficient. The manager reads
-  each recorded snapshot, compares it with the screenshots of the
+  the image of each state, compares it with the screenshots of the
   mockup's states and sends every difference to the implementer. The
-  work is not complete until the snapshots agree with the mockup.
-- **Demos.** The user closes a demo that exits. Never start it again
+  work is not complete until the images agree with the mockup; their
+  recording follows "Record the snapshots once, at the end".
+- **Demos.** The user can ask for an interim demo of a committed
+  unit. The final approval of a feature is the closing demo of its
+  whole branch. The user closes a demo that exits. Never start it again
   on your own, attached or detached. A crash is a new crash report
   for the demo's pid in `~/Library/Logs/DiagnosticReports` or a crash
   or panic in the lines of the demo's pid in
@@ -856,7 +882,8 @@ delegates as its brief says and does not write code.
   The visual tests run in one shared VM, which serialises runs, so
   every visual run of one unit delays the others. While you iterate,
   run only the named tests that your change affects (`make -C app
-  visual ONLY="<Class>/<test> ..."`), never a whole class. Record
+  visual ONLY="<Class>/<test> ..."`), never a whole class. When the
+  recording is due ("Record the snapshots once, at the end"), record
   only those (`RECORD=1` with `ONLY`). A whole class runs at most
   once, at the end. The full visual stage runs only through the final
   `scripts/checks.sh`. A whole suite, class or stage never runs
@@ -895,7 +922,9 @@ delegates as its brief says and does not write code.
   decides on more work. A fuzz run or a long property-test run that
   an agent starts has the same time box of 5 minutes.
 - **Your last message is your report. Keep it under 4000 characters**.
-  Start with what you built and the pre-fix failures.
+  Start with what you built and the pre-fix failures. A subagent
+  reports once for each unit, or when it is blocked, and sends no
+  progress messages.
 
 ## Releasing
 

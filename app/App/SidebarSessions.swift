@@ -26,11 +26,11 @@ struct RecentLocation: Equatable {
 }
 
 enum SidebarSection {
-    case local(SessionMenuRow.HeaderState, [SessionSection])
+    case local(UUID, SessionMenuRow.HeaderState, [SessionSection])
     case location(LocationHeader, [SessionSection])
     case recent(RecentLocation)
     var sessions: [SessionSection] {
-        switch self { case .local(_, let sessions), .location(_, let sessions): sessions; case .recent: [] }
+        switch self { case .local(_, _, let sessions), .location(_, let sessions): sessions; case .recent: [] }
     }
 }
 
@@ -57,15 +57,18 @@ struct SessionHeader: Equatable {
 enum SidebarEntry: Equatable {
     enum ID: Hashable {
         case location(Host)
+        case newSession
         case session(SessionMenuRow.Target)
         case pane(SessionMenuRow.Target, SidebarRow.ID)
     }
     case location(LocationHeader)
+    case newSession(UUID)
     case recent(RecentLocation)
     case session(SessionHeader)
     case pane(SessionMenuRow.Target, SidebarRow)
     var id: ID {
         switch self {
+        case .newSession: .newSession
         case .location(let location): .location(location.host)
         case .recent(let location): .location(location.host)
         case .session(let header): .session(header.target)
@@ -99,7 +102,7 @@ enum SidebarContent {
     func availability(for target: SessionMenuRow.Target) -> SessionMenuRow.HeaderState {
         switch self { case .current: return .ready; case .all(let sections):
             for section in sections where section.sessions.contains(where: { $0.target == target }) {
-                switch section { case .local(let state, _): return state; case .location(let header, _): return header.state; case .recent: break }
+                switch section { case .local(_, let state, _): return state; case .location(let header, _): return header.state; case .recent: break }
             }
             return .recovering }
     }
@@ -113,10 +116,11 @@ enum SidebarContent {
                 let prefix: [SidebarEntry]
                 let state: SessionMenuRow.HeaderState
                 switch group {
-                case .local(let availability, _): prefix = []; state = availability
+                case .local(_, let availability, _): prefix = []; state = availability
                 case .location(let header, _): prefix = [.location(header)]; state = header.state
                 case .recent(let recent): return [.recent(recent)]
                 }
+                let suffix: [SidebarEntry] = if case .local(let connection, .ready, _) = group { [.newSession(connection)] } else { [] }
                 return prefix + group.sessions.flatMap { section -> [SidebarEntry] in
                 let rows = captions(section.target, sidebarRows(section.snapshot, scope: section.scope, expanded: expanded[section.target] ?? [], pending: pending[section.target]))
                 let closed = folded.contains(section.target)
@@ -124,7 +128,7 @@ enum SidebarContent {
                                            presence: section.presence, availability: state,
                                            disclosure: closed ? .folded(sidebarSessionSummary(section.snapshot, session: section.target.session)) : .open)
                 return [.session(header)] + (closed ? [] : rows.map { .pane(section.target, $0) })
-                }
+                } + suffix
             }
         }
     }

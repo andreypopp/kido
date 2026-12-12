@@ -946,28 +946,22 @@ The fixed lines unbind Ghostty's `super+k`, `super+j`, `super+s` and
 which the server owns, so the key does nothing. Command-S and
 Shift-Command-S are the sidebar's keys ([Sidebar](#sidebar)).
 
-The sidebar list's background is a shade of the terminal background.
-The shade mixes the terminal background toward black on a light
-terminal background and toward white on a dark one, with the same light
-or dark decision as the window appearance. `sidebar.shade` sets
-it, 5% by default. Thus the default follows each reload and each live
-theme switch. The app uses the absolute value, and the theme gives the
-direction. The mix is per sRGB component (as CSS
-`color-mix(in srgb, ...)`). `NSColor.blended` is not used: it mixes in
-generic RGB and gives a different colour. AppKit's sidebar glass is not
-shown.
+The sidebar list's background is the pure terminal background, the
+paper of a focused pane, so the sidebar stands beside a pane or a Koa
+page as one surface. AppKit's sidebar glass is not shown. The sidebar
+has the terminal's light or dark appearance.
 
-The sidebar has its own light or dark appearance, from the relative
-luminance L of its shade colour: dark (light text) when L < 0.179,
-else light (dark text). At 0.179, white text and black text have the
-same contrast ratio on that colour. Thus every value in the range stays
-readable, also +100% on a dark theme and -100% or -60% on a light
-theme. The appearance applies to the sidebar subtree: the list, its
-rows, marks and focused-row fill, and the sidebar's toolbar controls
-while the sidebar is shown. The rest of the window, and the toolbar
-controls of a collapsed sidebar, follow the terminal background. The sidebar's
-colours resolve at draw time from the sidebar's appearance, so a reload
-that changes the appearance redraws them.
+The sidebar's colours are the theme's, not the system's label colours:
+one `Chrome.Theme` value, built from the terminal background (paper),
+foreground (ink) and palette, holds every colour of the list. The
+levels of ink (secondary, faint, strong, line, the edge) are the
+foreground mixed into the paper; the accent, error, running and waiting
+colours are palette colours 4, 1, 2 and 3; the band of the focused row
+is the accent mixed into the paper. `app/App/Chrome.swift` holds the
+amounts. A mix is per sRGB component (as CSS `color-mix(in srgb,
+...)`). `NSColor.blended` is not used: it mixes in generic RGB and
+gives a different colour. A reload gives the new value to the list and
+its live cells. The command palette keeps the system's status colours.
 
 The file reloads live, with no polling. The app watches the file and
 its directory, so a save in place, a save by atomic rename, and the
@@ -1312,14 +1306,10 @@ In a window with two or more visible tiled panes, the focused pane is the
 only one with the pure terminal background. Every other tiled pane gets
 the shifted paper: the terminal background mixed 3% toward black on a light
 background and 3% toward white on a dark one (relative luminance < 0.5), per
-sRGB component. This is the direction rule of the sidebar shade, and one
-helper computes both. The titlebar and toolbar band uses this shifted
-paper in all sidebar modes and in full screen. Thus it matches an inactive
-pane. The pane shift does not follow `sidebar.shade`, so a strong
-sidebar value does not make inactive panes hard to read. Its own
-key, `window.unfocused_shift`, has the same range and direction rule,
-with a 3% default. A reload that changes only this key repaints the
-panes and the band. The focused pane also gets a 1pt `controlAccentColor`
+sRGB component. The titlebar and toolbar band does not: it is the pure
+paper, as the sidebar is ([Sidebar](#sidebar)). Its own key, `window.unfocused_shift`, sets the amount, with a
+3% default. A reload that changes only this key repaints the
+panes. The focused pane also gets a 1pt `controlAccentColor`
 stroke at 50% alpha, inside its chrome rect, over the padding and not over
 cells. Where a corner of the chrome rect is a corner of the window, the
 stroke follows the window's rounded corner, so the window's corner mask
@@ -1387,14 +1377,14 @@ tiled pane takes the shift, no pane has the edge, and Ghostty draws the
 active pane's cursor hollow because its surface is unfocused. Each
 focus-treatment update, and each move of a pane view between windows, sets
 every surface's Ghostty focus from the window's actual first responder, so
-a reparented view does not keep a stale solid cursor. The sidebar
-then has the same 1pt accent stroke around its whole column, including the
-band behind the toolbar, also in a single-pane window. The active pane
+a reparented view does not keep a stale solid cursor. The sidebar has
+no focus edge, docked or floating: the keyboard selection's outline on
+its row is the one sign that the list has the keyboard. The active pane
 stays remembered, and focus that returns to the terminal (a click, Escape)
 restores its edge. Only one surface has the edge at a time. A mouse
 action in the sidebar never makes a sidebar view first responder
 ([Sidebar focus](#sidebar-focus)), and a pane toolbar button does not
-either, so a click does not flash the sidebar edge. The pane grip is the
+either. The pane grip is the
 exception: it takes first responder for its drag and Escape.
 
 The toolbar top line and the pane dividers use the terminal background
@@ -1404,19 +1394,13 @@ edge of the tiled tree is drawn on through the outer margin to the
 terminal area's edge; its hit area and the layout do not change. The sidebar's split divider uses the
 same 18% on a dark background and 28% on a light one. An app-owned
 one-device-pixel line covers AppKit's divider, through the toolbar band.
-The docked sidebar casts a shadow onto the terminal area from its right
-edge: offset 4pt to the right, 14pt blur, spread −2pt, black at 40% on
-a dark background and 18% on a light one. It falls over the paper and the
-toolbar band and never over the sidebar. The shadow, the separator and the
-focus edge are views of the theme frame. With the docked sidebar, their
-horizontal extent comes from the sidebar glass and their vertical extent
-from the theme frame: after a change of the window's height, the glass can
-still have its old height when the sidebar lays out. The floating sidebar
-card has an ambient shadow with the same blur and alpha, offset 4pt
-down, around its 18pt corners. AppKit's glass shadow is cleared, so each mode has one
-shadow. When the floating card's list is first responder, its edge is
-the same stroke inset 1pt inside its hairline border, with a 17pt radius.
-The panes then behave as under docked sidebar focus. Accent and
+The docked sidebar casts no shadow. The separator and the floating
+card's shadow are views of the theme frame. With the docked sidebar, the
+separator's horizontal extent comes from the sidebar glass and its
+vertical extent from the theme frame: after a change of the window's
+height, the glass can still have its old height when the sidebar lays
+out. The floating sidebar card has an ambient shadow, offset 4pt down,
+around its 18pt corners. AppKit's glass shadow is cleared. Accent and
 appearance-dependent colours resolve at draw time.
 
 When the window is not key, no keyboard input goes to a pane, so no pane
@@ -1424,11 +1408,11 @@ looks focused. This occurs when another app is frontmost, another Kido
 window is key, or a panel or sheet over the window is key, such as the
 [command palette](#command-palette). Every tiled pane then takes the
 shift, also in a single-pane window, the active floating pane takes the
-inactive float overlay, no edge shows on a pane or on the sidebar, and
+inactive float overlay, no edge shows on a pane, and
 the active pane's cursor is hollow. A change of key window
 runs the same focus-treatment update as a change of first responder, so
 when the window becomes key again, the previous look returns at once: the
-pane edge, or the sidebar edge if the sidebar list is still first
+pane edge, or no pane edge if the sidebar list is still first
 responder. A window that has never been key counts as key, so off-screen
 test windows keep the focused look.
 
@@ -2567,23 +2551,36 @@ supplies the floating glass, collapse animation and saved width
 size, so that a large title keeps its rows readable, and its floor is
 fixed, because the toolbar does not scale: at the floor the session
 title truncates, and no toolbar item leaves the flow. The maximum grows only when the minimum
-reaches it. The default width does not change with the sizes. The window has an icon-only unified toolbar only because the
+reaches it. The default width does not change with the sizes. The window has an icon-only compact unified toolbar
+(`unifiedCompact`; the strip is the height that AppKit gives it, 40pt
+on macOS 27) only because the
 sidebar's glass reaches the top of the window, traffic lights inside it,
 when there is one; without it AppKit adds a plain titlebar strip. The
-chrome follows the Ghostty theme background. The native header band, the
-window background, the terminal host and the tabs' theme use it with the
-inactive-pane shift ([Focus treatment](#focus-treatment)). The terminal
+chrome follows the Ghostty theme background. The header band and the
+window background are the pure paper; the terminal host behind the panes
+uses it with the inactive-pane shift ([Focus treatment](#focus-treatment)). The terminal
 content view, banners and a single-pane window's paper and padding stay pure.
 Full screen keeps the toolbar visible by removing `.autoHideToolbar` from
 the presentation options. The toolbar is not customizable. Its first
 item, directly after the traffic lights, is the session title: the shown
-session's name, 15pt bold, with an up/down chevron after it, as wide as
-the name up to a limit, then truncated at its end with the chevron after
-the ellipsis. The title, the New Window + and the sidebar toggle are one
+session's name, 14pt at weight 600 in the theme's ink, with the text
+`⌄` after it: the code font at 13pt, faint, 6pt after the name's
+ink, its ink's middle on the middle of the name's lowercase letters.
+The strip follows one alignment rule, the approved design in
+`app/design/sidebar/NOTES.md` ("The strip's height and its
+alignment"): the strip's middle is its centre line; the name's and the
+tab titles' capitals, and the ink of every control and mark, have their
+middle on it; a window number and the connection string stand on their
+title's baseline. The window buttons are AppKit's and stay where it puts
+them. Under the pointer the name and the `⌄` take the ink. The
+title is as wide as the name up to a limit, then truncated at its end
+with the `⌄` after the ellipsis. The toolbar's sizes are fixed: they do
+not follow the sidebar's text sizes, and the title's colours follow the
+terminal's theme in every sidebar state. The title, the New Window + and the sidebar toggle are one
 toolbar item (`ToolbarSectionHost`) that lays out its views by hand:
 the controls (the +, 6pt, the toggle, and the toggle's old 7pt trailing
 inset) at its trailing edge, and the title at its natural width, as
-before, until the drawn chevron would come nearer than its gap to the
+before, until the drawn `⌄` would come nearer than its gap to the
 controls; only then the title truncates. Auto Layout compression
 priorities gave other widths after a toggle, so they set no width
 inside it. Each request for the item gets its own host, title and
@@ -2596,11 +2593,12 @@ with separate items it dropped the controls behind a long title. With
 the sidebar open (docked or floating) the item is flexible, so NSToolbar
 gives it the room up to the tracking separator, and the title takes
 what the controls leave. With the sidebar closed the item is as wide as
-the title, at most 200pt with the chevron, plus the toggle. A remote session's
-title has two lines in the same place: the session, 13pt bold, with the
-chevron, over the host's resolved `user@host` (the alias until it
-resolves), 10pt in the secondary colour; each line truncates at the
-same limit. The tooltip has the full name. A secondary click or a
+the title, at most 200pt with the `⌄`, plus the toggle. A remote session's
+title is one line: the name, then the host's resolved `user@host` (the
+alias until it resolves) at the sidebar's detail size + 1 in the
+secondary colour, on the name's baseline; the host is cut first, at its
+end. The item and its controls are 28pt high, centred in the strip, for
+a local and a remote title alike. The tooltip has the full name. A secondary click or a
 Control-click on the title shows the stock context menu with Rename
 Session… and Close Session for the window's session; it does not open
 the session menu, and it does not move the window.
@@ -2694,18 +2692,36 @@ atomically to `WindowTabs.theme`. On theme assignment and
 `viewDidMoveToWindow`, the tabs synchronize their own window's background,
 appearance. Background and titlebar transparency are synchronized only in
 the main window. An app-owned, non-hit-testing `HeaderBackground` is the
-lowest subview of the host's contentView. In full screen the host is the
-separate `NSToolbarFullScreenWindow`: its native right-hand material draws
-white or grey rather than the terminal theme. The backing paints only to
+strip's backing, in the main window and, in full screen, in the separate
+`NSToolbarFullScreenWindow`, whose native right-hand material draws
+white or grey rather than the terminal theme. It lies below the toolbar's
+controls. It fills the strip with the paper, draws the 1pt foot line in
+the line colour across its width, and draws the active tab's cell: the
+band over the strip's whole height and a 2pt accent line at its foot,
+from the tab rects that `WindowTabs` gives it in its own coordinates,
+clipped to the tabs' area. This gives the tab a cell of the strip's
+whole height (40pt today), while the tabs' toolbar item is shorter:
+AppKit sets an item's height, and the strip is the height that the
+window gives. The backing paints only to
 the right of the live sidebar glass edge in both docked and floating modes,
-leaving AppKit's own sidebar glass uncovered up to the top of the screen.
-The opaque backing covers the main window's sidebar separator and shadow,
-so with the docked sidebar it carries its own `SidebarSeparator` and
-`SidebarShadow` at its left edge, which continue them through the band.
+leaving AppKit's own sidebar glass uncovered up to the top of the screen;
+so the foot line spans the window with the sidebar closed and starts at
+the sidebar's edge when it floats.
+The opaque backing covers the main window's sidebar separator,
+so with the docked sidebar it carries its own `SidebarSeparator` at its
+left edge, which continues it through the band.
 The main window's full-height sidebar already extends under that host. The docked list adds no rounding or outline to AppKit's
-square sidebar; only the floating list has an 18pt radius and hairline
-border. With the sidebar collapsed, the whole band is themed. No additional glass is installed. AppKit's glass shadow is cleared in both
-modes; the sidebar shadows are the app's own ([Focus treatment](#focus-treatment)).
+square sidebar. The floating list is a card inset 6pt from the
+window's left, top and bottom edges (in full screen 6pt below the
+strip's foot line), with its right edge at the sidebar's width; the
+margin shows the pane's paper. The card is a rounded mask over AppKit's
+own glass, 18pt radius, with a hairline edge on all four sides, and it
+clips the rows. AppKit keeps its frame, the
+collapse animation and the toolbar items; the window buttons, the title
+and the toggle stay in their places, inside the card. A floating card
+has no divider beside it. With the sidebar collapsed, the whole band is themed. No additional glass is installed. AppKit's glass shadow is cleared in both
+modes. The docked sidebar has no shadow over the panes; the floating
+card's shadow is the app's own `SidebarShadow`.
 WindowTabs paints no background of its own.
 
 Next Window and Previous Window (Command-} and Command-{, the menu, the
@@ -2726,8 +2742,7 @@ client's current window is the active tab. Each title is
 the sidebar row title of that window's focus pane, or of the client's active
 pane in the shown window: one rule (`rowTitle` in SidebarFeed) gives both,
 with its display-only @ prefix and its "Terminal" for a quiet shell. Every tab
-label is regular, the active tab included: its fill and its primary text
-colour mark it. WindowView's active
+label is regular, the active tab included: its cell and its ink mark it. WindowView's active
 pane, from the layout and the client's selection, is shared with terminal
 focus. Each tab combines the panes of its window into one status mark,
 ranked error (including unseen failed outcomes, command exits
@@ -2735,14 +2750,21 @@ too) > waiting > running > done (unseen) > quiet. With the sidebar collapsed
 or floating, tabs use the pane row marks: red dot, orange dot, green running
 dot and green check. Docked tabs show only red and orange; quiet shows nothing.
 Accessibility labels follow the visible mark with " — error", " — waiting",
-" — running" or " — done". The mark is centered 15pt from the tab surface's
-leading edge. The label is inset 26pt on both sides regardless of the
-mark, so nothing shifts. Hovering the mark's own 16pt slot, and only that slot,
-replaces it with a 16pt × close button whose hover brightens it with a 10%
-labelColor, 4pt-radius fill; leaving the slot restores the mark. A 28pt-wide,
-icon-only + at the trailing end of the strip, outside the scrolling tabs,
-creates a window after the current one through the same new-window request as
-Command-T; with Option, as File → New Agent.
+" — running" or " — done". The marks are the sidebar rows' glyphs in the
+theme's colours; a working agent's tab shows the three dots at rest. A
+tab is a square cell with no fill but the active tab's band. In it: the
+window's number in the code font at 10pt, faint, 14pt from the cell's
+start, on the name's baseline; 6pt after it the name, 12pt, secondary, left-aligned and cut at
+its end, in ink on the active tab and under the pointer; at the cell's
+end, 6pt from it, the 16pt mark slot. When the tabs are narrower than
+110pt, no tab shows its number, and the name starts at 14pt. Hovering
+the mark's slot, and only that slot, replaces the mark with a text × in
+ink, with no fill; leaving the slot restores the mark. A faint text +,
+ink under the pointer, at the trailing end of the strip, outside the
+scrolling tabs, creates a window after the current one through the same
+new-window request as Command-T; with Option, as File → New Agent. The
+dragged tab is the same square cell in paper with a 1pt edge in the
+strong ink, and in a light theme the popups' shadow.
 
 `SidebarView` is a reusable `NSTableView` backed by the pure row model in
 `SidebarFeed/Rows.swift`. `sidebarRows` takes the shown session as a
@@ -2765,8 +2787,8 @@ parent's seen suppression for done/error) and drawn through the same row
 path as every other row; there is no separate record view. A record
 row has no @ prefix and no pane actions. The body of a record without a
 `selection` is never a navigation or click target, and arrow
-navigation skips it unless it has a chevron, which only Right and Left
-act on; only its chevron and its close control below can act. A record with a
+navigation skips it unless it has a fold mark, which only Right and Left
+act on; only its fold mark and its close control below can act. A record with a
 `selection` (docs/protocol.md, section 6), on a pane whose `inbox` is
 open, is a click and Return target in the arrow navigation, with the
 accessibility role of a button. Its activation selects the pane as a
@@ -2868,9 +2890,9 @@ after launch or reconnect shows second lines immediately. Accessibility
 uses the displayed line. One timer serves the next pending deadline;
 removed rows lose their state.
 
-A row is one line, 28pt (4pt, the 19pt title line, 5pt), or two lines,
-42pt, when it has text for its second line (`SidebarRow.secondText`):
-the second line is 11pt on a 14pt line directly under the title line.
+A row is one line, 23pt (2pt, the 19pt title line, 2pt), or two lines,
+37pt, when it has text for its second line (`SidebarRow.secondText`):
+the second line is 10pt on a 14pt line directly under the title line.
 Height and drawing read the same text. The second line of a pane with a live
 agent and a caption is that caption, and of an Ended pane of a failure
 its cause, in the secondary ink; a live pane with a `fixed_title`
@@ -2878,29 +2900,28 @@ shows its foreground program's name (design-program-status.md, "The
 pane title"); every other pane (a Terminal, an app,
 an ssh pane, a job, an agent without a caption, a completed or lingering
 pane) has no second line. A record row shows its `msg`, else its
-state word: working, needs your input, error, done or idle. The weight marks selection, not
-kind: only the focused row and the keyboard-selected row have a semibold
-title, and every other title is regular, whatever the pane runs. The status
-indicator, the @ and the dimmed `Terminal` title carry the agent/shell
-distinction, with the kind icon.
+state word: working, needs your input, error, done or idle. Every
+title is regular, also on the focused and the selected row. A row
+whose status is error has its title and second line in the error
+colour; a lingering failed row does not. A row has no kind icon: the
+status mark, the @ and the dimmed `Terminal` title carry the
+agent/shell distinction.
 
-The row's grid has a 20pt margin on both sides of the sidebar and 6pt
-between columns. The window number (the ⌘1–9 index of the window in tab
-order; a later window keeps a number without a shortcut) stands only on
-the first pane row of its window, at x=20–36, in the detail size,
-semibold, tabular: the label colour for the active window, the tertiary
-colour for the others. The kind icon, 14pt, at x=42–56: SF Symbol
-`terminal` for shells, ssh and jobs, `bubble.left` for agents (a pane
-that the core marks as an agent, a record of a promptable koa subagent
-or of an agent program), in the secondary colour, the label colour on
-the focused row. Every text, the title and the second line, starts at
-x=62. The number, the title and the clock share one baseline; the icon
-and the trailing indicator are centred on the title line. The trailing
-column holds, on the title line, the tabular clock (11pt, the detail
-size, secondary ink) and the 6pt status indicator, whose right edge is
-20pt from the sidebar's right edge, under the toggle's glyph. The clock
-ends 4pt before the indicator, and the title keeps 8pt before the
-clock.
+The row's grid has a 12pt left margin. The window number (the ⌘1–9
+index of the window in tab order; a later window keeps a number without
+a shortcut) stands only on the first pane row of its window,
+right-aligned in a 14pt column at x=12–26, in the code font (the
+system monospaced font at the detail size), faint, the same for the
+active window and the others. The title and the second line of a pane
+row start at x=32. A row's first line has one centre line, the middle
+of the title's capitals: the number stands on the title's baseline,
+and the ink of the status mark, of the working dots at rest and of the
+clock's digits has its middle on the centre line (the alignment rule of
+`app/design/sidebar/NOTES.md`, "The strip's height and its
+alignment"). The trailing column holds, on the title line, the clock
+(the code font, faint) and the status mark, whose right edge is 8pt from
+the sidebar's right edge. The clock ends 6pt before the mark, and the
+title keeps 8pt before the clock.
 A row shows the clock only while its
 run lives, and no final duration after the end: a pane row with a `parent`
 whose program lives counts from the pane's `started`, and a record row in
@@ -2918,31 +2939,32 @@ change of the wall clock and, as the server's clock, does not count sleep.
 One repeating 1 s timer, aligned to the second boundary, runs while a row
 has a clock and updates only the visible cells. The `started` rule is in
 `sidebarRows` alone. The second line is one
-line, truncated with an ellipsis, from x=62 to the trailing margin. A
-record row is one icon column further in for each level (22pt: icon
-at x=64–78, text from 84) and has no window number; its clock and
+line, truncated with an ellipsis, from its row's title x to the trailing
+margin. A record row has no window number; its title is at x=38 on the
+first level and one title size (14pt) further in for each further
+level; its clock and
 indicator stay in the one trailing column. Nesting alone shows the
 hierarchy: there are no tree guides and no brackets.
 
-The rows of one window touch; consecutive windows are 8pt apart, and
-the list starts 6pt under the 44pt title bar. The gap belongs to the
+The rows of one window touch; consecutive windows are 6pt apart, with
+no divider. In the current-session mode the list starts 8pt under the
+title bar; in the all-sessions mode at 0, because the first
+session header has its own gap above it. The gap belongs to the
 first row of the next window, which draws its content below it, so
-drawing, hit rects and drag midpoints share one content rect. The
-active window (the shown window of the shown session) is one block
-when it has more than one displayed row (a split, or shown records): a
-`quaternarySystemFill` rounded rectangle, 6pt corners, inset 10pt from
-both edges of the sidebar, behind every row of that window. A one-row
-active window has no block. The row model gives each of those
-rows its place in the block (`SidebarRow.Block`: first, middle or last,
-in `sidebarRows`, after the visibility of the records is known), and each
-cell fills its own slice, so a change of the active window reloads only
-the rows whose place changed. The focused row has a
-`systemFill` fill (labelColor at 10%) with 6pt corners, inset 10pt from
-both edges, the block's frame, with 10pt of padding inside on both
-sides; on a block it sits with the same edges. The keyboard
-selection is the same layer (one fill when both mark one row) and clears
-on mouse press. Rows have no hover fill, and sidebar focus does not
-change the fills.
+drawing, hit rects and drag midpoints share one content rect. A row
+spans the whole width of the list; nothing is rounded or inset. The
+active window (the shown window of the shown session), when it has more
+than one displayed row (a split, or shown records), has a 2pt bar in
+the strong ink at x=0–2 along all its rows. A one-row active window has
+no bar. The row model marks each of those rows (`SidebarRow.grouped`,
+in `sidebarRows`, after the visibility of the records is known), and
+each cell draws its own slice of the bar, so a change of the active
+window reloads only the rows whose mark changed. The focused row has
+the band over the whole row and a 3pt accent bar at x=0–3, which covers
+the 2pt bar. The keyboard selection is a 1pt accent outline inside the
+row, edge to edge, with no fill; on the focused row the band and the
+outline show together. The selection clears on mouse press. Rows have
+no hover fill, and sidebar focus does not change them.
 
 The display-only @
 prefix, never doubled, marks an agent that can be messaged, which is exactly
@@ -2976,17 +2998,24 @@ indicator is a dimmed checkmark for exit 0 and a dimmed × for any other
 cause, so a finished child that ko is about to close reads as gone, not as
 a fresh result; accessibility names the cause (`SidebarFeed/Rows.swift`).
 The lingering statuses never reach a window tab. The indicator sits in the
-trailing column at every depth, vertically centred on the title line.
-The list's 10pt side insets are content insets of a full-width scroll view,
-and its overlay scroller sits at the sidebar's edge (`scrollerInsets`), so it
-never takes a click meant for the ×.
-Indicators are 6pt dots, so every pane and record row has a mark: idle and quiet are a gray
-dot (the secondary label colour at 50%), running/compacting green,
-waiting rows of any kind orange, failures red. Done/completed is
-a plain green checkmark, about 6×4pt at a 2pt stroke, visually centered on
-the dot position. The lingering checkmark and × have the same footprint and
-stroke, in the secondary ink. Tabs aggregate the same mapping, with running and done
-marks visible only when the sidebar is collapsed or floating.
+trailing column at every depth.
+Every pane and record row has a mark: quiet is a 6pt faint dot; running
+(a job or a shell command) a 6pt dot in the running colour; waiting
+rows of any kind and failures a dot in the waiting and error colours.
+Done/completed is a plain checkmark in the running colour, about 6×4pt
+at a 2pt stroke. The lingering checkmark and × have the same footprint
+and stroke, in the secondary ink. A running agent has its own status,
+`SidebarRow.Status.working` (an agent pane, or a record of a promptable
+koa subagent or of an agent program): three 3pt faint dots, 3pt apart,
+which bounce 2pt up in a 1.1s cycle with a 180ms stagger (`WorkingDots`),
+and stand still under Reduce Motion. A mark's right edge is the
+trailing edge for every mark width. The pointer on a closable row's mark
+shows `×` in its place, a 12pt text glyph in ink with no fill; the title
+does not change. In an outage, a row is drawn at 50% opacity (65% in a
+dark theme) and stays clickable. Tabs aggregate the same statuses, the
+worst first (a window with a working agent and a running job is
+working), with running and done marks visible only when the sidebar is
+collapsed or floating.
 
 Every row has positive height. Colors resolve at drawing
 time; fonts come from the metrics ([Sidebar metrics](#sidebar-metrics)). A snapshot or a fold changes the table by row identity, in one
@@ -3060,7 +3089,7 @@ floating, a pane menu command (Command-W, Command-T, the splits, pane
 selection, zoom) first leaves the sidebar as Escape does and then acts on
 the active pane, as it would without sidebar focus; the menu's
 nil-target action otherwise finds no responder there. Right and Left
-open and fold a row with a chevron and do nothing on another row ([Folded
+open and fold a row with a fold mark and do nothing on another row ([Folded
 children](#folded-children)). Down from the last pane row goes to the Runtimes header when the
 section exists ([Runtimes section](#runtimes-section)). Only the first selected event after a request installs deferred
 focus; failures preserve focus. One monotonic UI-intent revision advances
@@ -3097,14 +3126,39 @@ the list shows. The approved design, with its states, is "All sessions
 in the list" and "All sessions, grouped by location" in
 `app/design/sidebar/NOTES.md`. In `all` mode the list is a sequence of
 sections (`SidebarSection` in `app/App/SidebarSessions.swift`), in the
-session menu's order: Local's sessions first, with no location name;
-then each connected remote host, in the order it connected, as a
-location header (the `cloud` symbol and the host's label)
-with a full-width line under it, then its sessions; last, one row for
-each recent host that is not connected (`WindowRoutes.recent`). With
-no location the list is the ungrouped one. A connected location with no
-session shows its header and line only; without a model yet, its header
-shows a spinner.
+session menu's order: Local's sessions first, with no location name,
+then the row "+ new session" (`SidebarEntry.newSession`); then each
+connected remote host, in the order it connected, as a location header
+(the host's label in the code font, faint, under a full-width line at
+the header's top), then its sessions; last, one row for each recent
+host that is not connected (`WindowRoutes.recent`), its name only,
+faint, in ink under the pointer. With no location the list is the ungrouped one. A connected
+location with no session shows its header only; without a model yet,
+its header shows the three dots. Every wait of the list (a location
+that connects or recovers, a Local session that recovers) is the three
+dots of a working mark, never a spinner.
+
+A session header is the session's name, title size + 2 at weight 600
+in ink, with 10pt above it, for a Local and a remote session alike: a
+remote session's header has no host line, because its location's
+header above it names the host. Its `+`, in
+the code font, faint (ink under the pointer), stands at the right with
+its ink 8pt from the sidebar's edge and is always visible, except in
+an outage. A folded header shows the fold mark `›` and its dots
+right-aligned before `+`; an open header has no mark. The pointer on
+the header of a session that the window does not show shows `↗`
+before the marks; the "shown in another window" mark takes the same
+slot, faint. `SessionHeaderCell` holds the gaps between these glyphs,
+measured on their ink.
+
+The row "+ new session" stands after Local's last session, or alone
+first in the list, with the header's 10pt above it, when Local has
+no session. A click makes a session on Local through
+`AppDelegate.locationAction`, as a location's `+` does on its host. It
+shows only while Local is ready: in a Local outage, or without a Local
+connection, there is no row. It is never selected, takes no drag, and
+the arrow keys skip it. The Local connection's id is part of
+`SidebarSection.local` for this row, also when Local has no session.
 
 The list reads the connections of the registry, their directory models
 and the recent list, and it never connects a host by itself: only a
@@ -3114,12 +3168,15 @@ app-owned host attempt, its sheets and the recent list). The session
 menu and the sidebar take their places and recent hosts from one
 presentation (`AppDelegate.sessionPresentation`), and their host
 commands run through one dispatch (`AppDelegate.locationAction`). A
-recent row keeps its place while it connects and after a failure (its
-reason in red, and Reconnect); a click does not move it in the recent
+click on a recent row's name connects it, and the `×` at its right
+under the pointer removes it from the recent list with no question. A
+recent row keeps its place while it connects (the word `connecting`
+and the three dots) and after a failure (as a location that needs the
+user); a click does not move it in the recent
 list, and the host's last use is refreshed when the attempt becomes a
 connected location, which then follows the other connected locations.
-A connected location's header shows + on hover, New Session on that
-host. Its context menu, on the whole header row: New Session and
+A connected location's header always shows `+`, New Session on that
+host, except during an outage. Its context menu, on the whole header row: New Session and
 Disconnect; Reconnect and Disconnect during an outage. A recent row's:
 Connect (Reconnect after a failure, disabled while it connects) and
 Remove from Recent Hosts. Remove from Recent Hosts and the palette's
@@ -3146,11 +3203,14 @@ A click on a header row, except on its controls, folds the session to
 its name and one dot for each pane row of a tiled pane. The folds
 belong to the window and last for the app's run; a new session starts
 open, and an outage does not change a fold. A remote outage shows once,
-on the location header: a spinner while the link recovers, or the reason
-under the name and Reconnect when it needs the user; the location's
-sessions stay, dimmed, without hover controls. Local has no header, so
-each Local session header keeps its own spinner, or reason and
-Reconnect. Folding the window's
+on the location header: the word `reconnecting` and the three dots in
+the place of `+` while the link recovers, or, when it needs the user,
+the reason in the error colour under the name and the word `Reconnect`
+in the accent, underlined, after it, with no `+`. During an outage the
+sessions of the place, headers and rows, are drawn at 50% opacity (65%
+in a dark theme) and stay clickable, without hover controls. Local has
+no header, so each Local session header shows its own dots, or reason
+and Reconnect. Folding the window's
 session does not change its focus. Arrow keys move over the pane and
 record rows of all open sessions; a header is never selected, and the
 keyboard commands of the window's session do not change. A click on a
@@ -3168,15 +3228,15 @@ close of a session that the window does not show go through the
 session's connection ([One ko client](#one-ko-client)).
 
 In `all` mode, with the docked sidebar open, the toolbar item
-(`ToolbarSectionHost`) has no title and no session menu: its + is New
-Session on the window's connection, with no Option meaning. With the
+(`ToolbarSectionHost`) has no title, no session menu and no `+`: only
+the sidebar toggle. The row "+ new session" takes the place of `+`. With the
 sidebar closed or floating, the title bar is the one of `current`
 mode. The mode has no runtimes footer.
 
 ### Sidebar metrics
 
 The sidebar has two text sizes, `app.sidebar.font_size` (the title)
-and `app.sidebar.detail_font_size` (the detail), and a density
+and `app.sidebar.detail_font_size` (the detail, 10pt by default)
 (design-ko.md, 4.14). Every font, length and glyph size of the list,
 its rows, folded children, the runtimes footer, the
 row heights, the grid's columns, the hit rects and the minimum and maximum width comes from
@@ -3191,24 +3251,23 @@ holds the formulas. The rules that a change breaks most easily:
 - At the default sizes every length is the number that the prose of
   this section gives. The pt values in this section are those
   defaults.
-- The title size sets pane titles, the kind icon's box, the nesting
-  step (title + 8), the runtime footer's names and its config-error
-  message. The detail size sets every other text: the window number
-  and its column (detail + 5), second lines and their line
-  (detail + 3), the runtime suffix, the clock, the `+N` of folded
-  children and the footer's captions. Detail text on a
-  title's line (the suffix, the clock, a footer caption) sits on the
-  title's baseline, so the two sizes can differ freely. Row glyphs are
-  offsets from the detail size; the status mark is centred on the
-  title line.
-- Marks are not text: the 6pt status indicators and their gaps, the
-  folded-child circles, the swatches, the 2pt insertion marker, the
-  toolbar's title and buttons have a fixed size, as have the grid's
-  margins and gaps, the selection's inset and radius, the window gap
-  and the list's top.
-- `compact` takes 3pt above and 3pt below the text of every row
-  (22pt and 36pt) and nothing else. The runtimes footer does not
-  change with density.
+- The title size sets pane titles, the title line (title × 1.36),
+  the nesting step of records, the runtime footer's names and its
+  config-error message. The detail size sets every other text: the
+  window number and its column (detail × 1.4), second lines and their
+  line (detail + 4), the runtime suffix, the clock, the fold mark, the
+  `+N` of folded children and the footer's captions. Detail text on a
+  title's line sits on the title's baseline (the window number, the
+  suffix, a footer caption) or, beside the marks, has its digits'
+  middle on the title's capitals' middle (the clock, `+N`), so the two
+  sizes can differ freely. Row glyphs are offsets from the detail
+  size; the status mark is centred on the capitals' middle.
+- Marks are not text: the status marks and their gaps, the working
+  dots, the folded-child circles, the row's `×`, the swatches, the 2pt
+  insertion marker, the toolbar's title and buttons have a fixed size,
+  as have the grid's margins and gaps, the bars and the outline, the
+  2pt above and below a row's title line, the window gap and the
+  list's top.
 - A start/stop or chevron of the footer has a hit rect larger than
   its drawing, from its glyph size; drawing and hit-testing read the
   same rects.
@@ -3340,20 +3399,20 @@ set and computes the rows from it and the snapshot; a row with children
 carries its explicit state and its hidden children
 (`SidebarRow.Disclosure`).
 
-The row's disclosure chevron (8pt, the secondary colour, pointing right
-when folded and down when open) stands 5pt after the title, on the
-title line; the title truncates before it. It shows the explicit state,
-never what is visible. One hit target covers the chevron and the
+The row's fold mark (the text `›` when folded and `⌄` when open, in
+the code font, faint) stands 6pt after the title, on the title line;
+the title truncates before it. It shows the explicit state,
+never what is visible. One hit target covers the fold mark and the
 circles after it: a click toggles the state and does nothing else: it
 selects no row, sends no select, starts no drag and takes no focus. It
 has a pointing-hand cursor and no hover or selection styling. In
 sidebar focus, Right opens and Left folds the selected row when it has
-a chevron, a display-only record row included; such a row is a
+a fold mark, a display-only record row included; such a row is a
 keyboard stop for this, and Return does nothing on it. Accessibility
-exposes the chevron as a disclosure triangle with the expanded value.
+exposes the fold mark as a disclosure triangle with the expanded value.
 
 The children of a folded row that do not show as rows appear as circles
-on the row's title line, 6pt after the chevron and 8pt before
+on the row's title line, 4pt after the fold mark and 8pt before
 the clock, centred as the status indicator: 6pt status indicators on
 10pt centres, one for each such direct child. The circles are in the order of their status:
 error, then running, then idle; children of one status keep their
@@ -3366,18 +3425,18 @@ reduced by the order error > running > idle
 (done) is idle, the row indicator's gray dot; a failed end is error. So
 an idle child with a running grandchild shows a running circle. Only the circles summarise; a
 row's own indicator is its own status.
-After six, the cluster shows `+N` in 11pt (the detail size) muted tabular digits, 4pt after the
-last circle. A hidden child is never named, also when it is the only
+After six, the cluster shows `+N` in the code font, faint, 4pt after the
+last circle, its digits' middle on the circles' middle. A hidden child is never named, also when it is the only
 one. When the title line is short, circles go into `+N` from the end,
 down to one circle and `+N`, then `+N` alone (the count of every hidden
-child), then nothing; the chevron stays. Nothing clips or reaches the clock.
+child), then nothing; the fold mark stays. Nothing clips or reaches the clock.
 
 A wait and the marked record open a path without changing the fold
 state: a folded row whose descendant waits for input (a blocked record),
 or whose descendant is the record that the focused pane shows (the
 marked row), shows that descendant's row and the rows on the path to
 it, and its circles list only the children that do not show as rows.
-The chevron of such a row still points right. When the wait clears or
+The fold mark of such a row still shows folded. When the wait clears or
 the mark moves, the path folds back unless its rows are open. A
 failure or a completion opens nothing: its circle shows it. When the
 selected row folds away, the selection goes to the nearest visible

@@ -582,7 +582,7 @@ private class AlertEscape: NSView {
         toolbar.displayMode = .iconOnly
         toolbar.allowsUserCustomization = false
         window.toolbar = toolbar
-        window.toolbarStyle = .unified
+        window.toolbarStyle = .unifiedCompact
         window.setContentSize(NSSize(width: 900, height: 560))
         window.contentView?.layoutSubtreeIfNeeded()
         sidebar.splitView.setPosition(max(sidebar.minSidebarWidth, min(sidebar.maxSidebarWidth, width)), ofDividerAt: 0)
@@ -591,7 +591,6 @@ private class AlertEscape: NSView {
             self?.menuChanged()
             if case .sessions = change { self?.refreshSidebar() }
         }
-        sidebar.newSession = { [weak self] in self?.newSession() }
         sidebar.list.releaseFocus = { [weak self] in self?.perform(.releaseSideFocus, focus: .pane) }
         sidebar.list.onIntent = { [weak self] in self?.cancelInitialFocus(); self?.supersedeIntent() }
         sidebar.list.commandTarget = { [weak self] in self?.session?.activePane }
@@ -617,7 +616,6 @@ private class AlertEscape: NSView {
         sidebar.focusTerminal = { [weak self] in self?.focusSelected() }
         let focusChanged: (NSResponder?, NSResponder?) -> Void = { [weak self] old, next in
             guard let self else { return }
-            sidebar.updateFocusEdge()
             session?.windows.values.forEach { $0.updateFocusTreatment() }
             reportFocus()
             if old === next || session?.updating == true { return }
@@ -654,7 +652,7 @@ private class AlertEscape: NSView {
 
     func updateAppearance() {
         let background = runtime.background
-        window.backgroundColor = runtime.unfocusedPaper
+        window.backgroundColor = runtime.chromeTheme.paper
         sidebar.terminalHost.wantsLayer = true
         sidebar.terminalHost.layer?.backgroundColor = runtime.unfocusedPaper.cgColor
         sidebar.content.wantsLayer = true

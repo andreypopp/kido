@@ -16,7 +16,7 @@ import Testing
     func rows(_ text: String) -> [SidebarRow] {
         [SidebarRow(id: .pane(.init(number: 0), .init(number: 0)), kind: .program(nil), indent: 0,
                     title: "Title", second: .activity(text),
-                    status: .running, focused: false, symbol: .terminal, root: .init(number: 0))]
+                    status: .running, focused: false, root: .init(number: 0))]
     }
     func check(_ raw: String, _ time: Double, _ shown: String) {
         let row = captions.apply(rows(raw), now: time, delay: 0.2)[0]

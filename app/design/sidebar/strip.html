@@ -1,0 +1,73 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Kido: the height of the top strip (proposal 2026-12-12)</title>
+<style>
+.th{--bg:#FFF9EC;--fg:#424242;--c1:#a4002e;--c2:#008550;--c3:#dc682a;--c4:#014ca6}
+.th.dark{--bg:#171717;--fg:#C9C9C9;--c1:#d4003c;--c2:#05ab69;--c3:#ccbc00;--c4:#2466b5}
+.th{--accent:var(--c4);--sec:color-mix(in srgb,var(--fg) 65%,var(--bg));--faint:color-mix(in srgb,var(--fg) 45%,var(--bg));
+  --line:color-mix(in srgb,var(--fg) 18%,var(--bg));--tint:color-mix(in srgb,var(--accent) 12%,var(--bg));--prose:-apple-system,BlinkMacSystemFont,sans-serif;--code:"SF Mono",Menlo,monospace}
+body{margin:0;font:13px -apple-system,system-ui,sans-serif;background:#8a8a8a;color:#111}
+.controls{padding:10px 16px;background:#eee;display:flex;gap:14px;align-items:center}
+.sec{padding:16px 18px 4px}.sec h2{font-size:13px;margin:0 0 2px;color:#fff}.sec p{margin:0 0 10px;color:#eee;font-size:11px;max-width:900px;line-height:1.4}
+.rowx{display:flex;gap:16px;flex-wrap:wrap}
+.cap{color:#eee;font-size:11px;margin:0 0 4px}
+.app{width:540px;background:var(--bg);color:var(--fg);box-shadow:0 2px 12px rgba(0,0,0,.3);border-radius:12px;overflow:hidden;font:13px/18px var(--prose);position:relative}
+.bar{height:var(--h);display:flex;align-items:stretch;white-space:nowrap;box-shadow:inset 0 -1px 0 var(--line);position:relative}
+.lead{display:flex;align-items:center;flex:none;padding:0 12px 0 var(--lx)}
+.tl{width:var(--tl);height:var(--tl);border-radius:50%;background:var(--line);margin-right:var(--tg);flex:none}
+.name{margin-left:calc(18px - var(--tg));display:flex;flex-direction:column;justify-content:center}
+.name b{font:600 var(--ns)/calc(var(--ns) + 4px) var(--prose)}.name b{display:inline-flex;align-items:center}.name b i{width:4.5px;height:4.5px;box-sizing:border-box;border:solid var(--faint);border-width:0 1.2px 1.2px 0;transform:translateY(.5px) rotate(45deg);margin-left:6px}
+.name small{font:10px/13px var(--prose);color:var(--sec)}
+.name.one{flex-direction:row;align-items:baseline;gap:8px;align-self:center}.name.one small{font-size:11px}
+.tog{width:17px;height:13px;border:1.4px solid var(--sec);border-radius:3.5px;margin-left:12px;box-sizing:border-box;position:relative;flex:none}.tog::after{content:"";position:absolute;inset:0 auto 0 4.5px;border-left:1.4px solid var(--sec)}
+.tabs{display:flex;align-items:stretch;flex:1;min-width:0;overflow:hidden}
+.tab{position:relative;display:flex;align-items:center;gap:6px;min-width:0;color:var(--sec);font:var(--ts)/18px var(--prose);box-sizing:border-box;padding:0 6px 0 14px;flex:none;width:150px}
+.tab .n{font:10px/18px var(--code);color:var(--faint);flex:none}.tab .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.tab.on{color:var(--fg);background:var(--tint);box-shadow:inset 0 -2px 0 var(--accent)}
+.slot{width:16px;flex:none;display:flex;align-items:center;justify-content:center}
+.dot{width:6px;height:6px;border-radius:50%;background:var(--faint)}.dot.wait{background:var(--c3)}
+.dots{display:inline-flex;gap:3px}.dots i{width:3px;height:3px;border-radius:50%;background:var(--faint)}
+.plus{display:flex;align-items:center;padding:0 12px;color:var(--faint)}.plus i{width:9px;height:9px;background:linear-gradient(currentColor,currentColor) center/100% 1px no-repeat,linear-gradient(currentColor,currentColor) center/1px 100% no-repeat}
+.lab{display:flex;align-items:baseline;gap:6px;flex:1;min-width:0}
+.guide .bar::after{content:"";position:absolute;inset:calc(50% - .5px) 0 auto 0;border-top:1px dashed rgba(255,0,128,.55);pointer-events:none}
+.body{display:flex;height:150px}
+.term{flex:1;padding:8px 12px;font:11px/15px var(--code);color:var(--sec);white-space:pre;overflow:hidden}
+.side{width:232px;flex:none;box-shadow:inset -1px 0 0 var(--line);display:flex;flex-direction:column}
+.open .bar .lead{width:232px;box-sizing:border-box;box-shadow:inset -1px 0 0 var(--line)}.open .bar .tog{margin-left:auto}
+.r{height:23px;display:flex;align-items:center;gap:6px;padding:0 8px 0 14px;font:14px/19px var(--prose);position:relative}
+.r.two{height:37px;align-items:flex-start;padding-top:2px;box-sizing:border-box}
+.r .n{font:10px var(--code);color:var(--faint);width:7px;text-align:right;flex:none}.r .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.r .t small{display:block;font:10px/13px var(--prose);color:var(--sec)}
+.r.on{background:var(--tint)}.r.on::before{content:"";position:absolute;inset:0 auto 0 0;width:3px;background:var(--accent)}
+.r.ch{padding-left:42px}.r .ck{font:10px var(--code);color:var(--faint)}
+.gapw{height:6px}
+.m{position:absolute;right:6px;top:calc(var(--h) + 4px);font:10px var(--code);color:var(--faint)}
+</style>
+<div class="controls"><b>Kido: the height of the top strip</b><label><input type="checkbox" id="dk"> Dark</label><label><input type="checkbox" id="gd"> Centre line</label><span>Proposal for the user, 2026-12-12. The heights 38 and 28 are the system's approximate figures; they need a measurement on macOS 27.</span></div>
+<div id="out"></div>
+<script>
+const V=[
+ {h:52,t:'52 pt: today',d:'The unified toolbar. Window buttons 14 pt. Session name 16 pt semibold. The remote title has two lines: the name over the host.',tl:14,tg:9,lx:19,ns:16,ts:13,remote:'two'},
+ {h:38,t:'38 pt: the compact toolbar (recommended)',d:'14 pt less. The system still places the window buttons and handles full screen. Session name 14 pt semibold. The remote title is one line: the name, then the host in the secondary colour; the host is cut first. The band, its accent foot and the foot line are the same, only shorter.',tl:14,tg:9,lx:13,ns:14,ts:13,remote:'one'},
+ {h:28,t:'28 pt: no toolbar, all in the title bar (not recommended)',d:'24 pt less. The app places the window buttons and the toggle itself. Session name 13 pt, tabs 12 pt, 5 pt above and below the text. The remote host has no place; it shows only in the menu.',tl:12,tg:8,lx:9,ns:13,ts:12,remote:'none'},
+];
+const lights='<i class="tl"></i><i class="tl"></i><i class="tl"></i>';
+function name(v,remote){
+ if(!remote)return `<span class="name"><b>main<i></i></b></span>`;
+ if(v.remote=='two')return `<span class="name"><b>main<i></i></b><small>andrey@devbox</small></span>`;
+ if(v.remote=='one')return `<span class="name one"><b>main<i></i></b><small>andrey@devbox</small></span>`;
+ return `<span class="name"><b>main<i></i></b></span>`;
+}
+const tabs=`<div class="tabs"><div class="tab on"><span class="lab"><span class="n">1</span><span class="t">π kido</span></span><span class="slot"><span class="dots"><i></i><i></i><i></i></span></span></div><div class="tab"><span class="lab"><span class="n">2</span><span class="t">make test</span></span><span class="slot"><i class="dot wait"></i></span></div><div class="plus"><i></i></div></div>`;
+const term='buildbox ~/src/kido\n$ make verify\ncargo build --locked ......... ok\ncargo test -p ko_server ....... running\n';
+const side=`<div class="side"><div class="gapw"></div><div class="r two on"><span class="lab"><span class="n">1</span><span class="t">π kido<small>Comparing native row measurements</small></span></span></div><div class="r ch"><span class="t">Investigate sidebar</span><i class="dot" style="background:var(--c2)"></i></div><div class="gapw"></div><div class="r"><span class="lab"><span class="n">2</span><span class="t">make test</span></span><i class="dot wait"></i></div></div>`;
+function app(v,kind){
+ const st=`--h:${v.h}px;--tl:${v.tl}px;--tg:${v.tg}px;--lx:${v.lx}px;--ns:${v.ns}px;--ts:${v.ts}px`;
+ const dk=document.getElementById('dk').checked?' dark':'';
+ if(kind=='open')return `<div><p class="cap">Sidebar open</p><div class="app th open${dk}" style="${st}"><div class="bar"><div class="lead">${lights}${name(v,false)}<i class="tog"></i></div></div><div class="body">${side}<div class="term">${term}</div></div></div></div>`;
+ return `<div><p class="cap">Sidebar closed, ${kind=='remote'?'a remote session':'a local session'}</p><div class="app th${dk}" style="${st}"><div class="bar"><div class="lead">${lights}${name(v,kind=='remote')}<i class="tog"></i></div>${tabs}</div><div class="body"><div class="term">${term}</div></div></div></div>`;
+}
+const q=new URLSearchParams(location.search);if(q.get('zoom'))document.body.style.zoom=q.get('zoom');
+function render(){document.getElementById('out').innerHTML=V.filter(v=>!q.get('only')||q.get('only')==v.h).map(v=>`<div class="sec"><h2>${v.t}</h2><p>${v.d}</p><div class="rowx">${app(v,'local')}${app(v,'remote')}${app(v,'open')}</div></div>`).join('')}
+document.getElementById('dk').onchange=render;document.getElementById('gd').onchange=e=>document.body.classList.toggle('guide',e.target.checked);if(q.has('guide')){document.getElementById('gd').checked=true;document.body.classList.add('guide')}if(location.hash=='#dark')document.getElementById('dk').checked=true;render();
+</script>

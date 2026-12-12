@@ -173,6 +173,20 @@ The dark-theme negative control can differ by no more than the 2/255
 pixel tolerance, so it cannot reliably detect a missing background cover.
 Status: accepted coverage limitation.
 
+## A divider beside the floating sidebar in full screen
+
+In full screen, with the sidebar floating, AppKit's split view draws
+its 1pt divider at the sidebar's width: beside the card and across the
+6pt gap above it, in both themes. A floating card has no divider beside
+it ([Sidebar](design-app.md#sidebar)). Hiding the split view clears the
+pixel; hiding any of its child views and layers does not, and neither
+do the public controls (the divider-hide delegate, a clear
+`dividerColor`, an empty `drawDivider(in:)`). In a window the line was
+AppKit's sidebar shadow view, which the app hides while the sidebar
+floats. `FlatSidebarTests.testFloatingCardEdgePaper` keeps the
+full-screen check as an expected failure, so it fails when AppKit stops
+drawing the line. Status: accepted; no cover view.
+
 ## Transparent paper changes glyph edges
 
 Tiled panes draw on transparent Ghostty paper over an opaque app layer

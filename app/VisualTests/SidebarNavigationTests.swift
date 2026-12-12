@@ -60,7 +60,7 @@ import XCTest
         sidebar.focusSidebar(nil)
         root.layoutSubtreeIfNeeded()
         sidebar.viewDidLayout()
-        try await wait("native tabs layout") { sidebar.tabs.frame.width > 300 && sidebar.tabs.frame.height == 36 }
+        try await wait("native tabs layout") { sidebar.tabs.frame.width > 300 && sidebar.tabs.frame.height == 28 }
         owner.perform(.selectWindow(try XCTUnwrap(owner.navigation.session), shell))
         try await wait("first window selected") { owner.navigation.window == shell }
         let point = sidebar.tabs.convert(NSPoint(x: sidebar.tabs.labelRect(1).midX, y: 18), to: nil)
@@ -157,7 +157,7 @@ import XCTest
         sidebar.focusTerminal = { [weak self] in self?.session.focusActive() }
         let toolbar = try XCTUnwrap(window.toolbar)
         window.setContentSize(NSSize(width: 900, height: 560))
-        sidebar.tabs.theme = (runtime.background, window.appearance)
+        sidebar.tabs.theme = (runtime.chromeTheme, window.appearance)
         window.display()
         let root = try XCTUnwrap(window.contentView?.superview)
         root.layoutSubtreeIfNeeded()
@@ -352,7 +352,8 @@ import XCTest
         var views = [root]
         while let view = views.popLast() {
             if let glass = view as? NSGlassEffectView, sidebar.list.isDescendant(of: glass) {
-                XCTAssertEqual(glass.layer?.cornerRadius, sidebar.list.layer?.cornerRadius, "offscreen glass fill must match its sidebar corner radius")
+                XCTAssertNotNil(glass.layer?.mask, "floating glass uses the rounded card mask")
+                XCTAssertEqual(sidebar.list.layer?.cornerRadius, 17.5)
             }
             views += view.subviews
         }
@@ -380,23 +381,23 @@ import XCTest
         list.showFixture(changed)
         let index = try XCTUnwrap(list.visualRows.firstIndex { $0.id == id })
         XCTAssertEqual(list.visualRows[index].second, .none)
-        XCTAssertEqual(list.visualTable.rect(ofRow: index).height, 28)
+        XCTAssertEqual(list.visualTable.rect(ofRow: index).height, 23)
         try await wait("caption deadline") { list.visualRows[index].second == .activity("Delayed caption") }
         XCTAssertGreaterThanOrEqual(ProcessInfo.processInfo.systemUptime - shownAt, 0.2)
-        XCTAssertEqual(list.visualTable.rect(ofRow: index).height, 42)
+        XCTAssertEqual(list.visualTable.rect(ofRow: index).height, 37)
         let hiddenAt = ProcessInfo.processInfo.systemUptime
         list.showFixture(initial)
         XCTAssertEqual(list.visualRows[index].second, .activity("Delayed caption"))
-        XCTAssertEqual(list.visualTable.rect(ofRow: index).height, 42)
+        XCTAssertEqual(list.visualTable.rect(ofRow: index).height, 37)
         try await wait("caption hide deadline") { list.visualRows[index].second == .none }
         XCTAssertGreaterThanOrEqual(ProcessInfo.processInfo.systemUptime - hiddenAt, 0.2)
-        XCTAssertEqual(list.visualTable.rect(ofRow: index).height, 28)
+        XCTAssertEqual(list.visualTable.rect(ofRow: index).height, 23)
         list.showFixture(changed)
         XCTAssertEqual(list.visualRows[index].second, .none)
         list.showFixture(nil)
         list.showFixture(changed)
         XCTAssertEqual(list.visualRows[index].second, .activity("Delayed caption"), "identical reconnect snapshot must show its caption immediately")
-        XCTAssertEqual(list.visualTable.rect(ofRow: index).height, 42)
+        XCTAssertEqual(list.visualTable.rect(ofRow: index).height, 37)
     }
 
     func testFlatSidebarRowHeightsAndNavigation() throws {

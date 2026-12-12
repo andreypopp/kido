@@ -190,7 +190,7 @@ import PaneGeometry
         try press(table, grabbed, drag: true)
         let item = try XCTUnwrap(table.visualDrag?.items.first)
         var span = table.rect(ofRow: block.first!).union(table.rect(ofRow: block.last!))
-        if block.first! > 0 { span.origin.y += 8; span.size.height -= 8 }
+        if block.first! > 0 { span.origin.y += 6; span.size.height -= 6 }
         XCTAssertEqual(item.draggingFrame.minY, span.minY, accuracy: 0.5, "the image starts at the window's first row")
         XCTAssertEqual(item.draggingFrame.height, span.height, accuracy: 0.5, "the image covers every row of the window")
         XCTAssertEqual(item.imageComponents?.first?.frame.height ?? 0, span.height, accuracy: 0.5)
@@ -320,18 +320,15 @@ import PaneGeometry
         window.contentView?.superview?.layoutSubtreeIfNeeded()
         let row = try XCTUnwrap(list.visualRows.firstIndex { $0.target != nil })
         _ = window.makeFirstResponder(window)
-        sidebar.visualFocusEdge.isHidden = true
         var sidebarFocus = 0
         window.focusChanged = { _, _ in
-            sidebar.updateFocusEdge()
-            if list.containsFocus || !sidebar.visualFocusEdge.isHidden { sidebarFocus += 1 }
+            if list.containsFocus { sidebarFocus += 1 }
         }
         try press(table, row, drag: false)
-        XCTAssertEqual(sidebarFocus, 0, "sidebar mouse click must not show its focus edge, even before navigation returns")
+        XCTAssertEqual(sidebarFocus, 0, "sidebar mouse click must not take keyboard focus, even before navigation returns")
         XCTAssertFalse(list.containsFocus)
         sidebar.focusSidebar(nil)
         XCTAssertTrue(list.containsFocus, "keyboard sidebar focus is unchanged")
-        XCTAssertFalse(sidebar.visualFocusEdge.isHidden)
         XCTAssertGreaterThan(sidebarFocus, 0)
     }
 

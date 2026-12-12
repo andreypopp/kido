@@ -1,0 +1,35 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Flat sidebar: the vertical alignment of number, title and mark</title>
+<style>
+.th{--bg:#FFF9EC;--fg:#424242;--c2:#008550;--c4:#014ca6}
+.th.dark{--bg:#171717;--fg:#C9C9C9;--c2:#05ab69;--c4:#2466b5}
+.th{--accent:var(--c4);--sec:color-mix(in srgb,var(--fg) 65%,var(--bg));--faint:color-mix(in srgb,var(--fg) 45%,var(--bg));--prose:-apple-system,BlinkMacSystemFont,sans-serif;--code:"SF Mono",Menlo,monospace}
+body{margin:0;font:13px -apple-system,system-ui,sans-serif;background:#8a8a8a;color:#111}
+.controls{padding:10px 16px;background:#eee;display:flex;gap:14px;align-items:center}
+.grid{display:flex;flex-direction:column;gap:22px;padding:18px}
+h2{font-size:14px;margin:0 0 2px;color:#fff}p{margin:0 0 8px;color:#eee;font-size:12px;max-width:820px;line-height:1.4}
+.pair{display:flex;gap:24px;align-items:flex-start}
+.box{background:var(--bg);color:var(--fg);width:292px;padding:10px 0;box-shadow:0 2px 12px rgba(0,0,0,.3)}
+.big{width:300px;height:118px;overflow:hidden;background:var(--bg);box-shadow:0 2px 12px rgba(0,0,0,.3)}.big .in{zoom:6;width:292px;padding-top:0}
+.r{position:relative;padding:2px 8px 2px 12px;box-sizing:border-box}
+.l1{display:flex;align-items:baseline;gap:6px;height:19px;font:14px/19px var(--prose)}
+.num{width:14px;flex:none;text-align:right;font:10px/19px var(--code);color:var(--faint);position:relative}
+.t{flex:1}.clock{font:10px/19px var(--code);color:var(--faint);position:relative}
+.dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--c2);vertical-align:1.95px;margin-left:6px}
+.l2{padding-left:20px;font:10px/14px var(--prose);color:var(--sec)}
+.B .num,.B .clock{top:-1.35px}.C .num,.C .clock{top:-2.7px}
+.guides .l1{background:linear-gradient(to bottom,transparent 4.55px,color-mix(in srgb,var(--accent) 45%,transparent) 4.55px,color-mix(in srgb,var(--accent) 45%,transparent) 4.7px,transparent 4.7px,transparent 14.4px,color-mix(in srgb,#d00 55%,transparent) 14.4px,color-mix(in srgb,#d00 55%,transparent) 14.55px,transparent 14.55px)}
+</style>
+<div class="controls"><b>Flat sidebar: vertical alignment (proposal)</b><label><input type="checkbox" id="dk"> Dark</label><span>Left: real size. Right: the same row six times larger, with the title's baseline (red) and the top of its capitals (blue).</span></div>
+<div class="grid" id="grid"></div>
+<script>
+const rows=`<div class="r"><div class="l1"><span class="num">2</span><span class="t">Terminal</span><span class="clock">6m08s</span><span class="dot"></span></div></div><div class="r"><div class="l1"><span class="num">14</span><span class="t">@review</span><span class="dot"></span></div><div class="l2">running the visual tests</div></div><div class="r"><div class="l1"><span class="num">3</span><span class="t">npm run dev</span><span class="clock">41m12s</span><span class="dot"></span></div></div>`;
+const one=`<div class="r"><div class="l1"><span class="num">2</span><span class="t">Terminal</span></div></div>`;
+const V=[['A','A. One baseline (chosen)','The number and the clock stand on the title\'s baseline, as small text beside large text does in a book. The small digits look low against the capital.'],
+ ['B','B. One middle','The middle of the digits is on the middle of the title\'s capitals. The number and the clock are 1.35 pt above the baseline. This is "centred visually".'],
+ ['C','C. One top','The top of the digits is at the top of the capitals, as a raised index. 2.7 pt above the baseline.']];
+document.getElementById('grid').innerHTML=V.map(v=>`<div><h2>${v[1]}</h2><p>${v[2]} In all three the status dot is on the middle of the capitals.</p><div class="pair"><div class="th box ${v[0]}">${rows}</div><div class="th big guides ${v[0]}"><div class="in">${one}</div></div></div></div>`).join('');
+document.getElementById('dk').onchange=e=>document.querySelectorAll('.th').forEach(a=>a.classList.toggle('dark',e.target.checked));
+if(location.hash.includes('dark'))document.getElementById('dk').click();
+</script>

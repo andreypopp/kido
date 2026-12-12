@@ -367,6 +367,12 @@ private func sessionMenuRows(place: SessionMenuRow.Place, sessions: [SessionNode
                 root.layoutSubtreeIfNeeded()
                 owner.window.display()
                 XCTAssertEqual(title.convert(title.textOrigin, to: nil).x, localTextX, accuracy: 0.01)
+                XCTAssertEqual(title.font?.pointSize, 14)
+                XCTAssertEqual(title.frame.height, 28)
+                let name = try XCTUnwrap(title.cell).titleRect(forBounds: title.bounds)
+                let chevron = try XCTUnwrap(title.cell).imageRect(forBounds: title.bounds)
+                XCTAssertEqual(name.height, 22)
+                XCTAssertEqual(chevron.minX - name.maxX, 6, accuracy: 0.01)
             }
             delegate.showSessionMenu(in: owner)
             let panel = try XCTUnwrap(delegate.sessionMenuPanel)

@@ -10,10 +10,8 @@ import PaneGeometry
 let headerPaperRGB: [String: [Double]] = [
     "fffaf0": [255, 250, 240],
     "fffaf0-shifted": [247.35, 242.5, 232.8],
-    "fffaf0-shifted10": [229.5, 225, 216],
     "172029": [23, 32, 41],
     "172029-shifted": [29.96, 38.69, 47.42],
-    "172029-shifted10": [46.2, 54.3, 62.4],
     "white": [255, 255, 255],
     "fff9ec-shifted": [247.35, 241.53, 228.92],
 ]
@@ -138,7 +136,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
         let board = NSPasteboard(name: .init("tab-marks-" + UUID().uuidString))
         defer { board.releaseGlobally() }
         for (name, hex) in [("light", "fffaf0"), ("dark", "172029")] {
-            try configYAML(at: config, background: hex).write(to: config, atomically: true, encoding: .utf8)
+            try configYAML(at: config, background: hex, foreground: name == "light" ? "424242" : "c9c9c9").write(to: config, atomically: true, encoding: .utf8)
             let runtime = try XCTUnwrap(GhosttyRuntime(configFile: config.path, pasteboard: board))
             let owner = privateOwner(host: .local, runtime: runtime, start: false)
             defer { owner.close() }
@@ -156,7 +154,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                 owner.window.display()
                 let activity = mode != "docked"
                 XCTAssertEqual(owner.sidebar.isFloating, mode == "floating")
-                XCTAssertEqual(tabs.labelRect(0).minX, 28)
+                XCTAssertGreaterThan(tabs.labelRect(0).minX, 20)
                 let labels = tabs.accessibilityChildren()?.compactMap { ($0 as? NSAccessibilityElement)?.accessibilityLabel() } ?? []
                 XCTAssertTrue(labels.contains("Window: Running — running"))
                 XCTAssertTrue(labels.contains("Window: Done — done"))
@@ -725,8 +723,11 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                         let titleCell = try XCTUnwrap(sidebar.sessionTitle.cell)
                         let drawnName = titleCell.titleRect(forBounds: sidebar.sessionTitle.bounds)
                         let chevron = titleCell.imageRect(forBounds: sidebar.sessionTitle.bounds)
-                        XCTAssertLessThan(drawnName.width, sidebar.sessionTitle.attributedTitle.size().width, "remote name must truncate")
-                        XCTAssertEqual(chevron.minX - drawnName.maxX, 5, accuracy: 0.01, "chevron follows the drawn ellipsis")
+                        XCTAssertLessThan(drawnName.width, (sidebar.sessionTitle.title as NSString).size(withAttributes: [.font: try XCTUnwrap(sidebar.sessionTitle.font)]).width, "remote name must truncate")
+                        XCTAssertEqual(sidebar.sessionTitle.font?.pointSize, 14)
+                        XCTAssertEqual(sidebar.sessionTitle.frame.height, 28)
+                        XCTAssertEqual(drawnName.height, 22)
+                        XCTAssertEqual(chevron.minX - drawnName.maxX, 6, accuracy: 0.01, "chevron follows the name's ink")
                     }
                     if identity == nil {
                         let image = try XCTUnwrap(sidebar.sessionTitle.cell?.imageRect(forBounds: sidebar.sessionTitle.bounds))
@@ -766,20 +767,151 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
             owner.window.display()
             await mainQueueFence()
             let title = sidebar.sessionTitle
+            XCTAssertEqual(title.font?.pointSize, 14)
+            XCTAssertEqual(title.cell?.titleRect(forBounds: title.bounds).height, 22)
             _ = try checkToolbarControls(sidebar, in: owner.window, identity ?? "local")
             if identity == nil {
                 let x = title.convert(title.textOrigin, to: nil).x
                 if let localX { XCTAssertEqual(x, localX, accuracy: 0.5) }
                 else { localX = x }
                 let image = try XCTUnwrap(title.cell).imageRect(forBounds: title.bounds)
-                let gap = image.minX - title.textOrigin.x - title.attributedTitle.size().width
+                let gap = image.minX - (try XCTUnwrap(title.cell)).titleRect(forBounds: title.bounds).maxX
                 let toggle = try XCTUnwrap(sidebar.visualNewWindow.superview?.subviews.first { ($0 as? NSButton)?.toolTip == "Toggle Sidebar" })
                 XCTAssertEqual(toggle.convert(toggle.bounds, to: nil).minX - title.convert(image, to: nil).maxX, 0, accuracy: 0.5, "short local title matches HEAD gap")
-                XCTAssertLessThanOrEqual(abs(gap), try XCTUnwrap(title.image).size.width, "chevron must follow the short title")
+                XCTAssertEqual(gap, 6, accuracy: 0.01, "chevron must follow the short title's ink")
                 if let localGap { XCTAssertEqual(gap, localGap, accuracy: 0.5) }
                 else { localGap = gap }
             }
         }
+    }
+
+    func testFlatSessionStrip() async throws {
+        let config = FileManager.default.temporaryDirectory.appendingPathComponent("flat-title-\(UUID().uuidString).yaml")
+        defer { try? FileManager.default.removeItem(at: config) }
+        let board = NSPasteboard(name: .init("flat-title-\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        for (theme, hex) in [("light", "fffaf0"), ("dark", "172029")] {
+            try configYAML(at: config, background: hex, foreground: theme == "light" ? "424242" : "C9C9C9").write(to: config, atomically: true, encoding: .utf8)
+            let runtime = try XCTUnwrap(GhosttyRuntime(configFile: config.path, pasteboard: board))
+            let owner = privateOwner(host: .local, runtime: runtime, start: false)
+            defer { owner.close() }
+            owner.window.orderFront(nil)
+            let sidebar = owner.sidebar
+            let root = try XCTUnwrap(owner.window.contentView?.superview)
+            sidebar.tabs.entries = SessionModel(session: SessionID(number: 0), windows: ["@ko", "@review", "Terminal", "npm run dev"].enumerated().map { .init(id: WindowID(number: UInt32($0.offset)), name: $0.element) }, window: WindowID(number: 1)).navigation(nil).tabs
+            for (identity, host) in [("local", nil), ("remote", "andrey@devbox")] as [(String, String?)] {
+                sidebar.updateSessionTitle("kido", hostLabel: host)
+                for closed in [false, true] {
+                    sidebar.isCollapsed = closed
+                    root.layoutSubtreeIfNeeded()
+                    owner.window.display()
+                    await mainQueueFence()
+                    XCTAssertEqual(sidebar.sessionTitle.theme, runtime.chromeTheme)
+                    XCTAssertEqual(sidebar.sessionTitle.font, NSFont.systemFont(ofSize: 14, weight: .semibold))
+                    let image = try croppedImage(root, to: NSRect(x: 0, y: root.bounds.maxY - 52, width: root.bounds.width, height: 52))
+                    if let failure = verifySnapshot(of: image, as: .pixels, named: "\(theme)-\(identity)-\(closed ? "closed-7B" : "current-3A")", record: false) { XCTFail(failure) }
+                }
+            }
+        }
+    }
+
+    func testSessionTitleInk() throws {
+        let title = Sidebar.SessionTitleButton(frame: NSRect(x: 0, y: 0, width: 180, height: 28))
+        title.title = "xx"
+        title.isBordered = false
+        title.theme = Chrome.Theme(background: .black, foreground: .white, palette: [.white, .orange, .blue, .red, .green])
+        for host in [nil, "host"] as [String?] {
+            title.hostLabel = host
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 360, pixelsHigh: 56, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+            bitmap.size = title.bounds.size
+            title.cacheDisplay(in: title.bounds, to: bitmap)
+            func ink(_ rect: NSRect) throws -> NSRect {
+                var points: [NSPoint] = []
+                for y in 0..<bitmap.pixelsHigh {
+                    for x in 0..<bitmap.pixelsWide where rect.contains(NSPoint(x: (CGFloat(x) + 0.5) / 2, y: (CGFloat(y) + 0.5) / 2)) {
+                        if bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0 > 0.5 { points.append(NSPoint(x: x, y: y)) }
+                    }
+                }
+                let left = try XCTUnwrap(points.map(\.x).min())
+                let right = try XCTUnwrap(points.map(\.x).max()) + 1
+                let top = try XCTUnwrap(points.map(\.y).min())
+                let bottom = try XCTUnwrap(points.map(\.y).max()) + 1
+                return NSRect(x: left / 2, y: top / 2, width: (right - left) / 2, height: (bottom - top) / 2)
+            }
+            let cell = try XCTUnwrap(title.cell)
+            let name = try ink(cell.titleRect(forBounds: title.bounds))
+            let chevron = try ink(cell.imageRect(forBounds: title.bounds))
+            XCTAssertEqual(chevron.minX - name.maxX, 6, accuracy: 0.5)
+            XCTAssertEqual(chevron.midY, name.midY, accuracy: 0.5, "Chevron follows lowercase ink")
+        }
+    }
+
+    func testRemoteSessionTitleHeight() async throws {
+        let board = NSPasteboard(name: .init("title-height-\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: board))
+        let owner = privateOwner(host: .local, runtime: runtime, start: false)
+        defer { owner.close() }
+        owner.window.orderFront(nil)
+        let sidebar = owner.sidebar
+        sidebar.updateSessionTitle("main", hostLabel: "developer@buildbox")
+        let root = try XCTUnwrap(owner.window.contentView?.superview)
+        for fullscreen in [false, true] {
+            if fullscreen {
+                let entered = expectation(description: "fullscreen entered")
+                let observer = NotificationCenter.default.addObserver(forName: NSWindow.didEnterFullScreenNotification, object: owner.window, queue: .main) { _ in entered.fulfill() }
+                owner.window.toggleFullScreen(nil)
+                await fulfillment(of: [entered], timeout: 5)
+                NotificationCenter.default.removeObserver(observer)
+            }
+            for mode in ["docked", "closed", "floating"] {
+                sidebar.dismissFloating()
+                sidebar.isCollapsed = mode != "docked"
+                if mode == "floating" { sidebar.focusSidebar(nil) }
+                root.layoutSubtreeIfNeeded()
+                sidebar.viewDidLayout()
+                owner.window.display()
+                await mainQueueFence()
+                let item = try XCTUnwrap(sidebar.sessionTitle.superview?.superview)
+                var previousStrip: CGFloat?
+                for identity in [nil, "developer@buildbox", nil] as [String?] {
+                    sidebar.updateSessionTitle("main", hostLabel: identity)
+                    root.layoutSubtreeIfNeeded()
+                    item.window?.contentView?.superview?.layoutSubtreeIfNeeded()
+                    owner.window.display()
+                    await mainQueueFence()
+                    let frame = item.convert(item.bounds, to: nil)
+                    let visible = item.convert(item.visibleRect, to: nil)
+                    let parent = try XCTUnwrap(item.superview)
+                    let parentFrame = parent.convert(parent.visibleRect, to: nil)
+                    let context = "\(fullscreen ? "fullscreen" : "windowed") \(mode), \(identity ?? "local")"
+                    XCTAssertEqual(item.frame.height, 28, accuracy: 0.5, context)
+                    let title = sidebar.sessionTitle
+                    XCTAssertEqual(title.frame.height, 28, accuracy: 0.5, context)
+                    XCTAssertEqual(title.convert(title.bounds, to: item).midY, item.bounds.midY, accuracy: 0.5, context)
+                    let controls = try XCTUnwrap(sidebar.visualNewWindow.superview)
+                    XCTAssertEqual(controls.frame.height, 28, accuracy: 0.5, context)
+                    XCTAssertEqual(controls.frame.midY, item.bounds.midY, accuracy: 0.5, context)
+                    for button in controls.subviews {
+                        XCTAssertEqual(button.frame.height, 28, accuracy: 0.5, context)
+                        XCTAssertEqual(button.frame.midY, controls.bounds.midY, accuracy: 0.5, context)
+                    }
+                    XCTAssertTrue(visible.insetBy(dx: -0.5, dy: -0.5).contains(frame), "\(context): visible \(visible), host \(frame)")
+                    XCTAssertTrue(parentFrame.insetBy(dx: -0.5, dy: -0.5).contains(frame), "\(context): parent \(parentFrame), host \(frame)")
+                    let toolbarWindow = try XCTUnwrap(item.window)
+                    let strip = mode != "closed" ? sidebar.list.safeAreaInsets.top : toolbarWindow === owner.window
+                        ? owner.window.frame.height - owner.window.contentLayoutRect.maxY : toolbarWindow.frame.height
+                    NSLog("Session title risk: %@; host=%@; visible=%@; parent=%@; strip=%.1f", context, NSStringFromRect(frame), NSStringFromRect(visible), NSStringFromRect(parentFrame), strip)
+                    if let previousStrip { XCTAssertEqual(strip, previousStrip, accuracy: 0.5, "\(context): strip must not grow") }
+                    previousStrip = strip
+                }
+            }
+        }
+        let exited = expectation(description: "fullscreen exited")
+        let observer = NotificationCenter.default.addObserver(forName: NSWindow.didExitFullScreenNotification, object: owner.window, queue: .main) { _ in exited.fulfill() }
+        owner.window.toggleFullScreen(nil)
+        await fulfillment(of: [exited], timeout: 5)
+        NotificationCenter.default.removeObserver(observer)
     }
 
     func testSessionTitle() async throws {
@@ -787,6 +919,8 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
         defer { owner.close() }
         let tabs = owner.sidebar.tabs
         XCTAssertNil(owner.sidebar.sessionTitle.hostLabel)
+        XCTAssertEqual(owner.sidebar.sessionTitle.font?.pointSize, 14)
+        XCTAssertEqual(owner.sidebar.sessionTitle.cell?.titleRect(forBounds: owner.sidebar.sessionTitle.bounds).height, 22)
         tabs.entries = SessionModel(session: SessionID(number: 0), windows: [.init(id: WindowID(number: 0), name: "Shell"), .init(id: WindowID(number: 1), name: "Editor")], window: WindowID(number: 0)).navigation(nil).tabs
         owner.window.display()
         let root = try XCTUnwrap(owner.window.contentView?.superview)
@@ -810,10 +944,10 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                     XCTAssertNil(tabs.window)
                 } else {
                     XCTAssertTrue(owner.window.toolbar?.items.first { $0.itemIdentifier.rawValue == "windowTabs" }?.view === tabs.superview)
-                    XCTAssertEqual(tabs.frame.height, 36)
+                    XCTAssertEqual(tabs.frame.height, 28)
                     XCTAssertGreaterThan(tabs.frame.width, 85)
                 }
-                XCTAssertEqual(tabs.theme.background, owner.window.backgroundColor)
+                XCTAssertEqual(tabs.theme.background.paper, owner.sidebar.list.theme.paper)
                 XCTAssertEqual(owner.sidebar.content.convert(owner.sidebar.content.bounds, to: nil).maxY,
                                mode == "docked" ? root.bounds.maxY : owner.window.contentLayoutRect.maxY)
                 tabs.needsLayout = true
@@ -829,51 +963,197 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
         }
     }
 
-    func testSidebarShadowResize() async throws {
-        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
-            let sidebar = Sidebar(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 500), styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false
-            window.appearance = NSAppearance(named: appearance)
-            window.backgroundColor = appearance == .aqua ? .white : NSColor(srgbRed: 0.12, green: 0.12, blue: 0.12, alpha: 1)
-            sidebar.terminalHost.wantsLayer = true
-            sidebar.terminalHost.layer?.backgroundColor = window.backgroundColor.cgColor
-            window.contentViewController = sidebar
-            defer { window.close() }
-            sidebar.isCollapsed = false
-            let root = try XCTUnwrap(window.contentView?.superview)
-            root.layoutSubtreeIfNeeded()
-            sidebar.viewDidLayout()
-            for mode in ["static", "grown", "shrunk", "expanded", "wide"] {
-                if mode == "grown" { window.setContentSize(NSSize(width: 900, height: 900)) }
-                if mode == "shrunk" { window.setContentSize(NSSize(width: 900, height: 600)) }
-                if mode == "expanded" { sidebar.isCollapsed = true; sidebar.isCollapsed = false }
-                if mode == "wide" { sidebar.splitView.setPosition(320, ofDividerAt: 0) }
-                root.layoutSubtreeIfNeeded()
-                let shadow = try XCTUnwrap(root.subviews.compactMap { $0 as? SidebarShadow }.first)
-                let separator = sidebar.visualSeparator
-                XCTAssertEqual(shadow.frame.minY, separator.frame.minY, accuracy: 0.5)
-                XCTAssertEqual(shadow.frame.height, root.bounds.height, accuracy: 0.5, "docked shadow spans the grown window")
-                XCTAssertEqual(separator.frame.height, root.bounds.height, accuracy: 0.5)
-                XCTAssertEqual(sidebar.visualFocusEdge.frame.height, root.bounds.height, accuracy: 0.5)
-                let bitmap = try XCTUnwrap(root.bitmapImageRepForCachingDisplay(in: shadow.frame))
-                root.cacheDisplay(in: shadow.frame, to: bitmap)
-                let pixels = try XCTUnwrap(bitmap.converting(to: .sRGB, renderingIntent: .default))
-                let scale = CGFloat(pixels.pixelsHigh) / shadow.frame.height
-                for y in [40, pixels.pixelsHigh / 2, pixels.pixelsHigh - 40] {
-                    let edge = try XCTUnwrap(pixels.colorAt(x: Int(2 * scale), y: y))
-                    let paper = try XCTUnwrap(pixels.colorAt(x: Int(40 * scale), y: y))
-                    XCTAssertLessThan(edge.redComponent, paper.redComponent - 2 / 255, "docked shadow covers the full edge in \(mode) at y=\(y)")
+    func testBandTabMockupStates() async throws {
+        let config = FileManager.default.temporaryDirectory.appendingPathComponent("band-states-\(UUID().uuidString).yaml")
+        defer { try? FileManager.default.removeItem(at: config) }
+        let board = NSPasteboard(name: .init("band-states-\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        for (hex, foreground) in [("fff9ec", "424242"), ("171717", "c9c9c9")] {
+            try configYAML(at: config, background: hex, foreground: foreground).write(to: config, atomically: true, encoding: .utf8)
+            let runtime = try XCTUnwrap(GhosttyRuntime(configFile: config.path, pasteboard: board))
+            let owner = privateOwner(host: .local, runtime: runtime, start: false)
+            defer { owner.close() }
+            owner.window.setContentSize(NSSize(width: 1050, height: 500))
+            owner.sidebar.isCollapsed = true
+            owner.sidebar.updateSessionTitle("main", hostLabel: nil)
+            let tabs = owner.sidebar.tabs
+            owner.window.orderFront(nil)
+            for transferred in [false, true] {
+                if transferred {
+                    let entered = expectation(description: "fullscreen entered")
+                    let observer = NotificationCenter.default.addObserver(forName: NSWindow.didEnterFullScreenNotification, object: owner.window, queue: .main) { _ in entered.fulfill() }
+                    owner.window.toggleFullScreen(nil)
+                    await fulfillment(of: [entered], timeout: 5)
+                    NotificationCenter.default.removeObserver(observer)
                 }
-                let image = NSImage(size: shadow.frame.size)
-                image.addRepresentation(bitmap)
-                let titlebar = try XCTUnwrap(root.subviews.first { String(describing: type(of: $0)) == "NSTitlebarContainerView" })
-                XCTAssertEqual(titlebar.frame.maxX, sidebar.list.convert(sidebar.list.bounds, to: root).maxX, accuracy: 0.5,
-                    "titlebar must remain clipped after \(mode)")
-                let record = ProcessInfo.processInfo.environment["KIDO_VISUAL_RECORD"] == "1"
-                if let failure = verifySnapshot(of: image, as: .pixels, named: "\(appearance.rawValue)-\(mode == "shrunk" || mode == "wide" ? "expanded" : mode)", record: record),
-                   !record || !failure.hasPrefix("Record mode is on.") { XCTFail(failure) }
+                for state in ["six", "eleven", "hover"] {
+                    tabs.mouseExited(with: NSEvent())
+                    let count = state == "eleven" ? 11 : 6
+                    let names = ["@ko", "@review", "Terminal", "npm run dev", "Build", "Docs"]
+                    let marks: [SidebarRow.Status] = [.working, .waiting, .quiet, .running, .error, .done]
+                    tabs.entries = (0..<count).map { .init(id: WindowID(number: UInt32($0)), name: names[$0 % 6], active: $0 == 0, status: marks[$0 % 6]) }
+                    owner.window.display()
+                    tabs.layoutSubtreeIfNeeded()
+                    await mainQueueFence()
+                    if state == "hover" {
+                        let width = tabs.labelRect(1).minX - tabs.labelRect(0).minX
+                        let point = tabs.convert(NSPoint(x: width - 14, y: 18), to: nil)
+                        tabs.mouseMoved(with: try XCTUnwrap(NSEvent.mouseEvent(with: .mouseMoved, location: point, modifierFlags: [], timestamp: 0, windowNumber: tabs.window!.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0)))
+                    }
+                    tabs.layoutSubtreeIfNeeded()
+                    tabs.refreshHeader()
+                    let backing = tabs.visualHeader
+                    let root = try XCTUnwrap(backing.superview)
+                    let crop = backing.convert(backing.bounds, to: root)
+                    let bitmap = try XCTUnwrap(root.bitmapImageRepForCachingDisplay(in: crop))
+                    root.cacheDisplay(in: crop, to: bitmap)
+                    let image = NSImage(size: crop.size)
+                    image.addRepresentation(bitmap)
+                    if let failure = verifySnapshot(of: image, as: .pixels, named: "\(hex)-\(transferred ? "fullscreen" : "windowed")-\(state)", record: false) { XCTFail(failure) }
+                }
             }
+            let exited = expectation(description: "fullscreen exited")
+            let observer = NotificationCenter.default.addObserver(forName: NSWindow.didExitFullScreenNotification, object: owner.window, queue: .main) { _ in exited.fulfill() }
+            owner.window.toggleFullScreen(nil)
+            await fulfillment(of: [exited], timeout: 5)
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    func testDraggedTabOccludesNeighbourInk() throws {
+        let window = fullscreenHeader(width: 700)
+        defer { window.close(); WindowTabs.visualReduceMotion = nil }
+        WindowTabs.visualReduceMotion = true
+        let tabs = WindowTabs(frame: NSRect(x: 0, y: 8, width: 700, height: 36))
+        window.contentView!.addSubview(tabs)
+        tabs.entries = (0..<3).map { .init(id: WindowID(number: UInt32($0)), name: $0 == 1 ? "MMMMMMMMMMMM" : "", active: false, status: .quiet) }
+        func send(_ type: NSEvent.EventType, x: CGFloat) throws {
+            let point = tabs.convert(NSPoint(x: x, y: 18), to: nil)
+            let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 0))
+            if type == .leftMouseDown { tabs.mouseDown(with: event) }
+            else { tabs.mouseDragged(with: event) }
+        }
+        try send(.leftMouseDown, x: 14)
+        try send(.leftMouseDragged, x: 114)
+        let region = NSRect(x: 240, y: 8, width: 70, height: 20)
+        func capture() throws -> NSBitmapImageRep {
+            let image = try XCTUnwrap(tabs.bitmapImageRepForCachingDisplay(in: region))
+            tabs.cacheDisplay(in: region, to: image)
+            return image
+        }
+        let actual = try capture()
+        tabs.entries[1] = .init(id: WindowID(number: 1), name: "", active: false, status: .quiet)
+        let empty = try capture()
+        var differing = 0
+        for y in 0..<actual.pixelsHigh {
+            for x in 0..<actual.pixelsWide where actual.colorAt(x: x, y: y) != empty.colorAt(x: x, y: y) { differing += 1 }
+        }
+        XCTAssertEqual(differing, 0, "The neighbour's label must not show through the dragged cell")
+    }
+
+    func testBandFootLine() async throws {
+        let board = NSPasteboard(name: .init("band-foot-\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: board))
+        let owner = privateOwner(host: .local, runtime: runtime, start: false)
+        defer { owner.close() }
+        for floating in [false, true] {
+            owner.sidebar.isCollapsed = true
+            if floating { owner.sidebar.focusSidebar(nil) }
+            owner.window.display()
+            await mainQueueFence()
+            let tabs = owner.sidebar.tabs
+            tabs.refreshHeader()
+            let backing = tabs.visualHeader
+            let expectedLeft = floating ? try XCTUnwrap(owner.sidebar.headerDivider(in: owner.window)) : 0
+            XCTAssertEqual(backing.frame.minX, expectedLeft, accuracy: 0.5)
+            XCTAssertEqual(backing.frame.maxX, try XCTUnwrap(backing.superview).bounds.maxX, accuracy: 0.5)
+            let image = try XCTUnwrap(backing.bitmapImageRepForCachingDisplay(in: backing.bounds))
+            backing.cacheDisplay(in: backing.bounds, to: image)
+            let color = try XCTUnwrap(tabs.theme.background.line.usingColorSpace(.sRGB))
+            let rgb = [color.redComponent, color.greenComponent, color.blueComponent].map { Double($0 * 255) }
+            for x in [1, image.pixelsWide - 2] {
+                try assertPaperPixel(image, x: x, y: image.pixelsHigh - 1, expected: rgb)
+            }
+        }
+    }
+
+    func testBandTabGeometryAndHover() throws {
+        let window = fullscreenHeader(width: 758)
+        defer { window.close() }
+        let tabs = WindowTabs(frame: NSRect(x: 0, y: 8, width: 758, height: 36))
+        window.contentView!.addSubview(tabs)
+        for count in [6, 11] {
+            tabs.entries = SessionModel(session: SessionID(number: 0), windows: (0..<count).map { .init(id: WindowID(number: UInt32($0)), name: "Window \($0 + 1)") }, window: WindowID(number: 0)).navigation(nil).tabs
+            tabs.layoutSubtreeIfNeeded()
+            let width = count == 6 ? CGFloat(730) / 6 : 85
+            XCTAssertEqual(tabs.labelRect(1).minX - tabs.labelRect(0).minX, width, accuracy: 0.001)
+            for index in 0..<count {
+                XCTAssertEqual(tabs.labelRect(index).minX - CGFloat(index) * width, count == 6 ? 27 : 14, accuracy: 0.001)
+            }
+            for (x, expected) in [(width - 14, true), (CGFloat(17), false)] {
+                let point = tabs.convert(NSPoint(x: x, y: 18), to: nil)
+                let event = try XCTUnwrap(NSEvent.mouseEvent(with: .mouseMoved, location: point, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0))
+                tabs.mouseMoved(with: event)
+                tabs.layoutSubtreeIfNeeded()
+                XCTAssertEqual(!tabs.closeButton.isHidden, expected)
+            }
+        }
+    }
+
+    func testFullHeightBandRisk() async throws {
+        let config = FileManager.default.temporaryDirectory.appendingPathComponent("band-risk-\(UUID().uuidString).yaml")
+        defer { try? FileManager.default.removeItem(at: config) }
+        let board = NSPasteboard(name: .init("band-risk-\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        for (hex, foreground) in [("fff9ec", "424242"), ("171717", "c9c9c9")] {
+            try configYAML(at: config, background: hex, foreground: foreground).write(to: config, atomically: true, encoding: .utf8)
+            let runtime = try XCTUnwrap(GhosttyRuntime(configFile: config.path, pasteboard: board))
+            let owner = privateOwner(host: .remote("band-risk-\(UUID().uuidString)"), runtime: runtime, start: false)
+            defer { owner.close() }
+            owner.sidebar.isCollapsed = true
+            let tabs = owner.sidebar.tabs
+            tabs.entries = SessionModel(session: SessionID(number: 0), windows: [.init(id: WindowID(number: 0), name: "Shell"), .init(id: WindowID(number: 1), name: "Editor")], window: WindowID(number: 0)).navigation(nil).tabs
+            owner.window.orderFront(nil)
+            for fullscreen in [false, true] {
+                if fullscreen {
+                    let entered = expectation(description: "fullscreen entered")
+                    let observer = NotificationCenter.default.addObserver(forName: NSWindow.didEnterFullScreenNotification, object: owner.window, queue: .main) { _ in entered.fulfill() }
+                    owner.window.toggleFullScreen(nil)
+                    await fulfillment(of: [entered], timeout: 5)
+                    NotificationCenter.default.removeObserver(observer)
+                }
+                owner.window.display()
+                await mainQueueFence()
+                tabs.refreshHeader()
+                let backing = tabs.visualHeader
+                let band = try XCTUnwrap(tabs.visualActiveBand)
+                let host = try XCTUnwrap(tabs.window)
+                let stripHeight = host === owner.window ? host.frame.height - host.contentLayoutRect.maxY : host.frame.height
+                XCTAssertEqual(backing.bounds.height, stripHeight, accuracy: 0.5)
+                XCTAssertEqual(band.height, stripHeight, accuracy: 0.5)
+                XCTAssertEqual(band.minX, tabs.convert(tabs.bounds, to: backing).minX, accuracy: 0.5)
+                let root = try XCTUnwrap(backing.superview)
+                root.displayIfNeeded()
+                let crop = backing.convert(backing.bounds, to: root)
+                let bitmap = try XCTUnwrap(root.bitmapImageRepForCachingDisplay(in: crop))
+                root.cacheDisplay(in: crop, to: bitmap)
+                let scale = CGFloat(bitmap.pixelsHigh) / crop.height
+                let color = try XCTUnwrap(runtime.chromeTheme.band.usingColorSpace(.sRGB))
+                let rgb = [color.redComponent, color.greenComponent, color.blueComponent].map { Double($0 * 255) }
+                for y in [CGFloat(1), stripHeight - 3] {
+                    try assertPaperPixel(bitmap, x: Int((band.minX + 3) * scale), y: Int(y * scale), expected: rgb, "full-height active band")
+                }
+                NSLog("Band risk %@ fullscreen=%@: strip=%.1f, item=%.1f, band=%@", hex, String(fullscreen), stripHeight, tabs.bounds.height, NSStringFromRect(band))
+                let image = NSImage(size: crop.size)
+                image.addRepresentation(bitmap)
+                if let failure = verifySnapshot(of: image, as: .pixels, named: "\(hex)-\(fullscreen ? "fullscreen" : "windowed")", record: false) { XCTFail(failure) }
+            }
+            let exited = expectation(description: "fullscreen exited")
+            let observer = NotificationCenter.default.addObserver(forName: NSWindow.didExitFullScreenNotification, object: owner.window, queue: .main) { _ in exited.fulfill() }
+            owner.window.toggleFullScreen(nil)
+            await fulfillment(of: [exited], timeout: 5)
+            NotificationCenter.default.removeObserver(observer)
         }
     }
 
@@ -894,8 +1174,8 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
             defer { owner.close() }
             owner.sidebar.tabs.entries = SessionModel(session: SessionID(number: 0), windows: [.init(id: WindowID(number: 0), name: "Shell")], window: WindowID(number: 0)).navigation(nil).tabs
             let root = try XCTUnwrap(owner.window.contentView?.superview)
-            let rgb = headerPaperRGB["\(hex)-shifted"]!
-            let expected = NSColor(srgbRed: rgb[0] / 255, green: rgb[1] / 255, blue: rgb[2] / 255, alpha: 1)
+            let rgb = headerPaperRGB[hex]!
+            let shifted = headerPaperRGB["\(hex)-shifted"]!
             let windowedShadow = ShadowStandIn()
             owner.window.contentView?.addSubview(windowedShadow)
             let header = fullscreenHeader(width: 900)
@@ -906,7 +1186,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
             transferredTabs.theme = owner.sidebar.tabs.theme
             let headerContent = try XCTUnwrap(header.contentView)
             headerContent.addSubview(transferredTabs)
-            let paintedBackground = try XCTUnwrap(headerContent.subviews.first)
+            let paintedBackground = transferredTabs.visualHeader
             XCTAssertTrue(paintedBackground.isOpaque)
             XCTAssertNil(paintedBackground.hitTest(.zero))
             XCTAssertTrue(header.titlebarAppearsTransparent)
@@ -939,8 +1219,8 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                 transferredShadow.frame = NSRect(x: sidebarEdge, y: 0, width: 12, height: headerContent.bounds.height)
                 windowedShadow.isHidden = mode == "collapsed"
                 transferredShadow.isHidden = mode != "floating"
-                XCTAssertEqual(owner.sidebar.list.layer?.cornerRadius, mode == "floating" ? 18 : 0, "docked sidebar must have square corners")
-                XCTAssertEqual(owner.sidebar.list.layer?.borderWidth, mode == "floating" ? 1 / owner.window.backingScaleFactor : 0, "docked sidebar must not draw an extra outline")
+                XCTAssertEqual(owner.sidebar.list.layer?.cornerRadius, mode == "floating" ? 18 - 1 / owner.window.backingScaleFactor : 0, "inner clipping follows the card shape")
+                XCTAssertEqual(owner.sidebar.list.layer?.borderWidth, 0, "the separate card edge owns the outline")
                 transferredTabs.refreshHeader()
                 header.display()
                 if mode == "floating" {
@@ -952,7 +1232,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                     let finishLayout: @MainActor @Sendable () -> Void = {
                         let edge = owner.sidebar.list.convert(owner.sidebar.list.bounds, to: root).maxX
                         let left = tabs.convert(tabs.bounds, to: root).minX
-                        if abs(owner.sidebar.list.bounds.width - 320) < 0.5, let first = gap.value, abs(left - edge - first) < 0.5 {
+                        if abs((owner.sidebar.list.superview?.bounds.width ?? 0) - 320) < 0.5, let first = gap.value, abs(left - edge - first) < 0.5 {
                             laidOut.fulfill()
                         }
                     }
@@ -984,49 +1264,11 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                     await fulfillment(of: [laidOut], timeout: 0.3)
                     root.layoutSubtreeIfNeeded()
                     owner.window.display()
-                    let card = owner.sidebar.list.convert(owner.sidebar.list.bounds, to: root)
                     var parent = owner.sidebar.list.superview
                     while let view = parent, !(view is NSGlassEffectView) { parent = view.superview }
                     let glass = try XCTUnwrap(parent as? NSGlassEffectView)
-                    XCTAssertEqual(glass.cornerRadius, 18)
-                    let cardImage = try XCTUnwrap(glass.bitmapImageRepForCachingDisplay(in: glass.bounds))
-                    glass.cacheDisplay(in: glass.bounds, to: cardImage)
-                    let cardScale = CGFloat(cardImage.pixelsHigh) / glass.bounds.height
-                    for x in [2.0, glass.bounds.maxX - 2] {
-                        for y in [2.0, glass.bounds.maxY - 2] {
-                            let pixel = try XCTUnwrap(cardImage.colorAt(x: Int(x * cardScale), y: Int(y * cardScale)))
-                            XCTAssertLessThan(pixel.alphaComponent, 0.05, "floating card corners stay transparent without its separate shadow")
-                        }
-                    }
-                    for (name, view) in [("windowed", root), ("fullscreen-host", headerContent)] {
-                        let image = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-                        view.cacheDisplay(in: view.bounds, to: image)
-                        let scale = CGFloat(image.pixelsHigh) / view.bounds.height
-                        var sampled = 0
-                        for (corner, point) in [
-                            ("top-left", NSPoint(x: card.minX + 2, y: card.maxY - 2)),
-                            ("top-right", NSPoint(x: card.maxX - 2, y: card.maxY - 2)),
-                            ("bottom-left", NSPoint(x: card.minX + 2, y: card.minY + 2)),
-                            ("bottom-right", NSPoint(x: card.maxX - 2, y: card.minY + 2)),
-                        ] {
-                            let local = name == "windowed" ? point : header.convertPoint(fromScreen: owner.window.convertPoint(toScreen: root.convert(point, to: nil)))
-                            guard view.bounds.contains(local) else { continue }
-                            let color = try XCTUnwrap(image.colorAt(x: Int(local.x * scale), y: Int((view.bounds.maxY - local.y) * scale)))
-                            sampled += 1
-                            let cornerExpected = name == "fullscreen-host" ? NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1) : expected
-                            for (channel, value, expected) in [("red", color.redComponent, cornerExpected.redComponent),
-                                                               ("green", color.greenComponent, cornerExpected.greenComponent),
-                                                               ("blue", color.blueComponent, cornerExpected.blueComponent)] {
-                                if name == "fullscreen-host" {
-                                    XCTAssertEqual(value, expected, accuracy: 2 / 255, "\(hex) \(name) \(corner) outside floating arc \(channel)")
-                                } else {
-                                    XCTAssertLessThanOrEqual(value, expected + 2 / 255, "\(hex) \(corner) shadow cannot lighten \(channel)")
-                                    XCTAssertGreaterThanOrEqual(value, expected * (hex == "172029" ? 0.6 : 0.82) - 2 / 255, "\(hex) \(corner) bounded floating shadow \(channel)")
-                                }
-                            }
-                        }
-                        XCTAssertEqual(sampled, name == "windowed" ? 4 : 2)
-                    }
+                    XCTAssertNotNil(glass.layer?.mask as? CAShapeLayer)
+
                 }
                 let hostImage = try XCTUnwrap(headerContent.bitmapImageRepForCachingDisplay(in: headerContent.bounds))
                 headerContent.cacheDisplay(in: headerContent.bounds, to: hostImage)
@@ -1067,28 +1309,27 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                     view.cacheDisplay(in: view.bounds, to: image)
                     let scale = CGFloat(image.pixelsHigh) / view.bounds.height
                     let rect = tabs.convert(tabs.bounds, to: view)
-                    let x = Int(rect.minX * scale)
+                    let x = Int((rect.minX + 3) * scale)
                     let y = Int((view.bounds.maxY - rect.midY) * scale)
                     let inside = try XCTUnwrap(image.colorAt(x: x, y: y))
-                    let left = try XCTUnwrap(image.colorAt(x: x - 1, y: y))
-                    XCTAssertEqual(inside.redComponent * 255, left.redComponent * 255, accuracy: 6 / scale, "\(hex) \(name) \(mode) shadow column red continuity")
-                    XCTAssertEqual(inside.greenComponent * 255, left.greenComponent * 255, accuracy: 6 / scale, "\(hex) \(name) \(mode) shadow column green continuity")
-                    XCTAssertEqual(inside.blueComponent * 255, left.blueComponent * 255, accuracy: 6 / scale, "\(hex) \(name) \(mode) shadow column blue continuity")
                     let outside = try XCTUnwrap(image.colorAt(x: x, y: Int((view.bounds.maxY - rect.minY + 2) * scale)))
                     XCTAssertEqual(inside.redComponent, outside.redComponent, accuracy: 2 / 255, "\(hex) \(name) \(mode) shadow red continuity")
                     XCTAssertEqual(inside.greenComponent, outside.greenComponent, accuracy: 2 / 255, "\(hex) \(name) \(mode) shadow green continuity")
                     XCTAssertEqual(inside.blueComponent, outside.blueComponent, accuracy: 2 / 255, "\(hex) \(name) \(mode) shadow blue continuity")
                 }
-                for view in [owner.sidebar.terminalHost, root, headerContent, try XCTUnwrap(headerContent.superview)] {
-                    let image = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-                    view.cacheDisplay(in: view.bounds, to: image)
-                    let pixels = try XCTUnwrap(image.converting(to: .sRGB, renderingIntent: .default))
-                    let scale = CGFloat(pixels.pixelsHigh) / view.bounds.height
-                    // The trailing 28pt tab-strip slot contains the new-window plus.
-                    for y in [CGFloat(3), 26, 49] {
-                        try assertPaperPixel(pixels, x: pixels.pixelsWide - Int(40 * scale), y: Int(y * scale), expected: mode.hasPrefix("docked") ? (view.window === header ? headerPaperRGB["white"]! : headerPaperRGB[hex]!) : rgb, "\(hex) \(mode) header")
+                for backing in [owner.sidebar.tabs.visualHeader, paintedBackground] where !backing.bounds.isEmpty {
+                    let image = try XCTUnwrap(backing.bitmapImageRepForCachingDisplay(in: backing.bounds))
+                    backing.cacheDisplay(in: backing.bounds, to: image)
+                    let scale = CGFloat(image.pixelsHigh) / backing.bounds.height
+                    for y in [CGFloat(3), backing.bounds.midY, backing.bounds.height - 3] {
+                        try assertPaperPixel(image, x: image.pixelsWide - Int(40 * scale), y: Int(y * scale), expected: rgb, "\(hex) \(mode) strip paper")
                     }
                 }
+                let terminal = owner.sidebar.terminalHost
+                let terminalImage = try XCTUnwrap(terminal.bitmapImageRepForCachingDisplay(in: terminal.bounds))
+                terminal.cacheDisplay(in: terminal.bounds, to: terminalImage)
+                let terminalScale = CGFloat(terminalImage.pixelsHigh) / terminal.bounds.height
+                try assertPaperPixel(terminalImage, x: terminalImage.pixelsWide - Int(40 * terminalScale), y: Int(26 * terminalScale), expected: mode.hasPrefix("docked") ? rgb : shifted, "\(hex) \(mode) terminal background")
                 let paper = owner.sidebar.content
                 let paperImage = try XCTUnwrap(paper.bitmapImageRepForCachingDisplay(in: paper.bounds))
                 paper.cacheDisplay(in: paper.bounds, to: paperImage)
@@ -1097,63 +1338,6 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                     try assertPaperPixel(paperPixels, x: point.0, y: point.1, expected: headerPaperRGB[hex]!, "\(hex) \(mode) paper below band stays pure")
                 }
                 XCTAssertFalse(owner.window.isVisible)
-            }
-        }
-    }
-
-    func testSidebarShade() async throws {
-        XCTAssertEqual(ghostty_init(UInt(CommandLine.argc), CommandLine.unsafeArgv), GHOSTTY_SUCCESS)
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("shade-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory.appendingPathComponent("other"), withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let config = directory.appendingPathComponent("config.yaml")
-        let board = NSPasteboard(name: .init("shade-\(UUID().uuidString)"))
-        defer { board.releaseGlobally() }
-        let fixture = sidebarFixture()
-        for hex in ["fffaf0", "172029"] {
-            for value in [nil, "30%", "20%"] as [String?] {
-                try configYAML(at: config, background: hex, sidebarShade: value).write(to: config, atomically: true, encoding: .utf8)
-                let runtime = try XCTUnwrap(GhosttyRuntime(configFile: config.path, pasteboard: board))
-                let owner = privateOwner(host: .local, runtime: runtime, start: false)
-                defer { owner.close() }
-                let list = owner.sidebar.list
-                list.showFixture(fixture)
-                let root = try XCTUnwrap(owner.window.contentView?.superview)
-                let channels: [Double]
-                switch (hex, value) {
-                case ("fffaf0", nil): channels = [242.25, 237.5, 228]
-                case ("fffaf0", "30%"): channels = [178.5, 175, 168]
-                case ("fffaf0", _): channels = [204, 200, 192]
-                case (_, nil): channels = [34.6, 43.15, 51.7]
-                case (_, "30%"): channels = [92.6, 98.9, 105.2]
-                default: channels = [69.4, 76.6, 83.8]
-                }
-                let expected = NSColor(srgbRed: channels[0] / 255, green: channels[1] / 255, blue: channels[2] / 255, alpha: 1)
-                XCTAssertEqual(list.layer?.backgroundColor.flatMap { NSColor(cgColor: $0)?.usingColorSpace(.sRGB) }, expected, "\(hex) \(value ?? "unset")")
-                guard let value else { continue }
-                for mode in ["docked", "floating"] {
-                    owner.sidebar.dismissFloating()
-                    owner.sidebar.isCollapsed = mode != "docked"
-                    if mode == "docked" { owner.sidebar.splitView.setPosition(256, ofDividerAt: 0) }
-                    else { owner.sidebar.focusSidebar(nil) }
-                    root.layoutSubtreeIfNeeded()
-                    owner.sidebar.viewDidLayout()
-                    owner.window.display()
-                    await mainQueueFence()
-                    let rect = list.convert(list.bounds, to: root)
-                    let bitmap = try XCTUnwrap(root.bitmapImageRepForCachingDisplay(in: rect))
-                    root.cacheDisplay(in: rect, to: bitmap)
-                    let scale = CGFloat(bitmap.pixelsWide) / rect.width
-                    let empty = try XCTUnwrap(bitmap.colorAt(x: bitmap.pixelsWide / 2, y: bitmap.pixelsHigh - Int(30 * scale)))
-                    XCTAssertEqual(empty.redComponent, expected.redComponent, accuracy: 2 / 255, "\(hex) \(value) \(mode) red")
-                    XCTAssertEqual(empty.greenComponent, expected.greenComponent, accuracy: 2 / 255, "\(hex) \(value) \(mode) green")
-                    XCTAssertEqual(empty.blueComponent, expected.blueComponent, accuracy: 2 / 255, "\(hex) \(value) \(mode) blue")
-                    let image = NSImage(size: rect.size)
-                    image.addRepresentation(bitmap)
-                    let record = ProcessInfo.processInfo.environment["KIDO_VISUAL_RECORD"] == "1"
-                    if let failure = verifySnapshot(of: image, as: .pixels, named: "\(hex)-\(value == "30%" ? "darker" : "lighter")-\(mode)", record: record),
-                       !record || !failure.hasPrefix("Record mode is on.") { XCTFail(failure) }
-                }
             }
         }
     }
@@ -1175,22 +1359,22 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
             await fulfillment(of: [changed], timeout: 3)
         }
         for atomic in [false, true] {
-            try await reload { try "app: {sidebar: {shade: 30}}\n".write(to: file, atomically: atomic, encoding: .utf8) }
-            XCTAssertEqual(runtime.sidebarShade, 0.3)
+            try await reload { try "app: {sidebar: {font_size: 16}}\n".write(to: file, atomically: atomic, encoding: .utf8) }
+            XCTAssertEqual(runtime.values.sidebar.fontSize, 16)
             XCTAssertNil(runtime.configError)
-            try await reload { try "app: {sidebar: {shade: bad}}\n".write(to: file, atomically: atomic, encoding: .utf8) }
-            XCTAssertEqual(runtime.sidebarShade, 0.3)
-            XCTAssertTrue(runtime.configError?.problem.message.contains("shade") == true)
+            try await reload { try "app: {sidebar: {font_size: bad}}\n".write(to: file, atomically: atomic, encoding: .utf8) }
+            XCTAssertEqual(runtime.values.sidebar.fontSize, 16)
+            XCTAssertTrue(runtime.configError?.problem.message.contains("font_size") == true)
         }
-        try await reload { try "app: {sidebar: {shade: 70}}\n".write(to: file, atomically: true, encoding: .utf8) }
+        try await reload { try "app: {sidebar: {font_size: 20}}\n".write(to: file, atomically: true, encoding: .utf8) }
         XCTAssertNil(runtime.configError)
-        XCTAssertEqual(runtime.sidebarShade, 0.7)
+        XCTAssertEqual(runtime.values.sidebar.fontSize, 20)
         let events = runtime.visualWatchEvents, scheduled = runtime.visualReloadsScheduled
         try "swap".write(to: directory.appendingPathComponent("editor-swap"), atomically: true, encoding: .utf8)
         try await wait("unrelated directory event handled", within: 3) { runtime.visualWatchEvents > events }
         XCTAssertEqual(runtime.visualReloadsScheduled, scheduled)
         try await reload { try FileManager.default.removeItem(at: file) }
-        XCTAssertEqual(runtime.sidebarShade, 0.05)
+        XCTAssertEqual(runtime.values.sidebar.fontSize, 14)
     }
 
     func testSymlinkConfigReplacement() async throws {
@@ -1200,7 +1384,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
         defer { for path in [directory, targetDirectory] { try? FileManager.default.removeItem(at: path) } }
         let file = directory.appendingPathComponent("config.yaml")
         let target = targetDirectory.appendingPathComponent("target.yaml")
-        try "app: {sidebar: {shade: 20}}\n".write(to: target, atomically: false, encoding: .utf8)
+        try "app: {sidebar: {font_size: 12}}\n".write(to: target, atomically: false, encoding: .utf8)
         try FileManager.default.createSymbolicLink(at: file, withDestinationURL: target)
         let board = NSPasteboard(name: .init("linked-config-\(UUID().uuidString)"))
         defer { board.releaseGlobally() }
@@ -1212,11 +1396,11 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
             await fulfillment(of: [changed], timeout: 3)
         }
         try await reload { try FileManager.default.moveItem(at: target, to: targetDirectory.appendingPathComponent("old.yaml")) }
-        XCTAssertEqual(runtime.sidebarShade, 0.05)
-        try await reload { try "app: {sidebar: {shade: 30}}\n".write(to: target, atomically: false, encoding: .utf8) }
-        XCTAssertEqual(runtime.sidebarShade, 0.3)
-        try await reload { try "app: {sidebar: {shade: 40}}\n".write(to: target, atomically: false, encoding: .utf8) }
-        XCTAssertEqual(runtime.sidebarShade, 0.4)
+        XCTAssertEqual(runtime.values.sidebar.fontSize, 14)
+        try await reload { try "app: {sidebar: {font_size: 16}}\n".write(to: target, atomically: false, encoding: .utf8) }
+        XCTAssertEqual(runtime.values.sidebar.fontSize, 16)
+        try await reload { try "app: {sidebar: {font_size: 18}}\n".write(to: target, atomically: false, encoding: .utf8) }
+        XCTAssertEqual(runtime.values.sidebar.fontSize, 18)
         runtime.onConfigChange = {}
     }
 
@@ -1231,43 +1415,30 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
         let changed = expectation(description: "directory and config created")
         runtime.onConfigChange = { changed.fulfill() }
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try "app: {sidebar: {shade: 30}}\n".write(to: file, atomically: false, encoding: .utf8)
+        try "app: {sidebar: {font_size: 16}}\n".write(to: file, atomically: false, encoding: .utf8)
         await fulfillment(of: [changed], timeout: 3)
-        XCTAssertEqual(runtime.sidebarShade, 0.3)
+        XCTAssertEqual(runtime.values.sidebar.fontSize, 16)
         runtime.onConfigChange = {}
     }
 
-    func testSidebarContrastDark100() async throws { try await sidebarContrast(hex: "172029", value: "100%", appearance: .aqua) }
-    func testSidebarContrastLight100() async throws { try await sidebarContrast(hex: "fffaf0", value: "100%", appearance: .darkAqua) }
-    func testSidebarContrastLight60() async throws { try await sidebarContrast(hex: "fffaf0", value: "60%", appearance: .darkAqua) }
+    func testSidebarDefaultLight() async throws { try await sidebarPaper(hex: "fff9ec", appearance: .aqua) }
+    func testSidebarDefaultDark() async throws { try await sidebarPaper(hex: "171717", appearance: .darkAqua) }
 
-    func testSidebarDefaultLight() async throws { try await sidebarContrast(hex: "fff9ec", value: nil, appearance: .aqua) }
-    func testSidebarDefaultDark() async throws { try await sidebarContrast(hex: "171717", value: nil, appearance: .darkAqua) }
-
-    private func sidebarContrast(hex: String, value: String?, appearance: NSAppearance.Name, testName: String = #function) async throws {
+    private func sidebarPaper(hex: String, appearance: NSAppearance.Name, testName: String = #function) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("contrast-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let config = directory.appendingPathComponent("config.yaml")
-        try configYAML(at: config, background: hex, sidebarShade: "0").write(to: config, atomically: false, encoding: .utf8)
-        let board = NSPasteboard(name: .init("contrast-\(UUID().uuidString)"))
+        try "app: {theme: \(appearance == .aqua ? "kido-light" : "kido-dark")}\n".write(to: config, atomically: false, encoding: .utf8)
+        let board = NSPasteboard(name: .init("paper-\(UUID().uuidString)"))
         defer { board.releaseGlobally() }
         let runtime = try XCTUnwrap(GhosttyRuntime(configFile: config.path, pasteboard: board))
         let owner = privateOwner(host: .local, runtime: runtime, start: false)
-        defer { runtime.onConfigChange = {}; owner.close() }
-        let terminalAppearance = owner.window.effectiveAppearance.name
-        if value != nil { XCTAssertNotEqual(owner.sidebar.list.effectiveAppearance.name, appearance) }
-        let changed = expectation(description: "shade crosses contrast threshold")
-        runtime.onConfigChange = { owner.updateAppearance(); changed.fulfill() }
-        try configYAML(at: config, background: hex, sidebarShade: value).write(to: config, atomically: false, encoding: .utf8)
-        await fulfillment(of: [changed], timeout: 3)
+        defer { owner.close() }
         XCTAssertEqual(owner.sidebar.list.effectiveAppearance.name, appearance)
-        XCTAssertEqual(owner.window.effectiveAppearance.name, terminalAppearance)
-        if value == nil {
-            let color = try XCTUnwrap(owner.sidebar.listBackground?.usingColorSpace(.sRGB))
-            let rgb = [color.redComponent, color.greenComponent, color.blueComponent].map { Int(($0 * 255).rounded()) }
-            XCTAssertEqual(rgb, hex == "fff9ec" ? [242, 237, 224] : [35, 35, 35])
-        }
+        let color = try XCTUnwrap(owner.sidebar.listBackground?.usingColorSpace(.sRGB))
+        let rgb = [color.redComponent, color.greenComponent, color.blueComponent].map { Int(($0 * 255).rounded()) }
+        XCTAssertEqual(rgb, hex == "fff9ec" ? [255, 249, 236] : [23, 23, 23])
         let list = owner.sidebar.list
         list.showFixture(sidebarFixture())
         for floating in [false, true] {
@@ -1281,16 +1452,28 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
             owner.window.display()
             await mainQueueFence()
             XCTAssertEqual(list.visualTable.effectiveAppearance.name, appearance)
+            let cell = try XCTUnwrap(list.visualTable.view(atColumn: 0, row: 0, makeIfNecessary: true) as? SidebarCell)
+            XCTAssertEqual(cell.theme.ink, runtime.foreground)
+            XCTAssertEqual(cell.alphaValue, 1)
+            XCTAssertEqual(list.alphaValue, 1)
             for item in owner.window.toolbar?.items ?? [] where item.itemIdentifier.rawValue == "sessionTitle" {
                 XCTAssertEqual(item.view?.effectiveAppearance.name, appearance)
             }
-            if floating { XCTAssertEqual(owner.sidebar.tabs.effectiveAppearance.name, terminalAppearance) }
+            if floating { XCTAssertEqual(owner.sidebar.tabs.effectiveAppearance.name, appearance) }
             else { XCTAssertNil(owner.window.toolbar?.items.first { $0.itemIdentifier.rawValue == "windowTabs" }) }
             let rect = list.convert(list.bounds, to: root)
             let bitmap = try XCTUnwrap(root.bitmapImageRepForCachingDisplay(in: rect))
             root.cacheDisplay(in: rect, to: bitmap)
             let image = NSImage(size: rect.size)
             image.addRepresentation(bitmap)
+            do {
+                let expected: [Double] = hex == "fff9ec" ? [255, 249, 236] : [23, 23, 23]
+                let scale = CGFloat(bitmap.pixelsHigh) / rect.height
+                for x in [24, rect.width / 2, rect.width - 24] {
+                    try assertPaperPixel(bitmap, x: Int(x * scale), y: bitmap.pixelsHigh - Int(30 * scale), expected: expected,
+                                         "pure sidebar paper, \(floating ? "floating" : "docked")")
+                }
+            }
             let record = ProcessInfo.processInfo.environment["KIDO_VISUAL_RECORD"] == "1"
             if let failure = verifySnapshot(of: image, as: .pixels, named: floating ? "floating" : "docked", record: record, testName: testName),
                !record || !failure.hasPrefix("Record mode is on.") { XCTFail(failure) }
@@ -1325,7 +1508,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                 let changed = expectation(description: "Ghostty config reload \(hex)")
                 runtime.onConfigChange = { [weak owner] in owner?.updateAppearance(); changed.fulfill() }
                 let config = try XCTUnwrap(ghostty_config_new())
-                let text = "background = #\(hex)\n"
+                let text = "background = #\(hex)\nforeground = #\(hex == "fffaf0" ? "424242" : "c9c9c9")\n"
                 ghostty_config_load_string(config, text, UInt(text.utf8.count), "/live-header")
                 ghostty_config_finalize(config)
                 ghostty_app_update_config(runtime.app, config)
@@ -1334,10 +1517,11 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                 XCTAssertEqual(owner.window.appearance?.name, appearance, "\(hex) main window")
                 XCTAssertEqual(tabs.effectiveAppearance.name, appearance, "\(hex) tabs transferred=\(transferred)")
                 XCTAssertEqual(tabs.window?.appearance?.name, appearance, "\(hex) host transferred=\(transferred)")
-                let view = try XCTUnwrap(tabs.window?.contentView)
+                let hostView = try XCTUnwrap(tabs.window?.contentView)
+                let view = transferred ? hostView : try XCTUnwrap(hostView.superview)
                 let image = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
                 view.cacheDisplay(in: view.bounds, to: image)
-                let expected = headerPaperRGB["\(hex)-shifted"]!
+                let expected = headerPaperRGB[hex]!
                 if transferred {
                     XCTAssertNil(owner.sidebar.headerDivider(in: header))
                     try assertPaperPixel(image, x: 20, y: 10, expected: expected)
@@ -1374,14 +1558,14 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                 try configYAML(at: config, background: hex, unfocusedShift: shift).write(to: config, atomically: true, encoding: .utf8)
                 await fulfillment(of: [changed], timeout: 3)
                 owner.window.display()
-                let expected = headerPaperRGB["\(hex)-shifted" + (shift == 10 ? "10" : "")]!
+                let expected = headerPaperRGB[hex]!
                 let root = try XCTUnwrap(owner.window.contentView?.superview)
                 let image = try XCTUnwrap(root.bitmapImageRepForCachingDisplay(in: root.bounds))
                 root.cacheDisplay(in: root.bounds, to: image)
                 let pixels = try XCTUnwrap(image.converting(to: .sRGB, renderingIntent: .default))
                 let scale = CGFloat(pixels.pixelsHigh) / root.bounds.height
                 try assertPaperPixel(pixels, x: pixels.pixelsWide - Int(40 * scale), y: Int(26 * scale), expected: expected, "\(hex) shift-only reload repaints band")
-                XCTAssertEqual(owner.sidebar.tabs.theme.background, owner.window.backgroundColor)
+                XCTAssertEqual(owner.sidebar.tabs.theme.background.paper, runtime.background)
                 XCTAssertEqual(owner.sidebar.content.layer?.backgroundColor, runtime.background.cgColor)
             }
         }

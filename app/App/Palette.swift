@@ -189,7 +189,7 @@ final class PaletteList: NSTableView, NSTableViewDataSource, NSTableViewDelegate
             guard let entry else { return }
             NSGraphicsContext.saveGraphicsState()
             defer { NSGraphicsContext.restoreGraphicsState() }
-            if let status = entry.status { drawStatusMark(status, at: NSPoint(x: 24, y: bounds.midY), flipped: true) }
+            if let status = entry.status { drawStatusMark(status == .working ? .running : status, at: NSPoint(x: 24, y: bounds.midY), flipped: true, color: Chrome.systemStatus(status)) }
             if let swatch = entry.swatch { Chrome.drawRuntimeSwatch(swatch, at: NSPoint(x: 24, y: bounds.midY), dark: dark) }
             if let symbol = entry.symbol.flatMap({ NSImage(systemSymbolName: $0, accessibilityDescription: nil) }) {
                 let image = symbol.withSymbolConfiguration(.init(pointSize: 12, weight: .regular).applying(.init(hierarchicalColor: Chrome.inkSecondary))) ?? symbol

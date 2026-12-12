@@ -5,39 +5,47 @@ import SidebarFeed
 struct SidebarMetrics: Equatable {
     let title: CGFloat
     let detail: CGFloat
-    let density: KoSchema.SidebarDensity
     let regular: NSFont
-    let selected: NSFont
+    let code: NSFont
     let section: NSFont
     let tail: NSFont
-    let clock: NSFont
+    let closedFoldWidth: CGFloat
+    let openFoldWidth: CGFloat
+    static let endedArm: CGFloat = 2.2
+    static let checkArm: CGFloat = 2.8
+    static let markStroke: CGFloat = 2
 
     init(_ settings: KoSchema.SidebarSettings) {
         title = settings.fontSize
         detail = min(settings.detailFontSize, settings.fontSize)
-        density = settings.density
         regular = .systemFont(ofSize: title)
-        selected = .systemFont(ofSize: title, weight: .semibold)
+        code = .monospacedSystemFont(ofSize: detail, weight: .regular)
         section = .systemFont(ofSize: detail, weight: .semibold)
         tail = .systemFont(ofSize: detail)
-        clock = .monospacedDigitSystemFont(ofSize: detail, weight: .regular)
+        closedFoldWidth = ceil(("›" as NSString).size(withAttributes: [.font: code]).width)
+        openFoldWidth = ceil(("⌄" as NSString).size(withAttributes: [.font: code]).width)
     }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.title == rhs.title && lhs.detail == rhs.detail && lhs.density == rhs.density
+        lhs.title == rhs.title && lhs.detail == rhs.detail
     }
     var titleLine: CGFloat { (title * 1.36).rounded() }
-    var top: CGFloat { density == .compact ? 2 : 5 }
-    var bottom: CGFloat { density == .compact ? 1 : 4 }
+    var top: CGFloat { 2 }
+    var bottom: CGFloat { 2 }
     var paneHeight: CGFloat { top + titleLine + bottom }
-    var indent: CGFloat { title + 8 }
-    var numberWidth: CGFloat { ("0" as NSString).size(withAttributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: detail, weight: .semibold)]).width.rounded() }
-    var indicatorTrailing: CGFloat { 13 }
+    var numberColumn: CGFloat { (detail * 1.4).rounded() }
+    func markWidth(_ status: SidebarRow.Status) -> CGFloat {
+        switch status {
+        case .working: 15
+        case .done, .endedClean: 2 * Self.checkArm + Self.markStroke
+        case .endedFailed: 2 * Self.endedArm + Self.markStroke
+        case .error, .waiting, .running, .quiet: 6
+        }
+    }
     func capitalBaseline(_ font: NSFont, center: CGFloat) -> CGFloat { center + font.capHeight / 2 }
-    var detailBaseline: CGFloat { regular.ascender - clock.ascender }
-    var detailLine: CGFloat { detail + 3 }
+    var detailBaseline: CGFloat { regular.ascender - code.ascender }
+    var detailLine: CGFloat { detail + 4 }
     var radius: CGFloat { detail - 4 }
-    var closeGlyph: CGFloat { (detail - 3).rounded() }
     var plusGlyph: CGFloat { detail.rounded() }
     var actionGlyph: CGFloat { (detail - 1).rounded() }
     var errorGlyph: CGFloat { (detail + 1).rounded() }
@@ -54,45 +62,40 @@ struct SidebarMetrics: Equatable {
     var minimumWidth: CGFloat { min(400, max(256, (title * 18.3).rounded())) }
     var maximumWidth: CGFloat { max(360, minimumWidth) }
 
-    var sessionLocalFont: NSFont { .systemFont(ofSize: title + 1, weight: .bold) }
-    var sessionRemoteFont: NSFont { .systemFont(ofSize: title - 1, weight: .bold) }
-    var sessionIdentityFont: NSFont { .systemFont(ofSize: detail - 1) }
-    var sessionLocalHeight: CGFloat { paneHeight + 2 }
-    var sessionRemoteHeight: CGFloat { sessionLocalHeight + 6 }
+    var sessionNameFont: NSFont { .systemFont(ofSize: title + 2, weight: .semibold) }
+    var sessionBaseHeight: CGFloat { sessionNameLine + 12 }
     var sessionGap: CGFloat { 10 }
-    var sessionInset: CGFloat { 10 }
+    var sessionInset: CGFloat { 12 }
     var sessionControlSize: NSSize { NSSize(width: 22, height: 20) }
     var sessionControlGap: CGFloat { 8 }
-    var sessionControlOverhang: CGFloat { 4 }
-    var sessionPlusGlyph: CGFloat { detail - 2 }
+    var sessionTop: CGFloat { 8 }
+    var markInset: CGFloat { 8 }
+    var sessionPlusGap: CGFloat { 12 }
+    var sessionFoldGap: CGFloat { 4 }
+    var sessionOpenGap: CGFloat { 10 }
+    var reasonGap: CGFloat { 10 }
     var sessionWindowGlyph: CGFloat { detail + 1 }
-    var sessionSpinner: CGFloat { 12 }
-    var sessionNameLine: CGFloat { 16 }
-    var sessionIdentityLine: CGFloat { 12 }
+    var sessionNameLine: CGFloat { title + 8 }
+    var actionFont: NSFont { .systemFont(ofSize: detail + 1) }
+    var actionLine: CGFloat { detail + 6 }
+    var newSessionHeight: CGFloat { 22 }
     var sessionMinimumName: CGFloat { 40 }
     func sessionHeight(_ header: SessionHeader) -> CGFloat {
-        let base: CGFloat = switch header.place { case .local: sessionLocalHeight; case .remote: sessionRemoteHeight }
-        if case .local = header.place, case .needsUser = header.availability { return base + detailLine }
-        return base
+        if case .local = header.place, case .needsUser = header.availability { return sessionBaseHeight + actionLine }
+        return sessionBaseHeight
     }
 
-    var locationHeight: CGFloat { 2 * detail + 4 }
-    var locationGap: CGFloat { 16 }
+    var locationHeight: CGFloat { detail + 16 }
+    var locationGap: CGFloat { 10 }
     var locationLine: CGFloat { 1 }
-    var locationLineGap: CGFloat { 4 }
-    var locationInset: CGFloat { 20 }
-    var locationCloud: CGFloat { detail + 2 }
-    var locationNameGap: CGFloat { 6 }
-    var locationNameX: CGFloat { locationInset + locationCloud + locationNameGap }
-    var locationHoverInset: CGFloat { 10 }
+    var locationInset: CGFloat { 12 }
     var locationControl: NSSize { sessionControlSize }
-    var locationConnectWidth: CGFloat { ("Connect" as NSString).size(withAttributes: [.font: tail]).width.rounded(.up) + 8 }
     func locationHeight(_ state: SessionMenuRow.HeaderState) -> CGFloat {
-        let reason: CGFloat = if case .needsUser = state { detailLine } else { 0 }
-        return locationHeight + reason + locationLine + locationLineGap
+        let reason: CGFloat = if case .needsUser = state { actionLine } else { 0 }
+        return locationHeight + reason
     }
     func recentHeight(_ state: SessionMenuRow.HostState) -> CGFloat {
-        let reason: CGFloat = if case .failed = state { detailLine } else { 0 }
+        let reason: CGFloat = if case .failed = state { actionLine } else { 0 }
         return locationHeight + reason
     }
 
@@ -100,5 +103,5 @@ struct SidebarMetrics: Equatable {
         paneHeight + (row.secondText.isEmpty ? 0 : detailLine)
     }
 
-    func leading(_ row: SidebarRow) -> CGFloat { 10 + numberWidth + 6 + title + 6 + CGFloat(row.indent) * indent }
+    func leading(_ row: SidebarRow) -> CGFloat { row.indent == 0 ? 12 + numberColumn + 6 : 38 + CGFloat(row.indent - 1) * title }
 }
