@@ -49,7 +49,7 @@ export function TopicsList(props: { rows: readonly TopicRow[]; current: string; 
     const row = rows.find(item => item.id === mark);
     if (event.key === 'Enter' && mark !== undefined) { event.preventDefault(); props.onShow(mark); return; }
     if (event.key === 'F2' && row) { event.preventDefault(); keyed.current = false; setEdit({ id: row.id, name: row.name ?? '' }); return; }
-    if ((event.key === 'Delete' || event.key === 'Backspace') && row && !row.working) { event.preventDefault(); props.onArchive(row.id, !row.archived); return; }
+    if ((event.key === 'Delete' || event.key === 'Backspace') && row && !row.working && !row.waiting) { event.preventDefault(); props.onArchive(row.id, !row.archived); return; }
     const next = listKey(event.key, all.indexOf(mark ?? props.current), all.length, 'top');
     if (next === undefined) return;
     event.preventDefault();
@@ -80,7 +80,7 @@ export function TopicsList(props: { rows: readonly TopicRow[]; current: string; 
             : <span className="ko-topic-name" onDoubleClick={() => { keyed.current = false; setEdit({ id: row.id, name: row.name ?? '' }); }}>{row.name ?? 'New topic'}</span>}
           <span className="ko-topic-mark">
             <span className="ko-topic-mark-rest">{sign.type === 'working' ? <span className="ko-dots" role="img" aria-label="working"><span /><span /><span /></span> : sign.type === 'waiting' ? <span className="ko-dot ko-dot-waiting" role="img" aria-label="waits for you" /> : sign.type === 'queued' ? 'queued' : sign.type === 'unread' ? <span className="ko-count" aria-label={`${sign.count} new`}>{sign.count}</span> : sign.text}</span>
-            {!row.working && <button type="button" className="ko-topic-act" tabIndex={-1} aria-label={row.archived ? 'Restore' : 'Archive'} onClick={event => { event.stopPropagation(); props.onArchive(row.id, !row.archived); }}>{row.archived ? '↺' : '×'}</button>}
+            {!row.working && !row.waiting && <button type="button" className="ko-topic-act" tabIndex={-1} aria-label={row.archived ? 'Restore' : 'Archive'} onClick={event => { event.stopPropagation(); props.onArchive(row.id, !row.archived); }}>{row.archived ? '↺' : '×'}</button>}
           </span>
         </div>
       </div>;

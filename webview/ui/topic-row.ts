@@ -2,8 +2,8 @@ export type TopicRow = { id: string; name: string | undefined; colour: 0 | 1 | 2
 export type TopicMark = { type: 'working' } | { type: 'waiting' } | { type: 'queued' } | { type: 'unread'; count: number } | { type: 'time'; text: string };
 const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 export function topicMark(row: TopicRow, now: Date): TopicMark {
-  if (row.working) return { type: 'working' };
   if (row.waiting) return { type: 'waiting' };
+  if (row.working) return { type: 'working' };
   if (row.queued) return { type: 'queued' };
   if (row.unread > 0) return { type: 'unread', count: row.unread };
   const at = new Date(row.at);

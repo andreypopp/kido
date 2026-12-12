@@ -170,6 +170,16 @@ export async function batch4(context: Context, page: Page): Promise<void> {
           await web.keyboard.press('End');
           await web.keyboard.press('Enter');
           equal((await events()).at(-1), 'show:d');
+          await press('Wait c');
+          await list.locator('.ko-dot-waiting').waitFor();
+          await list.focus();
+          await web.keyboard.press('Home');
+          await web.keyboard.press('ArrowDown');
+          await web.keyboard.press('ArrowDown');
+          require((await marked())[0]?.startsWith('Topic c'), 'The mark is on the waiting topic');
+          await web.keyboard.press('Delete');
+          equal((await events()).at(-1), 'show:d', 'A waiting topic is not archived by the key');
+          equal(await list.locator('.ko-topic', { hasText: 'Topic c' }).getByRole('button', { name: 'Archive' }).count(), 0, 'A waiting topic has no archive control');
         } else if (scenario === 'topics-rename') {
           await list.focus();
           await web.keyboard.press('ArrowDown');

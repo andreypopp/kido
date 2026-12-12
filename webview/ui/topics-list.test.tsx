@@ -11,8 +11,8 @@ const list = (rows: TopicRow[], current: string, form: 'wide' | 'narrow' = 'wide
 
 test('a topic has one mark, by rank, and its time by the day', () => {
   const all = { working: true, waiting: true, queued: true, unread: 2 };
-  assert.deepEqual(topicMark(row('a', all), now), { type: 'working' });
-  assert.deepEqual(topicMark(row('a', { ...all, working: false }), now), { type: 'waiting' });
+  assert.deepEqual(topicMark(row('a', all), now), { type: 'waiting' });
+  assert.deepEqual(topicMark(row('a', { ...all, waiting: false }), now), { type: 'working' });
   assert.deepEqual(topicMark(row('a', { queued: true, unread: 2 }), now), { type: 'queued' });
   assert.deepEqual(topicMark(row('a', { unread: 2 }), now), { type: 'unread', count: 2 });
   assert.deepEqual(topicMark(row('a'), now), { type: 'time', text: '09:05' });
@@ -34,7 +34,7 @@ test('with no hold archived rows go last; a hold keeps every place and takes a n
 });
 
 test('the wide list marks the topic on the screen and gives each row its colour', () => {
-  const markup = list([row('a', { colour: 2, unread: 3 }), row('b', { name: undefined, colour: 5, working: true }), row('c', { archived: true })], 'a');
+  const markup = list([row('a', { colour: 2, unread: 3 }), row('b', { name: undefined, colour: 5, working: true }), row('w', { waiting: true }), row('c', { archived: true })], 'a');
   assert.match(markup, /class="ko-row ko-topic ko-topic-current"[^>]*data-topic-colour="2"[^>]*aria-current="true"/);
   assert.match(markup, /class="ko-row ko-topic ko-topic-new"[^>]*data-topic-colour="new"[^>]*aria-current="false"/);
   assert.match(markup, /data-topic-colour="5"[^>]*>.*?New topic<\/span>/);
