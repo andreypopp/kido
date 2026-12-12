@@ -92,6 +92,29 @@ const root = "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDif
     assert.deepEqual(geometry, [0, 0, 0]);
     return { columns, geometry, thumb: 'not observable in headless WebKit' };
   });
+  for (const theme of ['light', 'dark'] as const) await pin(`tree current fill ${theme}`, 'production', async page => {
+    await page.emulateMedia({ colorScheme: theme });
+    const path = 'src/block.ts';
+    const read = () => js<{ background: string; fill: string; page: string; shadow: string; lines: string; height: number }>(page, `(()=>{const row=window.kodiff.tree.getFileTreeContainer().shadowRoot.querySelector('[data-item-path="${path}"]'),probe=document.createElement('div');row.append(probe);probe.style.background='color-mix(in srgb,var(--accent) 12%,var(--ko-bg))';const fill=getComputedStyle(probe).backgroundColor;probe.style.background='var(--ko-bg)';const background=getComputedStyle(probe).backgroundColor;probe.style.boxShadow='inset 0 1px var(--accent),inset 0 -1px var(--accent)';const lines=getComputedStyle(probe).boxShadow;probe.remove();return {background:getComputedStyle(row).backgroundColor,fill,page:background,shadow:getComputedStyle(row).boxShadow,lines,height:row.getBoundingClientRect().height}})()`);
+    await until(page, `!!window.kodiff.tree.getFileTreeContainer().shadowRoot.querySelector('[data-item-path="${path}"]')`, `window.kodiff.tree.scrollToPath('${path}',{focus:false})`);
+    await js(page, `window.kodiff.tree.getItem('${path}').deselect()`);
+    const plain = await read();
+    await js(page, `window.kodiff.tree.getItem('${path}').select()`);
+    const selected = await read();
+    assert.equal(selected.background, selected.fill, 'current file has the 12% accent fill');
+    await page.locator('#diff').focus();
+    await page.keyboard.press('t');
+    await js(page, `window.kodiff.tree.focusPath('${path}')`);
+    const both = await read();
+    assert.equal(both.background, both.fill, 'focus keeps the current fill');
+    assert.equal(both.shadow, both.lines, 'focus keeps both accent lines');
+    await js(page, `window.kodiff.tree.getItem('${path}').deselect()`);
+    const focused = await read();
+    assert.equal(focused.background, focused.page, 'focus without selection has the page colour');
+    assert.equal(focused.shadow, focused.lines);
+    assert.deepEqual([selected.height, both.height, focused.height], [plain.height, plain.height, plain.height], 'selection and focus do not change row height');
+    return { plain, selected, both, focused };
+  });
   for (const size of [11, 13, 19.5]) await pin(`scaled layout stability ${size}`, "production", async page => {
     if (size === 19.5) await page.setViewportSize({ width: 1600, height: 800 });
     await js(page, `(()=>{document.documentElement.style.setProperty('--ko-font-size','${size}px');window.dispatchEvent(new Event('ko-theme'))})()`);

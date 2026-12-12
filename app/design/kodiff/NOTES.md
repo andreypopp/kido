@@ -224,8 +224,8 @@ Right) fold and unfold a directory;
 Return goes to the file in the diff, with the cursor on its
 header, and the keys go back to the diff; `v` marks the file;
 Escape goes back to the diff's cursor without a move. The tree's
-cursor is the 8% fill with a 1 px accent outline; the row of the
-file in view keeps its plain fill.
+cursor has a 1 px accent line above and below its row; the row of
+the file in view has its bar and its 12% fill ("Fewer surfaces").
 
 **The Send menu** (`S`): it opens at the button with the chosen
 agent marked. Up and Down move; Return sends to the marked agent
@@ -391,7 +391,7 @@ current file. No hairline divides regions.
 | Tree panel | Merges with the page: no fill, no line at its right. The diff's number column and 8 px of space divide them. | The user. |
 | Tree's top block (source, totals) | Stays as text. | It was text already. |
 | Filter | Becomes text: "Filter files" and `/` in the faint tone, with no field. While it has the focus: the typed text and a 1 px accent line under it. | A field with a border is a surface for a control that is used seldom. |
-| Current file in the tree | A 2 px accent bar in a fixed slot at the row's left edge. No fill, no weight change. | The user: bold moves the text. |
+| Current file in the tree | A 2 px accent bar in a fixed slot at the row's left edge and a fill of 12% accent in the page's colour (the user, 2026-12-12: as the current topic in koa; the bar alone made the tree's cursor read as the current file). No weight change. The tree's keyboard cursor keeps its two accent lines; a row that is both has both. Mockup state 6e. | The user: bold moves the text. |
 | Tree's keyboard cursor | The same 1 px accent lines above and below the row as the diff's cursor. | One cursor look. |
 | Comment count in the tree | The number in the accent colour, no pill. | A pill is a fill. |
 | Tree's foot | No line above it. "Comments 4" and "Split Stacked" are text: on is the text colour (Comments also has a 1 px accent underline), off is the secondary tone. No weight change. | Buttons with borders were three more surfaces. |

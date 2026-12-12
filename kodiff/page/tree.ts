@@ -28,9 +28,10 @@ export function createTree(host: HTMLElement, files: File[], preparedInput: File
 [data-item-type="folder"] [data-item-section="git"]{visibility:hidden}
 [data-type="item"]{font-weight:400;border-radius:0}
 [data-type="item"]::after{content:"";position:absolute;inset:0 auto 0 0;width:2px;background:transparent;pointer-events:none}
-[data-item-selected="true"]{background:var(--ko-bg)}
+[data-item-selected="true"]{background:color-mix(in srgb,var(--accent) 12%,var(--ko-bg))}
 [data-item-selected="true"]::after{background:var(--accent)}
-[data-item-focused="true"]{background:var(--ko-bg);box-shadow:inset 0 1px var(--accent),inset 0 -1px var(--accent)}
+[data-item-focused="true"]{box-shadow:inset 0 1px var(--accent),inset 0 -1px var(--accent)}
+[data-item-focused="true"]:not([data-item-selected="true"]){background:var(--ko-bg)}
 [data-type="item"]::before{outline:none!important}
 [data-item-section="spacing-item"]{border-color:transparent}
 [data-item-section="decoration"] > span > span{white-space:pre}
