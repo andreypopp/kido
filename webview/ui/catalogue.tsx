@@ -146,6 +146,8 @@ function Parts(): ReactNode {
       setMore({ cut, word, anchor: { left: anchor.left - bounds.left, top: anchor.top - bounds.top, bottom: anchor.bottom - bounds.top } });
     }} /></div><output aria-label="Chosen ancestor">{chosenAncestor}</output></section>
     {more && <div ref={menu}><Popup anchor={more.anchor} label="Ancestors" onClose={() => setMore(undefined)}><List rows={more.cut} marked={moreMarked} from="top" label="Ancestors" onMark={setMoreMarked} onChoose={index => { more.cut[index]?.onClick?.(); setMore(undefined); }} row={crumb => crumb.label} /></Popup></div>}
+    <h2>Surface</h2>
+    <div className="ko-surface ko-catalogue-surface" data-component="surface">The popup's edge and shadow, with no placement: kodiff's floating tree and keys card.</div>
     <h2>Popup rows</h2>
     <section className="ko-catalogue-rows" data-component="popup-rows">
       <div className="ko-catalogue-static" role="listbox" aria-label="Models">

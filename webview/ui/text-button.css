@@ -7,7 +7,7 @@
   white-space: nowrap;
 }
 .ko-text-button:hover { color: var(--ko-fg); }
-.ko-text-button-main, .ko-text-button-main:hover { color: var(--accent); font-weight: 600; }
+.ko-text-button-main, .ko-text-button-main:hover { color: var(--action); font-weight: 600; }
 .ko-text-button-danger, .ko-text-button-danger:hover { color: var(--error); }
 .ko-text-button:disabled, .ko-text-button:disabled:hover { color: var(--faint-text); }
 .ko-text-button:focus-visible {
