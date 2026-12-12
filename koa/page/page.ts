@@ -69,7 +69,7 @@ const stored: unknown = history.state;
 const pageMemory = (stored: unknown): stored is PageMemory => isRecord(stored) && Array.isArray(stored.scroll) && stored.scroll.every(saved => {
   if (!isRecord(saved) || !isRecord(saved.scope) || typeof saved.scope.view !== 'string' || saved.scope.topic !== undefined && !parseTopicId(saved.scope.topic) || saved.scope.sessionId !== undefined && typeof saved.scope.sessionId !== 'string' || !Number.isInteger(saved.last) || saved.transcript !== undefined && typeof saved.transcript !== 'string' || saved.room !== undefined && (!isRecord(saved.room) || saved.room.after !== undefined && !Number.isInteger(saved.room.after) || typeof saved.room.epoch !== 'string')) return false;
   if (!('anchor' in saved)) return true;
-  if (!isRecord(saved.anchor) || saved.anchor.edge !== 'row' && saved.anchor.edge !== 'divider' || typeof saved.anchor.offset !== 'number' || !Number.isFinite(saved.anchor.offset) || !isRecord(saved.anchor.item)) return false;
+  if (!isRecord(saved.anchor) || saved.anchor.edge !== 'row' || typeof saved.anchor.offset !== 'number' || !Number.isFinite(saved.anchor.offset) || !isRecord(saved.anchor.item)) return false;
   const item = saved.anchor.item;
   return item.kind === 'message' && Number.isInteger(item.seq) && (item.row === undefined || isRecord(item.row) && isRecord(item.row.source) && Number.isInteger(item.row.source.seq) && (item.row.kind === 'text' && item.row.source.kind === 'block' && Number.isInteger(item.row.source.index) || item.row.kind === 'run' && (item.row.source.kind === 'item' || item.row.source.kind === 'block' && Number.isInteger(item.row.source.index)))) || item.kind === 'job' && Number.isInteger(item.byte);
 }) && Array.isArray(stored.since) && stored.since.every(entry => Array.isArray(entry) && entry.length === 3 && parseTopicId(entry[0]) !== undefined && typeof entry[1] === 'string' && Number.isInteger(entry[2]) && entry[2] >= 0) && Array.isArray(stored.topics) && stored.topics.every(entry => Array.isArray(entry) && entry.length === 2 && typeof entry[0] === 'string' && parseTopicId(entry[1]) !== undefined) && Array.isArray(stored.drafts) && stored.drafts.every(entry => Array.isArray(entry) && entry.length === 2 && entry.every(value => typeof value === 'string'));
@@ -189,7 +189,6 @@ function refreshItems(outgoing?: { anchor: Measure['anchor'] }) {
 let scrolling = scrollInitial({ view: '', sessionId: undefined }, memory?.scroll);
 let scrollDecision: Decision = { room: 0, latest: { show: false, count: 0 }, windowTop: 0, frame: false };
 let lastMeasurement: Measure | undefined;
-let divider: HTMLElement | undefined;
 let dockHeight = 0, roomHeight = 0;
 let epoch = '', after = -1, floor: number | undefined, delay = 200;
 let escaped = false, dialogId: string | undefined;
@@ -512,7 +511,6 @@ function measure(): Measure {
       top: top + box.top - rect.top,
       bottom: top + box.bottom - rect.top,
     };
-    if (view.classList.contains('ko-unread')) row.leading = row.top + parseFloat(getComputedStyle(view, '::after').top);
     mounted.set(item.kind === 'message' ? item.seq : item.byte, { row, element: view });
     if (item.kind === 'message') {
       const keys = unitRows(item.seq); units.set(item.seq, keys);
@@ -521,7 +519,6 @@ function measure(): Measure {
         if (!target) continue;
         const bounds = target === view ? box : target.getBoundingClientRect();
         const row: Row = { item: address, top: top + bounds.top - rect.top, bottom: top + bounds.bottom - rect.top };
-        if (target.classList.contains('ko-unread')) row.leading = row.top + parseFloat(getComputedStyle(target, '::after').top);
         projected.set(rowKey(key), { element: target, row });
       }
     }
@@ -594,22 +591,6 @@ function measure(): Measure {
 function applyScroll(decision: Decision) {
   let stored: number | undefined;
   if (currentDock.latest?.unread !== (decision.latest.show ? decision.latest.count : undefined)) renderDock(dockModel());
-  const before = decision.divider?.seq, inside = before !== undefined && decision.divider?.row && !sameRow(unitRows(before)[0], decision.divider?.row);
-  const view = before === undefined ? undefined : inside ? rowOf({ kind: 'message', seq: before, row: decision.divider?.row }) : views.get(before)?.view;
-  if (divider !== view) {
-    if (divider) {
-      const old = divider;
-      const remove = () => { old.classList.remove('ko-unread', 'ko-unread-clearing'); };
-      if (view || reducedMotion()) remove();
-      else {
-        old.classList.add('ko-unread-clearing');
-        old.addEventListener('transitionend', () => { if (old.classList.contains('ko-unread-clearing')) remove(); }, { once: true });
-      }
-    }
-    divider = view;
-    divider?.classList.remove('ko-unread-clearing');
-    divider?.classList.add('ko-unread');
-  }
   if (decision.room !== roomHeight) { roomHeight = decision.room; element('room').style.height = roomHeight + 'px'; }
   if (decision.scrollTop !== undefined) {
     const scroll = element('scroll');
@@ -1477,7 +1458,7 @@ function renderDirty(geo: Geo = geometry()) {
       working.extra.forEach(mark => mark.remove()); working.extra.clear();
     } else clearWorking();
     views.clear(); texts.clear(); openers.clear(); fenceOpeners.clear(); liveMarks.clear(); revealing.clear(); revealPreparation.clear(); growing.length = 0; measuredHolds.clear(); animating.clear(); openFences.clear();
-    list.replaceChildren(); divider = undefined; gaps.length = 0; mountedSpans = []; table = undefined; windowDirty = true;
+    list.replaceChildren(); gaps.length = 0; mountedSpans = []; table = undefined; windowDirty = true;
   }
   for (const key of stale) { const memo = texts.get(key); if (memo) revealing.delete(memo); texts.delete(key); }
   stale.clear();

@@ -111,7 +111,6 @@ function Parts(): ReactNode {
     <section className="ko-catalogue-turn" data-component="turn">
       <Band tint="accent" bar="accent" width="measure"><div className="ko-catalogue-message"><div className="ko-prose"><p>Make <code>ko kill-server</code> refuse while clients are attached.</p></div><span className="ko-time">14:01</span></div></Band>
       <div className="ko-catalogue-text">
-        <div className="ko-notice ko-unread"><span className="ko-notice-text">reloaded</span><span className="ko-time">13:58</span></div>
         <div className="ko-notice ko-notice-warning"><span className="ko-notice-text">The context is at 84%.</span><span className="ko-time">13:59</span></div>
         <div className="ko-notice ko-notice-error"><span className="ko-notice-text">The provider answered 529 (overloaded).</span><span className="ko-time">13:59</span></div>
         <div className="ko-run ko-run-open">

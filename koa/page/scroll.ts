@@ -3,7 +3,7 @@ import type { TopicId } from '../records.ts';
 import type { PromptResult } from '../koa-records.ts';
 
 export type ItemId = { kind: 'message'; seq: number; row?: RowId } | { kind: 'job'; byte: number };
-export type Anchor = { item: ItemId; offset: number; edge: 'row' | 'divider' };
+export type Anchor = { item: ItemId; offset: number; edge: 'row' };
 type Scope = { view: string; sessionId: string | undefined; topic?: TopicId };
 const scopeKey = (scope: Scope): string => scope.view + (scope.topic ? ':' + scope.topic : '');
 type Room = { after: number | undefined; epoch: string };
@@ -46,7 +46,7 @@ export type ScrollEvent =
   | { type: 'scope'; scope: Scope; anchor?: Anchor }
   | { type: 'load-failed'; generation: number }
   | { type: 'navigate'; anchor: Anchor };
-export type Row = { item: ItemId; top: number; bottom: number; windowTop?: number; leading?: number };
+export type Row = { item: ItemId; top: number; bottom: number; windowTop?: number };
 export type Lookup = { kind: 'mounted'; row: Row } | { kind: 'unmounted'; row: Row } | { kind: 'unloaded' } | { kind: 'removed'; next?: Row };
 export type Measure = Geometry & Observation & {
   end: number;
@@ -63,7 +63,6 @@ export type Decision = {
   scrollTop?: number;
   room: number;
   latest: { show: boolean; count: number };
-  divider?: { seq: number; row?: RowId };
   windowTop: number;
   request?: { type: 'mount'; item: ItemId } | { type: 'load'; item: ItemId; generation: number };
   frame: boolean;
@@ -82,13 +81,13 @@ export function scrollMemory(state: State): Saved[] {
 export function scrollInitial(scope: Scope, memory: Saved[] = []): State {
   return { mode: { kind: 'landing', target: { at: 'end' } }, scope, saved: new Map(memory.map(saved => [scopeKey(saved.scope), saved])), generation: 0, inTurn: false, unread: { candidates: new Map(), lastSeq: -1, pendingSends: [] } };
 }
-export function scrollWindow(state: State, position: (item: ItemId, edge: 'row' | 'divider') => number | undefined, top: number, bottom: number): number {
+export function scrollWindow(state: State, position: (item: ItemId) => number | undefined, top: number, bottom: number): number {
   const mode = state.mode;
   if (mode.kind === 'following') return mode.glide ? top : bottom;
-  if (mode.kind === 'landing' && mode.target.at === 'sent') return mode.target.glide ? top : state.room ? position({ kind: 'message', seq: (state.room.after ?? -1) + 1 }, 'row') ?? bottom : bottom;
+  if (mode.kind === 'landing' && mode.target.at === 'sent') return mode.target.glide ? top : state.room ? position({ kind: 'message', seq: (state.room.after ?? -1) + 1 }) ?? bottom : bottom;
   const target = mode.kind === 'landing' ? mode.target.at === 'unread' ? mode.target.otherwise : mode.target : undefined;
   const anchor = mode.kind === 'reader' ? mode.anchor : target?.at === 'anchor' ? target.saved.anchor : target?.at === 'reader' ? target.anchor : undefined;
-  const y = anchor && position(anchor.item, anchor.edge);
+  const y = anchor && position(anchor.item);
   return y !== undefined && anchor ? y - anchor.offset : mode.kind === 'landing' ? bottom : top;
 }
 export function scrollStored(state: State, top: number): State {
@@ -97,8 +96,8 @@ export function scrollStored(state: State, top: number): State {
 export function unreadSeqs(state: State): number[] {
   return [...state.unread.candidates].filter(([, rows]) => [...rows.values()].some(row => row.status === 'unread')).map(([seq]) => seq);
 }
-function firstUnread(state: State): Decision['divider'] {
-  let first: Decision['divider'], index = Infinity;
+function firstUnread(state: State): { seq: number; row?: RowId } | undefined {
+  let first: { seq: number; row?: RowId } | undefined, index = Infinity;
   for (const [seq, rows] of state.unread.candidates) for (const row of rows.values()) {
     if (row.visible && row.status === 'unread' && (!first || seq < first.seq || seq === first.seq && row.index < index)) { first = { seq, row: row.row }; index = row.index; }
   }
@@ -248,7 +247,7 @@ export function reduce(previous: State, events: readonly ScrollEvent[]): { state
   }
   if (state.mode.kind === 'landing' && state.mode.target.at === 'unread') {
     const first = firstUnread(state);
-    if (first) state.mode = { kind: 'landing', target: { at: 'reader', anchor: { item: { kind: 'message', seq: first.seq, ...(first.row ? { row: first.row } : {}) }, offset: 0, edge: 'divider' } } };
+    if (first) state.mode = { kind: 'landing', target: { at: 'reader', anchor: { item: { kind: 'message', seq: first.seq, ...(first.row ? { row: first.row } : {}) }, offset: 0, edge: 'row' } } };
   }
   return { state, scrolled };
 }
@@ -289,7 +288,7 @@ export function place(previous: State, m: Measure): { state: State; decision: De
       if (anchor) {
         const found = m.lookup(anchor.item);
         if (found.kind === 'mounted' || found.kind === 'unmounted') {
-          const target = Math.max(0, Math.min(max, (anchor.edge === 'divider' ? found.row.leading ?? found.row.top : found.row.top) - anchor.offset));
+          const target = Math.max(0, Math.min(max, found.row.top - anchor.offset));
           if (mode.kind === 'landing' || m.layout === 'toggle' || Math.abs(target - m.top) >= 1) scrollTop = target;
           if (found.kind === 'unmounted') request = { type: 'mount', item: anchor.item };
           else if (mode.kind === 'landing' && m.settled) mode = { kind: 'reader', anchor };
@@ -319,16 +318,15 @@ export function place(previous: State, m: Measure): { state: State; decision: De
     }
   }
   const counted = new Set<number>();
-  const divider = firstUnread(state);
   for (const [seq, rows] of state.unread.candidates) for (const candidate of rows.values()) {
     if (candidate.status !== 'unread' || !candidate.visible) continue;
     const found = m.lookup({ kind: 'message', seq, row: candidate.row });
     if ((found.kind === 'mounted' || found.kind === 'unmounted') && found.row.top >= top + m.dock) counted.add(seq);
   }
-  const windowTop = scrollWindow(state, (item, edge) => {
+  const windowTop = scrollWindow(state, item => {
     const found = m.lookup(item);
     if (mode.kind === 'landing' && mode.target.at === 'sent' && item.kind === 'message' && state.room && item.seq === (state.room.after ?? -1) + 1 && found.kind === 'removed') return (found.next?.top ?? m.tail) - m.origin;
-    return found.kind === 'mounted' || found.kind === 'unmounted' ? (edge === 'divider' ? found.row.leading ?? found.row.windowTop ?? found.row.top : found.row.windowTop ?? found.row.top) - m.origin : undefined;
+    return found.kind === 'mounted' || found.kind === 'unmounted' ? (found.row.windowTop ?? found.row.top) - m.origin : undefined;
   }, top - m.origin, m.windowMax ?? Math.max(0, m.max - m.origin));
-  return { state, decision: { scrollTop, room, latest: { show: mode.kind === 'reader' && (counted.size > 0 || end - top > 2), count: counted.size }, divider, windowTop, request, frame } };
+  return { state, decision: { scrollTop, room, latest: { show: mode.kind === 'reader' && (counted.size > 0 || end - top > 2), count: counted.size }, windowTop, request, frame } };
 }

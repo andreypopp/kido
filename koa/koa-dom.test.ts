@@ -1499,11 +1499,6 @@ test('whole transcript selection starts at prose rather than an unselectable mes
 
 
 
-test('divider decoration movement and removal leave rhythm unchanged across rows and reply sections', async () => {
-  const app=await page();
-  const result=app.run(`(()=>{const list=element('items');list.hidden=false;const previous=node('div'),outside=node('div',undefined,'nrow'),root=node('div'),section=node('div',undefined,'reply-section'),a=node('div'),b=node('div'),first=node('div',undefined,'ko-run'),second=node('div',undefined,'ko-run');previous.dataset.seq='0';root.dataset.seq='1';previous.append(outside);a.append(first);b.append(second);section.append(a,b);root.append(section);list.replaceChildren(previous,root);views.set(0,{view:previous});views.set(1,{view:root});unitRows=seq=>{if(seq===0)return [{kind:'run',source:{kind:'block',seq:0,index:0}}];if(seq===1)return [0,2].map(index=>({kind:'run',source:{kind:'block',seq:1,index}}));throw Error('Unexpected row')};openers.set('run:1:2',{view:second});rhythm([previous,root]);const flags=()=>[outside.dataset.rhythm,first.dataset.rhythm],states=[flags()];applyScroll({...scrollDecision,divider:{seq:1,row:{kind:'run',source:{kind:'block',seq:1,index:2}}}},measure());states.push(flags());applyScroll({...scrollDecision,divider:{seq:1,row:{kind:'run',source:{kind:'block',seq:1,index:0}}}},measure());states.push(flags());applyScroll({...scrollDecision,divider:undefined},measure());states.push(flags());return states})()`);
-  assert.deepEqual(JSON.parse(JSON.stringify(result)),[['compact','compact'],['compact','compact'],['compact','compact'],['compact','compact']]);
-});
 
 test('streamed prose in a run follower does not rewrite a later run', async () => {
   const app=await page();
@@ -2473,11 +2468,6 @@ test('a folded run has a chevron before its summary', async () => {
   assert.equal(app.run(`(()=>{const block={type:'thinking',text:'Reason',started:0,ended:1000};const item={seq:1,at:0,kind:'assistant',final:true,stop:'stop',blocks:[block]};const view=run([{kind:'block',key:'1:0',index:0,item,block,slots:new Map()}]);return view.firstElementChild.firstElementChild.className})()`), 'ko-run-mark');
 });
 
-test('the unread divider is measured from its after pseudo element', async () => {
-  const source = readFileSync(new URL('./page/page.ts', import.meta.url), 'utf8');
-  assert.equal(source.includes("getComputedStyle(view, '::after')"), true);
-  assert.equal(source.includes("getComputedStyle(target, '::after')"), true);
-});
 
 test('worked run lines union intervals and format rounded durations', async () => {
   const app = await page();
@@ -3163,40 +3153,36 @@ async function latestPage() {
   const own = (seq: number) => ({ seq, revision: 0, at: 1, kind: 'user', text: 'mine', images: [], attachments: [] });
   const add = (item: object) => { evaluate(`apply({type:'item',item:${JSON.stringify(item)}})`); fixture.step(0); };
   const scroll = (top: number, height = 1000) => { evaluate(`Object.assign(element('scroll'),{scrollHeight:${height},clientHeight:100});decide({type:'input',direction:${top}<element('scroll').scrollHeight-element('scroll').clientHeight?'up':'down'});element('scroll').scrollTop=${top};element('scroll').onscroll();frame()`); };
-  const dividers = () => String(evaluate("element('items').children.flatMap(node => node.classList.contains('ko-unread') && !node.classList.contains('ko-unread-clearing') ? ['divider', node.dataset.seq] : [node.dataset.seq]).join()"));
   const latest = () => String(evaluate("[window.dockShown.latest?.unread ? '↓ '+window.dockShown.latest.unread+' new' : '↓ Latest', !!window.dockShown.latest].join()"));
   const focus = (value: boolean) => { doc.hasFocus = () => value; app.windowListeners.get(value ? 'focus' : 'blur')?.(); evaluate('frame()'); };
   const go = (id: string, session = id === 'r' ? 's' : 'c') => evaluate(`apply({...state,type:'state',sessionId:'${session}',view:{id:'${id}',path:[{id:'r',name:'ko'}${id === 'r' ? '' : ",{id:'" + id + "',name:'x'}"}]},life:{type:'ready'}})`);
   evaluate("apply({type:'reset',epoch:'a',more:false,items:[]});element('dock').getBoundingClientRect=()=>({top:100})");
   fixture.step(16); fixture.step(0);
-  return { ...fixture, text, own, add, scroll, dividers, latest, focus, go, doc };
+  return { ...fixture, text, own, add, scroll, latest, focus, go, doc };
 }
 
 
 const think = (seq: number, text = 'hmm') => ({ seq, revision: 0, kind: 'assistant', final: false, blocks: [{ type: 'thinking', text, redacted: false }] });
 
-test('an assistant item with nothing to show gets no divider and no count', async () => {
+test('an assistant item with nothing to show gets no count', async () => {
   const page = await latestPage();
   page.add(page.text(0)); page.add(page.own(1));
   page.scroll(0);
   page.add({ ...page.text(2), blocks: [] });
   page.add({ ...page.text(3), blocks: [{ type: 'text', text: '' }] });
-  assert.equal(page.dividers(), '0,1,2');
   assert.equal(page.latest(), '↓ Latest,true');
 });
 
-test('steps that join a run create no unread divider', async () => {
+test('steps that join a run do not count as new', async () => {
   const page = await latestPage();
   page.add(page.text(0)); page.add(page.own(1));
   page.scroll(0);
   page.add(think(2));
-  assert.equal(page.dividers(), '0,1,2');
   page.add(think(3));
-  assert.equal(page.dividers(), '0,1,2,3');
   assert.equal(page.latest(), '↓ Latest,true');
 });
 
-test('mixed idle steps create no unread messages or divider', async () => {
+test('mixed idle steps create no unread messages', async () => {
   const page = await latestPage();
   page.add(page.text(0)); page.scroll(0); page.add(think(1));
   const report = (seq: number) => ({seq,revision:0,at:seq,kind:'agent',final:true,direction:'in',from:{name:'worker'},text:{text:'Report',cut:0},inbound:{form:'report'}});
@@ -3204,25 +3190,19 @@ test('mixed idle steps create no unread messages or divider', async () => {
   page.add({seq:3,revision:0,at:3,kind:'job',final:true,job:{id:'j',name:'build',service:false,log:'/tmp/build.log'},event:{type:'ended',end:{type:'exit',code:0},tail:{text:'PASS',cut:0}}});
   page.add(think(4));
   assert.equal(page.latest(), '↓ Latest,true');
-  assert.equal(page.evaluate('scrollDecision.divider'), undefined);
   page.add(page.text(5));
-  const divider = page.evaluate('divider');
   page.add(report(6));
   assert.equal(page.latest(), '↓ 1 new,true');
-  assert.equal(page.evaluate('divider'), divider);
 });
 
-test('a patch that empties the item of the divider moves or removes it, and that item no longer counts', async () => {
+test('a patch that empties an item removes it from the count', async () => {
   const page = await latestPage();
   page.add(page.text(0));
   page.scroll(0);
   page.add(page.text(1)); page.add(page.text(2));
-  assert.equal(page.dividers(), '0,divider,1,2');
   page.add({ ...page.text(1), revision: 1, blocks: [] });
-  assert.equal(page.dividers(), '0,1,divider,2');
   assert.equal(page.latest(), '↓ 1 new,true');
   page.add({ ...page.text(2), revision: 1, blocks: [] });
-  assert.equal(page.dividers(), '0,1,2');
   assert.equal(page.latest(), '↓ Latest,true');
 });
 
@@ -3231,23 +3211,20 @@ test('an item that gets its content later is new once, and streaming growth is n
   page.add(page.text(0));
   page.scroll(0);
   page.add({ ...page.text(1), blocks: [] });
-  assert.equal(page.dividers(), '0,1');
   page.add({ ...page.text(1), revision: 1 });
-  assert.equal(page.dividers(), '0,divider,1');
   assert.equal(page.latest(), '↓ 1 new,true');
+  assert.equal(page.evaluate("!!element('items').querySelector('.ko-unread')"), false);
   page.add({ ...page.text(1), revision: 2, blocks: [{ type: 'text', text: 'reply 1 and more' }] });
   assert.equal(page.latest(), '↓ 1 new,true');
 });
 
-test('the divider stands above the first new item in the transcript order, not in the order that they became visible', async () => {
+test('items that become visible later join the new message count', async () => {
   const page = await latestPage();
   page.add(page.text(0));
   page.scroll(0);
   page.add({ ...page.text(1), blocks: [] });
   page.add(page.text(2));
-  assert.equal(page.dividers(), '0,1,divider,2');
   page.add({ ...page.text(1), revision: 1 });
-  assert.equal(page.dividers(), '0,divider,1,2');
   assert.equal(page.latest(), '↓ 2 new,true');
 });
 
@@ -3258,7 +3235,6 @@ test('an empty item that arrived while following and gets its first content afte
   page.step(16);
   page.scroll(0);
   page.add({ ...page.text(1), revision: 1 });
-  assert.equal(page.dividers(), '0,divider,1');
   assert.equal(page.latest(), '↓ 1 new,true');
 });
 
@@ -3271,10 +3247,8 @@ test('an agent run, error notice and blank text do not count', async () => {
   page.add(card(1));
   page.add({ ...page.text(2), blocks: [], stop: 'error', error: 'boom' });
   page.add({ ...page.text(3), blocks: [{ type: 'text', text: ' \n ' }] });
-  assert.equal(page.dividers(), '0,1,2');
   assert.equal(page.latest(), '↓ Latest,true');
   page.add({ ...page.text(4), blocks: [{ type: 'text', text: ' ' }, { type: 'text', text: 'words' }] });
-  assert.equal(page.evaluate('scrollDecision.divider.seq'), 4);
   assert.equal(page.latest(), '↓ 1 new,true');
 });
 
@@ -3283,11 +3257,8 @@ test('nonblank text counts as new while its reveal is still closed, and a card i
   page.add(page.text(0));
   page.scroll(0);
   page.add({ seq: 1, revision: 0, kind: 'assistant', final: false, blocks: [{ type: 'text', text: 'Intro.\n\nwaiting tail words' }] });
-  assert.equal(page.dividers(), '0,divider,1');
   page.add(card(2));
-  assert.equal(page.dividers(), '0,divider,1,2');
   page.add({ ...card(2), revision: 1, blocks: [...card(2).blocks, { type: 'text', text: 'done' }] });
-  assert.equal(page.dividers(), '0,divider,1,2');
   assert.equal(page.latest(), '↓ 2 new,true');
 });
 
@@ -3297,7 +3268,6 @@ test('taking over a run does not make a step item unread', async () => {
   page.scroll(0);
   page.add(think(2));
   page.add(think(1));
-  assert.equal(page.dividers(), '0,1,2');
   assert.equal(page.latest(), '↓ Latest,true');
 });
 
@@ -3682,16 +3652,14 @@ test('every transcript fold holds the clicked header in following and reader win
     page.layout.flush(); page.step(0);
     assert.equal(page.evaluate('toggleHeader.getBoundingClientRect().top'), before, card + ' ' + mode + ' expand');
     assert.equal(page.evaluate('scrolling.mode.kind'), 'reader');
-    assert.equal(page.evaluate('scrollDecision.divider?.seq'), undefined);
     page.evaluate('toggleHeader.onclick({})');
     page.layout.flush(); page.step(0);
     assert.equal(page.evaluate('toggleHeader.getBoundingClientRect().top'), before, card + ' ' + mode + ' collapse');
     assert.equal(page.evaluate('scrolling.mode.kind'), mode === 'following' || mode === 'keyboard' ? 'following' : 'reader');
-    assert.equal(page.evaluate('scrollDecision.divider?.seq'), undefined);
   }
 });
 
-test('a folded fence expands at its clicked bar without following or a divider', async () => {
+test('a folded fence expands at its clicked bar without following', async () => {
   for (const reader of [false, true]) {
     const page = await flowPage();
     page.open(Array.from({ length: 30 }, (_, seq) => page.text(seq)));
@@ -3709,7 +3677,6 @@ test('a folded fence expands at its clicked bar without following or a divider',
     assert.equal(page.evaluate("fence.classList.contains('folded')"), false);
     assert.equal(page.evaluate("element('items').contains(fenceBar)"), false);
     assert.equal(page.evaluate('scrolling.mode.kind'), 'reader');
-    assert.equal(page.evaluate('scrollDecision.divider?.seq'), undefined);
   }
 });
 
@@ -4049,7 +4016,7 @@ test('a reader sub-pixel scroll through the page is never written back', async (
   assert.deepEqual([writes, tops], [0, [300.4, 300.8, 301.2, 301.6, 302]]);
 });
 
-test('wheel up without scroll range keeps following and adds no unread divider', async () => {
+test('wheel up without scroll range keeps following', async () => {
   const page = await flowPage();
   page.evaluate("element('scroll').clientHeight=300");
   page.open([page.text(0)]);
@@ -4058,7 +4025,7 @@ test('wheel up without scroll range keeps following and adds no unread divider',
   page.wheel(-1);
   page.deliver({ type: 'item', item: page.text(1) });
   page.settle();
-  assert.deepEqual([page.evaluate('scrolling.mode.kind'), page.dividers()], ['following', '0,1']);
+  assert.deepEqual([page.evaluate('scrolling.mode.kind')], ['following']);
 });
 
 test('a slow wheel up from the bottom leaves following and never snaps back', async () => {
@@ -4083,7 +4050,7 @@ test('the pane focus override includes visibility for an off-screen webview', as
   page.evaluate("window.koaFocused=true;document.hidden=true;document.visibilityState='hidden'");
   page.deliver({ type: 'item', item: page.text(1) });
   page.settle(5);
-  assert.deepEqual([page.evaluate('scrolling.mode.kind'), page.top() - page.bottom(), page.dividers()], ['following', 0, '0,1']);
+  assert.deepEqual([page.evaluate('scrolling.mode.kind'), page.top() - page.bottom()], ['following', 0]);
 });
 
 test('Enter puts the sent message at the top with room under it', async () => {
@@ -4219,7 +4186,7 @@ test('covered file input starts no upload and changes no draft', async () => {
   assert.equal(evaluate("JSON.stringify([editor.text(),draft.count])"), JSON.stringify(['committed', 0]));
 });
 
-test('a job view renders the log, follows live output, and shows Latest with no count and no divider while the reader is above', async () => {
+test('a job view renders the log, follows live output, and shows Latest with no count while the reader is above', async () => {
   const f = await jobPage();
   f.open('j1');
   const first = 'one\n\x1b[31mtwo\x1b[0m\n', size = Buffer.byteLength(first);
@@ -4232,7 +4199,6 @@ test('a job view renders the log, follows live output, and shows Latest with no 
   assert.deepEqual(f.lines(), ['one', 'two', 'three']);
   assert.equal(f.evaluate('after'), size + 6);
   assert.equal(f.latest(), '↓ Latest,true');
-  assert.equal(f.dividers(), '');
   f.append('j1', size + 20, 'gap\n');
   assert.deepEqual(f.lines(), ['one', 'two', 'three'], 'a gap in the byte range is not painted');
 });
@@ -5149,7 +5115,7 @@ test('a job view that is idle schedules no frame', async () => {
   assert.deepEqual([page.queued.size, page.timers.size], [0, 0]);
 });
 
-test('the table total includes row margins with a divider and a reader window', async () => {
+test('the table total includes row margins in a reader window', async () => {
   const page = await windowPage(14);
   page.origin.value = 30;
   page.open(page.rows(0, 300));
@@ -5164,9 +5130,8 @@ test('the table total includes row margins with a divider and a reader window', 
   page.settle(8);
   page.reader(page.bottom() - 150);
   page.settle(8);
-  assert.ok(page.evaluate("!!divider"));
   const [after, expected] = total();
-  assert.equal(expected, after, 'with the divider mounted');
+  assert.equal(expected, after, 'with new messages mounted');
 });
 
 test('an appended item extends the table and its last group in place', async () => {

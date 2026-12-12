@@ -44,8 +44,14 @@ test('a hidden topic message stays unread until shown and wins over the saved an
   state = reduce(state, [{ type: 'scope', scope: saved.scope }]).state;
   assert.deepEqual(state.mode.kind === 'landing' && state.mode.target.at, 'unread');
   state = reduce(state, [{ type: 'item', seq: 10, kind: 'assistant', shown: true, visible: true, appended: false, focused: false }]).state;
-  assert.deepEqual(state.mode, { kind: 'landing', target: { at: 'reader', anchor: { item: { kind: 'message', seq: 10 }, edge: 'divider', offset: 0 } } });
+  assert.deepEqual(state.mode, { kind: 'landing', target: { at: 'reader', anchor: { item: { kind: 'message', seq: 10 }, edge: 'row', offset: 0 } } });
   assert.deepEqual(state.unread.candidates.get(10)?.get('')?.status, 'unread');
+  const landed = scrollUpdate(state, [], {
+    now: 1000, top: 0, max: 1000, viewport: 500, width: 700, dock: 250, origin: 0,
+    focused: true, visible: true, reducedMotion: true,
+    lookup: () => ({ kind: 'mounted', row: row(10, 620) }),
+  });
+  assert.equal(landed.decision.scrollTop, 620);
 });
 for (const shown of [false, true]) test(`pending sends of other topics survive an active send (${shown})`, () => {
   const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'), C = parseTopicId('cccccccc'); assert.ok(A && B && C);
@@ -359,7 +365,6 @@ test('a same-scope reader reset treats snapshot rows as the unread baseline', ()
   f.step([intent], { top: 100, anchor: { item: { kind: 'message', seq: 1 }, offset: 0, edge: 'row' } });
   const reset = f.step([{ type: 'reset', epoch: 'a' }, item(2, true, false)], { rows: [row(1, 100), row(2, 600)] });
   assert.equal(reset.decision.scrollTop, 100);
-  assert.equal(reset.decision.divider, undefined);
 });
 
 test('a follower is at the content bottom after an estimate or dock shrinks', () => {
@@ -376,7 +381,7 @@ test('scrolling an unread item into a normal view clears it', () => {
   const f = fixture();
   f.step([intent,item(10)], {top:100,rows:[row(1,100),row(10,600)],loaded:[{kind:'message',seq:1},{kind:'message',seq:10}],anchor:{item:{kind:'message',seq:1},offset:0,edge:'row'}});
   const result=f.step([scroll], {top:550,anchor:{item:{kind:'message',seq:10},offset:50,edge:'row'}});
-  assert.deepEqual([result.decision.divider?.seq,result.decision.latest], [undefined,{show:true,count:0}]);
+  assert.deepEqual([result.decision.latest], [{show:true,count:0}]);
 });
 
 
@@ -456,7 +461,6 @@ test('a toggle holds its anchor, cancels travel, and follows only at the bottom'
     const result = f.step([{ type: 'layout', cause: 'toggle', anchor: { item: { kind: 'message', seq: 1 }, edge: 'row', offset: -800 } }], { max: 1200 });
     assert.equal(result.decision.scrollTop ?? 900, 900);
     assert.equal(result.state.mode.kind, 'reader');
-    assert.equal(result.decision.divider?.seq, undefined);
     assert.equal(f.step([{ type: 'frame' }], { now: 1100 }).decision.scrollTop, undefined);
   }
   const clamped = fixture().step([{ type: 'layout', cause: 'toggle', anchor: { item: { kind: 'message', seq: 1 }, edge: 'row', offset: 200 } }]);
@@ -534,12 +538,12 @@ test('a reader sub-pixel scroll moves the anchor and is never written back', () 
   assert.equal(f.step([{ type: 'frame' }]).decision.scrollTop, undefined);
 });
 
-test('up input without scroll range keeps following and adds no unread divider', () => {
+test('up input without scroll range keeps following and keeps no new messages', () => {
   const f = fixture();
   f.step([layout], { top: 0, max: 0 });
   f.step([intent]);
   const result = f.step([item(2)]);
-  assert.deepEqual([result.state.mode.kind, result.decision.divider?.seq], ['following', undefined]);
+  assert.deepEqual([result.state.mode.kind], ['following']);
 });
 
 test('a slow wheel up from the bottom leaves following, and its sub-pixel scrolls never snap back', () => {
@@ -623,13 +627,13 @@ test('reader movement while history loads replaces the old anchor', () => {
   assert.equal(f.step([{ type: 'history' }], { rows: [row(1, 400)], max: 1200 }).decision.scrollTop, 480);
 });
 
-test('unfocused growth becomes reader; focus alone cannot follow; first arrival makes an unread divider', () => {
+test('unfocused growth becomes reader; focus alone cannot follow; first arrival counts as new', () => {
   const f = fixture();
   const background = f.step([layout], { focused: false, max: 1000 });
   assert.equal(background.state.mode.kind, 'reader');
   assert.equal(background.decision.scrollTop, undefined);
   const fresh = f.step([item(2)], { rows: [row(0, 0), row(1, 100), row(2, 1200)] });
-  assert.deepEqual([fresh.decision.divider?.seq, fresh.decision.latest.count], [2, 1]);
+  assert.deepEqual([fresh.decision.latest.count], [1]);
   assert.equal(f.step([{ type: 'focus' }], { focused: true }).state.mode.kind, 'reader');
 });
 
@@ -701,7 +705,7 @@ test('view return restores reader instantly with away arrivals, but a followed v
   f.step([{ type: 'reset', epoch: 'a' }], { top: 0, max: 500, loaded: [], rows: [] });
   f.step([{ type: 'scope', scope }], { settled: false });
   const restored = f.step([{ type: 'reset', epoch: 'a' }, item(2, true, false)], { settled: true, loaded: [{ kind: 'message', seq: 1 }, { kind: 'message', seq: 2 }], rows: [row(1, 100), row(2, 700)], max: 900 });
-  assert.deepEqual([restored.state.mode.kind, restored.decision.scrollTop, restored.decision.divider?.seq], ['reader', 100, 2]);
+  assert.deepEqual([restored.state.mode.kind, restored.decision.scrollTop], ['reader', 100]);
   f.step([{ type: 'scope', scope: { view: 'child', sessionId: 'c' } }]);
   assert.equal(f.step([{ type: 'reset', epoch: 'a' }], { max: 1500 }).decision.scrollTop, 1500);
 });

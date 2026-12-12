@@ -866,22 +866,17 @@ topic's turn is still its own when its row comes, on the screen or
 not. A
 message becomes unread when it arrives while the view is a reader
 whose top is not in the last sent turn, or without focus. The reply
-to the user's send is not new while the user reads that turn. One unread line, with no label, stands above the first
-unread message that the view shows. It takes no height: it is a
-decoration of that row (its `::after`; the band's bar is its
-`::before`), drawn in the gap above it, so it changes no scroll
-decision. Unread state ends when a focused
+to the user's send is not new while the user reads that turn. Unread state ends when a focused
 follower shows the bottom, when the reader scrolls the message into
 view, on the user's send, and on a view or session switch, a reload,
 a restart and a new session. A topic switch keeps it: a message of a
 topic that is not on the screen is unread until that topic shows it,
 and the topics list counts it. The state machine's candidates are the
-one store: the unread line and the count on Latest both read it, so
-they cannot disagree. The count counts messages, not blocks.
+one store for the count on Latest. The count counts messages, not blocks.
 
 **A topic switch** is a view switch, with one difference in its
 landing: a topic with unread messages opens as a reader at the
-unread line above its first unread message; a topic with none opens
+top of its first unread row; a topic with none opens
 where it was left, at its end if it was following. The scroll
 state's scope has the topic, so each topic keeps its own position
 and room. When the shown topic becomes empty because its last turn
@@ -893,9 +888,8 @@ old presentation stays until the new one is rendered, measured,
 filled with the history that it needs and placed. Each agent view
 keeps its own position. A view
 left as a reader restores its anchor without animation, loads the
-anchor's history when it is absent, and shows the unread line above the
-first message that arrived while the user was away. A view left
-following opens at the end with no unread line and no count. The
+anchor's history when it is absent. A view left
+following opens at the end with no count. The
 saved last sequence decides only for rows that the page did not
 know: a known row keeps its unread state.
 
@@ -924,8 +918,8 @@ reader. Unread state is in memory only.
 room appears at the bottom.** A follower's position is the content's bottom in every
 frame; the scroll state keeps no height floor. This holds because the rendering of
 the tail only grows ("Runs, Markdown and rendering" lists the
-rules and the accepted exceptions): the ending row stays, the unread
-unread line takes no height, the reveal's clip never decreases, the
+rules and the accepted exceptions): the ending row stays, the
+reveal's clip never decreases, the
 caret stands inside the last line, and a `!` command keeps one open
 shape. A height change above the view (a remeasured row, a
 measurement that replaces an estimate) does not move visible content:
