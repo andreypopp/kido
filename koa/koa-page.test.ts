@@ -66,6 +66,20 @@ test('topic runs join adjacent shown steps over a hidden boundary and invalidate
   assert.deepEqual(runOwner(context, { kind: 'block', seq: 2, index: 0 }), { kind: 'block', seq: 2, index: 0 });
   assert.deepEqual(context.items(1), undefined);
 });
+test('a submitted fresh topic enters the widget order exactly once',()=>{
+  const A=topicId('aaaaaaaa'),N=topicId('dddddddd'),M=topicId('eeeeeeee'),ids=[N,M],model=createTopics({mint:()=>{const id=ids.shift();assert.ok(id);return id},changed(){}});
+  const rows=[{id:A,colour:0 as const,archived:false,at:1}];model.state('s',rows,[],undefined);model.show(N);model.submitted(rows,N);
+  const made=[...rows,{id:N,colour:1 as const,archived:false,at:2}];model.state('s',made,[],undefined);assert.deepEqual(model.ordered(made).map(row=>row.id),[N,A]);
+});
+test('topic widget order changes only for membership or an own submit',()=>{
+  const A=topicId('aaaaaaaa'),B=topicId('bbbbbbbb'),C=topicId('cccccccc'),N=topicId('dddddddd');const model=createTopics({mint:()=>N,changed(){}});
+  const rows=[{id:A,colour:0 as const,archived:false,at:1},{id:B,colour:1 as const,archived:false,at:2}];
+  model.state('s',rows,[],undefined);assert.deepEqual(model.ordered(rows).map(row=>row.id),[B,A]);
+  const updated=rows.map(row=>({...row,at:row.id===A?10:2}));model.state('s',updated,[],undefined);assert.deepEqual(model.ordered(updated).map(row=>row.id),[B,A]);
+  model.submitted(rows,A);assert.deepEqual(model.ordered(updated).map(row=>row.id),[A,B]);
+  const added=[...updated,{id:C,colour:2 as const,archived:false,at:0}];model.state('s',added,[],undefined);assert.deepEqual(model.ordered(added).map(row=>row.id),[C,A,B]);
+  model.state('s',added.filter(row=>row.id!==A),[],undefined);assert.deepEqual(model.ordered(added).map(row=>row.id),[C,B]);
+});
 test('topic selection remembers sessions, replaces dropped choices and mints after a first send', () => {
   const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb'), N = topicId('cccccccc'), M = topicId('dddddddd');
   const ids = [N, M], topics = createTopics({ mint: () => { const id = ids.shift(); assert.ok(id); return id; }, changed() {} });
@@ -165,7 +179,8 @@ test('topic marks derive only from the owning turn, held rows and unread count',
   const state: RootState = { view: { id: 'root', type: 'root', path: [] }, topics: [], merged: [], turn: { topic: A }, working: true,
     dialogs: [{ id: 'dialog', title: 'Question', method: 'confirm', message: 'Continue?' }], held: [{ topic: B, text: 'held', attachments: [] }],
     pathEditor: false, agents: [], bash: [], compaction: 'idle', life: { type: 'ready' }, aborted: false, name: '', levels: [], cwd: '/', home: '/', statuses: {}, queue: { steering: [], followUp: [] } };
-  assert.deepEqual(topicFacts(state, A, 2), { working: true, waiting: true, queued: false, unread: 2 });
+  assert.deepEqual(topicFacts(state, A, 2), { working: false, waiting: true, queued: false, unread: 2 });
+  assert.deepEqual(topicFacts({ ...state, dialogs: [] }, A, 2), { working: true, waiting: false, queued: false, unread: 2 });
   assert.deepEqual(topicFacts(state, B, 3), { working: false, waiting: false, queued: true, unread: 3 });
   assert.deepEqual(topicFacts({ ...state, turn: undefined }, B, 0), { working: false, waiting: false, queued: true, unread: 0 });
 });

@@ -21,7 +21,7 @@ test('React and the shared UI stay within the page budget', async () => {
     }
   }
   console.log('SIZE koa shared UI=' + bytes);
-  assert.ok(bytes <= 810000, '674,614 measured unminified bytes plus 20% for React and shared UI changes');
+  assert.ok(bytes <= 843000, '702,194 measured unminified bytes plus 20% for React and shared UI changes');
 });
 
 test('the shipped sources include every reachable root module', () => {

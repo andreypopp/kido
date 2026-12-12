@@ -3,7 +3,7 @@ import type { TopicId } from '../records.ts';
 
 export function createTopics(deps: { mint(): TopicId; changed(): void; since?: readonly [TopicId, string, number][] }) {
   let fresh = deps.mint(), session: string | undefined;
-  const sessions = new Map<string | undefined, { shown: TopicId; known: Set<TopicId>; aliases: Map<TopicId, TopicId> }>();
+  const sessions = new Map<string | undefined, { shown: TopicId; known: Set<TopicId>; aliases: Map<TopicId, TopicId>; order: TopicId[] }>();
   const notices = new Map((deps.since ?? []).map(([topic, epoch, seq]) => [topic, { epoch, seq }]));
   const shown = () => sessions.get(session)?.shown ?? fresh;
   return {
@@ -20,10 +20,17 @@ export function createTopics(deps: { mint(): TopicId; changed(): void; since?: r
       if (aliases.has(oldFresh) && !removed.includes(oldFresh)) removed.push(oldFresh);
       const moves = removed.filter(topic => !known.has(topic)).map(topic => ({ from: topic, to: aliases.get(topic) ?? fresh }));
       for (const move of moves) notices.delete(move.from);
-      session = id; sessions.set(id, { shown: target, known, aliases });
+      const newest = topics.filter(topic => !before?.known.has(topic.id)).sort((a, b) => b.at - a.at).map(topic => topic.id), added = new Set(newest);
+      const order = before ? [...newest, ...before.order.filter(id => known.has(id) && !added.has(id))] : newest;
+      session = id; sessions.set(id, { shown: target, known, aliases, order });
       if (from !== target) deps.changed();
       return { ...(same && from !== target ? { selection: { from, to: target } } : {}), moves };
     },
+    ordered(rows: readonly Topic[]): Topic[] {
+      const byId = new Map(rows.map(row => [row.id, row]));
+      return (sessions.get(session)?.order ?? []).flatMap(id => { const row = byId.get(id); return row ? [row] : []; });
+    },
+    submitted(rows: readonly Topic[], topic: TopicId) { const current = sessions.get(session); if (current) current.order = [topic, ...[...rows].filter(row => row.id !== topic).sort((a, b) => b.at - a.at).map(row => row.id)]; },
     show(topic: TopicId, sending = false): { moves: { from: TopicId; to: TopicId }[] } {
       const current = sessions.get(session), moves: { from: TopicId; to: TopicId }[] = [];
       if (current && topic !== current.shown && (topic === fresh || current.known.has(topic))) {
@@ -50,7 +57,7 @@ export function createTopics(deps: { mint(): TopicId; changed(): void; since?: r
     memory: (): [string, TopicId][] => [...sessions].flatMap<[string, TopicId]>(([id, value]) => id === undefined ? [] : [[id, value.shown]]),
   };
 }
-export function topicFacts(state: RootState, topic: TopicId, unread: number) {
+export function topicFacts(state: RootState, topic: TopicId, unread: number, queued = state.held.some(row => row.topic === topic)) {
   const owns = state.turn?.topic === topic;
-  return { working: state.working && owns, waiting: state.dialogs.length > 0 && owns, queued: state.held.some(row => row.topic === topic), unread };
+  return { working: state.working && owns && state.dialogs.length === 0, waiting: state.dialogs.length > 0 && owns, queued, unread };
 }

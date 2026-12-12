@@ -25,7 +25,7 @@ import { ATTACHMENT_LIMITS, pathArg, newestTopic } from "./koa-records.ts";
 import { jobEndText, parseTopicId } from "./records.ts";
 import type { PromptMode } from "./koa-records.ts";
 import { singleTopicTypedFixture, fixtureTopic } from './testdata/single-topic.ts';
-import { createTopics } from './page/topics.ts';
+import { createTopics, topicFacts } from './page/topics.ts';
 import { scenarios, A, B, session } from './testdata/scenarios/topics.ts';
 import { scrollInitial, scrollMemory, scrollStored, reduce, place, scrollWindow } from "./page/scroll.ts";
 
@@ -170,7 +170,7 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single') {
   const source = pageSource('page/page.ts').replace("const fieldHost = node('div', undefined, 'ko-draft')", "const fieldHost = element('field')").replace("const promptHost = node('div')", "const promptHost = element('prompt')").replace("const attachmentHost = node('div', undefined, 'chips')", "const attachmentHost = element('attachments')");
   class Node {
     private nodeId = ""; get id() { return this.nodeId; } set id(value: string) { this.nodeId = value; elements.set(value, this); }
-    value = ""; private text = ""; style: Record<string, unknown> = { setProperty: (name: string, value: string) => { this.style[name] = value; }, getPropertyValue: (name: string) => this.style[name] ?? '', removeProperty: (name: string) => { delete this.style[name]; } }; innerHTML = ''; clientWidth = 320; scrollTop = 0; scrollWidth = 0; clientHeight = 100; offsetHeight = 20; disabled = false; placeholder = ""; scrollHeight = 20; children: Node[] = []; dataset = {}; rects: { top: number; bottom: number }[] = [];
+    value = ""; private text = ""; style: Record<string, unknown> = { setProperty: (name: string, value: string) => { this.style[name] = value; }, getPropertyValue: (name: string) => this.style[name] ?? '', removeProperty: (name: string) => { delete this.style[name]; } }; innerHTML = ''; clientWidth = 320; scrollTop = 0; scrollWidth = 0; clientHeight = 100; offsetHeight = 20; disabled = false; placeholder = ""; scrollHeight = 20; children: Node[] = []; dataset: Record<string, string> = {}; rects: { top: number; bottom: number }[] = [];
     get textContent() { return this.text; }
     set textContent(value: unknown) { this.text = String(value); this.children = []; }
     private classes = new Set<string>();
@@ -207,7 +207,7 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single') {
     }
     attributes = new Map<string, string>();
     setAttribute(name: string, value: string) { this.attributes.set(name, value); } getAttribute(name: string) { return this.attributes.get(name) ?? null; } removeAttribute(name: string) { this.attributes.delete(name); } focus() { for (let node: Node | undefined = this; node; node = node.parent) if (node.inert) return; document.activeElement = this; } blur() { if (document.activeElement === this) document.activeElement = undefined; } setSelectionRange() {} handlers = new Map<string, (event?: unknown) => void>(); addEventListener(type: string, handler: (event?: unknown) => void) { this.handlers.set(type, handler); } scrollIntoView() {} getBoundingClientRect(): { left?: number; top: number; bottom?: number; height?: number; width?: number } { return { left: 0, top: this.offsetTop, bottom: this.offsetTop + this.offsetHeight, height: this.offsetHeight, width: undefined }; } getClientRects() { return this.rects; }
-    closest(selector: string): Node | null { if (selector === 'a') return this.tagName === 'A' ? this : this.parent?.closest(selector) ?? null; return ['INPUT', 'TEXTAREA', 'SELECT', ...(selector.includes('button') ? ['BUTTON'] : [])].includes(this.tagName) || (this.attributes.has('role') && selector.includes(`[role=${this.attributes.get('role')}]`)) ? this : null; }
+    closest(selector: string): Node | null { const data = /^\[data-([\w-]+)\]$/.exec(selector); if (data) { const key = data[1].replace(/-([a-z])/g, (_match, letter: string) => letter.toUpperCase()); return this.dataset[key] === undefined ? this.parent?.closest(selector) ?? null : this; } if (selector === 'a') return this.tagName === 'A' ? this : this.parent?.closest(selector) ?? null; return ['INPUT', 'TEXTAREA', 'SELECT', ...(selector.includes('button') ? ['BUTTON'] : [])].includes(this.tagName) || (this.attributes.has('role') && selector.includes(`[role=${this.attributes.get('role')}]`)) ? this : null; }
     setRangeText(text: string) { this.value = this.value.slice(0, this.selectionStart) + text + this.value.slice(this.selectionEnd); }
     dispatchEvent() { this.oninput?.(); }
     querySelector(selector: string): Node | undefined { const match = selector.match(/^\.([\w-]+)(?::not\(\.([\w-]+)\))?$/); if (!match) return undefined; const find = (node: Node): Node | undefined => { for (const child of node.children) { if (!(child instanceof Node)) continue; if (child.classes.has(match[1]) && !(match[2] && child.classes.has(match[2]))) return child; const found = find(child); if (found) return found; } }; return find(this); }
@@ -278,7 +278,8 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single') {
   const mountChips = (_host: unknown) => (chips: unknown, notice: unknown) => { Object.assign(context.window, { chipsShown: chips, chipNotice: notice }); };
   const mountPreview = (_host: unknown, url: string, name: string, close: unknown, bytes?: number) => { Object.assign(context.window, { previewShown: {url,name,bytes}, previewClose: close }); return () => { Reflect.set(context.window, 'previewShown', undefined); }; };
   const mountPath = (_host: unknown) => ({ render: (path: unknown) => { Reflect.set(context.window, 'pathShown', path); }, closeMenu: () => false });
-  const context = { singleTopicTypedFixture, fixtureTopic, createTopics, fixtureMode: mode, crypto: webcrypto, parseTopicId, newestTopic, mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, history, ResizeObserver, matchMedia: () => ({ matches: false, addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, fetch: async () => ({ ok: true, json: async () => ({}) }) };
+  const mountTopics = (_host: unknown) => ({ render: (model: { focus(): void; [key: string]: unknown } | undefined) => { Reflect.set(context.window, 'topicsShown', model ? { ...model, ...Object.fromEntries(['onShow','onName','onArchive','onMerge','onDrag'].map(key=>[key,(...args: unknown[])=>{const callback=model[key];assert.equal(typeof callback,'function');if(typeof callback==='function')callback(...args);if(key!=='onDrag'||args[0]===undefined)model.focus()}])) } : undefined); }, closeMenu: () => false });
+  const context = { mountTopics, topicFacts, singleTopicTypedFixture, fixtureTopic, createTopics, fixtureMode: mode, crypto: webcrypto, parseTopicId, newestTopic, mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, history, ResizeObserver, matchMedia: () => ({ matches: false, addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, fetch: async () => ({ ok: true, json: async () => ({}) }) };
   const answersSource = pageSource('page/answers.ts').replace(/^export /gm, '');
   const annotationsSource = pageSource('page/annotations.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(answersSource + '\n' + annotationsSource + '\n({annotations,update,head,quote})', context));
@@ -333,14 +334,79 @@ function fixtureRecord(record) {
   const next=fixture.records([record])[0];fixtureMemory(next);return next;
 }
 if(fixture){state=fixture.records([{...state,type:'state'}])[0];topics.state(state.sessionId,state.topics,state.merged,undefined);scrolling=scrollInitial({...scrolling.scope,topic:topics.shown()},memory?.scroll)}
-const applyRecord=apply;apply=(record,origin)=>applyRecord(fixtureRecord(record),origin);
+const applyRecord=apply;apply=(record,origin)=>{applyRecord(fixtureRecord(record),origin);renderTopics()};
 if(fixture){dockModel=fixtureUI(dockModel);stop=fixtureUI(stop);refreshComposer=fixtureUI(refreshComposer);refreshBash=fixtureUI(refreshBash);renderDirty=fixtureUI(renderDirty);reconcileRuns=fixtureUI(reconcileRuns);const acceptItem=accept;accept=item=>acceptItem(fixtureRecord({type:'item',item}).item);const historyItems=acceptHistory;acceptHistory=(rows,origin)=>historyItems(rows.map(item=>fixtureRecord({type:'item',item}).item),origin)}
 `;
   const body = source.replace(/^import .*;\n/gm, "").replace('refreshComposer(); focusComposer(); void connect();', '') + fixtureSource + "\nfunction dispatch(event, measurement) { const original = measure; measure = () => ({ ...original(), ...measurement }); try { decide(event); } finally { measure = original; } }\nfunction frame(measurement) { const original = measure; if (measurement) { lastMeasurement = undefined; measure = () => lastMeasurement = ({ ...original(), ...measurement }); } try { tick(); } finally { measure = original; } }\nfunction put(item) { item=fixtureRecord({type:'item',item}).item;if(item.kind==='assistant')item.blocks.forEach((block,index)=>{if((block.type==='text'||block.type==='thinking')&&!items.get(item.seq)?.blocks?.[index])textBirths.add(item.seq+':'+index)}); accept(item); renderDirty(); return views.get(item.seq)?.view; }\nlet agentTestSeq=10000;function agentStep(card,at,key,slots=new Map()){let seq=slots.get(key);if(seq===undefined){seq=agentTestSeq++;slots.set(key,seq)}const base={seq,revision:0,at,final:true};accept(card.direction==='in'?{...base,kind:'agent',...card}:{...base,kind:'assistant',stop:'stop',error:'',blocks:[{type:'tool',id:key,name:'spawn_agent',args:{text:'{}'},state:{type:'done',error:false,result:{text:'',images:[]}},agent:card}]});live.add(seq);renderDirty();live.delete(seq);const owner=runOwner(runContext(),card.direction==='in'?{kind:'item',seq}:{kind:'block',seq,index:0});return openers.get(sourceKey(card.direction==='in'?{kind:'item',seq}:{kind:'block',seq,index:0})).view;}";
-  return { observers, repl: (): ((code: string) => unknown) => runInNewContext("(() => {\n" + body + "\nreturn code => eval(code);\n})()", context), context, elements, listeners, captures, windowListeners, completionResets: () => completionResets, handlers: () => handlers, prompt: () => prompt, text: () => text(), run: (code: string) => runInNewContext("{\n" + body + "\n" + code + "\n}", context) };
+  return { observers, repl: (): ((code: string) => unknown) => runInNewContext("(() => {\n" + body + "\nreturn code => { renderTopics(); const result=eval(code); renderTopics(); return result; };\n})()", context), context, elements, listeners, captures, windowListeners, completionResets: () => completionResets, handlers: () => handlers, prompt: () => prompt, text: () => text(), run: (code: string) => runInNewContext("{\n" + body + "\n" + code + "\n}", context) };
 }
 
 
+test('the topics widget switches drafts and wires rename archive and merge routes', async () => {
+  const app=await page({scroll:[],drafts:[],topics:[[session,A]]},'raw'),evaluate=app.repl();
+  Object.assign(app.context,{records:idleTopicRecords()});evaluate('for(const record of records)apply(record);renderDirty();editor.setText("Alpha draft");window.topicsShown.onShow("bbbbbbbb")');
+  assert.equal(evaluate('topics.shown()'),B);assert.equal(evaluate('editor.text()'),'');
+  assert.equal(evaluate('document.getElementById("dock").dataset.topicColour'),'1');
+  evaluate('editor.setText("Beta draft");window.topicsShown.onShow("aaaaaaaa")');
+  assert.equal(evaluate('editor.text()'),'Alpha draft');
+  const calls: unknown[]=[];Object.assign(app.context,{fetch:async(path:string,options:{body:string})=>{calls.push([path,JSON.parse(options.body)]);return{ok:true,json:async()=>({})}}});
+  evaluate('window.topicsShown.onName("aaaaaaaa","Renamed");window.topicsShown.onArchive("bbbbbbbb",true);window.topicsShown.onMerge("bbbbbbbb","aaaaaaaa")');
+  assert.deepEqual(calls,[['/topics/name',{sessionId:session,topic:A,name:'Renamed'}],['/topics/archive',{sessionId:session,topic:B,archived:true}],['/topics/merge',{sessionId:session,from:B,into:A}]]);
+  assert.equal(evaluate('editor.hasFocus()'),true);
+});
+test('the widget hands focused controls back to the composer',async()=>{
+  const app=await page({scroll:[],drafts:[],topics:[[session,A]]},'raw'),evaluate=app.repl();Object.assign(app.context,{records:idleTopicRecords()});evaluate(`for(const record of records)apply(record);window.control=document.createElement('button');window.control.focus();window.topicsShown.onShow('bbbbbbbb')`);assert.equal(evaluate('editor.hasFocus()'),true);
+});
+test('a pending Alpha send cannot move Beta after a widget switch and another send',async()=>{
+  const app=await page({scroll:[],drafts:[],topics:[[session,A]]},'raw'),evaluate=app.repl();Object.assign(app.context,{records:idleTopicRecords()});evaluate('rendered=()=>Promise.resolve();for(const record of records)apply(record);renderDirty();editor.setText("Alpha pending")');
+  const calls:string[]=[],answers:((value:object)=>void)[]=[];Object.assign(app.context,{fetch:async(path:string,options:{body:string})=>{assert.equal(path,'/prompt');calls.push(JSON.parse(options.body).topic);return new Promise(resolve=>answers.push(resolve))}});
+  const alpha=evaluate('send()');evaluate('window.topicsShown.onShow("bbbbbbbb");editor.setText("Beta pending")');const beta=evaluate('send()');
+  assert.deepEqual(calls,[A,B]);evaluate('reduceEvents();window.betaMode=JSON.stringify(scrolling.mode)');
+  answers[0]({ok:true,json:async()=>({disposition:'started'})});await alpha;
+  assert.equal(evaluate('topics.shown()'),B);assert.equal(evaluate('editor.text()'),'Beta pending');evaluate('reduceEvents()');assert.equal(evaluate('JSON.stringify(scrolling.mode)===window.betaMode'),true);
+  assert.equal(evaluate('scrolling.unread.pendingSends.find(send=>send.topic==="aaaaaaaa").state'),'started');
+  answers[1]({ok:true,json:async()=>({disposition:'queued'})});await beta;
+});
+test('Control Tab cycles live topics and new topic without opening or focusing the widget',async()=>{
+  const app=await page({scroll:[],drafts:[],topics:[[session,A]]},'raw'),evaluate=app.repl();Object.assign(app.context,{records:idleTopicRecords()});evaluate('for(const record of records)apply(record);applyState({...state,topics:state.topics.map(row=>({...row,archived:row.id==="cccccccc"}))});editor.focus()');
+  const key=app.listeners.get('keydown');assert.ok(key);
+  const press=(shiftKey=false)=>key({key:'Tab',ctrlKey:true,shiftKey,preventDefault(){},target:app.prompt()});
+  const ids:string[]=JSON.parse(String(evaluate('JSON.stringify(window.topicsShown.rows.filter(row=>!row.archived).map(row=>row.id))'))),from=ids.indexOf(A);
+  press();assert.equal(evaluate('topics.shown()'),ids[from+1]??evaluate('topics.newId()'));
+  press();assert.equal(evaluate('topics.shown()'),evaluate('topics.newId()'));press();assert.equal(evaluate('topics.shown()'),A);
+  press(true);assert.equal(evaluate('topics.shown()'),evaluate('topics.newId()'));press(true);assert.equal(evaluate('topics.shown()'),B);assert.equal(evaluate('editor.hasFocus()'),true);
+});
+test('topic drag targets a user turn and peer messages but not inherited child reports',async()=>{
+  const app=await page({scroll:[],drafts:[],topics:[[session,A]]},'raw'),evaluate=app.repl();Object.assign(app.context,{records:idleTopicRecords()});evaluate(`for(const record of records)apply(record);renderDirty();put({...items.get(0),movable:true});put({kind:'agent',seq:8,revision:0,at:1,final:true,topic:'aaaaaaaa',movable:true,direction:'in',from:{name:'parent'},text:{text:'Peer input',cut:0},inbound:{form:'message',relation:'parent'}});window.topicsShown.onDrag('bbbbbbbb')`);
+  const calls:unknown[]=[];Object.assign(app.context,{fetch:async(path:string,options:{body:string})=>{calls.push([path,JSON.parse(options.body)]);return{ok:true,json:async()=>({})}}});
+  evaluate(`window.user=views.get(0).view;element('items').ondragover({target:window.user,preventDefault(){}})`);assert.equal(evaluate('window.user.classList.contains("topic-over")'),true);
+  evaluate(`element('items').ondrop({target:window.user,preventDefault(){}});window.topicsShown.onDrag('bbbbbbbb');window.peer=openers.get('8:item').view;element('items').ondrop({target:window.peer,preventDefault(){}})`);
+  assert.deepEqual(calls,[['/topics/turn',{sessionId:session,epoch:'topics',seq:0,topic:B}],['/topics/turn',{sessionId:session,epoch:'topics',seq:8,topic:B}]]);
+  evaluate(`put({...items.get(8),revision:1,inbound:{form:'report',relation:'child'}});window.topicsShown.onDrag('bbbbbbbb');element('items').ondrop({target:openers.get('8:item').view,preventDefault(){throw Error('child must not take drop')}})`);assert.equal(calls.length,2);
+  evaluate(`put({...items.get(0),movable:false});element('items').ondrop({target:views.get(0).view,preventDefault(){throw Error('no-turn row must not take drop')}})`);assert.equal(calls.length,2);
+});
+test('new topic centring ends on submit or the first wide row and plain Tab stays in the composer',async()=>{
+  const app=await page({scroll:[],drafts:[],topics:[[session,A]]},'raw'),evaluate=app.repl();Object.assign(app.context,{records:idleTopicRecords(),innerWidth:520});evaluate('resizeTopics();for(const record of records)apply(record);window.topicsShown.onShow(topics.newId());renderDirty()');
+  assert.equal(evaluate('window.topicsShown.form'),'narrow');
+  assert.equal(evaluate('document.body.classList.contains("empty-topic")'),true);assert.equal(evaluate('document.getElementById("transcript").dataset.topicColour'),'new');
+  const key=app.listeners.get('keydown');assert.ok(key);for(const target of [app.prompt(),app.context.document.body]){key({key:'Tab',preventDefault(){},target});assert.equal(evaluate('editor.hasFocus()'),true)}
+  evaluate(`apply({type:'item',item:{kind:'notify',seq:9,revision:0,at:1,final:true,level:'info',text:{text:'New chat notice',cut:0}}});refreshComposer()`);assert.equal(evaluate('document.body.classList.contains("empty-topic")'),false);
+  evaluate('window.topicsShown.onShow("aaaaaaaa");window.topicsShown.onShow(topics.newId());editor.setText("First send")');assert.equal(evaluate('document.body.classList.contains("empty-topic")'),true);
+  Object.assign(app.context,{fetch:async(path:string)=>{assert.equal(path,'/prompt');return{ok:true,json:async()=>({disposition:'queued'})}}});const sent=evaluate('send()');assert.equal(evaluate('document.body.classList.contains("empty-topic")'),false);await sent;
+});
+test('widget derivation is deferred and does not run for typing or unchanged frames',async()=>{
+  const app=await page({scroll:[],drafts:[],topics:[[session,A]]},'raw'),evaluate=app.repl();Object.assign(app.context,{records:idleTopicRecords()});evaluate(`for(const record of records)apply(record);frame();frame();renderTopics();window.derived=0;const ordered=topics.ordered;topics.ordered=(...args)=>{window.derived++;return ordered(...args)};editor.setText('typing');editor.setText('typing more');frame();frame()`);assert.equal(evaluate('window.derived'),0);
+});
+test('Control Tab visits each topic once after a reserved id becomes a topic',async()=>{
+  const app=await page({scroll:[],drafts:[],topics:[[session,A]]},'raw'),evaluate=app.repl();Object.assign(app.context,{records:idleTopicRecords()});evaluate(`for(const record of records)apply(record);window.topicsShown.onShow(topics.newId());window.sentTopic=topics.shown();topics.submitted(state.topics,window.sentTopic);applyState({...state,topics:[...state.topics,{id:window.sentTopic,colour:3,archived:false,at:1}]});editor.focus()`);
+  const key=app.listeners.get('keydown');assert.ok(key);const seen:unknown[]=[];for(let i=0;i<5;i++){key({key:'Tab',ctrlKey:true,preventDefault(){},target:app.prompt()});seen.push(evaluate('topics.shown()'))}assert.equal(new Set(seen.slice(0,4)).size,4);assert.equal(seen[4],evaluate('window.sentTopic'));
+});
+test('taking back a fresh topic only held prompt shows new topic with its draft',async()=>{
+  const app=await page({scroll:[],drafts:[],topics:[[session,A]]},'raw'),evaluate=app.repl();Object.assign(app.context,{records:idleTopicRecords()});evaluate(`rendered=()=>Promise.resolve();for(const record of records)apply(record);window.topicsShown.onShow(topics.newId());window.heldTopic=topics.shown();applyState({...state,topics:[...state.topics,{id:window.heldTopic,colour:3,archived:false,at:1}],held:[{topic:window.heldTopic,text:'Held fresh text',attachments:[]}]})`);
+  Object.assign(app.context,{fetch:async(path:string,options:{body:string})=>{assert.equal(path,'/queue/clear');assert.equal(JSON.parse(options.body).topic,evaluate('window.heldTopic'));return{ok:true,json:async()=>({steering:[{text:'Held fresh text',attachments:[]}],followUp:[]})}}});
+  await evaluate('takeBack()');evaluate('applyState({...state,topics:state.topics.filter(row=>row.id!==window.heldTopic),held:[]})');
+  assert.equal(evaluate('window.topicsShown.current===window.topicsShown.newId'),true);assert.equal(evaluate('editor.text()'),'Held fresh text');assert.equal(evaluate('document.body.classList.contains("empty-topic")'),true);
+});
 function idleTopicRecords() { return scenarios.topics('/tmp/topics-fixture').open.map(record => record.type === 'state' ? { ...record, working: false, turn: undefined, since: undefined, dialogs: [], queue: { steering: [], followUp: [] }, held: [] } : record.type === 'reset' ? { ...record, items: record.items.map(item => item.kind === 'assistant' && !item.final ? { ...item, final: true, stop: 'stop' as const } : item) } : record); }
 for (const topic of [A, B]) test(`saved topic ${topic} projects the chat, queue and dialog`, async () => {
   const app = await page({ scroll: [], drafts: [], topics: [[session, topic]] }, 'raw'), evaluate = app.repl();
@@ -358,7 +424,7 @@ test('retopic changes the loaded projection and a merge switches with the cover'
   evaluate('for(const record of topicRecords)apply(record);renderDirty()');
   assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify(order)'))), [0, 1, 2, 4, 5, 6, 7]);
   evaluate('for(const record of topicMove.records)apply(record);renderDirty()');
-  assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify(order)'))), [6, 7]);
+  assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify(order)'))), [2, 4, 5, 6, 7]);
   assert.deepEqual(evaluate('items.get(0).topic'), B);
   evaluate('for(const record of topicMerge.records)apply(record);renderDirty()');
   assert.deepEqual(evaluate('topics.shown()'), B); assert.deepEqual(evaluate('transition?.cover.isConnected'), true);
@@ -1820,7 +1886,7 @@ test('redacted thinking stays plain text when expanded', async () => {
 
 test("a run joins adjacent assistant items without replacing their text views", async () => {
   const app = await page();
-  assert.equal(app.run("const firstSlot=node('div'),secondSlot=node('div');items.set(0,{seq:0,kind:'assistant',final:true,stop:'toolUse',blocks:[{type:'thinking',text:'check'}]});items.set(1,{seq:1,kind:'assistant',final:true,stop:'toolUse',blocks:[{type:'tool',name:'read',args:{text:'{}'},state:{type:'done',error:false,result:{text:'ok',images:[]}}}]});views.set(0,{slots:new Map([['0:0',{type:'run',view:firstSlot}]])});views.set(1,{slots:new Map([['1:0',{type:'run',view:secondSlot}]])});run=steps=>({count:steps.length});reconcileRuns();firstSlot.children[0].count===2&&secondSlot.children.length===0"), true);
+  assert.equal(app.run("const firstSlot=node('div'),secondSlot=node('div');accept({seq:0,kind:'assistant',final:true,stop:'toolUse',blocks:[{type:'thinking',text:'check'}]});accept({seq:1,kind:'assistant',final:true,stop:'toolUse',blocks:[{type:'tool',name:'read',args:{text:'{}'},state:{type:'done',error:false,result:{text:'ok',images:[]}}}]});views.set(0,{slots:new Map([['0:0',{type:'run',view:firstSlot}]])});views.set(1,{slots:new Map([['1:0',{type:'run',view:secondSlot}]])});run=steps=>({count:steps.length});reconcileRuns();firstSlot.children[0].count===2&&secondSlot.children.length===0"), true);
 });
 
 test("invalid tool arguments do not stop rendering", async () => {
@@ -2466,7 +2532,7 @@ test('notices join an open run but do not open one after prose', async () => {
   })()`);
   const value = JSON.parse(JSON.stringify(result));
   assert.deepEqual(value[0].map((step: string[]) => step[0]), ['block','notice','block','notice']);
-  assert.deepEqual(value[0].filter((step: string[]) => step[0] === 'notice').map((step: string[]) => step.slice(1)), [['notice warning','Careful'],['notice error','Reply failed']]);
+  assert.deepEqual(value[0].filter((step: string[]) => step[0] === 'notice').map((step: string[]) => step.slice(1)), [['notice warning','Careful'],['notice error ko-run-error','Reply failed']]);
   assert.match(value[1], /notify/); assert.match(value[1], /error/);
   assert.deepEqual(value.slice(2), [['run:0:0'],'1:item',true,true,{kind:'block',seq:5,index:0},true,'Reply failed',['run:0:0','1:item']]);
 });

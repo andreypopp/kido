@@ -2,6 +2,7 @@ import { mountDock, type Dock } from './dock.tsx';
 import { mountQuestion } from './question.tsx';
 import { mountExit } from './exit.tsx';
 import { mountPath } from './path.tsx';
+import { mountTopics } from './topics.tsx';
 import { mountPicker, type Picker, type Choice } from './picker.tsx';
 import { mountSessions, type Sessions } from './sessions.tsx';
 import { marked } from './session-match.ts';
@@ -26,7 +27,7 @@ import { install } from './metrics.ts';
 import { ATTACHMENT_LIMITS, pathArg } from '../koa-records.ts';
 import type { State, WireJob, WireItem, QueuedPrompt, Patch, PageRecord, MetricsSample, Stages, PromptMode, ImageRef, Bash, SessionRow, SessionScope } from '../koa-records.ts';
 import { parseTopicId, type TopicId, type AgentRef, type Relation } from '../records.ts';
-import { createTopics } from './topics.ts';
+import { createTopics, topicFacts } from './topics.ts';
 const activeTopic = () => state.view.type === 'root' ? topics.shown() : undefined;
 const topicBody = () => state.view.type === 'root' ? { topic: topics.shown() } : {};
 const draftKey = (view = state.view.id, topic = activeTopic()) => view + (topic ? '\n' + topic : '');
@@ -183,7 +184,7 @@ function refreshItems(outgoing?: { anchor: Measure['anchor'] }) {
   const rows = [...items.values()].sort((a, b) => a.seq - b.seq);
   for (const original of state.view.type === 'root' ? selectTopicRows(rows.filter(item => item.seq >= transcriptHistory.covered), item => item, item => item.kind === 'annotations' ? item.reply.seq : undefined, topics.shown(), 'topics' in state && (!state.topics.length || state.first === topics.shown()) ? 0 : scrolling.transcript === epoch ? topics.since(topics.shown(), epoch) : undefined) : rows) { const item = state.view.type === 'root' ? shownInTopic(original, topics.shown()) : original; projection.set(item.seq, item); order.push(item.seq); dirty.add(item.seq); }
   for (const seq of views.keys()) if (!shown(seq)) unmountRow(seq);
-  decide({ type: 'layout', cause: 'layout' }); windowDirty = true; schedule();
+  decide({ type: 'layout', cause: 'layout' }); windowDirty = true; invalidateTopics();
 }
 let scrolling = scrollInitial({ view: '', sessionId: undefined }, memory?.scroll);
 let scrollDecision: Decision = { room: 0, latest: { show: false, count: 0 }, windowTop: 0, frame: false };
@@ -462,14 +463,17 @@ function tick() {
   const fresh = { now, top: scroll.scrollTop, end: contentEnd(viewport), max: Math.max(0, scroll.scrollHeight - viewport), viewport, width: scroll.clientWidth };
   const measurement = !lastMeasurement || layout || fresh.end !== lastMeasurement.end || fresh.max !== lastMeasurement.max || fresh.viewport !== lastMeasurement.viewport || fresh.width !== lastMeasurement.width ? measure() : { ...lastMeasurement, ...fresh };
   const settled = scrollSettled();
+  const beforeUnread = scrolling.unread;
   const result = place(scrolling, { ...measurement, settled, layout: events.some(event => event.type === 'layout' && event.cause === 'toggle') ? 'toggle' : layout || events.some(event => event.type === 'layout' || event.type === 'history' || event.type === 'resize') ? 'layout' : 'none', scrolled });
   scrolling = result.state;
+  if (scrolling.unread !== beforeUnread) topicsDirty = true;
   if (scrollDecision.windowTop !== result.decision.windowTop) windowDirty = true;
   scrollDecision = result.decision;
   const stored = applyScroll(scrollDecision);
   if (stored !== undefined) scrolling = scrollStored(scrolling, stored);
   if (state.view.type !== 'job' && !resetting && !windowDirty && scrolling.mode.kind !== 'landing') transcriptHistory.fill();
   commitTransition(settled);
+  renderTopics();
   for (const resolve of waiters.splice(0)) resolve();
   for (const waiter of metrics?.waiting.splice(0) ?? []) waiter();
   schedule();
@@ -627,8 +631,10 @@ function applyScroll(decision: Decision) {
 type PageScrollEvent = ScrollEvent extends infer E ? E extends import('./scroll.ts').Observation ? Omit<E, keyof import('./scroll.ts').Observation | 'layout'> : E extends { type: 'item' } ? Omit<E, 'focused'> : E : never;
 function reduceEvents() {
   const events = scrollEvents.splice(0);
+  const before = scrolling.unread;
   const reduced = reduce(scrolling, events);
   scrolling = reduced.state;
+  if (scrolling.unread !== before) topicsDirty = true;
   return { events, scrolled: reduced.scrolled };
 }
 function decide(event: PageScrollEvent) {
@@ -898,7 +904,9 @@ function patchRun(marks: RunMarks, input: Step[], links = JSON.stringify(state.a
   marks.steps = entries.map(({ step, value, info }) => {
     let record = known.get(step.key); known.delete(step.key);
     if (record && record.shape !== stepShape(step)) { rescue(record.child, marks.summary); record.child.remove(); record = undefined; }
-    record ??= stepMarks(step); patchStep(record, value, info, links); return record;
+    record ??= stepMarks(step); patchStep(record, value, info, links);
+    if (value.kind === 'agent') record.child.dataset.turnSeq = String(value.item.seq);
+    return record;
   });
   for (const old of known.values()) { rescue(old.child, marks.summary); old.child.remove(); }
   marks.steps.forEach((record, index) => { if (marks.children.children[index] !== record.child) marks.children.insertBefore(record.child, marks.children.children[index] ?? null); });
@@ -1764,6 +1772,7 @@ function finishSubmission(view: string, key: string, owner: ReturnType<typeof pe
     if (target === draftKey()) editor.setText(drafts.get(target) ?? '');
   }
   if (state.view.id === view) refreshComposer();
+  invalidateTopics();
 }
 function moveDrafts(moves: readonly { from: TopicId; to: TopicId }[]) {
   const owner = pendingSubmissions();
@@ -1780,7 +1789,7 @@ function topicChanged(from: TopicId, to: TopicId, moves: readonly { from: TopicI
   draft.view(draftKey(state.view.id, to));
   transcriptHistory.cancel('request');
   refreshItems(); editor.setText(drafts.get(draftKey()) ?? '');
-  refreshBash(); refreshComposer(); dialogs();
+  refreshBash(); refreshComposer(); dialogs(); invalidateTopics();
   if (!order.length && transcriptHistory.more) void transcriptHistory.earlier(); else transcriptHistory.fill();
 }
 function applyState(record: State) {
@@ -1803,7 +1812,7 @@ function applyState(record: State) {
     }
     restoreStoredDrafts = false;
   }
-  state = record; pendingSubmissions();
+  state = record; pendingSubmissions(); invalidateTopics();
   if (!change || scopeChanged) {
     if (!scopeChanged && moves.length) drafts.set(previousKey, editor.text());
     moveDrafts(moves);
@@ -1840,7 +1849,8 @@ function applyState(record: State) {
 }
 function leaveView() {
   const previous = state.view.id;
-  closeSessions(); closePicker(); closeLightbox(); pathRow.closeMenu();
+  closeSessions(); closePicker(); closeLightbox(); topicsView.closeMenu(); pathRow.closeMenu();
+  topicsView.render(undefined); topicsDirty = true;
   editor.resetCompletion(); transcriptHistory.cancel('request'); editorId = undefined; escaped = false;
   setAlert('');
   if (previous && (!transition || !transition.outgoingDraftSaved)) drafts.set(draftKey(), editor.text());
@@ -1876,6 +1886,60 @@ function jobOpen(ref: WireJob) {
 }
 function jobLog(ref: WireJob) { const result = node('div', 'log: ' + ref.log, 'delta'); result.append(' ', jobOpen(ref)); return result; }
 const pathRow = mountPath(element('path'));
+const topicsView = mountTopics(element('topics'));
+let topicsDirty = true, topicsForm: 'wide' | 'narrow' = 'narrow', draggedTopic: TopicId | undefined, topicOver: HTMLElement | undefined;
+function invalidateTopics() { topicsDirty = true; topicPresentation(); schedule(); }
+function resizeTopics() {
+  const size = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--ko-font-size'));
+  topicsForm = innerWidth >= 960 * (Number.isFinite(size) ? size / 13 : 1) ? 'wide' : 'narrow';
+  invalidateTopics();
+}
+function showTopic(id: string) {
+  const topic = parseTopicId(id);
+  if (!topic || state.view.type !== 'root') return;
+  const from = topics.shown(), { moves } = topics.show(topic, isSubmitting());
+  if (from !== topics.shown()) topicChanged(from, topics.shown(), moves);
+  topicsView.closeMenu();
+}
+function topicPresentation() {
+  const host = element('topics'), root = state.view.type === 'root' && 'topics' in state ? state : undefined;
+  host.hidden = !root;
+  host.dataset.form = topicsForm;
+  document.body.classList.toggle('topics-narrow', !!root && topicsForm === 'narrow');
+  const current = topics.shown(), topic = root?.topics.find(topic => topic.id === current);
+  for (const id of ['transcript', 'dock']) { if (root) element(id).dataset.topicColour = String(topic?.colour ?? 'new'); else delete element(id).dataset.topicColour; }
+  document.body.classList.toggle('empty-topic', !!root && !topic && !order.some(seq => { const item = shown(seq); return item && item.kind !== 'annotations' && item.kind !== 'retopic'; }) && !root.held.some(row => row.topic === current) && !isSubmitting() && !scrolling.unread.pendingSends.some(send => send.topic === current));
+}
+function renderTopics() {
+  if (!topicsDirty) return;
+  topicsDirty = false; topicPresentation();
+  if (state.view.type !== 'root' || !('topics' in state)) return;
+  const root = state, current = topics.shown(), queued = new Set(root.held.map(row => row.topic));
+  const unread = new Map<TopicId, number>();
+  for (const [seq, candidates] of scrolling.unread.candidates) {
+    const item = items.get(seq), topic = item && 'topic' in item ? item.topic : undefined;
+    if (topic && [...candidates.values()].some(candidate => candidate.status === 'unread')) unread.set(topic, (unread.get(topic) ?? 0) + 1);
+  }
+  const rows = topics.ordered(root.topics).map(topic => ({ ...topic, name: topic.name, ...topicFacts(root, topic.id, unread.get(topic.id) ?? 0, queued.has(topic.id)) }));
+  topicsView.render({ rows, current, newId: topics.newId(), form: topicsForm, focus: editor.focus, onShow: showTopic,
+    onName(id, name) { const topic = parseTopicId(id); if (topic) void fetchJSON('/topics/name', { sessionId: state.sessionId, topic, name }).catch(reportError); },
+    onArchive(id, archived) { const topic = parseTopicId(id); if (topic) void fetchJSON('/topics/archive', { sessionId: state.sessionId, topic, archived }).catch(reportError); },
+    onMerge(source, target) { const from = parseTopicId(source), into = parseTopicId(target); if (from && into) void fetchJSON('/topics/merge', { sessionId: state.sessionId, from, into }).catch(reportError); },
+    onDrag(id) { draggedTopic = id === undefined ? undefined : parseTopicId(id); clearTopicOver(); },
+  });
+}
+function clearTopicOver() { topicOver?.classList.remove('topic-over'); topicOver = undefined; }
+function topicDrop(target: EventTarget | null) {
+  if (!draggedTopic || state.view.type !== 'root' || !(target instanceof HTMLElement)) return undefined;
+  const row = target.closest<HTMLElement>('[data-turn-seq]') ?? target.closest<HTMLElement>('[data-seq]');
+  if (!row || !element('items').contains(row)) return undefined;
+  const item = items.get(Number(row.dataset.turnSeq ?? row.dataset.seq));
+  if (!item || !('movable' in item) || item.movable !== true || item.topic === draggedTopic) return undefined;
+  return item.kind === 'user' || item.kind === 'agent' && (item.inbound.form === 'message' || item.inbound.form === 'steer') && item.inbound.relation !== 'child' && item.inbound.relation !== 'descendant' ? { row, seq: item.seq } : undefined;
+}
+element('items').ondragover = event => { const target = topicDrop(event.target); clearTopicOver(); if (target) { event.preventDefault(); topicOver = target.row; topicOver.classList.add('topic-over'); if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'; } };
+element('items').ondragleave = event => { if (!(event.relatedTarget instanceof Node) || !topicOver?.contains(event.relatedTarget)) clearTopicOver(); };
+element('items').ondrop = event => { const target = topicDrop(event.target), topic = draggedTopic; clearTopicOver(); draggedTopic = undefined; if (target && topic) { event.preventDefault(); void fetchJSON('/topics/turn', { sessionId: state.sessionId, epoch, seq: target.seq, topic }).catch(reportError); editor.focus(); } };
 let shownPath = '';
 const viewedName = () => state.view.path.length > 1 ? '@' + (state.view.path.at(-1)?.name ?? '') : 'koa';
 function viewTo(id: string) {
@@ -2270,6 +2334,8 @@ async function send(mode: PromptMode = 'prompt') {
   if (!canSend(text) || isSubmitting()) return;
   const id = ++sendId, sendingSession = state.sessionId, origin = state.view.id, sendingTopic = activeTopic(), key = draftKey(), generation = scrolling.generation;
   owner.submitting.add(key);
+  if ('topics' in state) topics.submitted(state.topics, topics.shown());
+  invalidateTopics();
   let boundary: number | undefined;
   for (const seq of items.keys()) if (boundary === undefined || seq > boundary) boundary = seq;
   decide({ type: 'submit', id, topic: sendingTopic, after: boundary, epoch });
@@ -2406,6 +2472,11 @@ function stopRunning(): boolean {
   return false;
 }
 document.addEventListener('keydown', event => {
+  if (event.target instanceof HTMLElement && element('topics').contains(event.target) && isTextInput(event.target)) return;
+  if (!event.defaultPrevented && event.key === 'Tab' && event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing && editor.hasFocus() && state.view.type === 'root' && 'topics' in state) {
+    const ids = [topics.newId(), ...topics.ordered(state.topics).filter(topic => !topic.archived).map(topic => topic.id)], index = ids.indexOf(topics.shown());
+    event.preventDefault(); showTopic(ids[index < 0 ? event.shiftKey ? ids.length - 1 : 0 : (index + (event.shiftKey ? -1 : 1) + ids.length) % ids.length]); return;
+  }
   if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && (event.key.toLowerCase() === 'c' || /[^\x00-\x7f]/.test(event.key) && event.code === 'KeyC')) { event.preventDefault(); if (state.view.type !== 'job' && !(here() && state.dialogs.length) && !pickerModel && sessionPicker === 'closed' && !editing()) stopRunning(); return; }
   if (!window.ko && !event.defaultPrevented && !event.isComposing && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'o' && (/Mac|iPhone|iPad/.test(navigator.platform) ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)) {
     event.preventDefault(); quoteSelection(); return;
@@ -2419,7 +2490,7 @@ document.addEventListener('keydown', event => {
       : ['ArrowDown', 'PageDown', 'End', ' '].includes(event.key) ? 'down' : undefined;
     if (direction) decide({ type: 'input', direction });
   }
-  previewHover(event); if (previewKey(event)) return; if (event.key === 'Escape' && pathRow.closeMenu()) { event.preventDefault(); return; } if (state.view.type === 'job') return; if (!event.defaultPrevented && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !event.isComposing && event.key === 'g' && composerReceivesKeys() && !editing()) { event.preventDefault(); void openEditor(); return; } if (!event.defaultPrevented && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !event.isComposing && event.key === 'd' && composerReceivesKeys() && (editor.hasFocus() || !isControl(event.target)) && !pickerModel && sessionPicker === 'closed' && !editor.text()) { event.preventDefault(); quit(); return; } if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.isComposing || here() && state.dialogs.length || pickerModel || sessionPicker !== 'closed') return; if (!event.shiftKey && !editor.composing() && composerReceivesKeys() && (editor.hasFocus() || !isControl(event.target))) {
+  previewHover(event); if (previewKey(event)) return; if (event.key === 'Escape' && (topicsView.closeMenu() || pathRow.closeMenu())) { event.preventDefault(); return; } if (state.view.type === 'job') return; if (!event.defaultPrevented && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !event.isComposing && event.key === 'g' && composerReceivesKeys() && !editing()) { event.preventDefault(); void openEditor(); return; } if (!event.defaultPrevented && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !event.isComposing && event.key === 'd' && composerReceivesKeys() && (editor.hasFocus() || !isControl(event.target)) && !pickerModel && sessionPicker === 'closed' && !editor.text()) { event.preventDefault(); quit(); return; } if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.isComposing || here() && state.dialogs.length || pickerModel || sessionPicker !== 'closed') return; if (!event.shiftKey && !editor.composing() && composerReceivesKeys() && (editor.hasFocus() || !isControl(event.target))) {
     if (event.key === 'Enter') { event.preventDefault(); void send(event.altKey ? 'follow_up' : 'prompt'); return; }
     if (event.altKey && event.key === 'ArrowUp') { event.preventDefault(); if (state.life.type === 'ready' && !editing() && !isSubmitting()) void takeBack().catch(reportError); return; }
   }
@@ -2459,6 +2530,7 @@ function clock() {
 }
 setTimeout(clock, 1000 - Date.now() % 1000);
 window.addEventListener('resize', positionPicker);
+window.addEventListener('resize', resizeTopics);
 let fontGeneration = 0;
 let fontKey = '';
 function readyFonts() {
@@ -2466,7 +2538,7 @@ function readyFonts() {
   const key = [style.fontFamily, style.fontSize, ...['--ko-font-family', '--ko-font-size', '--prose'].map(name => style.getPropertyValue(name))].join(':');
   if (key === fontKey) return;
   const generation = ++fontGeneration;
-  fontKey = key; fontsReady = false; cancelPending();
+  fontKey = key; fontsReady = false; cancelPending(); resizeTopics();
   void document.fonts.ready.then(() => {
     if (generation !== fontGeneration) return;
     fontsReady = true; invalidateExtents(); schedule();

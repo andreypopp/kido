@@ -1,0 +1,41 @@
+import { useLayoutEffect, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { flushSync } from 'react-dom';
+import { TopicsList } from '../../webview/ui/topics-list.tsx';
+import { Popup, type Anchor } from '../../webview/ui/popup.tsx';
+import type { TopicRow } from '../../webview/ui/topic-row.ts';
+
+type Model = { rows: TopicRow[]; current: string; newId: string; form: 'wide' | 'narrow'; focus(): void; onShow(id: string): void; onName(id: string, name: string): void; onArchive(id: string, archived: boolean): void; onMerge(from: string, into: string): void; onDrag(id: string | undefined): void };
+function TopicsView({ model, host, register }: { model: Model; host: HTMLElement; register(close: () => boolean): void }) {
+  const [menu, setMenu] = useState<{ word: HTMLElement; anchor: Anchor }>();
+  const after = (callback: () => void) => { callback(); model.focus(); };
+  const close = () => { if (!menu) return false; after(() => setMenu(undefined)); return true; };
+  const callbacks = {
+    onShow: (id: string) => after(() => { if (!menu || id !== model.current) { setMenu(undefined); model.onShow(id); } }),
+    onName: (id: string, name: string) => after(() => model.onName(id, name)),
+    onArchive: (id: string, archived: boolean) => after(() => model.onArchive(id, archived)),
+    onMerge: (from: string, into: string) => after(() => model.onMerge(from, into)),
+    onDrag: (id: string | undefined) => { if (id === undefined) after(() => model.onDrag(id)); else model.onDrag(id); },
+  };
+  useLayoutEffect(() => {
+    register(close);
+    const focus = (event: FocusEvent) => { if (event.target instanceof HTMLElement && event.target.getAttribute('role') === 'listbox') model.focus(); };
+    host.addEventListener('focusin', focus);
+    return () => { host.removeEventListener('focusin', focus); register(() => false); };
+  });
+  useLayoutEffect(() => {
+    if (!menu) return;
+    if (model.form === 'wide') { setMenu(undefined); return; }
+    const box = host.getBoundingClientRect(), rect = menu.word.getBoundingClientRect();
+    const observer = new ResizeObserver(() => { const bounds = host.getBoundingClientRect(), next = menu.word.getBoundingClientRect(); if (!menu.word.isConnected || bounds.width !== box.width || bounds.height !== box.height || next.left !== rect.left || next.top !== rect.top || next.width !== rect.width) close(); });
+    observer.observe(host); observer.observe(menu.word);
+    return () => observer.disconnect();
+  }, [menu, model.form, host]);
+  return <><TopicsList {...model} {...callbacks} onOpen={word => after(() => { const rect = word.getBoundingClientRect(); setMenu({ word, anchor: { left: rect.left, top: rect.top, bottom: rect.bottom } }); })} />{menu && <Popup anchor={menu.anchor} label="Topics" onClose={() => { close(); }}><div className="koa-topics-popup"><TopicsList {...model} {...callbacks} form="wide" /></div></Popup>}</>;
+}
+export function mountTopics(host: HTMLElement): { render(model: Model | undefined): void; closeMenu(): boolean } {
+  const root = createRoot(host);
+  let close = () => false;
+  const register = (next: () => boolean) => { close = next; };
+  return { render: model => flushSync(() => root.render(model ? <TopicsView model={model} host={host} register={register} /> : null)), closeMenu: () => close() };
+}

@@ -160,7 +160,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       }
       case 'user': case 'agent': case 'notice': {
         const { turn, ...wire } = item;
-        return { ...wire, ...owner };
+        return { ...wire, ...owner, ...(topics && item.kind !== 'notice' ? { movable: turn !== undefined } : {}) };
       }
       case 'bash': {
         const { source, ...wire } = item;

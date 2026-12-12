@@ -60,6 +60,11 @@ test('the first topic window includes startup notices and a later topic does not
   await finished(app,'Alpha',A);await finished(app,'Beta',B);
   for(const topic of [A,B]){const result:Routes['/items']['response']=await(await fetch(app.url(`items?topic=${topic}&before=${Number.MAX_SAFE_INTEGER}`))).json();assert.equal(result.items.some(item=>item.kind==='notify'&&item.text.text==='Startup wide notice'),topic===A)}
 });
+test('root user rows expose whether their turn can move', {timeout:15000},async t=>{
+  const app=await realFixture(t,{replies:[{text:'New answer'}],setup:async({cwd,sessions})=>['--session',await writeSession(cwd,sessions,1,'Legacy')]});
+  const old=(await pageItems(app)).items.find(item=>item.kind==='user');assert.ok(old&&old.kind==='user');assert.equal(old.movable,false);
+  await finished(app,'A new marked turn',A);const current=(await pageItems(app)).items.find(item=>item.kind==='user'&&item.text==='A new marked turn');assert.ok(current&&current.kind==='user');assert.equal(current.movable,true);assert.equal('turn' in current,false);
+});
 test('abort requires a target', { timeout: 10000 }, async t => {
   const app = await realFixture(t, { replies: [] });
   assert.deepEqual((await app.post('abort', {})).status, 400);

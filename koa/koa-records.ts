@@ -52,7 +52,7 @@ export type Item = { seq: number; revision: number; at: number; final: boolean }
 );
 export type Assistant = Extract<Item, { kind: "assistant" }>;
 export type WireAssistant = Extract<WireItem, { kind: 'assistant' }>;
-export type WireItem = { [K in Item['kind']]: Omit<Extract<Item, { kind: K }>, 'turn' | 'lifecycle' | (K extends 'bash' ? 'source' : never)> & (K extends 'user' | 'assistant' | 'agent' | 'job' | 'notice' | 'bash' ? { topic?: TopicId } : {}) }[Item['kind']];
+export type WireItem = { [K in Item['kind']]: Omit<Extract<Item, { kind: K }>, 'turn' | 'lifecycle' | (K extends 'bash' ? 'source' : never)> & (K extends 'user' | 'assistant' | 'agent' | 'job' | 'notice' | 'bash' ? { topic?: TopicId } : {}) & (K extends 'user' | 'agent' ? { movable?: boolean } : {}) }[Item['kind']];
 export type AbortTarget = 'command' | 'turn';
 export type Life = { type: "starting" } | { type: "ready" } | { type: "switching" } | { type: "reloading" } | { type: "failed"; at: number; message: string };
 export type Dialog = { id: string; title: string; expires?: number } & (

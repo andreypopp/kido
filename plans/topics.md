@@ -914,13 +914,17 @@ marker, so `state.turn` is set from the reserve, not from
 
 | Fact | Source of truth | Derivation, in the page |
 | --- | --- | --- |
-| working | `state.working`, `state.turn` | `turn?.topic === id` |
+| working | `state.working`, `state.turn`, `state.dialogs` | `turn?.topic === id` and no dialog is open |
 | waits for the user | `state.dialogs`, `state.turn` | `dialogs.length > 0 && turn?.topic === id` |
 | queued | `state.held` | `held.some(row => row.topic === id)` |
 | unread count | the scroll state's candidates (`koa/page/scroll.ts`), the one store of unread | the count of items with an `unread` candidate whose `topic` is `id` |
 | time | `Topic.at` (the fold, stepped on every appended entry) | none |
 
-koa gives these facts and the rows' order to the widget. The widget
+A turn that waits for the user's answer is not working for the
+widget (the manager's and the designer's decision): the component
+ranks working over waiting, so `topicFacts` gives `working` false
+while a dialog of that turn is open, and the row has the orange
+dot. koa gives these facts and the rows' order to the widget. The widget
 chooses the one mark (working, waiting, queued, unread, time),
 formats the time and shows "New topic" for a row with no name; koa
 has no code for those. The host stores none of the facts. Unread is in the page's memory only,
@@ -1629,6 +1633,60 @@ and for a follower (`make -C koa visual ONLY=Topics`, with no
 `RECORD`; see "Process"); `koa/koa-build.test.ts`'s byte cap moves by the component's
 size.
 
+Unit 6 in code. `koa/page/topics.tsx`: `mountTopics(host): {
+render(model | undefined): void; closeMenu(): boolean }`, as
+`mountPath` in `koa/page/path.tsx` (a React root, `flushSync`, a
+`register` for the close). The model is plain data that the page
+makes from unit 5's module and `topicFacts`: `{ rows: TopicRow[];
+current; newId; form; onShow; onName; onArchive; onMerge; onDrag }`.
+
+- **Rows and order.** The topics module gets the order (it owns the
+  selection): for each session a list of ids, sorted by `at`, newest
+  first, at the session's first state and at the page's own submit;
+  between them a new topic goes to the top and a topic that left
+  goes out. The page gives the rows in that order and
+  `TopicsList` puts the archived ones last (`topicOrder`).
+- **Control-Tab** uses that same order of koa (the `newId`, then the
+  live rows), not the order that the component holds while the
+  pointer is over it; the two differ only if the user sends while
+  the pointer rests on the widget, and koa's is then the newer one.
+- **Form.** The page decides it at its resize: `wide` when the
+  pane's width is at least 960 design px (`--px` is the terminal
+  font's size / 13, read from the computed style), else `narrow`.
+  Wide: an `aside` beside the transcript, placed as the mockup's
+  `.kt-topics`. Narrow: one row at the pane's top in the path row's
+  place, as `.kt-line`; a subagent's and a job's view have the path
+  row and no topics host. The transcript's top padding counts that
+  row as it counts the path row.
+- **The narrow list.** As `PathView`'s menu: `onOpen(word)` stores
+  the word and its rectangle; the view renders the library's `Popup`
+  at it with a second `TopicsList` in the `wide` form; a choice, a
+  click outside, a change of the layout or of the form, and
+  `closeMenu()` close it. The popup's list gets no focus; the
+  page's Escape calls `closeMenu()` first, where it calls
+  `pathRow.closeMenu()`.
+- **Focus.** koa never gives the component the focus, and takes it
+  back: after each callback of the component the page focuses the
+  composer, and a `focusin` on the topics host whose target is the
+  listbox itself (the component focuses it when a rename ends with
+  Return or Escape) does the same. The rename's own input keeps the
+  focus while the user types in it; the page's key routing already
+  leaves a text input alone.
+- **Callbacks.** `onShow`: `topics.show(id, sending)` and
+  `topicChanged`. `onName`, `onArchive`, `onMerge`: their routes; an
+  error is the alert line. `onDrag(id)`: while an id is dragged, the
+  rows of the transcript that can take it (a user message, a peer's
+  inbound message, each `movable` and of another topic than the
+  dragged one) are drop targets. The wire does not carry a row's
+  turn, so the wire's `user` and `agent` items get `movable:
+  boolean` in a feed with topics: the host's item has a turn (a row
+  from before the first marker has none); a drop sends `/topics/turn` with
+  the feed's epoch and the row's seq.
+- **Colour and the centre.** `data-topic-colour` on `#transcript`
+  and `#dock` in the root view (`new` for an id that the list does
+  not have); the root's class for the centred dock while the shown
+  chat has no row and no held row (section 3).
+
 **7. The small model: the name and the classifier.** `Small`, the
 setting, `nameTopic` and the gate's call of it; the `peer` source,
 the gate's pending input, `peerTopic`, and `agent` in the result
@@ -1716,6 +1774,32 @@ are equal to their references again (`Transcript`, `WorkedRun`,
   shown order joins seq 7 to the run, so the run's line names one
   more recipient ("@ko-pi"), and the descenders of the added text
   reach the crop's top 3 px. The component's bounds are the same.
+
+Unit 6 (no `RECORD`; the runs end with no error and no diff). The
+geometry case of `TopicsWidget` is an assertion with no capture, and
+it passes for a reader and for a follower. The eight `MISSING
+Topics/…` captures of unit 5 are still to record. New, to record:
+
+- `MISSING TopicsWidget/main-light`
+- `MISSING TopicsWidget/main-dark`
+- `MISSING TopicsWidget/fresh-light`
+- `MISSING TopicsWidget/fresh-dark`
+- `MISSING TopicsWidget/unnamed-light`
+- `MISSING TopicsWidget/unnamed-dark`
+- `MISSING TopicsWidget/rename-light`
+- `MISSING TopicsWidget/rename-dark`
+- `MISSING TopicsWidget/merge-light`
+- `MISSING TopicsWidget/merge-dark`
+- `MISSING TopicsWidget/move-light`
+- `MISSING TopicsWidget/move-dark`
+- `MISSING TopicsWidget/session-light`
+- `MISSING TopicsWidget/session-dark`
+- `MISSING TopicsWidget/waiting-light`
+- `MISSING TopicsWidget/waiting-dark`
+- `MISSING TopicsWidget/narrow-light`
+- `MISSING TopicsWidget/narrow-dark`
+- `MISSING TopicsWidget/narrow-open-light`
+- `MISSING TopicsWidget/narrow-open-dark`
 
 ### The order and `main`
 
