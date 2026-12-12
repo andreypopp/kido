@@ -42,3 +42,28 @@ public enum SessionKind: IDKind {
 public typealias PaneID = ID<PaneKind>
 public typealias WindowID = ID<WindowKind>
 public typealias SessionID = ID<SessionKind>
+
+public struct IDSpace: Equatable, Sendable, CustomStringConvertible, Codable {
+    private let value: String
+
+    public init?(wire: String) {
+        guard wire.utf8.count == 32, wire.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return nil }
+        value = wire
+    }
+
+    public var description: String { value }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let wire = try container.decode(String.self)
+        guard let space = IDSpace(wire: wire) else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "not an id-space token")
+        }
+        self = space
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(value)
+    }
+}

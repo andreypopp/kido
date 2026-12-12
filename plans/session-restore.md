@@ -1,8 +1,7 @@
 # Session restore
 
 Status: design agreed with the user (2026-12-12; section 9 has the
-decisions). Not yet approved for build. One assumption is not the
-user's (section 10). The shapes below are proposals until the code
+decisions). In build on the branch `session-restore`. The shapes below are proposals until the code
 defines them. "(user)" marks a decision of the user.
 
 ko saves each layout session to disk. After the server starts again
@@ -42,17 +41,22 @@ One sentence for each rule; the sections below give the mechanism.
   `PUT`'s new panes: `choose_runtimes`, `birth`, `program`, the
   spawn and the rollback. `Command` and `CreatePane` do not change.
 - **Ids survive** (user). A session, its windows and its panes keep
-  their `session_N`, `window_N` and `pane_N`; the id counters start
-  above the largest saved id. The `instance` is new, so no view
-  offset survives (protocol.md, section 12).
+  their `session_N`, `window_N` and `pane_N`. The **id space** is
+  one fact that the store owns: a random token and the three id
+  counters. While the store keeps it, no id is handed out twice,
+  also across restarts and after a delete. The `Welcome` carries the
+  token, and a client keeps state that names ids only while the
+  token is equal (section 2, "The id space"). The `instance` is new
+  at each start, so no view offset survives (protocol.md, section
+  12).
 - **ko stores no token, no environment and no pane variable.**
 
 ## 2. The file
 
 **Where.** `<dir>/sessions/<session id>/layout.json`, for example
 `~/.local/state/ko/sessions/session_7/layout.json`, and
-`<dir>/sessions/order`, the session ids in document order.
-`sessions/` and each directory in it are `0700`, each file `0600`.
+`<dir>/sessions/order`, the session ids in document order, and
+`<dir>/sessions/id-space.json`, the id space (below). `sessions/` and each directory in it are `0700`, each file `0600`.
 The directory, not one file, is the unit, so a later stage can put a
 pane's scrollback beside the layout.
 
@@ -138,17 +142,59 @@ The write computes the file from the live state, compares its bytes
 with the last written bytes of that session, and writes only a
 difference: `layout.json.tmp` in the same directory, then `rename`.
 `order` is written the same way when the order of the sessions
-changed. No `fsync`: the files are small, the write is on the loop
+changed, and `id-space.json` when a counter moved. No `fsync`: the files are small, the write is on the loop
 thread, and a file that a power loss cut is set aside at the next
 start (section 5). A session that ended loses its directory by the
 same timer; a closed session that is deleted loses it at once.
+
+**The id space.** Decision 3 makes an id mean the same object
+across server instances, so a client must know whether a new server
+continues the ids that it knew. "Above the largest saved id" does
+not give that: after the delete of the newest session, or the end
+of a child pane (never saved) with the highest id, the next life
+would hand the same numbers out again.
+
+- `sessions/id-space.json` holds the token (128 random bits, `IdSpace` in
+  `ko_wire/src/ids.rs`) and the next session, window and pane
+  id.
+- At the start with persistence: with the file, the server takes
+  the token and continues the counters, and never below the largest
+  id in any `layout.json` (the guard for a write that a crash lost).
+  Without the file (a new or a removed `sessions/`), it mints a new
+  token and starts the counters above the ids of the layout files.
+- With `server: persist: false` the token is new at each start, in
+  memory, and nothing is written.
+- `Welcome` carries the token as its own field, `id_space`, always
+  present. It
+  is not the `instance`: the instance is the process, the token is
+  the id space, and they differ exactly when a restart keeps the
+  ids.
+- **The client rule** (`ko_client`, for Kido.app and `ko_tui`):
+  state that names ids across a `Welcome` (the hello's selection,
+  the kept last session, the app's Back and Forward history and its
+  pane memory for each session) is kept only while the token equals
+  the one under which it was recorded, and is cleared otherwise.
+  View offsets keep their own gate, the `instance`.
+- **The hello.** A hello is sent before the `Welcome` shows the
+  token, so the client cannot compare first. The hello's remembered
+  selection is one record with the token under which it was
+  recorded (`RememberedSelection` in `ko_wire/src/protocol.rs`), known together or absent together. The server ignores
+  the selection, and opens nothing, when the token is not its own.
+  A `select` or a `switch` after the `Welcome` carries no token.
+- **Known limit.** A crash within `SAVE_DELAY` of an allocation can
+  lose the last counter values; a clean stop cannot, because the
+  freeze writes them. The guard covers every id that
+  reached a layout file, so only the id of a pane that lived under
+  200 ms and was never saved can repeat.
 
 **The stop freezes the store.** The first step of the server's stop
 (`halt` in `ko_server/src/server.rs`), before `state.shutdown`,
 cancels every pending save and makes the store refuse new marks. The
 hangup of the panes that follows changes nothing on disk. A pending
-save is not flushed: it can hold an exit that the stop itself
-caused. `ko kill-server` thus keeps the sessions (user): it is the
+layout save is not flushed: it can hold an exit that the stop
+itself caused. The id space is the exception: the freeze writes
+`id-space.json` once when a counter moved, because the counters only grow and
+so cannot hold such an exit. `ko kill-server` thus keeps the sessions (user): it is the
 restart of an upgrade. A user forgets a session by deleting it, and
 everything with `server: persist: false` or by removing `sessions/`.
 
@@ -383,9 +429,9 @@ a group or other bit, does not decode, or names an id that another
 file has, is renamed to `layout.bad`, and the log names it. No older
 format is read (AGENTS.md, "No backward compatibility"). Each good
 file gives one `Closed` entry, in the order of `order`, then by id.
-The id counters start above the largest id in any file. No process
+The id space comes from `sessions/id-space.json` (section 2). No process
 starts and no runtime starts. With `server: persist: false` the
-server reads and writes nothing.
+server reads and writes nothing and mints a new id space.
 
 **A selection opens** (user). No route opens a session. A `hello`
 or a `select` whose `session` names a closed session opens it, and
@@ -404,8 +450,12 @@ programs:
   it. The server keeps no opening state; a client's row is "opening"
   from its request to its `selected`.
 - **Failure.** A failed opening answers `selected` with the client's
-  unchanged selection. The reason is in the server's log only:
-  `selected` has no error text (section 10).
+  unchanged selection and the reason: `Selected` gets an optional
+  `error`, the server's error body (`io` for a spawn failure, `gone`
+  for a file that was set aside), absent on every other answer. A
+  failed opening of a hello's session puts it on the `selected` that
+  follows the `Welcome`. The approved mockup shows the reason as a
+  notice (below), so the log alone is not sufficient.
 - `ko api`, a script and koa have no request that opens a session;
   they act only on open ones.
 
@@ -513,22 +563,30 @@ do nothing new (docs/kow.md).
   keeps its meaning.
 - **`ko_tui`.** Where it lists sessions (`ko_tui/src/sidebar.rs` and
   its session switch), a closed session is one dim row with its name
-  and the word "closed", with no window or pane rows. Enter on it
-  is a `select`. Its next and previous keys are `switch` requests
-  and so skip closed sessions. Its delete asks as for an open
-  session.
-- **Kido.app.** The sidebar shows a closed session as one row in the
-  session's place: the session's title in the secondary colour, a
-  "closed" mark, no child rows, no status. A click is a `select`;
-  from the request to its `selected` the row shows the progress
-  mark. Its menu has Open and Delete. Next and Previous Window and
+  and the word "stopped", with no window or pane rows. The row is
+  not a focus target: `ko_tui` opens a session only through its
+  hello and `EnsureSession`. Its next and previous keys are `switch`
+  requests and so skip closed sessions. Not built: Enter and delete
+  on the row, which need a session case in the sidebar's focus
+  target; they were left out of unit 1.
+- **Kido.app.** `app/design/sessions/closed.html` is the look (user,
+  approved 2026-12-12). The app's word
+  for a closed session is "stopped", and for the opening "starting"
+  and Start; the wire keeps `closed`. The sidebar shows a closed
+  session as one head in the session's place: its name in the
+  secondary colour at regular weight, the word "stopped", no rows,
+  no fold mark, no status. A click, or Return on it, is a `select`;
+  from the request to its `selected` the word is "starting" with
+  the working dots. A failed opening gives "stopped" again and a
+  notice with the reason. Its menu has Start and Delete Session….
+  The session menu and the palette list a stopped session as the
+  mockup shows; a choice there is a direct pick. Next and Previous Window and
   Session are `switch` requests and skip closed sessions. Back and
   Forward are the app's own history: an entry whose session is
   closed is skipped and kept, so it works again when the session is
-  open. A session picker shows the closed sessions as rows, and a
-  choice there is a direct pick. The look comes from
-  `@kido-app-design`, with visual snapshots of the row's states
-  (closed, opening).
+  open. Visual snapshots cover every state of the mockup: stopped,
+  starting, the keyboard stop, the session menu and the palette
+  (AGENTS.md, "Mockups").
 - **`ko`.** `ko layout` prints a closed session as its case; `ko
   panes` has nothing for it.
 - **koa.** Its reads of the layout, such as the peers, skip a
@@ -623,7 +681,14 @@ directories; page panes from their creation command at `/`.
 **Unit 2: Kido.app's rows** (an app unit). The closed row and its
 states, Open and Delete, the kept session id, the skips of Back and
 Forward, and the model's case. Visual snapshots of the row's states, recorded
-once. Docs: design-app.md.
+once. With it, the id space (section 2): `sessions/id-space.json`, the
+`Welcome`'s token and the client rule in `ko_client`. Tests that
+fail first: e2e, two restarts on one state directory give an equal
+token, and after a `DELETE` of the newest session and a restart a
+new pane's id is above the deleted ones; `persist: false` and a
+removed `sessions/` give a new token; `ko_client`, kept state
+survives an equal token and is cleared on another. Docs:
+design-app.md, protocol.md (the `Welcome`, the ids).
 
 **Unit 3: OSC 7577.**
 
@@ -713,13 +778,13 @@ once. Docs: design-app.md.
 18. `Session` is an enum with the open and the closed case, in the
     one list.
 
-## 10. An assumption
+Added during the build, with the top-level session (not a user
+decision): the id space of section 2. It follows from decision 3:
+without it a client's kept ids can name an unrelated pane after a
+restart with `persist: false` or after a delete.
 
-No question is open. One point has no answer of the user, and the
-plan assumes the recommendation:
+## 10. Open points
 
-- **The reason of a failed opening.** `selected` has no error text,
-  so a client sees only that the session did not open: the row
-  returns to closed, or goes when its file was set aside. The reason
-  is in the server's log. The alternative is a new field of
-  `Selected`.
+None. The reason of a failed opening was an assumption of this plan
+(the server's log only). The approved mockup shows the reason in a
+notice, so `Selected` carries it (section 5, "Failure").

@@ -818,15 +818,11 @@ fn stream_client() -> ExitCode {
     let Ok(ClientRequest::Hello(hello)) = protocol::decode(hello.as_bytes()) else {
         return http_error(400, ErrorKind::Invalid, "invalid observer hello");
     };
-    if hello.focused
-        || hello.sizing != Sizing::Disabled
-        || hello.selection.pane.is_some()
-        || hello.selection.window.is_some()
-        || hello.selection.session.is_some()
-    {
+    if hello.focused || hello.sizing != Sizing::Disabled || hello.selection.is_some() {
         return http_error(400, ErrorKind::Invalid, "invalid observer hello");
     }
     emit_message(&ClientEvent::Welcome(Welcome {
+        id_space: fixture(&json!(env("KO_FAKE_INSTANCE"))),
         client: fixture(&json!("client_1")),
         instance: fixture(&json!(env("KO_FAKE_INSTANCE"))),
         limits: Limits::of(

@@ -5,6 +5,87 @@ use crate::harness::{poll, start};
 use crate::outer::{Keys, Outer};
 
 #[test]
+fn saved_id_space_survives_restarts_and_does_not_reuse_deleted_ids() {
+    use crate::harness::write_config;
+
+    let mut server = start(&[]);
+    let (_, welcome) = server.client(None);
+    let space = welcome["id_space"]
+        .as_str()
+        .expect("welcome names its id space")
+        .to_owned();
+    let first = crate::panes::post(&server, None, "/panes", &json!({}));
+    let newest = crate::panes::post(&server, None, "/panes", &json!({}));
+    poll("newest session saved", || {
+        server.dir.join("sessions/session_2/layout.json").is_file()
+    });
+    server.delete(&format!(
+        "/sessions/{}",
+        newest["session"].as_str().unwrap()
+    ));
+    poll("saved order without the newest session", || {
+        std::fs::read(server.dir.join("sessions/order"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+            == Some(json!([first["session"]]))
+    });
+    for _ in 0..2 {
+        assert_eq!(server.ko(&["kill-server"], "").exit, Exit::Exited(0));
+        server.start_again(&[]);
+        assert_eq!(server.client(None).1["id_space"], space);
+    }
+    let wrong = if space == "00000000000000000000000000000000" {
+        "11111111111111111111111111111111"
+    } else {
+        "00000000000000000000000000000000"
+    };
+    for (token, opens) in [(wrong, false), (space.as_str(), true)] {
+        let mut client = server.ws("/client");
+        client.send(&json!({"type": "hello", "name": "scoped", "webview": false, "focused": false, "sizing": {"type": "disabled"}, "selection": {"id_space": token, "session": first["session"]}}));
+        client.event("welcome");
+        client.event("layout");
+        let selected = client.event("selected");
+        if opens {
+            assert_eq!(selected["session"], first["session"]);
+            assert_eq!(selected["pane"], first["pane"]);
+        } else {
+            assert!(selected["session"].is_null());
+            assert!(server.rows().is_empty());
+        }
+    }
+    let next = crate::panes::post(&server, None, "/panes", &json!({}));
+    assert_eq!(next["pane"], "pane_3");
+    assert_eq!(next["window"], "window_3");
+    assert_eq!(next["session"], "session_3");
+    server.delete("/sessions/session_3");
+    assert_eq!(server.ko(&["kill-server"], "").exit, Exit::Exited(0));
+    server.start_again(&[]);
+    let after_stop = crate::panes::post(&server, None, "/panes", &json!({}));
+    assert_eq!(after_stop["pane"], "pane_4");
+    assert_eq!(after_stop["session"], "session_4");
+    assert_eq!(server.ko(&["kill-server"], "").exit, Exit::Exited(0));
+    std::fs::remove_dir_all(server.dir.join("sessions")).unwrap();
+    server.start_again(&[]);
+    let reset = server.client(None).1["id_space"].clone();
+    assert!(reset.is_string());
+    assert_ne!(reset, space);
+    assert_eq!(server.ko(&["kill-server"], "").exit, Exit::Exited(0));
+    let saved_identity = std::fs::read(server.dir.join("sessions/id-space.json")).unwrap();
+    write_config(&server.dir, "server:\n  persist: false\n");
+    server.start_again(&[]);
+    let disabled = server.client(None).1["id_space"].clone();
+    assert!(disabled.is_string());
+    assert_ne!(disabled, reset);
+    assert_eq!(server.ko(&["kill-server"], "").exit, Exit::Exited(0));
+    server.start_again(&[]);
+    assert_ne!(server.client(None).1["id_space"], disabled);
+    assert_eq!(
+        std::fs::read(server.dir.join("sessions/id-space.json")).unwrap(),
+        saved_identity
+    );
+}
+
+#[test]
 fn saved_sessions_restart_closed_without_starting_panes() {
     let mut server = start(&[]);
     let pane = crate::panes::post(
@@ -255,6 +336,7 @@ fn saved_opening_guards_fallbacks_and_shutdown_preserve_the_right_sessions() {
     };
     let prior = select(&mut client, 1, &base);
     assert_eq!(prior["pane"], base["pane"]);
+    assert!(prior.get("error").is_none());
     client.send(&json!({"type":"switch","request":2,"over":"session","direction":"next"}));
     let switched = client.event("selected");
     assert_eq!(switched["request"], 2);
@@ -268,6 +350,8 @@ fn saved_opening_guards_fallbacks_and_shutdown_preserve_the_right_sessions() {
     .unwrap();
     let selected = select(&mut client, 3, &unfinished);
     assert_eq!(selected["pane"], prior["pane"]);
+    assert_eq!(selected["error"]["kind"], "gone");
+    assert_eq!(selected["error"]["message"], "unfinished restore");
     assert!(file(&unfinished).with_file_name("layout.bad").is_file());
     let layout = server.ko(&["layout"], "").json();
     assert!(
@@ -279,6 +363,11 @@ fn saved_opening_guards_fallbacks_and_shutdown_preserve_the_right_sessions() {
     );
     let selected = select(&mut client, 4, &rollback);
     assert_eq!(selected["pane"], prior["pane"]);
+    assert_eq!(selected["error"]["kind"], "io");
+    assert_eq!(
+        selected["error"]["message"],
+        "No such file or directory (os error 2)"
+    );
     assert!(file(&rollback).is_file());
     assert!(!file(&rollback).with_file_name("layout.restoring").exists());
     let layout = server.ko(&["layout"], "").json();
@@ -292,9 +381,24 @@ fn saved_opening_guards_fallbacks_and_shutdown_preserve_the_right_sessions() {
         "closed"
     );
     assert_eq!(server.rows().len(), 1);
+    let mut conflicting: Value =
+        serde_json::from_slice(&std::fs::read(file(&rollback)).unwrap()).unwrap();
+    conflicting["session"]["windows"][0]["id"] = base["window"].clone();
+    std::fs::write(file(&rollback), serde_json::to_vec(&conflicting).unwrap()).unwrap();
+    let selected = select(&mut client, 42, &rollback);
+    assert_eq!(selected["error"]["kind"], "io");
+    assert_eq!(
+        selected["error"]["message"],
+        "The saved session layout is not valid"
+    );
     let selected = select(&mut client, 5, &unknown);
     assert_eq!(selected["pane"], prior["pane"]);
     assert!(!file(&unknown).exists());
+    assert_eq!(selected["error"]["kind"], "gone");
+    assert_eq!(
+        selected["error"]["message"],
+        "The saved session has no panes that can start"
+    );
     poll("the missing-runtime log line", || {
         std::fs::read_to_string(root.join("log"))
             .unwrap()
@@ -360,7 +464,10 @@ fn greeting_fixture(runtime: bool) -> (crate::harness::Server, Value) {
     (server, pane)
 }
 
-fn greeting(server: &crate::harness::Server, session: &Value) -> (crate::harness::Ws, Value) {
+fn greeting(
+    server: &crate::harness::Server,
+    session: &Value,
+) -> (crate::harness::Ws, Value, Value) {
     let mut ws = server.hello(crate::harness::Hello {
         selection: json!({"session":session}),
         focused: true,
@@ -377,15 +484,16 @@ fn greeting(server: &crate::harness::Server, session: &Value) -> (crate::harness
     };
     next("welcome");
     let layout = next("layout");
-    next("selected");
-    (ws, layout)
+    let selected = next("selected");
+    (ws, layout, selected)
 }
 
 #[test]
 fn saved_greeting_opens_runtime_after_one_full_layout() {
     let (server, pane) = greeting_fixture(true);
-    let (_ws, layout) = greeting(&server, &pane["session"]);
+    let (_ws, layout, selected) = greeting(&server, &pane["session"]);
     assert_eq!(layout["panes"][0]["id"], pane["pane"]);
+    assert!(selected.get("error").is_none());
 }
 
 #[test]
@@ -396,15 +504,33 @@ fn saved_greeting_unfinished_marker_sends_only_one_layout() {
         .join("sessions")
         .join(pane["session"].as_str().unwrap());
     std::fs::rename(path.join("layout.json"), path.join("layout.restoring")).unwrap();
-    let (_ws, layout) = greeting(&server, &pane["session"]);
+    let (_ws, layout, selected) = greeting(&server, &pane["session"]);
     assert!(layout["layout"]["sessions"].as_array().unwrap().is_empty());
+    assert_eq!(selected["error"]["kind"], "gone");
+    assert_eq!(selected["error"]["message"], "unfinished restore");
+}
+
+#[test]
+fn saved_greeting_spawn_failure_has_its_reason() {
+    let (server, pane) = greeting_fixture(false);
+    let path = server
+        .dir
+        .join("sessions")
+        .join(pane["session"].as_str().unwrap())
+        .join("layout.json");
+    let mut saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    saved["panes"][0]["body"]["command"] = json!({"type":"page","argv":["/no/such/saved-page"]});
+    std::fs::write(path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    let (_ws, _, selected) = greeting(&server, &pane["session"]);
+    assert_eq!(selected["error"]["kind"], "io");
+    assert!(!selected["error"]["message"].as_str().unwrap().is_empty());
 }
 
 #[test]
 fn saved_greeting_contains_panes_from_other_open_sessions() {
     let (server, pane) = greeting_fixture(false);
     let other = crate::panes::post(&server, None, "/panes", &json!({}));
-    let (_ws, layout) = greeting(&server, &pane["session"]);
+    let (_ws, layout, _) = greeting(&server, &pane["session"]);
     let mut ids: Vec<_> = layout["panes"]
         .as_array()
         .unwrap()

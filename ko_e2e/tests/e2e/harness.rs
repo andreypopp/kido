@@ -1208,13 +1208,18 @@ impl Server {
             "focused": hello.focused,
             "sizing": {"type": "windows", "viewport": hello.size, "windows": hello.windows.iter().map(|window| json!({"window": window, "size": hello.size})).collect::<Vec<_>>() },
         });
-        if let Value::Object(fields) = hello.selection {
-            for (name, value) in fields {
-                body[name] = value;
-            }
+        if let Value::Object(mut fields) = hello.selection
+            && !fields.is_empty()
+        {
+            fields.insert("id_space".to_owned(), self.id_space());
+            body["selection"] = Value::Object(fields);
         }
         ws.send(&body);
         ws
+    }
+
+    pub(crate) fn id_space(&self) -> Value {
+        self.client(None).1["id_space"].clone()
     }
 
     pub(crate) fn client(&self, pane: Option<&str>) -> (Ws, Value) {

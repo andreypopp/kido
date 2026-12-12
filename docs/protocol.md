@@ -226,7 +226,15 @@ mirror before it opens a view. The `Welcome` event also carries
 the OS, made once at server start. Two server starts never share an
 instance, and every client of one server gets the same one. The
 value is opaque to a client, which only compares it for equality
-(section 12).
+(section 12). The `Welcome` also carries `id_space`, the identity of
+the server's ids (`IdSpace` in `ko_wire/src/ids.rs`), which is not
+the instance: a restart that keeps the saved sessions keeps the id
+space and changes the instance (design-ko.md, "Saved sessions" in
+4.5). An id names the same object only within one id space, so a
+client keeps state that names ids across a `Welcome` (a history, a
+remembered pane or session) only while the `id_space` equals the one
+it was recorded under, and clears it otherwise. A view offset keeps
+its own gate, the `instance`.
 
 Every other request carries the `Ko-Protocol` and `Ko-Vt` headers; a
 request without them is refused as a mismatch. The protocol version
@@ -369,6 +377,10 @@ with a request's own id completes that request, so a cancelled or
 superseded request, or an unsolicited `selected` between them, never
 completes a later one. A client never reuses an id, also across a
 reconnect.
+A hello's selection is one record with the `id_space` that it was
+recorded under; the server ignores the whole selection, and opens
+nothing for it, when that is not its own id space. A `select` or a
+`switch` after the `Welcome` is in that `Welcome`'s id space.
 A reconnecting client names its last selection in its hello, so the
 reconnect does not move it.
 
@@ -389,8 +401,11 @@ the session's first window and its focus. The opening is one change on the loop 
 client's `select` finds an open session and only selects it; the
 server keeps no opening state. The answer is the usual `selected`,
 with the request's id for a `select`; a failed opening answers with
-the client's unchanged selection, and the reason is only in the
-server's log. A `switch` never opens: it moves over open sessions
+the client's unchanged selection and the reason as its `error`, the
+error body of section 2 (`gone` when the saved file was set aside,
+`io` when a pane could not start); no other `selected` has an
+`error`. A hello whose session failed to open gets that answer after
+its `Welcome` and its layout; the server's log has the reason too. A `switch` never opens: it moves over open sessions
 only, and a window step that crosses sessions passes a closed one.
 No route opens a session.
 
@@ -852,8 +867,9 @@ invariants.
   closed session is `refused`, "session_N is closed". A client that
   finds no open session selects the first closed one (section 3),
   and one that finds no session at all `PUT`s one new session with
-  one new pane. A saved session keeps its ids, so a server's id
-  counters start above the largest saved id.
+  one new pane. Ids are never reused within one id space (section
+  2), also across restarts: the server keeps its id counters with
+  the saved sessions.
 - Each window's `focus` is read-only: the server sets it and a `PUT`
   ignores it. It names the window's last-focused pane (section 3); a
   new window starts with its first leaf, and when that pane leaves

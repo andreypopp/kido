@@ -253,7 +253,7 @@ import XCTest
     func testTheMismatchSheetOfARemoteHostNamesTheSideThatUpdates() {
         let own = KoSchema.Version(build: "mine", protocol: "1.2", vt: "aaaaaaaaaaaa")
         let host = Host.remote("devbox")
-        let recovery = "\n\nOn devbox, stop the server with the command below, then run ko server. All sessions and panes on that server will end."
+        let recovery = "\n\nOn devbox, stop the server with the command below, then run ko server. All panes on that server will end and their programs will stop. The sessions stay and start again when you select them."
         func alert(_ code: ko_code, _ server: KoSchema.Version) -> NSAlert { WindowOwner.mismatchAlert(host: host, code: code, server: server, own: own, serverDir: "/tmp/remote-ko") }
 
         let older = alert(KO_ERR_PROTOCOL_MISMATCH, KoSchema.Version(build: "theirs", protocol: "0.9", vt: own.vt))

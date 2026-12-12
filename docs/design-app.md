@@ -3389,12 +3389,14 @@ Each window has a history of the panes that the user went to, for Back
 and Forward (`SidebarFeed/NavigationHistory.swift`), for each place
 that it showed. A switch to another place keeps the old place's
 history, and a switch back restores it, so Back and Forward never
-cross places. It is client state: ko knows nothing of it, and a
-welcome of another server instance clears that place's history; a
-reconnect to the same instance keeps it. Every new client's first
-welcome is fresh, so a switch back compares the instance instead of
-clearing on that first welcome. An entry is the
-position of the pane that the window shows.
+cross places. It is client state: ko knows nothing of it. A welcome
+of another server instance keeps the place's history and its pane
+memory while the welcome's `id_space` equals the one they were
+recorded under, because such a server kept its ids (docs/protocol.md,
+section 2); another id space clears them. An
+entry is the position of the pane that the window shows. An entry of
+a closed session stays in the history, and Back and Forward step over
+it, so it works again when the session is open.
 
 Beside the history, each window remembers for each session of a place
 the last pane that it showed there (`WindowOwner.History`), with the
@@ -3450,6 +3452,43 @@ selects it, as Split Down does below. It has no key equivalent, so the user
 can assign one in System Settings, Keyboard Shortcuts, App Shortcuts by its
 title "Split Up". It is not a palette command; Ghostty's split-up action runs
 the same command.
+
+### Closed sessions
+
+After a server restart each saved session is closed until a client
+picks it (docs/design-ko.md, "Saved sessions" in 4.5). The user's
+words for the two states are "stopped" and "starting" (decided
+2026-12-12); the code and the protocol keep `closed` and `open`. The model
+carries it as its case, and the sidebar projection gives it its own
+node (`SessionNodes` in `SidebarFeed/Snapshot.swift`), not a second
+list. A pick is a `select` of the session (`ko_client_select` with
+`KO_SELECT_SESSION`), and the server opens it: from the sidebar, the
+session menu, the palette's session rows or the context menu's Start.
+The window keeps the opening state (`SessionOpening` in
+`SidebarFeed/SessionOpening.swift`) from the request to the
+`selected` with its request id; a second pick of the same session
+meanwhile does nothing. A `selected` that does not name the session
+is a failed opening: the notice "Kido did not start NAME" shows the
+`error` of that `selected` (`ko_selected`'s error JSON), and points
+to the server's log when it has none. A lost
+connection drops every opening state.
+
+A closed session has two actions: Start, and Delete Session…, which always
+confirms (the saved session goes for good, even with no running
+pane) and sends `DELETE /sessions/{id}`. It has no Rename, no Close
+and no New Window. Next and Previous Window step over the windows
+of open sessions, so they never enter a closed one.
+
+The app keeps, in its preferences (`lastSessions`), the session that
+a window showed last for each server: Local by its state
+directory, a remote host by its ssh destination, a tls host by its
+name, each with the id space that it was recorded under. Its first
+hello names that session with its id space (`ko_hello`), so after a
+restart the server opens it before the welcome, and a server of
+another id space ignores it; a
+reconnect names the model's selection as before. A window that has
+no such session, or whose session is gone, takes the first open
+session, else `EnsureSession` names the first closed one.
 
 ## Command palette
 

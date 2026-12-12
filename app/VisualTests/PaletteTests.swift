@@ -1323,8 +1323,8 @@ import PaneGeometry
         app.closePalette(.moved)
         XCTAssertEqual(owner.connection.testPromptDrafts.count, 1)
         let editor = sidebarFixture { snapshot in
-            snapshot.sessions[0].nodes[0].group.children[0].fixtureLifecycle = snapshot.sessions[0].nodes[1].group.children[1].lifecycle
-            snapshot.sessions[0].nodes[0].group.children[0].pane.mark = snapshot.sessions[0].nodes[1].group.children[1].pane.mark
+            snapshot.sessions[0].openNodes[0].group.children[0].fixtureLifecycle = snapshot.sessions[0].openNodes[1].group.children[1].lifecycle
+            snapshot.sessions[0].openNodes[0].group.children[0].pane.mark = snapshot.sessions[0].openNodes[1].group.children[1].pane.mark
         }
         owner.testReceiveDirectoryAndWindow(editor)
         XCTAssertFalse(editor.promptPanes.first { $0.pane == candidate.target.pane }!.agent)
@@ -1334,7 +1334,7 @@ import PaneGeometry
         XCTAssertEqual(prompt.textView.string, "agent", "the draft returns when the same pane reports an agent again")
         app.closePalette()
         var removed = snapshot
-        removed.sessions[0].nodes[0].group.children.removeAll { $0.id == candidate.target.pane }
+        removed.sessions[0].openNodes[0].group.children.removeAll { $0.id == candidate.target.pane }
         owner.testReceiveDirectoryAndWindow(removed)
         XCTAssertTrue(owner.connection.testPromptDrafts.isEmpty, "a killed agent pane drops its draft")
         owner.testReceiveDirectoryAndWindow(snapshot)
@@ -1367,7 +1367,7 @@ import PaneGeometry
         let connecting = try XCTUnwrap(app.paletteEntries(owner: local, responder: nil).first { $0.title == "New Session…" })
         XCTAssertEqual(connecting.check(), "Not available now")
         let snapshot = sidebarFixture { snapshot in
-            snapshot.sessions[0].nodes[0].group.children[0].pane.status?.programStatus = .init(records: [
+            snapshot.sessions[0].openNodes[0].group.children[0].pane.status?.programStatus = .init(records: [
                 .working(.init(app: "pi", id: "")), .working(.init(id: "review", title: "Review palette"))], serial: 1)
         }
         XCTAssertFalse(sidebarRows(snapshot).contains { $0.title == "Review palette" })

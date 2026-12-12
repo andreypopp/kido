@@ -8,7 +8,7 @@ struct SessionDestination: Equatable {
     let selection: Selection
 }
 
-enum SessionAction { case newWindow, newAgent, openWindow, rename, close, reconnect }
+enum SessionAction { case open, newWindow, newAgent, openWindow, rename, close, reconnect }
 
 enum LocationAction { case connect(Host), reconnect(UUID), create(UUID), disconnect(UUID), removeRecent(Host) }
 

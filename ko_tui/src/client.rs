@@ -2053,7 +2053,7 @@ impl Client {
         let mut link = Link::connect_within(&self.socket, None, &Route::Client {}, None, left)
             .map_err(|error| JoinError::Protocol(text(error)))?;
         let mut hello = hello(self.geometry, self.panel, self.sidebar_width, self.focused);
-        hello.selection = self.model.selection;
+        hello.selection = Some(self.model.remembered_selection());
         let rejoin = self.model.rejoin(&mut link, hello)?;
         let token = link
             .watch(&mut self.poll)
@@ -2185,7 +2185,7 @@ impl Client {
                             Applied::Layout if self.reconnecting.is_none() => self.sync_views()?,
                             Applied::Layout => {}
                             Applied::Notice(notice) => self.notice(notice)?,
-                            Applied::Selected(request) => {
+                            Applied::Selected(request, _) => {
                                 self.resize()?;
                                 if self
                                     .pending_selection
@@ -2268,7 +2268,7 @@ fn hello(geometry: Geometry, panel: Panel, width: usize, focused: bool) -> Hello
     Hello {
         name: "ko".to_owned(),
         webview: false,
-        selection: Selection::default(),
+        selection: None,
         focused,
         sizing: protocol::Sizing::Windows {
             viewport: protocol::Size(pane_size(geometry, panel, width)),
@@ -2340,7 +2340,7 @@ fn mismatch(dir: &std::path::Path, host: Option<&str>) -> Option<String> {
         ),
     };
     Some(format!(
-        "The running server is a different version and must be restarted to upgrade. Server: protocol {}, terminal {}, build {}. Client: protocol {}, terminal {}, build {}. {command}. All panes will end; the sessions come back closed.",
+        "The running server is a different version and must be restarted to upgrade. Server: protocol {}, terminal {}, build {}. Client: protocol {}, terminal {}, build {}. {command}. All panes will end; the sessions stay and start again when you select them.",
         server.protocol, server.vt, server.build, own.protocol, own.vt, own.build
     ))
 }

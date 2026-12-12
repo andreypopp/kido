@@ -165,6 +165,7 @@ macro_rules! hex_id {
 }
 
 hex_id!(pub Instance);
+hex_id!(pub IdSpace);
 hex_id!(pub PaneToken);
 
 impl PaneToken {

@@ -227,12 +227,15 @@ typedef struct ko_failure {
     const char *message;
 } ko_failure;
 
-/* This client's selection moved. A selection member is NULL when the selection lacks it. */
+/* This client's selection moved. A selection member is NULL when the selection lacks it.
+ * error is NULL except when starting a stopped session fails; it holds the server's JSON
+ * error body. A hello failure follows welcome, with request 0. */
 typedef struct ko_selected {
     uint64_t request;
     const char *session;
     const char *window;
     const char *pane;
+    const char *error;
 } ko_selected;
 
 enum {
@@ -408,8 +411,16 @@ typedef int (*ko_restore_fn)(void *user, const ko_snapshot *snapshot);
  * window takes part in sizing. The core sends the latest viewport and focus in
  * each later hello, with no window claims. Report displayed windows after Welcome.
  * This flag stays fixed. `webview` says that the client can show webviews. `name` is NUL-terminated and tells the server's log which client
- * this is; NULL means "app".
+ * this is; NULL means "app". `selection` remembers a session in its id space;
+ * NULL means no selection. A closed session named here opens only when its
+ * id space matches the server's. Later hellos use the model's scoped selection.
+ * The record and its strings stay readable for this call.
  */
+typedef struct ko_kept_session {
+    const char *id_space;
+    const char *session;
+} ko_kept_session;
+
 typedef struct ko_hello {
     uint16_t cols;
     uint16_t rows;
@@ -417,6 +428,7 @@ typedef struct ko_hello {
     bool sizes_windows;
     bool webview;
     const char *name;
+    const ko_kept_session *selection;
 } ko_hello;
 
 /*
@@ -628,8 +640,10 @@ enum {
 
 /*
  * Moves this client to the session, window or pane named by `id`, such as "pane_3". The server
- * answers each select with KO_EVENT_SELECTED; KO_ERR_NOT_FOUND is a pane that the model's layout
- * does not have.
+ * answers each select with KO_EVENT_SELECTED and the returned request id. Selecting a closed
+ * session returns KO_OK and asks the server to open it. Its selected answer names that session
+ * on success; a different session or no session means that opening failed. KO_ERR_NOT_FOUND
+ * means that the model's layout does not have the requested id.
  */
 ko_code ko_client_select(const ko_client *client, int kind, const char *id, uint64_t *request);
 

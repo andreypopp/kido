@@ -106,7 +106,12 @@ impl Client {
                     focused: hello.focused,
                     sizing: hello.sizing,
                 });
-                Ok(Change::Hello(hello.selection))
+                Ok(Change::Hello(
+                    hello
+                        .selection
+                        .map(|remembered| remembered.selection)
+                        .unwrap_or_default(),
+                ))
             }
             (None, _) => Err("hello must be first"),
             (Some(_), ClientRequest::Select { selection, .. })

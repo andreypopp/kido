@@ -1,0 +1,53 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Kido: stopped sessions after a restart (proposal 2026-12-12)</title>
+<style>
+.th{--bg:#FFF9EC;--fg:#424242;--c1:#a4002e;--c2:#008550;--c3:#dc682a;--c4:#014ca6}
+.th.dark{--bg:#171717;--fg:#C9C9C9;--c1:#d4003c;--c2:#05ab69;--c3:#ccbc00;--c4:#2466b5}
+.th{--accent:var(--c4);--sec:color-mix(in srgb,var(--fg) 65%,var(--bg));--faint:color-mix(in srgb,var(--fg) 45%,var(--bg));
+ --line:color-mix(in srgb,var(--fg) 18%,var(--bg));--tint:color-mix(in srgb,var(--accent) 12%,var(--bg));--prose:-apple-system,BlinkMacSystemFont,sans-serif;--code:"SF Mono",Menlo,monospace}
+body{margin:0;font:13px -apple-system,system-ui,sans-serif;background:#8a8a8a;color:#111}
+.controls{padding:10px 16px;background:#eee;display:flex;gap:14px;align-items:center}
+.grid{display:flex;gap:18px;padding:18px;flex-wrap:wrap;align-items:flex-start}
+.col h2{font-size:13px;margin:0 0 2px;color:#fff}.col p{margin:0 0 8px;color:#eee;font-size:11px;max-width:300px;line-height:1.4}
+.side{width:280px;background:var(--bg);color:var(--fg);font:14px/19px var(--prose);padding:6px 0 10px;box-shadow:0 2px 12px rgba(0,0,0,.3)}
+.head{height:34px;display:flex;align-items:center;padding:0 8px 0 14px;font:600 14px/19px var(--prose);gap:6px;position:relative}
+.head .w{font:10px var(--prose);color:var(--faint);font-weight:400}
+.head .sp{flex:1}.head .plus{color:var(--faint);font:400 14px var(--prose);width:10px;text-align:center}
+.head .chev{color:var(--faint);font:400 11px var(--code)}
+.head.closed{color:var(--sec);font-weight:400}
+.head.kb{outline:1px solid var(--accent);outline-offset:-1px}
+.head .arr{color:var(--fg);font:400 11px var(--prose)}
+.dots{display:inline-flex;gap:3px;width:15px;justify-content:center}.dots i{width:3px;height:3px;border-radius:50%;background:var(--faint)}
+.r{height:23px;display:flex;align-items:center;gap:6px;padding:0 8px 0 14px;position:relative}
+.r .n{font:10px var(--code);color:var(--faint);width:7px;text-align:right}.r .t{flex:1}
+.r.on{background:var(--tint)}.r.on::before{content:"";position:absolute;inset:0 auto 0 0;width:3px;background:var(--accent)}
+.dot{width:6px;height:6px;border-radius:50%;background:var(--faint)}.dot.run{background:var(--c2)}
+.new{height:23px;padding:0 14px;color:var(--faint);font:11px/23px var(--prose)}
+.menu{width:230px;background:color-mix(in srgb,var(--bg) 92%,#fff);color:var(--fg);border-radius:10px;padding:5px;box-shadow:0 0 0 .5px var(--line),0 8px 24px rgba(0,0,0,.25);font:13px/22px var(--prose)}
+.menu div{padding:0 8px 0 24px;border-radius:5px;display:flex;position:relative}.menu .g{color:var(--faint);font-size:11px;padding-left:8px}
+.menu .ck::before{content:"✓";position:absolute;left:8px;font-size:11px}
+.menu .hi{background:var(--accent);color:#fff}.menu .b{margin-left:auto;font-size:11px;color:var(--sec)}.menu .hi .b{color:#fff}
+.menu hr{border:0;border-top:1px solid var(--line);margin:4px 8px}
+.pal{width:420px;background:var(--bg);color:var(--fg);border-radius:10px;box-shadow:0 0 0 .5px var(--line),0 8px 24px rgba(0,0,0,.25);font:13px/20px var(--prose);overflow:hidden}
+.pal .f{padding:10px 14px;border-bottom:1px solid var(--line);color:var(--faint)}
+.pal .row{display:flex;gap:10px;padding:5px 14px;align-items:center}.pal .row.hi{background:var(--tint)}
+.pal .row .d{margin-left:auto;color:var(--sec);font-size:11px}.pal .row.cl .t{color:var(--sec)}
+.pal i.d6{width:6px;height:6px;border-radius:50%;background:var(--c2);flex:none}.pal i.d6.no{background:none}
+</style>
+<div class="controls"><b>Kido: stopped sessions after a restart</b><label><input type="checkbox" id="dk"> Dark</label><span>Proposal for the user, 2026-12-12. On the flat sidebar.</span></div>
+<div class="grid" id="g"></div>
+<script>
+const open=`<div class="head">main<span class="sp"></span><span class="plus">+</span></div><div class="r on"><span class="n">1</span><span class="t">π kido</span><i class="dot run"></i></div><div class="r"><span class="n">2</span><span class="t">Terminal</span><i class="dot"></i></div>`;
+const closed=(n,x='',t='<span class="w">stopped</span><span class="sp"></span>')=>`<div class="head closed ${x}">${n}${t}</div>`;
+const side=(a)=>`<div class="side th">${open}${a}<div class="new">+ new session</div></div>`;
+const cols=[
+ ['1. Stopped','After the server restarts, a saved session is one head: its name in the secondary colour at regular weight, then the word "stopped". No rows, no fold mark, no status, no +. A click starts it.',side(closed('notes')+closed('release'))],
+ ['2. Starting','From the click to the server\'s answer: the word is "starting" and the three working dots stand where + is. Then the session is open, with its rows. If it fails, the head is "stopped" again and a notice gives the reason.',side(closed('notes','','<span class="w">starting</span><span class="sp"></span><span class="dots"><i></i><i></i><i></i></span>')+closed('release'))],
+ ['3. Pointer and keyboard','The pointer on a stopped head shows ↗ (open in a new window), as on an open head. The keyboard stops on it (the accent outline); Return starts it. Right-click: Start, Delete Session…',side(closed('notes','kb','<span class="w">stopped</span><span class="sp"></span><span class="arr">↗</span>')+closed('release'))],
+ ['4. The session menu','One session at a time: a stopped session is an item of the title\'s menu, after the open sessions of its place, with the system\'s badge "stopped". Choosing it starts it in this window.',`<div class="menu th"><div class="g">Local</div><div class="ck">main</div><div>kido-app</div><div class="hi">notes<span class="b">stopped</span></div><div>release<span class="b">stopped</span></div><hr><div>New Session</div></div>`],
+ ['5. The palette','A stopped session is a row as an open one, its name in the secondary colour, no status mark, and "stopped" in the detail\'s place. Return starts it. The same in "Switch to Session…".',`<div class="pal th"><div class="f">Search sessions, panes and commands</div><div class="row"><i class="d6"></i><span class="t">main</span><span class="d">Local</span></div><div class="row hi cl"><i class="d6 no"></i><span class="t">notes</span><span class="d">stopped</span></div><div class="row cl"><i class="d6 no"></i><span class="t">release</span><span class="d">stopped</span></div></div>`],
+];
+function render(){document.getElementById('g').innerHTML=cols.map(c=>`<div class="col"><h2>${c[0]}</h2><p>${c[1]}</p>${c[2]}</div>`).join('');document.querySelectorAll('.th').forEach(e=>e.classList.toggle('dark',document.getElementById('dk').checked))}
+document.getElementById('dk').onchange=render;if(location.hash=='#dark')document.getElementById('dk').checked=true;render();
+</script>

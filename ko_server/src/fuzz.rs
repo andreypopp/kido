@@ -208,6 +208,7 @@ impl Rig {
         let mut state = State::new(
             crate::config::scratch(&dir, pane_exe),
             Instance::mint().expect("an instance"),
+            ko_wire::ids::IdSpace::mint().expect("an id space"),
             &mut poll,
             Duration::from_millis(2),
         );

@@ -503,11 +503,11 @@ import KoModel
         owner.perform(.selectWindow(session, window))
         let b = try XCTUnwrap(owner.testNavigationRequest)
         XCTAssertNotEqual(a, b)
-        owner.testReceive(.selected(request: nil, session: session, window: window, pane: pane))
+        owner.testReceive(.selected(request: nil, session: session, window: window, pane: pane, error: nil))
         XCTAssertFalse(owner.testNavigationIdle)
-        owner.testReceive(.selected(request: a, session: session, window: window, pane: pane))
+        owner.testReceive(.selected(request: a, session: session, window: window, pane: pane, error: nil))
         XCTAssertFalse(owner.testNavigationIdle)
-        owner.testReceive(.selected(request: b, session: session, window: window, pane: pane))
+        owner.testReceive(.selected(request: b, session: session, window: window, pane: pane, error: nil))
         XCTAssertTrue(owner.testNavigationIdle)
     }
 

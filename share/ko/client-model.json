@@ -587,6 +587,9 @@
       },
       "ModelJson": {
         "properties": {
+          "id_space": {
+            "$ref": "#/components/schemas/IdSpace"
+          },
           "instance": {
             "type": "string"
           },
@@ -626,6 +629,7 @@
         "required": [
           "now",
           "instance",
+          "id_space",
           "selection",
           "layout",
           "panes",

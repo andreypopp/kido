@@ -7,7 +7,7 @@ public enum KoEvent: Equatable {
     case layout(revision: UInt64)
     case failed(code: ko_code, message: String)
     case model
-    case selected(request: UInt64?, session: SessionID?, window: WindowID?, pane: PaneID?)
+    case selected(request: UInt64?, session: SessionID?, window: WindowID?, pane: PaneID?, error: KoSchema.Error?)
     case mismatch(code: ko_code, server: KoSchema.Version, own: KoSchema.Version)
     case clipboardWrite(pane: PaneID, contents: [KoClipboardContent])
     case clipboardRead(KoClipboardRead)
@@ -68,13 +68,25 @@ public struct KoWindowSize: Equatable {
     }
 }
 
+public struct KoKeptSession: Codable, Equatable, Sendable {
+    public let idSpace: IDSpace
+    public let session: SessionID
+
+    public init(idSpace: IDSpace, session: SessionID) {
+        self.idSpace = idSpace
+        self.session = session
+    }
+}
+
 public struct KoHello {
+    var selection: KoKeptSession?
     var name: String
     var focused: Bool
     var viewport: KoSize?
     var webview: Bool
 
-    public init(name: String = "app", focused: Bool = false, viewport: KoSize? = nil, webview: Bool = false) {
+    public init(name: String = "app", focused: Bool = false, viewport: KoSize? = nil, webview: Bool = false, selection: KoKeptSession? = nil) {
+        self.selection = selection
         self.name = name
         self.focused = focused
         self.viewport = viewport
@@ -222,12 +234,18 @@ private final class UploadReader: @unchecked Sendable {
         let signer = endpoint.signer
         let code = endpoint.withEndpoint(signer: signer) { endpoint in
             hello.name.withCString { name in
-                var hello = ko_hello(cols: UInt16(hello.viewport?.cols ?? 80), rows: UInt16(hello.viewport?.rows ?? 24), focused: hello.focused, sizes_windows: hello.viewport != nil, webview: hello.webview, name: name)
-                return ko_client_connect(endpoint, .main, { user, event in
-                    let client = Unmanaged<KoClient>.fromOpaque(user!).takeUnretainedValue()
-                    let event = event!.pointee
-                    MainActor.assumeIsolated { client.deliver(event) }
-                }, user.toOpaque(), &hello, &pointer)
+                (hello.selection?.idSpace.description ?? "").withCString { idSpace in
+                    (hello.selection?.session.description ?? "").withCString { session in
+                        withUnsafePointer(to: ko_kept_session(id_space: idSpace, session: session)) { selection in
+                            var greeting = ko_hello(cols: UInt16(hello.viewport?.cols ?? 80), rows: UInt16(hello.viewport?.rows ?? 24), focused: hello.focused, sizes_windows: hello.viewport != nil, webview: hello.webview, name: name, selection: hello.selection == nil ? nil : selection)
+                            return ko_client_connect(endpoint, .main, { user, event in
+                                let client = Unmanaged<KoClient>.fromOpaque(user!).takeUnretainedValue()
+                                let event = event!.pointee
+                                MainActor.assumeIsolated { client.deliver(event) }
+                            }, user.toOpaque(), &greeting, &pointer)
+                        }
+                    }
+                }
             }
         }
         handle.set(pointer)
@@ -305,8 +323,13 @@ private final class UploadReader: @unchecked Sendable {
             sink(.model)
         case KO_EVENT_SELECTED:
             let selected = event.selected
-            sink(.selected(request: selected.request == 0 ? nil : selected.request, session: optional(selected.session).flatMap(SessionID.init(ko:)), window: optional(selected.window).flatMap(WindowID.init(ko:)),
-                           pane: optional(selected.pane).flatMap(PaneID.init(ko:))))
+            do {
+                let error = try optional(selected.error).map { try JSONDecoder().decode(KoSchema.Error.self, from: Data($0.utf8)) }
+                sink(.selected(request: selected.request == 0 ? nil : selected.request, session: optional(selected.session).flatMap(SessionID.init(ko:)), window: optional(selected.window).flatMap(WindowID.init(ko:)),
+                               pane: optional(selected.pane).flatMap(PaneID.init(ko:)), error: error))
+            } catch {
+                sink(.failed(code: KO_ERR_PROTOCOL, message: "Invalid selection error: \(error)"))
+            }
         case KO_EVENT_CLIPBOARD_WRITE:
             let write = event.clipboard_write
             guard let pane = PaneID(ko: String(cString: write.pane)) else { break }

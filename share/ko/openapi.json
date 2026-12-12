@@ -371,6 +371,9 @@
           },
           {
             "properties": {
+              "error": {
+                "$ref": "#/components/schemas/Error"
+              },
               "pane": {
                 "$ref": "#/components/schemas/PaneId"
               },
@@ -1972,20 +1975,14 @@
           "name": {
             "type": "string"
           },
-          "pane": {
-            "$ref": "#/components/schemas/PaneId"
-          },
-          "session": {
-            "$ref": "#/components/schemas/SessionId"
+          "selection": {
+            "$ref": "#/components/schemas/RememberedSelection"
           },
           "sizing": {
             "$ref": "#/components/schemas/Sizing"
           },
           "webview": {
             "type": "boolean"
-          },
-          "window": {
-            "$ref": "#/components/schemas/WindowId"
           }
         },
         "required": [
@@ -2001,6 +1998,10 @@
           "none",
           "all"
         ],
+        "type": "string"
+      },
+      "IdSpace": {
+        "pattern": "^[0-9a-f]{32}$",
         "type": "string"
       },
       "ImageId": {
@@ -3749,6 +3750,26 @@
           "sibling_descendant"
         ],
         "type": "string"
+      },
+      "RememberedSelection": {
+        "properties": {
+          "id_space": {
+            "$ref": "#/components/schemas/IdSpace"
+          },
+          "pane": {
+            "$ref": "#/components/schemas/PaneId"
+          },
+          "session": {
+            "$ref": "#/components/schemas/SessionId"
+          },
+          "window": {
+            "$ref": "#/components/schemas/WindowId"
+          }
+        },
+        "required": [
+          "id_space"
+        ],
+        "type": "object"
       },
       "Remote": {
         "oneOf": [
@@ -5710,6 +5731,9 @@
           "client": {
             "$ref": "#/components/schemas/ClientId"
           },
+          "id_space": {
+            "$ref": "#/components/schemas/IdSpace"
+          },
           "instance": {
             "$ref": "#/components/schemas/Instance"
           },
@@ -5733,6 +5757,7 @@
           }
         },
         "required": [
+          "id_space",
           "client",
           "limits",
           "instance",

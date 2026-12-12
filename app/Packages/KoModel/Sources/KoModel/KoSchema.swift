@@ -944,6 +944,180 @@ public enum KoSchema {
         }
     }
 
+    public enum Error: Codable, Equatable, Sendable {
+        case invalid(ErrorInvalid)
+        case refused(ErrorRefused)
+        case noAgent(ErrorNoAgent)
+        case multipleAgents(ErrorMultipleAgents)
+        case gone(ErrorGone)
+        case io(ErrorIo)
+        case preconditionFailed(ErrorPreconditionFailed)
+        case unavailable(ErrorUnavailable)
+        case notFound(ErrorNotFound)
+        case protocolMismatch(ErrorProtocolMismatch)
+        case vtMismatch(ErrorVtMismatch)
+        private enum Tag: String, CodingKey { case kind = "kind" }
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: Tag.self)
+            switch try container.decode(String.self, forKey: .kind) {
+            case "invalid": self = .invalid(try ErrorInvalid(from: decoder))
+            case "refused": self = .refused(try ErrorRefused(from: decoder))
+            case "no_agent": self = .noAgent(try ErrorNoAgent(from: decoder))
+            case "multiple_agents": self = .multipleAgents(try ErrorMultipleAgents(from: decoder))
+            case "gone": self = .gone(try ErrorGone(from: decoder))
+            case "io": self = .io(try ErrorIo(from: decoder))
+            case "precondition_failed": self = .preconditionFailed(try ErrorPreconditionFailed(from: decoder))
+            case "unavailable": self = .unavailable(try ErrorUnavailable(from: decoder))
+            case "not_found": self = .notFound(try ErrorNotFound(from: decoder))
+            case "protocol_mismatch": self = .protocolMismatch(try ErrorProtocolMismatch(from: decoder))
+            case "vt_mismatch": self = .vtMismatch(try ErrorVtMismatch(from: decoder))
+            case let other: throw DecodingError.dataCorruptedError(forKey: .kind, in: container, debugDescription: "unknown Error \(other)")
+            }
+        }
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: Tag.self)
+            switch self {
+            case .invalid(let value):
+                try container.encode("invalid", forKey: .kind)
+                try value.encode(to: encoder)
+            case .refused(let value):
+                try container.encode("refused", forKey: .kind)
+                try value.encode(to: encoder)
+            case .noAgent(let value):
+                try container.encode("no_agent", forKey: .kind)
+                try value.encode(to: encoder)
+            case .multipleAgents(let value):
+                try container.encode("multiple_agents", forKey: .kind)
+                try value.encode(to: encoder)
+            case .gone(let value):
+                try container.encode("gone", forKey: .kind)
+                try value.encode(to: encoder)
+            case .io(let value):
+                try container.encode("io", forKey: .kind)
+                try value.encode(to: encoder)
+            case .preconditionFailed(let value):
+                try container.encode("precondition_failed", forKey: .kind)
+                try value.encode(to: encoder)
+            case .unavailable(let value):
+                try container.encode("unavailable", forKey: .kind)
+                try value.encode(to: encoder)
+            case .notFound(let value):
+                try container.encode("not_found", forKey: .kind)
+                try value.encode(to: encoder)
+            case .protocolMismatch(let value):
+                try container.encode("protocol_mismatch", forKey: .kind)
+                try value.encode(to: encoder)
+            case .vtMismatch(let value):
+                try container.encode("vt_mismatch", forKey: .kind)
+                try value.encode(to: encoder)
+            }
+        }
+        public var message: String {
+            switch self {
+            case .invalid(let value): value.message
+            case .refused(let value): value.message
+            case .noAgent(let value): value.message
+            case .multipleAgents(let value): value.message
+            case .gone(let value): value.message
+            case .io(let value): value.message
+            case .preconditionFailed(let value): value.message
+            case .unavailable(let value): value.message
+            case .notFound(let value): value.message
+            case .protocolMismatch(let value): value.message
+            case .vtMismatch(let value): value.message
+            }
+        }
+    }
+
+    public struct ErrorGone: Codable, Equatable, Sendable {
+        public var message: String
+        public init(message: String) {
+            self.message = message
+        }
+    }
+
+    public struct ErrorInvalid: Codable, Equatable, Sendable {
+        public var message: String
+        public init(message: String) {
+            self.message = message
+        }
+    }
+
+    public struct ErrorIo: Codable, Equatable, Sendable {
+        public var message: String
+        public init(message: String) {
+            self.message = message
+        }
+    }
+
+    public struct ErrorMultipleAgents: Codable, Equatable, Sendable {
+        public var message: String
+        public init(message: String) {
+            self.message = message
+        }
+    }
+
+    public struct ErrorNoAgent: Codable, Equatable, Sendable {
+        public var message: String
+        public init(message: String) {
+            self.message = message
+        }
+    }
+
+    public struct ErrorNotFound: Codable, Equatable, Sendable {
+        public var message: String
+        public init(message: String) {
+            self.message = message
+        }
+    }
+
+    public struct ErrorPreconditionFailed: Codable, Equatable, Sendable {
+        public var message: String
+        public init(message: String) {
+            self.message = message
+        }
+    }
+
+    public struct ErrorProtocolMismatch: Codable, Equatable, Sendable {
+        public var build: String
+        public var message: String
+        public var `protocol`: String
+        public var vt: String
+        public init(build: String, message: String, `protocol`: String, vt: String) {
+            self.build = build
+            self.message = message
+            self.`protocol` = `protocol`
+            self.vt = vt
+        }
+    }
+
+    public struct ErrorRefused: Codable, Equatable, Sendable {
+        public var message: String
+        public init(message: String) {
+            self.message = message
+        }
+    }
+
+    public struct ErrorUnavailable: Codable, Equatable, Sendable {
+        public var message: String
+        public init(message: String) {
+            self.message = message
+        }
+    }
+
+    public struct ErrorVtMismatch: Codable, Equatable, Sendable {
+        public var build: String
+        public var message: String
+        public var `protocol`: String
+        public var vt: String
+        public init(build: String, message: String, `protocol`: String, vt: String) {
+            self.build = build
+            self.message = message
+            self.`protocol` = `protocol`
+            self.vt = vt
+        }
+    }
+
     public struct Float: Codable, Equatable, Sendable {
         public var border: Bool
         public var cols: Cells
@@ -1068,6 +1242,8 @@ public enum KoSchema {
     }
 
     public typealias HiddenPages = Int
+
+    public typealias IdSpace = IDSpace
 
     public enum Item: Codable, Equatable, Sendable {
         case session(ItemSession)
@@ -1432,6 +1608,7 @@ public enum KoSchema {
     }
 
     public struct ModelJson: Codable, Equatable, Sendable {
+        public var idSpace: IdSpace
         public var instance: String
         public var layout: Snapshot
         public var now: Int
@@ -1440,7 +1617,8 @@ public enum KoSchema {
         public var runtimes: [CountedRuntime]
         public var runtimesError: String?
         public var selection: Selection
-        public init(instance: String, layout: Snapshot, now: Int, outline: [Item], panes: [PaneJson], runtimes: [CountedRuntime], runtimesError: String? = nil, selection: Selection) {
+        public init(idSpace: IdSpace, instance: String, layout: Snapshot, now: Int, outline: [Item], panes: [PaneJson], runtimes: [CountedRuntime], runtimesError: String? = nil, selection: Selection) {
+            self.idSpace = idSpace
             self.instance = instance
             self.layout = layout
             self.now = now
@@ -1452,6 +1630,7 @@ public enum KoSchema {
         }
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
+            self.idSpace = try container.decode(IdSpace.self, forKey: .idSpace)
             self.instance = try container.decode(String.self, forKey: .instance)
             self.layout = try container.decode(Snapshot.self, forKey: .layout)
             self.now = try container.decode(Int.self, forKey: .now)
@@ -1463,6 +1642,7 @@ public enum KoSchema {
             guard 0 <= self.now else { throw DecodingError.dataCorruptedError(forKey: .now, in: container, debugDescription: "now is at least 0, not \(self.now)") }
         }
         private enum CodingKeys: String, CodingKey {
+            case idSpace = "id_space"
             case instance
             case layout
             case now
@@ -1947,6 +2127,78 @@ public enum KoSchema {
             case .error(let value):
                 try container.encode("error", forKey: .state)
                 try value.encode(to: encoder)
+            }
+        }
+        public var app: String? {
+            switch self {
+            case .idle(let value): value.app
+            case .working(let value): value.app
+            case .done(let value): value.app
+            case .blocked(let value): value.app
+            case .error(let value): value.app
+            }
+        }
+        public var closeable: Bool? {
+            switch self {
+            case .idle(let value): value.closeable
+            case .working(let value): value.closeable
+            case .done(let value): value.closeable
+            case .blocked(let value): value.closeable
+            case .error(let value): value.closeable
+            }
+        }
+        public var id: StatusId {
+            switch self {
+            case .idle(let value): value.id
+            case .working(let value): value.id
+            case .done(let value): value.id
+            case .blocked(let value): value.id
+            case .error(let value): value.id
+            }
+        }
+        public var msg: String? {
+            switch self {
+            case .idle(let value): value.msg
+            case .working(let value): value.msg
+            case .done(let value): value.msg
+            case .blocked(let value): value.msg
+            case .error(let value): value.msg
+            }
+        }
+        public var promptable: Bool? {
+            switch self {
+            case .idle(let value): value.promptable
+            case .working(let value): value.promptable
+            case .done(let value): value.promptable
+            case .blocked(let value): value.promptable
+            case .error(let value): value.promptable
+            }
+        }
+        public var selection: RecordSelection? {
+            switch self {
+            case .idle(let value): value.selection
+            case .working(let value): value.selection
+            case .done(let value): value.selection
+            case .blocked(let value): value.selection
+            case .error(let value): value.selection
+            }
+        }
+        public var started: Int? {
+            switch self {
+            case .idle(let value): value.started
+            case .working(let value): value.started
+            case .done(let value): value.started
+            case .blocked(let value): value.started
+            case .error(let value): value.started
+            }
+        }
+        public var title: String? {
+            switch self {
+            case .idle(let value): value.title
+            case .working(let value): value.title
+            case .done(let value): value.title
+            case .blocked(let value): value.title
+            case .error(let value): value.title
             }
         }
     }

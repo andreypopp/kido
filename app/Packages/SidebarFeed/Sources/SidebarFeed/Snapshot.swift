@@ -33,12 +33,16 @@ public struct Snapshot: Equatable, Sendable {
 
     public var tiledSessions: [SessionNodes] {
         sessions.map { session in
-            var nodes: [Node] = []
-            for node in session.nodes {
-                let items: [Item] = switch node { case .window(let group): group.children; case .item(let item): [item] }
-                for item in items where item.placement == .tiled { nodes.appendGrouped(item) }
+            switch session {
+            case .closed: return session
+            case .open(let id, let name, let source):
+                var nodes: [Node] = []
+                for node in source {
+                    let items: [Item] = switch node { case .window(let group): group.children; case .item(let item): [item] }
+                    for item in items where item.placement == .tiled { nodes.appendGrouped(item) }
+                }
+                return .open(id: id, name: name, nodes: nodes)
             }
-            return SessionNodes(id: session.id, name: session.name, nodes: nodes)
         }
     }
 
@@ -63,14 +67,27 @@ public struct ServerInstance: Codable, Hashable, Sendable, CustomStringConvertib
     }
 }
 
-public struct SessionNodes: Equatable, Sendable {
-    public var id: SessionID
-    public var name: String
-    public var nodes: [Node]
+public enum SessionNodes: Equatable, Sendable {
+    case open(id: SessionID, name: String, nodes: [Node])
+    case closed(id: SessionID, name: String)
+
     public init(id: SessionID, name: String, nodes: [Node]) {
-        self.id = id
-        self.name = name
-        self.nodes = nodes
+        self = .open(id: id, name: name, nodes: nodes)
+    }
+    public var id: SessionID {
+        switch self { case .open(let id, _, _), .closed(let id, _): id }
+    }
+    public var name: String {
+        get { switch self { case .open(_, let name, _), .closed(_, let name): name } }
+        set {
+            switch self {
+            case .open(let id, _, let nodes): self = .open(id: id, name: newValue, nodes: nodes)
+            case .closed(let id, _): self = .closed(id: id, name: newValue)
+            }
+        }
+    }
+    public var nodes: [Node] {
+        switch self { case .open(_, _, let nodes): nodes; case .closed: [] }
     }
 }
 

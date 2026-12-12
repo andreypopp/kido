@@ -37,7 +37,20 @@ extension KoSchema.ModelJson {
     }
 }
 
+extension KoSchema.Session {
+    public var id: SessionID {
+        switch self { case .open(let session): session.id; case .closed(let session): session.id }
+    }
+    public var name: String {
+        switch self { case .open(let session): session.name; case .closed(let session): session.name }
+    }
+}
+
 extension KoSchema.Layout {
+    public func sessionEntry(_ id: SessionID) -> KoSchema.Session? { sessions.first { $0.id == id } }
+    public var closedSessions: Set<SessionID> {
+        Set(sessions.compactMap { if case .closed(let session) = $0 { session.id } else { nil } })
+    }
     public var openSessions: [KoSchema.OpenSession] {
         sessions.compactMap { if case .open(let session) = $0 { session } else { nil } }
     }

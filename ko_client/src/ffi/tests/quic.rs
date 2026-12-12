@@ -325,6 +325,7 @@ fn connect(fixture: &Fixture, endpoint: Endpoint) -> ClientGuard {
     let handle = start(
         endpoint,
         Greeting {
+            selection: None,
             name: "quic-test".to_owned(),
             webview: false,
             focused: false,

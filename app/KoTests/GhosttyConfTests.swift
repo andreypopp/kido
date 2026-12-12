@@ -272,7 +272,7 @@ import XCTest
         scroll.contentInsets.bottom = 7
         let cell = try XCTUnwrap(table.view(atColumn: 0, row: 0, makeIfNecessary: true) as? SidebarCell)
         var numbered = snapshot
-        numbered.sessions[0].nodes = (1...10).map { number in
+        numbered.sessions[0].openNodes = (1...10).map { number in
             var numberedPane = pane
             numberedPane.id = PaneID(number: UInt32(number))
             return .item(Item(pane: numberedPane, window: WindowID(number: UInt32(number))))
@@ -337,7 +337,7 @@ import XCTest
         var foldedPane = pane
         foldedPane.fixedTitle = "Sidebar title"
         foldedPane.label = "Sidebar title"
-        folded.sessions[0].nodes = [.item(Item(pane: foldedPane, window: snapshot.client.window))]
+        folded.sessions[0].openNodes = [.item(Item(pane: foldedPane, window: snapshot.client.window))]
         list.showFixture(folded)
         list.setExpanded(.pane(folded.client.session, foldedPane.id), false)
         let foldedRow = try XCTUnwrap(sidebarRows(folded).first)
@@ -457,7 +457,7 @@ import XCTest
         var removed = snapshot
         var withoutRecords = pane
         withoutRecords.status?.programStatus.records = []
-        removed.sessions[0].nodes = [.item(Item(pane: withoutRecords, window: .init(number: 0)))]
+        removed.sessions[0].openNodes = [.item(Item(pane: withoutRecords, window: .init(number: 0)))]
         list.showFixture(removed)
         list.showFixture(snapshot)
         XCTAssertEqual(table.numberOfRows, 2)

@@ -364,7 +364,7 @@ import XCTest
 
     func testCaptionDisplayDelay() async throws {
         func fixture(_ caption: String) -> Snapshot {
-            sidebarFixture { $0.sessions[0].nodes[0].group.children[0].fixtureLifecycle = piLifecycle(.running(.init()), msg: caption); $0.sessions[0].nodes[0].group.children[0].pane.mark = .running }
+            sidebarFixture { $0.sessions[0].openNodes[0].group.children[0].fixtureLifecycle = piLifecycle(.running(.init()), msg: caption); $0.sessions[0].openNodes[0].group.children[0].pane.mark = .running }
         }
         let initial = fixture("")
         let changed = fixture("Delayed caption")
@@ -401,9 +401,9 @@ import XCTest
 
     func testFlatSidebarRowHeightsAndNavigation() throws {
         let live = sidebarFixture { snapshot in
-            var sibling = snapshot.sessions[0].nodes[0].group.children[1]
+            var sibling = snapshot.sessions[0].openNodes[0].group.children[1]
             sibling.pane.id = PaneID(number: 999); sibling.window = WindowID(number: 999)
-            snapshot.sessions[0].nodes.append(.item(sibling))
+            snapshot.sessions[0].openNodes.append(.item(sibling))
         }
         let rows = sidebarRows(live)
         XCTAssertTrue(rows.filter { $0.target != nil }.allSatisfy { $0.indent == 0 })
@@ -451,7 +451,7 @@ import XCTest
         window.contentView = list
         let session = SessionID(number: 0)
         let fixture = sidebarFixture { snapshot in
-            snapshot.sessions[0].nodes = [UInt32(2000), 2001, 2002].map { number in
+            snapshot.sessions[0].openNodes = [UInt32(2000), 2001, 2002].map { number in
                 .item(fixtureItem(number, "Agent", agentLifecycle(.running(.init())), records: [
                     .working(.init(app: "claude-code", id: "")),
                     number == 2002
@@ -495,7 +495,7 @@ import XCTest
         let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
         window.contentView = list
         let fixture = sidebarFixture { snapshot in
-            snapshot.sessions[0].nodes.insert(.item(fixtureItem(2000, "Claude Code", agentLifecycle(.running(.init())), records: [
+            snapshot.sessions[0].openNodes.insert(.item(fixtureItem(2000, "Claude Code", agentLifecycle(.running(.init())), records: [
                 .working(.init(app: "claude-code", id: "")),
                 .working(.init(id: "agent-c", title: "Review accessibility")),
                 .blocked(.init(id: "agent-a/permission", kind: .permission, msg: "May I run the integration tests?", title: "Approve test command")),
@@ -535,11 +535,11 @@ import XCTest
         list.captionDelay = 0
         window.contentView = list
         let live = sidebarFixture { snapshot in
-            let parent = snapshot.sessions[0].nodes[0].group.children[0]
-            var floating = snapshot.sessions[0].nodes[0].group.children[1]
+            let parent = snapshot.sessions[0].openNodes[0].group.children[0]
+            var floating = snapshot.sessions[0].openNodes[0].group.children[1]
             floating.placement = .floating
             floating.pane.title = "Draft for @ko"
-            snapshot.sessions[0].nodes = [.item(parent), .item(floating)]
+            snapshot.sessions[0].openNodes = [.item(parent), .item(floating)]
             snapshot.sessions = [snapshot.sessions[0]]
             snapshot.client = .init(session: snapshot.sessions[0].id, window: floating.window, pane: floating.id)
         }
@@ -567,16 +567,16 @@ import XCTest
         }
         let nested = sidebarFixture { snapshot in
             snapshot.client = .init(session: SessionID(number: 0), window: WindowID(number: 458), pane: PaneID(number: 502))
-            snapshot.sessions[0].nodes[0].group.children[0].fixtureLifecycle = piLifecycle(.idle(.init(outcome: KoSchema.Outcome(result: .success, serial: 1))))
-            snapshot.sessions[0].nodes[0].group.children[0].pane.mark = .done
-            snapshot.sessions[0].nodes[0].group.children[1].fixtureLifecycle = .ended(.exited(.init(code: 0)))
-            snapshot.sessions[0].nodes[1].group.children[0].fixtureLifecycle = piLifecycle(.waiting(.init()),
+            snapshot.sessions[0].openNodes[0].group.children[0].fixtureLifecycle = piLifecycle(.idle(.init(outcome: KoSchema.Outcome(result: .success, serial: 1))))
+            snapshot.sessions[0].openNodes[0].group.children[0].pane.mark = .done
+            snapshot.sessions[0].openNodes[0].group.children[1].fixtureLifecycle = .ended(.exited(.init(code: 0)))
+            snapshot.sessions[0].openNodes[1].group.children[0].fixtureLifecycle = piLifecycle(.waiting(.init()),
                                                                                   msg: "Rebuilding the sidebar cards and testing nested window corners")
-            snapshot.sessions[0].nodes[1].group.children[0].pane.mark = .waiting
-            snapshot.sessions[0].nodes[1].group.children[2].fixtureLifecycle = piLifecycle(.idle(.init(outcome: KoSchema.Outcome(result: .failure, serial: 1))))
-            snapshot.sessions[0].nodes[1].group.children[2].pane.mark = .failed
-            snapshot.sessions[0].nodes[1].group.children[1].fixtureLifecycle = shellLifecycle(shellExit(0, command: "make -C ../kido-app/app demo"))
-            snapshot.sessions[0].nodes[1].group.children[1].pane.mark = .done
+            snapshot.sessions[0].openNodes[1].group.children[0].pane.mark = .waiting
+            snapshot.sessions[0].openNodes[1].group.children[2].fixtureLifecycle = piLifecycle(.idle(.init(outcome: KoSchema.Outcome(result: .failure, serial: 1))))
+            snapshot.sessions[0].openNodes[1].group.children[2].pane.mark = .failed
+            snapshot.sessions[0].openNodes[1].group.children[1].fixtureLifecycle = shellLifecycle(shellExit(0, command: "make -C ../kido-app/app demo"))
+            snapshot.sessions[0].openNodes[1].group.children[1].pane.mark = .done
         }
         list.showFixture(nested)
         sidebarSnapshot(list, "active-parent-dark")
@@ -590,8 +590,8 @@ import XCTest
         let subtree = sidebarFixture { snapshot in
             let zsh = fixtureNode(1991, "zsh", shellLifecycle(shellExit(0)), mark: .done)
             let notes = fixtureNode(1990, "review-notes", piLifecycle(.running(.init()), msg: "Checking pane activity"), mark: .running)
-            let child = snapshot.sessions[0].nodes[1].group.children[2]
-            snapshot.sessions[0].nodes += [notes, zsh]
+            let child = snapshot.sessions[0].openNodes[1].group.children[2]
+            snapshot.sessions[0].openNodes += [notes, zsh]
             snapshot.client = .init(session: SessionID(number: 0), window: child.window, pane: child.id)
         }
         list.showFixture(subtree)
@@ -600,12 +600,12 @@ import XCTest
         sidebarSnapshot(list, "focused-child-subtree-dark")
         window.appearance = NSAppearance(named: .aqua)
         let grouped = sidebarFixture { snapshot in
-            let first = snapshot.sessions[0].nodes[0].group.children[0]
-            var second = snapshot.sessions[0].nodes[1].group.children[0], third = first
+            let first = snapshot.sessions[0].openNodes[0].group.children[0]
+            var second = snapshot.sessions[0].openNodes[1].group.children[0], third = first
             second.window = first.window
             second.fixtureLifecycle = piLifecycle(msg: "Grouped pane activity")
             third.pane.id = PaneID(number: 999); third.pane.label = "terminal"; third.fixtureLifecycle = shellLifecycle()
-            snapshot.sessions[0].nodes = [.window(.init(id: first.window, children: [first, second, third]))]
+            snapshot.sessions[0].openNodes = [.window(.init(id: first.window, children: [first, second, third]))]
             snapshot.client = .init(session: SessionID(number: 0), window: first.window, pane: first.id)
         }
         list.showFixture(grouped)
@@ -615,7 +615,7 @@ import XCTest
         list.visualTable.keyDown(with: down)
         list.visualTable.keyDown(with: down)
         sidebarSnapshot(list, "three-pane-keyboard-light")
-        list.showFixture(sidebarFixture { $0.sessions[0].nodes.insert(fixtureNode(3000, "koa", shellLifecycle(.unknown)), at: 1) })
+        list.showFixture(sidebarFixture { $0.sessions[0].openNodes.insert(fixtureNode(3000, "koa", shellLifecycle(.unknown)), at: 1) })
         let agent = try XCTUnwrap(list.visualRows.first { $0.id == .pane(SessionID(number: 0), PaneID(number: 3000)) })
         XCTAssertEqual([agent.title, agent.indicatorDescription], ["koa", "idle"], "a new agent's row is its program until koa names itself")
         sidebarSnapshot(list, "new-agent-light")

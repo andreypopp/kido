@@ -209,6 +209,7 @@ fn webview_fetch_streams_headers_query_body_and_client_identity() {
     let client = fixture.connect_as(
         &server,
         Some(Greeting {
+            selection: None,
             name: "app".to_owned(),
             webview: true,
             focused: false,

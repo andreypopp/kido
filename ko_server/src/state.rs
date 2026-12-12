@@ -35,7 +35,7 @@ use crate::view::View;
 use crate::ws::{Next, Ping};
 use ko_wire::api::routes;
 use ko_wire::http::lossy;
-use ko_wire::ids::{ClientId, Instance, Name, PaneId, SessionId, VarName, WindowId};
+use ko_wire::ids::{ClientId, IdSpace, Instance, Name, PaneId, SessionId, VarName, WindowId};
 use ko_wire::protocol::{
     self, CellPixels, ClientEvent, ClientRequest, CreatePane, DeleteVars, Input, Layout,
     LayoutPanes, Limits, Listing, PaneDead, PasteResult, PutLayout, Pwd, Row, Selection, Snapshot,
@@ -91,6 +91,18 @@ impl From<PutFailure> for protocol::Error {
             PutFailure::Stale(_) => (protocol::ErrorKind::Io, "layout changed".to_owned()),
         };
         protocol::Error::new(kind, message)
+    }
+}
+
+#[derive(Debug)]
+enum OpenFailure {
+    Reported(protocol::Error),
+    Layout(layout::PutError),
+}
+
+impl From<protocol::Error> for OpenFailure {
+    fn from(error: protocol::Error) -> Self {
+        Self::Reported(error)
     }
 }
 
@@ -239,6 +251,7 @@ impl State {
     pub(crate) fn new(
         config: Config,
         instance: Instance,
+        id_space: IdSpace,
         poll: &mut Poll,
         tick: Duration,
     ) -> State {
@@ -247,8 +260,11 @@ impl State {
         let execs = exec_ops::Execs::new();
         let leaving = Leaving::new(poll);
         let stops = pane_ops::Stops::default();
-        let (saved, document, saved_failures) =
-            crate::saved::Store::scan(&config.dir, Read::new(&config.file).server().persist);
+        let (saved, document, saved_failures) = crate::saved::Store::scan(
+            &config.dir,
+            Read::new(&config.file).server().persist,
+            id_space,
+        );
         let leaks = Leaks::new(&config.dir);
         leaks.release_all();
         State {
@@ -281,6 +297,12 @@ impl State {
             withheld: BTreeSet::new(),
             held: Vec::new(),
             diagnostics: Vec::new(),
+        }
+    }
+
+    pub(crate) fn freeze_saved(&mut self, poll: &mut Poll) {
+        if let Err(failure) = self.saved.freeze(poll, &self.document) {
+            self.saved_failures.push(failure);
         }
     }
 
@@ -672,7 +694,12 @@ impl State {
         Ok(self.document.snapshot())
     }
 
-    fn open_session(&mut self, poll: &mut Poll, id: SessionId, read: &Read) -> Result<(), String> {
+    fn open_session(
+        &mut self,
+        poll: &mut Poll,
+        id: SessionId,
+        read: &Read,
+    ) -> Result<(), OpenFailure> {
         if self
             .document
             .layout()
@@ -688,9 +715,14 @@ impl State {
             if let Some(removal) = self.document.remove(layout::Remove::Session(id), &|_| None) {
                 self.changed(poll, &removal.before, &[], crate::saved::Cause::Change);
             }
-            return Err("unfinished restore".to_owned());
+            return Err(
+                protocol::Error::new(protocol::ErrorKind::Gone, "unfinished restore").into(),
+            );
         }
-        let saved = self.saved.load(id)?;
+        let saved = self
+            .saved
+            .load(id)
+            .map_err(|message| protocol::Error::new(protocol::ErrorKind::Io, message))?;
         let mut projection = Document::restore(
             vec![protocol::ClosedSession {
                 id,
@@ -698,10 +730,11 @@ impl State {
                 windows: vec![],
             }],
             (0, 0, 0),
-        )?;
+        )
+        .map_err(|message| protocol::Error::new(protocol::ErrorKind::Io, message))?;
         projection
             .open(saved.session)
-            .map_err(|error| format!("{error:?}"))?;
+            .map_err(OpenFailure::Layout)?;
         let mut panes = vec![];
         for pane in saved.panes {
             if let Some(name) = &pane.runtime
@@ -723,17 +756,21 @@ impl State {
                 layout::Remove::Session(id),
                 crate::saved::Cause::Change,
             );
-            return Err(format!("{id} has no restorable panes"));
+            return Err(protocol::Error::new(
+                protocol::ErrorKind::Gone,
+                "The saved session has no panes that can start",
+            )
+            .into());
         };
         let kept = projection.layout().panes();
         panes.retain(|pane| kept.contains(&pane.id));
         self.saved
             .begin_open(id)
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| protocol::Error::new(protocol::ErrorKind::Io, error.to_string()))?;
         let before = self.document.clone();
         if let Err(error) = self.document.open(session) {
             let _ = self.saved.rollback_open(id);
-            return Err(format!("{error:?}"));
+            return Err(OpenFailure::Layout(error));
         }
         if let Err(error) = self.spawn_layout(
             poll,
@@ -744,7 +781,7 @@ impl State {
             read,
         ) {
             let _ = self.saved.rollback_open(id);
-            return Err(format!("{error:?}"));
+            return Err(OpenFailure::Reported(error.into()));
         }
         let written = self
             .saved
@@ -752,7 +789,9 @@ impl State {
             .and_then(|()| self.saved.finish_open(id));
         self.changed(poll, before.layout(), &[], crate::saved::Cause::Change);
         self.release(poll);
-        written.map_err(|error| error.to_string())
+        written.map_err(|error| {
+            protocol::Error::new(protocol::ErrorKind::Io, error.to_string()).into()
+        })
     }
 
     fn mark_saved(&mut self, poll: &mut Poll, pane: PaneId, cause: crate::saved::Cause) {
@@ -893,7 +932,7 @@ impl State {
         let sizes = self.document.layout().pane_sizes().into_iter().collect();
         self.resize_panes(poll, &sizes);
         for (index, current) in moved {
-            self.selected(index, current, None);
+            self.selected(index, current, None, None);
         }
         self.refocus(poll);
         self.remove_session_runtimes(poll, before);
@@ -904,6 +943,7 @@ impl State {
         index: usize,
         current: Option<Current>,
         request: Option<protocol::NavigationId>,
+        error: Option<protocol::Error>,
     ) {
         if let Some((Role::Client(client), wire)) =
             self.conns.get_mut(index).and_then(Conn::role_mut)
@@ -912,7 +952,11 @@ impl State {
             let id = client.id;
             wire.ws.send(
                 wire.out,
-                protocol::json(&ClientEvent::Selected { request, selection }),
+                protocol::json(&ClientEvent::Selected {
+                    request,
+                    selection,
+                    error,
+                }),
             );
             self.record(diagnostics::Event::Selected {
                 client: id,
@@ -1065,12 +1109,13 @@ impl State {
         index: usize,
         current: Option<Current>,
         request: Option<protocol::NavigationId>,
+        error: Option<protocol::Error>,
     ) {
         if let Some((Role::Client(client), _)) = self.conns.get_mut(index).and_then(Conn::role_mut)
         {
             client.set_current(current);
         }
-        self.selected(index, current, request);
+        self.selected(index, current, request, error);
         self.arrive(poll, index);
         self.refocus(poll);
     }
@@ -1761,6 +1806,7 @@ impl State {
             Ok(())
         });
         self.settle(poll);
+        self.saved.mark_ids(poll, &self.document);
         turned
     }
 
@@ -1942,7 +1988,15 @@ impl State {
 
     fn client_text(&mut self, poll: &mut Poll, index: usize, text: &[u8]) {
         let supported_before = self.webview_supported();
-        let request = protocol::decode::<ClientRequest>(text);
+        let request = protocol::decode::<ClientRequest>(text).map(|request| match request {
+            ClientRequest::Hello(mut hello) => {
+                if let Some(remembered) = &mut hello.selection {
+                    remembered.selection = remembered.resolve(self.saved.id_space());
+                }
+                ClientRequest::Hello(hello)
+            }
+            other => other,
+        });
         let read = Read::new(&self.config.file);
         if matches!(request, Ok(ClientRequest::Hello(_)))
             && let Some(client) = self.conns.get(index).and_then(client_of)
@@ -1978,23 +2032,34 @@ impl State {
                 .is_some_and(|session| session.open().is_none())
         });
         let greeting = if hello { client.active.take() } else { None };
-        let failed = if let Some(id) = closed {
+        let error = if let Some(id) = closed {
             match self.open_session(poll, id, &read) {
-                Ok(()) => false,
-                Err(message) => {
+                Ok(()) => None,
+                Err(failure) => {
+                    let (message, error) = match failure {
+                        OpenFailure::Reported(error) => (error.message.clone(), error),
+                        OpenFailure::Layout(error) => (
+                            format!("{error:?}"),
+                            protocol::Error::new(
+                                protocol::ErrorKind::Io,
+                                "The saved session layout is not valid",
+                            ),
+                        ),
+                    };
                     self.saved_failures.push(self.saved.failure(
                         id,
                         crate::saved::Operation::Open,
                         message,
                     ));
-                    true
+                    Some(error)
                 }
             }
         } else {
-            false
+            None
         };
         let welcome = if hello {
             Some(ClientEvent::Welcome(Welcome {
+                id_space: self.saved.id_space().clone(),
                 client: id,
                 limits: Limits::of(
                     self.config.settings(&read.server()).limits,
@@ -2055,9 +2120,9 @@ impl State {
                     ClientEvent::Layout(layout_panes(&self.document, &self.panes, |_| true));
                 wire.ws.send(wire.out, protocol::json(&announced));
                 self.claim_sizes(poll, index, &protocol::Sizing::Disabled);
-                (if failed { prior } else { current }, None)
+                (if error.is_some() { prior } else { current }, None)
             }
-            Change::Select(request, _) if failed => (prior, Some(request)),
+            Change::Select(request, _) if error.is_some() => (prior, Some(request)),
             Change::Select(request, selection) => match client.select(layout, repair(selection)) {
                 Some(current) => (Some(current), Some(request)),
                 None => return wire.ws.reject(wire.out, crate::ws::Rejection::Invalid),
@@ -2081,7 +2146,7 @@ impl State {
                 return self.clipboard_answered(poll, id, read, served);
             }
         };
-        self.enter(poll, index, current, request);
+        self.enter(poll, index, current, request, error);
         self.webview_supported_changed(poll, supported_before);
     }
 
@@ -2371,11 +2436,23 @@ mod tests {
         let mut state = super::State::new(
             crate::config::scratch(&dir, PathBuf::from("/nonexistent/ko-pane")),
             ko_wire::ids::Instance::mint().unwrap(),
+            ko_wire::ids::IdSpace::mint().unwrap(),
             &mut poll,
             Duration::from_secs(60),
         );
         let read = super::Read::new(&state.config.file);
-        assert!(state.open_session(&mut poll, id, &read).is_err());
+        let super::OpenFailure::Reported(error) =
+            state.open_session(&mut poll, id, &read).unwrap_err()
+        else {
+            panic!("expected a public failure");
+        };
+        assert_eq!(
+            error,
+            ko_wire::protocol::Error::new(
+                ko_wire::protocol::ErrorKind::Gone,
+                "The saved session has no panes that can start"
+            )
+        );
         assert!(state.document.layout().session(id).is_none());
         assert!(state.panes.iter().next().is_none());
         assert!(!path.join("layout.json").exists());
@@ -2395,6 +2472,7 @@ mod tests {
         let mut state = super::State::new(
             crate::config::scratch(&dir, PathBuf::from("/nonexistent/ko-pane")),
             ko_wire::ids::Instance::mint().unwrap(),
+            ko_wire::ids::IdSpace::mint().unwrap(),
             &mut poll,
             Duration::from_secs(60),
         );

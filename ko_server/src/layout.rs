@@ -1,5 +1,7 @@
+use serde::{Deserialize, Serialize};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU64;
 use std::path::Path;
 
 use ko_pane_wire::frame::{Dim, Size};
@@ -17,15 +19,16 @@ const UNSIZED_WINDOW: Size = Size {
     ..Size::DEFAULT
 };
 
-#[derive(Debug, Clone, Copy)]
-struct Ids {
-    pane: u64,
-    session: u64,
-    window: u64,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Ids {
+    pane: NonZeroU64,
+    session: NonZeroU64,
+    window: NonZeroU64,
 }
 
-fn mint(counter: &mut u64) -> Result<u64, String> {
-    let id = *counter;
+fn mint(counter: &mut NonZeroU64) -> Result<u64, String> {
+    let id = counter.get();
     *counter = counter
         .checked_add(1)
         .ok_or_else(|| "layout id space exhausted".to_owned())?;
@@ -94,6 +97,7 @@ impl Document {
     ) -> Result<Document, String> {
         let next = |id: u64| {
             id.checked_add(1)
+                .and_then(NonZeroU64::new)
                 .ok_or_else(|| "saved id space exhausted".to_owned())
         };
         let mut document = Self::new();
@@ -143,9 +147,9 @@ impl Document {
             pending: BTreeSet::new(),
             layout: Layout { sessions: vec![] },
             ids: Ids {
-                pane: 1,
-                session: 1,
-                window: 1,
+                pane: NonZeroU64::MIN,
+                session: NonZeroU64::MIN,
+                window: NonZeroU64::MIN,
             },
         }
     }
@@ -162,6 +166,16 @@ impl Document {
         new_window: Option<Size>,
     ) -> Result<Vec<(PaneId, CreatePane, Vars)>, PutError> {
         self.put_with_shell(request, new_window, &|| base_name("sh"), &|_| None)
+    }
+
+    pub(crate) fn ids(&self) -> Ids {
+        self.ids
+    }
+
+    pub(crate) fn reserve(&mut self, ids: Ids) {
+        self.ids.pane = self.ids.pane.max(ids.pane);
+        self.ids.session = self.ids.session.max(ids.session);
+        self.ids.window = self.ids.window.max(ids.window);
     }
 
     pub(crate) fn layout(&self) -> &Layout {

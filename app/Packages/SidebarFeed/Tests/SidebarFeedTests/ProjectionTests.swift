@@ -53,6 +53,23 @@ private func items(_ snapshot: Snapshot) -> [PaneID: Item] {
     #expect(PaneProjection(snapshot).placements[id] != nil)
 }
 
+@Test func closedSessionsStayInOutlineOrderWithoutChildren() throws {
+    var model = try recorded()
+    let next = try #require(model.outline.firstIndex { if case .session(let session) = $0 { session.id.number == 2 } else { false } })
+    model.outline.insert(.closedSession(.init(id: .init(number: 90), name: "saved")), at: next)
+    let snapshot = try #require(Snapshot(model: model))
+    #expect(snapshot.sessions.map(\.name) == ["main", "saved", "other"])
+    let closed = SessionNodes.closed(id: .init(number: 90), name: "saved")
+    #expect(snapshot.sessions[1] == closed)
+    #expect(snapshot.tiledSessions[1] == closed)
+    let roots = snapshot.sessions[0].nodes
+    let moved = try #require(snapshot.reordered(.window(snapshot.sessions[0].id, roots[0].window, relativeTo: roots[1].window, .after)))
+    #expect(moved.sessions[1] == closed)
+    #expect(snapshot.reordered(.window(closed.id, roots[0].window, relativeTo: roots[1].window, .after)) == nil)
+    model.outline = [.closedSession(.init(id: .init(number: 90), name: "saved"))]
+    #expect(sessionNodes(model: model) == [.closed(id: .init(number: 90), name: "saved")])
+}
+
 @Test func theRecordedModelBecomesTheSidebarTree() throws {
     let snapshot = try #require(Snapshot(model: recorded()))
     #expect(snapshot.sessions.map(\.name) == ["main", "other"])

@@ -238,9 +238,9 @@ import XCTest
                 if item.window.number == 458 { item.window = WindowID(number: 1) }
             }
             for index in snapshot.sessions.indices { snapshot.sessions[index].id = index == 0 ? child.session : SessionID(number: UInt32(100 + index)) }
-            snapshot.sessions[0].nodes[1].group.id = WindowID(number: 1)
+            snapshot.sessions[0].openNodes[1].group.id = WindowID(number: 1)
             if split, let selected = owner.testModel?.selection.pane {
-                snapshot.sessions[0].nodes[1].group.children.insert(fixtureItem(selected.number, window: 1, "zsh", shellLifecycle()), at: 1)
+                snapshot.sessions[0].openNodes[1].group.children.insert(fixtureItem(selected.number, window: 1, "zsh", shellLifecycle()), at: 1)
                 snapshot.client = .init(session: child.session, window: WindowID(number: 1), pane: selected)
             } else { snapshot.client = .init(session: child.session, window: WindowID(number: 1), pane: child.pane) }
             return snapshot
@@ -295,12 +295,12 @@ import XCTest
                 var snapshot = sidebarChildrenFixture(records: name == "records-and-children")
                 if name == "single" { snapshot = fixtureSnapshot(window: 0, pane: 0, [("main", [fixtureNode(0, "One pane", piLifecycle())])]) }
                 if name == "records-and-children" {
-                    let first = snapshot.sessions[0].nodes[0].item
-                    snapshot.sessions[0].nodes[0] = .window(.init(id: .init(number: 3000), children: [
+                    let first = snapshot.sessions[0].openNodes[0].item
+                    snapshot.sessions[0].openNodes[0] = .window(.init(id: .init(number: 3000), children: [
                         first, fixtureItem(3001, window: 3000, "Second pane", shellLifecycle()),
                         fixtureItem(3002, window: 3000, parent: 3000, "Child agent", piLifecycle()),
                     ]))
-                    snapshot.sessions[0].nodes[0].group.children[2].pane.started = sidebarChildrenNow - 368_000_000_000
+                    snapshot.sessions[0].openNodes[0].group.children[2].pane.started = sidebarChildrenNow - 368_000_000_000
                 }
                 if name == "records-and-children" { snapshot.client = .init(session: .init(number: 0), window: .init(number: 3000), pane: .init(number: 3000)) }
                 if name == "scroll-clipped" { snapshot.client = .init(session: .init(number: 0), window: .init(number: 458), pane: .init(number: 936)) }

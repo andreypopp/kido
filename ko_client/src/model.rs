@@ -3,7 +3,7 @@ use std::time::Instant;
 
 use ko_config::values::RuntimeName;
 use ko_pane_wire::frame::Limits;
-use ko_wire::ids::{ClientId, Instance, PaneId, SessionId, VarName, WindowId};
+use ko_wire::ids::{ClientId, IdSpace, Instance, PaneId, SessionId, VarName, WindowId};
 use ko_wire::protocol::{
     self, ClientEvent, ClientRequest, ClientRuntime, ClipboardContent, ClipboardLocation, Hello,
     LayoutPanes, Listing, Live, Local, Row, Selection, Snapshot,
@@ -64,6 +64,7 @@ pub struct Pane {
 pub struct Model {
     pub client: ClientId,
     pub instance: Instance,
+    pub id_space: IdSpace,
     pub limits: Limits,
     pub layout: Snapshot,
     pub selection: Selection,
@@ -137,6 +138,7 @@ pub(crate) struct ModelJson<'a> {
     /// The server's estimated monotonic time in nanoseconds when this model was read.
     now: u64,
     instance: String,
+    id_space: &'a IdSpace,
     selection: &'a Selection,
     layout: &'a Snapshot,
     panes: Vec<PaneJson<'a>>,
@@ -164,7 +166,7 @@ pub enum Applied {
     Nothing,
     State,
     Layout,
-    Selected(Option<protocol::NavigationId>),
+    Selected(Option<protocol::NavigationId>, Option<protocol::Error>),
     Notice(Notice),
 }
 
@@ -189,7 +191,10 @@ pub(crate) enum Greeting {
 }
 
 impl Greeting {
-    pub(crate) fn advance(&mut self, event: ClientEvent) -> Result<Option<Model>, JoinError> {
+    pub(crate) fn advance(
+        &mut self,
+        event: ClientEvent,
+    ) -> Result<Option<(Model, Applied)>, JoinError> {
         if let ClientEvent::Refused { message } = event {
             return Err(JoinError::Refused(message));
         }
@@ -202,9 +207,9 @@ impl Greeting {
                 *self = Self::Selected(Model::new(welcome, layout));
                 Ok(None)
             }
-            (Self::Selected(mut model), ClientEvent::Selected { selection, .. }) => {
-                model.selection = selection;
-                Ok(Some(model))
+            (Self::Selected(mut model), event @ ClientEvent::Selected { .. }) => {
+                let applied = model.apply(event);
+                Ok(Some((model, applied)))
             }
             (Self::Welcome, _) => Err(JoinError::Protocol("welcome missing".to_owned())),
             (Self::Layout(_), _) => Err(JoinError::Protocol("layout missing".to_owned())),
@@ -225,7 +230,7 @@ impl Model {
             };
             let event = protocol::decode::<ClientEvent>(event.as_bytes())
                 .map_err(|error| JoinError::Protocol(text(error)))?;
-            if let Some(model) = greeting.advance(event)? {
+            if let Some((model, _)) = greeting.advance(event)? {
                 return Ok(model);
             }
         }
@@ -236,6 +241,7 @@ impl Model {
         let mut model = Model {
             client: welcome.client,
             instance: welcome.instance,
+            id_space: welcome.id_space,
             limits: welcome.limits.terminal.limits(),
             layout: snapshot,
             selection: Selection::default(),
@@ -251,13 +257,20 @@ impl Model {
         model
     }
 
+    pub fn remembered_selection(&self) -> protocol::RememberedSelection {
+        protocol::RememberedSelection {
+            id_space: self.id_space.clone(),
+            selection: self.selection,
+        }
+    }
+
     pub fn rejoin(&mut self, link: &mut Link, hello: Hello) -> Result<Rejoin, JoinError> {
         let joined = Model::join(link, hello)?;
         Ok(self.gate(joined))
     }
 
     pub(crate) fn gate(&mut self, mut joined: Model) -> Rejoin {
-        if joined.instance == self.instance {
+        if joined.instance == self.instance && joined.id_space == self.id_space {
             joined.seen = std::mem::replace(&mut self.seen, Seen::new(joined.anchor.0));
             Rejoin::Resume(joined)
         } else {
@@ -270,6 +283,7 @@ impl Model {
         ModelJson {
             now: self.server_now(),
             instance: self.instance.to_string(),
+            id_space: &self.id_space,
             selection: &self.selection,
             layout: &self.layout,
             panes: self
@@ -462,9 +476,13 @@ impl Model {
                     return Applied::State;
                 }
             }
-            ClientEvent::Selected { request, selection } => {
+            ClientEvent::Selected {
+                request,
+                selection,
+                error,
+            } => {
                 self.selection = selection;
-                return Applied::Selected(request);
+                return Applied::Selected(request, error);
             }
             ClientEvent::Title(title) => {
                 if let Some(pane) = self.pane_mut(title.pane) {
@@ -799,12 +817,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn remembered_selection_is_kept_only_in_its_id_space() {
+        let mut current = model(Layout { sessions: vec![] });
+        current.selection = Selection {
+            session: Some(SessionId::new(1)),
+            window: Some(WindowId::new(2)),
+            pane: Some(PaneId::new(3)),
+        };
+        let remembered = current.remembered_selection();
+        assert_eq!(remembered.resolve(&current.id_space), current.selection);
+        let other: IdSpace = "fedcba9876543210fedcba9876543210".parse().unwrap();
+        assert_eq!(remembered.resolve(&other), Selection::default());
+    }
+
     fn model(layout: Layout) -> Model {
         let welcome = serde_json::from_value::<protocol::Welcome>(json!({
             "client": "client_1",
             "limits": {"terminal": {"scrollback": {"type": "disabled"}, "apc_max_bytes": 0,
                 "kitty_images_max_bytes": 0, "continuation_max_bytes": 0}, "media": []},
             "instance": "0123456789abcdef0123456789abcdef",
+            "id_space": "0123456789abcdef0123456789abcdef",
             "now": 1000,
             "runtimes": []
         }))
@@ -1083,9 +1116,10 @@ mod tests {
         assert_eq!(
             model.apply(ClientEvent::Selected {
                 request: None,
+                error: None,
                 selection
             }),
-            Applied::Selected(None)
+            Applied::Selected(None, None)
         );
         assert_eq!(model.selection, selection);
         let title = ClientEvent::Title(protocol::Title {
@@ -1327,6 +1361,7 @@ mod tests {
             "limits": {"terminal": {"scrollback": {"type": "disabled"}, "apc_max_bytes": 0,
                 "kitty_images_max_bytes": 0, "continuation_max_bytes": 0}, "media": []},
             "instance": "0123456789abcdef0123456789abcdef",
+            "id_space": "0123456789abcdef0123456789abcdef",
             "now": 1000,
             "runtimes": [{"source": {"type": "config"}, "name": "c", "kind": "command", "state": {"type": "up"}}]
         }))

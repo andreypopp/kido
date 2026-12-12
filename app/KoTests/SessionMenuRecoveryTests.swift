@@ -7,6 +7,37 @@ import XCTest
 @testable import Kido
 
 @MainActor final class SessionMenuRecoveryTests: KoTestCase {
+    func testClosedSessionOffersOnlyOpenAndDelete() throws {
+        let dir = try serverWithWindows([1])
+        let board = NSPasteboard(name: .init(UUID().uuidString))
+        defer { board.releaseGlobally() }
+        let app = AppDelegate(runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)))
+        app.testConfigureConnection = { $0.testEndpoint = .unix(dir + "/socket"); $0.testServerDir = dir }
+        let owner = try XCTUnwrap(app.open(.local))
+        defer { app.owners.forEach { $0.close() }; app.connections.forEach { $0.close() } }
+        wait("directory ready") { owner.connection.model != nil && owner.testBanner.isHidden }
+        var model = try XCTUnwrap(owner.connection.model)
+        let closed = KoSchema.ClosedSession(id: .init(number: 90), name: "saved", windows: ["work"])
+        model.layout.layout.sessions.append(.closed(closed))
+        model.outline.append(.closedSession(.init(id: closed.id, name: closed.name)))
+        owner.connection.testDirectoryModel = model
+        let target = SessionMenuRow.Target(place: owner.connection.id, instance: .init(model.instance), session: closed.id)
+        let menu = app.sessionContextMenu(target, in: owner)
+        XCTAssertEqual(menu.items.map(\.title), ["Start", "", "Delete Session…"])
+        XCTAssertTrue(menu.items[1].isSeparatorItem)
+        XCTAssertTrue(app.sessionEntries(owner: owner).contains { $0.title == "saved" })
+        let menus = SessionMenus()
+        menus.update(owner.navigation, sessions: model.layout.layout.sessions)
+        XCTAssertTrue(menus.session.items.contains { $0.title == "saved" })
+        menu.performActionForItem(at: 2)
+        let alert = try XCTUnwrap(owner.preparedAlert?.alert)
+        XCTAssertEqual(alert.messageText, "Delete “saved”?")
+        XCTAssertEqual(alert.informativeText, WindowOwner.deleteClosedSessionBody)
+        XCTAssertEqual(alert.buttons.map(\.title), ["Delete", "Cancel"])
+        XCTAssertTrue(alert.buttons[0].hasDestructiveAction)
+        owner.respondToAlert(.alertSecondButtonReturn)
+    }
+
     func testUserStopAndExplicitReopen() throws {
         let dir = try serverWithWindows([1])
         let board = NSPasteboard(name: .init(UUID().uuidString))

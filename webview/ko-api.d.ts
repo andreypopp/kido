@@ -622,6 +622,7 @@ export interface components {
             type: "focus";
             window: components["schemas"]["WindowId"];
         } | {
+            error?: components["schemas"]["Error"];
             pane?: components["schemas"]["PaneId"];
             request?: components["schemas"]["NavigationId"];
             session?: components["schemas"]["SessionId"];
@@ -1072,14 +1073,13 @@ export interface components {
         Hello: {
             focused: boolean;
             name: string;
-            pane?: components["schemas"]["PaneId"];
-            session?: components["schemas"]["SessionId"];
+            selection?: components["schemas"]["RememberedSelection"];
             sizing: components["schemas"]["Sizing"];
             webview: boolean;
-            window?: components["schemas"]["WindowId"];
         };
         /** @enum {string} */
         History: "none" | "all";
+        IdSpace: string;
         /** @description The id a program gave an image. */
         ImageId: number;
         ImageShm: {
@@ -1552,6 +1552,12 @@ export interface components {
          * @enum {string}
          */
         Relation: "parent" | "child" | "sibling" | "descendant" | "sibling_descendant";
+        RememberedSelection: {
+            id_space: components["schemas"]["IdSpace"];
+            pane?: components["schemas"]["PaneId"];
+            session?: components["schemas"]["SessionId"];
+            window?: components["schemas"]["WindowId"];
+        };
         Remote: {
             interactive: boolean;
             status: components["schemas"]["Shell"];
@@ -2074,6 +2080,7 @@ export interface components {
         WebviewStatus: 101 | number;
         Welcome: {
             client: components["schemas"]["ClientId"];
+            id_space: components["schemas"]["IdSpace"];
             instance: components["schemas"]["Instance"];
             limits: components["schemas"]["Limits"];
             now: number;

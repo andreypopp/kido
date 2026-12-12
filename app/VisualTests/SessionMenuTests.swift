@@ -33,7 +33,7 @@ private func sessionMenuRows(place: SessionMenuRow.Place, sessions: [SessionNode
     func testConnectedEmptyPlaceOffersNewSession() throws {
         let owner = try XCTUnwrap(delegate.open(.remote("empty-host"), start: false))
         defer { delegate.closeSessionMenu(.moved); owner.close() }
-        let model = KoModel(instance: "empty", layout: .init(layout: .init(sessions: []), revision: 0), now: 0,
+        let model = KoModel(idSpace: IDSpace(wire: "0123456789abcdef0123456789abcdef")!, instance: "empty", layout: .init(layout: .init(sessions: []), revision: 0), now: 0,
                             outline: [], panes: [], runtimes: [], selection: .init())
         owner.connection.testReadyDirectory(model)
         XCTAssertNil(model.current)

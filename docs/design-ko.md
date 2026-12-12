@@ -329,9 +329,8 @@ display order, each with windows, each with a split tree of leaves
 with cell geometry, floating panes, a zoom state, a name, a size and
 its cell pixel size. It has no active pane: the current pane is for
 each client. Ids are `session_N`, `window_N`, `pane_N` and
-`client_N`, never reused. A saved session keeps its ids across a
-restart, so each counter of a new server starts above the largest id
-in its saved sessions (below).
+`client_N`, never reused within one id space (below). A saved session
+keeps its ids across a restart.
 
 The server validates the document's structure and normalizes its
 geometry (`ko_server/src/layout.rs`, a port of the split arithmetic
@@ -417,6 +416,22 @@ to restore. A save computes the file from the live state and writes
 only bytes that differ from its last write, to a temporary file that
 it then renames; it does not `fsync`, because a file that a power
 loss cut is set aside at the next start.
+
+**The id space.** An id names the same object only within one id
+space: a random token (`IdSpace` in `ko_wire/src/ids.rs`) and the
+three id counters of sessions, windows and panes. The store keeps it
+in `sessions/id-space.json`, written by the same timer when a counter
+moved. At a start with the file, the server takes its token and
+starts each counter at the saved value, and not below the largest id
+in any layout file, in case a crash lost a write. Without the file
+(a new or removed `sessions/`) the token is new. With `persist:
+false` the token is new at each start and nothing is written. The
+`Welcome` carries the token beside the `instance`, which names the
+process (protocol.md, section 2); a client keeps state that names ids
+across a restart only under the same token. Known limit: a crash
+within the save delay after an allocation can lose the last counter
+values, so an id of an object that never reached a layout file can
+repeat; a clean stop writes the counters (4.13).
 
 At its start, before it accepts a connection, the server reads
 `sessions/`. A file that does not belong to the server's uid, has a
@@ -1035,7 +1050,9 @@ peer credentials, refuses another user's server, sends `SIGTERM` and
 waits up to 5 s for that pid to end. `SIGTERM`, `SIGINT` and `SIGHUP` stop the server: it first
 freezes its saved sessions (4.5), which cancels each pending save
 without a flush, because a pending save can hold an exit that the
-stop itself caused; then it removes
+stop itself caused; only the id counters are written first when they
+moved, because they only grow and no id is handed out after the
+freeze; then it removes
 its socket, closes its listener, hangs up every pane, waits 500 ms,
 kills the survivors and exits. Its sessions come back closed at the
 next start. Because the socket goes first, a server

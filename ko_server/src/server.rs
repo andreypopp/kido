@@ -10,7 +10,7 @@ use ko_sys::signal::{Signal, Signals};
 use crate::config::Config;
 use crate::runtime::RuntimeKey;
 use crate::state::{State, Wake};
-use ko_wire::ids::Instance;
+use ko_wire::ids::{IdSpace, Instance};
 
 const ACCEPT_BURST: usize = 16;
 const SEND_BUFFER: usize = 1 << 20;
@@ -188,7 +188,13 @@ impl Server {
         let signal_token = poll.watch(signals.fd(), Interest::Read);
         let mut listener = Listener::new(socket, &mut poll, timing.accept_retry, Origin::Host)?;
         listener.allow_uid = config.allow_uid;
-        let state = State::new(config, Instance::mint()?, &mut poll, timing.output_tick);
+        let state = State::new(
+            config,
+            Instance::mint()?,
+            IdSpace::mint()?,
+            &mut poll,
+            timing.output_tick,
+        );
         Ok(Server {
             timing,
             poll,
@@ -310,7 +316,7 @@ fn halt(
     if stopping.is_some() {
         return Ok(());
     }
-    state.saved.freeze(poll);
+    state.freeze_saved(poll);
     if let Some(listener) = listener.take() {
         match std::fs::remove_file(&state.config.socket) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),

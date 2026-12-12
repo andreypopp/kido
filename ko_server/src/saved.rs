@@ -7,11 +7,11 @@ use std::time::Duration;
 
 use ko_config::values::{AbsPath, RuntimeName};
 use ko_sys::event::{Poll, Timer};
-use ko_wire::ids::{Name, PaneId, SessionId};
+use ko_wire::ids::{IdSpace, Name, PaneId, SessionId};
 use ko_wire::protocol::{self, CloseConfirm, ClosedSession, Command, OpenSession, RuntimeSource};
 use serde::{Deserialize, Serialize};
 
-use crate::layout::Document;
+use crate::layout::{Document, Ids};
 use crate::pane::{Body, Pane};
 use crate::panes::Panes;
 
@@ -161,8 +161,16 @@ impl Entry {
     }
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IdState {
+    id_space: IdSpace,
+    next: Ids,
+}
+
 #[derive(Debug)]
 pub(crate) struct Store {
+    id_space: IdSpace,
     root: PathBuf,
     state: Status,
 }
@@ -174,6 +182,8 @@ enum Status {
         entries: BTreeMap<SessionId, Entry>,
         order: Vec<SessionId>,
         order_pending: Option<Timer>,
+        ids_written: Option<Ids>,
+        ids_pending: Option<Timer>,
         timers: HashMap<Timer, Pending>,
     },
     Frozen,
@@ -183,6 +193,7 @@ enum Status {
 enum Pending {
     Session { id: SessionId },
     Order,
+    Ids,
 }
 
 fn private(path: &Path, directory: bool) -> io::Result<()> {
@@ -304,11 +315,16 @@ fn quarantine_entry(path: &Path, reason: impl ToString, failures: &mut Vec<Failu
 }
 
 impl Store {
-    pub(crate) fn scan(root: &Path, enabled: bool) -> (Store, Document, Vec<Failure>) {
+    pub(crate) fn scan(
+        root: &Path,
+        enabled: bool,
+        fresh: IdSpace,
+    ) -> (Store, Document, Vec<Failure>) {
         let root = root.join("sessions");
         if !enabled {
             return (
                 Store {
+                    id_space: fresh,
                     root,
                     state: Status::Disabled,
                 },
@@ -323,8 +339,32 @@ impl Store {
         let mut high = (0, 0, 0);
         let mut windows = BTreeSet::new();
         let mut panes = BTreeSet::new();
+        let mut id_state: Option<IdState> = None;
         let scanned = (|| -> io::Result<()> {
             directory(&root)?;
+            let identity = root.join("id-space.json");
+            if fs::symlink_metadata(&identity).is_ok() {
+                match private(&identity, false)
+                    .and_then(|()| fs::read(&identity))
+                    .and_then(|bytes| protocol::decode(&bytes).map_err(io::Error::other))
+                {
+                    Ok(decoded) => id_state = Some(decoded),
+                    Err(error) => {
+                        failures.push(Failure {
+                            path: identity.clone(),
+                            operation: Operation::Scan,
+                            message: error.to_string(),
+                        });
+                        if let Err(error) = fs::rename(&identity, identity.with_extension("bad")) {
+                            failures.push(Failure {
+                                path: identity,
+                                operation: Operation::Quarantine,
+                                message: error.to_string(),
+                            });
+                        }
+                    }
+                }
+            }
             let order_path = root.join("order");
             if fs::symlink_metadata(&order_path).is_ok() {
                 match private(&order_path, false)
@@ -436,7 +476,7 @@ impl Store {
         order.retain(|id| accepted.contains_key(id) && seen.insert(*id));
         order.extend(accepted.keys().filter(|id| !seen.contains(id)).copied());
         let closed = order.iter().filter_map(|id| accepted.remove(id)).collect();
-        let document = match Document::restore(closed, high) {
+        let mut document = match Document::restore(closed, high) {
             Ok(document) => document,
             Err(error) => {
                 failures.push(Failure {
@@ -446,6 +486,7 @@ impl Store {
                 });
                 return (
                     Store {
+                        id_space: fresh,
                         root,
                         state: Status::Frozen,
                     },
@@ -454,19 +495,28 @@ impl Store {
                 );
             }
         };
-        (
-            Store {
-                root,
-                state: Status::Running {
-                    entries,
-                    order,
-                    order_pending: None,
-                    timers: HashMap::new(),
-                },
+        let (id_space, ids_written) = if let Some(state) = id_state {
+            document.reserve(state.next);
+            (state.id_space, Some(state.next))
+        } else {
+            (fresh, None)
+        };
+        let mut store = Store {
+            id_space,
+            root,
+            state: Status::Running {
+                entries,
+                order,
+                order_pending: None,
+                ids_written,
+                ids_pending: None,
+                timers: HashMap::new(),
             },
-            document,
-            failures,
-        )
+        };
+        if let Err(error) = store.save_ids(&document) {
+            failures.push(store.ids_failure(error));
+        }
+        (store, document, failures)
     }
 
     pub(crate) fn mark(&mut self, poll: &mut Poll, id: SessionId, cause: Cause) {
@@ -492,6 +542,7 @@ impl Store {
             entries,
             timers,
             order_pending,
+            ids_pending,
             ..
         } = &mut self.state
         else {
@@ -505,6 +556,7 @@ impl Store {
                 }
             }
             Pending::Order => *order_pending = None,
+            Pending::Ids => *ids_pending = None,
         }
         poll.free(timer);
         Some(pending)
@@ -554,6 +606,7 @@ impl Store {
         let result = match pending {
             Pending::Session { id } => self.save(poll, id, document, panes, hostname),
             Pending::Order => self.save_order(document),
+            Pending::Ids => self.save_ids(document),
         };
         Some(result.map_err(|error| match pending {
             Pending::Session { id } => self.failure(id, Operation::Write, error),
@@ -562,16 +615,70 @@ impl Store {
                 operation: Operation::Write,
                 message: error.to_string(),
             },
+            Pending::Ids => self.ids_failure(error),
         }))
     }
 
-    pub(crate) fn freeze(&mut self, poll: &mut Poll) {
+    pub(crate) fn freeze(&mut self, poll: &mut Poll, document: &Document) -> Result<(), Failure> {
+        let saved = self
+            .save_ids(document)
+            .map_err(|error| self.ids_failure(error));
         if let Status::Running { timers, .. } = &self.state {
             for &timer in timers.keys() {
                 poll.free(timer);
             }
         }
         self.state = Status::Frozen;
+        saved
+    }
+
+    pub(crate) fn id_space(&self) -> &IdSpace {
+        &self.id_space
+    }
+
+    pub(crate) fn mark_ids(&mut self, poll: &mut Poll, document: &Document) {
+        if let Status::Running {
+            ids_written,
+            ids_pending,
+            timers,
+            ..
+        } = &mut self.state
+            && *ids_written != Some(document.ids())
+            && ids_pending.is_none()
+        {
+            let timer = poll.timer();
+            let _ = poll.start(timer, SAVE_DELAY, None);
+            *ids_pending = Some(timer);
+            timers.insert(timer, Pending::Ids);
+        }
+    }
+
+    fn ids_failure(&self, error: impl ToString) -> Failure {
+        Failure {
+            path: self.root.join("id-space.json"),
+            operation: Operation::Write,
+            message: error.to_string(),
+        }
+    }
+
+    fn save_ids(&mut self, document: &Document) -> io::Result<()> {
+        let Status::Running { ids_written, .. } = &mut self.state else {
+            return Ok(());
+        };
+        let path = self.root.join("id-space.json");
+        if *ids_written != Some(document.ids()) || !path.exists() {
+            directory(&self.root)?;
+            let state = IdState {
+                id_space: self.id_space.clone(),
+                next: document.ids(),
+            };
+            replace(
+                &path,
+                &serde_json::to_vec(&state).map_err(io::Error::other)?,
+            )?;
+            *ids_written = Some(state.next);
+        }
+        Ok(())
     }
 
     pub(crate) fn quarantine_unfinished(
@@ -846,7 +953,7 @@ mod tests {
             fs::metadata(first.join("layout.json")).unwrap().mode() & 0o777,
             0o600
         );
-        let (_, document, failures) = Store::scan(&root, true);
+        let (_, document, failures) = Store::scan(&root, true, IdSpace::mint().unwrap());
         assert!(failures.is_empty());
         assert_eq!(document.layout().sessions.len(), 1);
         let mut duplicate = saved.clone();
@@ -859,7 +966,7 @@ mod tests {
             &serde_json::to_vec(&duplicate).unwrap(),
         )
         .unwrap();
-        let (_, mut document, failures) = Store::scan(&root, true);
+        let (_, mut document, failures) = Store::scan(&root, true, IdSpace::mint().unwrap());
         assert_eq!(document.layout().sessions.len(), 1);
         assert!(second.join("layout.bad").is_file());
         assert_eq!(failures.len(), 1);
@@ -881,14 +988,14 @@ mod tests {
             .unwrap();
         assert!(created[0].0.number() > saved.panes[0].id.number());
         fs::set_permissions(first.join("layout.json"), fs::Permissions::from_mode(0o640)).unwrap();
-        let (_, document, failures) = Store::scan(&root, true);
+        let (_, document, failures) = Store::scan(&root, true, IdSpace::mint().unwrap());
         assert!(document.layout().sessions.is_empty());
         assert!(first.join("layout.bad").is_file());
         assert!(!failures.is_empty());
         let marker = sessions.join("session_9");
         directory(&marker).unwrap();
         replace(&marker.join("layout.restoring"), b"unfinished").unwrap();
-        let (_, document, failures) = Store::scan(&root, true);
+        let (_, document, failures) = Store::scan(&root, true, IdSpace::mint().unwrap());
         assert!(document.layout().sessions.is_empty());
         assert!(marker.join("layout.bad").is_file());
         assert!(
@@ -896,7 +1003,7 @@ mod tests {
                 .iter()
                 .any(|failure| failure.message == "unfinished restore")
         );
-        let (_, document, failures) = Store::scan(&root, false);
+        let (_, document, failures) = Store::scan(&root, false, IdSpace::mint().unwrap());
         assert!(document.layout().sessions.is_empty());
         assert!(failures.is_empty());
         assert!(marker.join("layout.bad").exists());
@@ -919,7 +1026,7 @@ mod tests {
         replace(&path.join("layout.restoring"), b"older").unwrap();
         replace(&path.join("layout.json"), &bytes).unwrap();
         for _ in 0..2 {
-            let (_, document, _) = Store::scan(&root, true);
+            let (_, document, _) = Store::scan(&root, true, IdSpace::mint().unwrap());
             assert!(document.layout().sessions.is_empty());
             assert!(!path.join("layout.json").exists());
             assert!(!path.join("layout.restoring").exists());
@@ -929,14 +1036,50 @@ mod tests {
     }
 
     #[test]
+    fn freeze_saves_ids_of_a_deleted_session_before_the_timer() {
+        let root = PathBuf::from(format!("/tmp/ko-saved-id-freeze-{}", std::process::id()));
+        directory(&root).unwrap();
+        let (mut store, mut document, failures) =
+            Store::scan(&root, true, IdSpace::mint().unwrap());
+        assert!(failures.is_empty());
+        let space = store.id_space().clone();
+        let request = || {
+            serde_json::from_str(r#"{"revision":0,"layout":{"sessions":[{"name":"one","windows":[{"tree":{"pane":{"new":{}}}}]}]}}"#).unwrap()
+        };
+        document.put(request(), None).unwrap();
+        document
+            .remove(crate::layout::Remove::Session(SessionId::new(1)), &|_| None)
+            .unwrap();
+        let mut poll = Poll::new();
+        store.mark_ids(&mut poll, &document);
+        store.freeze(&mut poll, &document).unwrap();
+        let identity = root.join("sessions/id-space.json");
+        let inode = fs::metadata(&identity).unwrap().ino();
+        let (store, mut document, failures) = Store::scan(&root, true, IdSpace::mint().unwrap());
+        assert_eq!(fs::metadata(identity).unwrap().ino(), inode);
+        assert!(failures.is_empty());
+        assert_eq!(store.id_space(), &space);
+        assert_eq!(document.put(request(), None).unwrap()[0].0, PaneId::new(2));
+        assert_eq!(document.layout().sessions[0].id(), SessionId::new(2));
+        assert_eq!(
+            document.layout().open_sessions().next().unwrap().windows[0].id,
+            ko_wire::ids::WindowId::new(2)
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn first_dirty_mark_keeps_its_deadline_and_freeze_cancels_it() {
         let mut poll = Poll::new();
         let mut store = Store {
-            root: PathBuf::from("/tmp/unused-ko-saved"),
+            id_space: IdSpace::mint().unwrap(),
+            root: PathBuf::from(format!("/tmp/ko-saved-dirty-{}", std::process::id())),
             state: Status::Running {
                 entries: BTreeMap::new(),
                 order: vec![],
                 order_pending: None,
+                ids_written: None,
+                ids_pending: None,
                 timers: HashMap::new(),
             },
         };
@@ -963,7 +1106,8 @@ mod tests {
             unreachable!()
         };
         let pending = entries[&id].pending.unwrap();
-        store.freeze(&mut poll);
+        store.freeze(&mut poll, &Document::new()).unwrap();
+        fs::remove_dir_all(&store.root).unwrap();
         assert!(!poll.is_active(pending));
         store.mark(&mut poll, id, Cause::Change);
         assert!(matches!(store.state, Status::Frozen));
@@ -974,11 +1118,14 @@ mod tests {
     fn order_dirty_mark_preserves_the_timer_and_freeze_cancels_it() {
         let mut poll = Poll::new();
         let mut store = Store {
-            root: PathBuf::from("/tmp/unused-ko-saved-order"),
+            id_space: IdSpace::mint().unwrap(),
+            root: PathBuf::from(format!("/tmp/ko-saved-order-{}", std::process::id())),
             state: Status::Running {
                 entries: BTreeMap::new(),
                 order: vec![],
                 order_pending: None,
+                ids_written: None,
+                ids_pending: None,
                 timers: HashMap::new(),
             },
         };
@@ -998,7 +1145,8 @@ mod tests {
         };
         assert_eq!(*order_pending, Some(timer));
         assert_eq!(timers.get(&timer), Some(&Pending::Order));
-        store.freeze(&mut poll);
+        store.freeze(&mut poll, &Document::new()).unwrap();
+        fs::remove_dir_all(&store.root).unwrap();
         assert!(!poll.is_active(timer));
         store.mark_order(&mut poll, Cause::Exit);
         assert!(!store.active());
@@ -1021,6 +1169,7 @@ mod tests {
         let mut state = crate::state::State::new(
             config,
             ko_wire::ids::Instance::mint().unwrap(),
+            IdSpace::mint().unwrap(),
             &mut poll,
             Duration::from_millis(10),
         );

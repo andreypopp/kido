@@ -140,7 +140,7 @@ pub(crate) fn lines(
                 pane: None,
                 lead: String::new(),
                 mark: Mark::None,
-                title: format!("{name} closed"),
+                title: format!("{name} stopped"),
                 runtime: String::new(),
                 selected: false,
             },
@@ -346,7 +346,7 @@ mod tests {
         );
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].tone, Tone::Dim);
-        assert_eq!(rows[0].title, "saved closed");
+        assert_eq!(rows[0].title, "saved stopped");
         assert_eq!(rows[0].pane, None);
         assert!(!rows[0].selected);
     }

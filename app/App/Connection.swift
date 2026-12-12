@@ -160,10 +160,10 @@ import SidebarFeed
     private var sessionEditor: LayoutEditor?
     func validates(_ target: SessionMenuRow.Target) -> Bool {
         id == target.place && sessionPresentation == .ready && model?.instance == target.instance.description
-            && model?.layout.layout.session(target.session) != nil
+            && model?.layout.layout.sessionEntry(target.session) != nil
     }
     func editSession(_ target: SessionMenuRow.Target, _ edit: KoSchema.Edit, done: @escaping LayoutEditor.Done) {
-        guard validates(target), let sessionEditor else { return done(.failure(Failure(message: "The session is no longer available"))) }
+        guard validates(target), model?.layout.layout.session(target.session) != nil, let sessionEditor else { return done(.failure(Failure(message: "The session is no longer available"))) }
         let token = generation
         sessionEditor.submit(edit) { [weak self] result in
             guard let self, accepts(token), model?.instance == target.instance.description else { return }
@@ -171,11 +171,11 @@ import SidebarFeed
         }
     }
     func delete(_ object: CloseTarget, in target: SessionMenuRow.Target, done: @escaping (String?) -> Void) {
-        guard validates(target), let directory, let session = model?.layout.layout.session(target.session) else { return done("The session is no longer available") }
+        guard validates(target), let directory else { return done("The session is no longer available") }
         let exists: Bool = switch object {
         case .session(let id): id == target.session
-        case .window(let id): session.windows.contains { $0.id == id }
-        case .pane(let id): session.windows.contains { $0.panes.contains(id) }
+        case .window(let id): model?.layout.layout.session(target.session)?.windows.contains { $0.id == id } == true
+        case .pane(let id): model?.layout.layout.locate(id)?.session.id == target.session
         }
         guard exists else { return done("The item is no longer available") }
         let token = generation
