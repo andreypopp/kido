@@ -7,14 +7,22 @@ import XCTest
 @MainActor final class AllSessionsTests: XCTestCase {
     func testFlatHeadMetricsAndPersistentCreate() throws {
         let metrics = SidebarMetrics(try AppConfig.defaults().config.app.sidebar)
-        XCTAssertEqual(metrics.sessionLocalHeight, 34)
-        XCTAssertEqual(metrics.sessionRemoteHeight, 48)
+        XCTAssertEqual(metrics.sessionBaseHeight, 34)
         XCTAssertEqual(metrics.sessionGap, 10)
         XCTAssertEqual(metrics.locationHeight, 26)
         let cell = SessionHeaderCell(metrics)
         cell.configure(.init(target: .init(place: UUID(), instance: ServerInstance("1/1"), session: SessionID(number: 0)), name: "web", place: .local, presence: .selected, availability: .ready, disclosure: .open))
         let create = try XCTUnwrap(cell.subviews.compactMap { $0 as? ActionButton }.first { $0.accessibilityLabel() == "New Window" })
         XCTAssertFalse(create.isHidden)
+    }
+
+    func testRemoteHeadOmitsHost() throws {
+        let metrics = SidebarMetrics(try AppConfig.defaults().config.app.sidebar)
+        let header = SessionHeader(target: .init(place: UUID(), instance: ServerInstance("1/1"), session: SessionID(number: 0)), name: "web", place: .remote("andrey@devbox"), presence: .selected, availability: .ready, disclosure: .open)
+        XCTAssertEqual(metrics.sessionHeight(header), 34)
+        let cell = SessionHeaderCell(metrics)
+        cell.configure(header)
+        XCTAssertFalse(cell.subviews.compactMap { $0 as? NSTextField }.contains { !$0.isHidden && $0.stringValue == "andrey@devbox" })
     }
 
     func testRecentRemoveAndConnectAreSeparateActions() throws {
@@ -325,16 +333,16 @@ import XCTest
         cell.configure(.init(target: target, name: "A long session name that must become shorter", place: .local,
                              presence: .selected, availability: .ready, disclosure: .folded(summary)))
         let children = try XCTUnwrap(cell.subviews.compactMap { $0 as? SidebarChildren }.first)
-        cell.frame = NSRect(x: 0, y: 0, width: 240, height: metrics.sessionLocalHeight)
+        cell.frame = NSRect(x: 0, y: 0, width: 240, height: metrics.sessionBaseHeight)
         cell.layoutSubtreeIfNeeded()
         XCTAssertEqual(children.maximumDots, 6)
         XCTAssertFalse(children.isHidden)
-        cell.setFrameSize(NSSize(width: 140, height: metrics.sessionLocalHeight))
+        cell.setFrameSize(NSSize(width: 140, height: metrics.sessionBaseHeight))
         cell.needsLayout = true
         cell.layoutSubtreeIfNeeded()
         XCTAssertEqual(children.maximumDots, 0)
         XCTAssertFalse(children.isHidden)
-        cell.setFrameSize(NSSize(width: 60, height: metrics.sessionLocalHeight))
+        cell.setFrameSize(NSSize(width: 60, height: metrics.sessionBaseHeight))
         cell.needsLayout = true
         cell.layoutSubtreeIfNeeded()
         XCTAssertTrue(children.isHidden)
@@ -363,7 +371,7 @@ import XCTest
                 let measured = try XCTUnwrap(field.cell).cellSize
                 XCTAssertGreaterThanOrEqual(field.frame.width, measured.width, "\(title), \(phase): cell fitting width")
             }
-            cell.frame = NSRect(x: 0, y: 0, width: 320, height: metrics.sessionLocalHeight)
+            cell.frame = NSRect(x: 0, y: 0, width: 320, height: metrics.sessionBaseHeight)
             configure(title)
             try assertFits("initial")
             cell.mouseEntered(with: enter)
@@ -396,9 +404,8 @@ import XCTest
             cell.layoutSubtreeIfNeeded()
             let labels = cell.subviews.compactMap { $0 as? NSTextField }
             let name = try XCTUnwrap(labels.first { $0.stringValue == "KIDO" })
-            let identity = try XCTUnwrap(labels.first { $0.stringValue == (remote ? "HOST" : "") })
+            XCTAssertFalse(labels.contains { $0.stringValue == "HOST" })
             name.textColor = .black
-            identity.textColor = .black
             let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 640, pixelsHigh: Int(cell.bounds.height * 2), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
             bitmap.size = cell.bounds.size
             cell.cacheDisplay(in: cell.bounds, to: bitmap)
@@ -415,7 +422,6 @@ import XCTest
             let nameInk = try ink(name.frame)
             XCTAssertEqual(name.frame.minY, 8)
             XCTAssertEqual(name.frame.height, 22)
-            if remote { XCTAssertEqual(identity.frame.minY, 30) }
             let dots = try XCTUnwrap(cell.subviews.compactMap { $0 as? SidebarChildren }.first)
             let dotInk = try ink(dots.frame)
             XCTAssertEqual((dotInk.lowerBound + dotInk.upperBound) / 2, (nameInk.lowerBound + nameInk.upperBound) / 2, accuracy: 0.5, "dot ink \(remote)")
@@ -427,7 +433,7 @@ import XCTest
         let cell = SessionHeaderCell(metrics)
         let target = SessionMenuRow.Target(place: UUID(), instance: ServerInstance("1/1"), session: SessionID(number: 0))
         cell.configure(.init(target: target, name: "Aligned", place: .local, presence: .selected, availability: .ready, disclosure: .open))
-        cell.frame = NSRect(x: 0, y: 0, width: 280, height: metrics.sessionLocalHeight)
+        cell.frame = NSRect(x: 0, y: 0, width: 280, height: metrics.sessionBaseHeight)
         cell.layoutSubtreeIfNeeded()
         let field = try XCTUnwrap(cell.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == "Aligned" })
         let text = try XCTUnwrap(field.cell).titleRect(forBounds: field.bounds)

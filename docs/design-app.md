@@ -2568,13 +2568,18 @@ content view, banners and a single-pane window's paper and padding stay pure.
 Full screen keeps the toolbar visible by removing `.autoHideToolbar` from
 the presentation options. The toolbar is not customizable. Its first
 item, directly after the traffic lights, is the session title: the shown
-session's name, 15pt bold, with an up/down chevron after it, as wide as
-the name up to a limit, then truncated at its end with the chevron after
-the ellipsis. The title, the New Window + and the sidebar toggle are one
+session's name, 16pt at weight 600 in the theme's ink, with the text
+`⌄` after it: the code font at 13pt, faint, 4pt after the name's
+ink, its lowest ink on the name's baseline, as the sidebar's fold
+marks. Under the pointer the name and the `⌄` take the ink. The
+title is as wide as the name up to a limit, then truncated at its end
+with the `⌄` after the ellipsis. The toolbar's sizes are fixed: they do
+not follow the sidebar's text sizes, and the title's colours follow the
+terminal's theme in every sidebar state. The title, the New Window + and the sidebar toggle are one
 toolbar item (`ToolbarSectionHost`) that lays out its views by hand:
 the controls (the +, 6pt, the toggle, and the toggle's old 7pt trailing
 inset) at its trailing edge, and the title at its natural width, as
-before, until the drawn chevron would come nearer than its gap to the
+before, until the drawn `⌄` would come nearer than its gap to the
 controls; only then the title truncates. Auto Layout compression
 priorities gave other widths after a toggle, so they set no width
 inside it. Each request for the item gets its own host, title and
@@ -2587,11 +2592,14 @@ with separate items it dropped the controls behind a long title. With
 the sidebar open (docked or floating) the item is flexible, so NSToolbar
 gives it the room up to the tracking separator, and the title takes
 what the controls leave. With the sidebar closed the item is as wide as
-the title, at most 200pt with the chevron, plus the toggle. A remote session's
-title has two lines in the same place: the session, 13pt bold, with the
-chevron, over the host's resolved `user@host` (the alias until it
-resolves), 10pt in the secondary colour; each line truncates at the
-same limit. The tooltip has the full name. A secondary click or a
+the title, at most 200pt with the `⌄`, plus the toggle. A remote session's
+title has two lines in the same place: the session, 16pt at weight 600,
+with the `⌄`, on a 22pt line, over the host's resolved `user@host`
+(the alias until it resolves), the code font at 10pt, faint, on a 14pt
+line; each line truncates at the same limit. The item is 36pt high in
+every mode, for a local and a remote title alike, so the band keeps its
+height when a session changes place; the controls and a local title are
+28pt high, centred in it. The tooltip has the full name. A secondary click or a
 Control-click on the title shows the stock context menu with Rename
 Session… and Close Session for the window's session; it does not open
 the session menu, and it does not move the window.
@@ -2915,7 +2923,7 @@ hierarchy: there are no tree guides and no brackets.
 
 The rows of one window touch; consecutive windows are 6pt apart, with
 no divider. In the current-session mode the list starts 8pt under the
-44pt title bar; in the all-sessions mode at 0, because the first
+title bar; in the all-sessions mode at 0, because the first
 session header has its own gap above it. The gap belongs to the
 first row of the next window, which draws its content below it, so
 drawing, hit rects and drag midpoints share one content rect. A row
@@ -3106,8 +3114,9 @@ that connects or recovers, a Local session that recovers) is the three
 dots of a working mark, never a spinner.
 
 A session header is the session's name, title size + 2 at weight 600
-in ink, with 10pt above it; a remote session's header adds the
-connection string under the name in the code font, faint. Its `+`, in
+in ink, with 10pt above it, for a Local and a remote session alike: a
+remote session's header has no host line, because its location's
+header above it names the host. Its `+`, in
 the code font, faint (ink under the pointer), stands at the right with
 its ink 8pt from the sidebar's edge and is always visible, except in
 an outage. A folded header shows the fold mark `›` and its dots

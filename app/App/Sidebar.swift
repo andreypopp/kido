@@ -150,13 +150,13 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
         var mode: Mode = .docked(.current) { didSet { if mode != oldValue { refreshSize() } } }
         private var closedWidth: CGFloat { occupiedWidth(button.width(limitedTo: 200)) + controls.intrinsicContentSize.width }
         override var intrinsicContentSize: NSSize {
-            NSSize(width: mode == .closed ? closedWidth : 10000, height: Sidebar.toolbarButtonHeight)
+            NSSize(width: mode == .closed ? closedWidth : 10000, height: 36)
         }
         override var mouseDownCanMoveWindow: Bool { true }
         init(sidebar: Sidebar) {
             controls = ToolbarControlsHost(sidebar: sidebar)
             button.title = ""
-            super.init(frame: NSRect(x: 0, y: 0, width: 0, height: Sidebar.toolbarButtonHeight))
+            super.init(frame: NSRect(x: 0, y: 0, width: 0, height: 36))
             translatesAutoresizingMaskIntoConstraints = false
             setContentHuggingPriority(.init(1), for: .horizontal)
             setContentCompressionResistancePriority(.init(1), for: .horizontal)
@@ -168,13 +168,13 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
             NSLayoutConstraint.activate([
                 minimumWidth,
                 widthAnchor.constraint(lessThanOrEqualToConstant: 10000),
-                heightAnchor.constraint(equalToConstant: Sidebar.toolbarButtonHeight),
+                heightAnchor.constraint(equalToConstant: 36),
             ])
             refreshSize()
         }
         required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
         private func buttonFrame(width: CGFloat) -> NSRect {
-            button.frame(forAlignmentRect: NSRect(x: 0, y: 0, width: width, height: Sidebar.toolbarButtonHeight))
+            button.frame(forAlignmentRect: NSRect(x: 0, y: 0, width: width, height: button.intrinsicContentSize.height))
         }
         private func occupiedWidth(_ width: CGFloat) -> CGFloat {
             let frame = buttonFrame(width: width)
@@ -199,8 +199,9 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
                 }
                 width = lower
             }
-            title.frame = NSRect(x: bounds.minX, y: bounds.midY - Sidebar.toolbarButtonHeight / 2,
-                                 width: width, height: Sidebar.toolbarButtonHeight)
+            let height = button.intrinsicContentSize.height
+            title.frame = NSRect(x: bounds.minX, y: bounds.midY - height / 2,
+                                 width: width, height: height)
             button.frame = buttonFrame(width: width)
         }
         func refreshSize() {
@@ -211,7 +212,7 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
             }
             title.isHidden = mode == .docked(.all)
             button.setAccessibilityElement(!title.isHidden)
-            minimumWidth.constant = (title.isHidden ? 0 : ceil(button.image?.size.width ?? 0) + Self.chevronGap) + controls.intrinsicContentSize.width
+            minimumWidth.constant = (title.isHidden ? 0 : button.chevronWidth + Self.chevronGap) + controls.intrinsicContentSize.width
             fixedWidth.constant = closedWidth
             fixedWidth.isActive = mode == .closed
             invalidateIntrinsicContentSize()
@@ -301,78 +302,113 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
     private(set) var sessions = KoSchema.SidebarSessions.current
     var sessionMenuIsOpen: () -> Bool = { false }
     final class SessionTitleButton: MouseButton {
-        // AppKit draws the local title 3 pt right of the cell's reported title rect.
-        private static let localTitleDrawingInset: CGFloat = 3
-        private final class RemoteCell: NSButtonCell {
-            private func layout(in bounds: NSRect) -> (name: NSAttributedString, frame: NSRect, chevron: NSRect) {
-                let x = bounds.minX + SessionTitleButton.localTitleDrawingInset
-                let available = max(0, bounds.width - x - 14)
-                let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.boldSystemFont(ofSize: 13), .foregroundColor: Chrome.ink]
-                var name = NSAttributedString(string: title, attributes: attributes)
-                if name.size().width > available {
-                    let characters = Array(title)
-                    var lower = 0, upper = characters.count
-                    while lower < upper {
-                        let middle = (lower + upper + 1) / 2
-                        let candidate = NSAttributedString(string: String(characters.prefix(middle)) + "…", attributes: attributes)
-                        if candidate.size().width <= available { lower = middle }
-                        else { upper = middle - 1 }
-                    }
-                    name = NSAttributedString(string: String(characters.prefix(lower)) + "…", attributes: attributes)
-                    if name.size().width > available { name = NSAttributedString(string: "", attributes: attributes) }
-                }
-                let frame = NSRect(x: x, y: bounds.minY, width: name.size().width, height: 16)
-                return (name, frame, NSRect(x: frame.maxX + 5, y: bounds.minY + 4, width: 9, height: 9))
+        private static let nameFont = NSFont.systemFont(ofSize: 16, weight: .semibold)
+        private static let hostFont = NSFont.monospacedSystemFont(ofSize: 10, weight: .regular)
+        private static let chevron = SidebarText("⌄", font: NSFont.monospacedSystemFont(ofSize: 13, weight: .regular))
+        private final class TitleCell: NSButtonCell {
+            override func titleRect(forBounds bounds: NSRect) -> NSRect {
+                (controlView as? SessionTitleButton)?.geometry(in: bounds).name ?? .zero
             }
-            override func titleRect(forBounds bounds: NSRect) -> NSRect { layout(in: bounds).frame }
-            override func imageRect(forBounds bounds: NSRect) -> NSRect { layout(in: bounds).chevron }
+            override func imageRect(forBounds bounds: NSRect) -> NSRect {
+                (controlView as? SessionTitleButton)?.geometry(in: bounds).chevron ?? .zero
+            }
             override func draw(withFrame cellFrame: NSRect, in controlView: NSView) {
-                guard let button = controlView as? SessionTitleButton else { return }
-                let layout = layout(in: cellFrame)
-                layout.name.draw(in: layout.frame)
-                if let image { drawImage(image, withFrame: layout.chevron, in: controlView) }
-                button.drawRemoteIdentity()
+                (controlView as? SessionTitleButton)?.drawIdentity(in: cellFrame)
             }
         }
-        var hostLabel: String? { didSet {
-            guard hostLabel != oldValue else { return }
-            if (hostLabel == nil) != (oldValue == nil), let oldCell = cell as? NSButtonCell {
-                let next: NSButtonCell = hostLabel == nil ? NSButtonCell(textCell: title) : RemoteCell(textCell: title)
-                next.attributedTitle = oldCell.attributedTitle
-                next.image = oldCell.image
-                next.imagePosition = oldCell.imagePosition
-                next.isBordered = oldCell.isBordered
-                next.lineBreakMode = oldCell.lineBreakMode
-                next.target = oldCell.target
-                next.action = oldCell.action
-                cell = next
-            }
+        var theme = Chrome.defaultTheme { didSet { needsDisplay = true } }
+        private var hovered = false
+        private var fullName: SidebarText?
+        private var fullHost: SidebarText?
+        private var fittedName: (width: CGFloat, text: SidebarText)?
+        private var fittedHost: (width: CGFloat, text: SidebarText)?
+        override var title: String { didSet {
+            fullName = nil
+            fittedName = nil
             invalidateIntrinsicContentSize()
             needsDisplay = true
         } }
-        var textOrigin: NSPoint {
-            let origin = cell?.titleRect(forBounds: bounds).origin ?? bounds.origin
-            return NSPoint(x: origin.x + (hostLabel == nil ? Self.localTitleDrawingInset : 0), y: origin.y)
+        var hostLabel: String? { didSet {
+            fullHost = nil
+            fittedHost = nil
+            invalidateIntrinsicContentSize()
+            needsDisplay = true
+        } }
+        override var isFlipped: Bool { true }
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            cell = TitleCell(textCell: "")
+            font = Self.nameFont
         }
-        override var intrinsicContentSize: NSSize { NSSize(width: ceil(naturalContentSize.width), height: 28) }
+        required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+        private var nameText: SidebarText {
+            if let fullName { return fullName }
+            let text = SidebarText(title, font: Self.nameFont)
+            fullName = text
+            return text
+        }
+        private var hostText: SidebarText {
+            if let fullHost { return fullHost }
+            let text = SidebarText(hostLabel ?? "", font: Self.hostFont)
+            fullHost = text
+            return text
+        }
+        private func truncated(_ text: String, full: SidebarText, font: NSFont, width: CGFloat) -> SidebarText {
+            if full.bounds.width <= width { return full }
+            let characters = Array(text)
+            var lower = 0, upper = characters.count
+            while lower < upper {
+                let middle = (lower + upper + 1) / 2
+                if SidebarText(String(characters.prefix(middle)) + "…", font: font).bounds.width <= width { lower = middle }
+                else { upper = middle - 1 }
+            }
+            let result = SidebarText(String(characters.prefix(lower)) + "…", font: font)
+            return result.bounds.width <= width ? result : SidebarText("", font: font)
+        }
+        fileprivate var chevronWidth: CGFloat { Self.chevron.bounds.width }
+        private func geometry(in bounds: NSRect) -> (text: SidebarText, name: NSRect, chevron: NSRect, baseline: CGFloat) {
+            let x = bounds.minX + 3
+            let width = max(0, bounds.maxX - x - 4 - chevronWidth)
+            if fittedName?.width != width { fittedName = (width, truncated(title, full: nameText, font: Self.nameFont, width: width)) }
+            let name = fittedName?.text ?? nameText
+            let ink = name.bounds
+            let baseline = bounds.minY + ((hostLabel == nil ? bounds.height : 22) + Self.nameFont.capHeight) / 2
+            let frame = NSRect(x: x, y: baseline - Self.nameFont.ascender, width: ink.width, height: 22)
+            let chevronInk = Self.chevron.bounds
+            return (name, frame, NSRect(x: frame.maxX + 4, y: baseline - chevronInk.height, width: chevronInk.width, height: chevronInk.height), baseline)
+        }
+        var textOrigin: NSPoint { geometry(in: bounds).name.origin }
+        override var intrinsicContentSize: NSSize {
+            let nameWidth = nameText.bounds.width + 4 + chevronWidth
+            let hostWidth = hostLabel == nil ? 0 : hostText.bounds.width
+            return NSSize(width: ceil(max(nameWidth, hostWidth) + 3), height: hostLabel == nil ? 28 : 36)
+        }
         fileprivate func width(limitedTo maximum: CGFloat) -> CGFloat {
             let insets = alignmentRectInsets
-            return min(max(0, maximum - insets.left - insets.right), ceil(naturalContentSize.width))
+            return min(max(0, maximum - insets.left - insets.right), intrinsicContentSize.width)
         }
-        private var naturalContentSize: NSSize {
-            guard let hostLabel else { return super.intrinsicContentSize }
-            let nameWidth = attributedTitle.size().width + 14
-            let hostWidth = (hostLabel as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 10)]).width
-            return NSSize(width: ceil(max(nameWidth, hostWidth) + Self.localTitleDrawingInset), height: 28)
+        private func drawIdentity(in bounds: NSRect) {
+            let geometry = geometry(in: bounds)
+            let chevron = Self.chevron
+            var lines: [(SidebarText, CGFloat, CGFloat, NSColor)] = [
+                (geometry.text, geometry.name.minX, geometry.baseline, theme.ink),
+                (chevron, geometry.chevron.minX, geometry.baseline + chevron.bounds.minY, hovered ? theme.ink : theme.faint),
+            ]
+            if let hostLabel {
+                let width = max(0, bounds.maxX - geometry.name.minX)
+                if fittedHost?.width != width { fittedHost = (width, truncated(hostLabel, full: hostText, font: Self.hostFont, width: width)) }
+                lines.append((fittedHost?.text ?? hostText, geometry.name.minX, bounds.minY + 22 + (14 + Self.hostFont.capHeight) / 2, theme.faint))
+            }
+            for (text, x, baseline, color) in lines {
+                text.draw(at: NSPoint(x: x - text.bounds.minX, y: baseline), color: color)
+            }
         }
-        private func drawRemoteIdentity() {
-            guard let hostLabel else { return }
-            let style = NSMutableParagraphStyle()
-            style.lineBreakMode = .byTruncatingTail
-            let x = textOrigin.x
-            (hostLabel as NSString).draw(in: NSRect(x: x, y: bounds.maxY - 12, width: bounds.width - x, height: 12), withAttributes: [
-                .font: NSFont.systemFont(ofSize: 10), .foregroundColor: Chrome.inkSecondary, .paragraphStyle: style
-            ])
+        override func mouseEntered(with event: NSEvent) { hovered = true; needsDisplay = true }
+        override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
+        override func updateTrackingAreas() {
+            for area in trackingAreas { removeTrackingArea(area) }
+            super.updateTrackingAreas()
+            addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
         }
     }
     private lazy var toolbarSection = ToolbarSectionHost(sidebar: self)
@@ -384,7 +420,7 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
     func updateSessionTitle(_ name: String, hostLabel: String?) {
         guard sessionTitle.title != name || sessionTitle.hostLabel != hostLabel else { return }
         sessionTitle.hostLabel = hostLabel
-        sessionTitle.attributedTitle = NSAttributedString(string: name, attributes: [.font: NSFont.boldSystemFont(ofSize: hostLabel == nil ? 15 : 13), .foregroundColor: Chrome.ink])
+        sessionTitle.title = name
         sessionTitle.toolTip = hostLabel.map { "\(name) — \($0)" } ?? name
         sessionTitle.setAccessibilityLabel(name)
         sessionTitle.invalidateIntrinsicContentSize()
@@ -412,6 +448,7 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
         tabs.theme = (theme, NSAppearance(named: background.isDark ? .darkAqua : .aqua))
         listBackground = background
         list.theme = theme
+        sessionTitle.theme = theme
         separatorColor = list.theme.edge
         list.appearance = NSAppearance(named: background.isDark ? .darkAqua : .aqua)
         list.terminalDark = background.isDark
@@ -559,7 +596,7 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
             if host.frame != frame { host.setFrame(frame, display: false) }
         }
         for item in view.window?.toolbar?.items ?? [] where item.itemIdentifier.rawValue == "sessionTitle" {
-            item.view?.appearance = !isCollapsed || isFloating ? list.appearance : nil
+            item.view?.appearance = list.appearance
         }
         dockedGlass?.cornerRadius = isFloating ? 18 : 0
         dockedGlass?.shadow = nil
@@ -618,11 +655,10 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
             let host = ToolbarSectionHost(sidebar: self)
             let button = host.button
             button.hostLabel = sessionTitle.hostLabel
-            button.attributedTitle = sessionTitle.attributedTitle
+            button.title = sessionTitle.title
             button.toolTip = sessionTitle.toolTip
             button.setAccessibilityLabel(sessionTitle.accessibilityLabel())
-            button.image = NSImage(systemSymbolName: "chevron.up.chevron.down", accessibilityDescription: nil)?.withSymbolConfiguration(.init(pointSize: 9, weight: .semibold))
-            button.imagePosition = .imageTrailing
+            button.theme = sessionTitle.theme
             button.isBordered = false
             button.target = self
             button.action = #selector(showSessions)

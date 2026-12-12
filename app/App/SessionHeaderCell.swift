@@ -50,7 +50,6 @@ final class SessionHeaderCell: NSTableCellView {
     var theme = Chrome.defaultTheme { didSet { guard theme != oldValue else { return }; updateColors() } }
     private var header: SessionHeader?
     private let name = NSTextField(labelWithString: "")
-    private let identity = NSTextField(labelWithString: "")
     private let reason = NSTextField(labelWithString: "")
     private let disclosure = SidebarTextButton()
     private let mark = NSImageView()
@@ -67,13 +66,13 @@ final class SessionHeaderCell: NSTableCellView {
         children = SidebarChildren(metrics)
         super.init(frame: .zero)
         identifier = Self.id
-        for label in [name, identity, reason] {
+        for label in [name, reason] {
             label.lineBreakMode = .byTruncatingTail
             label.maximumNumberOfLines = 1
             label.isSelectable = false
             label.isEditable = false
         }
-        for view in [name, identity, reason, disclosure, mark, working, create, open, reconnect, children] { addSubview(view) }
+        for view in [name, reason, disclosure, mark, working, create, open, reconnect, children] { addSubview(view) }
         create.setAccessibilityLabel("New Window")
         open.setAccessibilityLabel("Open in New Window")
         reconnect.setAccessibilityLabel("Reconnect")
@@ -101,14 +100,11 @@ final class SessionHeaderCell: NSTableCellView {
         guard let header else { return }
         name.stringValue = header.name
         name.font = metrics.sessionNameFont
-        identity.stringValue = switch header.place { case .local: ""; case .remote(let label): label }
-        identity.font = metrics.code
-        identity.isHidden = identity.stringValue.isEmpty
         reason.font = metrics.actionFont
         if case .local = header.place, case .needsUser(let text) = header.availability { reason.stringValue = text }
         else { reason.stringValue = "" }
         reason.isHidden = reason.stringValue.isEmpty
-        toolTip = [header.name, identity.stringValue, reason.stringValue].filter { !$0.isEmpty }.joined(separator: "\n")
+        toolTip = [header.name, reason.stringValue].filter { !$0.isEmpty }.joined(separator: "\n")
         setAccessibilityLabel(toolTip)
         switch header.disclosure {
         case .open: children.content = []; disclosure.isHidden = true; setAccessibilityValue(1)
@@ -136,7 +132,6 @@ final class SessionHeaderCell: NSTableCellView {
         guard let header else { return }
         alphaValue = header.availability == .ready ? 1 : theme.outageAlpha
         name.textColor = theme.ink
-        identity.textColor = theme.faint
         reason.textColor = theme.error
         children.theme = theme
         working.color = theme.faint
@@ -200,8 +195,7 @@ final class SessionHeaderCell: NSTableCellView {
             right = rect.minX
         }
         name.frame.size.width = min(natural, max(0, right - left - metrics.sessionControlGap))
-        identity.frame = NSRect(x: left, y: top + metrics.sessionNameLine, width: max(0, bounds.width - left - metrics.markInset), height: metrics.sessionIdentityLine)
-        let base: CGFloat = switch header.place { case .local: metrics.sessionLocalHeight; case .remote: metrics.sessionRemoteHeight }
+        let base = metrics.sessionBaseHeight
         let reconnectWidth = ceil((reconnect.title as NSString).size(withAttributes: [.font: metrics.actionFont]).width)
         reason.frame = NSRect(x: left, y: gap + base, width: min(ceil(reason.cell?.cellSize.width ?? 0), max(0, bounds.width - left - metrics.markInset - reconnectWidth - metrics.reasonGap)), height: metrics.actionLine)
         reconnect.frame = NSRect(x: reason.frame.maxX + metrics.reasonGap, y: gap + base, width: reconnectWidth, height: metrics.actionLine)

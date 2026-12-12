@@ -63,8 +63,7 @@ struct SidebarMetrics: Equatable {
     var maximumWidth: CGFloat { max(360, minimumWidth) }
 
     var sessionNameFont: NSFont { .systemFont(ofSize: title + 2, weight: .semibold) }
-    var sessionLocalHeight: CGFloat { sessionNameLine + 12 }
-    var sessionRemoteHeight: CGFloat { sessionLocalHeight + sessionIdentityLine }
+    var sessionBaseHeight: CGFloat { sessionNameLine + 12 }
     var sessionGap: CGFloat { 10 }
     var sessionInset: CGFloat { 12 }
     var sessionControlSize: NSSize { NSSize(width: 22, height: 20) }
@@ -77,15 +76,13 @@ struct SidebarMetrics: Equatable {
     var reasonGap: CGFloat { 10 }
     var sessionWindowGlyph: CGFloat { detail + 1 }
     var sessionNameLine: CGFloat { title + 8 }
-    var sessionIdentityLine: CGFloat { detail + 4 }
     var actionFont: NSFont { .systemFont(ofSize: detail + 1) }
     var actionLine: CGFloat { detail + 6 }
     var newSessionHeight: CGFloat { 22 }
     var sessionMinimumName: CGFloat { 40 }
     func sessionHeight(_ header: SessionHeader) -> CGFloat {
-        let base: CGFloat = switch header.place { case .local: sessionLocalHeight; case .remote: sessionRemoteHeight }
-        if case .local = header.place, case .needsUser = header.availability { return base + actionLine }
-        return base
+        if case .local = header.place, case .needsUser = header.availability { return sessionBaseHeight + actionLine }
+        return sessionBaseHeight
     }
 
     var locationHeight: CGFloat { detail + 16 }

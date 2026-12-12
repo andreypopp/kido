@@ -725,8 +725,12 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                         let titleCell = try XCTUnwrap(sidebar.sessionTitle.cell)
                         let drawnName = titleCell.titleRect(forBounds: sidebar.sessionTitle.bounds)
                         let chevron = titleCell.imageRect(forBounds: sidebar.sessionTitle.bounds)
-                        XCTAssertLessThan(drawnName.width, sidebar.sessionTitle.attributedTitle.size().width, "remote name must truncate")
-                        XCTAssertEqual(chevron.minX - drawnName.maxX, 5, accuracy: 0.01, "chevron follows the drawn ellipsis")
+                        XCTAssertLessThan(drawnName.width, (sidebar.sessionTitle.title as NSString).size(withAttributes: [.font: try XCTUnwrap(sidebar.sessionTitle.font)]).width, "remote name must truncate")
+                        XCTAssertEqual(sidebar.sessionTitle.font?.pointSize, 16)
+                        XCTAssertEqual(sidebar.sessionTitle.frame.height, 36)
+                        XCTAssertEqual(drawnName.height, 22)
+                        XCTAssertEqual(chevron.minX - drawnName.maxX, 4, accuracy: 0.01, "chevron follows the name's ink")
+                        XCTAssertEqual(chevron.maxY, drawnName.minY + (sidebar.sessionTitle.font?.ascender ?? 0), accuracy: 0.01, "chevron's lowest ink sits on the name baseline")
                     }
                     if identity == nil {
                         let image = try XCTUnwrap(sidebar.sessionTitle.cell?.imageRect(forBounds: sidebar.sessionTitle.bounds))
@@ -766,20 +770,153 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
             owner.window.display()
             await mainQueueFence()
             let title = sidebar.sessionTitle
+            XCTAssertEqual(title.font?.pointSize, 16)
+            XCTAssertEqual(title.cell?.titleRect(forBounds: title.bounds).height, 22)
             _ = try checkToolbarControls(sidebar, in: owner.window, identity ?? "local")
             if identity == nil {
                 let x = title.convert(title.textOrigin, to: nil).x
                 if let localX { XCTAssertEqual(x, localX, accuracy: 0.5) }
                 else { localX = x }
                 let image = try XCTUnwrap(title.cell).imageRect(forBounds: title.bounds)
-                let gap = image.minX - title.textOrigin.x - title.attributedTitle.size().width
+                let gap = image.minX - (try XCTUnwrap(title.cell)).titleRect(forBounds: title.bounds).maxX
                 let toggle = try XCTUnwrap(sidebar.visualNewWindow.superview?.subviews.first { ($0 as? NSButton)?.toolTip == "Toggle Sidebar" })
                 XCTAssertEqual(toggle.convert(toggle.bounds, to: nil).minX - title.convert(image, to: nil).maxX, 0, accuracy: 0.5, "short local title matches HEAD gap")
-                XCTAssertLessThanOrEqual(abs(gap), try XCTUnwrap(title.image).size.width, "chevron must follow the short title")
+                XCTAssertEqual(gap, 4, accuracy: 0.01, "chevron must follow the short title's ink")
                 if let localGap { XCTAssertEqual(gap, localGap, accuracy: 0.5) }
                 else { localGap = gap }
             }
         }
+    }
+
+    func testFlatSessionStrip() async throws {
+        let config = FileManager.default.temporaryDirectory.appendingPathComponent("flat-title-\(UUID().uuidString).yaml")
+        defer { try? FileManager.default.removeItem(at: config) }
+        let board = NSPasteboard(name: .init("flat-title-\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        for (theme, hex) in [("light", "fffaf0"), ("dark", "172029")] {
+            try configYAML(at: config, background: hex, foreground: theme == "light" ? "424242" : "C9C9C9").write(to: config, atomically: true, encoding: .utf8)
+            let runtime = try XCTUnwrap(GhosttyRuntime(configFile: config.path, pasteboard: board))
+            let owner = privateOwner(host: .local, runtime: runtime, start: false)
+            defer { owner.close() }
+            owner.window.orderFront(nil)
+            let sidebar = owner.sidebar
+            let root = try XCTUnwrap(owner.window.contentView?.superview)
+            sidebar.tabs.entries = SessionModel(session: SessionID(number: 0), windows: ["@ko", "@review", "Terminal", "npm run dev"].enumerated().map { .init(id: WindowID(number: UInt32($0.offset)), name: $0.element) }, window: WindowID(number: 1)).navigation(nil).tabs
+            for (identity, host) in [("local", nil), ("remote", "andrey@devbox")] as [(String, String?)] {
+                sidebar.updateSessionTitle("kido", hostLabel: host)
+                for closed in [false, true] {
+                    sidebar.isCollapsed = closed
+                    root.layoutSubtreeIfNeeded()
+                    owner.window.display()
+                    await mainQueueFence()
+                    XCTAssertEqual(sidebar.sessionTitle.theme, runtime.chromeTheme)
+                    XCTAssertEqual(sidebar.sessionTitle.font, NSFont.systemFont(ofSize: 16, weight: .semibold))
+                    let image = try croppedImage(root, to: NSRect(x: 0, y: root.bounds.maxY - 52, width: root.bounds.width, height: 52))
+                    if let failure = verifySnapshot(of: image, as: .pixels, named: "\(theme)-\(identity)-\(closed ? "closed-7B" : "current-3A")", record: false) { XCTFail(failure) }
+                }
+            }
+        }
+    }
+
+    func testSessionTitleInk() throws {
+        let title = Sidebar.SessionTitleButton(frame: NSRect(x: 0, y: 0, width: 100, height: 28))
+        title.title = "H"
+        title.isBordered = false
+        title.theme = Chrome.Theme(background: .black, foreground: .white, palette: [.white, .orange, .blue, .red, .green])
+        for host in [nil, "host"] as [String?] {
+            title.hostLabel = host
+            title.frame.size.height = host == nil ? 28 : 36
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 200, pixelsHigh: Int(title.bounds.height * 2), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+            bitmap.size = title.bounds.size
+            title.cacheDisplay(in: title.bounds, to: bitmap)
+            let rows = host == nil ? bitmap.pixelsHigh : 44
+            var groups: [[NSPoint]] = []
+            var previousColumn: Int?
+            for x in 0..<bitmap.pixelsWide {
+                let pixels = (0..<rows).filter { bitmap.colorAt(x: x, y: $0)?.alphaComponent ?? 0 > 0.5 }
+                guard !pixels.isEmpty else { continue }
+                if previousColumn != x - 1 { groups.append([]) }
+                groups[groups.count - 1].append(contentsOf: pixels.map { NSPoint(x: x, y: $0) })
+                previousColumn = x
+            }
+            XCTAssertEqual(groups.count, 2, "H and the chevron form separate ink groups")
+            guard groups.count == 2 else { continue }
+            let nameRight = try XCTUnwrap(groups[0].map(\.x).max()) + 1
+            let chevronLeft = try XCTUnwrap(groups[1].map(\.x).min())
+            let nameBaseline = try XCTUnwrap(groups[0].map(\.y).max()) + 1
+            let chevronBottom = try XCTUnwrap(groups[1].map(\.y).max()) + 1
+            XCTAssertEqual((chevronLeft - nameRight) / 2, 4, accuracy: 0.5, "Measured gap, \(host ?? "local")")
+            XCTAssertEqual(chevronBottom / 2, nameBaseline / 2, accuracy: 0.5, "The H's flat bottom independently marks the baseline, \(host ?? "local")")
+            NSLog("Session title chevron: code font 13 pt; CoreText ink width %.4f pt; bitmap width %.1f pt", try XCTUnwrap(title.cell).imageRect(forBounds: title.bounds).width, (try XCTUnwrap(groups[1].map(\.x).max()) + 1 - chevronLeft) / 2)
+        }
+    }
+
+    func testRemoteSessionTitleHeight() async throws {
+        let board = NSPasteboard(name: .init("title-height-\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: board))
+        let owner = privateOwner(host: .local, runtime: runtime, start: false)
+        defer { owner.close() }
+        owner.window.orderFront(nil)
+        let sidebar = owner.sidebar
+        sidebar.updateSessionTitle("main", hostLabel: "developer@buildbox")
+        let root = try XCTUnwrap(owner.window.contentView?.superview)
+        for fullscreen in [false, true] {
+            if fullscreen {
+                let entered = expectation(description: "fullscreen entered")
+                let observer = NotificationCenter.default.addObserver(forName: NSWindow.didEnterFullScreenNotification, object: owner.window, queue: .main) { _ in entered.fulfill() }
+                owner.window.toggleFullScreen(nil)
+                await fulfillment(of: [entered], timeout: 5)
+                NotificationCenter.default.removeObserver(observer)
+            }
+            for mode in ["docked", "closed", "floating"] {
+                sidebar.dismissFloating()
+                sidebar.isCollapsed = mode != "docked"
+                if mode == "floating" { sidebar.focusSidebar(nil) }
+                root.layoutSubtreeIfNeeded()
+                sidebar.viewDidLayout()
+                owner.window.display()
+                await mainQueueFence()
+                let item = try XCTUnwrap(sidebar.sessionTitle.superview?.superview)
+                var previousStrip: CGFloat?
+                for identity in [nil, "developer@buildbox", nil] as [String?] {
+                    sidebar.updateSessionTitle("main", hostLabel: identity)
+                    root.layoutSubtreeIfNeeded()
+                    item.window?.contentView?.superview?.layoutSubtreeIfNeeded()
+                    owner.window.display()
+                    await mainQueueFence()
+                    let frame = item.convert(item.bounds, to: nil)
+                    let visible = item.convert(item.visibleRect, to: nil)
+                    let parent = try XCTUnwrap(item.superview)
+                    let parentFrame = parent.convert(parent.visibleRect, to: nil)
+                    let context = "\(fullscreen ? "fullscreen" : "windowed") \(mode), \(identity ?? "local")"
+                    XCTAssertEqual(item.frame.height, 36, accuracy: 0.5, context)
+                    let title = sidebar.sessionTitle
+                    XCTAssertEqual(title.frame.height, identity == nil ? 28 : 36, accuracy: 0.5, context)
+                    XCTAssertEqual(title.convert(title.bounds, to: item).midY, item.bounds.midY, accuracy: 0.5, context)
+                    let controls = try XCTUnwrap(sidebar.visualNewWindow.superview)
+                    XCTAssertEqual(controls.frame.height, 28, accuracy: 0.5, context)
+                    XCTAssertEqual(controls.frame.midY, item.bounds.midY, accuracy: 0.5, context)
+                    for button in controls.subviews {
+                        XCTAssertEqual(button.frame.height, 28, accuracy: 0.5, context)
+                        XCTAssertEqual(button.frame.midY, controls.bounds.midY, accuracy: 0.5, context)
+                    }
+                    XCTAssertTrue(visible.insetBy(dx: -0.5, dy: -0.5).contains(frame), "\(context): visible \(visible), host \(frame)")
+                    XCTAssertTrue(parentFrame.insetBy(dx: -0.5, dy: -0.5).contains(frame), "\(context): parent \(parentFrame), host \(frame)")
+                    let toolbarWindow = try XCTUnwrap(item.window)
+                    let strip = mode != "closed" ? sidebar.list.safeAreaInsets.top : toolbarWindow === owner.window
+                        ? owner.window.frame.height - owner.window.contentLayoutRect.maxY : toolbarWindow.frame.height
+                    NSLog("Session title risk: %@; host=%@; visible=%@; parent=%@; strip=%.1f", context, NSStringFromRect(frame), NSStringFromRect(visible), NSStringFromRect(parentFrame), strip)
+                    if let previousStrip { XCTAssertEqual(strip, previousStrip, accuracy: 0.5, "\(context): strip must not grow") }
+                    previousStrip = strip
+                }
+            }
+        }
+        let exited = expectation(description: "fullscreen exited")
+        let observer = NotificationCenter.default.addObserver(forName: NSWindow.didExitFullScreenNotification, object: owner.window, queue: .main) { _ in exited.fulfill() }
+        owner.window.toggleFullScreen(nil)
+        await fulfillment(of: [exited], timeout: 5)
+        NotificationCenter.default.removeObserver(observer)
     }
 
     func testSessionTitle() async throws {
@@ -787,6 +924,8 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
         defer { owner.close() }
         let tabs = owner.sidebar.tabs
         XCTAssertNil(owner.sidebar.sessionTitle.hostLabel)
+        XCTAssertEqual(owner.sidebar.sessionTitle.font?.pointSize, 16)
+        XCTAssertEqual(owner.sidebar.sessionTitle.cell?.titleRect(forBounds: owner.sidebar.sessionTitle.bounds).height, 22)
         tabs.entries = SessionModel(session: SessionID(number: 0), windows: [.init(id: WindowID(number: 0), name: "Shell"), .init(id: WindowID(number: 1), name: "Editor")], window: WindowID(number: 0)).navigation(nil).tabs
         owner.window.display()
         let root = try XCTUnwrap(owner.window.contentView?.superview)

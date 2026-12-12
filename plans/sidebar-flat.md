@@ -109,8 +109,9 @@ the pane's background and stands beside a Koa page:
 - Height 34 pt with 10 pt above: the name at x = 12, T + 2 at weight
   600 on a 22 pt line, 8 pt under the head's top. Every session's name
   is ink (D).
-- A remote session: 48 pt; the connection string under the name, code
-  font at D, faint, on a 14 pt line.
+- A remote session: the same 34 pt head, with no host line: its
+  location's label names the host (U, decided after unit 2; built in
+  unit 3).
 - `+` at the right, 8 pt from the edge, code font at D, faint, always
   visible; ink under the pointer; no fill.
 - Hover on a head of a session that is not this window's: `↗`, D + 1,
@@ -162,7 +163,7 @@ the pane's background and stands beside a Koa page:
 
 ### Tabs (form A)
 
-- The strip is 44 pt high and paper. One 1 pt line in line colour at
+- The strip has the height that the window gives it (52 pt today) and is paper. One 1 pt line in line colour at
   its foot, across the whole window width, also under the traffic
   lights and the name (D).
 - A tab is a square cell of the strip's whole height. The active tab

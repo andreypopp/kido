@@ -1528,3 +1528,13 @@ tabs; the error ink is only for the error status; the reason
 line, "+ new session" and ↗ are D + 1. The plan's "User
 decisions" list is the record; four units land on the branch
 `sidebar-flat` and merge whole.
+
+## A remote session's host line (the user, 2026-12-12)
+
+In the all-sessions list a remote session's head has no host line:
+its location's label already shows the connection string. The
+remote head is the same as a local head, the name only, 34 pt.
+This replaces choice 2 ("the connection string under its name")
+for that list. In the current-session mode and with the sidebar
+closed, the title keeps the host line under the name, because no
+location label is on the screen there.
