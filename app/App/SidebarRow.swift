@@ -122,7 +122,7 @@ final class SidebarChildren: NSView {
     var countTextOrigin: NSPoint {
         let count = circleCount
         return NSPoint(x: CGFloat(count > 0 ? count * 10 + 2 : 0),
-                       y: metrics.capitalBaseline(metrics.code, center: bounds.midY) - metrics.code.ascender)
+                       y: bounds.midY + SidebarText("0", font: metrics.code).bounds.midY - metrics.code.ascender)
     }
     override func draw(_ dirtyRect: NSRect) {
         guard !content.isEmpty, fittingWidth(bounds.width) > 0 else { return }
@@ -131,8 +131,8 @@ final class SidebarChildren: NSView {
             drawStatusMark(child.status, at: NSPoint(x: 3 + CGFloat(index * 10), y: bounds.midY), flipped: true, color: theme.status(child.status))
         }
         if content.count > count {
-            ("+\(content.count - count)" as NSString).draw(at: countTextOrigin,
-                withAttributes: [.font: metrics.code, .foregroundColor: theme.faint])
+            SidebarText("+\(content.count - count)", font: metrics.code).draw(
+                at: NSPoint(x: countTextOrigin.x, y: countTextOrigin.y + metrics.code.ascender), color: theme.faint)
         }
     }
 }
@@ -188,7 +188,7 @@ final class SidebarCell: NSTableCellView {
         gap + metrics.top + metrics.regular.ascender - metrics.regular.capHeight / 2
     }
     var clockRect: NSRect {
-        NSRect(x: bounds.width - 8 - metrics.markWidth(row?.status ?? .quiet) - 6 - clockWidth, y: gap + metrics.top + metrics.regular.ascender - metrics.code.ascender,
+        NSRect(x: bounds.width - 8 - metrics.markWidth(row?.status ?? .quiet) - 6 - clockWidth, y: center + SidebarText("0", font: metrics.code).bounds.midY - metrics.code.ascender,
                width: clockWidth, height: metrics.code.boundingRectForFont.height)
     }
     #if KIDO_VISUAL
@@ -416,12 +416,10 @@ final class SidebarCell: NSTableCellView {
             context?.setAlpha(pending ? 0.5 : 1)
             let font = metrics.regular
             if dirtyRect.intersects(g.title), g.title.width >= ceil(("…" as NSString).size(withAttributes: [.font: font]).width) {
-                (g.titleText as NSString).draw(in: g.title, withAttributes: [.font: font, .foregroundColor: row.status == .error ? theme.error : row.quietShell ? theme.secondary : theme.ink, .paragraphStyle: paragraph])
+                SidebarText(g.titleText, font: font).draw(at: NSPoint(x: g.title.minX, y: g.title.minY + font.ascender), color: row.status == .error ? theme.error : row.quietShell ? theme.secondary : theme.ink)
             }
             if dirtyRect.intersects(g.number), case .first(let number) = row.placement {
-                let numberParagraph = NSMutableParagraphStyle()
-                numberParagraph.alignment = .right
-                ("\(number)" as NSString).draw(in: g.number, withAttributes: [.font: metrics.code, .foregroundColor: theme.faint, .paragraphStyle: numberParagraph])
+                SidebarText("\(number)", font: metrics.code).draw(at: NSPoint(x: g.number.minX, y: g.number.minY + metrics.code.ascender), color: theme.faint)
             }
             if dirtyRect.intersects(g.suffix), let mark = row.runtime, let text = runtimeText, g.suffix.width > 6 {
                 Chrome.drawRuntimeSwatch(mark, at: NSPoint(x: g.suffix.minX + 9, y: g.dot.y), dark: terminalDark)
@@ -435,7 +433,7 @@ final class SidebarCell: NSTableCellView {
             }
             context?.setAlpha(1)
             if dirtyRect.intersects(g.clock) {
-                (clock as NSString).draw(at: g.clock.origin, withAttributes: [.font: metrics.code, .foregroundColor: theme.faint])
+                SidebarText(clock, font: metrics.code).draw(at: NSPoint(x: g.clock.minX, y: g.clock.minY + metrics.code.ascender), color: theme.faint)
             }
             if close.isHidden, dirtyRect.intersects(g.close) {
                 context?.setAlpha(pending ? 0.5 : 1)

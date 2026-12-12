@@ -1546,9 +1546,9 @@ vertically?", then "38 is good but make sure you review all
 alignments". `strip.html` shows 52, 38 and 28 pt; its "Centre line"
 switch draws the line the rule below names.
 
-- The window's top strip is the compact toolbar, about 38 pt (the
-  system's height; measure it on macOS 27 and use what the window
-  gives, as the cells already do). The open sidebar's top strip has
+- The window's top strip is the compact toolbar: 40 pt on macOS
+  27.2.1, windowed and full screen (measured; the mockup's 38 pt
+  was an estimate). The cells use what the window gives. The open sidebar's top strip has
   the same height.
 - The session name is 14 pt 600 (it was 16 pt); its ⌄ keeps its size
   and its gap and follows rule 4 below.
@@ -1583,3 +1583,25 @@ A where the two differ:
    has its digits' middle on the centre line: the clock and "+N".
 
 The tests measure the drawn ink, with 0.5 pt of tolerance.
+
+## The floating card's inset (user, 2026-12-12)
+
+The user at the closing demo: the floating sidebar "should have
+some margin from outer window border". "Answers to the planner"
+above was wrong to call the inset "AppKit's": the shipped card had
+none. The rule, as form B of `flat-parts.html` drew it:
+
+- Windowed: the card is 6 pt in from the window's left, top and
+  bottom edges. Its right edge is at the sidebar's width, so the
+  toolbar's items and the tabs keep their places.
+- Full screen: the card starts 6 pt below the strip's foot line,
+  6 pt from the left and the bottom.
+- The margin shows the pane's paper. Radius 18 pt, the hairline,
+  the shadow and the 1 pt accent edge are the shipped ones, on all
+  four sides.
+- The rows are laid out in the card and clipped inside its
+  hairline; the hairline and the accent edge draw on top of every
+  bar and band of a row.
+- Known and accepted: in full screen AppKit's split view draws its
+  1 pt divider at the sidebar's width, beside the card and across
+  the gap above it (docs/known-issues-app.md). No cover view.

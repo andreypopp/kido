@@ -2557,7 +2557,9 @@ supplies the floating glass, collapse animation and saved width
 size, so that a large title keeps its rows readable, and its floor is
 fixed, because the toolbar does not scale: at the floor the session
 title truncates, and no toolbar item leaves the flow. The maximum grows only when the minimum
-reaches it. The default width does not change with the sizes. The window has an icon-only unified toolbar only because the
+reaches it. The default width does not change with the sizes. The window has an icon-only compact unified toolbar
+(`unifiedCompact`; the strip is the height that AppKit gives it, 40pt
+on macOS 27) only because the
 sidebar's glass reaches the top of the window, traffic lights inside it,
 when there is one; without it AppKit adds a plain titlebar strip. The
 chrome follows the Ghostty theme background. The header band and the
@@ -2567,10 +2569,16 @@ content view, banners and a single-pane window's paper and padding stay pure.
 Full screen keeps the toolbar visible by removing `.autoHideToolbar` from
 the presentation options. The toolbar is not customizable. Its first
 item, directly after the traffic lights, is the session title: the shown
-session's name, 16pt at weight 600 in the theme's ink, with the text
-`⌄` after it: the code font at 13pt, faint, 4pt after the name's
-ink, its lowest ink on the name's baseline, as the sidebar's fold
-marks. Under the pointer the name and the `⌄` take the ink. The
+session's name, 14pt at weight 600 in the theme's ink, with the text
+`⌄` after it: the code font at 13pt, faint, 6pt after the name's
+ink, its ink's middle on the middle of the name's lowercase letters.
+The strip follows one alignment rule, the approved design in
+`app/design/sidebar/NOTES.md` ("The strip's height and its
+alignment"): the strip's middle is its centre line; the name's and the
+tab titles' capitals, and the ink of every control and mark, have their
+middle on it; a window number and the connection string stand on their
+title's baseline. The window buttons are AppKit's and stay where it puts
+them. Under the pointer the name and the `⌄` take the ink. The
 title is as wide as the name up to a limit, then truncated at its end
 with the `⌄` after the ellipsis. The toolbar's sizes are fixed: they do
 not follow the sidebar's text sizes, and the title's colours follow the
@@ -2592,13 +2600,11 @@ the sidebar open (docked or floating) the item is flexible, so NSToolbar
 gives it the room up to the tracking separator, and the title takes
 what the controls leave. With the sidebar closed the item is as wide as
 the title, at most 200pt with the `⌄`, plus the toggle. A remote session's
-title has two lines in the same place: the session, 16pt at weight 600,
-with the `⌄`, on a 22pt line, over the host's resolved `user@host`
-(the alias until it resolves), the code font at 10pt, faint, on a 14pt
-line; each line truncates at the same limit. The item is 36pt high in
-every mode, for a local and a remote title alike, so the band keeps its
-height when a session changes place; the controls and a local title are
-28pt high, centred in it. The tooltip has the full name. A secondary click or a
+title is one line: the name, then the host's resolved `user@host` (the
+alias until it resolves) at the sidebar's detail size + 1 in the
+secondary colour, on the name's baseline; the host is cut first, at its
+end. The item and its controls are 28pt high, centred in the strip, for
+a local and a remote title alike. The tooltip has the full name. A secondary click or a
 Control-click on the title shows the stock context menu with Rename
 Session… and Close Session for the window's session; it does not open
 the session menu, and it does not move the window.
@@ -2700,9 +2706,9 @@ the line colour across its width, and draws the active tab's cell: the
 band over the strip's whole height and a 2pt accent line at its foot,
 from the tab rects that `WindowTabs` gives it in its own coordinates,
 clipped to the tabs' area. This gives the tab a cell of the strip's
-whole height (52pt today), while the tabs' toolbar item is 36pt: AppKit
-sets an item's height, and the strip is the height that the window
-gives. The backing paints only to
+whole height (40pt today), while the tabs' toolbar item is shorter:
+AppKit sets an item's height, and the strip is the height that the
+window gives. The backing paints only to
 the right of the live sidebar glass edge in both docked and floating modes,
 leaving AppKit's own sidebar glass uncovered up to the top of the screen;
 so the foot line spans the window with the sidebar closed and starts at
@@ -2711,8 +2717,15 @@ The opaque backing covers the main window's sidebar separator,
 so with the docked sidebar it carries its own `SidebarSeparator` at its
 left edge, which continues it through the band.
 The main window's full-height sidebar already extends under that host. The docked list adds no rounding or outline to AppKit's
-square sidebar; only the floating list has an 18pt radius and hairline
-border. With the sidebar collapsed, the whole band is themed. No additional glass is installed. AppKit's glass shadow is cleared in both
+square sidebar. The floating list is a card inset 6pt from the
+window's left, top and bottom edges (in full screen 6pt below the
+strip's foot line), with its right edge at the sidebar's width; the
+margin shows the pane's paper. The card is a rounded mask over AppKit's
+own glass, 18pt radius, with a hairline edge and the accent focus edge
+on all four sides, and it clips the rows. AppKit keeps its frame, the
+collapse animation and the toolbar items; the window buttons, the title
+and the toggle stay in their places, inside the card. A floating card
+has no divider beside it. With the sidebar collapsed, the whole band is themed. No additional glass is installed. AppKit's glass shadow is cleared in both
 modes. The docked sidebar has no shadow over the panes; the floating
 card's shadow is the app's own `SidebarShadow`.
 WindowTabs paints no background of its own.
@@ -2747,7 +2760,7 @@ Accessibility labels follow the visible mark with " — error", " — waiting",
 theme's colours; a working agent's tab shows the three dots at rest. A
 tab is a square cell with no fill but the active tab's band. In it: the
 window's number in the code font at 10pt, faint, 14pt from the cell's
-start; 6pt after it the name, 12pt, secondary, left-aligned and cut at
+start, on the name's baseline; 6pt after it the name, 12pt, secondary, left-aligned and cut at
 its end, in ink on the active tab and under the pointer; at the cell's
 end, 6pt from it, the 16pt mark slot. When the tabs are narrower than
 110pt, no tab shows its number, and the name starts at 14pt. Hovering
@@ -2906,10 +2919,13 @@ a shortcut) stands only on the first pane row of its window,
 right-aligned in a 14pt column at x=12–26, in the code font (the
 system monospaced font at the detail size), faint, the same for the
 active window and the others. The title and the second line of a pane
-row start at x=32. The number, the title and the clock share one
-baseline; the status mark's middle is on the middle of the title's
-capitals. The trailing column holds, on the title line, the clock (the
-code font, faint) and the status mark, whose right edge is 8pt from
+row start at x=32. A row's first line has one centre line, the middle
+of the title's capitals: the number stands on the title's baseline,
+and the ink of the status mark, of the working dots at rest and of the
+clock's digits has its middle on the centre line (the alignment rule of
+`app/design/sidebar/NOTES.md`, "The strip's height and its
+alignment"). The trailing column holds, on the title line, the clock
+(the code font, faint) and the status mark, whose right edge is 8pt from
 the sidebar's right edge. The clock ends 6pt before the mark, and the
 title keeps 8pt before the clock.
 A row shows the clock only while its
@@ -3247,10 +3263,11 @@ holds the formulas. The rules that a change breaks most easily:
   window number and its column (detail × 1.4), second lines and their
   line (detail + 4), the runtime suffix, the clock, the fold mark, the
   `+N` of folded children and the footer's captions. Detail text on a
-  title's line (the suffix, the clock, a footer caption) sits on the
-  title's baseline, so the two sizes can differ freely. Row glyphs are
-  offsets from the detail size; the status mark is centred on the
-  title line.
+  title's line sits on the title's baseline (the window number, the
+  suffix, a footer caption) or, beside the marks, has its digits'
+  middle on the title's capitals' middle (the clock, `+N`), so the two
+  sizes can differ freely. Row glyphs are offsets from the detail
+  size; the status mark is centred on the capitals' middle.
 - Marks are not text: the status marks and their gaps, the working
   dots, the folded-child circles, the row's `×`, the swatches, the 2pt
   insertion marker, the toolbar's title and buttons have a fixed size,
@@ -3415,7 +3432,7 @@ reduced by the order error > running > idle
 an idle child with a running grandchild shows a running circle. Only the circles summarise; a
 row's own indicator is its own status.
 After six, the cluster shows `+N` in the code font, faint, 4pt after the
-last circle. A hidden child is never named, also when it is the only
+last circle, its digits' middle on the circles' middle. A hidden child is never named, also when it is the only
 one. When the title line is short, circles go into `+N` from the end,
 down to one circle and `+N`, then `+N` alone (the count of every hidden
 child), then nothing; the fold mark stays. Nothing clips or reaches the clock.

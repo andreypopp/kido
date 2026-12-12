@@ -552,7 +552,7 @@ private class AlertEscape: NSView {
         toolbar.displayMode = .iconOnly
         toolbar.allowsUserCustomization = false
         window.toolbar = toolbar
-        window.toolbarStyle = .unified
+        window.toolbarStyle = .unifiedCompact
         window.setContentSize(NSSize(width: 900, height: 560))
         window.contentView?.layoutSubtreeIfNeeded()
         sidebar.splitView.setPosition(max(sidebar.minSidebarWidth, min(sidebar.maxSidebarWidth, width)), ofDividerAt: 0)

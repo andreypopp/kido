@@ -82,10 +82,12 @@ final class WindowTabs: NSView {
     override init(frame: NSRect) {
         super.init(frame: frame)
         addWindow.title = "+"
+        addWindow.verticalAlignment = .inkCenter
         addWindow.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
         addWindow.toolTip = "New window"
         addWindow.setAccessibilityLabel("New window")
         closeButton.title = "×"
+        closeButton.verticalAlignment = .inkCenter
         closeButton.font = .systemFont(ofSize: 12)
         closeButton.ink = .ink
         closeButton.toolTip = "Close window"
@@ -382,7 +384,7 @@ final class WindowTabs: NSView {
                 guard rect.intersects(bounds) else { return }
                 let label = label(x, geometry)
                 if geometry.number > 0 {
-                    ("\(index + 1)" as NSString).draw(in: NSRect(x: x + 14, y: bounds.midY - 6, width: label.minX - x - 20, height: 14), withAttributes: [.font: NSFont.monospacedSystemFont(ofSize: 10, weight: .regular), .foregroundColor: theme.background.faint])
+                    ("\(index + 1)" as NSString).draw(in: NSRect(x: x + 14, y: bounds.midY - 8, width: label.minX - x - 20, height: 14), withAttributes: [.font: NSFont.monospacedSystemFont(ofSize: 10, weight: .regular), .foregroundColor: theme.background.faint])
                 }
                 let status = tab.status
                 (tab.name as NSString).draw(in: label,

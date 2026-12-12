@@ -44,6 +44,6 @@ import XCTest
         XCTAssertEqual(source.place, owner.connection.id)
         XCTAssertEqual(source.session, target)
         XCTAssertEqual(original, targetName)
-        XCTAssertEqual(sidebar.sessionTitle.font?.pointSize, 16)
+        XCTAssertEqual(sidebar.sessionTitle.font?.pointSize, 14)
     }
 }

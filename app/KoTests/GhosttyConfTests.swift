@@ -258,7 +258,30 @@ import XCTest
                 XCTAssertEqual(cell.visualTitleRect.minX, indent == 0 ? 12 + (settings.detailFontSize * 1.4).rounded() + 6 : 38 + CGFloat(indent - 1) * settings.fontSize)
                 if settings.fontSize == 14 { XCTAssertEqual(cell.visualTitleRect.minX, [32, 38, 52][indent]) }
                 let baseline = cell.visualTitleRect.minY + metrics.regular.ascender
-                XCTAssertEqual(cell.clockRect.minY + metrics.code.ascender, baseline)
+                if indent == 0, status == .running {
+                    let bitmap = try XCTUnwrap(cell.bitmapImageRepForCachingDisplay(in: cell.bounds))
+                    cell.cacheDisplay(in: cell.bounds, to: bitmap)
+                    let scale = CGFloat(bitmap.pixelsHigh) / cell.bounds.height
+                    func inkMiddle(_ rect: NSRect) throws -> CGFloat {
+                        var first: Int?
+                        var last: Int?
+                        for y in 0..<bitmap.pixelsHigh {
+                            for x in 0..<bitmap.pixelsWide where rect.contains(NSPoint(x: (CGFloat(x) + 0.5) / scale, y: (CGFloat(y) + 0.5) / scale)) {
+                                if bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0 > 0.5 {
+                                    first = first ?? y
+                                    last = y
+                                }
+                            }
+                        }
+                        return CGFloat(try XCTUnwrap(first) + XCTUnwrap(last) + 1) / (2 * scale)
+                    }
+                    let capital = NSRect(x: cell.visualTitleRect.minX, y: cell.visualTitleRect.minY, width: ("T" as NSString).size(withAttributes: [.font: metrics.regular]).width, height: cell.visualTitleRect.height)
+                    let digit = NSRect(x: cell.clockRect.minX, y: 0, width: ("0" as NSString).size(withAttributes: [.font: metrics.code]).width, height: cell.bounds.height)
+                    let digitMiddle = try inkMiddle(digit)
+                    let capitalMiddle = try inkMiddle(capital)
+                    XCTAssertEqual(digitMiddle, capitalMiddle, accuracy: 0.5)
+                    Swift.print("CLOCK INK size=\(settings.fontSize) digit=\(digitMiddle) capital=\(capitalMiddle)")
+                }
                 XCTAssertEqual(cell.visualNumberRect.minY + metrics.code.ascender, baseline)
                 XCTAssertEqual(cell.close.frame.maxX, cell.bounds.width - 8)
                 let markWidth: CGFloat = status == .working ? 15 : 6
@@ -368,7 +391,6 @@ import XCTest
         XCTAssertEqual(scroll.contentInsets.top, 12)
         XCTAssertEqual(scroll.contentInsets.bottom, 7)
         XCTAssertGreaterThan(cell.clockRect.width, oldWidth)
-        XCTAssertEqual(cell.clockRect.minY + list.metrics.code.ascender, cell.visualTitleRect.minY + list.metrics.regular.ascender)
         XCTAssertEqual(list.runtimeSection.rowRect(0).height, 33)
         XCTAssertEqual(list.runtimeSection.frame.height, 66 + 1 / owner.window.backingScaleFactor)
         XCTAssertEqual((cell.runtimeText?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.pointSize, 13)

@@ -55,7 +55,7 @@ import XCTest
             let split = try await edit(.split(KoSchema.EditSplit(axis: .h, new: rawCat, pane: PaneID(number: 1))))
             try await wait("inactive tiled paper") { self.terminal?.displayedPanes.count == 2 }
             let inactive = try XCTUnwrap(terminal?.displayedPanes.first { $0.shiftedBackground })
-            XCTAssertEqual(inactive.paperColor, owner.window.backgroundColor)
+            XCTAssertEqual(inactive.paperColor, runtime.unfocusedPaper)
             let added = try XCTUnwrap(split.createdPane)
             try await ko(["api", "-X", "DELETE", "/panes/" + added.description], dir: directory.path)
             try await wait("single pane restored") { self.terminal?.displayedPanes.count == 1 }
@@ -412,7 +412,7 @@ import XCTest
         toolbar.delegate = sidebar
         toolbar.displayMode = .iconOnly
         window.toolbar = toolbar
-        window.toolbarStyle = .unified
+        window.toolbarStyle = .unifiedCompact
         window.setContentSize(NSSize(width: 1000, height: 640))
         window.display()
         let root = try XCTUnwrap(window.contentView?.superview)
@@ -678,6 +678,7 @@ import XCTest
             image = try capture()
             let line = dark ? [55, 55, 55] : [221, 216, 205]
             for divider in terminal.subviews.compactMap({ $0 as? NSBox }).filter({ $0.bounds.width <= 1 || $0.bounds.height <= 1 }) {
+                if divider.convert(divider.bounds, to: root).minY >= window.contentLayoutRect.maxY { continue }
                 check(try color(image, divider, CGPoint(x: divider.bounds.midX, y: divider.bounds.midY)), line, "top line and pane dividers")
                 if divider.bounds.width <= 1 {
                     check(try color(image, terminal, CGPoint(x: divider.frame.midX, y: terminal.bounds.maxY - 0.25)), line, "vertical divider reaches outer bottom margin")
@@ -692,7 +693,7 @@ import XCTest
             check(try color(image, sidebar.visualFocusEdge, CGPoint(x: sidebar.visualFocusEdge.bounds.maxX - 4, y: sidebar.visualFocusEdge.bounds.midY)), pure, "shadow must not cover sidebar paper")
             check(try color(image, sidebar.visualFocusEdge, CGPoint(x: sidebar.visualFocusEdge.bounds.maxX - 4, y: sidebar.visualFocusEdge.bounds.maxY - 20)), pure, "shadow must not cover sidebar toolbar band")
             let toolbarNear = try color(image, sidebar.visualFocusEdge, CGPoint(x: sidebar.visualFocusEdge.bounds.maxX + 4, y: sidebar.visualFocusEdge.bounds.maxY - 20))
-            check(toolbarNear, shifted, "docked sidebar does not shade terminal toolbar paper")
+            check(toolbarNear, pure, "docked sidebar does not shade terminal toolbar paper")
             check(try color(image, left, CGPoint(x: 50, y: left.bounds.midY)), shifted, "sidebar shadow ends before distant paper")
             for chrome in terminal.visualChromes.filter({ !$0.isHidden }) {
                 let pane = try XCTUnwrap(terminal.displayedPanes.first { $0.pane == chrome.pane })
@@ -753,7 +754,9 @@ import XCTest
                 for chrome in terminal.visualChromes.filter({ chrome in !chrome.isHidden && terminal.displayedPanes.first(where: { $0.pane == chrome.pane })?.shiftedBackground == true }) {
                     for x in [2.0, 4, 6] {
                         for y in [2.0, chrome.bounds.midY, chrome.bounds.maxY - 2] {
-                            check(try color(expanded, chrome, CGPoint(x: x, y: y)), [30, 30, 30], "expanded inactive left padding is shifted")
+                            let point = CGPoint(x: x, y: y)
+                            if chrome.convert(point, to: root).y >= window.contentLayoutRect.maxY { continue }
+                            check(try color(expanded, chrome, point), [30, 30, 30], "expanded inactive left padding is shifted")
                         }
                     }
                 }

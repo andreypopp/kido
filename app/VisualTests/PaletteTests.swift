@@ -83,7 +83,7 @@ import PaneGeometry
         }, matches: { runtime.background == rows[3].background })
         XCTAssertEqual(runtime.visualThemeApplies - before, 1)
         XCTAssertEqual(panes.map(\.paperColor), [runtime.background, runtime.background])
-        XCTAssertEqual(owner.window.backgroundColor, runtime.unfocusedPaper)
+        XCTAssertEqual(owner.window.backgroundColor, runtime.background)
         XCTAssertEqual(palette.appearance?.name, runtime.background.isDark ? .darkAqua : .aqua)
         let selected = table.selectedRow
         let point = table.convert(NSPoint(x: 70, y: table.rect(ofRow: 4).midY), to: nil)

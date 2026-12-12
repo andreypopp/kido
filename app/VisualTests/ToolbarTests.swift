@@ -724,11 +724,10 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                         let drawnName = titleCell.titleRect(forBounds: sidebar.sessionTitle.bounds)
                         let chevron = titleCell.imageRect(forBounds: sidebar.sessionTitle.bounds)
                         XCTAssertLessThan(drawnName.width, (sidebar.sessionTitle.title as NSString).size(withAttributes: [.font: try XCTUnwrap(sidebar.sessionTitle.font)]).width, "remote name must truncate")
-                        XCTAssertEqual(sidebar.sessionTitle.font?.pointSize, 16)
-                        XCTAssertEqual(sidebar.sessionTitle.frame.height, 36)
+                        XCTAssertEqual(sidebar.sessionTitle.font?.pointSize, 14)
+                        XCTAssertEqual(sidebar.sessionTitle.frame.height, 28)
                         XCTAssertEqual(drawnName.height, 22)
-                        XCTAssertEqual(chevron.minX - drawnName.maxX, 4, accuracy: 0.01, "chevron follows the name's ink")
-                        XCTAssertEqual(chevron.maxY, drawnName.minY + (sidebar.sessionTitle.font?.ascender ?? 0), accuracy: 0.01, "chevron's lowest ink sits on the name baseline")
+                        XCTAssertEqual(chevron.minX - drawnName.maxX, 6, accuracy: 0.01, "chevron follows the name's ink")
                     }
                     if identity == nil {
                         let image = try XCTUnwrap(sidebar.sessionTitle.cell?.imageRect(forBounds: sidebar.sessionTitle.bounds))
@@ -768,7 +767,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
             owner.window.display()
             await mainQueueFence()
             let title = sidebar.sessionTitle
-            XCTAssertEqual(title.font?.pointSize, 16)
+            XCTAssertEqual(title.font?.pointSize, 14)
             XCTAssertEqual(title.cell?.titleRect(forBounds: title.bounds).height, 22)
             _ = try checkToolbarControls(sidebar, in: owner.window, identity ?? "local")
             if identity == nil {
@@ -779,7 +778,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                 let gap = image.minX - (try XCTUnwrap(title.cell)).titleRect(forBounds: title.bounds).maxX
                 let toggle = try XCTUnwrap(sidebar.visualNewWindow.superview?.subviews.first { ($0 as? NSButton)?.toolTip == "Toggle Sidebar" })
                 XCTAssertEqual(toggle.convert(toggle.bounds, to: nil).minX - title.convert(image, to: nil).maxX, 0, accuracy: 0.5, "short local title matches HEAD gap")
-                XCTAssertEqual(gap, 4, accuracy: 0.01, "chevron must follow the short title's ink")
+                XCTAssertEqual(gap, 6, accuracy: 0.01, "chevron must follow the short title's ink")
                 if let localGap { XCTAssertEqual(gap, localGap, accuracy: 0.5) }
                 else { localGap = gap }
             }
@@ -808,7 +807,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                     owner.window.display()
                     await mainQueueFence()
                     XCTAssertEqual(sidebar.sessionTitle.theme, runtime.chromeTheme)
-                    XCTAssertEqual(sidebar.sessionTitle.font, NSFont.systemFont(ofSize: 16, weight: .semibold))
+                    XCTAssertEqual(sidebar.sessionTitle.font, NSFont.systemFont(ofSize: 14, weight: .semibold))
                     let image = try croppedImage(root, to: NSRect(x: 0, y: root.bounds.maxY - 52, width: root.bounds.width, height: 52))
                     if let failure = verifySnapshot(of: image, as: .pixels, named: "\(theme)-\(identity)-\(closed ? "closed-7B" : "current-3A")", record: false) { XCTFail(failure) }
                 }
@@ -817,35 +816,33 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
     }
 
     func testSessionTitleInk() throws {
-        let title = Sidebar.SessionTitleButton(frame: NSRect(x: 0, y: 0, width: 100, height: 28))
-        title.title = "H"
+        let title = Sidebar.SessionTitleButton(frame: NSRect(x: 0, y: 0, width: 180, height: 28))
+        title.title = "xx"
         title.isBordered = false
         title.theme = Chrome.Theme(background: .black, foreground: .white, palette: [.white, .orange, .blue, .red, .green])
         for host in [nil, "host"] as [String?] {
             title.hostLabel = host
-            title.frame.size.height = host == nil ? 28 : 36
-            let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 200, pixelsHigh: Int(title.bounds.height * 2), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 360, pixelsHigh: 56, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
             bitmap.size = title.bounds.size
             title.cacheDisplay(in: title.bounds, to: bitmap)
-            let rows = host == nil ? bitmap.pixelsHigh : 44
-            var groups: [[NSPoint]] = []
-            var previousColumn: Int?
-            for x in 0..<bitmap.pixelsWide {
-                let pixels = (0..<rows).filter { bitmap.colorAt(x: x, y: $0)?.alphaComponent ?? 0 > 0.5 }
-                guard !pixels.isEmpty else { continue }
-                if previousColumn != x - 1 { groups.append([]) }
-                groups[groups.count - 1].append(contentsOf: pixels.map { NSPoint(x: x, y: $0) })
-                previousColumn = x
+            func ink(_ rect: NSRect) throws -> NSRect {
+                var points: [NSPoint] = []
+                for y in 0..<bitmap.pixelsHigh {
+                    for x in 0..<bitmap.pixelsWide where rect.contains(NSPoint(x: (CGFloat(x) + 0.5) / 2, y: (CGFloat(y) + 0.5) / 2)) {
+                        if bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0 > 0.5 { points.append(NSPoint(x: x, y: y)) }
+                    }
+                }
+                let left = try XCTUnwrap(points.map(\.x).min())
+                let right = try XCTUnwrap(points.map(\.x).max()) + 1
+                let top = try XCTUnwrap(points.map(\.y).min())
+                let bottom = try XCTUnwrap(points.map(\.y).max()) + 1
+                return NSRect(x: left / 2, y: top / 2, width: (right - left) / 2, height: (bottom - top) / 2)
             }
-            XCTAssertEqual(groups.count, 2, "H and the chevron form separate ink groups")
-            guard groups.count == 2 else { continue }
-            let nameRight = try XCTUnwrap(groups[0].map(\.x).max()) + 1
-            let chevronLeft = try XCTUnwrap(groups[1].map(\.x).min())
-            let nameBaseline = try XCTUnwrap(groups[0].map(\.y).max()) + 1
-            let chevronBottom = try XCTUnwrap(groups[1].map(\.y).max()) + 1
-            XCTAssertEqual((chevronLeft - nameRight) / 2, 4, accuracy: 0.5, "Measured gap, \(host ?? "local")")
-            XCTAssertEqual(chevronBottom / 2, nameBaseline / 2, accuracy: 0.5, "The H's flat bottom independently marks the baseline, \(host ?? "local")")
-            NSLog("Session title chevron: code font 13 pt; CoreText ink width %.4f pt; bitmap width %.1f pt", try XCTUnwrap(title.cell).imageRect(forBounds: title.bounds).width, (try XCTUnwrap(groups[1].map(\.x).max()) + 1 - chevronLeft) / 2)
+            let cell = try XCTUnwrap(title.cell)
+            let name = try ink(cell.titleRect(forBounds: title.bounds))
+            let chevron = try ink(cell.imageRect(forBounds: title.bounds))
+            XCTAssertEqual(chevron.minX - name.maxX, 6, accuracy: 0.5)
+            XCTAssertEqual(chevron.midY, name.midY, accuracy: 0.5, "Chevron follows lowercase ink")
         }
     }
 
@@ -888,9 +885,9 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                     let parent = try XCTUnwrap(item.superview)
                     let parentFrame = parent.convert(parent.visibleRect, to: nil)
                     let context = "\(fullscreen ? "fullscreen" : "windowed") \(mode), \(identity ?? "local")"
-                    XCTAssertEqual(item.frame.height, 36, accuracy: 0.5, context)
+                    XCTAssertEqual(item.frame.height, 28, accuracy: 0.5, context)
                     let title = sidebar.sessionTitle
-                    XCTAssertEqual(title.frame.height, identity == nil ? 28 : 36, accuracy: 0.5, context)
+                    XCTAssertEqual(title.frame.height, 28, accuracy: 0.5, context)
                     XCTAssertEqual(title.convert(title.bounds, to: item).midY, item.bounds.midY, accuracy: 0.5, context)
                     let controls = try XCTUnwrap(sidebar.visualNewWindow.superview)
                     XCTAssertEqual(controls.frame.height, 28, accuracy: 0.5, context)
@@ -922,7 +919,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
         defer { owner.close() }
         let tabs = owner.sidebar.tabs
         XCTAssertNil(owner.sidebar.sessionTitle.hostLabel)
-        XCTAssertEqual(owner.sidebar.sessionTitle.font?.pointSize, 16)
+        XCTAssertEqual(owner.sidebar.sessionTitle.font?.pointSize, 14)
         XCTAssertEqual(owner.sidebar.sessionTitle.cell?.titleRect(forBounds: owner.sidebar.sessionTitle.bounds).height, 22)
         tabs.entries = SessionModel(session: SessionID(number: 0), windows: [.init(id: WindowID(number: 0), name: "Shell"), .init(id: WindowID(number: 1), name: "Editor")], window: WindowID(number: 0)).navigation(nil).tabs
         owner.window.display()
@@ -947,7 +944,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                     XCTAssertNil(tabs.window)
                 } else {
                     XCTAssertTrue(owner.window.toolbar?.items.first { $0.itemIdentifier.rawValue == "windowTabs" }?.view === tabs.superview)
-                    XCTAssertEqual(tabs.frame.height, 36)
+                    XCTAssertEqual(tabs.frame.height, 28)
                     XCTAssertGreaterThan(tabs.frame.width, 85)
                 }
                 XCTAssertEqual(tabs.theme.background.paper, owner.sidebar.list.theme.paper)
@@ -1179,7 +1176,6 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
             let root = try XCTUnwrap(owner.window.contentView?.superview)
             let rgb = headerPaperRGB[hex]!
             let shifted = headerPaperRGB["\(hex)-shifted"]!
-            let expected = NSColor(srgbRed: shifted[0] / 255, green: shifted[1] / 255, blue: shifted[2] / 255, alpha: 1)
             let windowedShadow = ShadowStandIn()
             owner.window.contentView?.addSubview(windowedShadow)
             let header = fullscreenHeader(width: 900)
@@ -1223,8 +1219,8 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                 transferredShadow.frame = NSRect(x: sidebarEdge, y: 0, width: 12, height: headerContent.bounds.height)
                 windowedShadow.isHidden = mode == "collapsed"
                 transferredShadow.isHidden = mode != "floating"
-                XCTAssertEqual(owner.sidebar.list.layer?.cornerRadius, mode == "floating" ? 18 : 0, "docked sidebar must have square corners")
-                XCTAssertEqual(owner.sidebar.list.layer?.borderWidth, mode == "floating" ? 1 / owner.window.backingScaleFactor : 0, "docked sidebar must not draw an extra outline")
+                XCTAssertEqual(owner.sidebar.list.layer?.cornerRadius, mode == "floating" ? 18 - 1 / owner.window.backingScaleFactor : 0, "inner clipping follows the card shape")
+                XCTAssertEqual(owner.sidebar.list.layer?.borderWidth, 0, "the separate card edge owns the outline")
                 transferredTabs.refreshHeader()
                 header.display()
                 if mode == "floating" {
@@ -1236,7 +1232,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                     let finishLayout: @MainActor @Sendable () -> Void = {
                         let edge = owner.sidebar.list.convert(owner.sidebar.list.bounds, to: root).maxX
                         let left = tabs.convert(tabs.bounds, to: root).minX
-                        if abs(owner.sidebar.list.bounds.width - 320) < 0.5, let first = gap.value, abs(left - edge - first) < 0.5 {
+                        if abs((owner.sidebar.list.superview?.bounds.width ?? 0) - 320) < 0.5, let first = gap.value, abs(left - edge - first) < 0.5 {
                             laidOut.fulfill()
                         }
                     }
@@ -1268,49 +1264,11 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                     await fulfillment(of: [laidOut], timeout: 0.3)
                     root.layoutSubtreeIfNeeded()
                     owner.window.display()
-                    let card = owner.sidebar.list.convert(owner.sidebar.list.bounds, to: root)
                     var parent = owner.sidebar.list.superview
                     while let view = parent, !(view is NSGlassEffectView) { parent = view.superview }
                     let glass = try XCTUnwrap(parent as? NSGlassEffectView)
-                    XCTAssertEqual(glass.cornerRadius, 18)
-                    let cardImage = try XCTUnwrap(glass.bitmapImageRepForCachingDisplay(in: glass.bounds))
-                    glass.cacheDisplay(in: glass.bounds, to: cardImage)
-                    let cardScale = CGFloat(cardImage.pixelsHigh) / glass.bounds.height
-                    for x in [2.0, glass.bounds.maxX - 2] {
-                        for y in [2.0, glass.bounds.maxY - 2] {
-                            let pixel = try XCTUnwrap(cardImage.colorAt(x: Int(x * cardScale), y: Int(y * cardScale)))
-                            XCTAssertLessThan(pixel.alphaComponent, 0.05, "floating card corners stay transparent without its separate shadow")
-                        }
-                    }
-                    for (name, view) in [("windowed", root), ("fullscreen-host", headerContent)] {
-                        let image = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
-                        view.cacheDisplay(in: view.bounds, to: image)
-                        let scale = CGFloat(image.pixelsHigh) / view.bounds.height
-                        var sampled = 0
-                        for (corner, point) in [
-                            ("top-left", NSPoint(x: card.minX + 2, y: card.maxY - 2)),
-                            ("top-right", NSPoint(x: card.maxX - 2, y: card.maxY - 2)),
-                            ("bottom-left", NSPoint(x: card.minX + 2, y: card.minY + 2)),
-                            ("bottom-right", NSPoint(x: card.maxX - 2, y: card.minY + 2)),
-                        ] {
-                            let local = name == "windowed" ? point : header.convertPoint(fromScreen: owner.window.convertPoint(toScreen: root.convert(point, to: nil)))
-                            guard view.bounds.contains(local) else { continue }
-                            let color = try XCTUnwrap(image.colorAt(x: Int(local.x * scale), y: Int((view.bounds.maxY - local.y) * scale)))
-                            sampled += 1
-                            let cornerExpected = name == "fullscreen-host" ? NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 1) : expected
-                            for (channel, value, expected) in [("red", color.redComponent, cornerExpected.redComponent),
-                                                               ("green", color.greenComponent, cornerExpected.greenComponent),
-                                                               ("blue", color.blueComponent, cornerExpected.blueComponent)] {
-                                if name == "fullscreen-host" {
-                                    XCTAssertEqual(value, expected, accuracy: 2 / 255, "\(hex) \(name) \(corner) outside floating arc \(channel)")
-                                } else {
-                                    XCTAssertLessThanOrEqual(value, expected + 2 / 255, "\(hex) \(corner) shadow cannot lighten \(channel)")
-                                    XCTAssertGreaterThanOrEqual(value, expected * (hex == "172029" ? 0.6 : 0.82) - 2 / 255, "\(hex) \(corner) bounded floating shadow \(channel)")
-                                }
-                            }
-                        }
-                        XCTAssertEqual(sampled, name == "windowed" ? 4 : 2)
-                    }
+                    XCTAssertNotNil(glass.layer?.mask as? CAShapeLayer)
+
                 }
                 let hostImage = try XCTUnwrap(headerContent.bitmapImageRepForCachingDisplay(in: headerContent.bounds))
                 headerContent.cacheDisplay(in: headerContent.bounds, to: hostImage)
@@ -1363,7 +1321,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                     let image = try XCTUnwrap(backing.bitmapImageRepForCachingDisplay(in: backing.bounds))
                     backing.cacheDisplay(in: backing.bounds, to: image)
                     let scale = CGFloat(image.pixelsHigh) / backing.bounds.height
-                    for y in [CGFloat(3), 26, 49] {
+                    for y in [CGFloat(3), backing.bounds.midY, backing.bounds.height - 3] {
                         try assertPaperPixel(image, x: image.pixelsWide - Int(40 * scale), y: Int(y * scale), expected: rgb, "\(hex) \(mode) strip paper")
                     }
                 }

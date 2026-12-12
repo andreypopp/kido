@@ -150,13 +150,13 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
         var mode: Mode = .docked(.current) { didSet { if mode != oldValue { refreshSize() } } }
         private var closedWidth: CGFloat { occupiedWidth(button.width(limitedTo: 200)) + controls.intrinsicContentSize.width }
         override var intrinsicContentSize: NSSize {
-            NSSize(width: mode == .closed ? closedWidth : 10000, height: 36)
+            NSSize(width: mode == .closed ? closedWidth : 10000, height: 28)
         }
         override var mouseDownCanMoveWindow: Bool { true }
         init(sidebar: Sidebar) {
             controls = ToolbarControlsHost(sidebar: sidebar)
             button.title = ""
-            super.init(frame: NSRect(x: 0, y: 0, width: 0, height: 36))
+            super.init(frame: NSRect(x: 0, y: 0, width: 0, height: 28))
             translatesAutoresizingMaskIntoConstraints = false
             setContentHuggingPriority(.init(1), for: .horizontal)
             setContentCompressionResistancePriority(.init(1), for: .horizontal)
@@ -168,7 +168,7 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
             NSLayoutConstraint.activate([
                 minimumWidth,
                 widthAnchor.constraint(lessThanOrEqualToConstant: 10000),
-                heightAnchor.constraint(equalToConstant: 36),
+                heightAnchor.constraint(equalToConstant: 28),
             ])
             refreshSize()
         }
@@ -222,14 +222,20 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
 
     private final class ToolbarTabsHost: NSView {
         override var mouseDownCanMoveWindow: Bool { true }
-        override var intrinsicContentSize: NSSize { NSSize(width: 10000, height: 36) }
+        override var intrinsicContentSize: NSSize { NSSize(width: 10000, height: 28) }
     }
 
+    private final class CardEdge: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+    private let cardEdge = CardEdge()
+    private let cardMask = CAShapeLayer()
     private let focusEdge = FocusEdge()
     #if KIDO_VISUAL
     var visualFocusEdge: FocusEdge { focusEdge }
     var visualSeparator: NSView { separator }
     var visualNewWindow: IconButton { toolbarControls.newWindow }
+    var visualToggle: NSButton { toolbarControls.toggle }
     #endif
     private let separator = SidebarSeparator()
     private let shadow = SidebarShadow()
@@ -302,8 +308,14 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
     private(set) var sessions = KoSchema.SidebarSessions.current
     var sessionMenuIsOpen: () -> Bool = { false }
     final class SessionTitleButton: MouseButton {
-        private static let nameFont = NSFont.systemFont(ofSize: 16, weight: .semibold)
-        private static let hostFont = NSFont.monospacedSystemFont(ofSize: 10, weight: .regular)
+        private static let nameFont = NSFont.systemFont(ofSize: 14, weight: .semibold)
+        var detailFontSize: CGFloat = 10 { didSet {
+            fullHost = nil
+            fittedHost = nil
+            invalidateIntrinsicContentSize()
+            needsDisplay = true
+        } }
+        private var hostFont: NSFont { .monospacedSystemFont(ofSize: detailFontSize + 1, weight: .regular) }
         private static let chevron = SidebarText("⌄", font: NSFont.monospacedSystemFont(ofSize: 13, weight: .regular))
         private final class TitleCell: NSButtonCell {
             override func titleRect(forBounds bounds: NSRect) -> NSRect {
@@ -349,7 +361,7 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
         }
         private var hostText: SidebarText {
             if let fullHost { return fullHost }
-            let text = SidebarText(hostLabel ?? "", font: Self.hostFont)
+            let text = SidebarText(hostLabel ?? "", font: hostFont)
             fullHost = text
             return text
         }
@@ -368,20 +380,20 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
         fileprivate var chevronWidth: CGFloat { Self.chevron.bounds.width }
         private func geometry(in bounds: NSRect) -> (text: SidebarText, name: NSRect, chevron: NSRect, baseline: CGFloat) {
             let x = bounds.minX + 3
-            let width = max(0, bounds.maxX - x - 4 - chevronWidth)
+            let width = max(0, bounds.maxX - x - 6 - chevronWidth)
             if fittedName?.width != width { fittedName = (width, truncated(title, full: nameText, font: Self.nameFont, width: width)) }
             let name = fittedName?.text ?? nameText
             let ink = name.bounds
-            let baseline = bounds.minY + ((hostLabel == nil ? bounds.height : 22) + Self.nameFont.capHeight) / 2
+            let baseline = bounds.midY + Self.nameFont.capHeight / 2
             let frame = NSRect(x: x, y: baseline - Self.nameFont.ascender, width: ink.width, height: 22)
             let chevronInk = Self.chevron.bounds
-            return (name, frame, NSRect(x: frame.maxX + 4, y: baseline - chevronInk.height, width: chevronInk.width, height: chevronInk.height), baseline)
+            return (name, frame, NSRect(x: frame.maxX + 6, y: baseline - Self.nameFont.xHeight / 2 - chevronInk.height / 2, width: chevronInk.width, height: chevronInk.height), baseline)
         }
         var textOrigin: NSPoint { geometry(in: bounds).name.origin }
         override var intrinsicContentSize: NSSize {
-            let nameWidth = nameText.bounds.width + 4 + chevronWidth
-            let hostWidth = hostLabel == nil ? 0 : hostText.bounds.width
-            return NSSize(width: ceil(max(nameWidth, hostWidth) + 3), height: hostLabel == nil ? 28 : 36)
+            let nameWidth = nameText.bounds.width + 6 + chevronWidth
+            let hostWidth = hostLabel == nil ? 0 : 8 + hostText.bounds.width
+            return NSSize(width: ceil(nameWidth + hostWidth + 3), height: 28)
         }
         fileprivate func width(limitedTo maximum: CGFloat) -> CGFloat {
             let insets = alignmentRectInsets
@@ -392,12 +404,13 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
             let chevron = Self.chevron
             var lines: [(SidebarText, CGFloat, CGFloat, NSColor)] = [
                 (geometry.text, geometry.name.minX, geometry.baseline, theme.ink),
-                (chevron, geometry.chevron.minX, geometry.baseline + chevron.bounds.minY, hovered ? theme.ink : theme.faint),
+                (chevron, geometry.chevron.minX, geometry.chevron.minY + chevron.bounds.maxY, hovered ? theme.ink : theme.faint),
             ]
             if let hostLabel {
-                let width = max(0, bounds.maxX - geometry.name.minX)
-                if fittedHost?.width != width { fittedHost = (width, truncated(hostLabel, full: hostText, font: Self.hostFont, width: width)) }
-                lines.append((fittedHost?.text ?? hostText, geometry.name.minX, bounds.minY + 22 + (14 + Self.hostFont.capHeight) / 2, theme.faint))
+                let x = geometry.chevron.maxX + 8
+                let width = max(0, bounds.maxX - x)
+                if fittedHost?.width != width { fittedHost = (width, truncated(hostLabel, full: hostText, font: hostFont, width: width)) }
+                lines.append((fittedHost?.text ?? hostText, x, geometry.baseline, theme.secondary))
             }
             for (text, x, baseline, color) in lines {
                 text.draw(at: NSPoint(x: x - text.bounds.minX, y: baseline), color: color)
@@ -438,6 +451,7 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
             changed(.sessions)
         }
         list.metrics = SidebarMetrics(runtime.values.sidebar)
+        sessionTitle.detailFontSize = list.metrics.detail
         sidebarItem.maximumThickness = maxSidebarWidth
         sidebarItem.minimumThickness = minSidebarWidth
         let width = dock.bounds.width
@@ -511,7 +525,7 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
     var separatorWidth: CGFloat { 1 / (view.window?.backingScaleFactor ?? 2) }
 
     func headerDivider(in host: NSWindow) -> CGFloat? {
-        guard let window = view.window, !isCollapsed, let glass = dockedGlass else { return nil }
+        guard let window = view.window, !isCollapsed, !(isFloating && window.styleMask.contains(.fullScreen)), let glass = dockedGlass else { return nil }
         let edge = glass.convert(NSPoint(x: glass.bounds.maxX, y: glass.bounds.maxY), to: nil)
         return host.convertPoint(fromScreen: window.convertPoint(toScreen: edge)).x
     }
@@ -530,10 +544,27 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
         if let root = view.window?.contentView?.superview, let glass = dockedGlass {
             if focusEdge.superview !== root { root.addSubview(focusEdge, positioned: .above, relativeTo: nil) }
             var edge = glass.convert(glass.bounds, to: root)
-            if !isFloating {
+            if isFloating, let window = view.window, let content = window.contentView {
+                let contentBounds = content.convert(content.bounds, to: root)
+                edge = NSRect(x: contentBounds.minX + 6, y: contentBounds.minY + 6,
+                              width: edge.maxX - contentBounds.minX - 6,
+                              height: contentBounds.height - 12 - (window.styleMask.contains(.fullScreen) ? window.frame.height - window.contentLayoutRect.maxY : 0))
+                glass.wantsLayer = true
+                cardMask.frame = glass.bounds
+                cardMask.path = CGPath(roundedRect: glass.convert(edge, from: root), cornerWidth: 18, cornerHeight: 18, transform: nil)
+                glass.layer?.mask = cardMask
+            } else {
+                glass.layer?.mask = nil
                 edge.origin.y = root.bounds.minY
                 edge.size.height = root.bounds.height
             }
+            if cardEdge.superview !== root { root.addSubview(cardEdge, positioned: .below, relativeTo: focusEdge) }
+            cardEdge.frame = edge
+            cardEdge.wantsLayer = true
+            cardEdge.layer?.cornerRadius = 18
+            cardEdge.layer?.borderWidth = separatorWidth
+            list.effectiveAppearance.performAsCurrentDrawingAppearance { cardEdge.layer?.borderColor = Chrome.floatingListHairline.cgColor }
+            cardEdge.isHidden = !isFloating
             focusEdge.frame = edge
             if separator.superview !== root {
                 root.addSubview(separator, positioned: .above, relativeTo: nil)
@@ -550,9 +581,11 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
             focusEdge.floating = isFloating
             updateFocusEdge()
         }
-        list.frame = dock.bounds
-        list.layer?.cornerRadius = isFloating ? 18 : 0
-        list.layer?.borderWidth = isFloating ? 1 / (view.window?.backingScaleFactor ?? 2) : 0
+        list.frame = isFloating ? dock.convert(focusEdge.bounds.insetBy(dx: separatorWidth, dy: separatorWidth), from: focusEdge) : dock.bounds
+        list.clipsToBounds = true
+        list.layer?.cornerRadius = isFloating ? 18 - separatorWidth : 0
+        list.layer?.masksToBounds = isFloating
+        list.layer?.borderWidth = 0
         if let outside, let root = outside.superview, let glass = dockedGlass {
             let area = content.convert(content.bounds, to: root)
             let left = glass.convert(glass.bounds, to: root).maxX
@@ -598,16 +631,20 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
         for item in view.window?.toolbar?.items ?? [] where item.itemIdentifier.rawValue == "sessionTitle" {
             item.view?.appearance = list.appearance
         }
-        dockedGlass?.cornerRadius = isFloating ? 18 : 0
+        dockedGlass?.cornerRadius = 0
         dockedGlass?.shadow = nil
+        if isFloating {
+            // AppKit's full-height sidebar shadow extends past the inset card.
+            for shadow in splitView.subviews where String(describing: type(of: shadow)) == "_NSSplitViewShadowView" { shadow.isHidden = true }
+        }
         dockedGlass?.layer?.shadowOpacity = 0 // chrome-allow: disable the native glass shadow
-        dockedGlass?.layer?.cornerRadius = isFloating ? 18 : 0
-        dockedGlass?.layer?.masksToBounds = isFloating
+        dockedGlass?.layer?.cornerRadius = 0
+        dockedGlass?.layer?.masksToBounds = false
         list.layer?.backgroundColor = listBackground?.cgColor
         #if KIDO_VISUAL
         dockedGlass?.wantsLayer = true
         dockedGlass?.layer?.backgroundColor = isFloating ? listBackground?.cgColor : nil
-        dockedGlass?.layer?.cornerRadius = isFloating ? list.layer?.cornerRadius ?? 0 : 0
+        dockedGlass?.layer?.cornerRadius = 0
         #endif
     }
     private func toolbarBandWidth(in host: NSWindow) -> CGFloat {
@@ -638,7 +675,7 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
             NSLayoutConstraint.activate([
                 host.widthAnchor.constraint(greaterThanOrEqualToConstant: 85),
                 host.widthAnchor.constraint(lessThanOrEqualToConstant: 10000),
-                host.heightAnchor.constraint(equalToConstant: 36),
+                host.heightAnchor.constraint(equalToConstant: 28),
                 tabs.leadingAnchor.constraint(equalTo: host.leadingAnchor),
                 tabs.trailingAnchor.constraint(equalTo: host.trailingAnchor),
                 tabs.topAnchor.constraint(equalTo: host.topAnchor),
@@ -654,6 +691,7 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
             item.visibilityPriority = .user
             let host = ToolbarSectionHost(sidebar: self)
             let button = host.button
+            button.detailFontSize = list.metrics.detail
             button.hostLabel = sessionTitle.hostLabel
             button.title = sessionTitle.title
             button.toolTip = sessionTitle.toolTip

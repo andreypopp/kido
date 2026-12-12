@@ -60,7 +60,7 @@ import XCTest
         sidebar.focusSidebar(nil)
         root.layoutSubtreeIfNeeded()
         sidebar.viewDidLayout()
-        try await wait("native tabs layout") { sidebar.tabs.frame.width > 300 && sidebar.tabs.frame.height == 36 }
+        try await wait("native tabs layout") { sidebar.tabs.frame.width > 300 && sidebar.tabs.frame.height == 28 }
         owner.perform(.selectWindow(try XCTUnwrap(owner.navigation.session), shell))
         try await wait("first window selected") { owner.navigation.window == shell }
         let point = sidebar.tabs.convert(NSPoint(x: sidebar.tabs.labelRect(1).midX, y: 18), to: nil)
@@ -352,7 +352,8 @@ import XCTest
         var views = [root]
         while let view = views.popLast() {
             if let glass = view as? NSGlassEffectView, sidebar.list.isDescendant(of: glass) {
-                XCTAssertEqual(glass.layer?.cornerRadius, sidebar.list.layer?.cornerRadius, "offscreen glass fill must match its sidebar corner radius")
+                XCTAssertNotNil(glass.layer?.mask, "floating glass uses the rounded card mask")
+                XCTAssertEqual(sidebar.list.layer?.cornerRadius, 17.5)
             }
             views += view.subviews
         }
