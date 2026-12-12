@@ -1571,10 +1571,14 @@ A where the two differ:
    string after the session name.
 4. Everything that is not text has its ink's middle on the centre
    line: the window buttons, the sidebar toggle, the status marks,
-   the working dots at rest, the check, the ×, the +, and the ⌄
-   after the session name (the user, 2026-12-12: on the baseline it
-   "looks too down"; this replaces unit 3's "lowest ink on the
-   baseline").
+   the working dots at rest, the check, the ×, the +.
+6. The ⌄ after the session name has its ink's middle on the middle
+   of the name's lowercase letters (half the font's x-height above
+   the baseline), 6 pt after the name's ink. The user, 2026-12-12:
+   on the baseline it "looks too down", on the capitals' middle it
+   is "too up, not centered visually": a name is mostly lowercase,
+   and the eye centres the mark on the letters beside it. This
+   replaces unit 3's "lowest ink on the baseline".
 5. Small text that stands beside marks and not beside the main text
    has its digits' middle on the centre line: the clock and "+N".
 
