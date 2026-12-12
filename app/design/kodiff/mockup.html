@@ -192,6 +192,13 @@ body{margin:0;background:#8a8a8a;font:13px -apple-system,system-ui,sans-serif}
 .fab{position:absolute;left:10px;bottom:10px;z-index:7;height:26px;padding:0 10px 0 8px;display:flex;align-items:center;gap:6px;border-radius:8px;background:var(--ko-bg);border:1px solid var(--hair2);box-shadow:0 4px 14px rgba(0,0,0,.18);font:12px var(--prose);font-variant-numeric:tabular-nums}
 .fab i{width:13px;height:11px;border:1.3px solid var(--muted);border-radius:2.5px;box-shadow:inset 4px 0 0 -2.7px var(--muted)}
 .fab b{font-weight:400;color:var(--acc)}.fab span{color:var(--ko-fg);margin-left:6px;font-size:11px}.fab u{color:var(--muted)}
+/* The page on the shared library (NOTES.md, the last section; 2026-12-12): the library's surface and menu, its radii and its text controls. */
+.pane .kc,.pane .menu,.pane .tree.over,.pane .fab{border-radius:0;border:1px solid var(--hair2);box-shadow:0 4px 12px color-mix(in srgb,var(--ko-fg) 18%,transparent)}
+.pane.dark .kc,.pane.dark .menu,.pane.dark .tree.over,.pane.dark .fab{border-color:color-mix(in srgb,var(--ko-fg) 30%,var(--ko-bg));box-shadow:none}
+.pane .menu{padding:0;width:auto;min-width:160px}.pane .menu div{height:22px;border-radius:0;white-space:nowrap}
+.pane .sbtn button{color:#fff;border-radius:6px 0 0 6px}.pane .sbtn .ar{border-radius:0 6px 6px 0}
+.pane.flat .seg{gap:12px}
+.pane .cm .hd a{text-decoration:none}
 </style>
 <div class="controls"><b>kodiff: the review page (proposal 2026-12-07)</b>
 <label>State <select id="st"></select></label>
