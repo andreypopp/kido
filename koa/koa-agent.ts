@@ -205,7 +205,7 @@ export const SUBAGENT_RESULT_RULE =
 const SUBAGENT_INSTRUCTION =
   "While a non-service async job of yours is running, or a subagent of yours still owes you a report, ending your turn sends nothing to your parent. You were spawned as a subagent: your report is the last message of a turn that ends after all of them finish. A message that says you wait is a report too; a later turn of the same work that ends with a new message sends a further report. Your parent is not watching this session and reads nothing else. End your work with a message that stands on its own: what you did, what failed, and what you left undone. " +
   "If you must stop to wait for another agent or for the user, say so in that message; when the work completes later, tell your parent with message_agent. " +
-  "Reporting does not end this session: it stays alive until your parent ends it with stop_agent, and the parent can continue it with message_agent.";
+  "Reporting does not end this session: it stays alive until your parent ends it with stop_agent, and the parent can continue it with message_agent. You have no post_message tool, also when your history shows calls of it.";
 
 type ShutdownReason = "quit" | "reload" | "new" | "resume" | "fork";
 
@@ -2066,6 +2066,23 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
   const rowsOf = (snapshot: Snapshot, which: "all" | "peers" | "subagents"): AgentRow[] =>
     snapshot.rows.filter((row) => which === "all" || (which === "peers" ? row.relationship === "peer" : row.relationship === "own"));
 
+  if (!host.self.parent) {
+    pi.registerTool({
+      name: 'post_message', label: 'Post Message',
+      description: 'Post a message to the user in a topic. Give its ID or name; a new name makes a topic. A post into an archived topic restores it. A post does not end the turn.',
+      parameters: Type.Object({ topic: Type.String({ description: 'The topic ID or name. A new name makes a topic.' }), message: Type.String({ description: 'The message to the user. Must not be empty.' }) }, { additionalProperties: false }),
+      async execute(call, params) {
+        try { return reply(host.self.view.post(call, params.topic, params.message)); }
+        catch (error) { return { ...reply(errorText(error)), isError: true }; }
+      },
+    });
+    pi.registerTool({
+      name: 'list_topics', label: 'List Topics', description: 'List the topics, including archived topics, with their IDs and names.',
+      parameters: Type.Object({}, { additionalProperties: false }),
+      async execute() { return reply(host.self.view.topicsState().topics.map(row => topicLabel(host.self.view.topics, row.id)).join('\n')); },
+    });
+  }
+
   pi.registerTool({
     name: "list_agents",
     label: "List Agents",
@@ -2562,6 +2579,7 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
     for (const message of event.messages) if (message.role === 'user') kept.set(message.timestamp, (kept.get(message.timestamp) ?? 0) + 1);
     const indices = new Map([...kept].map(([at, count]) => [at, Math.max(0, userCount(topics, at) - count)]));
     return { messages: event.messages.flatMap(message => {
+      if (message.role === 'custom' && message.customType === 'koa.turn') return [];
       let topic: TopicId | undefined;
       if (message.role === 'user') {
         const index = indices.get(message.timestamp) ?? 0;
@@ -2574,7 +2592,7 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
 
   pi.on("before_agent_start", async (event) => {
     event.systemPromptOptions.promptGuidelines.push(NEVER_SLEEP_RULE);
-    if (!host.self.parent) event.systemPromptOptions.promptGuidelines.push('A hidden line [topic …] names the topic of the messages after it. Topics are separate lines of work. Answer in the topic of the message. Use one subagent for one topic. For work in another topic, spawn a new subagent. Do not message a subagent from a different topic.');
+    if (!host.self.parent) event.systemPromptOptions.promptGuidelines.push('You talk to the user in a chat with topics, as Zulip has. A topic is one line of work, and the user reads one topic at a time. The user sees only what you post with post_message(topic, message). Your plain text is not a message: the user finds it only as an "output" step when they open your work, so never put an answer, a question or a result there. A hidden line [topic ID: NAME] stands before each message of the user, and before each report of a subagent and each notice of a job, and names its topic. A message with no such line, as one of another agent, has no topic: choose the topic of your answer yourself. Input can arrive from any topic while you work. Decide for each thing you have to say which topic it belongs to, and post it there; you can post several messages into different topics in one turn. Answer the user\'s message in its topic. Give a topic by its ID or by its name; list_topics lists the topics. A name that no topic has makes a new topic, so use one only for a new subject. A post into an archived topic restores it. Post when you have something for the user: an answer, a question, a result, or a short note before long work. A turn that has nothing for the user needs no post. After your last post, end the turn with no more text. Give spawn_agent and async_bash the topic of the work, so that their reports and notices come back with it. Use one subagent for one topic; for work in another topic, spawn a new subagent. A subagent has no topics and cannot post: you post what the user must know from its report.');
     if (host.pathEditor) event.systemPromptOptions.promptGuidelines.push(PATH_LINK_RULE);
     if (offersSkill()) event.systemPromptOptions.promptGuidelines.push(KO_SKILL_RULE);
     if (host.self.parent) event.systemPromptOptions.promptGuidelines.push(SUBAGENT_INSTRUCTION);

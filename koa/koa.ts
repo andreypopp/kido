@@ -687,6 +687,7 @@ Everything after -- is message text.
           let row = false;
           const action = await dispatchCommand(builtin, {
             packageRoot, session: agent.session,
+            lastAssistantText: () => v.feed.lastAssistantText(topic),
             notify: (text, level) => { row = true; v.feed.notify(text, level, topic); },
             outcome: result => { row = true; v.feed.command(result, topic); },
             stats: () => { row = true; v.feed.command({ type: 'session', stats: agent.session.getSessionStats(), name: v.state.name, model: v.state.model, thinking: v.state.thinking }, topic); },

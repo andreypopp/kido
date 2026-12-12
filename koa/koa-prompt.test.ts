@@ -4,14 +4,17 @@ import { prompts } from './koa-queue.ts';
 import { bashCommand } from './prompt.ts';
 import { makeFixture, createFakePi, koaExtension } from './koa-agent-fixture.ts';
 
-test('the root guideline explains hidden topic markers', async () => {
+test('the root guideline explains posts and hidden topic labels once', async () => {
   const fixture = makeFixture();
   try {
     const { pi, emit } = createFakePi();
     koaExtension(pi);
     const event: { systemPromptOptions: { promptGuidelines: string[]; sections: Record<string, string> } } = { systemPromptOptions: { promptGuidelines: [], sections: {} } };
     await emit('before_agent_start', event);
-    assert.ok(event.systemPromptOptions.promptGuidelines.some(rule => rule.includes('[topic') && rule.includes('separate lines of work')));
+    const topics = event.systemPromptOptions.promptGuidelines.filter(rule => rule.startsWith('You talk to the user in a chat with topics, as Zulip has.'));
+    assert.equal(topics.length, 1);
+    assert.ok(topics[0].includes('[topic ID: NAME]') && topics[0].includes('The user sees only what you post with post_message(topic, message).'));
+    assert.equal(event.systemPromptOptions.promptGuidelines.some(rule => rule.startsWith('A hidden line [topic …] names')), false);
   } finally { await fixture.restore(); }
 });
 

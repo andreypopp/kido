@@ -22,6 +22,7 @@ type Data = {
   firstLine?: string;
   firstAt: number;
 };
+const topicName = (data: Data, row: TopicData): string | undefined => row.naming?.name ?? (row.id === data.first ? data.sessionName || data.firstLine : undefined);
 const state = Symbol();
 export type Topics = { readonly [state]: Data };
 export function noTopics(): Topics {
@@ -32,6 +33,10 @@ const messageKey = (message: MessageKey) => message.type === 'user' ? `user:${me
 export function messageTopic(topics: Topics, at: number, index: number): TopicId | undefined {
   const message = topics[state].messages.get(messageKey({ type: 'user', at, index }));
   return message && resolveTopic(topics, message.topic);
+}
+export function postMessage(topics: Topics, call: string): { topic: TopicId; at: number } | undefined {
+  const message = topics[state].messages.get(messageKey({ type: 'post', call }));
+  return message && { topic: resolveTopic(topics, message.topic), at: message.at };
 }
 export function userCount(topics: Topics, at: number): number { return topics[state].users.get(at) ?? 0; }
 function messageDetails(value: unknown): MessageTopic | undefined {
@@ -91,7 +96,7 @@ function topicRows(topics: Topics): { rows: Topic[]; occupied: Set<TopicId> } {
   const data = topics[state], rows = new Map<TopicId, Topic>(), occupied = new Set<TopicId>();
   for (const row of data.rows.values()) {
     if (row.dropped || data.merges.has(row.id)) continue;
-    const name = row.naming?.name ?? (row.id === data.first ? data.sessionName || data.firstLine : undefined);
+    const name = topicName(data, row);
     rows.set(row.id, { id: row.id, ...(name === undefined ? {} : { name }), archived: row.archived, at: 0, colour: row.colour });
   }
   const touch = (id: TopicId | undefined, at: number) => {
@@ -178,14 +183,15 @@ export function resolveTopicRef(topics: Topics, text: string): TopicRef {
   const id = parseTopicId(text);
   if (id && hasTopic(topics, id)) return { type: 'known', topic: resolveTopic(topics, id) };
   const name = parseTopicName(text);
-  const matching = name ? allTopics(topics).filter(row => row.name && normalizeTopicName(row.name).toLowerCase() === normalizeTopicName(name).toLowerCase()) : [];
+  const data = topics[state], normalized = name && normalizeTopicName(name).toLowerCase();
+  const matching = normalized ? [...data.rows.values()].filter(row => !row.dropped && !data.merges.has(row.id) && normalizeTopicName(topicName(data, row) ?? '').toLowerCase() === normalized) : [];
   if (matching.length === 1) return { type: 'known', topic: matching[0].id };
   if (matching.length > 1) return { type: 'ambiguous' };
   return !id && name ? { type: 'new', name } : { type: 'unknown' };
 }
 export function topicLabel(topics: Topics, id: TopicId): string {
   const topic = resolveTopic(topics, id), data = topics[state], candidate = data.rows.get(topic), row = candidate?.dropped ? undefined : candidate;
-  const name = row?.naming?.name ?? (row && topic === data.first ? data.sessionName || data.firstLine : undefined);
+  const name = row && topicName(data, row);
   return `topic ${topic}: ${name ?? 'New topic'}${row?.archived ? ' (archived)' : ''}`;
 }
 

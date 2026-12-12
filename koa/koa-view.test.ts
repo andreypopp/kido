@@ -7,8 +7,45 @@ import { sessionEntryToContextMessages, SessionManager, type AgentSession, type 
 import { attachments } from './koa-attach.ts';
 import { createView } from './koa-view.ts';
 import { foldTopics, topicSnapshot } from './koa-topics.ts';
-import { parseTopicId } from './records.ts';
+import { parseTopicId, parseTopicName } from './records.ts';
 
+
+test('posts make named topics, restore archives, move alone and set the root sidebar', t => {
+  const dir = mkdtempSync('/tmp/koa-view-post-'), manager = SessionManager.inMemory(dir);
+  const session: AgentSession = Object.assign(Object.create(null), { sessionManager: manager });
+  const runtime: AgentSessionRuntime = Object.assign(Object.create(null), { cwd: dir });
+  let line = '';
+  const view = createView({ sessionEntryToContextMessages, root: { small: undefined, warning(error) { throw error; }, namingDeadlineMs: 1000 }, dir, metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir, agent: () => ({ session, runtime }), compose: () => { throw Error('starting'); }, status(_value, text) { line = text; }, title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, agentsChanged() {}, changed() {} });
+  t.after(() => view.close());
+  const result = view.post('first', 'Work', 'Posted first\nMore');
+  assert.match(result, /Posted to new topic .*: Work\./);
+  const topic = view.topicsState().topics[0].id;
+  assert.equal(line, 'Posted first');
+  assert.equal(view.feed.items().filter(item => item.kind === 'assistant').length, 1);
+  const output = { role: 'assistant' as const, content: [{ type: 'text' as const, text: 'Not a sidebar message' }], stopReason: 'stop' as const, api: 'openai-completions' as const, provider: 'test', model: 'test', timestamp: 3, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
+  view.hooks.onEvent({ type: 'message_end', message: output });
+  assert.equal(line, 'Posted first');
+  assert.match(view.post('second', 'work', 'Posted second'), /Posted to topic/);
+  assert.equal(view.topicsState().topics.length, 1);
+  view.archiveTopic(topic, true);
+  assert.match(view.post('third', topic, 'Restored'), /restored from the archive/);
+  assert.equal(view.topicsState().topics[0].archived, false);
+  assert.equal(manager.getBranch().some(entry => entry.type === 'custom_message'), false);
+  const before = manager.getBranch().length;
+  assert.throws(() => view.post('bad', 'dddddddd', 'bad'), /Unknown topic/);
+  assert.throws(() => view.post('empty', 'New name', '  '), /empty/i);
+  assert.equal(manager.getBranch().length, before);
+  const other = view.workTopic('Other');
+  const name = parseTopicName('Work'); assert.ok(name);
+  view.nameTopic(other, name);
+  const unchanged = manager.getBranch().length;
+  assert.throws(() => view.post('ambiguous', 'work', 'No'), error => error instanceof Error && /Ambiguous/.test(error.message) && error.message.includes(topic) && error.message.includes(other));
+  assert.equal(manager.getBranch().length, unchanged);
+  assert.deepEqual(view.moveMessage(view.feed.epoch, 0, other), { type: 'changed' });
+  const moved = manager.getBranch().at(-1);
+  assert.ok(moved?.type === 'custom');
+  assert.deepEqual(moved.data, { type: 'post', call: 'first', at: view.feed.items()[0].at, topic: other });
+});
 
 for (const mode of ['no-chat', 'composer', 'old-made', 'after-owned'] as const) test(`first-topic claim ${mode} is equal live and after rebuild`, t => {
   const dir = mkdtempSync('/tmp/koa-view-first-'), manager = SessionManager.inMemory(dir);

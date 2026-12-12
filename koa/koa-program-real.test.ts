@@ -49,7 +49,7 @@ test("built-in commands never become prompts", { timeout: 20000 }, async t => {
 });
 
 test("model, thinking, statistics, copy and export use real pi", { timeout: 20000 }, async t => {
-  const app = await realFixture(t, { replies: [], setup: seeded(1) });
+  const app = await realFixture(t, { replies: [{ tools: [{ name: 'post_message', args: { topic: 'Answers', message: 'Posted answer' } }] }, { text: 'Model output is not copied' }], setup: seeded(1) });
   assert.equal((await send(app, "/thinking high")).status, 200);
   await app.until(note("thinking high"));
   assert.equal((await send(app, "/model fake/fake-model")).status, 200);
@@ -57,7 +57,11 @@ test("model, thinking, statistics, copy and export use real pi", { timeout: 2000
   assert.equal((await (await send(app, "/session")).json()).row, true);
   const stats = await app.until(ofType("item", record => record.item.kind === "command" && record.item.result.type === "session"));
   assert.match(JSON.stringify(stats.item), /"userMessages":1/);
-  assert.deepEqual(await (await send(app, "/copy")).json(), { disposition: "handled", row: false, action: { type: "copy", text: "answer 0" } });
+  assert.deepEqual(await (await send(app, '/copy')).json(), { disposition: 'handled', row: false, action: { type: 'warning', text: 'No assistant response to copy.' } });
+  const cursor = app.count();
+  await send(app, 'Post an answer');
+  await app.until(ofType('state', record => !record.working), cursor);
+  assert.deepEqual(await (await send(app, '/copy')).json(), { disposition: 'handled', row: false, action: { type: 'copy', text: 'Posted answer' } });
   assert.equal(app.stdout().includes("\x1b]52;"), false);
   assert.equal((await (await send(app, "/export")).json()).row, true);
   const exported = await app.until(ofType("item", record => record.item.kind === "command" && record.item.result.type === "export"));

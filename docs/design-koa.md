@@ -524,6 +524,10 @@ entry-to-message conversion. Compaction keeps earlier turns visible
 and adds a summary at its branch position. Other branches are not
 shown. Live and rebuilt messages use the same conversion.
 
+In a root session a text block of the model's message is an `output`
+block, a step, and a `post_message` call adds a post item after the
+model's item ("Topics", "The agent's posts").
+
 Tool results belong to their call blocks. Partial messages are held
 until a flush; only the newest is converted. An assistant item becomes
 final when its message has ended and every call has a result or will
@@ -1068,7 +1072,9 @@ submit's gesture on both surfaces, with a `ClipboardItem` whose text
 the command's answer resolves: the host's last completed reply is the
 one source of the text. A web view refuses a clipboard write without
 a user gesture, and a promised item keeps the gesture across the
-request; `WebviewPaneTests` pins that in Kido's web view. The result
+request; `WebviewPaneTests` pins that in Kido's web view. The text is
+the newest counted assistant message of the feed that the command's
+topic shows: in a root, the topic's newest post. The result
 is a page-local notice, not a transcript entry.
 
 A prompt sent while working uses pi's prompt method with streaming
@@ -1317,6 +1323,7 @@ them at any time, also inside a run. What the types do not say:
   one timestamp. The view appends the entry at the message's
   `message_start`; `koa/koa-queue.ts`, which matches a starting user
   message to its send, gives the topic of the send.
+- A post's key is its tool call's id, and its time is the post's.
 - The newest entry of a message wins, so a move is a second entry.
 - A message with no chat (`ko prompt`, the command line, a message of
   another agent) gets no entry and has no topic. Its row is
@@ -1354,7 +1361,8 @@ else stores a topic. The rules that a change can break:
 - A merge resolves its source to its target, and a chain to its end;
   the target keeps its name, colour and archived state. A merge of a
   source that is already merged is ignored. An archived topic can be
-  read and sent to; a user's send does not restore it.
+  read and sent to; a user's send does not restore it, the agent's
+  post does.
 - A topic is occupied by its messages, its `!` rows and the prompts
   queued for it (the view gives those, which the fold cannot see),
   and its activity is the newest time of its messages and rows. An empty topic (also one that
@@ -1392,9 +1400,11 @@ branch's order, as the live path does. The kinds:
 
 - A user's message has the topic of its entry; one with no entry is
   session-wide.
-- The model's item, a subagent's and a job's row and an extension's
-  notice are steps of the session: they have no topic and are
-  session-wide (`placeInTopic` in `koa/runs.ts`).
+- A post has the topic of its entry ("The agent's posts").
+- The model's item (its `output` text, its thinking and its tools), a
+  subagent's and a job's row and an extension's notice are steps of
+  the session: they have no topic and are session-wide (`placeInTopic`
+  in `koa/runs.ts`).
 - A `!` command belongs to the topic in which it was typed: it runs
   at once, also while the session works. pi records its message
   later, in the order of completion, with no place for koa's data;
@@ -1495,6 +1505,59 @@ the row is a step. The topic only gives the model's context its line.
 - A job that the `bash` tool moved to the background has no topic,
   and neither has a child of an older session.
 
+### The agent's posts
+
+In a root session the agent talks to the user only through the tool
+`post_message(topic, message)`. Its plain text stays visible, but only
+as an `output` step of a run: in a transcript that has topics, each
+text block of the model's message is a block of type `output`, also
+the replies of an older session. So each dispatch on a `text` block
+reads prose only, and an `output` block is a step wherever a step is
+made. A subagent's transcript has no topics: its text is prose, also
+the text that a fork copied from a root, and a copied `post_message`
+call is a plain tool step. A subagent has neither `post_message` nor
+`list_topics`, and its instruction says so.
+
+A post is an item of the existing kind `assistant`, with one `text`
+block and `post` naming its call, placed after the model's item. So
+the page handles it as it handles prose: rendering, the reveal,
+patches with a suffix, unread, the counted message of a history page,
+find, copy and quote. Its call stays a `tool` block with `post` and
+its topic. The text is stored once, as the call's `message` argument;
+the topic is the call's `koa.message` entry. A rebuild makes a post
+item for a call that has a result with no error and an entry. A post
+does not end the turn: the agent can post several messages, into
+different topics, in one turn.
+
+- **The stream.** pi parses a tool call's partial arguments on each
+  delta. The transcript reserves an empty post item at a call's first
+  delta, so the posts of one message keep the order of their calls,
+  live and in a rebuild. The item shows when the `topic` argument
+  resolves to a known topic and the `message` argument exists, and its
+  text grows by patches; the schema names `topic` before `message`
+  for this. A post into a topic that the call makes shows whole at the
+  execution.
+- **The execution.** The tool calls the view's `post`, which holds
+  every rule: it resolves the topic (`resolveTopicRef`, "Topics of
+  work"), makes a new name's topic, restores an archived topic with
+  no notice, appends the entry, makes or finishes the item, steps the
+  fold and sets the root's message. The tool holds none. A move of a
+  post also changes the topic of its call's block.
+- **A failure** empties the post item: its block becomes the empty
+  text block, which every consumer skips. The call shows as a failed
+  step. An empty message, an ambiguous name and an unknown id are
+  errors that hold the topic list and change no entry.
+- **An abort** during the stream also empties the item and appends no
+  entry: pi stores an aborted tool call with empty arguments, so a
+  rebuild has no text to show (`koa/koa-pi-topics.test.ts` pins it).
+- A post item is final when its call has a result or will not run.
+
+`list_topics` gives one line for each listed topic, archived ones
+too, in the form of the context's line. A turn that ends with text
+and no post shows only its `output` step: no nudge and no hint. Root
+sessions have no question controls of `pi-infer-questions`, because
+the model's text is no longer a message.
+
 ### The agent's view of topics
 
 pi puts no plain custom entry in the context, so the root's `context`
@@ -1510,8 +1573,11 @@ the cost of one prompt-cache break each. A compaction needs no case:
 the handler writes lines for the messages that the context holds.
 Because a compaction keeps the newest messages, when the context
 holds m of the n user messages of one timestamp, they get the last m
-topics of that timestamp. A child's handler does nothing. One
-guideline tells the root what the line means.
+topics of that timestamp. The handler also drops the turn markers
+(`koa.turn`) of an older session, so their text does not reach the
+model. A child's handler does nothing. One guideline tells the root
+that it works in a chat with topics, what the line means and how to
+post.
 
 ### The small model
 
@@ -1537,8 +1603,9 @@ request that changes nothing appends nothing. A topic can be archived
 while the session works.
 
 A move names its row by the feed's epoch and seq (a tree navigation
-rebuilds the feed and uses the seqs again); the view derives the
-message's key from the item and appends a `koa.message` entry with
+rebuilds the feed and uses the seqs again). A user's message and a
+post can move; the view derives the message's key from the item and
+appends a `koa.message` entry with
 the new topic. Each message moves alone: the steps are in every chat,
 and an answer does not follow its question. A move puts one
 `retopic` item in the feed, as a metadata item for the cursor's sake,
@@ -1628,8 +1695,10 @@ bottom at once.
   page, because the page holds every step of the session between its
   rows.
 - An older session's turn markers are not read: all its rows show in
-  its first topic, and the text of its markers stays in the model's
-  context as old lines.
+  its first topic.
+- A reply annotation accepts a `text` block only, and a root's model
+  item has none, so the questions of a root's model text are not
+  annotated.
 - After a merge, a new send in the target replaces every pending
   record of that topic for the "own row" rule.
 - The landing at a moved message needs the `retopic` item before the
@@ -1920,7 +1989,9 @@ close. In a terminal pane the root close is refused.
 
 The root record's message is the first line of the latest user or
 assistant message with visible text, by the order of their ends; a
-slash command is not such a message. Only the end of such a message
+slash command is not such a message. In a root session the assistant
+messages are the posts, not the model's `output` text. Only the end
+of such a message, or a post's execution,
 changes it. The state (working, idle, done, error) changes on its
 own and keeps the message: an error turn sets the state, not the
 message. A session switch, new session, resume or reload takes the

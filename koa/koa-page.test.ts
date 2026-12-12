@@ -28,19 +28,20 @@ import { Fake, feedbackFixture, settle, shellReply } from './testdata/completion
 
 const unfiltered = { previous: (seq: number) => seq > 0 ? seq - 1 : undefined, next: (seq: number) => seq + 1 };
 function topicId(value: string) { const id = parseTopicId(value); assert.ok(id); return id; }
-test('topic projection starts at its first own row, hides history gaps and shares only errors', () => {
+test('topic projection starts at its first own row, hides other posts and shares model steps', () => {
   const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
   const rows: WireItem[] = [
     { kind: 'notify', seq: 0, revision: 1, at: 0, final: true, level: 'info', text: { text: 'before', cut: 0 } },
     { kind: 'user', seq: 1, revision: 1, at: 1, final: true, topic: A, text: 'A', images: [], attachments: [] },
     { kind: 'user', seq: 2, revision: 1, at: 2, final: true, topic: B, text: 'B', images: [], attachments: [] },
     { kind: 'notify', seq: 3, revision: 1, at: 3, final: true, level: 'info', text: { text: 'after', cut: 0 } },
-    { kind: 'assistant', seq: 4, revision: 1, at: 4, final: true, topic: B, blocks: [{ type: 'text', text: 'private B' }], stop: 'error', error: 'failed B' },
+    { kind: 'assistant', seq: 4, revision: 1, at: 4, final: true, post: { call: 'post' }, topic: B, blocks: [{ type: 'text', text: 'private B' }], stop: 'error', error: 'failed B' },
     { kind: 'retopic', seq: 5, revision: 1, at: 5, final: true, topic: A, ranges: [[2, 2]] },
+    { kind: 'assistant', seq: 6, revision: 1, at: 6, final: true, blocks: [{ type: 'output', text: 'session work' }], stop: 'error', error: 'model failed' },
   ];
   const projected = selectTopicRows(rows, row => row, row => row.kind === 'annotations' ? row.reply.seq : undefined, A);
-  assert.deepEqual(projected.map(row => row.seq), [1, 3, 4]);
-  assert.deepEqual(projected[2], rows[4]);
+  assert.deepEqual(projected.map(row => row.seq), [1, 3, 6]);
+  assert.deepEqual(projected[2], rows[6]);
   assert.deepEqual(placeInTopic(rows[5], A), 'none');
   assert.deepEqual(selectTopicRows(rows, row => row, row => row.kind === 'annotations' ? row.reply.seq : undefined, topicId('cccccccc')), []);
   assert.deepEqual(selectTopicRows(rows.filter(row => row.seq >= 2), row => row, row => row.kind === 'annotations' ? row.reply.seq : undefined, A), []);

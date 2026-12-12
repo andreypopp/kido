@@ -4,7 +4,6 @@ import { mkdir, mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { Readable } from "node:stream";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { pollUntil, ofType, sse, selfPane, agentPane, exited } from "./koa-agent-fixture.ts";
 import { realFixture, writeSession } from "./koa-program-fixture.ts";
 
@@ -118,17 +117,35 @@ test("each queued prompt carries its own unknown-mention warning, and a removed 
 });
 
 test("reply annotations reach events live and on a rebuild", { timeout: 30000 }, async t => {
-  const entry = { reply: { at: 0, block: 0, length: 17 }, annotations: [{ type: "question", kind: "yes_no", range: [0, 17], options: [] }] };
-  const app = await realFixture(t, { replies: [], setup: async ({ cwd, sessions }) => {
-    const manager = SessionManager.create(cwd, sessions);
-    manager.appendMessage({ role: "user", content: "ask", timestamp: 1 });
-    const message = { role: "assistant" as const, content: [{ type: "text" as const, text: "Should I proceed?" }], api: "openai-completions", provider: "fake", model: "fake-model", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: "stop" as const, timestamp: 42 };
-    manager.appendMessage(message);
-    manager.appendCustomEntry("reply-annotations", { ...entry, reply: { at: 42, block: 0, length: 17 } });
-    return ["--session", manager.getSessionFile() ?? ""];
-  } });
-  const replay = await (await fresh(app, t)).until(ofType("reset", record => record.items.some(item => item.kind === "annotations")));
-  assert.equal(replay.items.filter(item => item.kind === "annotations").length, 1);
+  const app = await realFixture(t, {
+    replies: [
+      { when: 'spawn', tools: [{ name: 'spawn_agent', args: { topic: 'Questions', name: 'kid', task: 'ask a question', model: 'fake/fake-model' } }] },
+      { when: 'spawn', text: 'Child started' },
+      { when: 'ask a question', gate: 'question', text: 'Should I proceed?' },
+      { when: 'notice from kid', text: 'Report received' },
+    ],
+    setup: async ({ dir }) => {
+      const extensions = join(dir, 'agent', 'extensions'); await mkdir(extensions, { recursive: true });
+      await writeFile(join(extensions, 'annotations.ts'), `export default function(pi) {
+      pi.on('turn_end', event => { if(event.message.content.some(block => block.type === 'text' && block.text === 'Should I proceed?')) pi.appendEntry('reply-annotations', { reply: { at: event.message.timestamp, block: 0, length: 17 }, annotations: [{ type: 'question', kind: 'yes_no', range: [0, 17], options: [] }] }); });
+      pi.registerCommand('back', { description: 'rebuild annotated reply', handler: async (_args, ctx) => { const entry = ctx.sessionManager.getBranch().findLast(entry => entry.type === 'custom' && entry.customType === 'reply-annotations'); await ctx.navigateTree(entry.id, { summarize: false }); } });
+    }`);
+    },
+  });
+  await send(app, 'spawn');
+  const listed = await app.until(ofType('state', record => record.agents.some(agent => agent.name === 'kid')));
+  const child = listed.agents.find(agent => agent.name === 'kid'); assert.ok(child?.target.type === 'view');
+  await app.post('view', { id: child.target.id });
+  const cursor = app.count(); app.provider.release('question');
+  const live = await app.until(ofType('item', record => record.item.kind === 'annotations'), cursor);
+  await app.until(ofType('state', record => record.view.type === 'subagent' && !record.working), app.count() - 1);
+  const before = app.count(); await send(app, '/back');
+  const rebuilt = await app.until(ofType('reset', record => record.items.some(item => item.kind === 'annotations')), before);
+  const annotations = rebuilt.items.filter(item => item.kind === 'annotations');
+  assert.equal(annotations.length, 1);
+  assert.deepEqual(annotations[0], { ...live.item, revision: 0 });
+  const replay = await (await fresh(app, t)).until(ofType('reset', record => record.items.some(item => item.kind === 'annotations')));
+  assert.deepEqual(replay.items.filter(item => item.kind === 'annotations'), annotations);
 });
 
 test("a bang command with huge output is capped and the transcript keeps the cap", { timeout: 30000 }, async t => {

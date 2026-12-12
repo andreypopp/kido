@@ -6,6 +6,21 @@ import { makeFixture, selfPane, startSession, createChannel, stubAgent, entriesO
 import { isRecord } from './text.ts';
 import { MESSAGE, TOPIC, stepTopics } from './koa-topics.ts';
 
+test('root context drops old turn messages instead of sending their text to the model', async () => {
+  const fx = makeFixture();
+  try {
+    fx.setPanes([selfPane()]);
+    const s = await startSession(fx);
+    const user = { role: 'user', content: 'Keep me', timestamp: 1 };
+    const [result] = await s.emit('context', { messages: [{ role: 'custom', customType: 'koa.turn', content: 'Old topic marker', display: false, timestamp: 0 }, user] });
+    assert.ok(isRecord(result));
+    assert.deepEqual(result.messages, [user]);
+    assert.ok(s.tools.has('post_message'));
+    assert.ok(s.tools.has('list_topics'));
+    assert.deepEqual(Object.keys(getRecord(s.tool('post_message'), 'parameters', 'properties')), ['topic', 'message']);
+  } finally { await fx.restore(); }
+});
+
 async function mixedContext(s: Awaited<ReturnType<typeof startSession>>, message: unknown) {
   const topic = s.channel.host.self.view.workTopic('bbbbbbbb');
   stepTopics(s.channel.host.self.view.topics, { type: 'custom', id: '00000009', parentId: null, timestamp: new Date(100).toISOString(), customType: MESSAGE, data: { type: 'user', topic, at: 100, index: 0 } });
@@ -68,6 +83,7 @@ test('subagent work schemas have no topic argument', async () => {
     const channel = createChannel();
     Object.assign(channel.host.self, { parent: stubAgent({ id: 'parent', children: [] }) });
     const s = await startSession(fx, { channel });
+    assert.equal(s.tools.has('post_message') || s.tools.has('list_topics'), false);
     for (const name of ['spawn_agent', 'async_bash']) {
       assert.equal('topic' in getRecord(s.tool(name), 'parameters', 'properties'), false);
     }

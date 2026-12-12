@@ -385,11 +385,13 @@ that text + `]`.
 - **A failure** empties the post item: its block becomes the empty
   text block, which every consumer skips (`visibleText`). The call
   shows as a failed step.
-- **An abort** during the stream keeps the row with the text that
-  came, as an aborted reply keeps its text today; the view appends
-  the entry at the abort so that a rebuild makes the same row. The
-  implementer first checks on the real pi that an aborted message
-  stores the partial arguments; if not, an abort empties the row.
+- **An abort** during the stream empties the post row, as a failure
+  does, and the view appends no entry. The check on the real pi
+  showed that an aborted assistant message stores the call's
+  arguments as `{}`, so a rebuild cannot make the row; the live
+  path does the same, and the two agree. The text that came is
+  gone from the chat. This is the second case in which a shown
+  text goes away.
 - **The call's step.** The call stays a `tool` block with `post`
   and its arguments cut as every tool's. It is the step "post to
   NAME" in every chat but NAME's ("Where a run's steps show"). The step holds the text a
@@ -632,8 +634,9 @@ Unit 2, in the same files:
   id are errors that hold the list and change no entry.
 - A post into an archived topic restores it and sends no notice.
 - Streamed arguments give patches with a suffix on the post item.
-- A rebuild gives the same items as the live path, also for an
-  aborted call. A move of a post changes its topic.
+- A rebuild gives the same items as the live path. An aborted call
+  leaves an empty post item, no entry and no post row, live and
+  rebuilt. A move of a post changes its topic.
 - A subagent's transcript of the same messages gives `text` blocks,
   and a subagent has neither tool.
 - The sidebar line is the post's first line, not the model's text.
@@ -669,7 +672,8 @@ plan's assumption goes back to the planner:
    two such messages are delivered and recorded in the order of
    their sends.
 3. A tool call's partial arguments are in the message of each
-   `message_update`, and an aborted message stores them.
+   `message_update`. Done: it holds. An aborted message stores the
+   call's arguments as `{}`, so an abort empties the post row.
 4. `sendCustomMessage` with no `triggerTurn` appends at once with no
    run and after the model step in a run, and what it does during a
    compaction.

@@ -80,6 +80,7 @@ export function stepInfo(step: StepInput & { args: Record<string, unknown> }) {
   }
   if (step.kind !== 'block') throw Error('Missing agent step');
   const { block, item } = step;
+  if (block.type === 'output') return { label: 'output', labelClass: 'name', detail: markdownLine(block.text), kind: 'output' };
   if (block.type === 'thinking') {
     const first = block.text.indexOf('\n');
     const second = first < 0 ? -1 : block.text.indexOf('\n', first + 1);
@@ -121,7 +122,8 @@ export function stepParts(step: StepInput & { args: Record<string, unknown> }, i
   if (step.kind !== 'block') return [];
   const { block } = step, parts: Part[] = [];
   const log = (job: NonNullable<Extract<Block, { type: 'tool' }>['job']>): Part => ({ kind: 'log', job, text: 'log: ' + job.log + (job.gone ? '' : ' open') });
-  if (block.type === 'thinking' && block.redacted) parts.push({ kind: 'redacted', text: block.text || 'Redacted thinking' });
+  if (block.type === 'output') parts.push({ kind: 'result', text: block.text, note: false });
+  else if (block.type === 'thinking' && block.redacted) parts.push({ kind: 'redacted', text: block.text || 'Redacted thinking' });
   else if (block.type === 'tool') {
     if (info.edit) {
       const { old, next, prefix, suffix } = info.edit;

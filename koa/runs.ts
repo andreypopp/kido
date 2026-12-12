@@ -5,7 +5,8 @@ export type Placed = { kind: WireItem['kind']; topic?: TopicId; stop?: string; e
 export function placeInTopic(item: Placed, topic: TopicId, fresh = false): 'own' | 'wide' | 'none' {
   if (fresh && item.kind !== 'notify' && item.kind !== 'command') return 'none';
   switch (item.kind) {
-    case 'assistant': case 'agent': case 'job': case 'notice': return 'wide';
+    case 'assistant': return item.topic ? item.topic === topic ? 'own' : 'none' : 'wide';
+    case 'agent': case 'job': case 'notice': return 'wide';
     case 'user': case 'bash': return item.topic ? item.topic === topic ? 'own' : 'none' : 'wide';
     case 'notify': case 'command': return item.topic ? item.topic === topic ? 'own' : 'none' : 'wide';
     case 'summary': return 'wide';

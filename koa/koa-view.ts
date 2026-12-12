@@ -1,4 +1,4 @@
-import { noTopics, foldTopics, stepTopics, topicSnapshot, allTopics, hasTopic, messageTopic, MESSAGE, resolveTopic, TOPIC, BASH, type TopicEdit, type Topics, type Small, nameTopic, nameable, resolveTopicRef, topicLabel } from './koa-topics.ts';
+import { noTopics, foldTopics, stepTopics, topicSnapshot, allTopics, hasTopic, messageTopic, postMessage, MESSAGE, resolveTopic, TOPIC, BASH, type TopicEdit, type Topics, type Small, nameTopic, nameable, resolveTopicRef, topicLabel } from './koa-topics.ts';
 import { parseTopicId, parseTopicName, normalizeTopicName, type TopicId, type TopicName } from './records.ts';
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
@@ -44,12 +44,14 @@ type ViewOptions = {
 
 export type AgentView = ReturnType<typeof createView>;
 
+const sidebarLine = (text: string): string => markdownLine(text.replace(/^(?:[^\S\n]*\n)+/, ''));
+
 function messageLine(message: Extract<AgentSessionEvent, { type: 'message_end' }>['message'], attachments: readonly Attachment[]): string {
   if (message.role !== 'user' && message.role !== 'assistant') return '';
   const source = contentText(message.content);
   const text = message.role === 'user' ? decodePrompt(source, attachments).text : source;
   if (message.role === 'user' && text.startsWith('/')) return '';
-  return markdownLine(text.replace(/^(?:[^\S\n]*\n)+/, ''));
+  return sidebarLine(text);
 }
 
 export function createView(options: ViewOptions) {
@@ -170,8 +172,9 @@ export function createView(options: ViewOptions) {
   };
   const restoreMessage = () => {
     lastText = '';
-    for (const entry of options.agent().session.sessionManager.getBranch()) {
-      if (entry.type === 'message') lastText = messageLine(entry.message, []) || lastText;
+    for (const item of feed.items()) {
+      if (item.kind === 'user' && !item.text.startsWith('/')) lastText = sidebarLine(item.text) || lastText;
+      if (item.kind === 'assistant' && (!options.root || item.post)) for (const block of item.blocks) if (block.type === 'text') lastText = sidebarLine(block.text) || lastText;
     }
     status(root.value, lastText);
   };
@@ -180,13 +183,12 @@ export function createView(options: ViewOptions) {
     if (life.type !== "switching" && life.type !== "reloading") life = { type: "starting" };
     const { session, runtime } = options.agent();
     state.sessionId = session.sessionId; nameSession(session);
-    restoreMessage();
     state.model = session.model; state.thinking = session.thinkingLevel; state.sessionFile = session.sessionFile;
     levels(false);
     const count = stats(false);
     state.cwd = runtime.cwd;
     options.title(own());
-    publish(true); rebuild();
+    publish(true); rebuild(); restoreMessage();
     if (life.type === "starting" || life.type === "switching" || life.type === "reloading") { life = { type: "ready" }; publish(); }
     return count;
   };
@@ -243,7 +245,7 @@ export function createView(options: ViewOptions) {
       }
       case "message_end": {
         if (options.root && (event.message.role === 'user' || event.message.role === 'assistant' || event.message.role === 'bashExecution')) { unrecorded.push(event.message); recordMessages(); }
-        const line = messageLine(event.message, userAttachments);
+        const line = options.root && event.message.role === 'assistant' ? '' : messageLine(event.message, userAttachments);
         if (event.message.role === "custom" && event.message.display) options.agentsChanged();
         feed.message(event.message, "end", event.message.role === "assistant" ? Date.now() : undefined, event.message.role === "user" ? userAttachments : []);
         if (event.message.role === "user") {
@@ -355,20 +357,35 @@ export function createView(options: ViewOptions) {
     replacing: () => { cancelDialogs(); newSessionScope(); switchingUI = []; life = { type: "switching" }; publish(); },
     replaced,
     replaceFailed: (error: unknown, torn: boolean) => { replaySwitching(); if (torn) { resetSession(); fail(error); } else { life = { type: "ready" }; publish(); } },
-    treeNavigated: (editorText: string | undefined) => { cancelNames(); restoreMessage(); rebuild(); if (editorText) state.editor = { id: randomUUID(), text: editorText }; publish(); },
+    treeNavigated: (editorText: string | undefined) => { cancelNames(); rebuild(); restoreMessage(); if (editorText) state.editor = { id: randomUUID(), text: editorText }; publish(); },
     notify: (message: string, level: "info" | "warning" | "error") => feed.notify(message, level),
     shutdown: () => options.shutdown(),
+  };
+  const workTopic = (text: string): TopicId => {
+    const ref = resolveTopicRef(topics, text);
+    if (ref.type === 'known') return ref.topic;
+    if (ref.type !== 'new') throw Error(`${ref.type === 'ambiguous' ? 'Ambiguous' : 'Unknown'} topic: ${text}\n${allTopics(topics).map(row => topicLabel(topics, row.id)).join('\n')}`);
+    const topic = parseTopicId(randomUUID());
+    if (!topic) throw Error('Invalid minted topic id');
+    ensureTopic(topic); editTopic({ topic, change: { type: 'name', name: ref.name, by: 'model' } }); publish(); return topic;
   };
   return {
     feed, attached, prompts: pendingPrompts, state, hooks, own, editTopic, ensureTopic,
     dropEmptyTopic(topic: TopicId) { listed = undefined; if (!listedTopics().topics.some(row => row.id === resolveTopic(topics, topic))) editTopic({ topic, change: { type: 'dropped' } }); listed = undefined; },
-    workTopic(text: string): TopicId {
-      const ref = resolveTopicRef(topics, text);
-      if (ref.type === 'known') return ref.topic;
-      if (ref.type !== 'new') throw Error(`${ref.type === 'ambiguous' ? 'Ambiguous' : 'Unknown'} topic: ${text}\n${allTopics(topics).map(row => topicLabel(topics, row.id)).join('\n')}`);
-      const topic = parseTopicId(randomUUID());
-      if (!topic) throw Error('Invalid minted topic id');
-      ensureTopic(topic); editTopic({ topic, change: { type: 'name', name: ref.name, by: 'model' } }); publish(); return topic;
+    workTopic,
+    post(call: string, text: string, message: string): string {
+      if (!message.trim()) throw Error('The message is empty');
+      const made = resolveTopicRef(topics, text).type === 'new';
+      const topic = workTopic(text), row = lookupTopic(topic);
+      const restored = row?.archived;
+      if (restored) editTopic({ topic, change: { type: 'archive', archived: false } });
+      const at = feed.postAt(call) ?? Date.now();
+      appendTopic(MESSAGE, { type: 'post', call, topic, at });
+      feed.post(call, topic, message, at);
+      const line = sidebarLine(message);
+      if (line) { lastText = line; status(root.value, line); }
+      publish();
+      return `Posted to ${made ? 'new topic' : 'topic'} ${topic}: ${row?.name ?? 'New topic'}${restored ? ' (restored from the archive)' : ''}.`;
     },
     prepareCommand(topic: TopicId, command: string) {
       ensureTopic(topic);
@@ -414,8 +431,8 @@ export function createView(options: ViewOptions) {
       const row = lookupTopic(target); if (!row) return { type: 'unknown' };
       const message = feed.messageAt(seq);
       if (!message) return { type: 'refused', reason: 'row' };
-      if (messageTopic(topics, message.at, message.index) === row.id) return { type: 'unchanged' };
-      appendTopic(MESSAGE, { type: 'user', ...message, topic: row.id });
+      if ((message.type === 'user' ? messageTopic(topics, message.at, message.index) : postMessage(topics, message.call)?.topic) === row.id) return { type: 'unchanged' };
+      appendTopic(MESSAGE, { ...message, topic: row.id });
       feed.retopic(seq, row.id); publish();
       return { type: 'changed' };
     },

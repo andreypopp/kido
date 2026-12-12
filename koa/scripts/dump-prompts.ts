@@ -53,6 +53,7 @@ await withEnv({ KO_SOCKET: "/unused/socket", PATH: fileURLToPath(new URL("../../
 out.push("```", event.systemPromptOptions.promptGuidelines.join("\n\n") || "<none>", "```", "");
 
 out.push("## Tools", "");
+function printTools(tools: Tool[]) {
 for (const t of tools) {
   out.push(`### ${t.name}`, "");
   out.push("description:", "", "```", t.description, "```", "");
@@ -73,12 +74,15 @@ for (const t of tools) {
   }
   out.push("");
 }
+}
+printTools(tools);
 
 const root = createFakePi(undefined, [], createChannel());
 koaExtension(root.pi);
 const rootGuidelines: string[] = [], rootSections: Record<string, string> = {};
 await root.emit('before_agent_start', { systemPromptOptions: { promptGuidelines: rootGuidelines, sections: rootSections } });
 out.push('## Root agent additions', '', 'Guidelines:', '', '```', ...rootGuidelines.filter(rule => !event.systemPromptOptions.promptGuidelines.includes(rule)), '```', '', 'Sections:', '', '```', ...Object.values(rootSections), '```', '');
+printTools([...root.tools.values()].filter(tool => !registered.has(tool.name)) as Tool[]);
 out.push('### Root-only tool parameters', '');
 for (const name of ['spawn_agent', 'async_bash']) {
   const tool = root.tools.get(name) as Tool | undefined, schema = tool?.parameters?.properties?.topic;

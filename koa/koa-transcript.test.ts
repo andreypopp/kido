@@ -39,6 +39,98 @@ function record(line: string | undefined) {
 
 
 
+test('posts to a new name and a known topic keep call order live and after rebuild', t => {
+  const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'); assert.ok(A && B);
+  const entries: SessionEntry[] = [{ type: 'custom', id: '00000001', parentId: null, timestamp: new Date(1).toISOString(), customType: TOPIC, data: { topic: A, change: { type: 'made' } } }];
+  const topics = foldTopics(entries), view = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages, topics: () => topics }); t.after(() => view.close());
+  const message = { ...assistant(''), stopReason: 'toolUse' as const, content: [{ type: 'toolCall' as const, id: 'new', name: 'post_message', arguments: { topic: 'New subject', message: 'First post' } }, { type: 'toolCall' as const, id: 'known', name: 'post_message', arguments: { topic: A, message: 'Second post' } }] };
+  view.message(message, 'start'); view.message(message, 'end');
+  const append = (entry: SessionEntry) => { entry.parentId = entries.at(-1)?.id ?? null; entries.push(entry); stepTopics(topics, entry); };
+  append({ type: 'message', id: '00000002', parentId: null, timestamp: new Date(2).toISOString(), message });
+  append({ type: 'custom', id: '00000003', parentId: null, timestamp: new Date(3).toISOString(), customType: TOPIC, data: { topic: B, change: { type: 'made' } } });
+  for (const [index, call, topic, text] of [[4, 'new', B, 'First post'], [6, 'known', A, 'Second post']] as const) {
+    append({ type: 'custom', id: String(index).padStart(8, '0'), parentId: null, timestamp: new Date(index).toISOString(), customType: MESSAGE, data: { type: 'post', call, topic, at: message.timestamp } });
+    view.post(call, topic, text, message.timestamp);
+    const result = { role: 'toolResult' as const, toolCallId: call, toolName: 'post_message', content: [{ type: 'text' as const, text: 'Posted' }], isError: false, timestamp: index + 1 };
+    view.message(result, 'end');
+    append({ type: 'message', id: String(index + 1).padStart(8, '0'), parentId: null, timestamp: new Date(index + 1).toISOString(), message: result });
+  }
+  const order = () => view.items().flatMap(item => item.kind === 'assistant' && item.post ? [item.post.call] : []);
+  const live = order(); assert.deepEqual(live, ['new', 'known']);
+  view.rebuild(entries, 'session', entries.at(-1)?.id);
+  assert.deepEqual(order(), live);
+});
+
+test('root output and streamed posts patch with a suffix and rebuild from successful calls only', t => {
+  const A = parseTopicId('aaaaaaaa'); assert.ok(A);
+  const entries: SessionEntry[] = [{ type: 'custom', id: '00000001', parentId: null, timestamp: new Date(1).toISOString(), customType: TOPIC, data: { topic: A, change: { type: 'made' } } }];
+  const topics = foldTopics(entries);
+  const view = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages, topics: () => topics }); t.after(() => view.close());
+  const message = { ...assistant('Output'), timestamp: 2, stopReason: 'toolUse' as const, content: [{ type: 'text' as const, text: 'Output' }, { type: 'toolCall' as const, id: 'post', name: 'post_message', arguments: { topic: A, message: 'Hello' } }] };
+  const lines = request(view, '/events');
+  view.message(message, 'start');
+  message.content[1] = { type: 'toolCall', id: 'post', name: 'post_message', arguments: { topic: A, message: 'Hello world' } };
+  view.message(message, 'update'); view.toolRunning('post', 3);
+  assert.ok(lines.map(record).some(row => row.type === 'patch' && row.seq === 1 && row.blocks.some((block: { suffix?: string }) => block.suffix === ' world')));
+  view.message(message, 'end', 4);
+  const entry: SessionEntry = { type: 'custom', id: '00000002', parentId: '00000001', timestamp: new Date(3).toISOString(), customType: MESSAGE, data: { type: 'post', call: 'post', topic: A, at: 2 } };
+  entries.push(entry); stepTopics(topics, entry);
+  view.post('post', A, 'Hello world', 2);
+  const result = { role: 'toolResult' as const, toolCallId: 'post', toolName: 'post_message', content: [{ type: 'text' as const, text: 'Posted' }], isError: false, timestamp: 5 };
+  view.message(result, 'end');
+  const live = request(view, '/events').map(record).find(row => row.type === 'reset').items;
+  assert.equal(live[0].blocks[0].type, 'output');
+  assert.equal(live[0].blocks[1].post.topic, A);
+  assert.deepEqual(live[1].post, { call: 'post' });
+  assert.equal(live[1].topic, A); assert.equal(live[1].final, true);
+  assert.equal(countedMessage(live[0]), false); assert.equal(countedMessage(live[1]), true);
+  const page = JSON.parse(request(view, '/items?topic=' + A + '&before=99').join(''));
+  assert.ok(page.items.some((item: WireItem) => item.seq === 1));
+  entries.push({ type: 'message', id: '00000003', parentId: '00000002', timestamp: new Date(2).toISOString(), message }, { type: 'message', id: '00000004', parentId: '00000003', timestamp: new Date(5).toISOString(), message: result });
+  view.rebuild(entries, 'session', '00000004');
+  const rebuilt = request(view, '/events').map(record).find(row => row.type === 'reset').items;
+  assert.deepEqual(rebuilt.map((item: WireItem) => item.kind === 'assistant' ? { post: item.post, blocks: item.blocks.map(block => block.type === 'tool' ? { type: block.type, post: block.post } : block), topic: item.topic, final: item.final } : item), live.map((item: WireItem) => item.kind === 'assistant' ? { post: item.post, blocks: item.blocks.map(block => block.type === 'tool' ? { type: block.type, post: block.post } : block), topic: item.topic, final: item.final } : item));
+  const B = parseTopicId('bbbbbbbb'); assert.ok(B);
+  const move: SessionEntry = { type: 'custom', id: '00000005', parentId: '00000004', timestamp: new Date(6).toISOString(), customType: MESSAGE, data: { type: 'post', call: 'post', topic: B, at: 2 } };
+  const movedLines = request(view, '/events');
+  entries.push(move); stepTopics(topics, move); view.retopic(1, B);
+  const movedModel = view.items()[0]; assert.ok(movedModel.kind === 'assistant');
+  const movedBlock = movedModel.blocks[1]; assert.ok(movedBlock.type === 'tool');
+  assert.equal(movedBlock.post?.topic, B);
+  assert.ok(movedLines.map(record).some(row => row.type === 'patch' && row.seq === 0 && row.blocks.some((change: { block?: { post?: { topic: string } } }) => change.block?.post?.topic === B)));
+  assert.deepEqual(view.messageAt(1), { type: 'post', call: 'post', at: 2 });
+  view.rebuild(entries, 'session', '00000005');
+  const movedReset = request(view, '/events').map(record).find(row => row.type === 'reset');
+  assert.equal(movedReset.items[1].topic, B);
+  assert.equal(movedReset.items[0].blocks[1].post.topic, B);
+  const child = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages }); t.after(() => child.close());
+  child.rebuild(entries, 'child', '00000004');
+  const childItems = child.items(); assert.equal(childItems.length, 1);
+  assert.ok(childItems[0].kind === 'assistant'); assert.equal(childItems[0].blocks[0].type, 'text');
+});
+
+test('failed and aborted posts empty their streamed text and are absent after rebuild', t => {
+  const A = parseTopicId('aaaaaaaa'); assert.ok(A);
+  for (const aborted of [false, true]) {
+    const topics = foldTopics([{ type: 'custom', id: '00000001', parentId: null, timestamp: new Date(1).toISOString(), customType: TOPIC, data: { topic: A, change: { type: 'made' } } }]);
+    const view = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages, topics: () => topics }); t.after(() => view.close());
+    const message = { ...assistant(''), content: [{ type: 'toolCall' as const, id: 'bad', name: 'post_message', arguments: { topic: A, message: 'Partial' } }] };
+    view.message(message, 'start');
+    assert.equal(view.items().length, 2);
+    view.message({ ...message, stopReason: aborted ? 'aborted' : 'toolUse', ...(aborted ? { content: [{ type: 'toolCall', id: 'bad', name: 'post_message', arguments: {} }] } : {}) }, 'end');
+    if (!aborted) view.toolDone('bad', [{ type: 'text', text: 'Failed' }], true, 3);
+    const item = view.items()[1]; assert.ok(item.kind === 'assistant'); assert.deepEqual(item.blocks, [{ type: 'text', text: '' }]);
+    assert.equal(item.final, true);
+    if (aborted) { const model = view.items()[0]; assert.ok(model.kind === 'assistant'); const block = model.blocks[0]; assert.ok(block.type === 'tool'); assert.equal(block.post, undefined); }
+    const stored = { ...message, stopReason: aborted ? 'aborted' as const : 'toolUse' as const, ...(aborted ? { content: [{ type: 'toolCall' as const, id: 'bad', name: 'post_message', arguments: {} }] } : {}) };
+    const entries: SessionEntry[] = [{ type: 'message', id: '00000002', parentId: null, timestamp: new Date(2).toISOString(), message: stored }];
+    if (!aborted) entries.push({ type: 'message', id: '00000003', parentId: '00000002', timestamp: new Date(3).toISOString(), message: { role: 'toolResult', toolCallId: 'bad', toolName: 'post_message', content: [{ type: 'text', text: 'Failed' }], isError: true, timestamp: 3 } });
+    view.rebuild(entries, 'session', entries.at(-1)?.id);
+    assert.equal(view.items().some(row => row.kind === 'assistant' && row.post), false);
+    assert.equal(view.items().some(countedMessage), false);
+  }
+});
+
 test('a message move changes one user row and rebuild keeps the same projection', t => {
   const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'); assert.ok(A && B);
   const entry = (id: string, customType: string, data: unknown): SessionEntry => ({ type: 'custom', id, parentId: null, timestamp: new Date(1).toISOString(), customType, data });
@@ -65,7 +157,7 @@ test('a message move changes one user row and rebuild keeps the same projection'
   view.rebuild(entries, 'session', '00000008');
   assert.deepEqual(JSON.parse(request(view, '/items?topic=' + B + '&before=99').join('')).items, live.map((row: WireItem) => ({ ...row, revision: 0 })));
 });
-test('a sparse topic window retains its leading session-wide run and reports coverage', t => {
+test('a sparse topic window counts posts not output and reports coverage', t => {
   const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'); assert.ok(A && B);
   const topics = foldTopics([A, B].flatMap((topic, index): SessionEntry[] => [
     { type: 'custom', id: String(index).padStart(8, '0'), parentId: null, timestamp: new Date(1).toISOString(), customType: TOPIC, data: { topic, change: { type: 'made' } } },
@@ -76,9 +168,13 @@ test('a sparse topic window retains its leading session-wide run and reports cov
   view.message({ ...assistant(''), content: [{ type: 'thinking', thinking: 'First step' }] }, 'end');
   view.message({ role: 'user', content: 'hidden B boundary', timestamp: 2 }, 'end');
   view.message({ ...assistant(''), content: [{ type: 'thinking', thinking: 'Continuation' }, { type: 'text', text: 'First counted answer' }] }, 'end');
-  for (let index = 0; index < 99; index++) view.message(assistant('Answer ' + index), 'end');
+  for (let index = 0; index < 100; index++) {
+    const call = 'answer-' + index;
+    stepTopics(topics, { type: 'custom', id: call, parentId: null, timestamp: new Date(3 + index).toISOString(), customType: MESSAGE, data: { type: 'post', call, topic: A, at: 3 + index } });
+    view.post(call, A, 'Answer ' + index, 3 + index);
+  }
   const page = JSON.parse(request(view, `/items?topic=${A}&before=104`).join(''));
-  assert.equal(page.from, 1); assert.equal(page.more, true); assert.equal(page.items[0].seq, 1);
+  assert.equal(page.from, 4); assert.equal(page.more, true); assert.equal(page.items[0].seq, 4);
   assert.equal(page.items.some((item: WireItem) => item.seq === 2), false);
   assert.deepEqual(JSON.parse(request(view, `/items?topic=${B}&before=2`).join('')), { epoch: view.epoch, from: 2, more: false, items: [] });
 });

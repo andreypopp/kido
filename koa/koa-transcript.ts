@@ -1,4 +1,4 @@
-import { messageTopic, resolveTopic, firstTopic, pairedBashTopic, type Topics } from './koa-topics.ts';
+import { messageTopic, postMessage, resolveTopicRef, resolveTopic, firstTopic, pairedBashTopic, type Topics } from './koa-topics.ts';
 import { parseTopicId, type TopicId } from './records.ts';
 import { countedMessage, runParts, runOf, selectTopicRows, placeInTopic, type Placed, type RunContext } from './runs.ts';
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -127,10 +127,6 @@ const logged = (job: JobRef, seen: Map<string, boolean>): WireJob => {
   return present ? job : { ...job, gone: true };
 };
 
-function final(item: Assistant): boolean {
-  return item.lifecycle === "ended" && item.blocks.every((b) => b.type !== "tool" || b.state.type === "done" || b.state.type === "not_run");
-}
-
 function notRun(item: Assistant): void {
   for (const block of item.blocks) if (block.type === "tool" && block.state.type === "pending") block.state = { type: "not_run" };
 }
@@ -142,7 +138,8 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     if (!topics) return undefined;
     switch (item.kind) {
       case 'user': return messageTopic(topics(), item.at, item.index);
-      case 'assistant': case 'job': case 'agent': case 'notice': return undefined;
+      case 'assistant': return item.post ? postMessage(topics(), item.post.call)?.topic ?? tools.get(item.post.call)?.block.post?.topic : undefined;
+      case 'job': case 'agent': case 'notice': return undefined;
       case 'bash': return item.topic ? resolveTopic(topics(), item.topic) : undefined;
       case 'notify': case 'command': return item.topic ? resolveTopic(topics(), item.topic) : undefined;
       default: return undefined;
@@ -196,6 +193,8 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
   let assistant: number | undefined;
   let subscribers = new Set<ServerResponse>();
   const tools = new Map<string, { item: Assistant; block: Extract<Block, { type: "tool" }> }>();
+  const posts = new Map<string, Assistant>();
+  let replayCalls: Set<string> | undefined;
   const dirty = new Set<number>();
   const sent = new Map<number, Assistant>();
   const pending = new Map<number, { message: Extract<AgentMessage, { role: "assistant" }>; phase: "update" | "end" }>();
@@ -233,10 +232,25 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     if (!flushTimer) flushTimer = later(flush, flushMs);
   };
   const publish = (item: Item): void => { dirty.add(item.seq); };
+  const final = (item: Assistant): boolean => {
+    if (item.post) { const state = tools.get(item.post.call)?.block.state; return !state || state.type === 'done' || state.type === 'not_run'; }
+    return item.lifecycle === 'ended' && item.blocks.every(block => block.type !== 'tool' || block.state.type === 'done' || block.state.type === 'not_run');
+  };
+  const post = (call: string, topic: TopicId | undefined, text: string, at: number): void => {
+    let item = posts.get(call);
+    if (!item) {
+      item = { kind: 'assistant', post: { call }, seq: items.length, revision: 0, at, blocks: [], stop: '', error: '', lifecycle: 'ended', get final() { return final(this); } };
+      posts.set(call, item); items.push(item);
+    }
+    item.blocks = [{ type: 'text', text }];
+    const tool = tools.get(call);
+    if (tool && topic) tool.block.post = { topic };
+    publish(item);
+  };
   const applyAssistant = (item: Assistant, message: Extract<AgentMessage, { role: "assistant" }>, ended: boolean): void => {
     const previousBlocks = item.blocks;
     item.blocks = message.content.flatMap((block, index): Block[] => {
-      if (block.type === "text") return [{ type: 'text', text: block.text }];
+      if (block.type === "text") return [{ type: topics ? 'output' : 'text', text: block.text }];
       if (block.type === "thinking") {
         const previous = previousBlocks[index];
         return [{ type: "thinking", text: block.thinking, redacted: !!block.redacted, ...(previous?.type === "thinking" ? { started: previous.started, ended: previous.ended } : {}) }];
@@ -246,6 +260,16 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       const card = existing && existing.state.type !== 'pending' ? existing.agent : agentCall(block.name, block.arguments);
       if (card) next.agent = sameAgent(existing?.agent, card) ? existing?.agent : card;
       tools.set(block.id, { item, block: next });
+      if (topics && block.name === 'post_message') {
+        const stored = postMessage(topics(), block.id);
+        const ref = !stored && typeof block.arguments.topic === 'string' ? resolveTopicRef(topics(), block.arguments.topic) : undefined;
+        const topic = stored?.topic ?? (ref?.type === 'known' ? ref.topic : undefined);
+        if ((!replayCalls || replayCalls.has(block.id) && stored) && !posts.has(block.id)) post(block.id, topic, '', stored?.at ?? message.timestamp);
+        if (topic) {
+          next.post = { topic };
+          if (typeof block.arguments.message === 'string' && (!replayCalls || replayCalls.has(block.id) && stored)) post(block.id, topic, block.arguments.message, stored?.at ?? message.timestamp);
+        } else delete next.post;
+      }
       return [next];
     });
     item.stop = message.stopReason;
@@ -253,6 +277,10 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     item.lifecycle = ended ? "ended" : "streaming";
     if (ended && (message.stopReason === "error" || message.stopReason === "aborted")) {
       notRun(item);
+      for (const block of item.blocks) if (block.type === 'tool' && block.state.type === 'not_run') {
+        const row = posts.get(block.id);
+        if (row) { row.blocks = [{ type: 'text', text: '' }]; publish(row); }
+      }
     }
     publish(item);
   };
@@ -261,7 +289,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     if (a.type !== "tool" && b.type !== "tool") return a.text === b.text && a.redacted === b.redacted && (a.type !== "thinking" || sameTiming(a, b));
     if (a.type !== "tool" || b.type !== "tool") return false;
     const left = "result" in a.state ? a.state.result?.images : undefined, right = "result" in b.state ? b.state.result?.images : undefined;
-    return sameTiming(a, b) && a.durationMs === b.durationMs && a.exit === b.exit && a.id === b.id && a.name === b.name && sameAgent(a.agent, b.agent) && sameJob(a.job, b.job) && sameText(a.args, b.args) && a.state.type === b.state.type
+    return sameTiming(a, b) && a.durationMs === b.durationMs && a.exit === b.exit && a.id === b.id && a.name === b.name && a.post?.topic === b.post?.topic && sameAgent(a.agent, b.agent) && sameJob(a.job, b.job) && sameText(a.args, b.args) && a.state.type === b.state.type
       && sameText("result" in a.state ? a.state.result : undefined, "result" in b.state ? b.state.result : undefined)
       && left?.length === right?.length && (left?.every((ref, index) => ref === right?.[index]) ?? true)
       && (a.state.type !== "done" || b.state.type === "done" && a.state.error === b.state.error);
@@ -308,6 +336,11 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
         if (held.type === "done") {
           if (held.at !== undefined) found.block.ended = held.at;
           if (held.durationMs !== undefined) found.block.durationMs = held.durationMs;
+        }
+        const row = posts.get(id);
+        if (row && held.type === 'done') {
+          if (held.error) row.blocks = [{ type: 'text', text: '' }];
+          publish(row);
         }
         publish(found.item);
       } catch (error) { process.stderr.write(`koa: transcript: ${errorText(error)}\n`); }
@@ -442,12 +475,13 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     dirty.clear();
     pending.clear();
     pendingTools.clear();
-    tools.clear();
+    tools.clear(); posts.clear();
     const byId = new Map(entries.map(entry => [entry.id, entry]));
     const active: SessionEntry[] = [];
     for (let entry = leafId === null ? undefined : byId.get(leafId); entry; entry = entry.parentId === null ? undefined : byId.get(entry.parentId)) { active.push(entry); byId.delete(entry.id); }
     active.reverse();
     const replayMessages = active.flatMap(sessionEntryToContextMessages);
+    replayCalls = new Set(replayMessages.flatMap(message => message.role === 'toolResult' && !message.isError ? [message.toolCallId] : []));
     const extra = [
       ...notices.map(notice => ({ type: 'notice' as const, at: notice.at, notice })),
       ...active.flatMap(entry => { const decoded = decodeAnnotation(entry); return decoded ? [{ type: 'annotation' as const, at: decoded.at, entry }] : []; }),
@@ -470,6 +504,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       }
     }
     flush(false);
+    replayCalls = undefined;
     for (const item of items) if (item.kind === "assistant") notRun(item);
     sent.clear();
     const record = reset();
@@ -581,7 +616,23 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     items: (): readonly Item[] => items,
     get epoch() { return epoch; },
     userIndex(at: number) { return userIndices.get(at) ?? 0; },
-    messageAt(seq: number): { at: number; index: number } | undefined { const item = items[seq]; return item?.kind === 'user' ? { at: item.at, index: item.index } : undefined; },
-    retopic(seq: number, topic: TopicId) { flush(); append({ kind: 'retopic', ranges: [[seq, seq]], topic }); },
+    messageAt(seq: number): { type: 'user'; at: number; index: number } | { type: 'post'; at: number; call: string } | undefined { const item = items[seq]; return item?.kind === 'user' ? { type: 'user', at: item.at, index: item.index } : item?.kind === 'assistant' && item.post ? { type: 'post', at: item.at, call: item.post.call } : undefined; },
+    post(call: string, topic: TopicId, text: string, at: number) { flush(); post(call, topic, text, at); flush(); },
+    postAt(call: string) { flush(); return posts.get(call)?.at; },
+    lastAssistantText(topic?: TopicId): string | undefined {
+      flush();
+      const target = topics && topic ? resolveTopic(topics(), topic) : topic;
+      const item = items.findLast(row => row.kind === 'assistant' && countedMessage(row) && (!topics || target !== undefined && itemTopic(row) === target));
+      return item?.kind === 'assistant' ? item.blocks.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n') : undefined;
+    },
+    retopic(seq: number, topic: TopicId) {
+      flush();
+      const row = items[seq], tool = row?.kind === 'assistant' && row.post ? tools.get(row.post.call) : undefined;
+      if (tool) {
+        if (!sent.has(tool.item.seq)) sent.set(tool.item.seq, { ...tool.item, blocks: tool.item.blocks.map(block => ({ ...block })) });
+        tool.block.post = { topic }; publish(tool.item);
+      }
+      append({ kind: 'retopic', ranges: [[seq, seq]], topic });
+    },
     command, jobFacts, attachmentPath, itemFile, release, show, expire: (parent: string) => expire(subscribers, parent), message, thinking, annotation, rebuild, toolRunning, toolPartial, toolDone, state, notify, handle, close, get metrics() { return counters && { ...counters, subscribers: subscribers.size }; } };
 }

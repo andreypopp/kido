@@ -26,6 +26,31 @@ async function fixture(t: { after(hook: () => unknown): void }, replies: Reply[]
   return { session, manager, provider };
 }
 
+test('real pi supplies partial tool arguments in updates and clears them on abort', { timeout: 15000 }, async t => {
+  const { session, manager } = await fixture(t, [{ tools: [{ name: 'post_message', args: { topic: 'Work', message: 'A message that is still streaming' }, pieces: 12 }] }]);
+  const updates: object[] = [];
+  let aborted: Promise<void> | undefined;
+  session.subscribe(event => {
+    if (event.type !== 'message_update' || event.message.role !== 'assistant') return;
+    const call = event.message.content.find(block => block.type === 'toolCall');
+    if (call?.type !== 'toolCall') return;
+    updates.push(structuredClone(call.arguments));
+    if (!aborted && typeof call.arguments.message === 'string' && call.arguments.message.length > 0) aborted = session.abort();
+  });
+  await session.prompt('post something');
+  await aborted;
+  assert.ok(updates.some(args => 'topic' in args && args.topic === 'Work' && !('message' in args)));
+  const partial = updates.find(args => 'message' in args && typeof args.message === 'string' && args.message.length > 0);
+  assert.ok(partial);
+  const entry = manager.getBranch().findLast(entry => entry.type === 'message' && entry.message.role === 'assistant');
+  assert.ok(entry?.type === 'message' && entry.message.role === 'assistant');
+  assert.equal(entry.message.stopReason, 'aborted');
+  const call = entry.message.content.find(block => block.type === 'toolCall');
+  assert.ok(call?.type === 'toolCall');
+  // pi clears a tool call's partial arguments when it stores an aborted message.
+  assert.deepEqual(call.arguments, {});
+});
+
 test('real pi queued user timestamps remain stable and messages keep send order', { timeout: 15000 }, async t => {
   const { session, manager, provider } = await fixture(t, [{ gate: 'first', text: 'first reply' }, { text: 'second reply' }, { text: 'third reply' }]);
   const starts = new Map<string, number>();
