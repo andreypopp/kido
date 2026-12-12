@@ -43,7 +43,7 @@ try {
   await js(page, "window.kodiff.view.scrollTo({type:'item',id:window.kodiff.items.find(item=>item.fileDiff.name==='ko_server/src/router.rs').id,align:'start'})");
   await page.waitForFunction("window.kodiff.view.getRenderedItems().find(item=>item.item.fileDiff.name==='ko_server/src/router.rs')?.element.shadowRoot.querySelector('[data-diff-type=single]')!=null");
   await page.setViewportSize({ width: 440, height: 820 });
-  await page.locator("#tree-button").click();
+  await page.getByRole("button", { name: "Open the tree" }).click();
   await page.locator('#sidebar').waitFor({ state: 'visible', timeout: 5000 });
   const narrowWrap = page.locator('#sidebar footer #wrap button');
   assert.equal(await narrowWrap.isVisible(), true, 'Files menu has a Wrap foot');

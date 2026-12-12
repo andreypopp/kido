@@ -155,7 +155,7 @@ const root = "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDif
     await until(page, "document.body.classList.contains('compact')");
     const boxes = () => js(page, "['diff'].map(id=>document.getElementById(id).getBoundingClientRect().toJSON())");
     const before = await boxes();
-    await page.locator('#tree-button').click();
+    await page.getByRole("button", { name: "Open the tree" }).click();
     await page.getByRole('button', { name: 'Send to @kido-main' }).click();
     await page.locator('#toast button').waitFor();
     assert.deepEqual(await boxes(), before, 'toast does not move the bar or diff');

@@ -181,7 +181,7 @@ try {
   await page.getByText("This comment was deleted in another page", { exact: true }).waitFor();
   assert.equal(await textarea.inputValue(), "Keep this local draft");
   assert.equal(await page.locator(".composer .primary").isDisabled(), true);
-  assert.equal(await js<boolean>(page, "document.activeElement===document.getElementById('filter')"), true);
+  assert.equal(await page.getByRole("textbox", { name: "Filter files" }).evaluate(node => node === node.ownerDocument.activeElement), true);
   process.stdout.write("PASS comments focus caret filter and remotely deleted edit\n");
   assert.deepEqual(errors, []);
 } finally { await run.close(); }

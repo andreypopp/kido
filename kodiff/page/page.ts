@@ -3,11 +3,12 @@ import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { KeysCard } from "../../webview/ui/keys-card.tsx";
 import { FailurePage } from "./failure.tsx";
+import { Head, TreeButton } from "./head.tsx";
 import { Foot, Toast, type ToastMessage } from "./foot.tsx";
 import { createView } from "./view.ts";
 import { createTree } from "./tree.ts";
 import { totals } from "./files.ts";
-import { deliveryTime, directoryLabel } from "./text.ts";
+import { deliveryTime } from "./text.ts";
 import { markdown } from "../markdown.ts";
 import type { Agents, AgentRow, Sent, Failure, Source, State, ReviewAnswer } from "../records.ts";
 import { add, edit, remove, restore, markViewed, type Review, type Comment, type Place } from "../review.ts";
@@ -84,7 +85,8 @@ function element(id: string): HTMLElement {
 }
 const host = element("diff");
 const sidebar = element("sidebar");
-const treeButton = element("tree-button");
+let treeButton: HTMLButtonElement;
+let filter: HTMLInputElement;
 const treeSurface = element("tree-surface");
 const dialogNode = element("tree-dialog");
 if (!(dialogNode instanceof HTMLDialogElement)) throw Error("Missing tree dialog");
@@ -192,25 +194,11 @@ else {
     const files = view.files;
     for (const file of files) if (file.folded || accepted.review.viewed.includes(file.index)) folded.add(file.index);
     view.setFolded(folded);
-    element("source").textContent = label(source);
     const total = totals(files);
-    const added = document.createElement("span");
-    const removed = document.createElement("span");
-    added.className = "add";
-    added.textContent = `+${total.additions}`;
-    removed.className = "del";
-    removed.textContent = `−${total.deletions}`;
-    const directory = document.createElement("span");
-    directory.className = "dir";
-    const directoryText = document.createElement("bdi");
-    directoryText.textContent = source.type === "git" ? directoryLabel(source.directory, source.home) : "";
-    directory.append(directoryText);
-    if (source.type === "git") directory.title = source.directory;
-    const leftOut = source.type === "git" && source.untrackedLeftOut ? ` · ${source.untrackedLeftOut} untracked files left out` : "";
-    const sum = document.createElement("span"); sum.className = "sum";
-    sum.append(`${source.type === "git" ? "\u00a0· " : ""}${files.length} files `, added, " ", removed, leftOut);
-    element("totals").append(directory, sum);
-    element("file-count").textContent = String(files.length);
+    const headRoot = createRoot(element("head"));
+    const treeButtonRoot = createRoot(element("tree-control"));
+    let filterText = "";
+    let columnForced = false;
     let overlay: "closed" | "tree" = "closed";
     let presentation: "column" | "hidden-closed" | "hidden-open" = "column";
     const onTreeFile = (index: number, input: "pointer" | "keyboard") => {
@@ -220,13 +208,17 @@ else {
     };
     tree = createTree(element("tree"), files, view.treeInput, metrics.row, onTreeFile);
     resizeTheme = () => { tree?.setRowHeight(metrics.row); resize(); };
-    element("filter").addEventListener("input", event => {
-      if (event.target instanceof HTMLInputElement) tree?.filter(event.target.value);
-    });
     treeSurface.onclick = event => { if (event.target instanceof Element && !event.target.closest("button")) treeButton.click(); };
-    treeButton.onclick = () => { showFiles(); mode = { type: "tree" }; tree?.focus(cursorFile(view.context, view.getCursor())); };
-    element("column-toggle").onclick = toggleColumn;
-    const viewedTotal = document.createElement("span"); sum.append(viewedTotal);
+    const inputRef = (node: HTMLInputElement | null) => { if (node) filter = node; };
+    const buttonRef = (node: HTMLButtonElement | null) => { if (node) treeButton = node; };
+    function renderHead() {
+      headRoot.render(createElement(Head, {
+        source, files: files.length, ...total, viewed: accepted.review.viewed.length,
+        hidden: presentation !== "column", forced: columnForced, filter: filterText, inputRef,
+        onFilter: value => { filterText = value; tree?.filter(value); flushSync(renderHead); },
+        onColumn: toggleColumn,
+      }));
+    }
     let agentList: Agents | undefined;
     let pending = false;
     let message: string | undefined;
@@ -247,11 +239,15 @@ else {
     function updateControls() {
       const count = accepted.review.comments.length;
       const unsentCount = unsent().length;
-      treeButton.toggleAttribute("disabled", mode.type === "composer");
       const agent = chosen();
-      element("unsent-count").textContent = unsentCount ? String(unsentCount) : "";
       const latest = accepted.review.comments.flatMap(comment => comment.sent ? [comment.sent] : []).sort((a, b) => b.at - a.at)[0];
       flushSync(() => {
+        renderHead();
+        treeButtonRoot.render(createElement(TreeButton, {
+          files: files.length, unsent: unsentCount, disabled: mode.type === "composer",
+          expanded: presentation === "hidden-open", buttonRef,
+          onClick: () => { showFiles(); mode = { type: "tree" }; tree?.focus(cursorFile(view.context, view.getCursor())); },
+        }));
         footRoot.render(createElement(Foot, {
           count, comments: view.getDisplay() === "comments", layout: accepted.review.layout, wrap: accepted.review.wrap,
           sendLabel: agent ? `Send to @${agent.title.replace(/^@/, "")}` : agentList ? "No agent" : "",
@@ -370,7 +366,6 @@ else {
       view.setReview(accepted.review);
       view.setWrap(accepted.review.wrap);
       tree?.setReview(accepted.review);
-      viewedTotal.textContent = accepted.review.viewed.length ? ` · ${accepted.review.viewed.length} viewed` : "";
       const stamp = JSON.stringify(accepted.review.comments);
       if (stamp !== previousComments) {
         previousComments = stamp; message = undefined;
@@ -408,10 +403,9 @@ else {
         document.body.classList.toggle("compact", width < widths.stacked * metrics.px);
         document.body.classList.toggle("tight", width < widths.headerToolbar * metrics.px);
         document.body.dataset.tree = next;
-        const columnButton = element("column-toggle");
-        columnButton.hidden = forced;
-        columnButton.textContent = hidden ? "⇥" : "⇤";
-        columnButton.setAttribute("aria-label", hidden ? "Show the tree column" : "Hide the tree column");
+        columnForced = forced;
+        presentation = next;
+        flushSync(renderHead);
         if (next === "hidden-open") {
           sidebar.hidden = false;
           if (sidebar.parentElement !== treeDialog) treeDialog.append(sidebar);
@@ -422,8 +416,6 @@ else {
           sidebar.hidden = hidden;
         }
         treeSurface.hidden = !hidden;
-        treeButton.setAttribute("aria-expanded", String(next === "hidden-open"));
-        presentation = next;
       };
       const columnChanged = (presentation === "column") !== (next === "column");
       if (columnChanged || view.context.layout !== layout) view.resize(() => { change(); view.setLayout(layout); });
@@ -439,9 +431,6 @@ else {
     view.setCursor(view.getCursor(), false);
     await new Promise<void>(resolve => requestAnimationFrame(() => { view.setCursor(view.getCursor()); resolve(); }));
     host.focus({ preventScroll: true });
-    const input = element("filter");
-    if (!(input instanceof HTMLInputElement)) throw Error("Missing filter input");
-    const filter = input;
     const treeHost = element("tree");
     let returnFocus: HTMLElement = host;
     const cardNode = element("keys-card");
@@ -509,7 +498,7 @@ else {
         controls = [...host.querySelectorAll<HTMLElement>(".composer textarea,.composer button:not(:disabled)")];
       } else {
         controls = [...(presentation === "hidden-open" ? [] : [host]),
-          ...(presentation === "hidden-closed" ? [treeButton, ...element("surface-toast").querySelectorAll<HTMLButtonElement>("button")] : [filter, treeHost, element("column-toggle"),
+          ...(presentation === "hidden-closed" ? [treeButton, ...element("surface-toast").querySelectorAll<HTMLButtonElement>("button")] : [filter, treeHost, ...element("column-toggle").querySelectorAll<HTMLButtonElement>("button"),
             ...footer.querySelectorAll<HTMLButtonElement>("button")])]
           .filter(control => !(control instanceof HTMLButtonElement && control.disabled) && control.getClientRects().length > 0);
       }
@@ -554,7 +543,8 @@ else {
             if (!mode.text || mode.discard === "asked") actions.cancel();
             else { mode.discard = "asked"; view.updateComposer(); }
           } else if (activeMode === "filter") {
-            filter.value = "";
+            filterText = "";
+            flushSync(renderHead);
             tree?.filter("");
             backToDiff();
           } else if (activeMode === "tree" || presentation === "hidden-open") backToDiff();

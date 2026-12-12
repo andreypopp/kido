@@ -49,7 +49,7 @@ try {
     assert.equal(await page.evaluate("getComputedStyle(document.querySelector('.comment-band.sent')).opacity"), '0.7');
     assert.match(await page.locator('#sent-summary').textContent() ?? '', /1 sent to @reviewer \d\d:\d\d/);
     await page.setViewportSize({ width: 440, height: 820 });
-    await page.locator('#tree-button').click();
+    await page.getByRole("button", { name: "Open the tree" }).click();
     await page.locator('#sent-summary').waitFor({ state: 'visible', timeout: 5000 });
     await page.keyboard.press('Escape');
     await page.setViewportSize({ width: 1100, height: 820 });
@@ -153,7 +153,7 @@ try {
   const page = await run.browser.newPage({ viewport: { width: 440, height: 820 } });
   await page.route('**/agents', route => route.fulfill({ json: { type: 'agents', rows: [] } }));
   await page.goto(run.url); await ready(page);
-  await page.locator('#tree-button').click();
+  await page.getByRole("button", { name: "Open the tree" }).click();
   await page.getByRole('button', { name: 'Choose an agent' }).click();
   await page.waitForFunction("document.querySelectorAll('[role=menuitem]').length===1", undefined, { timeout: 5000 });
   assert.equal(await page.getByRole('button', { name: 'No agent', exact: true }).isDisabled(), true);

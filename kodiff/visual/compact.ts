@@ -47,11 +47,11 @@ try {
       await longPage.locator('.fh[data-file="0"]').click();
     }
     if (action === "tree") {
-      await longPage.locator("#filter").fill("long9.ts");
-      await longPage.locator("#filter").press("ArrowDown");
+      await longPage.getByRole("textbox", { name: "Filter files" }).fill("long9.ts");
+      await longPage.getByRole("textbox", { name: "Filter files" }).press("ArrowDown");
       await longPage.keyboard.press("Enter");
       await longPage.waitForFunction("document.getElementById('cursor-description').textContent.includes('long9.ts, file header')");
-      await longPage.locator("#filter").fill("");
+      await longPage.getByRole("textbox", { name: "Filter files" }).fill("");
     }
     await longPage.locator("#diff").evaluate((element, value) => new Promise<void>((resolve, reject) => {
       if (element.scrollTop === value) { resolve(); return; }

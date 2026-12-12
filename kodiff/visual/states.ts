@@ -75,7 +75,7 @@ try {
           await page.mouse.move(last.x + 8, last.y + 8, { steps: 4 }); await page.mouse.up();
           await page.getByRole("textbox", { name: "Comment for the agent" }).fill("waiting is read before the clients get their last frame.");
         }
-        if (state === "hidden-open") await page.locator("#tree-button").click();
+        if (state === "hidden-open") await page.getByRole("button", { name: "Open the tree" }).click();
         if (state === "stuck") {
           await page.locator("#diff").evaluate(node => { node.scrollTop = 520; });
           await page.waitForFunction(`(()=>{const header=document.querySelector('.fh[data-file="3"][data-kodiff-file-line]'),host=document.getElementById("diff");return header&&Math.abs(header.getBoundingClientRect().top-host.getBoundingClientRect().top)<=1})()`);
@@ -92,7 +92,7 @@ try {
         await page.waitForFunction("document.querySelector('#comments-button button').getAttribute('aria-pressed')==='true'");
         await page.getByText('@@ line 6', { exact: true }).filter({ visible: true }).first().waitFor();
       }
-      if (["pick", "noagent"].includes(state)) { if (width === 440) await page.locator("#tree-button").click(); await page.getByRole("button", { name: "Choose an agent" }).click(); await page.getByRole("menu").waitFor(); }
+      if (["pick", "noagent"].includes(state)) { if (width === 440) await page.getByRole("button", { name: "Open the tree" }).click(); await page.getByRole("button", { name: "Choose an agent" }).click(); await page.getByRole("menu").waitFor(); }
       if (state === "sent") await page.locator("#toast").evaluate(node => { node.textContent = "Sent 4 comments to @kido-main"; });
       if (["kcur", "ksel", "kcm", "keys"].includes(state)) {
         await page.locator("#diff").focus();

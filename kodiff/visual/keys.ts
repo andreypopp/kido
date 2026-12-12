@@ -74,7 +74,7 @@ try {
     { name: "tree Enter and Space activate the focused file", async run(page) {
       for (const key of ['Enter', 'Space']) {
         await page.keyboard.press('/');
-        await page.locator('#filter').fill('router.rs');
+        await page.getByRole("textbox", { name: "Filter files" }).fill('router.rs');
         await page.keyboard.press('ArrowDown');
         await page.waitForFunction("document.getElementById('tree').contains(document.activeElement)", undefined, { timeout: 5000 });
         await page.keyboard.press(key);
@@ -669,7 +669,7 @@ try {
       await page.waitForFunction("window.kodiff.tree.getFocusedItem()?.getPath()==='app/design/kodiff/main.png'", undefined, { timeout: 5000 });
       await page.keyboard.press("j"); await page.keyboard.press("j");
       await page.waitForFunction("window.kodiff.tree.getFocusedItem()?.getPath()==='ko/src/main.rs'", undefined, { timeout: 5000 });
-      await page.keyboard.press("Shift+Tab"); await page.waitForFunction("document.activeElement.id==='filter'", undefined, { timeout: 5000 });
+      await page.keyboard.press("Shift+Tab"); assert.equal(await page.getByRole("textbox", { name: "Filter files" }).evaluate(node => node === node.ownerDocument.activeElement), true);
       await page.keyboard.press("Tab");
       await page.waitForFunction("window.kodiff.tree.getFocusedItem()?.getPath()==='app/design/kodiff/main.png'", undefined, { timeout: 5000 });
     } },
@@ -751,7 +751,7 @@ try {
     await page.screenshot({ path: `/tmp/kodiff-keys/keys-${theme}.png` });
     await page.keyboard.press("Tab"); await page.waitForFunction("document.activeElement.getAttribute('aria-label')==='Close'", undefined, { timeout: 5000 });
     await page.keyboard.press("Escape"); await page.waitForFunction("document.activeElement.id==='diff'", undefined, { timeout: 5000 });
-    await page.keyboard.press("Tab"); await page.waitForFunction("document.activeElement.id==='filter'", undefined, { timeout: 5000 });
+    await page.keyboard.press("Tab"); assert.equal(await page.getByRole("textbox", { name: "Filter files" }).evaluate(node => node === node.ownerDocument.activeElement), true);
     await page.keyboard.insertText("main.rs"); await page.keyboard.press("ArrowDown");
     await page.waitForFunction("document.getElementById('tree').contains(document.activeElement)", undefined, { timeout: 5000 });
     await page.keyboard.press("Enter");
@@ -763,7 +763,7 @@ try {
     assert.deepEqual(await js(page, "window.__koFind('needle',false)"), { index: 1, count: 2, loading: false });
     assert.deepEqual(await js(page, "window.__koFind('needle',true)"), { index: 2, count: 2, loading: false });
     assert.deepEqual(await js(page, "(()=>{const pending=window.__koFind('needle',false);window.__koFindCancel();return pending})()"), { cancelled: true });
-    await page.keyboard.press("/"); await page.keyboard.press("Escape"); await page.waitForFunction("document.getElementById('filter').value===''", undefined, { timeout: 5000 });
+    await page.keyboard.press("/"); await page.keyboard.press("Escape"); assert.equal(await page.getByRole("textbox", { name: "Filter files" }).inputValue(), "");
     await page.keyboard.press("t"); await page.keyboard.press("Escape"); await page.waitForFunction("document.activeElement.id==='diff'", undefined, { timeout: 5000 });
     await page.setViewportSize({ width: 500, height: 600 }); await page.waitForFunction("document.body.classList.contains('compact')");
     await page.keyboard.press("/"); await page.waitForFunction("document.getElementById('tree-dialog').open", undefined, { timeout: 5000 });

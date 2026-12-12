@@ -18,7 +18,7 @@ try {
     for (const floating of [false, true]) {
       if (floating) {
         await page.locator("#diff").focus(); await page.keyboard.press("T"); await page.waitForFunction("document.body.dataset.tree==='hidden-closed'");
-        await page.locator("#tree-button").click();
+        await page.getByRole("button", { name: "Open the tree" }).click();
       }
     await js(page, `(()=>{const tree=window.kodiff.tree;tree.focusPath("file${String(count - 1).padStart(3, '0')}.ts");tree.scrollToPath("file${String(count - 1).padStart(3, '0')}.ts");tree.getFileTreeContainer().shadowRoot.querySelector('[role="tree"]').focus({preventScroll:true})})()`);
     await page.waitForFunction(`window.kodiff.tree.getFileTreeContainer().shadowRoot.querySelector('[data-item-path="file${String(count - 1).padStart(3, '0')}.ts"]') !== null`);

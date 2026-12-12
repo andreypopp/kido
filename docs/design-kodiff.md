@@ -400,11 +400,19 @@ require of a copy.
   no frame shows the old state. The parts that the diff library
   mounts (the headers, the bands, the composer) are not React:
   the library makes and removes them with no callback, and the
-  no-jump rules depend on their order of events. The `?` card is the library's `KeysCard` in kodiff's
-  native modal `dialog`, with the library's surface: the dialog
-  keeps the closing rules (a press and a release outside it), the
-  focus and the scroll inside it. The error pages are an island
-  that hides the diff's frame.
+  no-jump rules depend on their order of events ("Comments" under
+  "The libraries"). The islands are the head (`page/head.tsx`: the
+  source, the totals, the column arrow and the filter, a `LineField`
+  with no line at rest), the tree button, the foot
+  (`page/foot.tsx`: the toggles, Send with its menu, the summary and
+  the toast), the error pages and the `?` card. The controller owns
+  the page's state and passes it as props; an island keeps only its
+  components' own layout state. The `?`
+  card (the library's `KeysCard`) and the floating tree keep
+  kodiff's native modal `dialog`, with the library's surface
+  (`.ko-surface`): the dialog makes the diff inert, keeps the
+  closing rules (a press and a release outside it) and the focus,
+  and scrolls inside. The error pages hide the diff's frame.
 - **Widths.** Under 700 design px the layout is stacked. The tree is
   a column from 1000 design px in the split layout and from 720 in
   the stacked layout (the layout that applies, after the 700 rule);

@@ -9,6 +9,7 @@
 @import "../../webview/ui/toggle-words.css";
 @import "../../webview/ui/filled-button.css";
 @import "../../webview/ui/notice-line.css";
+@import "../../webview/ui/line-field.css";
 body.ko-ui{
  --fs-title:round(calc(var(--px) * 14),1px);--lh-title:round(calc(var(--px) * 20),1px);
  --h-control:round(calc(var(--px) * 24),1px);
@@ -32,10 +33,9 @@ html,body{height:100%;margin:0}
 button,input{font:inherit;color:inherit}
 button{cursor:pointer}
 button:disabled{cursor:default}
-button:focus-visible,input:focus-visible{outline:var(--s-1) solid var(--ko-color-4);outline-offset:round(calc(var(--px) * -2),1px)}
+button:focus-visible{outline:var(--s-1) solid var(--ko-color-4);outline-offset:round(calc(var(--px) * -2),1px)}
 [hidden]{display:none!important}
 #body{display:flex;flex:1;min-height:0;position:relative}
-#filter::placeholder{color:var(--faint-text)}
 .compact #layout{display:none}
 #review-controls #layout{justify-self:end}
 #horizontal-scroll{position:absolute;bottom:0;right:0;height:round(calc(var(--px) * 12),1px);overflow-x:auto;overflow-y:hidden;z-index:10;pointer-events:none}
@@ -83,11 +83,12 @@ body.ko-ui{display:flex;flex-direction:column;background:var(--ko-bg);color:var(
 body[data-tree="column"] #sidebar{position:relative}
 body[data-tree="column"] #sidebar::after{content:"";position:absolute;inset:0;pointer-events:none;z-index:11;box-shadow:inset calc(-1 * var(--line-thin)) 0 var(--line-color)}
 .source-line{display:flex;gap:var(--s-3);align-items:center}.source-line .source{flex:1;min-width:0}
-#column-toggle{border:0;background:none;color:var(--secondary);padding:0;font:var(--fs-title)/var(--lh-code) -apple-system,system-ui,sans-serif}
-#tree-dialog{position:fixed;inset:var(--s-4) auto var(--s-4) var(--s-4);margin:0;padding:0;width:min(round(calc(var(--px) * 264),1px),calc(100% - var(--s-6)));max-width:none;max-height:none;height:calc(100% - var(--s-6));overflow:visible;background:var(--ko-bg);color:var(--ko-fg);border:1px solid var(--line-color);border-radius:round(calc(var(--px) * 10),1px);box-shadow:0 var(--s-5) var(--h-title) rgba(0,0,0,.28)}
+#column-toggle{flex:none;color:var(--secondary);font:var(--fs-title)/var(--lh-code) -apple-system,system-ui,sans-serif}
+#tree-dialog{position:fixed;inset:var(--s-4) auto var(--s-4) var(--s-4);margin:0;padding:0;width:min(round(calc(var(--px) * 264),1px),calc(100% - var(--s-6)));max-width:none;max-height:none;height:calc(100% - var(--s-6));overflow:visible}
 #tree-dialog::backdrop{background:transparent}
 #tree-dialog #sidebar{width:100%;height:100%;border-radius:inherit}
-#tree-surface{position:fixed;z-index:11;left:round(calc(var(--px) * 10),1px);bottom:round(calc(var(--px) * 10),1px);height:round(calc(var(--px) * 26),1px);max-width:calc(100% - round(calc(var(--px) * 20),1px));display:flex;align-items:center;gap:var(--s-4);padding:0 var(--s-4);background:var(--ko-bg);border:1px solid var(--line-color);border-radius:var(--s-4);box-shadow:0 var(--s-1) var(--s-5) rgba(0,0,0,.18)}
+#tree-surface{position:fixed;z-index:11;left:round(calc(var(--px) * 10),1px);bottom:round(calc(var(--px) * 10),1px);height:round(calc(var(--px) * 26),1px);max-width:calc(100% - round(calc(var(--px) * 20),1px));display:flex;align-items:center;gap:var(--s-4);padding:0 var(--s-4)}
+#tree-control{height:100%;flex:none}
 #tree-button{display:flex;align-items:center;gap:var(--s-3);height:100%;border:0;padding:0;background:none;font-size:var(--fs-small);font-variant-numeric:tabular-nums}
 .tree-glyph{width:round(calc(var(--px) * 13),1px);height:round(calc(var(--px) * 11),1px);border:var(--line-thin) solid var(--secondary);border-radius:var(--r-1);box-shadow:inset var(--s-1) 0 var(--secondary)}
 #unsent-count{color:var(--ko-color-4)}
@@ -97,9 +98,7 @@ body[data-tree="column"] #sidebar::after{content:"";position:absolute;inset:0;po
 .source-block{padding:var(--s-4) var(--s-5) 0}
 .source{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font:600 var(--ko-font-size)/var(--lh-code) var(--ko-font-family)}
 .secondary{color:var(--secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--fs-small);line-height:var(--lh-small)}
-.filter{display:flex;align-items:center;border:0;background:none;gap:var(--s-3);margin:var(--s-3) var(--s-5) var(--s-1);height:round(calc(var(--px) * 20),1px);min-height:round(calc(var(--px) * 20),1px);padding:0;font-size:var(--fs-small)}
-#filter{flex:1;min-width:0;border:0;background:none;padding:0;outline:none;font-size:var(--fs-small)}
-.filter kbd{font:var(--fs-mini)/var(--lh-mini) var(--ko-font-family);color:var(--faint-text)}
+.filter{display:flex;align-items:center;margin:var(--s-3) var(--s-5) var(--s-1);height:round(calc(var(--px) * 20),1px);font-size:var(--fs-small)}
 #tree{flex:1;min-height:0;overflow:auto;padding:0 0 var(--s-3);--trees-padding-inline-override:var(--s-3)}
 footer{display:flex;justify-content:flex-end;flex-wrap:wrap;padding:var(--s-4);gap:var(--s-4)}
 #review-controls{display:grid;grid-template-columns:auto 1fr auto;width:100%;gap:var(--s-4);--ko-control-height:var(--h-control);font-size:var(--fs-small)}
@@ -130,6 +129,5 @@ footer #toast{position:absolute;z-index:10;bottom:100%;left:var(--s-4);right:var
 .fold-info{overflow:hidden;flex:0 0 auto;max-width:100%}
 .comment-text{flex:1 1 calc(var(--px) * 200)}.comment-controls{margin-left:auto}
 .fold:hover{color:var(--ko-fg)}
-.filter:focus-within{box-shadow:inset 0 -1px var(--ko-color-4)}
 .comment[aria-pressed=true]{color:var(--ko-fg)}
 #totals{display:flex}#totals .dir{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;direction:rtl}#totals .dir bdi{direction:ltr;unicode-bidi:isolate}#totals .sum{flex:none;font-variant-numeric:tabular-nums}
