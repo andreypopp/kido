@@ -1447,8 +1447,11 @@ child agent has no gate.
 - A message with no choice (`ko prompt`, the command line, a system
   notice) goes to the running turn's topic, else the newest topic,
   else a new one. A subagent keeps the topic of the turn that spawned
-  it, also when a turn of another topic messages it later; the
-  user's stop of a subagent goes to that subagent's topic.
+  it, also when a turn of another topic messages it later or resumes
+  it after it ended; the user's stop of a subagent goes to that
+  subagent's topic. Only a child with no recorded turn takes the
+  turn that resumes it. So the root's prompt tells it to give each
+  topic its own subagents.
 - A waiting prompt shows as a row only in its topic's chat; a
   waiting notice is not shown until its turn starts. A waiting input
   stays held until its turn's marker is recorded, and leaves the held

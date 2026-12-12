@@ -1995,8 +1995,8 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
   };
 
   // The in-process child of this agent: its registry entry follows the child's creation, its task follows both.
-  const startChild = async (plan: SpawnPlan & { fork: boolean }, task: string): Promise<Agent | { error: string }> => {
-    const turn = host.self.parent ? undefined : host.self.view.feed.turn;
+  const startChild = async (plan: SpawnPlan & { fork: boolean }, task: string, recorded: TurnId | undefined): Promise<Agent | { error: string }> => {
+    const turn = host.self.parent ? undefined : recorded ?? host.self.view.feed.turn;
     const made = await host.spawn(plan);
     if ("error" in made) return made;
     if (!ownSessionId) return { error: "this session has no id" };
@@ -2038,7 +2038,7 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
       const saved = file ? readSavedSession(file, session.modelRegistry) : undefined;
       if (saved && "error" in saved) return saved;
       const model = saved?.model ?? child.model;
-      return startChild({ id: child.session, name: child.name, cwd: child.cwd, model, runtime: child.runtime?.name, trusted: await trustedCwd(child.cwd), mode: file ? { kind: "continue", file: file.path } : { kind: "fresh" }, fork: false }, task);
+      return startChild({ id: child.session, name: child.name, cwd: child.cwd, model, runtime: child.runtime?.name, trusted: await trustedCwd(child.cwd), mode: file ? { kind: "continue", file: file.path } : { kind: "fresh" }, fork: false }, task, child.turn);
     });
 
   // ---- the task and the endings that happened while this agent was away ----
@@ -2344,7 +2344,7 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
               { session: childSession, name, agent: { name, session: childSession, pane: childPane } satisfies AgentRef, window, pane: childPane, fork: mode.kind === "copy", outcome: { ok: true } satisfies AgentOutcome },
             );
           }
-          const made = await startChild({ id: childSession, name, cwd, model, runtime: childRuntime?.name, trusted: await trustedCwd(cwd), mode, fork: mode.kind === "copy" }, task);
+          const made = await startChild({ id: childSession, name, cwd, model, runtime: childRuntime?.name, trusted: await trustedCwd(cwd), mode, fork: mode.kind === "copy" }, task, existing?.turn);
           if ("error" in made) return refuse(made.error);
           const inRuntime = childRuntime?.name ?? host.facts.runtime;
           return reply(
@@ -2583,7 +2583,7 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
 
   pi.on("before_agent_start", async (event) => {
     event.systemPromptOptions.promptGuidelines.push(NEVER_SLEEP_RULE);
-    if (!host.self.parent) event.systemPromptOptions.promptGuidelines.push('A hidden line [topic …] names the topic of the messages after it. Topics are separate lines of work. Answer in the topic of the message.');
+    if (!host.self.parent) event.systemPromptOptions.promptGuidelines.push('A hidden line [topic …] names the topic of the messages after it. Topics are separate lines of work. Answer in the topic of the message. Use one subagent for one topic. For work in another topic, spawn a new subagent. Do not message a subagent from a different topic.');
     if (host.pathEditor) event.systemPromptOptions.promptGuidelines.push(PATH_LINK_RULE);
     if (offersSkill()) event.systemPromptOptions.promptGuidelines.push(KO_SKILL_RULE);
     if (host.self.parent) event.systemPromptOptions.promptGuidelines.push(SUBAGENT_INSTRUCTION);
