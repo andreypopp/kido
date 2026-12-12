@@ -217,6 +217,7 @@ export function createView(
 :where([data-diff-type="split"]:has([data-deletions]) [data-additions]) [data-column-number],
 :where([data-diff-type="split"]:has([data-deletions]) [data-additions]) [data-gutter-buffer][data-line-type]:not([data-gutter-buffer="annotation"]),
 [data-kodiff-split-line]{box-shadow:inset var(--line-thin) 0 var(--line-color)}
+[data-code]{scrollbar-gutter:auto}
 :host{--diffs-scrollbar-gutter-override:0;--diffs-min-number-column-width:calc(var(--gutter) - var(--s-4))}
 [data-utility-button] svg{display:none}
 [data-utility-button]::after{content:"+"}

@@ -11,6 +11,18 @@ try {
   await routeInput(page, { type: "diff", source: { type: "stdin" } }, patch, { ...initial, wrap: false, comments: [{ id: "fixed", file: 0, place: { type: "lines", side: "new", first: 40, last: 40 }, text: "A fixed comment" }] });
   await page.addInitScript("window.ko={}");
   await page.goto(run.url); await ready(page);
+  for (const layout of ["Split", "Stacked"]) {
+    await page.getByRole("button", { name: layout, exact: true }).click();
+    for (const wrap of [true, false]) {
+      const toggle = page.getByRole("button", { name: "Wrap", exact: true });
+      if ((await toggle.getAttribute("aria-pressed") === "true") !== wrap) await toggle.click();
+      const geometry = await js<{ gutter: string; code: number; host: number; contents: boolean; right: number; edge: number }>(page, `(()=>{const root=window.kodiff.view.getRenderedItems()[0].element.shadowRoot,code=root.querySelector('[data-code]'),host=root.querySelector('[data-diff]'),diff=document.getElementById('diff'),row=root.querySelector('[data-line-type="change-addition"][data-line]'),style=getComputedStyle(code);return {gutter:style.scrollbarGutter,code:code.clientWidth,host:host.clientWidth,contents:style.display==='contents',right:row.getBoundingClientRect().right,edge:diff.getBoundingClientRect().left+diff.clientWidth}})()`);
+      assert.equal(geometry.gutter, "auto", `${layout}, Wrap ${wrap}: code reserves no scrollbar gutter`);
+      if (!geometry.contents) assert.equal(geometry.code, geometry.host, `${layout}, Wrap ${wrap}: code fills the diff`);
+      assert.equal(geometry.right, geometry.edge, `${layout}, Wrap ${wrap}: added row reaches content edge`);
+    }
+  }
+  await page.getByRole("button", { name: "Split", exact: true }).click();
   await page.locator("#diff").focus();
   for (let row = 1; row < 30; row++) await page.keyboard.press("j");
   const before = await js<number>(page, "document.getElementById('diff').scrollTop");

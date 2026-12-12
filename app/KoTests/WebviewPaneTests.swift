@@ -117,6 +117,7 @@ import XCTest
                 };
                 const diff = document.querySelector('#diff');
                 return { innerWidth, diffRight: diff.getBoundingClientRect().right,
+                  contentRight: diff.getBoundingClientRect().left + diff.clientWidth,
                   rowRight: row.getBoundingClientRect().right,
                   diagnostics: JSON.stringify({ innerWidth, devicePixelRatio,
                     font: getComputedStyle(document.documentElement).getPropertyValue('--ko-font-size'),
@@ -138,7 +139,8 @@ import XCTest
             let diffRight = try XCTUnwrap(value["diffRight"] as? Double)
             let innerWidth = try XCTUnwrap(value["innerWidth"] as? Double)
             XCTAssertEqual(diffRight, innerWidth, accuracy: 1, diagnostics)
-            XCTAssertEqual(right, diffRight, accuracy: 1, diagnostics)
+            let contentRight = try XCTUnwrap(value["contentRight"] as? Double)
+            XCTAssertEqual(right, contentRight, accuracy: 1, diagnostics)
             let frame = browser.convert(browser.bounds, to: chrome)
             XCTAssertEqual(frame.maxX, chrome.bounds.maxX - 1, accuracy: 0.01,
                 "Browser frame \(frame), chrome \(chrome.bounds). " + diagnostics)
