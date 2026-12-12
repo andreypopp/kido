@@ -165,6 +165,7 @@ function Parts(): ReactNode {
         <div className="ko-row ko-row-fill" role="option" aria-selected="false"><span className="ko-row-check">✓</span><span className="ko-row-name">claude-fable-5-2</span><span className="ko-row-tag">in use</span></div>
         <div className="ko-row ko-row-fill" role="option" aria-selected="true"><span className="ko-row-check" /><span className="ko-row-name">claude-<span className="ko-match">opus</span>-5-5</span><span className="ko-row-info">the marked row</span></div>
         <div className="ko-row ko-row-fill" role="option" aria-selected="false"><span className="ko-row-check" /><span className="ko-dots"><span /><span /><span /></span></div>
+        <div className="ko-row ko-row-fill ko-row-rule" role="option" aria-selected="false"><span className="ko-row-check" /><span className="ko-row-name">A row after a rule</span></div>
       </div>
     </section>
     <h2>List with group labels</h2>
