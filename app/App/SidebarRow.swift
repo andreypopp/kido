@@ -23,11 +23,6 @@ func drawStatusMark(_ status: SidebarRow.Status, at center: NSPoint, flipped: Bo
         path.lineCapStyle = .round
         path.lineJoinStyle = .round
         color.setStroke(); path.stroke()
-    } else if status == .working {
-        color.setFill()
-        for offset in [-6.0, 0, 6] {
-            NSBezierPath(ovalIn: NSRect(x: center.x + offset - 1.5, y: center.y - 1.5, width: 3, height: 3)).fill()
-        }
     } else {
         color.setFill(); NSBezierPath(ovalIn: NSRect(x: center.x - 3, y: center.y - 3, width: 6, height: 6)).fill()
     }
@@ -199,7 +194,6 @@ final class SidebarCell: NSTableCellView {
         didSet {
             guard theme != oldValue else { return }
             children.theme = theme
-            working.color = theme.faint
             close.ink = theme.ink
             alphaValue = appearanceState == .outage ? theme.outageAlpha : 1
             runtimeText = row?.runtime.map(suffixText)
@@ -211,7 +205,6 @@ final class SidebarCell: NSTableCellView {
     private var closable: Bool { row?.target != nil || row?.closing != nil }
     private(set) var runtimeText: NSAttributedString?
     let close = CloseButton()
-    private let working = WorkingDots(frame: .zero)
     let children: SidebarChildren
     let disclosure = SidebarDisclosure(frame: .zero)
     private var hovered = false
@@ -220,7 +213,6 @@ final class SidebarCell: NSTableCellView {
     override func mouseExited(with event: NSEvent) { hovered = false; updateClose() }
     private func updateClose() {
         close.isHidden = !hovered || !closable || pending || appearanceState == .outage
-        working.isHidden = row?.status != .working || !close.isHidden
         needsDisplay = true
     }
     private var selected: Bool {
@@ -258,8 +250,7 @@ final class SidebarCell: NSTableCellView {
         g.content = NSRect(x: 0, y: gap, width: bounds.width, height: max(0, bounds.height - gap))
         g.dot = NSPoint(x: bounds.width - 8 - metrics.markWidth(row.status) / 2, y: center)
         g.close = NSRect(x: bounds.width - 8 - 12, y: center - 6, width: 12, height: 12)
-        let markHeight: CGFloat = row.status == .working ? 8 : 6
-        g.markHit = g.close.union(NSRect(x: g.dot.x - metrics.markWidth(row.status) / 2, y: center - markHeight / 2, width: metrics.markWidth(row.status), height: markHeight))
+        g.markHit = g.close.union(NSRect(x: g.dot.x - metrics.markWidth(row.status) / 2, y: center - 3, width: metrics.markWidth(row.status), height: 6))
         g.clock = clockRect
         let end = (clock.isEmpty ? g.dot.x - metrics.markWidth(row.status) / 2 : g.clock.minX) - 8
         let leading = metrics.leading(row)
@@ -307,8 +298,6 @@ final class SidebarCell: NSTableCellView {
         autoresizingMask = [.width, .height]
         focusRingType = .none
         addSubview(close)
-        addSubview(working)
-        working.setAccessibilityElement(false)
         addSubview(children)
         children.setAccessibilityElement(false)
         addSubview(disclosure)
@@ -327,7 +316,6 @@ final class SidebarCell: NSTableCellView {
     func configure(_ row: SidebarRow, now: Int, closing: Bool = false) {
         self.row = row
         pending = closing
-        working.alphaValue = closing ? 0.5 : 1
         children.content = row.hidden
         disclosure.isHidden = !row.expandable
         if case .branch(let expanded, _) = row.disclosure { disclosure.expanded = expanded }
@@ -372,7 +360,6 @@ final class SidebarCell: NSTableCellView {
         geometry = rowGeometry()
         let g = geometry
         close.frame = g.close
-        working.frame = NSRect(x: g.dot.x - 7.5, y: g.dot.y - 4, width: 15, height: 8)
         children.frame = g.cluster
         disclosure.frame = g.disclosureHit
         children.isHidden = children.content.isEmpty || g.cluster.width == 0
@@ -437,7 +424,7 @@ final class SidebarCell: NSTableCellView {
             }
             if close.isHidden, dirtyRect.intersects(g.close) {
                 context?.setAlpha(pending ? 0.5 : 1)
-                if working.isHidden { drawStatusMark(row.status, at: g.dot, flipped: true, color: theme.status(row.status)) }
+                drawStatusMark(row.status, at: g.dot, flipped: true, color: theme.status(row.status))
             }
         }
     }

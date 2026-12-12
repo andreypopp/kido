@@ -25,9 +25,9 @@ enum Chrome {
         }
         func status(_ status: SidebarRow.Status) -> NSColor {
             switch status {
-            case .quiet, .working: faint
+            case .quiet: faint
             case .endedClean, .endedFailed: secondary
-            case .running, .done: running
+            case .working, .running, .done: running
             case .waiting: waiting
             case .error: error
             }

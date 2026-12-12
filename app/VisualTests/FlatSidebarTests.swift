@@ -362,7 +362,7 @@ import XCTest
                         let number = try ink(tabs, in: NSRect(x: 14, y: 0, width: label.minX - 20, height: tabs.bounds.height))
                         XCTAssertEqual(number.upperBound, tabTitle.upperBound, accuracy: 0.5, "tab baseline \(state)")
                         let mark = try ink(tabs, in: NSRect(x: label.maxX + 6, y: 0, width: 18, height: tabs.bounds.height))
-                        XCTAssertEqual((mark.lowerBound + mark.upperBound) / 2, tabs.bounds.midY, accuracy: 0.5, "tab working dots \(state)")
+                        XCTAssertEqual((mark.lowerBound + mark.upperBound) / 2, tabs.bounds.midY, accuracy: 0.5, "tab working dot \(state)")
                         let tabWindow = try XCTUnwrap(tabs.window)
                         let point = tabs.convert(NSPoint(x: label.maxX + 14, y: tabs.bounds.midY), to: nil)
                         tabs.mouseMoved(with: try XCTUnwrap(NSEvent.mouseEvent(with: .mouseMoved, location: point, modifierFlags: [], timestamp: 0, windowNumber: tabWindow.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0)))
@@ -464,9 +464,6 @@ import XCTest
     }
 
     func testTrailingInkAlignment() throws {
-        let previous = WorkingDots.visualReduceMotion
-        WorkingDots.visualReduceMotion = true
-        defer { WorkingDots.visualReduceMotion = previous }
         let defaults = try AppConfig.defaults().config.app.sidebar
         for settings in [defaults, .init(detailFontSize: 13, fontSize: 18, sessions: .current)] {
             let metrics = SidebarMetrics(settings)
@@ -523,7 +520,7 @@ import XCTest
                     let title = try middle(bitmap, rect: cell.visualTitleRect, size: cell.bounds.size)
                     let clock = try middle(bitmap, rect: NSRect(x: cell.clockRect.minX, y: 0, width: ("0" as NSString).size(withAttributes: [.font: metrics.code]).width, height: 25), size: cell.bounds.size)
                     let mark = try middle(bitmap, rect: NSRect(x: cell.visualMarkCenter.x - metrics.markWidth(row.status) / 2 - 0.5, y: 0, width: metrics.markWidth(row.status) + 1, height: 25), size: cell.bounds.size)
-                    print("INK PROBE size=\(settings.fontSize) title=\(title) clock=\(clock) mark=\(mark) target=\(cell.visualMarkCenter) font=\(metrics.regular) ascender=\(metrics.regular.ascender) cap=\(metrics.regular.capHeight) working=\(cell.subviews.compactMap { $0 as? WorkingDots }.first.map { $0.frame } ?? .zero)")
+                    print("INK PROBE size=\(settings.fontSize) title=\(title) clock=\(clock) mark=\(mark) target=\(cell.visualMarkCenter) font=\(metrics.regular) ascender=\(metrics.regular.ascender) cap=\(metrics.regular.capHeight)")
                     XCTAssertEqual(clock, title, accuracy: 0.5, "clock/title \(cell.clock): \(clock)/\(title)")
                     XCTAssertEqual(mark, title, accuracy: 0.5, "mark/title: \(mark)/\(title)")
                     XCTAssertEqual(clock, mark, accuracy: 0.5, "clock/mark: \(clock)/\(mark)")
@@ -590,11 +587,9 @@ import XCTest
             case withPane = "with-pane", childrenOpen = "children-open", selection
             case selectionFocused = "selection-focused", closeHover = "close-hover"
         }
-        let previous = WorkingDots.visualReduceMotion
         let previousNow = SidebarView.visualNow
-        WorkingDots.visualReduceMotion = true
         SidebarView.visualNow = 130_000_000_000
-        defer { WorkingDots.visualReduceMotion = previous; SidebarView.visualNow = previousNow }
+        defer { SidebarView.visualNow = previousNow }
         for dark in [false, true] {
             let board = NSPasteboard(name: .init(UUID().uuidString))
             defer { board.releaseGlobally() }

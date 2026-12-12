@@ -1650,3 +1650,32 @@ design record. T is `app.sidebar.font_size` (14), D is
 - The dragged tab: the same square cell, paper, a 1 pt strong edge;
   in a light theme the shadow 0 8 24 at 22% black, in a dark theme
   no shadow.
+
+## A working agent's mark is the green dot (user, 2026-12-12)
+
+The user: "let's replace typing dots in sidebar with green
+indicator". A working row beside a gray folded-children circle
+read as not working: three faint dots do not say "active".
+
+- In the sidebar, a row with the working status has the running
+  mark: the 6 pt dot in the theme's running colour (palette colour
+  2; #008550 in kido-light, #05ab69 in kido-dark). It does not
+  move. This holds for pane rows and record rows alike, and it is
+  the same dot that a running job has.
+- Place: the row's trailing mark slot, its ink's middle on the
+  row's centre line (rule 4 of "The strip's height and its
+  alignment"); the clock ends 6 pt before it, as before any 6 pt
+  mark. The pointer on the slot shows × as before.
+- The folded-children cluster does not change (it already shows a
+  working child as the running dot).
+- The three dots stay where they mean "in progress", not a status:
+  a location that reconnects, a session that starts.
+- The tabs too (the user, 2026-12-12: "Yes"): a tab whose mark is
+  working shows the same 6 pt dot in the theme's running colour, in
+  the tab's mark slot, centred as its other marks. No tab has the
+  three dots any more. Which tabs show a mark at all does not
+  change.
+- The accessibility text does not change ("working").
+
+This replaces "the working mark is the three dots" and the bouncing
+working dots for the sidebar's rows in the sections above.

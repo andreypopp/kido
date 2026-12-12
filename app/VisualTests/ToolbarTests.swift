@@ -1009,7 +1009,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                     root.cacheDisplay(in: crop, to: bitmap)
                     let image = NSImage(size: crop.size)
                     image.addRepresentation(bitmap)
-                    if let failure = verifySnapshot(of: image, as: .pixels, named: "\(hex)-\(transferred ? "fullscreen" : "windowed")-\(state)", record: false) { XCTFail(failure) }
+                    checkSnapshot { verifySnapshot(of: image, as: .pixels, named: "\(hex)-\(transferred ? "fullscreen" : "windowed")-\(state)", record: $0) }
                 }
             }
             let exited = expectation(description: "fullscreen exited")
