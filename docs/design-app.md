@@ -2692,14 +2692,13 @@ from the tab rects that `WindowTabs` gives it in its own coordinates,
 clipped to the tabs' area. This gives the tab a cell of the strip's
 whole height (40pt today), while the tabs' toolbar item is shorter:
 AppKit sets an item's height, and the strip is the height that the
-window gives. The backing paints only to
-the right of the live sidebar glass edge in both docked and floating modes,
-leaving AppKit's own sidebar glass uncovered up to the top of the screen;
-so the foot line spans the window with the sidebar closed and starts at
-the sidebar's edge when it floats.
-The opaque backing covers the main window's sidebar separator,
-so with the docked sidebar it carries its own `SidebarSeparator` at its
-left edge, which continues it through the band.
+window gives. The backing exists only while the window has its band
+(sidebar closed or floating): the docked sidebar removes the whole
+band, backing and foot line included, so the panes reach the window's
+top edge uncovered. A floating backing paints only to the right of the
+live sidebar glass edge, leaving AppKit's own sidebar glass uncovered up
+to the top of the screen; so the foot line spans the window with the
+sidebar closed and starts at the sidebar's edge when it floats.
 The main window's full-height sidebar already extends under that host. The docked list adds no rounding or outline to AppKit's
 square sidebar. The floating list is a card inset 6pt from the
 window's left, top and bottom edges (in full screen 6pt below the
