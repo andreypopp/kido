@@ -15,6 +15,14 @@ import { ToggleWords } from './toggle-words.tsx';
 import { TopicsList } from './topics-list.tsx';
 import type { TopicRow } from './topic-row.ts';
 
+function MenuFixture(props: { action(name: string): void }): ReactNode {
+  const [open, setOpen] = useState(true);
+  const [opener, setOpener] = useState<HTMLButtonElement | null>(null);
+  return <div style={{ position: 'relative', width: 400, height: 240 }}>
+    <button type="button" ref={setOpener} style={{ position: 'absolute', left: 300, top: 100, width: 40, height: 20, padding: 0 }} onClick={() => { props.action('toggle'); setOpen(value => !value); }}>Open menu</button>
+    {open && opener && <Popup anchor={{ left: 300, right: 340, top: 100, bottom: 120 }} label="Send" role="menu" align="end" opener={opener} closeOnEscape={false} onClose={() => { props.action('close'); setOpen(false); }}><div className="ko-row" role="menuitem">A row that is wider than the opener</div></Popup>}
+  </div>;
+}
 function TopicsFixture(props: { action(name: string): void }): ReactNode {
   const topic = (id: string, archived = false): TopicRow => ({ id, name: 'Topic ' + id, colour: 0, archived, working: false, waiting: false, queued: false, unread: 0, at: 0 });
   const [rows, setRows] = useState(() => [topic('a'), topic('b'), topic('c'), topic('d', true)]);
@@ -57,6 +65,7 @@ export function mountFixture(host: HTMLElement, name: string): () => void {
       case 'dot': content = <span className="ko-dot ko-dot-running" />; break;
       case 'popup-list': content = <Popup anchor={{ left: 100, top: 100, bottom: 120 }} label="Tall" onClose={() => {}}><List rows={Array.from({ length: 40 }, (_, index) => index)} marked={marked} from="top" label="Tall choices" onMark={setMarked} onChoose={index => action('choose:' + index)} row={index => 'Row ' + index} /></Popup>; break;
       case 'popup-growth': content = <Popup anchor={{ left: 100, top: 100, bottom: 120 }} label="Growing" onClose={() => {}}><GrowingContent /></Popup>; break;
+      case 'popup-menu': content = <MenuFixture action={action} />; break;
       case 'popup-rule': content = <><input aria-label="Anchor" onChange={event => { const [left, top, bottom] = event.currentTarget.value.split(',').map(Number); setAnchor({ left, top, bottom }); }} /><Popup anchor={anchor} label="Rule" onClose={() => {}}><div className="ko-fixture-natural" /></Popup></>; break;
       case 'tooltip': content = <div style={{ position: 'relative', height: 0 }}><div className="ko-fixture-tooltip"><div className="ko-fixture-completions">{Array.from({ length: 12 }, (_, index) => <div key={index}>Completion {index}</div>)}</div></div><div className="ko-popup">Reference</div></div>; break;
       case 'quiet': content = <div className="ko-prose ko-prose-quiet"><p><a href="#quiet" onClick={event => event.preventDefault()}>Quiet link</a></p></div>; break;

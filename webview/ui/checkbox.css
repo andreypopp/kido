@@ -1,0 +1,21 @@
+.ko-checkbox {
+  appearance: none;
+  box-sizing: border-box;
+  flex: none;
+  width: var(--mark);
+  height: var(--mark);
+  margin: 0;
+  border: 1px solid var(--faint-text);
+  border-radius: round(calc(var(--px) * 3), 1px);
+  background: transparent;
+}
+.ko-checkbox:checked { border-color: var(--accent); background: var(--accent); }
+.ko-checkbox:checked::after {
+  content: "✓";
+  display: block;
+  color: var(--on-accent);
+  font: round(calc(var(--px) * 10), 1px)/round(calc(var(--px) * 10), 1px) var(--prose);
+  text-align: center;
+}
+.ko-checkbox:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ko-checkbox:disabled { opacity: 0.45; }

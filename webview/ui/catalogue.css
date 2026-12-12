@@ -25,6 +25,9 @@
 @import "./image.css";
 @import "./topic-colour.css";
 @import "./topics-list.css";
+@import "./keys-card.css";
+@import "./filled-button.css";
+@import "./checkbox.css";
 .ko-catalogue {
   position: relative;
   box-sizing: border-box;
@@ -54,7 +57,7 @@
 .ko-catalogue-anchor { position: absolute; }
 .ko-catalogue-neighbour { position: absolute; bottom: 0; left: 0; }
 .ko-catalogue-second { font: var(--fs-ui)/var(--lh-ui) var(--prose); }
-.ko-catalogue h2 { margin: var(--s-6) 0 var(--s-3); color: var(--faint-text); font: 600 var(--fs-mini)/var(--lh-ui) var(--code); }
+.ko-catalogue h2:not([class]) { margin: var(--s-6) 0 var(--s-3); color: var(--faint-text); font: 600 var(--fs-mini)/var(--lh-ui) var(--code); }
 .ko-catalogue-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-6); }
 .ko-catalogue-prose { margin: var(--s-5) 0; padding: 0 var(--side); }
 .ko-catalogue-queued, .ko-catalogue-faint { color: var(--secondary); }
@@ -83,3 +86,8 @@ html:has(.ko-catalogue) { background: var(--ko-bg); }
 .ko-catalogue-topics-wide { width: round(calc(var(--px) * 300), 1px); }
 .ko-catalogue-topics-narrow { position: relative; width: round(calc(var(--px) * 340), 1px); height: calc(var(--h-row) * 11); }
 .ko-catalogue-surface { width: round(calc(var(--px) * 320), 1px); margin: var(--s-4) var(--side) var(--s-6); padding: var(--s-4) var(--s-5); font-size: var(--fs-ui); }
+.ko-catalogue-keys { margin: var(--s-4) var(--side) var(--s-6); }
+.ko-catalogue-keys-narrow { width: round(calc(var(--px) * 420), 1px); }
+.ko-catalogue-foot { --ko-control-height: round(calc(var(--px) * 24), 1px); display: flex; flex-direction: column; gap: var(--s-2); width: round(calc(var(--px) * 248), 1px); margin: var(--s-4) var(--side) var(--s-6); font-size: var(--fs-small); }
+.ko-catalogue-foot-row { display: flex; align-items: center; gap: var(--s-5); }
+.ko-catalogue-check { display: inline-flex; align-items: center; gap: var(--s-3); color: var(--secondary); }

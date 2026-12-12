@@ -3,12 +3,15 @@ import { test } from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Band } from './band.tsx';
 import { Chip } from './chip.tsx';
+import { FilledButton } from './filled-button.tsx';
 import { FootCells } from './foot-cells.tsx';
+import { KeysCard } from './keys-card.tsx';
 import { LineField } from './line-field.tsx';
 import { Meter } from './meter.tsx';
 import { Page } from './page.tsx';
 import { PathRow } from './path-row.tsx';
 import { TextButton } from './text-button.tsx';
+import { ToggleWord } from './toggle-word.tsx';
 import { ToggleWords } from './toggle-words.tsx';
 
 test('Band off wraps direct text in its dimmed content', () => {
@@ -58,4 +61,40 @@ test('component markup reports controls, labels and all semantic states', () => 
     const markup = renderToStaticMarkup(<Band tint={tint} bar={bar} width={width}>Content</Band>);
     assert.match(markup, new RegExp('ko-band-tint-' + tint + ' ko-band-bar-' + bar + ' ko-band-width-' + width));
   }
+});
+
+test('KeysCard renders its groups from data, a chip for each key, and one close control', () => {
+  const markup = renderToStaticMarkup(<KeysCard title="Keys" groups={[{ name: 'Move', rows: [{ chips: ['j', '↓'], label: 'Next row' }, { chips: ['⌘', 'Return'], label: 'Save' }] }, { name: 'View', rows: [{ chips: ['?'], label: 'This list' }] }]} onClose={() => {}} />);
+  assert.match(markup, /^<div class="ko-keys"><h2 class="ko-keys-title">Keys<button type="button" class="ko-keys-close" aria-label="Close">✕<\/button><\/h2>/);
+  assert.deepEqual([...markup.matchAll(/data-key-group="([^"]+)"/g)].map(match => match[1]), ['Move', 'View']);
+  assert.equal((markup.match(/<kbd class="ko-key">/g) ?? []).length, 5);
+  assert.match(markup, /<dt class="ko-keys-chips"><kbd class="ko-key">⌘<\/kbd><kbd class="ko-key">Return<\/kbd><\/dt><dd class="ko-keys-label">Save<\/dd>/);
+  assert.equal((markup.match(/<button/g) ?? []).length, 1);
+});
+test('TextButton takes a label for a control whose text does not name it', () => {
+  assert.match(renderToStaticMarkup(<TextButton kind="rest" label="Hide the tree" onClick={() => {}}>‹</TextButton>), /aria-label="Hide the tree"/);
+});
+
+test('FilledButton has a main part and an arrow part, each with its own off state', () => {
+  const plain = renderToStaticMarkup(<FilledButton onClick={() => {}}>Send</FilledButton>);
+  assert.equal(plain, '<span class="ko-filled"><button type="button" class="ko-filled-main">Send</button></span>');
+  const split = renderToStaticMarkup(<FilledButton disabled onClick={() => {}} arrow={{ label: 'Send menu', expanded: true, onClick: () => {} }}>No agent</FilledButton>);
+  assert.match(split, /<button type="button" class="ko-filled-main" disabled="">No agent<\/button>/);
+  assert.match(split, /<button type="button" class="ko-filled-arrow" aria-label="Send menu" aria-haspopup="menu" aria-expanded="true"><\/button>/);
+});
+test('ToggleWord is one pressed word, with the same markup on and off but its state', () => {
+  const on = renderToStaticMarkup(<ToggleWord on mark="underline" onChange={() => {}}>Comments 4</ToggleWord>);
+  const off = renderToStaticMarkup(<ToggleWord on={false} mark="underline" onChange={() => {}}>Comments 4</ToggleWord>);
+  assert.equal(on, '<button type="button" class="ko-toggle-word ko-toggle-word-marked" aria-pressed="true">Comments 4</button>');
+  assert.equal(off, on.replace('aria-pressed="true"', 'aria-pressed="false"'));
+  assert.match(renderToStaticMarkup(<ToggleWord on={false} disabled onChange={() => {}}>Wrap</ToggleWord>), /class="ko-toggle-word" aria-pressed="false" disabled=""/);
+});
+
+test('LineField takes a hint and a form with no line at rest, and keeps its one input', () => {
+  const plain = renderToStaticMarkup(<LineField value="" state="rest" label="Filter files" onChange={() => {}} />);
+  assert.match(plain, /^<input class="ko-line-field" aria-label="Filter files"/);
+  const bare = renderToStaticMarkup(<LineField value="" state="rest" label="Filter files" rest="none" hint="/" onChange={() => {}} />);
+  assert.match(bare, /^<span class="ko-line-field-row ko-line-field-bare" aria-invalid="false"><input class="ko-line-field ko-line-field-in" aria-label="Filter files"/);
+  assert.match(bare, /<span class="ko-line-field-hint" aria-hidden="true">\/<\/span><\/span>$/);
+  assert.equal((bare.match(/<input/g) ?? []).length, 1);
 });

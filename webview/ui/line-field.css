@@ -22,3 +22,18 @@ textarea.ko-line-field {
   resize: none;
   line-height: var(--lh-ui);
 }
+.ko-line-field-bare { box-shadow: none; }
+.ko-line-field-row {
+  display: flex;
+  align-items: center;
+  gap: var(--s-3);
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  box-shadow: 0 1px 0 var(--line-color);
+}
+.ko-line-field-row.ko-line-field-bare { box-shadow: none; }
+.ko-line-field-row:focus-within { box-shadow: 0 1px 0 var(--accent); }
+.ko-line-field-row[aria-invalid="true"] { box-shadow: 0 1px 0 var(--error); }
+.ko-line-field-in, .ko-line-field-in:focus, .ko-line-field-in[aria-invalid="true"] { flex: 1; min-width: 0; box-shadow: none; }
+.ko-line-field-hint { flex: none; color: var(--faint-text); font: var(--fs-mini)/var(--lh-mini) var(--code); }
