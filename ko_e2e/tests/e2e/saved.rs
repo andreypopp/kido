@@ -127,11 +127,18 @@ read answer
     assert_eq!(second_token.len(), 22);
     assert_ne!(first_token, second_token);
     let page_token = root.join("page-token");
-    crate::panes::post(
+    let page = crate::panes::post(
         &server,
         None,
         "/panes",
-        &json!({"env":[{"name":"OSC7577_TOKEN", "value":"requested-token"}], "command":{"type":"page", "argv":["/bin/sh", "-c", format!("printf '%s' \"${{OSC7577_TOKEN-unset}}\" > {}; exec sleep 60", quote(page_token.to_str().unwrap()))]}}),
+        &json!({"session":panes[0]["session"], "env":[{"name":"OSC7577_TOKEN", "value":"requested-token"}], "command":{"type":"page", "argv":["/bin/sh", "-c", format!("printf '%s' \"${{OSC7577_TOKEN-unset}}\" > {}; exec sleep 60", quote(page_token.to_str().unwrap()))]}}),
+    );
+    let page_id = page["pane"].as_str().unwrap();
+    let (mut page_client, _) = server.client(None);
+    page_client.send(&json!({"type":"page", "pane":page_id, "path":"/resume?topic=combined"}));
+    assert_eq!(
+        page_client.event("surface")["surface"]["page"]["path"],
+        "/resume?topic=combined"
     );
     poll("the page to check its environment", || page_token.is_file());
     assert_eq!(std::fs::read_to_string(page_token).unwrap(), "unset");
@@ -178,6 +185,20 @@ read answer
                 value["panes"][0]["body"]["resume"]["argv"][0] == program.to_str().unwrap()
             })
     });
+    poll(
+        "the page location in the resume session to be saved",
+        || {
+            std::fs::read(saved(&panes[0]))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                .is_some_and(|saved| {
+                    saved["panes"].as_array().unwrap().iter().any(|pane| {
+                        pane["id"] == page_id && pane["body"]["page"] == "/resume?topic=combined"
+                    })
+                })
+        },
+    );
+    drop(page_client);
     for pane in panes.iter().chain(no_zle.iter()) {
         poll("each session to be saved", || {
             std::fs::read(saved(pane))
@@ -216,6 +237,10 @@ read answer
                 Err(server.screen(panes[0]["pane"].as_str().unwrap()))
             }
         },
+    );
+    assert_eq!(
+        server.row(page_id)["surface"]["page"]["path"],
+        "/resume?topic=combined"
     );
     let output = std::fs::read_to_string(&result).unwrap();
     let mut lines = output.lines();
