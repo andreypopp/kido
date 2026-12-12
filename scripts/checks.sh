@@ -83,7 +83,7 @@ koa/testdata/theme-*.json|ko-test koa-visual
 koa/visual/*|lint ts koa-visual kodiff-visual
 koa/page/*|page
 koa/testdata/replay.ts koa/testdata/scenario.ts koa/testdata/scenario-parts.ts koa/testdata/scenarios/*|replay
-webview/theme.css|build lint ts koa-visual kodiff-page kodiff-visual
+webview/ui/* webview/theme.css|page kodiff-page kodiff-visual
 koa/* webview/* .pi/* koa/scripts/* scripts/test-pi.sh|build lint ts
 app/VisualTests/__Snapshots__/*/*|snapshot
 app/VisualTests/*.swift|swift

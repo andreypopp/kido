@@ -251,15 +251,14 @@ pub(crate) fn token_text(token: &PaneToken) -> String {
 pub(crate) fn entry(
     key: &RuntimeKey,
     settings: &Engine,
+    launch: &crate::pane::LaunchKind,
     (env, env_file): (&[Vec<u8>], &Path),
 ) -> Entry {
     let program = binary(settings, env).unwrap_or_else(|_| PathBuf::from(program(settings)));
-    let mut prefix = vec![
-        text(&program),
-        "exec".to_owned(),
-        "-t".to_owned(),
-        "-i".to_owned(),
-    ];
+    let mut prefix = vec![text(&program), "exec".to_owned(), "-i".to_owned()];
+    if !matches!(launch, crate::pane::LaunchKind::Page { .. }) {
+        prefix.insert(2, "-t".to_owned());
+    }
     if let Some(user) = settings.options().user {
         prefix.extend(["-u".to_owned(), user.as_str().to_owned()]);
     }
@@ -764,7 +763,14 @@ mod tests {
             ])
         );
         let file = Path::new("/state/runtimes/dev/panes/pane_7.env");
-        let entry = entry(&rig.key, engine, (&[], file));
+        let entry = entry(
+            &rig.key,
+            engine,
+            &crate::pane::LaunchKind::Terminal {
+                webview_supported: true,
+            },
+            (&[], file),
+        );
         assert_eq!(
             entry.prefix,
             words(&[
@@ -782,6 +788,32 @@ mod tests {
             .map(String::into_bytes)
             .collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn a_page_entry_has_stdin_without_a_tty() {
+        let settings = settings(IMAGE);
+        let rig = Rig::new();
+        let file = Path::new("/state/runtimes/dev/panes/pane_7.env");
+        let podman: Podman = serde_json::from_str(r#"{"from":{"image":"debian:trixie"}}"#).unwrap();
+        for engine in [Engine::Apple(settings), Engine::Podman(podman)] {
+            let page = entry(
+                &rig.key,
+                &engine,
+                &crate::pane::LaunchKind::Page {
+                    command: crate::pane::PageCommand::Direct,
+                },
+                (&[], file),
+            );
+            assert!(page.prefix.iter().any(|arg| arg == b"-i"));
+            assert!(!page.prefix.iter().any(|arg| arg == b"-t"));
+            assert!(page.prefix.windows(2).any(|args| args
+                == [
+                    b"--env-file".to_vec(),
+                    file.as_os_str().as_encoded_bytes().to_vec()
+                ]));
+            assert!(page.token.is_empty());
+        }
     }
 
     #[test]
@@ -980,7 +1012,14 @@ mod tests {
             r#"{"from":{"image":"debian:trixie"},"user":"1000:1000","container":"/usr/local/bin/container"}"#,
         );
         let file = Path::new("/state/runtimes/dev/panes/pane_7.env");
-        let entry = entry(&key, &Engine::Apple(found.clone()), (&[], file));
+        let entry = entry(
+            &key,
+            &Engine::Apple(found.clone()),
+            &crate::pane::LaunchKind::Terminal {
+                webview_supported: true,
+            },
+            (&[], file),
+        );
         let prefix: Vec<String> = entry
             .prefix
             .into_iter()

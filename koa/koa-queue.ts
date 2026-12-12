@@ -29,6 +29,7 @@ export function prompts() {
   };
   return {
     add(text: string, mode: Sent['mode'], attachments: Attachment[], warning?: string) { const entry: Sent = { text, mode, attachments, ...(warning ? { warning } : {}) }; sent.push(entry); return entry; },
+    started(entry: Sent) { entry.mode = 'prompt'; },
     reject(entry: Sent) { const index = sent.indexOf(entry); if (index >= 0) sent.splice(index, 1); },
     start(text: string) {
       const mark = next; next = undefined;

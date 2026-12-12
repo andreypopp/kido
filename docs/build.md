@@ -402,6 +402,8 @@ configuration.
     kodiff/             the review page for a diff (design-kodiff.md)
     webview/            the webview SDK (design-koa.md, "The webview SDK")
                         and generated ko-api.d.ts, also installed with ko
+      ui/               the React component library of the webview pages, bundled
+                        into each page (design-koa.md, "The component library")
     .pi/prompts/        gh-watch.md, /gh-watch: starts scripts/main-watch.sh streamed;
                         release.md, /release: Kido.app first, then ko, koa,
                         kodiff and kow

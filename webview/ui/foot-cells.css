@@ -1,0 +1,21 @@
+.ko-foot-cells {
+  display: flex;
+  align-items: center;
+  gap: var(--s-6);
+  min-height: var(--lh-ui);
+  color: var(--secondary);
+  font: var(--fs-mini)/var(--lh-ui) var(--code);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.ko-foot-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--s-3);
+  flex: none;
+  width: round(calc(var(--px) * var(--ko-cell-width)), 1px);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ko-foot-cell:last-child { flex: 0 1 auto; margin-inline-start: auto; }

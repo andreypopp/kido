@@ -32,6 +32,22 @@ const stepsFromCompleteStepSecond = (dir: string): Step[] => ([
   ]),
   expect({ on: { method: "POST", path: "/complete", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001", text: "Read @ko_s", pos: 10 }) }, reply: { status: 200, json: { type: "prompt", from: 5, to: 10, options: [{ label: "ko_sys/", insert: "@ko_sys/", kind: "directory" }, { label: "ko_shell/", insert: "@ko_shell/", kind: "directory" }, { label: "ko_server/", insert: "@ko_server/", kind: "directory" }, { label: "ko_server/src/", insert: "@ko_server/src/", kind: "directory" }, { label: "ko_sys/src/pid.rs", insert: "@ko_sys/src/pid.rs ", kind: "file" }, { label: "ko_sys/src/spawn.rs", insert: "@ko_sys/src/spawn.rs ", kind: "file" }, { label: "ko_server/src/api.rs", insert: "@ko_server/src/api.rs ", kind: "file" }, { label: "ko_server/src/lib.rs", insert: "@ko_server/src/lib.rs ", kind: "file" }, { label: "ko_sys/src/signal.rs", insert: "@ko_sys/src/signal.rs ", kind: "file" }, { label: "ko_server/src/sign.rs", insert: "@ko_server/src/sign.rs ", kind: "file" }, { label: "ko_server/src/state.rs", insert: "@ko_server/src/state.rs ", kind: "file" }, { label: "ko_server/src/sweep.rs", insert: "@ko_server/src/sweep.rs ", kind: "file" }, { label: "ko_shell/src/bin_dir.rs", insert: "@ko_shell/src/bin_dir.rs ", kind: "file" }, { label: "ko_shell/src/session.rs", insert: "@ko_shell/src/session.rs ", kind: "file" }] } } }),
   expect({ on: { method: "POST", path: "/complete", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001", text: "Hand the weight rule to @si and tell me when it lands", pos: 27 }) }, reply: { status: 200, json: { type: "prompt", from: 24, to: 27, options: [{ kind: "agent", label: "@sidebar-right", detail: "working - applying the review findings, subagent of kido-app", insert: "@sidebar-right (session sidebar-) ", matched: [1, 2] }, { kind: "agent", label: "@simplify-reuse", detail: "idle, subagent of sidebar-right", insert: "@simplify-reuse (session simplify-r) ", matched: [1, 2] }, { kind: "agent", label: "@simplify-altitude", detail: "working - reading the diff, subagent of sidebar-right", insert: "@simplify-altitude (session simplify-a) ", matched: [1, 2] }, { label: "ko_sys/src/signal.rs", insert: "@ko_sys/src/signal.rs ", kind: "file" }, { label: "ko_server/src/sign.rs", insert: "@ko_server/src/sign.rs ", kind: "file" }, { label: "app/App/SidebarRow.swift", insert: "@app/App/SidebarRow.swift ", kind: "file" }, { label: "app/App/SidebarView.swift", insert: "@app/App/SidebarView.swift ", kind: "file" }, { label: "ko_shell/src/session.rs", insert: "@ko_shell/src/session.rs ", kind: "file" }, { label: "app/design/sidebar/mockup.html", insert: "@app/design/sidebar/mockup.html ", kind: "file" }] } } }),
+  ...[
+    { text: 'Review the patch\n\nAsk @si\n\nKeep this line', pos: 25, from: 22 },
+    { text: 'Review the patch\n\nAsk @sid\n\nKeep this line', pos: 26, from: 22 },
+    { text: 'Ask @si', pos: 7, from: 4 },
+    { text: 'word '.repeat(20) + '@si', pos: 103, from: 100 },
+    { text: 'word '.repeat(20) + '@sid', pos: 104, from: 100, short: true },
+  ].map(({ text, pos, from, short }) => expect({
+    on: { method: 'POST', path: '/complete', body: value => same(value, { sessionId: '00000000-0000-7000-8000-000000000001', text, pos }) },
+    reply: { status: 200, json: { type: 'prompt', from, to: pos, options: short ? [
+      { kind: 'file', label: 'sidebar.ts', insert: '@sidebar.ts ' },
+      { kind: 'file', label: 'signal.ts', insert: '@signal.ts ' },
+    ] : [
+      { kind: 'agent', label: '@sidebar-right', detail: 'working - applying the review findings, subagent of kido-app', insert: '@sidebar-right (session sidebar-) ', matched: [1, 2] },
+      { kind: 'agent', label: '@simplify-reuse', detail: 'idle, subagent of sidebar-right', insert: '@simplify-reuse (session simplify-r) ', matched: [1, 2] },
+    ] } },
+  })),
   expect({ on: { method: "POST", path: "/complete", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001", text: "Read @zzz", pos: 9 }) }, reply: { status: 200, json: { type: "prompt", from: 5, to: 9, options: [] } } }),
   completeStepThird,
   completeStepSecond,

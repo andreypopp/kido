@@ -124,9 +124,18 @@ A failed switch that has invalidated the old session leaves a failed
 view; it never reuses that session object.
 
 The page asks before it switches away from a running turn or user
-shell command. The picker lists top-level sessions only and searches
-names and first messages. Subagent files are outside pi's resume
-search tree. `koa/koa-session-dir.ts` supplies the directory rule to
+shell command. The picker lists top-level sessions only. It is a page
+(`koa/page/sessions.tsx`), a layer over the transcript that leaves
+the transcript's scroll state alone: the list stands at the bottom
+over the composer's band, newest lowest, and the composer's draft is
+its search. The page keeps the user's draft, with its mode, and puts
+it back when the sessions page closes; while it is open the search
+is plain text (no `!` mode, no completion), the composer keeps the
+keys, and an open picker has the keys first. The search matches the
+letters of the query in order, case-blind, in the name, the first
+message or the directory, and keeps the newest-first order (no
+ranking), so the newest match is the lowest row. Subagent files are
+outside pi's resume search tree. `koa/koa-session-dir.ts` supplies the directory rule to
 both pickers.
 
 `koa --resume` has a separate terminal picker before the webview
@@ -144,7 +153,8 @@ inbox stays open but holds delivery. The tree, jobs, status records
 and event subscriptions survive replacement of the extension
 instances. koa refreshes each view and replays buffered UI updates.
 The session reload requires every agent to be ready and idle, with no
-pending user queue, dialog, user shell command or external editor.
+pending user queue, waiting input of the topic gate, dialog, user
+shell command or external editor.
 When one is busy, `/reload` does not reload the sessions, but it
 still does the page step below: a page load is safe at any time.
 
@@ -249,6 +259,20 @@ bridge's no-identity exit returns no view. Support reports come from
 the bridge, and an unexpected bridge exit starts a reconnect.
 
 
+The bridge's first line is the pane's surface, which the view exposes
+as `view.surface` (design-webview.md, "Page panes"). In a page pane
+show and hide do nothing, and the SDK reads stdin, the pane's
+lifetime pipe, to its end: it reports the end as the `end` event and
+does nothing more, so the program runs its own shutdown. Two helpers
+call `ko api` and change no wire type. `view.status` sets the whole
+root record through the status route. A `close` listener opens the
+pane's message stream and takes the root close: the SDK acks a
+user's `close` of the empty record, then emits `close`, and refuses
+every other message. A program registers `close` before the status
+call that sets `closeable: true`, so no close arrives without a
+listener. The helper owns the pane's one inbox, so a program with
+its own message stream, such as koa, does not use it.
+
 Show and hide calls run in order. Pane show needs a TTY on stdout,
 because `ko webview enter` writes the escape there. The SDK's shown
 state records its own last action, not the app's current display.
@@ -270,13 +294,53 @@ responses in progress to finish within its bound before it destroys
 remaining connections. Browser mode supplies neither Kido's sandbox
 nor its page bridge.
 
+### The component library
+
+`webview/ui/` is the one React component library of the webview
+pages: koa's page now, kodiff and konfigure later. The designer owns
+its look and its list of components
+(`app/design/webview-ui/NOTES.md`); `webview/ui/catalogue.html`
+shows each component in each state (`make -C webview/ui serve`).
+React and react-dom are its only runtime dependencies, pinned to
+one exact version in its lockfile.
+
+Each program bundles the files that it imports with its own esbuild,
+with one React copy (the library's), so an installed program needs
+no `node_modules`, and ko and koa ship no copy of the library.
+The rules keep it small and safe beside other renderers, because
+kodiff's bundle has a size cap and also holds Preact (inside
+`@pierre/trees`):
+
+- One value export for each file and no index file, so a page takes
+  only what it imports. A component does not import its CSS; the
+  page's stylesheet imports `tokens.css` and the sheet of each
+  component that it uses.
+- No component names the global `document` or `window`, sets a
+  global, or adds a listener outside its own nodes except in an
+  effect, to its `ownerDocument`, removed in the cleanup.
+- Every size is a token of `tokens.css`, scaled by the terminal
+  font (one design px is the font size / 13, rounded to whole
+  pixels). A size that JS needs is read from the computed style of
+  the component's own nodes. Text widths are content and keep their
+  fractions; written positions are whole pixels.
+- A state (hover, focus, marked, open) changes no box. Colours come
+  only from the `--ko-*` properties of `webview/theme.css`.
+
+The library's node tests check the markup, the import isolation of
+each file and the source rules over every file. koa's visual fixture
+`Catalogue` checks the boxes in each state, the scale at two font
+sizes, the narrow limit and the listeners in WebKit.
+`koa/koa-build.test.ts` measures the bytes that the library and React
+add to koa's `page.js`; the cap in the test is the decision of the
+unit that adds them.
+
 ### Surfaces
 
 koa reads `view.surface` and runs on either. In a page pane (New
-Agent, a top-level spawn, a routed koa) the page shows from birth:
-koa never shows or hides.
-In a terminal pane (a typed `koa`, `--browser` in a pane, a koa
-inside a runtime) koa shows on support. Without support both print
+Agent, a top-level spawn, a routed koa, a koa inside a runtime) the
+page shows from birth: koa never shows or hides.
+In a terminal pane (a typed `koa`, `--browser` in a pane) koa shows
+on support. Without support both print
 a notice and keep serving. The surface decides only these edges:
 
 - Root status and title: in a page pane, the status route
@@ -361,7 +425,11 @@ is the session gate for them.
 
 Each agent has a feed. The pane selects one agent or job view.
 `switchView` in `koa/koa.ts` is the selection owner. Sidebar record
-actions, page links and the view bar use it. A stop of the viewed
+actions, page links and the view bar use it. The view bar is the
+library's path row (`koa/page/path.tsx`): when the names do not fit,
+the middle ancestors go into one "…" whose popup lists them; a
+change of the row's layout closes that popup, and Escape gives the
+focus back to the "…". A stop of the viewed
 subtree selects the nearest surviving ancestor. A switch publishes
 state before transcript data, since links and image requests need the
 new identity. It cancels the external editor but does not rebuild an
@@ -375,10 +443,12 @@ Escape does not abort the job owner's turn.
 The page prevents every plain Control-C keydown, so in Kido.app the
 key never reaches koa as an interrupt (koa quits on SIGINT). Where
 Escape would stop work, Control-C stops it the same way: a running
-`!` command first, then the turn. When nothing runs, Control-C does
+`!` command first, then the turn, each only in the chat that shows
+it ("Topics", "The page"). When nothing runs, Control-C does
 nothing; it does not clear a draft as a second Escape does.
 
-The page keeps drafts and scroll positions by view, with session
+The page keeps drafts and scroll positions by view, and in the root
+view by topic ("Topics"), with session
 identity for a saved scroll position. A switch cancels uploads and
 pending completion/history requests and closes transient UI. Returning
 to a reader position loads older content until its anchor is present;
@@ -406,7 +476,8 @@ fallback, so the cover never stays. `pagehide` during a switch saves
 the memory of the view that the cover shows.
 
 A reload of the same document entry keeps this memory: the saved
-positions with the current reader anchor and the non-empty drafts.
+positions with the current reader anchor, the non-empty drafts and
+each session's shown topic.
 The page writes
 them to `history.state` on `pagehide`, so a `reload` record and the app's Reload Page keep them,
 and reads them once at start. `history.state` needs no storage
@@ -486,9 +557,13 @@ of tool arguments and results bound its records.
 `koa/page/transcript-history.ts` owns the page's older-history
 requests: the cursor, the pending request and the patches that it
 holds. The page's lowest loaded item is a separate fact of the page,
-not this cursor. The cursor for the next older page is the lowest
-seq of every record that it received, metadata included, so a page
-of only metadata still moves it. The page installs a page as one
+not this cursor. The cursor for the next older page is the seq that
+the answer names as its lowest, so a page of only metadata, and an
+empty page, still move it. In the root view the request names a
+topic, the answer holds that topic's rows with the same rule (the
+hundredth counted message of the topic, a whole run of its own
+order) and the session-wide rows that it shows, and the page keeps
+one cursor for each topic ("Topics", "The page"). The page installs a page as one
 batch: it adds every row, then rebuilds run ownership, the
 projections and the order once. A live record keeps its own
 incremental path. The page asks for older history when its top comes into view. After
@@ -515,8 +590,11 @@ Transport loss and revision gaps have their explicit recovery paths.
 A run is page presentation, not a feed record. It groups consecutive
 thinking, tool, agent and job steps between visible prose or user
 messages. A notice joins an existing run but does not open one.
-Whitespace-only text and hidden metadata do not split a run. A gap of
-unloaded history does, and so does a `!` command row.
+Whitespace-only text and hidden metadata do not split a run. A `!`
+command row does. The walk follows the shown rows, not the seqs: in
+the root view a run joins steps over the hidden rows of another
+topic. The feed has no hole in its seqs, so the one real gap is the
+unloaded history above the lowest shown row, where the walk ends.
 `koa/runs.ts` assigns each run one owner for rendering, positioning,
 unread counts and find.
 
@@ -540,12 +618,30 @@ a tool that never started adds nothing, and a run without timed
 steps keeps the names summary instead. While the turn's dots stand on the run
 (a live step, or the tail run of a working turn between steps), the
 line is the dots and the duration, which holds between steps; after
-the turn it reads "Worked for", in the error colour when a step
-failed and with "· aborted" after an abort. The duration is whole
+the turn it reads "Worked for", in the error colour when a step of
+its own turn failed (a failed tool, an errored reply) and with
+"· aborted" after an abort. A session-wide row or another topic's
+error line inside the run keeps its own colour and does not colour
+the run. A notice as a step has the chevron and opens only when it
+has more than its label shows; else its slot stays empty. The duration is whole
 seconds rounded up, so it is never zero. The names summary stays in
 the line's title and accessible label. The page's one clock ticks the
 live runs on each second; tabular numerals and the dots before the
 text keep a tick from moving anything but the text's end.
+
+The transcript writes its own DOM, but its look is the component
+library's sheets ("The component library"): the engine's nodes wear
+the library's classes, and `koa/page/transcript.css` holds only what
+no sheet has (the windowing boxes, the reveal, the rhythm, the ending
+row, the job's output, and the parts that wait for the library). Its
+text takes the library's sizes, so every line box is whole pixels.
+A user message is a band with the accent bar; a run's chevron and a
+`!` command's mark stand left of the text edge; code, tables, steps
+and diffs have no fill or frame. A notice wraps; over three source
+lines it shows three and a "Show N more lines" row. An ended `!`
+command shows the clock time of its end, which the session keeps
+(pi records no start), so a reload shows the same row; a running one
+shows its elapsed time.
 
 `koa/page/markdown.ts` memoizes top-level Markdown blocks. An append
 re-lexes the affected tail with enough preceding context for a token
@@ -613,7 +709,7 @@ abort. The turn's one dots node stays first on the run's line, folded
 or open; an open run adds dots on each live step. So a
 turn's start, its tools and its end never change the transcript's
 height, in every view; a job view has no ending row. Reduced motion makes the dots static and disables grow and
-scroll travel; it does not disable chunking or fence folds.
+scroll glides; it does not disable chunking or fence folds.
 
 ### Windowing, scrolling, find and copy
 
@@ -628,11 +724,11 @@ WebKit keeps scroll positions in whole pixels, while measured and
 estimated extents are fractional. If the content's height had a
 fraction that depends on the estimates of absent rows, a change of
 those estimates would change that fraction and move every bottom-aligned row by part
-of a pixel. So the padding before the mounted rows also takes the
+of a pixel. So the padding after the mounted rows also takes the
 correction that makes the content, with a visible ending row, a whole
-number of pixels. One function computes it, and layout and every
-reader of table positions use the same corrected origin; rows keep
-their fractional extents.
+number of pixels. It is below the rows, not above them: above them,
+each change of the streaming tail's fractional height moved every
+row over it by part of a pixel. Rows keep their fractional extents.
 
 A row is sized once. Its height is known when it is inserted, and
 koa measures it then, because only layout knows the height of
@@ -670,20 +766,21 @@ why.
 
 Each frame reduces its events before it renders, so the frame mounts
 the rows of the new mode, and places after it measures, with one
-write. The state holds one mode: following, a reader, a Latest
-travel, or a landing. A landing is a view that koa is placing: at
-the end, at the first unread message, or at a saved anchor. It
-starts at the page's start, a reset, a resize, a view or session
-switch, a find navigation and the user's send (a reader's
+write. The state holds one mode: following, a reader, or a landing.
+A landing is a view that koa is placing: at the end, at the first
+unread message, at a saved anchor, or at the user's sent turn. It
+starts at the page's start, a reset, a resize, a view, session or
+topic switch, a find navigation and the user's send (a reader's
 reset or resize lands at its own anchor), and it writes its target in every
 frame, with or without focus. Reader input cancels it. It ends in
 the first frame that the page reports as settled: the view's
 history and catch-up are loaded, the target is resolved and
-mounted, no marked row waits for measurement, and no own send waits
-for its result. The cover of a switch goes on the same fact. Settled
+mounted, and no marked row waits for measurement. The cover of a
+switch goes on the same fact. Settled
 does not wait for the turn or for the reveal, so a landing ends also
 in a hidden page during a streaming turn. A landing at the end ends
-as following; one at an anchor or the unread message ends as a
+as following, however the view came there; one at an anchor, the
+unread message or the sent turn ends as a
 reader, or as following when its target does not exist.
 
 **Two modes.** A view is *following* or it has a *reader*. A
@@ -697,13 +794,14 @@ reader into a follower by itself.
   the user does not look at, and the user finds the place on return.
   Focus alone does not resume following.
 - A reader becomes a follower in three ways: a scroll down that ends
-  within 1 px of the bottom, the user's send, and Latest. The send
-  follows at the submit, in the same frame, with or without focus,
-  because the user must see their own message; it does not wait for
-  the result. The send is a landing at the end until its result, so
-  growth before the own message arrives keeps the bottom, and a
-  failed send leaves the view following. A reader that content brings to
-  the bottom (a shrink, a clamp) stays a reader.
+  within 2 px of the scroller's end, an input down there (a wheel at
+  the end makes no scroll event), and Latest. The scroller's end
+  includes the room ("The sent turn"): a follower in the room keeps
+  the sent turn at the top until the reply passes the view's bottom,
+  and then follows the reply. A reader that content brings to the
+  bottom (a shrink, a clamp, growth) stays a reader.
+- The user's send does not follow: it puts the sent turn at the top
+  ("The sent turn"), and the view is then a reader.
 - A follower becomes a reader on a scroll or an input up. An input
   up with no scroll range changes nothing: a transcript shorter than
   the pane has no other place to show.
@@ -711,8 +809,30 @@ reader into a follower by itself.
   position outside the scroll range.
 
 **Following.** Growth puts the transcript at the new bottom in the
-same frame. No follow is animated: an animated follow and a
-streaming layout fight each other.
+same frame. Only Latest's start is animated; after it, a follow
+is not, because an animated follow and a streaming layout fight
+each other.
+
+**The sent turn.** When the answer of the page's own send says
+`started`, or `handled` with `row` (a `!` command, or a built-in
+command that wrote a row: a notice, an outcome, the stats or a
+compaction), the turn that the send starts goes to the top of the
+view: its first row, the first row after the last sequence that the
+page knew at the submit, lands at the transcript's top padding in
+about 150 ms. The answer starts the move, not the row, so the order
+of answer and row does not matter. A `queued` answer (also of a
+prompt that waits for another topic's turn), a delivered
+steer or follow-up, and a command that writes no row (`/model`,
+`/thinking`, `/resume`, `/reload`, `/restart`) move nothing. The
+landing writes its target in every frame until the turn's first row
+is mounted, so a row that arrives after the answer lands at the top
+in its own frame; then the view is a reader anchored at that row.
+Under the content an empty *room* fills the view below the sent
+turn while the turn is shorter than the view. The room shrinks by
+the amount that the reply grows, so the reader's rows do not move;
+it is the one blank space under the content. The room belongs to
+the view's memory: it survives a view round trip, a reload and a
+reset of the same epoch, and a reset with another epoch clears it.
 
 **Reader.** A reader has an anchor: an item, or a row inside it, and
 the pixel offset of that row from the top of the view. Layout
@@ -723,48 +843,62 @@ answer to a scroll, so a slow trackpad scroll of less than a pixel
 is never undone. koa writes a reader's position only for a layout
 change and for an instant placement (a restore, a navigation, a
 fold toggle). A fold toggle holds its header at the same screen
-position and ends a Latest travel. A scrollbar jump into unmounted
+position. A scrollbar jump into unmounted
 space uses the position table to mount the destination.
 
-**Latest.** The button is the only animated scroll: about 250 ms to
-the moving bottom, and any scroll or input ends it at the place it
-reached. Reduced motion makes it instant. The button shows when the
-bottom is more than one third of the viewport away and hides when
-it is less than one quarter away; the two thresholds stop a flicker
-at one distance. With unread messages below the view it shows at any
-distance, as "↓ N new". It fades in 120 ms.
+**Latest.** A click follows at once: the row hides in the same
+frame, and the view glides about 150 ms to the moving end. A scroll
+or an input up ends the glide as a reader at the place it reached.
+The row shows while the view is a reader and the content's end is
+more than 2 px under the view's bottom, so never in the room; with
+unread messages below the view it shows as "↓ N new". It needs no
+hysteresis, because it is a row of the dock. Reduced motion, a
+hidden page and a distance of more than two view heights make a
+glide (Latest's and the sent turn's) one write.
 
 **Unread.** Only messages can be unread: a user item with content
 and the visible text blocks of an assistant item (`countedMessage`
 in `koa/runs.ts` is the one rule). Runs, agent reports and job
 events never are. The page's own send is never unread, and its row
-keeps that status through later restorations. A
-message becomes unread when it arrives while the view is a reader,
-or without focus. One "new messages" divider stands above the first
-unread message that the view shows. It takes no height: it is a
-decoration of that row, drawn in the gap above it, so it changes no
-scroll decision. Unread state ends when a focused
+keeps that status through later restorations. The page keeps one
+pending send for each topic, so a send that waits for another
+topic's turn is still its own when its row comes, on the screen or
+not. A
+message becomes unread when it arrives while the view is a reader
+whose top is not in the last sent turn, or without focus. The reply
+to the user's send is not new while the user reads that turn. Unread state ends when a focused
 follower shows the bottom, when the reader scrolls the message into
 view, on the user's send, and on a view or session switch, a reload,
-a restart and a new session. The state machine's candidates are the
-one store: the divider and the count on Latest both read it, so
-they cannot disagree. The count counts messages, not blocks.
+a restart and a new session. A topic switch keeps it: a message of a
+topic that is not on the screen is unread until that topic shows it,
+and the topics list counts it. The state machine's candidates are the
+one store for the count on Latest. The count counts messages, not blocks.
+
+**A topic switch** is a view switch, with one difference in its
+landing: a topic with unread messages opens as a reader at the
+top of its first unread row; a topic with none opens
+where it was left, at its end if it was following. The scroll
+state's scope has the topic, so each topic keeps its own position
+and room. When the shown topic becomes empty because its last turn
+was moved, the chat goes to the topic that received the turn and
+lands at that turn.
 
 **A view switch is atomic** ("Views" gives the cover). The
 old presentation stays until the new one is rendered, measured,
 filled with the history that it needs and placed. Each agent view
 keeps its own position. A view
 left as a reader restores its anchor without animation, loads the
-anchor's history when it is absent, and shows a divider above the
-first message that arrived while the user was away. A view left
-following opens at the end with no divider and no count. The
+anchor's history when it is absent. A view left
+following opens at the end with no count. The
 saved last sequence decides only for rows that the page did not
 know: a known row keeps its unread state.
 
 **A reset keeps what the page knows of its transcript.** The scroll
-state keeps the epoch that its candidates belong to. A reset with
+state keeps the epoch that its candidates belong to, and each view's
+memory keeps the epoch of that view; the reset that comes before the
+page's first state gives the first view its epoch. A reset with
 that epoch (a reconnect, a revision gap, a history refetch) or the
-first reset after a view or session switch keeps the read, unread
+first reset in a view that has no known epoch keeps the read, unread
 and own status of every candidate, also of rows that are not
 loaded, and the reloaded rows show them again. A reset with another
 epoch is a rebuild,
@@ -774,18 +908,18 @@ anchor stays, and a restoration in progress keeps its anchor without
 its saved last sequence.
 
 **A reload and a restart keep the intent.** The memory of every
-view's mode and anchor is in the page's history state; `pagehide`
+view's mode, anchor and room is in the page's history state; `pagehide`
 saves it before its last scroll update. The start of a page and a
 reset are landings at the view's saved anchor, or at the end, so
 only growth after the landing ends makes an unfocused view a
 reader. Unread state is in memory only.
 
-**While following, nothing moves down and no blank space appears at
-the bottom.** A follower's position is the content's bottom in every
+**While following, nothing moves down and no blank space but the
+room appears at the bottom.** A follower's position is the content's bottom in every
 frame; the scroll state keeps no height floor. This holds because the rendering of
 the tail only grows ("Runs, Markdown and rendering" lists the
-rules and the accepted exceptions): the ending row stays, the unread
-divider takes no height, the reveal's clip never decreases, the
+rules and the accepted exceptions): the ending row stays, the
+reveal's clip never decreases, the
 caret stands inside the last line, and a `!` command keeps one open
 shape. A height change above the view (a remeasured row, a
 measurement that replaces an estimate) does not move visible content:
@@ -835,7 +969,11 @@ bridge contract stays in [design-app.md](design-app.md#webview-panes).
 keys, including completion and IME composition. Committing a candidate
 must not send a prompt. `koa/page/page.ts` owns non-editing shortcuts
 whenever the composer receives keys, even with focus in the transcript.
-Prompt Return sends; follow-up input queues while work runs.
+Prompt Return sends; follow-up input queues while work runs. In the
+root view a message of another topic than the running turn's is not
+a steer and not a follow-up: it waits for a turn of its own topic
+("Topics",
+"One turn, one topic: the gate").
 Kido's Command keys belong to the app.
 
 The composer is full Markdown, the same Markdown that the transcript
@@ -864,13 +1002,43 @@ shell commands, when browsing begins. It is not a second saved
 history. Completion and IME keep their arrow keys. Editing leaves
 history browsing; moving past its newest entry restores the draft.
 
+The dock is one band of the component library (`koa/page/dock.tsx`):
+from the top, the Latest row, a question or the exit, the queued
+rows (pi's queue in the running turn's topic, and the prompts that
+wait for another topic's turn in their own), the alert line, the "Drop to attach" row, the attachments,
+the draft and the foot (or a job's foot in its view). The page
+computes one model of it from its state and renders it with a
+synchronous commit, because the frame measures the dock's height
+right after the write (the scroll rule reads it). Only a change of
+the model's inputs renders it again; a job's tick updates only the
+job's foot. The editor stays the page's node in a slot, so it keeps
+its focus and its state. The band and the transcript have one text
+edge. The band's one bar says its state: error after pi exited,
+warning while a question waits, the accent while typing goes to the
+draft, else none; under a question or the exit the draft is at 45%.
+
+An extension's question and the confirm of a session switch share one
+host (`koa/page/question.tsx`), and only one shows at a time. The
+question owns its answer while it is in flight: an extension's
+question is locked until the answer arrives, and the switch confirm
+still cancels, which aborts the held request. Its actions stand at
+the text edge under it (Cancel first); a key's mark is faint
+code-font text (`esc`, `↩`, `⌃↩`). When pi exits, the band shows the
+exit (`koa/page/exit.tsx`) with its main action first.
+
 The composer takes focus only when the document has focus and no
 page control owns it. Printable keys outside a field route there.
-The border indicates where typing goes, not simply which DOM element
-has focus. The composer and its dock determine transcript bottom
-padding; queue and attachment growth must not cover the last item.
-The foot drops information by available field width, not window
-width. Hidden picker cells remain available through commands.
+The band's accent bar indicates where typing goes, not simply which
+DOM element has focus. While an editor (Ctrl-G) owns the draft, the
+band's content is at 45% once, with no bar and no word; the editor's
+name is its tooltip, and a click goes to the editor's pane. The
+alert line shows three lines at most, with the whole text as its
+tooltip. A queued row's removal is pending until its request ends,
+and only that row's control waits. The composer and its dock
+determine transcript bottom padding; queue and attachment growth must
+not cover the last item. The foot drops information by available
+field width, not window width. Hidden picker cells remain available
+through commands.
 
 `koa/koa-commands.ts` intercepts pi's built-ins before prompt
 submission. A known but unsupported built-in is refused, never sent
@@ -888,7 +1056,7 @@ is a page-local notice, not a transcript entry.
 A prompt sent while working uses pi's prompt method with streaming
 behavior. This still lets extension commands run. Escape takes back
 queued user text before aborting, so queued work cannot start after
-the abort. `koa/koa-agents.ts` patches pi's clearQueue once to retain
+the abort. The abort request names its target, a command or a turn. `koa/koa-agents.ts` patches pi's clearQueue once to retain
 custom agent messages that pi would otherwise discard with user text.
 Remove the patch only when pi supplies that guarantee.
 
@@ -905,7 +1073,9 @@ background job. The double form excludes it from model context.
 `runBash` in `koa/koa-agents.ts` emits user_bash first, so routed
 operations can handle it without a host fallback. Only one such
 command runs at a time; it has no product deadline. Escape cancels
-it before aborting the agent turn. Attachments are refused.
+it before aborting the agent turn, in the chat that shows it.
+Attachments are refused. The command belongs to the topic in which
+it was typed ("Topics", "Rows").
 
 Live command output is view state. The saved pi bash message becomes
 the transcript item. Completed commands can wait for pi to record
@@ -950,6 +1120,17 @@ execution. It converts the returned byte span to UTF-16 offsets once
 at the page boundary. Typing, selection and session changes cancel
 pending feedback; a late reply cannot restore it.
 
+A completion, prompt or shell, is the library's popup at the caret:
+CodeMirror places it over the token's line, with its rows' text at
+the token's first character, or under the line when there is no room
+over it, and at least 8 design px inside the pane. It does not move
+while the token grows, and it moves with the token when the draft
+wraps. The model and thinking pickers are the library's Popup with a
+List, over their word in the foot: the names start at the word's x,
+and the check of the value in use hangs left of them. Typing filters
+the list. A word that the narrow foot hides anchors its picker at the
+draft. A click on the open picker's word closes it.
+
 Control-G opens a private draft through `koa/koa-editor.ts` and
 `koa/koa-float.ts`. The editor is a child float of the koa pane, with
 a terminal and the login environment. Its command follows pi's
@@ -965,6 +1146,10 @@ cannot open this host draft editor.
 Inline code paths use `koa/path-token.ts`. Each span must contain a
 complete path, relative to the session directory or absolute, with
 an optional line location. The server parses it again before acting.
+An attached file's path is not parsed: its click names the
+attachment by its message and index, and the server takes the path
+from that agent's transcript, so a path with a space or a colon
+opens as it is; the server refuses a reference to no attached file.
 A click opens a separate child float on the real file; it reads no
 draft back. Routed files open an editor in a runtime pane after a
 runtime path check. Each click can open another editor; there is no
@@ -1022,8 +1207,12 @@ host resolves the path from its own item. This lookup is host-side;
 it is not a general runtime file proxy. A routed path must be visible
 on the host for that preview to work.
 
-Kido previews use the native same-origin bridge. In a browser, images
-use the page lightbox and other files open in a tab. Preview and
+Kido previews use the native same-origin bridge, anchored at the
+clicked image or chip. In a browser, images open in the library's
+Overlay, whose caption is the name, the size in pixels and the size
+in bytes when it is known, and other files open in a tab. An image
+that fails keeps its box, so the row does not change its size, and
+shows "Image unavailable" at its top-left. Preview and
 path-editor actions are distinct: the latter can create a runtime
 editor; the former reads the file available to koa.
 
@@ -1070,6 +1259,355 @@ every Markdown reader, the composer, the model and pi-infer included,
 ends the quote there. User rendering still does not apply CommonMark
 lazy quote continuation, for quotes that the user types. Assistant Markdown
 keeps its normal rule. koa supplies no annotation-producing model.
+
+## Topics
+
+A root session's conversation has topics, as a Zulip stream has. The
+user chooses the topic of each message; a turn has exactly one topic;
+the chat shows one topic at a time, with no view of all messages. A
+subagent's view and a job's view have none. `koa/koa-topics.ts` owns
+the session side (the entries, the fold, the gate, the small model),
+`koa/runs.ts` the one rule of what a topic shows, and
+`koa/page/topics.ts` the page's selection. The widget is the library's
+`webview/ui/topics-list.tsx`, which `koa/page/topics.tsx` mounts; its
+look is the designer's.
+
+### Identity and entries
+
+A topic is an id, not a name: the user makes a topic before it has a
+name, and two topics can have one name. The page mints the id of a
+new topic. An input that the gate accepts for a turn, and a `!`
+command, make the topic when the session does not know their id; the
+edit routes refuse an unknown id, and a typed built-in command makes
+no topic. So no request has a "new" case, no answer returns an id,
+and "+ new topic" has its key before its first send.
+
+Everything that koa knows of topics is in the root's pi session, in
+four entry kinds that `koa/koa-topics.ts` names and parses: the turn
+marker (`TurnDetails`), a topic's edit (`TopicEdit`), a turn's move
+and the topic of a completed `!` command. What the types do not say:
+
+- The marker is a hidden custom message that koa appends while the
+  session is idle, directly before the input that starts a run, so a
+  turn is the entries from its marker to the next one.
+- A marker's origin is a topic, or a turn: inheritance is stored as
+  inheritance, not as the topic that it gave at that time.
+- A marker whose run did not start (a handled command, a failed
+  preflight) stays as an empty turn.
+
+The fold (`foldTopics`, and `stepTopics` for one entry) derives the
+rest from the branch: each topic's name, archived state, newest
+activity and colour, each turn's topic, and the merges. Nothing else
+stores a topic. The rules that a change can break:
+
+- A turn's topic is its own move, else its origin's topic, else the
+  topic of its origin turn. So a moved turn takes with it the turns
+  that still inherit from it; a turn that the user moved itself
+  keeps its own topic, and so do the turns that inherit from that
+  one. An origin turn that the branch does not hold gives the topic
+  of the turn before.
+- Messages from before the first marker are the session's first
+  topic, whose id is the id of the branch's first entry, so a resume
+  of an older session writes nothing. Its name, with no name edit, is
+  the session's name, else the first line of its first user message;
+  koa's default session name "koa" is no name, and the model never
+  names it.
+- A topic exists from its `made` edit, which the gate appends when
+  it accepts the first input of an unknown id, also when that input
+  must wait. So a topic whose first message waits can be renamed,
+  archived and merged. A `dropped` edit removes a topic that has no
+  turn and no `!` row; the gate appends it when a take-back leaves
+  such a topic of its own making, and the page then shows "+ new
+  topic" with the text in its draft. A later `made` of that id makes
+  it again, with its old colour and name.
+- A topic's colour is its place in the making order, modulo six. The
+  place depends only on the order of the entries (the first topic
+  takes its place at the first message before the first marker), so
+  a merge, an archive, a rename and a `!` command's late pair change
+  no colour. "+ new topic" has no colour until its first send.
+- A merge resolves its source to its target, and a chain to its end;
+  the target keeps its name, colour and archived state. A merge of a
+  source that is already merged is ignored. An archived topic can be
+  read and sent to; a send does not restore it.
+- An empty topic is hidden, not deleted: a topic with no turn that
+  resolves to it, no `!` row and no held input (the view gives the
+  held topics, which the fold cannot see), unless it is the first
+  topic with rows from before any marker. It leaves the list, and
+  the state names for it the topic that received its last turn, so
+  a page that shows it goes there. Its record stays: hiding a topic
+  does not free its place in the making order and does not change
+  its colour, so a turn that comes back shows it again with its
+  colour and name.
+
+The view (`koa/koa-view.ts`) owns one fold value and changes it in
+place: a copy for each live entry cost the size of the state each
+time. pi emits `message_end` BEFORE it appends that message's entry,
+and emits no `entry_appended` for an ordinary message, so the view
+never reads the branch in a message event. It steps the fold with
+each entry that koa itself appends, moves a topic's activity time
+from the message's own timestamp at `message_end` (so the live value
+and a rebuild's are equal), steps the newest session-info entry when
+the session's name changes (that step is idempotent), and folds the
+whole branch at a rebuild and a tree navigation.
+
+pi keeps a new session's entries in memory until its first user or
+assistant message. So the first marker and a `made` edit reach the
+file with that message; the fold reads the session manager's branch,
+never the file. pi can also put a system message of its own between
+a marker and the user message; it is in the marker's turn.
+
+### Rows
+
+The transcript (`koa/koa-transcript.ts`) keeps a turn cursor that a
+marker sets, on the live path and in a rebuild alike, and gives each
+row of a turn that turn. The wire carries the row's topic, resolved
+when the record is written, never the turn. In a subagent's feed the
+field is absent. The kinds:
+
+- A user message, a reply, an agent's message, a job's event and an
+  extension's notice have the topic of their turn.
+- A `!` command belongs to the topic in which it was typed, and is
+  not part of a turn: it runs at once, also while another topic's
+  turn works. pi records its message later, in the order of
+  completion, with no place for koa's data; so koa appends the
+  command's topic at its completion, and the fold pairs the n-th
+  such entry with the n-th command message. A command with no pair
+  (an older session) belongs to the turn in which it stands. In
+  "+ new topic" a command makes the topic and names it with its
+  first line.
+- A row that a typed built-in command writes (`/model`, `/session`,
+  a reload's line) belongs to the topic in which it was typed and
+  shows in no other. These rows are koa's own items, so the topic is
+  on the item and lives as it does (over a reload and a rebuild, not
+  over a restart). A typed command never makes a topic.
+- Every other notice, a command's row with no topic and a summary
+  are session-wide. A provider's error is the `error` of a reply: a
+  reply with an error text shows whole in its topic and as its error
+  line alone in every other topic. The item is not copied; the page
+  only shows it so.
+
+A session-wide row shows in the session's first topic from the
+session's start, because a session's startup notices stand before
+its first message and a resumed session must not hide them. In a
+topic that was made later it shows only from that topic's first row
+on, so a new topic does not begin with the session's old notices.
+The state names the first topic, because the page cannot tell it
+after a merge. On "+ new topic" a typed command's row, and a notice
+that arrives while that chat shows, are shown; they stay above the
+first message when the send makes the topic. That last part is the
+page's own memory: a rebuild drops it, and such a notice that is
+older than the reset's window does not come back after a reload. If
+the user leaves "+ new topic" with no send, the page mints a new id
+and those rows are gone from that screen.
+
+### One turn, one topic: the gate
+
+pi has one agent loop. `createGate` in `koa/koa-topics.ts` is the
+one place that decides whether an input may enter it: every prompt
+of the page and every delivery of the root's extension passes it. A
+child agent has no gate.
+
+- With no run, the gate reserves a turn: it makes the topic when it
+  is unknown, appends the marker, and sends.
+- While a turn runs, an input joins it only when it has the same
+  topic and, for a subagent's or a job's message, the running turn is
+  the turn that caused it or inherits from that turn. This is the
+  only steer. Every other input waits, in the order of arrival. The
+  gate checks the waiting inputs again after each of its events:
+  when a turn starts, those that may join it do, and the others
+  stay. So an input of another topic or of another lineage never
+  shares a turn: a job's end and a report of different topics that
+  come together start separate turns, and a report never joins a
+  turn that its origin did not cause. Inputs of one topic and one
+  lineage can share the turn that the first of them starts.
+- A message with no choice (`ko prompt`, the command line, a system
+  notice) goes to the running turn's topic, else the newest topic,
+  else a new one. A subagent keeps the topic of the turn that spawned
+  it, also when a turn of another topic messages it later; the
+  user's stop of a subagent goes to that subagent's topic.
+- A waiting prompt shows as a row only in its topic's chat; a
+  waiting notice is not shown until its turn starts.
+
+The gate has an explicit state, because pi has a time between a send
+and its run: `prompt` awaits the input hooks and the auth check
+before the run, and refuses a prompt during a compaction. While a
+start is reserved, every input waits, so no second marker and no
+second run can start. A compaction outside a run holds every input;
+pi also compacts inside a run's preparation and inside a running
+turn, and those events change nothing. The gate's chain never waits
+for pi: an input's decision, an event and the settlement of a send
+are separate steps, so an event that comes while a send waits is
+handled first. A join's send can outlive its turn (pi then starts a
+new run for it); the gate counts such sends and, at the settlement,
+keeps the same turn reserved with no new marker, because the late
+join continues its turn. Acceptance checks the session and the
+request's view; a later send of a waiting input checks only the
+session's life, because the user can show another view meanwhile.
+
+A stop ends only the running turn, and the gate then takes the next
+waiting input. A session switch must not start waiting work in the
+session that it leaves, so the host's switch suspends the gate,
+aborts and switches; the page does not abort first. A tree
+navigation keeps every waiting input: its topic is resolved again
+when it is taken.
+
+The extension does not call pi's send methods, which catch their own
+errors: the host owns the delivery (`AgentHost.deliver`) and reports
+pi's acceptance to the gate. A custom message has no acceptance
+callback, so the host waits for the first `agent_start` through the
+view, which is the session's one subscriber (`view.wait`); a
+subscription that left during pi's emission made pi skip another
+listener. While pi emits `agent_settled` it defers a custom message
+and resolves at once, which would read as "no run"; the host reads
+pi's private flag for it (`emittingSettled` in `koa/koa-agents.ts`,
+which fails loudly if a pi update renames the field) and sends after
+the event.
+
+### The agent's view of topics
+
+The marker is in the model's context before the turn's input. The
+root's extension has a `context` handler that writes each marker
+again from the fold as the topic's id and name, because pi puts no
+plain custom entry in the context: a rename, a move and a merge then
+reach the model, at the cost of one prompt-cache break each. It also
+puts the marker in effect before the first kept message after a
+compaction. A child's handler removes the markers, which a forked
+child copied from the root. One guideline tells the root what the
+line means.
+
+### The small model
+
+`koa.topics.model` in pi's global settings names one small model
+(`provider/id`, or `off`); the tree builds one call path for it on
+the shared model runtime. It has two uses, and nothing else guesses
+a topic:
+
+- A name. After the first marker of a topic that the model may name
+  (no name, or the name of a `!` command; never the first topic and
+  never after the user's name), koa asks for a name from the turn's
+  input and does not wait. One call for each topic at a time; the
+  user's name, a merge, a drop, a reset and a tree navigation end
+  it. Until then the topic reads "New topic".
+- A peer's message. A turn that a peer agent's message starts, with
+  no turn of this session behind it, gets its topic from the model:
+  it sees the live topics with their newest messages, the sender,
+  the topic of the last successful exchange with that sender, and
+  the message, and answers one topic's number or "none" (a new
+  topic, named by the usual call). Topics are numbered in the
+  request because names are not unique. While the call runs, the
+  input keeps its place among the waiting ones and every "take the
+  oldest" skips it, so the gate never stands still for the model. A
+  peer's steer into a running turn joins it with no call. Nothing in
+  the UI marks the choice; a wrong one is fixed with a move.
+
+A failure, a timeout and an answer that cannot be used give a new
+topic, or no name, and one warning for each process. `off` makes no
+call and no warning.
+
+### The user's changes
+
+The page's routes for a name, an archive, a merge and a turn's move
+are in `koa/page/http.ts`; each appends one entry. A merged id acts
+on its target, an unknown or dropped id is refused, and a request
+that changes nothing appends nothing. A topic whose turn runs cannot
+be archived. A turn's move names its row by the feed's epoch and
+seq: a tree navigation rebuilds the feed and uses the seqs again.
+
+A move puts one `retopic` item in the feed, as a metadata item for
+the cursor's sake: it names the ranges of rows that changed and
+their new topic, for every turn whose topic follows the moved one.
+A row that did not move, such as another topic's `!` command inside
+the turn's time, ends a range. A merge has no item: the state lists
+each merged topic with its target, and the page sets the topic of
+its loaded rows through that list, when it changes and for each row
+that it installs later. Two things take no such pass, because the
+host wrote them with the fold of that moment: the rows of a reset,
+and the destination of a `retopic`, so a move back into a topic that
+was hidden as empty is not sent on through that topic's old alias. So no order of the state, a
+replay and a history answer leaves an old id, and a page that shows
+a merged topic goes to its target from the state alone. The wire
+also says whether a user's or an agent's row can be moved, because
+it does not carry the turn.
+
+### The page
+
+The page keeps one store of every loaded row and shows a projection
+of it (`selectTopicRows` and `shownInTopic` in `koa/runs.ts`, which
+the host's topic window uses too). Runs, the position table, find
+and copy work on the projection: a run joins the steps that are
+adjacent in the topic's own order, also over hidden rows of another
+topic.
+
+History is per topic. The reset's window and the live feed stay
+unfiltered, because the page needs every topic's rows for the
+marks; under that window the page asks for one topic's older rows,
+and keeps for each topic the seq down to which it holds every row
+of it. That cursor is what was fetched, not the lowest row: a row
+that a move puts under it waits for the history between. A move or
+a merge can end a topic's exhaustion, so the page asks again. The
+reconnect cursor starts from the reset's window, because a topic's
+older pages are sparse.
+
+A topic switch is a view switch with no request: the cover, the
+projection, the landing, one write ("The scroll contract"). The page
+keeps, for each session, the shown topic, the topic ids of its last
+state and the aliases of merged topics, and this module is the one
+owner of the aliases. A topic that left the list shows its target,
+or "+ new topic" when it was dropped.
+
+A draft, text and attachments, belongs to a topic and is never
+thrown away: when a topic is merged its draft is added to the
+target's, when it is dropped to that of "+ new topic", and an
+answer that gives text back (a take-back, a failed send) goes to
+the draft of the topic that the request named, resolved at the time
+of the answer. So the answer and the state can come in either
+order. A draft whose topic has a send in flight does not move until
+that send ends. Sends are independent per topic: a pending send
+blocks only its own chat, and its answer is routed by the topic that
+it was sent in, not by the chat on the screen.
+
+The widget gets facts and an order from koa and owns the rest (the
+one mark of a row, the time's form, "New topic", the rename field).
+koa derives the facts in the page and stores none: working is the
+running turn's topic, unless that turn waits for an answer, which
+is "waits for you"; queued is a waiting prompt; the unread count
+comes from the scroll state's candidates; the time is the fold's.
+The order of the topics that the list already has is stable: it
+changes only at the user's own send, where the sending topic goes
+first and the others follow by their newest activity. A topic that
+the page sees for the first time (the user's new topic, one that a
+peer's message made) goes before them, and a topic that comes back
+from hiding takes its old place. Control-Tab
+and Control-Shift-Tab walk "+ new topic" and the live topics in
+that order; the focus stays in the composer, which is koa's only
+Tab stop, and koa gives the focus back to the composer after each
+action of the widget.
+
+The working indicator and a dialog show only in the chat of the
+turn's topic. Escape and the stop act on the chat on the screen: a
+running `!` command that shows there, else a turn of that topic,
+else that topic's waiting prompts, else nothing. The abort request
+names its target, a command or a turn, because one request used to
+cancel a command before a turn whatever the page meant.
+
+While "+ new topic" has no row, the composer stands in the middle
+of the chat's column; the first row of any kind puts it at the
+bottom at once.
+
+### Limits
+
+- The phone's decoder (the `ios-native` branch) does not know the
+  `retopic` item or the required topic of a prompt.
+- A notice that showed on "+ new topic" does not survive a rebuild,
+  nor a reload once it is older than the reset's window.
+- After a merge, a new send in the target replaces every pending
+  record of that topic for the "own row" rule, also a waiting one of
+  the merged source, whose row then counts as unread.
+- The landing at a moved turn needs the `retopic` item before the
+  state. On a reconnect the state comes first, so a page that showed
+  the emptied topic shows the receiving topic with its normal
+  landing: that user did not see the move happen.
+- Rename, archive, merge and a turn's move have no keys.
 
 ## Agent extension, subagents and jobs
 
@@ -1134,7 +1672,9 @@ A normal message queues for the next turn; a steer can interleave
 with current work. Interrupt-and-steer holds its text, aborts, then
 delivers at settlement. pi's abort call returns before the run ends,
 so sending the new work immediately could lose it in an aborted queue.
-An idle receiver starts a turn. Notices and job batches steer. Only
+An idle receiver starts a turn. Notices and job batches steer. In
+the root, every such delivery first passes the topic gate, which can
+make it wait for a turn of its own topic and lineage ("Topics"). Only
 user prompts enter as the user's own words; agent messages identify
 their sender and relation.
 

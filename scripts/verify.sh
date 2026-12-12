@@ -60,7 +60,7 @@ for name in $for_stages; do
     koa-visual) stage koa-visual make -C koa visual ;;
     kodiff-visual) stage kodiff-visual make -C kodiff visual ;;
     kodiff-page) stage kodiff-page make -C kodiff page ;;
-    ts) stage ts bash -c 'make -C koa typecheck test && make -C kodiff typecheck test && scripts/test-pi.sh' ;;
+    ts) stage ts bash -c 'make -C webview/ui check && make -C koa typecheck test && make -C kodiff typecheck test && scripts/test-pi.sh' ;;
     verus) stage verus verus ;;
     *) echo "Unknown stage: $name" >&2; status=1 ;;
   esac

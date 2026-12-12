@@ -69,7 +69,13 @@ fn translate<'a>(
             Some((from.components().count(), to, rest))
         })
         .max_by_key(|(depth, ..)| *depth)
-        .map(|(_, to, rest)| to.join(rest))
+        .map(|(_, to, rest)| {
+            if rest.as_os_str().is_empty() {
+                to.to_owned()
+            } else {
+                to.join(rest)
+            }
+        })
 }
 
 fn map_cwd(paths: &[PathMap], default: Option<&Path>, host_cwd: &Path) -> Option<PathBuf> {
@@ -97,7 +103,7 @@ pub(crate) fn host_cwd(paths: &[PathMap], runtime_cwd: &Path) -> Option<PathBuf>
     )
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Dir {
     Default,
     Host(PathBuf),
@@ -105,6 +111,13 @@ pub(crate) enum Dir {
 }
 
 impl Dir {
+    pub(crate) fn path(&self) -> Option<&Path> {
+        match self {
+            Self::Host(path) | Self::Runtime(path) => Some(path),
+            Self::Default => None,
+        }
+    }
+
     pub(crate) fn host(&self) -> Option<&Path> {
         match self {
             Dir::Host(path) => Some(path),
@@ -129,6 +142,8 @@ pub(crate) struct Wrap<'a> {
     pub(crate) runtime: &'a Runtime,
     pub(crate) pane: PaneId,
     pub(crate) cwd: &'a Dir,
+    pub(crate) launch: &'a crate::pane::LaunchKind,
+    pub(crate) escalation: std::time::Duration,
     pub(crate) env: &'a [Variable],
     pub(crate) server_env: &'a [Vec<u8>],
 }
@@ -160,14 +175,17 @@ pub(crate) fn transport(wrap: &Wrap<'_>, inner: Option<&[Vec<u8>]>) -> Vec<Vec<u
         runtime,
         pane,
         cwd,
+        launch,
+        escalation,
         env,
         server_env,
     } = wrap;
-    let cwd = cwd.in_runtime(runtime);
+    let cwd = cwd.path();
     let socket = socket_path(root, key);
     let entry = super::entry(
         runtime,
         *pane,
+        launch,
         &Ctx {
             root,
             key,
@@ -179,6 +197,12 @@ pub(crate) fn transport(wrap: &Wrap<'_>, inner: Option<&[Vec<u8>]>) -> Vec<Vec<u
     let mut argv = entry.prefix;
     let mut enter = entry.ko;
     enter.push(text("enter"));
+    if let crate::pane::LaunchKind::Page { command } = launch {
+        enter.extend([text("--page"), text(&escalation.as_millis().to_string())]);
+        if *command == crate::pane::PageCommand::Direct {
+            enter.push(text("--direct"));
+        }
+    }
     enter.extend(entry.location);
     enter.extend([text("--pane"), text(&pane.to_string())]);
     enter.extend(entry.token);
@@ -187,7 +211,7 @@ pub(crate) fn transport(wrap: &Wrap<'_>, inner: Option<&[Vec<u8>]>) -> Vec<Vec<u
         enter.extend([text("--tag"), text(&tag.to_string())]);
     }
     if let Some(cwd) = cwd {
-        enter.extend([text("--cwd"), bytes(&cwd)]);
+        enter.extend([text("--cwd"), bytes(cwd)]);
     }
     let requested = env.iter().map(|Variable { name, value }| (name, value));
     for (variable, value) in runtime.env.as_map().iter().chain(requested) {
@@ -224,7 +248,7 @@ mod tests {
             map_cwd(&paths, default.map(Path::new), Path::new(cwd))
         };
         assert_eq!(at("/home/me/src/ko", None), Some(PathBuf::from("/code/ko")));
-        assert_eq!(at("/home/me/src", None), Some(PathBuf::from("/code")));
+        assert_eq!(at("/home/me/src", None).unwrap().as_os_str(), "/code");
         assert_eq!(
             at("/home/me/doc", None),
             Some(PathBuf::from("/mnt/home/doc"))

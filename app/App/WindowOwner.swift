@@ -251,6 +251,7 @@ private class AlertEscape: NSView {
     private struct History {
         let instance: ServerInstance
         var navigation: NavigationHistory
+        var sessionPanes: [SessionID: PaneID] = [:]
     }
     private var histories: [Host: History] = [:]
     private var history: NavigationHistory {
@@ -1424,7 +1425,17 @@ private class AlertEscape: NSView {
            !isOnlyWindow() {
             return window.close()
         }
+        let instance = ServerInstance(ko.instance)
+        if histories[host]?.instance != instance { histories[host] = History(instance: instance, navigation: NavigationHistory()) }
         var completedInitial: (target: InitialTarget, cause: VisitCause)?
+        switch initialSelection {
+        case .awaiting(let target, _), .awaitingRestore(let target, _):
+            if case .session = target.intent, let pane = histories[host]?.sessionPanes[target.session],
+               ko.layout.layout.locate(pane)?.session.id != target.session {
+                initialSelection = if case .awaitingRestore = initialSelection { .restoring(target) } else { .requested(target) }
+            }
+        default: break
+        }
         switch initialSelection {
         case .requested(let target), .awaiting(let target, _), .selected(let target, _):
             if ServerInstance(ko.instance) != target.instance || ko.layout.layout.session(target.session) == nil {
@@ -1481,13 +1492,18 @@ private class AlertEscape: NSView {
             let restoring: Bool = if case .restoring = initialSelection { true } else { false }
             let request: UInt64
             do {
+                let pane: PaneID?
                 switch target.intent {
-                case .session, .newWindow: request = try client.select(KO_SELECT_SESSION, target.session)
-                case .pane(let position, _, _):
-                    if let window = ko.layout.layout.locate(position.pane)?.window, let zoom = window.zoom, zoom != position.pane,
-                       !window.floats.contains(where: { $0.pane == position.pane }) { editor?.submit(.zoom(.init(pane: nil, window: window.id))) }
-                    request = try client.select(KO_SELECT_PANE, position.pane)
+                case .session:
+                    pane = histories[host]?.sessionPanes[target.session].flatMap { ko.layout.layout.locate($0)?.session.id == target.session ? $0 : nil }
+                case .newWindow: pane = nil
+                case .pane(let position, _, _): pane = position.pane
                 }
+                if let pane {
+                    if let window = ko.layout.layout.locate(pane)?.window, let zoom = window.zoom, zoom != pane,
+                       !window.floats.contains(where: { $0.pane == pane }) { editor?.submit(.zoom(.init(pane: nil, window: window.id))) }
+                    request = try client.select(KO_SELECT_PANE, pane)
+                } else { request = try client.select(KO_SELECT_SESSION, target.session) }
             } catch { return failed("Could not select the requested session: \(error)") }
             initialSelection = restoring ? .awaitingRestore(target, request: request) : .awaiting(target, request: request)
             return
@@ -1513,8 +1529,6 @@ private class AlertEscape: NSView {
         attachingTitle = nil
         let marks = ko.runtimeMarks
         let snapshot = Snapshot(model: ko, marks: marks)
-        let instance = ServerInstance(ko.instance)
-        if histories[host]?.instance != instance { histories[host] = History(instance: instance, navigation: NavigationHistory()) }
         let previous = self.snapshot
         let previouslyAttended = Set(attendedPanes)
         defer { if previouslyAttended != Set(attendedPanes) { Notifier.shared.update(host: host) } }
@@ -1532,6 +1546,7 @@ private class AlertEscape: NSView {
             return (tiled.contains(window.focus) ? window.focus : lastTiled[window.id].flatMap { tiled.contains($0) ? $0 : nil }).map { (window.id, $0) }
         })
         received = Received(ko: ko, model: model, snapshot: snapshot, projection: projection)
+        if let session = ko.selection.session, let pane = ko.selection.pane { histories[host]?.sessionPanes[session] = pane }
         history.prune { projection.placements[$0] }
         defer { editor?.layoutChanged(revision: ko.layout.revision) }
         if let wanted = pendingJump {
@@ -1559,8 +1574,9 @@ private class AlertEscape: NSView {
             }
         }
         session?.updateWebview()
+        let selectedSession: Bool = if case .session = completedInitial?.target.intent { true } else { false }
         if let selected = ko.selection.pane, let location = ko.layout.layout.locate(selected),
-           shownWindow == nil || location.window.floats.contains(where: { $0.pane == selected }) == false {
+           selectedSession || shownWindow == nil || location.window.floats.contains(where: { $0.pane == selected }) == false {
             shownWindow = location.window.id
         }
         if shownWindow.flatMap({ ko.layout.layout.window($0) }) == nil { shownWindow = model.window ?? ko.layout.layout.windows.first?.id }

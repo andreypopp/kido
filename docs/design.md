@@ -18,9 +18,10 @@ facts (protocol.md, section 7):
 
 - the window and session that contain each pane;
 - each pane's immutable `parent` and `close`;
+- the pane's surface, terminal or page, for its life;
 - the pane's foreground command;
 - which clients show a pane and which has focus;
-- whether the pane's process has exited, and how;
+- whether a terminal pane's process has exited, and how;
 - whether the pane's message stream is open (the row's `inbox`).
 
 Nothing caches these facts. A pane can move between windows and
@@ -28,11 +29,12 @@ sessions while its process runs.
 
 **Harness identity and session state.** See [design-koa.md](design-koa.md#extension-boundary-and-identity) for koa's identity publication and registry; ko keeps only pane state.
 
-Only OSC 7501 root records supply status. OSC 0/2 supplies the pane
-title. design-program-status.md, "Pane kinds", gives the
+Only OSC 7501 root records supply status, from the terminal or, in a
+page pane, from the status route. OSC 0/2 supplies a terminal pane's
+title, and the root record a page pane's. design-program-status.md, "Pane kinds", gives the
 classification. Prompt
 scope accepts both agent kinds: a pane with an open message stream
-gets a message, any other agent a paste.
+gets a message, any other agent with a terminal a paste.
 
 There is no locking, because every writer is the server's loop thread.
 
@@ -99,7 +101,7 @@ See [design-koa.md](design-koa.md#spawn-resume-and-peers) for tool addressing, s
 ### Starting a koa agent
 
 A koa agent starts in one of two ways, and both give a `koa_agent`
-row: the user types `koa` in a pane, or a client sends
+row: the user types `koa` in a terminal pane, or a client sends
 `POST /panes` (or a new pane of `PUT /layout`) with the `koa` case of
 `Command` (`ko_wire/src/protocol.rs`), whose fields are typed. The
 server alone turns it into koa's
@@ -119,14 +121,13 @@ is `koa` and its flags, without the shell. In a runtime, the
 runtime's shell runs the bare `koa`.
 
 The command and the pane's place decide the surface
-(`ko_server/src/state/runtime_ops.rs`). A host koa, routed or not, is
-a page pane: it has no terminal, and koa serves its page from birth
+(`ko_server/src/state/runtime_ops.rs`). A koa, on the host, routed
+or inside a runtime, is a page pane: it has no terminal, and koa serves its page from birth
 (design-koa.md, "Surfaces"). When the login PATH has no koa, `ko
 shell` exits 1 with the line `ko shell: koa was not found on the
 login PATH`, and the pane goes with that line in the client's failure
-notice. A koa with `browser`, and a koa inside a runtime, are
-terminal panes: browser mode prints its URL on the terminal, and a
-page pane inside a runtime does not exist yet. A typed `koa` in a
+notice. A koa with `browser` is a terminal pane: browser mode prints
+its URL on the terminal. A typed `koa` in a
 shell stays in the terminal and uses webview mode.
 
 The request's `cwd` is koa's launch directory, and koa takes it as
@@ -160,16 +161,21 @@ PATH`, as ko's wrappers do for a failure before the user's program
 ("Window lifecycle"). The
 shell is interactive, because EDITOR often lives in `.zshrc`. The
 shell integration is not installed, and no prompt runs before the
-exec, so the pane gets no OSC 133 marks from ko, and koa's OSC 7501
-root classifies it. Because the shell execs, koa keeps the pane's
-process: the pane's death is koa's. If the exec of a command that was
+exec, so the pane gets no OSC 133 marks from ko, and koa's
+root record classifies it. Because the shell execs, koa keeps the pane's
+process: the pane's death is koa's. In a page pane the `PATCH` is
+refused, and the exit 1 with that line is the pane's failure
+(design-webview.md, "Page panes"). A login shell with `-i` and no
+tty can print job-control warnings, which are then the first lines
+of that failure's text. If the exec of a command that was
 found fails, the shell exits 126. Another shell, such as fish, has no `"$@"`
 semantics: ko execs CMD directly, and the user's dotfiles do not run.
 
 ### Failure leaves no pane
 
 A `POST /panes` that cannot start its pane keeps the old document and
-answers `io`.
+answers `io`: the `ko-pane` of a terminal pane, or the program of a
+page pane, which the server spawns itself.
 
 ## Window lifecycle
 
@@ -182,9 +188,15 @@ subagent is no pane, so none of this applies to it.
 waits up to its `wait` for the pane to die and removes it. The
 removal hangs up the program: `ko-pane` sends `SIGHUP`, then
 `SIGKILL` 250 ms later; if the removed pane still lives after
-`KO_STOP_ESCALATION_MS`, the coordinator kills it.
+`KO_STOP_ESCALATION_MS`, the coordinator kills it. For a page pane
+the coordinator does both steps itself, on this and every other
+removal (design-webview.md, "Page panes").
 
-A dead pane keeps its last screen until the sweep removes it.
+A dead pane keeps its last screen until the sweep removes it. A page
+pane is never dead: the end of its program removes it, with its
+descendants, outside the sweep, and a failure reaches the clients as
+the `failed` event. Of the three rules below only rule 3 applies to
+it.
 
 **The sweep** (`ko_server/src/state/sweep.rs`). The server sweeps
 when one of its inputs changes: a pane's death or removal, the

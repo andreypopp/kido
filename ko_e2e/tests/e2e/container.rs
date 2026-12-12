@@ -367,6 +367,27 @@ runtimes:
         ],
     );
 
+    let page = s.new_pane(json!({"runtime":name, "cwd":text_of(&host_volume),
+        "command":{"type":"page","argv":["/bin/sh","-c","if test -t 0 || test -t 1; then exit 7; fi; env > /work/page.environment; printf ready > /work/page.ready; read line"]}}));
+    assert_eq!(s.row(&page)["surface"]["type"], "page");
+    poll_for("container page ready", LINK_POLL, || {
+        host_volume.join("page.ready").exists()
+    });
+    let environment = fs::read_to_string(host_volume.join("page.environment")).unwrap();
+    assert!(
+        environment
+            .lines()
+            .any(|line| line == format!("KO_RUNTIME={name}")),
+        "{environment}"
+    );
+    assert!(
+        !environment
+            .lines()
+            .any(|line| line.starts_with("TERM=") || line.starts_with("TERMINFO_DIRS=")),
+        "{environment}"
+    );
+    s.delete(&format!("/panes/{page}")).ok();
+
     let script = "stty -echo; echo up-$KO_RUNTIME; echo S=$KO_SOCKET; echo T=$TERM; \
         echo D=$TERMINFO_DIRS; echo F=$FROM_CONFIG; echo H=$(cat /work/hello.txt); \
         echo V=$(/opt/ko/bin/ko api /version | grep -o '\"protocol\":\"[0-9.]*\"'); \
@@ -609,6 +630,55 @@ runtimes:
         s.request("DELETE", &format!("/runtimes/{user_name}"), None, 200);
         assert_eq!(user.state().as_deref(), Some("running"));
     }
+}
+
+#[test]
+fn a_container_page_group_ends_after_server_death_without_stopping_the_container() {
+    if !enabled("KO_E2E_CONTAINER") {
+        return;
+    }
+    layout(EngineKind::Apple);
+    let engine = Engine {
+        kind: EngineKind::Apple,
+        container: which("container").expect("container CLI"),
+        scratch: Dir::new("ko-page-container-"),
+        name: format!("page-crash-{}", std::process::id()),
+    };
+    let target = format!("ko-{}", engine.name);
+    let files = Dir::new("ko-page-files-");
+    let config = format!(
+        "runtimes:\n  {}:\n    container:\n      from: {{image: debian:trixie}}\n      volumes:\n        - host: {}\n          runtime: /work\n",
+        engine.name,
+        files.display()
+    );
+    let mut s = serve_in(Dir::new("ko-"), &config, &[]);
+    let script = "mkfifo /work/gate; trap '' HUP; /bin/sh -c 'trap \"\" HUP; printf ready > /work/child.ready; read line < /work/gate' & printf '%s' $! > /work/child; printf '%s' $$ > /work/leader; read line < /work/gate";
+    let pane = s.new_pane(
+        json!({"runtime":engine.name, "command":{"type":"page","argv":["/bin/sh","-c",script]}}),
+    );
+    assert_eq!(s.row(&pane)["surface"]["type"], "page");
+    poll_for("container page descendant ready", LINK_POLL, || {
+        let info: Value = serde_json::from_str(&s.request(
+            "GET",
+            &format!("/runtimes/{}", engine.name),
+            None,
+            200,
+        ))
+        .unwrap();
+        assert_ne!(info["state"]["type"], "failed", "{info}");
+        files.join("child.ready").exists() && files.join("leader").exists()
+    });
+    s.server.child.signal(ko_sys::signal::Signal::Kill).unwrap();
+    assert!(s.server.child.wait(crate::harness::DEADLINE).is_some());
+    assert_eq!(engine.state().as_deref(), Some("running"));
+    let check = "for file in /work/leader /work/child; do pid=$(cat \"$file\"); if test -r /proc/$pid/stat; then state=$(awk '{print $3}' /proc/$pid/stat); test \"$state\" = Z || exit 1; fi; done";
+    poll_for(
+        "inner page group ends while its container stays running",
+        ENGINE_POLL,
+        || engine.run(&["exec", &target, "/bin/sh", "-c", check]).exit == Exit::Exited(0),
+    );
+    assert_eq!(engine.state().as_deref(), Some("running"));
+    s.server.start_again(&[]);
 }
 
 #[test]

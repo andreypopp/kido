@@ -1,0 +1,26 @@
+import type { Topic, WireItem } from '../../koa-records.ts';
+import { parseTopicId } from '../../records.ts';
+import { next, expect, same, type Scenarios } from '../scenario.ts';
+import { stateIdle } from '../scenario-parts.ts';
+const ids = ['aaaaaaaa', 'bbbbbbbb', 'cccccccc', 'dddddddd', 'eeeeeeee', 'ffffffff'].map(value => { const id = parseTopicId(value); if (!id) throw Error(value); return id; });
+const widget: Scenarios[string] = dir => {
+    const topics: Topic[] = ids.map((id, index) => ({ id, name: ['Stop the server on exit', 'Protocol docs, section 4', 'Release notes', 'Sidebar polish', 'Old investigation', undefined][index], colour: index % 6 as Topic['colour'], archived: index === 4, at: 1700000012000 - index * 10000 }));
+    const state = { ...stateIdle(dir), sessionId: 'widget-session', first: ids[0], topics, turn: { topic: ids[0]! }, working: true, since: 1700000010000, held: [{ topic: ids[2]!, text: 'Use the short form of the notes.', attachments: [] }] };
+    const base = { revision: 0, at: 1700000010000, final: true };
+    const items: WireItem[] = [];
+    for (let index = 0; index < 2; index++) {
+      items.push({ ...base, seq: index * 2, kind: 'user', topic: ids[0], movable: true, text: index === 0 ? 'Stop the server when its last client leaves.' : 'Check the lifetime rule, case ' + index + '.', images: [], attachments: [] });
+      items.push({ ...base, seq: index * 2 + 1, kind: 'assistant', topic: ids[0], blocks: [{ type: 'text', text: 'The server keeps each pane until its program exits. The client can leave and return without changing the pane.' }], stop: 'stop', error: '' });
+    }
+    items.push({ ...base, seq: 4, kind: 'user', topic: ids[1], movable: true, text: 'Check the protocol wording.', images: [], attachments: [] }, { ...base, seq: 5, kind: 'assistant', topic: ids[1], blocks: [{ type: 'text', text: 'The documentation follows the wire contract.' }], stop: 'stop', error: '' });
+    const waiting = { ...state, working: false, turn: { topic: ids[1]! }, dialogs: [{ method: 'confirm' as const, id: 'widget-question', title: 'Protocol decision', message: 'Keep this wording?' }] };
+    return { files: {}, open: [state, { type: 'reset', epoch: 'widget', items, more: false }], steps: [
+      next([{ type: 'item', item: { ...base, seq: 6, kind: 'assistant', topic: ids[1], blocks: [{ type: 'text', text: 'A new reply arrived in the documentation topic.' }], stop: 'stop', error: '' } }]),
+      expect({ on: { method: 'POST', path: '/prompt', body: value => same(value, { sessionId: 'widget-session', topic: ids[5], text: "Can the sidebar show a job's log in a float?", mode: 'prompt', attachments: [] }) }, before: [{ ...state, turn: { topic: ids[5]! }, held: [], dialogs: [] }, { type: 'item', item: { ...base, seq: 7, kind: 'user', topic: ids[5], movable: true, text: "Can the sidebar show a job's log in a float?", images: [], attachments: [] } }], reply: { status: 200, json: { disposition: 'started' } } }),
+      next([{ ...state, dialogs: [{ method: 'confirm', id: 'stop-question', title: 'Stop decision', message: 'Keep the stop rule?' }] }, { type: 'item', item: { ...base, seq: 8, kind: 'summary', source: 'compaction', text: 'The stop path, the docs and the release notes.\n\nThe full summary retains the lifetime and protocol constraints.' } }, { type: 'item', item: { ...base, seq: 9, kind: 'notify', level: 'error', text: { text: 'The provider answered 529 (overloaded). Try again.', cut: 0 } } }]),
+      next([waiting]),
+      expect({ on: { method: 'POST', path: '/topics/name', body: value => same(value, { sessionId: 'widget-session', topic: ids[0], name: 'Renamed stop' }) }, reply: { status: 200, json: {} }, after: [{ ...waiting, topics: topics.map(topic => topic.id === ids[0] ? { ...topic, name: 'Renamed stop' } : topic) }] }),
+      expect({ on: { method: 'POST', path: '/topics/name', body: value => same(value, { sessionId: 'widget-session', topic: ids[0], name: 'Rejected' }) }, reply: { status: 409, json: { error: 'Rejected rename' } } }),
+    ] };
+  };
+export const scenarios: Scenarios = { widget, drag: dir => ({ ...widget(dir), steps: [] }) };

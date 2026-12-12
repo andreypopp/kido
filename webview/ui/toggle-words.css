@@ -1,0 +1,14 @@
+.ko-toggle-words { display: inline-flex; gap: var(--s-5); }
+.ko-toggle-word {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--secondary);
+  font: inherit;
+}
+.ko-toggle-word[aria-pressed="true"] { color: var(--ko-fg); }
+.ko-toggle-word:focus-visible {
+  outline: 0;
+  text-decoration: underline 2px var(--accent);
+  text-underline-offset: round(calc(var(--px) * 3), 1px);
+}

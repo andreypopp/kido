@@ -1,4 +1,6 @@
-import { countedMessage, runParts } from './runs.ts';
+import { TURN, turnDetails, topicOf, resolveTopic, firstTopic, pairedBashTopic, type Topics } from './koa-topics.ts';
+import { parseTopicId, type TurnId, type TopicId } from './records.ts';
+import { countedMessage, runParts, runOf, selectTopicRows, shownInTopic, placeInTopic, type Placed, type RunContext } from './runs.ts';
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { later } from "./koa-timer.ts";
 import { respond, serveFile } from "./koa-http.ts";
@@ -124,12 +126,6 @@ const logged = (job: JobRef, seen: Map<string, boolean>): WireJob => {
   if (present === undefined) { present = existsSync(job.log); seen.set(job.log, present); }
   return present ? job : { ...job, gone: true };
 };
-function wireItem(item: Item, seen = new Map<string, boolean>()): WireItem {
-  if (item.kind === "job") return { ...item, job: logged(item.job, seen) };
-  if (item.kind !== "assistant") return item;
-  const { lifecycle, ...wire } = item;
-  return { ...wire, blocks: wire.blocks.map(block => block.type === "tool" && block.job ? { ...block, job: logged(block.job, seen) } : block) };
-}
 
 function final(item: Assistant): boolean {
   return item.lifecycle === "ended" && item.blocks.every((b) => b.type !== "tool" || b.state.type === "done" || b.state.type === "not_run");
@@ -139,7 +135,41 @@ function notRun(item: Assistant): void {
   for (const block of item.blocks) if (block.type === "tool" && block.state.type === "pending") block.state = { type: "not_run" };
 }
 
-export function transcript({ dir, flushMs, metrics = false, sessionEntryToContextMessages }: { dir: string; flushMs: number; metrics?: boolean; sessionEntryToContextMessages: typeof import('@earendil-works/pi-coding-agent').sessionEntryToContextMessages }) {
+export function transcript({ dir, flushMs, metrics = false, sessionEntryToContextMessages, topics, completedBash }: { dir: string; flushMs: number; metrics?: boolean; sessionEntryToContextMessages: typeof import('@earendil-works/pi-coding-agent').sessionEntryToContextMessages; topics?: () => Topics; completedBash?: () => TopicId | undefined }) {
+  let turn: TurnId | undefined, bashIndex = 0;
+  const itemTopic = (item: Item): TopicId | undefined => {
+    if (!topics) return undefined;
+    switch (item.kind) {
+      case 'assistant': case 'job': case 'user': case 'agent': case 'notice': return topicOf(topics(), item.turn);
+      case 'bash': return item.source.type === 'topic' ? resolveTopic(topics(), item.source.topic) : topicOf(topics(), item.source.turn);
+      case 'notify': case 'command': return item.topic ? resolveTopic(topics(), item.topic) : undefined;
+      default: return undefined;
+    }
+  };
+  const placed = (item: Item): Placed => ({ kind: item.kind, topic: itemTopic(item), ...(item.kind === 'assistant' ? { stop: item.stop, error: item.error } : {}) });
+  const wireItem = (item: Item, seen = new Map<string, boolean>()): WireItem => {
+    const topic = itemTopic(item), owner = topic ? { topic } : {};
+    switch (item.kind) {
+      case 'assistant': {
+        const { lifecycle, turn, ...wire } = item;
+        return { ...wire, ...owner, blocks: wire.blocks.map(block => block.type === 'tool' && block.job ? { ...block, job: logged(block.job, seen) } : block) };
+      }
+      case 'job': {
+        const { turn, ...wire } = item;
+        return { ...wire, ...owner, job: logged(item.job, seen) };
+      }
+      case 'user': case 'agent': case 'notice': {
+        const { turn, ...wire } = item;
+        return { ...wire, ...owner, ...(topics && item.kind !== 'notice' ? { movable: turn !== undefined } : {}) };
+      }
+      case 'bash': {
+        const { source, ...wire } = item;
+        return { ...wire, ...owner };
+      }
+      case 'notify': case 'command': { const { topic, ...wire } = item; return { ...wire, ...owner }; }
+      default: return item;
+    }
+  };
   const imageDir = join(dir, "images");
   mkdirSync(imageDir, { recursive: true, mode: 0o700 });
   const images = new Map<string, { ref: ImageRef; path: string; digest: string }>();
@@ -179,16 +209,28 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     for (const req of subscribers) body(req, line, "live");
   };
   const flushRecord = (bytes: number, id: number): Extract<PageRecord, { type: "flush" }> => ({ type: "flush", id, t: Date.now(), bytes });
-  const window = (before: number): string => {
-    let start = Math.min(before, items.length), messages = 0;
-    const end = start;
-    while (start > 0 && messages < MAX_WEBVIEW_WINDOW_MESSAGES) { start--; if (countedMessage(items[start])) messages++; }
-    while (start > 0 && runParts(items[start])[0]?.kind !== 'boundary') start--;
-    const seen = new Map<string, boolean>();
-    const strings = items.slice(start, end).map(item => JSON.stringify(wireItem(item, seen)));
-    return '"items":[' + strings.join(',') + '],"more":' + (start > 0);
+  const window = (before: number, topic?: TopicId) => {
+    const end = Math.min(before, items.length), seen = new Map<string, boolean>();
+    if (!topic) {
+      let start = end, messages = 0;
+      while (start > 0 && messages < MAX_WEBVIEW_WINDOW_MESSAGES) { start--; if (countedMessage(items[start])) messages++; }
+      while (start > 0 && runParts(items[start])[0]?.kind !== 'boundary') start--;
+      return { items: items.slice(start, end).map(item => wireItem(item, seen)), more: start > 0, from: start < end ? start : before };
+    }
+    const primary = topics !== undefined && firstTopic(topics()) === topic;
+    const selected = selectTopicRows(items.slice(0, end), placed, item => item.kind === 'annotations' ? item.reply.seq : undefined, topic, primary ? 0 : undefined);
+    const positions = new Map(selected.map((item, index) => [item.seq, index]));
+    const display = (item: Item): WireItem => item.kind === 'assistant' ? shownInTopic({ ...item, topic: itemTopic(item) }, topic) : item;
+    const context: RunContext = { items: seq => { const index = positions.get(seq); return index === undefined ? undefined : display(selected[index]); }, previous: seq => { const index = positions.get(seq); return index === undefined ? undefined : selected[index - 1]?.seq; }, next: seq => { const index = positions.get(seq); return index === undefined ? undefined : selected[index + 1]?.seq; }, owners: new Map() };
+    let start = selected.length, messages = 0;
+    while (start > 0 && messages < MAX_WEBVIEW_WINDOW_MESSAGES) { start--; if (countedMessage(display(selected[start]))) messages++; }
+    const part = runParts(selected[start] && display(selected[start]))[0];
+    if (part && part.kind !== 'boundary') { const owner = runOf(context, part.source); if (owner) start = positions.get(owner.seq) ?? start; }
+    const tail = selected.slice(start), first = tail.find(item => placeInTopic(placed(item), topic) === 'own')?.seq;
+    const rows = primary ? tail : tail.filter(item => placeInTopic(placed(item), topic) !== 'wide' || first !== undefined && item.seq >= first), from = rows[0]?.seq ?? before;
+    return { items: rows.map(row => wireItem(row, seen)), from, more: items.some(item => item.seq < from && (placeInTopic(placed(item), topic) === 'own' || primary && placeInTopic(placed(item), topic) === 'wide')) };
   };
-  const reset = (): string => frame('{"type":"reset","epoch":' + JSON.stringify(epoch) + ',' + window(items.length) + '}');
+  const reset = (): string => { const { items: rows, more } = window(items.length); return frame(JSON.stringify({ type: 'reset', epoch, items: rows, more })); };
   const schedule = (): void => {
     if (!flushTimer) flushTimer = later(flush, flushMs);
   };
@@ -307,7 +349,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     if (message.role === "assistant") {
       let item = !branch && assistant !== undefined ? items[assistant] : undefined;
       if (phase === "start" || branch || item?.kind !== "assistant") {
-        item = { seq: items.length, revision: 0, at: message.timestamp, get final() { return final(this); }, kind: "assistant", blocks: [], stop: "", error: "", lifecycle: "streaming" };
+        item = { seq: items.length, revision: 0, at: message.timestamp, get final() { return final(this); }, kind: "assistant", turn, blocks: [], stop: "", error: "", lifecycle: "streaming" };
         items.push(item);
         if (!branch) assistant = item.seq;
       }
@@ -329,19 +371,24 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       case "user": {
         const files = phase === "branch" ? [] : attachments;
         const decoded = decodePrompt(contentText(message.content), files);
-        item = { seq, revision: 0, at: message.timestamp, final: true, kind: "user", ...decoded, images: saveImages(String(seq), message.content), attachments: files }; break;
+        item = { seq, revision: 0, at: message.timestamp, final: true, kind: "user", turn, ...decoded, images: saveImages(String(seq), message.content), attachments: files }; break;
       }
       case 'custom': {
+        if (message.customType === TURN) { const details = turnDetails(message.details); if (details) turn = details.turn; return; }
         if (!message.display) return;
         const details = isRecord(message.details) ? message.details : undefined;
         const agent = agentDetails(details), notice = agent ? undefined : noticeDetails(details), stream = agent || notice ? undefined : streamDetails(details);
-        if (agent) item = { seq, revision: 0, at: message.timestamp, final: true, kind: 'agent', direction: 'in', from: agent.agent, text: cap(agent.body, MAX_WEBVIEW_RESULT_BYTES), inbound: agent.inbound };
-        else if (notice) { const { end, ...job } = notice.job; item = { seq, revision: 0, at: message.timestamp, final: true, kind: 'job', job, event: { type: 'ended', end, tail: cap(notice.tail, MAX_WEBVIEW_RESULT_BYTES) } }; }
-        else if (stream) item = { seq, revision: 0, at: message.timestamp, final: true, kind: 'job', job: stream.job, event: { type: 'stream', batch: cap(stream.batch, MAX_WEBVIEW_RESULT_BYTES), omitted: stream.omitted, cut: stream.cut } };
-        else item = { seq, revision: 0, at: message.timestamp, final: true, kind: 'notice', customType: message.customType, from: typeof details?.from === 'string' ? details.from : '', text: contentText(message.content) };
+        if (agent) item = { seq, revision: 0, at: message.timestamp, final: true, kind: 'agent', turn, direction: 'in', from: agent.agent, text: cap(agent.body, MAX_WEBVIEW_RESULT_BYTES), inbound: agent.inbound };
+        else if (notice) { const { end, ...job } = notice.job; item = { seq, revision: 0, at: message.timestamp, final: true, kind: 'job', turn, job, event: { type: 'ended', end, tail: cap(notice.tail, MAX_WEBVIEW_RESULT_BYTES) } }; }
+        else if (stream) item = { seq, revision: 0, at: message.timestamp, final: true, kind: 'job', turn, job: stream.job, event: { type: 'stream', batch: cap(stream.batch, MAX_WEBVIEW_RESULT_BYTES), omitted: stream.omitted, cut: stream.cut } };
+        else item = { seq, revision: 0, at: message.timestamp, final: true, kind: 'notice', turn, customType: message.customType, from: typeof details?.from === 'string' ? details.from : '', text: contentText(message.content) };
         break;
       }
-      case "bashExecution": item = { seq, revision: 0, at: message.timestamp, final: true, kind: "bash", command: message.command, excludeFromContext: message.excludeFromContext ?? false, result: bashResult(message) }; break;
+      case "bashExecution": {
+        const topic = topics ? branch ? pairedBashTopic(topics(), bashIndex) : completedBash?.() : undefined;
+        bashIndex++;
+        item = { seq, revision: 0, at: message.timestamp, final: true, kind: "bash", source: topic ? { type: 'topic', topic } : { type: 'turn', turn }, command: message.command, excludeFromContext: message.excludeFromContext ?? false, result: bashResult(message) }; break;
+      }
       case "branchSummary": case "compactionSummary": item = { seq, revision: 0, at: message.timestamp, final: true, kind: "summary", source: message.role === "branchSummary" ? "branch" : "compaction", text: message.summary }; break;
       default: return;
     }
@@ -391,6 +438,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     images.clear(); rmSync(imageDir, { recursive: true, force: true }); mkdirSync(imageDir, { mode: 0o700 });
     epoch = mintId();
     items = [];
+    turn = undefined; bashIndex = 0;
     assistant = undefined;
     sent.clear();
     dirty.clear();
@@ -445,12 +493,12 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     const block = item?.kind === "assistant" ? item.blocks[index] : undefined;
     if (block?.type === "thinking" && item) { block[edge] = at; publish(item); schedule(); }
   };
-  const append = (value: { kind: 'notify'; level: NotifyLevel; text: Text } | { kind: 'command'; result: CommandResult }): void => {
+  const append = (value: { kind: 'notify'; topic?: TopicId; level: NotifyLevel; text: Text } | { kind: 'command'; topic?: TopicId; result: CommandResult } | Pick<Extract<Item, { kind: 'retopic' }>, 'kind' | 'ranges' | 'topic'>): void => {
     flush();
     const item: Item = { seq: items.length, revision: 0, at: Date.now(), final: !(value.kind === 'command' && value.result.type === 'compaction' && value.result.state.type === 'running'), ...value };
     items.push(item); publish(item); flush();
   };
-  const notify = (text: string, level: NotifyLevel): void => append({ kind: 'notify', level, text: cap(text, MAX_WEBVIEW_RESULT_BYTES) });
+  const notify = (text: string, level: NotifyLevel, topic?: TopicId): void => append({ kind: 'notify', ...(topic ? { topic } : {}), level, text: cap(text, MAX_WEBVIEW_RESULT_BYTES) });
   const state = (record: State): void => { currentState = { ...record, type: "state" }; broadcast(currentState); };
   const toolRunning = (id: string, at: number): void => {
     flush();
@@ -486,8 +534,9 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     } else if (request.method === "GET" && url.pathname === "/items") {
       flush();
       const before = Number(url.searchParams.get("before"));
-      if (!Number.isSafeInteger(before) || before < 0) respond(req, 400, "{}");
-      else respond(req, 200, '{"epoch":' + JSON.stringify(epoch) + ',' + window(before) + '}');
+      const topic = parseTopicId(url.searchParams.get('topic'));
+      if (!Number.isSafeInteger(before) || before < 0 || (topics ? !topic : url.searchParams.has('topic'))) respond(req, 400, JSON.stringify({ error: 'The history scope is invalid' }));
+      else respond(req, 200, JSON.stringify({ epoch, ...window(before, topic) }));
     } else if (request.method === "GET" && url.pathname === "/events") {
       if (counters) counters.opens++;
       req.once("close", () => forget(req));
@@ -513,11 +562,11 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     if (item?.kind === 'assistant') return pathArg(item.blocks[index]);
     if (item?.kind === 'command' && item.result.type === 'export' && index === 0) return item.result.path;
   };
-  const command = (result: CommandResult): void => {
+  const command = (result: CommandResult, topic?: TopicId): void => {
     flush();
     const current = result.type === 'compaction' ? items.findLast(item => item.kind === 'command' && item.result.type === 'compaction' && item.result.state.type === 'running') : undefined;
     if (current?.kind === 'command') { current.result = result; current.final = result.type !== 'compaction' || result.state.type !== 'running'; publish(current); flush(); }
-    else append({ kind: 'command', result });
+    else append({ kind: 'command', result, ...(topic ? { topic } : {}) });
   };
   const jobFacts = (id: string): JobRef | undefined => {
     for (const item of items.toReversed()) {
@@ -525,5 +574,34 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       if (item.kind === 'assistant') for (const block of item.blocks) if (block.type === 'tool' && block.job?.id === id) return block.job;
     }
   };
-  return { command, jobFacts, itemFile, release, show, expire: (parent: string) => expire(subscribers, parent), message, thinking, annotation, rebuild, toolRunning, toolPartial, toolDone, state, notify, handle, close, get metrics() { return counters && { ...counters, subscribers: subscribers.size }; } };
+  const attachmentPath = (seq: number, index: number): string | undefined => {
+    const item = items[seq];
+    const file = item?.kind === 'user' ? item.attachments[index] : undefined;
+    return file?.kind === 'file' ? file.path : undefined;
+  };
+  return {
+    items: (): readonly Item[] => items,
+    get epoch() { return epoch; },
+    get turn() { return turn; },
+    turnAt(seq: number): TurnId | undefined { const item = items[seq]; return item?.kind === 'bash' ? item.source.type === 'turn' ? item.source.turn : undefined : item && 'turn' in item ? item.turn : undefined; },
+    retopic(turns: ReadonlySet<TurnId>, topic: TopicId) {
+      flush();
+      const ranges: [number, number][] = [];
+      {
+        let range: [number, number] | undefined;
+        for (const item of items) {
+          let owner: TurnId | undefined;
+          switch (item.kind) {
+            case 'user': case 'assistant': case 'agent': case 'job': case 'notice': owner = item.turn; break;
+            case 'bash': owner = item.source.type === 'turn' ? item.source.turn : undefined; break;
+            case 'annotations': case 'retopic': case 'notify': case 'command': case 'summary': continue;
+          }
+          if (owner !== undefined && turns.has(owner)) {
+            if (range) range[1] = item.seq; else ranges.push(range = [item.seq, item.seq]);
+          } else range = undefined;
+        }
+      }
+      append({ kind: 'retopic', ranges, topic });
+    },
+    command, jobFacts, attachmentPath, itemFile, release, show, expire: (parent: string) => expire(subscribers, parent), message, thinking, annotation, rebuild, toolRunning, toolPartial, toolDone, state, notify, handle, close, get metrics() { return counters && { ...counters, subscribers: subscribers.size }; } };
 }

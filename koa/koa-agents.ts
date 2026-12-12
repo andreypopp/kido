@@ -5,14 +5,15 @@ import type { AgentSession, AgentSessionRuntime, Args, ExtensionUIContext, Sessi
 import type { Sdk } from "./koa-sdk.ts";
 import { agentExtension, createJobs, type BackgroundJob, type Jobs, type JobSink } from "./koa-agent.ts";
 import { sessionDir } from "./koa-session-dir.ts";
-import type { AgentView } from "./koa-view.ts";
+import type { AgentView, TopicModels } from "./koa-view.ts";
 import { openInbox, type Inbox } from "./koa-inbox.ts";
 import type { SessionRow, SessionScope } from "./koa-records.ts";
 import type { AgentEnd, JobPlace, JobRef, InProcessMessage } from "./records.ts";
 import type { AgentRow } from "./agents.ts";
-import { errorText } from "./text.ts";
+import { errorText, isRecord, contentText } from "./text.ts";
 import { agentPath, createPublisher, deriveRecords, jobsPath } from "./koa-status.ts";
 import { findOnPath } from "./runtime-exec.ts";
+import type { Small, TopicSource } from './koa-topics.ts';
 import type { CompletionContext } from "./completion-context.ts";
 
 export type Dialogs = Pick<ExtensionUIContext, "select" | "input" | "confirm" | "editor" | "notify" | "setStatus" | "setEditorText">;
@@ -95,6 +96,8 @@ export type JobsView = {
 
 type Records = Pick<ReturnType<typeof createPublisher>, "active" | "changed" | "drain">;
 
+export type Delivery = { type: 'user'; text: string } | { type: 'custom'; message: Parameters<AgentSession['sendCustomMessage']>[0]; mode: 'steer' | 'followUp' };
+
 export type AgentHost = {
   readonly self: Agent;
   readonly facts: HostFacts;
@@ -103,6 +106,7 @@ export type AgentHost = {
   readonly trusted: string | undefined;
   readonly records: Records;
   readonly jobs: Jobs;
+  deliver(source: TopicSource, delivery: Delivery, sent: () => void): void;
   extension: Extension | undefined;
   notify(message: string, level?: "info" | "warning" | "error"): void;
   panesChanged(): void;
@@ -137,6 +141,8 @@ export type Tree = {
 
 type TreeOptions = {
   sdk: Sdk;
+  namingDeadlineMs?: number;
+  classifierDeadlineMs?: number;
   args: Args;
   cwd: string;
   agentDir: string;
@@ -146,7 +152,7 @@ type TreeOptions = {
   jobWatched(job: BackgroundJob): boolean;
   jobChanged(agent: Agent, job: BackgroundJob): void;
   facts: HostFacts;
-  makeView(agent: () => Agent, parent: Agent | undefined, name: string | undefined, cwd: string): AgentView;
+  makeView(agent: () => Agent, parent: Agent | undefined, name: string | undefined, cwd: string, topics: TopicModels | undefined): AgentView;
   beforeStop(agent: Agent): void;
   changed(): void;
   select(selection: Selection): void;
@@ -172,6 +178,17 @@ async function sessionManagerFor(sdk: Sdk, parsed: Args, cwd: string, dir: strin
     if (existing) return SessionManager.open(existing.path, dir, cwd);
   }
   return SessionManager.create(cwd, dir, parsed.sessionId !== undefined ? { id: parsed.sessionId } : undefined);
+}
+
+export function alive(agent: Agent, owner: AgentSession): boolean {
+  return agent.runtime?.session === owner && !agent.torn.has(owner);
+}
+
+export function emittingSettled(session: AgentSession): boolean {
+  // pi 1.5.2 agent-session.js:1968 defers a custom message during settled emission and resolves at once.
+  const record: unknown = session;
+  if (!isRecord(record) || typeof record._isEmittingAgentSettled !== 'boolean') throw new Error('pi changed: _isEmittingAgentSettled is not a boolean');
+  return record._isEmittingAgentSettled;
 }
 
 let queuePatched = false;
@@ -212,6 +229,24 @@ export function createTree(options: TreeOptions): Tree {
   const trustStore = new pi.ProjectTrustStore(agentDir);
   const trustByCwd = new Map<string, boolean>();
   const startupSettings: SettingsManager = pi.SettingsManager.create(options.cwd, agentDir, { projectTrusted: false });
+  const global: unknown = startupSettings.getGlobalSettings();
+  const koa = isRecord(global) && isRecord(global.koa) ? global.koa : undefined;
+  const configured: unknown = koa && isRecord(koa.topics) ? koa.topics.model : undefined;
+  const modelName = configured === undefined ? 'openai-codex/gpt-6-luna' : configured;
+  const parts = typeof modelName === 'string' ? /^([^/]+)\/(.+)$/.exec(modelName) : null;
+  const setting: { type: 'off' } | { type: 'model'; provider: string; id: string } | { type: 'invalid'; value: unknown } = modelName === 'off' ? { type: 'off' } : parts ? { type: 'model', provider: parts[1], id: parts[2] } : { type: 'invalid', value: modelName };
+  const selected = setting.type === 'off' ? undefined : setting;
+  const small: Small | undefined = selected === undefined ? undefined : { async complete(context, signal) {
+    if (selected.type === 'invalid') throw Error(`invalid koa.topics.model: ${JSON.stringify(selected.value)}`);
+    const runtime = await getModelRuntime(), model = runtime.getModel(selected.provider, selected.id);
+    if (!model) throw Error(`unknown topic model ${selected.provider}/${selected.id}`);
+    const reply = await runtime.completeSimple(model, context, { reasoning: 'low', maxRetries: 0, signal });
+    signal.throwIfAborted();
+    if (reply.stopReason === 'error' || reply.stopReason === 'aborted') throw Error(reply.errorMessage ?? reply.stopReason);
+    if (reply.content.some(block => block.type === 'toolCall')) throw Error('Topic model returned a tool call');
+    return contentText(reply.content);
+  } };
+  let topicWarned = false;
   const paths = (values: string[] | undefined) => values?.map(value => sdk.isLocalPath(value) ? sdk.resolvePath(value, options.cwd) : value);
   const reserved = new Map<string, Agent>();
   const plans = new WeakMap<Agent, SpawnPlan>();
@@ -369,11 +404,42 @@ export function createTree(options: TreeOptions): Tree {
   const makeHost = (agent: () => Agent, trusted: string | undefined): AgentHost => {
     const host: AgentHost = {
       get self() { return agent(); },
-      facts, browser: options.browser, pathEditor: options.pathEditor, trusted, get records() { return records; }, jobs: createJobs({ changed: () => records?.changed(), path: () => jobsPath(agent()), sink: () => host.extension, place: facts.place, view: {
+      facts, browser: options.browser, pathEditor: options.pathEditor, trusted, get records() { return records; }, jobs: createJobs({ turn: () => agent().parent ? undefined : agent().view.feed.turn, changed: () => records?.changed(), path: () => jobsPath(agent()), sink: () => host.extension, place: facts.place, view: {
         watched: job => options.jobWatched(job),
         output: job => options.jobOutput(job),
         changed: job => options.jobChanged(agent(), job),
       } }), extension: undefined,
+      deliver(source, delivery, sent) {
+        const target = agent();
+        if (!target.runtime) return;
+        const owner = target.session, view = target.view, signal = view.sessionStop;
+        const notify = (error: unknown) => view.hooks.notify(errorText(error), 'error');
+        const send = async (): Promise<'run' | 'none'> => {
+          if (!alive(target, owner) || signal.aborted) return 'none';
+          if (delivery.type === 'user') {
+            sent();
+            const result = await submitPrompt(view.hooks.notify, owner, delivery.text, { source: 'extension', expandPromptTemplates: false, ...(owner.isStreaming ? { streamingBehavior: 'followUp' } : {}) });
+            return result === 'handled' ? 'none' : 'run';
+          }
+          if (emittingSettled(owner) && await view.wait('agent_settled').done === 'stopped') return 'none';
+          if (!alive(target, owner) || signal.aborted) return 'none';
+          if (owner.isStreaming) { sent(); await owner.sendCustomMessage(delivery.message, { deliverAs: delivery.mode, triggerTurn: true }); return 'run'; }
+          return new Promise<'run' | 'none'>((resolve, reject) => {
+            let accepted = false;
+            const started = view.wait('agent_start');
+            void started.done.then(result => { started.cancel(); accepted = result === 'event'; resolve(accepted ? 'run' : 'none'); });
+            try {
+              sent();
+              void owner.sendCustomMessage(delivery.message, { deliverAs: delivery.mode, triggerTurn: true }).then(
+                () => { started.cancel(); if (!accepted) resolve('none'); },
+                error => { started.cancel(); if (accepted) notify(error); else reject(error); },
+              );
+            } catch (error) { started.cancel(); reject(error); }
+          });
+        };
+        if (view.gate) void view.gate.enter({ source, send, text: source.type === 'peer' ? source.text : delivery.type === 'user' ? delivery.text : contentText(delivery.message.content) }).then(decision => { if (decision.type === 'sent') void decision.accepted.catch(notify); }, notify);
+        else void send().catch(notify);
+      },
       notify: (message, level = "info") => agent().view.hooks.notify(message, level),
       panesChanged: () => options.changed(),
       scope: () => scopeOf(agent()),
@@ -390,7 +456,7 @@ export function createTree(options: TreeOptions): Tree {
       get id() { return agent.runtime?.session.sessionId ?? id ?? ""; },
       get session() { if (!agent.runtime) throw new Error("the agent is not started"); return agent.runtime.session; },
       parent, children: [], name, runtime: undefined, get extension() { return agent.host.extension; }, stopping: false, unsubscribe: undefined, torn: new WeakSet(),
-      view: options.makeView(() => agent, parent, parent ? name : undefined, cwd),
+      view: options.makeView(() => agent, parent, parent ? name : undefined, cwd, parent ? undefined : { small, namingDeadlineMs: options.namingDeadlineMs ?? 15000, classifierDeadlineMs: options.classifierDeadlineMs ?? 5000, warning(error) { if (topicWarned) return; topicWarned = true; agent.view.hooks.notify('Topic names: ' + errorText(error), 'warning'); } }),
       host: makeHost(() => agent, trusted),
     };
     return agent;
@@ -534,7 +600,8 @@ export function createTree(options: TreeOptions): Tree {
             return "ack";
           }
           if (!parent || agent.stopping) return "ack";
-          void stop(agent, "stopped").then(() => parent.extension?.receive({ kind: "system", text: `the user stopped subagent @${agent.name}` })).catch(() => {});
+          const child = agent.id;
+          void stop(agent, "stopped").then(() => parent.extension?.receive({ kind: "system", child, text: `the user stopped subagent @${agent.name}` })).catch(() => {});
           return "ack";
         },
         stop: () => { setImmediate(options.shutdown); },
@@ -591,10 +658,10 @@ export function createTree(options: TreeOptions): Tree {
   return tree;
 }
 
-export function submitPrompt(notify: (message: string, level: "info" | "warning" | "error") => void, session: AgentSession, message: string, options: { images?: ImageContent[]; streamingBehavior?: "steer" | "followUp" }): Promise<"started" | "queued" | "handled"> {
+export function submitPrompt(notify: (message: string, level: "info" | "warning" | "error") => void, session: AgentSession, message: string, options: { images?: ImageContent[]; streamingBehavior?: "steer" | "followUp"; source?: "extension"; expandPromptTemplates?: false; accepted?(disposition: 'started' | 'queued' | 'handled'): void }): Promise<"started" | "queued" | "handled"> {
   return new Promise((resolve, reject) => {
     let accepted = false;
-    session.prompt(message, { ...options, source: "rpc", preflightResult: disposition => { accepted = true; resolve(disposition); } })
+    session.prompt(message, { ...options, source: options.source ?? "rpc", preflightResult: disposition => { accepted = true; options.accepted?.(disposition); resolve(disposition); } })
       .catch(error => { if (accepted) notify(errorText(error), "error"); else reject(error); });
   });
 }

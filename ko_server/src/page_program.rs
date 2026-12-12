@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::io::{self, PipeReader, PipeWriter};
 use std::os::fd::AsFd;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use ko_sys::event::{Interest, Poll, Token};
 use ko_sys::pid::{Exit, Pid, Program};
@@ -13,7 +13,7 @@ pub(crate) struct PageProgram {
     program: Program,
     lifetime: Option<PipeWriter>,
     output: Option<(PipeReader, Token)>,
-    directory: PathBuf,
+    directory: crate::runtime::pane::Dir,
     tail: VecDeque<u8>,
     cut: bool,
 }
@@ -22,6 +22,7 @@ impl PageProgram {
     pub(crate) fn spawn(
         argv: &[Vec<u8>],
         env: &[Vec<u8>],
+        directory: crate::runtime::pane::Dir,
         cwd: &Path,
         poll: &mut Poll,
     ) -> io::Result<Self> {
@@ -50,7 +51,7 @@ impl PageProgram {
             program,
             lifetime: Some(lifetime),
             output: Some((output, token)),
-            directory: cwd.to_owned(),
+            directory,
             tail: VecDeque::with_capacity(16384),
             cut: false,
         })
@@ -59,8 +60,8 @@ impl PageProgram {
     pub(crate) fn pid(&self) -> Pid {
         self.program.pid()
     }
-    pub(crate) fn directory(&self) -> &Path {
-        &self.directory
+    pub(crate) fn directory(&self) -> Option<&Path> {
+        self.directory.path()
     }
     pub(crate) fn token(&self) -> Option<Token> {
         self.output.as_ref().map(|(_, token)| *token)

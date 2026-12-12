@@ -1,0 +1,66 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { topicLabel, topicMark, topicOrder, type TopicRow } from './topic-row.ts';
+import { TopicTitle } from './topic-title.tsx';
+import { TopicsList } from './topics-list.tsx';
+
+const now = new Date(2026, 11, 11, 15, 0);
+const row = (id: string, change: Partial<TopicRow> = {}): TopicRow => ({ id, name: id, colour: 0, archived: false, working: false, waiting: false, queued: false, unread: 0, at: new Date(2026, 11, 11, 9, 5).getTime(), ...change });
+const noop = () => {};
+const list = (rows: TopicRow[], current: string, form: 'wide' | 'narrow' = 'wide') => renderToStaticMarkup(<TopicsList rows={rows} current={current} newId="new" form={form} onShow={noop} onName={noop} onArchive={noop} onMerge={noop} onDrag={noop} />);
+
+test('a topic has one mark, by rank, and its time by the day', () => {
+  const all = { working: true, waiting: true, queued: true, unread: 2 };
+  assert.deepEqual(topicMark(row('a', all), now), { type: 'waiting' });
+  assert.deepEqual(topicMark(row('a', { ...all, waiting: false }), now), { type: 'working' });
+  assert.deepEqual(topicMark(row('a', { queued: true, unread: 2 }), now), { type: 'queued' });
+  assert.deepEqual(topicMark(row('a', { unread: 2 }), now), { type: 'unread', count: 2 });
+  assert.deepEqual(topicMark(row('a'), now), { type: 'time', text: '09:05' });
+  assert.deepEqual(topicMark(row('a', { at: new Date(2026, 11, 10, 23, 59).getTime() }), now), { type: 'time', text: 'Dec 10' });
+  assert.deepEqual(topicMark(row('a', { at: new Date(2025, 11, 11, 9, 5).getTime() }), now), { type: 'time', text: 'Dec 11' });
+});
+
+test('with no hold archived rows go last; a hold keeps every place and takes a new row first', () => {
+  const ids = (rows: TopicRow[], held?: string[]) => topicOrder(rows, held).map(item => item.id);
+  assert.deepEqual(ids([row('x', { archived: true }), row('b'), row('a')]), ['b', 'a', 'x']);
+  assert.deepEqual(ids([row('b'), row('a'), row('c')], ['a', 'b', 'c']), ['a', 'b', 'c']);
+  assert.deepEqual(ids([row('b'), row('n'), row('a')], ['a', 'b', 'gone']), ['n', 'a', 'b']);
+  assert.deepEqual(ids([row('b'), row('m'), row('n'), row('a')], ['n', 'a', 'b']), ['m', 'n', 'a', 'b']);
+  assert.deepEqual(ids([row('b'), row('a', { archived: true }), row('c')], ['a', 'b', 'c']), ['a', 'b', 'c']);
+  assert.equal(topicLabel([row('a'), row('b')]), -1);
+  assert.equal(topicLabel([row('a'), row('b', { archived: true }), row('c', { archived: true })]), 1);
+  assert.equal(topicLabel([row('a', { archived: true }), row('b'), row('c', { archived: true })]), 2);
+  assert.equal(topicLabel([row('a', { archived: true })]), 0);
+});
+
+test('the wide list marks the topic on the screen and gives each row its colour', () => {
+  const markup = list([row('a', { colour: 2, unread: 3 }), row('b', { name: undefined, colour: 5, working: true }), row('w', { waiting: true }), row('c', { archived: true })], 'a');
+  assert.match(markup, /class="ko-row ko-topic ko-topic-current"[^>]*data-topic-colour="2"[^>]*aria-current="true"/);
+  assert.match(markup, /class="ko-row ko-topic ko-topic-new"[^>]*data-topic-colour="new"[^>]*aria-current="false"/);
+  assert.match(markup, /data-topic-colour="5"[^>]*>.*?New topic<\/span>/);
+  assert.match(markup, /aria-label="3 new">3</);
+  assert.equal((markup.match(/aria-label="Archive"/g) ?? []).length, 1);
+  assert.equal((markup.match(/aria-label="Restore"/g) ?? []).length, 1);
+  assert.ok(markup.indexOf('>archived<') > markup.indexOf('New topic') && markup.indexOf('>archived<') < markup.indexOf('>c<'));
+  assert.match(list([row('a')], 'new'), /ko-topic-new ko-topic-current/);
+  assert.doesNotMatch(list([row('a')], 'new'), />archived</);
+});
+
+test('the narrow line names the topic and counts the other live ones', () => {
+  const markup = list([row('a', { colour: 1 }), row('b', { waiting: true, unread: 2 }), row('c', { unread: 1 }), row('d', { archived: true, unread: 9 })], 'a', 'narrow');
+  assert.match(markup, /^<button type="button" tabindex="-1" class="ko-topics-line" data-topic-colour="1"/);
+  assert.match(markup, /ko-topics-line-name">a</);
+  assert.match(markup, /ko-dot ko-dot-waiting/);
+  assert.match(markup, /ko-count">3</);
+  assert.match(markup, /<span>2 more<\/span>/);
+  const fresh = list([], 'new', 'narrow');
+  assert.match(fresh, /data-topic-colour="new"/);
+  assert.match(fresh, />\+ new topic</);
+  assert.doesNotMatch(fresh, /more/);
+});
+
+test('the title of the wide form is the topic\'s name in its colour, with no control', () => {
+  assert.equal(renderToStaticMarkup(<TopicTitle row={row('a', { colour: 3 })} />), '<div class="ko-topics-line" data-topic-colour="3"><span class="ko-topics-line-name">a</span></div>');
+  assert.match(renderToStaticMarkup(<TopicTitle row={row('a', { name: undefined })} />), />New topic</);
+});

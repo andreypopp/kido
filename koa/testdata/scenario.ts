@@ -1,7 +1,7 @@
 import type { Attachment, PageRecord, QueuedPrompt } from '../koa-records.ts';
 import type { Routes } from '../page/http.ts';
 
-type StepPath = Exclude<keyof Routes, `/attachments${string}`>;
+export type StepPath = Exclude<keyof Routes, `/attachments${string}`>;
 export type Input = { body: unknown; attachments: Attachment[] };
 export type Batch = PageRecord[] | ((input: Input) => PageRecord[]);
 export type Expect<P extends StepPath = StepPath> = { method: 'GET' | 'POST'; path: P; body?: (value: unknown) => boolean };
@@ -31,8 +31,8 @@ export function sequence(phases: Scenario[]): Scenario {
         let reply = step.reply;
         if (step.on.path === '/items' && reply.status === 200) {
           const history = (value: Routes[StepPath]['response']): Routes['/items']['response'] => {
-            if (!('epoch' in value) || typeof value.epoch !== 'string' || !('items' in value) || !Array.isArray(value.items) || !('more' in value) || typeof value.more !== 'boolean') throw new Error('Invalid history scenario response');
-            return { epoch: `${index}:${value.epoch}`, items: value.items, more: value.more };
+            if (!('epoch' in value) || typeof value.epoch !== 'string' || !('items' in value) || !Array.isArray(value.items) || !('more' in value) || typeof value.more !== 'boolean' || !('from' in value) || typeof value.from !== 'number') throw new Error('Invalid history scenario response');
+            return { epoch: `${index}:${value.epoch}`, from: value.from, items: value.items, more: value.more };
           };
           const original = reply.json;
           reply = { ...reply, json: typeof original === 'function' ? input => history(original(input)) : history(original) };

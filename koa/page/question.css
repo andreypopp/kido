@@ -1,0 +1,10 @@
+.koa-question{padding:var(--s-3) 0;outline:none;font:var(--fs-ui)/var(--lh-ui) var(--prose)}
+.koa-question-head{display:flex;align-items:baseline;gap:var(--s-4);font-weight:600}
+.koa-question-head>:first-child{flex:1;min-width:0}
+.koa-question-time,.koa-key{font:var(--fs-small)/var(--lh-ui) var(--code);color:var(--faint-text);font-weight:400;white-space:nowrap}
+.koa-question-detail{color:var(--secondary);margin-bottom:var(--s-3)}
+.koa-question .ko-list{margin-inline:calc(-1 * var(--side))}
+.koa-question .ko-row{padding-inline:var(--side)}
+.koa-question-actions{display:flex;justify-content:flex-start;gap:var(--s-5);margin-top:var(--s-3)}
+.koa-question-queued{color:var(--faint-text);font:var(--fs-small)/var(--lh-ui) var(--code)}
+

@@ -6,7 +6,10 @@ import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
-import { sse, ofType, selfPane, agentPane, pollUntil } from "./koa-agent-fixture.ts";
+import { sse, ofType, selfPane, agentPane, pollUntil, gatedCommand } from "./koa-agent-fixture.ts";
+import { SessionManager } from '@earendil-works/pi-coding-agent';
+import { TURN, turnDetails } from './koa-topics.ts';
+import { contentText } from './text.ts';
 import type { PageRecord } from "./koa-records.ts";
 import { realFixture } from "./koa-program-fixture.ts";
 
@@ -29,6 +32,140 @@ const spawn = (name: string, task: string) => ({ tools: [{ name: "spawn_agent", 
 const kidScript = [spawn("kid", "work"), { when: "spawn", text: "spawned" }, { when: "work", text: "kid done" }, { when: "notice from kid", text: "noted" }];
 const posted = async (app: App) => (await app.apiCalls()).filter(call => call.method === "POST" && call.path === "/panes");
 
+const inheritedChild = `export default function(pi) { pi.on('session_start', (_event, ctx) => { pi.appendEntry('koa.agent', {owner:ctx.sessionManager.getSessionId(),role:'subagent',name:'kid',session:'child-session',model:'fake/fake-model',cwd:ctx.cwd,fork:false}); }); }`;
+
+const requestText = (content: unknown): string => { assert.ok(typeof content === 'string' || Array.isArray(content)); return contentText(content); };
+
+test('two jobs and a child arriving together get separate inherited turns', { timeout: 25000 }, async t => {
+  const command = gatedCommand('release-jobs');
+  const app = await realFixture(t, { replies: [
+    { when: 'start A', tools: [{ name: 'async_bash', args: { name: 'job-A', command } }] }, { when: 'start A', text: 'A ready' },
+    { when: 'start B', tools: [{ name: 'async_bash', args: { name: 'job-B', command } }] }, { when: 'start B', text: 'B ready' },
+    { when: 'start C', tools: [{ name: 'spawn_agent', args: { name: 'kid', task: 'wait child', model: 'fake/fake-model' } }] }, { when: 'start C', text: 'C ready' },
+    { when: 'wait child', gate: 'child', text: 'child report' },
+    { when: 'notice from', gate: 'notice1', text: 'notice one' }, { when: 'notice from', gate: 'notice2', text: 'notice two' }, { when: 'notice from', text: 'notice three' },
+  ] });
+  const ids = ['aaaaaaaa', 'bbbbbbbb', 'cccccccc'], jobs: string[] = [];
+  for (const [index, topic] of ids.entries()) {
+    const cursor = app.count();
+    await app.post('prompt', { topic, text: `start ${String.fromCharCode(65 + index)}`, mode: 'prompt', attachments: [] });
+    await app.until(ofType('state', record => !record.working && 'topics' in record && record.topics.some(row => row.id === topic && row.at > 0)), cursor);
+    if (index < 2) { const job = jobIdIn(app.records().slice(cursor)); assert.ok(job); jobs.push(job); }
+  }
+  const jobViews = await Promise.all(jobs.map(job => app.subscribe(job)));
+  const child = await app.subscribe(viewOf(await app.until(listed('kid')), 'kid'));
+  await pollUntil(() => app.provider.requests.some(request => JSON.stringify(request.body.messages.at(-1)).includes('wait child')), 5000, 'waiting child');
+  const baseline = app.provider.requests.findLast(request => JSON.stringify(request.body.messages.filter(message => message.role === 'user').at(-1)?.content).includes('start C'));
+  assert.ok(baseline);
+  let previous = baseline;
+  const first = app.provider.requests.length;
+  try {
+    await writeFile(join(app.cwd, 'release-jobs'), ''); app.provider.release('child');
+    await Promise.all([...jobViews.map(view => view.until(ofType('state', record => record.view.type === 'job' && record.view.job.state.type === 'ended'))), child.until(ofType('state', record => !record.working))]);
+    await pollUntil(() => app.provider.requests.length === first + 1, 5000, 'only the first notice runs');
+    for (let index = 0; index < 3; index++) {
+      await pollUntil(() => app.provider.requests.length > first + index, 5000, `notice run ${index}`);
+      const request = app.provider.requests[first + index]; assert.ok(request);
+      assert.deepEqual(request.body.messages.slice(0, previous.body.messages.length), previous.body.messages);
+      const added = request.body.messages.slice(previous.body.messages.length);
+      assert.deepEqual(added.length, 3, JSON.stringify(added));
+      assert.deepEqual(added[0]?.role, 'assistant');
+      assert.deepEqual(requestText(added[0]?.content), index === 0 ? 'C ready' : index === 1 ? 'notice one' : 'notice two');
+      assert.match(requestText(added[1]?.content), /^\[topic [abc]{8}: not named yet\]$/);
+      assert.match(requestText(added[2]?.content), /^notice from (kid|job-[AB])/);
+      previous = request;
+      if (index < 2) app.provider.release(`notice${index + 1}`);
+    }
+    await app.until(ofType('state', record => !record.working), app.count() - 1);
+    const file = state(app).sessionFile; assert.ok(file);
+    const markers = SessionManager.open(file).getBranch().filter(entry => entry.type === 'custom_message' && entry.customType === TURN);
+    assert.deepEqual(markers.length, 6);
+    const notices = app.records().filter(ofType('item', record => record.item.kind === 'agent' && record.item.inbound.form === 'report' || record.item.kind === 'job' && record.item.event.type === 'ended')).map(record => record.item);
+    assert.deepEqual(notices.flatMap(item => item.kind === 'agent' ? [[item.from.name, item.topic]] : item.kind === 'job' ? [[item.job.name, item.topic]] : []).sort(), [['job-A', ids[0]], ['job-B', ids[1]], ['kid', ids[2]]]);
+  } finally { app.provider.release('child'); app.provider.release('notice1'); app.provider.release('notice2'); }
+});
+test('a child report cannot join an unrelated turn of its own topic', { timeout: 20000 }, async t => {
+  const app = await realFixture(t, { replies: [
+    { when: 'spawn child', tools: [{ name: 'spawn_agent', args: { name: 'kid', task: 'wait child', model: 'fake/fake-model' } }] },
+    { when: 'spawn child', text: 'spawned' }, { when: 'wait child', gate: 'child', text: 'child report' },
+    { when: 'unrelated', gate: 'unrelated', text: 'unrelated done' }, { when: 'notice from kid', gate: 'report', text: 'report noted' },
+  ] });
+  const topic = 'aaaaaaaa';
+  const from = app.count();
+  await app.post('prompt', { topic, text: 'spawn child', mode: 'prompt', attachments: [] });
+  const kid = viewOf(await app.until(listed('kid')), 'kid');
+  await app.until(ofType('state', record => !record.working && 'topics' in record && record.topics.some(row => row.id === topic && row.at > 0)), from);
+  const child = await app.subscribe(kid);
+  const file = state(app).sessionFile; assert.ok(file);
+  const first = SessionManager.open(file).getBranch().find(entry => entry.type === 'custom_message' && entry.customType === TURN);
+  assert.ok(first?.type === 'custom_message'); const origin = turnDetails(first.details)?.turn; assert.ok(origin);
+  await app.post('prompt', { topic, text: 'unrelated', mode: 'prompt', attachments: [] });
+  await pollUntil(() => app.provider.requests.some(request => JSON.stringify(request.body.messages.at(-1)).includes('unrelated')), 5000, 'unrelated run');
+  try {
+    const finished = child.records().length; app.provider.release('child');
+    await child.until(ofType('state', record => !record.working), finished);
+    app.provider.release('unrelated');
+    await pollUntil(() => app.provider.requests.some(request => JSON.stringify(request.body.messages.at(-1)).includes('notice from kid')), 5000, 'inherited report run');
+    const markers = SessionManager.open(file).getBranch().filter(entry => entry.type === 'custom_message' && entry.customType === TURN);
+    const latest = markers.at(-1); assert.ok(latest?.type === 'custom_message');
+    assert.deepEqual(turnDetails(latest.details)?.origin, { type: 'turn', turn: origin });
+    const report = await app.until(ofType('item', record => record.item.kind === 'agent' && record.item.from.name === 'kid' && record.item.inbound.form === 'report'));
+    assert.ok(report.item.kind === 'agent'); assert.deepEqual(report.item.topic, topic);
+    assert.ok(kid);
+  } finally { app.provider.release('child'); app.provider.release('unrelated'); app.provider.release('report'); }
+});
+test('two custom deliveries waiting for one settled event both send exactly once', { timeout: 20000 }, async t => {
+  const app = await realFixture(t, { panes: [selfPane()], extensions: { 'child.ts': inheritedChild, 'settled-gate.ts': `import { watch, existsSync, writeFileSync } from 'node:fs'; import { join } from 'node:path'; export default function(pi) { let held=false; pi.on('agent_settled', async (_event, ctx) => { if(held)return; held=true; await new Promise((resolve,reject) => { const path=join(ctx.cwd,'release-settled'); const finish=error=>{clearTimeout(timer);watcher.close();error?reject(error):resolve()}; const check=()=>{if(existsSync(path))finish()}; const watcher=watch(ctx.cwd,check); const timer=setTimeout(()=>finish(new Error('settled gate timed out')),5000); writeFileSync(join(ctx.cwd,'entered-settled'),'entered'); check(); }); }); }` }, replies: [
+    { when: 'initial A', gate: 'initial', text: 'aborted' }, { when: 'first waiter', gate: 'first', text: 'one' }, { when: 'second waiter', gate: 'second', text: 'two' }, { when: 'held B', text: 'B done' },
+  ] });
+  await app.post('prompt', { topic: 'aaaaaaaa', text: 'initial A', mode: 'prompt', attachments: [] });
+  await pollUntil(() => app.provider.requests.length === 1, 5000, 'initial run');
+  await app.post('prompt', { topic: 'bbbbbbbb', text: 'held B', mode: 'prompt', attachments: [] });
+  const cursor = app.count(), from = { type: 'pane', pane: 'pane_2', session: 'child-session', name: 'kid' };
+  try {
+    await app.feed({ id: 'first-waiter', kind: 'interrupt', text: 'first waiter', from });
+    await pollUntil(() => existsSync(join(app.cwd, 'entered-settled')), 5000, 'paused settled emission');
+    await app.feed({ id: 'second-waiter', kind: 'steer', text: 'second waiter', from });
+    await pollUntil(async () => (await app.acks()).some(row => row.id === 'second-waiter' && row.type === 'ack'), 5000, 'second delivery accepted');
+    await app.post('complete', { text: '', pos: 0 });
+    await writeFile(join(app.cwd, 'release-settled'), 'release');
+    app.provider.release('first'); app.provider.release('second');
+    await app.until(ofType('item', record => record.item.kind === 'agent' && record.item.text.text === 'first waiter'), cursor);
+    await app.until(ofType('item', record => record.item.kind === 'agent' && record.item.text.text === 'second waiter'), cursor);
+    const records = app.records().slice(cursor);
+    const indices = ['first waiter', 'second waiter'].map(text => {
+      const matching = records.flatMap((record, index) => record.type === 'item' && record.item.kind === 'agent' && record.item.text.text === text ? [index] : []);
+      assert.deepEqual(matching.length, 1); return matching[0];
+    }).sort((a,b) => a-b);
+    assert.ok(records.slice(0, indices[0]).some(ofType('state', record => !record.working)));
+    assert.deepEqual(records.slice(indices[0] + 1, indices[1]).filter(ofType('state', record => !record.working)), []);
+  } finally { app.provider.release('initial'); app.provider.release('first'); app.provider.release('second'); await writeFile(join(app.cwd, 'release-settled'), 'release').catch(() => undefined); }
+});
+test('an interrupt delivered during settled emission waits for the view event before its run', { timeout: 20000 }, async t => {
+  const app = await realFixture(t, { panes: [selfPane()], extensions: { 'child.ts': inheritedChild }, replies: [{ gate: 'A', text: 'late A' }, { when: 'interrupt A', gate: 'interrupted', text: 'interrupt done' }, { when: 'held B', text: 'B done' }] });
+  await app.post('prompt', { topic: 'aaaaaaaa', text: 'first A', mode: 'prompt', attachments: [] });
+  await pollUntil(() => app.provider.requests.length === 1, 5000, 'A request');
+  await app.post('prompt', { topic: 'bbbbbbbb', text: 'held B', mode: 'prompt', attachments: [] });
+  const cursor = app.count();
+  try {
+    await app.feed({ id: 'interrupt', kind: 'interrupt', text: 'interrupt A', from: { type: 'pane', pane: 'pane_2', session: 'child-session', name: 'kid' } });
+    await pollUntil(async () => (await app.acks()).some(row => row.id === 'interrupt'), 5000, 'interrupt acknowledgment');
+    assert.deepEqual((await app.acks()).find(row => row.id === 'interrupt')?.type, 'ack');
+    await pollUntil(() => app.provider.requests.length >= 2, 5000, 'interrupt continuation');
+    assert.match(JSON.stringify(app.provider.requests[1]?.body.messages.at(-1)), /interrupt A/);
+    await app.post('complete', { text: '', pos: 0 });
+    const running = state(app); assert.ok('turn' in running && 'held' in running);
+    assert.deepEqual(running.turn?.topic, 'aaaaaaaa');
+    assert.deepEqual(running.held.map(row => row.topic), ['bbbbbbbb']);
+    const records = app.records().slice(cursor);
+    const settled = records.findIndex(ofType('state', record => !record.working));
+    const message = records.findIndex(ofType('item', record => record.item.kind === 'agent' && record.item.from.name === 'kid'));
+    assert.ok(settled >= 0 && message > settled, JSON.stringify(records));
+    app.provider.release('interrupted');
+    await pollUntil(() => app.provider.requests.length === 3, 5000, 'B after interrupt');
+    assert.match(JSON.stringify(app.provider.requests[2]?.body.messages.at(-1)), /held B/);
+  } finally { app.provider.release('A'); app.provider.release('interrupted'); }
+});
 test("a peer name from the client feed updates the page's agent links", { timeout: 30000 }, async t => {
   let feed = "";
   const env = { KO_FAKE_CLIENT_FEED: "", KO_FAKE_INSTANCE: "a".repeat(32) };
@@ -287,7 +424,7 @@ test("after an execve restart the children list as ended with 'koa restarted' an
   const ready = await page.until(ofType("state", record => record.life.type === "ready"));
   assert.deepEqual(ready.agents, [], "no agent lives after the restart");
   await page.until(ofType("item", record => record.item.kind === "notify" && record.item.text.text === "restarted · 1 subagent ended"));
-  const prompt = (text: string) => fetch(base + "prompt", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sessionId: ready.sessionId, text, mode: "prompt", attachments: [] }) });
+  const prompt = (text: string) => fetch(base + "prompt", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sessionId: ready.sessionId, topic: 'aaaaaaaa', text, mode: "prompt", attachments: [] }) });
   assert.equal((await prompt("list them")).status, 200);
   await pollUntil(() => app.provider.requests.some(request => JSON.stringify(request.body.messages.at(-1)).includes("koa restarted")), 10000, "the list result");
   assert.equal((await prompt("continue kid")).status, 200);

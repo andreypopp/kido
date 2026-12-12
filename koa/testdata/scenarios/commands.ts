@@ -9,13 +9,13 @@ const recordsFromResetOf2Items = (dir: string): PageRecord[] => ([
 
 const promptStepSecond = (dir: string): Step => (expect({ on: { method: "POST", path: "/prompt", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001", text: `/export ${dir}/home/export.html`, mode: "prompt", attachments: [] }) }, before: [
     { type: "item", item: { seq: 2, revision: 1, at: 1794330720000, final: true, kind: "command", result: { type: "export", path: `${dir}/home/export.html` } } },
-  ], reply: { status: 200, json: { disposition: "handled", action: { type: "none" } } } }));
+  ], reply: { status: 200, json: { disposition: "handled", row: true, action: { type: "none" } } } }));
 
 const promptStepThird: Step = expect({ on: { method: "POST", path: "/prompt", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001", text: "/settings", mode: "prompt", attachments: [] }) }, before: [
     { type: "item", item: { seq: 3, revision: 1, at: 1794330720000, final: true, kind: "notify", level: "warning", text: { text: "/settings is not available in koa", cut: 0 } } },
-  ], reply: { status: 200, json: { disposition: "handled", action: { type: "none" } } } });
+  ], reply: { status: 200, json: { disposition: "handled", row: true, action: { type: "none" } } } });
 
-const promptStepFourth = (dir: string): Step => (expect({ on: { method: "POST", path: "/prompt", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001", text: "/compact", mode: "prompt", attachments: [] }) }, reply: { status: 200, json: { disposition: "handled", action: { type: "none" } } }, after: [
+const promptStepFourth = (dir: string): Step => (expect({ on: { method: "POST", path: "/prompt", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001", text: "/compact", mode: "prompt", attachments: [] }) }, reply: { status: 200, json: { disposition: "handled", row: true, action: { type: "none" } } }, after: [
     { type: "item", item: { seq: 5, revision: 1, at: 1794330720000, final: false, kind: "command", result: { type: "compaction", state: { type: "running" } } } },
     { ...stateIdleFourth(dir), compaction: "running", working: true, since: 1794330720000 },
   ] }));
@@ -29,7 +29,7 @@ const assistantVerifiedEveryStageSeq7Rev0: WireItem = { seq: 6, revision: 0, at:
 
 const commandCompactionSecond: WireItem = { seq: 5, revision: 0, at: 1794330720000, final: true, kind: "summary", source: "compaction", text: textTheSessionVerified };
 
-const promptStepFifth = (dir: string): Step => (expect({ on: { method: "POST", path: "/prompt", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001", text: "/compact", mode: "prompt", attachments: [] }) }, reply: { status: 200, json: { disposition: "handled", action: { type: "none" } } }, after: [
+const promptStepFifth = (dir: string): Step => (expect({ on: { method: "POST", path: "/prompt", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001", text: "/compact", mode: "prompt", attachments: [] }) }, reply: { status: 200, json: { disposition: "handled", row: true, action: { type: "none" } } }, after: [
     { type: "item", item: { seq: 6, revision: 1, at: 1794330720000, final: false, kind: "command", result: { type: "compaction", state: { type: "running" } } } },
     { ...stateIdleFourth(dir), compaction: "running", working: true, context: { tokens: null, window: 200000, percent: null }, since: 1794330720000 },
   ] }));
@@ -68,7 +68,7 @@ export const scenarios: Scenarios = {
         { type: "item", item: { seq: 2, revision: 2, at: 1794330720000, final: true, kind: "command", result: { type: "export", path: "pi-session-2026-11-13T17-10-38-067Z_01a1d5e3-caf3-71be-9f36-2bc3bb39b961.html" } } },
       ]),
       promptStepThird,
-      expect({ on: { method: "POST", path: "/prompt", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001", text: "/session", mode: "prompt", attachments: [] }) }, reply: { status: 200, json: { disposition: "handled", action: { type: "none" } } }, after: [
+      expect({ on: { method: "POST", path: "/prompt", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001", text: "/session", mode: "prompt", attachments: [] }) }, reply: { status: 200, json: { disposition: "handled", row: true, action: { type: "none" } } }, after: [
           { type: "item", item: { seq: 4, revision: 1, at: 1794330720000, final: true, kind: "command", result: { type: "session", stats: { sessionFile: "/tmp/ko-vt-Z1hVhg/sessions/2026-11-13T17-10-38-067Z_01a1d5e3-caf3-71be-9f36-2bc3bb39b961.jsonl", sessionId: "01a1d5e3-caf3-71be-9f36-2bc3bb39b961", userMessages: 7, assistantMessages: 16, toolCalls: 9, toolResults: 8, totalMessages: 31, tokens: { input: 1343840, output: 160, cacheRead: 0, cacheWrite: 0, total: 1344000 }, cost: 0, contextUsage: { tokens: 84000, contextWindow: 200000, percent: 42 } }, name: "sidebar-right", model: { provider: "anthropic", id: "claude-opus-5-5" }, thinking: "high" } } },
         ] }),
       promptStepFourth(dir),
@@ -93,7 +93,7 @@ export const scenarios: Scenarios = {
         { type: "reset", epoch: "epoch5", items: itemsFromUserVerifyTheSidebarSecond, more: false },
         stateIdleFourth(dir),
       ]),
-      expect({ on: { method: "POST", path: "/prompt", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001", text: "/compact", mode: "prompt", attachments: [] }) }, reply: { status: 200, json: { disposition: "handled", action: { type: "none" } } }, after: [
+      expect({ on: { method: "POST", path: "/prompt", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001", text: "/compact", mode: "prompt", attachments: [] }) }, reply: { status: 200, json: { disposition: "handled", row: true, action: { type: "none" } } }, after: [
           commandCompactionSixth,
           { ...stateIdleFourth(dir), compaction: "running", working: true, since: 1794330720000 },
           commandCompactionSeventh,

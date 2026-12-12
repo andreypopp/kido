@@ -2,7 +2,7 @@
 OUT ?= ../build/koa
 PREFIX ?= $(HOME)/.local
 KOA_SRC := $(filter-out %.test.ts %-fixture.ts koa-fake-provider.ts,$(wildcard *.ts)) koa-shell.sh package.json
-KOA_ESBUILD = node_modules/.bin/esbuild page/page.ts page/page.css page/page.html --loader:.html=copy --bundle --format=esm --platform=browser --target=safari26 --outdir=$(OUT)/share/koa/koa
+KOA_ESBUILD = node_modules/.bin/esbuild page/page.ts page/page.css page/page.html --loader:.html=copy --bundle --format=esm --platform=browser --target=safari26 --alias:react=../webview/ui/node_modules/react --alias:react-dom=../webview/ui/node_modules/react-dom --jsx=automatic --define:process.env.NODE_ENV='"production"' --outdir=$(OUT)/share/koa/koa
 
 .PHONY: build watch install typecheck lint test check prompts visual verify
 typecheck lint prompts:
@@ -14,6 +14,7 @@ test:
 check: typecheck lint test
 
 visual: build
+	$(MAKE) -C ../webview/ui catalogue
 	env ONLY="$(ONLY)" RECORD="$(RECORD)" ./scripts/test.sh visual
 
 verify: check visual
@@ -27,11 +28,14 @@ node_modules/.package-lock.json: package-lock.json package.json
 	npm ci --silent
 	@touch $@
 
+../webview/ui/node_modules/.package-lock.json: ../webview/ui/package-lock.json ../webview/ui/package.json
+	$(MAKE) -C ../webview/ui node_modules/.package-lock.json
+
 $(OUT)/bin/koa: bin/koa
 	mkdir -p $(OUT)/bin
 	cp bin/koa $@
 
-$(OUT)/share/koa/koa/page.js: $(wildcard page/* skills/*/*) ../webview/theme.css $(KOA_SRC) node_modules/.package-lock.json
+$(OUT)/share/koa/koa/page.js: $(wildcard page/* skills/*/*) $(KOA_SRC) node_modules/.package-lock.json ../webview/ui/node_modules/.package-lock.json $(wildcard ../webview/ui/*) ../webview/theme.css
 	rm -rf $(OUT)/share/koa/koa
 	mkdir -p $(OUT)/share/koa/koa
 	$(KOA_ESBUILD)

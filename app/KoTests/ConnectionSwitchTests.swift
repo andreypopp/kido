@@ -57,6 +57,80 @@ import XCTest
         XCTAssertEqual(anchor.testSelectedEvents, before + 1)
     }
 
+    func testSessionReturnRestoresPositionOnSamePlace() throws {
+        try checkSessionReturn(restoration: .samePlace)
+    }
+
+    func testSessionReturnRestoresPositionAcrossPlaces() throws {
+        try checkSessionReturn(restoration: .crossPlace)
+    }
+
+    func testSessionReturnRestoresPositionAfterReconnect() throws {
+        try checkSessionReturn(restoration: .reconnect)
+    }
+
+    func testSessionReturnRestoresFloatingPaneWindow() throws {
+        try checkSessionReturn(restoration: .floatingPane)
+    }
+
+    private enum Restoration { case samePlace, crossPlace, reconnect, floatingPane }
+
+    private func checkSessionReturn(restoration: Restoration) throws {
+        let local: String
+        if restoration == .floatingPane {
+            local = try server()
+            let pane = #"{"new":{"command":{"type":"argv","argv":["/bin/sleep","60"]}}}"#
+            try put(#"{"revision":0,"layout":{"sessions":[{"name":"s","windows":[{"name":"w","tree":{"pane":\#(pane)},"floats":[{"pane":\#(pane),"x":2,"y":2,"cols":30,"rows":8}]}]}]}}"#, dir: local)
+        } else { local = try serverWithWindows([1, 2]) }
+        let remote = try serverWithWindows([1])
+        let board = NSPasteboard(name: .init("session-return-" + UUID().uuidString))
+        defer { board.releaseGlobally() }
+        let app = AppDelegate(runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)))
+        app.testConfigureConnection = { $0.testEndpoint = .unix(($0.host == .local ? local : remote) + "/socket") }
+        let owner = try XCTUnwrap(app.open(.local))
+        defer { app.owners.forEach { $0.close() }; app.connections.forEach { $0.close() } }
+        wait("initial session attaches") { owner.snapshot != nil && owner.testBanner.isHidden }
+        let origin = owner.connection
+        let initial = try XCTUnwrap(owner.snapshot)
+        let client = try XCTUnwrap(owner.testClient)
+        let model = try client.model()
+        let session = try XCTUnwrap(model.layout.layout.sessions.first)
+        let window = try XCTUnwrap(session.windows.last)
+        let pane = try XCTUnwrap(restoration == .floatingPane ? window.floats.last?.pane : window.panes.last)
+        let position = try XCTUnwrap(owner.projection.placements[pane])
+        owner.perform(.jump(position))
+        wait("window two and its last pane selected") { owner.testNavigationIdle && owner.snapshot?.client == position }
+        let returnTarget = SessionMenuRow.Target(place: origin.id, instance: initial.serverInstance, session: session.id)
+        if restoration == .crossPlace {
+            app.connectMenuHost(.remote("session-return"), in: owner)
+            wait("other place directory ready") { app.connections.count == 2 && app.connections.last?.model != nil }
+            let connection = try XCTUnwrap(app.connections.last)
+            let other = try XCTUnwrap(connection.model)
+            let target = SessionMenuRow.Target(place: connection.id, instance: ServerInstance(other.instance), session: try XCTUnwrap(other.layout.layout.sessions.first?.id))
+            app.activateSession(.init(target: target, selection: .session), in: owner)
+            wait("other place attaches") { owner.connection === connection && owner.snapshot != nil && owner.testBanner.isHidden }
+        } else {
+            let edited = try client.edit(try client.model().newSession("other"))
+            guard case .session(let created)? = edited.created else { return XCTFail("Expected a new session") }
+            wait("other session is listed") { origin.model?.layout.layout.session(created.session) != nil }
+            let target = SessionMenuRow.Target(place: origin.id, instance: initial.serverInstance, session: created.session)
+            app.activateSession(.init(target: target, selection: .session), in: owner)
+            wait("other session selected") { owner.snapshot?.client.session == created.session && owner.testNavigationIdle }
+            if restoration == .reconnect {
+                let oldClient = owner.testClient
+                origin.start()
+                wait("same instance reconnects") { owner.testClient != nil && owner.testClient !== oldClient && owner.testBanner.isHidden && owner.snapshot?.serverInstance == initial.serverInstance }
+            }
+        }
+        app.activateSession(.init(target: returnTarget, selection: .session), in: owner)
+        wait("original session returns") { owner.connection === origin && owner.snapshot?.client.session == session.id && owner.testNavigationIdle && owner.testBanner.isHidden }
+        try selectionBarrier(owner)
+        XCTAssertEqual(owner.shownWindow, position.window, "Session return must display the restored pane's window")
+        XCTAssertEqual(owner.navigation.session, position.session, "Session return must display the restored pane's session")
+        XCTAssertEqual(owner.snapshot?.client.window, position.window, "Session return must restore this native window's selected tab")
+        XCTAssertEqual(owner.snapshot?.client.pane, position.pane, "Session return must restore this native window's selected pane")
+    }
+
     private var contextMenuTimers: [Timer] = []
     @objc private func contextMenuBegan(_ notification: Notification) {
         guard let menu = notification.object as? NSMenu else { return }

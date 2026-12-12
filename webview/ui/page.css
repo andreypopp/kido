@@ -1,0 +1,5 @@
+.ko-page {
+  box-sizing: border-box;
+  margin: 0;
+  background: var(--ko-bg);
+}

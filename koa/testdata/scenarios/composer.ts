@@ -6,7 +6,7 @@ const stateIdleSixth = (dir: string): Extract<PageRecord, { type: "state" }> => 
 
 const stateIdleSeventh = (dir: string): Extract<PageRecord, { type: "state" }> => ({ ...stateIdle(dir), context: { tokens: 84003, window: 200000, percent: 42.0015 } });
 
-const stateFailed = (dir: string): Extract<PageRecord, { type: "state" }> => ({ sessionId: "00000000-0000-7000-8000-000000000001", pathEditor: false, view: { id: "00000000-0000-7000-8000-000000000001", path: [{ id: "00000000-0000-7000-8000-000000000001", name: "ko", type: "agent" }], type: 'root' }, agents: [], bash: [], compaction: "idle", working: false, aborted: false, name: "koa", levels: [], cwd: `/private${dir}/home/Workspace/kido`, home: `${dir}/home`, dialogs: [], statuses: {}, queue: { steering: [], followUp: [] }, life: { type: "failed", at: 1794330720000, message: "Unknown provider \"nope\". Use --list-models to see available providers/models." }, type: "state" });
+const stateFailed = (dir: string): Extract<PageRecord, { type: "state" }> => ({ sessionId: "00000000-0000-7000-8000-000000000001", topics: [], merged: [], held: [], pathEditor: false, view: { id: "00000000-0000-7000-8000-000000000001", path: [{ id: "00000000-0000-7000-8000-000000000001", name: "ko", type: "agent" }], type: 'root' }, agents: [], bash: [], compaction: "idle", working: false, aborted: false, name: "koa", levels: [], cwd: `/private${dir}/home/Workspace/kido`, home: `${dir}/home`, dialogs: [], statuses: {}, queue: { steering: [], followUp: [] }, life: { type: "failed", at: 1794330720000, message: "Unknown provider \"nope\". Use --list-models to see available providers/models." }, type: "state" });
 
 const stateIdleEighth = (dir: string): Extract<PageRecord, { type: "state" }> => ({ ...stateIdle(dir), context: { tokens: 84008, window: 200000, percent: 42.004000000000005 } });
 
@@ -144,9 +144,9 @@ const phases = {
   testKoaWebviewComposerFootResponsive: dir => ({
     open: recordsFromResetOf1ItemsFourth(dir),
     steps: [
-      expect({ on: { method: "POST", path: "/prompt", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001", text: "/model", mode: "prompt", attachments: [] }) }, reply: { status: 200, json: { disposition: "handled", action: { type: "picker", kind: "model", search: "" } } } }),
+      expect({ on: { method: "POST", path: "/prompt", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001", text: "/model", mode: "prompt", attachments: [] }) }, reply: { status: 200, json: { disposition: "handled", row: false, action: { type: "picker", kind: "model", search: "" } } } }),
       expect({ on: { method: "GET", path: "/models" }, reply: { status: 200, json: { models: [{ id: "claude-opus-5-5", provider: "anthropic" }] } } }),
-      expect({ on: { method: "POST", path: "/prompt", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001", text: "/thinking", mode: "prompt", attachments: [] }) }, reply: { status: 200, json: { disposition: "handled", action: { type: "picker", kind: "thinking", search: "" } } } }),
+      expect({ on: { method: "POST", path: "/prompt", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001", text: "/thinking", mode: "prompt", attachments: [] }) }, reply: { status: 200, json: { disposition: "handled", row: false, action: { type: "picker", kind: "thinking", search: "" } } } }),
       next([
         { ...stateIdleSixth(dir), working: true, since: 1794330720000 },
       ]),
@@ -184,6 +184,13 @@ const phases = {
 const order: (keyof typeof phases)[] = ["ComposerFootIdle", "ComposerFootWorking", "ComposerFootEditing", "ComposerFootPicker", "ComposerFootNotice", "ComposerFootErrorNotice", "ComposerFootLongWorking", "ComposerFootStatuses", "ComposerFootWaiting", "ComposerFootExited"];
 
 export const scenarios: Scenarios = {
+  BandComposer: dir => ({
+    open: [
+      { type: 'reset', epoch: 'band', items: [{ seq: 0, revision: 0, at: 1794330720000, final: true, kind: 'user', text: 'Check the composer and its queued work.', images: [], attachments: [] }], more: false },
+      { ...stateIdleSixth(dir), working: true, queue: { steering: [{ text: 'Keep the focus in the draft', attachments: [] }], followUp: [{ text: 'Then check the tests', attachments: [] }] } },
+    ],
+    steps: [], files: {},
+  }),
   ComposerFootStates: dir => sequence(order.map(key => phases[key](dir))),
   testKoaWebviewComposerFootResponsive: phases.testKoaWebviewComposerFootResponsive,
 };

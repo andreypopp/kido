@@ -611,7 +611,7 @@ pane's title, pwd, pid, foreground, status, variable, death, bell,
 notification, progress, message stream (`inbox`, section 7), runtime
 (`pane_runtime`, section 15) and surface (`surface`, section 16);
 a pane's clipboard write and clipboard
-read (section 9), a runtime's entry and
+read (section 9), a page program's failure (`failed`, below), a runtime's entry and
 its removal (section 15), and this client's
 own state when a `switch` or a removal moved it. The OSC 133 steps
 and the OSC 7501 records reach a client only through `status`.
@@ -654,6 +654,11 @@ A record of the route can also carry `closeable: true`, again never
 from OSC 7501: the program acts on a `close` message that names the
 record. Absent, a client offers no close of the record. The client
 does not remove the record itself; the program's clear removes it.
+On the root record it means that the program takes the close of its
+pane (section 7, "Messages").
+
+In a page pane the route is the only edge, and its root record binds
+to the pane's program (design-program-status.md, "The record set").
 
 The first message after the welcome is the full layout with every
 pane's row, and the second is the client's `selected`. There is no event replay; a client that reconnects gets
@@ -673,8 +678,12 @@ Pane state and pane events:
 - A pane's row (`Listing` in `ko_wire/src/protocol.rs`) carries
   its title, pwd, foreground process, death, status, variables,
   progress (OSC 9;4), `inbox` while its message stream is open
-  (section 7) and its `surface`: `terminal`, which carries `webview`
-  while the pane has a page or a serve stream (section 16). The pid is
+  (section 7) and its `surface` (`Surface`), the pane's for its life:
+  `terminal`, which carries `webview` while the pane has a page or a
+  serve stream, or `page` with `serving` (section 16). A page pane's
+  `title` is empty, its `cwd` is its launch directory for its life
+  (design-runtimes.md gives the runtime rule), it has no foreground
+  and no progress, and it is never dead: its death is its removal. The pid is
   absent until the coordinator accepts the `ready` pid (section 14),
   and absent when that pid had no process. The status is
   absent until the model has run once for the pane; the progress is
@@ -701,6 +710,18 @@ Pane state and pane events:
   program rings or notifies does not see it (decided 2026-11-02).
   Progress is pane state, so a client that connects late sees it on
   the row (decided 2026-11-02).
+- `failed` (`ClientEvent::Failed`) reports a page pane whose program
+  ended by itself with a status that is not 0, or by a signal. Every
+  `/client` gets it once, before the layout event that removes the
+  pane, so the client still has the row for the title and the
+  command line. An exit with 0 and an end that a removal caused send
+  nothing. It has no replay: a client that connects later does not
+  get it. `output` is the end of what the program wrote to stdout and
+  stderr, as text: invalid UTF-8 and every control character but the
+  line feed and the tab are U+FFFD. `cut` is true when the program
+  wrote more than the server keeps; `output` then starts after the
+  first line break of the kept bytes and carries no mark of the cut
+  (design-webview.md, "Page panes").
 
 ## 7. The layout document and pane variables
 
@@ -736,10 +757,13 @@ invariants.
   have the limits of the pane variables below, and a refused one is
   `invalid` with the document unchanged. A pane without `command` runs
   `ko shell`. A `command` (`Command`) is an `argv` with an absolute
-  executable, a `shell` command line, or `koa`, which starts the
+  executable, a `shell` command line, a `page`, whose absolute argv
+  starts directly as a page pane's program, or `koa`, which starts the
   `koa` of the user's login PATH through `ko shell` (design.md, "Starting a koa agent"); with a
   `runtime`, the runtime's `koa` setting places a `koa` pane
-  (design-runtimes.md, "A koa command in a runtime"). `parent` and `close` are the pane's for its life, and
+  (design-runtimes.md, "A koa command in a runtime"). The command
+  decides the pane's surface: a `page`, and a `koa` without `browser`,
+  give a page pane (section 16), every other a terminal pane. `parent` and `close` are the pane's for its life, and
   its row carries them from the layout event that adds it. `parent`
   must name a pane that is not dead: an unknown one is `not_found`, a
   dead one `gone`; a caller that acts as a pane may name only itself.
@@ -760,6 +784,8 @@ invariants.
   (section 15, "The cwd of a new pane").
   `close` is `exit` (the default), `keep` or `on_exit`; all three,
   and the orphan rule on `parent`, act through the sweep (section 10).
+  A page pane has no `close` choice: a page command with a `close`
+  other than `exit` is `invalid`.
   `fixed_title` is a title that the creator fixes for the pane's
   life; the program's OSC title updates only `title`, and a client
   shows the fixed one. `close_confirm` (`CloseConfirm` in
@@ -771,7 +797,7 @@ invariants.
   variable; a client publishes an agent by an atomic replacement of
   that path with a symlink, and the server links it to its own
   inherited agent at start only when the path is absent or a link to
-  no socket file (design-ko.md, "Remote"). If the `ko-pane` process of one cannot start,
+  no socket file (design-ko.md, "Remote"). If the `ko-pane` process of one, or a page pane's program, cannot start,
   the server stops the others that started and keeps the old
   document, but not its id counters, so an id is never handed out
   twice. A program that fails later is a pane death as any other; a
@@ -779,7 +805,9 @@ invariants.
   with the cause `failed`, and `ko-pane` writes the error on the
   pane's screen. A `ko-pane` that itself fails (its setup or its
   frame link) has no screen to show, so the server removes its pane
-  at once. A window grows to
+  at once. A page pane's program that ends, with any status, is the
+  removal of its pane with its descendants; a failure sends `failed`
+  first (section 6). A window grows to
   give each pane at least one cell. The variable limits below apply
   to session and window `vars` too.
 - `DELETE /panes/pane_N` removes the pane from its window; an empty
@@ -795,7 +823,8 @@ invariants.
   it creates cannot survive in a half-closed window. A session goes
   with its last window. A `PUT` has no remove list (decided
   2026-11-02). A pane whose `ko-pane` process ends
-  leaves the document by itself; a pane whose program exits stays,
+  leaves the document by itself, and so does a page pane whose
+  program ends; a terminal pane whose program exits stays,
   dead, until a `DELETE`. The server starts with an empty
   document, and it keeps running with an empty document when the
   last session goes; a client that finds it empty `PUT`s one new
@@ -836,7 +865,10 @@ invariants.
   pane is `not_found`. The removal hangs up the program (`ko-pane`
   sends `SIGHUP`, then `SIGKILL` 250 ms later); if the removed pane
   still lives after `KO_STOP_ESCALATION_MS`, the coordinator kills
-  it. A caller that acts as a pane may stop only a pane in its scope:
+  it. A page pane has no `ko-pane`: the coordinator closes the
+  program's stdin and hangs its group up, then kills the group 250 ms
+  later (design-webview.md, "Page panes"), on a stop as on every
+  other removal. A caller that acts as a pane may stop only a pane in its scope:
   in the caller's session, its children and its siblings, and each
   ancestor with that ancestor's siblings; the roots of a session are
   siblings (`scope` in `ko_server/src/panes.rs`).
@@ -853,7 +885,7 @@ invariants.
   that is already dead is never swept again by a new `close`. A new
   `close` takes effect at the next death of the program; it changes
   no revision, and every `/client` gets the pane's row in a `layout`
-  event. It is in
+  event. A `close` for a page pane is `refused`. It is in
   the runtime gate for the pane itself, because `ko enter` runs
   inside the runtime. ko's own wrappers (`ko shell`, `ko enter`, `ko
   runtime-exec`) set their pane to `keep` when they fail before the
@@ -862,7 +894,8 @@ invariants.
   screen. `ko shell -- CMD` counts a CMD that its login shell does not
   find as executable as such a failure. A command that the shell
   found and that fails later exits normally, because the wrapper does
-  not see that failure.
+  not see that failure. In a page pane the wrapper's `PATCH` is
+  refused, and its exit 1 with the error line is a `failed` event.
 - `POST /panes/pane_N/clear_history` clears the pane's scrollback.
   `ko-pane` puts the clear into the ring at its position in the
   stream, so every mirror, live or resumed,
@@ -887,7 +920,23 @@ stamps the sender, enforces the scope and carries the bytes.
 - **`close`.** The same shape for a record with `closeable`: kind
   `close`, the record id as `text`, no `data`, sent as the user by
   `ko_client_close_record`. The receiver decides what a close is;
-  a client sends it without a confirmation of its own.
+  a client sends it without a confirmation of its own. With the empty
+  id it asks the program to close its own pane, which a program
+  offers with `closeable` on its root record. The program decides
+  only for itself: its exit removes its descendants, so a client
+  asks about them first. The program acks when it accepts the
+  message, before it asks its user anything, and refuses a close
+  that it does not take. Only a settled answer ends a client's
+  close: a `queued` or `delivered` message can still reach the
+  program later, also a new process of it, and acts then. So a
+  client sends one message for one close and never repeats it: the
+  server keeps a settled id only in its ring, and a program that
+  replaced its process has lost its own record of ids. `acked`: the
+  program took the close, and the client does nothing more.
+  `refused`: the client closes the pane as any other. The removal of
+  the pane also ends the close, so a program that quits need not
+  deliver its ack. A `DELETE` stays the forced close: it drops the
+  queue.
 - **`user`.** Only the server writes this kind, for `POST /prompt`
   (section 11); no sender can post it. It carries the prompt as
   `text` and the target's `record` (the empty id is the root), and
@@ -1093,7 +1142,9 @@ or dead itself, at once (the orphan rule). A removal by the sweep is
 a removal of section 7, so it takes the pane's descendants with it. An `exit` pane whose
 program failed to start (cause `failed`: an exec or `cwd` failure of
 `ko-pane`) stays dead, so its error stays
-readable on its screen; `keep` keeps every dead pane. It keeps no record of a
+readable on its screen; `keep` keeps every dead pane. A page pane is
+never dead, so only the orphan rule applies to it: the server removes
+it at its program's end, outside the sweep (section 7). It keeps no record of a
 removed pane. The sweep never collects an `on_exit` pane for its
 linger grace while it is focused: shown by a client whose terminal
 has focus (section 3); it tries again when the focus changes. The
@@ -1170,7 +1221,8 @@ The first that applies delivers:
   types into the pane's foreground, which is the root agent.
 - Any other agent gets one `paste` input and one Enter key through
   its `ko-pane`; the pane's bracketed paste mode decides the wrapping.
-  The server checks the target again before the Enter.
+  The server checks the target again before the Enter. A page pane
+  has no terminal to paste into: without a stream it is `refused`.
 
 `GET /prompt/resolve?from=pane_N` lists the agents of `from`'s
 session, `from`'s window first, panes by id, for Kido.app's picker,
@@ -1547,9 +1599,16 @@ and leaves no file. `ko drop` refuses when the drops would pass
 
 [design-webview.md](design-webview.md) gives the design;
 this section gives the behaviour that the server has today. A program
-switches its pane to a page with OSC 7502 and serves the page over
-its pane's serve stream; the page's client fetches it through the
-proxy route.
+in a terminal pane switches its pane to a page with OSC 7502; a page
+pane (section 7) has its page, `/`, from birth, and no escape acts on
+it. In both, the program serves the page over its pane's serve
+stream, and the page's client fetches it through the proxy route.
+
+**No terminal.** A page pane has no view, input, screen, search,
+image, history or drop: those routes are `refused`, "pane_N has no
+terminal", and so is a visit (section 15). The pane events of a
+terminal (title, pwd, foreground, death, bell, notification,
+progress, clipboard) never occur for it.
 
 **The escape.** OSC 7502 has the pair grammar of OSC 7501;
 `ko_pane_wire/src/webview.rs` holds the grammar, its parser and its
@@ -1576,8 +1635,9 @@ the query.
 **The record.** `PaneWebview` in `ko_server/src/webview.rs` keeps a
 pane's page, its serve stream and its requests in flight. The wire
 form is `Webview` in `ko_wire/src/protocol/webview.rs`: the page, if the
-program entered one, and `serving`, derived from the open stream. The row's surface (`Surface`) is `terminal`, which carries it as
-`webview`, absent when there is no page and no stream. A `surface`
+program entered one, and `serving`, derived from the open stream. A terminal pane's surface (`Surface`) carries it as
+`webview`, absent when there is no page and no stream; a page pane's
+surface carries only `serving`. A `surface`
 event carries the pane's whole surface on each change (section 6). `leave`, the pane's death, RIS and a primary
 prompt start (OSC 133 `A`) remove the page; the death also closes the
 serve stream. The alternate screen does not touch it. Nothing
@@ -1588,8 +1648,10 @@ JSON text messages (`ServeIn` and `ServeOut` in
 `ko_wire/src/protocol/webview.rs`). Only the pane itself opens it: the
 user and every other pane are `refused`. It is in the runtime gate's
 list, so a program in a runtime serves over the runtime listener. A
-pane has at most one; a second upgrade is `refused`. The server sends
-`supported` with the current value at open and on each change. For each
+pane has at most one; a second upgrade is `refused`. The server's
+first message is the pane's `surface`, so the program learns which
+kind of pane it serves. Then it sends
+`supported` with the current value, and again on each change. For each
 proxied request or page WebSocket, the server mints a `req` serial,
 which only increases. A `data` payload is at most `EXEC_CHUNK` before its
 encoding, as in the exec session (section 15), and a `body` with `more: false`
@@ -1645,7 +1707,7 @@ the one exception to the `Origin` refusal of section 1, because the
 client passes on the page's headers and only a live client's id gets
 past the check. The request body is at most `MAX_BODY` (`ko_wire/src/http.rs`),
 else `invalid`.
-An unknown pane or a pane with no page is `not_found`, a dead pane is
+An unknown pane or a terminal pane with no page is `not_found`, a dead pane is
 `gone`, and a pane with no serve stream is `503` (`unavailable`): the
 program is not serving. A pane has at most `MAX_IN_FLIGHT` requests and WebSockets
 in flight, and the next one gets `429`. The server streams the
@@ -1677,9 +1739,9 @@ webview serve` opens the serve stream with the pane's identity and
 forwards each request to its unix socket as HTTP/1.1, one connection
 for each request; an `upgrade` becomes an HTTP/1.1 WebSocket upgrade
 on its own connection, and its messages and close go both ways. Its
-stdout carries only the `supported` message, as JSON lines, when the
-stream opens and at each change, so the program learns the value with
-no stream of its own. A failed or short response of the program, or a
+stdout carries only the `surface` message, once, and the `supported`
+message, when the stream opens and at each change, as JSON lines, so
+the program learns both with no stream of its own. A failed or short response of the program, or a
 compressed one, ends only that request with `abort`, not the
 command. It runs on one loop until its stdin or the
 stream closes. It exits 6 without a

@@ -1,3 +1,7 @@
+export function wholePath(path: string): { path: string } {
+  return { path };
+}
+
 export function pathToken(text: string): { path: string; line?: number; col?: number } | undefined {
   if (!text || /[\s\p{Cc}\p{Cf}]/u.test(text) || text.includes('://')) return;
   const match = /^(.*?)(?::([1-9][0-9]*)(?::([1-9][0-9]*))?)?$/.exec(text);

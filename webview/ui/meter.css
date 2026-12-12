@@ -1,0 +1,16 @@
+.ko-meter {
+  display: inline-block;
+  vertical-align: calc((1cap - var(--s-2)) / 2);
+  width: round(calc(var(--px) * 44), 1px);
+  height: var(--s-2);
+  border-radius: var(--s-1);
+  background: var(--line-color);
+  overflow: hidden;
+}
+.ko-meter-part {
+  display: block;
+  width: calc(var(--ko-meter-part) * 100%);
+  height: 100%;
+  background: var(--faint-text);
+}
+.ko-meter-warning .ko-meter-part { background: var(--warning); }

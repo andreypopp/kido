@@ -1,14 +1,10 @@
-// The fixture for the koa-agent.ts suite. A real pi host loads one extension and
-// drives it only through registered tools, registered lifecycle events and the
-// processes the extension runs. A fake stands in for the program the extension
-// runs: `ko api` for the pane table, posts and vars, and `ko api --stream`
-// for the message stream. Delays are gates that a test releases, never timers.
-
 import childProcess from "node:child_process";
 
 import { EventEmitter, once } from "node:events";
 import type { TestContext } from "node:test";
-import { hostFacts, type Agent, type AgentHost } from "./koa-agents.ts";
+import { hostFacts, type Agent, type AgentHost, type Delivery } from "./koa-agents.ts";
+import type { TopicSource } from './koa-topics.ts';
+import type { TurnId } from './records.ts';
 import type { CompletionContext } from "./completion-context.ts";
 import { createPublisher, deriveRecords } from "./koa-status.ts";
 import type { PageRecord } from "./koa-records.ts";
@@ -446,17 +442,21 @@ export const stubAgent = (fields: object): Agent => {
 export function createChannel(active = true) {
   const unused = (): never => { throw new Error("this fixture has no agent tree"); };
   const facts = hostFacts(process.env);
-  const self = stubAgent({ id: "self-session", parent: undefined, children: [], name: "Self", runtime: undefined, extension: undefined, stopping: false, view: { state: { name: "Self", cwd: process.cwd(), dialogs: [] }, root: { value: "idle" } } });
+  let turn: TurnId | undefined;
+  const deliveries: { source: TopicSource; delivery: Delivery }[] = [];
+  const self = stubAgent({ id: "self-session", parent: undefined, children: [], name: "Self", runtime: undefined, extension: undefined, stopping: false, view: { feed: { get turn() { return turn; } }, state: { name: "Self", cwd: process.cwd(), dialogs: [] }, root: { value: "idle" } } });
   const records = createPublisher({ active: active && !!facts.pane && facts.insideKo, pane: facts.pane ?? "", derive: budget => deriveRecords(self, viewing.job ? { type: "job", agent: self, job: viewing.job } : { type: "agent", agent: self }, budget) });
   const host: AgentHost = {
-    self, get facts() { return hostFacts(process.env); }, browser: false, pathEditor: true, trusted: undefined, records, jobs: createJobs({ changed: () => records.changed(), path: () => "jobs", sink: () => host.extension, place: { type: "machine" }, view: { watched: job => viewing.watched.has(job), output() {}, changed() {} } }), extension: undefined,
+    self, get facts() { return hostFacts(process.env); }, browser: false, pathEditor: true, trusted: undefined, records, jobs: createJobs({ turn: () => self.parent ? undefined : turn, changed: () => records.changed(), path: () => "jobs", sink: () => host.extension, place: { type: "machine" }, view: { watched: job => viewing.watched.has(job), output() {}, changed() {} } }), extension: undefined,
+    deliver: unused,
     panesChanged() {}, notify() {}, scope: () => [], find: () => undefined, spawn: unused, stop: unused, stopDescendants: async () => {},
   };
   Object.assign(self, { host });
   records.changed(true);
   liveHosts.push(host);
   return {
-    host,
+    host, deliveries,
+    set turn(value: TurnId | undefined) { turn = value; },
     ask: async (query: { type: "completion_context" }): Promise<{ type: "completion_context"; context: CompletionContext }> => {
       if (!host.extension) throw new Error("the extension is not registered");
       return { type: query.type, context: await host.extension.completionContext(new AbortController().signal) };
@@ -530,6 +530,12 @@ export function createFakePi(sessionDir = "/tmp/koa-agent-no-sessions/caller", e
     const found = tools.get(name);
     if (!found) throw new Error(`no tool ${name}`);
     return found;
+  };
+  channel.host.deliver = (source, delivery, sent) => {
+    channel.deliveries.push({ source, delivery });
+    sent();
+    if (delivery.type === 'user') pi.sendUserMessage(delivery.text, { deliverAs: 'followUp' });
+    else { assert.ok(typeof delivery.message.content === 'string'); pi.sendMessage({ ...delivery.message, content: delivery.message.content }, { deliverAs: delivery.mode, triggerTurn: true }); }
   };
   hosts.set(pi, channel.host);
   return {

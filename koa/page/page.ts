@@ -1,12 +1,20 @@
+import { mountDock, type Dock } from './dock.tsx';
+import { mountQuestion } from './question.tsx';
+import { mountExit } from './exit.tsx';
+import { mountPath } from './path.tsx';
+import { mountTopics } from './topics.tsx';
+import { mountPicker, type Picker, type Choice } from './picker.tsx';
+import { mountSessions, type Sessions } from './sessions.tsx';
+import { marked } from './session-match.ts';
+import { listKey } from '../../webview/ui/list-key.ts';
 import { annotations, update } from './annotations.ts';
 import { head, quote } from './answers.ts';
 import { scrollInitial, scrollMemory, type Saved, scrollStored, reduce, place, scrollWindow, type ItemId, type ScrollEvent, type Measure, type Decision, type Row, type Lookup } from './scroll.ts';
 import { pathToken } from '../path-token.ts';
 import { markdown, type Tail } from './markdown.ts';
-import { markdownLine } from '../markdown-line.ts';
 import { revealHeight, unitsOf, type Unit } from './reveal.ts';
 import { estimateExtent, groupAt, windowOf, rowKey, sameRow, type RowId, type SeqRange } from './extent.ts';
-import { countedMessage, visibleText, runParts, runOwner, runOf, invalidateRuns, sourceKey, type RunContext } from '../runs.ts';
+import { selectTopicRows, shownInTopic, placeInTopic, countedMessage, visibleText, runParts, runOwner, runOf, invalidateRuns, sourceKey, type RunContext } from '../runs.ts';
 import { composer } from './composer.ts';
 import { stepInfo, stepParts, toolArgs, noticeOf, noticeText, sessionFields, type NoticeData, type StepInput } from './steps.ts';
 import { exportText, findSegments, lowered, matchesIn, type Segment } from './find.ts';
@@ -17,8 +25,16 @@ import { createJobPage } from './job.ts';
 import { dots } from './working.ts';
 import { install } from './metrics.ts';
 import { ATTACHMENT_LIMITS, pathArg } from '../koa-records.ts';
-import type { State, WireJob, WireItem, QueuedPrompt, Patch, PageRecord, MetricsSample, Stages, PromptMode, ImageRef, Bash, SessionRow, SessionScope, ThinkingLevel } from '../koa-records.ts';
-import type { AgentRef, Relation } from '../records.ts';
+import type { State, WireJob, WireItem, QueuedPrompt, Patch, PageRecord, MetricsSample, Stages, PromptMode, ImageRef, Bash, SessionRow, SessionScope } from '../koa-records.ts';
+import { parseTopicId, relationWords, type TopicId, type AgentRef } from '../records.ts';
+import { createTopics, topicFacts } from './topics.ts';
+const activeTopic = () => state.view.type === 'root' ? topics.shown() : undefined;
+const topicBody = () => state.view.type === 'root' ? { topic: topics.shown() } : {};
+const draftKey = (view = state.view.id, topic = activeTopic()) => view + (topic ? '\n' + topic : '');
+const keyTopic = (key: string) => key.includes('\n') ? parseTopicId(key.slice(key.indexOf('\n') + 1)) : undefined;
+const here = () => state.view.type !== 'root' || !('turn' in state) || !state.turn || state.turn.topic === topics.shown();
+const workingHere = () => state.working && here();
+const bashHere = () => state.bash.filter(card => state.view.type !== 'root' || card.topic === topics.shown());
 import { createTranscriptHistory } from './transcript-history.ts';
 
 type Step = StepInput & { key: string; slots: Map<string, Slot> };
@@ -48,20 +64,22 @@ const node = <K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, clas
   return result;
 };
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
-type PageMemory = { scroll: Saved[]; drafts: [view: string, text: string][] };
+type PageMemory = { scroll: Saved[]; drafts: [view: string, text: string][]; topics: [sessionId: string, topic: TopicId][]; since: [TopicId, string, number][] };
 const stored: unknown = history.state;
 const pageMemory = (stored: unknown): stored is PageMemory => isRecord(stored) && Array.isArray(stored.scroll) && stored.scroll.every(saved => {
-  if (!isRecord(saved) || !isRecord(saved.scope) || typeof saved.scope.view !== 'string' || saved.scope.sessionId !== undefined && typeof saved.scope.sessionId !== 'string' || !Number.isInteger(saved.last)) return false;
+  if (!isRecord(saved) || !isRecord(saved.scope) || typeof saved.scope.view !== 'string' || saved.scope.topic !== undefined && !parseTopicId(saved.scope.topic) || saved.scope.sessionId !== undefined && typeof saved.scope.sessionId !== 'string' || !Number.isInteger(saved.last) || saved.transcript !== undefined && typeof saved.transcript !== 'string' || saved.room !== undefined && (!isRecord(saved.room) || saved.room.after !== undefined && !Number.isInteger(saved.room.after) || typeof saved.room.epoch !== 'string')) return false;
   if (!('anchor' in saved)) return true;
-  if (!isRecord(saved.anchor) || saved.anchor.edge !== 'row' && saved.anchor.edge !== 'divider' || typeof saved.anchor.offset !== 'number' || !Number.isFinite(saved.anchor.offset) || !isRecord(saved.anchor.item)) return false;
+  if (!isRecord(saved.anchor) || saved.anchor.edge !== 'row' || typeof saved.anchor.offset !== 'number' || !Number.isFinite(saved.anchor.offset) || !isRecord(saved.anchor.item)) return false;
   const item = saved.anchor.item;
   return item.kind === 'message' && Number.isInteger(item.seq) && (item.row === undefined || isRecord(item.row) && isRecord(item.row.source) && Number.isInteger(item.row.source.seq) && (item.row.kind === 'text' && item.row.source.kind === 'block' && Number.isInteger(item.row.source.index) || item.row.kind === 'run' && (item.row.source.kind === 'item' || item.row.source.kind === 'block' && Number.isInteger(item.row.source.index)))) || item.kind === 'job' && Number.isInteger(item.byte);
-}) && Array.isArray(stored.drafts) && stored.drafts.every(entry => Array.isArray(entry) && entry.length === 2 && entry.every(value => typeof value === 'string'));
+}) && Array.isArray(stored.since) && stored.since.every(entry => Array.isArray(entry) && entry.length === 3 && parseTopicId(entry[0]) !== undefined && typeof entry[1] === 'string' && Number.isInteger(entry[2]) && entry[2] >= 0) && Array.isArray(stored.topics) && stored.topics.every(entry => Array.isArray(entry) && entry.length === 2 && typeof entry[0] === 'string' && parseTopicId(entry[1]) !== undefined) && Array.isArray(stored.drafts) && stored.drafts.every(entry => Array.isArray(entry) && entry.length === 2 && entry.every(value => typeof value === 'string'));
 const memory = pageMemory(stored) ? stored : undefined;
 
 const rhythmPending = new Set<HTMLElement>();
 const annotationItems = new Map<number, Map<number, Extract<WireItem, { kind: 'annotations' }>>>();
 const items = new Map<number, WireItem>();
+const projection = new Map<number, WireItem>();
+const shown = (seq: number) => state.view.type === 'root' ? projection.get(seq) : items.get(seq);
 const views = new Map<number, { view: HTMLElement; item: WireItem; warning?: string; slots: Map<string, Slot>; runs: string }>();
 const openers = new Map<string, { view: HTMLElement; open: () => void }>(), fenceOpeners = new Map<string, { view: HTMLElement; open: () => void }>(), patched = new Set<number>(), live = new Set<number>(), order: number[] = [], extents = new Map<number, Extent>(), openFences = new Set<string>(), animating = new Map<HTMLElement, { seq: number; until: number }>();
 type Extent = { kind: 'measured'; width: number; lh: number; px: number } | { kind: 'estimated'; px: number };
@@ -81,7 +99,9 @@ const runMarks = new WeakMap<HTMLElement, RunMarks>();
 const liveMarks = new Map<string, RunMarks>();
 type WorkingPlace = { kind: 'bare'; row: HTMLElement; line: HTMLElement; sum: HTMLElement } | { kind: 'run' };
 let working: { view: string; since: number; primary: HTMLElement; place: WorkingPlace; extra: Map<string, HTMLElement> } | undefined;
-const runContext = (): RunContext => ({ items: seq => items.get(seq), owners });
+const previousSeq = (seq: number): number | undefined => order[orderIndex(seq) - 1];
+const nextSeq = (seq: number): number | undefined => order[orderIndex(seq) + 1];
+const runContext = (): RunContext => ({ items: shown, previous: previousSeq, next: nextSeq, owners });
 type Spot = { key: string; parent: HTMLElement; before: ChildNode | null };
 const revealing = new Set<TextMemo>(), revealPreparation = new Set<TextMemo>();
 let capTimer: number | undefined;
@@ -91,11 +111,12 @@ const textBirths = new Set<string>();
 type RenderOrigin = 'live' | 'landing';
 const scrollEvents: ScrollEvent[] = [];
 let revealDirty = false, resetting = false, annotated = false;
-const growing: HTMLElement[] = [], measuredHolds = new Map<HTMLElement, number>(), fits = new Map<HTMLElement, HTMLElement>(), extentDirty = new Set<HTMLElement>(), fitPending = new Set<HTMLElement>();
+const growing: HTMLElement[] = [], measuredHolds = new Map<HTMLElement, number>(), extentDirty = new Set<HTMLElement>();
 let fontsReady = false;
 const pathWarnings = new Map<number, string>();
 let pathWarningEpoch = 0;
-let state: State = { pathEditor: false, view: { id: '', path: [], type: 'root' }, agents: [], bash: [], compaction: 'idle', life: { type: 'starting' }, working: false, aborted: false, name: '', levels: [], cwd: '', home: '', statuses: {}, queue: { steering: [], followUp: [] }, dialogs: [] };
+let state: State = { topics: [], merged: [], held: [], pathEditor: false, view: { id: '', path: [], type: 'root' }, agents: [], bash: [], compaction: 'idle', life: { type: 'starting' }, working: false, aborted: false, name: '', levels: [], cwd: '', home: '', statuses: {}, queue: { steering: [], followUp: [] }, dialogs: [] };
+const topics = createTopics({ since: memory?.since, mint() { const id = parseTopicId(crypto.randomUUID()); if (!id) throw Error('Invalid topic id'); return id; }, changed: schedule });
 type Transition = {
   cover: HTMLElement; memory: PageMemory; outgoingDraftSaved: boolean; generation: number;
   phase: { kind: 'snapshot'; next: State } | { kind: 'state' } | { kind: 'layout' };
@@ -130,7 +151,7 @@ function cover(): HTMLElement {
   });
   return host;
 }
-function beginTransition(next?: State) {
+function beginTransition(next?: State, outgoingKey = draftKey()) {
   textBirths.clear();
   if (transition && next) {
     lastMeasurement = undefined; scrollEvents.length = 0;
@@ -139,58 +160,76 @@ function beginTransition(next?: State) {
   const phase: Transition['phase'] = next ? { kind: 'snapshot', next } : { kind: 'layout' };
   if (transition) { transition.phase = phase; transition.generation = ++transitionGeneration; }
   else {
-    const current = new Map(drafts); current.set(state.view.id, editor.text());
-    transition = { cover: cover(), memory: { scroll: scrollMemory(scrolling), drafts: [...current] }, outgoingDraftSaved: false, generation: ++transitionGeneration, phase };
+    const current = new Map(drafts); current.set(outgoingKey, editor.text());
+    transition = { cover: cover(), memory: { scroll: scrollMemory(scrolling), drafts: [...current], topics: topics.memory(), since: topics.sinceMemory() }, outgoingDraftSaved: false, generation: ++transitionGeneration, phase };
   }
   schedule();
 }
 function scrollSettled() {
-  return (!transition || transition.phase.kind === 'layout') && state.life.type !== 'switching' && !transcriptHistory.pending && !job.pending && !scrolling.unread.pendingSend && (state.view.type === 'job' || !(windowDirty || resetting || dirty.size || extentDirty.size || fitPending.size || revealPreparation.size || growing.length || measuredHolds.size));
+  return (!transition || transition.phase.kind === 'layout') && state.life.type !== 'switching' && !transcriptHistory.pending && !job.pending && scrollEvents.length === 0 && (state.view.type === 'job' || !(windowDirty || resetting || dirty.size || extentDirty.size || revealPreparation.size || growing.length || measuredHolds.size));
 }
 function commitTransition(settled: boolean) {
   if (!transition || transition.phase.kind !== 'layout') return;
-  if (settled && !scrollDecision.request) { drafts.delete(state.view.id); transition.cover.remove(); transition = undefined; }
+  if (settled && !scrollDecision.request) { drafts.delete(draftKey()); transition.cover.remove(); transition = undefined; }
 }
 function refreshItems(outgoing?: { anchor: Measure['anchor'] }) {
   const anchor = outgoing ? outgoing.anchor : measure().anchor;
   textBirths.clear();
   reduceEvents();
-  const scope = { view: state.view.id, sessionId: state.sessionId };
-  if (scrolling.scope.view !== scope.view || scrolling.scope.sessionId !== scope.sessionId) scrolling = reduce(scrolling, [{ type: 'scope', scope, anchor }]).state;
-  segmentCache.clear(); owners.clear(); find = undefined; selected = undefined;
+  const scope = { view: state.view.id, sessionId: state.sessionId, ...(activeTopic() ? { topic: activeTopic() } : {}) };
+  if (scrolling.scope.view !== scope.view || scrolling.scope.sessionId !== scope.sessionId || scrolling.scope.topic !== scope.topic) { scrolling = reduce(scrolling, [{ type: 'scope', scope, anchor }]).state; find = undefined; selected = undefined; }
+  segmentCache.clear(); owners.clear();
   order.length = 0; extents.clear(); table = undefined;
-  for (const seq of [...items.keys()].sort((a, b) => a - b)) { order.push(seq); dirty.add(seq); }
-  for (const seq of views.keys()) if (!items.get(seq)) unmountRow(seq);
-  windowDirty = true; schedule();
+  projection.clear();
+  const rows = [...items.values()].sort((a, b) => a.seq - b.seq);
+  for (const original of state.view.type === 'root' ? selectTopicRows(rows.filter(item => item.seq >= transcriptHistory.covered), item => item, item => item.kind === 'annotations' ? item.reply.seq : undefined, topics.shown(), 'topics' in state && (!state.topics.length || state.first === topics.shown()) ? 0 : scrolling.transcript === epoch ? topics.since(topics.shown(), epoch) : undefined) : rows) { const item = state.view.type === 'root' ? shownInTopic(original, topics.shown()) : original; projection.set(item.seq, item); order.push(item.seq); dirty.add(item.seq); }
+  for (const seq of views.keys()) if (!shown(seq)) unmountRow(seq);
+  decide({ type: 'layout', cause: 'layout' }); windowDirty = true; invalidateTopics();
 }
 let scrolling = scrollInitial({ view: '', sessionId: undefined }, memory?.scroll);
-let scrollDecision: Decision = { latest: { show: false, count: 0 }, windowTop: 0, frame: false };
+let scrollDecision: Decision = { room: 0, latest: { show: false, count: 0 }, windowTop: 0, frame: false };
 let lastMeasurement: Measure | undefined;
-let divider: HTMLElement | undefined;
-let dockHeight = 0;
-let epoch = '', after = -1, first: number | undefined, delay = 200;
+let dockHeight = 0, roomHeight = 0;
+let epoch = '', after = -1, floor: number | undefined, delay = 200;
 let escaped = false, dialogId: string | undefined;
-let submitting = false, editorId: string | undefined, dialogTimer: number | undefined, shownExit: number | undefined, pickerButton: HTMLElement | undefined, shownQueue: string | undefined, shownStatuses: string | undefined;
+const submissions = new Map<string, { sessionId: string | undefined; submitting: Set<string>; takingBack: Map<string, Promise<void>>; deferred: Map<string, TopicId> }>();
+function pendingSubmissions() {
+  let owner = submissions.get(state.view.id);
+  if (!owner || owner.sessionId !== state.sessionId) { owner = { sessionId: state.sessionId, submitting: new Set(), takingBack: new Map(), deferred: new Map() }; submissions.set(state.view.id, owner); }
+  return owner;
+}
+function isSubmitting() {
+  const owner = pendingSubmissions(), pending = [...owner.submitting, ...owner.takingBack.keys()];
+  if (pending.includes(draftKey())) return true;
+  const topic = activeTopic();
+  return topic !== undefined && [...pending].some(key => { const from = keyTopic(key); return from !== undefined && topics.resolve(state.sessionId, from) === topic; });
+}
+let sendId = 0, editorId: string | undefined, shownExit: number | undefined;
 const transcriptHistory = createTranscriptHistory({
-  epoch: () => epoch, session: () => state.sessionId, view: () => state.view.type, first: () => first,
+  epoch: () => epoch, session: () => state.sessionId, view: () => state.view.type, topic: activeTopic,
   viewport: () => element('scroll'), has: seq => items.has(seq), accept: rows => acceptHistory(rows),
   apply: record => { if (record.type === 'patch') applyPatch(record, false); else apply(record, 'landing'); },
   history: () => decide({ type: 'history' }), rendered: () => rendered(), error: reportError,
   changed: schedule, failed: generation => decide({ type: 'load-failed', generation }),
 });
 let editorOpening = false;
-const draft = attach(element('attachments'), () => refreshComposer(), () => state.edit ? 'editing' : editor.bash() ? 'command' : undefined);
+const questionHost = node('div'); questionHost.id = 'dialogs';
+const exitHost = node('div'); exitHost.id = 'exited'; exitHost.hidden = true;
+const fieldHost = node('div', undefined, 'ko-draft'); fieldHost.id = 'field';
+const attachmentHost = node('div', undefined, 'chips'); attachmentHost.id = 'attachments'; attachmentHost.hidden = true;
+const promptHost = node('div'); promptHost.id = 'prompt'; fieldHost.append(promptHost);
+const draft = attach(attachmentHost, () => refreshComposer(), () => state.edit ? 'editing' : editor.bash() ? 'command' : undefined);
 const pendingBash = new Map<string, ReturnType<typeof commandRun>>();
 const commandTails = new Map<HTMLElement, number>();
 function quit() { if (!draft.count && !draft.busy) void fetchJSON('/quit', { sessionId: state.sessionId }); }
-const editor = composer(element('prompt'), {
-  drop: draft.drop, paste: draft.paste,
-  input(user) { if (user) escaped = false; refreshComposer(); },
+const editor = composer(promptHost, {
+  drop: event => refuseTopicDrop(event) || draft.drop(event), dragover: refuseTopicDrop, paste: draft.paste,
+  input(user) { if (user) escaped = false; refreshSessions(); refreshComposer(); },
   send(mode) { void send(mode); },
 });
 window.composer = editor;
 let reloading = false;
-const composerBlocked = () => reloading || !!state.edit || state.life.type !== 'ready' || state.dialogs.length > 0 || sessionPicker !== 'closed';
+const composerBlocked = () => reloading || !!state.edit || state.life.type !== 'ready' || here() && state.dialogs.length > 0 || sessionPicker === 'switching' || sessionPicker === 'confirm';
 
 if (!window.ko) {
   const scheme = matchMedia('(prefers-color-scheme: dark)');
@@ -199,13 +238,12 @@ if (!window.ko) {
   theme();
 }
 
-const relationWords: Record<Relation, string> = { parent: 'parent', child: 'subagent', sibling: 'peer', descendant: 'subagent', sibling_descendant: 'peer' };
 const htmlEscape = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 const mentionOf = (agent: State['agents'][number]) => agent.target.type === 'view' ? { kind: 'view', id: agent.target.id, title: 'Open @' + agent.name } : { kind: 'pane', id: agent.target.pane, title: 'Focus the pane of @' + agent.name };
 function who(ref: AgentRef) {
   const agent = (ref.session ? state.agents.find(agent => agent.target.type === 'view' && agent.target.id === ref.session) : undefined) ?? state.agents.find(agent => agent.name === ref.name);
-  if (!agent) { const gone = node('span', '@' + ref.name, 'who gone'); gone.title = 'ended'; return gone; }
-  const { kind, id, title } = mentionOf(agent), link = node('a', '@' + ref.name, 'who');
+  if (!agent) { const gone = node('span', '@' + ref.name, 'ko-mention'); gone.title = 'ended'; return gone; }
+  const { kind, id, title } = mentionOf(agent), link = node('a', '@' + ref.name, 'ko-mention');
   link.href = '#' + kind + ':' + agent.name; link.title = title; link.setAttribute('data-' + kind, id);
   return link;
 }
@@ -221,7 +259,7 @@ function linkNames(html: string) {
       const agent = agents.get(name);
       if (!agent) return match;
       const { kind, id, title } = mentionOf(agent);
-      return before + '<a class="who" href="#' + kind + ':' + name + '" data-' + kind + '="' + htmlEscape(id) + '" title="' + htmlEscape(title) + '">@' + name + '</a>';
+      return before + '<a class="ko-mention" href="#' + kind + ':' + name + '" data-' + kind + '="' + htmlEscape(id) + '" title="' + htmlEscape(title) + '">@' + name + '</a>';
     });
   }).join('');
 }
@@ -246,10 +284,10 @@ function timestamp(at: number, today = new Date(), kind: 'message' | 'session' =
   return (date.getFullYear() === today.getFullYear() ? '' : date.getFullYear() + ' ') + date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) + (kind === 'session' ? '' : ' ' + time);
 }
 
-function decoratePaths(fragment: DocumentFragment) {
+function decoratePaths(fragment: DocumentFragment, attachment?: { seq: number; index: number }) {
   for (const code of fragment.querySelectorAll<HTMLElement>('code')) {
-    if (code.closest('pre, a') || !pathToken(code.textContent ?? '')) continue;
-    code.classList.add('path-open');
+    if (code.closest('pre, a') || !attachment && !pathToken(code.textContent ?? '')) continue;
+    code.classList.add('ko-path', 'ko-path-open', 'path-open');
     let press: { x: number; y: number } | undefined;
     code.onmousedown = event => { press = event.button === 0 ? { x: event.clientX, y: event.clientY } : undefined; };
     code.onclick = async event => {
@@ -259,7 +297,7 @@ function decoratePaths(fragment: DocumentFragment) {
       const row = code.closest<HTMLElement>('[data-seq]'), seq = Number(row?.dataset.seq), origin = state.view.id, sessionId = state.sessionId, generation = pathWarningEpoch;
       if (!row || !Number.isSafeInteger(seq)) return;
       try {
-        const result = await fetchJSON('/editor/path', { sessionId, view: origin, text: code.textContent ?? '' });
+        const result = await fetchJSON('/editor/path', { sessionId, view: origin, ...(attachment ? { attachment } : { text: code.textContent ?? '' }) });
         if (state.view.id !== origin || state.sessionId !== sessionId || generation !== pathWarningEpoch) return;
         if (result.type === 'opened') window.ko?.focus?.(result.pane);
         else if (result.type === 'preview') preview(scoped(result.url + '?view=' + encodeURIComponent(origin), sessionId), code, 'file', composerFocus);
@@ -275,7 +313,7 @@ function decoratePaths(fragment: DocumentFragment) {
 function prose(key: string | undefined, source: string, final: boolean, annotationItem?: Extract<WireItem, { kind: 'annotations' }>, kind: 'assistant' | 'user' | 'agent' | 'plain' = 'plain', origin: RenderOrigin = 'landing') {
   let memo = key === undefined ? undefined : texts.get(key);
   if (!memo) {
-    memo = { origin, render: markdown(kind === 'user'), view: node('div', undefined, 'msg prose'), blocks: [], assistant: kind === 'assistant', paths: kind !== 'plain', key, reveal: kind === 'assistant' && !final ? { at: performance.now(), landing: origin === 'landing' ? true : undefined } : undefined, grown: 0 };
+    memo = { origin, render: markdown(kind === 'user'), view: node('div', undefined, 'msg ko-prose'), blocks: [], assistant: kind === 'assistant', paths: kind !== 'plain', key, reveal: kind === 'assistant' && !final ? { at: performance.now(), landing: origin === 'landing' ? true : undefined } : undefined, grown: 0 };
     if (key !== undefined) texts.set(key, memo);
   }
   if (memo.annotationItem === annotationItem && (memo.final && final || memo.source === source && memo.final === final)) return memo.view;
@@ -304,8 +342,6 @@ function show(memo: TextMemo, source: string, final: boolean, changed = 0) {
     const pres = [...template.content.querySelectorAll<HTMLElement>('pre')];
     pres.forEach((pre, ordinal) => {
       if (memo.assistant && memo.key !== undefined) foldFence(pre, memo.key + ':' + index + '.' + ordinal);
-      const language = pre.querySelector('code')?.className.match(/language-(\S+)/)?.[1];
-      if (language) pre.append(node('span', language, 'lang'));
     });
     const { tail } = block, content = [...template.content.childNodes];
     if (!block.streaming) delete block.html;
@@ -341,7 +377,7 @@ function show(memo: TextMemo, source: string, final: boolean, changed = 0) {
 }
 function unwatch(target: ChildNode) {
   if (!(target instanceof HTMLElement)) return;
-  extentDirty.delete(target); fits.delete(target); fitPending.delete(target); measuredHolds.delete(target); animating.delete(target);
+  extentDirty.delete(target); measuredHolds.delete(target); animating.delete(target);
   for (const child of target.children) unwatch(child);
 }
 function clear(view: HTMLElement) {
@@ -351,7 +387,7 @@ function clear(view: HTMLElement) {
 function foldFence(pre: HTMLElement, key: string) {
   const count = (pre.textContent ?? '').replace(/\n$/, '').split('\n').length;
   if (count <= REVEAL.fold || openFences.has(key)) return;
-  const bar = node('button', 'Show ' + (count - REVEAL.fold) + ' more lines', 'more');
+  const bar = node('button', 'Show ' + (count - REVEAL.fold) + ' more lines', 'ko-more');
   pre.classList.add('folded');
   pre.style.setProperty('--fold', String(REVEAL.fold));
   const expand = () => { openFences.add(key); pre.classList.remove('folded'); bar.remove(); dirtyExtent(pre); };
@@ -360,7 +396,7 @@ function foldFence(pre: HTMLElement, key: string) {
   pre.after(bar);
 }
 const transcriptVisible = () => state.view.type !== 'job' && !element('items').hidden;
-const wanted = () => fontsReady && (transcriptVisible() && (liveMarks.size > 0 && runClock !== Math.floor(Date.now() / 1000) || extentDirty.size > 0 || commandTails.size > 0 || animating.size > 0 || windowDirty || revealDirty || fitPending.size > 0 || growing.length > 0 || measuredHolds.size > 0) || dirty.size > 0 || resetting || scrollEvents.length > 0 || scrollDecision.frame || waiters.length > 0 || transition?.phase.kind === 'layout' && !transcriptHistory.pending || !!metrics?.waiting.length);
+const wanted = () => fontsReady && (transcriptVisible() && (liveMarks.size > 0 && runClock !== Math.floor(Date.now() / 1000) || extentDirty.size > 0 || commandTails.size > 0 || animating.size > 0 || windowDirty || revealDirty || growing.length > 0 || measuredHolds.size > 0) || dirty.size > 0 || resetting || scrollEvents.length > 0 || scrollDecision.frame || waiters.length > 0 || transition?.phase.kind === 'layout' && !transcriptHistory.pending || !!metrics?.waiting.length);
 function schedule() {
   if (pending || !wanted()) return;
   pending = document.hidden ? { kind: 'timer', id: setTimeout(tick, 50) } : { kind: 'frame', id: requestAnimationFrame(tick) };
@@ -404,12 +440,6 @@ function tick() {
     for (const type of ['animationend', 'animationcancel']) target.addEventListener(type, finish, { once: true });
   }
   renderDirty(geo);
-  for (const target of fitPending) {
-    const row = fits.get(target); if (!row || !target.isConnected) continue;
-    const overflows = target.scrollWidth > target.clientWidth;
-    if (row.classList.contains('more') !== overflows) { row.classList.toggle('more', overflows); dirtyExtent(row); }
-  }
-  fitPending.clear();
   for (const memo of revealPreparation) { const tail = memo.reveal?.tail; if (tail) tail.units = unitsOf(tail.view, tail.block.token, tail.block.frontier); }
   revealPreparation.clear();
   if (revealDirty) {
@@ -428,21 +458,29 @@ function tick() {
   const layout = flushExtents();
   reduceEvents();
   const scroll = element('scroll'), viewport = scroll.clientHeight;
-  const fresh = { now, top: scroll.scrollTop, max: Math.max(0, scroll.scrollHeight - viewport), viewport, width: scroll.clientWidth };
-  const measurement = !lastMeasurement || layout || fresh.max !== lastMeasurement.max || fresh.viewport !== lastMeasurement.viewport || fresh.width !== lastMeasurement.width ? measure() : { ...lastMeasurement, ...fresh };
+  const fresh = { now, top: scroll.scrollTop, end: contentEnd(viewport), max: Math.max(0, scroll.scrollHeight - viewport), viewport, width: scroll.clientWidth };
+  const measurement = !lastMeasurement || layout || fresh.end !== lastMeasurement.end || fresh.max !== lastMeasurement.max || fresh.viewport !== lastMeasurement.viewport || fresh.width !== lastMeasurement.width ? measure() : { ...lastMeasurement, ...fresh };
   const settled = scrollSettled();
+  const beforeUnread = scrolling.unread;
   const result = place(scrolling, { ...measurement, settled, layout: events.some(event => event.type === 'layout' && event.cause === 'toggle') ? 'toggle' : layout || events.some(event => event.type === 'layout' || event.type === 'history' || event.type === 'resize') ? 'layout' : 'none', scrolled });
   scrolling = result.state;
+  if (scrolling.unread !== beforeUnread) topicsDirty = true;
   if (scrollDecision.windowTop !== result.decision.windowTop) windowDirty = true;
   scrollDecision = result.decision;
   const stored = applyScroll(scrollDecision);
+  element('topics').classList.toggle('ko-topics-scrolled', (stored ?? fresh.top) > 0);
   if (stored !== undefined) scrolling = scrollStored(scrolling, stored);
   if (state.view.type !== 'job' && !resetting && !windowDirty && scrolling.mode.kind !== 'landing') transcriptHistory.fill();
   commitTransition(settled);
+  renderTopics();
   for (const resolve of waiters.splice(0)) resolve();
   for (const waiter of metrics?.waiting.splice(0) ?? []) waiter();
   schedule();
   armCap();
+}
+function contentEnd(viewport: number): number {
+  const transcript = element('transcript'), scroll = element('scroll');
+  return element('room').getBoundingClientRect().top - scroll.getBoundingClientRect().top + scroll.scrollTop + parseFloat(getComputedStyle(transcript).paddingBottom) - viewport;
 }
 type Geo = { top: number; max: number; viewport: number; width: number; origin: number };
 const geometry = (): Geo => { const m = lastMeasurement ?? measure(); return { ...m, top: scrolling.seen?.top ?? m.top }; };
@@ -452,14 +490,14 @@ const unitView = (row: RowId) => row.kind === 'run' ? openers.get(rowKey(row))?.
 const rowOf = (item: ItemId): HTMLElement | undefined => {
   if (item.kind === 'job') return job.row(item.byte);
   if (item.row) return sameRow(unitRows(item.seq)[0], item.row) ? views.get(item.seq)?.view : unitView(item.row);
-  const parts = runParts(items.get(item.seq)), first = parts[0];
+  const parts = runParts(shown(item.seq)), first = parts[0];
   const seq = first && first.kind !== 'boundary' ? runOf(runContext(), first.source)?.seq ?? item.seq : item.seq;
   return views.get(seq)?.view;
 };
 function measure(): Measure {
   const scroll = element('scroll');
   const top = scroll.scrollTop;
-  const origin = element('transcript').offsetTop + element('items').offsetTop + (state.view.type === 'job' ? 0 : extentOrigin(ensureTable()));
+  const origin = element('transcript').offsetTop + element('items').offsetTop;
   const viewport = scroll.clientHeight;
   const rect = scroll.getBoundingClientRect();
   const mounted = new Map<number, { row: Row; element: Element }>(), projected = new Map<string, { row: Row; element: Element }>(), units = new Map<number, RowId[]>();
@@ -473,7 +511,6 @@ function measure(): Measure {
       top: top + box.top - rect.top,
       bottom: top + box.bottom - rect.top,
     };
-    if (view.classList.contains('unread-first')) row.leading = row.top + parseFloat(getComputedStyle(view, '::before').top);
     mounted.set(item.kind === 'message' ? item.seq : item.byte, { row, element: view });
     if (item.kind === 'message') {
       const keys = unitRows(item.seq); units.set(item.seq, keys);
@@ -482,7 +519,6 @@ function measure(): Measure {
         if (!target) continue;
         const bounds = target === view ? box : target.getBoundingClientRect();
         const row: Row = { item: address, top: top + bounds.top - rect.top, bottom: top + bounds.bottom - rect.top };
-        if (target.classList.contains('unread-first')) row.leading = row.top + parseFloat(getComputedStyle(target, '::before').top);
         projected.set(rowKey(key), { element: target, row });
       }
     }
@@ -509,6 +545,9 @@ function measure(): Measure {
     settled: false, layout: 'none', scrolled: false,
     top,
     max: Math.max(0, scroll.scrollHeight - viewport),
+    end: contentEnd(viewport),
+    lead: parseFloat(getComputedStyle(element('transcript')).paddingTop),
+    tail: origin + ensureTable().starts[order.length],
     viewport,
     width: scroll.clientWidth,
     origin,
@@ -530,7 +569,7 @@ function measure(): Measure {
           const y = origin + rowTop(item.seq);
           return { kind: 'unmounted', row: { item, top: y, bottom: y + extentOf(item.seq), windowTop: y } };
         }
-        if (transcriptHistory.more && first !== undefined && item.seq < first) return { kind: 'unloaded' };
+        if (transcriptHistory.more && (order[0] === undefined || item.seq < order[0])) return { kind: 'unloaded' };
         let low = 0, high = order.length;
         while (low < high) {
           const middle = (low + high) >> 1;
@@ -551,25 +590,8 @@ function measure(): Measure {
 }
 function applyScroll(decision: Decision) {
   let stored: number | undefined;
-  const latest = element('latest'), label = decision.latest.count ? '↓ ' + decision.latest.count + ' new' : '↓ Latest';
-  if (latest.textContent !== label) latest.textContent = label;
-  latest.classList.toggle('show', decision.latest.show);
-  const before = decision.divider?.seq, inside = before !== undefined && decision.divider?.row && !sameRow(unitRows(before)[0], decision.divider?.row);
-  const view = before === undefined ? undefined : inside ? rowOf({ kind: 'message', seq: before, row: decision.divider?.row }) : views.get(before)?.view;
-  if (divider !== view) {
-    if (divider) {
-      const old = divider;
-      const remove = () => { old.classList.remove('unread-first', 'unread-clearing'); };
-      if (view || reducedMotion()) remove();
-      else {
-        old.classList.add('unread-clearing');
-        old.addEventListener('transitionend', () => { if (old.classList.contains('unread-clearing')) remove(); }, { once: true });
-      }
-    }
-    divider = view;
-    divider?.classList.remove('unread-clearing');
-    divider?.classList.add('unread-first');
-  }
+  if (currentDock.latest?.unread !== (decision.latest.show ? decision.latest.count : undefined)) renderDock(dockModel());
+  if (decision.room !== roomHeight) { roomHeight = decision.room; element('room').style.height = roomHeight + 'px'; }
   if (decision.scrollTop !== undefined) {
     const scroll = element('scroll');
     scroll.scrollTop = decision.scrollTop;
@@ -590,8 +612,10 @@ function applyScroll(decision: Decision) {
 type PageScrollEvent = ScrollEvent extends infer E ? E extends import('./scroll.ts').Observation ? Omit<E, keyof import('./scroll.ts').Observation | 'layout'> : E extends { type: 'item' } ? Omit<E, 'focused'> : E : never;
 function reduceEvents() {
   const events = scrollEvents.splice(0);
+  const before = scrolling.unread;
   const reduced = reduce(scrolling, events);
   scrolling = reduced.state;
+  if (scrolling.unread !== before) topicsDirty = true;
   return { events, scrolled: reduced.scrolled };
 }
 function decide(event: PageScrollEvent) {
@@ -599,7 +623,9 @@ function decide(event: PageScrollEvent) {
     case 'input': case 'focus': case 'visibility': case 'latest': case 'resize': scrollEvents.push({ ...measure(), ...event }); break;
     case 'scroll': {
       const input = scrollEvents.findLastIndex(event => event.type === 'input');
-      scrollEvents.push({ ...measure(), ...event, layout: scrollEvents.some((event, index) => index > input && (event.type === 'layout' || event.type === 'history' || event.type === 'resize')) });
+      const observation = measure();
+      element('topics').classList.toggle('ko-topics-scrolled', observation.top > 0);
+      scrollEvents.push({ ...observation, ...event, layout: scrollEvents.some((event, index) => index > input && (event.type === 'layout' || event.type === 'history' || event.type === 'resize')) });
       break;
     }
     case 'item': scrollEvents.push({ ...event, focused: (window.koaFocused ?? document.hasFocus()) && (window.koaFocused ?? document.visibilityState === 'visible') }); break;
@@ -608,15 +634,23 @@ function decide(event: PageScrollEvent) {
   schedule();
 }
 function unitRows(seq: number): RowId[] {
-  const item = items.get(seq), context = runContext(), keys: RowId[] = [];
+  const item = shown(seq), context = runContext(), keys: RowId[] = [];
   if (!item) return keys;
   if (item.kind === 'assistant') item.blocks.forEach((block, index) => { if (visibleText(block)) keys.push({ kind: 'text', source: { kind: 'block', seq, index } }); });
   for (const part of runParts(item)) if (part.kind === 'step' && sourceKey(part.source) === sourceKey(runOwner(context, part.source))) keys.push({ kind: 'run', source: part.source });
   return keys.sort((a, b) => (a.source.kind === 'block' ? a.source.index : 0) - (b.source.kind === 'block' ? b.source.index : 0));
 }
 function changedItem(seq: number, appended: boolean) {
-  const item = items.get(seq), shown = new Set(unitRows(seq).map(rowKey));
-  if (item) decide({ type: 'item', seq, kind: item.kind === 'user' ? 'user' : item.kind === 'assistant' ? 'assistant' : 'other', visible: countedMessage(items.get(seq)), rows: item.kind === 'assistant' ? unitRows(seq).filter(row => row.kind === 'text').map(row => ({ row, visible: shown.has(rowKey(row)) })) : item.kind === 'user' && countedMessage(item) ? [{ visible: countedMessage(items.get(seq)) }] : undefined, appended });
+  const stored = items.get(seq);
+  if (!stored) return;
+  if (appended && state.view.type === 'root' && placeInTopic(stored, topics.shown()) === 'wide' && topics.notice(epoch, seq)) refreshItems();
+  const item = shown(seq), visible = new Set(unitRows(seq).map(rowKey));
+  const topic = state.view.type === 'root' && 'topic' in stored ? stored.topic : undefined;
+  if (!item || stored.kind === 'assistant' && item.kind !== 'assistant') {
+    decide({ type: 'item', seq, topic, shown: false, kind: countedMessage(stored) ? stored.kind === 'user' ? 'user' : 'assistant' : 'other', visible: false, appended });
+    return;
+  }
+  decide({ type: 'item', seq, topic, shown: true, kind: item.kind === 'user' ? 'user' : item.kind === 'assistant' ? 'assistant' : 'other', visible: countedMessage(item), rows: item.kind === 'assistant' ? unitRows(seq).filter(row => row.kind === 'text').map(row => ({ row, visible: visible.has(rowKey(row)) })) : item.kind === 'user' && countedMessage(item) ? [{ visible: true }] : undefined, appended });
 }
 function revealStep(memo: TextMemo, now: number, viewport: number) {
   const { reveal } = memo, tail = reveal?.tail;
@@ -642,31 +676,31 @@ function thumbnails(refs: ImageRef[], owner: () => Map<string, Slot>, name?: str
     for (const ref of refs) {
       const key = 'image:' + ref.id;
       const saved = slots.get(key);
-      const thumb = saved?.type === 'image' ? saved.view : node('button', undefined, 'thumb');
-      if (!saved || saved.type !== 'image') { thumb.type = 'button'; thumb.append(node('img'), node('span', undefined, 'sz')); slots.set(key, { type: 'image', view: thumb }); }
-      const image = thumb.firstElementChild, label = thumb.children[1];
-      if (!(image instanceof HTMLImageElement) || !(label instanceof HTMLElement)) throw Error('Invalid image slot');
+      const thumb = saved?.type === 'image' ? saved.view : node('button', undefined, 'thumb ko-image ko-image-loading');
+      if (!saved || saved.type !== 'image') { thumb.type = 'button'; thumb.append(node('img')); slots.set(key, { type: 'image', view: thumb }); }
+      const image = thumb.firstElementChild;
+      if (!(image instanceof HTMLImageElement)) throw Error('Invalid image slot');
       const base = '/images/' + encodeURIComponent(ref.id) + '?e=' + encodeURIComponent(epoch) + '&r=' + ref.revision, src = scoped(base, state.sessionId);
       thumb.setAttribute('data-base', base);
       if (image.getAttribute('src') !== src) {
-        thumb.classList.remove('gone'); thumb.removeAttribute('role'); thumb.removeAttribute('title'); thumb.disabled = false;
-        while (thumb.children.length > 2) thumb.lastElementChild?.remove();
+        thumb.classList.remove('gone', 'ko-image-gone'); thumb.classList.add('ko-image-loading'); thumb.removeAttribute('role'); thumb.removeAttribute('title'); thumb.disabled = false;
+        while (thumb.children.length > 1) thumb.lastElementChild?.remove();
         const size = ref.width && ref.height ? ref.width + '×' + ref.height : '';
-        label.textContent = size; label.hidden = !size;
         thumb.setAttribute('aria-label', 'Preview image' + (size ? ' ' + size : ''));
         image.alt = ''; image.hidden = false;
         if (ref.width && ref.height) { image.width = ref.width; image.height = ref.height; image.style.setProperty('--w', ref.width + 'px'); image.style.setProperty('--r', String(ref.width / ref.height)); }
         else { image.removeAttribute('width'); image.removeAttribute('height'); image.style.removeProperty('--w'); image.style.removeProperty('--r'); }
         const target = thumb;
+        image.onload = () => { target.classList.remove('ko-image-loading'); };
         image.onerror = () => {
           if (target.classList.contains('gone')) return;
-          target.classList.add('gone'); target.setAttribute('role', 'img'); target.setAttribute('aria-label', 'Image unavailable'); target.title = 'Image unavailable'; target.disabled = true;
-          target.append(node('span', 'Image unavailable'));
+          target.classList.remove('ko-image-loading'); target.classList.add('gone', 'ko-image-gone'); target.setAttribute('role', 'img'); target.setAttribute('aria-label', 'Image unavailable'); target.title = 'Image unavailable'; target.disabled = true;
+          image.hidden = true; target.append(node('span', 'Image unavailable'));
         };
         image.setAttribute('src', src);
       }
       const target = thumb;
-      target.onclick = () => { if (!target.disabled) preview(scoped(base, state.sessionId), target, 'image', composerFocus, name); };
+      target.onclick = () => { if (!target.disabled) preview(scoped(base, state.sessionId), target, 'image', composerFocus, name, ref.bytes); };
       view.append(thumb);
     }
   } };
@@ -689,7 +723,7 @@ function toggleAt(line: HTMLElement, change: () => void) {
   const top = measurement.top + delta;
   decide({ type: 'layout', cause: 'toggle', anchor: { item, offset: found.row.top - top, edge: 'row' } });
 }
-function fold(view: HTMLElement, key: string, line: HTMLElement, details: HTMLElement, show?: () => void, className = 'open', changed?: () => void) {
+function fold(view: HTMLElement, key: string, line: HTMLElement, details: HTMLElement, show?: () => void, className = 'ko-run-open', changed?: () => void) {
   view.classList.toggle(className, folds.get(key) === true);
   line.setAttribute('role', 'button'); line.tabIndex = -1;
   line.setAttribute('aria-expanded', String(folds.get(key) === true));
@@ -709,12 +743,12 @@ function rescue(host: HTMLElement, into: HTMLElement) {
   if (working) for (const mark of [working.primary, ...working.extra.values()]) if (host.contains(mark)) into.append(mark);
 }
 function stepMarks(step: Step): StepMarks {
-  const child = node('div', undefined, 'step'), row = node('div', undefined, 'line'), sum = node('span', undefined, 'sum');
+  const child = node('div', undefined, 'ko-run step'), row = node('div', undefined, 'ko-run-line'), sum = node('span', undefined, 'ko-run-summary');
   const block = step.kind === 'block' ? step.block : undefined;
   const name = block?.type === 'tool' && !block.agent && block.name !== 'async_bash' && (block.name === 'bash' || stepInfo({ ...step, args: {} }).labelClass === 'path') ? node('span', block.name) : undefined;
-  const label = node('span'), result = node('span'), time = node('span'), outcome = node('span', undefined, 'outcome'), detail = node('div', undefined, 'detail');
+  const label = node('span'), result = node('span'), time = node('span'), outcome = node('span', undefined, 'outcome'), detail = node('div', undefined, 'ko-run-body');
   if (name) sum.append(name, ' ');
-  sum.append(label, ' '); outcome.append(result, time); row.append(node('span', '›', 'chev'), sum, outcome);
+  sum.append(label, ' '); outcome.append(result, time); row.append(node('span', '›', 'ko-run-mark'), sum, outcome);
   const marks: StepMarks = { key: step.key, shape: stepShape(step), links: '', cwd: '', child, sum, name, label, after: name ?? label, tail: [], tailKey: '', result, time, detail, current: step, live: false };
   fold(child, step.key, row, detail, () => marks.show?.());
   return marks;
@@ -727,15 +761,15 @@ function stepDetail(marks: StepMarks, step: Step & { args: Record<string, unknow
   for (const part of stepParts(step, info, displayPath(state.cwd), !!marks.images)) {
     switch (part.kind) {
       case 'notice': { const body = noticeRow(part.row, true); if (body.childNodes.length) nodes.push(body); break; }
-      case 'agent': { const body = prose(undefined, part.text, true, undefined, 'agent'); body.className = 'agent-body prose'; nodes.push(body); break; }
-      case 'job': { const head = node('div', undefined, 'job-head'); head.append(jobOpen(part.job)); nodes.push(head, node('pre', part.text)); if (part.facts) nodes.push(node('div', part.facts, 'delta')); break; }
+      case 'agent': { const body = prose(undefined, part.text, true, undefined, 'agent'); body.className = 'agent-body ko-prose'; nodes.push(body); break; }
+      case 'job': { const head = node('div', undefined, 'job-head'); head.append(jobOpen(part.job)); nodes.push(head, node('pre', part.text, 'ko-run-output')); if (part.facts) nodes.push(node('div', part.facts, 'delta')); break; }
       case 'redacted': nodes.push(node('div', part.text, 'think redacted')); break;
-      case 'head': diff = node('div', undefined, 'diff'); diff.append(node('div', part.text, 'h')); nodes.push(diff); break;
-      case 'diff': { const row = node('div', undefined, 'l ' + part.change); row.append(node('span', part.mark, 'g'), part.text); diff?.append(row); break; }
-      case 'command': nodes.push(node('pre', part.text)); break;
+      case 'head': diff = node('div', undefined, 'ko-diff-lines'); diff.append(node('div', part.text, 'ko-diff-head')); nodes.push(diff); break;
+      case 'diff': { const row = node('div', part.mark + part.text, 'ko-diff-line' + (part.change === 'ctx' ? '' : ' ko-diff-' + part.change)); diff?.append(row); break; }
+      case 'command': nodes.push(node('pre', part.text, 'ko-run-output')); break;
       case 'cwd': nodes.push(node('div', part.text, 'kv')); break;
       case 'log': nodes.push(jobLog(part.job)); break;
-      case 'result': nodes.push(node(part.note ? 'div' : 'pre', part.text, part.note ? 'note' : '')); break;
+      case 'result': nodes.push(node(part.note ? 'div' : 'pre', part.text, part.note ? 'note' : 'ko-run-output')); break;
       case 'cut': nodes.push(node('div', part.text, 'delta')); break;
     }
   }
@@ -746,15 +780,24 @@ function stepDetail(marks: StepMarks, step: Step & { args: Record<string, unknow
   const disclosure = nodes.length > 0 || block?.type === 'thinking' && !!block.text;
   marks.child.classList.toggle('no-detail', !disclosure);
   const line = marks.child.firstElementChild;
-  if (!disclosure) { marks.child.classList.remove('open'); folds.delete(step.key); line?.removeAttribute('role'); line?.removeAttribute('aria-expanded'); }
+  if (!disclosure) { marks.child.classList.remove('ko-run-open'); folds.delete(step.key); line?.removeAttribute('role'); line?.removeAttribute('aria-expanded'); }
   else { line?.setAttribute('role', 'button'); line?.setAttribute('aria-expanded', String(folds.get(step.key) === true)); }
+  noticeDisclosure(marks);
+}
+function noticeDisclosure(marks: StepMarks) {
+  if (marks.current.kind !== 'notice') return;
+  const full = (marks.detail.textContent ?? '').replace(/\s+/g, ' ').trim(), label = (marks.label.textContent ?? '').replace(/\s+/g, ' ').trim();
+  const more = !!full && (!label.includes(full) || marks.sum.scrollWidth > marks.sum.clientWidth), line = marks.child.firstElementChild;
+  marks.child.classList.toggle('no-detail', !more);
+  if (more) { line?.setAttribute('role', 'button'); line?.setAttribute('aria-expanded', String(folds.get(marks.key) === true)); }
+  else { marks.child.classList.remove('ko-run-open'); folds.delete(marks.key); line?.removeAttribute('role'); line?.removeAttribute('aria-expanded'); }
 }
 function stepTime(marks: StepMarks, step: Step, info: ReturnType<typeof stepInfo>) {
   const block = step.kind === 'block' ? step.block : undefined, error = stepFailed(step) || info.failed;
   const result = info.aborted ? 'aborted' : '', ended = block?.ended ?? (info.aborted && step.kind === 'block' ? step.item.ended : !step.item.final ? Date.now() : undefined);
-  setText(marks.result, result); marks.result.className = error ? 'err' : '';
+  setText(marks.result, result); marks.result.className = error ? 'ko-run-error' : '';
   setText(marks.time, step.kind !== 'block' ? timestamp(step.item.at) : (result ? ' ' : '') + duration((block?.type === 'tool' ? block.durationMs : undefined) ?? (block?.started !== undefined && ended !== undefined ? ended - block.started : undefined)));
-  marks.time.className = step.kind === 'block' && !info.card && error ? 'time err' : 'time';
+  marks.time.className = 'ko-time' + (step.kind === 'block' && !info.card && error ? ' ko-run-error' : '');
 }
 function patchStep(marks: StepMarks, step: Step & { args: Record<string, unknown>; file: string | undefined }, info: ReturnType<typeof stepInfo>, links: string) {
   const block = step.kind === 'block' ? step.block : undefined, error = stepFailed(step) || info.failed;
@@ -767,17 +810,18 @@ function patchStep(marks: StepMarks, step: Step & { args: Record<string, unknown
     if (step.file && step.kind === 'block') previewFile(marks.label, '/steps/' + step.item.seq + '/' + step.index + '/file');
     else marks.label.onmousedown = marks.label.onclick = null;
   }
-  if (marks.name) marks.name.className = error ? 'name err' : 'name';
-  const labelClass = error ? info.labelClass + ' err' : info.labelClass;
+  if (marks.name) marks.name.className = 'ko-run-name' + (error ? ' ko-run-error' : '');
+  const labelClass = (info.labelClass === 'name' ? 'ko-run-name' : info.labelClass === 'cmd' ? 'ko-run-command' : info.labelClass === 'path' ? 'ko-run-path' : info.labelClass) + (error ? ' ko-run-error' : '');
   marks.label.className = marks.file ? labelClass + ' preview-file' : labelClass;
   if (info.card && (marks.card !== info.card || marks.links !== links)) marks.label.replaceChildren(...agentLead(info.card, info.label).childNodes);
   else if (!info.card) setText(marks.label, info.label);
+  for (const mention of marks.label.querySelectorAll('.ko-mention')) mention.classList.toggle('ko-run-error', error);
   marks.card = info.card; marks.links = links; marks.cwd = cwd;
   if (marks.tailKey !== info.detail || !marks.tail.length) {
     marks.tailKey = info.detail;
     for (const old of marks.tail) old.remove();
     const counts = info.detail.match(/^\+(\d+) −(\d+)$/);
-    marks.tail = counts ? [node('span', '+' + counts[1], 'added'), node('span', ' '), node('span', '−' + counts[2], 'err')] : [node('span', info.detail, info.card ? 'agent-preview' : step.kind === 'job' && error ? 'delta err' : 'delta')];
+    marks.tail = counts ? [node('span', '+' + counts[1], 'added'), node('span', ' '), node('span', '−' + counts[2], 'ko-run-error')] : [node('span', info.detail, info.card ? 'agent-preview' : step.kind === 'job' && error ? 'delta ko-run-error' : 'delta')];
     marks.sum.append(...marks.tail);
   }
   stepTime(marks, step, info);
@@ -787,7 +831,7 @@ function patchStep(marks: StepMarks, step: Step & { args: Record<string, unknown
     marks.show = thinking ? () => {
       const current = marks.current;
       if (current.kind !== 'block' || current.block.type !== 'thinking' || !current.block.text) return;
-      const view = prose(current.key, current.block.text, current.item.final, undefined, 'plain', textBirths.has(current.key) ? 'live' : 'landing'); view.className = 'think prose';
+      const view = prose(current.key, current.block.text, current.item.final, undefined, 'plain', textBirths.has(current.key) ? 'live' : 'landing'); view.className = 'think ko-prose ko-prose-quiet';
       if (marks.detail.firstChild !== view) marks.detail.replaceChildren(view);
     } : marks.images?.load;
   }
@@ -795,11 +839,11 @@ function patchStep(marks: StepMarks, step: Step & { args: Record<string, unknown
 }
 function patchRunLine(marks: RunMarks, input: Step[], links = JSON.stringify(state.agents)) {
   const entries = input.map(step => { const block = step.kind === 'block' ? step.block : undefined; const value = { ...step, args: block?.type === 'tool' ? toolArgs(block) : {}, file: block ? pathArg(block) : undefined }; return { step, value, info: stepInfo(value) }; });
-  const failed = new Set(entries.filter(({ step, info }) => stepFailed(step) || info.failed).map(({ info }) => info.kind));
-  marks.names.className = 'names worked' + (failed.size ? ' err' : '');
+  const failed = new Set(entries.filter(({ step, info }) => (step.kind !== 'notice' || step.item.kind === 'assistant') && (stepFailed(step) || info.failed)).map(({ info }) => info.kind));
+  marks.names.className = 'names worked' + (failed.size ? ' ko-run-error' : '');
   const aborted = input.some(step => step.kind === 'block' && step.item.stop === 'aborted' && step.item.blocks.slice(step.index + 1).every(block => block.type !== 'text' || !block.text));
   const owner = trailingOwner();
-  const active = input.some(isLive) || state.working && state.view.type !== 'job' && state.compaction !== 'running' && state.since !== undefined && !!owner && rowKey({ kind: 'run', source: owner }) === marks.key && !aborted;
+  const active = input.some(isLive) || workingHere() && state.view.type !== 'job' && state.compaction !== 'running' && state.since !== undefined && !!owner && rowKey({ kind: 'run', source: owner }) === marks.key && !aborted;
   const counts = new Map<string, { count: number; info: ReturnType<typeof stepInfo> }>();
   for (const { info } of entries) { const old = counts.get(info.kind); counts.set(info.kind, { count: (old?.count ?? 0) + 1, info }); }
   const namesKey = [...counts].map(([kind, { count }]) => kind + ':' + count + (failed.has(kind) ? '!' : '')).join(',') + ':' + links;
@@ -807,8 +851,8 @@ function patchRunLine(marks: RunMarks, input: Step[], links = JSON.stringify(sta
     marks.namesKey = namesKey; const parts: (Node | string)[] = [];
     for (const [kind, { count, info }] of counts) {
       if (parts.length) parts.push(', ');
-      const name = node('span', undefined, failed.has(kind) ? 'err' : '');
-      if (info.card) { const ref = info.card.direction === 'in' ? info.card.from : info.card.to; name.append((info.card.direction === 'in' ? 'from' : 'to') + ' ', who(ref)); }
+      const name = node('span', undefined, failed.has(kind) ? 'ko-run-error' : '');
+      if (info.card) { const ref = info.card.direction === 'in' ? info.card.from : info.card.to, mention = who(ref); mention.classList.toggle('ko-run-error', failed.has(kind)); name.append((info.card.direction === 'in' ? 'from' : 'to') + ' ', mention); }
       else name.textContent = (info.summary ?? info.kind) + (count > 1 ? ' x' + count : '');
       if (info.card && count > 1) name.append(' x' + count);
       parts.push(name);
@@ -843,7 +887,9 @@ function patchRun(marks: RunMarks, input: Step[], links = JSON.stringify(state.a
   marks.steps = entries.map(({ step, value, info }) => {
     let record = known.get(step.key); known.delete(step.key);
     if (record && record.shape !== stepShape(step)) { rescue(record.child, marks.summary); record.child.remove(); record = undefined; }
-    record ??= stepMarks(step); patchStep(record, value, info, links); return record;
+    record ??= stepMarks(step); patchStep(record, value, info, links);
+    if (value.kind === 'agent') record.child.dataset.turnSeq = String(value.item.seq);
+    return record;
   });
   for (const old of known.values()) { rescue(old.child, marks.summary); old.child.remove(); }
   marks.steps.forEach((record, index) => { if (marks.children.children[index] !== record.child) marks.children.insertBefore(record.child, marks.children.children[index] ?? null); });
@@ -851,21 +897,21 @@ function patchRun(marks: RunMarks, input: Step[], links = JSON.stringify(state.a
   dirtyExtent(marks.summary);
 }
 function bareRun(): Extract<WorkingPlace, { kind: 'bare' }> {
-  const row = node('div', undefined, 'run working'), line = node('div', undefined, 'line'), sum = node('span', undefined, 'sum');
+  const row = node('div', undefined, 'ko-run transcript-run working'), line = node('div', undefined, 'ko-run-line'), sum = node('span', undefined, 'ko-run-summary');
   line.append(sum); row.append(line); return { kind: 'bare', row, line, sum };
 }
 function trailingOwner() {
   for (const seq of [...order].reverse()) {
-    const item = items.get(seq), part = item && runParts(item).at(-1);
+    const item = shown(seq), part = item && runParts(item).at(-1);
     if (part) { const owner = part.kind !== 'boundary' ? runOf(runContext(), part.source) : undefined; return owner; }
   }
 }
 function run(input: Step[]) {
   const first = input[0];
-  const { row: view, line, sum: summary } = bareRun(), names = node('span', undefined, 'names'), children = node('div', undefined, 'steps');
-  view.classList.remove('working'); summary.insertBefore(names, summary.firstChild);
+  const { row: view, line, sum: summary } = bareRun(), names = node('span', undefined, 'names'), children = node('div', undefined, 'ko-run-steps');
+  view.classList.remove('working'); line.insertBefore(node('span', '›', 'ko-run-mark'), summary); summary.insertBefore(names, summary.firstChild);
   const marks: RunMarks = { key: rowKey({ kind: 'run', source: first.kind === 'block' ? { kind: 'block', seq: first.item.seq, index: first.index } : { kind: 'item', seq: first.item.seq } }), links: '', cwd: '', summary, names, namesKey: '', children, steps: [] };
-  fold(view, marks.key, line, children, undefined, 'open', reconcileWorking);
+  fold(view, marks.key, line, children, undefined, 'ko-run-open', reconcileWorking);
   runMarks.set(view, marks);
   patchRun(marks, input); return view;
 }
@@ -881,7 +927,7 @@ function clearWorking() {
 }
 function lastRun() { const source = trailingOwner(); return source ? openers.get(rowKey({ kind: 'run', source }))?.view : undefined; }
 function reconcileWorking() {
-  const since = state.working && state.view.type !== 'job' && state.compaction !== 'running' ? state.since : undefined;
+  const since = workingHere() && state.view.type !== 'job' && state.compaction !== 'running' ? state.since : undefined;
   const tail = lastRun();
   for (const view of new Set([tail, working?.primary.parentElement?.parentElement?.parentElement])) {
     const marks = view && runMarks.get(view);
@@ -921,9 +967,9 @@ function reconcileRuns() {
   for (const seq of [...views.keys()].sort((a, b) => a - b)) {
     touched.add(seq);
     const entry = views.get(seq); if (!entry) continue;
-    for (const part of runParts(items.get(seq))) if (part.kind !== 'boundary' && runOf(context, part.source)) {
+    for (const part of runParts(shown(seq))) if (part.kind !== 'boundary' && runOf(context, part.source)) {
       const key = sourceKey(part.source), owner = sourceKey(runOwner(context, part.source)), steps = groups.get(owner) ?? [];
-      const item = items.get(seq); if (!item) continue;
+      const item = shown(seq); if (!item) continue;
       let step: StepInput | undefined;
       if (part.kind === 'notice') { const row = noticeOf(item); if (row) step = { kind: 'notice', item, row }; }
       else if (part.source.kind === 'block' && item.kind === 'assistant') {
@@ -960,26 +1006,41 @@ function reconcileRuns() {
   }
   return touched;
 }
-type NoticeContent = { type: 'text'; text: string } | { type: 'markdown'; text: string } | { type: 'details'; text: string; body: HTMLElement } | { type: 'lead'; lead: string; preview: string; body: HTMLElement } | { type: 'inline'; head: () => HTMLElement[] };
+type NoticeContent = { type: 'progress'; text: string } | { type: 'text'; text: string } | { type: 'markdown'; text: string } | { type: 'details'; text: string; body: HTMLElement } | { type: 'lead'; lead: string; preview: string; body: HTMLElement } | { type: 'inline'; head: () => HTMLElement[] };
 type NoticeRow = { key: string; at: number; level?: 'warning' | 'error'; content: NoticeContent };
 function noticeRow(input: NoticeRow | NoticeData, bodyOnly = false) {
   if (input.content.type === 'command') return noticeRow(commandNotice({ seq: input.content.seq, at: input.at, result: input.content.result }, noticeText({ key: input.key, at: input.at, name: 'command', content: input.content })), bodyOnly);
   if (input.content.type === 'summary') return noticeRow({ ...input, content: { type: 'lead', lead: input.content.lead, preview: ' · ' + input.content.text.split('\n')[0], body: paragraphs(input.content.text) } }, bodyOnly);
   const { key, at, level, content } = input;
-  const row = node('div', undefined, level ? 'nrow ' + level : 'nrow'), line = node('div', undefined, 'hd'), tx = node('span', undefined, 'tx'), details = node('div', undefined, 'bd');
-  let more = false;
+  const row = node('div', undefined, 'nrow');
+  if (content.type === 'progress') {
+    const { row: run, line, sum } = bareRun(); run.classList.remove('working', 'transcript-run'); run.classList.add('nrow'); sum.append(dots(), content.text); line.append(node('time', timestamp(at), 'ko-time')); return bodyOnly ? sum : run;
+  }
+  if (content.type === 'lead') {
+    row.classList.add('ko-run');
+    const line = node('div', undefined, 'ko-run-line'), summary = node('span', content.lead + content.preview, 'ko-run-summary');
+    line.append(node('span', '›', 'ko-run-mark'), summary, node('time', timestamp(at), 'ko-time'));
+    const body = node('div', undefined, 'ko-run-steps'); body.append(content.body);
+    if (bodyOnly) { body.className = 'ko-run-body'; return body; }
+    fold(row, key, line, body); return row;
+  }
+  const line = node('div', undefined, 'ko-notice' + (level ? ' ko-notice-' + level : '')), text = node('div', undefined, 'ko-notice-text');
+  if (content.type === 'text') { text.textContent = content.text; text.classList.add('notice-plain'); }
+  else if (content.type === 'markdown') text.append(prose(undefined, content.text, true));
+  else if (content.type === 'details') text.textContent = content.text;
+  else text.append(...content.head());
+  if (bodyOnly) { if (level === 'error') text.classList.add('ko-run-error'); if (content.type === 'details') text.append(content.body); return text; }
+  line.append(text, node('time', timestamp(at), 'ko-time')); row.append(line);
   if (content.type === 'text' || content.type === 'markdown') {
-    const [head, ...rest] = content.text.split(/\r\n?|\n/), body = rest.length ? rest.join('\n') : content.text;
-    more = rest.length > 0;
-    if (content.type === 'text') { tx.textContent = head; details.textContent = body; }
-    else { tx.textContent = markdownLine(head); details.className = 'bd prose'; details.append(prose(undefined, body, true)); }
-  } else if (content.type === 'details') { more = true; tx.textContent = content.text; details.append(content.body); }
-  else if (content.type === 'lead') { more = true; tx.append(node('span', content.lead, 'lead'), node('span', content.preview, 'prev')); details.append(content.body); }
-  else { tx.append(...content.head()); details.append(...content.head()); }
-  if (bodyOnly) { if (!more) clear(details); return details; }
-  line.append(tx, node('time', timestamp(at)));
-  if (more) row.classList.add('more'); else { fits.set(tx, row); fitPending.add(tx); }
-  fold(row, key, line, details);
+    const lines = content.text.split(/\r\n?|\n/).length;
+    if (lines > 3) {
+      const more = node('button', 'Show ' + (lines - 3) + ' more lines', 'ko-more');
+      const open = () => { folds.set(key, true); line.classList.remove('ko-notice-clamp'); more.remove(); dirtyExtent(row); };
+      openers.set(key, { view: row, open });
+      more.onclick = () => toggleAt(more, open);
+      if (!folds.get(key)) { line.classList.add('ko-notice-clamp'); row.append(more); }
+    }
+  } else if (content.type === 'details') row.append(content.body);
   return row;
 }
 function paragraphs(text: string) {
@@ -991,26 +1052,35 @@ function commandNotice(item: Pick<Extract<WireItem, { kind: 'command' }>, 'seq' 
   const key = 'notice:' + item.seq, at = item.at, result = item.result;
   switch (result.type) {
     case 'export': {
-      const head = () => { const path = node('span', result.path, 'path preview-file'); previewFile(path, '/steps/' + item.seq + '/0/file'); return [node('span', text.slice(0, -result.path.length)), path]; };
+      const head = () => { const path = node('span', result.path, 'ko-path ko-path-open preview-file'); previewFile(path, '/steps/' + item.seq + '/0/file'); return [node('span', text.slice(0, -result.path.length)), path]; };
       return { key, at, content: { type: 'inline', head } };
     }
     case 'session': {
-      const grid = node('div', undefined, 'kv');
-      for (const [name, value, mono] of sessionFields(result)) grid.append(node('b', name), node('span', value, mono ? 'path' : ''));
+      const grid = node('div', undefined, 'ko-facts');
+      for (const [name, value, mono] of sessionFields(result)) { const pair = node('span'); pair.append(node('span', name, 'ko-fact-key'), node('span', value, mono ? 'ko-path' : '')); grid.append(pair); }
       return { key, at, content: { type: 'details', text, body: grid } };
     }
     case 'compaction': switch (result.state.type) {
-      case 'running': return { key, at, content: { type: 'inline', head: () => [node('span', text), dots()] } };
+      case 'running': return { key, at, content: { type: 'progress', text } };
       case 'cancelled': return { key, at, content: { type: 'text', text } };
       case 'failed': return { key, at, level: 'error', content: { type: 'text', text } };
     }
   }
 }
-function installItem(item: WireItem) {
-  const old = items.get(item.seq);
+function canonicalItem(item: WireItem): WireItem {
+  if (state.view.type !== 'root') return item;
+  switch (item.kind) {
+    case 'user': case 'assistant': case 'agent': case 'job': case 'notice': case 'bash': case 'notify': case 'command': {
+      const topic = item.topic && topics.aliases(state.sessionId).get(item.topic);
+      return topic ? { ...item, topic } : item;
+    }
+    default: return item;
+  }
+}
+function installItem(value: WireItem, source: 'snapshot' | 'update' = 'update') {
+  const item = source === 'snapshot' ? value : canonicalItem(value);
   items.set(item.seq, item);
   if (item.kind === 'assistant' && !item.final || item.kind === 'command' && item.result.type === 'compaction' && item.result.state.type === 'running') live.add(item.seq); else live.delete(item.seq);
-  first = first === undefined ? item.seq : Math.min(first, item.seq);
   let related: number | undefined;
   if (item.kind === 'annotations') {
     let blocks = annotationItems.get(item.reply.seq);
@@ -1018,47 +1088,63 @@ function installItem(item: WireItem) {
     const previous = blocks.get(item.reply.block);
     if (!previous || previous.seq < item.seq) { blocks.set(item.reply.block, item); related = item.reply.seq; annotated = true; }
   }
-  return { old, related };
+  return { related, item };
 }
-function acceptHistory(rows: readonly WireItem[]) {
-  if (!rows.length) return;
-  const related = new Set<number>();
-  for (const item of rows) { const result = installItem(item); if (result.related !== undefined) related.add(result.related); }
-  for (const seq of related) { const item = items.get(seq); if (item) items.set(seq, { ...item }); }
-  segmentCache.clear(); owners.clear(); extents.clear(); table = undefined;
-  order.length = 0;
-  for (const seq of [...items.keys()].sort((a, b) => a - b)) { order.push(seq); dirty.add(seq); }
-  for (const seq of views.keys()) if (!items.get(seq)) unmountRow(seq);
-  for (const item of rows) changedItem(item.seq, false);
-  windowDirty = true;
-  after = Math.max(after, (first ?? 0) - 1);
+function advanceAfter() {
+  after = Math.max(after, (floor ?? 0) - 1);
   while (items.get(after + 1)?.final) after++;
-  schedule();
 }
-function accept(item: WireItem) {
-  const { old, related } = installItem(item);
-  if (!old) order.splice(orderIndex(item.seq), 0, item.seq);
+function acceptHistory(rows: readonly WireItem[], source: 'snapshot' | 'update' = 'update') {
+  const related = new Set<number>();
+  for (const item of rows) { const result = installItem(item, source); if (result.related !== undefined) related.add(result.related); }
+  for (const seq of related) { const item = items.get(seq); if (item) items.set(seq, { ...item }); }
+  refreshItems();
+  for (const item of rows) changedItem(item.seq, false);
+  advanceAfter(); schedule();
+}
+let movedTurn: { from: TopicId; to: TopicId; seq: number } | undefined;
+function accept(value: WireItem) {
+  const previous = shown(value.seq), { item, related } = installItem(value);
+  if (item.kind === 'retopic') {
+    const first = item.ranges[0]?.[0], old = first === undefined ? undefined : items.get(first);
+    movedTurn = undefined;
+    if (first !== undefined && old && 'topic' in old && old.topic && old.topic !== item.topic) movedTurn = { from: old.topic, to: item.topic, seq: first };
+    for (const [seq, row] of items) {
+      switch (row.kind) {
+        case 'user': case 'assistant': case 'agent': case 'job': case 'notice': case 'bash':
+          if (item.ranges.some(([first, last]) => seq >= first && seq <= last)) items.set(seq, { ...row, topic: item.topic });
+          break;
+      }
+    }
+    if (item.ranges.length) transcriptHistory.reopen(item.topic, item.ranges.reduce((lowest, [first]) => Math.min(lowest, first), Infinity));
+    find = undefined; selected = undefined;
+    refreshItems(); advanceAfter(); return;
+  }
+  const topic = activeTopic(), place = topic ? placeInTopic(item, topic) : 'own';
+  if (topic && item.kind === 'annotations') { if (related !== undefined) { const target = items.get(related); if (target) items.set(related, { ...target }); } refreshItems(); advanceAfter(); return; }
+  if (topic && (item.seq < transcriptHistory.covered || place === 'none')) {
+    if (previous) refreshItems();
+    advanceAfter(); return;
+  }
+  if (topic && place === 'wide' && (item.kind === 'assistant' || !order.length) || !previous && order.length && item.seq < order[order.length - 1]) {
+    refreshItems(); advanceAfter(); return;
+  }
+  if (state.view.type === 'root') projection.set(item.seq, item);
+  if (!previous) order.splice(orderIndex(item.seq), 0, item.seq);
   if (!views.has(item.seq)) extents.delete(item.seq);
   const topology = (item: WireItem) => runParts(item).map(part => part.kind === 'boundary' ? 'boundary' : part.kind + ':' + sourceKey(part.source)).join('|');
-  const same = old && topology(old) === topology(item);
-  const appended = !old && table && order.at(-1) === item.seq;
+  const same = previous && topology(previous) === topology(item);
+  const appended = !previous && table && order.at(-1) === item.seq;
   const affected = same ? item.seq : invalidateRuns(runContext(), item.seq);
-  for (let at = item.seq; at <= affected; at++) { segmentCache.delete(at); if (!views.has(at)) extents.delete(at); }
+  for (let at: number | undefined = item.seq; at !== undefined && at <= affected; at = nextSeq(at)) { segmentCache.delete(at); if (!views.has(at)) extents.delete(at); }
   if (!same && !appended) table = undefined;
   else if (appended && table) appendRow(table, item.seq);
   else if (table) patched.add(item.seq);
   windowDirty = true;
-  if (related !== undefined) {
-    const target = items.get(related);
-    if (target) { accept({ ...target }); }
-  }
+  if (related !== undefined) { const target = items.get(related); if (target) accept({ ...target }); }
   dirty.add(item.seq);
-  for (const seq of views.keys()) {
-    if (seq > item.seq) dirty.add(seq);
-  }
-  after = Math.max(after, (first ?? 0) - 1);
-  while (items.get(after + 1)?.final) after++;
-  schedule();
+  for (const seq of views.keys()) if (seq > item.seq) dirty.add(seq);
+  advanceAfter(); schedule();
 }
 function syncChildren(parent: HTMLElement, children: HTMLElement[]) {
   children.forEach((child, index) => { if (parent.childNodes[index] !== child) parent.insertBefore(child, parent.childNodes[index] ?? null); });
@@ -1068,7 +1154,7 @@ function messageTime(message: HTMLElement, at: number) {
   let time = message.querySelector<HTMLElement>('.message-time');
   if (!time) {
     const stamp = node('time', undefined, 'message-time');
-    stamp.append(node('span', timestamp(at)));
+    stamp.append(node('span', timestamp(at), 'ko-time'));
     stamp.dateTime = new Date(at).toISOString();
     time = stamp;
   }
@@ -1124,14 +1210,22 @@ function renderItem(item: WireItem) {
       } else children.push(noticeRow(error));
     }
   } else {
-    view.className = 'msg ' + item.kind;
+    view.className = 'msg ' + item.kind + (item.kind === 'user' ? ' ko-band ko-band-tint-accent ko-band-bar-accent ko-band-width-measure' : '');
     if (item.kind === 'user') {
       const message = prose(item.seq + ':user', item.text, true, undefined, 'user');
       messageTime(message, item.at);
       const text = node('div', undefined, 't'); text.append(message);
       if (item.images.length) { const images = thumbnails(item.images, () => slots); images.load(); text.append(images.view); }
-      const paths = item.attachments.filter(file => file.kind === 'file').map(file => file.path);
-      if (paths.length) text.append(node('div', paths.join('\n'), 'paths'));
+      if (item.attachments.some(file => file.kind === 'file')) {
+        const attached = node('div', undefined, 'paths'), fragment = document.createDocumentFragment();
+        for (const [index, file] of item.attachments.entries()) {
+          if (file.kind !== 'file') continue;
+          const line = document.createDocumentFragment(), row = node('div'); row.append(node('code', file.path, 'ko-path')); line.append(row);
+          if (state.pathEditor) decoratePaths(line, { seq: item.seq, index });
+          fragment.append(line);
+        }
+        attached.append(fragment); text.append(attached);
+      }
       children.push(text);
     } else if (item.kind === 'agent' || item.kind === 'job' || noticeOf(item) && runOf(runContext(), { kind: 'item', seq: item.seq })) {
       view.className = '';
@@ -1139,12 +1233,12 @@ function renderItem(item: WireItem) {
       const slot: Slot = saved?.type === 'run' ? saved : { type: 'run', view: node('div') };
       slots.set(key, slot); children.push(slot.view);
     }
-    else if (item.kind === 'annotations') { view.hidden = true; }
+    else if (item.kind === 'annotations' || item.kind === 'retopic') { view.hidden = true; }
     else if (item.kind === 'bash') { view.className = ''; children.push(commandRun(item, 'bash:' + item.seq).view); }
     else { const row = noticeOf(item); view.className = ''; if (row) children.push(noticeRow(row)); }
   }
   if (warning) {
-    if (item.kind === 'user') { const user = node('div', undefined, 'msg user'); user.append(...children); children.splice(0, children.length, user); view.className = ''; }
+    if (item.kind === 'user') { const user = node('div', undefined, 'msg user ko-band ko-band-tint-accent ko-band-bar-accent ko-band-width-measure'); user.append(...children); children.splice(0, children.length, user); view.className = ''; }
     children.push(noticeRow({ key: 'path:' + item.seq, at: item.at, level: 'warning', content: { type: 'text', text: warning } }));
   }
   syncChildren(view, children);
@@ -1166,12 +1260,12 @@ const lineHeight = () => parseFloat(getComputedStyle(element('items')).lineHeigh
 function readMetrics() { measured = { width: element('items').clientWidth, lh: lineHeight() }; }
 function extentOf(seq: number) {
   let extent = extents.get(seq);
-  if (!extent) { const item = items.get(seq); extent = { kind: 'estimated', px: !item ? 0 : estimateExtent(item, measured.lh, runContext()) }; extents.set(seq, extent); }
+  if (!extent) { const item = shown(seq); extent = { kind: 'estimated', px: !item ? 0 : estimateExtent(item, measured.lh, runContext()) }; extents.set(seq, extent); }
   return extent.px;
 }
 function groupsAfter(t: Table, seq: number) {
   const context = runContext();
-  for (const part of runParts(items.get(seq))) if (part.kind !== 'boundary') {
+  for (const part of runParts(shown(seq))) if (part.kind !== 'boundary') {
     const owner = runOf(context, part.source);
     if (!owner) continue;
     if (owner.seq === seq) continue;
@@ -1198,7 +1292,7 @@ function appendRow(t: Table, seq: number) {
   groupsAfter(t, seq); t.index.set(seq, t.index.size);
   t.starts.push(t.starts[t.starts.length - 1] + extentOf(seq));
 }
-function extentOrigin(t: Table) {
+function extentRemainder(t: Table) {
   const slot = element('tail-slot');
   const height = t.starts[order.length] + (slot.hidden ? 0 : slot.getBoundingClientRect().height + (parseFloat(getComputedStyle(slot).marginBottom) || 0));
   return Math.ceil(height) - height;
@@ -1213,7 +1307,6 @@ function dirtyExtent(target: Element) {
 function invalidateExtents() {
   readMetrics(); extents.clear(); table = undefined; windowDirty = true;
   for (const entry of views.values()) dirtyExtent(entry.view);
-  for (const target of fits.keys()) fitPending.add(target);
   const tails = [...texts.values()].flatMap(memo => {
     const tail = memo.reveal?.tail;
     return tail ? [{ tail, units: unitsOf(tail.view, tail.block.token, tail.block.frontier) }] : [];
@@ -1238,6 +1331,7 @@ function flushExtents() {
   let changed = false;
   for (const row of rows) {
     if (!row.isConnected || row.hidden || row.dataset.seq === undefined) continue;
+    for (const run of row.querySelectorAll<HTMLElement>('.transcript-run')) { const marks = runMarks.get(run); if (marks) for (const step of marks.steps) noticeDisclosure(step); }
     const seq = Number(row.dataset.seq), after = next(row), joined = after instanceof HTMLElement && after.dataset.seq !== undefined;
     const earlier = extents.get(seq), bounds = row.getBoundingClientRect();
     const px = joined ? after.getBoundingClientRect().top - bounds.top : bounds.height + (parseFloat(getComputedStyle(row).marginBottom) || 0);
@@ -1251,7 +1345,7 @@ function flushExtents() {
   return changed;
 }
 function liveRange(t: Table) {
-  let from = order.length && (state.working && state.view.type !== 'job' || state.bash.length) ? order[order.length - 1] : Infinity;
+  let from = order.length && (workingHere() && state.view.type !== 'job' || bashHere().length) ? order[order.length - 1] : Infinity;
   for (const seq of live) from = Math.min(from, seq);
   for (const [target, { seq }] of animating) if (element('items').contains(target)) from = Math.min(from, seq); else animating.delete(target);
   const at = t.index.get(from), group = groupAt(t.groups, from);
@@ -1278,7 +1372,7 @@ function windowStep(geo: Geo, rendered: number[]) {
   const mount = (index: number) => {
     const seq = order[index];
     if (views.has(seq)) return;
-    const item = items.get(seq);
+    const item = shown(seq);
     if (item && renderItem(item)) rendered.push(seq);
   };
   const bounds = (index: number): [number, number] => { const group = groupAt(t.groups, order[index]); return group ? [at(group.from) ?? index, at(group.to) ?? index] : [index, index]; };
@@ -1310,8 +1404,8 @@ function layoutWindow(t: Table) {
   const ranges: { lo: number; hi: number }[] = [];
   for (const index of indexes) { const last = ranges.at(-1); if (last && last.hi === index - 1) last.hi = index; else ranges.push({ lo: index, hi: index }); }
   const first = ranges[0], last = ranges.at(-1);
-  list.style.paddingTop = ((first ? t.starts[first.lo] : 0) + extentOrigin(t)) + 'px';
-  list.style.paddingBottom = (last ? t.starts[order.length] - t.starts[last.hi + 1] : 0) + 'px';
+  list.style.paddingTop = (first ? t.starts[first.lo] : 0) + 'px';
+  list.style.paddingBottom = ((last ? t.starts[order.length] - t.starts[last.hi + 1] : 0) + extentRemainder(t)) + 'px';
   gaps.splice(Math.max(0, ranges.length - 1)).forEach(extra => { if (extra.previousElementSibling) dirtyExtent(extra.previousElementSibling); extra.remove(); });
   ranges.slice(1).forEach((range, index) => {
     const next = views.get(order[range.lo])?.view, between = gaps[index] ??= node('div', undefined, 'gap');
@@ -1321,7 +1415,7 @@ function layoutWindow(t: Table) {
   mountedSpans = ranges.map(range => ({ start: t.starts[range.lo], end: t.starts[range.hi + 1] }));
 }
 function rhythm(changed: Iterable<Element> = []) {
-  const pending = new Set([...rhythmPending, ...changed]), roots = new Set<HTMLElement>(), list = element('items'), lines = '.run,.nrow,.cmdrun,.step,.agent-step,.job-step';
+  const pending = new Set([...rhythmPending, ...changed]), roots = new Set<HTMLElement>(), list = element('items'), lines = '.ko-run,.nrow,.cmdrun,.step,.agent-step,.job-step';
   const cached = new Map<HTMLElement, HTMLElement[]>();
   rhythmPending.clear();
   for (let root of pending) {
@@ -1349,7 +1443,7 @@ function rhythm(changed: Iterable<Element> = []) {
     const blocks = before ? [before, ...parts(root)] : parts(root);
     blocks.forEach((view, index) => {
       if (view.matches('.gap')) return;
-      const next = blocks[index + 1] ?? after, spacing = !next && view.matches('.run') ? 'ending' : view.matches(lines) && next?.matches(lines) ? 'compact' : 'block';
+      const next = blocks[index + 1] ?? after, spacing = !next && view.matches('.ko-run') ? 'ending' : view.matches(lines) && next?.matches(lines) ? 'compact' : 'block';
       if (view.dataset.rhythm !== spacing) { view.dataset.rhythm = spacing; dirtyExtent(view); }
     });
   }
@@ -1360,23 +1454,23 @@ function renderDirty(geo: Geo = geometry()) {
     resetting = false;
     const list = element('items');
     extentDirty.clear();
-    if (working && working.view === state.view.id && working.since === state.since && state.working) {
+    if (working && working.view === state.view.id && working.since === state.since && workingHere()) {
       working.extra.forEach(mark => mark.remove()); working.extra.clear();
     } else clearWorking();
-    views.clear(); texts.clear(); openers.clear(); fenceOpeners.clear(); liveMarks.clear(); revealing.clear(); revealPreparation.clear(); growing.length = 0; measuredHolds.clear(); fits.clear(); fitPending.clear(); animating.clear(); openFences.clear();
-    list.replaceChildren(); divider = undefined; gaps.length = 0; mountedSpans = []; table = undefined; windowDirty = true;
+    views.clear(); texts.clear(); openers.clear(); fenceOpeners.clear(); liveMarks.clear(); revealing.clear(); revealPreparation.clear(); growing.length = 0; measuredHolds.clear(); animating.clear(); openFences.clear();
+    list.replaceChildren(); gaps.length = 0; mountedSpans = []; table = undefined; windowDirty = true;
   }
   for (const key of stale) { const memo = texts.get(key); if (memo) revealing.delete(memo); texts.delete(key); }
   stale.clear();
   const seqs = [...dirty].sort((a, b) => a - b), rendered: number[] = [];
   dirty.clear();
   if (windowDirty && state.view.type !== 'job') windowStep(geo, rendered);
-  for (const seq of seqs) { const item = items.get(seq); if (item && views.has(seq) && renderItem(item)) rendered.push(seq); }
+  for (const seq of seqs) { const item = shown(seq); if (item && views.has(seq) && renderItem(item)) rendered.push(seq); }
   const touched = rendered.length || seqs.length ? reconcileRuns() : [];
   if (annotated) { annotated = false; update(editor.text()); }
-  if (reset) { refreshBash(state.bash.filter(card => state.working || card.phase !== 'completed')); refreshComposer(); }
+  if (reset) { refreshBash(bashHere().filter(card => workingHere() || card.phase !== 'completed')); refreshComposer(); }
   reconcileWorking(); rhythm(new Set([...seqs, ...rendered].flatMap(seq => { const view = views.get(seq)?.view; return view ? [view] : []; })));
-  for (const seq of new Set([...seqs, ...seqs.map(seq => seq + 1), ...touched])) changedItem(seq, false);
+  for (const seq of new Set([...seqs, ...seqs.flatMap(seq => { const next = nextSeq(seq); return next === undefined ? [] : [next]; }), ...touched])) changedItem(seq, false);
   textBirths.clear();
   const older = element('older');
   if (older.hidden === transcriptHistory.more) older.hidden = !transcriptHistory.more;
@@ -1384,11 +1478,11 @@ function renderDirty(geo: Geo = geometry()) {
 }
 
 function commandRun(value: Extract<WireItem, { kind: 'bash' }> | Bash, key: string) {
-  const view = node('div', undefined, 'cmdrun'), line = node('div', undefined, 'line');
+  const view = node('div', undefined, 'ko-run cmdrun'), line = node('div', undefined, 'ko-run-line');
   const live = dots(), bang = node('span'), command = node('span'), count = node('span', undefined, 'count');
-  const meta = node('span', undefined, 'meta'), outcome = node('span'), time = node('span');
+  const meta = node('span', undefined, 'ko-time'), outcome = node('span'), time = node('span');
   meta.append(outcome, time); line.append(bang, command, count, meta);
-  const output = node('div', undefined, 'out'), pre = node('pre'), footer = node('div', undefined, 'ft');
+  const output = node('div', undefined, 'ko-run-steps'), pre = node('pre', undefined, 'ko-run-output'), footer = node('div', undefined, 'ft');
   output.append(pre, footer);
   pre.onscroll = () => { if (pre.scrollHeight - pre.clientHeight - pre.scrollTop > 1 && commandTails.get(pre) !== pre.scrollTop) commandTails.delete(pre); };
   if (!folds.has(key)) folds.set(key, true);
@@ -1405,18 +1499,18 @@ function commandRun(value: Extract<WireItem, { kind: 'bash' }> | Bash, key: stri
     const result = 'phase' in value ? value.phase === 'completed' ? value.result : undefined : value.result;
     const failed = result?.exit !== undefined && result.exit !== 0;
     setText(bang, value.excludeFromContext ? '!!' : '!');
-    bang.className = 'bang' + (value.excludeFromContext ? ' quiet' : '');
+    bang.className = 'ko-run-mark ko-run-mark-bang' + (value.excludeFromContext ? ' ko-run-mark-quiet' : '');
     bang.title = value.excludeFromContext ? "not in the model's context" : '';
     setText(command, value.command);
-    command.className = 'cmd' + (failed ? ' err' : '');
+    command.className = 'ko-run-command' + (failed ? ' ko-run-error' : '');
     if (running) { if (live.parentNode !== line) line.insertBefore(live, count); } else live.remove();
     setText(outcome, result?.cancelled ? 'cancelled' : failed ? 'exit ' + result?.exit : '');
-    outcome.className = 'ex' + (failed && !result?.cancelled ? ' err' : '');
+    outcome.className = 'ex' + (failed && !result?.cancelled ? ' ko-run-error' : '');
     outcome.hidden = !outcome.textContent;
-    setText(time, running && 'phase' in value ? duration(Date.now() - value.started) : '');
+    setText(time, 'phase' in value ? value.phase === 'completed' ? timestamp(value.ended) : duration(Date.now() - value.started) : timestamp(value.at));
     if (measurement) {
       const { text, following, height, top } = measurement;
-      if (running) { held = Math.max(held, height); pre.style.minHeight = `min(${held}px, 18em)`; }
+      if (running) { held = Math.max(held, height); pre.style.minHeight = `min(${held}px, calc(var(--lh-code) * 12))`; }
       setText(pre, text);
       if (previous === undefined || running && following) { commandTails.set(pre, top); schedule(); }
       else commandTails.delete(pre);
@@ -1432,7 +1526,7 @@ function commandRun(value: Extract<WireItem, { kind: 'bash' }> | Bash, key: stri
   update(value, measure(value));
   return { view, update, measure };
 }
-function refreshBash(cards = state.bash) {
+function refreshBash(cards = bashHere()) {
   const updates = cards.map(item => { const card = pendingBash.get(item.id); return { item, card, measurement: card?.measure(item) }; });
   const ids = new Set(cards.map(item => item.id));
   for (const [id, card] of pendingBash) if (!ids.has(id)) { removeRow(card.view); pendingBash.delete(id); }
@@ -1446,184 +1540,120 @@ function refreshBash(cards = state.bash) {
 function refreshComposer() {
   if (state.view.type === 'job') { element('field').inert = true; composerFocus(); return; }
   update(editor.text());
-  const blocked = composerBlocked(), working = state.working && !blocked;
+  const blocked = composerBlocked(), working = workingHere() && !blocked;
   const available = element('field').inert && !blocked;
   element('field').inert = blocked;
-  element('field').classList.toggle('editing', !!state.edit);
-  composerFocus();
   if (available) focusComposer();
-  element('field').classList.toggle('drop', draft.hover && !state.edit);
-  const running = state.bash.some(item => item.phase !== 'completed') && !working && editor.empty();
+  const running = bashHere().some(item => item.phase !== 'completed') && !working && editor.empty();
   editor.running(running);
   editor.readonly(editing());
   draft.refresh();
   const addressed = viewedName();
-  editor.placeholder(state.life.type === 'starting' ? 'Starting pi…' : state.life.type === 'switching' ? 'Loading…' : running ? 'running… ⎋ cancels' : draft.hover && !state.edit ? 'Drop to attach' : hasFailed() ? 'koa could not start the agent' : working && state.compaction !== 'running' ? 'Steer ' + addressed + '…' : 'Message ' + addressed + '…');
-  if (state.edit) element('composer').setAttribute('title', 'Editing in ' + state.edit.editor); else element('composer').removeAttribute('title');
-  element('model-name').textContent = state.model?.id ?? '';
-  element('thinking').textContent = state.thinking ? '· ' + state.thinking : '';
-  const context = state.context, percent = context?.percent;
-  element('tokens').textContent = context ? (context.tokens === null ? '—' : Math.round(context.tokens / 1000) + 'k') + ' / ' + Math.round(context.window / 1000) + 'k' : '';
-  element('percent').textContent = percent === null || percent === undefined ? '—' : Math.round(percent) + '%';
-  element('context-bar').classList.toggle('high', percent !== null && percent !== undefined && percent > 75);
-  const bar = element('context-bar').firstElementChild;
-  if (bar instanceof HTMLElement) bar.style.width = Math.min(100, Math.max(0, percent ?? 0)) + '%';
-  const path = displayPath(state.cwd).replace(/\/$/, ''), slash = path.lastIndexOf('/');
-  element('cwd').replaceChildren(node('span', path.slice(0, slash + 1), 'lead k'), node('span', path.slice(slash + 1)));
+  editor.placeholder(sessionsOpen() ? 'Search sessions…' : state.life.type === 'starting' ? 'Starting pi…' : state.life.type === 'switching' ? 'Loading…' : running ? 'running… ⎋ cancels' : hasFailed() ? 'koa could not start the agent' : working && state.compaction !== 'running' ? 'Steer ' + addressed + '…' : 'Message ' + addressed + '…');
+  renderDock(dockModel());
 }
-function button(label: string, key?: string, primary = false) {
-  const result = node('button', label, 'btn' + (primary ? ' primary' : ''));
-  result.type = 'button';
-  if (key) result.append(node('kbd', key));
-  return result;
-}
-function cursor(rows: HTMLElement[], onMark: (row: HTMLElement, chosen: boolean) => void) {
-  let index = 0;
-  const mark = (value: number) => { index = Math.max(0, Math.min(rows.length - 1, value)); rows.forEach((row, i) => { row.classList.toggle('cur', i === index); onMark(row, i === index); }); rows[index]?.scrollIntoView({ block: 'nearest' }); };
-  return { mark, get index() { return index; } };
-}
+const renderQuestion = mountQuestion(questionHost, { async answer(id, value) {
+  if (id === 'switch') return sessionAnswer?.(id, value) ?? true;
+  try { await fetchJSON('/dialog', { sessionId: state.sessionId, id, ...value }); return true; }
+  catch (error) { reportError(error); return false; }
+} });
 function dialogs() {
   composerFocus();
-  const request = state.dialogs[0], host = element('dialogs');
-  host.querySelector('.queued-next')?.remove();
-  if (state.dialogs.length > 1) {
-    const next = node('div', '+' + (state.dialogs.length - 1) + ' queued ', 'queued-next');
-    next.append(node('b', '·'), node('b', state.dialogs[1].title)); host.append(next);
-  }
-  if (dialogId === request?.id) return;
-  dialogId = request?.id;
-  clearInterval(dialogTimer);
-  host.querySelector('.dialog')?.remove();
-  if (!request) { focusComposer(); return; }
-  const card = node('form', undefined, 'dialog'); card.tabIndex = -1;
-  const head = node('div', undefined, 'head'); head.append(node('span', request.title, 'title')); card.append(head);
-  if ('message' in request && request.message) card.append(node('div', request.message, 'msg2'));
-  if ('timeout' in request && request.timeout) {
-    const count = node('span', undefined, 'count'), fuse = node('span', undefined, 'fuse'); head.append(count); card.append(fuse);
-    const end = request.expires ?? Date.now() + request.timeout;
-    const left = Math.max(0, end - Date.now());
-    fuse.style.width = Math.min(100, left / request.timeout * 100) + '%'; fuse.style.animation = 'burn ' + left + 'ms linear forwards';
-    const tick = () => { count.textContent = Math.ceil(Math.max(0, end - Date.now()) / 1000) + 's'; };
-    tick(); dialogTimer = setInterval(tick, 1000);
-  }
-  let field: HTMLInputElement | HTMLTextAreaElement | undefined, selection: ReturnType<typeof cursor> | undefined;
-  if (request.method === 'select') {
-    const list = node('div', undefined, 'opts'); list.setAttribute('role', 'listbox');
-    const options = request.options.map((text, index) => { const option = node('div', undefined, 'opt'); option.append(node('span', '', 'k'), node('span', text)); option.onclick = () => selection?.mark(index); option.ondblclick = () => answer(false); list.append(option); return option; });
-    selection = cursor(options, (row, chosen) => { if (row.firstElementChild) row.firstElementChild.textContent = chosen ? '›' : ''; });
-    selection.mark(0); card.append(list);
-  } else if (request.method !== 'confirm' && request.method !== 'close') {
-    field = node(request.method === 'editor' ? 'textarea' : 'input', undefined, 'in' + (request.method === 'editor' ? ' multi' : ''));
-    field.value = request.method === 'editor' ? request.prefill || '' : ''; field.placeholder = request.method === 'input' ? request.placeholder || '' : ''; field.setAttribute('aria-label', request.title); card.append(field);
-  }
-  const foot = node('div', undefined, 'foot'); foot.append(node('span', request.method === 'select' ? '↑↓ choose' : request.method === 'editor' ? '⇧↩ newline' : ''), node('span', undefined, 'sp'));
-  const cancel = button(request.method === 'confirm' ? 'No' : 'Cancel', '⎋');
-  const submit = button(request.method === 'close' ? 'Close' : request.method === 'confirm' ? 'Yes' : request.method === 'select' ? 'Select' : 'Submit', request.method === 'editor' ? '⌃↩' : '↩', true);
-  cancel.tabIndex = submit.tabIndex = 0;
-  const answer = async (cancelled: boolean) => {
-    if (submit.disabled) return;
-    submit.disabled = cancel.disabled = true;
-    try { await fetchJSON('/dialog', { sessionId: state.sessionId, id: request.id, ...(cancelled ? { cancelled: true } : request.method === 'confirm' || request.method === 'close' ? { confirmed: true } : { value: field ? field.value : request.method === 'select' && selection ? request.options[selection.index] : undefined }) }); }
-    catch (error) { reportError(error); submit.disabled = cancel.disabled = false; }
-  };
-  card.onsubmit = event => { event.preventDefault(); void answer(false); };
-  submit.onclick = () => answer(false); cancel.onclick = () => answer(true);
-  card.onkeydown = event => {
-    if (event.metaKey || event.isComposing || event.ctrlKey && event.key !== 'Enter') return;
-    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); void answer(true); }
-    else if (request.method === 'select' && ['ArrowUp', 'ArrowDown'].includes(event.key)) { event.preventDefault(); selection?.mark(selection.index + (event.key === 'ArrowDown' ? 1 : -1)); }
-    else if (request.method === 'select' && /^[1-9]$/.test(event.key)) { event.preventDefault(); selection?.mark(Number(event.key) - 1); }
-    else if (event.key === 'Enter' && (request.method !== 'editor' || event.ctrlKey) && event.target !== cancel) { event.preventDefault(); void answer(false); }
-  };
-  foot.append(cancel, submit); card.append(foot); host.prepend(card); (field || card).focus();
+  if (sessionPicker === 'confirm') return;
+  const request = here() ? state.dialogs[0] : undefined;
+  const previous = dialogId; dialogId = request?.id;
+  renderQuestion(request ? {
+    ...(request.method === 'input' ? { ...request, placeholder: request.placeholder ?? '' } : request.method === 'editor' ? { ...request, prefill: request.prefill ?? '' } : request), detail: 'message' in request ? request.message : undefined,
+    whilePending: 'locked',
+    ...('timeout' in request && request.timeout ? { expires: request.expires ?? Date.now() + request.timeout } : {}),
+    queued: state.dialogs.length > 1 ? { count: state.dialogs.length - 1, next: state.dialogs[1].title } : undefined,
+  } : undefined);
+  if (!request && previous) focusComposer();
 }
-function queue() {
-  const entries = [...state.queue.steering.map((entry, index) => ({ kind: 'steer', index, entry }) as const), ...state.queue.followUp.map((entry, index) => ({ kind: 'follow-up', index, entry }) as const)];
-  const signature = JSON.stringify(entries);
-  if (shownQueue === signature) return;
-  shownQueue = signature;
-  const host = element('queue'); host.replaceChildren();
-  const pendingRow = (kind: string, entry: QueuedPrompt) => {
-    const row = node('div', undefined, 'qmsg user');
-    row.dataset.kind = kind;
-    row.append(node('div', markdownLine(entry.text), 't'));
-    if (entry.attachments.length) { const count = node('span', undefined, 'att'); count.innerHTML = '<svg viewBox="0 0 16 16"><path d="M10.5 5.5 6 10a1.6 1.6 0 0 0 2.3 2.3l5-5a3.2 3.2 0 0 0-4.5-4.5l-5.2 5.2a4.8 4.8 0 0 0 6.8 6.8l4-4"/></svg>'; count.append(document.createTextNode(String(entry.attachments.length))); row.append(count); }
-    return row;
-  };
-  for (const { kind, index, entry } of entries) {
-    const row = pendingRow(kind, entry), close = node('button', undefined, 'attach-remove');
-    close.type = 'button'; close.title = 'Remove from the queue'; close.setAttribute('aria-label', 'Remove from the queue');
-    close.innerHTML = '<svg viewBox="0 0 10 10"><path d="m2 2 6 6m0-6-6 6"/></svg>';
-    close.onclick = () => {
-      close.disabled = true;
-      const origin = state.sessionId;
-      fetchJSON('/queue/remove', { sessionId: origin, kind, index, text: entry.text }).catch(error => {
-        const unsent = error?.body?.unsent;
-        if (unsent && state.sessionId === origin) restoreQueued([...unsent.steering, ...unsent.followUp]);
-        reportError(error); close.disabled = false;
-      });
-    };
-    const label = node('span', kind, 'kind'); label.append(close); row.append(label);
-    host.append(row);
-  }
+function unqueue(kind: 'steer' | 'follow-up' | 'held', index: number, text: string): Promise<boolean> {
+  const origin = state.sessionId, view = state.view.id, topic = activeTopic(), owner = pendingSubmissions();
+  return fetchJSON('/queue/remove', { sessionId: origin, kind, index, text, ...topicBody() }).then(() => true, error => {
+    if (submissions.get(view) !== owner) return false;
+    const unsent = error?.body?.unsent, key = restoreKey(view, topic, origin);
+    if (unsent) restoreQueued([...unsent.steering, ...unsent.followUp], key);
+    if (key === draftKey()) reportError(error); else notice(error instanceof Error ? error.message : String(error));
+    return false;
+  });
 }
-function restoreQueued(entries: QueuedPrompt[]) {
-  editor.setText([editor.text(), ...entries.map(entry => entry.text)].filter(Boolean).join('\n\n'));
-  draft.restore(entries.flatMap(entry => entry.attachments));
-  refreshComposer(); editor.focus();
+function restoreKey(view: string, topic: TopicId | undefined, sessionId = state.sessionId) {
+  return topic === undefined ? view : draftKey(view, topics.resolve(sessionId, topic));
 }
-let takingBack: Promise<void> | undefined;
-const drafts = new Map<string, string>(memory?.drafts);
+function restoreQueued(entries: QueuedPrompt[], key = draftKey()) {
+  const visible = key === draftKey(), text = [visible ? editor.text() : drafts.get(key), ...entries.map(entry => entry.text)].filter(Boolean).join('\n\n');
+  if (visible) editor.setText(text); else drafts.set(key, text);
+  draft.restore(entries.flatMap(entry => entry.attachments), key);
+  if (visible) { refreshComposer(); editor.focus(); }
+}
+let restoreStoredDrafts = memory !== undefined;
+const drafts = new Map<string, string>(memory?.drafts.map(([key, text]): [string, string] => [key.endsWith('\nnew') ? key.slice(0, -3) + topics.newId() : key, text]));
 function takeBack(): Promise<void> {
-  if (state.life.type !== 'ready' || state.dialogs.length) return Promise.resolve();
-  return takingBack ??= (async () => {
-    const session = state.sessionId, generation = transitionGeneration;
-    const result = await fetchJSON('/queue/clear', { sessionId: session });
-    if (state.sessionId !== session || transitionGeneration !== generation) return;
-    restoreQueued([...result.steering, ...result.followUp]);
-  })().finally(() => { takingBack = undefined; });
+  if (state.life.type !== 'ready' || here() && state.dialogs.length) return Promise.resolve();
+  const owner = pendingSubmissions(), key = draftKey(), existing = owner.takingBack.get(key);
+  if (existing) return existing;
+  const session = state.sessionId, view = state.view.id, topic = activeTopic();
+  const done = (async () => {
+    const result = await fetchJSON('/queue/clear', { sessionId: session, ...topicBody() });
+    if (submissions.get(view) === owner) restoreQueued([...result.steering, ...result.followUp], restoreKey(view, topic, session));
+  })().finally(() => { owner.takingBack.delete(key); if (submissions.get(view) === owner && state.view.id === view) refreshComposer(); });
+  owner.takingBack.set(key, done); return done;
 }
 async function stop() {
-  if (submitting || state.life.type !== 'ready' || state.dialogs.length) return;
-  submitting = true;
+  const owner = pendingSubmissions(), key = draftKey();
+  if (isSubmitting() || state.life.type !== 'ready' || here() && state.dialogs.length) return;
+  const command = bashHere().some(item => item.phase === 'running'), turn = workingHere();
+  if (!command && !turn) { if ('held' in state && state.held.some(row => row.topic === activeTopic())) await takeBack(); return; }
+  owner.submitting.add(key);
   const origin = state.view.id, session = state.sessionId, generation = transitionGeneration;
-  try { if (!state.bash.some(item => item.phase === 'running')) await takeBack(); if (state.view.id !== origin || transitionGeneration !== generation) return; await fetchJSON('/abort', { sessionId: session }); }
-  catch (error) { reportError(error); }
-  finally { submitting = false; }
+  try {
+    if (!command) await takeBack();
+    if (state.view.id !== origin || transitionGeneration !== generation) return;
+    await fetchJSON('/abort', { sessionId: session, target: command ? 'command' : 'turn' });
+  } catch (error) { reportError(error); }
+  finally { finishSubmission(origin, key, owner); }
 }
 function hasFailed() { return state.life.type === 'failed'; }
+const renderExit = mountExit(exitHost, async () => {
+  try { await fetchJSON('/agent/start', { sessionId: state.sessionId }); return true; }
+  catch (error) { reportError(error); return false; }
+});
 function exited() {
   composerFocus();
-  const host = element('exited'); host.hidden = !hasFailed();
   const life = state.life;
-  const at = life.type === 'failed' ? life.at : undefined;
-  if (shownExit === at) return;
-  shownExit = at; host.replaceChildren();
-  if (life.type !== 'failed') return;
-  closePicker();
-  const card = node('div', undefined, 'card'), head = node('div', undefined, 'head');
-  const title = node('span', 'koa could not start the agent', 'title'); head.append(title, node('span', timestamp(life.at), 'count'));
-  const actions = node('div', 'Start again creates the session again', 'acts'), start = button('Start again', '↩', true);
-  start.onclick = async () => { start.disabled = true; try { await fetchJSON('/agent/start', { sessionId: state.sessionId }); } catch (error) { reportError(error); start.disabled = false; } };
-  actions.append(node('span', undefined, 'sp'), start); card.append(head, node('pre', life.message));
-  if (!state.sessionFile) card.append(node('div', 'No session file was saved. Start again starts a fresh session.', 'fresh'));
-  card.append(actions); host.append(card); start.focus();
+  exitHost.hidden = life.type !== 'failed';
+  if (life.type === 'failed' && shownExit !== life.at) closePicker();
+  shownExit = life.type === 'failed' ? life.at : undefined;
+  renderExit(life.type === 'failed' ? { at: timestamp(life.at), message: life.message, fresh: !state.sessionFile } : undefined);
 }
-function closePicker() { element('picker').hidden = true; const trigger = pickerButton; pickerButton = undefined; if (trigger) { trigger.classList.remove('pick'); focusComposer(); } composerFocus(); }
+let pickerModel: Picker | undefined;
+const renderPicker = mountPicker(element('picker'), choice => { void choosePicker(choice); }, closePicker);
+async function choosePicker(choice: Choice) {
+  try {
+    if (choice.kind === 'model') await fetchJSON('/model', { sessionId: state.sessionId, provider: choice.provider, modelId: choice.id });
+    else await fetchJSON('/thinking', { sessionId: state.sessionId, level: choice.id });
+    closePicker();
+  } catch (error) { reportError(error); }
+}
+function closePicker() { const open = pickerModel !== undefined; element('picker').hidden = true; pickerModel = undefined; renderPicker(undefined); if (open) { focusComposer(); requestAnimationFrame(focusComposer); } composerFocus(); }
+function pickerAnchor(word: HTMLElement) {
+  const rect = (word.offsetParent === null ? element('field') : word).getBoundingClientRect();
+  return { left: rect.left, top: rect.top, bottom: rect.bottom };
+}
 function positionPicker() {
-  if (!pickerButton) return;
-  const host = element('picker'), cell = element('model-cell'), rect = (cell.offsetParent === null ? element('field') : cell).getBoundingClientRect();
-  host.style.left = Math.max(0, Math.min(rect.left - 6, innerWidth - 244)) + 'px';
-  host.style.bottom = (innerHeight - rect.top + 8) + 'px';
-  host.style.maxHeight = Math.max(0, rect.top - 16) + 'px';
+  if (!pickerModel) return;
+  pickerModel = { ...pickerModel, anchor: pickerAnchor(element(pickerModel.kind)) };
+  renderPicker(pickerModel);
 }
 async function picker(kind: 'model' | 'thinking', search = '') {
   if (editing()) return;
   if (state.life.type !== 'ready') return;
-  const trigger = element(kind), host = element('picker');
-  if (pickerButton === trigger) { closePicker(); return; }
+  if (pickerModel?.kind === kind) { closePicker(); return; }
   closePicker();
-  let choices: ({ kind: 'model'; id: string; provider: string } | { kind: 'thinking'; id: ThinkingLevel })[] = [];
+  const choices: Choice[] = [];
   try {
     if (kind === 'model') {
       const origin = state.view.id, models = (await fetchJSON('/models', undefined, 'GET', undefined, state.sessionId)).models;
@@ -1632,33 +1662,11 @@ async function picker(kind: 'model' | 'thinking', search = '') {
       if (element('thinking').offsetParent === null) choices.push(...state.levels.map(id => ({ kind: 'thinking' as const, id })));
     } else choices.push(...state.levels.map(id => ({ kind: 'thinking' as const, id })));
   } catch (error) { reportError(error); return; }
-  if (search) {
-    const query = search.toLowerCase();
-    choices = choices.filter(choice => (choice.kind === 'model' ? choice.provider + '/' + choice.id : choice.id).toLowerCase().includes(query));
-  }
-  pickerButton = trigger; trigger.classList.add('pick'); host.replaceChildren(); host.hidden = false; host.tabIndex = -1;
-  positionPicker();
-  host.append(node('div', kind === 'model' ? 'Model' : 'Thinking', 'ph'));
-  const current = (choice: typeof choices[number]) => choice.kind === 'model' ? choice.id === state.model?.id && choice.provider === state.model?.provider : choice.id === state.thinking;
-  const rows = choices.map((choice, index) => {
-    if (kind === 'model' && choice.kind === 'thinking' && choices[index - 1]?.kind !== 'thinking') host.append(node('div', 'Thinking', 'ph'));
-    const row = node('button', undefined, 'row'); row.type = 'button'; row.tabIndex = -1;
-    row.append(node('span', current(choice) ? '✓' : '', 'tick'), node('span', choice.id, 'n'));
-    if (choice.kind === 'model') row.append(node('span', choice.provider, 'p'));
-    row.onmouseenter = () => selection.mark(index); row.onclick = () => choose(index); host.append(row); return row;
-  });
-  const selection = cursor(rows, () => {});
-  const choose = async (index: number) => { const choice = choices[index]; if (!choice) return; try { if (choice.kind === 'model') await fetchJSON('/model', { sessionId: state.sessionId, provider: choice.provider, modelId: choice.id }); else await fetchJSON('/thinking', { sessionId: state.sessionId, level: choice.id }); closePicker(); } catch (error) { reportError(error); } };
-  host.append(node('div', '↑↓ move · ↩ choose · ⎋ close', 'hints')); selection.mark(Math.max(0, choices.findIndex(current))); host.focus(); composerFocus();
-  host.onkeydown = event => { if (event.metaKey || event.ctrlKey || event.isComposing) return; if (['ArrowUp', 'ArrowDown', 'Enter', 'Escape'].includes(event.key)) { event.preventDefault(); event.stopPropagation(); if (event.key === 'Escape') { closePicker(); } else if (event.key === 'Enter') void choose(selection.index); else selection.mark(selection.index + (event.key === 'ArrowDown' ? 1 : -1)); } };
-}
-function statuses() {
-  const entries = Object.entries(state.statuses || {}).sort(([a], [b]) => a.localeCompare(b)), signature = JSON.stringify(entries);
-  if (shownStatuses === signature) return;
-  shownStatuses = signature;
-  element('status-extras').replaceChildren(...entries.map(([key, text]) => {
-    const segment = node('span', undefined, 'ext'); segment.append(node('i', undefined, 'sep'), node('span', key, 'k'), node('span', text)); return segment;
-  }));
+  const current = choices.flatMap((choice, index) => (choice.kind === 'model' ? choice.id === state.model?.id && choice.provider === state.model?.provider : choice.id === state.thinking) ? [index] : []);
+  pickerModel = { kind, choices, current, anchor: pickerAnchor(element(kind)), search };
+  element('picker').hidden = false;
+  renderPicker(pickerModel);
+  composerFocus();
 }
 function resync() {
   transcriptHistory.cancel('request'); refreshItems(); epoch = ''; after = -1;
@@ -1686,37 +1694,39 @@ function applyPatch(record: Patch, buffer: boolean) {
       if (block.type !== 'tool') item.blocks[change.index] = { ...block, text: block.text + change.suffix };
     }
   }
-  accept(item);
+  accept(item); changedItem(item.seq, !countedMessage(current) && countedMessage(item) || buffer && state.view.type === 'root' && placeInTopic(current, topics.shown()) !== 'wide' && placeInTopic(item, topics.shown()) === 'wide');
 }
 function apply(record: PageRecord, origin: RenderOrigin = 'live') {
   if ((record.type === 'reset' || record.type === 'job-reset') && transition?.phase.kind === 'snapshot') {
     const next = transition.phase.next;
     transition.phase = next.life.type === 'switching' ? { kind: 'state' } : { kind: 'layout' };
-    applyState(next, true);
+    applyState(next);
   }
   if (record.type === 'reset') {
     textBirths.clear();
     pathWarnings.clear(); pathWarningEpoch++;
     editor.resetCompletion();
-    find = undefined; selected = undefined; segmentCache.clear(); owners.clear(); epoch = record.epoch; after = -1; first = undefined; items.clear(); order.length = 0; extents.clear(); live.clear(); dirty.clear(); stale.clear(); annotationItems.clear(); folds.clear(); transcriptHistory.cancel('request');
+    find = undefined; selected = undefined; segmentCache.clear(); owners.clear(); epoch = record.epoch; after = -1; floor = record.items.length ? record.items.reduce((lowest, item) => Math.min(lowest, item.seq), Infinity) : undefined; items.clear(); projection.clear(); order.length = 0; extents.clear(); live.clear(); dirty.clear(); stale.clear(); annotationItems.clear(); folds.clear(); transcriptHistory.cancel('request');
     decide({ type: 'reset', epoch: record.epoch });
     lastMeasurement = undefined;
     resetting = true;
-    refreshItems();
-    acceptHistory(record.items);
     transcriptHistory.reset(record);
+    acceptHistory(record.items, 'snapshot');
+    if (!order.length && transcriptHistory.more) void transcriptHistory.earlier();
     schedule();
   } else if (record.type === 'item') {
     const current = items.get(record.item.seq);
     if (!current && transcriptHistory.outside(record.item.seq)) { transcriptHistory.buffer(record); return; }
-    if (!current || record.item.revision > current.revision) {
+    if (!current || record.item.revision > current.revision || record.item.kind === 'retopic' && origin === 'landing') {
       if (origin === 'live' && record.item.kind === 'assistant') record.item.blocks.forEach((block, index) => { if ((block.type === 'text' || block.type === 'thinking') && (current?.kind !== 'assistant' || !current.blocks[index])) textBirths.add(record.item.seq + ':' + index); });
-      accept(record.item); changedItem(record.item.seq, !current);
+      if (record.item.kind === 'retopic' && origin === 'live') transcriptHistory.buffer(record);
+      accept(record.item); changedItem(record.item.seq, !current || !countedMessage(current) && countedMessage(record.item) || origin === 'live' && state.view.type === 'root' && placeInTopic(current, topics.shown()) !== 'wide' && placeInTopic(record.item, topics.shown()) === 'wide');
     }
   } else if (record.type === 'patch') applyPatch(record, true);
   else if (record.type === 'reload') location.reload();
   else if (record.type === 'job-reset') { refreshItems(); decide({ type: 'reset', epoch: record.epoch }); epoch = record.epoch; job.reset(record); after = job.cursor(); }
-  else if (record.type === 'job-gone') job.gone(record);
+  else if (record.type === 'view_gone') { submissions.delete(record.view); for (const key of drafts.keys()) if (key === record.view || key.startsWith(record.view + '\n')) drafts.delete(key); }
+  else if (record.type === 'job-gone') { submissions.delete(record.view); drafts.delete(record.view); job.gone(record); }
   else if (record.type === 'job-append') { job.append(record); after = job.cursor(); }
   else if (record.type === 'state') {
     if (transition?.phase.kind === 'state' && record.view.id === state.view.id && record.sessionId === state.sessionId) {
@@ -1734,65 +1744,128 @@ function apply(record: PageRecord, origin: RenderOrigin = 'live') {
     applyState(record);
   }
 }
-function applyState(record: State, snapshot = false) {
-    if (state.sessionId !== record.sessionId || state.life.type !== record.life.type) editor.resetCompletion();
-    if (state.sessionId && state.sessionId !== record.sessionId) { closeSessions(); closePicker(); editorId = undefined; }
-    const agentsChanged = JSON.stringify(state.agents) !== JSON.stringify(record.agents);
-    const wasEditing = !!state.edit, viewChanged = state.view.id !== record.view.id, transcriptWasVisible = transcriptVisible();
-    if (viewChanged) leaveView(record.view.id);
-    if (viewChanged || state.sessionId !== record.sessionId) { textBirths.clear(); pathWarnings.clear(); pathWarningEpoch++; }
-    const scopeChanged = viewChanged || state.sessionId !== record.sessionId;
-    const outgoingAnchor = scopeChanged ? measure().anchor : undefined;
-    state = record;
-    reportComposer();
-    if (scopeChanged) transcriptHistory.cancel('scope');
-    if (scopeChanged) refreshItems({ anchor: outgoingAnchor });
-    windowDirty = true; schedule(); if (agentsChanged || viewChanged) { for (const seq of views.keys()) dirty.add(seq); } document.body.dataset.sessionId = state.sessionId ?? ''; element('items').hidden = state.life.type === 'switching';
-    showJobView();
-    if (!transcriptWasVisible && transcriptVisible()) invalidateExtents();
-    if (viewChanged) rescopeImages();
-    renderBar(); refreshBash(); reconcileWorking(); refreshComposer(); dialogs(); queue(); exited();
-    if (state.life.type === 'ready' && state.editor && editorId !== state.editor.id) {
-      if (state.editor.attachments) restoreQueued([{ text: state.editor.text, attachments: state.editor.attachments }]);
-      else editor.setText(state.editor.text);
-      editorId = state.editor.id;
-      void fetchJSON('/editor/ack', { sessionId: state.sessionId, id: state.editor.id }).catch(reportError);
-    }
-    statuses();
-    if (wasEditing && !state.edit) focusComposer();
+function moveDraft(source: string, target: string) {
+  if (source === target) return;
+  drafts.set(target, [drafts.get(target), drafts.get(source)].filter(Boolean).join('\n\n')); drafts.delete(source);
+  draft.move(source, target);
 }
-
-function leaveView(next: string) {
+function finishSubmission(view: string, key: string, owner: ReturnType<typeof pendingSubmissions>) {
+  owner.submitting.delete(key);
+  const to = owner.deferred.get(key); owner.deferred.delete(key);
+  if (submissions.get(view) !== owner) return;
+  if (to !== undefined) {
+    const target = draftKey(view, topics.resolve(owner.sessionId, to));
+    drafts.set(draftKey(), editor.text()); moveDraft(key, target);
+    if (target === draftKey()) editor.setText(drafts.get(target) ?? '');
+  }
+  if (state.view.id === view) refreshComposer();
+  invalidateTopics();
+}
+function moveDrafts(moves: readonly { from: TopicId; to: TopicId }[]) {
+  const owner = pendingSubmissions();
+  for (const { from, to } of moves) {
+    const source = draftKey(state.view.id, from), target = draftKey(state.view.id, to);
+    if (owner.submitting.has(source)) owner.deferred.set(source, to); else moveDraft(source, target);
+  }
+}
+function topicChanged(from: TopicId, to: TopicId, moves: readonly { from: TopicId; to: TopicId }[] = [], landing?: number) {
+  const previous = draftKey(state.view.id, from);
+  if (!transition) beginTransition(undefined, previous);
+  drafts.set(previous, editor.text()); moveDrafts(moves);
+  if (transition) transition.memory.drafts = [...drafts];
+  draft.view(draftKey(state.view.id, to));
+  transcriptHistory.cancel('request');
+  refreshItems(); editor.setText(drafts.get(draftKey()) ?? '');
+  refreshBash(); refreshComposer(); dialogs(); invalidateTopics();
+  if (landing !== undefined && shown(landing)) decide({ type: 'navigate', anchor: { item: { kind: 'message', seq: landing }, offset: 0, edge: 'row' } });
+  if (!order.length && transcriptHistory.more) void transcriptHistory.earlier(); else transcriptHistory.fill();
+}
+function applyState(record: State) {
+  if (state.sessionId !== record.sessionId || state.life.type !== record.life.type) editor.resetCompletion();
+  if (state.sessionId && state.sessionId !== record.sessionId) { closeSessions(); closePicker(); editorId = undefined; }
+  const agentsChanged = JSON.stringify(state.agents) !== JSON.stringify(record.agents);
+  const wasEditing = !!state.edit, viewChanged = state.view.id !== record.view.id, transcriptWasVisible = transcriptVisible();
+  const bindSnapshot = state.sessionId === undefined && epoch !== '', wasFirst = 'topics' in state && (!state.topics.length || state.first === topics.shown());
+  const previousKey = draftKey(), scopeChanged = viewChanged || state.sessionId !== record.sessionId, outgoingAnchor = scopeChanged ? measure().anchor : undefined;
+  if (scopeChanged) leaveView();
+  if (scopeChanged) { textBirths.clear(); pathWarnings.clear(); pathWarningEpoch++; }
+  const previous = topics.aliases(state.sessionId);
+  const topicState = record.view.type === 'root' && 'topics' in record ? topics.state(record.sessionId, record.topics, record.merged, memory?.topics.find(([id]) => id === record.sessionId)?.[1]) : undefined;
+  const change = topicState?.selection, aliases = topics.aliases(record.sessionId), merged = [...aliases], aliasesChanged = JSON.stringify([...previous]) !== JSON.stringify(merged);
+  const landing = movedTurn && change && !scopeChanged && change.from === movedTurn.from && change.to === movedTurn.to ? movedTurn.seq : undefined;
+  movedTurn = undefined;
+  const moves = [...topicState?.moves ?? []];
+  if (restoreStoredDrafts && record.view.type === 'root' && record.sessionId !== undefined) {
+    for (const key of drafts.keys()) if (key.startsWith(record.view.id + '\n')) {
+      const from = keyTopic(key);
+      if (from) { const to = topics.resolve(record.sessionId, from); if (from !== to) moves.push({ from, to }); }
+    }
+    restoreStoredDrafts = false;
+  }
+  state = record; pendingSubmissions(); invalidateTopics();
+  if (!change || scopeChanged) {
+    if (!scopeChanged && moves.length) drafts.set(previousKey, editor.text());
+    moveDrafts(moves);
+    if (!scopeChanged && moves.some(move => draftKey(record.view.id, move.to) === previousKey)) editor.setText(drafts.get(draftKey()) ?? '');
+  }
+  if (aliasesChanged) decide({ type: 'merged', aliases: merged });
+  if (aliasesChanged && aliases.size) {
+    for (const [seq, item] of items) items.set(seq, canonicalItem(item));
+    if (!scopeChanged) for (const [from, to] of aliases) if (previous.get(from) !== to) transcriptHistory.reopen(to, undefined);
+  }
+  reportComposer();
+  if (scopeChanged) {
+    transcriptHistory.cancel(bindSnapshot ? 'request' : 'scope');
+    draft.view(draftKey()); editor.setText(drafts.get(draftKey()) ?? '');
+    if (!transition) drafts.delete(draftKey());
+    refreshItems({ anchor: outgoingAnchor });
+  } else if (change) topicChanged(change.from, change.to, moves, landing);
+  else if (aliasesChanged || wasFirst !== ('topics' in state && (!state.topics.length || state.first === topics.shown()))) { find = undefined; selected = undefined; refreshItems(); }
+  windowDirty = true; schedule(); if (agentsChanged || viewChanged) for (const seq of views.keys()) dirty.add(seq);
+  document.body.dataset.sessionId = state.sessionId ?? ''; element('items').hidden = state.life.type === 'switching';
+  showJobView();
+  if (!transcriptWasVisible && transcriptVisible()) invalidateExtents();
+  if (viewChanged) rescopeImages();
+  renderBar(); refreshBash(); reconcileWorking(); refreshComposer(); dialogs(); exited();
+  if (state.life.type === 'ready' && state.editor && editorId !== state.editor.id) {
+    const key = state.editor.topic ? restoreKey(state.view.id, state.editor.topic) : draftKey();
+    if (state.editor.attachments) restoreQueued([{ text: state.editor.text, attachments: state.editor.attachments }], key);
+    else if (key === draftKey()) editor.setText(state.editor.text);
+    else drafts.set(key, [drafts.get(key), state.editor.text].filter(Boolean).join('\n\n'));
+    editorId = state.editor.id;
+    void fetchJSON('/editor/ack', { sessionId: state.sessionId, id: state.editor.id }).catch(reportError);
+  }
+  if (wasEditing && !state.edit) focusComposer();
+}
+function leaveView() {
   const previous = state.view.id;
-  closeSessions(); closePicker(); closeLightbox(); closeBarMenu();
-  editor.resetCompletion(); transcriptHistory.cancel('request'); editorId = undefined; escaped = false; takingBack = undefined;
-  element('error').textContent = '';
-  draft.view(next);
-  if (previous && (!transition || !transition.outgoingDraftSaved)) drafts.set(previous, editor.text());
+  closeSessions(); closePicker(); closeLightbox(); topicsView.closeMenu(); pathRow.closeMenu();
+  topicsView.render(undefined); topicsDirty = true;
+  editor.resetCompletion(); transcriptHistory.cancel('request'); editorId = undefined; escaped = false;
+  setAlert('');
+  if (previous && (!transition || !transition.outgoingDraftSaved)) drafts.set(draftKey(), editor.text());
   if (transition) transition.outgoingDraftSaved = true;
-  editor.setText(drafts.get(next) ?? ''); if (!transition) drafts.delete(next);
 }
 function rescopeImages() {
   for (const thumb of element('items').querySelectorAll<HTMLButtonElement>('[data-base]')) {
     const image = thumb.firstElementChild, src = scoped(thumb.getAttribute('data-base') ?? '', state.sessionId);
     if (!(image instanceof HTMLImageElement) || image.getAttribute('src') === src) continue;
-    thumb.classList.remove('gone'); thumb.removeAttribute('role'); thumb.removeAttribute('title'); thumb.disabled = false;
-    while (thumb.children.length > 2) thumb.lastElementChild?.remove();
+    thumb.classList.remove('gone', 'ko-image-gone'); thumb.classList.add('ko-image-loading'); thumb.removeAttribute('role'); thumb.removeAttribute('title'); thumb.disabled = false;
+    while (thumb.children.length > 1) thumb.lastElementChild?.remove();
     image.hidden = false; image.setAttribute('src', src);
   }
 }
-// The job view: its page module, and the hooks that tie it to the one follow mechanism above.
+let jobFoot: Dock['job'];
 const job = createJobPage({
-  root: element('jobv'), foot: { dot: element('job-dot'), word: element('job-word'), time: element('job-time'), count: element('job-count'), act: element('job-act') }, node, resync, reportError,
+  root: element('jobv'), foot: foot => { jobFoot = foot; commitDock.job(foot); }, node, resync, reportError,
   log: link => previewFile(link, '/job/log'),
   earlier: async (id, jobEpoch, before) => { const result = await fetchJSON('/job/earlier', { sessionId: state.sessionId, id, epoch: jobEpoch, before }); decide({ type: 'history' }); return result; },
-  act: (action, id) => { fetchJSON(action === 'stop' ? '/job/stop' : '/job/clear', { sessionId: state.sessionId, id }).catch(reportError); },
   changed: () => decide({ type: 'layout', cause: 'layout' }),
 });
 function showJobView() {
   const current = state.view.type === 'job' ? state.view : undefined;
   document.body.classList.toggle('jobmode', !!current);
-  element('jobv').hidden = element('jobfoot').hidden = !current;
+  element('jobv').hidden = !current;
   if (current) job.show(current); else job.hide();
 }
 function jobOpen(ref: WireJob) {
@@ -1802,65 +1875,80 @@ function jobOpen(ref: WireJob) {
   return link;
 }
 function jobLog(ref: WireJob) { const result = node('div', 'log: ' + ref.log, 'delta'); result.append(' ', jobOpen(ref)); return result; }
-const bar = element('bar'), barMenu = element('bar-menu');
-let shownBar: string | undefined;
+const pathRow = mountPath(element('path'));
+const topicsView = mountTopics(element('topics'));
+let topicsDirty = true, topicsForm: 'wide' | 'narrow' = 'narrow', draggedTopic: TopicId | undefined, topicOver: HTMLElement | undefined;
+function refuseTopicDrop(event: DragEvent): boolean {
+  if (draggedTopic === undefined) return false;
+  event.preventDefault();
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'none';
+  return true;
+}
+function invalidateTopics() { topicsDirty = true; topicPresentation(); schedule(); }
+function resizeTopics() {
+  const size = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--ko-font-size'));
+  topicsForm = innerWidth >= 960 * (Number.isFinite(size) ? size / 13 : 1) ? 'wide' : 'narrow';
+  invalidateTopics();
+}
+function showTopic(id: string) {
+  const topic = parseTopicId(id);
+  if (!topic || state.view.type !== 'root') return;
+  const from = topics.shown(), { moves } = topics.show(topic, isSubmitting());
+  if (from !== topics.shown()) topicChanged(from, topics.shown(), moves);
+  topicsView.closeMenu();
+}
+function topicPresentation() {
+  const host = element('topics'), root = state.view.type === 'root' && 'topics' in state ? state : undefined;
+  host.hidden = !root;
+  host.dataset.form = topicsForm;
+  const current = topics.shown(), topic = root?.topics.find(topic => topic.id === current);
+  for (const id of ['transcript', 'dock']) { if (root) element(id).dataset.topicColour = String(topic?.colour ?? 'new'); else delete element(id).dataset.topicColour; }
+  document.body.classList.toggle('empty-topic', !!root && !topic && !order.some(seq => { const item = shown(seq); return item && item.kind !== 'annotations' && item.kind !== 'retopic'; }) && !root.held.some(row => row.topic === current) && !isSubmitting() && !scrolling.unread.pendingSends.some(send => send.topic === current));
+}
+function renderTopics() {
+  if (!topicsDirty) return;
+  topicsDirty = false; topicPresentation();
+  if (state.view.type !== 'root' || !('topics' in state)) return;
+  const root = state, current = topics.shown(), queued = new Set(root.held.map(row => row.topic));
+  const unread = new Map<TopicId, number>();
+  for (const [seq, candidates] of scrolling.unread.candidates) {
+    const item = items.get(seq), topic = item && 'topic' in item ? item.topic : undefined;
+    if (topic && [...candidates.values()].some(candidate => candidate.status === 'unread')) unread.set(topic, (unread.get(topic) ?? 0) + 1);
+  }
+  const rows = topics.ordered(root.topics).map(topic => ({ ...topic, name: topic.name, ...topicFacts(root, topic.id, unread.get(topic.id) ?? 0, queued.has(topic.id)) }));
+  topicsView.render({ rows, current, newId: topics.newId(), form: topicsForm, focus: editor.focus, onShow: showTopic,
+    onName(id, name) { const topic = parseTopicId(id); if (topic) void fetchJSON('/topics/name', { sessionId: state.sessionId, topic, name }).catch(reportError); },
+    onArchive(id, archived) { const topic = parseTopicId(id); if (topic) void fetchJSON('/topics/archive', { sessionId: state.sessionId, topic, archived }).catch(reportError); },
+    onMerge(source, target) { const from = parseTopicId(source), into = parseTopicId(target); if (from && into) void fetchJSON('/topics/merge', { sessionId: state.sessionId, from, into }).catch(reportError); },
+    onDrag(id) { draggedTopic = id === undefined ? undefined : parseTopicId(id); clearTopicOver(); },
+  });
+}
+function clearTopicOver() { topicOver?.classList.remove('topic-over'); topicOver = undefined; }
+function topicDrop(target: EventTarget | null) {
+  if (!draggedTopic || state.view.type !== 'root' || !(target instanceof HTMLElement)) return undefined;
+  const row = target.closest<HTMLElement>('[data-turn-seq]') ?? target.closest<HTMLElement>('[data-seq]');
+  if (!row || !element('items').contains(row)) return undefined;
+  const item = items.get(Number(row.dataset.turnSeq ?? row.dataset.seq));
+  if (!item || !('movable' in item) || item.movable !== true || item.topic === draggedTopic) return undefined;
+  return item.kind === 'user' || item.kind === 'agent' && (item.inbound.form === 'message' || item.inbound.form === 'steer') && item.inbound.relation !== 'child' && item.inbound.relation !== 'descendant' ? { row, seq: item.seq } : undefined;
+}
+element('items').ondragover = event => { const target = topicDrop(event.target); clearTopicOver(); if (target) { event.preventDefault(); topicOver = target.row; topicOver.classList.add('topic-over'); if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'; } };
+element('items').ondragleave = event => { if (!(event.relatedTarget instanceof Node) || !topicOver?.contains(event.relatedTarget)) clearTopicOver(); };
+element('items').ondrop = event => { const target = topicDrop(event.target), topic = draggedTopic; clearTopicOver(); draggedTopic = undefined; if (target && topic) { event.preventDefault(); void fetchJSON('/topics/turn', { sessionId: state.sessionId, epoch, seq: target.seq, topic }).catch(reportError); editor.focus(); } };
+let shownPath = '';
 const viewedName = () => state.view.path.length > 1 ? '@' + (state.view.path.at(-1)?.name ?? '') : 'koa';
-function closeBarMenu() { barMenu.hidden = true; barMenu.replaceChildren(); }
 function viewTo(id: string) {
-  closeBarMenu();
+  pathRow.closeMenu();
   fetchJSON('/view', { sessionId: transition?.phase.kind === 'snapshot' ? transition.phase.next.sessionId : state.sessionId, id }).catch(error => { if (error?.status !== 409) reportError(error); });
 }
-function drawBar(collapse: boolean) {
-  const path = state.view.path, last = path.length - 1, ancestors = path.slice(0, last), hidden = collapse ? ancestors.slice(1, -1) : [];
-  const part = (label: string, className: string, id?: string, title = label) => {
-    const result = node(id === undefined ? 'span' : 'button', label, className);
-    result.title = title;
-    if (id !== undefined) { result.dataset.view = id; result.onclick = () => viewTo(id); }
-    return result;
-  };
-  const separator = () => { const result = node('span', '›', 'sep'); result.setAttribute('aria-hidden', 'true'); return result; };
-  const back = part('‹', 'back', path[last - 1].id, 'Back to @' + path[last - 1].name);
-  back.setAttribute('aria-label', back.title);
-  bar.replaceChildren(back);
-  ancestors.forEach(ancestor => {
-    if (hidden.includes(ancestor)) {
-      if (ancestor !== hidden[0]) return;
-      const menu = node('button', '…', 'ellipsis'); menu.title = hidden.map(entry => '@' + entry.name).join(' › ');
-      menu.setAttribute('aria-haspopup', 'menu'); menu.onclick = () => openBarMenu(menu, hidden);
-      bar.append(menu, separator());
-      return;
-    }
-    bar.append(part('@' + ancestor.name, 'anc', ancestor.id), separator());
-  });
-  bar.append(part((path[last].type === 'job' ? '' : '@') + path[last].name, 'cur'));
-}
-function openBarMenu(anchor: HTMLElement, hidden: { id: string; name: string }[]) {
-  if (!barMenu.hidden) { closeBarMenu(); return; }
-  barMenu.replaceChildren(...hidden.map(entry => { const row = node('button', '@' + entry.name); row.setAttribute('role', 'menuitem'); row.onclick = () => viewTo(entry.id); return row; }));
-  const rect = anchor.getBoundingClientRect(), bounds = bar.getBoundingClientRect();
-  barMenu.style.left = Math.max(8, Math.min(rect.left - 6, innerWidth - 8 - 140)) + 'px'; barMenu.style.top = bounds.bottom + 4 + 'px';
-  barMenu.hidden = false;
-}
-function layoutBar(column = element('transcript').getBoundingClientRect()) {
-  if (bar.hidden) return;
-  bar.style.left = column.left + 8 + 'px'; bar.style.maxWidth = Math.max(0, column.width - 16) + 'px';
-  bar.classList.remove('cap', 'shrink', 'noback');
-  const overflows = () => bar.scrollWidth > bar.clientWidth + 1.5;
-  drawBar(false);
-  if (!overflows()) return;
-  if (state.view.path.length > 3) { drawBar(true); if (!overflows()) return; }
-  bar.classList.add('cap');
-  if (!overflows()) return;
-  bar.classList.add('shrink');
-  if ((bar.querySelector('.cur')?.getBoundingClientRect().width ?? 40) < 40) bar.classList.add('noback');
-}
 function renderBar() {
-  const signature = JSON.stringify(state.view.path), shown = state.view.path.length > 1;
+  const path = state.view.path, shown = path.length > 1;
+  const signature = JSON.stringify(path.map(entry => [entry.id, entry.name, entry.type]));
+  if (signature === shownPath) return;
+  shownPath = signature;
   document.body.classList.toggle('viewing', shown);
-  bar.hidden = !shown;
-  if (signature === shownBar) return;
-  shownBar = signature; closeBarMenu();
-  if (shown) layoutBar(); else bar.replaceChildren();
+  element('path').hidden = !shown;
+  pathRow.render(shown ? { crumbs: path.map((entry, index) => ({ label: (entry.type === 'job' ? '' : '@') + entry.name, onClick: index < path.length - 1 ? () => viewTo(entry.id) : undefined })), onBack: () => viewTo(path[path.length - 2].id) } : undefined);
 }
 function dockResized(height: number) {
   document.body.style.setProperty('--dock-h', height + 'px');
@@ -1874,7 +1962,7 @@ type FindAnswer = { index: number; count: number; loading: boolean } | { cancell
 let find: Find | undefined;
 type Cached = { item: WireItem; previous: WireItem | undefined; segments: Segment[]; needle?: string; starts?: number[][] };
 const segmentCache = new Map<number, Cached>(), owners: RunContext['owners'] = new Map();
-const findContext = () => ({ items: (at: number) => items.get(at), fold: REVEAL.fold, cwd: displayPath(state.cwd), owners });
+const findContext = () => ({ ...runContext(), fold: REVEAL.fold, cwd: displayPath(state.cwd) });
 let selected: { from: number; to: number } | undefined;
 function rowSeq(node: Node | null) {
   for (let at = node; at; at = at.parentNode) if (at.parentNode === element('items') && at instanceof HTMLElement && at.dataset.seq !== undefined) return Number(at.dataset.seq);
@@ -1903,10 +1991,10 @@ function pinnedRows() {
 }
 function transcriptText() {
   const context = findContext();
-  return order.flatMap(seq => { const item = items.get(seq), text = item ? exportText(item, context) : ''; return text ? [text] : []; }).join('\n\n');
+  return order.flatMap(seq => { const item = shown(seq), text = item ? exportText(item, context) : ''; return text ? [text] : []; }).join('\n\n');
 }
 function cached(seq: number) {
-  const item = items.get(seq), previous = items.get(seq - 1), entry = segmentCache.get(seq);
+  const before = previousSeq(seq), item = shown(seq), previous = before === undefined ? undefined : shown(before), entry = segmentCache.get(seq);
   if (!item) return undefined;
   if (entry?.item === item && entry.previous === previous) return entry;
   const fresh: Cached = { item, previous, segments: findSegments(item, findContext()) };
@@ -1954,7 +2042,7 @@ function locate(row: HTMLElement, segments: Segment[], match: Match, length: num
 }
 function collapseAt(match: Match, needle: string, backwards: boolean) {
   const segment = segmentsOf(match.seq)[match.segment], step = segment.step && openers.get(segment.step)?.view;
-  const row = step ? segment.step && segment.folds.includes(segment.step) ? step.querySelector<HTMLElement>('.detail') ?? step : step : views.get(match.seq)?.view;
+  const row = step ? segment.step && segment.folds.includes(segment.step) ? step.querySelector<HTMLElement>('.ko-run-body') ?? step : step : views.get(match.seq)?.view;
   const found = row && locate(row, segmentsOf(match.seq), match, needle.length);
   if (found) getSelection()?.collapse(backwards ? found.end.node : found.start.node, backwards ? found.end.offset : found.start.offset);
 }
@@ -1980,8 +2068,8 @@ async function koFind(query: string, backwards: boolean): Promise<FindAnswer> {
   const mine = find, list = allMatches(needle);
   if (transcriptHistory.more) {
     if (!transcriptHistory.pending) {
-      if (mine.started && mine.loadedFrom === first) { find = undefined; throw Error('Could not load earlier messages'); }
-      mine.started = true; mine.loadedFrom = first;
+      if (mine.started && mine.loadedFrom === transcriptHistory.covered) { find = undefined; throw Error('Could not load earlier messages'); }
+      mine.started = true; mine.loadedFrom = transcriptHistory.covered;
       void transcriptHistory.earlier();
     }
     return { index: 0, count: list.length, loading: true };
@@ -2027,10 +2115,10 @@ function connect() {
   const lost = () => {
     source.onmessage = source.onerror = source.onopen = null;
     source.close();
-    if (!reloading) element('error').textContent = 'Connection lost. Reconnecting…';
+    if (!reloading) setAlert('Connection lost. Reconnecting…');
     reconnect = setTimeout(connect, delay); delay = Math.min(delay * 2, 5000);
   };
-  source.onopen = () => { delay = 200; if (!reloading) element('error').textContent = ''; };
+  source.onopen = () => { delay = 200; if (!reloading) setAlert(''); };
   source.onerror = lost;
   source.onmessage = event => {
     const received = metrics ? performance.timeOrigin + performance.now() : 0, visibility = metrics && document.hidden ? 'hidden' : 'visible';
@@ -2065,89 +2153,133 @@ function connect() {
       console.error(error);
       source.onmessage = source.onerror = source.onopen = null;
       source.close();
-      element('error').textContent = `This page cannot show koa's state: ${error instanceof Error ? error.message : String(error)}. Reload the pane.`;
+      setAlert(`This page cannot show koa's state: ${error instanceof Error ? error.message : String(error)}. Reload the pane.`);
     }
   };
 }
 window.addEventListener('pagehide', () => { closed = true; source?.close(); clearTimeout(reconnect); });
 window.addEventListener('pageshow', event => { if (event.persisted && closed && !failed) { closed = false; connect(); } });
-const sessionHost = element('session-picker');
-const sessionSearch = node('input', undefined, 'q'); sessionSearch.placeholder = 'Search sessions…'; sessionSearch.setAttribute('aria-label', 'Search sessions');
-const sessionResults = node('div', undefined, 'rows'); sessionResults.setAttribute('role', 'listbox'); sessionResults.setAttribute('aria-label', 'Sessions');
-const sessionCurrent = button('this folder'), sessionAll = button('all');
-const sessionHints = node('div', undefined, 'hints');
-const sessionCard = node('div', undefined, 'sess'), sessionTop = node('div', undefined, 'top'), sessionScopes = node('span', undefined, 'scope');
-sessionScopes.append(sessionCurrent, sessionAll); sessionTop.append(sessionSearch, sessionScopes); sessionCard.append(sessionTop, sessionResults, sessionHints);
-let sessionRows: Partial<Record<SessionScope, (SessionRow & { search: string[] })[]>> = {};
-let visibleSessions: SessionRow[] = [], sessionCursor: ReturnType<typeof cursor> | undefined;
+let sessionAnswer: Parameters<typeof mountQuestion>[1]['answer'] | undefined;
+let sessionRows: Partial<Record<SessionScope, SessionRow[]>> = {};
+let sessionList: { source: SessionRow[]; model: Extract<Sessions, { kind: 'list' }> } | undefined;
 let sessionScope: SessionScope = 'current', sessionScan: AbortController | undefined, sessionAction: AbortController | undefined;
-let sessionPicker: 'closed' | 'loading' | 'list' | 'filtered' | 'empty' | 'error' | 'switching' | 'confirm' = 'closed';
+let sessionPicker: 'closed' | 'loading' | 'list' | 'error' | 'switching' | 'confirm' = 'closed';
+let sessionDraft: string | undefined, sessionError = '';
+const sessionsOpen = () => sessionPicker === 'loading' || sessionPicker === 'list' || sessionPicker === 'error';
+const renderSessionPage = mountSessions(element('sessions'), {
+  open: openSessionRow,
+  mark: markSession,
+  retry() { void openSessions(sessionScope); },
+  close: closeSessions,
+});
+let alertText = '';
+function setAlert(text: string) { alertText = text; renderDock(dockModel()); }
+function dockModel(): Dock {
+  const queue: Dock['queue'][number][] = [];
+  if (state.view.type !== 'root' || 'turn' in state && state.turn?.topic === topics.shown()) for (const [kind, entries] of [['steer', state.queue.steering], ['follow-up', state.queue.followUp]] as const) entries.forEach((entry, index) => queue.push({ kind, index, text: entry.text, attachments: entry.attachments.length }));
+  if (state.view.type === 'root' && 'held' in state) {
+    const turn = state.turn?.topic, waitsFor = state.topics.find(row => row.id === turn)?.name ?? 'New topic';
+    state.held.forEach((entry, index) => { if (entry.topic === topics.shown()) queue.push({ kind: 'held', index, text: entry.text, attachments: entry.attachments.length, waitsFor }); });
+  }
+  const context = state.context, percent = context?.percent;
+  const path = displayPath(state.cwd).replace(/\/$/, ''), slash = path.lastIndexOf('/');
+  const drop = draft.hover && !state.edit;
+  return {
+    view: state.view.id,
+    draftOff: hasFailed() || here() && state.dialogs.length > 0 || sessionPicker === 'confirm',
+    picking: pickerModel?.kind,
+    sessions: sessionsOpen() ? { shown: sessionsModel().kind === 'list' ? sessionList?.model.rows.length ?? 0 : 0, total: sessionRows[sessionScope]?.length ?? 0, scope: sessionScope } : undefined,
+    bar: state.edit || state.view.type === 'job' ? 'none' : hasFailed() ? 'error' : here() && state.dialogs.length || sessionPicker === 'confirm' ? 'warning' : drop || composerReceivesKeys() ? 'accent' : 'none',
+    latest: scrollDecision.latest.show ? { unread: scrollDecision.latest.count } : undefined,
+    queue,
+    foot: {
+      model: state.model?.id ?? '', thinking: state.thinking ?? '',
+      tokens: context ? (context.tokens === null ? '—' : Math.round(context.tokens / 1000) + 'k') + ' / ' + Math.round(context.window / 1000) + 'k' : '',
+      percent: percent === null || percent === undefined ? '—' : Math.round(percent) + '%',
+      part: (percent ?? 0) / 100, high: percent !== null && percent !== undefined && percent > 75,
+      extras: Object.entries(state.statuses || {}).sort(([a], [b]) => a.localeCompare(b)),
+      cwd: [path.slice(0, slash + 1), path.slice(slash + 1)],
+    },
+    job: state.view.type === 'job' ? jobFoot : undefined, alert: alertText, drop, editing: state.edit?.editor,
+  };
+}
+let currentDock: Dock;
+const commitDock = mountDock(element('dock'), { draft: fieldHost, attachments: attachmentHost, question: questionHost, exit: exitHost }, {
+  latest: () => decide({ type: 'latest' }), unqueue,
+  scope: scope => { void openSessions(scope); },
+  pick: kind => { void picker(kind); },
+  editorPane: () => { if (state.edit) window.ko?.focus?.(state.edit.pane); },
+  job: () => { if (state.view.type === 'job') void fetchJSON(state.view.job.state.type === 'running' ? '/job/stop' : '/job/clear', { sessionId: state.sessionId, id: state.view.id }).catch(reportError); },
+});
+function renderDock(dock: Dock) { currentDock = dock; commitDock(dock); }
+renderDock(dockModel());
 function closeSessions() {
+  if (sessionPicker === 'confirm') renderQuestion(undefined);
+  sessionAnswer = undefined;
   sessionScan?.abort(); sessionScan = undefined; sessionAction?.abort(); sessionAction = undefined;
-  sessionRows = {}; visibleSessions = []; sessionCursor = undefined;
-  sessionPicker = 'closed'; sessionHost.hidden = true;
-  if (document.activeElement instanceof HTMLElement && sessionHost.contains(document.activeElement)) document.activeElement.blur();
+  document.removeEventListener('keydown', sessionKeys, { capture: true });
+  sessionRows = {}; sessionList = undefined;
+  sessionPicker = 'closed';
+  dialogs();
+  renderSessionPage(undefined, '');
+  if (sessionDraft !== undefined) { const text = sessionDraft; sessionDraft = undefined; editor.plain(false); editor.setText(text); }
   refreshComposer(); focusComposer();
 }
-function renderSessions(selected?: number) {
-  const rows = sessionRows[sessionScope];
-  if (!rows) return;
-  const query = sessionSearch.value.trim().toLocaleLowerCase(), today = new Date();
-  visibleSessions = rows.filter(row => row.search.some(text => {
-    let offset = 0;
-    for (const char of query) { const found = text.indexOf(char, offset); if (found < 0) return false; offset = found + 1; }
-    return true;
-  }));
-  sessionPicker = !visibleSessions.length ? 'empty' : query ? 'filtered' : 'list'; sessionHost.dataset.state = sessionPicker;
-  sessionResults.replaceChildren();
-  const choices = visibleSessions.map(row => {
-    const choice = button(''); choice.className = 'row';
-    choice.setAttribute('role', 'option');
-    const name = node('span', row.name || row.firstMessage || row.id, 'n');
-    if (row.id === state.sessionId) name.append(node('span', 'current', 'tag'));
-    if (sessionScope === 'all' && row.cwd !== state.cwd) name.append(node('span', displayPath(row.cwd), 'dir'));
-    const meta = node('span', undefined, 'm'); meta.append(node('span', timestamp(row.modified, today, 'session')), node('br'), node('span', String(row.messageCount)));
-    choice.append(name, node('span', row.name ? row.firstMessage : '', 'f'), meta);
-    choice.dataset.path = row.path; choice.onclick = () => { if (row.id !== state.sessionId) void chooseSession({ type: 'switch', path: row.path }); };
-    sessionResults.append(choice); return choice;
+function sessionsModel(): Sessions {
+  if (sessionPicker === 'loading') return { kind: 'loading' };
+  if (sessionPicker === 'error') return { kind: 'error', message: sessionError };
+  const query = editor.text().trim().toLocaleLowerCase(), source = sessionRows[sessionScope] ?? [];
+  if (sessionList?.source === source && sessionList.model.query === query && sessionList.model.scope === sessionScope) return sessionList.model;
+  const rows = source.flatMap(row => {
+    const texts = [row.name || row.firstMessage || row.id, row.name ? row.firstMessage : '', displayPath(row.cwd)];
+    const parts = texts.map(text => marked(text, query));
+    if (parts.every(part => part === undefined)) return [];
+    const [name, first, directory] = parts.map((part, index) => part ?? [{ text: texts[index], match: false }]);
+    return [{ path: row.path, name, first, directory, count: row.messageCount, time: timestamp(row.modified, new Date(), 'session'), current: row.id === state.sessionId }];
   });
-  sessionCursor = cursor(choices, (row, chosen) => row.setAttribute('aria-selected', String(chosen)));
-  sessionCursor.mark(selected ?? Math.max(0, visibleSessions.findIndex(row => row.id !== state.sessionId)));
-  if (!visibleSessions.length) { const empty = node('div', query ? 'no match' : 'no sessions in this folder', 'empty'); empty.append(node('div', '⇥ all folders', 'h')); sessionResults.append(empty); }
+  const selected = query ? 0 : Math.max(0, rows.findIndex(row => !row.current));
+  const model: Extract<Sessions, { kind: 'list' }> = { kind: 'list', query, scope: sessionScope, marked: selected, rows };
+  sessionList = { source, model };
+  return model;
 }
-sessionSearch.oninput = () => renderSessions(0);
-sessionCurrent.onclick = () => { void openSessions('current'); }; sessionAll.onclick = () => { void openSessions('all'); };
+function refreshSessions() {
+  if (sessionsOpen()) renderSessionPage(sessionsModel(), '@' + (state.view.path[0]?.name ?? 'koa'));
+}
+function markSession(index: number) {
+  const model = sessionsModel();
+  if (model.kind !== 'list' || model.marked === index) return;
+  if (sessionList) sessionList.model = { ...model, marked: index };
+  refreshSessions();
+}
+function openSessionRow(index: number) {
+  const model = sessionsModel(), row = model.kind === 'list' ? model.rows[index] : undefined;
+  if (sessionPicker === 'list' && row && !row.current) void chooseSession({ type: 'switch', path: row.path });
+}
+function sessionKeys(event: KeyboardEvent) {
+  if (!sessionsOpen() || pickerModel || event.isComposing || event.metaKey || event.ctrlKey || event.altKey || !['ArrowUp', 'ArrowDown', 'Home', 'End', 'Tab', 'Enter', 'Escape'].includes(event.key)) return;
+  event.preventDefault(); event.stopImmediatePropagation();
+  if (event.key === 'Escape') { if (editor.text()) editor.setText(''); else closeSessions(); }
+  else if (event.key === 'Tab') void openSessions(sessionScope === 'current' ? 'all' : 'current');
+  else if (event.key === 'Enter') openSessionRow(sessionList?.model.marked ?? 0);
+  else { const model = sessionsModel(); if (model.kind === 'list') { const next = listKey(event.key, model.marked, model.rows.length, 'bottom'); if (next !== undefined) markSession(next); } }
+}
 async function openSessions(scope: SessionScope = 'current') {
   if (editing()) return;
   closePicker(); sessionScan?.abort(); sessionScan = undefined;
-  sessionScope = scope; sessionPicker = 'loading'; visibleSessions = []; sessionCursor = undefined;
-  sessionHost.dataset.state = sessionPicker; sessionHost.hidden = false;
-  sessionCurrent.className = scope === 'current' ? 'on' : ''; sessionAll.className = scope === 'all' ? 'on' : '';
-  sessionCurrent.setAttribute('aria-pressed', String(scope === 'current')); sessionAll.setAttribute('aria-pressed', String(scope === 'all'));
-  sessionHints.replaceChildren(node('span', '↑↓ move · ↩ open · ⎋ close'), node('span', undefined, 'sp'), node('span', '⇥ ' + (scope === 'all' ? 'this folder' : 'all folders')));
-  if (sessionHost.firstElementChild !== sessionCard) sessionHost.replaceChildren(sessionCard);
-  sessionHost.onkeydown = event => {
-    if (event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
-    if (['Escape', 'Tab', 'ArrowUp', 'ArrowDown', 'Enter'].includes(event.key)) { event.preventDefault(); event.stopPropagation(); }
-    if (event.key === 'Escape') closeSessions();
-    else if (event.key === 'Tab') void openSessions(sessionScope === 'current' ? 'all' : 'current');
-    else if (event.key === 'ArrowUp' || event.key === 'ArrowDown') sessionCursor?.mark(sessionCursor.index + (event.key === 'ArrowUp' ? -1 : 1));
-    else if (event.key === 'Enter' && sessionCursor) { const row = visibleSessions[sessionCursor.index]; if (row && row.id !== state.sessionId) void chooseSession({ type: 'switch', path: row.path }); }
-  };
-  refreshComposer(); sessionSearch.focus();
-  if (sessionRows[scope]) { renderSessions(); return; }
+  sessionScope = scope; sessionPicker = 'loading';
+  document.addEventListener('keydown', sessionKeys, { capture: true });
+  if (sessionDraft === undefined) { sessionDraft = editor.text(); editor.plain(true); editor.setText(''); }
+  refreshSessions(); refreshComposer(); editor.focus();
+  if (sessionRows[scope]) { sessionPicker = 'list'; refreshSessions(); refreshComposer(); return; }
   const scan = new AbortController(); sessionScan = scan;
-  sessionResults.replaceChildren(node('div', 'loading sessions…', 'empty'));
   try {
     const result = await fetchJSON('/sessions/list', { sessionId: state.sessionId, scope }, 'POST', scan.signal);
     if (scan.signal.aborted || sessionScan !== scan) return;
-    sessionRows[scope] = result.rows.map(row => ({ ...row, search: [row.name ?? '', row.firstMessage].map(text => text.toLocaleLowerCase()) }));
-    renderSessions();
+    sessionRows[scope] = result.rows;
+    sessionPicker = 'list'; refreshSessions(); refreshComposer();
   } catch (error) {
     if (scan.signal.aborted || sessionScan !== scan) return;
-    sessionPicker = 'error'; sessionHost.dataset.state = sessionPicker;
-    sessionResults.replaceChildren(node('p', error instanceof Error ? error.message : String(error), 'session-error'));
-    const retry = button('Try again'); retry.onclick = () => { void openSessions(scope); }; sessionResults.append(retry);
+    sessionPicker = 'error'; sessionError = error instanceof Error ? error.message : String(error); refreshSessions(); refreshComposer();
   }
 }
 async function chooseSession(choice: { type: 'switch'; path: string } | { type: 'new' }) {
@@ -2158,55 +2290,51 @@ async function chooseSession(choice: { type: 'switch'; path: string } | { type: 
   finally { if (sessionPicker === 'switching') closeSessions(); }
 }
 async function sessionCommand(kind: 'resume' | 'new') {
-  const continueSession = async () => { closeSessions(); if (kind === 'resume') { sessionSearch.value = ''; await openSessions(); } else await chooseSession({ type: 'new' }); };
+  const continueSession = async () => { closeSessions(); if (kind === 'resume') await openSessions(); else await chooseSession({ type: 'new' }); };
   const commandRunning = state.bash.some(item => item.phase !== 'completed'), turnRunning = state.working;
   if (!turnRunning && !commandRunning) { await continueSession(); return; }
   const action = new AbortController(); sessionAction = action;
-  sessionPicker = 'confirm'; sessionHost.dataset.state = 'confirm'; sessionHost.hidden = false;
-  const card = node('div', undefined, 'dialog'), head = node('div', undefined, 'head'); head.append(node('span', 'Switch session?', 'title'));
-  const foot = node('div', '⎋ cancel · ↩ switch', 'foot'), cancel = button('Cancel'), confirm = button('Switch', '↩', true);
-  cancel.tabIndex = confirm.tabIndex = 0;
-  const perform = async () => {
-    if (confirm.disabled || action.signal.aborted) return;
-    confirm.disabled = true;
+  sessionPicker = 'confirm';
+  sessionAnswer = async (_id, value) => {
+    if ('cancelled' in value) { closeSessions(); return true; }
+    if (action.signal.aborted) return true;
     try {
-      await fetchJSON('/abort', { sessionId: state.sessionId }, 'POST', action.signal);
-      if (action.signal.aborted) return;
-      if (commandRunning && turnRunning) await fetchJSON('/abort', { sessionId: state.sessionId }, 'POST', action.signal);
       if (!action.signal.aborted) await continueSession();
-    }
-    catch (error) { if (!action.signal.aborted) { closeSessions(); reportError(error); } }
+    } catch (error) { if (!action.signal.aborted) { closeSessions(); reportError(error); } }
+    return true;
   };
-  cancel.onclick = closeSessions; confirm.onclick = () => { void perform(); };
-  foot.append(node('span', undefined, 'sp'), cancel, confirm);
-  card.append(head, node('div', turnRunning ? 'koa is working on a turn; it will be aborted.' : 'a command is running; it will be cancelled.', 'msg2'), foot); sessionHost.replaceChildren(card);
-  sessionHost.onkeydown = event => { if (event.key === 'Escape' || event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); if (event.key === 'Escape') closeSessions(); else void perform(); } };
-  refreshComposer(); confirm.focus();
+  renderQuestion({ id: 'switch', whilePending: 'cancel', method: 'confirm', title: 'Switch session?', detail: turnRunning ? 'koa is working on a turn; it will be aborted.' : 'a command is running; it will be cancelled.', submit: 'Switch' });
+  refreshComposer();
 }
-function canSend(text: string) { if (state.compaction === 'running' || editing()) return false; const bang = editor.bash(); if (bang) return !!bang.command.trim() && !state.bash.some(item => item.phase !== 'completed') && !draft.busy && !draft.count; return /^\/\S+/.test(text.trim()) || !draft.busy && draft.count <= ATTACHMENT_LIMITS.files && (!!text.trim() || draft.count > 0); }
+function canSend(text: string) { if (isSubmitting() || here() && state.compaction === 'running' || editing()) return false; const bang = editor.bash(); if (bang) return !!bang.command.trim() && !state.bash.some(item => item.phase !== 'completed') && !draft.busy && !draft.count; return /^\/\S+/.test(text.trim()) || !draft.busy && draft.count <= ATTACHMENT_LIMITS.files && (!!text.trim() || draft.count > 0); }
 let noticeTimer: number | undefined;
 function notice(text: string) {
   clearTimeout(noticeTimer);
-  element('error').textContent = text;
-  noticeTimer = setTimeout(() => { if (element('error').textContent === text) element('error').textContent = ''; }, 4000);
+  setAlert(text);
+  noticeTimer = setTimeout(() => { if (alertText === text) setAlert(''); }, 4000);
 }
 function editing() { return !!state.edit || editorOpening; }
 async function openEditor() {
-  if (state.life.type !== 'ready' || state.dialogs.length || submitting || editorOpening) return;
+  if (state.life.type !== 'ready' || here() && state.dialogs.length || isSubmitting() || editorOpening) return;
   editorOpening = true; refreshComposer();
   const origin = state.view.id;
   try { const { pane } = await fetchJSON('/editor/open', { sessionId: state.sessionId, text: editor.text() }); if (state.view.id === origin) window.ko?.focus?.(pane); }
   catch (error) { notice(error instanceof Error ? error.message : String(error)); }
   finally { editorOpening = false; refreshComposer(); }
 }
-function reportError(error: unknown) { element('error').textContent = error instanceof Error ? error.message : String(error); }
+function reportError(error: unknown) { setAlert(error instanceof Error ? error.message : String(error)); }
 async function send(mode: PromptMode = 'prompt') {
   const text = editor.text(), files = draft.files;
-  if (!canSend(text) || submitting) return;
-  const sendingSession = state.sessionId, origin = state.view.id, generation = scrolling.generation;
-  submitting = true;
-  decide({ type: 'submit' });
-  const response = fetchJSON('/prompt', { sessionId: sendingSession, text, mode, attachments: files.map(file => file.id) });
+  const owner = pendingSubmissions();
+  if (!canSend(text) || isSubmitting()) return;
+  const id = ++sendId, sendingSession = state.sessionId, origin = state.view.id, sendingTopic = activeTopic(), key = draftKey(), generation = scrolling.generation;
+  owner.submitting.add(key);
+  if ('topics' in state) topics.submitted(state.topics, topics.shown());
+  invalidateTopics();
+  let boundary: number | undefined;
+  for (const seq of items.keys()) if (boundary === undefined || seq > boundary) boundary = seq;
+  decide({ type: 'submit', id, topic: sendingTopic, after: boundary, epoch });
+  const response = fetchJSON('/prompt', { sessionId: sendingSession, text, mode, attachments: files.map(file => file.id), ...topicBody() });
   let copied: Promise<{ characters: number } | { error: unknown }> | undefined;
   if (/^\/copy(?:\s|$)/.test(text.trim())) {
     let count = 0;
@@ -2222,17 +2350,20 @@ async function send(mode: PromptMode = 'prompt') {
   }
   try {
     const result = await response;
+    if (submissions.get(origin) !== owner) return;
     if (result.disposition !== 'handled') draft.sent(files);
-    if (state.view.id !== origin) { if (drafts.get(origin) === text) drafts.delete(origin); return; }
-    if (state.sessionId !== sendingSession || scrolling.generation !== generation) return;
-    decide({ type: 'send-result', result: result.disposition });
+    if (drafts.get(key) === text) drafts.delete(key);
+    if (state.view.id !== origin) { if (drafts.get(key) === text) drafts.delete(key); return; }
+    if (state.sessionId !== sendingSession) return;
+    decide({ type: 'send-result', id, result: result.disposition === 'handled' && result.row ? 'row' : result.disposition });
+    if (scrolling.generation !== generation || activeTopic() !== sendingTopic) { if (drafts.get(key) === text) drafts.delete(key); return; }
     if (editor.text() === text) editor.setText('');
-    refreshComposer(); focusComposer(); element('error').textContent = '';
+    refreshComposer(); focusComposer(); setAlert('');
     if (result.disposition === 'handled') {
       switch (result.action.type) {
         case 'picker': await picker(result.action.kind, result.action.search); break;
         case 'session': await sessionCommand(result.action.kind); break;
-        case 'reload': reloading = true; element('error').textContent = 'Reloading…'; refreshComposer(); break;
+        case 'reload': reloading = true; setAlert('Reloading…'); refreshComposer(); break;
         case 'warning': notice(result.action.text); break;
         case 'copy': case 'none': case 'quit': break;
       }
@@ -2241,8 +2372,14 @@ async function send(mode: PromptMode = 'prompt') {
     if (state.view.id !== origin || state.sessionId !== sendingSession || scrolling.generation !== generation) return;
     if (outcome && !(result.disposition === 'handled' && result.action.type === 'warning')) notice('error' in outcome ? `Copy failed: ${outcome.error instanceof Error ? outcome.error.message : String(outcome.error)}` : `Copied ${outcome.characters} characters`);
   }
-  catch (error) { if (state.view.id === origin && state.sessionId === sendingSession && scrolling.generation === generation) decide({ type: 'send-result', result: 'failed' }); reportError(error); }
-  finally { submitting = false; }
+  catch (error) {
+    if (submissions.get(origin) !== owner) return;
+    const destination = restoreKey(origin, sendingTopic, sendingSession), target = owner.deferred.has(key) ? key : destination, current = draftKey() === target ? editor.text() : drafts.get(target);
+    restoreQueued([{ text: current === text ? '' : text, attachments: files }], target);
+    if (state.view.id === origin && state.sessionId === sendingSession) decide({ type: 'send-result', id, result: 'failed' });
+    if (draftKey() === destination) reportError(error); else notice(error instanceof Error ? error.message : String(error));
+  }
+  finally { finishSubmission(origin, key, owner); }
 }
 element('older').onclick = () => { void transcriptHistory.earlier(); };
 for (const type of ['click', 'pointerdown', 'mousedown', 'keydown', 'wheel', 'touchstart', 'touchmove', 'beforeinput', 'drop', 'paste', 'dragenter', 'dragover', 'dragleave']) document.addEventListener(type, event => {
@@ -2251,20 +2388,17 @@ for (const type of ['click', 'pointerdown', 'mousedown', 'keydown', 'wheel', 'to
   if (target instanceof HTMLElement && target.dataset.view) viewTo(target.dataset.view);
   event.preventDefault(); event.stopImmediatePropagation();
 }, { capture: true, passive: false });
-const isTextInput = (target: EventTarget | null) => target instanceof HTMLElement && (target.isContentEditable || !!target.closest('input,textarea,select'));
+function isTextInput(target: EventTarget | null) { return target instanceof HTMLElement && (target.isContentEditable || !!target.closest('input,textarea,select')); }
 const isControl = (target: EventTarget | null) => isTextInput(target) || target instanceof HTMLElement && !!target.closest('button,[role=button],[role=option],[role=listbox],[role=menuitem],a[href]');
-function composerReceivesKeys() { return document.hasFocus() && !element('field').inert && !state.dialogs.length && !document.querySelector('.lightbox') && (editor.hasFocus() || !isTextInput(document.activeElement)); }
-function composerFocus() { element('field').classList.toggle('focus', composerReceivesKeys()); }
-function focusComposer() { composerFocus(); if (composerReceivesKeys() && !pickerButton && sessionPicker === 'closed' && (!isControl(document.activeElement) || editor.hasFocus())) editor.focus(); }
+function composerReceivesKeys() { return document.hasFocus() && !fieldHost.inert && !(here() && state.dialogs.length) && !document.querySelector('.lightbox') && (editor.hasFocus() || !isTextInput(document.activeElement)); }
+function composerFocus() { renderDock(dockModel()); }
+function focusComposer() { composerFocus(); if (composerReceivesKeys() && !pickerModel && (sessionPicker === 'closed' || sessionsOpen()) && (!isControl(document.activeElement) || editor.hasFocus())) editor.focus(); }
 window.addEventListener('focus', () => { focusComposer(); decide({ type: 'focus' }); });
 matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change', () => schedule());
 window.addEventListener('load', focusComposer);
-const onEditingComposer = (event: Event) => !!state.edit && event.target instanceof Element && element('composer').contains(event.target);
-document.addEventListener('mousedown', event => { if (onEditingComposer(event)) event.preventDefault(); });
 document.addEventListener('click', event => {
-  if (state.edit && onEditingComposer(event)) { event.preventDefault(); window.ko?.focus?.(state.edit.pane); return; }
   const link = event.target instanceof Element ? event.target.closest('a') : null;
-  if (!link?.classList.contains('who')) return;
+  if (!link?.classList.contains('ko-mention')) return;
   event.preventDefault();
   const view = link.getAttribute('data-view'), pane = link.getAttribute('data-pane');
   if (view) viewTo(view);
@@ -2275,9 +2409,10 @@ window.addEventListener('pagehide', () => {
   const scroll = scrollMemory(scrolling.mode.kind === 'reader' ? { ...scrolling, mode: { kind: 'reader', anchor: measure().anchor } } : scrolling);
   decide({ type: 'visibility' }); stopFrames();
   const current = new Map(drafts);
-  current.set(state.view.id, editor.text());
-  const memory: PageMemory = transition?.memory ?? { scroll, drafts: [...current].filter(([view, text]) => !!view && !!text) };
-  history.replaceState(memory, '');
+  current.set(draftKey(), editor.text());
+  const saved: PageMemory = { scroll: transition?.memory.scroll ?? scroll, drafts: [...current].filter(([view, text]) => !!view && !!text), topics: topics.memory(), since: topics.sinceMemory() };
+  const fresh = '\n' + topics.newId();
+  history.replaceState({ ...saved, drafts: saved.drafts.map(([key, text]) => [key.endsWith(fresh) ? key.slice(0, -fresh.length) + '\nnew' : key, text]) }, '');
 });
 document.addEventListener('visibilitychange', () => { decide({ type: 'visibility' }); cancelPending(); if (!document.hidden) { revealDirty ||= revealing.size > 0; windowDirty = true; armCap(); } schedule(); });
 document.addEventListener('focusin', composerFocus);
@@ -2327,27 +2462,34 @@ document.addEventListener('copy', event => {
   event.clipboardData?.setData('text/plain', transcriptText());
 });
 function stopRunning(): boolean {
-  if (state.bash.some(item => item.phase === 'running')) { escaped = false; void stop(); return true; }
-  if (state.working) { escaped = true; void stop(); return true; }
+  if (bashHere().some(item => item.phase === 'running')) { escaped = false; void stop(); return true; }
+  if (workingHere() || 'held' in state && state.held.some(row => row.topic === activeTopic())) { escaped = true; void stop(); return true; }
   return false;
 }
 document.addEventListener('keydown', event => {
-  if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && (event.key.toLowerCase() === 'c' || /[^\x00-\x7f]/.test(event.key) && event.code === 'KeyC')) { event.preventDefault(); if (state.view.type !== 'job' && !state.dialogs.length && !pickerButton && sessionPicker === 'closed' && !editing()) stopRunning(); return; }
+  if (event.target instanceof HTMLElement && element('topics').contains(event.target) && isTextInput(event.target)) return;
+  if (!event.defaultPrevented && event.key === 'Tab' && event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing && editor.hasFocus() && state.view.type === 'root' && 'topics' in state) {
+    const ids = [topics.newId(), ...topics.ordered(state.topics).filter(topic => !topic.archived).map(topic => topic.id)], index = ids.indexOf(topics.shown());
+    event.preventDefault(); showTopic(ids[index < 0 ? event.shiftKey ? ids.length - 1 : 0 : (index + (event.shiftKey ? -1 : 1) + ids.length) % ids.length]); return;
+  }
+  if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && (event.key.toLowerCase() === 'c' || /[^\x00-\x7f]/.test(event.key) && event.code === 'KeyC')) { event.preventDefault(); if (state.view.type !== 'job' && !(here() && state.dialogs.length) && !pickerModel && sessionPicker === 'closed' && !editing()) stopRunning(); return; }
   if (!window.ko && !event.defaultPrevented && !event.isComposing && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'o' && (/Mac|iPhone|iPad/.test(navigator.platform) ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey)) {
     event.preventDefault(); quoteSelection(); return;
+  }
+  if (sessionsOpen() && !pickerModel) {
+    if (!event.defaultPrevented && !event.metaKey && !event.ctrlKey && !event.altKey && !event.isComposing && event.key.length === 1 && !isTextInput(event.target)) { event.preventDefault(); editor.focus(); editor.insert(event.key); }
+    return;
   }
   if (!isControl(event.target)) {
     const direction = ['ArrowUp', 'PageUp', 'Home'].includes(event.key) || event.key === ' ' && event.shiftKey ? 'up'
       : ['ArrowDown', 'PageDown', 'End', ' '].includes(event.key) ? 'down' : undefined;
     if (direction) decide({ type: 'input', direction });
   }
-  previewHover(event); if (previewKey(event)) return; if (!barMenu.hidden && event.key === 'Escape') { event.preventDefault(); closeBarMenu(); return; } if (state.view.type === 'job') return; if (!event.defaultPrevented && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !event.isComposing && event.key === 'g' && composerReceivesKeys() && !editing()) { event.preventDefault(); void openEditor(); return; } if (!event.defaultPrevented && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !event.isComposing && event.key === 'd' && composerReceivesKeys() && (editor.hasFocus() || !isControl(event.target)) && !pickerButton && sessionPicker === 'closed' && !editor.text()) { event.preventDefault(); quit(); return; } if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.isComposing || state.dialogs.length || pickerButton || sessionPicker !== 'closed') return; if (!event.shiftKey && !editor.composing() && composerReceivesKeys() && (editor.hasFocus() || !isControl(event.target))) {
+  previewHover(event); if (previewKey(event)) return; if (event.key === 'Escape' && (topicsView.closeMenu() || pathRow.closeMenu())) { event.preventDefault(); return; } if (state.view.type === 'job') return; if (!event.defaultPrevented && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !event.isComposing && event.key === 'g' && composerReceivesKeys() && !editing()) { event.preventDefault(); void openEditor(); return; } if (!event.defaultPrevented && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !event.isComposing && event.key === 'd' && composerReceivesKeys() && (editor.hasFocus() || !isControl(event.target)) && !pickerModel && sessionPicker === 'closed' && !editor.text()) { event.preventDefault(); quit(); return; } if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.isComposing || here() && state.dialogs.length || pickerModel || sessionPicker !== 'closed') return; if (!event.shiftKey && !editor.composing() && composerReceivesKeys() && (editor.hasFocus() || !isControl(event.target))) {
     if (event.key === 'Enter') { event.preventDefault(); void send(event.altKey ? 'follow_up' : 'prompt'); return; }
-    if (event.altKey && event.key === 'ArrowUp') { event.preventDefault(); if (state.life.type === 'ready' && !editing() && !submitting) void takeBack().catch(reportError); return; }
+    if (event.altKey && event.key === 'ArrowUp') { event.preventDefault(); if (state.life.type === 'ready' && !editing() && !isSubmitting()) void takeBack().catch(reportError); return; }
   }
   if (event.key === 'Tab') { event.preventDefault(); if (!element('field').inert) editor.focus(); return; } if (composerReceivesKeys() && !event.altKey && event.key.length === 1 && !(event.key === ' ' && isControl(event.target)) && !isTextInput(event.target)) { event.preventDefault(); editor.focus(); editor.insert(event.key); return; } if (event.key === 'Enter' && hasFailed() && event.target === document.body) element('exited').querySelector('button')?.click(); if (event.key === 'Escape') { event.preventDefault(); if (editing()) return; if (stopRunning()) return; if (escaped) { editor.setText(''); } else { escaped = true; } } });
-element('model').onclick = () => picker('model'); element('thinking').onclick = () => picker('thinking');
-document.addEventListener('pointerdown', event => { if (!barMenu.hidden && !barMenu.contains(event.target instanceof Node ? event.target : null) && !(event.target instanceof Element && event.target.closest('.ellipsis'))) closeBarMenu(); if (!element('picker').contains(event.target instanceof Node ? event.target : null) && !pickerButton?.contains(event.target instanceof Node ? event.target : null)) closePicker(); });
 element('scroll').onscroll = () => {
   decide({ type: 'scroll' });
   const geo = geometry(), top = geo.top - geo.origin, half = geo.viewport / 2, total = ensureTable().starts[order.length];
@@ -2364,15 +2506,11 @@ element('scroll').addEventListener('touchmove', event => {
   if (y !== touchY) decide({ type: 'input', direction: y > touchY ? 'up' : 'down' });
   touchY = y;
 }, { passive: true });
-element('latest').onmousedown = event => event.preventDefault();
-element('latest').onclick = () => decide({ type: 'latest' });
 const layoutObserver = new ResizeObserver(entries => probe ? probe.within('ResizeObserver', () => resized(entries)) : resized(entries));
 function resized(entries: ResizeObserverEntry[]) {
   if (fontsReady && transcriptVisible() && (element('items').clientWidth !== measured.width || lineHeight() !== measured.lh)) invalidateExtents();
-  const column = entries.some(({ target }) => target === element('scroll')) && !bar.hidden ? element('transcript').getBoundingClientRect() : undefined;
   for (const { target, borderBoxSize } of entries) {
     if (target === element('dock')) { dockResized(borderBoxSize[0].blockSize); positionPicker(); }
-    if (target === element('scroll') && column) layoutBar(column);
   }
   if (lastMeasurement && (element('scroll').clientHeight !== lastMeasurement.viewport || element('scroll').clientWidth !== lastMeasurement.width)) decide({ type: 'resize' });
   decide({ type: 'layout', cause: 'layout' });
@@ -2381,12 +2519,13 @@ for (const id of ['scroll', 'items', 'jobv', 'dock']) layoutObserver.observe(ele
 let runClock = Math.floor(Date.now() / 1000);
 function clock() {
   job.tick();
-  if (state.view.type !== 'job') for (const item of state.bash) pendingBash.get(item.id)?.update(item, undefined);
+  if (state.view.type !== 'job') for (const item of bashHere()) pendingBash.get(item.id)?.update(item, undefined);
   if (liveMarks.size) schedule();
   setTimeout(clock, 1000 - Date.now() % 1000);
 }
 setTimeout(clock, 1000 - Date.now() % 1000);
 window.addEventListener('resize', positionPicker);
+window.addEventListener('resize', resizeTopics);
 let fontGeneration = 0;
 let fontKey = '';
 function readyFonts() {
@@ -2394,7 +2533,7 @@ function readyFonts() {
   const key = [style.fontFamily, style.fontSize, ...['--ko-font-family', '--ko-font-size', '--prose'].map(name => style.getPropertyValue(name))].join(':');
   if (key === fontKey) return;
   const generation = ++fontGeneration;
-  fontKey = key; fontsReady = false; cancelPending();
+  fontKey = key; fontsReady = false; cancelPending(); resizeTopics();
   void document.fonts.ready.then(() => {
     if (generation !== fontGeneration) return;
     fontsReady = true; invalidateExtents(); schedule();

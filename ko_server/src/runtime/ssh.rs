@@ -298,14 +298,21 @@ pub(crate) fn ending(exit: Exit, stderr: &[u8]) -> Ending {
     }
 }
 
-pub(crate) fn entry(ssh: &Ssh, cx: &Ctx<'_>) -> Entry {
+pub(crate) fn entry(ssh: &Ssh, launch: &crate::pane::LaunchKind, cx: &Ctx<'_>) -> Entry {
     let ctl = pane::control_path(cx.root, cx.key);
-    let prefix: Vec<Vec<u8>> = words(&["ssh", "-t"])
-        .into_iter()
-        .chain(through(&ctl))
-        .chain(["--".to_owned(), ssh.destination.as_str().to_owned()])
-        .map(String::into_bytes)
-        .collect();
+    let prefix: Vec<Vec<u8>> = words(&[
+        "ssh",
+        if matches!(launch, crate::pane::LaunchKind::Page { .. }) {
+            "-T"
+        } else {
+            "-t"
+        },
+    ])
+    .into_iter()
+    .chain(through(&ctl))
+    .chain(["--".to_owned(), ssh.destination.as_str().to_owned()])
+    .map(String::into_bytes)
+    .collect();
     let location = ssh
         .dir
         .as_ref()
@@ -520,10 +527,28 @@ mod tests {
         let key = RuntimeKey::config("box".parse().unwrap());
         let env = [];
         let socket = PathBuf::from("/r/box/io/socket");
-        let entry = entry(ssh, &context(&key, &env, &socket));
+        let entry = entry(
+            ssh,
+            &crate::pane::LaunchKind::Terminal {
+                webview_supported: true,
+            },
+            &context(&key, &env, &socket),
+        );
         assert_eq!(entry.prefix.last().unwrap(), b"box");
         assert_eq!(entry.ko, [b"exec".to_vec(), b"ko".to_vec()]);
         assert_eq!(entry.location, [b"--dir".to_vec(), b"/srv/ko".to_vec()]);
         assert!(entry.quoted);
+        assert_eq!(entry.prefix[1], b"-t");
+        let page = super::entry(
+            ssh,
+            &crate::pane::LaunchKind::Page {
+                command: crate::pane::PageCommand::Direct,
+            },
+            &context(&key, &env, &socket),
+        );
+        assert_eq!(page.prefix[1], b"-T");
+        assert_eq!(page.ko, entry.ko);
+        assert_eq!(page.location, entry.location);
+        assert!(page.quoted);
     }
 }

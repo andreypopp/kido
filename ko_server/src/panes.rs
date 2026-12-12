@@ -141,7 +141,10 @@ pub(crate) enum Start<'a> {
         cwd: Option<&'a Path>,
         routed: Option<&'a RuntimeName>,
     },
-    Runtime(Wrap<'a>),
+    Runtime {
+        cwd: &'a crate::runtime::pane::Dir,
+        wrap: Wrap<'a>,
+    },
 }
 
 pub(crate) fn program(
@@ -159,7 +162,7 @@ pub(crate) fn program(
     }
     let bytes = |path: &Path| path.as_os_str().as_encoded_bytes().to_vec();
     let (shell, routed) = match start {
-        Start::Runtime(_) => (b"/bin/sh".to_vec(), None),
+        Start::Runtime { .. } => (b"/bin/sh".to_vec(), None),
         Start::Host { routed, .. } => (bytes(shell), routed),
     };
     let inner: Option<Vec<Vec<u8>>> = match &request.command {
@@ -232,13 +235,15 @@ pub(crate) fn program(
                 record.clone()
             },
             record,
-            cwd: cwd.map_or_else(|| config.cwd.clone(), Path::to_path_buf),
+            cwd: crate::runtime::pane::Dir::Host(
+                cwd.map_or_else(|| config.cwd.clone(), Path::to_path_buf),
+            ),
             env: request.env.clone(),
         },
-        Start::Runtime(wrap) => Program {
+        Start::Runtime { cwd, wrap } => Program {
             argv: wrap(inner.as_deref()),
             record,
-            cwd: config.cwd.clone(),
+            cwd: cwd.clone(),
             env: Vec::new(),
         },
     })
@@ -293,29 +298,34 @@ impl Panes {
         io: &mut Io<'_>,
     ) -> Result<(), AddError> {
         let program = &birth.program;
-        if program.cwd.is_relative() {
+        if program.cwd.path().is_some_and(Path::is_relative) {
             return Err(AddError::Invalid("cwd must be absolute"));
         }
         let nul = |bytes: &[u8]| bytes.contains(&0);
-        if nul(program.cwd.as_os_str().as_encoded_bytes())
+        if program
+            .cwd
+            .path()
+            .is_some_and(|path| nul(path.as_os_str().as_encoded_bytes()))
             || program.argv.iter().any(|arg| nul(arg))
         {
             return Err(AddError::Invalid("NUL in pane request"));
         }
-        match fs::metadata(&program.cwd) {
-            Ok(meta) if meta.is_dir() => {}
-            Ok(_) => return Err(AddError::Invalid("cwd must be a directory")),
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::NotFound
-                        | io::ErrorKind::NotADirectory
-                        | io::ErrorKind::PermissionDenied
-                ) =>
-            {
-                return Err(AddError::Invalid("cwd must be a directory"));
+        if let Some(path) = program.cwd.host() {
+            match fs::metadata(path) {
+                Ok(meta) if meta.is_dir() => {}
+                Ok(_) => return Err(AddError::Invalid("cwd must be a directory")),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound
+                            | io::ErrorKind::NotADirectory
+                            | io::ErrorKind::PermissionDenied
+                    ) =>
+                {
+                    return Err(AddError::Invalid("cwd must be a directory"));
+                }
+                Err(error) => return Err(AddError::Io(error)),
             }
-            Err(error) => return Err(AddError::Io(error)),
         }
         let token = PaneToken::mint().map_err(AddError::Io)?;
         let env = environment(
@@ -324,9 +334,12 @@ impl Panes {
             id,
             &token,
             &program.env,
-            birth.launch == LaunchKind::Page,
+            matches!(birth.launch, LaunchKind::Page { .. }),
         );
-        let (cwd, argv) = (program.cwd.clone(), program.argv.clone());
+        let (cwd, argv) = (
+            program.cwd.host().unwrap_or(&config.cwd).to_owned(),
+            program.argv.clone(),
+        );
         let launch = match birth.launch {
             LaunchKind::Terminal { webview_supported } => Spawn::Terminal(Launch {
                 id,
@@ -337,7 +350,8 @@ impl Panes {
                 limits: settings.limits,
                 webview_supported,
             }),
-            LaunchKind::Page => Spawn::Page {
+            LaunchKind::Page { .. } => Spawn::Page {
+                cwd: &cwd,
                 id,
                 size,
                 env: &env,
@@ -1167,7 +1181,10 @@ mod tests {
                 &config,
                 Path::new("/bin/sh"),
                 &request,
-                Start::Runtime(&wrap),
+                Start::Runtime {
+                    cwd: &crate::runtime::pane::Dir::Default,
+                    wrap: &wrap,
+                },
             )
             .unwrap();
             assert_eq!(
@@ -1207,7 +1224,10 @@ mod tests {
             &config(),
             Path::new("/bin/sh"),
             &request,
-            Start::Runtime(&wrap),
+            Start::Runtime {
+                cwd: &crate::runtime::pane::Dir::Default,
+                wrap: &wrap,
+            },
         )
         .unwrap();
         let text = |argv: &[Vec<u8>]| {
@@ -1222,8 +1242,8 @@ mod tests {
         );
         assert_eq!(
             program.cwd,
-            config().cwd,
-            "the wrapper runs where the server does"
+            crate::runtime::pane::Dir::Default,
+            "no runtime directory was resolved"
         );
     }
 }

@@ -1,0 +1,8 @@
+.ko-ui [data-topic-colour="new"] { --ko-topic: var(--secondary); }
+.ko-ui [data-topic-colour="0"] { --ko-topic: var(--accent); }
+.ko-ui [data-topic-colour="1"] { --ko-topic: oklch(from var(--accent) l c calc(h + 300)); }
+.ko-ui [data-topic-colour="2"] { --ko-topic: oklch(from var(--accent) l c calc(h + 50)); }
+.ko-ui [data-topic-colour="3"] { --ko-topic: oklch(from var(--accent) l c calc(h + 215)); }
+.ko-ui [data-topic-colour="4"] { --ko-topic: oklch(from var(--accent) l c calc(h + 90)); }
+.ko-ui [data-topic-colour="5"] { --ko-topic: oklch(from var(--accent) l c calc(h + 150)); }
+.ko-ui [data-topic-colour] { --ko-topic-ink: color-mix(in srgb, var(--ko-topic) 55%, var(--ko-fg)); }

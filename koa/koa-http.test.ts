@@ -9,7 +9,7 @@ test('shutdown waits for the peer to consume the reply and close', { timeout: 50
   const shutdown = new Promise<void>(resolve => { stopped = resolve; });
   const server = createServer((_request, response) => {
     afterReply(response, 4000, () => { server.closeAllConnections(); stopped(); });
-    respond(response, 200, JSON.stringify({ disposition: 'handled', action: { type: 'reload' } }));
+    respond(response, 200, JSON.stringify({ disposition: 'handled', row: false, action: { type: 'reload' } }));
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();

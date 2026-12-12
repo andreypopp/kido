@@ -40,7 +40,7 @@ const subagent = (dir: string): Scenario => ({
     next([viewState(dir, [root, reviewer], { agents: links(checker), model: { provider: "anthropic", id: "claude-sonnet-5-5" }, context: { tokens: 31000, window: 200000, percent: 15.5 } })]),
     expect({
       on: { method: "POST", path: "/prompt", body: value => same(value, { sessionId: reviewer.id, text: "/new", mode: "prompt", attachments: [] }) },
-      reply: { status: 200, json: { disposition: "handled", action: { type: "none" } } },
+      reply: { status: 200, json: { disposition: "handled", row: false, action: { type: "none" } } },
       after: [{ type: "item", item: { seq: 2, revision: 0, at, final: true, kind: "notify", level: "warning", text: text("/new: only in @ko's view") } }],
     }),
     switchTo(dir, reviewer, checker, [root, reviewer, checker], "epoch3", checkerItems),
@@ -63,7 +63,7 @@ const atomic = (dir: string): Scenario => {
     steps: [
       switchTo(dir, reviewer, root, [root], 'atomic2', rootItems, { agents: links(reviewer) }),
       expect({ on: { method: 'POST', path: '/view' }, reply: { status: 200, json: {} }, after: [viewState(dir, [root, reviewer]), { type: 'reset', epoch: 'atomic3', more: true, items: history.slice(90) }] }),
-      expect({ on: { method: 'GET', path: '/items' }, reply: { status: 200, json: { epoch: 'atomic3', more: false, items: history.slice(0, 90) }, hold: 'atomic-history' } }),
+      expect({ on: { method: 'GET', path: '/items' }, reply: { status: 200, json: { epoch: 'atomic3', from: 0, more: false, items: history.slice(0, 90) }, hold: 'atomic-history' } }),
     ],
     files: {},
   };

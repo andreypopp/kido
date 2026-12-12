@@ -1,4 +1,5 @@
-import type { TestContext } from "node:test";
+import { randomUUID } from 'node:crypto';
+import { newestTopic, type PageRecord } from './koa-records.ts';
 import type { components } from "../webview/ko-api.d.ts";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -43,7 +44,7 @@ export async function serveChild(t: After, dir: string, args: string[], options:
   const pattern = new RegExp(`${options.label}: (http://127\\.0\\.0\\.1:\\d+/)`);
   child.stderr.on("data", bytes => { stderr += bytes; const match = stderr.match(pattern); if (match?.[1]) ready(match[1]); });
   const close = once(child, "close");
-  t.after(async () => { await stopChild(child, close); await rm(dir, { recursive: true, force: true }); });
+  t.after(() => stopChild(child, close));
   const base = await Promise.race([options.ready ?? url, close.then(() => { throw new Error(`${options.label} exited before serving: ${stderr}`); }), new Promise<never>((_, reject) => { setTimeout(reject, 8000, new Error(`${options.label} did not serve within 8 s: ${stderr}`)).unref(); })]);
   return { child, base, close, stdout: () => stdout, stderr: () => stderr };
 }
@@ -81,20 +82,36 @@ async function launch(t: After, dir: string, cwd: string, env: NodeJS.ProcessEnv
   const response = await fetch(base + "events", { signal: controller.signal });
   assert.ok(response.body);
   const { state: stream, until } = sse(Readable.from(response.body));
-  const sessionId = () => stream.records.filter(record => record.type === 'state').at(-1)?.sessionId;
-  const url = (path: string) => base + path + (path.includes('?') ? '&' : '?') + 'sessionId=' + encodeURIComponent(sessionId() ?? '');
-  const post = (path: string, body: object = {}) => fetch(path.startsWith('attachments') ? url(path) : base + path, { method: "POST", headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Array.isArray(body) ? body : { sessionId: stream.records.filter(record => record.type === 'state').at(-1)?.sessionId, ...body }) });
+  const mintedTopic = randomUUID();
+  const fixtureUrl = (path: string, records: readonly PageRecord[], view?: string) => {
+    const latest = records.filter(record => record.type === 'state').at(-1), url = new URL(path, base);
+    if (view) url.searchParams.append('view', view);
+    url.searchParams.append('sessionId', latest?.sessionId ?? '');
+    if (url.pathname === '/items' && !url.searchParams.has('topic') && ((!latest && !url.searchParams.has('view')) || latest?.view.type === 'root' && 'topics' in latest && (!url.searchParams.has('view') || url.searchParams.get('view') === latest.view.id))) url.searchParams.set('topic', latest && 'topics' in latest ? newestTopic(latest.topics) ?? mintedTopic : mintedTopic);
+    return url.href;
+  };
+  const url = (path: string) => fixtureUrl(path, stream.records);
+  const withTopic = (path: string, body: object, records: readonly PageRecord[]): object => {
+    if (Array.isArray(body) || 'topic' in body || !['prompt', 'queue/clear', 'queue/remove'].includes(path.replace(/^\//, ''))) return body;
+    const latest = records.filter(record => record.type === 'state').at(-1);
+    if (!latest || !('topics' in latest) || 'view' in body && body.view !== latest.view.id) return body;
+    return { topic: newestTopic(latest.topics) ?? mintedTopic, ...body };
+  };
+  const post = (path: string, body: object = {}) => fetch(path.startsWith('attachments') ? url(path) : base + path, { method: "POST", headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Array.isArray(body) ? body : { sessionId: stream.records.filter(record => record.type === 'state').at(-1)?.sessionId, ...withTopic(path, body, stream.records) }) });
   const subscribe = async (view: string, query = "") => {
     const viewer = new AbortController();
     t.after(() => viewer.abort());
     const named = await fetch(base + "events?view=" + encodeURIComponent(view) + query, { signal: viewer.signal });
     const opened = sse(Readable.from(named.ok && named.body ? named.body : []));
     const own = () => opened.state.records.filter(record => record.type === 'state').at(-1)?.sessionId;
-    const scoped = (path: string) => base + path + (path.includes('?') ? '&' : '?') + 'view=' + encodeURIComponent(view) + '&sessionId=' + encodeURIComponent(own() ?? '');
+    const scoped = (path: string) => fixtureUrl(path, opened.state.records, view);
     return {
       status: named.status, error: named.ok ? undefined : await named.json(), until: opened.until, records: () => opened.state.records, ended: () => opened.state.ended, close: () => viewer.abort(),
-      get: (path: string) => fetch(scoped(path)),
-      post: (path: string, body: object = {}) => fetch(base + path, { method: "POST", headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sessionId: own(), view, ...body }) }),
+      get: async (path: string) => {
+        if (named.ok && new URL(path, base).pathname === '/items' && !opened.state.records.some(record => record.type === 'state')) await opened.until(ofType('state'));
+        return fetch(scoped(path));
+      },
+      post: (path: string, body: object = {}) => fetch(base + path, { method: "POST", headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sessionId: own(), view, ...withTopic(path, body, opened.state.records) }) }),
     };
   };
   return { pid: child.pid, endStdin: () => child.stdin.end(), post, url, subscribe, until, records: () => stream.records, count: () => stream.records.length, disconnect: () => controller.abort(), close, stdout, stderr, base };
@@ -104,7 +121,7 @@ export const assistantMessage = { ...assistant("stop"), api: "test", provider: "
 const isApiCall = (value: unknown): value is { method: string; path: string; body: string } => typeof value === "object" && value !== null && "method" in value && typeof value.method === "string" && "path" in value && typeof value.path === "string" && "body" in value && typeof value.body === "string";
 export const realPi = fileURLToPath(new URL("./node_modules/.bin/pi", import.meta.url));
 export type Real = { page?: boolean; resources?: boolean; discover?: boolean; panes?: object[]; replies: Reply[]; models?: Model[]; args?: string[]; env?: NodeJS.ProcessEnv; extensions?: Record<string, string>; settings?: object; program?: string; setup?: (paths: { dir: string; cwd: string; sessions: string }) => Promise<string[] | void>; start?: boolean };
-export async function realFixture(t: TestContext, options: Real) {
+export async function realFixture(t: After, options: Real) {
   const hooks: (() => unknown)[] = [];
   t.after(async () => {
     let first: unknown;
@@ -113,14 +130,17 @@ export async function realFixture(t: TestContext, options: Real) {
   });
   const scope: After = { after: hook => { hooks.push(hook); } };
   const dir = await mkdtemp(join(tmpdir(), "koa-real-"));
-  scope.after(() => rm(dir, { recursive: true, force: true }));
+  scope.after(() => {
+    // A fake ko can create its log during removal, but it cannot create the directory again.
+    return rm(dir, { recursive: true, force: true, maxRetries: 3 });
+  });
   const provider = await startProvider(options.replies, 10000, options.models?.map(model => model.id));
   scope.after(() => provider.close());
   const agentDir = join(dir, "agent"), sessions = join(dir, "sessions");
   let cwd = join(dir, "project");
   await Promise.all([mkdir(join(dir, "home")), mkdir(cwd), mkdir(sessions)]);
   cwd = realpathSync(cwd);
-  await writeAgentDir(agentDir, provider.baseUrl, { images: { autoResize: false }, ...options.settings }, options.models);
+  await writeAgentDir(agentDir, provider.baseUrl, { images: { autoResize: false }, koa: { topics: { model: 'off' } }, ...options.settings }, options.models);
   const extensions = await Promise.all(Object.entries(options.extensions ?? {}).map(async ([name, source]) => { const file = join(dir, name); await writeFile(file, source); return ["--extension", file]; }));
   const extra = (await options.setup?.({ dir, cwd, sessions })) ?? [];
   if (options.panes || options.page) {

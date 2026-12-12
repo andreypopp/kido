@@ -17,6 +17,28 @@ use crate::runtime::{
 };
 use crate::sshd::{Forwarding, HOST, Options, Remote};
 
+#[test]
+fn ssh_runtime_page_has_no_tty_and_ends_with_the_lifetime() {
+    if !enabled("KO_E2E_HOST_SSH") {
+        return;
+    }
+    let s = serve(Options::default(), "", &[]);
+    let work = fs::canonicalize(&*s.scratch).unwrap();
+    let pane = s.new_pane(json!({"runtime":"box", "cwd":text_of(&work),
+        "command":{"type":"page","argv":["/bin/sh","-c",format!("cd {}; if test -t 0 || test -t 1; then exit 7; fi; printf '%s' $$ > leader; printf ready > ready; read line", quote(text_of(&work)))]}}));
+    assert_eq!(s.row(&pane)["surface"]["type"], "page");
+    poll("ssh page ready", || work.join("ready").exists());
+    let pid = ko_sys::pid::Pid::new(
+        fs::read_to_string(work.join("leader"))
+            .unwrap()
+            .parse()
+            .unwrap(),
+    )
+    .unwrap();
+    s.delete(&format!("/panes/{pane}")).ok();
+    wait_gone(pid, "ssh page lifetime end");
+}
+
 struct Box {
     rt: Rt,
     remote: Remote,

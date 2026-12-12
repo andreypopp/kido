@@ -1,4 +1,4 @@
-import { Compartment, EditorState, EditorSelection, Prec, Transaction, StateField } from '@codemirror/state';
+import { Compartment, EditorState, EditorSelection, Prec, Transaction, StateField, StateEffect } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin, drawSelection, keymap, placeholder, type Command } from '@codemirror/view';
 import { history, historyKeymap, standardKeymap, insertNewline, insertNewlineAndIndent, isolateHistory } from '@codemirror/commands';
 import { markdownLanguage, insertNewlineContinueMarkup, deleteMarkupBackward } from '@codemirror/lang-markdown';
@@ -23,15 +23,16 @@ export const composerLanguage = new Language(markdownLanguage.data, parser.confi
 
 const outsideComposition = (command: Command): Command => view => !view.compositionStarted && command(view);
 
-export function composer(host: HTMLElement, handlers: { input(user: boolean): void; send(mode: PromptMode): void; drop(event: DragEvent): boolean; paste(event: ClipboardEvent): boolean }) {
+export function composer(host: HTMLElement, handlers: { input(user: boolean): void; send(mode: PromptMode): void; drop(event: DragEvent): boolean; dragover(event: DragEvent): boolean; paste(event: ClipboardEvent): boolean }) {
   const hint = new Compartment(), language = new Compartment(), locked = new Compartment();
-  let label = 'Message koa…', running = false;
+  let label = 'Message koa…', running = false, plain = false;
+  const setPlain = StateEffect.define<boolean>();
   const mode = StateField.define<ReturnType<typeof bashCommand>>({
     create: () => undefined,
-    update(value, transaction) { return !transaction.docChanged ? value : transaction.newDoc.sliceString(0, 1) === '!' ? bashCommand(transaction.newDoc.toString()) : undefined; },
+    update(value, transaction) { return plain ? undefined : !transaction.docChanged && !transaction.effects.some(effect => effect.is(setPlain)) ? value : transaction.newDoc.sliceString(0, 1) === '!' ? bashCommand(transaction.newDoc.toString()) : undefined; },
   });
-  const completions = completion(host, () => handlers.send('prompt'), mode);
-  const refreshMode = () => host.parentElement?.classList.toggle('bash-mode', !!view.state.field(mode) || running && empty());
+  const completions = completion(() => handlers.send('prompt'), mode, () => !plain);
+  const refreshMode = () => host.parentElement?.classList.toggle('ko-draft-code', !!view.state.field(mode) || running && empty());
   const empty = () => view.state.doc.length === 0;
   const prompts = promptHistory(async () => {
     const response = await fetch(scoped('/history', document.body.dataset.sessionId || undefined));
@@ -65,7 +66,7 @@ export function composer(host: HTMLElement, handlers: { input(user: boolean): vo
     parent: host,
     extensions: [
       history(),
-      EditorView.domEventHandlers({ drop: event => handlers.drop(event), paste: event => handlers.paste(event) }),
+      EditorView.domEventHandlers({ drop: event => handlers.drop(event), dragover: event => handlers.dragover(event), paste: event => handlers.paste(event) }),
       language.of(composerLanguage),
       ViewPlugin.fromClass(class {
         decorations = Decoration.none;
@@ -185,6 +186,7 @@ export function composer(host: HTMLElement, handlers: { input(user: boolean): vo
   return {
     empty,
     resetCompletion: completions.reset,
+    plain(value: boolean) { plain = value; completions.reset(); view.dispatch({ effects: setPlain.of(value) }); refreshMode(); },
     bash: () => view.state.field(mode),
     running(value: boolean) { running = value; refreshMode(); },
     text: () => view.state.doc.toString(),

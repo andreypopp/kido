@@ -510,6 +510,55 @@ fn shell_dotfile_isolation() {
 }
 
 #[test]
+fn login_command_keeps_the_page_program_group() {
+    use std::os::fd::AsFd;
+
+    use ko_sys::pid::Exit;
+    use ko_sys::spawn::{self, Env};
+
+    use crate::harness::poll;
+
+    for flavour in [Flavour::Bash, Flavour::Zsh] {
+        let shell = shell_of(&flavour).expect("page group test needs bash and zsh");
+        let home = Dir::new("ko-page-group-");
+        let fixture = script(
+            &home,
+            "fixture",
+            "#!/bin/sh\nps -o pgid= -p $$ > group\nprintf ready > ready\nread line\nprintf ended > ended\n",
+        );
+        let mut env = test_env(&home);
+        env.push(format!("KO_SHELL={}", shell.display()).into_bytes());
+        let (input, lifetime) = std::io::pipe().unwrap();
+        let output = fs::File::create(home.join("output")).unwrap();
+        let program = spawn::grouped(
+            &ko(),
+            &["shell", "--", text_of(&fixture)],
+            &[(input.as_fd(), 0), (output.as_fd(), 1), (output.as_fd(), 2)],
+            Env::Only(&env),
+            Some(&home),
+        )
+        .unwrap();
+        drop(input);
+        poll("page fixture ready", || home.join("ready").exists());
+        let group = fs::read_to_string(home.join("group")).unwrap();
+        assert_eq!(
+            group.trim(),
+            program.pid().to_string(),
+            "{} moved the page fixture out of its owned Program group",
+            shell.display()
+        );
+        assert_eq!(program.peek_exit().unwrap(), None);
+        assert!(!home.join("ended").exists());
+        drop(lifetime);
+        poll("page fixture ended after lifetime EOF", || {
+            program.peek_exit().unwrap().is_some()
+        });
+        assert_eq!(program.reap().unwrap(), Exit::Exited(0));
+        assert_eq!(fs::read_to_string(home.join("ended")).unwrap(), "ended");
+    }
+}
+
+#[test]
 fn login_command() {
     let scratch = Dir::new("ko-login-");
     let bin_dir = fs::canonicalize(ko().parent().unwrap().join("../share/ko/bin")).unwrap();

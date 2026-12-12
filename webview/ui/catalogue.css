@@ -1,0 +1,84 @@
+@import "./tokens.css";
+@import "./popup.css";
+@import "./band.css";
+@import "./page.css";
+@import "./text-button.css";
+@import "./toggle-words.css";
+@import "./foot-cells.css";
+@import "./meter.css";
+@import "./chip.css";
+@import "./line-field.css";
+@import "./count.css";
+@import "./time.css";
+@import "./notice-line.css";
+@import "./dots.css";
+@import "./run-line.css";
+@import "./diff-lines.css";
+@import "./facts.css";
+@import "./prose.css";
+@import "./path-row.css";
+@import "./cursor-row.css";
+@import "./dot.css";
+@import "./list.css";
+@import "./load-row.css";
+@import "./overlay.css";
+@import "./image.css";
+@import "./topic-colour.css";
+@import "./topics-list.css";
+.ko-catalogue {
+  position: relative;
+  box-sizing: border-box;
+  min-height: 100vh;
+  margin: 0;
+  padding: var(--s-6);
+  background: var(--ko-bg);
+}
+.ko-catalogue > * { font-size: var(--fs-ui); }
+.ko-catalogue h1 { font-size: var(--fs-ui); font-weight: 600; }
+.ko-catalogue h1, .ko-catalogue p { margin: 0 0 var(--s-4); }
+.ko-catalogue-controls { display: flex; flex-wrap: wrap; gap: var(--s-4); }
+.ko-catalogue-controls button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+}
+.ko-catalogue-pane {
+  position: relative;
+  box-sizing: border-box;
+  width: min(100%, round(calc(var(--px) * 640), 1px));
+  height: round(calc(var(--px) * 280), 1px);
+  margin-top: var(--s-6);
+}
+.ko-catalogue-anchor { position: absolute; }
+.ko-catalogue-neighbour { position: absolute; bottom: 0; left: 0; }
+.ko-catalogue-second { font: var(--fs-ui)/var(--lh-ui) var(--prose); }
+.ko-catalogue h2 { margin: var(--s-6) 0 var(--s-3); color: var(--faint-text); font: 600 var(--fs-mini)/var(--lh-ui) var(--code); }
+.ko-catalogue-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s-6); }
+.ko-catalogue-prose { margin: var(--s-5) 0; padding: 0 var(--side); }
+.ko-catalogue-queued, .ko-catalogue-faint { color: var(--secondary); }
+.ko-catalogue-faint { color: var(--faint-text); }
+.ko-catalogue-fields { display: grid; gap: var(--s-5); max-width: round(calc(var(--px) * 320), 1px); }
+.ko-catalogue section[data-component="band"] { margin-inline: calc(var(--s-6) * -1); }
+.ko-catalogue section[data-component="band"] > .ko-toggle-words { margin: var(--s-4) var(--side); }
+.ko-catalogue-turn { margin-inline: calc(var(--s-6) * -1); }
+.ko-catalogue-text { display: grid; gap: var(--s-5); max-width: var(--measure); box-sizing: border-box; padding: var(--s-5) var(--side); }
+.ko-catalogue-message { display: flex; align-items: baseline; gap: var(--s-5); }
+.ko-catalogue-message > .ko-prose { flex: 1; }
+html:has(.ko-catalogue) { background: var(--ko-bg); }
+.ko-catalogue-theme { position: fixed; top: var(--s-6); right: var(--s-6); z-index: 2; }
+.ko-catalogue-static { box-sizing: border-box; width: round(calc(var(--px) * 320), 1px); border: 1px solid var(--line-color); }
+.ko-catalogue-static .ko-row { height: var(--h-row); padding: 0 var(--popup-row-inset); white-space: nowrap; }
+.ko-catalogue-list { max-width: var(--measure); }
+.ko-catalogue-list > .ko-empty, .ko-catalogue-list > .ko-load-row { margin-block-start: var(--s-4); }
+.ko-catalogue-pane[data-component="overlay"] { height: round(calc(var(--px) * 160), 1px); }
+.ko-catalogue-columns { --ko-columns: round(calc(var(--px) * 230), 1px) 1fr auto; }
+.ko-catalogue-image { width: round(calc(var(--px) * 150), 1px); height: round(calc(var(--px) * 92), 1px); margin-inline-end: var(--s-4); }
+.ko-catalogue-big { width: 60%; height: 60%; }
+.ko-catalogue-narrow { position: relative; width: round(calc(var(--px) * 300), 1px); margin-top: var(--s-5); }
+.ko-catalogue-static .ko-row { box-shadow: none; }
+.ko-catalogue-static .ko-row[aria-selected="true"] { background: color-mix(in srgb, var(--ko-fg) var(--marked), var(--ko-bg)); }
+.ko-catalogue-topics { display: grid; gap: var(--s-5); }
+.ko-catalogue-topics-wide { width: round(calc(var(--px) * 300), 1px); }
+.ko-catalogue-topics-narrow { position: relative; width: round(calc(var(--px) * 340), 1px); height: calc(var(--h-row) * 11); }

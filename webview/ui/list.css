@@ -1,0 +1,12 @@
+.ko-list { display: flex; flex-direction: column; outline: 0; }
+.ko-list-from-bottom { flex-direction: column-reverse; }
+.ko-columns {
+  display: grid;
+  grid-template-columns: var(--ko-columns);
+  column-gap: var(--s-6);
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+}
+.ko-columns > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ko-empty { color: var(--secondary); }

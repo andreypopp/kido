@@ -27,15 +27,16 @@ import { commandCatalog, parseCommand, dispatchCommand } from './koa-commands.ts
 import { installedIdentity } from './koa-identity.ts';
 import { bashCommand } from "./prompt.ts";
 import { koaEditor, openPathEditor } from "./koa-editor.ts";
+import { wholePath } from "./path-token.ts";
 import { pathPreviews } from './koa-path-preview.ts';
 import { findOnPath, apiArgs } from "./runtime-exec.ts";
 import { fileSource, jobView, liveSource } from "./koa-job-view.ts";
-import { type JobSnapshot } from "./records.ts";
+import { parseTopicId, parseTopicName, type TopicId, type JobSnapshot } from "./records.ts";
 import type { Agent, Selection, Tree } from "./koa-agents.ts";
 import { jobRecord } from "./koa-status.ts";
-import type { AgentView, Own } from "./koa-view.ts";
+import type { AgentView, Own, TopicModels } from "./koa-view.ts";
 import { agentCompletionItems, type AgentRow } from "./agents.ts";
-import { ATTACHMENT_LIMITS, type ViewGone, type PromptMode, type PageRecord, type State, type ThinkingLevel, type Dialog, type CompletionCommand, type CompletionQuery, type SessionStats, type Bash, type View, metricsRequest } from "./koa-records.ts";
+import { ATTACHMENT_LIMITS, type ViewGone, type QueuedPrompt, type PromptMode, type PageRecord, type State, type ThinkingLevel, type Dialog, type CompletionCommand, type CompletionQuery, type SessionStats, type Bash, type View, metricsRequest } from "./koa-records.ts";
 
 enableCompileCache();
 
@@ -105,6 +106,7 @@ async function main(): Promise<void> {
   });
   const reloaded = process.env.KOA_RELOAD === undefined ? undefined : Number(process.env.KOA_RELOAD);
   delete process.env.KOA_RELOAD;
+  const reloadTopic = parseTopicId(process.env.KOA_RELOAD_TOPIC); delete process.env.KOA_RELOAD_TOPIC;
   const location = pathToFileURL(process.argv[1] ?? "");
   const parsed = parseKoaArgs(process.argv.slice(2));
   if (parsed.values.help) {
@@ -307,11 +309,12 @@ Everything after -- is message text.
     const compose = (agent: Agent) => (own: Own): State => {
       const view = agentViewOf(agent);
       const common = { ...own, dialogs: closeDialog ? [closeDialog, ...own.dialogs] : own.dialogs, pathEditor, ...(agent === tree.selected() ? { edit: edits.view() } : {}), agents: agentsFor(agent) };
-      return view.type === 'root' ? { ...common, view: { ...view, type: 'root' } } : { ...common, view: { ...view, type: 'subagent' } };
+      return view.type === 'root' ? { ...common, ...agent.view.topicsState(), view: { ...view, type: 'root' } } : { ...common, view: { ...view, type: 'subagent' } };
     };
-    const makeView = (agentRef: () => Agent, parent: Agent | undefined, name: string | undefined, cwd: string): AgentView => {
+    const makeView = (agentRef: () => Agent, parent: Agent | undefined, name: string | undefined, cwd: string, topics: TopicModels | undefined): AgentView => {
       const first = !parent;
       return createView({
+        root: topics,
         sessionEntryToContextMessages: sdk.pi.sessionEntryToContextMessages,
         dir: join(dir, randomUUID()), metrics: metricsFile !== undefined, attached, name, cwd: first ? process.cwd() : cwd, home: homedir(),
         agent: () => { const agent = agentRef(); if (!agent.runtime) throw new Error("the agent is not started"); return { session: agent.runtime.session, runtime: agent.runtime }; },
@@ -417,27 +420,27 @@ Everything after -- is message text.
       }
     };
     const isRoot = (agent: Agent) => agent === root();
-    const rootOnly = (agent: Agent, command: string): boolean => {
+    const rootOnly = (agent: Agent, command: string, topic?: TopicId): boolean => {
       if (isRoot(agent)) return false;
-      agent.view.hooks.notify(`/${command}: only in @${rootName()}'s view`, "warning");
+      agent.view.feed.notify(`/${command}: only in @${rootName()}'s view`, "warning", topic);
       return true;
     };
-    const restartKoa = (agent: Agent, response: ServerResponse) => {
+    const restartKoa = (agent: Agent, response: ServerResponse, topic?: TopicId) => {
       const source = existsSync(new URL("page/page.ts", location));
       const found = source ? process.execPath : findOnPath("koa");
       if (!found) {
-        agent.view.feed.notify("/restart: koa was not found on PATH", "error");
-        respond(response, 200, JSON.stringify({ disposition: "handled", action: { type: "none" } }));
+        agent.view.feed.notify("/restart: koa was not found on PATH", "error", topic);
+        respond(response, 200, JSON.stringify({ disposition: "handled", action: { type: "none" }, row: true }));
         return;
       }
       const restart = () => {
         if (reloading) return;
         reloading = true;
         const ended = tree.all().filter(agent => agent.parent).length;
-        void shutdown().then(() => Promise.all([process.stdout, process.stderr].map(stream => new Promise<void>(resolve => { const timer = later(resolve, QUIT_REPLY_MS); stream.write("", () => { clearTimeout(timer); resolve(); }); })))).then(() => { if (!process.execve) throw Error("this node has no process.execve"); process.execve(found, [found, ...(source ? [fileURLToPath(location)] : []), ...restartArgs(parsed, root().view.state.sessionFile, true)], { ...process.env, KOA_RELOAD: String(ended) }); }).catch(error => { process.stderr.write(`koa: reload: ${errorText(error)}\n`); process.exitCode = 1; });
+        void shutdown().then(() => Promise.all([process.stdout, process.stderr].map(stream => new Promise<void>(resolve => { const timer = later(resolve, QUIT_REPLY_MS); stream.write("", () => { clearTimeout(timer); resolve(); }); })))).then(() => { if (!process.execve) throw Error("this node has no process.execve"); process.execve(found, [found, ...(source ? [fileURLToPath(location)] : []), ...restartArgs(parsed, root().view.state.sessionFile, true)], { ...process.env, KOA_RELOAD: String(ended), ...(topic ? { KOA_RELOAD_TOPIC: topic } : {}) }); }).catch(error => { process.stderr.write(`koa: reload: ${errorText(error)}\n`); process.exitCode = 1; });
       };
       afterReply(response, QUIT_REPLY_MS, restart);
-      respond(response, 200, JSON.stringify({ disposition: "handled", action: { type: "reload" } }));
+      respond(response, 200, JSON.stringify({ disposition: "handled", action: { type: "reload" }, row: false }));
     };
     const reloadBusy = () => tree.all().some(agent => agent.view.reloadBusy()) || edits.busy();
     const startRoot = async () => {
@@ -453,7 +456,7 @@ Everything after -- is message text.
       } catch (error) { v.fail(error); return false; }
     };
     let started = false;
-    const reload = async (agent: Agent, response: ServerResponse) => {
+    const reload = async (agent: Agent, response: ServerResponse, topic?: TopicId) => {
       const busy = reloadBusy();
       let failure: unknown;
       if (!busy) {
@@ -473,23 +476,25 @@ Everything after -- is message text.
         if (v.life.type === "reloading") { v.life = { type: "ready" }; v.publish(); }
         for (const member of agents) member.view.replaySwitching();
       }
-      const answer = () => respond(response, 200, JSON.stringify({ disposition: "handled", action: { type: "none" } }));
+      const answer = (row: boolean) => respond(response, 200, JSON.stringify({ disposition: "handled", action: { type: "none" }, row }));
       const feed = agent.view.feed;
-      if (failure !== undefined) { feed.notify(errorText(failure), "error"); answer(); return; }
+      if (failure !== undefined) { feed.notify(errorText(failure), "error", topic); answer(true); return; }
       const page = await readPage(location).catch(() => undefined);
       const now = await installedIdentity(location).catch(() => undefined);
       const blocked = "a turn, a command, a queue, a dialog or an editor is open";
       if (identity !== undefined && now !== undefined && now !== identity) {
-        feed.notify(busy ? `agents not reloaded: ${blocked} · /restart needed to load the new koa` : "reloaded · /restart needed to load the new koa", busy ? "warning" : "info");
-      } else if (!page) feed.notify("page could not be read · keeping the current page", "warning");
+        feed.notify(busy ? `agents not reloaded: ${blocked} · /restart needed to load the new koa` : "reloaded · /restart needed to load the new koa", busy ? "warning" : "info", topic);
+      } else if (!page) feed.notify("page could not be read · keeping the current page", "warning", topic);
       else if (identity !== undefined && now === identity && page.hash !== served.hash) {
-        feed.notify(busy ? `new page · agents not reloaded: ${blocked}` : "reloaded · new page", busy ? "warning" : "info");
+        feed.notify(busy ? `new page · agents not reloaded: ${blocked}` : "reloaded · new page", busy ? "warning" : "info", topic);
         swapPage(page);
-      } else feed.notify(busy ? `reload: not while ${blocked}` : "reloaded", busy ? "warning" : "info");
-      answer();
+      } else feed.notify(busy ? `reload: not while ${blocked}` : "reloaded", busy ? "warning" : "info", topic);
+      answer(busy || !page);
     };
-    const owned = ({ agent, valid }: Req, owner: AgentSession) => { if (agent.session !== owner || agent.torn.has(owner) || !valid()) throw new Error("pi session changed"); };
-    const queuePrompt = async (agent: Agent, session: AgentSession, text: string, requested: PromptMode | "steer", files: Awaited<ReturnType<AgentView["attached"]["prepare"]>>, validate: () => void) => {
+    const alive = (agent: Agent, owner: AgentSession) => { if (!koaAgents.alive(agent, owner)) throw new Error('pi session changed'); };
+    const owned = ({ agent, valid }: Req, owner: AgentSession) => { alive(agent, owner); if (!valid()) throw new Error('pi session changed'); };
+    const restoreAttachments = (v: AgentView, prompts: readonly QueuedPrompt[]) => v.attached.restore(prompts.flatMap(prompt => prompt.attachments.map(file => file.id)));
+    const preparePrompt = async (agent: Agent, session: AgentSession, text: string, requested: PromptMode | "steer", files: Awaited<ReturnType<AgentView["attached"]["prepare"]>>, validate: () => void) => {
       const v = agent.view;
       validate();
       const message = [text, ...files.paths].filter(Boolean).join("\n");
@@ -498,15 +503,47 @@ Everything after -- is message text.
       const unknown = typed.filter(name => !discovered.includes(name));
       validate();
       const warning = unknown.length ? `${unknown.map(name => `@${name}`).join(", ")} ${unknown.length === 1 ? "matches" : "match"} no agent` : undefined;
-      const sending = v.state.working ? requested === "follow_up" ? "followUp" : "steer" : "prompt";
-      const entry = v.prompts.add(message, sending, files.files, warning);
-      try {
-        const disposition = await koaAgents.submitPrompt(v.hooks.notify, session, message, { ...(files.images.length ? { images: files.images } : {}), ...(sending !== "prompt" ? { streamingBehavior: sending } : {}) });
-        return { entry, disposition };
-      } catch (error) { v.prompts.reject(entry); throw error; }
+      return async () => {
+        alive(agent, session);
+        const sending = v.state.working ? requested === 'follow_up' ? 'followUp' : 'steer' : 'prompt';
+        const entry = v.prompts.add(message, sending, files.files, warning);
+        try {
+          const disposition = await koaAgents.submitPrompt(v.hooks.notify, session, message, { ...(files.images.length ? { images: files.images } : {}), ...(sending !== 'prompt' ? { streamingBehavior: sending } : {}), accepted: disposition => { if (disposition === 'started' && sending !== 'prompt') v.prompts.started(entry); } });
+          if (disposition === 'handled') v.prompts.reject(entry);
+          return disposition;
+        } catch (error) { v.prompts.reject(entry); throw error; }
+      };
     };
     type Req = { address: ViewAddress; selection: Selection; agent: Agent; valid(): boolean };
-    const routes: Record<string, { method: "GET" | "POST"; access: Access; scope: "agent" | "view" | "job"; handle(value: unknown, response: ServerResponse, req: Req): void | Promise<void> }> = {
+    type Route = { method: 'GET' | 'POST'; access: Access; scope: 'agent' | 'view' | 'job'; handle(value: unknown, response: ServerResponse, req: Req): void | Promise<void> };
+    const topicRoute = (handle: (value: Record<string, unknown>, response: ServerResponse, view: AgentView) => ReturnType<AgentView['nameTopic']> | undefined): Route => ({
+      method: 'POST', access: 'session', scope: 'agent', handle: (value, response, req) => {
+        const { agent } = req, view = agent.view, owner = agent.session;
+        return view.serial(async () => {
+          owned(req, owner);
+          if (agent.parent) { respond(response, 409, JSON.stringify({ error: 'Topics belong to the root view' })); return; }
+          if (!isRecord(value)) { respond(response, 400, JSON.stringify({ error: 'A topic request is required' })); return; }
+          const result = handle(value, response, view);
+          if (!result) return;
+          switch (result.type) {
+            case 'changed': case 'unchanged': respond(response, 200, '{}'); break;
+            case 'unknown': respond(response, 404, JSON.stringify({ error: 'The topic does not exist' })); break;
+            case 'refused': switch (result.reason) {
+              case 'running': respond(response, 409, JSON.stringify({ error: 'The running topic cannot be archived' })); break;
+              case 'same': respond(response, 400, JSON.stringify({ error: 'A topic cannot merge into itself' })); break;
+              case 'stale': respond(response, 409, JSON.stringify({ error: 'The transcript changed' })); break;
+              case 'row': respond(response, 400, JSON.stringify({ error: 'The row has no turn' })); break;
+            }
+          }
+        });
+      },
+    });
+    const topicId = (value: unknown, response: ServerResponse): TopicId | undefined => {
+      const id = parseTopicId(value);
+      if (!id) respond(response, 400, JSON.stringify({ error: 'A valid topic id is required' }));
+      return id;
+    };
+    const routes: Record<string, Route> = {
       "/view": { method: "POST", access: "any", scope: "view", handle: (value, response) => {
         const id = idBody(value);
         if ("error" in id) { respond(response, 400, JSON.stringify(id)); return; }
@@ -581,21 +618,25 @@ Everything after -- is message text.
         const builtin = isRecord(value) && typeof value.text === 'string' ? parseCommand(value.text, catalog) : undefined;
         const prompt = promptBody(builtin && isRecord(value) ? { ...value, attachments: [] } : value);
         if ("error" in prompt) { respond(response, 400, JSON.stringify(prompt)); return; }
+        const topic = isRecord(value) ? parseTopicId(value.topic) : undefined;
+        if (v.gate ? !topic : isRecord(value) && value.topic !== undefined) { respond(response, 400, JSON.stringify({ error: v.gate ? 'A topic is required' : 'A subagent has no topics' })); return; }
         const bash = bashCommand(prompt.text);
         if (bash) {
           const refusal = prompt.attachments.length ? 'a command takes no attachments' : v.state.bash.some(item => item.phase !== 'completed') ? 'a command is already running' : v.state.bash.length >= MAX_PENDING_BASH ? 'too many commands wait for the turn to end' : !bash.command.trim() ? 'a command is required' : undefined;
           if (refusal) { respond(response, 409, JSON.stringify({ error: refusal })); return; }
           const { command: shellCommand, excludeFromContext } = bash;
+          if (topic) v.prepareCommand(topic, shellCommand);
           const owner = agent.session, ownerSession = v.state.sessionId;
           let running: (Bash & { phase: 'running' | 'cancelling' }) | undefined;
           v.background((async () => {
             try {
               const id = v.nextBash();
-              running = { id, command: shellCommand, excludeFromContext, phase: 'running', started: Date.now(), output: { text: '', cut: 0 } };
+              running = { id, ...(topic ? { topic } : {}), command: shellCommand, excludeFromContext, phase: 'running', started: Date.now(), output: { text: '', cut: 0 } };
               v.state.bash.push(running); v.publish();
               const result = await koaAgents.runBash(owner, shellCommand, excludeFromContext, id);
               if (owner !== agent.session || ownerSession !== v.state.sessionId || !running || !v.state.bash.includes(running)) return;
-              const completed: Bash = { id: running.id, command: shellCommand, excludeFromContext, phase: 'completed', started: running.started, ended: Date.now(), result: bashResult(result) };
+              if (topic) v.completeCommand(topic);
+              const completed: Bash = { id: running.id, ...(topic ? { topic } : {}), command: shellCommand, excludeFromContext, phase: 'completed', started: running.started, ended: Date.now(), result: bashResult(result) };
               v.state.bash = v.state.bash.map(item => item === running ? completed : item);
               v.clearBashTimer(); v.publish();
               v.settleBash();
@@ -604,55 +645,101 @@ Everything after -- is message text.
               else if (owner === agent.session && ownerSession === v.state.sessionId) throw error;
             }
           })());
-          respond(response, 200, JSON.stringify({ disposition: 'handled', action: { type: 'none' } })); return;
+          respond(response, 200, JSON.stringify({ disposition: 'handled', action: { type: 'none' }, row: true })); return;
         }
         if (builtin) {
-          if (["new", "resume", "reload", "restart", "quit"].includes(builtin.command.name) && rootOnly(agent, builtin.command.name)) { respond(response, 200, JSON.stringify({ disposition: 'handled', action: { type: 'none' } })); return; }
+          if (["new", "resume", "reload", "restart", "quit"].includes(builtin.command.name) && rootOnly(agent, builtin.command.name, topic)) { respond(response, 200, JSON.stringify({ disposition: 'handled', action: { type: 'none' }, row: false })); return; }
+          let row = false;
           const action = await dispatchCommand(builtin, {
-            packageRoot, session: agent.session, notify: v.feed.notify, outcome: v.feed.command,
-            stats: () => v.feed.command({ type: 'session', stats: agent.session.getSessionStats(), name: v.state.name, model: v.state.model, thinking: v.state.thinking }),
+            packageRoot, session: agent.session,
+            notify: (text, level) => { row = true; v.feed.notify(text, level, topic); },
+            outcome: result => { row = true; v.feed.command(result, topic); },
+            stats: () => { row = true; v.feed.command({ type: 'session', stats: agent.session.getSessionStats(), name: v.state.name, model: v.state.model, thinking: v.state.thinking }, topic); },
             thinking: async level => {
               const parsed = thinkingBody({ level: level.toLowerCase() }, v.state.levels);
-              if ('error' in parsed) { v.feed.notify(`Unknown thinking level: ${level}`, 'warning'); return; }
-              agent.session.setThinkingLevel(parsed.level); v.announce();
+              if ('error' in parsed) { row = true; v.feed.notify(`Unknown thinking level: ${level}`, 'warning', topic); return; }
+              agent.session.setThinkingLevel(parsed.level); v.announce(topic);
             },
-            setModel: async model => { await v.setModel(model); v.announce(); },
+            setModel: async model => { await v.setModel(model); v.announce(topic); },
             compact: instructions => {
               if (v.compaction || v.compactRequest && !v.compactRequest.ended) return;
-              const request = { ended: false }; v.compactRequest = request;
+              row = true;
+              const request = { ended: false, topic }; v.compactRequest = request;
               v.background(agent.session.compact(instructions).catch(error => { if (!request.ended) v.finishCompaction({ type: 'failed', message: errorText(error) }); }).finally(() => { if (v.compactRequest === request) v.compactRequest = undefined; }));
             },
           });
           if (action.type === 'quit') { await routes['/quit']?.handle({}, response, req); return; }
-          if (action.type === 'reload') { await reload(agent, response); return; }
-          if (action.type === 'restart') { restartKoa(agent, response); return; }
-          respond(response, 200, JSON.stringify({ disposition: 'handled', action })); return;
+          if (action.type === 'reload') { await reload(agent, response, topic); return; }
+          if (action.type === 'restart') { restartKoa(agent, response, topic); return; }
+          respond(response, 200, JSON.stringify({ disposition: 'handled', action, row })); return;
         }
         const owner = agent.session;
         const files = await v.attached.prepare(prompt.attachments);
-        const { entry, disposition } = await v.serial(() => queuePrompt(agent, owner, prompt.text, prompt.mode, files, () => owned(req, owner)));
-        if (disposition === 'handled') { v.prompts.reject(entry); respond(response, 200, JSON.stringify({ disposition: 'handled', action: { type: 'none' } })); return; }
+        let accepted: 'started' | 'queued' | 'handled' | undefined;
+        const decision = await v.serial(async () => {
+          const submit = await preparePrompt(agent, owner, prompt.text, prompt.mode, files, () => owned(req, owner));
+          const send = async () => { accepted = await submit(); return accepted === 'handled' ? 'none' as const : 'run' as const; };
+          return v.gate && topic ? v.gate.enter({ source: { type: 'chosen', topic }, send, text: prompt.text, prompt: { text: prompt.text, attachments: files.files } }) : { type: 'sent' as const, accepted: send() };
+        });
+        if (decision.type === 'sent') await decision.accepted;
+        const disposition = decision.type === 'held' ? 'queued' : accepted;
+        if (!disposition) throw new Error('The prompt was not sent');
+        if (disposition === 'handled') { respond(response, 200, JSON.stringify({ disposition: 'handled', action: { type: 'none' }, row: false })); return; }
         v.attached.consume(prompt.attachments, disposition === "queued" ? "queued" : "used");
         respond(response, 200, JSON.stringify({ disposition }));
       } },
-      "/abort": { method: "POST", access: "session", scope: "agent", handle: (_value, response, { agent }) => {
-        const v = agent.view;
-        const running = v.state.bash.find(item => item.phase === 'running');
-        if (running) { running.phase = 'cancelling'; v.publish(); }
-        if (running) agent.session.abortBash(); else return agent.session.abort().then(() => respond(response, 200, "{}"));
-        respond(response, 200, "{}");
+      "/abort": { method: "POST", access: "session", scope: "agent", handle: async (value, response, req) => {
+        owned(req, req.agent.session);
+        if (!isRecord(value) || value.target !== 'command' && value.target !== 'turn') { respond(response, 400, JSON.stringify({ error: 'An abort target is required' })); return; }
+        const result = await req.agent.view.abort(value.target);
+        respond(response, result === 'done' ? 200 : 409, result === 'done' ? '{}' : JSON.stringify({ error: 'No command is running' }));
       } },
-      "/queue/clear": { method: "POST", access: "session", scope: "agent", handle: (_value, response, req) => { const { agent } = req, v = agent.view, owner = agent.session; return v.serial(async () => {
+      '/topics/name': topicRoute((value, response, view) => {
+        const id = topicId(value.topic, response); if (!id) return;
+        const name = parseTopicName(value.name);
+        if (!name) { respond(response, 400, JSON.stringify({ error: 'A valid topic name is required' })); return; }
+        return view.nameTopic(id, name);
+      }),
+      '/topics/archive': topicRoute((value, response, view) => {
+        const id = topicId(value.topic, response); if (!id) return;
+        const archived = value.archived;
+        if (typeof archived !== 'boolean') { respond(response, 400, JSON.stringify({ error: 'An archived state is required' })); return; }
+        return view.archiveTopic(id, archived);
+      }),
+      '/topics/merge': topicRoute((value, response, view) => {
+        const source = topicId(value.from, response); if (!source) return;
+        const target = topicId(value.into, response); if (!target) return;
+        return view.mergeTopic(source, target);
+      }),
+      '/topics/turn': topicRoute((value, response, view) => {
+        const id = topicId(value.topic, response); if (!id) return;
+        const { epoch, seq } = value;
+        if (typeof epoch !== 'string' || typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq < 0) { respond(response, 400, JSON.stringify({ error: 'An epoch and a non-negative row number are required' })); return; }
+        return view.moveTurn(epoch, seq, id);
+      }),
+      "/queue/clear": { method: "POST", access: "session", scope: "agent", handle: (value, response, req) => { const { agent } = req, v = agent.view, owner = agent.session; return v.serial(async () => {
         owned(req, owner);
+        const topic = isRecord(value) ? parseTopicId(value.topic) : undefined;
+        if (v.gate && !topic) { respond(response, 400, JSON.stringify({ error: 'A topic is required' })); return; }
+        const held = v.gate && topic ? v.gate.takeBack(topic) : [];
         v.prompts.beginClear();
         try {
-          const restored = v.prompts.takeBack(owner.clearQueue());
-          v.attached.restore([...restored.steering, ...restored.followUp].flatMap(entry => entry.attachments.map(file => file.id)));
+          const restored = !v.gate || !topic || v.gate.turn() === topic ? v.prompts.takeBack(owner.clearQueue()) : { steering: [], followUp: [] };
+          restored.followUp.push(...held);
+          restoreAttachments(v, [...restored.steering, ...restored.followUp]);
           v.publish(); respond(response, 200, JSON.stringify(restored));
         } finally { v.prompts.endClear(); }
       }); } },
       "/queue/remove": { method: "POST", access: "session", scope: "agent", handle: (value, response, req) => { const { agent } = req, v = agent.view, owner = agent.session; return v.serial(async () => {
         owned(req, owner);
+        const topic = isRecord(value) ? parseTopicId(value.topic) : undefined;
+        if (v.gate && !topic) { respond(response, 400, JSON.stringify({ error: 'A topic is required' })); return; }
+        if (isRecord(value) && value.kind === 'held' && typeof value.index === 'number' && Number.isSafeInteger(value.index) && value.index >= 0 && typeof value.text === 'string') {
+          const selected = v.gate?.held()[value.index];
+          const removed = v.gate?.remove(value.index, value.text);
+          if (removed && selected) restoreAttachments(v, [selected]);
+          v.publish(); respond(response, removed ? 200 : 409, JSON.stringify(removed ? {} : { error: 'The queue changed' })); return;
+        }
         if (!isRecord(value) || value.kind !== "steer" && value.kind !== "follow-up" || typeof value.index !== "number" || !Number.isSafeInteger(value.index) || value.index < 0 || typeof value.text !== "string") { respond(response, 400, JSON.stringify({ error: "A queue kind, index and text are required" })); return; }
         const { kind, index, text } = value;
         const shown = v.queue();
@@ -661,7 +748,7 @@ Everything after -- is message text.
         try {
           const restored = v.prompts.takeBack(owner.clearQueue());
           const all = [...restored.steering.map(entry => ({ entry, behavior: "steer" as const })), ...restored.followUp.map(entry => ({ entry, behavior: "follow_up" as const }))];
-          v.attached.restore(all.flatMap(({ entry }) => entry.attachments.map(file => file.id)));
+          restoreAttachments(v, all.map(({ entry }) => entry));
           const list = kind === "steer" ? restored.steering : restored.followUp;
           const selected = list[index];
           const stale = selected?.text !== text;
@@ -671,8 +758,8 @@ Everything after -- is message text.
             let failure: string | undefined;
             try {
               owned(req, owner);
-              const sent = await queuePrompt(agent, owner, entry.text, behavior, await v.attached.prepare(ids), () => owned(req, owner));
-              if (sent.disposition === "handled") v.prompts.reject(sent.entry); else v.attached.consume(ids, "queued");
+              const send = await preparePrompt(agent, owner, entry.text, behavior, await v.attached.prepare(ids), () => owned(req, owner));
+              if (await send() !== 'handled') v.attached.consume(ids, 'queued');
             } catch (error) { failure = errorText(error); }
             if (failure !== undefined) {
               const unsent = keep.slice(done);
@@ -708,12 +795,21 @@ Everything after -- is message text.
         agent.view.removeDialog(dialog.id, answer); respond(response, 200, "{}");
       } },
       "/editor/path": { method: "POST", access: "session", scope: "agent", handle: async (value, response, { agent, valid }) => {
-        if (!isRecord(value) || typeof value.text !== "string") { respond(response, 400, JSON.stringify({ error: "A path text is required" })); return; }
+        if (!isRecord(value)) { respond(response, 400, JSON.stringify({ error: "A path is required" })); return; }
+        let input: string | { path: string };
+        if ("attachment" in value) {
+          const ref = value.attachment;
+          const path = isRecord(ref) && Number.isSafeInteger(ref.seq) && Number.isSafeInteger(ref.index) && Number(ref.seq) >= 0 && Number(ref.index) >= 0 ? agent.view.feed.attachmentPath(Number(ref.seq), Number(ref.index)) : undefined;
+          if (path === undefined) { respond(response, 400, JSON.stringify({ error: "An attached file is required" })); return; }
+          input = wholePath(path);
+        } else if (typeof value.text === "string") input = value.text;
+        else { respond(response, 400, JSON.stringify({ error: "A path text is required" })); return; }
+        const text = typeof input === "string" ? input : input.path;
         const self = process.env.KO_PANE;
-        if (!pathEditor || !self) { respond(response, 200, JSON.stringify({ type: "warning", text: `${value.text}: cannot open an editor here` })); return; }
+        if (!pathEditor || !self) { respond(response, 200, JSON.stringify({ type: "warning", text: `${text}: cannot open an editor here` })); return; }
         const context = await agent.extension?.completionContext(AbortSignal.timeout(5000)) ?? { type: 'unavailable' as const };
         if (!valid()) { respond(response, 409, JSON.stringify({ error: "the session changed" })); return; }
-        const result = await openPathEditor(value.text, context, agentDir, self, valid, (path, place, name) => previews.add(path, place, agent.view.state.sessionId, name, agent));
+        const result = await openPathEditor(input, context, agentDir, self, valid, (path, place, name) => previews.add(path, place, agent.view.state.sessionId, name, agent));
         respond(response, 200, JSON.stringify(result));
       } },
       "/editor/open": { method: "POST", access: "session", scope: "agent", handle: async (value, response, { agent }) => {
@@ -740,8 +836,14 @@ Everything after -- is message text.
       } },
     };
     const switchSession = async (file: string | undefined, response: ServerResponse) => {
-      try { respond(response, 200, JSON.stringify(await (file ? tree.switchSession(file) : tree.newSession()))); }
-      catch (error) { if (root().view.life.type !== "failed") throw error; respond(response, 409, JSON.stringify({ error: errorText(error) })); }
+      const v = root().view;
+      v.gate?.suspend();
+      try {
+        if (v.state.bash.some(item => item.phase !== 'completed')) root().session.abortBash();
+        await root().session.abort();
+        respond(response, 200, JSON.stringify(await (file ? tree.switchSession(file) : tree.newSession())));
+        v.gate?.resume();
+      } catch (error) { if (root().view.life.type !== 'failed') { v.gate?.resume(); throw error; } respond(response, 409, JSON.stringify({ error: errorText(error) })); }
     };
     const handle = async (request: IncomingMessage, response: ServerResponse) => {
       try {
@@ -826,15 +928,17 @@ Everything after -- is message text.
       root().view.status("idle", "");
       background((async () => {
         if (!await startRoot()) return;
-        if (reloaded !== undefined) root().view.feed.notify(reloaded ? `restarted · ${reloaded} ${reloaded === 1 ? "subagent" : "subagents"} ended` : "reloaded", "info");
+        if (reloaded !== undefined) root().view.feed.notify(reloaded ? `restarted · ${reloaded} ${reloaded === 1 ? "subagent" : "subagents"} ended` : "reloaded", "info", reloadTopic);
         const messages = initialMessages; initialMessages = [];
         for (const text of messages) {
           const v = root().view;
           if (!v.running()) break;
-          const done = v.settleWait();
-          const disposition = await v.serial(() => koaAgents.submitPrompt(v.hooks.notify, root().session, text, {}));
-          if (disposition === 'handled') v.clearSettleWait();
-          else await done;
+          const waiter = v.wait('agent_settled');
+          try {
+            const send = async () => (await koaAgents.submitPrompt(v.hooks.notify, root().session, text, {})) === 'handled' ? 'none' as const : 'run' as const;
+            const decision = await v.serial(() => v.gate ? v.gate.enter({ source: { type: 'current' }, send, text }) : Promise.resolve({ type: 'sent' as const, accepted: send() }));
+            if (decision.type !== 'sent' || await decision.accepted !== 'none') await waiter.done;
+          } finally { waiter.cancel(); }
         }
       })());
     }

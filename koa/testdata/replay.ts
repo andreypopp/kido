@@ -11,6 +11,7 @@ import { pathArg, type Attachment, type PageRecord, type WireItem } from "../koa
 import { findOnPath } from "../runtime-exec.ts";
 import { errorText, isRecord } from "../text.ts";
 import type { Batch, Input, Scenarios } from "./scenario.ts";
+import { singleTopicScenario } from "./single-topic.ts";
 
 const argv = process.argv.slice(2);
 const presentation = argv[0] !== "--browser" ? "pane" : argv[1] === "--headless" ? "headless" : "browser";
@@ -20,7 +21,8 @@ if (!module || !method || !dir || args.length !== 3) throw Error("usage: replay.
 const loaded: { scenarios: Scenarios } = await import(new URL(`./scenarios/${module}.ts`, import.meta.url).href);
 const build = loaded.scenarios[method];
 if (!build) throw Error(`${module} has no scenario ${method}`);
-const { open, steps, files } = build(dir);
+const scenario = build(dir);
+const { open, steps, files } = module === 'topics' ? scenario : singleTopicScenario(scenario);
 
 const instance = randomUUID();
 const page = assemblePage(await readPage(new URL("../../build/koa/share/koa/koa/koa.ts", import.meta.url)), instance);

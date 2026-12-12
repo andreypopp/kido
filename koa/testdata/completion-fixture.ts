@@ -54,9 +54,9 @@ export async function feedbackFixture(t: TestContext, menus = false) {
     fetch: () => new Promise(resolve => replies.push(value => resolve({ ok: true, json: async () => value }))),
   };
   const fixture = runInNewContext(await read('page/working.ts') + await read('page/complete.ts') + `
-    const host = { parentElement: { getBoundingClientRect: () => ({ left: 0, right: 0, top: 0, width: 0 }) } };
     const mode = StateField.define({ create: state => bashCommand(state.doc.toString()), update: (value, transaction) => transaction.docChanged ? bashCommand(transaction.newDoc.toString()) : value });
-    const completions = completion(host, () => {}, mode);
+    let enabled = true;
+    const completions = completion(() => {}, mode, () => enabled);
     const plugins = [], rendered = new Map();
     const view = {
       composing: false,
@@ -81,6 +81,7 @@ export async function feedbackFixture(t: TestContext, menus = false) {
     for (const extension of completions.extension.flat(Infinity)) if (extension instanceof ViewPlugin && (menus || plugins.length === 0)) plugins.push(extension.create(view));
     ({
       view,
+      enabled(value) { enabled = value; completions.reset(); },
       key: name => completions.keys.find(binding => binding.key === name).run(view),
       widgets: () => view.state.facet(EditorView.decorations).flatMap(source => {
         const found = [];
@@ -95,6 +96,7 @@ export async function feedbackFixture(t: TestContext, menus = false) {
   const plain = (value: unknown) => JSON.parse(JSON.stringify(value));
   return {
     key: (name: string): unknown => fixture.key(name),
+    enabled: (value: boolean) => fixture.enabled(value),
     widgets: () => plain(fixture.widgets()),
     tooltips: () => plain(fixture.tooltips()),
     dispatch: (spec: object) => fixture.view.dispatch(spec),

@@ -37,7 +37,7 @@ export async function snapshot(page: Page, selector?: string, padding: Insets = 
   let bounds: { left: number; top: number; right: number; bottom: number } | null = null;
   const rectangle = selector ? `(()=>{const rects=Array.from(document.querySelectorAll(${JSON.stringify(selector)}),e=>e.getBoundingClientRect());if(!rects.length||!rects.every(r=>[r.x,r.y,r.width,r.height].every(Number.isFinite)&&r.width>0&&r.height>0))throw Error('Missing or invalid crop rectangles');return{left:Math.min(...rects.map(r=>r.left)),top:Math.min(...rects.map(r=>r.top)),right:Math.max(...rects.map(r=>r.right)),bottom:Math.max(...rects.map(r=>r.bottom))}})()` : "null";
   for (;;) {
-    await js(page, "Promise.all(document.getAnimations().filter(animation=>animation.animationName==='dots-bounce'||animation.animationName==='burn').map(animation=>{animation.pause();animation.currentTime=0;return animation.ready}))");
+    await js(page, "(()=>{document.querySelectorAll('.ko-dot-running').forEach(dot=>dot.style.setProperty('animation','none','important'));return Promise.all(document.getAnimations().filter(animation=>['ko-dots','burn','cm-blink','cm-blink2'].includes(animation.animationName)).map(animation=>{animation.pause();animation.currentTime=0;return animation.ready}))})()");
     await ready(page, Math.max(0.1, (deadline - performance.now()) / 1000));
     const rects: { src: string; x: number; y: number; w: number; h: number }[] = await page.evaluate(`Array.from(document.images).filter(i=>i.complete&&i.naturalWidth>0).map(i=>{let r=i.getBoundingClientRect(),box={l:r.left,t:r.top,r:r.right,b:r.bottom};for(let n=i.parentElement;n;n=n.parentElement){if(getComputedStyle(n).overflow==='visible')continue;const c=n.getBoundingClientRect();box={l:Math.max(box.l,c.left),t:Math.max(box.t,c.top),r:Math.min(box.r,c.right),b:Math.min(box.b,c.bottom)}}box={l:Math.max(box.l,0),t:Math.max(box.t,0),r:Math.min(box.r,innerWidth),b:Math.min(box.b,innerHeight)};const w=box.r-box.l,h=box.b-box.t;return{src:i.src,x:box.l+w/4,y:box.t+h/4,w:w/2,h:h/2,ok:w>=16&&h>=16&&document.elementFromPoint(box.l+w/2,box.t+h/2)===i}}).filter(r=>r.ok)`);
     const before: typeof bounds = await js(page, rectangle);
@@ -63,10 +63,11 @@ export async function snapshot(page: Page, selector?: string, padding: Insets = 
   }
   if (!bounds) return image;
   if (!Object.values(padding).every(value => Number.isFinite(value) && value >= 0)) throw Error("Invalid crop padding");
-  const left = bounds.left - padding.left, top = bounds.top - padding.top;
-  const right = bounds.right + padding.right, bottom = bounds.bottom + padding.bottom;
   const viewport = page.viewportSize();
-  if (!viewport || left < 0 || top < 0 || right > viewport.width || bottom > viewport.height) throw Error(`Snapshot crop ${selector}: padded rectangle is outside the page`);
+  if (!viewport) throw Error('Missing snapshot viewport');
+  if (bounds.left < 0 || bounds.top < 0 || bounds.right > viewport.width || bounds.bottom > viewport.height) throw Error(`Snapshot crop ${selector}: target rectangle is outside the page`);
+  const left = Math.max(0, bounds.left - padding.left), top = Math.max(0, bounds.top - padding.top);
+  const right = Math.min(viewport.width, bounds.right + padding.right), bottom = Math.min(viewport.height, bounds.bottom + padding.bottom);
   const x = Math.floor(left * 2), y = Math.floor(top * 2);
   return crop(image, x, y, Math.ceil(right * 2) - x, Math.ceil(bottom * 2) - y);
 }

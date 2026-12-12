@@ -194,7 +194,12 @@ pub(crate) fn tokens(runtime: &Runtime, pane: PaneId) -> Tokens {
     }
 }
 
-pub(crate) fn entry(runtime: &Runtime, pane: PaneId, cx: &Ctx<'_>) -> Entry {
+pub(crate) fn entry(
+    runtime: &Runtime,
+    pane: PaneId,
+    launch: &crate::pane::LaunchKind,
+    cx: &Ctx<'_>,
+) -> Entry {
     match &runtime.kind {
         Kind::Command(command) => {
             let token = token_path(cx.root, cx.key, runtime, pane).unwrap_or_default();
@@ -202,9 +207,9 @@ pub(crate) fn entry(runtime: &Runtime, pane: PaneId, cx: &Ctx<'_>) -> Entry {
         }
         Kind::Container(engine) => {
             let token = token_path(cx.root, cx.key, runtime, pane).unwrap_or_default();
-            container::entry(cx.key, engine, (cx.env, &token))
+            container::entry(cx.key, engine, launch, (cx.env, &token))
         }
-        Kind::Ssh(remote) => ssh::entry(remote, cx),
+        Kind::Ssh(remote) => ssh::entry(remote, launch, cx),
     }
 }
 

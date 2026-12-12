@@ -474,8 +474,16 @@ section 15, "The cwd of a new pane") takes that pane's OSC 7 pwd.
 A runtime pane's pwd maps back to the host through the same entries,
 by the longest runtime prefix, so a pane on the host made from a
 runtime pane starts in the host directory that the runtime mounts.
-The server keeps no host path for a runtime pane that never reported
-a pwd: its start directory is the wrapper's, on the host, and the
+A page pane reports no pwd. The server resolves its launch directory
+once, at its birth, with its place (`Dir` in
+`ko_server/src/runtime/pane.rs`): a runtime path, the mapped `--cwd`,
+or none when `ko enter` gets no `--cwd`. The row's `cwd` is that path,
+empty with none, and a new pane made from it takes that path as a
+terminal pane takes its pwd: unchanged in the same runtime, mapped
+back through `paths` on the host, the default directory with none.
+The wrapper's host directory is the server's, and is never the
+pane's. The server keeps no host path for a runtime terminal pane
+that never reported a pwd: its start directory is the wrapper's, on the host, and the
 server never reads the OS directory of a runtime pane's process,
 which is the transport's.
 
@@ -531,6 +539,40 @@ directory, is the identity on a runtime socket. A command without a
 pane identity (`--server`, `KO_STATE_DIR`) keeps the check. `ko enter` and `ko
 runtime-exec` are plumbing, hidden from `ko --help`; so are `ko enter`'s
 `--exec` ("The exec session") and `--watch` ("The container kind").
+
+**A page pane in a runtime.** A `page` command, and a `koa` command
+that a runtime with `koa: runtime` places inside, give a page pane
+(design-webview.md, "Page panes"). The server spawns the same wrapper argv
+as the pane's page program, with its lifetime pipe on the wrapper's
+stdin; `ko runtime-exec` keeps that stdin through its `exec`, and the
+transport carries it inside. Each transport runs without a tty. `ko
+enter` gets `--page MS`, half of the server's one page escalation
+(the inside has no constant of its own), and `--direct` for a `page`
+command, whose absolute argv starts directly; without `--direct` it
+starts `<its own ko> shell -- CMD`, so the runtime's login PATH finds
+koa. In this mode `ko enter` does not `exec`: it stays as the
+supervisor of the program (`page` in `ko_shell/src/session.rs`),
+because without a pty nothing inside sees the pane's end, and the end
+of an ssh transport sends no signal. It starts the program in its own
+session and group with `spawn::grouped`; the program inherits its
+stdout and stderr, which reach the server's output buffer through the
+transport, and its stdin is a second lifetime pipe whose write end `ko
+enter` holds. The end of `ko enter`'s stdin, or a `SIGHUP`, `SIGTERM`
+or `SIGINT`, closes that pipe and hangs the group up, then kills it
+after the escalation. The half is a margin, as in the exec session:
+where `ko enter` is a process of the host's wrapper group (the
+`command` kind), the host's group kill at the full delay would end
+the supervisor before its own kill of the page group, which is in its
+own session, and a program that ignores the hangup would survive. The
+margin is time, not an order: a supervisor that does not run for half
+the delay loses that race. At the leader's exit `ko enter` kills the rest
+of the group, reaps and exits with the leader's status (128 plus the
+signal for a signal), because no owner of the group remains after it.
+It signals only through the `Program` that it spawned, and reaps only
+after `peek_exit` shows the exit. The page program's environment has
+no terminal variables. A process that left the group and holds the
+transport's output keeps the wrapper, thus the pane, until the user
+closes it.
 
 **Status.** A runtime pane's foreground is the transport's process,
 which says nothing about the program inside. `pane_kind::classify`
@@ -846,7 +888,7 @@ ended at once, and `container start --attach` refuses a running
 container, so neither can be the watch.
 
 **A pane** runs `ko runtime-exec NAME -- container exec -t -i [-u
-USER] --env-file <panes>/pane_N.env <target> <ko> enter --socket
+USER]` (a page pane: no `-t`) --env-file <panes>/pane_N.env <target> <ko> enter --socket
 /run/ko/socket --pane pane_N --runtime NAME [--cwd DIR] [--env
 K=V]...`. The env file brings `KO_PANE_TOKEN` into the pane's
 environment, where `ko enter` reads it, so the token is in no argv.
@@ -961,7 +1003,8 @@ later exec sees them, which breaks the rule that nothing of the
 server's environment reaches a runtime ("The exec session").
 `run_args` refuses the options that ko sets (`ko_config/src/values.rs`).
 
-**A pane** runs `podman exec -t -i [-u USER] --env-file
+**A pane** runs `podman exec -t -i [-u USER] --env-file` (a page
+pane: no `-t`)
 <panes>/pane_N.env <target> <ko> enter --socket /run/ko/socket ...`,
 the container kind's argv with the other program. `podman exec` copies
 no variable of the host without an explicit `-e` (podman-exec(1)), and
@@ -1053,7 +1096,8 @@ remote user's login shell.
 **A pane.** Before a pane's wait gets `Up`, the server checks the
 master, then writes the pane's token file on the remote through a
 passenger that gets the token on its stdin. A dead master restarts
-the link from `Down`, and the pane waits in the new start. The pane's program is `ssh -t` through the master, then `ko
+the link from `Down`, and the pane waits in the new start. The pane's program is `ssh -t` (a page pane: `ssh -T`, because an ssh
+configuration can ask for a tty) through the master, then `ko
 enter` without `--socket`, with the same `--tag` as `--prepare`: it
 resolves the remote directory as `--prepare` does and reads the
 socket and the token file there, because the pane's argv is fixed
@@ -1122,14 +1166,14 @@ every other command is inside:
   `paths`. koa maps its host directory into the runtime for its tools.
   A connection of a runtime cannot create a host pane, so it gets
   `refused` for a runtime with `koa: host`.
-- `koa: runtime`: inside. The pane is born in the runtime, as any
-  runtime pane is: the cwd maps through `paths`, a `{pane}` cwd of a
+- `koa: runtime`: inside. The pane is a page pane born in the
+  runtime ("A page pane in a runtime"), as any runtime pane is: the cwd maps through `paths`, a `{pane}` cwd of a
   pane in the same runtime stays the runtime path, and `ko enter`
   runs the runtime's `koa` with no `--runtime`, under the runtime's
-  login shell and with `KO_RUNTIME`. The server cannot see inside the
-  runtime before the start, so a runtime without koa is not cause
-  `failed`: `ko shell` keeps the pane and its screen says that koa
-  was not found on the login PATH.
+  login shell and with `KO_RUNTIME`. A runtime without koa is an exit
+  1 of `ko shell` with its line: the pane goes, and the line is in the
+  client's failure notice. A koa with `browser` stays a terminal
+  pane.
 
 **Cancel.** A tool's abort or timeout kills its `ko api --stream`
 process, which closes the session. On every kind, the inside ko then

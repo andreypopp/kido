@@ -8,6 +8,24 @@ import { attachments } from './koa-attach.ts';
 import { createView } from './koa-view.ts';
 
 
+test('view event waiters resolve together, cancel and stop with the session', async t => {
+  const dir = mkdtempSync('/tmp/koa-view-');
+  const session: AgentSession = Object.assign(Object.create(null), { getSessionStats: () => ({ totalMessages: 0 }), sessionManager: { getBranch: () => [] } });
+  const runtime: AgentSessionRuntime = Object.assign(Object.create(null), { cwd: dir });
+  const view = createView({ sessionEntryToContextMessages, dir, metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir, agent: () => ({ session, runtime }), compose: () => { throw Error('a starting view does not publish'); }, status() {}, title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, agentsChanged() {}, changed() {} });
+  t.after(() => view.close());
+  const first = view.wait('agent_settled'), second = view.wait('agent_settled'), started = view.wait('agent_start'), cancelled = view.wait('agent_settled');
+  let startDone = false, cancelDone = false;
+  void started.done.then(() => { startDone = true; }); void cancelled.done.then(() => { cancelDone = true; });
+  cancelled.cancel();
+  view.hooks.onEvent({ type: 'agent_settled', aborted: false });
+  assert.deepEqual(await Promise.all([first.done, second.done]), ['event', 'event']);
+  assert.deepEqual([startDone, cancelDone], [false, false]);
+  view.resetSession(); assert.deepEqual(await started.done, 'stopped');
+  const stopped = view.wait('agent_settled'); view.newSessionScope(); assert.deepEqual(await stopped.done, 'stopped');
+  const fresh = view.wait('agent_start'); view.hooks.onEvent({ type: 'agent_start' }); assert.deepEqual(await fresh.done, 'event');
+  assert.deepEqual(cancelDone, false);
+});
 test('saved compaction adds one summary without resetting the live transcript', t => {
   const dir = mkdtempSync('/tmp/koa-view-');
   const entries: SessionEntry[] = [{ type: 'message', id: 'user', parentId: null, timestamp: new Date(1).toISOString(), message: { role: 'user', content: 'before', timestamp: 1 } }];
@@ -51,7 +69,7 @@ test('a completed command reset arrives before the state that removes its live c
   const dir=mkdtempSync('/tmp/koa-view-'), entries: SessionEntry[]=[];
   const session: AgentSession=Object.assign(Object.create(null),{sessionId:'session',sessionName:'test',getSessionStats:()=>({totalMessages:entries.length}),getAvailableThinkingLevels:()=>[],sessionManager:{getEntries:()=>entries,getBranch:()=>entries,getLeafId:()=>entries.at(-1)?.id??null}});
   const runtime: AgentSessionRuntime=Object.assign(Object.create(null),{cwd:dir});
-  const view=createView({sessionEntryToContextMessages,dir,metrics:false,attached:attachments(dir),name:'test',cwd:dir,home:dir,agent:()=>({session,runtime}),compose:own=>({...own,agents:[],pathEditor:false,view:{id:'root',path:[],type:'root'}}),status(){},title(){},closed:()=>false,cancelEditor(){},shutdown(){},agentsChanged(){},changed(){}});
+  const view=createView({sessionEntryToContextMessages,dir,metrics:false,attached:attachments(dir),name:'test',cwd:dir,home:dir,agent:()=>({session,runtime}),compose:own=>({...own, topics: [], merged: [], held: [],agents:[],pathEditor:false,view:{id:'root',path:[],type:'root'}}),status(){},title(){},closed:()=>false,cancelEditor(){},shutdown(){},agentsChanged(){},changed(){}});
   t.after(()=>view.close());view.refresh();
   const req=new IncomingMessage(new Socket());req.method='GET';req.url='/events';
   const res=new ServerResponse(req),records:{type:string;items?:{kind:string}[];bash?:unknown[]}[]=[];
@@ -86,7 +104,7 @@ test('root status keeps the latest visible message through work, errors and resu
   const view = createView({ sessionEntryToContextMessages,
     dir, metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir,
     agent: () => ({ session, runtime }),
-    compose: own => ({ ...own, agents: [], pathEditor: false, view: { id: 'root', path: [], type: 'root' } }),
+    compose: own => ({ ...own, topics: [], merged: [], held: [], agents: [], pathEditor: false, view: { id: 'root', path: [], type: 'root' } }),
     status: (value, message) => { statuses.push([value, message]); },
     title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, agentsChanged() {}, changed() {},
   });

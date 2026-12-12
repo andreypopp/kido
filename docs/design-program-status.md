@@ -1,6 +1,6 @@
 # Program status
 
-ko identifies each pane as a terminal, an agent or a koa agent, and the state of each pane. The server computes one
+ko identifies each pane as a terminal, a page program, an agent or a koa agent, and the state of each pane. The server computes one
 `status` for each pane (`PaneStatus` in `ko_wire/src/protocol.rs`)
 and announces a change as a `status` event. Each client controls
 glyphs, labels, captions and seen outcomes.
@@ -14,7 +14,10 @@ The sources:
   - The pane title, OSC 0/2.
   - The foreground process of the pty and the active screen.
 - The status route `POST /panes/pane_N/status` (protocol.md,
-  section 6), the second edge of the OSC 7501 record set.
+  section 6), the second edge of the OSC 7501 record set, and the
+  only edge of a page pane (design-webview.md, "Page panes"), which
+  has no terminal: no OSC 133, no RIS, no foreground, no alternate
+  screen and no ssh mark occur there.
 - The pane variables `koa.session`, `koa.name` and
   `koa.activity` of koa, only for koa agents.
 - The pane variables `ssh.dest` and `ssh.args`, set by `ko ssh`.
@@ -26,7 +29,8 @@ no whole-second tie and no polling: a report is an event.
 
 Three programs identify agent panes through OSC 7501 root records:
 `koa` (design-koa.md, "Extension boundary and identity"), `pi` and
-`claude-code`. koa writes the `koa` root for its session. A plain
+`claude-code`. koa writes the `koa` root for its session, by OSC in
+a terminal pane and by the route in a page pane. A plain
 pi's own interactive mode writes a root `app=pi`, which makes the pane
 a `SomeAgent` named `pi`, like Claude Code: working during a run and
 compaction, blocked (question, permission or auth) while a dialog
@@ -53,7 +57,7 @@ is omitted, not empty. The route's text is plain, not base64. An OSC
 report that a field type refuses after Ghostty accepted it is dropped,
 not a fault of the pane. Nothing in the set records the edge of a
 report, so every rule below applies to both, except the root's
-foreground binding, and an OSC `clear` removes a record that the
+binding, and an OSC `clear` removes a record that the
 route set.
 
 - A record has an id, a state, and optional app, title, message and
@@ -75,14 +79,20 @@ route set.
   `x` removes `x` and every record whose id starts with `x/`.
 - A primary prompt start (OSC 133 `A`) removes every record whose
   state is not done or error. Pane death and RIS remove every record.
-- The set binds an OSC root report to the pane's foreground (pid and
+- The set binds a root report to its writer (`Owner`). An OSC root
+  report binds to the pane's foreground (pid and
   name) at the read that holds it; a report of the root, also an
-  identical one, binds it again. A root that the route sets binds to
-  nothing, because the route has no evidence of its writer; koa
+  identical one, binds it again. A root that the route sets in a
+  terminal pane binds to
+  nothing, because the route has no evidence of its writer; there koa
   writes its root by OSC and only other records by the route. A
+  route root in a page pane binds to the pane's program, and holds
+  for the pane's life: every process with the pane's token descends
+  from that one program. A
   prompt start, and a clear or eviction that removes the root, drop
   the binding. The root's app identifies an agent only while the
-  binding equals the current foreground (`Set::owned_app`): a program
+  binding equals the pane's current owner (`Set::owned_app`): the
+  foreground, or the program of a page pane. A program
   that ended without a clear leaves a done root for the outcome, but
   no agent, and an editor in the foreground of an agent's pane makes
   the pane a terminal until the agent is the foreground again. The
@@ -210,7 +220,8 @@ the case that matters is covered.
 
 ### The pane title
 
-The pane title is OSC 0/2 as the terminal holds it. An agent row uses
+The pane title is OSC 0/2 as the terminal holds it; a page pane's is
+the `title` of its root record (`Pane::status_title`). An agent row uses
 it unchanged for `SomeAgent`, and for `KoaAgent` without a name. A
 `Terminal` row does not use it. Claude Code sets `Claude Code` at
 startup, then a session summary.
@@ -223,7 +234,7 @@ instead, as koa's editor float shows "nvim" under "Draft for @ko".
 koa owns the `koa.*` variables, through its agent extension
 (`koa/koa-agent.ts`). The server reads only `koa.session`,
 `koa.name` and `koa.activity`, and trusts them only while the pane has
-an OSC 7501 root with `app=koa`. ko stores nothing for a koa session.
+an owned root with `app=koa` ("The record set"). ko stores nothing for a koa session.
 
 ### The ssh mark
 
@@ -279,9 +290,11 @@ order. A variable that is not a JSON string counts as absent.
    `koa.activity`.
 4. The root app is `pi` or `claude-code`, or `koa` without the session
    variable: `SomeAgent` with the app as its name.
-5. Anything else: `Terminal`.
+5. Anything else: `Terminal`, or `Program` for a page pane.
 
-"The root app" is the app of the root record while its foreground
+A page pane is never `Ssh`: step 2 reads only a terminal pane.
+
+"The root app" is the app of the root record while its
 binding holds ("The record set").
 
 On the host, steps 3 to 5 give `Host`. A routed koa (`koa
@@ -300,6 +313,7 @@ exits is no `Ssh`.
 | shell            | `Host { Terminal }` | `Runtime { Terminal }` | `Ssh { pane: RemoteKind::Terminal }` |
 | some agent       | `Host { SomeAgent }` | `Runtime { SomeAgent }` | `Ssh { pane: RemoteKind::Agent }`   |
 | koa              | `Host { KoaAgent }`  | `Runtime { KoaAgent }`  |                                      |
+| page program     | `Host { Program }`  | `Runtime { Program }`  |                                      |
 
 The sections below describe a `LocalKind`; it has the same rules on
 the host and in a runtime, except that a runtime pane's row title
@@ -315,6 +329,15 @@ no runtime name: the row's `runtime` is the one source of it.
   foreground process name (on the host only); while a non-fullscreen command runs with no
   report, the command line.
 
+### `Program`
+
+- A page pane whose root names no agent. It has no shell phase;
+  `Kind::is_agent` is false.
+- Status: a report from its records, under the rules of a terminal's
+  report.
+- Row title: the representative record's title, then its app, then
+  the first word of the pane's `command`.
+
 ### `SomeAgent`
 
 - Detected: the root record's app: Claude Code (`claude-code`), pi
@@ -322,7 +345,7 @@ no runtime name: the row's `runtime` is the one source of it.
 - Row title: the pane title, or the app name when that is empty.
 - Status: the records' reduction.
 - Supports: `ko prompt`, by paste, when it is the only agent of the
-  caller's window.
+  caller's window; a page pane takes a prompt only as a message.
 
 ### `KoaAgent`
 

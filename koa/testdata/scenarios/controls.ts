@@ -61,6 +61,14 @@ const blocksSecond: Block[] = [
 
 const toolBashMakeVerifyFourth: Block = { type: "tool", id: "call_5_0", name: "bash", args: { text: "{\"command\":\"make verify\"}", cut: 0 }, state: { type: "done", result: { text: "Passed", cut: 0, images: [] }, error: false }, started: 1794177120000, exit: 0, ended: 1794177120000, durationMs: 143 };
 
+const reviewModel = (index: number) => ({ id: `model-${index}-` + 'long-name-'.repeat(12), provider: 'review-provider' });
+const pickerReviewSteps = (dir: string): Step[] => [
+  next([{ ...stateIdle(dir), model: reviewModel(19) }]),
+  expect({ on: { method: 'GET', path: '/models' }, reply: { status: 200, json: { models: Array.from({ length: 20 }, (_, index) => reviewModel(index)) } } }),
+  expect({ on: { method: 'POST', path: '/model', body: value => same(value, { sessionId: '00000000-0000-7000-8000-000000000001', provider: 'review-provider', modelId: reviewModel(19).id }) }, reply: { status: 200, json: reviewModel(19) } }),
+  modelsStep,
+];
+
 export const scenarios: Scenarios = {
   testKoaWebviewControls: dir => ({
     open: [
@@ -107,6 +115,7 @@ export const scenarios: Scenarios = {
         stateIdle(dir),
       ]),
       modelsStep,
+      ...pickerReviewSteps(dir),
       nextStateWithStatuses(dir),
       nextStateWithStatusesSecond(dir),
       nextAssistantEmptySeq2Rev1(dir),
@@ -159,6 +168,7 @@ export const scenarios: Scenarios = {
         stateIdle(dir),
       ]),
       modelsStep,
+      ...pickerReviewSteps(dir),
       nextStateWithStatuses(dir),
       nextStateWithStatusesSecond(dir),
       nextAssistantEmptySeq2Rev1(dir),

@@ -4,9 +4,10 @@ import { answer, current, plain, quote } from './answers.ts';
 import type { composer } from './composer.ts';
 
 export function update(text: string): void {
-  for (const control of document.querySelectorAll<HTMLElement>('.ann-opt')) {
+  for (const control of document.querySelectorAll<HTMLElement>('.ko-option')) {
     const selected = current(text, control.dataset.quote ?? '');
-    control.classList.toggle('sel', selected !== undefined && selected === control.dataset.answer);
+    const pressed = String(selected !== undefined && selected === control.dataset.answer);
+    if (control.getAttribute('aria-pressed') !== pressed) control.setAttribute('aria-pressed', pressed);
   }
 }
 
@@ -38,7 +39,7 @@ export function annotations(source: string, questions: Annotation[], editor: Pic
         if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); result.click(); }
       };
     }
-    result.className = 'ann-opt';
+    result.className = 'ko-option';
     if (label) result.textContent = label;
     result.dataset.quote = data.quote; result.dataset.answer = data.answer;
     result.onclick = () => { editor.setText(answer(editor.text(), data.quote, data.answer, data.overwrite)); editor.focus(); };
@@ -55,7 +56,7 @@ export function annotations(source: string, questions: Annotation[], editor: Pic
         const marker = text.splitText(match.index), rest = marker.splitText(match[0].length);
         if (match[1] !== undefined) opening = actions[Number(match[1])] ? { node: rest, id: Number(match[1]) } : undefined;
         else if (match[2] !== undefined && controls[Number(match[2])]) {
-          const group = document.createElement('span'); group.className = 'ann-ctl';
+          const group = document.createElement('span'); group.className = 'ko-option-set';
           controls[Number(match[2])].forEach(({ id, label }) => group.append(button(id, label)));
           marker.before(group);
         } else if (match[2] === undefined && opening) {

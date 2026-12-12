@@ -1,7 +1,27 @@
 import type { components } from "../webview/ko-api.d.ts";
 
+declare const topicName: unique symbol;
+export type TopicName = string & { readonly [topicName]: true };
+export const TOPIC_NAME_PATTERN = '^[^\\u0000-\\u001f\\u007f-\\u009f]{1,200}$';
+const topicNamePattern = new RegExp(TOPIC_NAME_PATTERN, 'u');
+const isTopicName = (value: string): value is TopicName => topicNamePattern.test(value);
+export const normalizeTopicName = (value: string): string => value.replace(/[^\S\u0000-\u001f\u007f-\u009f]+/gu, ' ').replace(/^ | $/g, '');
+export const parseTopicName = (value: unknown): TopicName | undefined => {
+  const name = typeof value === 'string' ? normalizeTopicName(value) : undefined;
+  return name !== undefined && isTopicName(name) ? name : undefined;
+};
+declare const topicId: unique symbol;
+declare const turnId: unique symbol;
+export type TopicId = string & { readonly [topicId]: true };
+export type TurnId = string & { readonly [turnId]: true };
+const isTopicId = (value: string): value is TopicId => /^[0-9a-f-]{8,36}$/.test(value);
+const isTurnId = (value: string): value is TurnId => /^[0-9a-f-]{8,36}$/.test(value);
+export const parseTopicId = (value: unknown): TopicId | undefined => typeof value === 'string' && isTopicId(value) ? value : undefined;
+export const parseTurnId = (value: unknown): TurnId | undefined => typeof value === 'string' && isTurnId(value) ? value : undefined;
+
 export type Relation = components["schemas"]["Relation"];
 const relations = new Set<string>(["parent", "child", "sibling", "descendant", "sibling_descendant"] satisfies Relation[]);
+export const relationWords: Record<Relation, string> = { parent: 'parent', child: 'subagent', sibling: 'peer', descendant: 'subagent', sibling_descendant: 'peer' };
 export const isRelation = (value: unknown): value is Relation => typeof value === "string" && relations.has(value);
 export type AgentEnd = 'stopped' | 'koa restarted' | 'its session ended on an error';
 export type AgentRef = { name: string; session?: string; pane?: string };
@@ -32,5 +52,5 @@ export type InProcessMessage =
   | { kind: "user"; text: string }
   | { kind: "message" | "steer" | "interrupt"; text: string; agent: AgentRef; relation: Relation | undefined; runtime?: string; returnTo?: { session: string; pane: string } }
   | { kind: "notice"; text: string; agent: AgentRef }
-  | { kind: "system"; text: string };
+  | { kind: "system"; text: string; child?: string };
 

@@ -4,6 +4,25 @@ import { readFileSync } from 'node:fs';
 import { dirname, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
+import { build } from 'esbuild';
+
+test('React and the shared UI stay within the page budget', async () => {
+  const root = fileURLToPath(new URL('.', import.meta.url));
+  const result = await build({
+    absWorkingDir: root, entryPoints: ['page/page.ts'], bundle: true, write: false,
+    format: 'esm', platform: 'browser', target: 'safari26', metafile: true, jsx: 'automatic',
+    define: { 'process.env.NODE_ENV': '"production"' },
+    alias: { react: resolve(root, '../webview/ui/node_modules/react'), 'react-dom': resolve(root, '../webview/ui/node_modules/react-dom') },
+  });
+  let bytes = 0;
+  for (const output of Object.values(result.metafile.outputs)) {
+    for (const [path, input] of Object.entries(output.inputs)) {
+      if (/node_modules\/(react|react-dom|scheduler)\/|webview\/ui\//.test(path)) bytes += input.bytesInOutput;
+    }
+  }
+  console.log('SIZE koa shared UI=' + bytes);
+  assert.ok(bytes <= 843000, '702,194 measured unminified bytes plus 20% for React and shared UI changes');
+});
 
 test('the shipped sources include every reachable root module', () => {
   const root = fileURLToPath(new URL('.', import.meta.url));

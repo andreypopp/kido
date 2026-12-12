@@ -14,7 +14,8 @@ repeat them.
 - [docs/design-program-status.md](docs/design-program-status.md):
   pane classification and status.
 - [docs/design-runtimes.md](docs/design-runtimes.md): runtimes.
-- [docs/design-webview.md](docs/design-webview.md): webview panes.
+- [docs/design-webview.md](docs/design-webview.md): webview mode
+  and page panes.
 - [docs/design-koa.md](docs/design-koa.md): koa, its page, agent
   extension, subagents, jobs and release.
 - [docs/dev-koa.md](docs/dev-koa.md): koa's development: build,
@@ -294,8 +295,8 @@ Conventions:
   `Group::signal` checks the start time and the group again.
   `ko-pane` signals its program's group only through the
   `ko_sys::pid::Program` that `pty::spawn` returned after `exec`, and
-  `ko enter --exec` only through the `Program` that `spawn::grouped`
-  returned: it owns the child, is not `Copy`, and its reap consumes
+  `ko enter --exec` and `ko enter --page` only through the `Program`
+  that `spawn::grouped` returned: it owns the child, is not `Copy`, and its reap consumes
   it, so no group signal follows the reap. `ESRCH` is not an error,
   and neither is `EPERM` on a group signal. `bench/client.py` signals
   only through `signal_child`. `koa/koa-agent.ts` signals only the
@@ -397,7 +398,13 @@ most easily:
   `0600` file or an environment, and `ko enter` reads it from there.
 - An exec session's command gets no caller or server environment:
   only the runtime's `env`, the request's `env` and `KO_RUNTIME`.
-- The server signals only an exec helper or a step that it spawned.
+- The server signals only an exec helper or a step that it spawned,
+  and a page pane's program only through the `Program` that its
+  spawn returned (docs/design-webview.md, "Page panes").
+- For a page pane in a runtime, `ko enter --page` does not `exec`:
+  it stays inside as the supervisor of the program, because without
+  a pty nothing inside sees the pane's end. Its escalation is half
+  of the server's, a margin of time, not an order.
 - The `command` kind is test-only, behind `KO_RUNTIME_COMMAND_KIND=1`.
 - The container and podman kinds stop and delete only the container
   `ko-<tag>` that they created from an image, never a
@@ -410,12 +417,13 @@ most easily:
 **Native agent status.** Only OSC 7501 root apps `koa`, `pi` and
 `claude-code` identify agent panes (docs/design-program-status.md,
 "Sources"), and only while the foreground that reported the root is
-still the foreground ("The record set"). `Kind::is_agent` is the one
+still the foreground; in a page pane, which has no terminal, the
+root of the status route identifies its program ("The record set"). `Kind::is_agent` is the one
 test of an agent pane; `ko prompt` and its routes use it with the
 pane's death, and never fall back to the caller or the focused pane.
 Three pane variables supply koa identity, never
 detection: `koa.session`, `koa.name` and `koa.activity`. ko trusts them
-only while the pane has an OSC 7501 root with `app=koa`, which koa
+only while the pane has such a root with `app=koa`, which koa
 writes for its session. ssh panes use
 `ssh.dest` and `ssh.args`, trusted only while the foreground is `ssh`.
 A routed koa's `koa.runtime` follows the same rule in the harness and

@@ -138,14 +138,6 @@ impl State {
         let mut settings = BTreeMap::new();
         let mut destinations = Vec::new();
         for (id, request) in requests {
-            if matches!(request.command, Some(Command::Page { .. }))
-                && (request.runtime.is_some() || matches!(origin, Origin::Runtime(_)))
-            {
-                return Err(Error::new(
-                    ErrorKind::Invalid,
-                    "page panes cannot run in a runtime",
-                ));
-            }
             let Some(name) = &request.runtime else {
                 destinations.push(Destination::Host);
                 continue;
@@ -202,6 +194,26 @@ impl State {
         vars: Vars,
         (chosen, dir, destination): (&BTreeMap<RuntimeKey, Runtime>, &Dir, &Destination),
     ) -> Result<Birth, AddError> {
+        let page = matches!(
+            request.command,
+            Some(Command::Page { .. } | Command::Koa { browser: false, .. })
+        );
+        let launch = if page {
+            if request.close != ko_wire::protocol::Close::Exit {
+                return Err(AddError::Invalid("page panes require close exit"));
+            }
+            crate::pane::LaunchKind::Page {
+                command: if matches!(request.command, Some(Command::Page { .. })) {
+                    crate::pane::PageCommand::Direct
+                } else {
+                    crate::pane::PageCommand::Shell
+                },
+            }
+        } else {
+            crate::pane::LaunchKind::Terminal {
+                webview_supported: self.webview_supported(),
+            }
+        };
         let host = |routed| Start::Host {
             cwd: dir.host(),
             routed,
@@ -215,13 +227,16 @@ impl State {
                 let runtime = chosen
                     .get(key)
                     .ok_or(AddError::Invalid("no such runtime"))?;
+                let cwd = dir.in_runtime(runtime).map_or(Dir::Default, Dir::Runtime);
                 let entering = Entering {
                     exe: &self.config.exe,
                     root: self.runtimes.root(),
                     key,
                     runtime,
                     pane: id,
-                    cwd: dir,
+                    cwd: &cwd,
+                    launch: &launch,
+                    escalation: self.config.page_escalation / 2,
                     env: &request.env,
                     server_env: &self.config.env,
                 };
@@ -229,29 +244,11 @@ impl State {
                     &self.config,
                     shell,
                     request,
-                    Start::Runtime(&|inner| pane::wrapper(&entering, inner)),
+                    Start::Runtime {
+                        cwd: &cwd,
+                        wrap: &|inner| pane::wrapper(&entering, inner),
+                    },
                 )?
-            }
-        };
-        let page = match &request.command {
-            Some(Command::Page { .. }) => true,
-            Some(Command::Koa { browser: false, .. }) => match destination {
-                Destination::Host | Destination::Routed { .. } => true,
-                Destination::Inside { .. } => false,
-            },
-            Some(
-                Command::Koa { browser: true, .. } | Command::Argv { .. } | Command::Shell { .. },
-            )
-            | None => false,
-        };
-        let launch = if page {
-            if request.close != ko_wire::protocol::Close::Exit {
-                return Err(AddError::Invalid("page panes require close exit"));
-            }
-            crate::pane::LaunchKind::Page
-        } else {
-            crate::pane::LaunchKind::Terminal {
-                webview_supported: self.webview_supported(),
             }
         };
         Ok(Birth {

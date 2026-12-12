@@ -38,6 +38,7 @@ import { randomBytes } from "node:crypto";
 import { type WriteStream, createWriteStream, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import os from "node:os";
 import type { CompletionContext } from "./completion-context.ts";
+import { TURN, turnDetails, topicOf, allTopics, type TopicSource } from './koa-topics.ts';
 import type { AgentHost, Agent, Extension, JobsView, SpawnPlan } from "./koa-agents.ts";
 import { runtimeExec, lineReader, openStream, runCommand, apiCall, apiArgs, KO_TIMEOUT_MS, type Reply, type ExecOptions, type ExecResult } from "./runtime-exec.ts";
 import { contentText, mintId, utf8Prefix, utf8Suffix, errorText, cleanLine, isRecord, isString, str } from "./text.ts";
@@ -45,7 +46,7 @@ import { dirname, delimiter, extname, join, posix, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Type } from "typebox";
 import type { components } from "../webview/ko-api.d.ts";
-import { isAgentFailure, jobEndText, type InProcessMessage, type AgentEnd, type Relation, type AgentRef, type AgentOutcome, type MessageDetails, type SteerDetails, type NoticeDetails, type StreamDetails, type JobRef, type JobEnd, type JobPlace, type JobSnapshot } from "./records.ts";
+import { isAgentFailure, jobEndText, parseTurnId, type TurnId, type InProcessMessage, type AgentEnd, type Relation, type AgentRef, type AgentOutcome, type MessageDetails, type SteerDetails, type NoticeDetails, type StreamDetails, type JobRef, type JobEnd, type JobPlace, type JobSnapshot } from "./records.ts";
 import { reconnectBackoff, parsePanes, placesOf, koaAgent, peerPanes, runningRows, MIN_ID_PREFIX, VAR_SESSION, VAR_NAME, VAR_ACTIVITY, VAR_TASK, VAR_RUNTIME, type PaneInfo, type AgentRow, type Where } from "./agents.ts";
 
 type Api = components["schemas"];
@@ -176,6 +177,7 @@ type AgentData = ChildData | PeerData;
 
 type ChildData = {
   role: "subagent";
+  turn?: TurnId;
   owner: string;
   name: string;
   session: string;
@@ -229,6 +231,7 @@ type JobOutput = {
   stream: { held: number; lines: string[]; dropped: number; cut: boolean; split: SplitState; carry: Buffer; timer: NodeJS.Timeout | null; lastBatch: number };
 };
 export type Job = {
+  turn?: TurnId;
   id: string;
   command: string;
   startedAt: string;
@@ -266,7 +269,7 @@ export type JobRegistry = {
   session: string;
   stopAll(): string[];
   jobs: Map<string, Job>;
-  owner: { onStart(job: BackgroundJob): void; onOutput(job: BackgroundJob): void; onLines(job: BackgroundJob): void; onEnd(job: BackgroundJob): void } | null;
+  owner: { turn(): TurnId | undefined; onStart(job: BackgroundJob): void; onOutput(job: BackgroundJob): void; onLines(job: BackgroundJob): void; onEnd(job: BackgroundJob): void } | null;
   exit: () => void;
 };
 
@@ -376,13 +379,13 @@ function createJobRegistry(session: string): JobRegistry {
 }
 
 export type JobSink = {
-  jobNotice(text: string, details: NoticeDetails): void;
+  jobNotice(text: string, details: NoticeDetails, turn: TurnId | undefined): void;
   jobStream(job: BackgroundJob, body: ReturnType<typeof streamBatch>): void;
   jobEnded(): void;
 };
 
 // The jobs of one agent live as long as the agent: a reload replaces the extension that delivers their notices, not them.
-export function createJobs(options: { changed(): void; path: () => string; sink: () => JobSink | undefined; view: JobsView | undefined; place: JobPlace }) {
+export function createJobs(options: { turn(): TurnId | undefined; changed(): void; path: () => string; sink: () => JobSink | undefined; view: JobsView | undefined; place: JobPlace }) {
   const registry = createJobRegistry("");
   let working = false;
   const lingerMs = envMs("KO_JOB_RECORD_LINGER_MS", 60000);
@@ -446,14 +449,14 @@ export function createJobs(options: { changed(): void; path: () => string; sink:
     if (job.state.end.type !== "stopped") {
       if (streams(job)) flush(job);
       const tail = jobTail(job);
-      sink.jobNotice(`job ${quote(job.mode.name)} (${job.id}) ${jobEndText(job.state.end)}\n--- last ${TAIL_BYTES} bytes of its output ---\n${tail}\nlog: ${job.mode.log}`, { kind: "job", job: { ...jobReference(job, options.place), end: job.state.end }, tail });
+      sink.jobNotice(`job ${quote(job.mode.name)} (${job.id}) ${jobEndText(job.state.end)}\n--- last ${TAIL_BYTES} bytes of its output ---\n${tail}\nlog: ${job.mode.log}`, { kind: "job", job: { ...jobReference(job, options.place), end: job.state.end }, tail }, job.turn);
     } else {
       sink.jobEnded();
     }
     job.state.announced = true;
     pruneJobs(registry);
   };
-  registry.owner = { onStart(job) { retention(job); options.changed(); }, onOutput: job => options.view?.output(job), onLines(job) { if (streams(job)) schedule(job); }, onEnd: ended };
+  registry.owner = { turn: options.turn, onStart(job) { retention(job); options.changed(); }, onOutput: job => options.view?.output(job), onLines(job) { if (streams(job)) schedule(job); }, onEnd: ended };
   return {
     registry,
     selectable: options.view !== undefined,
@@ -625,7 +628,9 @@ function failJob(registry: JobRegistry, job: Job, error: unknown): Promise<void>
 function observeJob(registry: JobRegistry, where: Job["where"], command: string, options: Parameters<JobOperations["exec"]>[2], completion: Promise<ExecResult>) {
   let id: string;
   do { id = "j" + randomBytes(6).readUIntBE(0, 6).toString(36).padStart(7, "0").slice(-7); } while (registry.jobs.has(id));
+  const turn = registry.owner?.turn();
   const job: Job = {
+    ...(turn === undefined ? {} : { turn }),
     id, command, startedAt: new Date().toISOString(), where, tail: Buffer.alloc(0), producedBytes: 0,
     mode: { type: "foreground", call: null }, state: { type: "running" }, deadline: null, stopping: null, closed: Promise.resolve(),
   };
@@ -1259,9 +1264,9 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
     switch (data.role) {
       case "peer": return { role: "peer", name, session: id, cwd, ...runtime };
       case "subagent": {
-        const { model } = data;
-        if (typeof model !== "string") return undefined;
-        return { role: "subagent", owner: ownSessionId ?? "", name, session: id, model, fork: data.fork === true, cwd, ...runtime };
+        const { model } = data, turn = parseTurnId(data.turn);
+        if (typeof model !== "string" || data.turn !== undefined && turn === undefined) return undefined;
+        return { role: "subagent", ...(turn === undefined ? {} : { turn }), owner: ownSessionId ?? "", name, session: id, model, fork: data.fork === true, cwd, ...runtime };
       }
       default: return undefined;
     }
@@ -1642,34 +1647,43 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
 
   const trimErrorMessage = (msg: string): string => (msg.length > 400 ? `${msg.slice(0, 400)}…` : msg);
 
-  const deliver = (text: string): void => {
-    workStarted();
-    pi.sendUserMessage(text, { deliverAs: "followUp" });
+  const inherited = (session: string | undefined): TopicSource => {
+    const child = !host.self.parent && session !== undefined ? children().find(child => child.session === session) : undefined;
+    return child ? { type: 'turn', turn: child.turn } : { type: 'current' };
+  };
+
+  const messageSource = (agent: AgentRef, text: string, steer: boolean, relation?: Relation): TopicSource => {
+    const source = inherited(agent.session);
+    return source.type === 'turn' ? source : { type: 'peer', from: agent, relation, text, steer };
+  };
+  const deliver = (text: string, source: TopicSource = { type: 'current' }): void => {
+    host.deliver(source, { type: 'user', text }, () => {
+      queuedInput.push({ type: 'user', text, work: true });
+      workStarted();
+    });
   };
 
   const jobStream = (job: BackgroundJob, body: ReturnType<typeof streamBatch>): void => {
-    pi.sendMessage({
+    host.deliver({ type: 'turn', turn: job.turn }, { type: 'custom', mode: 'steer', message: {
       customType: STREAM_CUSTOM_TYPE,
       content: `job ${JSON.stringify(job.mode.name)} output (job ${job.id})\n${body.content}`,
       display: true,
       details: { from: job.mode.name, job: host.jobs.reference(job), batch: body.batch, omitted: body.omitted, cut: body.cut } satisfies StreamDetails,
-    }, { deliverAs: "steer", triggerTurn: true });
+    } }, () => {});
   };
 
-  const deliverNotice = (text: string, details: NoticeDetails): void => {
+  const deliverNotice = (text: string, details: NoticeDetails, source: TopicSource): void => {
     const from = 'job' in details ? details.job.name : details.agent.name;
-    pi.sendMessage({ customType: NOTICE_CUSTOM_TYPE, content: `${noticeHeader(from)}\n${text}`, display: true, details: { from, ...details } satisfies NoticeDetails }, { deliverAs: "steer", triggerTurn: true });
+    host.deliver(source, { type: 'custom', mode: 'steer', message: { customType: NOTICE_CUSTOM_TYPE, content: `${noticeHeader(from)}\n${text}`, display: true, details: { from, ...details } satisfies NoticeDetails } }, () => {});
   };
 
   const childRef = (child: { name: string; session: string }): AgentRef => ({ name: child.name, session: child.session });
 
   const deliverAgentMessage = (agent: AgentRef, relation: Relation, text: string, work: boolean, runtime?: string, returnTo?: { session: string; pane: string }): void => {
     const from = agent.name, header = senderHeader(from, relation, runtime, returnTo);
-    queuedInput.push({ type: MESSAGE_CUSTOM_TYPE, text, work });
-    pi.sendMessage(
+    host.deliver(messageSource(agent, text, false, relation), { type: 'custom', mode: 'followUp', message:
       { customType: MESSAGE_CUSTOM_TYPE, content: `${header}\n${text}`, display: true, details: { from, work, agent, body: text, inbound: { form: 'message', relation, ...(runtime ? { runtime } : {}) } } satisfies MessageDetails },
-      { deliverAs: "followUp", triggerTurn: true },
-    );
+    }, () => { queuedInput.push({ type: MESSAGE_CUSTOM_TYPE, text, work }); });
   };
 
   type Held = { agent: AgentRef; relation: Relation | undefined; text: string; runtime?: string; returnTo?: { session: string; pane: string } };
@@ -1678,8 +1692,7 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
   const deliverMessage = (held: Held): void => {
     if (!held.text) return;
     if (!held.relation) {
-      queuedInput.push({ type: "user", text: held.text, work: true });
-      deliver(held.text);
+      deliver(held.text, messageSource(held.agent, held.text, false, held.relation));
       return;
     }
     deliverAgentMessage(held.agent, held.relation, held.text, held.relation === "parent", held.runtime, held.returnTo);
@@ -1698,7 +1711,6 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
     switch (m.kind) {
       case "user":
         if (m.text) {
-          queuedInput.push({ type: "user", text: m.text, work: true });
           deliver(m.text);
         }
         return;
@@ -1708,13 +1720,9 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
       case "steer": {
         if (!m.text) return;
         const from = m.agent.name;
-        queuedInput.push({ type: STEER_CUSTOM_TYPE, text: m.text, work: m.relation === "parent" });
-        workStarted();
-        // pi drains followUp only once the agent has decided to stop; steer joins the run under way.
-        pi.sendMessage(
+        host.deliver(messageSource(m.agent, m.text, true, m.relation), { type: 'custom', mode: 'steer', message:
           { customType: STEER_CUSTOM_TYPE, content: steerHeader(from, m.returnTo, m.runtime) + m.text, display: true, details: { from, work: m.relation === "parent", agent: m.agent, body: m.text, inbound: { form: 'steer', ...(m.relation ? { relation: m.relation } : {}) } } satisfies SteerDetails },
-          { deliverAs: "steer", triggerTurn: true },
-        );
+        }, () => { queuedInput.push({ type: STEER_CUSTOM_TYPE, text: m.text, work: m.relation === 'parent' }); workStarted(); });
         return;
       }
       case "interrupt": {
@@ -1728,10 +1736,10 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
         return;
       }
       case "notice":
-        if (m.text) deliverNotice(m.text, { inbound: { form: 'notice' }, agent: m.agent, body: m.text });
+        if (m.text) deliverNotice(m.text, { inbound: { form: 'notice' }, agent: m.agent, body: m.text }, inherited(m.agent.session));
         return;
       case "system":
-        if (m.text) pi.sendMessage({ customType: NOTICE_CUSTOM_TYPE, content: m.text, display: true, details: {} }, { deliverAs: "steer", triggerTurn: true });
+        if (m.text) host.deliver(m.child ? inherited(m.child) : { type: 'current' }, { type: 'custom', mode: 'steer', message: { customType: NOTICE_CUSTOM_TYPE, content: m.text, display: true, details: {} } }, () => {});
         return;
     }
   };
@@ -1986,16 +1994,13 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
     pendingPeers.set(plan.session, placement.pane);
   };
 
-  const recordChild = (plan: { name: string; session: string; model: string; cwd: string; runtime?: string; fork: boolean }): void => {
-    append(ENTRY_AGENT, { role: "subagent", name: plan.name, session: plan.session, model: plan.model, fork: plan.fork, cwd: plan.cwd, ...(plan.runtime ? { runtime: { name: plan.runtime } } : {}) });
-  };
-
   // The in-process child of this agent: its registry entry follows the child's creation, its task follows both.
   const startChild = async (plan: SpawnPlan & { fork: boolean }, task: string): Promise<Agent | { error: string }> => {
+    const turn = host.self.parent ? undefined : host.self.view.feed.turn;
     const made = await host.spawn(plan);
     if ("error" in made) return made;
     if (!ownSessionId) return { error: "this session has no id" };
-    recordChild({ name: plan.name, session: plan.id, model: plan.model, cwd: plan.cwd, runtime: plan.runtime, fork: plan.fork });
+    append(ENTRY_AGENT, { role: "subagent", ...(turn === undefined ? {} : { turn }), name: plan.name, session: plan.id, model: plan.model, cwd: plan.cwd, ...(plan.runtime ? { runtime: { name: plan.runtime } } : {}), fork: plan.fork });
     if (task) await made.extension?.receive({ kind: "user", text: task });
     return made;
   };
@@ -2167,7 +2172,7 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
         const result = await sendIntent(explicit[1], kind, params.message, { data: sendData({ to: explicit[2] }) });
         const sent = deliveryText(params.to, mode, result);
         const outcome: AgentOutcome = sent.ok ? { ok: true } : { ok: false, failure: isAgentFailure(result.state) ? result.state : 'error', message: 'message' in result ? result.message : sent.text };
-        return reply(sent.ok ? sent.text : `could not message ${params.to}: ${sent.text}`, { to: params.to, outcome });
+        return reply(sent.ok ? sent.text : `could not message ${params.to}: ${sent.text}`, { to: params.to, agent: { name: params.to, session: explicit[2], pane: explicit[1] } satisfies AgentRef, outcome });
       }
       const snapshot = await discovery();
       const resolved = resolveIn(snapshot, normalizeAddress(params.to));
@@ -2181,13 +2186,13 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
         if (known.role === "peer") {
           const restarted = await restartPeer(known, params.message);
           if ("error" in restarted) return refuse(restarted.error, 'error', name);
-          if ("placement" in restarted) return reply(`restarted ${name} in pane ${restarted.placement.pane}; ${PEER_RESULT_RULE}`, { to: name, outcome: { ok: true } satisfies AgentOutcome });
+          if ("placement" in restarted) return reply(`restarted ${name} in pane ${restarted.placement.pane}; ${PEER_RESULT_RULE}`, { to: name, agent: { name, session: known.session, pane: restarted.placement.pane } satisfies AgentRef, outcome: { ok: true } satisfies AgentOutcome });
           target = restarted.running;
         } else {
           markChildWork(known);
           const resumed = await resumeChild(known, params.message);
           if ("error" in resumed) return refuse(resumed.error, 'error', name);
-          if (!("running" in resumed)) return reply(`restarted ${name} (session ${known.session}); ${liveRunRule(SPAWN_RESULT_RULE)}`, { to: name, outcome: { ok: true } satisfies AgentOutcome });
+          if (!("running" in resumed)) return reply(`restarted ${name} (session ${known.session}); ${liveRunRule(SPAWN_RESULT_RULE)}`, { to: name, agent: { name, session: known.session } satisfies AgentRef, outcome: { ok: true } satisfies AgentOutcome });
           const live = (await discovery()).all.find((row) => row.id === known.session);
           if (!live) return refuse(`${name} is no longer running`, 'not_running', name);
           target = live;
@@ -2198,13 +2203,13 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
         if (!recipient?.extension) return refuse(`${name} is no longer running`, 'not_running', name);
         if (known?.role === "subagent") markChildWork(known);
         await recipient.extension.receive({ kind: delivery, text: params.message, agent: sender, relation: relationOf(host.self, recipient), ...(routed && !("refusal" in routed) ? { runtime: routed.name } : {}) });
-        return reply(`delivered to ${name}`, { to: name, outcome: { ok: true } satisfies AgentOutcome });
+        return reply(`delivered to ${name}`, { to: name, agent: { name, session: target.id } satisfies AgentRef, outcome: { ok: true } satisfies AgentOutcome });
       }
       const data = sendData({});
       const result = await sendIntent(paneOf(target), kind, params.message, data === undefined ? {} : { data });
       const sent = deliveryText(name, mode, result, target.status === "working", true);
       const outcome: AgentOutcome = sent.ok ? { ok: true } : { ok: false, failure: isAgentFailure(result.state) ? result.state : 'error', message: 'message' in result ? result.message : sent.text };
-      return reply(sent.ok ? sent.text : `could not message ${params.to}: ${sent.text}`, { to: name, outcome });
+      return reply(sent.ok ? sent.text : `could not message ${params.to}: ${sent.text}`, { to: name, agent: { name, session: target.id, pane: paneOf(target) } satisfies AgentRef, outcome });
     },
   });
 
@@ -2336,7 +2341,7 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
             const inRuntime = childRuntime?.name ?? host.facts.runtime;
             return reply(
               `spawned ${name} (session ${childSession}, window ${window}, pane ${childPane}${inRuntime ? `, in runtime ${inRuntime}` : ""})${mode.kind === "copy" ? `, forked from session ${source?.id ?? ownSessionId}` : ""}; session id is what resume_from takes later; ${PEER_RESULT_RULE}`,
-              { session: childSession, name, window, pane: childPane, fork: mode.kind === "copy", outcome: { ok: true } satisfies AgentOutcome },
+              { session: childSession, name, agent: { name, session: childSession, pane: childPane } satisfies AgentRef, window, pane: childPane, fork: mode.kind === "copy", outcome: { ok: true } satisfies AgentOutcome },
             );
           }
           const made = await startChild({ id: childSession, name, cwd, model, runtime: childRuntime?.name, trusted: await trustedCwd(cwd), mode, fork: mode.kind === "copy" }, task);
@@ -2344,7 +2349,7 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
           const inRuntime = childRuntime?.name ?? host.facts.runtime;
           return reply(
             `spawned ${name} (session ${childSession}${inRuntime ? `, in runtime ${inRuntime}` : ""})${mode.kind === "copy" ? `, forked from session ${source?.id ?? ownSessionId}` : ""}; session id is what resume_from takes later; ${task ? liveRunRule(SPAWN_RESULT_RULE) : SPAWN_RESULT_RULE}`,
-            { session: childSession, name, fork: mode.kind === "copy", outcome: { ok: true } satisfies AgentOutcome },
+            { session: childSession, name, agent: { name, session: childSession } satisfies AgentRef, fork: mode.kind === "copy", outcome: { ok: true } satisfies AgentOutcome },
           );
         } finally { releaseName(name); }
       });
@@ -2551,8 +2556,34 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
     if (offersSkill()) return { skillPaths: [join(dirname(extensionPath), "skills")] };
   });
 
+  pi.on('context', (event, ctx) => {
+    if (host.self.parent) return { messages: event.messages.filter(message => message.role !== 'custom' || message.customType !== TURN) };
+    const topics = host.self.view.topics;
+    const names = new Map(allTopics(topics).map(topic => [topic.id, topic.name]));
+    const label = (details: ReturnType<typeof turnDetails>) => {
+      const topic = details ? topicOf(topics, details.turn) : undefined;
+      return `[topic ${topic}: ${topic === undefined ? 'not named yet' : names.get(topic) ?? 'not named yet'}]`;
+    };
+    const messages = event.messages.map(message => message.role === 'custom' && message.customType === TURN ? { ...message, content: label(turnDetails(message.details)) } : message);
+    const first = messages.findIndex(message => message.role !== 'compactionSummary' && message.role !== 'branchSummary');
+    const message = messages[first];
+    if (first >= 0 && (message?.role !== 'custom' || message.customType !== TURN)) {
+      const branch = ctx.sessionManager.getBranch(), compaction = branch.findLast(entry => entry.type === 'compaction');
+      if (compaction?.type === 'compaction') {
+        let marker: Extract<typeof branch[number], { type: 'custom_message' }> | undefined;
+        for (const entry of branch) {
+          if (entry.type === 'custom_message' && entry.customType === TURN && turnDetails(entry.details)) marker = entry;
+          if (entry.id === compaction.firstKeptEntryId) break;
+        }
+        if (marker) messages.splice(first, 0, { role: 'custom', customType: TURN, content: label(turnDetails(marker.details)), display: false, details: marker.details, timestamp: Date.parse(marker.timestamp) });
+      }
+    }
+    return { messages };
+  });
+
   pi.on("before_agent_start", async (event) => {
     event.systemPromptOptions.promptGuidelines.push(NEVER_SLEEP_RULE);
+    if (!host.self.parent) event.systemPromptOptions.promptGuidelines.push('A hidden line [topic …] names the topic of the messages after it. Topics are separate lines of work. Answer in the topic of the message.');
     if (host.pathEditor) event.systemPromptOptions.promptGuidelines.push(PATH_LINK_RULE);
     if (offersSkill()) event.systemPromptOptions.promptGuidelines.push(KO_SKILL_RULE);
     if (host.self.parent) event.systemPromptOptions.promptGuidelines.push(SUBAGENT_INSTRUCTION);
@@ -2770,11 +2801,11 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
 
   host.extension = {
     jobEnded: () => { if (settled) void reportIfPending().catch((error: unknown) => session?.ui?.notify(errorText(error), "error")); },
-    completionContext, receive, childState, scope: async (maxAgeMs, ended = false) => (await discovery(maxAgeMs, !ended)).rows, jobNotice: deliverNotice, jobStream,
+    completionContext, receive, childState, scope: async (maxAgeMs, ended = false) => (await discovery(maxAgeMs, !ended)).rows, jobNotice: (text, details, turn) => deliverNotice(text, details, { type: 'turn', turn }), jobStream,
     markWork: (child) => { const known = children().find((c) => c.session === child); if (known) markChildWork(known); },
     receiveReport: (child, text, interim) => {
       append(ENTRY_REPORT, { child: child.session, name: child.name, text, interim });
-      deliverNotice(reportNotice(child, text), { inbound: { form: 'report', relation: 'child' }, agent: childRef(child), body: text });
+      deliverNotice(reportNotice(child, text), { inbound: { form: 'report', relation: 'child' }, agent: childRef(child), body: text }, inherited(child.session));
     },
     markEnded: (child, cause) => append(ENTRY_ENDED, { child, cause }),
   } satisfies Extension;

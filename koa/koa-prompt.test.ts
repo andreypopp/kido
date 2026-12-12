@@ -2,6 +2,18 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { prompts } from './koa-queue.ts';
 import { bashCommand } from './prompt.ts';
+import { makeFixture, createFakePi, koaExtension } from './koa-agent-fixture.ts';
+
+test('the root guideline explains hidden topic markers', async () => {
+  const fixture = makeFixture();
+  try {
+    const { pi, emit } = createFakePi();
+    koaExtension(pi);
+    const event: { systemPromptOptions: { promptGuidelines: string[]; sections: Record<string, string> } } = { systemPromptOptions: { promptGuidelines: [], sections: {} } };
+    await emit('before_agent_start', event);
+    assert.ok(event.systemPromptOptions.promptGuidelines.some(rule => rule.includes('[topic') && rule.includes('separate lines of work')));
+  } finally { await fixture.restore(); }
+});
 
 
 

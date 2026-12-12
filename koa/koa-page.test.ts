@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFile } from "node:fs/promises";
 import { Script } from "node:vm";
+import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
 import { Lexer, Marked } from "marked";
 import remend from "remend";
 
@@ -11,8 +14,11 @@ import { followMonitor, type FollowSample } from './testdata/follow-monitor.ts';
 import { markdownLine } from "./markdown-line.ts";
 import { revealHeight, type Unit } from "./page/reveal.ts";
 import { estimateExtent, windowOf } from "./page/extent.ts";
-import { runOwner, runOf, invalidateRuns, type RunContext } from "./runs.ts";
-import type { Block, WireItem } from "./koa-records.ts";
+import { selectTopicRows, shownInTopic, placeInTopic, runOwner, runOf, invalidateRuns, type RunContext } from "./runs.ts";
+import type { Block, WireItem, RootState } from "./koa-records.ts";
+import { createTopics, topicFacts } from './page/topics.ts';
+import { createTranscriptHistory } from './page/transcript-history.ts';
+import { parseTopicId, type TopicId } from './records.ts';
 import { type JobRef } from "./records.ts";
 import { answer, current, quote } from "./page/answers.ts";
 import { composerLanguage } from "./page/composer.ts";
@@ -20,6 +26,164 @@ import { highlightTree, tags } from '@lezer/highlight';
 import { HighlightStyle } from '@codemirror/language';
 import { Fake, feedbackFixture, settle, shellReply } from './testdata/completion-fixture.ts';
 
+const unfiltered = { previous: (seq: number) => seq > 0 ? seq - 1 : undefined, next: (seq: number) => seq + 1 };
+function topicId(value: string) { const id = parseTopicId(value); assert.ok(id); return id; }
+test('topic projection starts at its first own row, hides history gaps and shares only errors', () => {
+  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
+  const rows: WireItem[] = [
+    { kind: 'notify', seq: 0, revision: 1, at: 0, final: true, level: 'info', text: { text: 'before', cut: 0 } },
+    { kind: 'user', seq: 1, revision: 1, at: 1, final: true, topic: A, text: 'A', images: [], attachments: [] },
+    { kind: 'user', seq: 2, revision: 1, at: 2, final: true, topic: B, text: 'B', images: [], attachments: [] },
+    { kind: 'notify', seq: 3, revision: 1, at: 3, final: true, level: 'info', text: { text: 'after', cut: 0 } },
+    { kind: 'assistant', seq: 4, revision: 1, at: 4, final: true, topic: B, blocks: [{ type: 'text', text: 'private B' }], stop: 'error', error: 'failed B' },
+    { kind: 'retopic', seq: 5, revision: 1, at: 5, final: true, topic: A, ranges: [[2, 2]] },
+  ];
+  const projected = selectTopicRows(rows, row => row, row => row.kind === 'annotations' ? row.reply.seq : undefined, A).map(row => shownInTopic(row, A));
+  assert.deepEqual(projected.map(row => row.seq), [1, 3, 4]);
+  assert.deepEqual(projected[2], { kind: 'notify', seq: 4, revision: 1, at: 4, final: true, level: 'error', text: { text: 'failed B', cut: 0 } });
+  assert.deepEqual(placeInTopic(rows[5], A), 'none');
+  assert.deepEqual(selectTopicRows(rows, row => row, row => row.kind === 'annotations' ? row.reply.seq : undefined, topicId('cccccccc')), []);
+  assert.deepEqual(selectTopicRows(rows.filter(row => row.seq >= 2), row => row, row => row.kind === 'annotations' ? row.reply.seq : undefined, A), []);
+});
+test('an empty error in another topic adds no notification', () => {
+  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
+  const rows: WireItem[] = [{ kind: 'user', seq: 0, revision: 1, at: 1, final: true, topic: A, text: 'A', images: [], attachments: [] }, { kind: 'assistant', seq: 1, revision: 1, at: 2, final: true, topic: B, blocks: [], stop: 'error', error: '' }];
+  assert.deepEqual(selectTopicRows(rows, row => row, row => row.kind === 'annotations' ? row.reply.seq : undefined, A).map(row => row.seq), [0]);
+  assert.deepEqual(selectTopicRows(rows, row => row, row => row.kind === 'annotations' ? row.reply.seq : undefined, B), [rows[1]]);
+});
+test('topic runs join adjacent shown steps over a hidden boundary and invalidate by shown order', () => {
+  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
+  const all: WireItem[] = [
+    { kind: 'assistant', seq: 0, revision: 1, at: 0, final: true, topic: A, blocks: [{ type: 'thinking', text: 'first' }], stop: 'stop', error: '' },
+    { kind: 'user', seq: 1, revision: 1, at: 1, final: true, topic: B, text: 'hidden boundary', images: [], attachments: [] },
+    { kind: 'assistant', seq: 2, revision: 1, at: 2, final: true, topic: A, blocks: [{ type: 'thinking', text: 'second' }], stop: 'stop', error: '' },
+  ];
+  const rows = selectTopicRows(all, row => row, row => row.kind === 'annotations' ? row.reply.seq : undefined, A), sources = new Map(rows.map(item => [item.seq, item]));
+  const context: RunContext = { items: seq => sources.get(seq), previous: seq => rows[rows.findIndex(item => item.seq === seq) - 1]?.seq, next: seq => rows[rows.findIndex(item => item.seq === seq) + 1]?.seq, owners: new Map() };
+  assert.deepEqual(runOwner(context, { kind: 'block', seq: 2, index: 0 }), { kind: 'block', seq: 0, index: 0 });
+  sources.set(0, { ...all[0], kind: 'assistant', blocks: [{ type: 'text', text: 'own prose boundary' }], stop: 'stop', error: '' });
+  invalidateRuns(context, 0);
+  assert.deepEqual(runOwner(context, { kind: 'block', seq: 2, index: 0 }), { kind: 'block', seq: 2, index: 0 });
+  assert.deepEqual(context.items(1), undefined);
+});
+test('a submitted fresh topic enters the widget order exactly once',()=>{
+  const A=topicId('aaaaaaaa'),N=topicId('dddddddd'),M=topicId('eeeeeeee'),ids=[N,M],model=createTopics({mint:()=>{const id=ids.shift();assert.ok(id);return id},changed(){}});
+  const rows=[{id:A,colour:0 as const,archived:false,at:1}];model.state('s',rows,[],undefined);model.show(N);model.submitted(rows,N);
+  const made=[...rows,{id:N,colour:1 as const,archived:false,at:2}];model.state('s',made,[],undefined);assert.deepEqual(model.ordered(made).map(row=>row.id),[N,A]);
+});
+test('topic widget order changes only for membership or an own submit',()=>{
+  const A=topicId('aaaaaaaa'),B=topicId('bbbbbbbb'),C=topicId('cccccccc'),N=topicId('dddddddd');const model=createTopics({mint:()=>N,changed(){}});
+  const rows=[{id:A,colour:0 as const,archived:false,at:1},{id:B,colour:1 as const,archived:false,at:2}];
+  model.state('s',rows,[],undefined);assert.deepEqual(model.ordered(rows).map(row=>row.id),[B,A]);
+  const updated=rows.map(row=>({...row,at:row.id===A?10:2}));model.state('s',updated,[],undefined);assert.deepEqual(model.ordered(updated).map(row=>row.id),[B,A]);
+  model.submitted(rows,A);assert.deepEqual(model.ordered(updated).map(row=>row.id),[A,B]);
+  const added=[...updated,{id:C,colour:2 as const,archived:false,at:0}];model.state('s',added,[],undefined);assert.deepEqual(model.ordered(added).map(row=>row.id),[C,A,B]);
+  model.state('s',added.filter(row=>row.id!==A),[],undefined);assert.deepEqual(model.ordered(added).map(row=>row.id),[C,B]);
+});
+test('topic selection remembers sessions, replaces dropped choices and mints after a first send', () => {
+  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb'), N = topicId('cccccccc'), M = topicId('dddddddd');
+  const ids = [N, M], topics = createTopics({ mint: () => { const id = ids.shift(); assert.ok(id); return id; }, changed() {} });
+  const rows = [{ id: A, colour: 0 as const, archived: false, at: 1 }, { id: B, colour: 1 as const, archived: false, at: 2 }];
+  topics.state('one', rows, [], undefined); assert.deepEqual(topics.shown(), B);
+  topics.show(A); topics.state('two', rows, [], undefined); topics.state('one', rows, [], A); assert.deepEqual(topics.shown(), A);
+  topics.state('one', rows.slice(1), [], A); assert.deepEqual(topics.shown(), N);
+  topics.state('one', [...rows, { id: N, colour: 2 as const, archived: false, at: 3 }], [], undefined);
+  assert.deepEqual(topics.shown(), N); assert.deepEqual(topics.newId(), M);
+  topics.state('one', rows, [[N, B]], undefined); assert.deepEqual(topics.shown(), B);
+  assert.deepEqual(topics.memory().find(([session]) => session === 'one'), ['one', B]);
+});
+test('topic state resolves a merged shown or saved id before selecting the newest', () => {
+  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb'), C = topicId('cccccccc'), N = topicId('dddddddd');
+  const topics = createTopics({ mint: () => N, changed() {} }), rows = [{ id: A, colour: 0 as const, archived: false, at: 1 }];
+  topics.state('one', rows, [], undefined);
+  const targets = [{ id: B, colour: 1 as const, archived: false, at: 1 }, { id: C, colour: 2 as const, archived: false, at: 2 }];
+  assert.deepEqual(topics.state('one', targets, [[A, B]], undefined), { selection: { from: A, to: B }, moves: [{ from: A, to: B }] });
+  const restored = createTopics({ mint: () => N, changed() {} });
+  restored.state('saved', targets, [[A, B]], A); assert.deepEqual(restored.shown(), B);
+});
+test('topic state reports hidden draft moves in its own session only', () => {
+  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb'), C = topicId('cccccccc'), D = topicId('dddddddd'), N = topicId('eeeeeeee');
+  const topics = createTopics({ mint: () => N, changed() {} });
+  const row = (id: TopicId) => ({ id, colour: 0 as const, archived: false, at: 1 });
+  topics.state('one', [row(A), row(B), row(C)], [], C);
+  assert.deepEqual(topics.state('one', [row(B), row(C)], [[A, B]], undefined)?.moves, [{ from: A, to: B }]);
+  assert.deepEqual(topics.shown(), C);
+  assert.deepEqual(topics.state('two', [row(D)], [], undefined)?.moves, []);
+  const returning = topics.state('one', [row(C)], [], undefined);
+  assert.deepEqual(returning?.moves, [{ from: B, to: N }]); assert.deepEqual(returning?.selection, undefined);
+  assert.deepEqual(topics.shown(), C);
+});
+test('a missing saved topic restores the new draft rather than the newest topic', () => {
+  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb'), N = topicId('eeeeeeee');
+  const topics = createTopics({ mint: () => N, changed() {} });
+  topics.state('saved', [{ id: B, colour: 0, archived: false, at: 2 }], [], A);
+  assert.deepEqual(topics.shown(), N);
+});
+test('a reserved new id that was merged before its first state moves its draft and rotates', () => {
+  const B = topicId('bbbbbbbb'), N = topicId('dddddddd'), M = topicId('eeeeeeee'), ids = [N, M];
+  const topics = createTopics({ mint: () => { const id = ids.shift(); assert.ok(id); return id; }, changed() {} });
+  const rows = [{ id: B, colour: 0 as const, archived: false, at: 1 }];
+  topics.state('one', rows, [], N);
+  const changed = topics.state('one', rows, [[N, B]], undefined);
+  assert.deepEqual(topics.newId(), M);
+  assert.deepEqual(changed.moves, [{ from: N, to: B }]); assert.deepEqual(topics.shown(), B);
+});
+for (const fails of [true,false]) test(`automatic history stops at a failed or stalled cursor (${fails})`, async t => {
+  const A=topicId('aaaaaaaa');let calls=0;
+  t.mock.method(globalThis,'fetch',async()=>{calls++;return fails?new Response('{}',{status:500}):Response.json({epoch:'e',from:10,more:true,items:[]})});
+  const history=createTranscriptHistory({epoch:()=> 'e',session:()=> 's',view:()=> 'root',topic:()=> A,viewport:()=>({scrollHeight:100,clientHeight:100,scrollTop:0}),has:()=>false,accept(){},apply(){},history(){},rendered:async()=>{},error(){},changed(){},failed(){}});
+  history.reset({type:'reset',epoch:'e',more:true,items:[{kind:'user',seq:10,revision:0,at:1,final:true,topic:A,text:'A',images:[],attachments:[]}]});
+  await history.earlier();history.fill();assert.deepEqual(calls,1);
+  await history.earlier();assert.deepEqual(calls,2);
+});
+test('typed notifications own their topic and raw wide notices need an own row or live since', () => {
+  const A=topicId('aaaaaaaa'),B=topicId('bbbbbbbb');
+  const rows:WireItem[]=[{kind:'notify',topic:A,seq:0,revision:0,at:1,final:true,level:'info',text:{text:'typed',cut:0}},{kind:'command',topic:A,seq:1,revision:0,at:1,final:true,result:{type:'export',path:'/tmp/file'}},{kind:'notify',seq:2,revision:0,at:1,final:true,level:'info',text:{text:'wide',cut:0}}];
+  assert.deepEqual(selectTopicRows(rows,row=>row,()=>undefined,B),[]);
+  assert.deepEqual(selectTopicRows(rows,row=>row,()=>undefined,A).map(row=>row.seq),[0,1,2]);
+  assert.deepEqual(selectTopicRows(rows.slice(2),row=>row,()=>undefined,B),[]);
+  assert.deepEqual(selectTopicRows(rows.slice(2),row=>row,()=>undefined,B,2).map(row=>row.seq),[2]);
+});
+test('new topic live notices survive a send but an unsent leave retires them', () => {
+  const A=topicId('aaaaaaaa'),N=topicId('dddddddd'),M=topicId('eeeeeeee'),ids=[N,M];
+  const model=createTopics({mint:()=>{const id=ids.shift();assert.ok(id);return id},changed(){}});
+  model.state('s',[{id:A,colour:0,archived:false,at:1}],[],N);model.notice('e',2);model.notice('e',3);assert.equal(model.since(N,'e'),2);
+  const change=model.show(A,false);assert.deepEqual(change.moves,[{from:N,to:M}]);assert.equal(model.since(N,'e'),undefined);assert.equal(model.newId(),M);
+});
+test('a send in flight keeps the reserved new id and its notice coverage', () => {
+  const A=topicId('aaaaaaaa'),N=topicId('dddddddd'),M=topicId('eeeeeeee'),ids=[N,M],model=createTopics({mint:()=>{const id=ids.shift();assert.ok(id);return id},changed(){}});
+  const row={id:A,colour:0 as const,archived:false,at:1};model.state('s',[row],[],N);model.notice('e',2);
+  assert.deepEqual(model.show(A,true).moves,[]);assert.equal(model.newId(),N);
+  model.state('s',[row,{id:N,colour:1,archived:false,at:2}],[],undefined);assert.equal(model.newId(),M);assert.equal(model.since(N,'e'),2);assert.equal(model.since(N,'different'),undefined);
+});
+test('topic history preserves coverage after a move and loads an already stored row', async t => {
+  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb'); let selected = B;
+  const row: WireItem = { kind: 'user', seq: 10, revision: 1, at: 1, final: true, topic: B, text: 'old B', images: [], attachments: [] };
+  const store = new Map<number, WireItem>(), requests: string[] = []; let shown: number[] = [];
+  const replies = [{ epoch: 'e', from: 200, more: false, items: [] }, { epoch: 'e', from: 10, more: false, items: [row] }];
+  t.mock.method(globalThis, 'fetch', async (url: string) => { requests.push(url); const reply = replies.shift(); assert.ok(reply); return Response.json(reply); });
+  const history = createTranscriptHistory({ epoch: () => 'e', session: () => 's', view: () => 'root', topic: () => selected,
+    viewport: () => ({ scrollHeight: 100, clientHeight: 100, scrollTop: 0 }), has: seq => store.has(seq),
+    accept: rows => { for (const item of rows) store.set(item.seq, item); shown = selectTopicRows([...store.values()].filter(item => item.seq >= history.covered), row => row, row => row.kind === 'annotations' ? row.reply.seq : undefined, selected).map(item => item.seq); },
+    apply() {}, history() {}, rendered: async () => {}, error(error) { throw error; }, changed() {}, failed() {},
+  });
+  history.reset({ type: 'reset', epoch: 'e', more: true, items: [{ ...row, seq: 200, topic: A }] });
+  await history.earlier(); assert.deepEqual(history.more, false); assert.deepEqual(history.covered, 200);
+  store.set(10, row); history.reopen(B, 10); assert.deepEqual(history.more, true); assert.deepEqual(history.covered, 200);
+  await history.earlier(); assert.deepEqual(requests.map(url => new URL(url, 'http://koa').searchParams.get('before')), ['200', '200']);
+  assert.ok(requests.every(url => new URL(url, 'http://koa').searchParams.get('topic') === B));
+  assert.deepEqual(shown, [10]); selected = A; assert.deepEqual(history.covered, 200);
+});
+test('topic marks derive only from the owning turn, held rows and unread count', () => {
+  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
+  const state: RootState = { view: { id: 'root', type: 'root', path: [] }, topics: [], merged: [], turn: { topic: A }, working: true,
+    dialogs: [{ id: 'dialog', title: 'Question', method: 'confirm', message: 'Continue?' }], held: [{ topic: B, text: 'held', attachments: [] }],
+    pathEditor: false, agents: [], bash: [], compaction: 'idle', life: { type: 'ready' }, aborted: false, name: '', levels: [], cwd: '/', home: '/', statuses: {}, queue: { steering: [], followUp: [] } };
+  assert.deepEqual(topicFacts(state, A, 2), { working: false, waiting: true, queued: false, unread: 2 });
+  assert.deepEqual(topicFacts({ ...state, dialogs: [] }, A, 2), { working: true, waiting: false, queued: false, unread: 2 });
+  assert.deepEqual(topicFacts(state, B, 3), { working: false, waiting: false, queued: true, unread: 3 });
+  assert.deepEqual(topicFacts({ ...state, turn: undefined }, B, 0), { working: false, waiting: false, queued: true, unread: 0 });
+});
 test('Markdown previews strip first-line syntax and use the first fenced code line', () => {
   for (const [source, expected] of [
     ['**bold**', 'bold'],
@@ -326,19 +490,42 @@ test('incremental markdown matches a fresh render after random chunks, replaceme
   assert.equal(html(split(before + '\nE', false, [], before.length)), html(markdown()(before + '\nE')));
 });
 
-test('the composer foot keeps has no agent status cell', async () => {
-  const html = await readFile(new URL('page/page.html', import.meta.url), 'utf8');
-  const css = await readFile(new URL('page/page.css', import.meta.url), 'utf8');
-  assert.match(html, /<div class="foot"><span id="model-cell"/);
-  assert.doesNotMatch(html, /id="(status|dot)"/);
-  assert.match(html, /id="jobfoot"[^]*id="job-dot"[^]*id="job-word"/);
-  assert.doesNotMatch(css, /\.foot \.(st|dot)\b/);
+test('the composer foot has no status cell and the job foot has its dot and word', async () => {
+  const root = fileURLToPath(new URL('.', import.meta.url));
+  const compiled = await build({
+    stdin: { contents: `
+      import { mountDock } from './page/dock.tsx';
+      const job = {};
+      const host = {ownerDocument:{createElement:()=>job}};
+      const render = mountDock(host, {}, {});
+      render({view:'root',draftOff:false,bar:'none',queue:[],foot:{model:'model',thinking:'high',tokens:'',percent:'',part:0,high:false,extras:[],cwd:['','']},alert:'',drop:false});
+      const composer = host.html;
+      render.job({word:'running',tone:'rest',dot:true,time:'1s',count:'863 B',act:'Stop'});
+      globalThis.markup = {composer,job:job.html};
+    `, resolveDir: root },
+    bundle: true, write: false, platform: 'node', format: 'cjs', jsx: 'automatic',
+    alias: { react: root + '../webview/ui/node_modules/react', 'react-dom': root + '../webview/ui/node_modules/react-dom' },
+    define: { 'process.env.NODE_ENV': '"production"' },
+    plugins: [{ name: 'static-roots', setup(builder) {
+      builder.onLoad({ filter: /react-dom\/client\.js$/ }, () => ({
+        contents: "import {renderToStaticMarkup} from 'react-dom/server';export const createRoot=host=>({render:tree=>{host.html=renderToStaticMarkup(tree)}})",
+        resolveDir: root,
+      }));
+    } }],
+  });
+  const result: { composer: string; job: string } = new Script(compiled.outputFiles[0].text + ';markup').runInNewContext({ require: createRequire(import.meta.url), process, TextEncoder, TextDecoder, queueMicrotask, setImmediate, clearImmediate, setTimeout, clearTimeout, Buffer });
+  assert.doesNotMatch(result.composer, /data-cell="(?:status|state)"|koa-job-state|ko-dot/);
+  assert.match(result.composer, /id="model-cell"/);
+  assert.match(result.job, /class="ko-dot ko-dot-running"/);
+  assert.match(result.job, /running<\/span>/);
+  assert.match(result.job, /863 B/);
 });
 
 test('only the transcript permits elastic overscroll without scroll chaining', async () => {
   const css = await readFile(new URL('page/page.css', import.meta.url), 'utf8');
   assert.match(css, /html,body\{overflow:hidden;overscroll-behavior:none\}/);
-  assert.match(css, /#scroll\{[^}]*overscroll-behavior:contain[;}]/);
+  const transcript = await readFile(new URL('page/transcript.css', import.meta.url), 'utf8');
+  assert.match(transcript, /#scroll\{[^}]*overscroll-behavior:contain[;}]/);
 });
 
 test('the page keeps no content-visibility rule and no estimate property', async () => {
@@ -378,7 +565,7 @@ test('estimateExtent follows the rule of every item kind', () => {
   ];
   for (const [name, item, expected] of cases) {
     const sources = new Map<number, WireItem>([[0, assistant([step('before')])], [item.seq, item]]);
-    const context = { items: (seq: number) => sources.get(seq), owners: new Map() };
+    const context = { ...unfiltered, items: (seq: number) => sources.get(seq), owners: new Map() };
     assert.equal(estimateExtent(item, lh, context), expected, name);
   }
 });
@@ -390,7 +577,7 @@ test('run ownership joins steps across items', () => {
     [2, { ...assistant([{ type: 'thinking', text: 'after' }, step('codemode')]), seq: 2 }],
     [3, { ...assistant([{ ...step('same'), }, { ...step('different'), }]), seq: 3 }],
   ]);
-  const context: RunContext = { items: seq => sources.get(seq), owners: new Map() };
+  const context: RunContext = { ...unfiltered, items: seq => sources.get(seq), owners: new Map() };
   const owner = { kind: 'block', seq: 0, index: 0 };
   assert.deepEqual(runOwner(context, { kind: 'item', seq: 1 }), owner);
   assert.deepEqual(runOwner(context, { kind: 'block', seq: 2, index: 1 }), owner);
@@ -402,7 +589,7 @@ test('run ownership joins steps across items', () => {
 test('notice ownership joins only an existing run and keeps row extents otherwise', () => {
   const notice = (seq: number): WireItem => ({ ...base, seq, kind: 'notice', customType: '', from: '', text: 'note' });
   const sources = new Map<number, WireItem>([[0, notice(0)], [1, { ...assistant([step('bash')], 'error'), seq: 1 }], [2, notice(2)], [3, { ...assistant([text('done')]), seq: 3 }], [4, notice(4)]]);
-  const context: RunContext = { items: seq => sources.get(seq), owners: new Map() };
+  const context: RunContext = { ...unfiltered, items: seq => sources.get(seq), owners: new Map() };
   assert.equal(runOf(context, { kind: 'item', seq: 0 }), undefined);
   assert.deepEqual(runOf(context, { kind: 'item', seq: 1 }), { kind: 'block', seq: 1, index: 0 });
   assert.deepEqual(runOf(context, { kind: 'item', seq: 2 }), { kind: 'block', seq: 1, index: 0 });
@@ -421,7 +608,7 @@ test('run ownership scans a cold item once and keeps owners beyond a stable boun
     [2, { ...assistant([step('follower')]), seq: 2 }],
   ]);
   let reads = 0;
-  const context: RunContext = { items: seq => { reads++; return sources.get(seq); }, owners: new Map() };
+  const context: RunContext = { ...unfiltered, items: seq => { reads++; return sources.get(seq); }, owners: new Map() };
   for (let index = 0; index < blocks.length; index++) assert.deepEqual(runOwner(context, { kind: 'block', seq: 0, index }), { kind: 'block', seq: 0, index: 0 });
   assert.equal(reads, 1, 'the cold item is enumerated once, not once per block');
   assert.deepEqual(runOwner(context, { kind: 'block', seq: 2, index: 0 }), { kind: 'block', seq: 1, index: 1 });
@@ -438,7 +625,7 @@ test('ownership invalidation crosses an uncached transparent item', () => {
     [1, { ...base, seq: 1, kind: 'annotations', reply: { seq: 0, block: 0 }, annotations: [] }],
     [2, { ...assistant([step('last')]), seq: 2 }],
   ]);
-  const context: RunContext = { items: seq => sources.get(seq), owners: new Map() };
+  const context: RunContext = { ...unfiltered, items: seq => sources.get(seq), owners: new Map() };
   assert.deepEqual(runOwner(context, { kind: 'block', seq: 2, index: 0 }), { kind: 'block', seq: 0, index: 0 });
   context.owners.delete(1);
   sources.set(0, assistant([text('boundary'), step('first')]));
@@ -484,13 +671,27 @@ test('windowOf includes every item that the clamped range touches and no other',
   }
 });
 
+test('plain search suppresses shell, slash and mention completion requests', async t => {
+  const f = await feedbackFixture(t);
+  f.enabled(false);
+  f.key('Tab');
+  for (const text of ['!ls', '/model', '@agent']) {
+    f.dispatch({ changes: { from: 0, to: f.state().doc.length, insert: text }, selection: { anchor: text.length } });
+    f.prompt();
+  }
+  await settle();
+  assert.equal(f.replies.length, 0);
+  assert.deepEqual(f.widgets(), []);
+  assert.deepEqual(f.tooltips(), []);
+});
+
 test('shell Tab shows the dots after the caret once the wait passes 150 ms and drops them with the reply', async t => {
   const f = await feedbackFixture(t);
   f.key('Tab');
   t.mock.timers.tick(149);
   assert.deepEqual(f.widgets(), []);
   t.mock.timers.tick(1);
-  assert.deepEqual(f.widgets(), [{ from: 3, side: 1, className: 'dots', label: 'working' }]);
+  assert.deepEqual(f.widgets(), [{ from: 3, side: 1, className: 'ko-dots', label: 'working' }]);
   f.replies[0](shellReply([{ label: 'a', insert: 'a' }, { label: 'b', insert: 'b' }]));
   await settle();
   assert.deepEqual(f.widgets(), []);
@@ -505,9 +706,9 @@ test('a pending request in an open popup is the last row of the list, not an inl
   f.key('Tab');
   t.mock.timers.tick(150);
   assert.deepEqual(f.widgets(), []);
-  assert.deepEqual(list.children.map(child => child.className), ['row more', 'row pending']);
+  assert.deepEqual(list.children.map(child => child.className), ['row more', 'row pending ko-row-group']);
   assert.equal(list.children.at(-1)?.attributes.get('role'), 'presentation');
-  assert.equal(list.children.at(-1)?.children[0]?.className, 'dots');
+  assert.equal(list.children.at(-1)?.children[0]?.className, 'ko-dots');
   f.key('Escape');
   assert.deepEqual(list.children.map(child => child.className), ['row more']);
 });
@@ -516,7 +717,7 @@ test('no completions shows in a tooltip from the reply until 1500 ms and goes wi
   const f = await feedbackFixture(t);
   const empty = async () => { f.key('Tab'); f.replies.at(-1)?.(shellReply([])); await settle(); };
   await empty();
-  assert.deepEqual(f.tooltips(), [{ className: 'cm-tooltip-autocomplete koa-complete empty', text: 'no completions' }]);
+  assert.deepEqual(f.tooltips(), [{ className: 'cm-tooltip-autocomplete koa-complete ko-row-group empty', text: 'no completions' }]);
   assert.deepEqual(f.widgets(), []);
   t.mock.timers.tick(1499);
   assert.equal(f.tooltips().length, 1);

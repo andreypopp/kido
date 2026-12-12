@@ -29,10 +29,24 @@ pub struct Enter {
     pub runtime: RuntimeName,
     pub cwd: Option<PathBuf>,
     pub env: Vec<(String, String)>,
-    pub command: Vec<String>,
-    pub path: String,
-    pub xdg_data_dirs: String,
-    pub agent: bool,
+    pub mode: Mode,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PageCommand {
+    Direct(Vec<String>),
+    Shell(Vec<String>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mode {
+    Terminal {
+        argv: Vec<String>,
+    },
+    Page {
+        escalation: std::time::Duration,
+        command: PageCommand,
+    },
 }
 
 #[derive(Debug)]
@@ -51,6 +65,7 @@ impl fmt::Display for Cwd {
 pub enum Failure {
     Cwd(Cwd),
     Exec(io::Error),
+    Page(crate::session::Failure),
 }
 
 impl fmt::Display for Failure {
@@ -58,6 +73,7 @@ impl fmt::Display for Failure {
         match self {
             Failure::Cwd(cwd) => cwd.fmt(f),
             Failure::Exec(error) => error.fmt(f),
+            Failure::Page(error) => error.fmt(f),
         }
     }
 }
@@ -208,55 +224,106 @@ pub(crate) fn check_cwd(dir: &Path) -> Result<(), Cwd> {
     })
 }
 
-pub fn exec(enter: &Enter, exe: &Path) -> Failure {
+pub fn run(enter: &Enter, exe: &Path, inherited: &[Vec<u8>]) -> Result<ko_sys::pid::Exit, Failure> {
     let token = &enter.token;
     if let Some(dir) = &enter.cwd
         && let Err(cwd) = check_cwd(dir)
     {
-        return Failure::Cwd(cwd);
+        return Err(Failure::Cwd(cwd));
     }
-    let mut process = Command::new(exe);
-    process.arg("shell");
-    if !enter.command.is_empty() {
-        process.arg("--").args(&enter.command);
+    let (program, argv) = match &enter.mode {
+        Mode::Page {
+            command: PageCommand::Direct(argv),
+            ..
+        } => {
+            let Some((program, rest)) = argv.split_first() else {
+                return Err(Failure::Page(crate::session::Failure::NotFound(
+                    String::new(),
+                )));
+            };
+            (Path::new(program), rest.to_vec())
+        }
+        Mode::Terminal { argv }
+        | Mode::Page {
+            command: PageCommand::Shell(argv),
+            ..
+        } => {
+            let mut args = vec!["shell".to_owned()];
+            if !argv.is_empty() {
+                args.push("--".to_owned());
+                args.extend(argv.iter().cloned());
+            }
+            (exe, args)
+        }
+    };
+    let mut process = Command::new(program);
+    process.args(&argv).env_clear();
+    for value in inherited {
+        if let Some(at) = value.iter().position(|byte| *byte == b'=') {
+            process.env(
+                OsStr::from_bytes(&value[..at]),
+                OsStr::from_bytes(&value[at + 1..]),
+            );
+        }
     }
     if let Some(dir) = &enter.cwd {
         process.current_dir(dir);
     }
-    process.envs(forwarded(&enter.env, enter.agent).map(|(name, value)| (name, value)));
+    process.envs(
+        forwarded(
+            &enter.env,
+            inherited
+                .iter()
+                .any(|value| value.starts_with(b"SSH_AUTH_SOCK=")),
+        )
+        .map(|(name, value)| (name, value)),
+    );
     process
         .env("KO_SOCKET", &enter.socket)
         .env("KO_PANE", enter.pane.to_string())
         .env("KO_PANE_TOKEN", token.to_string())
         .env("KO_RUNTIME", enter.runtime.as_str());
-    for (name, value) in terminal(terminfo_of(exe).as_deref()) {
-        process.env(name, OsStr::from_bytes(&value));
+    if matches!(enter.mode, Mode::Terminal { .. }) {
+        for (name, value) in terminal(terminfo_of(exe).as_deref()) {
+            process.env(name, OsStr::from_bytes(&value));
+        }
+    } else {
+        process.env_remove("TERM").env_remove("TERMINFO_DIRS");
     }
     if let Some(dir) = nvim_data_of(exe) {
-        let inherited = enter
-            .env
-            .iter()
-            .rev()
-            .find(|(name, _)| name == "XDG_DATA_DIRS")
-            .map_or(enter.xdg_data_dirs.as_str(), |(_, value)| value.as_str());
-        process.env(
-            "XDG_DATA_DIRS",
-            OsStr::from_bytes(&nvim_data_with(&dir, inherited.as_bytes())),
-        );
+        let inherited = process
+            .get_envs()
+            .find_map(|(name, value)| (name == "XDG_DATA_DIRS").then_some(value).flatten())
+            .unwrap_or(OsStr::new(""));
+        let value = nvim_data_with(&dir, inherited.as_bytes());
+        process.env("XDG_DATA_DIRS", OsStr::from_bytes(&value));
     }
     if let Some(bin_dir) = bin_dir::of_exe(exe) {
-        let inherited = enter
-            .env
-            .iter()
-            .rev()
-            .find(|(name, _)| name == "PATH")
-            .map_or(enter.path.as_str(), |(_, value)| value.as_str());
-        process.env(
-            "PATH",
-            OsStr::from_bytes(&path_with(&bin_dir, inherited.as_bytes())),
-        );
+        let inherited = process
+            .get_envs()
+            .find_map(|(name, value)| (name == "PATH").then_some(value).flatten())
+            .unwrap_or(OsStr::new(""));
+        let value = path_with(&bin_dir, inherited.as_bytes());
+        process.env("PATH", OsStr::from_bytes(&value));
     }
-    Failure::Exec(process.exec())
+    if let Mode::Page { escalation, .. } = enter.mode {
+        let env = process
+            .get_envs()
+            .filter_map(|(name, value)| {
+                value.map(|value| ko_server::config::variable(name.as_bytes(), value.as_bytes()))
+            })
+            .collect::<Vec<_>>();
+        crate::session::page(
+            program,
+            &argv.iter().map(String::as_str).collect::<Vec<_>>(),
+            &env,
+            enter.cwd.as_deref(),
+            escalation,
+        )
+        .map_err(Failure::Page)
+    } else {
+        Err(Failure::Exec(process.exec()))
+    }
 }
 
 #[cfg(test)]

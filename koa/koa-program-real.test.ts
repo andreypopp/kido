@@ -40,7 +40,9 @@ test("built-in commands never become prompts", { timeout: 20000 }, async t => {
   for (const text of ["/tree args", "/resume", "/new", "/copy", "/model", "/thinking"]) {
     const response = await send(app, text);
     assert.equal(response.status, 200);
-    if (text === "/resume" || text === "/new") assert.deepEqual(await response.json(), { disposition: "handled", action: { type: "session", kind: text.slice(1) } });
+    const result = await response.json();
+    if (text === "/resume" || text === "/new") assert.deepEqual(result, { disposition: "handled", row: false, action: { type: "session", kind: text.slice(1) } });
+    if (text === '/model' || text === '/thinking') assert.equal(result.row, false);
   }
   assert.deepEqual(app.provider.requests, []);
   assert.deepEqual((await (await fetch(app.url("history"))).json()).entries, []);
@@ -52,12 +54,12 @@ test("model, thinking, statistics, copy and export use real pi", { timeout: 2000
   await app.until(note("thinking high"));
   assert.equal((await send(app, "/model fake/fake-model")).status, 200);
   await app.until(note("model: fake-model"));
-  await send(app, "/session");
+  assert.equal((await (await send(app, "/session")).json()).row, true);
   const stats = await app.until(ofType("item", record => record.item.kind === "command" && record.item.result.type === "session"));
   assert.match(JSON.stringify(stats.item), /"userMessages":1/);
-  assert.deepEqual(await (await send(app, "/copy")).json(), { disposition: "handled", action: { type: "copy", text: "answer 0" } });
+  assert.deepEqual(await (await send(app, "/copy")).json(), { disposition: "handled", row: false, action: { type: "copy", text: "answer 0" } });
   assert.equal(app.stdout().includes("\x1b]52;"), false);
-  await send(app, "/export");
+  assert.equal((await (await send(app, "/export")).json()).row, true);
   const exported = await app.until(ofType("item", record => record.item.kind === "command" && record.item.result.type === "export"));
   assert.match(await (await fetch(app.url("steps/" + exported.item.seq + "/0/file"))).text(), /<html/i);
   assert.equal((await send(app, "/quit")).status, 200);
@@ -67,10 +69,10 @@ test("model, thinking, statistics, copy and export use real pi", { timeout: 2000
 test("manual compaction ends once as cancelled when aborted, as failed and as a summary", { timeout: 30000 }, async t => {
   const app = await realFixture(t, { replies: [{ gate: "held", text: "never" }, { status: 400 }, { text: "## Goal\nsummary" }], setup: seeded(20, undefined, " " + "lorem ipsum ".repeat(700)) });
   let cursor = app.count();
-  await send(app, "/compact");
+  assert.equal((await (await send(app, "/compact")).json()).row, true);
   await app.until(ofType("state", record => record.compaction === "running"), cursor);
   await pollUntil(() => app.provider.requests.length === 1, 5000, "held compaction request");
-  assert.equal((await app.post("abort")).status, 200);
+  assert.equal((await app.post("abort", { target: "turn" })).status, 200);
   await app.until(compaction("cancelled"), cursor);
   await app.until(idle(), cursor);
   for (const state of ["failed", "done"]) {
@@ -105,7 +107,7 @@ test("a bang command streams once, is replayed once and stays out of the provide
   const app = await realFixture(t, { replies: [] });
   const events = new AbortController();
   t.after(() => events.abort());
-  assert.equal((await send(app, "!echo bang-output")).status, 200);
+  assert.deepEqual(await (await send(app, "!echo bang-output")).json(), { disposition: 'handled', row: true, action: { type: 'none' } });
   await app.until(ofType("state", record => record.bash.some(item => item.phase === "completed" && item.result.output.text === "bang-output\n")));
   const fresh = sse(Readable.from((await fetch(app.base + "events", { signal: events.signal })).body ?? []));
   const replay = await fresh.until(ofType("reset"));
@@ -121,7 +123,7 @@ test("a queued prompt is cleared and the turn aborted", { timeout: 20000 }, asyn
   await app.until(ofType("state", record => record.queue.steering.length === 1));
   assert.equal((await app.post("queue/clear")).status, 200);
   await app.until(ofType("state", record => record.queue.steering.length === 0));
-  assert.equal((await app.post("abort")).status, 200);
+  assert.equal((await app.post("abort", { target: "turn" })).status, 200);
   await app.until(ofType("state", record => record.working === false));
   app.provider.release("turn");
 });
@@ -176,7 +178,7 @@ test("a cancelled bang command keeps the output it wrote before the cancel in th
   const app = await realFixture(t, { replies: [] });
   await send(app, "!printf 'one\\ntwo\\n'; sleep 30");
   await app.until(ofType("state", record => record.bash.some(item => item.phase === "running" && item.output.text.includes("two"))));
-  assert.equal((await app.post("abort")).status, 200);
+  assert.equal((await app.post("abort", { target: "command" })).status, 200);
   await app.until(ofType("state", record => record.bash.some(item => item.phase === "completed" && item.result.cancelled)));
   const controller = new AbortController();
   t.after(() => controller.abort());
@@ -191,7 +193,7 @@ test("a turn aborted while the model streams ends as aborted, not as an error", 
   const app = await realFixture(t, { replies: [{ reasoning: "thinking it over", text: "partial answer", midGate: "hold", tools: [{ name: "read", args: { path: "x" } }] }] });
   await send(app, "go");
   await app.until(ofType("item", record => record.item.kind === "assistant" && JSON.stringify(record.item.blocks).includes("partial answer")));
-  assert.equal((await app.post("abort")).status, 200);
+  assert.equal((await app.post("abort", { target: "turn" })).status, 200);
   await app.until(ofType("state", record => record.aborted === true && record.working === false));
   const controller = new AbortController();
   t.after(() => controller.abort());

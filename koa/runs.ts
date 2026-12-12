@@ -1,15 +1,40 @@
 import type { Block, WireItem } from './koa-records.ts';
+import type { TopicId } from './records.ts';
+
+export type Placed = { kind: WireItem['kind']; topic?: TopicId; stop?: string; error?: string };
+export function placeInTopic(item: Placed, topic: TopicId): 'own' | 'wide' | 'none' {
+  switch (item.kind) {
+    case 'assistant': return item.topic === topic ? 'own' : item.stop === 'error' && item.error ? 'wide' : 'none';
+    case 'user': case 'agent': case 'job': case 'notice': case 'bash': return item.topic === topic ? 'own' : 'none';
+    case 'notify': case 'command': return item.topic ? item.topic === topic ? 'own' : 'none' : 'wide';
+    case 'summary': return 'wide';
+    case 'retopic': case 'annotations': return 'none';
+  }
+}
+export function selectTopicRows<T extends { seq: number }>(items: Iterable<T>, placed: (item: T) => Placed, reply: (item: T) => number | undefined, topic: TopicId, since?: number): T[] {
+  const rows = [...items], own = new Set(rows.filter(item => placeInTopic(placed(item), topic) === 'own').map(item => item.seq));
+  const first = rows.find(item => own.has(item.seq))?.seq, floor = first === undefined ? since : since === undefined ? first : Math.min(first, since);
+  return rows.filter(item => {
+    const target = reply(item);
+    if (target !== undefined) return own.has(target);
+    const place = placeInTopic(placed(item), topic);
+    return place === 'own' || place === 'wide' && floor !== undefined && item.seq >= floor;
+  });
+}
+export function shownInTopic(item: WireItem, topic: TopicId): WireItem {
+  return item.kind === 'assistant' && placeInTopic(item, topic) === 'wide' ? { kind: 'notify', seq: item.seq, revision: item.revision, at: item.at, final: true, level: 'error', text: { text: item.error, cut: 0 } } : item;
+}
 
 const isRunNotice = (item: WireItem) => item.kind === 'assistant' ? !!item.error : item.kind === 'notify' || item.kind === 'notice' || item.kind === 'summary' || item.kind === 'command';
 export type Source = { kind: 'item'; seq: number } | { kind: 'block'; seq: number; index: number };
 type RunPart = { kind: 'step' | 'notice'; source: Source } | { kind: 'boundary' };
 type RunTail = { owner: Source };
 type OwnerItem = { sources: Map<string, Source>; tail?: RunTail };
-export type RunContext = { items: (seq: number) => WireItem | undefined; owners: Map<number, OwnerItem> };
+export type RunContext = { items: (seq: number) => WireItem | undefined; previous(seq: number): number | undefined; next(seq: number): number | undefined; owners: Map<number, OwnerItem> };
 export const visibleText = (block: Block) => block.type === 'text' && block.text.trim() !== '';
 export const sourceKey = (source: Source) => source.seq + ':' + (source.kind === 'block' ? source.index : 'item');
 export function runParts(item: WireItem | undefined): RunPart[] {
-  if (item?.kind === 'annotations') return [];
+  if (item?.kind === 'annotations' || item?.kind === 'retopic') return [];
   if (!item) return [{ kind: 'boundary' }];
   const notice = isRunNotice(item) ? [{ kind: 'notice' as const, source: { kind: 'item' as const, seq: item.seq } }] : [];
   switch (item.kind) {
@@ -23,7 +48,7 @@ function ownersAt(context: RunContext, seq: number): OwnerItem {
   if (known) return known;
   const pending: { seq: number; parts: RunPart[] }[] = [];
   let tail: RunTail | undefined;
-  for (let at = seq; at >= 0; at--) {
+  for (let at: number | undefined = seq; at !== undefined; at = context.previous(at)) {
     const cached = context.owners.get(at);
     if (cached) { tail = cached.tail; break; }
     const parts = runParts(context.items(at));
@@ -51,7 +76,7 @@ export function runOwner(context: RunContext, source: Source): Source {
 }
 export function invalidateRuns(context: RunContext, seq: number): number {
   let last = seq;
-  for (let at = seq; ; at++) {
+  for (let at: number | undefined = seq; at !== undefined; at = context.next(at)) {
     const item = context.items(at);
     if (!item) break;
     const previous = context.owners.get(at);
