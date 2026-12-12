@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { topicLabel, topicMark, topicOrder, type TopicRow } from './topic-row.ts';
+import { TopicTitle } from './topic-title.tsx';
 import { TopicsList } from './topics-list.tsx';
 
 const now = new Date(2026, 11, 11, 15, 0);
@@ -57,4 +58,9 @@ test('the narrow line names the topic and counts the other live ones', () => {
   assert.match(fresh, /data-topic-colour="new"/);
   assert.match(fresh, />\+ new topic</);
   assert.doesNotMatch(fresh, /more/);
+});
+
+test('the title of the wide form is the topic\'s name in its colour, with no control', () => {
+  assert.equal(renderToStaticMarkup(<TopicTitle row={row('a', { colour: 3 })} />), '<div class="ko-topics-line" data-topic-colour="3"><span class="ko-topics-line-name">a</span></div>');
+  assert.match(renderToStaticMarkup(<TopicTitle row={row('a', { name: undefined })} />), />New topic</);
 });

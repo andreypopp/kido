@@ -89,7 +89,7 @@
   min-width: 0;
   overflow: hidden;
   color: var(--ko-topic-ink);
-  font: 600 round(calc(var(--px) * 17), 1px)/round(calc(var(--px) * 24), 1px) var(--prose);
+  font: 600 round(calc(var(--px) * 15), 1px)/round(calc(var(--px) * 22), 1px) var(--prose);
   text-overflow: ellipsis;
 }
 .ko-topics-line-rest { display: inline-flex; flex: none; align-items: center; gap: var(--s-4); margin-inline-start: auto; }

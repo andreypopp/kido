@@ -14,7 +14,7 @@
   --s-6: round(calc(var(--px) * 16), 1px);
   --h-row: round(calc(var(--px) * 22), 1px);
   --h-path: round(calc(var(--px) * 26), 1px);
-  --h-title: round(calc(var(--px) * 44), 1px);
+  --h-title: round(calc(var(--px) * 36), 1px);
   --side: round(calc(var(--px) * 24), 1px);
   --mark: round(calc(var(--px) * 12), 1px);
   --measure: round(calc(var(--px) * 720), 1px);
