@@ -45,8 +45,8 @@ let diff: ReturnType<typeof createView> | undefined;
 function readMetrics() {
   const probe = document.createElement("div");
   probe.style.cssText = "position:fixed;visibility:hidden;pointer-events:none";
-  document.documentElement.append(probe);
-  const values = ["--code", "--lh-code", "--h-header", "--h-control", "--h-row"].map(name => {
+  document.body.append(probe);
+  const values = ["--ko-font-size", "--lh-code", "--h-header", "--h-control", "--h-row"].map(name => {
     probe.style.width = `var(${name})`;
     return probe.getBoundingClientRect().width;
   });

@@ -19,7 +19,7 @@ export function createTree(host: HTMLElement, files: File[], preparedInput: File
     icons: { set: "none" },
     unsafeCSS: `
 [data-item-section="content"]{color:var(--ko-fg)}
-[data-item-type="folder"] [data-item-section="content"]{color:var(--muted)}
+[data-item-type="folder"] [data-item-section="content"]{color:var(--secondary)}
 [data-item-section="content"] > :first-child{flex:1;text-overflow:ellipsis;white-space:nowrap}
 [data-item-section="decoration"]{flex:none;font-size:var(--fs-small);font-weight:400;font-variant-numeric:tabular-nums}
 [data-item-section="git"]{font:600 var(--fs-mini)/var(--lh-mini) var(--ko-font-family)}
@@ -121,7 +121,7 @@ ${deletedRules.join("\n")}
       review = next;
       viewedStyle.textContent = [...indices].filter(([, index]) => review.viewed.includes(index)).map(([path]) =>
         `[data-item-path=${JSON.stringify(path)}] :is([data-item-section="content"],[data-item-section="git"]){opacity:.5}
-[data-item-path=${JSON.stringify(path)}] [data-item-section="decoration"]::before{content:"✓ ";white-space:pre;color:var(--muted)}`).join("\n");
+[data-item-path=${JSON.stringify(path)}] [data-item-section="decoration"]::before{content:"✓ ";white-space:pre;color:var(--secondary)}`).join("\n");
       tree.setComposition();
     },
     filter(query: string) {

@@ -139,7 +139,7 @@ const root = "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDif
     return {widths:[760,440]};
   });
   await pin("gap text starts at the code column in the faint tone", "production", async page => {
-    const geometry = await js<{ gap: number; code: number; padding: number; color: string; faint: string }>(page, `(()=>{const root=${root},gap=root.querySelector('[data-deletions] [data-separator="line-info"] [data-separator-content]'),line=root.querySelector('[data-deletions] [data-line]'),probe=document.createElement('span');probe.style.color='var(--faint)';document.body.append(probe);const value={gap:gap.getBoundingClientRect().left,code:line.getBoundingClientRect().left+parseFloat(getComputedStyle(line).paddingLeft),padding:parseFloat(getComputedStyle(gap).paddingLeft),color:getComputedStyle(gap).color,faint:getComputedStyle(probe).color};probe.remove();return value})()`);
+    const geometry = await js<{ gap: number; code: number; padding: number; color: string; faint: string }>(page, `(()=>{const root=${root},gap=root.querySelector('[data-deletions] [data-separator="line-info"] [data-separator-content]'),line=root.querySelector('[data-deletions] [data-line]'),probe=document.createElement('span');probe.style.color='var(--faint-text)';document.body.append(probe);const value={gap:gap.getBoundingClientRect().left,code:line.getBoundingClientRect().left+parseFloat(getComputedStyle(line).paddingLeft),padding:parseFloat(getComputedStyle(gap).paddingLeft),color:getComputedStyle(gap).color,faint:getComputedStyle(probe).color};probe.remove();return value})()`);
     assert.equal(geometry.padding, 0);
     assert.equal(geometry.gap, geometry.code);
     assert.equal(geometry.color, geometry.faint);
@@ -264,6 +264,7 @@ const root = "window.kodiff.view.getRenderedItems().find(item=>item.item.fileDif
       await page.locator('#diff').focus();
       await page.keyboard.press(key);
       await js(page,'new Promise(resolve=>requestAnimationFrame(resolve))');
+      await band.waitFor();
       assert.equal((await band.boundingBox())?.y,y,key+' keeps the comment row anchored');
     }
     await page.locator('#diff').focus();

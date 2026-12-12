@@ -6,8 +6,11 @@ export async function pageBundle() {
   const results = await Promise.all([false, true].map(worker => build({
     absWorkingDir: root, entryPoints: worker ? ["page/worker.ts"] : ["page/page.ts", "page/page.css"], bundle: true,
     format: "esm", platform: "browser", target: "safari26", minify: true,
+    jsx: "automatic", define: { "process.env.NODE_ENV": '"production"' },
     outdir: "page-output", write: false, metafile: true,
     alias: {
+      react: fileURLToPath(new URL("../webview/ui/node_modules/react", import.meta.url)),
+      "react-dom": fileURLToPath(new URL("../webview/ui/node_modules/react-dom", import.meta.url)),
       "shiki/langs": `${root}page/${worker ? "empty-langs" : "langs"}.ts`,
       "@pierre/theming/themes": `${root}page/empty-themes.ts`,
       "@pierre/highlights/themes/loader": `${root}page/empty-highlight-themes.ts`,
@@ -25,8 +28,11 @@ export async function pageBundle() {
   Object.assign(result.metafile.outputs, results[1].metafile.outputs);
   const script = result.outputFiles.find(file => file.path.endsWith("page.js"));
   if (!script) throw Error("page.js is absent");
-  if (script.contents.length > 3_500_000) throw Error(`page.js exceeds 3.5 MB: ${script.contents.length} bytes`);
-  if (Object.keys(result.metafile.inputs).some(path => /node_modules\/(react|react-dom)\//.test(path)) || /(?:from\s*|import\s*\(|require\s*\()["\']react(?:-dom)?(?:\/[^"]*)?["\']/.test(script.text)) throw Error("page.js references react or react-dom");
+  if (script.contents.length > 3_600_000) throw Error(`page.js exceeds 3.6 MB: ${script.contents.length} bytes`);
+  for (const path of Object.keys(result.metafile.inputs)) {
+    if (path.includes("@pierre/diffs/dist/react/")) throw Error("page.js includes @pierre/diffs/react");
+    if (/node_modules\/(react|react-dom)\//.test(path) && !path.includes("webview/ui/node_modules/")) throw Error(`React input is outside webview/ui/node_modules: ${path}`);
+  }
   const worker = result.outputFiles.find(file => file.path.endsWith("worker.js"));
   const workerMeta = Object.entries(result.metafile.outputs).find(([path]) => path.endsWith("worker.js"))?.[1];
   if (!worker || !workerMeta || workerMeta.imports.length) throw Error("worker.js must be self-contained");

@@ -333,10 +333,14 @@ inline document would otherwise hold every grammar (user). It replaces
 the modules that ko's CSP makes unreachable (the WebAssembly backends)
 and the theme catalogs kodiff does not use: that list is the one place
 a library update must check. A replaced backend throws an error that
-names kodiff. The build fails when `page.js` exceeds 3.5 MB (user;
-unit 1 measured 3,177,563 bytes), when it names `react` or
-`react-dom` (optional peers that are not installed), and when the
-worker is not self-contained or evaluates code. The highlighter is
+names kodiff. `react` and `react-dom` resolve to
+`webview/ui/node_modules`, as for koa, so the page and the component
+library share one copy. The build fails when `page.js` exceeds
+3.6 MB (user; React adds about 220 KB to the 3.3 MB of the
+libraries and grammars), when an input is under
+`@pierre/diffs/dist/react/` (kodiff does not use the library's React
+adapter), when a React input is outside `webview/ui/node_modules`,
+and when the worker is not self-contained or evaluates code. The highlighter is
 Shiki with its JavaScript regex engine, because ko's CSP has no
 `wasm-unsafe-eval` and does not change for kodiff (user).
 `kodiff/scripts/build.ts` writes `NOTICES.md` beside the bundle with
@@ -346,9 +350,13 @@ require of a copy.
 ## The page
 
 - **Sizes follow the terminal font** (user). The code is at
-  `--ko-font-size`, and every other size derives from it: the token
-  block at the top of `page/page.css` defines one design px as a 13th
-  of the code size, and each type size, line height, spacing, row
+  `--ko-font-size`, and every other size derives from it: the
+  component library's `webview/ui/tokens.css` defines one design px
+  as a 13th of the code size, and the token block at the top of
+  `page/page.css` adds only kodiff's own tokens. Both are on
+  `body.ko-ui`, not on the root, because the library's tokens are
+  scoped to `.ko-ui`; so `readMetrics` measures its probe inside
+  `body`. Each type size, line height, spacing, row
   height, gutter, radius and the sidebar's width is that unit times
   the mockup's value at 13 px, rounded to a whole px. A code line
   rounds up, so a line is never lower than its font. The rounding
@@ -591,6 +599,15 @@ Playwright's WebKit) downloads.
   its width, in light and dark, against a repository made from the
   mockup's patch; references are in `kodiff/visual/__Snapshots__/`.
   They use the pixel compare and capture modules of `koa/visual/`.
+- **The performance gate.** `node kodiff/scripts/bench.mjs BUILD...
+  mixed|folded` runs the 2,000-file patch of "Performance" (or 2,000
+  deleted files, which all start folded) three times against each
+  built `BUILD` directory and prints the medians of the first rows
+  and of the largest `j`, scroll and `J` step. A step ends at the
+  second animation frame after it, so the resolution is one frame.
+  A change to the page compares its build with the build before it
+  in the same session: absolute times depend on the machine. It is
+  not a stage of `make verify`.
 - The `ts` stage runs `make -C kodiff typecheck test`, and the app's
   `ko-test` stage builds kodiff for the worker test.
   `scripts/checks.sh` selects these stages for `kodiff/`. CI installs

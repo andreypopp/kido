@@ -58,6 +58,7 @@ try {
       const checked = await check.isChecked();
       await page.keyboard.press('Space');
       await page.waitForFunction(`document.querySelector('.fh input[type=checkbox]').checked===${!checked}`, undefined, { timeout: 5000 });
+      await page.waitForFunction("document.getElementById('totals').textContent.includes('1 viewed')");
       const fold = page.locator('.fh .fold').first();
       await fold.focus();
       const expanded = await fold.getAttribute('aria-expanded');
