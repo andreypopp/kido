@@ -1,5 +1,6 @@
 .ko-meter {
   display: inline-block;
+  vertical-align: calc((1cap - var(--s-2)) / 2);
   width: round(calc(var(--px) * 44), 1px);
   height: var(--s-2);
   border-radius: var(--s-1);
