@@ -241,7 +241,7 @@ import XCTest
         app.showSessionMenu(in: owner)
         XCTAssertNotNil(app.sessionMenuPanel)
         try "app: {sidebar: {sessions: all}}\n".write(toFile: config, atomically: true, encoding: .utf8)
-        wait("all mode reload") { sidebar.sessions == .all }
+        wait("all mode reload") { sidebar.sessions == .all && sidebar.list.visualEntries.contains(.newSession(owner.connection.id)) }
         root.layoutSubtreeIfNeeded()
         sidebar.viewDidLayout()
         XCTAssertEqual(sidebar.list.metrics, metrics)

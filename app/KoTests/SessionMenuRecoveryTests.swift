@@ -25,7 +25,7 @@ import XCTest
         let menu = app.sessionContextMenu(target, in: owner)
         XCTAssertEqual(menu.items.map(\.title), ["Start", "", "Delete Session…"])
         XCTAssertTrue(menu.items[1].isSeparatorItem)
-        XCTAssertTrue(app.sessionEntries(owner: owner).contains { $0.title == "saved" })
+        XCTAssertTrue(app.sessionEntries(owner: owner).contains { $0.id == .session(target) && $0.title == "Session · Local › saved" })
         let menus = SessionMenus()
         menus.update(owner.navigation, sessions: model.layout.layout.sessions)
         XCTAssertTrue(menus.session.items.contains { $0.title == "saved" })

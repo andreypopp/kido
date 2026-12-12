@@ -26,15 +26,17 @@ struct PaletteEntry {
     // A runtime row has its swatch in the icon slot, its detail at the right, and a failed link's message in red, cut
     // at 300pt. A row of the runtime step has its detail after the title and the return key when selected.
     var swatch: RuntimeMark?
-    var detailAtRight: Bool { switch id { case .hostRuntime, .runtime: true; default: false } }
+    var isClosedSession: Bool { if case .session(_, .closed) = operation { true } else { false } }
+    var detailAtRight: Bool { if isClosedSession { return true }; return switch id { case .hostRuntime, .runtime: true; default: false } }
     var inline: Bool { switch id { case .runtimeOpen, .runtimeDown: true; default: false } }
     var cutDetail: String? { swatch?.failure }
     var failed: Bool { cutDetail != nil }
     var agent = false
     var promptable = false
     var check: @MainActor () -> String? = { nil }
+    enum SessionState { case open, closed }
     enum Operation {
-        case session(SessionMenuRow.Target)
+        case session(SessionMenuRow.Target, state: SessionState)
         case run(@MainActor () -> Void), enter(PaletteMode), connectTyped(String), clearRecent, themeChoose, themeUse
     }
     let operation: Operation
@@ -234,7 +236,7 @@ struct PaletteEntry {
         let words = query.split(whereSeparator: { $0.isWhitespace || $0 == ">" || $0 == "›" })
         guard !words.isEmpty else { return entries.map { ($0, [[], []]) } }
         return entries.enumerated().compactMap { index, entry -> (score: Int, index: Int, entry: PaletteEntry, offsets: [[Int]])? in
-            fuzzyMatch(words: words, fields: [entry.title, entry.detail, entry.hostKind]).map { ($0.score, index, entry, $0.offsets) }
+            fuzzyMatch(words: words, fields: [entry.title, entry.isClosedSession ? "" : entry.detail, entry.hostKind]).map { ($0.score, index, entry, $0.offsets) }
         }
         .sorted { ($0.score, -$0.index) > ($1.score, -$1.index) }
         .map { ($0.entry, $0.offsets) }

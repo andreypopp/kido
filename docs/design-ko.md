@@ -465,8 +465,10 @@ session goes. A session that stops the server is tried once. The opening is one 
 event, and only the client that picked the session moves to it.
 
 The stop freezes the store first (4.13), so the hangup of the panes
-changes nothing on disk and `ko kill-server` keeps every session: it
-is the restart of an upgrade. A user forgets a session by deleting
+changes nothing on disk and `ko kill-server` keeps every session as
+its last save wrote it: it is the restart of an upgrade. A change
+within the save delay before the stop is not kept, so a session made
+less than 200 ms before it does not come back. A user forgets a session by deleting
 it, or every session with `persist: false` and the removal of
 `sessions/`.
 

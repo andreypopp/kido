@@ -304,9 +304,12 @@ resets the rule, so a window that reconnects to a layout emptied during
 the outage makes a session again. The app keeps running without windows;
 a Dock reopen opens a window, which makes a session. A welcome with `fresh`
 (another server instance) resets the
-session view and the model, because ids mean something only to the server
-that issued them, the owner makes a new `LayoutEditor` (a held edit's
-revision belongs to the old server) and selects the first session again. A welcome
+session view and the model, also when the core kept the same client
+through the reconnect, because the old surfaces belong to the old
+process. The owner makes a new `LayoutEditor` (a held edit's
+revision belongs to the old server) and selects the session that the
+window showed when it is in the same id space ("Closed sessions"),
+else the first session. A welcome
 of the same instance keeps the selection: the core sends the client's
 selection again in every hello. `invalidate()` advances the owner's
 generation and closes the client on a utility queue, because the close
@@ -421,8 +424,8 @@ an action of the user that opens the place: the banner's button in any
 window, New Local Window, Connect to Local Host, Connect to Remote Host,
 a recent host's row (`AppDelegate.open` starts the connection before it
 brings an existing window forward). Then every window of the place
-attaches again, and the fresh welcome selects the new server's first
-session. A server that another client stops or that dies is an outage of
+attaches again, and the fresh welcome selects the session that the
+window showed, as any fresh welcome does. A server that another client stops or that dies is an outage of
 the old kind, with the automatic start.
 
 ### The log
@@ -3531,6 +3534,16 @@ is a failed opening: the notice "Kido did not start NAME" shows the
 `error` of that `selected` (`ko_selected`'s error JSON), and points
 to the server's log when it has none. A lost
 connection drops every opening state.
+
+The look is `app/design/sessions/closed.html` (user, 2026-12-12). In
+the sidebar a closed session is its session head only, in the
+server's order: no rows, fold mark, status or +, and no hover fill. A
+click or Return starts it, and Left and Right do nothing on it; while
+it starts, its head says "starting" with the working dots and ignores
+clicks. The session title's menu lists a location's stopped sessions
+after its open ones. The palette's row of a stopped session is the
+open session's row in the secondary colour, without a status dot,
+with "stopped" as its detail; the filter does not match that word.
 
 A closed session has two actions: Start, and Delete Session…, which always
 confirms (the saved session goes for good, even with no running

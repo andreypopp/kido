@@ -447,10 +447,11 @@ import XCTest
         XCTAssertTrue(owner.testClient === client, "the engine reconnected the same client over the same forward")
         XCTAssertEqual(owner.connection.ssh?.directory, directory)
         XCTAssertEqual(names(owner), ["s"])
+        let instance = try XCTUnwrap(owner.snapshot).serverInstance
 
         try run(["kill-server"], dir: dir)
-        wait("the client starts the new server and ensures one session", within: 20) {
-            self.names(owner) == ["session"] && owner.testBanner.isHidden && !owner.testEditing
+        wait("the client opens the saved session on the new server", within: 20) {
+            owner.snapshot?.serverInstance != instance && self.names(owner) == ["s"] && owner.testBanner.isHidden && !owner.testEditing
         }
         let layout = try JSONDecoder().decode(KoSchema.Snapshot.self, from: Data(output(["api", "/layout"], dir: dir).utf8))
         let pane = try XCTUnwrap(owner.testModel?.panes.first?.id)

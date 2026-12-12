@@ -59,6 +59,12 @@ final class SessionHeaderCell: NSTableCellView {
     private let reconnect = SidebarTextButton()
     private let children: SidebarChildren
     private var hovered = false
+    private var cachedName: (name: String, font: NSFont, text: SidebarText)?
+    private var isClosed: Bool {
+        guard let header else { return false }
+        switch header.disclosure { case .closed, .opening: return true; case .open, .folded: return false }
+    }
+    private var isOpening: Bool { if case .opening = header?.disclosure { true } else { false } }
     override var isFlipped: Bool { true }
 
     init(_ metrics: SidebarMetrics) {
@@ -83,6 +89,7 @@ final class SessionHeaderCell: NSTableCellView {
         }
         open.invoke = { [weak self] in
             guard let self, let header else { return }
+            guard !isOpening else { return }
             action(header.target, .openWindow)
         }
         reconnect.invoke = { [weak self] in
@@ -99,16 +106,19 @@ final class SessionHeaderCell: NSTableCellView {
     private func update() {
         guard let header else { return }
         name.stringValue = header.name
-        name.font = metrics.sessionNameFont
-        reason.font = metrics.actionFont
-        if case .local = header.place, case .needsUser(let text) = header.availability { reason.stringValue = text }
+        setAccessibilityRole(isClosed ? .button : .disclosureTriangle)
+        name.font = isClosed ? metrics.stoppedNameFont : metrics.sessionNameFont
+        reason.font = isClosed ? .systemFont(ofSize: metrics.detail) : metrics.actionFont
+        if isClosed { reason.stringValue = isOpening ? "starting" : "stopped" }
+        else if case .local = header.place, case .needsUser(let text) = header.availability { reason.stringValue = text }
         else { reason.stringValue = "" }
         reason.isHidden = reason.stringValue.isEmpty
         toolTip = [header.name, reason.stringValue].filter { !$0.isEmpty }.joined(separator: "\n")
-        setAccessibilityLabel(toolTip)
+        setAccessibilityLabel(isClosed ? header.name + ", " + reason.stringValue : toolTip)
         switch header.disclosure {
         case .open: children.content = []; disclosure.isHidden = true; setAccessibilityValue(1)
         case .folded(let summary): children.content = summary; disclosure.isHidden = false; setAccessibilityValue(0)
+        case .closed, .opening: children.content = []; disclosure.isHidden = true; setAccessibilityValue(nil)
         }
         disclosure.title = "›"
         disclosure.font = metrics.code
@@ -131,8 +141,8 @@ final class SessionHeaderCell: NSTableCellView {
     private func updateColors() {
         guard let header else { return }
         alphaValue = header.availability == .ready ? 1 : theme.outageAlpha
-        name.textColor = theme.ink
-        reason.textColor = theme.error
+        name.textColor = isClosed ? theme.secondary : theme.ink
+        reason.textColor = isClosed ? theme.faint : theme.error
         children.theme = theme
         working.color = theme.faint
         mark.contentTintColor = theme.faint
@@ -142,12 +152,12 @@ final class SessionHeaderCell: NSTableCellView {
     private func updateControls() {
         guard let header else { return }
         let available = header.availability == .ready
-        create.isHidden = !available
-        open.isHidden = !available || !hovered || header.presence == .selected
+        create.isHidden = !available || isClosed
+        open.isHidden = !available || !hovered || header.presence == .selected || isOpening
         mark.isHidden = !available || !open.isHidden || header.presence != .elsewhere
         reconnect.isHidden = true
-        working.isHidden = true
-        if case .local = header.place {
+        working.isHidden = !isOpening
+        if !isClosed, case .local = header.place {
             switch header.availability {
             case .ready: break
             case .recovering: working.isHidden = false
@@ -167,6 +177,29 @@ final class SessionHeaderCell: NSTableCellView {
         var right = bounds.width - metrics.markInset
         create.frame = NSRect(x: right - metrics.sessionControlSize.width, y: center - metrics.sessionControlSize.height / 2, width: metrics.sessionControlSize.width, height: metrics.sessionControlSize.height)
         working.frame = NSRect(x: right - metrics.markWidth(.working), y: center - metrics.sessionControlSize.height / 2, width: metrics.markWidth(.working), height: metrics.sessionControlSize.height)
+        if isClosed {
+            open.frame = create.frame
+            let stopWidth = ceil(reason.cell?.cellSize.width ?? 0)
+            if !open.isHidden { right = open.frame.minX - 6 }
+            else if !working.isHidden { right = working.frame.minX - 6 }
+            let natural = ceil(name.cell?.cellSize.width ?? 0)
+            name.frame.size.width = min(natural, max(0, right - left - 6 - stopWidth))
+            let font = metrics.stoppedNameFont
+            let text: SidebarText
+            if let cachedName, cachedName.name == header.name, cachedName.font == font { text = cachedName.text }
+            else {
+                text = SidebarText(header.name, font: font)
+                cachedName = (header.name, font, text)
+            }
+            let advance = CGFloat(CTLineGetTypographicBounds(text.line, nil, nil, nil))
+            let inset = (natural - advance) / 2
+            let ink = text.bounds
+            let end = name.frame.minX + min(inset + ink.maxX, max(0, name.frame.width - inset))
+            reason.frame = NSRect(x: end + 6, y: 0, width: stopWidth, height: metrics.detailLine)
+            reason.frame.origin.y = baseline - reason.firstBaselineOffsetFromTop
+            children.isHidden = true
+            return
+        }
         if !create.isHidden {
             create.frame.origin.x = max(create.frame.minX, create.frame.maxX - create.textInk.width - metrics.sessionPlusGap / 2)
             create.frame.size.width = bounds.width - metrics.markInset - create.frame.minX
@@ -201,6 +234,18 @@ final class SessionHeaderCell: NSTableCellView {
         reconnect.frame = NSRect(x: reason.frame.maxX + metrics.reasonGap, y: gap + base, width: reconnectWidth, height: metrics.actionLine)
     }
 
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        if isClosed, (superview as? NSTableRowView)?.isSelected == true,
+           (enclosingScrollView?.documentView as? Table)?.keyboardSelection == true,
+           window?.firstResponder === enclosingScrollView?.documentView {
+            theme.accent.setStroke()
+            let outline = NSBezierPath(rect: NSRect(x: 0.5, y: gap + 0.5, width: bounds.width - 1, height: bounds.height - gap - 1))
+            outline.lineWidth = 1
+            outline.stroke()
+        }
+    }
+
     override func updateTrackingAreas() {
         for area in trackingAreas { removeTrackingArea(area) }
         super.updateTrackingAreas()
@@ -222,11 +267,11 @@ final class SessionHeaderCell: NSTableCellView {
             if let header, let menu = contextMenu(header.target) { NSMenu.popUpContextMenu(menu, with: event, for: self) }
             return
         }
-        if let header { fold(header.target) }
+        if let header, !isOpening { fold(header.target) }
     }
     override func menu(for event: NSEvent) -> NSMenu? { header.flatMap { contextMenu($0.target) } }
     override func accessibilityPerformPress() -> Bool {
-        guard let header else { return false }
+        guard let header, !isOpening else { return false }
         fold(header.target)
         return true
     }

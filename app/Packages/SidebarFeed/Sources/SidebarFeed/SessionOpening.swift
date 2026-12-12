@@ -10,6 +10,14 @@ public struct SessionOpening: Equatable, Sendable {
 
     public init() {}
 
+    public var latestName: String? {
+        var latest: (UInt64, Request)?
+        for (key, request) in requests {
+            if case .request(let id) = key, latest.map({ id > $0.0 }) ?? true { latest = (id, request) }
+        }
+        return (latest?.1 ?? requests[.hello])?.name
+    }
+
     public func contains(_ session: SessionID) -> Bool {
         requests.values.contains { $0.session == session }
     }

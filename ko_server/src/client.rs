@@ -652,7 +652,7 @@ mod tests {
             Err("hello must be first")
         );
         let hello: ClientRequest = serde_json::from_str(
-            r#"{"type":"hello","webview":false,"name":"t","window":"window_2","focused":false,"sizing":{"type":"windows","viewport":{"cols":8,"rows":8},"windows":[]}}"#,
+            r#"{"type":"hello","webview":false,"name":"t","selection":{"id_space":"0123456789abcdef0123456789abcdef","window":"window_2"},"focused":false,"sizing":{"type":"windows","viewport":{"cols":8,"rows":8},"windows":[]}}"#,
         )
         .unwrap();
         assert_eq!(

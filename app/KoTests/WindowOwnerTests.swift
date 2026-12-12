@@ -413,6 +413,10 @@ import KoModel
         let second = try XCTUnwrap(app.open(.local, initialTarget: .init(instance: try XCTUnwrap(first.snapshot).serverInstance, session: SessionID(number: 2))))
         wait("both windows receive the first server") { self.names(first) == ["before", "other"] && self.names(second) == ["before", "other"] }
         let clients = (try XCTUnwrap(first.testClient), try XCTUnwrap(second.testClient))
+        let sessions = [try XCTUnwrap(first.navigation.session), try XCTUnwrap(second.navigation.session)]
+        wait("both shown sessions saved") {
+            sessions.allSatisfy { FileManager.default.fileExists(atPath: dir + "/sessions/\($0)/layout.json") }
+        }
         let instance = first.snapshot?.serverInstance
         first.restartServer()
         wait("both windows receive the new server") {
@@ -447,10 +451,14 @@ import KoModel
     }
 
     func testARestartedServerIsAFreshWelcomeAndTheOwnerShowsItsNewLayout() throws {
-        let dir = try server()
+        let dir = try stateDir()
+        try FileManager.default.createDirectory(atPath: dir + "/.config/ko", withIntermediateDirectories: true)
+        try "server:\n  persist: false\n".write(toFile: dir + "/.config/ko/config.yaml", atomically: true, encoding: .utf8)
+        _ = try server(at: dir)
         try put(#"{"revision":0,"layout":{"sessions":[{"name":"before","windows":[{"name":"w","tree":{"pane":{"new":{"command":{"type":"argv","argv":["/bin/sleep","60"]}}}}}]}]}}"#, dir: dir)
         let owner = try owner(dir)
         wait("the first layout") { self.names(owner) == ["before"] }
+        let idSpace = try XCTUnwrap(owner.testModel).idSpace
         let client = try XCTUnwrap(owner.testClient)
         owner.testEditor { edit in
             var done = try client.edit(edit)
@@ -467,6 +475,7 @@ import KoModel
         wait("the owner starts a replacement server and its first session") {
             FileManager.default.fileExists(atPath: dir + "/socket") && self.names(owner) == ["session"] && !owner.testEditing
         }
+        XCTAssertNotEqual(owner.testModel?.idSpace, idSpace)
         _ = try XCTUnwrap(owner.testClient).edit(.renameSession(.init(name: "after", session: SessionID(number: 1))))
         wait("the layout of the new server") { self.names(owner) == ["after"] }
         XCTAssertTrue(owner.window.title.hasPrefix("after — "))

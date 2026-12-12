@@ -1375,7 +1375,7 @@ import PaneGeometry
         XCTAssertNotNil(PaneProjection(snapshot).placements[PaneID(number: 936)])
         local.testReceive(snapshot)
         remote.testReceiveDirectoryAndWindow(sidebarFixture { snapshot in
-            snapshot.sessions[0].name = "remote-main"
+            snapshot.sessions[0].openName = "remote-main"
             snapshot.sessions = [snapshot.sessions[0]]
         })
         app.routes.connect(.remote("devbox")); app.routes.connect(.remote("devbox-old"))

@@ -199,6 +199,9 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         if case .pane(let target, let row) = entry(index) { (target, row) } else { nil }
     }
     private func selectable(_ index: Int) -> Bool {
+        if case .session(let header) = entry(index) {
+            switch header.disclosure { case .closed, .opening: return true; case .open, .folded: return false }
+        }
         guard let (_, row) = pane(index) else { return false }
         return row.clickTarget != nil || row.expandable
     }
@@ -372,6 +375,10 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         table.scrollRowToVisible(index)
     }
     fileprivate func activate(_ index: Int, focus: SelectionFocus) {
+        if case .session(let header) = entry(index) {
+            if case .closed = header.disclosure, header.availability == .ready { sessionAction(header.target, .open) }
+            return
+        }
         guard let (target, row) = pane(index), let position = row.clickTarget else { return }
         let pick = row.rootPick ?? row.pick
         if let pick {
@@ -455,10 +462,20 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         render()
     }
     func toggleSession(_ target: SessionMenuRow.Target) {
+        if let header = items.compactMap({ entry -> SessionHeader? in if case .session(let header) = entry, header.target == target { header } else { nil } }).first {
+            switch header.disclosure {
+            case .closed: if header.availability == .ready { sessionAction(target, .open) }; return
+            case .opening: return
+            case .open, .folded: break
+            }
+        }
         if folded.contains(target) { folded.remove(target) } else { folded.insert(target) }
         render()
     }
     fileprivate func key(_ event: NSEvent) -> Bool {
+        if [123, 124].contains(event.keyCode), case .session(let header) = entry(table.selectedRow) {
+            switch header.disclosure { case .closed, .opening: return true; case .open, .folded: break }
+        }
         if event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
            [123, 124].contains(event.keyCode), let (target, row) = pane(table.selectedRow), row.expandable { setExpanded(target, row.id, event.keyCode == 124); return true }
         let mods = event.modifierFlags.intersection([.command, .control, .option])

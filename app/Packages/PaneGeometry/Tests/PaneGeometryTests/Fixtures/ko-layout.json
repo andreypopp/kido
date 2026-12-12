@@ -1,6 +1,7 @@
 {
   "now" : 100000000000,
   "instance" : "4c7bb52af54bacf3a0985089f4a325e4",
+  "id_space" : "0123456789abcdef0123456789abcdef",
   "layout" : {
     "layout" : {
       "sessions" : [

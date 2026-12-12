@@ -68,7 +68,7 @@ func fixtureNode(_ pane: UInt32, window: UInt32? = nil, _ title: String, _ lifec
 func fixtureSnapshot(window: UInt32, pane: UInt32, _ sessions: [(name: String, nodes: [SidebarFeed.Node])]) -> Snapshot {
     var snapshot = Snapshot(clock: .init(now: 0, local: 0), client: .init(session: SessionID(number: 0), window: WindowID(number: window), pane: PaneID(number: pane)),
              serverInstance: ServerInstance("4242/1791000000"),
-             sessions: sessions.enumerated().map { SessionNodes(id: SessionID(number: UInt32($0.offset)), name: $0.element.name, nodes: $0.element.openNodes) })
+             sessions: sessions.enumerated().map { SessionNodes(id: SessionID(number: UInt32($0.offset)), name: $0.element.name, nodes: $0.element.nodes) })
     snapshot.fillCwds()
     return snapshot
 }
@@ -204,7 +204,7 @@ func sidebarChildrenFixture(records: Bool = false) -> Snapshot {
     snapshot.sessions[0].openNodes[1].group.children[1].pane.mark = .done
     snapshot.sessions[0].openNodes[2].group.children[1].fixtureLifecycle = piLifecycle(.idle(.init(outcome: .init(result: .failure, serial: 1))), msg: "Profiling long sidebar updates")
     snapshot.sessions[0].openNodes[2].group.children[1].pane.mark = .failed
-    snapshot.sessions[1].name = "work"
+    snapshot.sessions[1].openName = "work"
     snapshot.sessions[1].openNodes = [
         .window(.init(id: .init(number: 2000), children: [
             fixtureItem(2001, window: 2000, "cargo build --release", shellLifecycle(.unknown), mark: .failed),

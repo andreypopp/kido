@@ -56,7 +56,7 @@ import XCTest
         defer { board.releaseGlobally() }
         let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: board))
         let target = SessionMenuRow.Target(place: UUID(), instance: ServerInstance("test"), session: SessionID(number: 1))
-        let session = PaletteEntry(id: .session(target), title: "Session", detail: "", operation: .session(target))
+        let session = PaletteEntry(id: .session(target), title: "Session", detail: "", operation: .session(target, state: .open))
         let command = PaletteEntry(id: .stopServer, title: "Stop Local Server", detail: "", operation: .run { XCTFail("Command-Return must not run a command") })
         let palette = PaletteView(runtime: runtime, entries: [session])
         let panel = PalettePanel(palette: palette, closed: {})

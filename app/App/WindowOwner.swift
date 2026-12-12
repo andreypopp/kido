@@ -758,8 +758,8 @@ private class AlertEscape: NSView {
 
     func connectionChanged() {
         guard alive else { return }
-        if let attachingTitle { sidebar.updateSessionTitle(attachingTitle, hostLabel: host == .local ? nil : host.label) }
-        else { sidebar.updateSession(navigationModel, hostLabel: host == .local || navigationModel.session == nil ? nil : host.label) }
+        if let attachingTitle { sidebar.updateSessionTitle(openingSessions.latestName ?? attachingTitle, hostLabel: host == .local ? nil : host.label, starting: openingSessions.latestName != nil) }
+        else { sidebar.updateSession(navigationModel, hostLabel: host == .local || navigationModel.session == nil ? nil : host.label, starting: openingSessions.latestName) }
         if case .inactive = attachment { return }
         if connectionGeneration != connection.generation {
             invalidate(keepingSnapshot: snapshot != nil || needsRestart)
@@ -1659,7 +1659,7 @@ private class AlertEscape: NSView {
             shownWindow = location.window.id
         }
         if shownWindow.flatMap({ ko.layout.layout.window($0) }) == nil { shownWindow = model.window ?? ko.layout.layout.windows.first?.id }
-        if session?.client !== client {
+        if session?.client !== client || previous?.serverInstance != snapshot?.serverInstance {
             let old = session
             let view = makeSessionView()
             view.frame = sidebar.content.bounds
@@ -1743,8 +1743,8 @@ private class AlertEscape: NSView {
         sidebar.tabs.scope = next.model.session.map { .init(session: $0, generation: generation, instance: snapshot?.serverInstance) }
         let changed = navigationModel != next.model
         navigationModel = next.model
-        if let attachingTitle { sidebar.updateSessionTitle(attachingTitle, hostLabel: host == .local ? nil : host.label) }
-        else { sidebar.updateSession(next.model, hostLabel: host == .local || next.model.session == nil ? nil : host.label) }
+        if let attachingTitle { sidebar.updateSessionTitle(openingSessions.latestName ?? attachingTitle, hostLabel: host == .local ? nil : host.label, starting: openingSessions.latestName != nil) }
+        else { sidebar.updateSession(next.model, hostLabel: host == .local || next.model.session == nil ? nil : host.label, starting: openingSessions.latestName) }
         refreshSidebar()
         if changed { menuChanged() }
     }
@@ -2293,6 +2293,8 @@ private class AlertEscape: NSView {
         let request = try client.select(KO_SELECT_SESSION, session)
         if case .closed(let closed) = (model ?? koModel)?.layout.layout.sessionEntry(session) {
             openingSessions.sent(session: session, name: closed.name, request: request)
+            updateTabs()
+            snapshotReceived()
         }
         return request
     }

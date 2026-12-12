@@ -237,7 +237,13 @@ import XCTest
                 if original == 936 { item.pane.id = child.pane; item.pane.parent = PaneID(number: 1) }
                 if item.window.number == 458 { item.window = WindowID(number: 1) }
             }
-            for index in snapshot.sessions.indices { snapshot.sessions[index].id = index == 0 ? child.session : SessionID(number: UInt32(100 + index)) }
+            for index in snapshot.sessions.indices {
+                let id = index == 0 ? child.session : SessionID(number: UInt32(100 + index))
+                switch snapshot.sessions[index] {
+                case .open(_, let name, let nodes): snapshot.sessions[index] = .open(id: id, name: name, nodes: nodes)
+                case .closed(_, let name): snapshot.sessions[index] = .closed(id: id, name: name)
+                }
+            }
             snapshot.sessions[0].openNodes[1].group.id = WindowID(number: 1)
             if split, let selected = owner.testModel?.selection.pane {
                 snapshot.sessions[0].openNodes[1].group.children.insert(fixtureItem(selected.number, window: 1, "zsh", shellLifecycle()), at: 1)
@@ -283,17 +289,19 @@ import XCTest
     func testServerRestartResetsSurfaces() async throws {
         let fixture = try await ownerFixture()
         let owner = fixture.owner
-        let root = PaneID(number: 1), window = WindowID(number: 1)
+        let initialRoot = PaneID(number: 1), window = WindowID(number: 1)
         try await ko(["api", "-X", "DELETE", "/panes/pane_2"], dir: fixture.dir)
-        try await wait("one root remains") { owner.testModel?.layout.layout.window(window)?.panes == [root] }
-        try await wait("root shown before restart") { owner.testModel?.selection.pane == root && (owner.testSession?.pane(root)?.visualRestores ?? 0) > 0 }
-        let old = try XCTUnwrap(owner.testSession?.pane(root))
+        try await wait("one root remains") { owner.testModel?.layout.layout.window(window)?.panes == [initialRoot] }
+        try await wait("root shown before restart") { owner.testModel?.selection.pane == initialRoot && (owner.testSession?.pane(initialRoot)?.visualRestores ?? 0) > 0 }
+        let old = try XCTUnwrap(owner.testSession?.pane(initialRoot))
         let instance = try XCTUnwrap(owner.snapshot?.serverInstance)
         try await ko(["kill-server"], dir: fixture.dir)
-        try await wait("fresh server root restored") {
-            owner.snapshot?.serverInstance != instance && owner.testModel?.selection.pane == root && owner.testSession?.pane(root) != nil
+        try await wait("replacement server root restored") {
+            guard owner.snapshot?.serverInstance != instance, let root = owner.testModel?.selection.pane,
+                  let pane = owner.testSession?.pane(root) else { return false }
+            return pane !== old && pane.visualRestores > 0
         }
-        guard owner.snapshot?.serverInstance != instance, owner.testModel?.selection.pane == root,
+        guard owner.snapshot?.serverInstance != instance, let root = owner.testModel?.selection.pane,
               owner.testSession?.pane(root) != nil else {
             let log = fixture.dir + "/log"
             let output = (try? String(contentsOfFile: log, encoding: .utf8)) ?? "No server log"

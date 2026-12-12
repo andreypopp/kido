@@ -52,8 +52,8 @@ public enum SessionMenuRow: Equatable, Sendable {
     public enum HostState: Equatable, Sendable { case idle, connecting, failed(String) }
     public enum Availability: Equatable, Sendable { case ready, outage }
     public enum Presence: Equatable, Sendable {
-        case unshown, selected, elsewhere
-        public var offersNewWindow: Bool { self == .unshown }
+        case unshown, selected, elsewhere, closed
+        public var offersNewWindow: Bool { self == .unshown || self == .closed }
     }
     public struct RecentHost: Sendable {
         let key: String
@@ -88,9 +88,13 @@ public func sessionMenuRows(
         guard let directory = group.directory else {
             return [.header(group.id, group.place, group.state == .ready ? .connecting : control)]
         }
-        return [.header(group.id, group.place, control)] + directory.sessions.map { session in
+        var open: [SessionNodes] = [], closed: [SessionNodes] = []
+        for session in directory.sessions {
+            switch session { case .open: open.append(session); case .closed: closed.append(session) }
+        }
+        return [.header(group.id, group.place, control)] + (open + closed).map { session in
             let target = SessionMenuRow.Target(place: group.id, instance: directory.instance, session: session.id)
-            return .session(target, session.name, presence: target == selected ? .selected : elsewhere.contains(target) ? .elsewhere : .unshown, availability: group.state == .ready ? .ready : .outage)
+            return .session(target, session.name, presence: { if case .closed = session { return .closed }; return target == selected ? .selected : elsewhere.contains(target) ? .elsewhere : .unshown }(), availability: group.state == .ready ? .ready : .outage)
         }
     } + [.hostSeparator] + recent.map { .host($0.key, $0.name, $0.state) } + [.connectRemote, .separator, .command(.rename), .command(.close)]
 }

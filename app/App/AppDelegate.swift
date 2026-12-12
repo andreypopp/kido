@@ -434,7 +434,8 @@ import SidebarFeed
             return model.layout.layout.sessions.map { session in
                 let target = SessionMenuRow.Target(place: connection.id, instance: instance, session: session.id)
                 let suffix = selected == target ? " · this window" : shown.contains(target) ? " · in another window" : ""
-                return PaletteEntry(id: .session(target), title: session.name, detail: "Session · " + connection.host.label + suffix, symbol: "rectangle.stack", check: { [weak connection] in connection?.validates(target) == true ? nil : "That session is gone" }, operation: .session(target))
+                let closed: Bool = if case .closed = session { true } else { false }
+                return PaletteEntry(id: .session(target), title: closed ? "Session · " + connection.host.label + " › " + session.name : session.name, detail: closed ? "stopped" : "Session · " + connection.host.label + suffix, symbol: "rectangle.stack", check: { [weak connection] in connection?.validates(target) == true ? nil : "That session is gone" }, operation: .session(target, state: closed ? .closed : .open))
             }
         }
     }
@@ -492,8 +493,12 @@ import SidebarFeed
             if connection.sessionPresentation == .ready {
                 owner.sidebar.list.pruneSessions(place: connection.id, instance: instance, sessions: Set(directory.sessions.map(\.id)))
             }
-            let sessions = directory.sessions.filter { if case .open = $0 { true } else { false } }.map { session in
+            let sessions = directory.sessions.map { session in
                 let target = SessionMenuRow.Target(place: connection.id, instance: instance, session: session.id)
+                if case .closed = session {
+                    let starting = owners.contains { $0.alive && $0.connection === connection && $0.openingSessions.contains(session.id) }
+                    return SessionSection(target: target, name: session.name, place: place.place, content: starting ? .opening : .closed)
+                }
                 let selected = target == current.target
                 let snapshot = selected ? current.snapshot ?? directory : directory
                 let scope = selected ? current.scope ?? SidebarScope(session: session.id, presentation: .unselected, windows: session.nodes.map(\.window))
@@ -545,7 +550,7 @@ import SidebarFeed
         case (.open, .reconnect):
             guard connection.host == .local else { return }
             locationAction(.reconnect(connection.id), in: owner)
-        case (.open, .openWindow): activateSession(.init(target: target, selection: .session), in: owner, openWindow: true)
+        case (_, .openWindow): activateSession(.init(target: target, selection: .session), in: owner, openWindow: true)
         case (.open, .rename): renameSession(target, in: owner)
         case (.open, .newWindow), (.open, .newAgent):
             guard connection.validates(target) else { return }
@@ -728,8 +733,7 @@ import SidebarFeed
            connection.model?.layout.layout.locate(position.pane)?.session.id != target.session {
             return owner.notice("The pane is no longer available", "This window has not changed.")
         }
-        let closed = connection.model?.layout.layout.closedSessions.contains(target.session) == true
-        routeSession(.init(instance: destination.target.instance, session: destination.target.session, selection: destination.selection, focus: focus), connection: connection, in: owner, openWindow: openWindow && !closed)
+        routeSession(.init(instance: destination.target.instance, session: destination.target.session, selection: destination.selection, focus: focus), connection: connection, in: owner, openWindow: openWindow)
     }
 
     private func routeSession(_ target: WindowOwner.InitialTarget, connection: Connection, in owner: WindowOwner, openWindow: Bool = false) {
@@ -1317,7 +1321,7 @@ import SidebarFeed
                 return
             }
             switch entry.operation {
-            case .session(let target):
+            case .session(let target, _):
                 guard let connection = connections.first(where: { $0.validates(target) }) else { return panel.palette.reject("That session is gone") }
                 let owner = paletteFocus?.owner
                 closePalette(.choice)
