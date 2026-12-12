@@ -29,8 +29,8 @@ export function createTree(host: HTMLElement, files: File[], preparedInput: File
 [data-type="item"]{font-weight:400;border-radius:0}
 [data-type="item"]::after{content:"";position:absolute;inset:0 auto 0 0;width:2px;background:transparent;pointer-events:none}
 [data-item-selected="true"]{background:var(--ko-bg)}
-[data-item-selected="true"]::after{background:var(--ko-color-4)}
-[data-item-focused="true"]{background:var(--ko-bg);box-shadow:inset 0 1px var(--ko-color-4),inset 0 -1px var(--ko-color-4)}
+[data-item-selected="true"]::after{background:var(--accent)}
+[data-item-focused="true"]{background:var(--ko-bg);box-shadow:inset 0 1px var(--accent),inset 0 -1px var(--accent)}
 [data-type="item"]::before{outline:none!important}
 [data-item-section="spacing-item"]{border-color:transparent}
 [data-item-section="decoration"] > span > span{white-space:pre}
@@ -43,7 +43,7 @@ ${deletedRules.join("\n")}
       const file = files[index];
       const count = review.comments.filter(comment => comment.file === index).length;
       const parts = [
-        ...(count ? [{ text: `${count} `, color: "var(--ko-color-4)" }] : []),
+        ...(count ? [{ text: `${count} `, color: "var(--accent)" }] : []),
         ...(file.additions ? [{ text: `+${file.additions}`, color: "var(--ko-color-2)" }] : []),
         ...(file.deletions ? [{ text: `${file.additions ? " " : ""}−${file.deletions}`, color: "var(--ko-color-1)" }] : []),
       ];

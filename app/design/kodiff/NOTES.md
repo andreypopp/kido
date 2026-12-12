@@ -615,8 +615,9 @@ with the font, as every size).
 ## The page on the shared library (the user accepted it, 2026-12-12)
 
 kodiff's page takes the look of `webview/ui` where the two differ.
-The plan is `plans/kodiff-react.md`; its section 4 has every row.
-These change what the sections above say, and hold over them:
+docs/design-kodiff.md has the built design; the list below has every
+look decision. These change what the sections above say, and hold
+over them:
 
 - The Send menu, the floating tree, the tree button's surface and
   the keys card are square, with the library's surface: a 1 px

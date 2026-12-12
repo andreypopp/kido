@@ -371,7 +371,12 @@ require of a copy.
   `--ko-font-size`, and every other size derives from it: the
   component library's `webview/ui/tokens.css` defines one design px
   as a 13th of the code size, and the token block at the top of
-  `page/page.css` adds only kodiff's own tokens. Both are on
+  `page/page.css` adds only kodiff's own tokens: the ones the
+  library has no use for (the gutter, the code column, the control
+  height, the neutral lines that scale with the font, the added and
+  deleted fills, the tree's inner border, `--toolbar`). Where kodiff
+  and the library differed, the user chose each value, mostly the
+  library's (NOTES.md, "The page on the shared library"). Both are on
   `body.ko-ui`, not on the root, because the library's tokens are
   scoped to `.ko-ui`; so `readMetrics` measures its probe inside
   `body`. Each type size, line height, spacing, row
@@ -589,9 +594,14 @@ require of a copy.
   the contents by file.
 
 Measured in WebKit on a made patch of 2,000 files (12.6 MB), with
-the worker pool: 283 ms to the first rows, at most 33 ms for one `j`
-step, at most 48 ms for one page of scroll. The targets are 1 s to
-the first rows and no step over 50 ms. On the main thread, Shiki took
+the worker pool and React (`scripts/bench.mjs`, medians): about
+330 ms to the first rows, at most 35 ms for one `j` step, at most
+48 ms for one page of scroll. The targets are 1 s to the first rows
+and no step over 50 ms; the page is at that edge for scroll, so a
+change is measured against the build before it. A view of only
+folded headers (2,000 deleted files) takes about 500 ms to the first
+rows and about 118 ms for a page of scroll, over the target; it is
+an open item. On the main thread, Shiki took
 570 ms of the start and up to 205 ms of a scroll into new files,
 which is the reason for the pool. A browser check cannot show that a
 pane on `ko://` starts a worker, so the Kido.app test
