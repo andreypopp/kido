@@ -83,6 +83,9 @@
   position: relative;
 }
 .ko-topics-line::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 2px; background: var(--ko-topic); }
+.ko-topics-line::after { content: ""; position: absolute; inset: auto 0 0 0; height: 1px; background: var(--line-color); opacity: 0; transition: opacity 120ms ease-out; pointer-events: none; }
+.ko-topics-scrolled .ko-topics-line::after { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .ko-topics-line::after { transition: none; } }
 .ko-topics-line:focus-visible { outline: 0; }
 .ko-topics-line:focus-visible > .ko-topics-line-name { text-decoration: underline 2px var(--accent); text-underline-offset: round(calc(var(--px) * 3), 1px); }
 .ko-topics-line-name {
