@@ -16,7 +16,7 @@ body{margin:0;font:13px -apple-system,system-ui,sans-serif;background:#8a8a8a;co
 .lead{display:flex;align-items:center;flex:none;padding:0 12px 0 var(--lx)}
 .tl{width:var(--tl);height:var(--tl);border-radius:50%;background:var(--line);margin-right:var(--tg);flex:none}
 .name{margin-left:calc(18px - var(--tg));display:flex;flex-direction:column;justify-content:center}
-.name b{font:600 var(--ns)/calc(var(--ns) + 4px) var(--prose)}.name b i{font:calc(var(--ns) - 3px) var(--code);color:var(--faint);font-style:normal;margin-left:4px}
+.name b{font:600 var(--ns)/calc(var(--ns) + 4px) var(--prose)}.name b{display:inline-flex;align-items:center}.name b i{width:4.5px;height:4.5px;box-sizing:border-box;border:solid var(--faint);border-width:0 1.2px 1.2px 0;transform:translateY(-1.6px) rotate(45deg);margin-left:6px}
 .name small{font:10px/13px var(--prose);color:var(--sec)}
 .name.one{flex-direction:row;align-items:baseline;gap:8px;align-self:center}.name.one small{font-size:11px}
 .tog{width:17px;height:13px;border:1.4px solid var(--sec);border-radius:3.5px;margin-left:12px;box-sizing:border-box;position:relative;flex:none}.tog::after{content:"";position:absolute;inset:0 auto 0 4.5px;border-left:1.4px solid var(--sec)}
@@ -53,10 +53,10 @@ const V=[
 ];
 const lights='<i class="tl"></i><i class="tl"></i><i class="tl"></i>';
 function name(v,remote){
- if(!remote)return `<span class="name"><b>main<i>⌄</i></b></span>`;
- if(v.remote=='two')return `<span class="name"><b>main<i>⌄</i></b><small>andrey@devbox</small></span>`;
- if(v.remote=='one')return `<span class="name one"><b>main<i>⌄</i></b><small>andrey@devbox</small></span>`;
- return `<span class="name"><b>main<i>⌄</i></b></span>`;
+ if(!remote)return `<span class="name"><b>main<i></i></b></span>`;
+ if(v.remote=='two')return `<span class="name"><b>main<i></i></b><small>andrey@devbox</small></span>`;
+ if(v.remote=='one')return `<span class="name one"><b>main<i></i></b><small>andrey@devbox</small></span>`;
+ return `<span class="name"><b>main<i></i></b></span>`;
 }
 const tabs=`<div class="tabs"><div class="tab on"><span class="lab"><span class="n">1</span><span class="t">π kido</span></span><span class="slot"><span class="dots"><i></i><i></i><i></i></span></span></div><div class="tab"><span class="lab"><span class="n">2</span><span class="t">make test</span></span><span class="slot"><i class="dot wait"></i></span></div><div class="plus"><i></i></div></div>`;
 const term='buildbox ~/src/kido\n$ make verify\ncargo build --locked ......... ok\ncargo test -p ko_server ....... running\n';

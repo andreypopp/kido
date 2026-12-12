@@ -1550,7 +1550,8 @@ switch draws the line the rule below names.
   system's height; measure it on macOS 27 and use what the window
   gives, as the cells already do). The open sidebar's top strip has
   the same height.
-- The session name is 14 pt 600 (it was 16 pt) with its ⌄ as before.
+- The session name is 14 pt 600 (it was 16 pt); its ⌄ keeps its size
+  and its gap and follows rule 4 below.
   The remote title is one line: the name, then the connection string
   at D+1 in the secondary colour on the name's baseline; the string
   is cut first, at its end.
@@ -1567,11 +1568,13 @@ A where the two differ:
    middle of its capitals on the centre line.
 3. Text that is read with the main text stands on its baseline: the
    window number before a title (row and tab), the connection
-   string after the session name, the ⌄ (its lowest ink on the
-   baseline).
+   string after the session name.
 4. Everything that is not text has its ink's middle on the centre
    line: the window buttons, the sidebar toggle, the status marks,
-   the working dots at rest, the check, the ×, the +.
+   the working dots at rest, the check, the ×, the +, and the ⌄
+   after the session name (the user, 2026-12-12: on the baseline it
+   "looks too down"; this replaces unit 3's "lowest ink on the
+   baseline").
 5. Small text that stands beside marks and not beside the main text
    has its digits' middle on the centre line: the clock and "+N".
 
