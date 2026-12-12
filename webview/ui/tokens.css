@@ -5,6 +5,8 @@
   --lh-ui: round(calc(var(--px) * 18), 1px);
   --fs-small: round(calc(var(--px) * 11), 1px);
   --fs-mini: round(calc(var(--px) * 10), 1px);
+  --lh-small: round(calc(var(--px) * 16), 1px);
+  --lh-mini: round(calc(var(--px) * 14), 1px);
   --lh-code: round(up, calc(var(--px) * 19), 1px);
   --s-1: round(calc(var(--px) * 2), 1px);
   --s-2: round(calc(var(--px) * 4), 1px);
@@ -17,6 +19,8 @@
   --h-title: round(calc(var(--px) * 36), 1px);
   --side: round(calc(var(--px) * 24), 1px);
   --mark: round(calc(var(--px) * 12), 1px);
+  --r-chip: round(calc(var(--px) * 4), 1px);
+  --r-control: round(calc(var(--px) * 6), 1px);
   --measure: round(calc(var(--px) * 720), 1px);
   --muted: 65%;
   --faint: 45%;
@@ -28,6 +32,8 @@
   --ok: var(--ko-color-2);
   --error: var(--ko-color-1);
   --warning: var(--ko-color-3);
+  --action: var(--accent);
+  --on-accent: #fff;
   --prose: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --code: var(--ko-font-family);
   --secondary: color-mix(in srgb, var(--ko-fg) var(--muted), var(--ko-bg));
@@ -39,6 +45,9 @@
   color: var(--ko-fg);
   font: var(--ko-font-size)/var(--lh-ui) var(--prose);
   container-type: inline-size;
+}
+@container style(--ko-appearance: dark) {
+  .ko-ui > * { --action: color-mix(in srgb, var(--accent) 70%, var(--ko-fg)); }
 }
 @container (width < calc(560em / 13)) {
   .ko-ui > * { --side: round(calc(var(--px) * 20), 1px); }

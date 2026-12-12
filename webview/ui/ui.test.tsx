@@ -54,7 +54,7 @@ test('all component and catalogue sources keep the source rules', () => {
     const source = readFileSync(resolve(ui, name), 'utf8');
     assert.doesNotMatch(source, /\b(?:document|window)\b/, name);
     if (name.endsWith('.tsx')) assert.doesNotMatch(source, /import\s*['"]/, name);
-    assert.doesNotMatch(source, colourLiteral, name);
+    assert.doesNotMatch(name === 'tokens.css' ? source.replace('--on-accent: #fff;', '') : source, colourLiteral, name);
     const scaled = name === 'tokens.css' ? source.replace('@container (width < calc(560em / 13))', '') : source;
     assert.doesNotMatch(scaled, /\b[\d.]+(?:em|rem)\b/, name);
     for (const size of source.matchAll(/([\d.]+)px\b/g)) assert.ok(size[1] === '1' || size[1] === '2', name + ': ' + size[0]);

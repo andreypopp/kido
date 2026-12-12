@@ -1,14 +1,22 @@
-.ko-popup, .ko-ui .cm-tooltip {
-  position: absolute;
+.ko-surface, .ko-popup, .ko-ui .cm-tooltip {
   box-sizing: border-box;
-  overflow: auto;
-  margin: 0;
-  padding: 0;
   border: 1px solid var(--line-color);
   border-radius: 0;
   background: var(--ko-bg);
   color: var(--ko-fg);
   box-shadow: 0 var(--s-2) var(--s-5) color-mix(in srgb, var(--ko-fg) var(--line), transparent);
+}
+@container style(--ko-appearance: dark) {
+  .ko-surface, .ko-popup, .ko-ui .cm-tooltip {
+    border-color: color-mix(in srgb, var(--ko-fg) var(--line-strong), var(--ko-bg));
+    box-shadow: none;
+  }
+}
+.ko-popup, .ko-ui .cm-tooltip {
+  position: absolute;
+  overflow: auto;
+  margin: 0;
+  padding: 0;
   font: var(--fs-ui)/var(--lh-ui) var(--prose);
   z-index: 1;
 }
@@ -29,10 +37,4 @@
 .ko-popup .ko-row[aria-selected="true"] {
   background: color-mix(in srgb, var(--ko-fg) var(--marked), var(--ko-bg));
   box-shadow: none;
-}
-@container style(--ko-appearance: dark) {
-  .ko-popup, .ko-ui .cm-tooltip {
-    border-color: color-mix(in srgb, var(--ko-fg) var(--line-strong), var(--ko-bg));
-    box-shadow: none;
-  }
 }

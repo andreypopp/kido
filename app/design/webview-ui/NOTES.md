@@ -47,13 +47,16 @@ note is right and this file has a fault.
 | code font | `--ko-font-family` | code, paths, times, counts |
 | text | `--ko-fg` | |
 | page | `--ko-bg` | |
-| secondary | 55% text over page | second-rank text |
-| faint | 35% | times, hints, off states |
+| secondary | 65% text over page | second-rank text |
+| faint | 45% | times, hints, off states |
 | line | 18% | the few lines; a popup's edge |
 | strong line | 30% | kodiff's line between files |
 | neutral band | 5% | koa's composer band |
 | marked fill | 8% | a popup's marked row |
-| accent | `--ko-color-4` | the focus, links, the main action |
+| accent | `--ko-color-4` | the focus, links, fills |
+| action | the accent in light; 70% accent with 30% text in dark (`--action`) | the main text action, for a contrast of 4.5 |
+| on accent | white (`--on-accent`), the one colour literal | text on the filled button |
+| radii | 6 for a filled control (`--r-control`), 4 for a key chip (`--r-chip`), scaled; popups and surfaces are square | |
 | accent band | 9% accent over page | koa's user message |
 | ok, error, warning | `--ko-color-2`, `-1`, `-3` | added, deleted and failed, a question and a warning |
 | text edge | 24 (20 under 560) | where text starts |
@@ -84,11 +87,11 @@ Each entry: what it is; its states; who uses it.
 ### Text controls
 
 - **TextButton**: an action as text. States: rest (secondary
-  tone, or the text colour), main (accent at 600 from the start,
+  tone, or the text colour), main (the action colour at 600 from the start,
   never by state), danger (the error colour), hover (the text
   colour), off (faint). koa, kodiff, konfigure.
 - **FilledButton**: the one filled action of a page (accent fill,
-  page-colour text, 7 radius), with an optional arrow part that
+  white text, 6 radius), with an optional arrow part that
   opens a Popup. kodiff (Send). A page has at most one.
 - **Toggle words**: two or more words in a row; the one in use is
   the text colour, the others the secondary tone; no weight
