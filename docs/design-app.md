@@ -1306,11 +1306,10 @@ In a window with two or more visible tiled panes, the focused pane is the
 only one with the pure terminal background. Every other tiled pane gets
 the shifted paper: the terminal background mixed 3% toward black on a light
 background and 3% toward white on a dark one (relative luminance < 0.5), per
-sRGB component. The titlebar and toolbar band uses this shifted
-paper in all sidebar modes and in full screen. Thus it matches an inactive
-pane. Its own key, `window.unfocused_shift`, sets the amount, with a
+sRGB component. The titlebar and toolbar band does not: it is the pure
+paper, as the sidebar is ([Sidebar](#sidebar)). Its own key, `window.unfocused_shift`, sets the amount, with a
 3% default. A reload that changes only this key repaints the
-panes and the band. The focused pane also gets a 1pt `controlAccentColor`
+panes. The focused pane also gets a 1pt `controlAccentColor`
 stroke at 50% alpha, inside its chrome rect, over the padding and not over
 cells. Where a corner of the chrome rect is a corner of the window, the
 stroke follows the window's rounded corner, so the window's corner mask
@@ -2561,9 +2560,9 @@ title truncates, and no toolbar item leaves the flow. The maximum grows only whe
 reaches it. The default width does not change with the sizes. The window has an icon-only unified toolbar only because the
 sidebar's glass reaches the top of the window, traffic lights inside it,
 when there is one; without it AppKit adds a plain titlebar strip. The
-chrome follows the Ghostty theme background. The native header band, the
-window background, the terminal host and the tabs' theme use it with the
-inactive-pane shift ([Focus treatment](#focus-treatment)). The terminal
+chrome follows the Ghostty theme background. The header band and the
+window background are the pure paper; the terminal host behind the panes
+uses it with the inactive-pane shift ([Focus treatment](#focus-treatment)). The terminal
 content view, banners and a single-pane window's paper and padding stay pure.
 Full screen keeps the toolbar visible by removing `.autoHideToolbar` from
 the presentation options. The toolbar is not customizable. Its first
@@ -2693,11 +2692,21 @@ atomically to `WindowTabs.theme`. On theme assignment and
 `viewDidMoveToWindow`, the tabs synchronize their own window's background,
 appearance. Background and titlebar transparency are synchronized only in
 the main window. An app-owned, non-hit-testing `HeaderBackground` is the
-lowest subview of the host's contentView. In full screen the host is the
-separate `NSToolbarFullScreenWindow`: its native right-hand material draws
-white or grey rather than the terminal theme. The backing paints only to
+strip's backing, in the main window and, in full screen, in the separate
+`NSToolbarFullScreenWindow`, whose native right-hand material draws
+white or grey rather than the terminal theme. It lies below the toolbar's
+controls. It fills the strip with the paper, draws the 1pt foot line in
+the line colour across its width, and draws the active tab's cell: the
+band over the strip's whole height and a 2pt accent line at its foot,
+from the tab rects that `WindowTabs` gives it in its own coordinates,
+clipped to the tabs' area. This gives the tab a cell of the strip's
+whole height (52pt today), while the tabs' toolbar item is 36pt: AppKit
+sets an item's height, and the strip is the height that the window
+gives. The backing paints only to
 the right of the live sidebar glass edge in both docked and floating modes,
-leaving AppKit's own sidebar glass uncovered up to the top of the screen.
+leaving AppKit's own sidebar glass uncovered up to the top of the screen;
+so the foot line spans the window with the sidebar closed and starts at
+the sidebar's edge when it floats.
 The opaque backing covers the main window's sidebar separator,
 so with the docked sidebar it carries its own `SidebarSeparator` at its
 left edge, which continues it through the band.
@@ -2726,8 +2735,7 @@ client's current window is the active tab. Each title is
 the sidebar row title of that window's focus pane, or of the client's active
 pane in the shown window: one rule (`rowTitle` in SidebarFeed) gives both,
 with its display-only @ prefix and its "Terminal" for a quiet shell. Every tab
-label is regular, the active tab included: its fill and its primary text
-colour mark it. WindowView's active
+label is regular, the active tab included: its cell and its ink mark it. WindowView's active
 pane, from the layout and the client's selection, is shared with terminal
 focus. Each tab combines the panes of its window into one status mark,
 ranked error (including unseen failed outcomes, command exits
@@ -2735,14 +2743,21 @@ too) > waiting > running > done (unseen) > quiet. With the sidebar collapsed
 or floating, tabs use the pane row marks: red dot, orange dot, green running
 dot and green check. Docked tabs show only red and orange; quiet shows nothing.
 Accessibility labels follow the visible mark with " — error", " — waiting",
-" — running" or " — done". The mark is centered 15pt from the tab surface's
-leading edge. The label is inset 26pt on both sides regardless of the
-mark, so nothing shifts. Hovering the mark's own 16pt slot, and only that slot,
-replaces it with a 16pt × close button whose hover brightens it with a 10%
-labelColor, 4pt-radius fill; leaving the slot restores the mark. A 28pt-wide,
-icon-only + at the trailing end of the strip, outside the scrolling tabs,
-creates a window after the current one through the same new-window request as
-Command-T; with Option, as File → New Agent.
+" — running" or " — done". The marks are the sidebar rows' glyphs in the
+theme's colours; a working agent's tab shows the three dots at rest. A
+tab is a square cell with no fill but the active tab's band. In it: the
+window's number in the code font at 10pt, faint, 14pt from the cell's
+start; 6pt after it the name, 12pt, secondary, left-aligned and cut at
+its end, in ink on the active tab and under the pointer; at the cell's
+end, 6pt from it, the 16pt mark slot. When the tabs are narrower than
+110pt, no tab shows its number, and the name starts at 14pt. Hovering
+the mark's slot, and only that slot, replaces the mark with a text × in
+ink, with no fill; leaving the slot restores the mark. A faint text +,
+ink under the pointer, at the trailing end of the strip, outside the
+scrolling tabs, creates a window after the current one through the same
+new-window request as Command-T; with Option, as File → New Agent. The
+dragged tab is the same square cell in paper with a 1pt edge in the
+strong ink, and in a light theme the popups' shadow.
 
 `SidebarView` is a reusable `NSTableView` backed by the pure row model in
 `SidebarFeed/Rows.swift`. `sidebarRows` takes the shown session as a

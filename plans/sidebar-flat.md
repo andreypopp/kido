@@ -548,8 +548,8 @@ it), `app/App/IconButton.swift`.
   trailing end; a new `hoveredTab` for the name's colour beside
   `hovered` (the slot).
 - `closeButton` and `addWindow` (28–29): text `×` and `+`, no fill.
-  `IconButton.HoverStyle.close` is deleted with its last caller;
-  `Chrome.closeHover` stays, because the runtimes footer reads it.
+  `IconButton.HoverStyle.close` and `Chrome.closeHover` stay: the
+  Notices dismiss button and the runtimes footer read them.
 - The dragged tab: paper, a 1 pt strong edge, the shadow in a light
   theme.
 - A `.working` tab draws the dots at rest (U).

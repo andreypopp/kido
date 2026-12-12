@@ -623,7 +623,7 @@ private class AlertEscape: NSView {
 
     func updateAppearance() {
         let background = runtime.background
-        window.backgroundColor = runtime.unfocusedPaper
+        window.backgroundColor = runtime.chromeTheme.paper
         sidebar.terminalHost.wantsLayer = true
         sidebar.terminalHost.layer?.backgroundColor = runtime.unfocusedPaper.cgColor
         sidebar.content.wantsLayer = true

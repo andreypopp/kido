@@ -200,13 +200,13 @@ import SnapshotTesting
         var selected = 0, closed: [WindowID] = []
         tabs.select = { _ in selected += 1 }
         tabs.close = { tab, _ in closed.append(tab.id) }
-        tabs.mouseEntered(with: mouse(.mouseEntered, at: tabs.convert(NSPoint(x: 17, y: 18), to: nil), in: window))
+        tabs.mouseEntered(with: mouse(.mouseEntered, at: tabs.convert(NSPoint(x: label.maxX + 14, y: 18), to: nil), in: window))
         tabs.layoutSubtreeIfNeeded()
         XCTAssertFalse(tabs.closeButton.isHidden)
         XCTAssertEqual(tabs.closeButton.frame.size, NSSize(width: 16, height: 16))
-        XCTAssertEqual(tabs.closeButton.frame.midX, 17)
+        XCTAssertEqual(tabs.closeButton.frame.midX, label.maxX + 14)
         XCTAssertEqual(tabs.labelRect(0), label)
-        XCTAssertEqual(label.minX, 28)
+        XCTAssertEqual(label.minX, 27)
         try click(tabs.closeButton)
         XCTAssertEqual(closed, [WindowID(number: 7)])
         XCTAssertEqual(selected, 0)
@@ -302,7 +302,7 @@ import SnapshotTesting
         owner.sidebar.isCollapsed = true
         owner.window.contentView?.superview?.layoutSubtreeIfNeeded()
         let tabIndex = try XCTUnwrap(tabs.entries.firstIndex { $0.id == created })
-        let tabPoint = tabs.convert(NSPoint(x: tabs.labelRect(tabIndex).minX - 11, y: 18), to: nil)
+        let tabPoint = tabs.convert(NSPoint(x: tabs.labelRect(tabIndex).maxX + 14, y: 18), to: nil)
         tabs.mouseEntered(with: mouse(.mouseEntered, at: tabPoint, in: owner.window))
         tabs.layoutSubtreeIfNeeded()
         try click(tabs.closeButton)
@@ -352,7 +352,7 @@ import SnapshotTesting
         owner.sidebar.isCollapsed = true
         owner.window.contentView?.superview?.layoutSubtreeIfNeeded()
         let nextIndex = try XCTUnwrap(tabs.entries.firstIndex { $0.id == tab.id })
-        tabs.mouseEntered(with: mouse(.mouseEntered, at: tabs.convert(NSPoint(x: tabs.labelRect(nextIndex).minX - 11, y: 18), to: nil), in: owner.window))
+        tabs.mouseEntered(with: mouse(.mouseEntered, at: tabs.convert(NSPoint(x: tabs.labelRect(nextIndex).maxX + 14, y: 18), to: nil), in: owner.window))
         tabs.layoutSubtreeIfNeeded()
         try click(tabs.closeButton)
         try await wait("quiet window close kills right target") { owner.stressState.0.windows.count == 1 }
@@ -381,7 +381,7 @@ import SnapshotTesting
         owner.sidebar.isCollapsed = true
         owner.window.contentView?.superview?.layoutSubtreeIfNeeded()
         let confirmedIndex = try XCTUnwrap(tabs.entries.firstIndex { $0.id == confirmedWindow })
-        tabs.mouseEntered(with: mouse(.mouseEntered, at: tabs.convert(NSPoint(x: tabs.labelRect(confirmedIndex).minX - 11, y: 18), to: nil), in: owner.window))
+        tabs.mouseEntered(with: mouse(.mouseEntered, at: tabs.convert(NSPoint(x: tabs.labelRect(confirmedIndex).maxX + 14, y: 18), to: nil), in: owner.window))
         tabs.layoutSubtreeIfNeeded()
         try click(tabs.closeButton)
         XCTAssertNotNil(owner.preparedAlert)

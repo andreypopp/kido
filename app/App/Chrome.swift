@@ -68,7 +68,7 @@ enum Chrome {
     static var contextRowRing: NSColor { NSColor.labelColor.withAlphaComponent(0.35) }
     static var rowHover: NSColor { NSColor.labelColor.withAlphaComponent(0.05) }
     static var iconHover: NSColor { NSColor.labelColor.withAlphaComponent(0.12) }
-    static var tabPill: NSColor { NSColor.labelColor.withAlphaComponent(0.075) }
+    static var tabDragShadow: (color: NSColor, blur: CGFloat, offset: CGFloat) { (floatShadow.color, 24, -8) }
     static var scrollerKnob: NSColor { NSColor.labelColor.withAlphaComponent(0.3) }
     static var scrollerKnobActive: NSColor { NSColor.labelColor.withAlphaComponent(0.5) }
     static var modeChipFill: NSColor { NSColor.labelColor.withAlphaComponent(0.1) }
