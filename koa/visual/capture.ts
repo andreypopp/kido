@@ -33,6 +33,7 @@ export async function ready(page: Page, seconds = 5): Promise<void> {
 export type Insets = { top: number; left: number; bottom: number; right: number };
 export async function snapshot(page: Page, selector?: string, padding: Insets = { top: 0, left: 0, bottom: 0, right: 0 }, paintRetry?: (src: string) => Promise<void>): Promise<Pixels> {
   const deadline = performance.now() + 5000;
+  await js(page, `(()=>{if(!document.querySelector('#capture-styles')){const style=document.createElement('style');style.id='capture-styles';style.textContent='.ko-topics-line::after{transition:none!important}.cm-cursorLayer{animation:none!important;opacity:1!important}';document.head.append(style)}return true})()`);
   let image: Pixels;
   let bounds: { left: number; top: number; right: number; bottom: number } | null = null;
   const rectangle = selector ? `(()=>{const rects=Array.from(document.querySelectorAll(${JSON.stringify(selector)}),e=>e.getBoundingClientRect());if(!rects.length||!rects.every(r=>[r.x,r.y,r.width,r.height].every(Number.isFinite)&&r.width>0&&r.height>0))throw Error('Missing or invalid crop rectangles');return{left:Math.min(...rects.map(r=>r.left)),top:Math.min(...rects.map(r=>r.top)),right:Math.max(...rects.map(r=>r.right)),bottom:Math.max(...rects.map(r=>r.bottom))}})()` : "null";
