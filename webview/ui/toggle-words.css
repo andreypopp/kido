@@ -12,3 +12,9 @@
   text-decoration: underline 2px var(--accent);
   text-underline-offset: round(calc(var(--px) * 3), 1px);
 }
+.ko-toggle-word { height: var(--ko-control-height, auto); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ko-toggle-word:disabled { color: var(--faint-text); }
+.ko-toggle-word-marked[aria-pressed="true"] {
+  text-decoration: underline 1px var(--accent);
+  text-underline-offset: round(calc(var(--px) * 3), 1px);
+}

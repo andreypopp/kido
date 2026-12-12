@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { Band } from './band.tsx';
 import { Chip } from './chip.tsx';
+import { FilledButton } from './filled-button.tsx';
 import { FootCells } from './foot-cells.tsx';
 import { KeysCard } from './keys-card.tsx';
 import { LineField } from './line-field.tsx';
@@ -10,6 +11,7 @@ import { Meter } from './meter.tsx';
 import { Page } from './page.tsx';
 import { PathRow } from './path-row.tsx';
 import { TextButton } from './text-button.tsx';
+import { ToggleWord } from './toggle-word.tsx';
 import { ToggleWords } from './toggle-words.tsx';
 
 test('Band off wraps direct text in its dimmed content', () => {
@@ -71,4 +73,19 @@ test('KeysCard renders its groups from data, a chip for each key, and one close 
 });
 test('TextButton takes a label for a control whose text does not name it', () => {
   assert.match(renderToStaticMarkup(<TextButton kind="rest" label="Hide the tree" onClick={() => {}}>‹</TextButton>), /aria-label="Hide the tree"/);
+});
+
+test('FilledButton has a main part and an arrow part, each with its own off state', () => {
+  const plain = renderToStaticMarkup(<FilledButton onClick={() => {}}>Send</FilledButton>);
+  assert.equal(plain, '<span class="ko-filled"><button type="button" class="ko-filled-main">Send</button></span>');
+  const split = renderToStaticMarkup(<FilledButton disabled onClick={() => {}} arrow={{ label: 'Send menu', expanded: true, onClick: () => {} }}>No agent</FilledButton>);
+  assert.match(split, /<button type="button" class="ko-filled-main" disabled="">No agent<\/button>/);
+  assert.match(split, /<button type="button" class="ko-filled-arrow" aria-label="Send menu" aria-haspopup="menu" aria-expanded="true"><\/button>/);
+});
+test('ToggleWord is one pressed word, with the same markup on and off but its state', () => {
+  const on = renderToStaticMarkup(<ToggleWord on mark="underline" onChange={() => {}}>Comments 4</ToggleWord>);
+  const off = renderToStaticMarkup(<ToggleWord on={false} mark="underline" onChange={() => {}}>Comments 4</ToggleWord>);
+  assert.equal(on, '<button type="button" class="ko-toggle-word ko-toggle-word-marked" aria-pressed="true">Comments 4</button>');
+  assert.equal(off, on.replace('aria-pressed="true"', 'aria-pressed="false"'));
+  assert.match(renderToStaticMarkup(<ToggleWord on={false} disabled onChange={() => {}}>Wrap</ToggleWord>), /class="ko-toggle-word" aria-pressed="false" disabled=""/);
 });

@@ -8,8 +8,10 @@ import { Chip } from './chip.tsx';
 import { FootCells } from './foot-cells.tsx';
 import { LineField } from './line-field.tsx';
 import { Meter } from './meter.tsx';
+import { FilledButton } from './filled-button.tsx';
 import { KeysCard, type KeyGroup } from './keys-card.tsx';
 import { TextButton } from './text-button.tsx';
+import { ToggleWord } from './toggle-word.tsx';
 import { ToggleWords } from './toggle-words.tsx';
 import { PathRow, type Crumb } from './path-row.tsx';
 import { TopicsList } from './topics-list.tsx';
@@ -181,6 +183,14 @@ function Parts(): ReactNode {
       <span className="ko-image-gone">shot-3.png · removed</span>
       {shown && <Overlay label="files-light.png" onClose={() => setShown(false)}><span className="ko-image ko-image-loading ko-catalogue-big" /><span className="ko-overlay-caption">files-light.png · 1140 × 1000 · 212 KB</span></Overlay>}
     </section>
+    <h2>A foot: notice line, ToggleWord, FilledButton</h2>
+    <div className="ko-catalogue-foot" data-component="filled-button">
+      <div className="ko-notice ko-notice-line"><span className="ko-notice-text">Deleted the comment on ko_server/src/router.rs, lines 115 to 117</span><button type="button" className="ko-text-button ko-text-button-rest">Undo</button></div>
+      <div className="ko-catalogue-foot-row"><ToggleWord on mark="underline" onChange={() => {}}>Comments 4</ToggleWord><ToggleWord on={false} onChange={() => {}}>Wrap</ToggleWord><ToggleWord on={false} disabled mark="underline" onChange={() => {}}>Comments</ToggleWord></div>
+      <FilledButton onClick={() => {}} arrow={{ label: 'Send menu', expanded: false, onClick: () => {} }}>Send to @kido-main</FilledButton>
+      <FilledButton disabled onClick={() => {}} arrow={{ label: 'Send menu', expanded: false, onClick: () => {} }}>No agent in the session</FilledButton>
+      <FilledButton onClick={() => {}}>Send</FilledButton>
+    </div>
     <h2>KeysCard, on a surface</h2>
     <div className="ko-surface ko-catalogue-keys" data-component="keys-card"><KeysCard title="Keys" groups={keyGroups} onClose={() => {}} /></div>
     <div className="ko-surface ko-catalogue-keys ko-catalogue-keys-narrow"><KeysCard title="Keys" groups={keyGroups.slice(0, 2)} onClose={() => {}} /></div>
