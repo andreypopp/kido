@@ -195,6 +195,11 @@ export function createView(
   function itemMetrics(value: typeof metrics) {
     return { lineHeight: value.line, diffHeaderHeight: value.header, hunkSeparatorHeight: value.control, spacing: 0, paddingBottom: 0 };
   }
+  let headerFocus: { control: HTMLElement; file: string; selector: string } | undefined;
+  for (const event of ["keydown", "pointerdown", "wheel"]) document.addEventListener(event, () => {
+    if (headerFocus && !headerFocus.control.isConnected) headerFocus = undefined;
+  }, { capture: true });
+  host.addEventListener("scroll", () => { headerFocus = undefined; });
   const options: CodeViewOptions<Annotation, undefined> = {
     enableLineSelection: true, controlledSelection: true, enableGutterUtility: true,
     onSearchStateChange(state) { find.onSearchStateChange(state); },
@@ -359,7 +364,15 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
         header.append(info);
       }
 
-      for (const control of header.querySelectorAll<HTMLElement>("button,input")) control.tabIndex = -1;
+      for (const control of header.querySelectorAll<HTMLElement>("button,input")) {
+        control.tabIndex = -1;
+        control.onblur = () => queueMicrotask(() => {
+          if (control.isConnected && headerFocus?.control === control) headerFocus = undefined;
+        });
+        control.onfocus = () => {
+          headerFocus = { control, file: item.id, selector: control === fold ? ".fold" : control === box ? "input" : control === comment ? ".comment" : ".show" };
+        };
+      }
       return header;
     },
     renderAnnotation(annotation) {
@@ -383,7 +396,11 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
       const file = Number(itemContext.item.id);
       node.querySelector(".fh")?.toggleAttribute("data-kodiff-file-line", file !== context.files[0]?.index);
       if ("isLineInCollapsedContext" in instance) instances.set(file, instance);
-      if (phase === "unmount") { gapAnchors.delete(file); return; }
+      if (phase === "unmount") {
+        gapAnchors.delete(file);
+        if (headerFocus?.file === String(file)) headerFocus = undefined;
+        return;
+      }
       if (!measurementQueued) {
         measurementQueued = true;
         queueMicrotask(() => { measurementQueued = false; measureColumns(); });
@@ -441,7 +458,16 @@ ${source.type === "stdin" ? "[data-separator-content]{pointer-events:none;cursor
       synchronizeSelection();
       markRows(node, file);
       const header = node.querySelector<HTMLElement>(".fh");
-      if (header) layoutHeaders([header]);
+      if (header) {
+        layoutHeaders([header]);
+        if (headerFocus && headerFocus.file === header.dataset.file && !headerFocus.control.isConnected) {
+          if (document.activeElement === document.body || !document.activeElement?.isConnected) {
+            const replacement = header.querySelector<HTMLElement>(headerFocus.selector);
+            headerFocus = undefined;
+            replacement?.focus({ preventScroll: true });
+          } else headerFocus = undefined;
+        }
+      }
       if (display === "comments") for (const wrapper of node.shadowRoot?.querySelectorAll<HTMLElement>('[data-separator="metadata"] [data-separator-wrapper]') ?? []) {
         wrapper.dataset.kodiffContext = excerpts.get(file)?.hunks.find(hunk => hunk.hunkSpecs === wrapper.textContent)?.hunkContext ?? "";
       }

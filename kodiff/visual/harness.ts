@@ -32,7 +32,7 @@ export async function harness(fixture: Parameters<typeof repository>[2] = "stand
   return { browser, url, scratch, async close() {
     await browser.close();
     if (child.exitCode === null && child.signalCode === null) { const exited = once(child, "exit"); child.kill("SIGTERM"); await deadline("program exit", 5, exited); }
-    await rm(scratch, { recursive: true, force: true });
+    await rm(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   } };
 }
 export async function routeInput(page: Page, input: Input, patch = mockup, review: Review = initial) {

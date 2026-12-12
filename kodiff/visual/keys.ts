@@ -61,16 +61,81 @@ try {
       await page.waitForFunction(`document.querySelector('.fh input[type=checkbox]').checked===${!checked}`, undefined, { timeout: 5000 });
       await page.waitForFunction("window.viewedReviewRendered && document.getElementById('totals').textContent.includes('1 viewed')");
       const fold = page.locator('.fh .fold').first();
+      await js(page, "(()=>{window.kodiffFold=document.querySelector('.fh .fold');window.kodiffFoldRenders=0;window.addEventListener('kodiff-render',()=>window.kodiffFoldRenders++)})()");
       await fold.focus();
       const expanded = await fold.getAttribute('aria-expanded');
       await page.keyboard.press('Space');
-      await page.waitForFunction(`document.querySelector('.fh .fold')?.getAttribute('aria-expanded') !== ${JSON.stringify(expanded)}`);
+      try {
+        await page.waitForFunction(`document.querySelector('.fh .fold')?.getAttribute('aria-expanded') !== ${JSON.stringify(expanded)}`);
+      } catch (error) {
+        throw new Error(await js<string>(page, `JSON.stringify({
+          active:(()=>{const el=document.activeElement;return {tag:el?.tagName,class:el?.className,label:el?.getAttribute('aria-label'),isConnected:el?.isConnected,inDiff:!!el?.closest('#diff'),inHeader:!!el?.closest('.fh')}})(),
+          fold:{isConnected:window.kodiffFold.isConnected,expanded:window.kodiffFold.getAttribute('aria-expanded')},
+          currentExpanded:document.querySelector('.fh .fold')?.getAttribute('aria-expanded'),renders:window.kodiffFoldRenders
+        })`), { cause: error });
+      }
       await fold.focus();
       await js(page, "window.addEventListener('keydown',event=>{if(event.key===' ')window.spacePrevented=event.defaultPrevented})");
       await page.keyboard.press('Shift+Space');
       await page.waitForFunction("window.spacePrevented===false", undefined, { timeout: 5000 });
       assert.equal(await page.locator('.composer').count(), 0);
     } },
+    ...(['.fold', 'input[type=checkbox]', '.comment'] as const).map(selector => ({
+      name: `replaced header keeps focus on ${selector}`, async run(page: Page) {
+        const control = page.locator('.fh').first().locator(selector);
+        for (const key of selector.startsWith('input') ? ['Space'] : ['Space', 'Enter']) {
+          await control.focus();
+          const top = await js<number>(page, 'window.kodiff.view.getScrollTop()');
+          const before = await control.getAttribute('aria-expanded');
+          const checked = selector.startsWith('input') ? await control.isChecked() : false;
+          await js(page, `(()=>{
+            window.headerControl=document.activeElement;
+            window.headerFile=window.headerControl.closest('.fh').dataset.file;
+            const k=window.kodiff;
+            k.view.setOptions({...k.options,disableLineNumbers:window.headerNumbersHidden=!window.headerNumbersHidden});
+            k.view.render(true);
+          })()`);
+          await page.waitForFunction('!window.headerControl.isConnected', undefined, {timeout:5000});
+          assert.equal(await js(page, `document.activeElement===document.querySelector('.fh[data-file="'+window.headerFile+'"] ${selector}')`), true, `${selector} replacement retains focus`);
+          assert.equal(await js(page, 'window.kodiff.view.getScrollTop()'), top, 'focus restoration does not scroll');
+          await page.keyboard.press(key);
+          if (selector === '.fold') await page.waitForFunction(`document.querySelector('.fh .fold').getAttribute('aria-expanded')!==${JSON.stringify(before)}`);
+          else if (selector.startsWith('input')) await page.waitForFunction(`document.querySelector('.fh input').checked===${!checked}`);
+          else {
+            await page.getByRole('textbox', {name:'Comment for the agent'}).waitFor();
+            await page.keyboard.press('Escape');
+            await page.locator('.composer').waitFor({state:'detached'});
+          }
+        }
+      },
+    })),
+    { name: "replaced header respects deliberate blur", async run(page) {
+      await page.locator('.fh .fold').first().focus();
+      await js(page, 'document.activeElement.blur()');
+      assert.equal(await js(page, 'document.activeElement===document.body'), true);
+      await js(page, `(()=>{
+        window.oldHeader=document.querySelector('.fh');
+        const k=window.kodiff;k.view.setOptions({...k.options,disableLineNumbers:true});k.view.render(true);
+      })()`);
+      await page.waitForFunction('!window.oldHeader.isConnected');
+      assert.equal(await js(page, 'document.activeElement===document.body'), true);
+    } },
+    ...[false, true].map(binary => ({ name: `unmounted ${binary ? 'binary' : 'text'} header does not reclaim focus`, patch: Array.from({length:100},(_,i)=>binary ? `diff --git a/f${i}.png b/f${i}.png\nBinary files a/f${i}.png and b/f${i}.png differ\n` : `diff --git a/f${i}.ts b/f${i}.ts\n--- a/f${i}.ts\n+++ b/f${i}.ts\n@@ -1 +1 @@\n-old\n+new\n`).join(''), async run(page: Page) {
+      await page.locator('.fh .fold').first().focus();
+      await js(page, `(()=>{
+        window.oldHeader=document.activeElement.closest('.fh');
+        window.oldHeaderFile=window.oldHeader.dataset.file;
+        window.headerUnmounted=false;
+        window.addEventListener('kodiff-render',()=>{
+          if(!window.kodiff.view.getRenderedItems().some(item=>item.id===window.oldHeaderFile))window.headerUnmounted=true;
+        });
+        window.kodiff.view.scrollTo({type:'position',position:100000});window.kodiff.view.render(true);
+      })()`);
+      await page.waitForFunction('window.headerUnmounted && !window.oldHeader.isConnected');
+      await js(page, "window.kodiff.view.scrollTo({type:'position',position:0})");
+      await page.waitForFunction('!!document.querySelector(\'.fh[data-file="\'+window.oldHeaderFile+\'"]\')');
+      assert.equal(await js(page, '!!document.activeElement?.closest(".fh")'), false, await js<string>(page, 'JSON.stringify({tag:document.activeElement?.tagName,id:document.activeElement?.id,classes:document.activeElement?.className,file:document.activeElement?.closest(".fh")?.dataset.file})'));
+    } })), 
     { name: "tree Enter and Space activate the focused file", async run(page) {
       for (const key of ['Enter', 'Space']) {
         await page.keyboard.press('/');

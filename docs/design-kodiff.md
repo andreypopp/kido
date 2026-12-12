@@ -317,7 +317,12 @@ breaks it. The design's answers to the libraries' gaps:
   separator callback.
 - **Focus.** Focus cannot stay on rows that the library unmounts, so
   the scroll root has the focus, and a hidden light-DOM element holds
-  the cursor row's spoken text as `aria-activedescendant`.
+  the cursor row's spoken text as `aria-activedescendant`. A header's
+  controls can take the focus (Tab, a click), and a render of the
+  library can replace the header, for example when a file's tokens
+  arrive, which drops the focus to the body. So the view puts the
+  focus on the same control of the new header, with no scroll, when
+  the focus was on the old one and nothing else has taken it.
 - **Find.** WebKit's find sees only mounted rows. `page/find.ts`
   defines `window.__koFind` and `window.__koFindCancel`
   (design-app.md, "Webview panes") over the library's search, which
