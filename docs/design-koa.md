@@ -297,7 +297,7 @@ nor its page bridge.
 ### The component library
 
 `webview/ui/` is the one React component library of the webview
-pages: koa's page now, kodiff and konfigure later. The designer owns
+pages: koa's page and kodiff's page now, konfigure later. The designer owns
 its look and its list of components
 (`app/design/webview-ui/NOTES.md`); `webview/ui/catalogue.html`
 shows each component in each state (`make -C webview/ui serve`).
@@ -333,6 +333,16 @@ sizes, the narrow limit and the listeners in WebKit.
 `koa/koa-build.test.ts` measures the bytes that the library and React
 add to koa's `page.js`; the cap in the test is the decision of the
 unit that adds them.
+
+A page can take a component's look without its React code: kodiff's
+diff library makes and removes its own elements, so kodiff builds
+those as DOM with the component's class names and imports its sheet
+(design-kodiff.md, "The libraries"). Such a page keeps a check
+that renders the component in React with the same properties and
+compares the markup, so the two cannot drift. A component's
+property that only one page needs (`LineField`'s `rest: 'none'` for
+kodiff's filter, the `Popup`'s `opener` and `align`) is still the library's: the
+designer adds it to the catalogue with its states.
 
 ### Surfaces
 

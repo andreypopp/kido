@@ -108,10 +108,11 @@ visual visual-fast visual-slow: project $(GUEST_VM)
 ko-test: DERIVED = build/xcode.noindex/derived-$@
 ko-test: project $(GUEST_VM)
 	$(MAKE) -C $(KO_ABS) cargo ARGS='build -p ko_e2e --bin ko-fake'
+	$(MAKE) -C $(KO_ABS)/kodiff build
 	mkdir -p build/bundle/ko-tests/home build/bundle/ko-tests/state
 	@set -eo pipefail; $(TIME_START); \
 	server=/tmp/ko-test-$$(uuidgen); \
-	settings="KO_CHECKOUT=$(KO_ABS) KIDO_APP_SERVER=$$server KIDO_VISUAL_CONDITION=KIDO_VISUAL $(if $(KO_RECORD_FIXTURES),KO_RECORD_FIXTURES=$(KO_RECORD_FIXTURES))"; \
+	settings="KO_CHECKOUT=$(KO_ABS) KO_NODE=$$(command -v node) KIDO_APP_SERVER=$$server KIDO_VISUAL_CONDITION=KIDO_VISUAL $(if $(KO_RECORD_FIXTURES),KO_RECORD_FIXTURES=$(KO_RECORD_FIXTURES))"; \
 	only='$(foreach test,$(ONLY),-only-testing:KoTests/$(test))'; \
 	xcodebuild -project Kido.xcodeproj -scheme Ko -configuration Debug -destination platform=macOS \
 		-derivedDataPath $(DERIVED) $$settings $$only build-for-testing 2>&1 | $(XCODE_PROGRESS); \

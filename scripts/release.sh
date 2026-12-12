@@ -9,11 +9,11 @@ for arg in "$@"; do
   case $arg in
     --dry-run) dry=true ;;
     --no-ci) ci=false ;;
-    ko|koa|kow) [[ -z $product ]] || exit 1; product=$arg ;;
+    ko|koa|kodiff|kow) [[ -z $product ]] || exit 1; product=$arg ;;
     *) [[ -z $version && $arg != -* ]] || exit 1; version=$arg ;;
   esac
 done
-[[ -n $product && -n $version ]] || { echo 'usage: scripts/release.sh [--dry-run] [--no-ci] ko|koa|kow VERSION' >&2; exit 1; }
+[[ -n $product && -n $version ]] || { echo 'usage: scripts/release.sh [--dry-run] [--no-ci] ko|koa|kodiff|kow VERSION' >&2; exit 1; }
 [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'VERSION must be major.minor.patch' >&2; exit 1; }
 action() {
   printf '+'; printf ' %q' "$@"; printf '\n'
@@ -30,6 +30,7 @@ if [[ $(git rev-parse HEAD) != "$sha" ]]; then
 fi
 if { [[ $product == kow ]] && [[ -n $(git status --porcelain -- kow scripts/release.sh) ]]; } ||
    { [[ $product == koa ]] && [[ -n $(git status --porcelain -- koa webview) ]]; } ||
+   { [[ $product == kodiff ]] && [[ -n $(git status --porcelain -- kodiff webview) ]]; } ||
    { [[ $product == ko ]] && [[ -n $(git status --porcelain) ]]; }; then
   echo "$product has uncommitted changes: the tarball and comparison would not match the release tag" >&2
   $dry || exit 1
@@ -46,7 +47,7 @@ remote=$(git -C "$ssh_tap" remote get-url --push origin)
 [[ $remote == git@* || $remote == ssh://* ]] || { echo 'Workspace tap must push over SSH' >&2; exit 1; }
 action git -C "$ssh_tap" pull --ff-only origin main
 action git -C "$tap" pull --ff-only "$ssh_tap" HEAD
-work=$(mktemp -d /tmp/koa-release-XXXXXX)
+work=$(mktemp -d /tmp/kido-release-XXXXXX)
 if ! $dry; then trap 'rm -rf "$work"' EXIT; fi
 previous=
 if [[ -f $formula ]]; then
@@ -120,7 +121,7 @@ PY
   make check-static LINUX_ARCHS="aarch64 x86_64"
   "$old_ko" --help > "$work/old"
   build/ko/bin/ko --help > "$work/new"
-else
+elif [[ $product == koa ]]; then
   if [[ -n $previous ]]; then git show "koa/$previous:koa/testdata/ko-prompts.txt" > "$work/old"; fi
   cp koa/testdata/ko-prompts.txt "$work/new"
 fi
@@ -138,6 +139,7 @@ def names(which):
 before=tuple(map(int,previous.split('.')))
 after=tuple(map(int,version.split('.')))
 if after<=before: sys.exit('VERSION must increase')
+if product=='kodiff': sys.exit(0)
 removed=names('old')-names('new')
 if removed:
     print('Removed commands/tools: '+', '.join(sorted(removed)))
@@ -192,15 +194,38 @@ PY
     fi
   done
 else
-  rm -rf build/koa
-  make -C koa build
-  archive="$work/koa-$version.tar.gz"
-  tar -czf "$archive" -C build/koa bin share
+  rm -rf "build/$product"
+  make -C "$product" build
+  archive="$work/$product-$version.tar.gz"
+  tar -czf "$archive" -C "build/$product" bin share
   digest=$(shasum -a 256 "$archive" | awk '{print $1}')
-  action git tag -a "koa/$version" "$sha" -m "koa $version"
-  action git push origin "koa/$version"
-  action gh release create "koa/$version" "$archive" --repo andreypopp/kido --title "koa $version" --notes 'Install with brew install andreypopp/tap/koa. Update with brew upgrade koa, then /reload in each koa pane.'
-  formula_text=$(cat <<RUBY
+  action git tag -a "$product/$version" "$sha" -m "$product $version"
+  action git push origin "$product/$version"
+  notes="Install with brew install andreypopp/tap/$product."
+  if [[ $product == koa ]]; then notes+=' Update with brew upgrade koa, then /reload in each koa pane.'; fi
+  action gh release create "$product/$version" "$archive" --repo andreypopp/kido --title "$product $version" --notes "$notes"
+  if [[ $product == kodiff ]]; then
+    formula_text=$(cat <<RUBY
+class Kodiff < Formula
+  desc "Review page for a diff, in a ko pane"
+  homepage "https://github.com/andreypopp/kido"
+  url "https://github.com/andreypopp/kido/releases/download/kodiff/$version/kodiff-$version.tar.gz"
+  sha256 "$digest"
+  version "$version"
+  depends_on "node"
+
+  def install
+    prefix.install "bin", "share"
+  end
+
+  test do
+    system bin/"kodiff", "--help"
+  end
+end
+RUBY
+)
+  else
+    formula_text=$(cat <<RUBY
 class Koa < Formula
   desc "Agent harness for ko"
   homepage "https://github.com/andreypopp/kido"
@@ -226,6 +251,7 @@ class Koa < Formula
 end
 RUBY
 )
+  fi
   if $dry; then
     echo "+ write $formula"
     printf '%s\n' "$formula_text"
@@ -237,7 +263,7 @@ fi
 if [[ $product == ko ]]; then
   action git -C "$tap" add Formula/ko.rb Formula/ko-bin.rb
 else
-  action git -C "$tap" add Formula/koa.rb
+  action git -C "$tap" add "Formula/$product.rb"
 fi
 action git -C "$tap" commit -m "$product $version"
 action git -C "$ssh_tap" fetch "$tap" HEAD
