@@ -641,13 +641,12 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         browser.evaluateJavaScript(next + ";window.dispatchEvent(new Event('ko-theme'))", completionHandler: nil)
     }
 
-    static func contentFrame(_ pane: CGRect, chrome: CGRect, stripeTop: CGFloat?) -> CGRect {
+    static func contentFrame(chrome: CGRect, top: CGFloat, stripeTop: CGFloat?) -> CGRect {
         var interior = chrome.insetBy(dx: 1, dy: 1)
-        if let stripeTop {
-            interior.origin.y = max(interior.minY, stripeTop + PaneChrome.stripeBand)
-            interior.size.height = max(0, chrome.maxY - 1 - interior.minY)
-        }
-        return pane.intersection(interior)
+        interior.origin.y = max(interior.minY, top)
+        if let stripeTop { interior.origin.y = max(interior.minY, stripeTop + PaneChrome.stripeBand) }
+        interior.size.height = max(0, chrome.maxY - 1 - interior.minY)
+        return interior
     }
 
     private func themeScript() -> String {
