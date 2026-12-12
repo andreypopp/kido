@@ -16,7 +16,7 @@ try {
   await page.locator('#diff').focus();
   await page.keyboard.press('g');
   for (let index = 0; index < expected.length; index++) {
-    assert.ok((await page.locator('#cursor-description').textContent())?.startsWith(`${expected[index]},`), `${index}: ${await page.locator('#cursor-description').textContent()}`);
+    await page.waitForFunction(`document.getElementById('cursor-description').textContent.startsWith(${JSON.stringify(`${expected[index]},`)})`, undefined, { timeout: 5000 });
     if (index + 1 < expected.length) await page.keyboard.press('J');
   }
   await page.close();

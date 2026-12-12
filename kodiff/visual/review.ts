@@ -24,7 +24,7 @@ try {
     await comment("<b>literal</b> <script>literal</script>");
     assert.equal(await page.locator(".comment-text b,.comment-text script").count(), 0);
     await page.locator('#diff').focus(); await page.keyboard.press('r');
-    assert.equal(await page.getByRole('button', { name: 'Comments 1', exact: true }).getAttribute('aria-pressed'), 'true');
+    await page.waitForFunction("document.getElementById('comments-button').getAttribute('aria-pressed')==='true'", undefined, { timeout: 5000 });
     assert.equal(await page.locator('.fh').count(), 1);
     let copied = '';
     await page.evaluate("window.addEventListener('copy', event => { document.documentElement.dataset.copied = event.clipboardData?.getData('text/plain') ?? ''; })");
@@ -39,6 +39,7 @@ try {
     const secondItem = page.getByRole('menuitem').nth(1);
     const selectedFill = await page.evaluate<string>("getComputedStyle(document.querySelector('.send-menu button.chosen')).backgroundColor");
     await page.keyboard.press('ArrowDown');
+    await page.waitForFunction("document.querySelectorAll('.send-menu button')[1].getAttribute('aria-selected')==='true'", undefined, { timeout: 5000 });
     assert.equal(await page.evaluate("getComputedStyle(document.querySelectorAll('.send-menu button')[1]).backgroundColor"), selectedFill);
     assert.notEqual(await page.evaluate("getComputedStyle(document.querySelectorAll('.send-menu button')[0]).backgroundColor"), selectedFill);
     assert.equal(await secondItem.getAttribute('aria-selected'), 'true');
@@ -49,7 +50,7 @@ try {
     assert.match(await page.locator('#sent-summary').textContent() ?? '', /1 sent to @reviewer \d\d:\d\d/);
     await page.setViewportSize({ width: 440, height: 820 });
     await page.locator('#tree-button').click();
-    assert.equal(await page.locator('#sent-summary').isVisible(), true);
+    await page.locator('#sent-summary').waitFor({ state: 'visible', timeout: 5000 });
     await page.keyboard.press('Escape');
     await page.setViewportSize({ width: 1100, height: 820 });
     await comment('Second round');
@@ -154,7 +155,7 @@ try {
   await page.goto(run.url); await ready(page);
   await page.locator('#tree-button').click();
   await page.getByRole('button', { name: 'Choose an agent' }).click();
-  assert.equal(await page.getByRole('menuitem').count(), 1);
+  await page.waitForFunction("document.querySelectorAll('[role=menuitem]').length===1", undefined, { timeout: 5000 });
   assert.equal(await page.getByRole('button', { name: 'No agent', exact: true }).isDisabled(), true);
   await page.close();
   }

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { harness, ready, routeInput } from "./harness.ts";
+import { boxes, harness, ready, routeInput } from "./harness.ts";
 import { js } from "../../koa/visual/capture.ts";
 import { initial } from "../review.ts";
 
@@ -24,7 +24,7 @@ try {
     await page.waitForFunction(`getComputedStyle(document.querySelector('.fh[data-file="${file}"]')).pointerEvents!=='none'`);
     const before = await js<number>(page, "new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(window.kodiff.view.getScrollTop()))))");
     if (action === "click") {
-      const button = await header.getByRole("button", { name: "Comment on file" }).boundingBox();
+      const [button] = await boxes(page, [`.fh[data-file="${file}"] .comment`]);
       assert.ok(button);
       await page.mouse.click(button.x + button.width / 2, button.y + button.height / 2);
     }
@@ -61,7 +61,7 @@ try {
     }), top);
     await longPage.waitForFunction(`window.kodiff.view.getScrollTop()===${top}&&document.querySelector('.fh[data-file="0"]')&&getComputedStyle(document.querySelector('.fh[data-file="0"]')).pointerEvents!=='none'`);
     if (action === "click") {
-      const button = await longPage.locator('.fh[data-file="0"] .comment').boundingBox();
+      const [button] = await boxes(longPage, ['.fh[data-file="0"] .comment']);
       assert.ok(button);
       await longPage.mouse.click(button.x + button.width / 2, button.y + button.height / 2);
     } else {

@@ -61,7 +61,7 @@ try {
   await page.keyboard.press("t");
   await page.locator("#tree-dialog").waitFor({ state: "visible" });
   await page.keyboard.press("Escape");
-  assert.equal(await js(page, "document.activeElement.id"), "diff");
+  await page.waitForFunction("document.activeElement.id==='diff'", undefined, { timeout: 5000 });
   await page.locator("#tree-button").click();
   await page.locator("#column-toggle").click();
   await page.waitForFunction("document.body.dataset.tree==='column'");
@@ -80,7 +80,7 @@ try {
   await page.keyboard.press("s");
   await page.waitForFunction("document.body.dataset.tree==='hidden-closed'");
   await page.keyboard.press("/");
-  assert.equal(await js(page, "document.activeElement.id"), "filter");
+  await page.waitForFunction("document.activeElement.id==='filter'", undefined, { timeout: 5000 });
   await page.keyboard.press("Escape");
   await page.keyboard.press("t");
   await page.mouse.click(700, 400);
@@ -98,10 +98,10 @@ try {
   await page.locator('.comment-band').filter({ hasText: "Expiry checkt" }).getByRole("button", { name: "Delete", exact: true }).click();
   await page.locator("#toast button").waitFor();
   await page.locator("#tree-button").click();
-  assert.equal(await js(page, "document.getElementById('toast').closest('footer')!==null"), true);
+  await page.waitForFunction("document.getElementById('toast').closest('footer')!==null", undefined, { timeout: 5000 });
   await page.locator("#send-arrow").focus();
   await page.keyboard.press("Tab");
-  assert.equal(await js(page, "document.activeElement.textContent"), "Undo");
+  await page.waitForFunction("document.activeElement.textContent==='Undo'", undefined, { timeout: 5000 });
   await page.keyboard.press("Enter");
   await page.locator(".comment-band").filter({ hasText: "Expiry checkt" }).waitFor();
   await page.keyboard.press("S");
