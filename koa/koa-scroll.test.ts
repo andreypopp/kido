@@ -54,6 +54,20 @@ test('a hidden topic message stays unread until shown and wins over the saved an
   assert.equal(landed.decision.scrollTop, 546);
   assert.deepEqual(landed.state.mode, { kind: 'reader', anchor: { item: { kind: 'message', seq: 10 }, edge: 'row', offset: 54 } });
 });
+test('settled readers acknowledge only fully visible mounted rows while focused and visible', () => {
+  const state = scrollInitial(scope); state.mode = { kind: 'reader' };
+  for (const seq of [0, 1, 2, 3, 4]) state.unread.candidates.set(seq, new Map([['', { index: 0, visible: true, status: seq === 4 ? 'own' : 'unread' }]]));
+  const m: Placement = { now: 1000, top: 100, max: 900, end: 900, lead: 14, tail: 1400, viewport: 500, width: 700, dock: 250, origin: 0, focused: true, visible: true, reducedMotion: true, settled: true, layout: 'none', scrolled: false,
+    lookup: item => item.kind === 'message' ? { kind: item.seq === 3 ? 'unmounted' : 'mounted', row: row(item.seq, item.seq === 0 ? 99 : item.seq === 2 ? 251 : 100) } : { kind: 'removed' } };
+  for (const changes of [{ focused: false }, { visible: false }, { settled: false }]) {
+    assert.equal(place(state, { ...m, ...changes }).state.unread.candidates.get(1)?.get('')?.status, 'unread');
+  }
+  const placed = place(state, m).state;
+  assert.deepEqual([...placed.unread.candidates.values()].map(rows => rows.get('')?.status), ['unread', 'read', 'unread', 'unread', 'own']);
+  assert.equal(state.unread.candidates.get(1)?.get('')?.status, 'unread');
+  assert.equal(placed.mode.kind, 'reader');
+});
+
 test('a moved-turn navigation lands at the measured lead and then keeps its true offset', () => {
   const f = fixture(), anchor = { item: { kind: 'message' as const, seq: 10 }, offset: 0, edge: 'row' as const };
   const landed = f.step([{ type: 'navigate', anchor, lead: true }], { top: 0, lead: 54, rows: [row(10, 600)], loaded: [anchor.item] });

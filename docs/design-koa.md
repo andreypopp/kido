@@ -878,8 +878,10 @@ not. A
 message becomes unread when it arrives while the view is a reader
 whose top is not in the last sent turn, or without focus. The reply
 to the user's send is not new while the user reads that turn. Unread state ends when a focused
-follower shows the bottom, when the reader scrolls the message into
-view, on the user's send, and on a view or session switch, a reload,
+follower shows the bottom, when a focused, visible page shows the
+message's whole row in the view, after a scroll or once the layout
+settles, so a topic whose unread messages fit on the screen is read
+when it opens or when its page gets focus, on the user's send, and on a view or session switch, a reload,
 a restart and a new session. A topic switch keeps it: a message of a
 topic that is not on the screen is unread until that topic shows it,
 and the topics list counts it. The state machine's candidates are the

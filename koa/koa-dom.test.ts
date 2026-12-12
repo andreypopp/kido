@@ -3352,6 +3352,28 @@ test('a delivery of only a reveal child still scrolls a following pane to the gr
 
 
 
+for (const focused of [true, false]) test(`a short topic acknowledges visible unread rows only while focused (${focused})`, async () => {
+  const p = await flowPage(); p.monitor.enabled = false;
+  p.evaluate("element('scroll').clientHeight=1000");
+  Object.assign(p.app.context, { records: idleTopicRecords().map(record => record.type === 'state' && 'topics' in record ? { ...record, topics: record.topics.filter(t => t.id === A || t.id === B) } : record.type === 'reset' ? { ...record, items: [{ ...p.text(0), topic: A }, { ...p.text(1), topic: B }] } : record) });
+  p.evaluate("for(const record of records)apply(record);showTopic('aaaaaaaa')"); p.settle();
+  p.focus(focused);
+  p.add({ ...p.text(8), topic: B }); p.settle();
+  const status = () => p.evaluate("[...scrolling.unread.candidates.get(8).values()].find(row=>row.visible)?.status");
+  const badge = () => p.evaluate("window.topicsShown.rows.find(row=>row.id==='bbbbbbbb').unread");
+  assert.equal(badge(), 1);
+  p.evaluate("showTopic('bbbbbbbb')"); p.settle();
+  assert.equal(p.evaluate('!!transition'), false);
+  assert.equal(p.evaluate("(()=>{const row=[...scrolling.unread.candidates.get(8).values()].find(row=>row.visible);const found=measure().lookup({kind:'message',seq:8,row:row.row});return found.kind==='mounted'&&found.row.top>=geometry().top&&found.row.bottom<=geometry().top+measure().dock})()"), true);
+  if (!focused) {
+    assert.equal(status(), 'unread'); assert.equal(badge(), 1);
+    p.focus(true); p.settle();
+  }
+  assert.equal(status(), 'read');
+  assert.equal(badge(), 0);
+  assert.equal(p.evaluate('scrolling.mode.kind'), 'reader');
+});
+
 async function flowPage(margin = 0) {
   const page = await latestPage(), { app, evaluate, layout } = page, doc = app.context.document;
   const pad = { value: 0 }, extra = new Map<number, number>(), origin = { value: 0 };
