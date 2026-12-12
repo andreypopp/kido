@@ -20,7 +20,7 @@ import AppKit
             .replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
         let scale = CGFloat(runtime.values.webview.fontScale)
         let cell = Payload.Cell(width: pane.cell.width * scale, height: pane.cell.height * scale)
-        var properties = ["--ko-focus": rgb(Chrome.focusStroke), "--ko-bg": rgb(pane.paperColor), "--ko-fg": rgb(runtime.foreground), "--ko-cursor": rgb(colors.cursor),
+        var properties = ["--ko-bg": rgb(pane.paperColor), "--ko-fg": rgb(runtime.foreground), "--ko-cursor": rgb(colors.cursor),
                           "--ko-selection-bg": rgb(colors.selectionBackground), "--ko-selection-fg": rgb(colors.selectionForeground),
                           "--ko-font-family": "\"\(family)\", monospace",
                           "--ko-font-size": "\(CGFloat(pane.font) * scale)px", "--ko-cell-width": "\(cell.width)px", "--ko-cell-height": "\(cell.height)px",

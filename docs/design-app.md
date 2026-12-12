@@ -1309,15 +1309,8 @@ background and 3% toward white on a dark one (relative luminance < 0.5), per
 sRGB component. The titlebar and toolbar band does not: it is the pure
 paper, as the sidebar is ([Sidebar](#sidebar)). Its own key, `window.unfocused_shift`, sets the amount, with a
 3% default. A reload that changes only this key repaints the
-panes. The focused pane also gets a 1pt `controlAccentColor`
-stroke at 50% alpha, inside its chrome rect, over the padding and not over
-cells. Where a corner of the chrome rect is a corner of the window, the
-stroke follows the window's rounded corner, so the window's corner mask
-does not cut it. The arc is concentric with that corner: its radius is the
-content view's `effectiveCornerRadii` for that corner minus the stroke's
-0.5pt inset. The stroke reads the corners from the geometry when it draws,
-so a docked sidebar, a hidden sidebar and zoom need no rule of their own.
-In full screen the window has no rounded corners, and the stroke is square.
+panes. No pane draws a focus stroke, whether tiled or floating, in a
+window or in full screen.
 A single-pane window draws no shift and no edge on its pane while
 its window is key, also under sidebar focus. Floating panes keep a 45%
 theme-background overlay when they are not active.
@@ -1327,14 +1320,13 @@ windows](#float-windows)). The focused pane is the first responder's pane
 of the key Kido window (`OwnerWindow.focusedPane`); a key sheet counts
 as its parent window being key, and only the cursor turns hollow under
 it, never the selection,
-which is only navigation. Paper, stroke, overlay and Ghostty surface focus
-all read it. A float never draws a stroke: its window edge is its
-border, as a sole tiled pane draws none. While a float window is key,
+which is only navigation. Paper, overlay and Ghostty surface focus
+all read it. While a float window is key,
 its pane has pure paper and a solid cursor, every tiled pane of the main window takes the
 shift, a sole tiled pane too, with a hollow cursor and no stroke, and the
 other floats keep the overlay. A float's paper never takes the shift:
 it is pure, under the overlay when the float is not focused. While the
-main window is key, its focused tiled pane has the stroke and every
+main window is key, its focused tiled pane has pure paper and every
 float has the overlay, the last active float too.
 
 A key handoff between two Kido windows is one change, painted once.
@@ -2025,7 +2017,7 @@ so it stays on the float wherever the float is, and it is modal to the
 float only: the main window keeps its look and takes clicks. AppKit
 places the sheet: on macOS 27 it centres a sheet on a window taller
 than the sheet, so the app does not position it. A key sheet counts as its window being key
-([Focus treatment](#focus-treatment)): the float keeps the stroke and
+([Focus treatment](#focus-treatment)): the float keeps its pure paper and
 the main window's tiled panes take the shift; the focus report goes false only while
 the input window has a sheet. Hiding or detaching a float aborts its alert.
 
@@ -2278,7 +2270,7 @@ an old frame after `leave`.
 
 The page lies inside the pane's chrome, 1 pt from each edge, below
 the runtime stripe when the pane has one and below a float's move band,
-so the focus border, the stripe and the band, which the chrome draws,
+so the stripe and the band, which the chrome draws,
 are never under the page. The page does not keep the terminal's cell
 grid: the grid's remainder at the chrome's edges would show as an empty
 strip beside the page. The inset does
@@ -2311,9 +2303,7 @@ selection colours, so `GhosttyRuntime.webviewColors` reads them from
 defaults. `--ko-bg` is the pane's paper (`PaneView.paperColor`), so an
 unfocused pane's page, such as koa's under a key float, gets the same
 shifted paper as a terminal's default background; the other properties do not change with focus.
-`--ko-focus` is the colour of the pane's focus border (`Chrome.focusStroke`,
-the system accent), so a page's focused field matches it; a change of
-the system colours applies the theme again. The
+A change of the system colours applies the theme again. The
 web view's appearance, its native backing and `underPageBackgroundColor`
 follow the same paper. WebKit's own base background is off
 (`drawsBackground`, a private property set before the view is attached

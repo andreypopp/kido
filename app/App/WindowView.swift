@@ -481,9 +481,7 @@ final class WindowView: NSView {
             let tiled = pane.transparentPaper
             let focused = pane === focusedPane
             let shifted = tiled && (!mainKey || multiple && !focused)
-            chrome.treatment = focused
-                ? (tiled && multiple ? .edge : .plain)
-                : (tiled ? .plain : .overlay)
+            chrome.treatment = !tiled && !focused ? .overlay : .plain
             chrome.runtimeFocused = focused
             pane.runtimeFocused = focused
             let changed = shifted != pane.shiftedBackground
@@ -548,7 +546,6 @@ final class WindowView: NSView {
             (frame, grid, content, insets) = (tiled.chrome, tiled.grid, tiled.content, tiled.insets)
         }
         if chrome.frame != frame { chrome.frame = frame; view.needsLayout = true }
-        if chrome.treatment == .edge { chrome.needsDisplay = true }
         if backings[chrome.pane]?.frame != frame { backings[chrome.pane]?.frame = frame }
         for overlay in view.chromeViews where overlay.superview !== chrome { chrome.addSubview(overlay); view.needsLayout = true }
         if let toolbar, toolbar.superview === chrome {

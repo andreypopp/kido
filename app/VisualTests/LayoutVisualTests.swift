@@ -298,7 +298,7 @@ import XCTest
         }
     }
 
-    func testTheMainWindowSheetKeepsThePanePaperAndStrokeButNotItsCursor() async throws {
+    func testTheMainWindowSheetKeepsThePanePaperButNotItsCursor() async throws {
         try await put(#"[{"name":"w","tree":{"split":"h","children":[\#(sleep),\#(sleep)]}}]"#)
         try await placed("two panes") { Layout($0).root.panes.count == 2 }
         let session = try XCTUnwrap(owner.testSession)
@@ -314,7 +314,6 @@ import XCTest
         }
         XCTAssertTrue(OwnerWindow.focusedPane === pane)
         XCTAssertFalse(pane.shiftedBackground, "the key sheet keeps the active tiled pane's pure paper")
-        XCTAssertEqual(try chrome(pane.pane).treatment, .edge, "the key sheet keeps the active tiled pane's stroke")
         XCTAssertFalse(pane.visualSurfaceFocused, "keyboard input goes to the sheet, so the terminal cursor is hollow")
         XCTAssertTrue(try XCTUnwrap(session.pane(PaneID(number: 2))).shiftedBackground)
         owner.respondToAlert(.alertSecondButtonReturn)

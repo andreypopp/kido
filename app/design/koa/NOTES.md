@@ -130,8 +130,7 @@ An agent card splits a run as a text does.
 ## The composer
 
 - A 9pt-radius field on the dock's glass ("The composer floats over
-  the transcript"), 9pt 12pt padding. Focused: the border takes
-  `--ko-focus`, the pane's focus colour. The text grows to nine lines
+  the transcript"), 9pt 12pt padding. Focused: the page marks the composer with its accent colour. The text grows to nine lines
   and then scrolls ("Question controls in a reply"); a quote line is
   in `--muted`. The editor draws its cursor in `--ko-cursor`.
 - No button: Return sends (a steer while koa works), Escape aborts,
@@ -1010,7 +1009,7 @@ the spec went to the implementer the same day.
 
 ## The composer's focus border (2026-11-10)
 
-The focused treatment (`--ko-focus` border) is a fact of the page, not
+The focused treatment is a fact of the page, not
 of the DOM focus: the composer looks focused whenever a keypress would
 reach it. Rule: `.field.focus` is set when the document has focus
 (the window is key and the pane is Kido's focused pane) and no other

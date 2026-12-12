@@ -396,7 +396,6 @@ import XCTest
         center.post(name: NSWindow.didBecomeKeyNotification, object: sheet)
         XCTAssertTrue(OwnerWindow.inputWindow === main, "a late key sheet restores its Kido owner")
         XCTAssertFalse(pane.shiftedBackground, "the late key sheet restores the active pane's pure paper")
-        XCTAssertEqual(terminal.visualChromes.first { $0.pane == pane.pane }?.treatment, .edge)
         XCTAssertFalse(pane.visualSurfaceFocused, "the sheet, not the terminal, has keyboard focus")
         XCTAssertEqual(repaints, 1)
         center.post(name: NSWindow.didBecomeKeyNotification, object: sheet)
