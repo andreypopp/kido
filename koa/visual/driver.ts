@@ -1477,6 +1477,9 @@ echo release
             await webviewUntil(web, "document.querySelector('#latest').textContent==='↓ 1 new'")
             latestText = "↓ 1 new"
             await capture(prefix + "reader")
+            const latestGeometry = await webviewJS<{ before: number[]; hidden: number[]; shown: number[] }>(web, `(async()=>{const latest=document.querySelector('#latest'),scroll=document.querySelector('#scroll'),dock=document.querySelector('#dock'),sample=()=>[scroll.clientHeight,scroll.scrollTop,dock.getBoundingClientRect().height],frames=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));await frames();const before=sample();latest.hidden=true;await frames();const hidden=sample();latest.hidden=false;await frames();return {before,hidden,shown:sample()}})()`)
+            equal(JSON.stringify(latestGeometry.hidden), JSON.stringify(latestGeometry.before), 'Hiding Latest keeps scroller height, scrollTop and dock height')
+            equal(JSON.stringify(latestGeometry.shown), JSON.stringify(latestGeometry.before), 'Showing Latest keeps scroller height, scrollTop and dock height')
             await web.locator('#latest button').click()
             await webviewUntil(web, "!document.querySelector('#latest').classList.contains('show')&&(()=>{const s=document.querySelector('#scroll');return Math.abs(s.scrollHeight-s.clientHeight-s.scrollTop)<=1})()&&" + koaIdle)
             return
