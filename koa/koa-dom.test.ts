@@ -273,7 +273,8 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single') {
     };
   };
   const location = new URL('http://koa/');
-  const history: { state: unknown; replaceState(state: unknown, title?: string, url?: string): void } = { state: stored !== null && typeof stored === 'object' && !Array.isArray(stored) ? { ...stored, ...(mode === 'single' && !('topics' in stored) ? { topics: [] } : {}), ...(!('since' in stored) ? { since: [] } : {}) } : stored, replaceState(state, _title, url) { this.state = state; if (url) location.href = new URL(url, location).href; } };
+  let historyCalls: number[] = [];
+  const history: { state: unknown; replaceState(state: unknown, title?: string, url?: string): void } = { state: stored !== null && typeof stored === 'object' && !Array.isArray(stored) ? { ...stored, ...(mode === 'single' && !('topics' in stored) ? { topics: [] } : {}), ...(!('since' in stored) ? { since: [] } : {}) } : stored, replaceState(state, _title, url) { const now = context.performance.now(); historyCalls = historyCalls.filter(at => now - at < 10000); historyCalls.push(now); if (historyCalls.length > 100) throw Error('SecurityError: too many history writes'); this.state = state; if (url) location.href = new URL(url, location).href; } };
   const mountDock = (_host: unknown, _slots: unknown, actions: unknown) => { Reflect.set(context.window, 'dockActions', actions); return Object.assign((dock: unknown) => { Reflect.set(context.window, 'dockShown', dock); }, { job: (job: unknown) => { Reflect.get(context.window, 'dockShown').job = job; } }); };
   const mountPicker = (_host: unknown, choose: unknown, close: unknown) => { Object.assign(context.window, { pickerChoose: choose, pickerClose: close }); return (picker: unknown) => { Reflect.set(context.window, 'pickerShown', picker); }; };
   const mountSessions = (_host: unknown, actions: unknown) => { Reflect.set(context.window, 'sessionActions', actions); return (sessions: unknown) => { Reflect.set(context.window, 'sessionsShown', sessions); }; };
@@ -350,9 +351,9 @@ if(fixture){dockModel=fixtureUI(dockModel);stop=fixtureUI(stop);refreshComposer=
 test('root session and shown topic are written to the location without replacing memory', async () => {
   const app = await page(null, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords() });
-  evaluate('for(const record of records)apply(record.type === "state" ? {...record,sessionFile:"/saved/session.jsonl"} : record);renderDirty()');
+  evaluate('for(const record of records)apply(record.type === "state" ? {...record,sessionFile:"/saved/session.jsonl"} : record);renderDirty();flushLocation()');
   assert.equal(app.context.location.searchParams.get('session'), '/saved/session.jsonl');
-  evaluate('window.topicsShown.onShow("bbbbbbbb")');
+  evaluate('window.topicsShown.onShow("bbbbbbbb");flushLocation()');
   assert.equal(app.context.location.searchParams.get('topic'), B);
   assert.equal(app.context.history.state, null);
 });
@@ -3688,6 +3689,34 @@ test('replacing a running compaction with its summary keeps the reader anchor of
   assert.equal(page.offset(anchorSeq), anchor);
 });
 
+test('scrolling coalesces location writes and retries a refused write', async () => {
+  const page = await flowPage();
+  page.go('r'); page.open(Array.from({ length: 20 }, (_, seq) => page.text(seq))); page.settle();
+  page.evaluate('state.sessionFile="/saved";state.sessionId="session";state.view.type="root";state.life={type:"ready"}');
+  let calls = 0;
+  const replace = page.app.context.history.replaceState.bind(page.app.context.history);
+  page.app.context.history.replaceState = (...args) => { calls++; replace(...args); };
+  for (let i = 0; i < 180; i++) { page.reader(250 + i); page.settle(2); }
+  assert.ok(calls < 20, `bounded writes: ${calls}`);
+  page.step(500);
+  assert.equal(new URL(page.app.context.location.href).searchParams.get('at'), page.evaluate('JSON.stringify(measure().anchor)'));
+  page.app.context.history.replaceState = () => { throw Error('SecurityError'); };
+  page.reader(500); page.settle(2); page.step(500);
+  assert.doesNotThrow(() => page.app.windowListeners.get('pagehide')?.());
+  page.app.context.history.replaceState = replace;
+  page.reader(550); page.settle(2); page.step(500);
+  assert.equal(new URL(page.app.context.location.href).searchParams.get('at'), page.evaluate('JSON.stringify(measure().anchor)'));
+});
+
+test('pagehide flushes the pending reader location', async () => {
+  const page = await flowPage();
+  page.go('r'); page.open(Array.from({ length: 10 }, (_, seq) => page.text(seq))); page.settle();
+  page.evaluate('state.sessionFile="/saved";state.sessionId="session";state.view.type="root";state.life={type:"ready"}');
+  page.reader(250); page.settle(2);
+  page.app.windowListeners.get('pagehide')?.();
+  assert.equal(new URL(page.app.context.location.href).searchParams.get('at'), page.evaluate('JSON.stringify(measure().anchor)'));
+});
+
 test('pagehide saves the measured reader offset rather than its fractional target', async () => {
   const page = await flowPage();
   page.go('r'); page.open(Array.from({ length: 10 }, (_, seq) => page.text(seq))); page.settle();
@@ -4740,10 +4769,11 @@ test('the location records only settled reader placement', async () => {
   const page = await windowPage();
   page.open(page.rows(0, 100)); page.settle(8);
   page.evaluate('state.sessionFile="/saved";state.sessionId="session";state.life={type:"ready"};writeLocation()');
+  page.step(500);
   assert.equal(page.app.context.location.searchParams.get('at'), 'following');
   page.evaluate("decide({type:'input',direction:'up'});element('scroll').scrollTop=1500;element('scroll').onscroll()");
   assert.equal(page.app.context.location.searchParams.get('at'), 'following');
-  page.settle(8);
+  page.settle(8); page.step(500);
   const anchor = JSON.parse(page.app.context.location.searchParams.get('at') ?? 'null');
   assert.equal(anchor.item.kind, 'message');
   assert.equal(page.offset(anchor.item.seq), anchor.offset);

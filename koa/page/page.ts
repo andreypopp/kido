@@ -1820,6 +1820,13 @@ function moveDrafts(moves: readonly { from: TopicId; to: TopicId }[]) {
     if (owner.submitting.has(source)) owner.deferred.set(source, to); else moveDraft(source, target);
   }
 }
+let wantedLocation: string | undefined;
+let locationTimer: ReturnType<typeof setTimeout> | undefined;
+function flushLocation() {
+  clearTimeout(locationTimer); locationTimer = undefined;
+  if (wantedLocation === undefined || wantedLocation === location.pathname + location.search) return;
+  try { history.replaceState(history.state, '', wantedLocation); } catch {}
+}
 function writeLocation(live?: { measurement: Measure; fresh: boolean }) {
   if (state.view.type !== 'root' || !state.sessionFile || !state.sessionId || state.life.type !== 'ready') return;
   const topic = topics.shown();
@@ -1831,7 +1838,8 @@ function writeLocation(live?: { measurement: Measure; fresh: boolean }) {
   }
   const params = new URLSearchParams({ session: state.sessionFile, topic, at: anchor?.item.kind === 'message' ? JSON.stringify(anchor) : 'following' });
   const path = '/?' + params;
-  if (path !== location.pathname + location.search) history.replaceState(history.state, '', path);
+  wantedLocation = path;
+  if (locationTimer === undefined && path !== location.pathname + location.search) locationTimer = setTimeout(flushLocation, 500);
 }
 function topicChanged(from: TopicId, to: TopicId, moves: readonly { from: TopicId; to: TopicId }[] = [], landing?: number) {
   const previous = draftKey(state.view.id, from);
@@ -2500,14 +2508,15 @@ document.addEventListener('click', event => {
 window.addEventListener('pagehide', () => {
   reduceEvents();
   const scroll = scrollMemory(scrolling.mode.kind === 'reader' ? { ...scrolling, mode: { kind: 'reader', anchor: measure().anchor } } : scrolling);
+  writeLocation({ measurement: measure(), fresh: true }); flushLocation();
   decide({ type: 'visibility' }); stopFrames();
   const current = new Map(drafts);
   current.set(draftKey(), editor.text());
   const saved: PageMemory = { scroll: transition?.memory.scroll ?? scroll, drafts: [...current].filter(([view, text]) => !!view && !!text), topics: topics.memory(), since: topics.sinceMemory() };
   const fresh = '\n' + topics.newId();
-  history.replaceState({ ...saved, drafts: saved.drafts.map(([key, text]) => [key.endsWith(fresh) ? key.slice(0, -fresh.length) + '\nnew' : key, text]) }, '');
+  try { history.replaceState({ ...saved, drafts: saved.drafts.map(([key, text]) => [key.endsWith(fresh) ? key.slice(0, -fresh.length) + '\nnew' : key, text]) }, ''); } catch {}
 });
-document.addEventListener('visibilitychange', () => { decide({ type: 'visibility' }); cancelPending(); if (!document.hidden) { revealDirty ||= revealing.size > 0; windowDirty = true; armCap(); } schedule(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) { reduceEvents(); writeLocation({ measurement: measure(), fresh: true }); flushLocation(); } decide({ type: 'visibility' }); cancelPending(); if (!document.hidden) { revealDirty ||= revealing.size > 0; windowDirty = true; armCap(); } schedule(); });
 document.addEventListener('focusin', composerFocus);
 document.addEventListener('focusout', composerFocus);
 const previewModifiers = (event: MouseEvent | KeyboardEvent) => event.shiftKey && event.metaKey && !event.ctrlKey && !event.altKey;
