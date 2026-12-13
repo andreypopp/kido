@@ -99,6 +99,8 @@ import XCTest
                 window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
                 window.colorSpace = .displayP3
                 let list = SidebarView(metrics: metrics)
+                list.theme = colors.chromeTheme
+                list.terminalDark = dark
                 list.captionDelay = 0
                 window.contentView = list
                 list.layer?.backgroundColor = colors.background.cgColor

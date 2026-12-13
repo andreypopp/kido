@@ -238,14 +238,14 @@ import SnapshotTesting
         list.activateDestination = { _, _ in activations += 1 }
         cell.layoutSubtreeIfNeeded()
         cell.updateTrackingAreas()
-        let firstDot = NSPoint(x: cell.visualMarkCenter.x - 6, y: cell.visualMarkCenter.y)
-        XCTAssertFalse(cell.close.frame.contains(firstDot))
-        XCTAssertTrue(try XCTUnwrap(cell.trackingAreas.first).rect.contains(firstDot))
+        let dot = cell.visualMarkCenter
+        XCTAssertTrue(cell.close.frame.contains(dot))
+        XCTAssertTrue(try XCTUnwrap(cell.trackingAreas.first).rect.contains(dot))
         for point in [NSPoint(x: 60, y: cell.close.frame.midY), NSPoint(x: 20, y: cell.bounds.maxY - 1)] {
             cell.mouseEntered(with: mouse(.mouseEntered, at: cell.convert(point, to: nil), in: window))
             XCTAssertTrue(cell.close.isHidden)
         }
-        cell.mouseEntered(with: mouse(.mouseEntered, at: cell.convert(firstDot, to: nil), in: window))
+        cell.mouseEntered(with: mouse(.mouseEntered, at: cell.convert(dot, to: nil), in: window))
         cell.layoutSubtreeIfNeeded()
         XCTAssertFalse(cell.close.isHidden)
         XCTAssertEqual(cell.close.frame.size, NSSize(width: 12, height: 12))

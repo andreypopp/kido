@@ -160,6 +160,8 @@ import XCTest
         let (window, list) = try shown(records: records)
         for dark in [false, true] {
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            window.appearance!.performAsCurrentDrawingAppearance { list.theme = Chrome.defaultTheme }
+            list.terminalDark = dark
             hover(try cell(list, "reviewer"), in: window)
             sidebarSnapshot(list, dark ? "dark" : "light")
         }
@@ -171,6 +173,8 @@ import XCTest
         list.beginClosing(try XCTUnwrap(list.visualRows.first { $0.title == "reviewer" }))
         for dark in [false, true] {
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            window.appearance!.performAsCurrentDrawingAppearance { list.theme = Chrome.defaultTheme }
+            list.terminalDark = dark
             sidebarSnapshot(list, dark ? "dark" : "light")
         }
     }

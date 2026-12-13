@@ -284,7 +284,7 @@ import XCTest
                 }
                 XCTAssertEqual(cell.visualNumberRect.minY + metrics.code.ascender, baseline)
                 XCTAssertEqual(cell.close.frame.maxX, cell.bounds.width - 8)
-                let markWidth: CGFloat = status == .working ? 15 : 6
+                let markWidth: CGFloat = 6
                 XCTAssertEqual(cell.visualMarkCenter.x + markWidth / 2, cell.bounds.width - 8)
                 XCTAssertEqual(cell.clockRect.maxX + 6, cell.visualMarkCenter.x - markWidth / 2)
                 let second = SidebarRow(id: row.id, kind: row.kind, indent: indent, title: row.title, second: .record(msg: "working"), status: row.status, focus: .none, root: row.root)
@@ -556,7 +556,7 @@ import XCTest
         XCTAssertEqual(cell.children.circleCount, 6)
         XCTAssertEqual(cell.visualChevronRect.size, NSSize(width: metrics.closedFoldWidth, height: metrics.titleLine))
         XCTAssertEqual(cell.visualChevronRect.minX, cell.visualTitleRect.maxX + 6)
-        XCTAssertEqual(cell.visualChevronRect.minY + metrics.code.ascender, cell.visualTitleRect.minY + metrics.regular.ascender)
+        XCTAssertEqual(cell.visualChevronRect.midY, center)
         XCTAssertEqual(cell.children.frame.minX, cell.visualChevronRect.maxX + 4)
         XCTAssertEqual(cell.disclosure.frame.midY, center)
         XCTAssertEqual(cell.children.frame.midY, center)

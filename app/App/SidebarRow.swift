@@ -29,6 +29,7 @@ func drawStatusMark(_ status: SidebarRow.Status, at center: NSPoint, flipped: Bo
 }
 
 final class WorkingDots: NSView {
+    static let width: CGFloat = 15
     #if KIDO_VISUAL
     static var visualReduceMotion: Bool?
     #endif
@@ -54,7 +55,7 @@ final class WorkingDots: NSView {
         reduced = Self.visualReduceMotion ?? reduced
         #endif
         for (index, dot) in dots.enumerated() {
-            dot.frame = NSRect(x: bounds.midX - 7.5 + CGFloat(index) * 6, y: bounds.midY - 1.5, width: 3, height: 3)
+            dot.frame = NSRect(x: bounds.midX - Self.width / 2 + CGFloat(index) * 6, y: bounds.midY - 1.5, width: 3, height: 3)
             dot.backgroundColor = color.cgColor
             if reduced || isHiddenOrHasHiddenAncestor || window == nil { dot.removeAnimation(forKey: "bounce") }
             else if dot.animation(forKey: "bounce") == nil {

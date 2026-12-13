@@ -142,12 +142,12 @@ fn kill_server_signals_by_peer_pid() {
     let socket = dir.join("socket");
     let script = "import os,signal,socket,sys
 s=socket.socket(socket.AF_UNIX)
-s.bind(sys.argv[1])
-s.listen()
 def stop(*a):
     os.unlink(sys.argv[1])
     os._exit(0)
 signal.signal(signal.SIGTERM,stop)
+s.bind(sys.argv[1])
+s.listen()
 held=[]
 while True:
     held.append(s.accept()[0])
@@ -170,10 +170,7 @@ while True:
     assert_eq!(run.ok(), "");
     // kill-server returns once kill(pid, 0) finds no process, which on macOS is after the
     // child was reaped; the reaper thread reports the exit just after.
-    assert!(
-        child.wait(DEADLINE).is_some(),
-        "stand-in server survived kill-server"
-    );
+    assert_eq!(child.wait(DEADLINE), Some(Exit::Exited(0)));
     assert!(!socket.exists(), "socket after kill-server");
 }
 

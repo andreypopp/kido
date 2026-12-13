@@ -507,6 +507,8 @@ import XCTest
         }
         for dark in [false, true] {
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            window.appearance!.performAsCurrentDrawingAppearance { list.theme = Chrome.defaultTheme }
+            list.terminalDark = dark
             list.showFixture(fixture, expanded: fixture.sidebarRowIDs)
             sidebarSnapshot(list, dark ? "claude-dark" : "claude-light")
         }
@@ -546,6 +548,8 @@ import XCTest
         }
         for dark in [false, true] {
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            window.appearance!.performAsCurrentDrawingAppearance { list.theme = Chrome.defaultTheme }
+            list.terminalDark = dark
             list.showFixture(live)
             XCTAssertTrue(list.visualRows.allSatisfy { !$0.focused })
             XCTAssertEqual(list.visualRows.compactMap { $0.target }.count, 1)
@@ -563,6 +567,8 @@ import XCTest
         let live = sidebarFixture()
         for dark in [false, true] {
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            window.appearance!.performAsCurrentDrawingAppearance { list.theme = Chrome.defaultTheme }
+            list.terminalDark = dark
             list.showFixture(live)
             sidebarSnapshot(list, dark ? "live-dark" : "live-light")
         }
@@ -582,6 +588,8 @@ import XCTest
         list.showFixture(nested)
         sidebarSnapshot(list, "active-parent-dark")
         window.appearance = NSAppearance(named: .aqua)
+        window.appearance!.performAsCurrentDrawingAppearance { list.theme = Chrome.defaultTheme }
+        list.terminalDark = false
         sidebarSnapshot(list, "active-parent-light")
         window.setContentSize(NSSize(width: 236, height: 680))
         sidebarSnapshot(list, "narrow-light")
@@ -598,8 +606,12 @@ import XCTest
         list.showFixture(subtree)
         sidebarSnapshot(list, "focused-child-subtree-light")
         window.appearance = NSAppearance(named: .darkAqua)
+        window.appearance!.performAsCurrentDrawingAppearance { list.theme = Chrome.defaultTheme }
+        list.terminalDark = true
         sidebarSnapshot(list, "focused-child-subtree-dark")
         window.appearance = NSAppearance(named: .aqua)
+        window.appearance!.performAsCurrentDrawingAppearance { list.theme = Chrome.defaultTheme }
+        list.terminalDark = false
         let grouped = sidebarFixture { snapshot in
             let first = snapshot.sessions[0].openNodes[0].group.children[0]
             var second = snapshot.sessions[0].openNodes[1].group.children[0], third = first
@@ -621,6 +633,8 @@ import XCTest
         XCTAssertEqual([agent.title, agent.indicatorDescription], ["koa", "idle"], "a new agent's row is its program until koa names itself")
         sidebarSnapshot(list, "new-agent-light")
         window.appearance = NSAppearance(named: .darkAqua)
+        window.appearance!.performAsCurrentDrawingAppearance { list.theme = Chrome.defaultTheme }
+        list.terminalDark = true
         sidebarSnapshot(list, "new-agent-dark")
     }
 

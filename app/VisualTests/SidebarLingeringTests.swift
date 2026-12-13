@@ -23,6 +23,8 @@ import XCTest
         ])]), expanded: [.pane(.init(number: 0), .init(number: 1))])
         for dark in [false, true] {
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            window.appearance!.performAsCurrentDrawingAppearance { list.theme = Chrome.defaultTheme }
+            list.terminalDark = dark
             sidebarSnapshot(list, dark ? "dark" : "light")
         }
     }

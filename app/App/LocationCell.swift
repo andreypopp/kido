@@ -99,7 +99,7 @@ final class LocationCell: NSTableCellView {
         let reconnectWidth = ceil((control.title as NSString).size(withAttributes: [.font: metrics.actionFont]).width)
         control.frame = NSRect(x: right - metrics.locationControl.width, y: center - metrics.locationControl.height / 2, width: metrics.locationControl.width, height: metrics.locationControl.height)
         close.frame = control.frame
-        working.frame = NSRect(x: right - metrics.markWidth(.working), y: center - metrics.locationControl.height / 2, width: metrics.markWidth(.working), height: metrics.locationControl.height)
+        working.frame = NSRect(x: right - WorkingDots.width, y: center - metrics.locationControl.height / 2, width: WorkingDots.width, height: metrics.locationControl.height)
         let reservesClose: Bool = if case .recent(let recent) = content { recent.state == .idle } else { false }
         let end = reservesClose || reason.isHidden && !control.isHidden ? control.frame.minX - metrics.sessionControlGap : !working.isHidden ? working.frame.minX - metrics.sessionControlGap : right
         let statusWidth = status.isHidden ? 0 : ceil(status.cell?.cellSize.width ?? 0)

@@ -176,7 +176,7 @@ final class SessionHeaderCell: NSTableCellView {
         let center = baseline - metrics.sessionNameFont.capHeight / 2
         var right = bounds.width - metrics.markInset
         create.frame = NSRect(x: right - metrics.sessionControlSize.width, y: center - metrics.sessionControlSize.height / 2, width: metrics.sessionControlSize.width, height: metrics.sessionControlSize.height)
-        working.frame = NSRect(x: right - metrics.markWidth(.working), y: center - metrics.sessionControlSize.height / 2, width: metrics.markWidth(.working), height: metrics.sessionControlSize.height)
+        working.frame = NSRect(x: right - WorkingDots.width, y: center - metrics.sessionControlSize.height / 2, width: WorkingDots.width, height: metrics.sessionControlSize.height)
         if isClosed {
             open.frame = create.frame
             let stopWidth = ceil(reason.cell?.cellSize.width ?? 0)
