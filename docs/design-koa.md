@@ -1580,7 +1580,12 @@ errors: the host owns the delivery (`AgentHost.deliver`). While pi
 emits `agent_settled` it defers a custom message and resolves at
 once, which would read as "no run"; the host reads pi's private flag
 for it (`emittingSettled` in `koa/koa-agents.ts`, which fails loudly
-if a pi update renames the field) and sends after the event.
+if a pi update renames the field) and sends after the event. A
+caller that needs to know whether pi accepted a delivery passes an
+outcome to `AgentHost.deliver`; only a job's ending notice does.
+An idle send is accepted by the `message_start` of its own message,
+not by any `agent_start`, because a user prompt can start its run
+while the notice's run is still in preparation.
 
 ### Topics of work
 
@@ -2132,7 +2137,16 @@ registry pruning. Pipe back-pressure follows the log writer.
 
 An ordinary end delivers one notice through the current extension,
 with the ending and a bounded cleaned tail. A stop suppresses that
-notice. Every running job and every unannounced end remains listed;
+notice. An end is announced only when pi accepts its notice: while
+the session works, when the steer is queued; while it is idle, when
+the run starts with that message. One notice of an agent is in
+flight at a time, in the order the jobs ended, so a later end never
+passes an earlier one. A refused notice (pi rejects the run's
+preparation, the session stops or is replaced, no extension is
+bound) stays unannounced and is sent again at the next point where
+delivery can succeed: the next bind, the next settle or the
+acceptance of the notice before it. There is no timer, and a refusal
+causes no retry of its own. Every running job and every unannounced end remains listed;
 only announced ends are pruned to the retained history limit. Names
 can be reused after a job ends; name lookup prefers a running job,
 then the newest ended one.

@@ -106,7 +106,7 @@ export type AgentHost = {
   readonly trusted: string | undefined;
   readonly records: Records;
   readonly jobs: Jobs;
-  deliver(delivery: Delivery, sent: () => void): void;
+  deliver(delivery: Delivery, sent: () => void, outcome?: (result: "accepted" | "refused") => void): void;
   extension: Extension | undefined;
   notify(message: string, level?: "info" | "warning" | "error"): void;
   panesChanged(): void;
@@ -400,9 +400,9 @@ export function createTree(options: TreeOptions): Tree {
         output: job => options.jobOutput(job),
         changed: job => options.jobChanged(agent(), job),
       } }), extension: undefined,
-      deliver(delivery, sent) {
+      deliver(delivery, sent, outcome) {
         const target = agent();
-        if (!target.runtime) return;
+        if (!target.runtime) { outcome?.("refused"); return; }
         const owner = target.session, view = target.view, signal = view.sessionStop;
         const notify = (error: unknown) => view.hooks.notify(errorText(error), 'error');
         const send = async (): Promise<'run' | 'none'> => {
@@ -414,21 +414,38 @@ export function createTree(options: TreeOptions): Tree {
           }
           if (emittingSettled(owner) && await view.wait('agent_settled').done === 'stopped') return 'none';
           if (!alive(target, owner) || signal.aborted) return 'none';
-          if (owner.isStreaming) { sent(); await owner.sendCustomMessage(delivery.message, { deliverAs: delivery.mode, triggerTurn: true }); return 'run'; }
           return new Promise<'run' | 'none'>((resolve, reject) => {
-            let accepted = false;
-            const started = view.wait('agent_start');
-            void started.done.then(result => { started.cancel(); accepted = result === 'event'; resolve(accepted ? 'run' : 'none'); });
+            let state: 'waiting' | 'accepted' | 'refused' = 'waiting';
+            let unsubscribe = () => {};
+            const finish = (result: 'run' | 'none'): void => {
+              if (state !== 'waiting') return;
+              state = result === 'run' ? 'accepted' : 'refused';
+              unsubscribe();
+              signal.removeEventListener('abort', stopped);
+              resolve(result);
+            };
+            const stopped = () => finish('none');
+            signal.addEventListener('abort', stopped, { once: true });
+            if (!owner.isStreaming) unsubscribe = owner.subscribe(event => {
+              if (event.type === 'message_start' && event.message.role === 'custom' && event.message.details === delivery.message.details && event.message.customType === delivery.message.customType && event.message.content === delivery.message.content) finish('run');
+            });
+            const failed = (error: unknown): void => {
+              if (state !== 'waiting') { if (state === 'accepted') notify(error); return; }
+              state = 'refused';
+              unsubscribe();
+              signal.removeEventListener('abort', stopped);
+              reject(error);
+            };
             try {
               sent();
-              void owner.sendCustomMessage(delivery.message, { deliverAs: delivery.mode, triggerTurn: true }).then(
-                () => { started.cancel(); if (!accepted) resolve('none'); },
-                error => { started.cancel(); if (accepted) notify(error); else reject(error); },
-              );
-            } catch (error) { started.cancel(); reject(error); }
+              void owner.sendCustomMessage(delivery.message, { deliverAs: delivery.mode, triggerTurn: true }).then(() => finish('run'), failed);
+            } catch (error) { failed(error); }
           });
         };
-        void send().catch(notify);
+        void send().then(
+          result => { outcome?.(result === 'run' ? 'accepted' : 'refused'); },
+          error => { notify(error); outcome?.('refused'); },
+        );
       },
       notify: (message, level = "info") => agent().view.hooks.notify(message, level),
       panesChanged: () => options.changed(),

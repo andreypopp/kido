@@ -540,11 +540,12 @@ export function createFakePi(sessionDir = "/tmp/koa-agent-no-sessions/caller", e
     if (!found) throw new Error(`no tool ${name}`);
     return found;
   };
-  channel.host.deliver = (delivery, sent) => {
+  channel.host.deliver = (delivery, sent, outcome) => {
     channel.deliveries.push({ delivery });
     sent();
     if (delivery.type === 'user') pi.sendUserMessage(delivery.text, { deliverAs: 'followUp' });
     else { assert.ok(typeof delivery.message.content === 'string'); pi.sendMessage({ ...delivery.message, content: delivery.message.content }, { deliverAs: delivery.mode, triggerTurn: true }); }
+    outcome?.("accepted");
   };
   hosts.set(pi, channel.host);
   return {

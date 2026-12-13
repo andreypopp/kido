@@ -118,7 +118,7 @@ test("stream and ending-notice failures retry independently at adoption", async 
     let attempts = 0;
     const second = await startSession(fx, { factory(pi) { factory(pi); pi.sendMessage = () => { attempts++; throw new Error("cannot send in this instance"); }; } });
     assert.equal(attempts, 1);
-    assert.equal(endedState(job).announced, false);
+    assert.equal(endedState(job).announced, "pending");
     await second.emit("session_shutdown", { reason: "reload" });
     const thirdFactory = await freshExtension();
     const third = await startSession(fx, { factory(pi) {

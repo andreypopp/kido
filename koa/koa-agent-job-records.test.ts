@@ -1,7 +1,39 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
-import { makeFixture, selfPane, startSession, pollUntil, gatedCommand, processGone, captureStatusRecords, getRows, jobId, liveRegistry, backgroundJob } from "./koa-agent-fixture.ts";
+import { makeFixture, selfPane, startSession, pollUntil, gatedCommand, processGone, captureStatusRecords, getRows, jobId, liveRegistry, backgroundJob, liveJobs } from "./koa-agent-fixture.ts";
+
+test("a refused ending stays pending until the next drain accepts it once", async () => {
+  const fx = makeFixture();
+  try {
+    fx.setPanes([selfPane()]);
+    const s = await startSession(fx);
+    const sink = s.channel.host.extension;
+    assert.ok(sink);
+    const original = sink.jobNotice.bind(sink);
+    let release: (() => void) | undefined;
+    let attempted = false;
+    sink.jobNotice = (_text, _details, outcome) => {
+      attempted = true;
+      release = () => outcome("refused");
+    };
+    const id = jobId(await s.tool("async_bash").execute("a", { topic: '00000000', command: "echo done", name: "retry" }));
+    await pollUntil(() => attempted);
+    assert.ok(release);
+    release();
+    const job = backgroundJob(id);
+    assert.ok(job.state.type === "ended");
+    assert.equal(job.state.announced, "pending", "a refused notice must remain unannounced");
+    assert.equal(s.messages.length, 0);
+    sink.jobNotice = original;
+    liveJobs().drain();
+    liveJobs().drain();
+    await pollUntil(() => s.messages.length === 1);
+    assert.match(s.messages[0]?.message.content ?? "", /job "retry"/);
+    liveJobs().drain();
+    assert.equal(s.messages.length, 1);
+  } finally { await fx.restore(); }
+});
 
 test("the registry exit handler stops only owned jobs", async () => {
   const fx = makeFixture();

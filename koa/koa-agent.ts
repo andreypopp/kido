@@ -234,7 +234,7 @@ export type Job = {
   tail: Buffer;
   producedBytes: number;
   mode: { type: "foreground"; call: JobCall | null } | JobOutput;
-  state: { type: "running" } | { type: "ended"; end: JobEnd; announced: boolean; at: number };
+  state: { type: "running" } | { type: "ended"; end: JobEnd; announced: "pending" | "sending" | "announced"; at: number };
   deadline: NodeJS.Timeout | null;
   stopping: { end: JobEnd; timer: NodeJS.Timeout; discarded: boolean } | null;
   closed: Promise<void>;
@@ -341,7 +341,7 @@ async function waitJobs(jobs: Job[]): Promise<boolean> {
 }
 
 function pruneJobs(registry: JobRegistry): void {
-  const eligible = (job: Job) => job.state.type === "ended" && job.state.announced;
+  const eligible = (job: Job) => job.state.type === "ended" && job.state.announced === "announced";
   let retained = [...registry.jobs.values()].filter(eligible).length;
   for (const job of registry.jobs.values()) {
     if (retained <= 20) break;
@@ -374,7 +374,7 @@ function createJobRegistry(session: string): JobRegistry {
 }
 
 export type JobSink = {
-  jobNotice(text: string, details: NoticeDetails): void;
+  jobNotice(text: string, details: NoticeDetails, outcome: (result: "accepted" | "refused") => void): void;
   jobStream(job: BackgroundJob, body: ReturnType<typeof streamBatch>): void;
   jobEnded(): void;
 };
@@ -414,21 +414,32 @@ export function createJobs(options: { changed(): void; path: () => string; sink:
     }, Math.max(0, untilDue(stream)));
     stream.timer.unref();
   };
+  const announce = (): void => {
+    const job = background().find(job => job.state.type === "ended" && job.state.announced !== "announced"), sink = options.sink();
+    if (!job || !sink || job.state.type !== "ended" || job.state.announced !== "pending") return;
+    detachJob(job);
+    const state = job.state;
+    state.announced = "sending";
+    const outcome = (result: "accepted" | "refused"): void => {
+      state.announced = result === "accepted" ? "announced" : "pending";
+      if (result === "refused") return;
+      pruneJobs(registry);
+      announce();
+    };
+    try {
+      if (state.end.type === "stopped") { sink.jobEnded(); outcome("accepted"); }
+      else {
+        if (streams(job)) flush(job);
+        const tail = jobTail(job);
+        sink.jobNotice(`job ${quote(job.mode.name)} (${job.id}) ${jobEndText(state.end)}\n--- last ${TAIL_BYTES} bytes of its output ---\n${tail}\nlog: ${job.mode.log}`, { kind: "job", job: { ...jobReference(job, options.place), end: state.end }, tail, ...(job.topic ? { topic: job.topic } : {}) }, outcome);
+      }
+    } catch { outcome("refused"); }
+  };
   const ended = (job: BackgroundJob): void => {
     options.view?.changed(job);
     options.changed();
     detachJob(job);
-    const sink = options.sink();
-    if (!sink || job.state.type !== "ended" || job.state.announced) return;
-    if (job.state.end.type !== "stopped") {
-      if (streams(job)) flush(job);
-      const tail = jobTail(job);
-      sink.jobNotice(`job ${quote(job.mode.name)} (${job.id}) ${jobEndText(job.state.end)}\n--- last ${TAIL_BYTES} bytes of its output ---\n${tail}\nlog: ${job.mode.log}`, { kind: "job", job: { ...jobReference(job, options.place), end: job.state.end }, tail, ...(job.topic ? { topic: job.topic } : {}) });
-    } else {
-      sink.jobEnded();
-    }
-    job.state.announced = true;
-    pruneJobs(registry);
+    announce();
   };
   registry.owner = { onStart(job) { options.view?.changed(job); options.changed(); }, onOutput: job => options.view?.output(job), onLines(job) { if (streams(job)) schedule(job); }, onEnd: ended };
   return {
@@ -466,9 +477,9 @@ export function createJobs(options: { changed(): void; path: () => string; sink:
     },
     // What ended or streamed while no extension was bound is delivered once by the one that binds next.
     drain(): void {
+      announce();
       for (const job of background()) {
-        if (job.state.type === "ended" && !job.state.announced) { try { ended(job); } catch {} }
-        else if (job.state.type !== "ended" && streams(job)) schedule(job);
+        if (job.state.type !== "ended" && streams(job)) schedule(job);
       }
     },
   };
@@ -567,7 +578,7 @@ async function finishJob(registry: JobRegistry, job: Job, result: ExecResult): P
     await job.mode.logClosed;
   }
   if (job.stopping) clearTimeout(job.stopping.timer);
-  job.state = { type: "ended", end: job.stopping?.end ?? result.end, announced: false, at: Date.now() };
+  job.state = { type: "ended", end: job.stopping?.end ?? result.end, announced: "pending", at: Date.now() };
   if (isBackgroundJob(job)) {
     registry.jobs.delete(job.id);
     registry.jobs.set(job.id, job);
@@ -1624,9 +1635,9 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
     } }, () => {});
   };
 
-  const deliverNotice = (text: string, details: NoticeDetails): void => {
+  const deliverNotice = (text: string, details: NoticeDetails, outcome: (result: "accepted" | "refused") => void): void => {
     const from = 'job' in details ? details.job.name : details.agent.name;
-    host.deliver({ type: 'custom', mode: 'steer', message: { customType: NOTICE_CUSTOM_TYPE, content: `${noticeHeader(from)}\n${text}`, display: true, details: { from, ...details } satisfies NoticeDetails } }, () => {});
+    host.deliver({ type: 'custom', mode: 'steer', message: { customType: NOTICE_CUSTOM_TYPE, content: `${noticeHeader(from)}\n${text}`, display: true, details: { from, ...details } satisfies NoticeDetails } }, () => {}, outcome);
   };
 
   const childRef = (child: { name: string; session: string }): AgentRef => ({ name: child.name, session: child.session });
@@ -1688,7 +1699,7 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
         return;
       }
       case "notice":
-        if (m.text) deliverNotice(m.text, { inbound: { form: 'notice' }, agent: m.agent, body: m.text, ...(childTopic(m.agent.session) ? { topic: childTopic(m.agent.session) } : {}) });
+        if (m.text) deliverNotice(m.text, { inbound: { form: 'notice' }, agent: m.agent, body: m.text, ...(childTopic(m.agent.session) ? { topic: childTopic(m.agent.session) } : {}) }, () => {});
         return;
       case "system":
         if (m.text) host.deliver({ type: 'custom', mode: 'steer', message: { customType: NOTICE_CUSTOM_TYPE, content: m.text, display: true, details: { ...(childTopic(m.child) ? { topic: childTopic(m.child) } : {}) } } }, () => {});
@@ -2106,7 +2117,7 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
     parameters: Type.Object({}, { additionalProperties: false }),
     async execute() {
       let announced = 0;
-      const listed = backgroundJobs().reverse().filter(job => job.state.type !== "ended" || !job.state.announced || announced++ < 20).map((job) => ({
+      const listed = backgroundJobs().reverse().filter(job => job.state.type !== "ended" || job.state.announced !== "announced" || announced++ < 20).map((job) => ({
         job: job.id, name: job.mode.name, ...(serviceJob(job) ? { service: true } : {}), command: job.command, state: job.state.type === "ended" ? "ended" : jobRunning(job) ? "running" : "ending",
         ...(job.state.type === "ended" ? { end: jobEndText(job.state.end) } : {}),
         startedAt: job.startedAt, log: job.mode.log,
@@ -2743,6 +2754,7 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
     if (!ctx.isIdle()) return;
     if (!event?.aborted) queuedInput.length = 0;
     host.jobs.finishWorking();
+    host.jobs.drain();
     settled = true;
     if (event?.aborted) ending = { kind: "aborted" };
     for (const held of interrupted.splice(0)) deliverMessage(held);
@@ -2779,11 +2791,11 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
 
   host.extension = {
     jobEnded: () => { if (settled) void reportIfPending().catch((error: unknown) => session?.ui?.notify(errorText(error), "error")); },
-    completionContext, receive, childState, childTopic: (child: string) => childTopic(child), scope: async (maxAgeMs, ended = false) => (await discovery(maxAgeMs, !ended)).rows, jobNotice: (text, details) => deliverNotice(text, details), jobStream,
+    completionContext, receive, childState, childTopic: (child: string) => childTopic(child), scope: async (maxAgeMs, ended = false) => (await discovery(maxAgeMs, !ended)).rows, jobNotice: (text, details, outcome) => deliverNotice(text, details, outcome), jobStream,
     markWork: (child) => { const known = children().find((c) => c.session === child); if (known) markChildWork(known); },
     receiveReport: (child, text, interim) => {
       append(ENTRY_REPORT, { child: child.session, name: child.name, text, interim });
-      deliverNotice(reportNotice(child, text), { inbound: { form: 'report', relation: 'child' }, agent: childRef(child), body: text, ...(childTopic(child.session) ? { topic: childTopic(child.session) } : {}) });
+      deliverNotice(reportNotice(child, text), { inbound: { form: 'report', relation: 'child' }, agent: childRef(child), body: text, ...(childTopic(child.session) ? { topic: childTopic(child.session) } : {}) }, () => {});
     },
     markEnded: (child, cause) => append(ENTRY_ENDED, { child, cause }),
   } satisfies Extension;
