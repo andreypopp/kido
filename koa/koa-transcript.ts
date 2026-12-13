@@ -472,10 +472,12 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     if (!decoded) return;
     flush(notify);
     const { reply, at } = decoded;
-    const target = items.findLast(item => item.kind === 'assistant' && item.at === reply.at);
+    const target = items.findLast(item => item.kind === 'assistant' && !item.post && item.at === reply.at);
     if (target?.kind !== 'assistant') return;
     const block = target.blocks[reply.block];
-    if (block?.type !== 'text' || Array.from(block.text).length !== reply.length) return;
+    const post = block?.type === 'tool' && block.name === 'post_message' ? posts.get(block.id) : undefined;
+    const text = post ? post.blocks[0] : block;
+    if (text?.type !== 'text' || Array.from(text.text).length !== reply.length) return;
     const span = (value: unknown, start: number, end: number): value is [number, number] => Array.isArray(value) && value.length === 2 && value.every(Number.isSafeInteger) && value[0] >= start && value[0] < value[1] && value[1] <= end;
     const disjoint = <T>(spans: T[], range: (value: T) => [number, number]): T[] => {
       let end = 0;
@@ -497,7 +499,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       }
     }), value => value.range);
     if (!annotations.length) return;
-    const item: Item = { kind: 'annotations', seq: items.length, revision: 0, at, final: true, reply: { seq: target.seq, block: reply.block }, annotations };
+    const item: Item = { kind: 'annotations', seq: items.length, revision: 0, at, final: true, reply: { seq: post?.seq ?? target.seq, block: post ? 0 : reply.block }, annotations };
     items.push(item);
     if (notify) publish(item);
     if (notify) flush();

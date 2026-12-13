@@ -377,6 +377,39 @@ test('stored bash facts survive live conversion and authoritative rebuild', t =>
   assert.deepEqual(JSON.parse(request(view, '/items?before=100').join('')).items, fresh(live));
 });
 
+test('post question annotations select the post topic live and after rebuild', t => {
+  const topic = parseTopicId('aaaaaaaa'); assert.ok(topic);
+  const message = { ...assistant(''), stopReason: 'toolUse' as const, content: [{ type: 'text' as const, text: 'Hidden output' }, { type: 'toolCall' as const, id: 'post', name: 'post_message', arguments: { topic, message: 'Proceed?😀' } }] };
+  const entries: SessionEntry[] = [
+    { type: 'custom', id: 'topic', parentId: null, timestamp: new Date(1).toISOString(), customType: TOPIC, data: { topic, change: { type: 'made' } } },
+    { type: 'message', id: 'assistant', parentId: 'topic', timestamp: new Date(123).toISOString(), message },
+    { type: 'custom', id: 'post', parentId: 'assistant', timestamp: new Date(124).toISOString(), customType: MESSAGE, data: { type: 'post', call: 'post', topic, at: 123 } },
+    { type: 'message', id: 'result', parentId: 'post', timestamp: new Date(125).toISOString(), message: { role: 'toolResult', toolCallId: 'post', toolName: 'post_message', content: [{ type: 'text', text: 'Posted' }], isError: false, timestamp: 125 } },
+    { type: 'custom', id: 'annotation', parentId: 'result', timestamp: new Date(126).toISOString(), customType: 'reply-annotations', data: { reply: { at: 123, block: 1, length: 9 }, annotations: [{ type: 'question', kind: 'yes_no', range: [0, 8] }] } },
+  ];
+  const topics = foldTopics(entries), view = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1, topics: () => topics });
+  t.after(() => view.close());
+  view.message(message, 'end');
+  view.post('post', topic, 'Proceed?😀', 123);
+  const result = entries[3]; assert.ok(result.type === 'message');
+  view.message(result.message, 'end');
+  view.annotation(entries[4]);
+  const project = () => {
+    const items: WireItem[] = JSON.parse(request(view, `/items?topic=${topic}&before=100`).join('')).items;
+    const post = items.find(item => item.kind === 'assistant' && item.post);
+    assert.ok(post?.kind === 'assistant');
+    const selected = selectTopicRows(items, item => item, item => item.kind === 'annotations' ? item.reply.seq : undefined, topic, 0);
+    const annotation = selected.find(item => item.kind === 'annotations');
+    assert.ok(annotation?.kind === 'annotations');
+    assert.deepEqual(annotation.reply, { seq: post.seq, block: 0 });
+    assert.deepEqual(post.blocks, [{ type: 'text', text: 'Proceed?😀' }]);
+    return annotation.annotations;
+  };
+  const live = project();
+  view.rebuild(entries, 'session', 'annotation');
+  assert.deepEqual(project(), live);
+});
+
 test('reply annotations resolve live and replay, validate code points and keep cursor and paging items', t => {
   const view = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1 });
   t.after(() => view.close());

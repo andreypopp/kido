@@ -100,7 +100,7 @@ test("stream batches strip escapes and flush the partial line before the notice"
     const result = await s.tool("async_bash").execute("c", { topic: '00000000', command: gatedCommand(gate, "\x1b[32mgreen\x1b[0m\n", "partial"), name: "stream", stream: true });
     assert.match(jobLog(result), /\/koa\/[^\/]+\.log$/);
     await pollUntil(() => logHas(jobLog(result), "green"));
-    await s.emit("turn_end", { toolResults: [{}] });
+    await s.emit("turn_end", { message: { role: 'assistant', stopReason: 'toolUse', content: [] }, toolResults: [{}] });
     assert.ok(at(customMessages(s, "ko-stream"), 0).message.content.endsWith("\ngreen"));
     assert.deepEqual(at(customMessages(s, 'ko-stream'), 0).message.details, { topic: '00000000', from: 'stream', job: { id: jobId(result), name: 'stream', service: false, log: jobLog(result), command: get(result.details, "job", "command"), startedAt: get(result.details, "job", "startedAt"), place: { type: 'machine' } }, batch: 'green', omitted: 0, cut: false });
     writeFileSync(gate, "");
@@ -126,15 +126,15 @@ test("busy boundaries hold a second batch until the throttle permits it", async 
     const stream = backgroundJob(jobId(result)).mode.stream;
     await pollUntil(() => stream.lines.includes("first"));
     stream.lastBatch -= 10000;
-    await s.emit("turn_end", { toolResults: [{}] });
+    await s.emit("turn_end", { message: { role: 'assistant', stopReason: 'toolUse', content: [] }, toolResults: [{}] });
     assert.equal(customMessages(s, "ko-stream").length, 1);
     writeFileSync(gate, "");
     await pollUntil(() => stream.lines.includes("second"));
-    await s.emit("turn_end", { toolResults: [{}] });
+    await s.emit("turn_end", { message: { role: 'assistant', stopReason: 'toolUse', content: [] }, toolResults: [{}] });
     assert.equal(customMessages(s, "ko-stream").length, 1);
     assert.deepEqual(stream.lines, ["second"]);
     stream.lastBatch -= 10000;
-    await s.emit("turn_end", { toolResults: [{}] });
+    await s.emit("turn_end", { message: { role: 'assistant', stopReason: 'toolUse', content: [] }, toolResults: [{}] });
     assert.equal(customMessages(s, "ko-stream").length, 2);
     assert.match(at(customMessages(s, "ko-stream"), 1).message.content, /\nsecond$/);
     assert.equal(backgroundJob(jobId(result)).state.type, "running");

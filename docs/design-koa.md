@@ -1336,6 +1336,8 @@ them against the active branch and projected reply, and drops invalid
 or stale spans. Annotations are separate final items: changing a
 final reply in place would be invisible to a reconnect cursor that
 had passed it. The page uses the newest annotation for a reply block.
+An annotation whose block is a `post_message` call belongs to that
+call's post item, and its length is checked against the post's text.
 The producer contract remains in
 [reply-annotations.md](reply-annotations.md).
 
@@ -1683,9 +1685,11 @@ that topic shows it.
 
 `list_topics` gives one line for each listed topic, archived ones
 too, in the form of the context's line. A turn that ends with text
-and no post shows only its `output` step: no nudge and no hint. Root
-sessions have no question controls of `pi-infer-questions`, because
-the model's text is no longer a message.
+and no post shows only its `output` step: no nudge and no hint. A
+post gets the question controls of `pi-infer-questions` as a reply
+does: koa's `koa:post` event gives the post's text to the producer,
+and an annotation whose block is the `post_message` call applies to
+the post ([reply-annotations.md](reply-annotations.md#posts)).
 
 ### The agent's view of topics
 
@@ -1912,6 +1916,13 @@ of the selected view. Subagents use status records, not pane variables.
 Discovery trusts ko's classified koa-agent status, not a stale variable
 on a shell. Resume liveness also checks a live pane's held session id,
 since a starting root can be absent from status.
+
+The root emits `koa:post` on `pi.events` at `turn_end`, for each
+`post_message` call of the turn that ran with no error. It is the one
+hook that koa offers to other extensions: a post is a tool call, so
+an extension that reads the model's text, such as
+`pi-infer-questions`, does not see it otherwise. The contract is in
+[reply-annotations.md](reply-annotations.md#posts).
 
 The ko skill is discovered only where the extension's host tools can
 use it. A routed session does not advertise the host skill path.

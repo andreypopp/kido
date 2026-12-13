@@ -39,7 +39,9 @@ changes, the producer and the consumer change together.
   gives an extension no entry id at `message_end`, and `get_messages`
   carries no entry ids, so the message's own field is the key.
 - `block` is the index of the text block in the message's `content`,
-  among all content blocks (text, thinking and tool calls).
+  among all content blocks (text, thinking and tool calls). In a koa
+  root session, `block` can also index a `post_message` tool call: the
+  text is then the call's `message` argument ("Posts" below).
 - `length` is the length of the text block in Unicode code points, as
   pi stores it, untrimmed. A consumer whose block has another length
   drops the whole entry: the annotation is stale or belongs to another
@@ -48,6 +50,27 @@ changes, the producer and the consumer change together.
 One entry describes one text block. A second entry for the same
 `reply` replaces the first in the consumer. A reply with several text
 blocks gets one entry for each block that has annotations.
+
+## Posts
+
+A koa root agent talks to the user through `post_message(topic,
+message)` calls, and its plain text is not a message. So that a
+producer can annotate a post without knowledge of koa's tools, koa
+emits one event on `pi.events` for each post:
+
+    channel: "koa:post"
+    data: { reply: { at: number; block: number; length: number };
+            markdown: string }
+
+`reply` is the reply key above, with `block` the index of the
+`post_message` call; `markdown` is the call's `message` argument. koa
+emits it at the end of the turn, once for each call that ran with no
+error. It emits nothing on a replay: a producer finds the posts of a
+loaded session in the branch, as the `message` argument of each
+`post_message` tool call. The message of a post usually has the stop
+reason `toolUse`. A producer treats `markdown` as the text of a text
+block and writes the same entry. The ranges below are offsets into
+`markdown`.
 
 ## Ranges
 
