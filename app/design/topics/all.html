@@ -1,0 +1,119 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Koa: "all topics" and the "new messages" line (proposal 2026-12-13)</title>
+<style>
+.th{--bg:#FFF9EC;--fg:#424242;--c1:#a4002e;--c2:#008550;--c3:#dc682a;--c4:#014ca6}
+.th.dark{--bg:#171717;--fg:#C9C9C9;--c1:#d4003c;--c2:#05ab69;--c3:#ccbc00;--c4:#2466b5}
+.th{--accent:var(--c4);--sec:color-mix(in srgb,var(--fg) 65%,var(--bg));--faint:color-mix(in srgb,var(--fg) 45%,var(--bg));
+ --line:color-mix(in srgb,var(--fg) 18%,var(--bg));--band:color-mix(in srgb,var(--fg) 6%,var(--bg));
+ --prose:-apple-system,BlinkMacSystemFont,sans-serif;--code:"SF Mono",Menlo,monospace;--measure:620px;--side:20px}
+.t0{--t:var(--accent)}.t1{--t:oklch(from var(--accent) l c calc(h + 300))}.t2{--t:oklch(from var(--accent) l c calc(h + 50))}.t3{--t:oklch(from var(--accent) l c calc(h + 215))}
+.t0,.t1,.t2,.t3{--ink:color-mix(in srgb,var(--t) 55%,var(--fg))}
+body{margin:0;font:13px -apple-system,system-ui,sans-serif;background:#8a8a8a;color:#111}
+.controls{padding:10px 16px;background:#eee;display:flex;gap:14px;align-items:center;position:sticky;top:0;z-index:9}
+.grid{display:flex;gap:22px;padding:18px;flex-wrap:wrap;align-items:flex-start}
+.col h2{font-size:13px;margin:0 0 2px;color:#fff}.col p{margin:0 0 8px;color:#eee;font-size:11px;line-height:1.45;max-width:640px}
+.pane{position:relative;width:960px;height:600px;background:var(--bg);color:var(--fg);font:13px/20px var(--prose);overflow:hidden;box-shadow:0 2px 12px rgba(0,0,0,.3)}
+.pane.narrow{width:460px;--measure:460px}
+.scroll{position:absolute;inset:0;overflow:auto;padding-bottom:86px;box-sizing:border-box}
+.pane.narrow .scroll{top:36px}
+/* group title */
+.gt{position:relative;max-width:var(--measure);box-sizing:border-box;height:36px;margin-top:18px;padding:0 var(--side);display:flex;align-items:center;font:600 15px/22px var(--prose);color:var(--ink);cursor:pointer}
+.gt::before{content:"";position:absolute;inset:7px auto 7px 0;width:2px;background:var(--t)}
+.gt span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gt:hover span{text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px}
+.gt+.user,.gt+.unread+.user{margin-top:2px}
+/* rows */
+.user{position:relative;max-width:var(--measure);box-sizing:border-box;margin-top:14px;padding:6px var(--side);background:color-mix(in srgb,var(--t) 9%,var(--bg));display:flex;gap:12px;align-items:baseline}
+.user::before{content:"";position:absolute;inset:0 auto 0 0;width:2px;background:var(--t)}
+.user .x{flex:1}.time{font:10px/20px var(--code);color:var(--faint);flex:none}
+.run{max-width:var(--measure);box-sizing:border-box;padding:0 var(--side);margin-top:10px;color:var(--faint);font-size:12px;display:flex;gap:12px}.run .x{flex:1}
+.reply{max-width:var(--measure);box-sizing:border-box;padding:0 var(--side);margin-top:6px}
+.dots{display:inline-flex;gap:3px;align-items:center;height:20px}.dots i{width:4px;height:4px;border-radius:50%;background:var(--faint)}
+.note{max-width:var(--measure);box-sizing:border-box;padding:0 var(--side);margin-top:18px;color:var(--faint);font-size:12px;display:flex;gap:12px}.note .x{flex:1}
+/* the line */
+.unread{max-width:var(--measure);box-sizing:border-box;padding:0 var(--side);margin-top:18px;height:16px;display:flex;align-items:center;gap:10px;color:var(--accent);font:10px/16px var(--code)}
+.unread::before,.unread::after{content:"";flex:1;height:1px;background:color-mix(in srgb,var(--accent) 55%,var(--bg))}
+.unread+.gt{margin-top:6px}
+/* reply in a group */
+.rp{position:relative;max-width:var(--measure);box-sizing:border-box;margin-top:10px;height:28px;padding:0 var(--side);display:flex;align-items:center;gap:12px;color:var(--faint);cursor:text}
+.rp::before{content:"";position:absolute;inset:7px auto 7px 0;width:2px;background:color-mix(in srgb,var(--t) 35%,var(--bg))}
+.rp:hover{color:var(--sec)}
+.rp.on{background:color-mix(in srgb,var(--t) 9%,var(--bg));color:var(--fg)}.rp.on::before{inset-block:0;background:var(--t)}
+.rp.on .x::after{content:"";display:inline-block;width:1px;height:14px;background:var(--fg);vertical-align:-2px;margin-left:1px}
+.rp .x{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.rp .k{font:10px/18px var(--code);color:var(--faint);flex:none}
+/* title of a topic's screen */
+.title{position:absolute;top:0;left:0;width:100%;max-width:var(--measure);box-sizing:border-box;height:36px;padding:0 var(--side);display:flex;align-items:center;gap:8px;font:600 15px/22px var(--prose);color:var(--ink);background:var(--bg);z-index:2}
+.title::before{content:"";position:absolute;inset:0 auto 0 0;width:2px;background:var(--t)}
+.title.all{color:var(--fg)}.title.all::before{background:var(--sec)}
+.title .rest{margin-left:auto;font:10px/18px var(--code);font-weight:400;color:var(--faint)}
+.title .rest b{font-weight:400;color:var(--accent)}
+.hastitle .scroll{top:36px}
+/* composer */
+.dock{position:absolute;left:0;bottom:0;width:100%;max-width:var(--measure);box-sizing:border-box;padding:8px var(--side) 6px;background:color-mix(in srgb,var(--fg) 6%,var(--bg));z-index:2}
+.dock::before{content:"";position:absolute;inset:0 auto 0 0;width:2px;background:var(--sec)}
+.dock.tone::before{background:var(--t)}.dock.tone{background:color-mix(in srgb,var(--t) 9%,var(--bg))}
+.draft{min-height:20px;color:var(--faint)}.draft::before{content:"";display:inline-block;width:1px;height:14px;background:var(--fg);vertical-align:-2px;margin-right:1px}
+.foot{display:flex;gap:14px;font:10px/18px var(--code);color:var(--faint);margin-top:4px}
+/* widget */
+.w{position:absolute;top:7px;left:calc(var(--measure) + 16px);right:8px;max-width:300px;font:11px/18px var(--prose)}
+.row{position:relative;height:22px;display:flex;align-items:center;padding:0 8px 0 12px;white-space:nowrap;cursor:pointer}
+.row::before{content:"";position:absolute;inset:4px auto 4px 0;width:2px;background:var(--t)}
+.row.all::before{content:none}.row.all .n{color:var(--sec)}
+.row.cur{background:color-mix(in srgb,var(--t,var(--sec)) 12%,var(--bg))}.row.cur::before{content:"";inset-block:0;width:3px}.row.cur .n{color:var(--fg)}
+.row.all.cur::before{background:var(--sec)}
+.n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;color:color-mix(in srgb,var(--ink) 85%,var(--bg))}
+.m{flex:none;width:44px;display:inline-flex;justify-content:flex-end;align-items:center;color:var(--faint);font:10px/18px var(--code)}
+.m b{font-weight:400;color:var(--ink,var(--accent))}
+.lab{height:22px;padding:4px 12px 0;box-sizing:border-box;color:var(--faint);font:10px/18px var(--code)}
+.n .o{opacity:.45}
+</style>
+<div class="controls"><b>Koa: "all topics" and the "new messages" line</b><label><input type="checkbox" id="dk"> Dark</label><span>Proposal for the user, 2026-12-13. Not approved. A click on a group's title goes to that topic.</span></div>
+<div class="grid" id="g"></div>
+<script>
+const names=['Stop the server only without clients','Protocol docs, section 4','Release 0.32','The e2e flake on Linux'];
+const dots='<span class="dots"><i></i><i></i><i></i></span>';
+const GT=(c,n)=>`<div class="gt t${c}"><span>${n??names[c]}</span></div>`;
+const U=(c,x,t)=>`<div class="user t${c}"><span class="x">${x}</span><span class="time">${t}</span></div>`;
+const R=(x,t='')=>`<div class="run"><span class="x">${x}</span><span class="time">${t}</span></div>`;
+const A=x=>`<div class="reply">${x}</div>`;
+const RP=(c,on,x,k='')=>`<div class="rp t${c}${on?' on':''}"><span class="x">${x??'Reply'}</span><span class="k">${k}</span></div>`;
+const NEW=`<div class="unread">new messages</div>`;
+const NOTE=(x,t)=>`<div class="note"><span class="x">${x}</span><span class="time">${t}</span></div>`;
+const row=(c,mark,cur)=>`<div class="row t${c}${cur?' cur':''}"><span class="n">${names[c]}</span><span class="m">${mark}</span></div>`;
+const W=(cur,allMark,marks)=>`<div class="w"><div class="row all${cur<0?' cur':''}"><span class="n">all topics</span><span class="m">${allMark}</span></div>`
+ +[0,2,1,3].map(c=>row(c,marks[c],cur==c)).join('')+`<div class="lab">archived</div><div class="row" style="--t:var(--faint)"><span class="n"><span class="o">Sidebar numbers</span></span><span class="m">Dec 5</span></div></div>`;
+const dockAll=`<div class="dock"><div class="draft">New topic</div><div class="foot"><span>fable-5.2</span><span>high</span><span>38%</span><span>~/Workspace/kido</span></div></div>`;
+const dockT=c=>`<div class="dock tone t${c}"><div class="draft"></div><div class="foot"><span>fable-5.2</span><span>high</span><span>38%</span><span>~/Workspace/kido</span></div></div>`;
+
+const r1=R('Worked for 2m 10s','13:14')+A('The notes are in the release draft. Two items need your choice: the name of the stop flag, and whether the podman runtime is in the notes.');
+const d1=R('Worked for 41s','13:51')+A('Section 4 has the refusal and the flag. Should the example show the count of clients?');
+const s1=R('Worked for 58s','14:02')+A('The stop now waits for the clients. <code>stop::begin</code> refuses while a client is attached, unless the request has <code>force</code>.');
+const r2=R('make verify ended · Worked for 12s','14:06')+A('<code>make verify</code> passed on both platforms. The tag can go out when you have chosen the two items.');
+const d2=R('@docs reported · Worked for 9s','14:07')+A('The reviewer found one stale example in section 4.2. It is fixed.');
+const all=(line)=>GT(2)+U(2,'Prepare the release notes for 0.32.','13:12')+r1+RP(2)
+ +GT(1)+U(1,'Update docs/protocol.md, section 4, for the refusal.','13:50')+d1+RP(1)
+ +GT(0)+U(0,'Make ko kill-server refuse while clients are attached, with a --force flag.','14:01')+s1+RP(0)
+ +(line?NEW:'')+GT(2)+r2+RP(2)
+ +GT(1)+d2+RP(1,line,line?'Yes, show the count in the example':undefined,line?'Return':'')
+ +NOTE('reloaded','14:08')
+ +GT(0)+U(0,'Show me that failure.','14:09')+R(dots)+RP(0,false,'Steer');
+const release=U(2,'Prepare the release notes for 0.32.','13:12')+r1+NEW+r2+NOTE('reloaded','14:08');
+const firstSend=all(false)+GT(3,'New topic')+U(3,'Why does client_reconnect_keeps_scroll fail only on Linux?','14:12')+RP(3,false,undefined);
+
+const cols=[
+ ['1. All topics','The first row of the widget is "all topics" (it replaces "+ new topic"). The screen has every message of every live topic in the order of time. Rows of one topic that follow each other are one group, with the topic\'s name before it: 15 px, weight 600, in the topic\'s colour, with the topic\'s bar at the pane\'s edge. The user\'s bands keep their topic\'s colour. The "new messages" line stands above the first row that you have not seen; here that row is the first of its group, so the line is above the group\'s title. The row "all topics" shows the count of all unseen replies (2); each topic shows its own (1 and 1). The composer is at the bottom, with the neutral bar: a send here makes a new topic. The dots of the working topic show in its last group. NEW (the user, 2026-12-13): after each group a one-line reply field for that topic, with no foot. At rest it is the faint word "Reply" and a pale bar of the topic; with the focus it has the topic\'s band and bar (here in "Protocol docs"). Return sends into that topic; the view stays. In the working topic the word is "Steer".',
+  `<div class="pane th">`+`<div class="scroll">`+all(true)+`</div>`+W(-1,'<b>2</b>',{0:dots,1:'<b>1</b>',2:'<b>1</b>',3:'Dec 10'})+dockAll+`</div>`],
+ ['2. A topic\'s screen, with the line again','The same line is back on a topic\'s screen. "Release 0.32" has one unseen reply. When you have seen it here, it is seen everywhere: this topic\'s count goes, the count of "all topics" becomes 1, and "all topics" then has its line above the "Protocol docs" group, not above this reply.',
+  `<div class="pane th hastitle"><div class="title t2">Release 0.32</div><div class="scroll">`+release+`</div>`+W(2,'<b>2</b>',{0:dots,1:'<b>1</b>',2:'<b>1</b>',3:'Dec 10'})+dockT(2)+`</div>`],
+ ['3. After a send from "all topics" (form a: the view stays)','One of two forms for the question below. The message makes a new topic; its group is the last one, named "New topic" until the small model gives the name. The view stays on "all topics" and the composer is empty and neutral again, so the next send makes another topic. In form b (not drawn: it is the topic\'s screen of today) the view goes to the new topic after the send, as "+ new topic" does now, and the next send continues it.',
+  `<div class="pane th"><div class="scroll">`+firstSend+`</div>`+W(-1,'',{0:dots,1:'13:52',2:'14:06',3:'Dec 10'}).replace('<div class="row t0','<div class="row t3"><span class="n">New topic</span><span class="m" style="font-family:var(--prose)">queued</span></div><div class="row t0')+dockAll+`</div>`],
+ ['4. The narrow form','The title row at the top says "All topics" in the text colour with the neutral bar; its marks at the right are the same count. The groups and the line are the same.',
+  `<div class="pane th narrow hastitle"><div class="title all">All topics<span class="rest"><b>2</b> &nbsp;⌄</span></div><div class="scroll">`+all(true)+`</div>`+dockAll+`</div>`],
+ ['5. A session with no message','Only the composer, at the bottom. No text, no title.',
+  `<div class="pane th" style="height:260px"><div class="scroll"></div><div class="w"><div class="row all cur"><span class="n">all topics</span><span class="m"></span></div></div>`+dockAll+`</div>`],
+];
+function render(){const d=document.getElementById('dk').checked;document.getElementById('g').innerHTML=cols.map(c=>`<div class="col"><h2>${c[0]}</h2><p>${c[1]}</p>${d?c[2].replaceAll('pane th','pane th dark'):c[2]}</div>`).join('');
+ document.querySelectorAll('.scroll').forEach(s=>s.scrollTop=s.scrollHeight)}
+document.getElementById('dk').onchange=render;if(location.hash=='#dark')document.getElementById('dk').checked=true;render();
+</script>
