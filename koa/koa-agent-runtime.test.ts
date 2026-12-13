@@ -486,7 +486,7 @@ test("a routed async_bash is an exec session with a host log, a notice, and canc
     const gate = join(t.rt, "gate");
     const command = `env; printf 'before\\n'; ${gatedCommand(gate, "", "after\n", 3)}`;
     const result = await withEnv({ HOST_SECRET: "host-only" }, () => run(s, "async_bash", { topic: '00000000', command, name: "build", stream: true }));
-    const records = () => fx.posts(`/panes/${process.env.KO_PANE}/status`).flatMap(report => getRows(report, "records")).filter(record => record.id === `jobs/${jobId(result)}`);
+    const records = () => getRows(fx.posts(`/panes/${process.env.KO_PANE}/status`).at(-1), "records").filter(record => record.id === `jobs/${jobId(result)}`);
     await pollUntil(() => records()[0]?.state === "working");
     await pollUntil(() => fx.running() === baseline + 1);
     await pollUntil(() => getList(at(fx.execLog(), -1).request, "argv")[2] === command);
@@ -506,8 +506,7 @@ test("a routed async_bash is an exec session with a host log, a notice, and canc
     writeFileSync(gate, "");
     await pollUntil(() => notices(s).length === 1);
     assert.match(at(notices(s), 0), /exit 3/);
-    await pollUntil(() => records().at(-1)?.state === "error");
-    assert.equal(records().at(-1)?.msg, "exit 3");
+    await pollUntil(() => records().length === 0, 5000, "the newest status report removes the ended job");
     assert.deepEqual(output, []);
     assert.match(at(notices(s), 0), /before\nafter/);
     await pollUntil(() => fx.running() === baseline);

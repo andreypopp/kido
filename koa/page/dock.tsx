@@ -46,10 +46,10 @@ export function mountDock(host: HTMLElement, slots: DockSlots, actions: DockActi
   const jobHost = host.ownerDocument.createElement('div'), jobRoot = createRoot(jobHost);
   const jobSlot = (node: HTMLDivElement | null) => { if (node) node.append(jobHost); };
   const renderJob = (job: JobFoot | undefined) => flushSync(() => jobRoot.render(job ? <div className="koa-job-foot"><FootCells cells={[
-          { key: 'state', content: <span className={'koa-job-state koa-job-' + job.tone}>{job.dot && <span className="ko-dot ko-dot-running" />}{job.word}</span> },
+          { key: 'state', content: <span className="koa-job-state"><span className="ko-dot ko-dot-running" />running</span> },
           { key: 'time', content: job.time },
           { key: 'count', content: job.count },
-          { key: 'action', content: job.act && <TextButton kind={job.act === 'Stop' ? 'danger' : 'rest'} onClick={actions.job}>{job.act}</TextButton> },
+          { key: 'action', content: <TextButton kind="danger" onClick={actions.job}>Stop</TextButton> },
         ]} /></div> : null));
   const draftSlot = (node: HTMLDivElement | null) => { if (node) node.append(slots.draft); };
   const attachmentSlot = (node: HTMLDivElement | null) => { if (node) node.append(slots.attachments); };

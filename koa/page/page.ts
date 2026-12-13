@@ -9,7 +9,7 @@ import { marked } from './session-match.ts';
 import { listKey } from '../../webview/ui/list-key.ts';
 import { annotations, update } from './annotations.ts';
 import { head, quote } from './answers.ts';
-import { scrollInitial, scrollMemory, seenUpTo, type Saved, type Anchor, scrollStored, reduce, place, scrollWindow, type ItemId, type ScrollEvent, type Measure, type Decision, type Row, type Lookup } from './scroll.ts';
+import { scrollInitial, scrollMemory, type Saved, type Anchor, scrollStored, reduce, place, scrollWindow, type ItemId, type ScrollEvent, type Measure, type Decision, type Row, type Lookup } from './scroll.ts';
 import { pathToken } from '../path-token.ts';
 import { markdown, type Tail } from './markdown.ts';
 import { revealHeight, unitsOf, type Unit } from './reveal.ts';
@@ -25,8 +25,8 @@ import { createJobPage } from './job.ts';
 import { dots } from './working.ts';
 import { install } from './metrics.ts';
 import { ATTACHMENT_LIMITS, pathArg } from '../koa-records.ts';
-import type { State, WireJob, WireItem, QueuedPrompt, Patch, PageRecord, MetricsSample, Stages, PromptMode, ImageRef, Bash, SessionRow, SessionScope } from '../koa-records.ts';
-import { parseTopicId, relationWords, type TopicId, type AgentRef } from '../records.ts';
+import type { State, WireItem, QueuedPrompt, Patch, PageRecord, MetricsSample, Stages, PromptMode, ImageRef, Bash, SessionRow, SessionScope } from '../koa-records.ts';
+import { parseTopicId, relationWords, type TopicId, type AgentRef, type JobRef } from '../records.ts';
 import { createTopics, topicKids } from './topics.ts';
 const activeTopic = () => state.view.type === 'root' ? topics.shown() : undefined;
 const freshTopic = () => state.view.type === 'root' && 'topics' in state && !state.topics.some(row => row.id === topics.shown());
@@ -122,7 +122,7 @@ const growing: HTMLElement[] = [], measuredHolds = new Map<HTMLElement, number>(
 let fontsReady = false;
 const pathWarnings = new Map<number, string>();
 let pathWarningEpoch = 0;
-let state: State = { topics: [], merged: [], pathEditor: false, view: { id: '', path: [], type: 'root' }, agents: [], bash: [], compaction: 'idle', life: { type: 'starting' }, working: false, aborted: false, name: '', levels: [], cwd: '', home: '', statuses: {}, queue: { steering: [], followUp: [] }, dialogs: [] };
+let state: State = { jobs: [], topics: [], merged: [], pathEditor: false, view: { id: '', path: [], type: 'root' }, agents: [], bash: [], compaction: 'idle', life: { type: 'starting' }, working: false, aborted: false, name: '', levels: [], cwd: '', home: '', statuses: {}, queue: { steering: [], followUp: [] }, dialogs: [] };
 const topics = createTopics({ since: memory?.since, mint() { const id = parseTopicId(crypto.randomUUID()); if (!id) throw Error('Invalid topic id'); return id; }, changed: schedule });
 type Transition = {
   cover: HTMLElement; memory: PageMemory; outgoingDraftSaved: boolean; generation: number;
@@ -1779,7 +1779,6 @@ function apply(record: PageRecord, origin: RenderOrigin = 'live') {
   else if (record.type === 'reload') location.reload();
   else if (record.type === 'job-reset') { refreshItems(); decide({ type: 'reset', epoch: record.epoch }); epoch = record.epoch; job.reset(record); after = job.cursor(); }
   else if (record.type === 'view_gone') { submissions.delete(record.view); for (const key of drafts.keys()) if (key === record.view || key.startsWith(record.view + '\n')) drafts.delete(key); }
-  else if (record.type === 'job-gone') { submissions.delete(record.view); drafts.delete(record.view); job.gone(record); }
   else if (record.type === 'job-append') { job.append(record); after = job.cursor(); }
   else if (record.type === 'state') {
     if (transition?.phase.kind === 'state' && record.view.id === state.view.id && record.sessionId === state.sessionId) {
@@ -1880,6 +1879,7 @@ function applyState(record: State) {
     restoreStoredDrafts = false;
   }
   state = record; pendingSubmissions(); invalidateTopics();
+  for (const link of document.querySelectorAll<HTMLElement>('[data-job]')) link.hidden = !state.jobs.includes(link.dataset.job ?? '');
   if (record.view.type === 'root' && record.life.type === 'ready' && record.sessionId && record.sessionFile) queryRestore = false;
   if (restore) {
     if (queryTopic === topics.shown() && queryAnchor) scrolling = reduce(scrolling, [{ type: 'restore', saved: { scope: { view: record.view.id, sessionId: record.sessionId, topic: topics.shown() }, anchor: queryAnchor, last: -1 } }]).state;
@@ -1952,13 +1952,14 @@ function showJobView() {
   element('jobv').hidden = !current;
   if (current) job.show(current); else job.hide();
 }
-function jobOpen(ref: WireJob) {
-  if (ref.gone) return '';
+function jobOpen(ref: JobRef) {
   const link = node('a', 'open', 'jopen');
+  link.dataset.job = ref.id;
+  link.hidden = !state.jobs.includes(ref.id);
   link.onclick = event => { event.preventDefault(); event.stopPropagation(); fetchJSON('/view', { sessionId: state.sessionId, id: ref.id }).catch(reportError); };
   return link;
 }
-function jobLog(ref: WireJob) { const result = node('div', 'log: ' + ref.log, 'delta'); result.append(' ', jobOpen(ref)); return result; }
+function jobLog(ref: JobRef) { const result = node('div', 'log: ' + ref.log, 'delta'); result.append(' ', jobOpen(ref)); return result; }
 const pathRow = mountPath(element('path'));
 const topicsView = mountTopics(element('topics'));
 let topicWalking = false;
@@ -2007,7 +2008,7 @@ function renderTopics() {
     const item = items.get(seq), topic = item && 'topic' in item ? item.topic : undefined;
     if (topic && [...candidates.values()].some(candidate => candidate.status === 'unread')) unread.set(topic, (unread.get(topic) ?? 0) + 1);
   }
-  const now = Date.now(), aliases = topics.aliases(state.sessionId), resolve = (topic: TopicId): TopicId => aliases.get(topic) ?? topic, kids = topicKids(root.children ?? [], resolve, topic => seenUpTo(scrolling, topic), child => child.status === 'waits' || child.started === undefined || child.status !== 'works' && child.ended === undefined ? '' : runTime((child.ended ?? now) - child.started));
+  const now = Date.now(), aliases = topics.aliases(state.sessionId), resolve = (topic: TopicId): TopicId => aliases.get(topic) ?? topic, kids = topicKids(root.children ?? [], resolve, child => child.state === 'blocked' || child.started === undefined || child.state !== 'working' && child.state !== 'idle' ? '' : runTime(now - child.started));
   clearTimeout(kidTick);
   if (kids.get(current)?.some(kid => kid.clock !== undefined)) kidTick = setTimeout(tickClocks, 1000);
   const rows = topics.ordered(root.topics).map(topic => ({ ...topic, name: topic.name, working: false, waiting: false, queued: queued.has(topic.id), unread: unread.get(topic.id) ?? 0, kids: kids.get(topic.id) ?? [] }));
@@ -2300,7 +2301,7 @@ const commitDock = mountDock(element('dock'), { draft: fieldHost, attachments: a
   scope: scope => { void openSessions(scope); },
   pick: kind => { void picker(kind); },
   editorPane: () => { if (state.edit) window.ko?.focus?.(state.edit.pane); },
-  job: () => { if (state.view.type === 'job') void fetchJSON(state.view.job.state.type === 'running' ? '/job/stop' : '/job/clear', { sessionId: state.sessionId, id: state.view.id }).catch(reportError); },
+  job: () => { if (state.view.type === 'job') void fetchJSON('/job/stop', { sessionId: state.sessionId, id: state.view.id }).catch(reportError); },
 });
 function renderDock(dock: Dock) { currentDock = dock; commitDock(dock); }
 renderDock(dockModel());

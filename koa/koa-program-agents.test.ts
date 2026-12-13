@@ -11,6 +11,8 @@ import { Readable } from "node:stream";
 import { sse, ofType, selfPane, agentPane, pollUntil, gatedCommand } from "./koa-agent-fixture.ts";
 import type { PageRecord } from "./koa-records.ts";
 import { realFixture } from "./koa-program-fixture.ts";
+import { topicKids } from './page/topics.ts';
+import { parseTopicId } from './records.ts';
 
 type App = Awaited<ReturnType<typeof realFixture>>;
 type Listing = { agents: { name: string; target: { type: string; id?: string } }[] };
@@ -61,6 +63,57 @@ test('two custom deliveries waiting for one settled event both send exactly once
     assert.deepEqual(records.slice(indices[0] + 1, indices[1]).filter(ofType('state', record => !record.working)), []);
   } finally { app.provider.release('initial'); app.provider.release('first'); app.provider.release('second'); await writeFile(join(app.cwd, 'release-settled'), 'release').catch(() => undefined); }
 });
+test('a settled parent and its working child keep their topic rows until the parent stops', { timeout: 30000 }, async t => {
+  const app = await realFixture(t, { panes: [selfPane()], replies: [
+    { when: 'spawn parent', tools: [{ name: 'spawn_agent', args: { topic: 'aaaaaaaa', name: 'parent', task: 'spawn kid', model: 'fake/fake-model' } }] },
+    { when: 'spawn parent', text: 'parent started' },
+    { when: 'spawn kid', tools: [{ name: 'spawn_agent', args: { name: 'kid', task: 'wait here', model: 'fake/fake-model' } }] },
+    { when: 'spawn kid', text: 'kid started' },
+    { when: 'wait here', gate: 'kid', text: 'done' },
+    { when: 'notice from', text: 'noted' },
+  ] });
+  const root = state(app).view.id, topic = parseTopicId('aaaaaaaa'); assert.ok(topic);
+  await app.post('prompt', { topic, text: 'spawn parent', mode: 'prompt', attachments: [] });
+  const recordId = 'agents/parent', childRecord = recordId + '/agents/kid';
+  await pollUntil(async () => {
+    const records = (await app.statusRevisions()).at(-1)?.status.records ?? [];
+    return records.some(record => record.id === recordId && record.state === 'done') && records.some(record => record.id === childRecord && record.state === 'working');
+  });
+  const rootView = await app.subscribe(root), current = await rootView.until(ofType('state'));
+  assert.ok('children' in current);
+  const parent = current.children?.find(child => child.name === 'parent'), child = current.children?.find(child => child.name === 'kid');
+  assert.ok(parent && child);
+  const kid = child.id, named = await app.subscribe(kid), parentView = await app.subscribe(parent.id);
+  const childState = await named.until(ofType('state')), parentState = await parentView.until(ofType('state'));
+  assert.equal(parentState.working, false);
+  assert.equal(childState.working, true);
+  for (const [row, view] of [[parent, parentState], [child, childState]] as const) {
+    assert.ok(view.sessionFile);
+    const header = JSON.parse((await readFile(view.sessionFile, 'utf8')).split('\n')[0] ?? '{}');
+    assert.equal(row.started, Date.parse(header.timestamp));
+  }
+  assert.deepEqual(current.children?.map(row => [row.id, row.name, row.topic, row.parent, row.state]), [[recordId, 'parent', topic, undefined, 'done'], [childRecord, 'kid', topic, recordId, 'working']]);
+  const published = (await app.statusRevisions()).at(-1)?.status.records.filter(record => record.id !== '') ?? [];
+  assert.deepEqual(current.children?.map(row => [row.id, row.state]).sort(), published.map(record => [record.id, record.state]).sort());
+  assert.deepEqual(topicKids(current.children ?? [], id => id, () => '').get(topic)?.map(row => [row.id, row.name, row.depth, row.status, row.clock]), [[parent.id, '@parent', 0, 'ended', undefined], [kid, '@kid', 1, 'works', child.started]]);
+  assert.equal((await app.post('view', { id: kid })).status, 200);
+  await app.until(ofType('state', record => record.view.id === childState.view.id));
+  const cursor = app.count(), revisions = (await app.statusRevisions()).length;
+  await app.feed({ id: 'close-nested-kid', kind: 'close', text: recordId });
+  const back = await app.until(ofType('state', record => 'children' in record && record.view.type === 'root' && !record.children?.some(child => child.id === kid || child.id === parent.id)), cursor);
+  assert.equal(back.view.id, root);
+  assert.deepEqual(await named.until(ofType('view_gone')), { type: 'view_gone', view: kid, parent: root });
+  await pollUntil(async () => !(await app.statusRevisions()).at(-1)?.status.records.some(record => record.id === recordId));
+  const changes = (await app.statusRevisions()).slice(revisions);
+  const removal = changes.findIndex(revision => !revision.status.records.some(record => record.id === recordId));
+  assert.ok(removal >= 0);
+  assert.ok(changes.every(revision => revision.status.records.some(record => record.id === recordId) === revision.status.records.some(record => record.id === childRecord)));
+  assert.ok(changes.slice(removal).every(revision => !revision.status.records.some(record => record.id === recordId || record.id === childRecord)));
+  assert.ok('children' in back);
+  assert.deepEqual(back.children?.map(row => row.id).sort(), changes.at(-1)?.status.records.filter(record => record.id !== '').map(record => record.id).sort());
+  assert.equal((await app.post('view', { id: kid })).status, 409);
+});
+
 test("a peer name from the client feed updates the page's agent links", { timeout: 30000 }, async t => {
   let feed = "";
   const env = { KO_FAKE_CLIENT_FEED: "", KO_FAKE_INSTANCE: "a".repeat(32) };
@@ -535,7 +588,7 @@ test('two jobs and a child arriving together each arrive once with their explici
   const first = app.provider.requests.length;
   try {
     await writeFile(join(app.cwd, 'release-jobs'), ''); app.provider.release('child');
-    await Promise.all([...jobViews.map(view => view.until(ofType('state', record => record.view.type === 'job' && record.view.job.state.type === 'ended'))), child.until(ofType('state', record => !record.working))]);
+    await Promise.all([...jobViews.map(view => view.until(ofType('view_gone'))), child.until(ofType('state', record => !record.working))]);
     await pollUntil(() => app.provider.requests.length === first + 1, 5000, 'only the first notice runs');
     for (let index = 0; index < 3; index++) {
       await pollUntil(() => app.provider.requests.length > first + index, 5000, `notice run ${index}`);

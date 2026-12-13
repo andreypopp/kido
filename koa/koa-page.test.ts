@@ -16,8 +16,7 @@ import { revealHeight, type Unit } from "./page/reveal.ts";
 import { estimateExtent, windowOf } from "./page/extent.ts";
 import { selectTopicRows, shownInTopic, placeInTopic, runOwner, runOf, invalidateRuns, type RunContext } from "./runs.ts";
 import type { Block, WireItem } from "./koa-records.ts";
-import { createTopics, topicKids } from './page/topics.ts';
-import type { TopicChild } from './koa-records.ts';
+import { createTopics } from './page/topics.ts';
 import { createTranscriptHistory } from './page/transcript-history.ts';
 import { parseTopicId, type TopicId } from './records.ts';
 import { type JobRef } from "./records.ts";
@@ -83,23 +82,6 @@ test('work steps file into the topics of the posts that follow them', () => {
   assert.deepEqual(seqs([user(0, A), work(1), { ...report, topic: A }, post(3, B)], A), [0, 2], 'a report of a listed topic shows in that topic');
   const moved = [user(0, A), work(1), { ...post(2, B), topic: C }];
   assert.deepEqual([seqs(moved, B), seqs(moved, C)], [[], [1, 2]], 'a moved post takes its segment with it');
-});
-test('children file under their topic, nested ones under their ancestor, and ended ones go once the topic was seen past their end', () => {
-  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb'), M = topicId('cccccccc');
-  const names = (map: Map<TopicId, { name: string; depth: number; status: string }[]>, topic: TopicId) => (map.get(topic) ?? []).map(kid => kid.name + ':' + kid.depth + ':' + kid.status);
-  const children: TopicChild[] = [
-    { id: 'p', kind: 'agent', name: 'planner', topic: A, status: 'works' }, { id: 'n', kind: 'agent', name: 'router', parent: 'p', topic: A, status: 'works' },
-    { id: 'j', kind: 'job', name: 'make lint', parent: 'n', topic: A, status: 'failed', endSeq: 10 }, { id: 'd', kind: 'agent', name: 'docs', topic: B, status: 'ended', endSeq: 10 },
-    { id: 'old', kind: 'agent', name: 'rebuilt', topic: B, status: 'ended' }, { id: 'loose', kind: 'job', name: 'background bash', status: 'works' }, { id: 'm', kind: 'job', name: 'merged', topic: M, status: 'works' },
-  ];
-  const kids = (seen: Record<string, number | undefined>) => topicKids(children, topic => topic === M ? B : topic, topic => seen[topic], () => '');
-  let shown = kids({ [B]: -1 });
-  assert.deepEqual([names(shown, A), names(shown, B)], [['@planner:0:works', '@router:1:works', 'make lint:2:failed'], ['@docs:0:ended', 'merged:0:works']], 'nested under the ancestor topic, merged under the target; no topic and no end seq mean no row');
-  shown = kids({ [A]: 9 });
-  assert.deepEqual(names(shown, A), ['@planner:0:works', '@router:1:works', 'make lint:2:failed'], 'A was seen only up to 9, before the end at 10');
-  shown = kids({ [A]: 10 });
-  assert.deepEqual(names(shown, A), ['@planner:0:works', '@router:1:works'], 'seen past its end, the failed job goes');
-  assert.deepEqual(names(kids({ [B]: 12 }), B), ['merged:0:works']);
 });
 test('a post call is hidden only where its message stands, not when it failed or did not run', () => {
   const A = topicId('aaaaaaaa');

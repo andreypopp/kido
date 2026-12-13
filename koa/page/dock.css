@@ -25,7 +25,6 @@
 .koa-extra { max-width: round(calc(var(--px) * 180), 1px); }
 .koa-job-foot .ko-foot-cell:last-child{margin-left:auto}
 .koa-job-state{display:inline-flex;align-items:center;gap:var(--s-3)}
-.koa-job-ok{color:var(--ok)}.koa-job-error{color:var(--error)}
 .koa-exit{padding:var(--s-3) 0}
 .koa-exit-head{display:flex;gap:var(--s-4);align-items:baseline;color:var(--error);font-weight:600}
 .koa-exit-head>:first-child{flex:1}

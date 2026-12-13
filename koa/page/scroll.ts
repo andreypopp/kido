@@ -94,10 +94,6 @@ export function scrollWindow(state: State, position: (item: ItemId) => number | 
 export function scrollStored(state: State, top: number): State {
   return { ...state, seen: state.seen && { ...state.seen, top } };
 }
-export function seenUpTo(state: State, topic: TopicId): number | undefined {
-  const saved = state.saved.get(scopeKey({ ...state.scope, topic }));
-  return !saved ? -1 : saved.transcript !== undefined && saved.transcript !== state.transcript ? Infinity : saved.last;
-}
 export function unreadSeqs(state: State): number[] {
   return [...state.unread.candidates].filter(([, rows]) => [...rows.values()].some(row => row.status === 'unread')).map(([seq]) => seq);
 }

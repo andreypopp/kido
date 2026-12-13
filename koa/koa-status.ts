@@ -4,7 +4,6 @@ import type { Agent, Selection } from "./koa-agents.ts";
 import type { BackgroundJob } from "./koa-agent.ts";
 import { apiArgs, apiCall, type Reply } from "./runtime-exec.ts";
 import { cleanLine, errorText, utf8Prefix } from "./text.ts";
-import { jobEndText } from "./records.ts";
 
 type Api = components["schemas"];
 type Replacement = Extract<Api["StatusReport"], { type: "replace_subtrees" }>;
@@ -12,39 +11,34 @@ export const agentPath = (agent: Agent): string => agent.parent ? `${agentPath(a
 export const jobsPath = (agent: Agent): string => `${agentPath(agent)}${agent.parent ? "/" : ""}jobs`;
 export const jobRecord = (agent: Agent, id: string): string => `${jobsPath(agent)}/${id}`;
 
-export type RecordState = Api["StatusRecord"]["state"];
-export const agentState = (agent: Agent): RecordState => agent.view.state.dialogs.length ? "blocked" : agent.view.life.type === "failed" ? "error" : agent.view.root.value;
-export const jobState = (job: BackgroundJob): RecordState => job.state.type === "ended" ? job.state.end.type === "exit" && job.state.end.code === 0 ? "done" : "error" : job.mode.origin.type === "async_bash" && job.mode.origin.service ? "idle" : "working";
-export function deriveRecords(root: Agent, selection: Selection, budget: number): Replacement {
-  const agents: { agent: Agent; record: Api["StatusRecord"] }[] = [];
-  const jobs: { owner: Agent; record: Api["StatusRecord"]; finished: number | undefined }[] = [];
+export function liveRecords(root: Agent, selection: Selection) {
+  const entries: ({ kind: 'agent'; agent: Agent; owner: Agent; record: Api["StatusRecord"] } | { kind: 'job'; job: BackgroundJob; owner: Agent; record: Api["StatusRecord"] })[] = [];
   const walk = (agent: Agent): void => {
     if (agent.stopping) return;
     if (agent.parent) {
       const dialog = agent.view.state.dialogs[0]?.title;
       const failed = agent.view.life.type === "failed" ? agent.view.life.message : undefined;
       const msg = cleanLine(dialog ?? failed ?? agent.view.root.message, 2048);
-      agents.push({ agent, record: { id: agentPath(agent), title: utf8Prefix(agent.name, 192), selection: selection.type === "agent" && selection.agent === agent ? "selected" : "offered", closeable: true, promptable: true, ...(msg ? { msg } : {}), ...(dialog ? { state: "blocked", kind: "question" } : { state: agentState(agent) }) } });
+      entries.push({ kind: 'agent', agent, owner: agent.parent, record: { id: agentPath(agent), title: utf8Prefix(agent.name, 192), selection: selection.type === "agent" && selection.agent === agent ? "selected" : "offered", closeable: true, promptable: true, ...(msg ? { msg } : {}), ...(dialog ? { state: "blocked", kind: "question" } : { state: agent.view.life.type === 'failed' ? "error" : agent.view.root.value }) } });
     }
     for (const job of agent.host.jobs.registry.jobs.values()) {
       const mode = job.mode;
-      if (mode.type !== "job" || mode.retention.type === "dismissed") continue;
-      const ended = job.state.type === "ended" ? job.state : undefined;
-      const title = cleanLine(mode.name, 192), msg = cleanLine(ended ? jobEndText(ended.end) : job.command, 2048);
-      jobs.push({ owner: agent, record: { id: jobRecord(agent, job.id), state: jobState({ ...job, mode }), ...(title ? { title } : {}), ...(msg ? { msg } : {}), ...(agent.host.jobs.selectable ? { selection: selection.type === "job" && selection.job === job ? "selected" as const : "offered" as const, closeable: true } : {}) }, finished: ended && mode.retention.type === "lingering" ? ended.at : undefined });
+      if (mode.type !== "job" || job.state.type !== "running") continue;
+      const title = cleanLine(mode.name, 192), msg = cleanLine(job.command, 2048);
+      entries.push({ kind: 'job', job: { ...job, mode }, owner: agent, record: { id: jobRecord(agent, job.id), state: mode.origin.type === 'async_bash' && mode.origin.service ? 'idle' : 'working', ...(title ? { title } : {}), ...(msg ? { msg } : {}), ...(agent.host.jobs.selectable ? { selection: selection.type === "job" && selection.job === job ? "selected" as const : "offered" as const, closeable: true } : {}) } });
     }
     for (const child of agent.children) walk(child);
   };
   walk(root);
+  return entries;
+}
+
+export function deriveRecords(root: Agent, selection: Selection, budget: number): Replacement {
+  const entries = liveRecords(root, selection), agents = entries.filter(entry => entry.kind === 'agent'), jobs = entries.filter(entry => entry.kind === 'job');
   const allowance = Math.max(0, Math.floor(budget));
-  const removed = new Set<string>();
-  let size = agents.length + jobs.length;
-  for (const job of jobs.flatMap(job => job.finished === undefined ? [] : [{ ...job, finished: job.finished }]).sort((a, b) => a.finished - b.finished || (a.record.id < b.record.id ? -1 : a.record.id > b.record.id ? 1 : 0))) {
-    if (size <= allowance) break;
-    removed.add(job.record.id); size--;
-  }
+  const size = agents.length + jobs.length;
   let records: Api["StatusRecord"][];
-  if (size <= allowance) records = [...agents.map(entry => entry.record), ...jobs.filter(job => !removed.has(job.record.id)).map(job => job.record)];
+  if (size <= allowance) records = [...agents.map(entry => entry.record), ...jobs.map(job => job.record)];
   else {
     records = [];
     const admitted = new Set<Agent>(root.stopping ? [] : [root]);
@@ -54,7 +48,7 @@ export function deriveRecords(root: Agent, selection: Selection, budget: number)
     }
     for (const job of jobs) {
       if (records.length >= allowance) break;
-      if (admitted.has(job.owner) && !removed.has(job.record.id)) records.push(job.record);
+      if (admitted.has(job.owner)) records.push(job.record);
     }
   }
   records.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);

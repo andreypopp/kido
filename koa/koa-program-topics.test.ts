@@ -605,28 +605,3 @@ test('automatic compaction retains both queued-message topics and their context 
   await finished(app,'After compaction',B);
   assert.equal(labels(app,app.provider.requests.length-1).at(-1),'[topic bbbbbbbb: New topic]');
 });
-
-test('an ended job keeps its widget row after its record is dismissed, until the topic is seen', { timeout: 20000 }, async t => {
-  const app = await realFixture(t, { env: { KO_JOB_RECORD_LINGER_MS: '1' }, replies: [{ tools: [{ name: 'async_bash', args: { topic: A, name: 'quick', command: 'true' } }] }, { text: 'started' }, { when: 'quick', text: 'noted' }] });
-  await finished(app, 'start');
-  await pollUntil(async () => !(await app.statusRevisions()).at(-1)?.status.records.some(row => row.id.startsWith('jobs/')) && app.provider.requests.length >= 3, 10000, 'the job record is dismissed after its linger');
-  const cursor = app.count();
-  await app.post('prompt', { topic: A, text: '/name probe', mode: 'prompt', attachments: [] });
-  const state = await app.until(ofType('state', record => 'children' in record), cursor);
-  assert.ok('children' in state);
-  assert.deepEqual(state.children?.map(child => [child.name, child.status, child.endSeq !== undefined]), [['quick', 'ended', true]]);
-  const file = state.sessionFile; assert.ok(file); const switching = app.count();
-  assert.deepEqual((await app.post('sessions/switch', { path: file })).status, 200);
-  const rebuilt = await app.until(ofType('state', record => record.life.type === 'ready' && 'children' in record), switching);
-  assert.ok('children' in rebuilt);
-  assert.equal(rebuilt.children?.some(child => child.name === 'quick' && child.endSeq !== undefined), false, 'a completion from before the rebuild does not come back unseen');
-});
-
-test('a service job that ends with no model turn changes its widget row', { timeout: 20000 }, async t => {
-  const app = await realFixture(t, { replies: [{ tools: [{ name: 'async_bash', args: { topic: A, name: 'serve', command: 'sleep 1', service: true } }] }, { text: 'started' }] });
-  await finished(app, 'start');
-  const requests = app.provider.requests.length;
-  const ended = await app.until(ofType('state', record => 'children' in record && !!record.children?.some(child => child.name === 'serve' && child.status === 'ended')));
-  assert.ok(ended);
-  assert.equal(app.provider.requests.length, requests, 'no model turn published it');
-});

@@ -17,7 +17,7 @@ const FLUSH_MS = 50;
 
 type DialogAnswer = { cancelled: true } | { confirmed: boolean } | { value: string };
 type Root = { value: "idle" | "working" | "done" | "error"; message: string };
-export type Own = Omit<StateData, "agents" | "edit" | "pathEditor">;
+export type Own = Omit<StateData, "agents" | "edit" | "pathEditor" | "jobs">;
 type Replaced = "new" | "resume" | "fork" | undefined;
 type TopicResult = { type: 'changed' | 'unchanged' | 'unknown' } | { type: 'refused'; reason: 'running' | 'same' | 'stale' | 'row' };
 

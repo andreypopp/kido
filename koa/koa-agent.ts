@@ -215,12 +215,7 @@ type JobCall = {
   reject(error: unknown): void;
   abort: { signal: AbortSignal; listener: () => void } | null;
 };
-type JobRetention =
-  | { type: "retained" }
-  | { type: "lingering"; timer: NodeJS.Timeout }
-  | { type: "dismissed" };
 type JobOutput = {
-  retention: JobRetention;
   type: "job";
   name: string;
   origin: { type: "async_bash"; stream: boolean; service: boolean } | { type: "bash"; move: "timeout" | "reload" };
@@ -346,7 +341,7 @@ async function waitJobs(jobs: Job[]): Promise<boolean> {
 }
 
 function pruneJobs(registry: JobRegistry): void {
-  const eligible = (job: Job) => job.state.type === "ended" && job.state.announced && (!isBackgroundJob(job) || job.mode.retention.type === "dismissed");
+  const eligible = (job: Job) => job.state.type === "ended" && job.state.announced;
   let retained = [...registry.jobs.values()].filter(eligible).length;
   for (const job of registry.jobs.values()) {
     if (retained <= 20) break;
@@ -388,31 +383,11 @@ export type JobSink = {
 export function createJobs(options: { changed(): void; path: () => string; sink: () => JobSink | undefined; view: JobsView | undefined; place: JobPlace }) {
   const registry = createJobRegistry("");
   let working = false;
-  const lingerMs = envMs("KO_JOB_RECORD_LINGER_MS", 60000);
-  const watched = (job: BackgroundJob): boolean => options.view?.watched(job) ?? false;
-  const dismiss = (job: BackgroundJob): void => {
-    if (job.mode.retention.type === "dismissed") return;
-    if (job.mode.retention.type === "lingering") clearTimeout(job.mode.retention.timer);
-    job.mode.retention = { type: "dismissed" };
-    options.view?.changed(job);
-    pruneJobs(registry);
-  };
-  const retention = (job: BackgroundJob): void => {
-    if (job.mode.retention.type === "dismissed") return;
-    if (job.state.type === "running" || watched(job)) {
-      if (job.mode.retention.type === "lingering") clearTimeout(job.mode.retention.timer);
-      job.mode.retention = { type: "retained" };
-    } else if (job.mode.retention.type !== "lingering") {
-      const timer = setTimeout(() => { dismiss(job); options.changed(); }, lingerMs);
-      timer.unref();
-      job.mode.retention = { type: "lingering", timer };
-    }
-  };
   const recordOf = (record: string): BackgroundJob | undefined => {
     const prefix = `${options.path()}/`;
     if (!record.startsWith(prefix)) return;
     const job = registry.jobs.get(record.slice(prefix.length));
-    return job && isBackgroundJob(job) && job.mode.retention.type !== "dismissed" ? job : undefined;
+    return job && isBackgroundJob(job) && job.state.type === "running" ? job : undefined;
   };
   const interval = (): number => envMs("KO_STREAM_INTERVAL_MS", 5000);
   const untilDue = (stream: BackgroundJob["mode"]["stream"]): number => stream.lastBatch + interval() - performance.now();
@@ -440,9 +415,8 @@ export function createJobs(options: { changed(): void; path: () => string; sink:
     stream.timer.unref();
   };
   const ended = (job: BackgroundJob): void => {
-    retention(job);
-    options.changed();
     options.view?.changed(job);
+    options.changed();
     detachJob(job);
     const sink = options.sink();
     if (!sink || job.state.type !== "ended" || job.state.announced) return;
@@ -456,7 +430,7 @@ export function createJobs(options: { changed(): void; path: () => string; sink:
     job.state.announced = true;
     pruneJobs(registry);
   };
-  registry.owner = { onStart(job) { retention(job); options.changed(); }, onOutput: job => options.view?.output(job), onLines(job) { if (streams(job)) schedule(job); }, onEnd: ended };
+  registry.owner = { onStart(job) { options.view?.changed(job); options.changed(); }, onOutput: job => options.view?.output(job), onLines(job) { if (streams(job)) schedule(job); }, onEnd: ended };
   return {
     registry,
     selectable: options.view !== undefined,
@@ -478,24 +452,16 @@ export function createJobs(options: { changed(): void; path: () => string; sink:
       const job = registry.jobs.get(key.startsWith(`${options.path()}/`) ? key.slice(options.path().length + 1) : key);
       return job && isBackgroundJob(job) ? job : undefined;
     },
-    cleared: (job: BackgroundJob): boolean => job.mode.retention.type === "dismissed",
     reference: (job: BackgroundJob): JobRef => jobReference(job, options.place),
     snapshot(job: BackgroundJob): JobSnapshot {
       const { id, name, ...facts } = jobReference(job, options.place);
-      const state: JobSnapshot["state"] = job.mode.retention.type === "dismissed" ? { type: "cleared" } : job.state.type === "ended" ? { type: "ended", end: job.state.end, at: job.state.at } : { type: "running" };
-      return { ...facts, name: cleanLine(name, MAX_JOB_TITLE_BYTES), state };
-    },
-    viewChanged(): void {
-      for (const job of background()) retention(job);
-      options.changed();
+      return { ...facts, name: cleanLine(name, MAX_JOB_TITLE_BYTES) };
     },
     stop(job: BackgroundJob): void { stopJob(job); },
-    clear(job: BackgroundJob): void { dismiss(job); options.changed(); },
     close(record: string): boolean {
       const job = recordOf(record);
       if (!job) return false;
-      if (job.state.type === "running") stopJob(job);
-      else { dismiss(job); options.changed(); }
+      stopJob(job);
       return true;
     },
     // What ended or streamed while no extension was bound is delivered once by the one that binds next.
@@ -504,10 +470,6 @@ export function createJobs(options: { changed(): void; path: () => string; sink:
         if (job.state.type === "ended" && !job.state.announced) { try { ended(job); } catch {} }
         else if (job.state.type !== "ended" && streams(job)) schedule(job);
       }
-    },
-    dismissAll(): void {
-      for (const job of background()) dismiss(job);
-      options.changed();
     },
   };
 }
@@ -656,7 +618,7 @@ function promoteJob(registry: JobRegistry, job: Job, origin: JobOutput["origin"]
   output.on("error", (error) => stopJob(job, { type: "failed", message: error.message }));
   const call = detachCall(job);
   const mode: JobOutput = {
-    type: "job", name, origin, log, output, logClosed, logged: 0, retention: { type: "retained" },
+    type: "job", name, origin, log, output, logClosed, logged: 0,
     stream: { held: 0, lines: [], dropped: 0, cut: false, split: newSplit(), carry: Buffer.alloc(0), timer: null, lastBatch: performance.now() },
   };
   const moved = Object.assign(job, { mode });
@@ -2806,7 +2768,6 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
       if (reason === "new" || reason === "resume" || reason === "fork") await host.stopDescendants();
       host.jobs.registry.stopAll();
       await waitJobs([...host.jobs.registry.jobs.values()]);
-      host.jobs.dismissAll();
       if (active && isRoot()) await unsetVars();
     }
     process.removeListener("exit", unsetVarsSync);

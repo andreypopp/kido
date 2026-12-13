@@ -30,19 +30,6 @@ const running = [
   `test client_reconnect_keeps_scroll ... ${esc("32", "ok")}`,
   `test sidebar_breadcrumb_on_linux ... ${esc("33", "running")}`,
 ].join("\n") + "\n";
-const failed = [
-  `test lint::docs_references ... ${esc("32", "ok")}`,
-  `test lint::crates_txt ... ${esc("32", "ok")}`,
-  `${esc("31", "error")}: unused import: \`std::io::Write\``,
-  "  --> ko_server/src/pane_proc.rs:14:5",
-  "   |",
-  "14 | use std::io::Write;",
-  `   |     ${esc("31", "^^^^^^^^^^^^^^")}`,
-  "   |",
-  "   = note: `-D unused-imports` implied by `-D warnings`",
-  `${esc("31", "error")}: could not compile \`ko_server\` (lib) due to 1 previous error`,
-  "make: *** [lint] Error 1",
-].join("\n") + "\n";
 const service = [
   `${esc("2", "14:31:02")} main at 7e9769b4 · 0 behind`,
   `${esc("2", "14:36:02")} main at 7e9769b4 · 0 behind`,
@@ -65,23 +52,15 @@ const open = (view: string, text: string, start = 0): PageRecord => ({ type: "jo
 
 const runningScenario = (dir: string): Scenario => ({
   open: [
-    job(dir, [root], "j7a1", { name: "make-verify", command: "scripts/quiet-limit 60 -- make verify STAGES=unit,e2e", service: false, startedAt: at(14, 31), place: { type: "mac" }, log: "/tmp/ko-pi/01a10d51-…-jwrz3x4s.log", state: { type: "running" } }),
+    job(dir, [root], "j7a1", { name: "make-verify", command: "scripts/quiet-limit 60 -- make verify STAGES=unit,e2e", service: false, startedAt: at(14, 31), place: { type: "mac" }, log: "/tmp/ko-pi/01a10d51-…-jwrz3x4s.log" }),
     open("j7a1", running),
-  ],
-  steps: [],
-  files: {},
-});
-const endedScenario = (dir: string): Scenario => ({
-  open: [
-    job(dir, [root], "j7p2", { name: "lint", command: "make lint", service: false, startedAt: at(14, 28), place: { type: "mac" }, log: "/tmp/ko-pi/01a10d51-…-j7p2qe1x.log", state: { type: "ended", end: { type: "exit", code: 1 }, at: at(14, 28) + 130000 } }),
-    open("j7p2", "g::partial_line ... ok\n" + failed, 1300000),
   ],
   steps: [],
   files: {},
 });
 const serviceScenario = (dir: string): Scenario => ({
   open: [
-    job(dir, [root, sidebar], "jm4w", { name: "main-watch", command: "scripts/main-watch.sh --stream", service: true, startedAt: at(14, 31), place: { type: "runtime", name: "devbox" }, log: "/tmp/ko-pi/01a10d51-…-jm4w1t0c.log", state: { type: "running" } }),
+    job(dir, [root, sidebar], "jm4w", { name: "main-watch", command: "scripts/main-watch.sh --stream", service: true, startedAt: at(14, 31), place: { type: "runtime", name: "devbox" }, log: "/tmp/ko-pi/01a10d51-…-jm4w1t0c.log" }),
     open("jm4w", service.repeat(8)),
   ],
   steps: [],
@@ -89,5 +68,5 @@ const serviceScenario = (dir: string): Scenario => ({
 });
 
 export const scenarios: Scenarios = {
-  Jobs: dir => sequence([runningScenario(dir), endedScenario(dir), serviceScenario(dir)]),
+  Jobs: dir => sequence([runningScenario(dir), serviceScenario(dir)]),
 };

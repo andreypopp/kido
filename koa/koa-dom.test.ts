@@ -30,7 +30,7 @@ import type { PromptMode } from "./koa-records.ts";
 import { singleTopicTypedFixture, fixtureTopic } from './testdata/single-topic.ts';
 import { createTopics, topicKids } from './page/topics.ts';
 import { scenarios, A, B, session } from './testdata/scenarios/topics.ts';
-import { scrollInitial, scrollMemory, seenUpTo, scrollStored, reduce, place, scrollWindow } from "./page/scroll.ts";
+import { scrollInitial, scrollMemory, scrollStored, reduce, place, scrollWindow } from "./page/scroll.ts";
 
 test('dock model carries the neutral focus, queue, alert and editor state without a status cell', async () => {
   const app = await page(), evaluate = app.repl();
@@ -320,7 +320,7 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single') {
   }
   const workingSource = pageSource('page/working.ts').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(workingSource + '\n({dots})', context));
-  Object.assign(context, { scrollInitial, scrollMemory, seenUpTo, scrollStored, reduce, place, scrollWindow });
+  Object.assign(context, { scrollInitial, scrollMemory, scrollStored, reduce, place, scrollWindow });
   Object.assign(document, { fonts: { ready: { then(resolve: () => void) { resolve(); } } } });
   const fixtureSource = `
 const fixture = fixtureMode === 'single' ? singleTopicTypedFixture([{...state,type:'state'}]) : undefined;
@@ -4117,20 +4117,6 @@ test('the shown job foot includes byte counts immediately after reset and append
   assert.equal(f.evaluate("window.dockShown.job.count"), '868 B');
 });
 
-test('the job foot acts on the job: Stop while it runs, Clear after it ends', async () => {
-  const f = await jobPage();
-  f.open('j1');
-  assert.equal(f.evaluate("window.dockShown.job.act"), 'Stop');
-  f.evaluate("window.dockActions.job()");
-  f.open('j1', { type: 'ended', end: { type: 'exit', code: 1 }, at: 1700000130000 });
-  assert.equal(f.evaluate("window.dockShown.job.act"), 'Clear');
-  assert.equal(f.evaluate("window.dockShown.job.word"), 'exit 1');
-  assert.equal(f.evaluate("element('jobv').children[3].hidden"), false);
-  assert.equal(f.evaluate("[element('jobv').children[3].children[0].textContent, element('jobv').children[3].children[0].className, String(element('jobv').children[3].children[1]).startsWith(' · ')].join()"), 'exit 1,err,true');
-  f.evaluate("window.dockActions.job()");
-  await f.flush();
-  assert.deepEqual(f.requests.map(request => [request.path, JSON.parse(request.body)]), [['/job/stop', { sessionId: 's', id: 'j1' }], ['/job/clear', { sessionId: 's', id: 'j1' }]]);
-});
 
 test('a job view gives no key to the composer and Escape sends no abort', async () => {
   const f = await jobPage();

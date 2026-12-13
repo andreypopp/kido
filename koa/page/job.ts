@@ -1,4 +1,4 @@
-import type { JobEnd, JobPlace, JobSnapshot } from '../records.ts';
+import type { JobPlace, JobSnapshot } from '../records.ts';
 import type { LogChunk, PageRecord, View } from '../koa-records.ts';
 import { createOutput, type StyledLine } from './job-output.ts';
 
@@ -6,7 +6,7 @@ type JobView = Extract<View, { type: 'job' }>;
 type Reset = Extract<PageRecord, { type: 'job-reset' }>;
 type Append = Extract<PageRecord, { type: 'job-append' }>;
 
-export type JobFoot = { word: string; tone: 'ok' | 'error' | 'rest'; dot: boolean; time: string; count: string; act: 'Stop' | 'Clear' | undefined };
+export type JobFoot = { time: string; count: string };
 
 type JobEnv = {
   root: HTMLElement;
@@ -28,24 +28,12 @@ function clock(ms: number): string {
 }
 const place = (value: JobPlace) => value.type === 'runtime' ? 'runtime ' + value.name : value.type === 'remote' ? value.host : value.type === 'mac' ? 'this Mac' : 'this machine';
 
-function outcome(end: JobEnd, at_: number): { word: string; lead: string; rest: string; tone: 'ok' | 'err' | '' } {
-  const when = ' · ' + at(at_);
-  switch (end.type) {
-    case 'exit': return { word: end.code === 0 ? 'done' : 'exit ' + end.code, lead: 'exit ' + end.code, rest: when, tone: end.code === 0 ? 'ok' : 'err' };
-    case 'signal': return { word: 'signal ' + end.signal, lead: 'signal ' + end.signal, rest: when, tone: 'err' };
-    case 'failed': return { word: 'failed', lead: 'failed', rest: ' · ' + end.message, tone: 'err' };
-    case 'timeout': return { word: 'timeout ' + clock(end.seconds * 1000), lead: 'timeout', rest: when, tone: 'err' };
-    case 'stopped': return { word: 'stopped', lead: 'stopped', rest: when, tone: '' };
-  }
-}
-
 export function createJobPage(env: JobEnv) {
   const { node, root } = env;
-  const header = node('div', undefined, 'koa-job-head'), older = node('button', undefined, 'jolder ko-load-row ko-text-button'), out = node('pre', undefined, 'jout'), end = node('div', undefined, 'jend');
-  older.hidden = out.hidden = end.hidden = true;
-  root.append(older, header, out, end);
+  const header = node('div', undefined, 'koa-job-head'), older = node('button', undefined, 'jolder ko-load-row ko-text-button'), out = node('pre', undefined, 'jout');
+  older.hidden = out.hidden = true;
+  root.append(older, header, out);
   let view: JobView | undefined, loaded: { id: string; epoch: string; start: number; end: number; chunks: Uint8Array[]; output: ReturnType<typeof createOutput>; rows: HTMLElement[]; pending?: Promise<boolean> } | undefined;
-  let gone = false;
 
   const row = (line: StyledLine) => {
     const result = node('div', undefined, 'ln');
@@ -66,7 +54,7 @@ export function createJobPage(env: JobEnv) {
     for (const stale of loaded.rows.splice(replaceFrom)) stale.remove();
     const rows = lines.map(row);
     out.append(...rows); loaded.rows.push(...rows);
-    out.hidden = !loaded.rows.length && !gone;
+    out.hidden = !loaded.rows.length;
   };
   const joined = (chunks: Uint8Array[]) => { const all = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.length, 0)); let offset = 0; for (const chunk of chunks) { all.set(chunk, offset); offset += chunk.length; } return all; };
   const render = (start: number, bytes: Uint8Array) => {
@@ -93,31 +81,15 @@ export function createJobPage(env: JobEnv) {
   let footSignature = '';
   const drawFoot = () => {
     if (!view) return;
-    const { job } = view, state = job.state;
-    const finished = state.type === 'ended' ? outcome(state.end, state.at) : undefined;
-    const elapsed = state.type === 'running' ? Date.now() - job.startedAt : state.type === 'ended' ? state.at - job.startedAt : undefined;
-    const foot: JobFoot = {
-      word: state.type === 'running' ? 'running' : state.type === 'cleared' ? 'cleared' : finished?.word ?? '',
-      tone: finished?.tone === 'ok' ? 'ok' : finished?.tone === 'err' ? 'error' : 'rest',
-      dot: state.type === 'running',
-      time: elapsed !== undefined && !(state.type === 'ended' && (state.end.type === 'timeout' || state.end.type === 'stopped' || state.end.type === 'failed' || state.end.type === 'signal')) ? clock(elapsed) : '',
-      count: loaded ? size(loaded.end) : '', act: state.type === 'cleared' ? undefined : state.type === 'running' ? 'Stop' : 'Clear',
-    };
+    const { job } = view;
+    const foot: JobFoot = { time: clock(Date.now() - job.startedAt), count: loaded ? size(loaded.end) : '' };
     const signature = JSON.stringify(foot);
     if (signature !== footSignature) { footSignature = signature; env.foot(foot); }
-  };
-  const drawEnd = () => {
-    const state = view?.job.state;
-    end.hidden = state?.type !== 'ended';
-    if (state?.type !== 'ended') return;
-    const result = outcome(state.end, state.at);
-    end.replaceChildren(env.node('span', result.lead, result.tone), result.rest);
   };
   const drawOlder = () => {
     older.hidden = !loaded || loaded.start === 0;
     if (loaded && loaded.start > 0) older.textContent = 'Load earlier output · ' + size(loaded.start) + ' on disk';
   };
-  const missing = () => { loaded?.rows.splice(0); gone = true; out.hidden = false; out.replaceChildren(env.node('span', 'the log is gone', 'gone')); };
 
   const earlier = (): Promise<boolean> => {
     const current = loaded;
@@ -131,7 +103,7 @@ export function createJobPage(env: JobEnv) {
       drawOlder();
       env.changed();
       return true;
-    }).catch(error => { if (loaded === current) { if (error?.status === 404) missing(); else env.reportError(error); } return false; }).finally(() => { current.pending = undefined; env.changed(); });
+    }).catch(error => { if (loaded === current) { env.reportError(error); } return false; }).finally(() => { current.pending = undefined; env.changed(); });
   };
   older.onclick = () => { void earlier(); };
 
@@ -147,20 +119,19 @@ export function createJobPage(env: JobEnv) {
     start: () => loaded?.start ?? 0,
     earlier,
     show(next: JobView) {
-      if (view?.id !== next.id) { loaded = undefined; gone = false; out.replaceChildren(); out.hidden = true; older.hidden = true; }
+      if (view?.id !== next.id) { loaded = undefined; out.replaceChildren(); out.hidden = true; older.hidden = true; }
       view = next;
       const owner = next.path.at(-2);
       drawHeader(next.job, owner);
-      drawEnd(); drawFoot(); drawOlder();
+      drawFoot(); drawOlder();
     },
-    hide() { if (footSignature) { footSignature = ''; env.foot(undefined); } view = undefined; loaded = undefined; gone = false; out.replaceChildren(); header.replaceChildren(); end.hidden = true; older.hidden = true; },
-    tick() { if (view?.job.state.type === 'running') drawFoot(); },
-    gone(record: Extract<PageRecord, { type: 'job-gone' }>) { if (view?.id === record.view) missing(); },
+    hide() { if (footSignature) { footSignature = ''; env.foot(undefined); } view = undefined; loaded = undefined; out.replaceChildren(); header.replaceChildren(); older.hidden = true; },
+    tick() { if (view) drawFoot(); },
     cursor: () => loaded?.end ?? 0,
     reset(record: Reset) {
       if (!view || view.id !== record.view) return;
       const first = bytes64(record.data);
-      gone = false; out.replaceChildren();
+      out.replaceChildren();
       loaded = { id: record.view, epoch: record.epoch, start: record.start, end: record.end, chunks: [first], output: createOutput(record.start, record.start > 0), rows: [] };
       render(record.start, first);
       drawOlder(); drawFoot();

@@ -30,10 +30,10 @@ import { koaEditor, openPathEditor } from "./koa-editor.ts";
 import { wholePath } from "./path-token.ts";
 import { pathPreviews } from './koa-path-preview.ts';
 import { findOnPath, apiArgs } from "./runtime-exec.ts";
-import { fileSource, jobView, liveSource } from "./koa-job-view.ts";
+import { jobView, liveSource } from "./koa-job-view.ts";
 import { parseTopicId, parseTopicName, type TopicId, type JobSnapshot } from "./records.ts";
 import type { Agent, Selection, Tree } from "./koa-agents.ts";
-import { jobRecord, agentState, jobState, type RecordState } from "./koa-status.ts";
+import { jobRecord, agentPath, liveRecords } from "./koa-status.ts";
 import type { AgentView, Own, TopicModels } from "./koa-view.ts";
 import { agentCompletionItems, type AgentRow } from "./agents.ts";
 import { ATTACHMENT_LIMITS, type ViewGone, type QueuedPrompt, type PromptMode, type PageRecord, type State, type ThinkingLevel, type Dialog, type TopicChild, type CompletionCommand, type CompletionQuery, type SessionStats, type Bash, type View, metricsRequest } from "./koa-records.ts";
@@ -304,48 +304,22 @@ Everything after -- is message text.
     const agentViewOf = (agent: Agent) => ({ id: agent.id, path: chain(agent).map(member => ({ id: member.id, name: nameOf(member), type: "agent" as const })), type: agent.parent ? 'subagent' as const : 'root' as const });
     const jobViewOf = (current: Viewed, path: View["path"]): Extract<View, { type: 'job' }> => {
       const { agent } = current, id = viewedId(current);
-      const job: JobSnapshot = current.type === "job" ? agent.host.jobs.snapshot(current.job) : { name: current.ref.name, command: current.ref.command, service: current.ref.service, startedAt: current.ref.startedAt, place: current.ref.place, log: current.ref.log, state: { type: "cleared" } };
+      const job: JobSnapshot = agent.host.jobs.snapshot(current.job);
       return { id, path: [...path, { id, name: job.name, type: "job" }], type: "job", job, record: jobRecord(agent, id) };
     };
     const facts = koaAgents.hostFacts(process.env);
     const pathEditor = !!facts.pane && !browser && !facts.runtime;
-    const ended = new Map<string, { epoch: string; child: TopicChild }>();
-    const childStatus = (state: RecordState): TopicChild['status'] => state === 'working' || state === 'idle' ? 'works' : state === 'blocked' ? 'waits' : state === 'error' ? 'failed' : 'ended';
-    const topicChildren = (rootAgent: Agent): TopicChild[] => {
-      const rows: TopicChild[] = [];
-      const walk = (agent: Agent, topic: TopicId | undefined, parent: string | undefined) => {
-        for (const job of agent.host.jobs.registry.jobs.values()) {
-          const background = agent.host.jobs.job(job.id);
-          if (!background || background.mode.retention.type === 'dismissed') continue;
-          const snapshot = agent.host.jobs.snapshot(background), owner = agent === rootAgent ? background.topic : topic;
-          const status = childStatus(jobState(background));
-          rows.push({ id: background.id, kind: 'job', name: snapshot.name, ...(parent ? { parent } : {}), ...(owner ? { topic: owner } : {}), status, started: snapshot.startedAt, ...(snapshot.state.type === 'ended' ? { ended: snapshot.state.at } : {}) });
-        }
-        for (const child of agent.children) {
-          const owner = agent === rootAgent ? rootAgent.extension?.childTopic(child.id) : topic;
-          const status = child.stopping ? 'ended' : childStatus(agentState(child));
-          const started = child.runtime ? Date.parse(child.session.sessionManager.getHeader()?.timestamp ?? '') : NaN;
-          rows.push({ id: child.id, kind: 'agent', name: child.name, ...(parent ? { parent } : {}), ...(owner ? { topic: owner } : {}), status, ...(Number.isFinite(started) ? { started } : {}) });
-          walk(child, owner, child.id);
-        }
-      };
-      walk(rootAgent, undefined, undefined);
-      const feed = rootAgent.view.feed, last = feed.items().length - 1, live = new Set(rows.map(row => row.id));
-      const current = rows.map(row => {
-        if (row.status !== 'ended' && row.status !== 'failed') { ended.delete(row.id); return row; }
-        const known = ended.get(row.id);
-        if (known && known.epoch !== feed.epoch) return row;
-        const child = { ...row, endSeq: known?.child.endSeq ?? last };
-        ended.set(row.id, { epoch: feed.epoch, child });
-        return child;
-      });
-      return [...current, ...[...ended.values()].flatMap(known => live.has(known.child.id) || known.epoch !== feed.epoch ? [] : [known.child])];
-    };
+    const topicChildren = (rootAgent: Agent): TopicChild[] => liveRecords(rootAgent, tree.view()).map(entry => {
+      const owner = entry.owner, top = chain(entry.kind === 'agent' ? entry.agent : owner).find(agent => agent.parent === rootAgent);
+      const topic = top ? rootAgent.extension?.childTopic(top.id) : entry.kind === 'job' ? entry.job.topic : undefined;
+      const started = entry.kind === 'job' ? Date.parse(entry.job.startedAt) : entry.agent.runtime ? Date.parse(entry.agent.session.sessionManager.getHeader()?.timestamp ?? '') : NaN;
+      return { id: entry.record.id, kind: entry.kind, name: entry.record.title ?? '', state: entry.record.state, ...(owner !== rootAgent ? { parent: agentPath(owner) } : {}), ...(topic ? { topic } : {}), ...(Number.isFinite(started) ? { started } : {}) };
+    });
     let rootRepublish = false;
     const republishRoot = () => { if (rootRepublish) return; rootRepublish = true; queueMicrotask(() => { rootRepublish = false; root().view.publish(); }); };
     const compose = (agent: Agent) => (own: Own): State => {
       const view = agentViewOf(agent);
-      const common = { ...own, dialogs: closeDialog ? [closeDialog, ...own.dialogs] : own.dialogs, pathEditor, ...(agent === tree.selected() ? { edit: edits.view() } : {}), agents: agentsFor(agent) };
+      const common = { ...own, jobs: [...agent.host.jobs.registry.jobs.values()].filter(job => job.mode.type === 'job' && job.state.type === 'running').map(job => job.id), dialogs: closeDialog ? [closeDialog, ...own.dialogs] : own.dialogs, pathEditor, ...(agent === tree.selected() ? { edit: edits.view() } : {}), agents: agentsFor(agent) };
       return view.type === 'root' ? { ...common, ...agent.view.topicsState(), children: topicChildren(agent), view: { ...view, type: 'root' } } : { ...common, view: { ...view, type: 'subagent' } };
     };
     const makeView = (agentRef: () => Agent, parent: Agent | undefined, name: string | undefined, cwd: string, topics: TopicModels | undefined): AgentView => {
@@ -358,7 +332,7 @@ Everything after -- is message text.
         compose: (own) => {
           const agent = agentRef(), state = compose(agent)(own);
           if (agent.parent) republishRoot();
-          for (const open of feeds.values()) if (open.selection.agent === agent) open.feed.state({ ...own, dialogs: state.dialogs, pathEditor: state.pathEditor, agents: state.agents, view: jobViewOf(open.selection, state.view.path), type: "state" });
+          for (const open of feeds.values()) if (open.selection.agent === agent) open.feed.state({ ...own, dialogs: state.dialogs, pathEditor: state.pathEditor, agents: state.agents, jobs: state.jobs, view: jobViewOf(open.selection, state.view.path), type: "state" });
           return state;
         },
         status: (value, message, dialog) => {
@@ -391,7 +365,7 @@ Everything after -- is message text.
     };
     type Viewed = Exclude<Selection, { type: "agent" }>;
     const feeds = new Map<string, { selection: Viewed; feed: ReturnType<typeof jobView> }>();
-    const viewedId = (current: Viewed) => current.type === "job" ? current.job.id : current.ref.id;
+    const viewedId = (current: Viewed) => current.job.id;
     const retire = (id: string) => {
       const open = feeds.get(id), current = tree.view();
       if (!open || open.feed.subscribed() || current.type !== "agent" && viewedId(current) === id) return;
@@ -402,14 +376,14 @@ Everything after -- is message text.
       const id = viewedId(selection);
       let open = feeds.get(id);
       if (!open) {
-        open = { selection, feed: jobView(selection.type === "job" ? liveSource(selection.job) : fileSource(selection.ref), () => { retire(id); selection.agent.host.jobs.viewChanged(); }) };
+        open = { selection, feed: jobView(liveSource(selection.job), () => retire(id)) };
         feeds.set(id, open);
         selection.agent.view.publish();
       }
       return open.feed;
     };
     const feedOf = (selection: Selection) => selection.type === "agent" ? selection.agent.view.feed : jobFeed(selection);
-    const sameView = (a: Selection, b: Selection): boolean => a.agent === b.agent && (a.type === "agent" ? b.type === "agent" : a.type === "job" ? b.type === "job" && a.job === b.job : b.type === "file" && a.ref.id === b.ref.id);
+    const sameView = (a: Selection, b: Selection): boolean => a.agent === b.agent && (a.type === "agent" ? b.type === "agent" : b.type === "job" && a.job === b.job);
     teardown.push(() => { for (const open of feeds.values()) open.feed.close(); });
     const switchView = (next: Selection) => {
       const previous = tree.view();
@@ -427,14 +401,24 @@ Everything after -- is message text.
     const tree: Tree = koaAgents.createTree({
       sdk, args: sdk.pi.parseArgs(restartArgs(parsed, undefined)), cwd: process.cwd(), agentDir, facts, browser, pathEditor, makeView,
       jobOutput: job => feeds.get(job.id)?.feed.output(),
-      jobWatched: job => feeds.get(job.id)?.feed.subscribed() ?? false,
-      jobChanged: (agent, job) => { if (feeds.has(job.id)) agent.view.publish(); republishRoot(); },
+      jobChanged: (agent, job) => {
+        if (job.state.type === 'ended') {
+          const open = feeds.get(job.id);
+          open?.feed.expire(root().id);
+          const current = tree.view();
+          if (current.type === 'job' && current.job === job) switchView({ type: 'agent', agent: root() });
+          if (open) { open.feed.close(); feeds.delete(job.id); }
+        }
+        agent.view.publish();
+        republishRoot();
+      },
       beforeStop: agent => {
-        const parent = (agent.parent ?? root()).id, inside = (member: Agent) => chain(member).includes(agent);
+        const parent = root().id, inside = (member: Agent) => chain(member).includes(agent);
         for (const member of tree.all()) if (inside(member)) member.view.feed.expire(parent);
         for (const open of feeds.values()) if (inside(open.selection.agent)) open.feed.expire(parent);
-        if (inside(tree.selected())) switchView({ type: "agent", agent: agent.parent ?? root() });
+        if (inside(tree.selected())) switchView({ type: "agent", agent: root() });
         for (const [id, open] of [...feeds]) if (inside(open.selection.agent)) retire(id);
+        root().view.publish();
       },
       changed: () => refreshRows(tree.selected()),
       select: switchView,
@@ -651,15 +635,9 @@ Everything after -- is message text.
         selection.agent.host.jobs.stop(selection.job);
         respond(response, 200, "{}");
       } },
-      "/job/clear": { method: "POST", access: "any", scope: "job", handle: (value, response, { address, selection }) => {
-        if (selection.type === "agent" || !isRecord(value) || value.id !== viewedId(selection)) { respond(response, 409, JSON.stringify({ error: "that job is not open" })); return; }
-        if (address.type === "selected") switchView({ type: "agent", agent: selection.agent });
-        if (selection.type === "job") selection.agent.host.jobs.clear(selection.job);
-        respond(response, 200, "{}");
-      } },
       "/job/log": { method: "GET", access: "any", scope: "job", handle: async (_value, response, { selection }) => {
         if (selection.type === "agent") { respond(response, 409, JSON.stringify({ error: "no job is open" })); return; }
-        const log = selection.type === "job" ? selection.job.mode.log : selection.ref.log;
+        const log = selection.job.mode.log;
         await serveFile(response, log, basename(log), 404);
       } },
       "/complete": { method: "POST", access: "alive", scope: "agent", handle: async (value, response, { agent, valid }) => {
@@ -926,7 +904,6 @@ Everything after -- is message text.
         if (await stepFile(request, response, agent.view.feed.itemFile, agent.view.state.cwd, agent.view.state.home, accessScoped)) return;
         if (request.method === "GET" && ["/images/", "/history", "/items"].some(path => url.pathname.startsWith(path))) access(agent, "any", url.searchParams.get("sessionId") ?? undefined);
         if (selection.type === "agent" ? agent.view.feed.handle(request, response, address) : request.method === "GET" && url.pathname === "/events" && jobFeed(selection).handle(request, response, address)) {
-          if (selection.type !== "agent") agent.host.jobs.viewChanged();
           return;
         }
         if (request.method === "GET" && url.pathname === "/") {

@@ -8,7 +8,7 @@ import { sessionDir } from "./koa-session-dir.ts";
 import type { AgentView, TopicModels } from "./koa-view.ts";
 import { openInbox, type Inbox } from "./koa-inbox.ts";
 import type { SessionRow, SessionScope } from "./koa-records.ts";
-import type { AgentEnd, JobPlace, JobRef, InProcessMessage, TopicId } from "./records.ts";
+import type { AgentEnd, JobPlace, InProcessMessage, TopicId } from "./records.ts";
 import type { AgentRow } from "./agents.ts";
 import { errorText, isRecord, contentText } from "./text.ts";
 import { agentPath, createPublisher, deriveRecords, jobsPath } from "./koa-status.ts";
@@ -87,10 +87,9 @@ export type Agent = {
 type Relationship = "own" | "peer" | "parent" | "relative";
 type Scoped = { agent: Agent; relationship: Relationship };
 
-export type Selection = { type: "agent"; agent: Agent } | { type: "job"; agent: Agent; job: BackgroundJob } | { type: "file"; agent: Agent; ref: JobRef };
+export type Selection = { type: "agent"; agent: Agent } | { type: "job"; agent: Agent; job: BackgroundJob };
 
 export type JobsView = {
-  watched(job: BackgroundJob): boolean;
   output(job: BackgroundJob): void;
   changed(job: BackgroundJob): void;
 };
@@ -149,7 +148,6 @@ type TreeOptions = {
   browser: boolean;
   pathEditor: boolean;
   jobOutput(job: BackgroundJob): void;
-  jobWatched(job: BackgroundJob): boolean;
   jobChanged(agent: Agent, job: BackgroundJob): void;
   facts: HostFacts;
   makeView(agent: () => Agent, parent: Agent | undefined, name: string | undefined, cwd: string, topics: TopicModels | undefined): AgentView;
@@ -280,9 +278,7 @@ export function createTree(options: TreeOptions): Tree {
 
   const view = (): Selection => selection ??= { type: "agent", agent: root };
   const select = (next: Selection): void => {
-    const previous = view();
     selection = next;
-    for (const agent of new Set([previous.agent, next.agent])) agent.host.jobs.viewChanged();
     records.changed();
   };
   const resolveView = (id: string): Selection | undefined => {
@@ -290,11 +286,7 @@ export function createTree(options: TreeOptions): Tree {
     if (agent) return { type: "agent", agent };
     for (const owner of all()) {
       const job = owner.host.jobs.job(id);
-      if (job) return { type: "job", agent: owner, job };
-    }
-    for (const owner of all()) {
-      const ref = owner.view.feed.jobFacts(id);
-      if (ref) return { type: "file", agent: owner, ref };
+      if (job?.state.type === "running") return { type: "job", agent: owner, job };
     }
   };
 
@@ -405,7 +397,6 @@ export function createTree(options: TreeOptions): Tree {
     const host: AgentHost = {
       get self() { return agent(); },
       facts, browser: options.browser, pathEditor: options.pathEditor, trusted, get records() { return records; }, jobs: createJobs({ changed: () => records?.changed(), path: () => jobsPath(agent()), sink: () => host.extension, place: facts.place, view: {
-        watched: job => options.jobWatched(job),
         output: job => options.jobOutput(job),
         changed: job => options.jobChanged(agent(), job),
       } }), extension: undefined,
@@ -631,7 +622,6 @@ export function createTree(options: TreeOptions): Tree {
       ended = true;
       inbox?.close();
       for (const agent of all()) agent.stopping = true;
-      root.host.jobs.dismissAll();
       records.changed(true);
       for (const agent of all().reverse()) {
         agent.view.cancelDialogs();

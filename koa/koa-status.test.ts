@@ -117,8 +117,8 @@ function member(name: string, parent?: Agent): Agent {
   return agent;
 }
 
-function job(agent: Agent, id: string, at?: number, watched = false): void {
-  agent.host.jobs.registry.jobs.set(id, Object.assign(Object.create(null), { id, command: id, state: at === undefined ? { type: "running" } : { type: "ended", at, end: { type: "exit", code: 0 } }, mode: { type: "job", name: id, origin: { type: "async_bash", service: false }, retention: { type: watched || at === undefined ? "retained" : "lingering" } } }));
+function job(agent: Agent, id: string, at?: number): void {
+  agent.host.jobs.registry.jobs.set(id, Object.assign(Object.create(null), { id, command: id, state: at === undefined ? { type: "running" } : { type: "ended", at, end: { type: "exit", code: 0 } }, mode: { type: "job", name: id, origin: { type: "async_bash", service: false } } }));
 }
 
 function closedTree(ids: string[]): void {
@@ -130,22 +130,6 @@ function closedTree(ids: string[]): void {
   }
 }
 
-test("shared budgets omit finished leaves first and keep complete ancestor chains", () => {
-  const root = member("");
-  const a = member("a", root), nested = member("b", a), c = member("c", root);
-  job(a, "old", 1); job(c, "new", 2); job(root, "live"); job(nested, "watched", 3, true);
-  const selection = { type: "agent" as const, agent: root };
-  const full = deriveRecords(root, selection, 20);
-  assert.equal(full.records.length, 7);
-  for (let budget = 0; budget <= 7; budget++) {
-    const body = deriveRecords(root, selection, budget);
-    assert.ok(body.records.length <= budget);
-    closedTree(body.records.map(record => record.id));
-  }
-  assert.ok(!deriveRecords(root, selection, 6).records.some(record => record.id === "agents/a/jobs/old"));
-  assert.deepEqual(deriveRecords(root, selection, 2).records.map(record => record.id), ["agents/a", "agents/a/agents/b"]);
-  assert.ok(deriveRecords(root, selection, 4).records.some(record => record.id === "jobs/live"));
-});
 
 test("stop marking excludes a whole subtree before teardown and late job endings cannot restore it", () => {
   const root = member(""), child = member("a", root), grandchild = member("b", child);

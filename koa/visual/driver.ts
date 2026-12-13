@@ -322,7 +322,6 @@ function captureTarget(name: string, scenario: Scenario): { selector: string; pa
     case "views/subagent-child":
       return { selector: "#path > .ko-path-row", padding: { top: 4, left: 4, bottom: 4, right: 4 } };
     case "jobs/job-running":
-    case "jobs/job-ended":
       return { selector: "#jobv, .koa-job-foot, #path", padding: { top: 0, left: 0, bottom: 0, right: 0 } };
     case "jobs/job-service":
       return { selector: "#jobv .ln:nth-child(-n+6), .koa-job-foot, #path, #latest", padding: { top: 0, left: 0, bottom: 0, right: 0 } };
@@ -551,8 +550,6 @@ async function driveJobs(web: Page, phases: string[], capture: (name: string) =>
             let ready: string;
             switch (phase) {
             case "job-running": ready = "document.querySelector('#path > .ko-path-row > .ko-path-crumb > [aria-current=page]')?.textContent==='make-verify'&&document.querySelector('.koa-job-state').textContent==='running'&&document.querySelector('#jobv').textContent.includes('test sidebar_breadcrumb_on_linux ... running')"
-            break;
-            case "job-ended": ready = "document.querySelector('#path > .ko-path-row > .ko-path-crumb > [aria-current=page]')?.textContent==='lint'&&document.querySelector('.koa-job-state').textContent==='exit 1'&&document.querySelector('#jobv').textContent.includes('could not compile `ko_server`')"
             break;
             case "job-service": ready = "document.querySelector('#path > .ko-path-row > .ko-path-crumb > [aria-current=page]')?.textContent==='main-watch'&&document.querySelector('#jobv .svc')?.textContent==='service'&&document.querySelector('.koa-job-state').textContent==='running'&&document.querySelector('#jobv').textContent.includes('Job rows open a log float')&&document.querySelectorAll('#jobv .ln').length===48"
             break;
@@ -1152,7 +1149,7 @@ async function testKoaWebviewExplicitRowExtents() {
         equal(width, true, 'Width change measures mounted rows')
         const jobFrames = await webviewJS<number>(web, '(async()=>{' + followHelpers + `
           if(koaTickRequests===0)throw Error('Frame counter did not see page layout');
-          const id='extent-job',snapshot={name:'idle',command:'true',service:false,startedAt:1700000000000,place:{type:'mac'},log:'/tmp/idle.log',state:{type:'ended',end:{type:'exit',code:0},at:1700000000001}};
+          const id='extent-job',snapshot={name:'idle',command:'true',service:false,startedAt:1700000000000,place:{type:'mac'},log:'/tmp/idle.log'};
           push({...view(root,[root]),view:{id,path:[root,{id,name:'idle',type:'job'}],type:'job',job:snapshot,record:'jobs/'+id}});
           push({type:'job-reset',view:id,epoch:'idle-job',start:0,end:0,data:''});
           await until(()=>!document.querySelector('#presentation')&&!document.querySelector('#jobv').hidden,3000);
@@ -2412,7 +2409,7 @@ const entries: Record<string, () => Promise<void>> = {
   "Agents": () => koaWebview("Agents", 960, 557, "agents", true, []),
   "SubagentView": () => koaWebview("SubagentView", 960, 557, "views", true, []),
   "ViewBar": () => koaWebview("ViewBar", 960, 557, "views", true, []),
-  "Jobs": () => koaWebview("Jobs", 960, 557, "jobs", true, ["job-running", "job-ended", "job-service"]),
+  "Jobs": () => koaWebview("Jobs", 960, 557, "jobs", true, ["job-running", "job-service"]),
   "Lightbox": () => koaWebview("testKoaWebviewLightbox", 960, 557, "lightbox", false, ["media-lightbox"]),
   "Paths": () => koaWebview("Paths", 960, 397, "paths", false, ["path-links"]),
   "Media": () => koaWebview("Media", 960, 557, "media", true, ["media-read-image"]),

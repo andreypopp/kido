@@ -55,16 +55,16 @@ export function createTopics(deps: { mint(): TopicId; changed(): void; since?: r
   };
 }
 
-export function topicKids(children: readonly TopicChild[], resolve: (topic: TopicId) => TopicId, seen: (topic: TopicId) => number | undefined, time: (child: TopicChild) => string): Map<TopicId, TopicKid[]> {
+export function topicKids(children: readonly TopicChild[], resolve: (topic: TopicId) => TopicId, time: (child: TopicChild) => string): Map<TopicId, TopicKid[]> {
   const known = new Set(children.map(child => child.id)), under = new Map<string | undefined, TopicChild[]>(), result = new Map<TopicId, TopicKid[]>();
   const add = <K, V>(map: Map<K, V[]>, key: K, value: V) => { const list = map.get(key); if (list) list.push(value); else map.set(key, [value]); };
   for (const child of children) add(under, child.parent !== undefined && known.has(child.parent) ? child.parent : undefined, child);
-  const shown = (child: TopicChild, topic: TopicId) => { if (child.status !== 'ended' && child.status !== 'failed') return true; const boundary = seen(topic); return child.endSeq !== undefined && (boundary === undefined || boundary < child.endSeq); };
   const visit = (parent: string | undefined, depth: number, hops: number) => {
     if (hops > 64) return;
     for (const child of under.get(parent) ?? []) {
-      const topic = child.topic && resolve(child.topic), visible = !!topic && shown(child, topic);
-      if (topic && visible) add(result, topic, { id: child.id, name: child.kind === 'agent' ? '@' + child.name : child.name, depth, status: child.status, time: time(child), ...(child.status === 'works' && child.started !== undefined ? { clock: child.started } : {}) });
+      const topic = child.topic && resolve(child.topic), visible = !!topic;
+      const status: TopicKid['status'] = child.state === 'working' || child.state === 'idle' ? 'works' : child.state === 'blocked' ? 'waits' : child.state === 'error' ? 'failed' : 'ended';
+      if (topic && visible) add(result, topic, { id: child.id, name: child.kind === 'agent' ? '@' + child.name : child.name, depth, status, time: time(child), ...(status === 'works' && child.started !== undefined ? { clock: child.started } : {}) });
       visit(child.id, visible ? depth + 1 : depth, hops + 1);
     }
   };

@@ -473,8 +473,9 @@ actions, page links and the view bar use it. The view bar is the
 library's path row (`koa/page/path.tsx`): when the names do not fit,
 the middle ancestors go into one "…" whose popup lists them; a
 change of the row's layout closes that popup, and Escape gives the
-focus back to the "…". A stop of the viewed
-subtree selects the nearest surviving ancestor. A switch publishes
+focus back to the "…". When the viewed subagent or job ends, its
+view closes and the page shows the root view; a client that named the
+view gets a gone-view record that names the root. A switch publishes
 state before transcript data, since links and image requests need the
 new identity. It cancels the external editor but does not rebuild an
 agent's feed or interrupt its work.
@@ -558,13 +559,12 @@ A client with its own navigation can name a view on each request.
 Named requests do not change the pane's selection. Only the selection
 change route does that. Selected event streams move on a switch;
 named streams stay with their feeds. A feed with subscribers keeps
-its epoch. A stopped agent sends named subscribers a gone-view record
-with the surviving parent, so clients can navigate back.
+its epoch. An ended subagent or job sends named subscribers a
+gone-view record with the root, so clients can navigate back.
 `ViewAddress` in `koa/koa-feed.ts` defines this distinction.
 
 The external draft editor has one owner: the selected agent. A named
-request for another agent cannot open it. A named job clear does not
-move the pane's selection. Agent feeds live with their agents; job
+request for another agent cannot open it. Agent feeds live with their agents; job
 feeds live while selected or subscribed, and a new job feed gets a
 new epoch.
 
@@ -1313,14 +1313,16 @@ editor; the former reads the file available to koa.
 not transcript items. The initial tail and subsequent chunks have
 absolute file offsets; earlier reads walk the file backward. The
 writer flushes before a file read. Reconnect catches up from the file
-and tail before sending the ending state, so an end cannot precede
-its last output. A different epoch resets the view.
+and tail. The end of the job closes its feed at once, also during a
+catch-up: the log keeps the last output. A different epoch resets the
+view.
 
-A job can be found in its owner's live registry or in transcript job
-facts. The page supplies an id, not a log path. A cleared registry
-record can still have a read-only log view; a missing log reports that
-it is gone. Stop uses the job's stop path and keeps the view. Clear
-removes the record and, for a selected view, returns to its owner.
+A job view exists only while its job runs in its owner's registry.
+The page supplies an id, not a log path. Stop uses the job's stop
+path; the end of the job closes the view ("Views"). A transcript job
+card has its `open` link only while the job runs: each agent state
+names the running jobs of that agent, so an ended job's link goes
+with the next state.
 
 `koa/page/job-output.ts` decodes incrementally, keeps supported SGR
 styles and strips other controls. Carriage returns replace a progress
@@ -1827,16 +1829,16 @@ A child stands under the topic of its `spawn_agent` or `async_bash`
 call; a nested child under the topic of its ancestor that the root
 started; a merged topic's children under its target. A child with no
 topic, or whose topic is not listed, is not in the widget. The
-root's state carries each such
-child's topic, parent, start, end and status (`topicChildren` in
-`koa/koa.ts`); the status is the one of its sidebar record
-(`agentState` and `jobState` in `koa/koa-status.ts`). The selected
+root's children are the sidebar records themselves: `topicChildren`
+in `koa/koa.ts` reads the same walk as the record derivation
+(`liveRecords` in `koa/koa-status.ts`), without its budget. So a
+child is in the widget exactly while its record exists, with the
+record's path as its id and the record's state; an ended job or a
+stopped subagent leaves the widget in the same state that removes its
+record. A subagent whose turn settled stays, with the state `done`.
+The page maps the state to a mark only for the look. The selected
 topic lists its children as rows that open their views; another
-topic shows one mark for each child that works, waits or failed. An
-ended or failed child stays until its topic has been seen past its
-end, by the unread owner's saved seq (`seenUpTo` in
-`koa/page/scroll.ts`) against the feed's seq at the child's end; so it
-survives a reload as unread does, and a rebuild ends it.
+topic shows one mark for each child that works, waits or failed.
 
 The order is the newest activity first, and it follows every
 activity. A topic's activity is the time of its newest message, which
@@ -2158,7 +2160,7 @@ in a child-process callback.
 The subagent and job records are derived, never written one by one.
 `deriveRecords` in `koa/koa-status.ts` is a pure function from the
 tree (each agent's view, life, dialogs and the selection) and each
-agent's retained jobs to the whole record set of the `agents` and
+agent's running jobs to the whole record set of the `agents` and
 `jobs` subtrees. Every revision contains each record's ancestors by
 construction: a record of a stopped or stopping agent's subtree is
 not in it, so no job completion can restore that subtree. A report
@@ -2215,17 +2217,15 @@ also with `--browser`.
 The budget is pane-wide: ko's `status_record_limit` from
 `GET /version`, less one slot for the root and the pane's records
 outside the two subtrees. The derivation fits the budget by removing
-whole entries only: first the lingering finished jobs, oldest first;
-then it admits agents parent first and the remaining jobs of admitted
-agents. It never publishes more records than ko keeps, so ko's
+whole entries only: it admits agents parent first and then the jobs
+of admitted agents. It never publishes more records than ko keeps, so ko's
 eviction never cuts a subtree. A 409 for capacity, because another
 writer added records, makes the next attempt read the pane again.
 
-A finished job's record lingers for `KO_JOB_RECORD_LINGER_MS` only
-while not watched. An event-stream subscriber, selected or named,
-retains it; selection without a subscriber does not. A keepalive
-detects a lost subscriber. A dismissed job leaves the derivation.
-Omitting a row does not stop the job.
+A job's record exists only while the job runs; its end removes the
+record, and the agent still gets the ending notice. A close of a job
+record stops the job. Omitting a row for the budget does not stop the
+job.
 
 `signalJob` accepts only a registry job, never a pid supplied by a
 tool or message. It signals a local group only while its owned child

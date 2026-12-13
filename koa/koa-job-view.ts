@@ -1,37 +1,20 @@
-import { closeSync, existsSync, openSync, readSync, fstatSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { BackgroundJob } from "./koa-agent.ts";
-import type { JobRef } from "./records.ts";
 import { frame, forget, send, follow, take, expire, type ViewAddress } from "./koa-feed.ts";
 import { LOG_CHUNK, readLog } from "./koa-job-log.ts";
 import type { LogChunk, PageRecord } from "./koa-records.ts";
 import { mintId } from "./text.ts";
 
-const KEEPALIVE_MS = 15000;
-
 type Cursor = { sent: number; busy: boolean; stateDue: boolean };
 
-type Source = { id: string; log: string; logged(): number; tail(): Buffer; flushed(): Promise<void>; missing(): boolean };
+type Source = { id: string; log: string; logged(): number; tail(): Buffer; flushed(): Promise<void> };
 
 export const liveSource = (job: BackgroundJob): Source => ({
-  id: job.id, log: job.mode.log, missing: () => !existsSync(job.mode.log),
+  id: job.id, log: job.mode.log,
   logged: () => job.mode.logged,
   tail: () => job.tail,
   flushed: () => job.state.type === "ended" ? job.mode.logClosed : new Promise(done => { try { job.mode.output.write("", () => done()); } catch { done(); } }),
 });
-
-export function fileSource(ref: JobRef): Source {
-  let size = 0, tail = Buffer.alloc(0), missing = false;
-  try {
-    const fd = openSync(ref.log, "r");
-    try {
-      size = fstatSync(fd).size;
-      tail = Buffer.alloc(Math.min(size, 64 * 1024));
-      readSync(fd, tail, 0, tail.length, size - tail.length);
-    } finally { closeSync(fd); }
-  } catch { missing = true; }
-  return { id: ref.id, log: ref.log, missing: () => missing, logged: () => size, tail: () => tail, flushed: () => Promise.resolve() };
-}
 
 export function jobView(source: Source, empty: () => void = () => {}) {
   const epoch = mintId();
@@ -46,7 +29,6 @@ export function jobView(source: Source, empty: () => void = () => {}) {
     const end = source.logged();
     send(response, frame({ type: "job-reset", view: source.id, epoch, start: tailStart(), end, data: source.tail().toString("base64") }), "reset");
     cursors.set(response, { sent: end, busy: false, stateDue: false });
-    if (source.missing()) send(response, frame({ type: "job-gone", view: source.id }), "live");
   };
   const pump = async (response: ServerResponse): Promise<void> => {
     const cursor = cursors.get(response);
@@ -95,9 +77,7 @@ export function jobView(source: Source, empty: () => void = () => {}) {
     handle(request: IncomingMessage, response: ServerResponse, address: ViewAddress = { type: "selected" }): boolean {
       const url = new URL(request.url ?? "/", "http://koa");
       if (request.method !== "GET" || url.pathname !== "/events") return false;
-      const keepalive = setInterval(() => { if (!response.destroyed && !response.writableEnded) response.write(":\n\n"); }, KEEPALIVE_MS);
-      keepalive.unref();
-      response.once("close", () => { clearInterval(keepalive); forget(response); });
+      response.once("close", () => forget(response));
       response.writeHead(200, { "Content-Type": "text/event-stream" });
       response.flushHeaders();
       follow(subscribers, response, address, empty, url.searchParams.has("koa"));

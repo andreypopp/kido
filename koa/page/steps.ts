@@ -123,7 +123,7 @@ export function stepParts(step: StepInput & { args: Record<string, unknown> }, i
   }
   if (step.kind !== 'block') return [];
   const { block } = step, parts: Part[] = [];
-  const log = (job: NonNullable<Extract<Block, { type: 'tool' }>['job']>): Part => ({ kind: 'log', job, text: 'log: ' + job.log + (job.gone ? '' : ' open') });
+  const log = (job: NonNullable<Extract<Block, { type: 'tool' }>['job']>): Part => ({ kind: 'log', job, text: 'log: ' + job.log });
   if (block.type === 'thinking' && block.redacted) parts.push({ kind: 'redacted', text: block.text || 'Redacted thinking' });
   else if (block.type === 'tool') {
     if (block.post) return [...block.state.type === 'done' && block.state.error && block.state.result?.text ? [{ kind: 'result' as const, text: block.state.result.text, note: true }] : [], ...typeof step.args.message === 'string' ? [{ kind: 'prose' as const, text: step.args.message }] : []];

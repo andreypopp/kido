@@ -13,7 +13,7 @@ test("a response that moved to another feed gets nothing from a pump that was re
   await writeFile(log, Buffer.alloc(200000, 120));
   let release: () => void = () => {};
   const gate = new Promise<void>(resolve => { release = resolve; });
-  const view = jobView({ id: "j", log, missing: () => false, logged: () => 200000, tail: () => Buffer.alloc(1000), flushed: () => gate });
+  const view = jobView({ id: "j", log, logged: () => 200000, tail: () => Buffer.alloc(1000), flushed: () => gate });
   const server = createServer((request, response) => { view.handle(request, response); });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   t.after(() => { server.closeAllConnections(); server.close(); });
