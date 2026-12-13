@@ -968,8 +968,18 @@ its live cells. The command palette keeps the system's status colours.
 
 A child row whose record has a `colour` draws its title in the ink of
 that koa topic colour, so a topic reads the same in the sidebar and in
-koa's page; nothing else in the row takes the colour. The error colour
-wins over it, and a quiet title dims it as it dims the ink.
+koa's page; nothing else in the row takes the colour, except the
+label. The error colour wins over it, and a quiet title dims it as it
+dims the ink.
+
+A child row whose record has a `label` draws it in the clock's slot,
+in place of the elapsed clock: the clock's font, gap to the mark and
+centre line, never cut, so the title cuts before it. It is the
+record's topic ink when the record has a colour, otherwise the
+clock's faint tone, at full strength on an error or a quiet row,
+because it is not status (design agent, 2026-12-13). The app does not
+format it; koa writes "99+". The pane row and the folded children
+line show no label.
 `webview/ui/topic-colour.css` is the one source of the hue rotations
 and the ink rule: `app/scripts/gen-topic-colours.py` writes them into
 `app/App/TopicColours.swift` (`make schemas`; lint compares). The

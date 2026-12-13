@@ -26,6 +26,13 @@ private func programs(_ rows: [SidebarRow]) -> [String] { rows.filter { if case 
 
 
 
+@Test func recordLabelsReachRows() throws {
+    let records = try JSONDecoder().decode([KoSchema.ProgramRecord].self, from: Data(#"[{"id":"","state":"idle","label":"root"},{"id":"a","state":"idle","label":"3"},{"id":"a/b","state":"working","label":"99+"}]"#.utf8))
+    let snapshot = makeSnapshot([pane(0, records: records)], client: away)
+    let expanded = sidebarRows(snapshot, expanded: snapshot.sidebarRowIDs)
+    #expect(expanded.map(\.label) == [nil, "3", "99+"])
+}
+
 @Test func recordColoursReachRows() throws {
     let records = try JSONDecoder().decode([KoSchema.ProgramRecord].self, from: Data(#"[{"id":"a","state":"idle","colour":3},{"id":"a/b","state":"working","colour":5}]"#.utf8))
     let snapshot = makeSnapshot([pane(0, records: records)], client: away)

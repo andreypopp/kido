@@ -331,7 +331,7 @@ final class SidebarCell: NSTableCellView {
         toolTip = row.runtime?.failure
         runtimeText = row.runtime.map(suffixText)
         let folded = row.hidden.isEmpty ? "" : "\(row.hidden.count) folded children"
-        setAccessibilityLabel([row.title, row.runtime.map { "runtime " + $0.name }, row.secondText, folded, row.indicatorDescription].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
+        setAccessibilityLabel([row.title, row.label, row.runtime.map { "runtime " + $0.name }, row.secondText, folded, row.indicatorDescription].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
         setAccessibilityValue(nil)
         updateClock(now: now)
         needsLayout = true
@@ -339,7 +339,7 @@ final class SidebarCell: NSTableCellView {
     }
     func updateClock(now: Int) {
         guard let row else { return }
-        let next = row.started.map { sidebarElapsed(started: $0, now: now) } ?? ""
+        let next = row.label ?? row.started.map { sidebarElapsed(started: $0, now: now) } ?? ""
         guard next != clock else { return }
         let oldWidth = clockWidth
         clockWidth = (next as NSString).size(withAttributes: [.font: metrics.code]).width
@@ -444,7 +444,7 @@ final class SidebarCell: NSTableCellView {
             }
             context?.setAlpha(1)
             if dirtyRect.intersects(g.clock) {
-                SidebarText(clock, font: metrics.code).draw(at: NSPoint(x: g.clock.minX, y: g.clock.minY + metrics.code.ascender), color: theme.faint)
+                SidebarText(clock, font: metrics.code).draw(at: NSPoint(x: g.clock.minX, y: g.clock.minY + metrics.code.ascender), color: row.label != nil ? row.colour.map { theme.recordInk($0) } ?? theme.faint : theme.faint)
             }
             if close.isHidden, dirtyRect.intersects(g.close) {
                 context?.setAlpha(pending ? 0.5 : 1)

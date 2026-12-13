@@ -279,6 +279,36 @@ fn status_route_replaces_subtrees_atomically() {
     assert_eq!(records(&cleared).len(), 2);
     assert_eq!(record(&cleared, "")["app"], "koa");
     assert_eq!(record(&cleared, "outside")["state"], "idle");
+    for state in [
+        json!({"state":"idle"}),
+        json!({"state":"working","progress":0}),
+    ] {
+        let mut body = state;
+        body["type"] = json!("set");
+        body["id"] = json!("labelled");
+        body["label"] = json!("3");
+        assert_eq!(
+            s.ko(
+                &["api", "-X", "POST", "--input", "-", &path],
+                &body.to_string()
+            )
+            .json(),
+            json!({})
+        );
+        let status = probe.next();
+        assert_eq!(record(&status, "labelled")["label"], "3");
+    }
+    let osc = probe.osc("id=labelled:state=idle");
+    assert!(record(&osc, "labelled")["label"].is_null());
+    for label in ["", "12345678901234567"] {
+        let body = json!({"type":"set","id":"labelled","state":"idle","label":label});
+        crate::panes::refused(
+            crate::panes::api(&s, None, "POST", &path, &body),
+            400,
+            "invalid",
+            "",
+        );
+    }
     for colour in 0..=5 {
         let body =
             json!({"type":"set","id":"coloured","state":"working","progress":0,"colour":colour});

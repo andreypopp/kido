@@ -186,6 +186,7 @@ fn report_of(record: &frame::Record<'_>) -> Option<StatusReport> {
     Some(StatusReport::Set {
         record: StatusRecord {
             colour: None,
+            label: None,
             id,
             state,
             app: text(record.app).map(TryInto::try_into).transpose().ok()?,

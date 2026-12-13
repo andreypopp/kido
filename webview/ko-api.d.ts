@@ -1497,6 +1497,8 @@ export interface components {
             closeable?: boolean;
             colour?: components["schemas"]["RecordColour"];
             id: components["schemas"]["StatusId"];
+            /** @description A short text shown in the trailing slot, in place of the elapsed clock. */
+            label?: string;
             msg?: string;
             /** @description True: the program delivers a user message for this non-root record to its agent. */
             promptable?: boolean;
@@ -1865,6 +1867,7 @@ export interface components {
             closeable?: boolean;
             colour?: components["schemas"]["RecordColour"];
             id: components["schemas"]["StatusId"];
+            label?: components["schemas"]["StatusText16"];
             msg?: components["schemas"]["StatusText2048"];
             /** @description True: the program delivers a user message for this non-root record to its agent. */
             promptable?: boolean;
@@ -1898,6 +1901,7 @@ export interface components {
             closeable?: boolean;
             colour?: components["schemas"]["RecordColour"];
             id: components["schemas"]["StatusId"];
+            label?: components["schemas"]["StatusText16"];
             msg?: components["schemas"]["StatusText2048"];
             /** @description True: the program delivers a user message for this non-root record to its agent. */
             promptable?: boolean;
@@ -1933,6 +1937,8 @@ export interface components {
             /** @constant */
             type: "replace_subtrees";
         };
+        /** @description One to 16 UTF-8 bytes, without control characters. */
+        StatusText16: string;
         /** @description One to 192 UTF-8 bytes, without control characters. */
         StatusText192: string;
         /** @description One to 2048 UTF-8 bytes, without control characters. */

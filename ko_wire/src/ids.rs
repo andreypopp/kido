@@ -231,6 +231,7 @@ const MAX_STATUS_ID: usize = 128;
 const MAX_STATUS_NAME: usize = 32;
 const MAX_STATUS_DEPTH: usize = 8;
 pub const MAX_STATUS_TITLE: usize = 192;
+pub(crate) const MAX_STATUS_LABEL: usize = 16;
 pub const MAX_STATUS_MESSAGE: usize = 2048;
 
 fn status_name(text: &str) -> bool {

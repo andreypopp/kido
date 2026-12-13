@@ -503,9 +503,14 @@ import WebKit
         list.captionDelay = 0
         window.contentView = list
         let records: [KoSchema.ProgramRecord] = (0...5).map { (index: Int) in .idle(.init(colour: index, id: "topic-\(index)", title: "Topic \(index)")) } + [
-            .working(.init(colour: 2, id: "selected", selection: .selected, title: "Selected topic")),
+            .idle(.init(colour: 1, id: "labelled", label: "3", title: "Labelled topic")),
+            .idle(.init(id: "uncoloured", label: "12", title: "Uncoloured topic")),
+            .idle(.init(colour: 2, id: "long-title", label: "16-byte-label-xx", title: "A long topic title that must cut before its trailing label")),
+            .working(.init(colour: 3, id: "running", label: "99+", started: 1, title: "Working topic")),
+            .blocked(.init(id: "blocked", title: "Blocked topic")),
+            .working(.init(colour: 2, id: "selected", label: "3", selection: .selected, title: "Selected topic")),
             .done(.init(colour: 3, id: "ended", title: "Completed topic")),
-            .error(.init(colour: 4, id: "error", msg: "Failure caption", title: "Failed topic")),
+            .error(.init(colour: 4, id: "error", label: "1", msg: "Failure caption", title: "Failed topic")),
             .idle(.init(colour: 5, id: "folded", title: "Folded head")),
             .idle(.init(colour: 1, id: "folded/child", title: "Hidden child"))
         ]
@@ -524,6 +529,15 @@ import WebKit
             list.terminalDark = dark
             list.layer?.backgroundColor = colors.background.cgColor
             list.showFixture(fixture, expanded: [.pane(.init(number: 0), .init(number: 2000))])
+            for index in list.visualRows.indices where list.visualRows[index].label != nil {
+                let label = try XCTUnwrap(list.visualRows[index].label)
+                let cell = try XCTUnwrap(list.visualTable.view(atColumn: 0, row: index, makeIfNecessary: true) as? SidebarCell)
+                XCTAssertEqual(cell.clock, label)
+                XCTAssertTrue(cell.accessibilityLabel()?.contains(label) == true)
+                cell.updateClock(now: 120_000_000_000)
+                XCTAssertEqual(cell.clock, label)
+            }
+            XCTAssertEqual(list.visualRows.first { $0.title == "Blocked topic" }?.secondText, "needs your input")
             let accent = topicTheme.accent.usingColorSpace(.sRGB)!
             let fg = topicTheme.ink.usingColorSpace(.sRGB)!
             let script = """

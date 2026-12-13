@@ -3646,6 +3646,10 @@
           "id": {
             "$ref": "#/components/schemas/StatusId"
           },
+          "label": {
+            "description": "A short text shown in the trailing slot, in place of the elapsed clock.",
+            "type": "string"
+          },
           "msg": {
             "type": "string"
           },
@@ -4997,6 +5001,9 @@
           "id": {
             "$ref": "#/components/schemas/StatusId"
           },
+          "label": {
+            "$ref": "#/components/schemas/StatusText16"
+          },
           "msg": {
             "$ref": "#/components/schemas/StatusText2048"
           },
@@ -5104,6 +5111,9 @@
               "id": {
                 "$ref": "#/components/schemas/StatusId"
               },
+              "label": {
+                "$ref": "#/components/schemas/StatusText16"
+              },
               "msg": {
                 "$ref": "#/components/schemas/StatusText2048"
               },
@@ -5175,6 +5185,13 @@
             "type": "object"
           }
         ]
+      },
+      "StatusText16": {
+        "description": "One to 16 UTF-8 bytes, without control characters.",
+        "maxLength": 16,
+        "minLength": 1,
+        "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]+$",
+        "type": "string"
       },
       "StatusText192": {
         "description": "One to 192 UTF-8 bytes, without control characters.",
