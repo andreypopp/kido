@@ -106,7 +106,19 @@ if (context.fixture === 'TopicsWidget') {
   }
   context.captured.add('geometry');await web.setViewportSize({width:1080,height:800});await ready(web);
   await web.locator('#topics .ko-topic-new').click();await context.until(web,"document.body.classList.contains('empty-topic')&&!document.querySelector('#presentation')");
+  equal(await js(web, "(()=>{const latest=document.querySelector('#latest');return getComputedStyle(latest).opacity==='0'&&latest.getAnimations().length===0})()"), true, 'A new topic hides Latest without a fade');
   const centred=await js(web,"(()=>{const d=document.querySelector('#dock').getBoundingClientRect();return Math.abs(d.top+d.height/2-innerHeight/2)<1&&d.width<=560&&Math.abs(d.left+d.width/2-360)<1})()");equal(centred,true,'The empty composer is centred in the measure and capped at 560');await capture('fresh');
+  await web.route('**/sessions/list', async route => { await route.fulfill({ json: { rows: [] } }); });
+  await web.route('**/prompt', async route => { equal(JSON.parse(route.request().postData() ?? '{}').text, '/resume'); await route.fulfill({ json: { disposition: 'handled', row: false, action: { type: 'session', kind: 'resume' } } }); });
+  await js(web, "window.composer.setText('/resume')"); await web.locator('#prompt .cm-content').press('Enter');
+  await context.until(web, "!document.querySelector('#sessions').hidden||document.querySelector('#dialogs')?.textContent.includes('Switch session?')");
+  if (await web.locator('#dialogs').getByRole('button', { name: /^Switch/ }).count()) await web.locator('#dialogs').getByRole('button', { name: /^Switch/ }).click();
+  await context.until(web, "!document.querySelector('#sessions').hidden&&!document.body.classList.contains('empty-topic')"); await ready(web);
+  await context.until(web, "(()=>{const dock=document.querySelector('#dock').getBoundingClientRect();return Math.abs(parseFloat(getComputedStyle(document.body).getPropertyValue('--dock-h'))-dock.height)<1})()");
+  equal(await js(web, "(()=>{const dock=document.querySelector('#dock').getBoundingClientRect(),list=document.querySelector('#sessions').getBoundingClientRect(),height=parseFloat(getComputedStyle(document.body).getPropertyValue('--dock-h'));return Math.abs(dock.bottom-innerHeight)<1&&Math.abs(height-dock.height)<1&&Math.abs(list.bottom-dock.top)<1})()"), true, 'Sessions puts the empty-topic dock at the bottom and measures the list above it '+JSON.stringify(await js(web,"(()=>{const d=document.querySelector('#dock').getBoundingClientRect(),s=document.querySelector('#sessions').getBoundingClientRect();return {dock:d.toJSON(),list:s.toJSON(),height:getComputedStyle(document.body).getPropertyValue('--dock-h'),viewport:innerHeight}})()")));
+  await web.keyboard.press('Escape'); await context.until(web, "document.querySelector('#sessions').hidden&&document.body.classList.contains('empty-topic')"); await ready(web);
+  equal(await js(web, "(()=>{const dock=document.querySelector('#dock').getBoundingClientRect();return Math.abs(dock.top+dock.height/2-innerHeight/2)<1})()"), true, 'Closing Sessions centres the empty-topic dock again');
+  await web.unroute('**/sessions/list'); await web.unroute('**/prompt');
   await show('5');await js(web,`window.composer.setText("Can the sidebar show a job's log in a float?")`);await web.locator('#prompt .cm-content').press('Enter');await context.until(web,"document.querySelector('#items').textContent.includes('sidebar show')");await capture('unnamed');
   await web.locator('#topics .ko-topic[data-topic-colour="5"] .ko-topic-name').dblclick();await context.until(web,"!!document.querySelector('#topics input')");await capture('rename');await web.locator('#topics input').press('Escape');
   equal(await js(web,"document.activeElement.closest('#prompt')!==null"),true,'Rename Escape returns focus to the composer');
@@ -290,7 +302,7 @@ function captureTarget(name: string, scenario: Scenario): { selector: string; pa
     case "dialogs/dialog-select":
     case "dialogs/dialog-editor":
     case "sessions/sessions-confirm":
-      return { selector: "#dock .ko-band", padding: { top: 8, left: 8, bottom: 8, right: 8 } };
+      return { selector: "#dock .ko-band:not(.koa-latest)", padding: { top: 8, left: 8, bottom: 8, right: 8 } };
     case "exit/times":
       return { selector: ".step", padding: { top: 4, left: 4, bottom: 4, right: 4 } };
     case "failed/exited":

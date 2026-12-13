@@ -13,6 +13,7 @@
 .koa-dock .koa-drop { color: var(--ko-fg); }
 .koa-latest { position: absolute; bottom: 100%; left: 0; right: 0; padding: 0 var(--side); min-height: var(--h-row); opacity: 0; pointer-events: none; transition: opacity 120ms; }
 .koa-latest.show { opacity: 1; pointer-events: auto; }
+.empty-topic .koa-latest, .koa-session-controls ~ .koa-latest { opacity: 0; pointer-events: none; transition: none; }
 .koa-dock .ko-foot-cells { margin-top: var(--s-1); }
 .koa-dock .ko-foot-cell:first-child { flex: 0 1 auto; }
 .koa-dock .ko-foot-cell:last-child { min-width: 0; max-width: 40cqw; }

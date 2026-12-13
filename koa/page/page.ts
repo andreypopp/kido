@@ -1989,7 +1989,7 @@ function topicPresentation() {
   host.dataset.form = topicsForm;
   const current = topics.shown(), topic = root?.topics.find(topic => topic.id === current);
   for (const id of ['transcript', 'dock']) { if (root) element(id).dataset.topicColour = String(topic?.colour ?? 'new'); else delete element(id).dataset.topicColour; }
-  document.body.classList.toggle('empty-topic', !!root && !topic && !order.some(seq => { const item = shown(seq); return item && item.kind !== 'annotations' && item.kind !== 'retopic'; }) && !isSubmitting() && !scrolling.unread.pendingSends.some(send => send.topic === current));
+  document.body.classList.toggle('empty-topic', !sessionsOpen() && !!root && !topic && !order.some(seq => { const item = shown(seq); return item && item.kind !== 'annotations' && item.kind !== 'retopic'; }) && !isSubmitting() && !scrolling.unread.pendingSends.some(send => send.topic === current));
 }
 const runTime = (ms: number) => { const seconds = Math.max(0, Math.floor(ms / 1000)); return seconds < 60 ? seconds + 's' : Math.floor(seconds / 60) + 'm' + String(seconds % 60).padStart(2, '0') + 's'; };
 let kidTick: ReturnType<typeof setTimeout> | undefined;
@@ -2277,7 +2277,7 @@ function dockModel(): Dock {
   const path = displayPath(state.cwd).replace(/\/$/, ''), slash = path.lastIndexOf('/');
   const drop = draft.hover && !state.edit;
   return {
-    view: state.view.id,
+    view: JSON.stringify([state.view.id, topics.shown()]),
     draftOff: hasFailed() || state.dialogs.length > 0 || sessionPicker === 'confirm',
     picking: pickerModel?.kind,
     sessions: sessionsOpen() ? { shown: sessionsModel().kind === 'list' ? sessionList?.model.rows.length ?? 0 : 0, total: sessionRows[sessionScope]?.length ?? 0, scope: sessionScope } : undefined,
@@ -2312,6 +2312,7 @@ function closeSessions() {
   document.removeEventListener('keydown', sessionKeys, { capture: true });
   sessionRows = {}; sessionList = undefined;
   sessionPicker = 'closed';
+  topicPresentation();
   dialogs();
   renderSessionPage(undefined, '');
   if (sessionDraft !== undefined) { const text = sessionDraft; sessionDraft = undefined; editor.plain(false); editor.setText(text); }
@@ -2335,6 +2336,7 @@ function sessionsModel(): Sessions {
   return model;
 }
 function refreshSessions() {
+  topicPresentation();
   if (sessionsOpen()) renderSessionPage(sessionsModel(), '@' + (state.view.path[0]?.name ?? 'koa'));
 }
 function markSession(index: number) {
