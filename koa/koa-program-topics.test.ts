@@ -1,49 +1,93 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { realFixture, writeSession } from './koa-program-fixture.ts';
 import { ofType, pollUntil, gatedCommand, selfPane } from './koa-agent-fixture.ts';
-import { parseTopicId } from './records.ts';
 import type { Routes } from './page/http.ts';
+import { TOPIC, MESSAGE } from './koa-topics.ts';
 import { contentText } from './text.ts';
-import type { WireItem } from './koa-records.ts';
-import { TURN, TOPIC, TURN_TOPIC, turnDetails } from './koa-topics.ts';
+import { selectTopicRows } from './runs.ts';
+import { parseTopicId, type TopicId } from './records.ts';
+const topicOf = (value: string): TopicId => { const id = parseTopicId(value); assert.ok(id); return id; };
 
 const A = 'aaaaaaaa', B = 'bbbbbbbb';
 type App = Awaited<ReturnType<typeof realFixture>>;
 const send = (app: App, text: string, topic = A) => app.post('prompt', { topic, text, mode: 'prompt', attachments: [] });
 function state(app: App) {
-  const value = app.records().filter(ofType('state')).at(-1);
-  assert.ok(value);
-  return value;
+  const value = app.records().filter(ofType('state')).at(-1); assert.ok(value); return value;
 }
-function branch(app: App) {
-  const file = state(app).sessionFile;
-  assert.ok(file);
-  return SessionManager.open(file).getBranch();
-}
-
-const releaseGate = `async ctx => { const { watch, existsSync, writeFileSync } = await import('node:fs'); const { join } = await import('node:path'); await new Promise((resolve, reject) => { const path = join(ctx.cwd, 'release'); const finish = error => { clearTimeout(timer); watcher.close(); error ? reject(error) : resolve(); }; const check = () => { if (existsSync(path)) finish(); }; const watcher = watch(ctx.cwd, check); const timer = setTimeout(() => finish(new Error('input gate timed out')), 5000); writeFileSync(join(ctx.cwd, 'entered'), 'entered'); check(); }); }`;
-const inputHook = (text: string) => `export default function(pi) { pi.on('input', async (event, ctx) => { if (event.text === ${JSON.stringify(text)}) await (${releaseGate})(ctx); }); }`;
-
+function branch(app: App) { const file = state(app).sessionFile; assert.ok(file); return SessionManager.open(file).getBranch(); }
 async function finished(app: App, text: string, topic = A) {
   const cursor = app.count();
-  assert.deepEqual((await send(app, text, topic)).status, 200);
+  assert.equal((await send(app, text, topic)).status, 200);
   await app.until(ofType('item', record => record.item.kind === 'assistant' && record.item.final), cursor);
   await app.until(ofType('state', record => !record.working), app.count() - 1);
 }
-async function pageItems(app: App): Promise<Routes['/items']['response']> {
-  const current = state(app), topics = 'topics' in current && current.topics.length ? current.topics.map(row => row.id) : [undefined];
-  const pages: Routes['/items']['response'][] = await Promise.all(topics.map(async topic => {
-    const response = await fetch(app.url(`items?before=${Number.MAX_SAFE_INTEGER}${topic ? '&topic=' + topic : ''}`));
-    assert.deepEqual(response.status, 200); return response.json();
-  }));
-  const rows = new Map<number, WireItem>();
-  for (const page of pages) for (const item of page.items) if (rows.get(item.seq)?.kind !== 'assistant' || item.kind !== 'notify') rows.set(item.seq, item);
-  return { epoch: pages[0].epoch, from: Math.min(...pages.map(page => page.from)), more: pages.some(page => page.more), items: [...rows.values()].sort((a, b) => a.seq - b.seq) };
-}
+test('archive notices enter context without a turn or a page row', { timeout: 15000 }, async t => {
+  const app = await realFixture(t, { settings: { koa: { topics: { model: 'off' } } }, replies: [
+    { text: 'initial' }, { text: 'next' },
+    { tools: [{ name: 'post_message', args: { topic: A, message: 'New input answer' } }] }, { text: 'done' },
+  ], extensions: { 'back.ts': `export default function(pi){pi.registerCommand('back',{description:'rebuild',handler:async(_args,ctx)=>{const entry=ctx.sessionManager.getLeafId();await ctx.navigateTree(entry,{summarize:false})}})}` } });
+  await finished(app, 'Archive subject');
+  await app.post('topics/name', { topic: A, name: 'Archive subject' });
+  const notices = () => branch(app).flatMap(entry => entry.type === 'custom_message' && entry.customType === 'koa.topic-notice' ? [entry] : []);
+  const before = await pageItems(app), cursor = app.count();
+  assert.equal((await app.post('topics/archive', { topic: A, archived: true })).status, 200);
+  assert.equal(notices().length, 1);
+  assert.equal(notices()[0].content, `[topic ${A}: Archive subject] The user archived this topic. Post into it only when it has new input.`);
+  assert.equal(notices()[0].display, false);
+  assert.equal(state(app).working, false); assert.equal(app.provider.requests.length, 1);
+  assert.deepEqual((await pageItems(app)).items, before.items);
+  assert.equal(app.records().slice(cursor).filter(ofType('item')).length, 0);
+  await app.post('topics/archive', { topic: A, archived: true });
+  assert.equal(notices().length, 1);
+  await finished(app, 'Next request');
+  assert.match(JSON.stringify(app.provider.requests[1].body.messages), /The user archived this topic\. Post into it only when it has new input\./);
+  await app.post('topics/archive', { topic: A, archived: false });
+  assert.equal(notices().length, 2);
+  assert.equal(notices()[1].content, `[topic ${A}: Archive subject] The user restored this topic from the archive.`);
+  await app.post('topics/archive', { topic: A, archived: true });
+  await finished(app, 'New input');
+  assert.equal(notices().length, 3);
+  const current = state(app); assert.ok('topics' in current); assert.equal(current.topics.find(row => row.id === A)?.archived, false);
+  const rows = (await pageItems(app)).items;
+  const rebuild = app.count(); await send(app, '/back'); await app.until(ofType('reset'), rebuild);
+  assert.equal((await pageItems(app)).items.some(item => JSON.stringify(item).includes('The user archived this topic') || JSON.stringify(item).includes('The user restored this topic')), false);
+  assert.equal(rows.some(item => JSON.stringify(item).includes('The user archived this topic')), false);
+  assert.deepEqual(app.provider.violations, []);
+});
+
+test('root posts go to their topics and copy excludes plain model output', { timeout: 15000 }, async t => {
+  const app = await realFixture(t, { settings: { koa: { topics: { model: 'off' } } }, replies: [
+    { text: 'Private work', tools: [{ name: 'post_message', args: { topic: A, message: 'Answer A' }, pieces: 8 }, { name: 'post_message', args: { topic: 'Another subject', message: 'Answer B' } }] },
+    { gate: 'list', tools: [{ name: 'list_topics', args: {} }] },
+    { text: 'More work, not an answer' },
+  ] });
+  const cursor = app.count();
+  await send(app, 'Question A');
+  const s = await app.until(ofType('state', record => 'topics' in record && record.topics.length === 2), cursor); assert.ok('topics' in s);
+  const other = s.topics.find(topic => topic.name === 'Another subject'); assert.ok(other);
+  await app.post('topics/archive', { topic: other.id, archived: true });
+  app.provider.release('list');
+  await app.until(ofType('state', record => !record.working), cursor);
+  for (const [topic, text] of [[A, 'Answer A'], [other.id, 'Answer B']]) {
+    const response = await send(app, '/copy', topic);
+    assert.deepEqual(await response.json(), { disposition: 'handled', action: { type: 'copy', text }, row: false });
+    const page: Routes['/items']['response'] = await (await fetch(app.url(`items?topic=${topic}&before=999`))).json();
+    const posts = selectTopicRows(page.items, item => item, () => undefined, topicOf(topic), 0).filter(item => item.kind === 'assistant' && item.post);
+    assert.equal(posts.length, 1); assert.ok(posts[0].kind === 'assistant');
+    assert.deepEqual(posts[0].blocks, [{ type: 'text', text }]);
+    assert.equal(posts[0].topic, topic);
+    assert.ok(page.items.some(item => item.kind === 'assistant' && item.blocks.some(block => block.type === 'output')));
+  }
+  const entries = branch(app);
+  assert.equal(entries.filter(entry => entry.type === 'custom' && entry.customType === MESSAGE && JSON.stringify(entry.data).includes('post')).length, 2);
+  const context = JSON.stringify(app.provider.requests.at(-1)?.body.messages);
+  assert.match(context, /topic aaaaaaaa/); assert.match(context, /Another subject/); assert.match(context, /archived/);
+});
+
 test('a typed command owns its row without making its unknown topic, also after rebuild', {timeout:15000}, async t => {
   const app=await realFixture(t,{replies:[{text:'answer'}],extensions:{'back.ts':`export default function(pi){pi.registerCommand('back',{description:'fixture rebuild',handler:async(_args,ctx)=>{const entry=ctx.sessionManager.getBranch().find(entry=>entry.type==='message'&&entry.message.role==='assistant');if(!entry)throw Error('missing assistant');await ctx.navigateTree(entry.id,{summarize:false})}})}`}});
   await finished(app,'first',A);const cursor=app.count();
@@ -55,33 +99,19 @@ test('a typed command owns its row without making its unknown topic, also after 
   const start=app.count();await send(app,'/back',A);await app.until(ofType('reset'),start);
   assert.equal((await fetchItems(B)).items.some(row=>row.kind==='command'&&'topic' in row&&row.topic===B),true);
 });
+
 test('the first topic window includes startup notices and a later topic does not',{timeout:15000},async t=>{
   const app=await realFixture(t,{replies:[{text:'Alpha'},{text:'Beta'}],extensions:{'startup.ts':`export default function(pi){pi.on('session_start',(_event,ctx)=>{ctx.ui.notify('Startup wide notice','info')})}`}});
   await finished(app,'Alpha',A);await finished(app,'Beta',B);
   for(const topic of [A,B]){const result:Routes['/items']['response']=await(await fetch(app.url(`items?topic=${topic}&before=${Number.MAX_SAFE_INTEGER}`))).json();assert.equal(result.items.some(item=>item.kind==='notify'&&item.text.text==='Startup wide notice'),topic===A)}
 });
+
 test('the small model names new topics with one tool-free low-reasoning request each',{timeout:15000},async t=>{
   const app=await realFixture(t,{models:[{provider:'fake',id:'fake-model'},{provider:'fake',id:'small'}],settings:{koa:{topics:{model:'fake/small'}}},replies:[{text:'A'},{text:'B'},{model:'small',when:'Initial subject',text:'Initial subject'},{model:'small',when:'Another subject',text:'Short subject'}]});
   await finished(app,'Initial subject',A);await finished(app,'Another subject',B);await pollUntil(()=>{const s=state(app);return 'topics'in s&&s.topics.some(row=>row.id===B&&row.name==='Short subject')},5000,'model topic name');
   const small=app.provider.requests.filter(request=>request.body.model==='small');assert.equal(small.length,2);assert.equal(small[0].body.tools,undefined);assert.equal(small[0].body.reasoning_effort,'low');assert.match(JSON.stringify(small[1].body.messages),/Another subject/);
 });
-for (const choice of ['2','none','bad','99','failure']) test(`a peer small-model choice ${choice} routes with live topic context`,{timeout:15000},async t=>{
-  const app=await realFixture(t,{panes:[selfPane()],models:[{provider:'fake',id:'fake-model'},{provider:'fake',id:'small'}],settings:{koa:{topics:{model:'fake/small'}}},replies:[{text:'Alpha answer'},{text:'Beta answer'},{text:'Peer answer'},{text:'Second peer answer'},{model:'small',when:'Peer second report',text:'1'},{model:'small',when:'Alpha context',text:'Alpha context'},{model:'small',when:'Beta context',text:'Beta subject'},{model:'small',when:'New message:',text:choice,status:choice==='failure'?500:undefined},{model:'small',when:'Peer report',text:'Fallback subject'}]});
-  await finished(app,'Alpha context',A);await finished(app,'Beta context',B);await pollUntil(()=>{const s=state(app);return 'topics'in s&&s.topics.some(row=>row.id===B&&row.name==='Beta subject')},5000,'Beta name');
-  const cursor=app.count();await app.feed({id:'peer-choice',kind:'message',text:'Peer report',from:{type:'pane',pane:'pane_2',session:'peer-session',name:'Reporter'},relation:'sibling'});
-  const delivered=await app.until(ofType('item',record=>record.item.kind==='agent'&&record.item.text.text==='Peer report'),cursor);assert.ok(delivered.item.kind==='agent');
-  const request=app.provider.requests.find(request=>request.body.model==='small'&&JSON.stringify(request.body.messages).includes('New message:'));assert.ok(request);const context=JSON.stringify(request.body.messages);assert.match(context,/1\. Beta subject/);assert.match(context,/2\. Alpha context/);assert.match(context,/Alpha answer/);assert.match(context,/Beta answer/);assert.match(context,/Reporter \(peer\)/);assert.equal(request.body.tools,undefined);
-  if(choice==='2'){
-    assert.equal(delivered.item.topic,A);assert.equal((await app.post('topics/archive',{topic:B,archived:true})).status,200);const next=app.count();await app.feed({id:'second-peer',kind:'message',text:'Peer second report',from:{type:'pane',pane:'pane_2',session:'peer-session',name:'Reporter'},relation:'sibling'});await app.until(ofType('item',record=>record.item.kind==='agent'&&record.item.text.text==='Peer second report'),next);const classified=app.provider.requests.filter(request=>request.body.model==='small'&&JSON.stringify(request.body.messages).includes('New message:')).at(-1);assert.ok(classified);const latest=JSON.stringify(classified.body.messages);assert.ok(!latest.includes('Beta subject'));assert.match(latest,/last exchanged a message with this sender in topic 1/);
-  }else{const topic=delivered.item.topic;assert.ok(topic!==A&&topic!==B);await pollUntil(()=>{const s=state(app);return 'topics'in s&&s.topics.some(row=>row.id===topic&&row.name==='Fallback subject')},5000,'fallback name')}
-  const warnings=app.records().filter(ofType('item',record=>record.item.kind==='notify'&&record.item.level==='warning'&&record.item.text.text.startsWith('Topic names:')));assert.equal(warnings.length,choice==='bad'||choice==='99'||choice==='failure'?1:0);
-});
-for(const model of ['fake/missing','broken'])test(`an unusable topic model ${model} warns and falls back without blocking delivery`,{timeout:15000},async t=>{
-  const app=await realFixture(t,{panes:[selfPane()],settings:{koa:{topics:{model}}},setup:async({cwd,sessions})=>['--session',await writeSession(cwd,sessions,1,'Legacy')],replies:[{text:'Peer answer'}]});const before=state(app);assert.ok('topics'in before);const original=before.topics[0]?.id;assert.ok(original);const cursor=app.count();await app.feed({id:'invalid-model',kind:'message',text:'Peer report',from:{type:'pane',pane:'pane_2',session:'peer-session',name:'Reporter'}});const delivered=await app.until(ofType('item',record=>record.item.kind==='agent'),cursor);assert.ok(delivered.item.kind==='agent');assert.notEqual(delivered.item.topic,original);assert.equal(app.records().filter(ofType('item',record=>record.item.kind==='notify'&&record.item.level==='warning')).length,1);assert.ok(app.provider.requests.every(request=>request.body.model==='fake-model'));
-});
-test('off makes no small-model call or warning for names and peer messages',{timeout:15000},async t=>{
-  const app=await realFixture(t,{panes:[selfPane()],settings:{koa:{topics:{model:'off'}}},replies:[{text:'A'},{text:'B'},{text:'Peer'}]});await finished(app,'A',A);await finished(app,'B',B);const cursor=app.count();await app.feed({id:'off-peer',kind:'message',text:'Peer report',from:{type:'pane',pane:'pane_2',session:'peer-session',name:'Reporter'}});const delivered=await app.until(ofType('item',record=>record.item.kind==='agent'),cursor);assert.ok(delivered.item.kind==='agent');assert.ok(delivered.item.topic!==A&&delivered.item.topic!==B);assert.ok(app.provider.requests.every(request=>request.body.model==='fake-model'));assert.equal(app.records().filter(ofType('item',record=>record.item.kind==='notify'&&record.item.level==='warning')).length,0);
-});
+
 for(const action of ['rename','merge','navigate'])test(`an in-flight topic name is cancelled by ${action} and fast turns share it`,{timeout:15000},async t=>{
   const app=await realFixture(t,{models:[{provider:'fake',id:'fake-model'},{provider:'fake',id:'small'}],settings:{koa:{topics:{model:'fake/small'}}},extensions:{'back.ts':`export default function(pi){pi.registerCommand('back',{description:'back',handler:async(_args,ctx)=>{const entry=ctx.sessionManager.getBranch().find(entry=>entry.type==='message'&&entry.message.role==='assistant');if(!entry)throw Error('missing target');await ctx.navigateTree(entry.id,{summarize:false})}})}`},replies:[{text:'A'},{text:'B'},{text:'B again'},{model:'small',when:'Alpha context',text:'Alpha named'},{model:'small',when:'Beta context',gate:'name',text:'Late name'}]});
   await finished(app,'Alpha context',A);await pollUntil(()=>{const s=state(app);return 'topics'in s&&s.topics.some(row=>row.id===A&&row.name==='Alpha named')},5000,'Alpha name');await finished(app,'Beta context',B);await finished(app,'Beta again',B);
@@ -90,21 +120,20 @@ for(const action of ['rename','merge','navigate'])test(`an in-flight topic name 
   assert.equal(branch(app).some(entry=>entry.type==='custom'&&entry.customType===TOPIC&&JSON.stringify(entry.data).includes('Late name')),false);
   if(action==='rename'){const s=state(app);assert.ok('topics'in s);assert.equal(s.topics.find(row=>row.id===B)?.name,'User name')}
 });
+
 test('a command topic gets a model name at its first turn',{timeout:15000},async t=>{
   const app=await realFixture(t,{models:[{provider:'fake',id:'fake-model'},{provider:'fake',id:'small'}],settings:{koa:{topics:{model:'fake/small'}}},replies:[{text:'A'},{text:'B'},{model:'small',when:'Alpha context',text:'Alpha named'},{model:'small',when:'First turn after command',text:'Model subject'}]});await finished(app,'Alpha context',A);assert.equal((await send(app,'!printf command-subject',B)).status,200);await app.until(ofType('state',record=>record.bash.some(card=>card.phase==='completed')));const before=state(app);assert.ok('topics'in before);assert.match(before.topics.find(row=>row.id===B)?.name??'',/printf/);await finished(app,'First turn after command',B);await pollUntil(()=>{const s=state(app);return 'topics'in s&&s.topics.some(row=>row.id===B&&row.name==='Model subject')},5000,'model command topic name');
 });
+
 for(const failure of ['http','tool'])test(`a naming ${failure} failure warns once and leaves topics unnamed`,{timeout:15000},async t=>{
   const app=await realFixture(t,{models:[{provider:'fake',id:'fake-model'},{provider:'fake',id:'small'}],settings:{koa:{topics:{model:'fake/small'}}},replies:[{text:'A'},{text:'B'},{model:'small',when:'Alpha context',status:failure==='http'?500:undefined,tools:failure==='tool'?[{name:'unexpected',args:{}}]:undefined},{model:'small',when:'Beta context',status:failure==='http'?500:undefined,tools:failure==='tool'?[{name:'unexpected',args:{}}]:undefined}]});await finished(app,'Alpha context',A);await finished(app,'Beta context',B);await pollUntil(()=>app.records().some(ofType('item',record=>record.item.kind==='notify'&&record.item.level==='warning')),5000,'naming warning');const s=state(app);assert.ok('topics'in s);assert.equal(s.topics.find(row=>row.id===B)?.name,undefined);assert.equal(app.records().filter(ofType('item',record=>record.item.kind==='notify'&&record.item.level==='warning')).length,1);assert.equal(app.provider.requests.filter(request=>request.body.model==='small').length,2);
 });
-test('root user rows expose whether their turn can move', {timeout:15000},async t=>{
-  const app=await realFixture(t,{replies:[{text:'New answer'}],setup:async({cwd,sessions})=>['--session',await writeSession(cwd,sessions,1,'Legacy')]});
-  const old=(await pageItems(app)).items.find(item=>item.kind==='user');assert.ok(old&&old.kind==='user');assert.equal(old.movable,false);
-  await finished(app,'A new marked turn',A);const current=(await pageItems(app)).items.find(item=>item.kind==='user'&&item.text==='A new marked turn');assert.ok(current&&current.kind==='user');assert.equal(current.movable,true);assert.equal('turn' in current,false);
-});
+
 test('abort requires a target', { timeout: 10000 }, async t => {
   const app = await realFixture(t, { replies: [] });
   assert.deepEqual((await app.post('abort', {})).status, 400);
 });
+
 test('abort command and turn are independent across topics', { timeout: 15000 }, async t => {
   const app = await realFixture(t, { replies: [{ gate: 'A', text: 'A done' }] });
   await send(app, 'A working'); await pollUntil(() => app.provider.requests.length === 1, 5000, 'A request');
@@ -121,12 +150,33 @@ test('abort command and turn are independent across topics', { timeout: 15000 },
     assert.ok(idle.bash.some(card => card.phase === 'running'));
   } finally { await writeFile(join(app.cwd, 'command-two'), 'release'); app.provider.release('A'); }
 });
-test('items requires a root topic and returns its hundred, shared summary and foreign error', { timeout: 15000 }, async t => {
+
+async function pageItems(app: App): Promise<Routes['/items']['response']> {
+  const current = state(app); assert.ok('topics' in current);
+  const pages: Routes['/items']['response'][] = await Promise.all(current.topics.map(async topic => (await fetch(app.url(`items?topic=${topic.id}&before=${Number.MAX_SAFE_INTEGER}`))).json()));
+  const rows = new Map<number, Routes['/items']['response']['items'][number]>();
+  for (const page of pages) for (const item of page.items) rows.set(item.seq, item);
+  return { epoch: pages[0].epoch, from: Math.min(...pages.map(page => page.from)), more: pages.some(page => page.more), items: [...rows.values()].sort((a,b) => a.seq-b.seq) };
+}
+for(const model of ['fake/missing','broken'])test(`an unusable topic model ${model} warns and falls back without blocking delivery`,{timeout:15000},async t=>{
+  const app = await realFixture(t, { settings: { koa: { topics: { model } } }, replies: [{ text: 'One answer' }, { text: 'Two answers' }] });
+  await finished(app, 'First topic', A); await finished(app, 'Second topic', B);
+  await pollUntil(() => app.records().some(ofType('item', record => record.item.kind === 'notify' && record.item.level === 'warning')));
+  assert.equal(app.records().filter(ofType('item', record => record.item.kind === 'notify' && record.item.level === 'warning')).length, 1);
+  assert.ok(app.provider.requests.every(request => request.body.model === 'fake-model'));
+});
+
+test('off makes no small-model call or warning for names and peer messages',{timeout:15000},async t=>{
+  const app=await realFixture(t,{panes:[selfPane()],settings:{koa:{topics:{model:'off'}}},replies:[{text:'A'},{text:'B'},{text:'Peer'}]});await finished(app,'A',A);await finished(app,'B',B);const cursor=app.count();await app.feed({id:'off-peer',kind:'message',text:'Peer report',from:{type:'pane',pane:'pane_2',session:'peer-session',name:'Reporter'}});const delivered=await app.until(ofType('item',record=>record.item.kind==='agent'),cursor);assert.ok(delivered.item.kind==='agent');assert.ok(delivered.item.topic!==A&&delivered.item.topic!==B);assert.ok(app.provider.requests.every(request=>request.body.model==='fake-model'));assert.equal(app.records().filter(ofType('item',record=>record.item.kind==='notify'&&record.item.level==='warning')).length,0);
+});
+
+test('items requires a root topic and returns its hundred, coverage, shared summary and files a segment\'s error into its topic', { timeout: 15000 }, async t => {
   const app = await realFixture(t, { replies: [], setup: async ({ cwd, sessions }) => {
     const manager = SessionManager.create(cwd, sessions);
+    for (const topic of [A, B]) manager.appendCustomEntry(TOPIC, { topic, change: { type: 'made' } });
     for (let index = 0; index < 56; index++) {
       const topic = index === 20 ? B : A;
-      manager.appendCustomMessageEntry(TURN, '', false, { turn: String(index).padStart(8, '0'), origin: { type: 'topic', topic } });
+      manager.appendCustomEntry(MESSAGE, { type: 'user', topic, at: index * 2, index: 0 });
       manager.appendMessage({ role: 'user', content: `${topic} ${index}`, timestamp: index * 2 });
       manager.appendMessage({ role: 'assistant', content: [{ type: 'text', text: `${topic} reply ${index}` }], api: 'openai-completions', provider: 'fake', model: 'fake-model', usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: index === 20 ? 'error' : 'stop', ...(index === 20 ? { errorMessage: 'B failed' } : {}), timestamp: index * 2 + 1 });
       if (index === 20) manager.appendCompaction('session-wide summary', null, 1);
@@ -137,26 +187,25 @@ test('items requires a root topic and returns its hundred, shared summary and fo
   assert.deepEqual((await fetch(missing)).status, 400);
   const response = await fetch(app.url(`items?topic=${A}&before=${Number.MAX_SAFE_INTEGER}`)); assert.deepEqual(response.status, 200);
   const page: Routes['/items']['response'] = await response.json();
-  const messages = page.items.filter(item => (item.kind === 'user' || item.kind === 'assistant') && item.topic === A);
-  assert.deepEqual(messages.length, 100); assert.equal(page.items.some(item => item.kind === 'user' && item.topic === B), false); assert.deepEqual(page.more, true);
+  const shown = selectTopicRows(page.items, item => item, () => undefined, topicOf(A), 0), messages = shown.filter(item => item.kind === 'user');
+  assert.deepEqual(messages.length, 55); assert.equal(shown.some(item => item.kind === 'user' && item.topic === B), false); assert.deepEqual(page.more, false);
   assert.ok(page.items.some(item => item.kind === 'summary' && item.text === 'session-wide summary'));
-  assert.ok(page.items.some(item => item.kind === 'assistant' && item.topic === B && item.error === 'B failed'));
+  assert.equal(page.items.some(item => item.kind === 'assistant' && item.error === 'B failed'), false, 'the error of B\'s segment files into B');
   const other: Routes['/items']['response'] = await (await fetch(app.url(`items?topic=${B}&before=${Number.MAX_SAFE_INTEGER}`))).json();
-  assert.ok(other.items.some(item => item.kind === 'assistant' && item.topic === B && item.error === 'B failed'));
+  assert.ok(other.items.some(item => item.kind === 'assistant' && item.topic === undefined && item.error === 'B failed'));
 });
+
 test('topic routes name, archive, move and merge record changes and publish state', { timeout: 15000 }, async t => {
   const app = await realFixture(t, { replies: [{ text: 'first answer' }, { text: 'other answer' }] });
   await finished(app, 'first'); await finished(app, 'other', B);
   const before = await pageItems(app), user = before.items.find(item => item.kind === 'user' && item.text === 'first'); assert.ok(user);
-  const marker = branch(app).find(entry => entry.type === 'custom_message' && entry.customType === TURN); assert.ok(marker?.type === 'custom_message');
-  const turn = turnDetails(marker.details)?.turn; assert.ok(turn);
   for (const kind of ['name', 'archive', 'turn', 'merge'] as const) {
     const cursor = app.count();
     const body: Record<string, unknown> = kind === 'name' ? { topic: A, name: '  Alpha   name  ' } : kind === 'archive' ? { topic: A, archived: true } : kind === 'merge' ? { from: A, into: B } : { epoch: before.epoch, seq: user.seq, topic: B };
     assert.deepEqual((await app.post(`topics/${kind}`, body)).status, 200);
-    const custom = branch(app).findLast(entry => entry.type === 'custom' && entry.customType === (kind === 'turn' ? TURN_TOPIC : TOPIC));
+    const custom = branch(app).findLast(entry => entry.type === 'custom' && entry.customType === (kind === 'turn' ? MESSAGE : TOPIC));
     assert.ok(custom?.type === 'custom');
-    assert.deepEqual(custom.data, kind === 'name' ? { topic: A, change: { type: 'name', name: 'Alpha name', by: 'user' } } : kind === 'archive' ? { topic: A, change: { type: 'archive', archived: true } } : kind === 'merge' ? { topic: A, change: { type: 'merge', into: B } } : { turn, topic: B });
+    assert.deepEqual(custom.data, kind === 'name' ? { topic: A, change: { type: 'name', name: 'Alpha name', by: 'user' } } : kind === 'archive' ? { topic: A, change: { type: 'archive', archived: true } } : kind === 'merge' ? { topic: A, change: { type: 'merge', into: B } } : { type: 'user', at: user.at, index: 0, topic: B });
     await app.until(ofType('state', record => 'topics' in record && (kind === 'name' ? record.topics.some(row => row.id === A && row.name === 'Alpha name') : kind === 'archive' ? record.topics.some(row => row.id === A && row.archived) : !record.topics.some(row => row.id === A))), cursor);
     if (kind === 'merge') {
       assert.deepEqual(app.records().slice(cursor).filter(ofType('item', record => record.item.kind === 'retopic')), []);
@@ -166,10 +215,11 @@ test('topic routes name, archive, move and merge record changes and publish stat
       if (kind === 'turn') await app.until(ofType('item', record => record.item.kind === 'retopic'), cursor);
       assert.deepEqual(app.records().slice(cursor).filter(ofType('item', record => record.item.kind === 'retopic')).length, kind === 'turn' ? 1 : 0);
       const after = await pageItems(app);
-      assert.ok(after.items.filter(item => item.kind === 'user' || item.kind === 'assistant').every(item => item.topic === B));
+      assert.ok(after.items.filter(item => item.kind === 'user').every(item => item.topic === B));
     }
   }
 });
+
 test('topic route edges reject invalid, unknown and dropped ids and preserve no-ops', { timeout: 15000 }, async t => {
   const app = await realFixture(t, { replies: [{ text: 'A done' }, { text: 'B done' }, { gate: 'run', text: 'running done' }] });
   await finished(app, 'A'); await finished(app, 'B', B);
@@ -188,7 +238,7 @@ test('topic route edges reject invalid, unknown and dropped ids and preserve no-
     for (const [path, body, status] of [
       ['name', { topic: 'bad', name: 'Name' }, 400], ['name', { topic: A, name: '' }, 400], ['name', { topic: A, name: 'bad\tname' }, 400], ['name', { topic: A, name: 'x'.repeat(201) }, 400],
       ['name', { topic: 'dddddddd', name: 'Unknown' }, 404], ['archive', { topic: 'cccccccc', archived: true }, 404], ['archive', { topic: B, archived: 'true' }, 400],
-      ['archive', { topic: A, archived: true }, 409], ['merge', { from: A, into: A }, 400], ['merge', { from: A, into: 'dddddddd' }, 404],
+      ['archive', { topic: A, archived: true }, 200], ['merge', { from: A, into: A }, 400], ['merge', { from: A, into: 'dddddddd' }, 404],
     ] as const) assert.deepEqual((await app.post(`topics/${path}`, body)).status, status, JSON.stringify(body));
     assert.deepEqual((await app.post('topics/merge', { from: A, into: B })).status, 200);
     assert.deepEqual((await app.post('topics/merge', { from: B, into: A })).status, 400);
@@ -204,9 +254,10 @@ test('topic route edges reject invalid, unknown and dropped ids and preserve no-
     assert.deepEqual(branch(app).length, before);
   } finally { app.provider.release('run'); }
 });
+
 test('all topic routes refuse a child view', { timeout: 15000 }, async t => {
   const app = await realFixture(t, { replies: [
-    { when: 'spawn', tools: [{ name: 'spawn_agent', args: { name: 'kid', task: 'child task', model: 'fake/fake-model' } }] },
+    { when: 'spawn', tools: [{ name: 'spawn_agent', args: { topic: A, name: 'kid', task: 'child task', model: 'fake/fake-model' } }] },
     { when: 'spawn', text: 'parent done' }, { when: 'child task', gate: 'child', text: 'child done' }, { when: 'notice from kid', text: 'noted' },
   ] });
   await finished(app, 'spawn');
@@ -223,11 +274,12 @@ function labels(app: App, index: number): string[] {
   const request = app.provider.requests[index]; assert.ok(request);
   return request.body.messages.flatMap(message => { const content = message.content; assert.ok(typeof content === 'string' || Array.isArray(content)); const text = contentText(content); return text.startsWith('[topic ') ? [text] : []; });
 }
-test('a held topic keeps its user name and colour after its turn starts', { timeout: 15000 }, async t => {
+
+test('a queued topic keeps its user name and colour after delivery', { timeout: 15000 }, async t => {
   const app = await realFixture(t, { replies: [{ gate: 'A', text: 'A done' }, { gate: 'B', text: 'B done' }] });
   await send(app, 'A'); await pollUntil(() => app.provider.requests.length === 1, 5000, 'A request');
   await send(app, 'B', B);
-  const held = await app.until(ofType('state', record => 'held' in record && record.held.some(row => row.topic === B))); assert.ok('topics' in held);
+  const held = await app.until(ofType('state', record => record.queue.steering.some(row => row.topic === B))); assert.ok('topics' in held);
   const colour = held.topics.find(row => row.id === B)?.colour; assert.notEqual(colour, undefined);
   assert.deepEqual((await app.post('topics/name', { topic: B, name: 'Beta work' })).status, 200);
   await app.until(ofType('state', record => 'topics' in record && record.topics.some(row => row.id === B && row.name === 'Beta work' && row.colour === colour)));
@@ -236,14 +288,16 @@ test('a held topic keeps its user name and colour after its turn starts', { time
   app.provider.release('B');
   await app.until(ofType('state', record => !record.working && 'topics' in record && record.topics.some(row => row.id === B && row.name === 'Beta work' && row.colour === colour && row.at > 0)));
 });
-test('a rename rewrites the old marker in the next model request', { timeout: 15000 }, async t => {
+
+test('a rename updates each message label in the next model request', { timeout: 15000 }, async t => {
   const app = await realFixture(t, { replies: [{ text: 'first answer' }, { text: 'next answer' }] });
   await finished(app, 'first');
   assert.deepEqual((await app.post('topics/name', { topic: A, name: 'Revised' })).status, 200);
   await finished(app, 'next');
   assert.deepEqual(labels(app, 1), [`[topic ${A}: Revised]`, `[topic ${A}: Revised]`]);
 });
-test('a move rewrites the old marker in the next model request', { timeout: 15000 }, async t => {
+
+test('a move updates each message label in the next model request', { timeout: 15000 }, async t => {
   const app = await realFixture(t, { replies: [{ text: 'first answer' }, { text: 'target answer' }, { text: 'next answer' }] });
   await finished(app, 'first'); await finished(app, 'target', B);
   assert.deepEqual((await app.post('topics/name', { topic: B, name: 'Destination' })).status, 200);
@@ -266,52 +320,7 @@ test('a move rewrites the old marker in the next model request', { timeout: 1500
   assert.equal(restored.topics[0]?.archived, true);
   assert.equal(restored.topics[0]?.colour, 0);
 });
-test('held inputs keep an emptied topic until take-back', { timeout: 15000 }, async t => {
-  const app = await realFixture(t, { replies: [{ text: 'first answer' }, { gate: 'B', text: 'target answer' }] });
-  await finished(app, 'first');
-  await send(app, 'target', B);
-  await app.until(ofType('state', record => 'turn' in record && record.turn?.topic === B));
-  await send(app, 'held A');
-  await app.until(ofType('state', record => 'held' in record && record.held.some(row => row.topic === A)));
-  const before = await pageItems(app), first = before.items.find(item => item.kind === 'user' && item.text === 'first'); assert.ok(first);
-  const moving = app.count();
-  assert.equal((await app.post('topics/turn', { epoch: before.epoch, seq: first.seq, topic: B })).status, 200);
-  const kept = await app.until(ofType('state'), moving); assert.ok('topics' in kept && 'merged' in kept);
-  assert.deepEqual(kept.topics.map(row => row.id), [A, B]); assert.deepEqual(kept.merged, []);
-  const cursor = app.count();
-  assert.equal((await app.post('queue/clear', { topic: A })).status, 200);
-  const emptied = await app.until(ofType('state', record => 'held' in record && !record.held.length), cursor);
-  assert.ok('topics' in emptied && 'merged' in emptied);
-  assert.deepEqual(emptied.topics.map(row => row.id), [B]); assert.deepEqual(emptied.merged, [[A, B]]);
-  app.provider.release('B');
-});
-function replyNamed(items: readonly WireItem[], text: string) {
-  const reply = items.find(item => item.kind === 'assistant' && item.blocks.some(block => block.type === 'text' && block.text === text)); assert.ok(reply); return reply;
-}
-test('a move emits disjoint inherited ranges and rebuild keeps the new topics without retopic', { timeout: 20000 }, async t => {
-  const app = await realFixture(t, { replies: [
-    { when: 'spawn', tools: [{ name: 'spawn_agent', args: { name: 'kid', task: 'wait child', model: 'fake/fake-model' } }] },
-    { when: 'spawn', text: 'P done' }, { when: 'wait child', gate: 'child', text: 'child report' },
-    { when: 'intervening', text: 'Q done' }, { when: 'notice from kid', text: 'R done' },
-  ] });
-  await finished(app, 'spawn'); await finished(app, 'intervening', B);
-  const cursor = app.count(); app.provider.release('child');
-  await app.until(ofType('item', record => record.item.kind === 'assistant' && record.item.final && record.item.blocks.some(block => block.type === 'text' && block.text === 'R done')), cursor);
-  await app.until(ofType('state', record => !record.working), app.count() - 1);
-  const before = await pageItems(app), user = before.items.find(item => item.kind === 'user' && item.text === 'spawn'), report = before.items.find(item => item.kind === 'agent' && item.inbound.form === 'report'); assert.ok(user && report);
-  const start = app.count();
-  assert.deepEqual((await app.post('topics/turn', { epoch: before.epoch, seq: user.seq, topic: B })).status, 200);
-  const correction = await app.until(ofType('item', record => record.item.kind === 'retopic'), start); assert.ok(correction.item.kind === 'retopic');
-  assert.deepEqual(correction.item.ranges, [[user.seq, replyNamed(before.items, 'P done').seq], [report.seq, replyNamed(before.items, 'R done').seq]]);
-  const changed = await pageItems(app);
-  assert.ok(changed.items.filter(item => item.kind === 'user' || item.kind === 'assistant' || item.kind === 'agent').every(item => item.topic === B));
-  const file = state(app).sessionFile; assert.ok(file); const switching = app.count();
-  assert.deepEqual((await app.post('sessions/switch', { path: file })).status, 200);
-  await app.until(ofType('state', record => record.life.type === 'ready'), switching);
-  const rebuilt = await pageItems(app);
-  assert.deepEqual(rebuilt.items.filter(item => item.kind === 'retopic'), []);
-  assert.deepEqual(rebuilt.items.filter(item => item.kind === 'user' || item.kind === 'assistant' || item.kind === 'agent').map(item => [item.seq, item.topic]), changed.items.filter(item => item.kind === 'user' || item.kind === 'assistant' || item.kind === 'agent').map(item => [item.seq, item.topic]));
-});
+
 test('a move rejects an epoch from before tree navigation', { timeout: 15000 }, async t => {
   const app = await realFixture(t, { replies: [{ text: 'answer' }], extensions: { 'back.ts': `export default function(pi) { pi.registerCommand('back', { description: 'fixture navigation', handler: async (_args, ctx) => { const entry=ctx.sessionManager.getBranch().find(entry=>entry.type==='message' && entry.message.role==='assistant'); if(!entry)throw new Error('missing assistant'); await ctx.navigateTree(entry.id,{summarize:false}); } }); }` } });
   await finished(app, 'first'); const before = await pageItems(app), user = before.items.find(item => item.kind === 'user'); assert.ok(user);
@@ -320,78 +329,10 @@ test('a move rejects an epoch from before tree navigation', { timeout: 15000 }, 
   const after = await pageItems(app); assert.notEqual(after.epoch, before.epoch);
   assert.deepEqual((await app.post('topics/turn', { epoch: after.epoch, seq: user.seq, topic: A })).status, 200);
 });
-test('archiving a starting or running topic is refused', { timeout: 15000 }, async t => {
-  const app = await realFixture(t, { replies: [{ gate: 'A', text: 'answer' }], extensions: { 'input.ts': inputHook('first') } });
-  const first = send(app, 'first');
-  await pollUntil(() => readFile(join(app.cwd, 'entered'), 'utf8').then(() => true, () => false), 5000, 'preflight entered');
-  try {
-    assert.deepEqual((await app.post('topics/archive', { topic: A, archived: true })).status, 409);
-    await writeFile(join(app.cwd, 'release'), 'release'); await first;
-    await pollUntil(() => app.provider.requests.length === 1, 5000, 'running request');
-    assert.deepEqual((await app.post('topics/archive', { topic: A, archived: true })).status, 409);
-    assert.deepEqual((await app.post('topics/archive', { topic: A, archived: false })).status, 200);
-  } finally { await writeFile(join(app.cwd, 'release'), 'release'); await first.catch(() => undefined); app.provider.release('A'); }
-});
 
-test('a late joining input continues A before held B can start', { timeout: 20000 }, async t => {
-  const app = await realFixture(t, { replies: [{ gate: 'A', text: 'A done' }, { when: 'joining A', gate: 'join', text: 'joined done' }, { when: 'held B', text: 'B done' }], extensions: { 'hold.ts': inputHook('joining A') } });
-  await send(app, 'first A');
-  await pollUntil(() => app.provider.requests.length === 1, 5000, 'A run');
-  await send(app, 'held B', B);
-  const joined = send(app, 'joining A');
-  await pollUntil(() => readFile(join(app.cwd, 'entered'), 'utf8').then(() => true, () => false), 5000, 'join hook');
-  const cursor = app.count(); app.provider.release('A');
-  await app.until(ofType('state', record => !record.working), cursor);
-  await writeFile(join(app.cwd, 'release'), 'release');
-  await joined;
-  await pollUntil(() => app.provider.requests.length === 2, 5000, 'late join run');
-  await app.post('complete', { text: '', pos: 0 });
-  const running = state(app); assert.ok('held' in running && 'turn' in running);
-  assert.deepEqual(running.turn?.topic, A);
-  assert.deepEqual(running.held.map(row => row.topic), [B]);
-  const user = app.records().findLast(ofType('item', record => record.item.kind === 'user' && record.item.text === 'joining A'));
-  assert.ok(user?.item.kind === 'user' && user.item.topic === A);
-  const after = app.count(); app.provider.release('join');
-  const reply = await app.until(ofType('item', record => record.item.kind === 'assistant' && record.item.final && record.item.topic === A), after);
-  assert.ok(reply.item.kind === 'assistant');
-  await pollUntil(() => app.provider.requests.length === 3, 5000, 'B after joined run');
-  const markers = branch(app).filter(entry => entry.type === 'custom_message' && entry.customType === TURN);
-  assert.deepEqual(markers.length, 2);
-});
-test('take-back collects same-topic inputs held during preflight', { timeout: 15000 }, async t => {
-  const app = await realFixture(t, { replies: [{ text: 'first done' }], extensions: { 'hold.ts': inputHook('first') } });
-  const first = send(app, 'first');
-  await pollUntil(() => readFile(join(app.cwd, 'entered'), 'utf8').then(() => true, () => false), 5000, 'input gate');
-  const uploaded = await (await app.post('attachments', { name: 'held.txt', type: 'text/plain', size: 1 })).json();
-  const chunk = await fetch(app.url(`attachments/${uploaded.id}/0`), { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: new Uint8Array([120]) });
-  assert.deepEqual(chunk.status, 200);
-  assert.deepEqual(await (await app.post('prompt', { topic: A, text: 'held A', mode: 'prompt', attachments: [uploaded.id] })).json(), { disposition: 'queued' });
-  await app.until(ofType('state', record => 'held' in record && record.held.some(row => row.text === 'held A')));
-  const taken = await (await app.post('queue/clear', { topic: A })).json();
-  assert.deepEqual(taken.followUp.map((row: { text: string }) => row.text), ['held A']);
-  assert.deepEqual((await app.post(`attachments/${uploaded.id}/delete`)).status, 200);
-  await writeFile(join(app.cwd, 'release'), 'release');
-  await first;
-});
-test('reusing a dropped topic restores its original colour for held prompts and commands', { timeout: 15000 }, async t => {
-  const app = await realFixture(t, { replies: [{ gate: 'A', text: 'A done' }] });
-  await send(app, 'working A');
-  await pollUntil(() => app.provider.requests.length === 1, 5000, 'A run');
-  await send(app, 'first B', B);
-  const made = await app.until(ofType('state', record => 'topics' in record && record.topics.some(row => row.id === B) && record.held.some(row => row.text === 'first B'))); assert.ok('topics' in made);
-  const colour = made.topics.find(row => row.id === B)?.colour;
-  assert.notEqual(colour, undefined);
-  await app.post('queue/clear', { topic: B });
-  await send(app, 'second B', B);
-  const reused = await app.until(ofType('state', record => 'held' in record && record.held.some(row => row.text === 'second B'))); assert.ok('topics' in reused);
-  assert.deepEqual(reused.topics.find(row => row.id === B)?.colour, colour);
-  await app.post('queue/clear', { topic: B });
-  await send(app, '!printf restored', B);
-  await app.until(ofType('state', record => 'topics' in record && record.topics.some(row => row.id === B && row.name === 'printf restored' && row.colour === colour)));
-});
-test('a held root prompt survives selecting a child view', { timeout: 20000 }, async t => {
+test('a queued root prompt survives selecting a child view', { timeout: 20000 }, async t => {
   const app = await realFixture(t, { replies: [
-    { when: 'launch', tools: [{ name: 'spawn_agent', args: { name: 'kid', task: 'child waiting', model: 'fake/fake-model' } }] },
+    { when: 'launch', tools: [{ name: 'spawn_agent', args: { topic: A, name: 'kid', task: 'child waiting', model: 'fake/fake-model' } }] },
     { when: 'launch', gate: 'A', text: 'A done' }, { when: 'child waiting', gate: 'kid', text: 'child done' },
     { when: 'held B', gate: 'B', text: 'B done' },
   ] });
@@ -408,78 +349,39 @@ test('a held root prompt survives selecting a child view', { timeout: 20000 }, a
   await pollUntil(() => app.provider.requests.some(request => JSON.stringify(request.body.messages.at(-1)).includes('held B')), 5000, 'B after view change');
   await app.post('view', { id: root });
   const cursor = app.count(); app.provider.release('B');
-  const reply = await app.until(ofType('item', record => record.item.kind === 'assistant' && record.item.final && record.item.topic === B), cursor);
-  assert.ok(reply.item.kind === 'assistant' && reply.item.topic === B);
+  const reply = await app.until(ofType('item', record => record.item.kind === 'assistant' && record.item.final && record.item.blocks.some(block => block.type === 'output' && block.text === 'B done')), cursor);
+  assert.ok(reply.item.kind === 'assistant' && reply.item.topic === undefined);
 });
-test('topic prompts require an id and persist their marker and row topics', { timeout: 15000 }, async t => {
+
+test('topic prompts require an id and persist message ownership over resume', { timeout: 15000 }, async t => {
   const app = await realFixture(t, { replies: [{ text: 'answer' }] });
   assert.deepEqual((await fetch(app.base + 'prompt', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sessionId: state(app).sessionId, text: 'missing', mode: 'prompt', attachments: [] }) })).status, 400);
   assert.deepEqual((await send(app, 'hello')).status, 200);
   const reply = await app.until(ofType('item', record => record.item.kind === 'assistant' && record.item.final));
   assert.ok(reply.item.kind === 'assistant');
-  assert.deepEqual(reply.item.topic, A);
+  assert.deepEqual(reply.item.topic, undefined);
   const user = app.records().filter(ofType('item', record => record.item.kind === 'user')).at(-1)?.item;
   assert.ok(user?.kind === 'user');
   assert.deepEqual(user.topic, A);
-  const markers = branch(app).filter(entry => entry.type === 'custom_message' && entry.customType === TURN);
+  const markers = branch(app).filter(entry => entry.type === 'custom' && entry.customType === MESSAGE);
   assert.deepEqual(markers.length, 1);
   const marker = markers[0];
-  assert.ok(marker?.type === 'custom_message');
-  assert.deepEqual(turnDetails(marker.details)?.origin, { type: 'topic', topic: parseTopicId(A) });
-  assert.match(JSON.stringify(app.provider.requests[0]?.body.messages), /\[topic aaaaaaaa: not named yet\]/);
+  assert.ok(marker?.type === 'custom');
+  assert.deepEqual(marker.data, { type: 'user', topic: A, at: user.at, index: 0 });
+  assert.match(JSON.stringify(app.provider.requests[0]?.body.messages), /\[topic aaaaaaaa: New topic\]/);
   const live = state(app);
   assert.ok('topics' in live);
-  assert.deepEqual(live.topics.find(row => row.id === A)?.at, reply.item.at);
+  assert.deepEqual(live.topics.find(row => row.id === A)?.at, user.at);
   const sessionFile = state(app).sessionFile;
   assert.ok(sessionFile);
   const resumed = await realFixture(t, { replies: [], args: ['--session', sessionFile] });
   const reset = resumed.records().findLast(ofType('reset'));
-  assert.deepEqual(reset?.items.filter(item => item.kind === 'user' || item.kind === 'assistant').map(item => item.topic), [A, A]);
+  assert.deepEqual(reset?.items.filter(item => item.kind === 'user' || item.kind === 'assistant').map(item => item.topic), [A, undefined]);
   const rebuilt = state(resumed);
   assert.ok('topics' in rebuilt);
   assert.deepEqual(rebuilt.topics, live.topics);
 });
-test('another topic waits outside pi; take-back drops an unused topic; stop starts held work', { timeout: 15000 }, async t => {
-  const app = await realFixture(t, { replies: [{ gate: 'first', text: 'first' }, { gate: 'second', text: 'second' }] });
-  await send(app, 'start');
-  await pollUntil(() => app.provider.requests.length === 1, 5000, 'first request');
-  assert.deepEqual(await (await send(app, 'other', B)).json(), { disposition: 'queued' });
-  const waiting = await app.until(ofType('state', record => 'held' in record && record.held.some(row => row.topic === B)));
-  assert.deepEqual(waiting.queue, { steering: [], followUp: [] });
-  assert.deepEqual((await (await app.post('queue/clear', { topic: B })).json()).followUp.map((row: { text: string }) => row.text), ['other']);
-  await app.until(ofType('state', record => 'topics' in record && !record.topics.some(row => row.id === B)));
-  assert.deepEqual((await send(app, 'again', 'cccccccc')).status, 200);
-  assert.deepEqual((await app.post('abort', { target: 'turn' })).status, 200);
-  await pollUntil(() => app.provider.requests.length === 2, 5000, 'held turn after stop');
-  assert.match(JSON.stringify(app.provider.requests[1]?.body.messages), /again/);
-  assert.deepEqual((await send(app, 'return to A')).status, 200);
-  await app.post('queue/clear', { topic: A });
-  const kept = state(app);
-  assert.ok('topics' in kept && kept.topics.some(row => row.id === A));
-  app.provider.release('second');
-});
-test('preflight inputs reserve one marker and later join the same topic', { timeout: 15000 }, async t => {
-  const app = await realFixture(t, { replies: [{ gate: 'answer', text: 'first' }, { text: 'joined' }], extensions: { 'preflight.ts': inputHook('first') } });
-  const first = send(app, 'first');
-  await pollUntil(async () => (await readFile(join(app.cwd, 'entered'), 'utf8').catch(() => '')) === 'entered', 5000, 'input hook entered');
-  assert.deepEqual(await (await send(app, 'second')).json(), { disposition: 'queued' });
-  const preflight = await app.until(ofType('state', record => 'held' in record && record.held.some(row => row.text === 'second' && row.topic === A)));
-  assert.ok('turn' in preflight && preflight.turn?.topic === A);
-  assert.ok('held' in preflight && preflight.held.some(row => row.text === 'second' && row.topic === A));
-  await writeFile(join(app.cwd, 'release'), 'release');
-  assert.deepEqual((await first).status, 200);
-  await app.until(ofType('state', record => record.queue.steering.some(row => row.text === 'second')));
-  const settledFrom = app.count();
-  app.provider.release('answer');
-  await pollUntil(() => app.provider.requests.some(request => JSON.stringify(request.body.messages).includes('second')), 5000, 'joined input in a model request');
-  await app.until(ofType('state', record => !record.working && 'held' in record && !record.held.length), settledFrom);
-  const entries = branch(app), markers = entries.filter(entry => entry.type === 'custom_message' && entry.customType === TURN);
-  assert.deepEqual(markers.length, 1);
-  const firstUser = entries.findIndex(entry => entry.type === 'message' && entry.message.role === 'user');
-  const markerIndex = entries.findIndex(entry => entry.id === markers[0]?.id);
-  assert.ok(markerIndex >= 0 && markerIndex < firstUser);
-  assert.deepEqual(entries.slice(markerIndex + 1, firstUser).filter(entry => entry.type === 'message' && (entry.message.role === 'user' || entry.message.role === 'assistant' || entry.message.role === 'toolResult') || entry.type === 'custom_message' && entry.display), []);
-});
+
 test('a bang command names its topic and retains it after rebuild', { timeout: 15000 }, async t => {
   const app = await realFixture(t, { replies: [] });
   assert.deepEqual((await send(app, '! printf topics', B)).status, 200);
@@ -492,7 +394,8 @@ test('a bang command names its topic and retains it after rebuild', { timeout: 1
   await app.until(ofType('state', record => 'topics' in record && record.topics.some(row => row.id === 'cccccccc' && row.name === 'printf tabs')));
 });
 
-test('removing a held prompt restores its attachments like a take-back', { timeout: 15000 }, async t => {
+
+test('removing a queued prompt restores its attachments like a take-back', { timeout: 15000 }, async t => {
   const app = await realFixture(t, { replies: [{ gate: 'A', text: 'A done' }] });
   await send(app, 'A working');
   await pollUntil(() => app.provider.requests.length === 1, 5000, 'A request');
@@ -503,27 +406,12 @@ test('removing a held prompt restores its attachments like a take-back', { timeo
     const text = `held-${action}`;
     assert.deepEqual(await (await app.post('prompt', { topic, text, mode: 'prompt', attachments: [uploaded.id] })).json(), { disposition: 'queued' });
     assert.deepEqual((await app.post(`attachments/${uploaded.id}/delete`)).status, 409);
-    const removed = await app.post(`queue/${action}`, action === 'clear' ? { topic } : { topic, kind: 'held', index: 0, text });
+    const removed = await app.post(`queue/${action}`, action === 'clear' ? { topic } : { topic, kind: 'steer', index: 0, text });
     assert.deepEqual(removed.status, 200);
     assert.deepEqual((await app.post(`attachments/${uploaded.id}/delete`)).status, 200, action);
   }
 });
-test('a replacement failure drops the old session held prompts', { timeout: 15000 }, async t => {
-  const app = await realFixture(t, { replies: [{ gate: 'A', text: 'A done' }], args: ['--provider', 'fake', '--model', 'fake-model'], setup: async ({ cwd, sessions }) => { await writeSession(cwd, sessions, 1, 'other'); } });
-  await send(app, 'A working');
-  await pollUntil(() => app.provider.requests.length === 1, 5000, 'A request');
-  await send(app, 'heldB', B);
-  await app.until(ofType('state', record => 'held' in record && record.held.some(row => row.topic === B)));
-  const rows = await (await app.post('sessions/list', { scope: 'current' })).json();
-  const other = rows.rows.find((row: { name?: string }) => row.name === 'other');
-  assert.ok(other);
-  await writeFile(join(app.agentDir, 'models.json'), JSON.stringify({ providers: {} }));
-  const cursor = app.count();
-  assert.deepEqual((await app.post('sessions/switch', { path: other.path })).status, 409);
-  const failed = await app.until(ofType('state', record => record.life.type === 'failed'), cursor);
-  assert.ok('held' in failed);
-  assert.deepEqual(failed.held, []);
-});
+
 test('the first topic follows a session name change without a rebuild', { timeout: 15000 }, async t => {
   const app = await realFixture(t, { replies: [], setup: async ({ cwd, sessions }) => ['--session', await writeSession(cwd, sessions, 1, 'Before')] });
   const before = state(app);
@@ -537,6 +425,7 @@ test('the first topic follows a session name change without a rebuild', { timeou
   assert.deepEqual(renamed.name, 'After');
   assert.deepEqual(app.records().slice(cursor).filter(ofType('reset')), []);
 });
+
 test('a command in B during A has B on its live card and rebuilt row', { timeout: 15000 }, async t => {
   const app = await realFixture(t, { replies: [{ gate: 'A', text: 'A done' }] });
   await send(app, 'A working');
@@ -557,26 +446,106 @@ test('a command in B during A has B on its live card and rebuilt row', { timeout
   assert.ok(row?.kind === 'bash');
   assert.deepEqual(row.topic, B);
 });
-test('same-topic inputs steer while another topic remains outside pi', { timeout: 15000 }, async t => {
-  const app = await realFixture(t, { replies: [{ gate: 'first', text: 'first' }, { when: 'joinA', gate: 'second', text: 'A done' }, { when: 'heldB', text: 'B done' }] });
-  await send(app, 'A start');
-  await pollUntil(() => app.provider.requests.length === 1, 5000, 'first A request');
-  await send(app, 'heldB', B);
-  const waiting = await app.until(ofType('state', record => 'held' in record && record.held.some(row => row.topic === B)));
-  assert.ok('topics' in waiting);
-  assert.deepEqual(waiting.topics.find(row => row.id === B)?.colour, 1);
-  await send(app, 'joinA');
-  await app.until(ofType('state', record => record.queue.steering.some(row => row.text === 'joinA')));
-  app.provider.release('first');
-  await pollUntil(() => app.provider.requests.length === 2, 5000, 'joined A request');
-  assert.ok(!JSON.stringify(app.provider.requests[1]?.body.messages).includes('heldB'));
-  app.provider.release('second');
-  await pollUntil(() => app.provider.requests.length === 3, 5000, 'B request');
-  const runningB = await app.until(ofType('state', record => 'turn' in record && record.turn?.topic === B));
-  assert.ok('topics' in runningB);
-  assert.deepEqual(runningB.topics.find(row => row.id === B)?.colour, 1);
+
+test('a forked child receives no root topic labels', { timeout: 20000 }, async t => {
+  const app = await realFixture(t, { replies: [
+    { when: 'fork now', tools: [{ name: 'spawn_agent', args: { topic: A, name: 'kid', task: 'child task', fork: true, model: 'fake/fake-model' } }] },
+    { when: 'fork now', gate: 'parent', text: 'parent done' },
+    { when: 'child task', text: 'child done' },
+    { when: 'notice from kid', text: 'noted' },
+  ] });
+  await send(app, 'fork now');
+  await pollUntil(() => app.provider.requests.some(request => JSON.stringify(request.body.messages.at(-1)).includes('child task')), 5000, 'forked child request');
+  const child = app.provider.requests.find(request => JSON.stringify(request.body.messages.at(-1)).includes('child task'));
+  assert.ok(child);
+  assert.ok(!JSON.stringify(child.body.messages).includes('[topic'), JSON.stringify(child.body.messages));
+  app.provider.release('parent');
 });
-test('a switch suspends held work; a cancelled switch resumes it', { timeout: 20000 }, async t => {
+
+test('queued inputs keep an emptied topic until take-back', { timeout: 15000 }, async t => {
+  const app = await realFixture(t, { replies: [{ text: 'first answer' }, { gate: 'B', text: 'target answer' }] });
+  await finished(app, 'first');
+  await send(app, 'target', B);
+  await app.until(ofType('state', record => record.working && app.provider.requests.length === 2));
+  await send(app, 'held A');
+  await app.until(ofType('state', record => record.queue.steering.some(row => row.topic === A)));
+  const before = await pageItems(app), first = before.items.find(item => item.kind === 'user' && item.text === 'first'); assert.ok(first);
+  const moving = app.count();
+  assert.equal((await app.post('topics/turn', { epoch: before.epoch, seq: first.seq, topic: B })).status, 200);
+  const kept = await app.until(ofType('state'), moving); assert.ok('topics' in kept && 'merged' in kept);
+  assert.deepEqual(kept.topics.map(row => row.id), [A, B]); assert.deepEqual(kept.merged, []);
+  const cursor = app.count();
+  assert.equal((await app.post('queue/clear', { topic: A })).status, 200);
+  const emptied = await app.until(ofType('state', record => !record.queue.steering.length), cursor);
+  assert.ok('topics' in emptied && 'merged' in emptied);
+  assert.deepEqual(emptied.topics.map(row => row.id), [B]); assert.deepEqual(emptied.merged, [[A, B]]);
+  app.provider.release('B');
+});
+
+test('a one-row move persists over a real reopen without rebuilt retopic', { timeout: 20000 }, async t => {
+  const app = await realFixture(t, { replies: [
+    { when: 'spawn', tools: [{ name: 'spawn_agent', args: { topic: A, name: 'kid', task: 'wait child', model: 'fake/fake-model' } }] },
+    { when: 'spawn', text: 'P done' }, { when: 'wait child', gate: 'child', text: 'child report' },
+    { when: 'intervening', text: 'Q done' }, { when: 'notice from kid', text: 'R done' },
+  ] });
+  await finished(app, 'spawn'); await finished(app, 'intervening', B);
+  const cursor = app.count(); app.provider.release('child');
+  await app.until(ofType('item', record => record.item.kind === 'assistant' && record.item.final && record.item.blocks.some(block => block.type === 'output' && block.text === 'R done')), cursor);
+  await app.until(ofType('state', record => !record.working), app.count() - 1);
+  const before = await pageItems(app), user = before.items.find(item => item.kind === 'user' && item.text === 'spawn'), report = before.items.find(item => item.kind === 'agent' && item.inbound.form === 'report'); assert.ok(user && report);
+  const start = app.count();
+  assert.deepEqual((await app.post('topics/turn', { epoch: before.epoch, seq: user.seq, topic: B })).status, 200);
+  const correction = await app.until(ofType('item', record => record.item.kind === 'retopic'), start); assert.ok(correction.item.kind === 'retopic');
+  assert.deepEqual(correction.item.ranges, [[user.seq, user.seq]]);
+  const changed = await pageItems(app);
+  assert.ok(changed.items.filter(item => item.kind === 'user').every(item => item.topic === B));
+  assert.ok(changed.items.filter(item => item.kind === 'assistant').every(item => item.topic === undefined));
+  const reportAfter = changed.items.find(item => item.kind === 'agent' && item.inbound.form === 'report'); assert.ok(reportAfter?.kind === 'agent');
+  assert.equal(reportAfter.topic, A, 'the wire keeps the work\'s topic; the projection applies the listing');
+  const file = state(app).sessionFile; assert.ok(file); const switching = app.count();
+  assert.deepEqual((await app.post('sessions/switch', { path: file })).status, 200);
+  await app.until(ofType('state', record => record.life.type === 'ready'), switching);
+  const rebuilt = await pageItems(app);
+  assert.deepEqual(rebuilt.items.filter(item => item.kind === 'retopic'), []);
+  assert.deepEqual(rebuilt.items.filter(item => item.kind === 'user' || item.kind === 'assistant' || item.kind === 'agent').map(item => [item.seq, item.topic]), changed.items.filter(item => item.kind === 'user' || item.kind === 'assistant' || item.kind === 'agent').map(item => [item.seq, item.topic]));
+});
+
+test('reusing a dropped topic restores its original colour for queued prompts and commands', { timeout: 15000 }, async t => {
+  const app = await realFixture(t, { replies: [{ gate: 'A', text: 'A done' }] });
+  await send(app, 'working A');
+  await pollUntil(() => app.provider.requests.length === 1, 5000, 'A run');
+  await send(app, 'first B', B);
+  const made = await app.until(ofType('state', record => 'topics' in record && record.topics.some(row => row.id === B) && record.queue.steering.some(row => row.text === 'first B'))); assert.ok('topics' in made);
+  const colour = made.topics.find(row => row.id === B)?.colour;
+  assert.notEqual(colour, undefined);
+  await app.post('queue/clear', { topic: B });
+  await send(app, 'second B', B);
+  const reused = await app.until(ofType('state', record => record.queue.steering.some(row => row.text === 'second B'))); assert.ok('topics' in reused);
+  assert.deepEqual(reused.topics.find(row => row.id === B)?.colour, colour);
+  await app.post('queue/clear', { topic: B });
+  await send(app, '!printf restored', B);
+  await app.until(ofType('state', record => 'topics' in record && record.topics.some(row => row.id === B && row.name === 'printf restored' && row.colour === colour)));
+});
+
+test('a replacement failure clears old queued prompts and topics', { timeout: 15000 }, async t => {
+  const app = await realFixture(t, { replies: [{ gate: 'A', text: 'A done' }], args: ['--provider', 'fake', '--model', 'fake-model'], setup: async ({ cwd, sessions }) => { await writeSession(cwd, sessions, 1, 'other'); } });
+  await send(app, 'A working');
+  await pollUntil(() => app.provider.requests.length === 1, 5000, 'A request');
+  await send(app, 'heldB', B);
+  await app.until(ofType('state', record => record.queue.steering.some(row => row.topic === B)));
+  const rows = await (await app.post('sessions/list', { scope: 'current' })).json();
+  const other = rows.rows.find((row: { name?: string }) => row.name === 'other');
+  assert.ok(other);
+  await writeFile(join(app.agentDir, 'models.json'), JSON.stringify({ providers: {} }));
+  const cursor = app.count();
+  assert.deepEqual((await app.post('sessions/switch', { path: other.path })).status, 409);
+  const failed = await app.until(ofType('state', record => record.life.type === 'failed'), cursor);
+  assert.ok('topics' in failed);
+  assert.deepEqual(failed.queue, { steering: [], followUp: [] });
+  assert.deepEqual(failed.topics, []);
+});
+
+test('a successful switch drops old queued work and a cancelled switch loses nothing', { timeout: 20000 }, async t => {
   for (const cancelled of [false, true]) {
     const app = await realFixture(t, {
       replies: [{ gate: 'old', text: 'old' }, { when: cancelled ? 'heldB' : 'fresh', text: 'next' }],
@@ -588,6 +557,7 @@ test('a switch suspends held work; a cancelled switch resumes it', { timeout: 20
     await send(app, 'heldB', B);
     const cursor = app.count();
     assert.deepEqual(await (await app.post('sessions/new')).json(), { cancelled });
+    if (cancelled) { assert.equal(state(app).sessionId, previous); app.provider.release('old'); }
     if (!cancelled) {
       await app.until(ofType('state', record => record.sessionId !== previous && record.life.type === 'ready'), cursor);
       await send(app, 'fresh', 'cccccccc');
@@ -598,73 +568,61 @@ test('a switch suspends held work; a cancelled switch resumes it', { timeout: 20
     if (!cancelled) assert.ok(!JSON.stringify(app.provider.requests[1]?.body.messages).includes('heldB'));
   }
 });
-test('a handled preflight starts the next held input without a run of its own', { timeout: 15000 }, async t => {
-  const app = await realFixture(t, { replies: [{ when: 'next', text: 'answer' }], extensions: { 'handled.ts': `export default function(pi) { pi.registerCommand('handled', { description: 'fixture gate', handler: async (_args, ctx) => (${releaseGate})(ctx) }); }` } });
-  const first = send(app, '/handled');
-  await pollUntil(async () => !!(await readFile(join(app.cwd, 'entered'), 'utf8').catch(() => '')), 5000, 'handled command entered');
-  assert.deepEqual(await (await send(app, 'next', B)).json(), { disposition: 'queued' });
-  await writeFile(join(app.cwd, 'release'), 'release');
-  assert.deepEqual((await (await first).json()).disposition, 'handled');
-  await pollUntil(() => app.provider.requests.length === 1, 5000, 'held input after handled command');
-  assert.match(JSON.stringify(app.provider.requests[0]?.body.messages), /next/);
-  assert.deepEqual(branch(app).filter(entry => entry.type === 'custom_message' && entry.customType === TURN).length, 2);
+
+test('take-back drops an unused topic and keeps occupied and ensured command topics', { timeout: 15000 }, async t => {
+  const app = await realFixture(t, { replies: [{ gate:'run', text:'done' }] });
+  await send(app,'working'); await pollUntil(()=>app.provider.requests.length===1);
+  await send(app,'unused',B);
+  assert.deepEqual((await (await app.post('queue/clear',{topic:B})).json()).steering.map((row:{text:string})=>row.text),['unused']);
+  await app.until(ofType('state', record=>'topics' in record&&!record.topics.some(row=>row.id===B)));
+  await send(app,'occupied',A); await app.post('queue/clear',{topic:A});
+  await send(app,'paired',B); await send(app,'!printf preserve',B);
+  await app.until(ofType('state',record=>record.bash.some(card=>card.phase==='completed')));
+  const cursor=app.count(); await app.post('queue/clear',{topic:B}); await app.post('topics/name',{topic:A,name:'After take-back'});
+  const current=await app.until(ofType('state',record=>'topics' in record&&record.topics.some(row=>row.id===A&&row.name==='After take-back')),cursor);
+  assert.ok('topics' in current); assert.deepEqual(current.topics.map(row=>row.id),[A,B]); assert.deepEqual(current.queue,{steering:[],followUp:[]});
 });
-test('automatic compaction inside A does not release B before A settles', { timeout: 20000 }, async t => {
-  const app = await realFixture(t, { settings: { compaction: { enabled: true, reserveTokens: 16384, keepRecentTokens: 1 } }, replies: [
-    { text: 'history' }, { gate: 'a1', text: 'A finished', tokens: { prompt: 90000, completion: 5 } }, { gate: 'summary', text: 'Summary of topic A' }, { text: 'Summary of split turn A' }, { when: 'heldB', text: 'B finished' },
-  ] });
-  await send(app, 'history');
-  await app.until(ofType('state', record => !record.working && 'topics' in record && record.topics.some(row => row.at > 0)));
-  await send(app, 'A next');
-  await pollUntil(() => app.provider.requests.length === 2, 5000, 'A request');
-  await send(app, 'heldB', B);
-  app.provider.release('a1');
-  const compact = await app.until(ofType('state', record => record.compaction === 'running'));
-  assert.ok('turn' in compact && compact.turn?.topic === A);
-  assert.ok('held' in compact && compact.held.some(row => row.topic === B));
-  await pollUntil(() => app.provider.requests.length === 3, 5000, 'summary request');
+
+test('automatic compaction retains both queued-message topics and their context labels', { timeout: 20000 }, async t => {
+  const app=await realFixture(t,{settings:{compaction:{enabled:true,reserveTokens:16384,keepRecentTokens:1}},replies:[
+    {text:'History'}, {gate:'run',text:'A finished',tokens:{prompt:90000,completion:5}},
+    {when:'queued B',text:'B finished'},
+    {gate:'summary',text:'Summary of both chats'}, {text:'Split summary'}, {text:'After compaction'},
+  ]});
+  await finished(app,'History'); await send(app,'A next'); await pollUntil(()=>app.provider.requests.length===2);
+  await send(app,'queued B',B); app.provider.release('run');
+  const compact = await app.until(ofType('state',record=>record.compaction==='running'));
+  assert.ok('topics' in compact); assert.deepEqual(compact.topics.map(row=>row.id),[A,B]);
+  const cursor=app.count(); app.provider.release('summary');
+  await pollUntil(()=>app.provider.requests.some(request=>JSON.stringify(request.body.messages.at(-1)).includes('queued B')));
+  await app.until(ofType('state',record=>!record.working&&record.compaction==='idle'&&!record.queue.steering.length),cursor);
+  assert.ok(JSON.stringify(app.provider.requests).includes('[topic bbbbbbbb: New topic]'));
+  const current=state(app); assert.ok('topics' in current); assert.deepEqual(current.topics.map(row=>row.id),[A,B]);
+  await finished(app,'After compaction',B);
+  assert.equal(labels(app,app.provider.requests.length-1).at(-1),'[topic bbbbbbbb: New topic]');
+});
+
+test('an ended job keeps its widget row after its record is dismissed, until the topic is seen', { timeout: 20000 }, async t => {
+  const app = await realFixture(t, { env: { KO_JOB_RECORD_LINGER_MS: '1' }, replies: [{ tools: [{ name: 'async_bash', args: { topic: A, name: 'quick', command: 'true' } }] }, { text: 'started' }, { when: 'quick', text: 'noted' }] });
+  await finished(app, 'start');
+  await pollUntil(async () => !(await app.statusRevisions()).at(-1)?.status.records.some(row => row.id.startsWith('jobs/')) && app.provider.requests.length >= 3, 10000, 'the job record is dismissed after its linger');
   const cursor = app.count();
-  app.provider.release('summary');
-  await pollUntil(() => app.provider.requests.length === 5, 5000, 'B after compaction').catch(error => { throw new Error(String(error) + JSON.stringify({ violations: app.provider.violations, requests: app.provider.requests.map(request => request.body.messages), entries: branch(app).map(entry => ({ type: entry.type, id: entry.id })), states: app.records().slice(cursor).filter(ofType('state')), stderr: app.stderr() })); });
-  await app.until(ofType('state', record => 'turn' in record && record.turn?.topic === B), cursor);
-  const records = app.records().slice(cursor).filter(ofType('state'));
-  const settled = records.findIndex(record => !record.working && 'held' in record && record.held.some(row => row.topic === B));
-  const started = records.findIndex(record => 'turn' in record && record.turn?.topic === B);
-  assert.ok(settled >= 0 && started > settled, JSON.stringify(records));
-  const context = JSON.stringify(app.provider.requests[4]?.body.messages);
-  assert.match(context, /\[topic bbbbbbbb: not named yet\]/);
-  assert.ok(context.indexOf('[topic aaaaaaaa: not named yet]') >= 0 && context.indexOf('[topic aaaaaaaa: not named yet]') < context.indexOf('A finished'), context);
+  await app.post('prompt', { topic: A, text: '/name probe', mode: 'prompt', attachments: [] });
+  const state = await app.until(ofType('state', record => 'children' in record), cursor);
+  assert.ok('children' in state);
+  assert.deepEqual(state.children?.map(child => [child.name, child.status, child.endSeq !== undefined]), [['quick', 'ended', true]]);
+  const file = state.sessionFile; assert.ok(file); const switching = app.count();
+  assert.deepEqual((await app.post('sessions/switch', { path: file })).status, 200);
+  const rebuilt = await app.until(ofType('state', record => record.life.type === 'ready' && 'children' in record), switching);
+  assert.ok('children' in rebuilt);
+  assert.equal(rebuilt.children?.some(child => child.name === 'quick' && child.endSeq !== undefined), false, 'a completion from before the rebuild does not come back unseen');
 });
-test('a prompt during manual compaction waits and starts after it', { timeout: 20000 }, async t => {
-  const app = await realFixture(t, { settings: { compaction: { enabled: false, reserveTokens: 16384, keepRecentTokens: 1 } }, replies: [
-    { text: 'history one' }, { text: 'history two' }, { gate: 'summary', text: 'Summary' }, { text: 'Split-turn summary' }, { when: 'after compact', text: 'B done' },
-  ] });
-  for (const text of ['one', 'two']) {
-    const cursor = app.count();
-    await send(app, text);
-    await app.until(ofType('state', record => !record.working && 'topics' in record && record.topics.some(row => row.at > 0)), cursor);
-  }
-  await send(app, '/compact');
-  await pollUntil(() => app.provider.requests.length === 3, 5000, 'manual summary');
-  assert.deepEqual(await (await send(app, 'after compact', B)).json(), { disposition: 'queued' });
-  const held = await app.until(ofType('state', record => 'held' in record && record.held.some(row => row.topic === B)));
-  assert.ok('held' in held && held.held.some(row => row.topic === B));
-  assert.ok(!('turn' in held) || held.turn === undefined);
-  app.provider.release('summary');
-  await pollUntil(() => app.provider.requests.length === 5, 5000, 'B after manual compaction');
-  assert.match(JSON.stringify(app.provider.requests[4]?.body.messages), /after compact/);
-});
-test('a forked child receives no root topic markers', { timeout: 20000 }, async t => {
-  const app = await realFixture(t, { replies: [
-    { when: 'fork now', tools: [{ name: 'spawn_agent', args: { name: 'kid', task: 'child task', fork: true, model: 'fake/fake-model' } }] },
-    { when: 'fork now', gate: 'parent', text: 'parent done' },
-    { when: 'child task', text: 'child done' },
-    { when: 'notice from kid', text: 'noted' },
-  ] });
-  await send(app, 'fork now');
-  await pollUntil(() => app.provider.requests.some(request => JSON.stringify(request.body.messages.at(-1)).includes('child task')), 5000, 'forked child request');
-  const child = app.provider.requests.find(request => JSON.stringify(request.body.messages.at(-1)).includes('child task'));
-  assert.ok(child);
-  assert.ok(!JSON.stringify(child.body.messages).includes('[topic'), JSON.stringify(child.body.messages));
-  app.provider.release('parent');
+
+test('a service job that ends with no model turn changes its widget row', { timeout: 20000 }, async t => {
+  const app = await realFixture(t, { replies: [{ tools: [{ name: 'async_bash', args: { topic: A, name: 'serve', command: 'sleep 1', service: true } }] }, { text: 'started' }] });
+  await finished(app, 'start');
+  const requests = app.provider.requests.length;
+  const ended = await app.until(ofType('state', record => 'children' in record && !!record.children?.some(child => child.name === 'serve' && child.status === 'ended')));
+  assert.ok(ended);
+  assert.equal(app.provider.requests.length, requests, 'no model turn published it');
 });

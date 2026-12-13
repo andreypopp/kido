@@ -3,10 +3,100 @@ import { IncomingMessage, ServerResponse } from 'node:http';
 import { Socket } from 'node:net';
 import { mkdtempSync } from 'node:fs';
 import { test } from 'node:test';
-import { sessionEntryToContextMessages, type AgentSession, type AgentSessionRuntime, type SessionEntry } from '@earendil-works/pi-coding-agent';
+import { sessionEntryToContextMessages, SessionManager, type AgentSession, type AgentSessionRuntime, type SessionEntry } from '@earendil-works/pi-coding-agent';
 import { attachments } from './koa-attach.ts';
 import { createView } from './koa-view.ts';
+import { foldTopics, topicSnapshot } from './koa-topics.ts';
+import { parseTopicId, parseTopicName } from './records.ts';
 
+
+test('posts make named topics, restore archives, move alone and set the root sidebar', t => {
+  const dir = mkdtempSync('/tmp/koa-view-post-'), manager = SessionManager.inMemory(dir);
+  const session: AgentSession = Object.assign(Object.create(null), { sessionManager: manager, async sendCustomMessage(message: Parameters<AgentSession['sendCustomMessage']>[0]) { manager.appendCustomMessageEntry(message.customType, message.content, message.display, message.details); } });
+  const runtime: AgentSessionRuntime = Object.assign(Object.create(null), { cwd: dir });
+  let line = '';
+  const view = createView({ sessionEntryToContextMessages, root: { small: undefined, warning(error) { throw error; }, namingDeadlineMs: 1000 }, dir, metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir, agent: () => ({ session, runtime }), compose: () => { throw Error('starting'); }, status(_value, text) { line = text; }, title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, agentsChanged() {}, changed() {} });
+  t.after(() => view.close());
+  const result = view.post('first', 'Work', 'Posted first\nMore');
+  assert.match(result, /Posted to new topic .*: Work\./);
+  const topic = view.topicsState().topics[0].id;
+  assert.equal(line, 'Posted first');
+  assert.equal(view.feed.items().filter(item => item.kind === 'assistant').length, 1);
+  const output = { role: 'assistant' as const, content: [{ type: 'text' as const, text: 'Not a sidebar message' }], stopReason: 'stop' as const, api: 'openai-completions' as const, provider: 'test', model: 'test', timestamp: 3, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
+  view.hooks.onEvent({ type: 'message_end', message: output });
+  assert.equal(line, 'Posted first');
+  assert.match(view.post('second', 'work', 'Posted second'), /Posted to topic/);
+  assert.equal(view.topicsState().topics.length, 1);
+  view.archiveTopic(topic, true);
+  const notices = manager.getBranch().filter(entry => entry.type === 'custom_message');
+  assert.equal(notices.length, 1);
+  assert.ok(notices[0].type === 'custom_message');
+  assert.equal(notices[0].customType, 'koa.topic-notice');
+  assert.equal(notices[0].display, false);
+  assert.equal(notices[0].content, `[topic ${topic}: Work] The user archived this topic. Post into it only when it has new input.`);
+  assert.match(view.post('third', topic, 'Restored'), /restored from the archive/);
+  assert.equal(view.topicsState().topics[0].archived, false);
+  assert.deepEqual(manager.getBranch().filter(entry => entry.type === 'custom_message'), notices);
+  const before = manager.getBranch().length;
+  assert.throws(() => view.post('bad', 'dddddddd', 'bad'), /Unknown topic/);
+  assert.throws(() => view.post('empty', 'New name', '  '), /empty/i);
+  assert.equal(manager.getBranch().length, before);
+  const other = view.workTopic('Other');
+  const name = parseTopicName('Work'); assert.ok(name);
+  view.nameTopic(other, name);
+  const unchanged = manager.getBranch().length;
+  assert.throws(() => view.post('ambiguous', 'work', 'No'), error => error instanceof Error && /Ambiguous/.test(error.message) && error.message.includes(topic) && error.message.includes(other));
+  assert.equal(manager.getBranch().length, unchanged);
+  assert.deepEqual(view.moveMessage(view.feed.epoch, 0, other), { type: 'changed' });
+  const moved = manager.getBranch().at(-1);
+  assert.ok(moved?.type === 'custom');
+  assert.deepEqual(moved.data, { type: 'post', call: 'first', at: view.feed.items()[0].at, topic: other });
+  let clock = Date.now() + 1000; t.mock.method(Date, 'now', () => clock);
+  const started = clock;
+  const streamed = { ...output, timestamp: started, content: [{ type: 'toolCall' as const, id: 'streamed', name: 'post_message', arguments: { topic, message: 'First words' } }] };
+  view.feed.message(streamed, 'start');
+  assert.equal(view.topicsState().topics.find(row => row.id === topic)?.at, started);
+  streamed.content[0].arguments.message = 'First words and more'; view.feed.message(streamed, 'update');
+  assert.equal(view.topicsState().topics.find(row => row.id === topic)?.at, started);
+  view.post('streamed', topic, 'First words and more');
+  assert.equal(view.topicsState().topics.find(row => row.id === topic)?.at, started);
+  clock = started + 1000;
+  view.feed.notify('Owned warning', 'warning', topic);
+  assert.equal(view.topicsState().topics.find(row => row.id === topic)?.at, clock);
+  clock += 1000; view.feed.notify('Session warning', 'warning');
+  assert.equal(view.topicsState().topics.find(row => row.id === topic)?.at, clock - 1000);
+  view.feed.rebuild(manager.getBranch(), 'session', manager.getBranch().at(-1)?.id);
+  assert.equal(view.topicsState().topics.find(row => row.id === topic)?.at, clock - 1000);
+  view.feed.rebuild(manager.getBranch(), 'other-session', manager.getBranch().at(-1)?.id);
+  assert.equal(view.topicsState().topics.find(row => row.id === topic)?.at, started);
+});
+
+for (const mode of ['no-chat', 'composer', 'old-made', 'after-owned'] as const) test(`first-topic claim ${mode} is equal live and after rebuild`, t => {
+  const dir = mkdtempSync('/tmp/koa-view-first-'), manager = SessionManager.inMemory(dir);
+  const session: AgentSession = Object.assign(Object.create(null), { sessionManager: manager });
+  const runtime: AgentSessionRuntime = Object.assign(Object.create(null), { cwd: dir });
+  const view = createView({ sessionEntryToContextMessages, root: { small: undefined, warning(error) { throw error; }, namingDeadlineMs: 1000 }, dir, metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir, agent: () => ({ session, runtime }), compose: () => { throw Error('starting'); }, status() {}, title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, agentsChanged() {}, changed() {} });
+  t.after(() => view.close());
+  const A = parseTopicId('aaaaaaaa'); assert.ok(A);
+  if (mode !== 'no-chat') view.ensureTopic(A);
+  const deliver = (text: string, owned: boolean, at: number) => {
+    const message = { role: 'user' as const, content: text, timestamp: at };
+    if (owned) view.prompts.add(text, 'prompt', [], undefined, A);
+    view.hooks.onEvent({ type: 'message_start', message });
+    view.hooks.onEvent({ type: 'message_end', message });
+    if (mode === 'no-chat' && at === 1) assert.deepEqual(view.topicsState().topics, []);
+    manager.appendMessage(message);
+    view.hooks.onEvent({ type: 'thinking_level_changed', level: 'off' });
+  };
+  deliver('First message', mode === 'composer' || mode === 'after-owned', 1);
+  if (mode === 'after-owned') deliver('No chat later', false, 2);
+  const reply = { role: 'assistant' as const, content: [{ type: 'text' as const, text: 'Reply' }], stopReason: 'stop' as const, api: 'openai-completions' as const, provider: 'test', model: 'test', timestamp: 3, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
+  view.hooks.onEvent({ type: 'message_end', message: reply }); manager.appendMessage(reply);
+  view.hooks.onEvent({ type: 'thinking_level_changed', level: 'off' });
+  assert.deepEqual(view.topicsState(), topicSnapshot(foldTopics(manager.getBranch())));
+  assert.deepEqual(view.topicsState().topics.map(row => row.id), mode === 'composer' || mode === 'after-owned' ? [A] : [manager.getBranch()[0].id]);
+  if (mode === 'old-made') assert.equal(view.topicsState().topics[0].name, 'First message');
+});
 
 test('view event waiters resolve together, cancel and stop with the session', async t => {
   const dir = mkdtempSync('/tmp/koa-view-');
@@ -69,7 +159,7 @@ test('a completed command reset arrives before the state that removes its live c
   const dir=mkdtempSync('/tmp/koa-view-'), entries: SessionEntry[]=[];
   const session: AgentSession=Object.assign(Object.create(null),{sessionId:'session',sessionName:'test',getSessionStats:()=>({totalMessages:entries.length}),getAvailableThinkingLevels:()=>[],sessionManager:{getEntries:()=>entries,getBranch:()=>entries,getLeafId:()=>entries.at(-1)?.id??null}});
   const runtime: AgentSessionRuntime=Object.assign(Object.create(null),{cwd:dir});
-  const view=createView({sessionEntryToContextMessages,dir,metrics:false,attached:attachments(dir),name:'test',cwd:dir,home:dir,agent:()=>({session,runtime}),compose:own=>({...own, topics: [], merged: [], held: [],agents:[],pathEditor:false,view:{id:'root',path:[],type:'root'}}),status(){},title(){},closed:()=>false,cancelEditor(){},shutdown(){},agentsChanged(){},changed(){}});
+  const view=createView({sessionEntryToContextMessages,dir,metrics:false,attached:attachments(dir),name:'test',cwd:dir,home:dir,agent:()=>({session,runtime}),compose:own=>({...own, topics: [], merged: [], agents:[],pathEditor:false,view:{id:'root',path:[],type:'root'}}),status(){},title(){},closed:()=>false,cancelEditor(){},shutdown(){},agentsChanged(){},changed(){}});
   t.after(()=>view.close());view.refresh();
   const req=new IncomingMessage(new Socket());req.method='GET';req.url='/events';
   const res=new ServerResponse(req),records:{type:string;items?:{kind:string}[];bash?:unknown[]}[]=[];
@@ -104,7 +194,7 @@ test('root status keeps the latest visible message through work, errors and resu
   const view = createView({ sessionEntryToContextMessages,
     dir, metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir,
     agent: () => ({ session, runtime }),
-    compose: own => ({ ...own, topics: [], merged: [], held: [], agents: [], pathEditor: false, view: { id: 'root', path: [], type: 'root' } }),
+    compose: own => ({ ...own, topics: [], merged: [], agents: [], pathEditor: false, view: { id: 'root', path: [], type: 'root' } }),
     status: (value, message) => { statuses.push([value, message]); },
     title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, agentsChanged() {}, changed() {},
   });

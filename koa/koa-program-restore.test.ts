@@ -40,11 +40,11 @@ test('koa children do not inherit the reporter token', { timeout: 30000 }, async
     env: { OSC7577_TOKEN: 'secret' }, replies,
     setup: async ({ dir }) => { bash = join(dir, 'bash-env'); job = join(dir, 'job-env'); user = join(dir, 'user-env'); },
   });
-  replies.push({ tools: [{ name: 'bash', args: { command: command(bash) } }, { name: 'async_bash', args: { command: command(job), name: 'env' } }] }, { text: 'done' });
-  await app.post('prompt', { text: 'check', mode: 'prompt', attachments: [] });
+  replies.push({ tools: [{ name: 'bash', args: { command: command(bash) } }, { name: 'async_bash', args: { command: command(job), name: 'env', topic: 'aaaaaaaa' } }] }, { text: 'done' });
+  await app.post('prompt', { topic: 'aaaaaaaa', text: 'check', mode: 'prompt', attachments: [] });
   await pollUntil(async () => await readFile(job, 'utf8').catch(() => '') === 'absent\n', 10000, 'job environment');
   assert.equal(await readFile(bash, 'utf8'), 'absent\n');
-  await app.post('prompt', { text: '!' + command(user), mode: 'prompt', attachments: [] });
+  await app.post('prompt', { topic: 'aaaaaaaa', text: '!' + command(user), mode: 'prompt', attachments: [] });
   await pollUntil(async () => await readFile(user, 'utf8').catch(() => '') === 'absent\n', 5000, 'user command environment');
 });
 

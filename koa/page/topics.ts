@@ -1,9 +1,10 @@
-import { newestTopic, type Topic, type RootState } from '../koa-records.ts';
+import { newestTopic, type Topic, type TopicChild } from '../koa-records.ts';
+import type { TopicKid } from '../../webview/ui/topic-row.ts';
 import type { TopicId } from '../records.ts';
 
 export function createTopics(deps: { mint(): TopicId; changed(): void; since?: readonly [TopicId, string, number][] }) {
   let fresh = deps.mint(), session: string | undefined;
-  const sessions = new Map<string | undefined, { shown: TopicId; known: Set<TopicId>; aliases: Map<TopicId, TopicId>; order: TopicId[] }>();
+  const sessions = new Map<string | undefined, { shown: TopicId; known: Set<TopicId>; aliases: Map<TopicId, TopicId> }>();
   const notices = new Map((deps.since ?? []).map(([topic, epoch, seq]) => [topic, { epoch, seq }]));
   const shown = () => sessions.get(session)?.shown ?? fresh;
   return {
@@ -20,17 +21,13 @@ export function createTopics(deps: { mint(): TopicId; changed(): void; since?: r
       if (aliases.has(oldFresh) && !removed.includes(oldFresh)) removed.push(oldFresh);
       const moves = removed.filter(topic => !known.has(topic)).map(topic => ({ from: topic, to: aliases.get(topic) ?? fresh }));
       for (const move of moves) notices.delete(move.from);
-      const newest = topics.filter(topic => !before?.order.includes(topic.id)).sort((a, b) => b.at - a.at).map(topic => topic.id), added = new Set(newest);
-      const order = before ? [...newest, ...before.order.filter(id => (known.has(id) || aliases.has(id)) && !added.has(id))] : newest;
-      session = id; sessions.set(id, { shown: target, known, aliases, order });
+      session = id; sessions.set(id, { shown: target, known, aliases });
       if (from !== target) deps.changed();
       return { ...(same && from !== target ? { selection: { from, to: target } } : {}), moves };
     },
     ordered(rows: readonly Topic[]): Topic[] {
-      const byId = new Map(rows.map(row => [row.id, row]));
-      return (sessions.get(session)?.order ?? []).flatMap(id => { const row = byId.get(id); return row ? [row] : []; });
+      return [...rows].sort((a, b) => b.at - a.at);
     },
-    submitted(rows: readonly Topic[], topic: TopicId) { const current = sessions.get(session); if (current) current.order = [topic, ...[...rows].filter(row => row.id !== topic).sort((a, b) => b.at - a.at).map(row => row.id)]; },
     show(topic: TopicId, sending = false): { moves: { from: TopicId; to: TopicId }[] } {
       const current = sessions.get(session), moves: { from: TopicId; to: TopicId }[] = [];
       if (current && topic !== current.shown && (topic === fresh || current.known.has(topic))) {
@@ -57,7 +54,20 @@ export function createTopics(deps: { mint(): TopicId; changed(): void; since?: r
     memory: (): [string, TopicId][] => [...sessions].flatMap<[string, TopicId]>(([id, value]) => id === undefined ? [] : [[id, value.shown]]),
   };
 }
-export function topicFacts(state: RootState, topic: TopicId, unread: number, queued = state.held.some(row => row.topic === topic)) {
-  const owns = state.turn?.topic === topic;
-  return { working: state.working && owns && state.dialogs.length === 0, waiting: state.dialogs.length > 0 && owns, queued, unread };
+
+export function topicKids(children: readonly TopicChild[], resolve: (topic: TopicId) => TopicId, seen: (topic: TopicId) => number | undefined, time: (child: TopicChild) => string): Map<TopicId, TopicKid[]> {
+  const known = new Set(children.map(child => child.id)), under = new Map<string | undefined, TopicChild[]>(), result = new Map<TopicId, TopicKid[]>();
+  const add = <K, V>(map: Map<K, V[]>, key: K, value: V) => { const list = map.get(key); if (list) list.push(value); else map.set(key, [value]); };
+  for (const child of children) add(under, child.parent !== undefined && known.has(child.parent) ? child.parent : undefined, child);
+  const shown = (child: TopicChild, topic: TopicId) => { if (child.status !== 'ended' && child.status !== 'failed') return true; const boundary = seen(topic); return child.endSeq !== undefined && (boundary === undefined || boundary < child.endSeq); };
+  const visit = (parent: string | undefined, depth: number, hops: number) => {
+    if (hops > 64) return;
+    for (const child of under.get(parent) ?? []) {
+      const topic = child.topic && resolve(child.topic), visible = !!topic && shown(child, topic);
+      if (topic && visible) add(result, topic, { id: child.id, name: child.kind === 'agent' ? '@' + child.name : child.name, depth, status: child.status, time: time(child), ...(child.status === 'works' && child.started !== undefined ? { clock: child.started } : {}) });
+      visit(child.id, visible ? depth + 1 : depth, hops + 1);
+    }
+  };
+  visit(undefined, 0, 0);
+  return result;
 }

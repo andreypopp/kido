@@ -11,7 +11,7 @@ test("a live job is adopted by the second instance, which alone announces its en
     fx.setPanes([selfPane()]);
     const first = await startSession(fx);
     const gate = join(fx.dir, "gate");
-    const result = await first.tool("async_bash").execute("a", { command: gatedCommand(gate, "before\n", "after\n", 3), name: "build" });
+    const result = await first.tool("async_bash").execute("a", { topic: '00000000', command: gatedCommand(gate, "before\n", "after\n", 3), name: "build" });
     const owner = liveRegistry();
     const job = jobOf(jobId(result));
     await pollUntil(() => logHas(jobLog(result), "before"));
@@ -40,7 +40,7 @@ test("held stream lines and a UTF-8 carry cross the reload and flush once from t
     await first.emit("agent_start");
     const gate = join(fx.dir, "gate");
     const wait = gatedCommand(gate).replace(/^exec /, "");
-    const result = await first.tool("async_bash").execute("a", { command: `printf 'held-before\\n\\303'; ${wait}; printf '\\251\\nafter\\npartial'`, name: "stream", stream: true });
+    const result = await first.tool("async_bash").execute("a", { topic: '00000000', command: `printf 'held-before\\n\\303'; ${wait}; printf '\\251\\nafter\\npartial'`, name: "stream", stream: true });
     const job = backgroundJob(jobId(result));
     await pollUntil(() => job.mode.stream.lines.includes("held-before") && job.mode.stream.carry.length === 1);
     assert.deepEqual(customMessages(first, "ko-stream"), []);
@@ -83,7 +83,7 @@ test("all unannounced endings survive a reload gap before announced history is c
     fx.setPanes([selfPane()]);
     const first = await startSession(fx);
     const gate = join(fx.dir, "gate");
-    for (let i = 0; i < 22; i++) await first.tool("async_bash").execute("a", { command: gatedCommand(gate), name: `gap-${i}` });
+    for (let i = 0; i < 22; i++) await first.tool("async_bash").execute("a", { topic: '00000000', command: gatedCommand(gate), name: `gap-${i}` });
     await first.emit("session_shutdown", { reason: "reload" });
     writeFileSync(gate, "");
     const rows = async () => jsonRows(await first.tool("list_async_bash").execute("l", {}));
@@ -107,7 +107,7 @@ test("stream and ending-notice failures retry independently at adoption", async 
     const first = await startSession(fx);
     await first.emit("agent_start");
     const gate = join(fx.dir, "gate");
-    const result = await first.tool("async_bash").execute("a", { command: gatedCommand(gate, "held-line\n"), name: "retry", stream: true });
+    const result = await first.tool("async_bash").execute("a", { topic: '00000000', command: gatedCommand(gate, "held-line\n"), name: "retry", stream: true });
     const job = backgroundJob(jobId(result));
     await pollUntil(() => job.mode.stream.lines.includes("held-line"));
     assert.deepEqual(customMessages(first, "ko-stream"), []);

@@ -8,12 +8,12 @@ import { sessionDir } from "./koa-session-dir.ts";
 import type { AgentView, TopicModels } from "./koa-view.ts";
 import { openInbox, type Inbox } from "./koa-inbox.ts";
 import type { SessionRow, SessionScope } from "./koa-records.ts";
-import type { AgentEnd, JobPlace, JobRef, InProcessMessage } from "./records.ts";
+import type { AgentEnd, JobPlace, JobRef, InProcessMessage, TopicId } from "./records.ts";
 import type { AgentRow } from "./agents.ts";
 import { errorText, isRecord, contentText } from "./text.ts";
 import { agentPath, createPublisher, deriveRecords, jobsPath } from "./koa-status.ts";
 import { findOnPath } from "./runtime-exec.ts";
-import type { Small, TopicSource } from './koa-topics.ts';
+import type { Small } from './koa-topics.ts';
 import type { CompletionContext } from "./completion-context.ts";
 
 export type Dialogs = Pick<ExtensionUIContext, "select" | "input" | "confirm" | "editor" | "notify" | "setStatus" | "setEditorText">;
@@ -64,6 +64,7 @@ export type Extension = JobSink & {
   scope(maxAgeMs: number, ended?: boolean): Promise<AgentRow[]>;
   markWork(child: string): void;
   childState(child: string): { reported: boolean; text?: string };
+  childTopic(child: string): TopicId | undefined;
   receiveReport(child: { session: string; name: string }, text: string, interim: boolean): void;
   markEnded(child: string, cause: AgentEnd): void;
 };
@@ -106,7 +107,7 @@ export type AgentHost = {
   readonly trusted: string | undefined;
   readonly records: Records;
   readonly jobs: Jobs;
-  deliver(source: TopicSource, delivery: Delivery, sent: () => void): void;
+  deliver(delivery: Delivery, sent: () => void): void;
   extension: Extension | undefined;
   notify(message: string, level?: "info" | "warning" | "error"): void;
   panesChanged(): void;
@@ -142,7 +143,6 @@ export type Tree = {
 type TreeOptions = {
   sdk: Sdk;
   namingDeadlineMs?: number;
-  classifierDeadlineMs?: number;
   args: Args;
   cwd: string;
   agentDir: string;
@@ -404,12 +404,12 @@ export function createTree(options: TreeOptions): Tree {
   const makeHost = (agent: () => Agent, trusted: string | undefined): AgentHost => {
     const host: AgentHost = {
       get self() { return agent(); },
-      facts, browser: options.browser, pathEditor: options.pathEditor, trusted, get records() { return records; }, jobs: createJobs({ turn: () => agent().parent ? undefined : agent().view.feed.turn, changed: () => records?.changed(), path: () => jobsPath(agent()), sink: () => host.extension, place: facts.place, view: {
+      facts, browser: options.browser, pathEditor: options.pathEditor, trusted, get records() { return records; }, jobs: createJobs({ changed: () => records?.changed(), path: () => jobsPath(agent()), sink: () => host.extension, place: facts.place, view: {
         watched: job => options.jobWatched(job),
         output: job => options.jobOutput(job),
         changed: job => options.jobChanged(agent(), job),
       } }), extension: undefined,
-      deliver(source, delivery, sent) {
+      deliver(delivery, sent) {
         const target = agent();
         if (!target.runtime) return;
         const owner = target.session, view = target.view, signal = view.sessionStop;
@@ -437,8 +437,7 @@ export function createTree(options: TreeOptions): Tree {
             } catch (error) { started.cancel(); reject(error); }
           });
         };
-        if (view.gate) void view.gate.enter({ source, send, text: source.type === 'peer' ? source.text : delivery.type === 'user' ? delivery.text : contentText(delivery.message.content) }).then(decision => { if (decision.type === 'sent') void decision.accepted.catch(notify); }, notify);
-        else void send().catch(notify);
+        void send().catch(notify);
       },
       notify: (message, level = "info") => agent().view.hooks.notify(message, level),
       panesChanged: () => options.changed(),
@@ -456,7 +455,7 @@ export function createTree(options: TreeOptions): Tree {
       get id() { return agent.runtime?.session.sessionId ?? id ?? ""; },
       get session() { if (!agent.runtime) throw new Error("the agent is not started"); return agent.runtime.session; },
       parent, children: [], name, runtime: undefined, get extension() { return agent.host.extension; }, stopping: false, unsubscribe: undefined, torn: new WeakSet(),
-      view: options.makeView(() => agent, parent, parent ? name : undefined, cwd, parent ? undefined : { small, namingDeadlineMs: options.namingDeadlineMs ?? 15000, classifierDeadlineMs: options.classifierDeadlineMs ?? 5000, warning(error) { if (topicWarned) return; topicWarned = true; agent.view.hooks.notify('Topic names: ' + errorText(error), 'warning'); } }),
+      view: options.makeView(() => agent, parent, parent ? name : undefined, cwd, parent ? undefined : { small, namingDeadlineMs: options.namingDeadlineMs ?? 15000, warning(error) { if (topicWarned) return; topicWarned = true; agent.view.hooks.notify('Topic names: ' + errorText(error), 'warning'); } }),
       host: makeHost(() => agent, trusted),
     };
     return agent;

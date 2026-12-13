@@ -18,7 +18,7 @@ export async function batch4(context: Context, page: Page): Promise<void> {
     }
   });
   const events = async (): Promise<string[]> => JSON.parse(await web.locator('.ko-fixture-events').innerText());
-  const topics = ['topics-keys', 'topics-rename', 'topics-hover', 'topics-drag'];
+  const topics = ['topics-keys', 'topics-rename', 'topics-hover', 'topics-drag', 'topics-hold'];
   const scenarios = context.selection?.has('topics') ? topics : context.selection?.has('group-bottom') ? ['group-bottom', 'group-scroll-bottom'] : context.selection?.has('quiet') ? ['quiet', 'tooltip'] : ['quiet', 'tooltip', 'group-top', 'group-bottom', 'group-scroll-top', 'group-scroll-bottom', 'code-more', 'diff', ...topics];
   for (const scenario of scenarios) {
     try {
@@ -116,6 +116,9 @@ export async function batch4(context: Context, page: Page): Promise<void> {
           await list.focus();
           await web.keyboard.press('ArrowDown');
           require((await marked())[0]?.startsWith('Topic b'), 'Down marks the row after the topic on the screen');
+          const held = await order(); await press('Reverse');
+          equal(await order(), held, 'The keyboard mark holds the order');
+          await press('Reverse');
           await web.keyboard.press('Delete');
           await web.keyboard.press('Delete');
           equal(await events(), ['archive:b:true', 'archive:b:false'], 'The mark stays on its topic when the row moves');
@@ -145,6 +148,9 @@ export async function batch4(context: Context, page: Page): Promise<void> {
           await field.waitFor();
           equal(await focused(), 'INPUT');
           equal((await marked()).length, 1, 'The mark stays while the name is edited');
+          const held = await order(); await press('Reverse');
+          equal(await order(), held, 'A rename holds the order without a pointer');
+          await press('Reverse');
           await field.fill('Renamed');
           await web.keyboard.press('Enter');
           equal(await events(), ['name:b:Renamed']);
@@ -183,15 +189,21 @@ export async function batch4(context: Context, page: Page): Promise<void> {
           equal(await order(), first, 'The order holds under the pointer');
           await press('Add n');
           await press('Add m');
-          equal(await order(), ['+ new topic', 'Topic m', 'Topic n', ...first.slice(1)], 'A new topic goes first once, and then holds');
+          equal(await order(), [...first.slice(0, -1), 'Topic n', 'Topic m', first.at(-1)], 'New topics append to the held live group');
           await press('Reverse');
           await list.getByText('Topic b').hover();
           await list.locator('.ko-topic', { hasText: 'Topic b' }).getByRole('button', { name: 'Archive Topic b', exact: true }).click();
-          equal(await order(), ['+ new topic', 'Topic m', 'Topic n', ...first.slice(1)], 'An archived row keeps its place under the pointer');
+          equal(await order(), [...first.slice(0, -1), 'Topic n', 'Topic m', first.at(-1)], 'An archived row keeps its place under the pointer');
           await list.locator('.ko-topic', { hasText: 'Topic b' }).getByRole('button', { name: 'Restore Topic b', exact: true }).waitFor({ state: 'attached' });
           await web.locator('.ko-fixture-before').hover();
           await web.waitForFunction(() => [...document.querySelectorAll('.ko-topic-name')].at(-1)?.textContent === 'Topic d');
           equal(await order(), ['+ new topic', 'Topic m', 'Topic n', 'Topic a', 'Topic c', 'Topic b', 'Topic d'], 'The given order shows when the pointer leaves');
+        } else if (scenario === 'topics-hold') {
+          const before = await order();
+          await press('Hold order'); await press('Reverse');
+          equal(await order(), before, 'An external Control-Tab or popup hold keeps the shown order');
+          await press('Release order');
+          equal(await order(), ['+ new topic', 'Topic c', 'Topic b', 'Topic a', 'Topic d'], 'Releasing the hold takes the latest order');
         } else {
           const fire = (text: string, type: string) => list.locator('.ko-topic', { hasText: text }).evaluate((node, type) => node.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: new DataTransfer() })), type);
           const payload = await list.locator('.ko-topic', { hasText: 'Topic b' }).evaluate(node => {
@@ -200,6 +212,9 @@ export async function batch4(context: Context, page: Page): Promise<void> {
             return dataTransfer.getData('text/plain');
           });
           require(payload.length > 0, 'A topic drag supplies non-empty text/plain');
+          const held = await order(); await press('Reverse');
+          equal(await order(), held, 'A drag holds the order outside the list');
+          await press('Reverse');
           await fire('Topic c', 'dragover');
           require((await marked())[0]?.startsWith('Topic c'), 'The target has the cursor lines');
           await fire('Topic c', 'drop');

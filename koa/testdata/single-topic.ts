@@ -11,8 +11,8 @@ export const fixtureTopic = parsed;
 export function singleTopicTypedFixture(initial: readonly PageRecord[] = []) {
   let scope: { type: 'single'; state: Extract<PageRecord, { type: 'state' }> } | { type: 'other' } | { type: 'unbound' } = { type: 'unbound' };
   function state(value: Extract<PageRecord, { type: 'state' }>) {
-    if (value.view.type === 'root' && 'topics' in value && (!value.topics.length && !value.turn || value.topics.length === 1 && value.topics[0].id === fixtureTopic)) {
-      const normalized = { ...value, first: fixtureTopic, topics: value.topics.length ? value.topics : [{ id: fixtureTopic, colour: 0 as const, archived: false, at: 0 }], ...((value.working || value.queue.steering.length || value.queue.followUp.length) && !value.turn ? { turn: { topic: fixtureTopic } } : {}), bash: value.bash.map(card => card.topic ? card : { ...card, topic: fixtureTopic }) };
+    if (value.view.type === 'root' && 'topics' in value && (!value.topics.length || value.topics.length === 1 && value.topics[0].id === fixtureTopic)) {
+      const normalized = { ...value, first: fixtureTopic, topics: value.topics.length ? value.topics : [{ id: fixtureTopic, colour: 0 as const, archived: false, at: 0 }], bash: value.bash.map(card => card.topic ? card : { ...card, topic: fixtureTopic }), queue: { steering: value.queue.steering.map(entry => ({ ...entry, topic: entry.topic ?? fixtureTopic })), followUp: value.queue.followUp.map(entry => ({ ...entry, topic: entry.topic ?? fixtureTopic })) } };
       scope = { type: 'single', state: normalized }; return normalized;
     }
     scope = { type: 'other' }; return value;
@@ -22,8 +22,7 @@ export function singleTopicTypedFixture(initial: readonly PageRecord[] = []) {
   function item(value: WireItem): WireItem {
     if (scope.type !== 'single') return value;
     switch (value.kind) {
-      case 'user': case 'agent': return value.topic ? value : { ...value, topic: fixtureTopic, movable: value.movable ?? true };
-      case 'assistant': case 'job': case 'notice': case 'bash': case 'notify': case 'command': return value.topic ? value : { ...value, topic: fixtureTopic };
+      case 'user': case 'assistant': case 'bash': case 'notify': case 'command': return value.topic ? value : { ...value, topic: fixtureTopic };
       default: return value;
     }
   }

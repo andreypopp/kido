@@ -1,6 +1,7 @@
 import { spawnSync } from "node:child_process";
 import type { components } from "../webview/ko-api.d.ts";
 import type { Agent, Selection } from "./koa-agents.ts";
+import type { BackgroundJob } from "./koa-agent.ts";
 import { apiArgs, apiCall, type Reply } from "./runtime-exec.ts";
 import { cleanLine, errorText, utf8Prefix } from "./text.ts";
 import { jobEndText } from "./records.ts";
@@ -11,6 +12,9 @@ export const agentPath = (agent: Agent): string => agent.parent ? `${agentPath(a
 export const jobsPath = (agent: Agent): string => `${agentPath(agent)}${agent.parent ? "/" : ""}jobs`;
 export const jobRecord = (agent: Agent, id: string): string => `${jobsPath(agent)}/${id}`;
 
+export type RecordState = Api["StatusRecord"]["state"];
+export const agentState = (agent: Agent): RecordState => agent.view.state.dialogs.length ? "blocked" : agent.view.life.type === "failed" ? "error" : agent.view.root.value;
+export const jobState = (job: BackgroundJob): RecordState => job.state.type === "ended" ? job.state.end.type === "exit" && job.state.end.code === 0 ? "done" : "error" : job.mode.origin.type === "async_bash" && job.mode.origin.service ? "idle" : "working";
 export function deriveRecords(root: Agent, selection: Selection, budget: number): Replacement {
   const agents: { agent: Agent; record: Api["StatusRecord"] }[] = [];
   const jobs: { owner: Agent; record: Api["StatusRecord"]; finished: number | undefined }[] = [];
@@ -20,14 +24,14 @@ export function deriveRecords(root: Agent, selection: Selection, budget: number)
       const dialog = agent.view.state.dialogs[0]?.title;
       const failed = agent.view.life.type === "failed" ? agent.view.life.message : undefined;
       const msg = cleanLine(dialog ?? failed ?? agent.view.root.message, 2048);
-      agents.push({ agent, record: { id: agentPath(agent), title: utf8Prefix(agent.name, 192), selection: selection.type === "agent" && selection.agent === agent ? "selected" : "offered", closeable: true, promptable: true, ...(msg ? { msg } : {}), ...(dialog ? { state: "blocked", kind: "question" } : { state: failed === undefined ? agent.view.root.value : "error" }) } });
+      agents.push({ agent, record: { id: agentPath(agent), title: utf8Prefix(agent.name, 192), selection: selection.type === "agent" && selection.agent === agent ? "selected" : "offered", closeable: true, promptable: true, ...(msg ? { msg } : {}), ...(dialog ? { state: "blocked", kind: "question" } : { state: agentState(agent) }) } });
     }
     for (const job of agent.host.jobs.registry.jobs.values()) {
-      if (job.mode.type !== "job" || job.mode.retention.type === "dismissed") continue;
+      const mode = job.mode;
+      if (mode.type !== "job" || mode.retention.type === "dismissed") continue;
       const ended = job.state.type === "ended" ? job.state : undefined;
-      const service = job.mode.origin.type === "async_bash" && job.mode.origin.service;
-      const title = cleanLine(job.mode.name, 192), msg = cleanLine(ended ? jobEndText(ended.end) : job.command, 2048);
-      jobs.push({ owner: agent, record: { id: jobRecord(agent, job.id), state: ended ? ended.end.type === "exit" && ended.end.code === 0 ? "done" : "error" : service ? "idle" : "working", ...(title ? { title } : {}), ...(msg ? { msg } : {}), ...(agent.host.jobs.selectable ? { selection: selection.type === "job" && selection.job === job ? "selected" as const : "offered" as const, closeable: true } : {}) }, finished: ended && job.mode.retention.type === "lingering" ? ended.at : undefined });
+      const title = cleanLine(mode.name, 192), msg = cleanLine(ended ? jobEndText(ended.end) : job.command, 2048);
+      jobs.push({ owner: agent, record: { id: jobRecord(agent, job.id), state: jobState({ ...job, mode }), ...(title ? { title } : {}), ...(msg ? { msg } : {}), ...(agent.host.jobs.selectable ? { selection: selection.type === "job" && selection.job === job ? "selected" as const : "offered" as const, closeable: true } : {}) }, finished: ended && mode.retention.type === "lingering" ? ended.at : undefined });
     }
     for (const child of agent.children) walk(child);
   };

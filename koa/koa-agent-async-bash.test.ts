@@ -20,7 +20,7 @@ test("a local job uses the call cwd and environment, logs both streams, and anno
     s.pi.settings.shellPath = shell;
     const command = `printf '%s\\n' "$PWD" "$KO_PANE"; ${gatedCommand(gate, "stdout\n", "stderr\n", 3)}`;
     const abort = new AbortController();
-    const result = await s.tool("async_bash").execute("c", { command, name: "build" }, abort.signal, undefined, { cwd: fx.dir });
+    const result = await s.tool("async_bash").execute("c", { topic: '00000000', command, name: "build" }, abort.signal, undefined, { cwd: fx.dir });
     const job = jobId(result);
     const log = jobLog(result);
     assert.equal(get(result.details, "job", "service"), false);
@@ -56,7 +56,7 @@ test("async_bash prepends pi's managed bin directory to its default environment"
       writeFileSync(join(bin, "ko-job-env-probe"), "#!/bin/sh\nprintf agent-bin\n", { mode: 0o700 });
       fx.setPanes([selfPane()]);
       const s = await startSession(fx);
-      await s.tool("async_bash").execute("a", { command: "exec ko-job-env-probe", name: "env" });
+      await s.tool("async_bash").execute("a", { topic: '00000000', command: "exec ko-job-env-probe", name: "env" });
       await pollUntil(() => notices(s).length === 1);
       assert.match(at(notices(s), 0), /exit 0/);
       assert.match(at(notices(s), 0), /agent-bin/);
@@ -71,15 +71,15 @@ test("running jobs and children reserve names, endings release them, and stop pr
     const s = await startSession(fx);
     const tool = s.tool("async_bash");
     const command = gatedCommand(join(fx.dir, "gate"));
-    const twins = await Promise.all([tool.execute("a", { command, name: "twin" }), tool.execute("b", { command, name: "TWIN" })]);
+    const twins = await Promise.all([tool.execute("a", { topic: '00000000', command, name: "twin" }), tool.execute("b", { topic: '00000000', command, name: "TWIN" })]);
     assert.equal(twins.filter((r) => text(r).startsWith("started job")).length, 1);
     assert.match(text(at(twins.filter((r) => !text(r).startsWith("started job")), 0)), /already taken/);
     s.entries.push({ type: "custom", customType: "koa.agent", data: { role: "subagent", owner: "self-session", name: "kid", session: "kid-session", model: "m", fork: false, cwd: "/tmp", pane: { instance: "a".repeat(32), pane: "pane_5" } } });
-    assert.match(text(await tool.execute("c", { command, name: "KID" })), /already taken/);
-    assert.match(text(await tool.execute("c", { command, name: "" })), /name is required/);
+    assert.match(text(await tool.execute("c", { topic: '00000000', command, name: "KID" })), /already taken/);
+    assert.match(text(await tool.execute("c", { topic: '00000000', command, name: "" })), /name is required/);
     writeFileSync(join(fx.dir, "gate"), "");
     await pollUntil(() => notices(s).length === 1);
-    const again = await tool.execute("again", { command: gatedCommand(join(fx.dir, "again")), name: "TWIN" });
+    const again = await tool.execute("again", { topic: '00000000', command: gatedCommand(join(fx.dir, "again")), name: "TWIN" });
     assert.match(text(again), /started job/);
     assert.equal((await list(s)).filter((row) => getStr(row, "name").toLowerCase() === "twin").length, 2);
     const stop = s.tool("stop_async_bash");
@@ -97,12 +97,12 @@ test("stream batches strip escapes and flush the partial line before the notice"
     const s = await startSession(fx);
     await s.emit("agent_start");
     const gate = join(fx.dir, "gate");
-    const result = await s.tool("async_bash").execute("c", { command: gatedCommand(gate, "\x1b[32mgreen\x1b[0m\n", "partial"), name: "stream", stream: true });
+    const result = await s.tool("async_bash").execute("c", { topic: '00000000', command: gatedCommand(gate, "\x1b[32mgreen\x1b[0m\n", "partial"), name: "stream", stream: true });
     assert.match(jobLog(result), /\/koa\/[^\/]+\.log$/);
     await pollUntil(() => logHas(jobLog(result), "green"));
     await s.emit("turn_end", { toolResults: [{}] });
     assert.ok(at(customMessages(s, "ko-stream"), 0).message.content.endsWith("\ngreen"));
-    assert.deepEqual(at(customMessages(s, 'ko-stream'), 0).message.details, { from: 'stream', job: { id: jobId(result), name: 'stream', service: false, log: jobLog(result), command: get(result.details, "job", "command"), startedAt: get(result.details, "job", "startedAt"), place: { type: 'machine' } }, batch: 'green', omitted: 0, cut: false });
+    assert.deepEqual(at(customMessages(s, 'ko-stream'), 0).message.details, { topic: '00000000', from: 'stream', job: { id: jobId(result), name: 'stream', service: false, log: jobLog(result), command: get(result.details, "job", "command"), startedAt: get(result.details, "job", "startedAt"), place: { type: 'machine' } }, batch: 'green', omitted: 0, cut: false });
     writeFileSync(gate, "");
     await pollUntil(() => notices(s).length === 1);
     const messages = s.messages.map((m) => m.message.content);
@@ -122,7 +122,7 @@ test("busy boundaries hold a second batch until the throttle permits it", async 
     const gate = join(fx.dir, "next");
     const end = join(fx.dir, "end");
     const wait = gatedCommand(gate, "first\n").replace(/^exec /, "");
-    const result = await s.tool("async_bash").execute("c", { command: `${wait}; ${gatedCommand(end, "second\n")}`, name: "throttle", stream: true });
+    const result = await s.tool("async_bash").execute("c", { topic: '00000000', command: `${wait}; ${gatedCommand(end, "second\n")}`, name: "throttle", stream: true });
     const stream = backgroundJob(jobId(result)).mode.stream;
     await pollUntil(() => stream.lines.includes("first"));
     stream.lastBatch -= 10000;
@@ -149,7 +149,7 @@ test("an idle send failure schedules its retry one interval after the attempt", 
     process.env.KO_STREAM_INTERVAL_MS = "10000";
     fx.setPanes([selfPane()]);
     const s = await startSession(fx);
-    const result = await s.tool("async_bash").execute("c", { command: gatedCommand(join(fx.dir, "gate"), "held\n"), name: "retry", stream: true });
+    const result = await s.tool("async_bash").execute("c", { topic: '00000000', command: gatedCommand(join(fx.dir, "gate"), "held\n"), name: "retry", stream: true });
     const stream = backgroundJob(jobId(result)).mode.stream;
     await pollUntil(() => stream.timer !== null);
     const send = t.mock.method(s.pi, "sendMessage", () => { throw new Error("send failed"); });
@@ -174,7 +174,7 @@ test("a timer that fires while busy waits for agent_end to send held lines", asy
     fx.setPanes([selfPane()]);
     const s = await startSession(fx);
     const gate = join(fx.dir, "gate");
-    const result = await s.tool("async_bash").execute("c", { command: gatedCommand(gate, "held\n"), name: "busy-timer", stream: true });
+    const result = await s.tool("async_bash").execute("c", { topic: '00000000', command: gatedCommand(gate, "held\n"), name: "busy-timer", stream: true });
     const job = backgroundJob(jobId(result));
     const stream = job.mode.stream;
     await pollUntil(() => stream.timer !== null);
@@ -201,7 +201,7 @@ test("idle stream batches arrive and a final partial line precedes the ending no
     const s = await startSession(fx);
     process.env.KO_STREAM_INTERVAL_MS = "5";
     const gate = join(fx.dir, "gate");
-    await s.tool("async_bash").execute("c", { command: gatedCommand(gate, "first\n", "final"), name: "partial", stream: true });
+    await s.tool("async_bash").execute("c", { topic: '00000000', command: gatedCommand(gate, "first\n", "final"), name: "partial", stream: true });
     await pollUntil(() => customMessages(s, "ko-stream").length === 1);
     assert.match(at(customMessages(s, "ko-stream"), 0).message.content, /\nfirst$/);
     assert.deepEqual(at(customMessages(s, "ko-stream"), 0).opts, { deliverAs: "steer", triggerTurn: true });
@@ -224,7 +224,7 @@ test("stop by name and id stops owned groups, sends no notice, and handles ended
       const sleeper = join(dir, "sleep");
       symlinkSync("/bin/sleep", sleeper);
       const command = `exec '${sleeper}' 30`;
-      const result = await s.tool("async_bash").execute("c", { command, name: address });
+      const result = await s.tool("async_bash").execute("c", { topic: '00000000', command, name: address });
       await pollUntil(async () => !(await processGone(`${marker}/sleep 30`)));
       const before = rowWhere(await list(s), "job", jobId(result));
       assert.equal(before.state, "running", JSON.stringify(before));
@@ -247,7 +247,7 @@ for (const exited of [false, true]) test(`stop closes escaped descendant pipes w
     const s = await startSession(fx);
     const ready = join(fx.dir, "escaped-ready");
     const command = `/usr/bin/perl -MPOSIX -e 'POSIX::setsid(); open(my $f, ">", "${ready}") or die $!; close($f); my $until = time() + 10; while (!-e "${release}" && time() < $until) { select(undef, undef, undef, 0.01); } open(my $done, ">", "${release}-done") or die $!; close($done);' & ${exited ? "exit 0" : "wait"}`;
-    const result = await s.tool("async_bash").execute("c", { command, name: "escaped" });
+    const result = await s.tool("async_bash").execute("c", { topic: '00000000', command, name: "escaped" });
     const job = backgroundJob(jobId(result));
     await pollUntil(() => existsSync(ready) && (!exited || job.where.child.exitCode !== null));
     const stopped = await s.tool("stop_async_bash").execute("s", { job: job.id });
@@ -264,7 +264,7 @@ test("stop preserves a SIGTERM trap's output without an escape warning", async (
     fx.setPanes([selfPane()]);
     const s = await startSession(fx);
     const ready = join(fx.dir, "trap-ready");
-    const result = await s.tool("async_bash").execute("c", { command: `trap 'printf "trap finished\\n"; exit 0' TERM; printf ready > '${ready}'; while :; do :; done`, name: "trap" });
+    const result = await s.tool("async_bash").execute("c", { topic: '00000000', command: `trap 'printf "trap finished\\n"; exit 0' TERM; printf ready > '${ready}'; while :; do :; done`, name: "trap" });
     await pollUntil(() => existsSync(ready));
     const stopped = await s.tool("stop_async_bash").execute("s", { job: jobId(result) });
     assert.match(text(stopped), /stopped job/);
@@ -278,7 +278,7 @@ test("stop_async_bash refuses to signal an exited leader", async (t) => {
   try {
     fx.setPanes([selfPane()]);
     const s = await startSession(fx);
-    const result = await s.tool("async_bash").execute("c", { command: "true", name: "ended" });
+    const result = await s.tool("async_bash").execute("c", { topic: '00000000', command: "true", name: "ended" });
     await pollUntil(() => notices(s).length === 1);
     const job = backgroundJob(jobId(result));
     const ended = job.state;
@@ -304,7 +304,7 @@ test("stop_async_bash accepts an unreaped local job", async () => {
     fx.setPanes([selfPane()]);
     const s = await startSession(fx);
     const gate = join(fx.dir, "exit-gate");
-    const result = await s.tool("async_bash").execute("c", { command: gatedCommand(gate, "", "", 0), name: "zombie" });
+    const result = await s.tool("async_bash").execute("c", { topic: '00000000', command: gatedCommand(gate, "", "", 0), name: "zombie" });
     const job = backgroundJob(jobId(result));
     writeFileSync(gate, "");
     const deadline = Date.now() + 2000;
@@ -328,7 +328,7 @@ test("list keeps only the newest 20 ended jobs", async () => {
     fx.setPanes([selfPane()]);
     const s = await startSession(fx);
     for (let i = 0; i < 22; i++) {
-      await s.tool("async_bash").execute("c", { command: "true", name: `job-${i}` });
+      await s.tool("async_bash").execute("c", { topic: '00000000', command: "true", name: `job-${i}` });
       await pollUntil(() => notices(s).length === i + 1);
     }
     const rows = await list(s);
@@ -345,7 +345,7 @@ for (const reason of ["quit", "new", "resume", "fork", "reload"]) {
       fx.setPanes([selfPane()]);
       const s = await startSession(fx);
       const gate = join(fx.dir, "gate");
-      const result = await s.tool("async_bash").execute("c", { command: gatedCommand(gate), name: "live" });
+      const result = await s.tool("async_bash").execute("c", { topic: '00000000', command: gatedCommand(gate), name: "live" });
       const owner = liveRegistry();
       await pollUntil(async () => !(await processGone(gate)));
       await s.emit("session_shutdown", { reason });
@@ -394,7 +394,7 @@ test("held streams bound long complete and partial lines while the log stays com
     const size = 1024 * 1024;
     const fill = `head -c ${size} /dev/zero | tr '\\000' x`;
     const command = `${fill}; printf '\\n'; ${fill}; ${gatedCommand(gate)}`;
-    const result = await s.tool("async_bash").execute("c", { command, name: "large", stream: true });
+    const result = await s.tool("async_bash").execute("c", { topic: '00000000', command, name: "large", stream: true });
     const job = jobId(result);
     const log = jobLog(result);
     await pollUntil(() => existsSync(log) && statSync(log).size === size * 2 + 1);

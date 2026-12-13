@@ -14,7 +14,8 @@ Start at these owners rather than duplicating their contracts:
 - `koa/koa-records.ts`, `koa/records.ts`: page records and extension
   details. 
 - `koa/koa-topics.ts`, `koa/runs.ts`, `koa/page/topics.ts`: topics:
-  the entries, the fold, the gate and the small model; what a topic
+  the entries, the fold, the agent's topic references and the small
+  model; what a topic
   shows; the page's selection.
 - `koa/page/`: page composition, editor, Markdown and pure rendering models.
   `koa/page/page.html` is the real DOM structure used by tests.
@@ -166,12 +167,12 @@ its rows. A root state with no topics is valid by itself (the page's
 first state, a session with only session-wide rows), but the page
 hides a row that should own a topic and has none. Such fixtures are
 not edited one by one. `koa/testdata/single-topic.ts` makes them "a
-session with one topic": it gives the state one fixed topic, the turn while
-working, and that topic to each row and `!` card that owns one and
-has none (also to notices and command rows, which then model rows
-that were typed in that topic), and it adds the topic to the
+session with one topic": it gives the state one fixed topic, and
+that topic to each row, `!` card and queued prompt that can own one
+and has none (also to notices and command rows, which then model
+rows that were typed in that topic), and it adds the topic to the
 requests that a scenario expects. It leaves a record that states a
-topic, a turn or more than one topic exactly as it is, and it does
+topic or more than one topic exactly as it is, and it does
 not touch a subagent's or a job's records. Replay applies it to
 every scenario but `topics`; the visual driver applies it where it
 pushes records. A test of the session-wide rules, of "+ new topic"
@@ -180,33 +181,42 @@ fault there.
 
 The layers for a topic rule:
 
-- The fold, the gate's states, the parsers and the small model's
-  deadline: `koa/koa-topics.test.ts`, pure. The gate takes a fake
-  send whose promise the test resolves. A deadline is an argument,
-  so no test waits for the product's timer.
-- What the extension decides (the source of each delivery, the turn
-  in a spawn record and in a job): `koa/koa-agent-topics.test.ts`,
+- The fold, the parsers and the small model's deadline:
+  `koa/koa-topics.test.ts`, pure. A deadline is an argument, so no
+  test waits for the product's timer.
+- What the extension decides (the topic of a spawn and of a job, the
+  topic in each delivery's details): `koa/koa-agent-topics.test.ts`,
   on the agent fixture, whose host delivers at once, as the product
-  does for a child.
-- The event orders that need pi (a preflight, a compaction inside a
-  turn, the split of deliveries, the routes, the windows):
-  `koa/koa-program-topics.test.ts` and
+  does.
+- The live fold against a rebuild's (the first topic's claim):
+  `koa/koa-view.test.ts`.
+- What pi itself does that the design relies on (a prompt during a
+  compaction or between a send and its run, the timestamps of queued
+  messages, a clear and resend of the queue): `koa/koa-pi-topics.test.ts`,
+  on the real pinned pi.
+- The event orders that need pi (a steer from another topic, the
+  topic line in a request, a compaction inside a turn, the routes,
+  the windows): `koa/koa-program-topics.test.ts` and
   `koa/koa-program-agents.test.ts`. An automatic compaction needs
   `compaction.keepRecentTokens` 1, an earlier turn to cut and a
   reply that reports more tokens than the fake model's window less
   the reserve; pi can ask for two summaries when it cuts inside a
   turn. A new session's first entries are in memory until its first
   message, so a test of a preflight reads koa's state and feed, not
-  the file. pi rejects a prompt only with no model or no auth, so a
-  failed preflight is a pure gate test.
+  the file.
 - The projection, the selection and the drafts: `koa/koa-page.test.ts`
   and `koa/koa-scroll.test.ts`; the page in the DOM:
   `koa/koa-dom.test.ts`. A page starts on a topic through its saved
   topic in `history.state`.
 - The look: the visual fixtures `Topics` (one topic's chat, a moved
-  turn, a merge) and `TopicsWidget` (the ten states of the mockup,
+  message, a merge) and `TopicsWidget` (the ten states of the mockup,
   and a geometry check with no capture: a switch to another topic
-  and back gives the same row boxes and position).
+  and back gives the same row boxes and position), and
+  `TopicMessages` (an open output step, a post in its own chat and as
+  a step in another, a failed post, a turn with no post) and
+  `TopicOrder` (a geometry check with no capture: the popup's order
+  holds through a Control-Tab walk). The list's hold is checked by
+  the catalogue's `topics` events.
 
 ## Measurement
 

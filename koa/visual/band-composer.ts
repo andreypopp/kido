@@ -42,7 +42,7 @@ export async function bandComposer(context: Context, browser: Browser): Promise<
     }
     context.captured.add(capture);
   }
-  await js(web, "(()=>{window.bandQueue=['first','second'];window.bandPublish=()=>bandSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({...bandState,edit:undefined,queue:{steering:bandQueue.map(text=>({text,attachments:[]})),followUp:[]}})}));bandPublish();return true})()");
+  await js(web, "(()=>{window.bandQueue=['first','second'];window.bandTopic=bandState.queue.steering[0]?.topic;window.bandPublish=()=>bandSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify({...bandState,edit:undefined,queue:{steering:bandQueue.map(text=>({text,attachments:[],...(bandTopic?{topic:bandTopic}:{})})),followUp:[]}})}));bandPublish();return true})()");
   let requests = 0;
   await web.route('**/queue/remove', async route => {
     requests++;

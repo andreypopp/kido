@@ -1,4 +1,5 @@
 import { markdownLine } from '../markdown-line.ts';
+import type { TopicId } from '../records.ts';
 import type { AgentCall, Block, WireAssistant, WireItem } from '../koa-records.ts';
 
 export type NoticeData = { key: string; at: number; name: 'note' | 'notify' | 'command' | 'error' | 'branch' | 'compacted'; level?: 'warning' | 'error'; content: { type: 'text'; text: string } | { type: 'markdown'; text: string } | { type: 'summary'; lead: string; text: string } | { type: 'command'; seq: number; result: Extract<WireItem, { kind: 'command' }>['result'] } };
@@ -46,14 +47,14 @@ export type Part =
   | { kind: 'diff'; text: string; mark: string; change: 'ctx' | 'del' | 'add' }
   | { kind: 'log'; job: Extract<Block, { type: 'tool' }>['job'] & object; text: string }
   | { kind: 'result'; text: string; note: boolean }
-  | { kind: 'agent'; text: string }
+  | { kind: 'agent' | 'prose'; text: string }
   | { kind: 'job'; job: Extract<WireItem, { kind: 'job' }>['job']; text: string; facts: string };
 
 export function toolArgs(block: Extract<Block, { type: 'tool' }>): Record<string, unknown> {
   try { const value = JSON.parse(block.args.text); return value && typeof value === 'object' && !Array.isArray(value) ? value : {}; }
   catch { return {}; }
 }
-export function stepInfo(step: StepInput & { args: Record<string, unknown> }) {
+export function stepInfo(step: StepInput & { args: Record<string, unknown> }, topicName: (id: TopicId) => string = () => 'New topic') {
   if (step.kind === 'notice') return { label: markdownLine(noticeText(step.row).split(/\r\n?|\n/)[0]), labelClass: 'notice' + (step.row.level ? ' ' + step.row.level : ''), detail: '', kind: step.row.name, failed: step.row.level === 'error' };
   const card = step.kind === 'agent' ? step.item : step.kind === 'block' && step.block.type === 'tool' ? step.block.agent : undefined;
   if (card) {
@@ -80,11 +81,13 @@ export function stepInfo(step: StepInput & { args: Record<string, unknown> }) {
   }
   if (step.kind !== 'block') throw Error('Missing agent step');
   const { block, item } = step;
+  if (block.type === 'output') return { label: 'output', labelClass: 'name', detail: '', kind: 'output' };
   if (block.type === 'thinking') {
     const first = block.text.indexOf('\n');
     const second = first < 0 ? -1 : block.text.indexOf('\n', first + 1);
     return { label: 'thinking', labelClass: 'name', detail: block.redacted ? 'redacted' : markdownLine(second < 0 ? block.text : block.text.slice(0, second)), kind: 'thinking' };
   }
+  if (block.post) { const name = block.post.type === 'topic' ? topicName(block.post.topic) : block.post.name, prefix = 'post to '; return { label: prefix + name, post: { prefix, name, destination: block.post }, labelClass: 'post-step', detail: '', kind: 'post:' + (block.post.type === 'topic' ? block.post.topic : name), failed: block.state.type === 'not_run' }; }
   const values = step.args;
   const kind = block.name;
   if (block.name === 'async_bash' && block.job && block.state.type === 'done' && !block.state.error) return { label: 'job ' + block.job.name, labelClass: 'job-name', detail: 'started', kind: 'job:' + block.job.id, summary: 'job ' + block.job.name };
@@ -123,6 +126,7 @@ export function stepParts(step: StepInput & { args: Record<string, unknown> }, i
   const log = (job: NonNullable<Extract<Block, { type: 'tool' }>['job']>): Part => ({ kind: 'log', job, text: 'log: ' + job.log + (job.gone ? '' : ' open') });
   if (block.type === 'thinking' && block.redacted) parts.push({ kind: 'redacted', text: block.text || 'Redacted thinking' });
   else if (block.type === 'tool') {
+    if (block.post) return [...block.state.type === 'done' && block.state.error && block.state.result?.text ? [{ kind: 'result' as const, text: block.state.result.text, note: true }] : [], ...typeof step.args.message === 'string' ? [{ kind: 'prose' as const, text: step.args.message }] : []];
     if (info.edit) {
       const { old, next, prefix, suffix } = info.edit;
       parts.push({ kind: 'head', text: info.label });

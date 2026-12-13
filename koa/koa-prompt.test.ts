@@ -1,17 +1,21 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { parseTopicId } from './records.ts';
 import { prompts } from './koa-queue.ts';
 import { bashCommand } from './prompt.ts';
 import { makeFixture, createFakePi, koaExtension } from './koa-agent-fixture.ts';
 
-test('the root guideline explains hidden topic markers', async () => {
+test('the root guideline explains posts and hidden topic labels once', async () => {
   const fixture = makeFixture();
   try {
     const { pi, emit } = createFakePi();
     koaExtension(pi);
     const event: { systemPromptOptions: { promptGuidelines: string[]; sections: Record<string, string> } } = { systemPromptOptions: { promptGuidelines: [], sections: {} } };
     await emit('before_agent_start', event);
-    assert.ok(event.systemPromptOptions.promptGuidelines.some(rule => rule.includes('[topic') && rule.includes('separate lines of work')));
+    const topics = event.systemPromptOptions.promptGuidelines.filter(rule => rule.startsWith('You talk to the user in a chat with topics, as Zulip has.'));
+    assert.equal(topics.length, 1);
+    assert.ok(topics[0].includes('[topic ID: NAME]') && topics[0].includes('The user sees only what you post with post_message(topic, message).'));
+    assert.equal(event.systemPromptOptions.promptGuidelines.some(rule => rule.startsWith('A hidden line [topic …] names')), false);
   } finally { await fixture.restore(); }
 });
 
@@ -27,6 +31,22 @@ import type { Attachment } from './koa-records.ts';
 
 const a: Attachment = { id: 'a', name: 'a.png', path: '/tmp/a.png', kind: 'image', mimeType: 'image/png', size: 1 };
 const b: Attachment = { ...a, id: 'b', name: 'b.png', path: '/tmp/b.png' };
+
+test('queued topic activity keeps each send time until delivery or take-back', t => {
+  const topic = parseTopicId('aaaaaaaa'); assert.ok(topic);
+  let at = 100;
+  t.mock.method(Date, 'now', () => at);
+  const queue = prompts();
+  queue.add('first', 'steer', [], undefined, topic);
+  at = 200; queue.add('second', 'followUp', [], undefined, topic);
+  queue.update({ steering: ['first'], followUp: ['second'] });
+  assert.deepEqual([...queue.topics()], [[topic, 200]]);
+  at = 300; queue.update({ steering: [], followUp: ['second'] });
+  assert.deepEqual([...queue.topics()], [[topic, 200]]);
+  queue.start('first');
+  queue.beginClear(); queue.takeBack({ steering: [], followUp: ['second'] }); queue.endClear();
+  assert.deepEqual([...queue.topics()], []);
+});
 
 test('equal prompt texts follow pi queue mode, not submission order', () => {
   const queue = prompts();

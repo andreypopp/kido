@@ -25,6 +25,7 @@ export async function dispatchCommand(input: NonNullable<ReturnType<typeof parse
   session: AgentSession;
   notify(text: string, level: 'info' | 'warning' | 'error'): void;
   stats(): void;
+  lastAssistantText(): string | undefined;
   outcome(result: CommandResult): void;
   compact(instructions?: string): void;
   thinking(level: string): Promise<void>;
@@ -48,7 +49,7 @@ export async function dispatchCommand(input: NonNullable<ReturnType<typeof parse
     case 'compact': host.compact(args || undefined); break;
     case 'session': host.stats(); break;
     case 'copy': {
-      const text = session.getLastAssistantText();
+      const text = host.lastAssistantText();
       if (text) return { type: 'copy', text };
       return { type: 'warning', text: 'No assistant response to copy.' };
     }

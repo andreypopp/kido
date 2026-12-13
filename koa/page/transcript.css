@@ -31,6 +31,9 @@ pre.folded{max-height:calc(var(--fold) * var(--lh-code));overflow:auto hidden;ma
 .agent-body pre{max-height:none}
 .think{max-height:round(calc(var(--px) * 260),1px);overflow:auto}
 .think.redacted{white-space:pre-wrap}
+.output-body{max-height:none;overflow:visible}
+.post-name{color:var(--ko-topic-ink);text-decoration:none}
+.ko-run-error .post-name{color:var(--error)}
 .cmdrun .count{display:none;color:var(--faint-text);font:var(--fs-mini)/var(--lh-ui) var(--code);white-space:nowrap}
 .cmdrun:not(.ko-run-open) .count{display:inline}
 .cmdrun .ko-time{margin-inline-start:auto}

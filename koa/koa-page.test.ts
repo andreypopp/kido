@@ -15,8 +15,9 @@ import { markdownLine } from "./markdown-line.ts";
 import { revealHeight, type Unit } from "./page/reveal.ts";
 import { estimateExtent, windowOf } from "./page/extent.ts";
 import { selectTopicRows, shownInTopic, placeInTopic, runOwner, runOf, invalidateRuns, type RunContext } from "./runs.ts";
-import type { Block, WireItem, RootState } from "./koa-records.ts";
-import { createTopics, topicFacts } from './page/topics.ts';
+import type { Block, WireItem } from "./koa-records.ts";
+import { createTopics, topicKids } from './page/topics.ts';
+import type { TopicChild } from './koa-records.ts';
 import { createTranscriptHistory } from './page/transcript-history.ts';
 import { parseTopicId, type TopicId } from './records.ts';
 import { type JobRef } from "./records.ts";
@@ -28,57 +29,93 @@ import { Fake, feedbackFixture, settle, shellReply } from './testdata/completion
 
 const unfiltered = { previous: (seq: number) => seq > 0 ? seq - 1 : undefined, next: (seq: number) => seq + 1 };
 function topicId(value: string) { const id = parseTopicId(value); assert.ok(id); return id; }
-test('topic projection starts at its first own row, hides history gaps and shares only errors', () => {
+test('topic projection starts at its first own row, hides other posts and shares model steps', () => {
   const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
   const rows: WireItem[] = [
     { kind: 'notify', seq: 0, revision: 1, at: 0, final: true, level: 'info', text: { text: 'before', cut: 0 } },
     { kind: 'user', seq: 1, revision: 1, at: 1, final: true, topic: A, text: 'A', images: [], attachments: [] },
     { kind: 'user', seq: 2, revision: 1, at: 2, final: true, topic: B, text: 'B', images: [], attachments: [] },
     { kind: 'notify', seq: 3, revision: 1, at: 3, final: true, level: 'info', text: { text: 'after', cut: 0 } },
-    { kind: 'assistant', seq: 4, revision: 1, at: 4, final: true, topic: B, blocks: [{ type: 'text', text: 'private B' }], stop: 'error', error: 'failed B' },
+    { kind: 'assistant', seq: 4, revision: 1, at: 4, final: true, post: { call: 'post' }, topic: B, blocks: [{ type: 'text', text: 'private B' }], stop: 'error', error: 'failed B' },
     { kind: 'retopic', seq: 5, revision: 1, at: 5, final: true, topic: A, ranges: [[2, 2]] },
+    { kind: 'assistant', seq: 6, revision: 1, at: 6, final: true, blocks: [{ type: 'output', text: 'session work' }], stop: 'error', error: 'model failed' },
   ];
-  const projected = selectTopicRows(rows, row => row, row => row.kind === 'annotations' ? row.reply.seq : undefined, A).map(row => shownInTopic(row, A));
-  assert.deepEqual(projected.map(row => row.seq), [1, 3, 4]);
-  assert.deepEqual(projected[2], { kind: 'notify', seq: 4, revision: 1, at: 4, final: true, level: 'error', text: { text: 'failed B', cut: 0 } });
+  const projected = selectTopicRows(rows, row => row, row => row.kind === 'annotations' ? row.reply.seq : undefined, A);
+  assert.deepEqual(projected.map(row => row.seq), [1, 3, 6]);
+  assert.deepEqual(projected[2], rows[6]);
   assert.deepEqual(placeInTopic(rows[5], A), 'none');
   assert.deepEqual(selectTopicRows(rows, row => row, row => row.kind === 'annotations' ? row.reply.seq : undefined, topicId('cccccccc')), []);
   assert.deepEqual(selectTopicRows(rows.filter(row => row.seq >= 2), row => row, row => row.kind === 'annotations' ? row.reply.seq : undefined, A), []);
 });
-test('an empty error in another topic adds no notification', () => {
-  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
-  const rows: WireItem[] = [{ kind: 'user', seq: 0, revision: 1, at: 1, final: true, topic: A, text: 'A', images: [], attachments: [] }, { kind: 'assistant', seq: 1, revision: 1, at: 2, final: true, topic: B, blocks: [], stop: 'error', error: '' }];
-  assert.deepEqual(selectTopicRows(rows, row => row, row => row.kind === 'annotations' ? row.reply.seq : undefined, A).map(row => row.seq), [0]);
-  assert.deepEqual(selectTopicRows(rows, row => row, row => row.kind === 'annotations' ? row.reply.seq : undefined, B), [rows[1]]);
+test('work steps file into the topics of the posts that follow them', () => {
+  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb'), C = topicId('cccccccc');
+  const user = (seq: number, topic?: TopicId): WireItem => ({ kind: 'user', seq, revision: 1, at: seq, final: true, ...(topic ? { topic } : {}), text: 'u', images: [], attachments: [] });
+  const work = (seq: number, final = true): WireItem => ({ kind: 'assistant', seq, revision: 1, at: seq, final, stop: '', error: '', blocks: [{ type: 'thinking', text: 'step', redacted: false }] });
+  const post = (seq: number, topic: TopicId): WireItem => ({ kind: 'assistant', seq, revision: 1, at: seq, final: true, stop: 'stop', error: '', topic, post: { call: 'c' + seq }, blocks: [{ type: 'text', text: 'p' }] });
+  const seqs = (rows: WireItem[], topic: TopicId) => selectTopicRows(rows, row => row, () => undefined, topic, 0).map(row => row.seq);
+  const filed = [user(0, A), work(1), post(2, B)];
+  assert.deepEqual([seqs(filed, A), seqs(filed, B)], [[0], [1, 2]], 'a post after work files the segment');
+  const both = [user(0, A), work(1), post(2, B), post(3, C), work(4), post(5, A)];
+  assert.deepEqual([seqs(both, A), seqs(both, B), seqs(both, C)], [[0, 4, 5], [1, 2], [1, 3]], 'several posts file the segment in each of their topics');
+  const running = [user(0, A), work(1), post(2, B), work(3, false)];
+  assert.deepEqual([seqs(running, A), seqs(running, B), seqs(running, C)], [[0, 3], [1, 2, 3], [3]], 'a segment with no post yet shows in every topic');
+  const peer = [user(0), work(1)];
+  assert.deepEqual(seqs(peer, C), [0, 1], 'a segment after a message with no topic stays session-wide');
+  const steer = [user(0, A), work(1), user(2, B), work(3), post(4, A)];
+  assert.deepEqual([seqs(steer, A), seqs(steer, B)], [[0, 1, 3, 4], [2]], 'a steer ends the segment, which goes to the topic that started it');
+  const unposted = [user(0, A), work(1), user(2, B)];
+  assert.deepEqual([seqs(unposted, A), seqs(unposted, B)], [[0, 1], [2]], 'an unposted turn goes to its start topic when a new message comes');
+  const loose = [user(0), work(1), user(2, B)];
+  assert.deepEqual([seqs(loose, A), seqs(loose, B)], [[0, 1], [0, 1, 2]], 'a segment with a topic-less start stays session-wide');
+  const afterPost = [user(0, A), work(1), post(2, A), work(3), user(4, B)];
+  assert.deepEqual([seqs(afterPost, A), seqs(afterPost, B)], [[0, 1, 2, 3], [4]], 'a segment that a post started belongs to that post when a message ends it');
+  const emptied: WireItem[] = [user(0, A), work(1), { kind: 'assistant', seq: 2, revision: 1, at: 2, final: true, stop: 'stop', error: '', topic: B, post: { call: 'c2' }, blocks: [{ type: 'text', text: '' }] }, work(3)];
+  assert.deepEqual([seqs(emptied, A), seqs(emptied, B)], [[0, 1, 3], [1, 2, 3]], 'an emptied post cuts nothing, so the segment stays open');
+  const prompted = [user(0), work(1), post(2, B)];
+  assert.deepEqual([seqs(prompted, A), seqs(prompted, B)], [[], [0, 1, 2]], 'a topic-less input goes with the segment it starts');
+  assert.deepEqual(seqs([user(0, C), work(1), user(2, B)], C), [0, 1], 'a moved starting message takes its segment');
+  const message: WireItem = { kind: 'agent', seq: 2, revision: 1, at: 2, final: true, direction: 'in', from: { name: 'other' }, text: { text: 'hi', cut: 0 }, inbound: { form: 'message', relation: 'sibling' } };
+  const peered = [user(0, A), work(1), message, work(3), post(4, B)];
+  assert.deepEqual([seqs(peered, A), seqs(peered, B)], [[0, 1], [2, 3, 4]], 'a topic-less agent message cuts and goes with the segment it starts');
+  const report: WireItem = { kind: 'agent', seq: 2, revision: 1, at: 2, final: true, direction: 'in', from: { name: 'kid' }, text: { text: 'done', cut: 0 }, inbound: { form: 'report', relation: 'child' } };
+  const reported = [user(0, A), work(1), report, post(3, B)];
+  assert.deepEqual([seqs(reported, A), seqs(reported, B), seqs(reported, C)], [[0], [1, 2, 3], []], 'a report whose topic is not listed is a work row of its segment and cuts nothing');
+  assert.deepEqual(seqs([user(0, A), work(1), { ...report, topic: A }, post(3, B)], A), [0, 2], 'a report of a listed topic shows in that topic');
+  const moved = [user(0, A), work(1), { ...post(2, B), topic: C }];
+  assert.deepEqual([seqs(moved, B), seqs(moved, C)], [[], [1, 2]], 'a moved post takes its segment with it');
 });
-test('topic runs join adjacent shown steps over a hidden boundary and invalidate by shown order', () => {
-  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
-  const all: WireItem[] = [
-    { kind: 'assistant', seq: 0, revision: 1, at: 0, final: true, topic: A, blocks: [{ type: 'thinking', text: 'first' }], stop: 'stop', error: '' },
-    { kind: 'user', seq: 1, revision: 1, at: 1, final: true, topic: B, text: 'hidden boundary', images: [], attachments: [] },
-    { kind: 'assistant', seq: 2, revision: 1, at: 2, final: true, topic: A, blocks: [{ type: 'thinking', text: 'second' }], stop: 'stop', error: '' },
+test('children file under their topic, nested ones under their ancestor, and ended ones go once the topic was seen past their end', () => {
+  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb'), M = topicId('cccccccc');
+  const names = (map: Map<TopicId, { name: string; depth: number; status: string }[]>, topic: TopicId) => (map.get(topic) ?? []).map(kid => kid.name + ':' + kid.depth + ':' + kid.status);
+  const children: TopicChild[] = [
+    { id: 'p', kind: 'agent', name: 'planner', topic: A, status: 'works' }, { id: 'n', kind: 'agent', name: 'router', parent: 'p', topic: A, status: 'works' },
+    { id: 'j', kind: 'job', name: 'make lint', parent: 'n', topic: A, status: 'failed', endSeq: 10 }, { id: 'd', kind: 'agent', name: 'docs', topic: B, status: 'ended', endSeq: 10 },
+    { id: 'old', kind: 'agent', name: 'rebuilt', topic: B, status: 'ended' }, { id: 'loose', kind: 'job', name: 'background bash', status: 'works' }, { id: 'm', kind: 'job', name: 'merged', topic: M, status: 'works' },
   ];
-  const rows = selectTopicRows(all, row => row, row => row.kind === 'annotations' ? row.reply.seq : undefined, A), sources = new Map(rows.map(item => [item.seq, item]));
-  const context: RunContext = { items: seq => sources.get(seq), previous: seq => rows[rows.findIndex(item => item.seq === seq) - 1]?.seq, next: seq => rows[rows.findIndex(item => item.seq === seq) + 1]?.seq, owners: new Map() };
-  assert.deepEqual(runOwner(context, { kind: 'block', seq: 2, index: 0 }), { kind: 'block', seq: 0, index: 0 });
-  sources.set(0, { ...all[0], kind: 'assistant', blocks: [{ type: 'text', text: 'own prose boundary' }], stop: 'stop', error: '' });
-  invalidateRuns(context, 0);
-  assert.deepEqual(runOwner(context, { kind: 'block', seq: 2, index: 0 }), { kind: 'block', seq: 2, index: 0 });
-  assert.deepEqual(context.items(1), undefined);
+  const kids = (seen: Record<string, number | undefined>) => topicKids(children, topic => topic === M ? B : topic, topic => seen[topic], () => '');
+  let shown = kids({ [B]: -1 });
+  assert.deepEqual([names(shown, A), names(shown, B)], [['@planner:0:works', '@router:1:works', 'make lint:2:failed'], ['@docs:0:ended', 'merged:0:works']], 'nested under the ancestor topic, merged under the target; no topic and no end seq mean no row');
+  shown = kids({ [A]: 9 });
+  assert.deepEqual(names(shown, A), ['@planner:0:works', '@router:1:works', 'make lint:2:failed'], 'A was seen only up to 9, before the end at 10');
+  shown = kids({ [A]: 10 });
+  assert.deepEqual(names(shown, A), ['@planner:0:works', '@router:1:works'], 'seen past its end, the failed job goes');
+  assert.deepEqual(names(kids({ [B]: 12 }), B), ['merged:0:works']);
 });
-test('a submitted fresh topic enters the widget order exactly once',()=>{
-  const A=topicId('aaaaaaaa'),N=topicId('dddddddd'),M=topicId('eeeeeeee'),ids=[N,M],model=createTopics({mint:()=>{const id=ids.shift();assert.ok(id);return id},changed(){}});
-  const rows=[{id:A,colour:0 as const,archived:false,at:1}];model.state('s',rows,[],undefined);model.show(N);model.submitted(rows,N);
-  const made=[...rows,{id:N,colour:1 as const,archived:false,at:2}];model.state('s',made,[],undefined);assert.deepEqual(model.ordered(made).map(row=>row.id),[N,A]);
+test('a post call is hidden only where its message stands, not when it failed or did not run', () => {
+  const A = topicId('aaaaaaaa');
+  for (const state of [{ type: 'pending' }, { type: 'running' }, { type: 'done', error: false }, { type: 'done', error: true }, { type: 'not_run' }] as const) {
+    const item: WireItem = { kind: 'assistant', seq: 0, revision: 0, at: 1, final: true, stop: 'stop', error: '', blocks: [{ type: 'tool', id: 'post', name: 'post_message', post: { type: 'topic', topic: A }, args: { text: '{}', cut: 0 }, state: state.type === 'done' ? { ...state, result: { text: 'result', cut: 0, images: [] } } : state }] };
+    const row = shownInTopic(item, A); assert.ok(row.kind === 'assistant');
+    assert.equal(row.blocks[0].type, state.type === 'not_run' || state.type === 'done' && state.error ? 'tool' : 'text');
+  }
 });
-test('topic widget order changes only for membership or an own submit',()=>{
+test('topic widget order follows message activity, not membership',()=>{
   const A=topicId('aaaaaaaa'),B=topicId('bbbbbbbb'),C=topicId('cccccccc'),N=topicId('dddddddd');const model=createTopics({mint:()=>N,changed(){}});
   const rows=[{id:A,colour:0 as const,archived:false,at:1},{id:B,colour:1 as const,archived:false,at:2}];
   model.state('s',rows,[],undefined);assert.deepEqual(model.ordered(rows).map(row=>row.id),[B,A]);
-  const updated=rows.map(row=>({...row,at:row.id===A?10:2}));model.state('s',updated,[],undefined);assert.deepEqual(model.ordered(updated).map(row=>row.id),[B,A]);
-  model.submitted(rows,A);assert.deepEqual(model.ordered(updated).map(row=>row.id),[A,B]);
-  const added=[...updated,{id:C,colour:2 as const,archived:false,at:0}];model.state('s',added,[],undefined);assert.deepEqual(model.ordered(added).map(row=>row.id),[C,A,B]);
-  model.state('s',added.filter(row=>row.id!==A),[],undefined);assert.deepEqual(model.ordered(added).map(row=>row.id),[C,B]);
+  const updated=rows.map(row=>({...row,at:row.id===A?10:2}));model.state('s',updated,[],undefined);assert.deepEqual(model.ordered(updated).map(row=>row.id),[A,B]);
+  const added=[...updated,{id:C,colour:2 as const,archived:false,at:0}];model.state('s',added,[],undefined);assert.deepEqual(model.ordered(added).map(row=>row.id),[A,B,C]);
+  model.state('s',added.filter(row=>row.id!==A),[],undefined);assert.deepEqual(model.ordered(added.filter(row=>row.id!==A)).map(row=>row.id),[B,C]);
 });
 test('topic selection remembers sessions, replaces dropped choices and mints after a first send', () => {
   const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb'), N = topicId('cccccccc'), M = topicId('dddddddd');
@@ -173,16 +210,6 @@ test('topic history preserves coverage after a move and loads an already stored 
   await history.earlier(); assert.deepEqual(requests.map(url => new URL(url, 'http://koa').searchParams.get('before')), ['200', '200']);
   assert.ok(requests.every(url => new URL(url, 'http://koa').searchParams.get('topic') === B));
   assert.deepEqual(shown, [10]); selected = A; assert.deepEqual(history.covered, 200);
-});
-test('topic marks derive only from the owning turn, held rows and unread count', () => {
-  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
-  const state: RootState = { view: { id: 'root', type: 'root', path: [] }, topics: [], merged: [], turn: { topic: A }, working: true,
-    dialogs: [{ id: 'dialog', title: 'Question', method: 'confirm', message: 'Continue?' }], held: [{ topic: B, text: 'held', attachments: [] }],
-    pathEditor: false, agents: [], bash: [], compaction: 'idle', life: { type: 'ready' }, aborted: false, name: '', levels: [], cwd: '/', home: '/', statuses: {}, queue: { steering: [], followUp: [] } };
-  assert.deepEqual(topicFacts(state, A, 2), { working: false, waiting: true, queued: false, unread: 2 });
-  assert.deepEqual(topicFacts({ ...state, dialogs: [] }, A, 2), { working: true, waiting: false, queued: false, unread: 2 });
-  assert.deepEqual(topicFacts(state, B, 3), { working: false, waiting: false, queued: true, unread: 3 });
-  assert.deepEqual(topicFacts({ ...state, turn: undefined }, B, 0), { working: false, waiting: false, queued: true, unread: 0 });
 });
 test('Markdown previews strip first-line syntax and use the first fenced code line', () => {
   for (const [source, expected] of [
@@ -774,4 +801,20 @@ test('a prompt request shows the dots after 150 ms and an aborted one leaves non
   f.dispatch({ changes: { from: 3, insert: 'c' }, selection: { anchor: 4 } });
   t.mock.timers.tick(100);
   assert.deepEqual(f.widgets(), []);
+});
+
+test('session-wide steps join across a hidden user and a changed boundary invalidates their owner', () => {
+  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
+  const all: WireItem[] = [
+    { kind: 'assistant', seq: 0, revision: 1, at: 0, final: true, blocks: [{ type: 'thinking', text: 'first' }], stop: 'stop', error: '' },
+    { kind: 'user', seq: 1, revision: 1, at: 1, final: true, topic: B, text: 'hidden boundary', images: [], attachments: [] },
+    { kind: 'assistant', seq: 2, revision: 1, at: 2, final: true, blocks: [{ type: 'thinking', text: 'second' }], stop: 'stop', error: '' },
+  ];
+  const rows = selectTopicRows(all, row => row, () => undefined, A, 0), sources = new Map(rows.map(item => [item.seq, item]));
+  const context: RunContext = { items: seq => sources.get(seq), previous: seq => rows[rows.findIndex(item => item.seq === seq) - 1]?.seq, next: seq => rows[rows.findIndex(item => item.seq === seq) + 1]?.seq, owners: new Map() };
+  assert.deepEqual(runOwner(context, { kind: 'block', seq: 2, index: 0 }), { kind: 'block', seq: 0, index: 0 });
+  sources.set(0, { ...all[0], kind: 'assistant', blocks: [{ type: 'text', text: 'prose boundary' }], stop: 'stop', error: '' });
+  invalidateRuns(context, 0);
+  assert.deepEqual(runOwner(context, { kind: 'block', seq: 2, index: 0 }), { kind: 'block', seq: 2, index: 0 });
+  assert.equal(context.items(1), undefined);
 });

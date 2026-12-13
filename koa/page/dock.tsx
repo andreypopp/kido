@@ -17,14 +17,14 @@ export type Dock = {
   sessions: { shown: number; total: number; scope: SessionScope } | undefined;
   bar: 'accent' | 'warning' | 'error' | 'none';
   latest: { unread: number } | undefined;
-  queue: readonly ({ index: number; text: string; attachments: number } & ({ kind: 'steer' | 'follow-up' } | { kind: 'held'; waitsFor: string }))[];
+  queue: readonly { index: number; text: string; attachments: number; kind: 'steer' | 'follow-up' }[];
   foot: { model: string; thinking: string; tokens: string; percent: string; part: number; high: boolean; extras: readonly [key: string, text: string][]; cwd: readonly [lead: string, name: string] };
   job: JobFoot | undefined;
   alert: string;
   drop: boolean;
   editing: string | undefined;
 };
-export type DockActions = { scope(scope: SessionScope): void; latest(): void; unqueue(kind: 'steer' | 'follow-up' | 'held', index: number, text: string): Promise<boolean>; pick(kind: 'model' | 'thinking'): void; editorPane(): void; job(): void };
+export type DockActions = { scope(scope: SessionScope): void; latest(): void; unqueue(kind: 'steer' | 'follow-up', index: number, text: string): Promise<boolean>; pick(kind: 'model' | 'thinking'): void; editorPane(): void; job(): void };
 export type DockSlots = { draft: HTMLElement; attachments: HTMLElement; question: HTMLElement; exit: HTMLElement };
 
 const QueueRow = memo(function QueueRow(row: Dock['queue'][number] & { unqueue: DockActions['unqueue'] }) {
@@ -33,7 +33,7 @@ const QueueRow = memo(function QueueRow(row: Dock['queue'][number] & { unqueue: 
   const display = useMemo(() => markdownLine(text), [text]);
   return <div className="ko-band-row">
     <span className="ko-band-row-text">{display}{attachments > 0 && <span className="ko-band-row-count"> · {attachments} {attachments === 1 ? 'file' : 'files'}</span>}</span>
-    <span className="ko-band-row-label">{row.kind === 'held' ? 'waits for ' + row.waitsFor : kind}</span>
+    <span className="ko-band-row-label">{kind}</span>
     <button type="button" className="ko-text-button ko-text-button-rest ko-band-row-remove" disabled={pending} aria-label="Remove from the queue" title="Remove from the queue" onClick={() => {
       setPending(true);
       void unqueue(kind, index, text).finally(() => setPending(false));

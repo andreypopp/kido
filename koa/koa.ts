@@ -33,10 +33,10 @@ import { findOnPath, apiArgs } from "./runtime-exec.ts";
 import { fileSource, jobView, liveSource } from "./koa-job-view.ts";
 import { parseTopicId, parseTopicName, type TopicId, type JobSnapshot } from "./records.ts";
 import type { Agent, Selection, Tree } from "./koa-agents.ts";
-import { jobRecord } from "./koa-status.ts";
+import { jobRecord, agentState, jobState, type RecordState } from "./koa-status.ts";
 import type { AgentView, Own, TopicModels } from "./koa-view.ts";
 import { agentCompletionItems, type AgentRow } from "./agents.ts";
-import { ATTACHMENT_LIMITS, type ViewGone, type QueuedPrompt, type PromptMode, type PageRecord, type State, type ThinkingLevel, type Dialog, type CompletionCommand, type CompletionQuery, type SessionStats, type Bash, type View, metricsRequest } from "./koa-records.ts";
+import { ATTACHMENT_LIMITS, type ViewGone, type QueuedPrompt, type PromptMode, type PageRecord, type State, type ThinkingLevel, type Dialog, type TopicChild, type CompletionCommand, type CompletionQuery, type SessionStats, type Bash, type View, metricsRequest } from "./koa-records.ts";
 
 enableCompileCache();
 
@@ -309,10 +309,44 @@ Everything after -- is message text.
     };
     const facts = koaAgents.hostFacts(process.env);
     const pathEditor = !!facts.pane && !browser && !facts.runtime;
+    const ended = new Map<string, { epoch: string; child: TopicChild }>();
+    const childStatus = (state: RecordState): TopicChild['status'] => state === 'working' || state === 'idle' ? 'works' : state === 'blocked' ? 'waits' : state === 'error' ? 'failed' : 'ended';
+    const topicChildren = (rootAgent: Agent): TopicChild[] => {
+      const rows: TopicChild[] = [];
+      const walk = (agent: Agent, topic: TopicId | undefined, parent: string | undefined) => {
+        for (const job of agent.host.jobs.registry.jobs.values()) {
+          const background = agent.host.jobs.job(job.id);
+          if (!background || background.mode.retention.type === 'dismissed') continue;
+          const snapshot = agent.host.jobs.snapshot(background), owner = agent === rootAgent ? background.topic : topic;
+          const status = childStatus(jobState(background));
+          rows.push({ id: background.id, kind: 'job', name: snapshot.name, ...(parent ? { parent } : {}), ...(owner ? { topic: owner } : {}), status, started: snapshot.startedAt, ...(snapshot.state.type === 'ended' ? { ended: snapshot.state.at } : {}) });
+        }
+        for (const child of agent.children) {
+          const owner = agent === rootAgent ? rootAgent.extension?.childTopic(child.id) : topic;
+          const status = child.stopping ? 'ended' : childStatus(agentState(child));
+          const started = child.runtime ? Date.parse(child.session.sessionManager.getHeader()?.timestamp ?? '') : NaN;
+          rows.push({ id: child.id, kind: 'agent', name: child.name, ...(parent ? { parent } : {}), ...(owner ? { topic: owner } : {}), status, ...(Number.isFinite(started) ? { started } : {}) });
+          walk(child, owner, child.id);
+        }
+      };
+      walk(rootAgent, undefined, undefined);
+      const feed = rootAgent.view.feed, last = feed.items().length - 1, live = new Set(rows.map(row => row.id));
+      const current = rows.map(row => {
+        if (row.status !== 'ended' && row.status !== 'failed') { ended.delete(row.id); return row; }
+        const known = ended.get(row.id);
+        if (known && known.epoch !== feed.epoch) return row;
+        const child = { ...row, endSeq: known?.child.endSeq ?? last };
+        ended.set(row.id, { epoch: feed.epoch, child });
+        return child;
+      });
+      return [...current, ...[...ended.values()].flatMap(known => live.has(known.child.id) || known.epoch !== feed.epoch ? [] : [known.child])];
+    };
+    let rootRepublish = false;
+    const republishRoot = () => { if (rootRepublish) return; rootRepublish = true; queueMicrotask(() => { rootRepublish = false; root().view.publish(); }); };
     const compose = (agent: Agent) => (own: Own): State => {
       const view = agentViewOf(agent);
       const common = { ...own, dialogs: closeDialog ? [closeDialog, ...own.dialogs] : own.dialogs, pathEditor, ...(agent === tree.selected() ? { edit: edits.view() } : {}), agents: agentsFor(agent) };
-      return view.type === 'root' ? { ...common, ...agent.view.topicsState(), view: { ...view, type: 'root' } } : { ...common, view: { ...view, type: 'subagent' } };
+      return view.type === 'root' ? { ...common, ...agent.view.topicsState(), children: topicChildren(agent), view: { ...view, type: 'root' } } : { ...common, view: { ...view, type: 'subagent' } };
     };
     const makeView = (agentRef: () => Agent, parent: Agent | undefined, name: string | undefined, cwd: string, topics: TopicModels | undefined): AgentView => {
       const first = !parent;
@@ -323,6 +357,7 @@ Everything after -- is message text.
         agent: () => { const agent = agentRef(); if (!agent.runtime) throw new Error("the agent is not started"); return { session: agent.runtime.session, runtime: agent.runtime }; },
         compose: (own) => {
           const agent = agentRef(), state = compose(agent)(own);
+          if (agent.parent) republishRoot();
           for (const open of feeds.values()) if (open.selection.agent === agent) open.feed.state({ ...own, dialogs: state.dialogs, pathEditor: state.pathEditor, agents: state.agents, view: jobViewOf(open.selection, state.view.path), type: "state" });
           return state;
         },
@@ -393,7 +428,7 @@ Everything after -- is message text.
       sdk, args: sdk.pi.parseArgs(restartArgs(parsed, undefined)), cwd: process.cwd(), agentDir, facts, browser, pathEditor, makeView,
       jobOutput: job => feeds.get(job.id)?.feed.output(),
       jobWatched: job => feeds.get(job.id)?.feed.subscribed() ?? false,
-      jobChanged: (agent, job) => { if (feeds.has(job.id)) agent.view.publish(); },
+      jobChanged: (agent, job) => { if (feeds.has(job.id)) agent.view.publish(); republishRoot(); },
       beforeStop: agent => {
         const parent = (agent.parent ?? root()).id, inside = (member: Agent) => chain(member).includes(agent);
         for (const member of tree.all()) if (inside(member)) member.view.feed.expire(parent);
@@ -506,7 +541,7 @@ Everything after -- is message text.
     const alive = (agent: Agent, owner: AgentSession) => { if (!koaAgents.alive(agent, owner)) throw new Error('pi session changed'); };
     const owned = ({ agent, valid }: Req, owner: AgentSession) => { alive(agent, owner); if (!valid()) throw new Error('pi session changed'); };
     const restoreAttachments = (v: AgentView, prompts: readonly QueuedPrompt[]) => v.attached.restore(prompts.flatMap(prompt => prompt.attachments.map(file => file.id)));
-    const preparePrompt = async (agent: Agent, session: AgentSession, text: string, requested: PromptMode | "steer", files: Awaited<ReturnType<AgentView["attached"]["prepare"]>>, validate: () => void) => {
+    const preparePrompt = async (agent: Agent, session: AgentSession, text: string, requested: PromptMode | "steer", files: Awaited<ReturnType<AgentView["attached"]["prepare"]>>, validate: () => void, topic?: TopicId) => {
       const v = agent.view;
       validate();
       const message = [text, ...files.paths].filter(Boolean).join("\n");
@@ -518,13 +553,48 @@ Everything after -- is message text.
       return async () => {
         alive(agent, session);
         const sending = v.state.working ? requested === 'follow_up' ? 'followUp' : 'steer' : 'prompt';
-        const entry = v.prompts.add(message, sending, files.files, warning);
+        const entry = v.prompts.add(message, sending, files.files, warning, topic);
         try {
           const disposition = await koaAgents.submitPrompt(v.hooks.notify, session, message, { ...(files.images.length ? { images: files.images } : {}), ...(sending !== 'prompt' ? { streamingBehavior: sending } : {}), accepted: disposition => { if (disposition === 'started' && sending !== 'prompt') v.prompts.started(entry); } });
-          if (disposition === 'handled') v.prompts.reject(entry);
+          if (disposition === 'handled') { v.prompts.reject(entry); if (topic) v.dropEmptyTopic(topic); }
           return disposition;
-        } catch (error) { v.prompts.reject(entry); throw error; }
+        } catch (error) { v.prompts.reject(entry); if (topic) v.dropEmptyTopic(topic); throw error; }
       };
+    };
+    const changeQueue = (value: unknown, response: ServerResponse, req: Req, action: 'clear' | 'remove') => {
+      const { agent } = req, v = agent.view, owner = agent.session;
+      return v.serial(async () => {
+        owned(req, owner);
+        const topic = isRecord(value) ? parseTopicId(value.topic) : undefined;
+        if (!agent.parent && !topic) { respond(response, 400, JSON.stringify({ error: 'A topic is required' })); return; }
+        if (!isRecord(value) || action === 'remove' && (value.kind !== 'steer' && value.kind !== 'follow-up' || typeof value.index !== 'number' || !Number.isSafeInteger(value.index) || value.index < 0 || typeof value.text !== 'string')) { respond(response, 400, JSON.stringify({ error: 'A queue kind, index and text are required' })); return; }
+        const shown = v.queue(), list = value.kind === 'steer' ? shown.steering : shown.followUp;
+        const selected = action === 'remove' ? list[Number(value.index)] : undefined;
+        if (action === 'remove' && (!selected || selected.text !== value.text || topic !== undefined && selected.topic !== topic)) { respond(response, 409, JSON.stringify({ error: 'The queue changed' })); return; }
+        v.prompts.beginClear();
+        try {
+          const restored = v.prompts.takeBack(owner.clearQueue());
+          const all = [...restored.steering.map(entry => ({ entry, behavior: 'steer' as const })), ...restored.followUp.map(entry => ({ entry, behavior: 'follow_up' as const }))];
+          const removed = (entry: QueuedPrompt, behavior: 'steer' | 'follow_up') => action === 'clear' ? !topic || entry.topic === topic : behavior === (value.kind === 'steer' ? 'steer' : 'follow_up') && (behavior === 'steer' ? restored.steering : restored.followUp).indexOf(entry) === value.index;
+          const returned = all.filter(({ entry, behavior }) => removed(entry, behavior)), keep = all.filter(({ entry, behavior }) => !removed(entry, behavior));
+          restoreAttachments(v, all.map(({ entry }) => entry));
+          for (const [done, { entry, behavior }] of keep.entries()) {
+            try {
+              owned(req, owner);
+              const send = await preparePrompt(agent, owner, entry.text, behavior, await v.attached.prepare(entry.attachments.map(file => file.id)), () => owned(req, owner), entry.topic);
+              const disposition = await send();
+              if (disposition !== 'handled') v.attached.consume(entry.attachments.map(file => file.id), disposition === 'queued' ? 'queued' : 'used');
+            } catch (error) {
+              const unsent = all.filter(item => returned.includes(item) || keep.indexOf(item) >= done);
+              for (const { entry } of unsent) if (entry.topic) v.dropEmptyTopic(entry.topic);
+              v.publish(); respond(response, 409, JSON.stringify({ error: errorText(error), unsent: { steering: unsent.filter(item => item.behavior === 'steer').map(item => item.entry), followUp: unsent.filter(item => item.behavior === 'follow_up').map(item => item.entry) } })); return;
+            }
+          }
+          for (const { entry } of returned) if (entry.topic) v.dropEmptyTopic(entry.topic);
+          v.publish();
+          respond(response, 200, JSON.stringify(action === 'remove' ? {} : { steering: returned.filter(item => item.behavior === 'steer').map(item => item.entry), followUp: returned.filter(item => item.behavior === 'follow_up').map(item => item.entry) }));
+        } finally { v.prompts.endClear(); }
+      });
     };
     type Req = { address: ViewAddress; selection: Selection; agent: Agent; valid(): boolean };
     type Route = { method: 'GET' | 'POST'; access: Access; scope: 'agent' | 'view' | 'job'; handle(value: unknown, response: ServerResponse, req: Req): void | Promise<void> };
@@ -631,7 +701,7 @@ Everything after -- is message text.
         const prompt = promptBody(builtin && isRecord(value) ? { ...value, attachments: [] } : value);
         if ("error" in prompt) { respond(response, 400, JSON.stringify(prompt)); return; }
         const topic = isRecord(value) ? parseTopicId(value.topic) : undefined;
-        if (v.gate ? !topic : isRecord(value) && value.topic !== undefined) { respond(response, 400, JSON.stringify({ error: v.gate ? 'A topic is required' : 'A subagent has no topics' })); return; }
+        if (!agent.parent ? !topic : isRecord(value) && value.topic !== undefined) { respond(response, 400, JSON.stringify({ error: !agent.parent ? 'A topic is required' : 'A subagent has no topics' })); return; }
         const bash = bashCommand(prompt.text);
         if (bash) {
           const refusal = prompt.attachments.length ? 'a command takes no attachments' : v.state.bash.some(item => item.phase !== 'completed') ? 'a command is already running' : v.state.bash.length >= MAX_PENDING_BASH ? 'too many commands wait for the turn to end' : !bash.command.trim() ? 'a command is required' : undefined;
@@ -664,6 +734,7 @@ Everything after -- is message text.
           let row = false;
           const action = await dispatchCommand(builtin, {
             packageRoot, session: agent.session,
+            lastAssistantText: () => v.feed.lastAssistantText(topic),
             notify: (text, level) => { row = true; v.feed.notify(text, level, topic); },
             outcome: result => { row = true; v.feed.command(result, topic); },
             stats: () => { row = true; v.feed.command({ type: 'session', stats: agent.session.getSessionStats(), name: v.state.name, model: v.state.model, thinking: v.state.thinking }, topic); },
@@ -689,12 +760,12 @@ Everything after -- is message text.
         const files = await v.attached.prepare(prompt.attachments);
         let accepted: 'started' | 'queued' | 'handled' | undefined;
         const decision = await v.serial(async () => {
-          const submit = await preparePrompt(agent, owner, prompt.text, prompt.mode, files, () => owned(req, owner));
-          const send = async () => { accepted = await submit(); return accepted === 'handled' ? 'none' as const : 'run' as const; };
-          return v.gate && topic ? v.gate.enter({ source: { type: 'chosen', topic }, send, text: prompt.text, prompt: { text: prompt.text, attachments: files.files } }) : { type: 'sent' as const, accepted: send() };
+          if (topic) v.ensureTopic(topic);
+          const submit = await preparePrompt(agent, owner, prompt.text, prompt.mode, files, () => owned(req, owner), topic);
+          return { accepted: submit().then(value => { accepted = value; }) };
         });
-        if (decision.type === 'sent') await decision.accepted;
-        const disposition = decision.type === 'held' ? 'queued' : accepted;
+        await decision.accepted;
+        const disposition = accepted;
         if (!disposition) throw new Error('The prompt was not sent');
         if (disposition === 'handled') { respond(response, 200, JSON.stringify({ disposition: 'handled', action: { type: 'none' }, row: false })); return; }
         v.attached.consume(prompt.attachments, disposition === "queued" ? "queued" : "used");
@@ -727,63 +798,10 @@ Everything after -- is message text.
         const id = topicId(value.topic, response); if (!id) return;
         const { epoch, seq } = value;
         if (typeof epoch !== 'string' || typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq < 0) { respond(response, 400, JSON.stringify({ error: 'An epoch and a non-negative row number are required' })); return; }
-        return view.moveTurn(epoch, seq, id);
+        return view.moveMessage(epoch, seq, id);
       }),
-      "/queue/clear": { method: "POST", access: "session", scope: "agent", handle: (value, response, req) => { const { agent } = req, v = agent.view, owner = agent.session; return v.serial(async () => {
-        owned(req, owner);
-        const topic = isRecord(value) ? parseTopicId(value.topic) : undefined;
-        if (v.gate && !topic) { respond(response, 400, JSON.stringify({ error: 'A topic is required' })); return; }
-        const held = v.gate && topic ? v.gate.takeBack(topic) : [];
-        v.prompts.beginClear();
-        try {
-          const restored = !v.gate || !topic || v.gate.turn() === topic ? v.prompts.takeBack(owner.clearQueue()) : { steering: [], followUp: [] };
-          restored.followUp.push(...held);
-          restoreAttachments(v, [...restored.steering, ...restored.followUp]);
-          v.publish(); respond(response, 200, JSON.stringify(restored));
-        } finally { v.prompts.endClear(); }
-      }); } },
-      "/queue/remove": { method: "POST", access: "session", scope: "agent", handle: (value, response, req) => { const { agent } = req, v = agent.view, owner = agent.session; return v.serial(async () => {
-        owned(req, owner);
-        const topic = isRecord(value) ? parseTopicId(value.topic) : undefined;
-        if (v.gate && !topic) { respond(response, 400, JSON.stringify({ error: 'A topic is required' })); return; }
-        if (isRecord(value) && value.kind === 'held' && typeof value.index === 'number' && Number.isSafeInteger(value.index) && value.index >= 0 && typeof value.text === 'string') {
-          const selected = v.gate?.held()[value.index];
-          const removed = v.gate?.remove(value.index, value.text);
-          if (removed && selected) restoreAttachments(v, [selected]);
-          v.publish(); respond(response, removed ? 200 : 409, JSON.stringify(removed ? {} : { error: 'The queue changed' })); return;
-        }
-        if (!isRecord(value) || value.kind !== "steer" && value.kind !== "follow-up" || typeof value.index !== "number" || !Number.isSafeInteger(value.index) || value.index < 0 || typeof value.text !== "string") { respond(response, 400, JSON.stringify({ error: "A queue kind, index and text are required" })); return; }
-        const { kind, index, text } = value;
-        const shown = v.queue();
-        if ((kind === "steer" ? shown.steering : shown.followUp)[index]?.text !== text) { respond(response, 409, JSON.stringify({ error: "The queue changed" })); return; }
-        v.prompts.beginClear();
-        try {
-          const restored = v.prompts.takeBack(owner.clearQueue());
-          const all = [...restored.steering.map(entry => ({ entry, behavior: "steer" as const })), ...restored.followUp.map(entry => ({ entry, behavior: "follow_up" as const }))];
-          restoreAttachments(v, all.map(({ entry }) => entry));
-          const list = kind === "steer" ? restored.steering : restored.followUp;
-          const selected = list[index];
-          const stale = selected?.text !== text;
-          const keep = all.filter(({ entry }) => stale || entry !== list[index]);
-          for (const [done, { entry, behavior }] of keep.entries()) {
-            const ids = entry.attachments.map(file => file.id);
-            let failure: string | undefined;
-            try {
-              owned(req, owner);
-              const send = await preparePrompt(agent, owner, entry.text, behavior, await v.attached.prepare(ids), () => owned(req, owner));
-              if (await send() !== 'handled') v.attached.consume(ids, 'queued');
-            } catch (error) { failure = errorText(error); }
-            if (failure !== undefined) {
-              const unsent = keep.slice(done);
-              v.publish();
-              respond(response, 409, JSON.stringify({ error: failure, unsent: { steering: unsent.filter(item => item.behavior === "steer").map(item => item.entry), followUp: unsent.filter(item => item.behavior === "follow_up").map(item => item.entry) } }));
-              return;
-            }
-          }
-          v.publish();
-          respond(response, stale ? 409 : 200, JSON.stringify(stale ? { error: "The queue changed" } : {}));
-        } finally { v.prompts.endClear(); }
-      }); } },
+      "/queue/clear": { method: "POST", access: "session", scope: "agent", handle: (value, response, req) => changeQueue(value, response, req, 'clear') },
+      "/queue/remove": { method: "POST", access: "session", scope: "agent", handle: (value, response, req) => changeQueue(value, response, req, 'remove') },
       "/model": { method: "POST", access: "session", scope: "agent", handle: (value, response, { agent }) => {
         const model = modelBody(value);
         if ("error" in model) throw new Error(model.error);
@@ -849,13 +867,10 @@ Everything after -- is message text.
     };
     const switchSession = async (file: string | undefined, response: ServerResponse) => {
       const v = root().view;
-      v.gate?.suspend();
       try {
         if (v.state.bash.some(item => item.phase !== 'completed')) root().session.abortBash();
-        await root().session.abort();
         respond(response, 200, JSON.stringify(await (file ? tree.switchSession(file) : tree.newSession())));
-        v.gate?.resume();
-      } catch (error) { if (root().view.life.type !== 'failed') { v.gate?.resume(); throw error; } respond(response, 409, JSON.stringify({ error: errorText(error) })); }
+      } catch (error) { if (root().view.life.type !== 'failed') { throw error; } respond(response, 409, JSON.stringify({ error: errorText(error) })); }
     };
     const handle = async (request: IncomingMessage, response: ServerResponse) => {
       try {
@@ -959,8 +974,7 @@ Everything after -- is message text.
           const waiter = v.wait('agent_settled');
           try {
             const send = async () => (await koaAgents.submitPrompt(v.hooks.notify, root().session, text, {})) === 'handled' ? 'none' as const : 'run' as const;
-            const decision = await v.serial(() => v.gate ? v.gate.enter({ source: { type: 'current' }, send, text }) : Promise.resolve({ type: 'sent' as const, accepted: send() }));
-            if (decision.type !== 'sent' || await decision.accepted !== 'none') await waiter.done;
+            if (await send() !== 'none') await waiter.done;
           } finally { waiter.cancel(); }
         }
       })());

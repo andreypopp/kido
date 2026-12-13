@@ -94,6 +94,10 @@ export function scrollWindow(state: State, position: (item: ItemId) => number | 
 export function scrollStored(state: State, top: number): State {
   return { ...state, seen: state.seen && { ...state.seen, top } };
 }
+export function seenUpTo(state: State, topic: TopicId): number | undefined {
+  const saved = state.saved.get(scopeKey({ ...state.scope, topic }));
+  return !saved ? -1 : saved.transcript !== undefined && saved.transcript !== state.transcript ? Infinity : saved.last;
+}
 export function unreadSeqs(state: State): number[] {
   return [...state.unread.candidates].filter(([, rows]) => [...rows.values()].some(row => row.status === 'unread')).map(([seq]) => seq);
 }
@@ -145,7 +149,9 @@ function unread(state: State, event: ScrollEvent | { type: 'clear' }, original =
     const send = before.pendingSends.filter(send => send.topic === (event.topic ?? '') && send.state !== 'shown').sort((a, b) => Number(a.state === 'queued') - Number(b.state === 'queued') || a.id - b.id)[0];
     const own = event.appended && event.kind === 'user' && send;
     if (event.kind !== 'other' && !event.shown) {
-      if (event.appended && !before.candidates.has(event.seq)) candidates(event.seq).set('', { index: 0, visible: false, status: own ? 'own' : 'unread' });
+      const saved = event.topic ? state.saved.get(scopeKey({ ...state.scope, topic: event.topic })) : undefined;
+      const behind = event.kind === 'assistant' && !!saved && (saved.transcript === undefined || saved.transcript === state.transcript) && event.seq > saved.last;
+      if ((event.appended || behind) && !before.candidates.has(event.seq)) candidates(event.seq).set('', { index: 0, visible: false, status: own ? 'own' : 'unread' });
     } else if (event.kind !== 'other') {
       const rows = event.rows?.length ? event.rows : [{ row: undefined, visible: event.visible }];
       const known = before.candidates.get(event.seq);

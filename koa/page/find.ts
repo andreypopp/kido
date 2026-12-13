@@ -2,10 +2,11 @@ import { runOwner, runOf, sourceKey, visibleText, type RunContext } from '../run
 import { markdownLine } from '../markdown-line.ts';
 import { markdownPlain } from './markdown.ts';
 import { agentBody, noticeOf, noticeText, sessionFields, stepInfo, stepParts, toolArgs } from './steps.ts';
+import type { TopicId } from '../records.ts';
 import type { WireItem } from '../koa-records.ts';
 
 export type Segment = { text: string; lowered: string; folds: string[]; fences: string[]; lazy?: string; step?: string };
-type FindContext = RunContext & { fold: number; cwd: string };
+type FindContext = RunContext & { fold: number; cwd: string; topicName(id: TopicId): string };
 
 export function lowered(text: string) {
   let result = '';
@@ -23,12 +24,13 @@ function blockSegments(item: Extract<WireItem, { kind: 'assistant' }>, index: nu
   const block = item.blocks[index], key = item.seq + ':' + index;
   if (block.type === 'text') return visibleText(block) ? proseSegments(context, block.text, key, []) : [];
   const run = 'run:' + sourceKey(runOwner(context, { kind: 'block', seq: item.seq, index })), folds = [run, key];
-  const step = { kind: 'block' as const, block, item, index, args: block.type === 'tool' ? toolArgs(block) : {} }, info = stepInfo(step);
+  const step = { kind: 'block' as const, block, item, index, args: block.type === 'tool' ? toolArgs(block) : {} }, info = stepInfo(step, context.topicName);
   if (block.type === 'tool' && block.agent) return [...plainSegments(info.label, run), ...proseSegments(context, agentBody(block.agent), key, folds)];
   const thinking = block.type === 'thinking' && !block.redacted;
   const labels = [...block.type === 'tool' && (block.name === 'bash' || info.labelClass === 'path') ? plainSegments(block.name, run) : [], ...plainSegments(info.label, run), ...thinking ? [] : plainSegments(info.detail, run)];
+  if (block.type === 'output') return [...plainSegments(info.label, run), ...proseSegments(context, block.text, key, folds, false, key)];
   if (thinking && block.type === 'thinking') return [...labels, ...proseSegments(context, block.text, key, folds, false, key)];
-  return [...labels, ...stepParts(step, info, context.cwd, false).flatMap(part => part.kind === 'notice' ? [] : plainSegments(part.text, ...folds))];
+  return [...labels, ...stepParts(step, info, context.cwd, false).flatMap(part => part.kind === 'notice' ? [] : part.kind === 'prose' ? proseSegments(context, part.text, key + ':post', folds) : plainSegments(part.text, ...folds))];
 }
 
 export function findSegments(item: WireItem, context: FindContext): Segment[] {
