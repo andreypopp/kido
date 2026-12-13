@@ -478,6 +478,19 @@ less than 200 ms before it does not come back. A user forgets a session by delet
 it, or every session with `persist: false` and the removal of
 `sessions/`.
 
+Trust follows OSC 7577's boundary: only a program that holds the
+pane's token makes a resume record (protocol.md, section 17), the
+saved files are the user's own 0600 files, and only the same user
+opens them. A program of the same user that holds the token is
+trusted, as it can already write the user's shell startup files. A
+page's location goes back only into the page of the same program,
+which has no authority of its own (design-webview.md, "Sandbox
+boundary"). A configured runtime's pane is born in its runtime again
+at the opening, which starts the runtime as for any new pane; a
+closed session starts nothing. A visit is a connection and is not
+saved. Each server saves on its own host and shows its own closed
+sessions, so a remote ko or a kow deployment needs nothing more.
+
 The server keeps running with no session when the last one goes. A
 client with no open session selects the first closed session; with
 no session at all it `PUT`s one session with one pane

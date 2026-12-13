@@ -1,8 +1,8 @@
 # Sessions
 
 `closed.html` is the approved look of a stopped (closed) session and
-its start in Kido.app (user, 2026-12-12; plans/session-restore.md,
-section 5, "The clients").
+its start in Kido.app (user, 2026-12-12; docs/design-app.md,
+"Closed sessions").
 
 ## The session agent
 
