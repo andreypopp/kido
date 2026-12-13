@@ -8,7 +8,46 @@ import { TopicsList } from './topics-list.tsx';
 const now = new Date(2026, 11, 11, 15, 0);
 const row = (id: string, change: Partial<TopicRow> = {}): TopicRow => ({ id, name: id, colour: 0, archived: false, working: false, waiting: false, queued: false, unread: 0, at: new Date(2026, 11, 11, 9, 5).getTime(), kids: [], ...change });
 const noop = () => {};
-const list = (rows: TopicRow[], current: string, form: 'wide' | 'narrow' = 'wide') => renderToStaticMarkup(<TopicsList rows={rows} current={current} newId="new" form={form} onShow={noop} onName={noop} onArchive={noop} onMerge={noop} onDrag={noop} onChild={noop} />);
+const list = (rows: TopicRow[], current: string, form: 'wide' | 'narrow' = 'wide') => renderToStaticMarkup(<TopicsList rows={rows} current={current} first={{ type: 'new', id: 'new' }} form={form} onShow={noop} onName={noop} onArchive={noop} onMerge={noop} onDrag={noop} onChild={noop} />);
+
+const allList = (rows: TopicRow[], form: 'wide' | 'narrow' = 'wide') => renderToStaticMarkup(<TopicsList rows={rows} current="all" first={{ type: 'all', id: 'all' }} form={form} onShow={noop} onName={noop} onArchive={noop} onMerge={noop} onDrag={noop} onChild={noop} />);
+
+test('all aggregates live unread even while working, with a neutral selection', () => {
+  const markup = allList([row('a', { working: true, unread: 2 }), row('b', { unread: 3 }), row('old', { archived: true, unread: 20 })]);
+  const first = markup.slice(0, markup.indexOf('</div>') + 6);
+  assert.match(first, /ko-topic-all ko-topic-current/);
+  assert.match(first, /data-topic-colour="new"/);
+  assert.match(first, /class="ko-count" aria-label="5 new">5</);
+  assert.doesNotMatch(first, /Archive|ko-dot|queued|draggable/);
+  assert.doesNotMatch(allList([]), /ko-count/);
+});
+
+test('narrow all names and counts live topics, and hides an empty session', () => {
+  const markup = allList([row('a', { waiting: true, unread: 2 }), row('b'), row('old', { archived: true, unread: 20 })], 'narrow');
+  assert.match(markup, />All topics</);
+  assert.match(markup, /ko-dot-waiting/);
+  assert.match(markup, /aria-label="2 new">2</);
+  assert.match(markup, />2 topics</);
+  assert.match(allList([row('a')], 'narrow'), />1 topic</);
+  assert.equal(allList([], 'narrow'), '');
+  assert.doesNotMatch(allList([row('old', { archived: true })], 'narrow'), /ko-topics-line-rest/);
+});
+
+test('all stays first while the supplied topic order is held', () => {
+  const order = createTopicOrder(), holder = {};
+  order.rows([row('a'), row('b')]);
+  order.hold(holder, true);
+  const markup = renderToStaticMarkup(<TopicsList rows={[row('b'), row('a')]} current="a" first={{ type: 'all', id: 'all' }} form="wide" order={order} onShow={noop} onName={noop} onArchive={noop} onMerge={noop} onDrag={noop} onChild={noop} />);
+  assert.ok(markup.indexOf('>all topics<') < markup.indexOf('>a<'));
+  assert.ok(markup.indexOf('>a<') < markup.indexOf('>b<'));
+  assert.deepEqual(order.ids(), ['a', 'b']);
+});
+
+test('all as the first row does not change a topic narrow line', () => {
+  const rows = [row('a', { colour: 2 }), row('b', { unread: 2, waiting: true })];
+  const markup = renderToStaticMarkup(<TopicsList rows={rows} current="a" first={{ type: 'all', id: 'all' }} form="narrow" onShow={noop} onName={noop} onArchive={noop} onMerge={noop} onDrag={noop} onChild={noop} />);
+  assert.equal(markup, list(rows, 'a', 'narrow'));
+});
 
 test('a topic has one mark, by rank, and its time by the day', () => {
   const all = { working: true, waiting: true, queued: true, unread: 2 };

@@ -46,6 +46,8 @@
   font: var(--fs-mini)/var(--lh-ui) var(--code);
 }
 .ko-topic-mark .ko-count, .ko-topics-line .ko-count { color: var(--ko-topic-ink); }
+.ko-topic-all .ko-count, .ko-topics-line-all .ko-count { color: var(--accent); }
+.ko-topics-line-all > .ko-topics-line-name { color: var(--ko-fg); }
 .ko-dot-waiting { background: var(--warning); }
 .ko-topic-act {
   display: none;
@@ -89,7 +91,7 @@
 @media (prefers-reduced-motion: reduce) { .ko-topics-line::after { transition: none; } }
 .ko-topics-line:focus-visible { outline: 0; }
 .ko-topics-line:focus-visible > .ko-topics-line-name { text-decoration: underline 2px var(--accent); text-underline-offset: round(calc(var(--px) * 3), 1px); }
-.ko-topics-line-name {
+.ko-topics-line-name, .ko-topic-group > button {
   min-width: 0;
   overflow: hidden;
   color: var(--ko-topic-ink);
@@ -120,3 +122,30 @@
 .ko-topic-kid-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ko-topic-kid-failed > .ko-topic-kid-name { color: var(--error); }
 .ko-topic-kid-ended > .ko-topic-kid-name { color: var(--faint-text); }
+.ko-topic-group {
+  position: relative;
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  height: var(--h-title);
+  max-width: var(--measure);
+  padding: 0 var(--side);
+}
+.ko-topic-group::before {
+  content: "";
+  position: absolute;
+  inset: round(calc(var(--px) * 7), 1px) auto round(calc(var(--px) * 7), 1px) 0;
+  width: 2px;
+  background: var(--ko-topic);
+}
+.ko-topic-group > button {
+  height: 100%;
+  max-width: 100%;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ko-topic-group > button:hover { text-decoration: underline 1px; text-underline-offset: round(calc(var(--px) * 3), 1px); }

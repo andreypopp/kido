@@ -25,6 +25,8 @@
 @import "./image.css";
 @import "./topic-colour.css";
 @import "./topics-list.css";
+@import "./unread.css";
+@import "./draft.css";
 @import "./keys-card.css";
 @import "./filled-button.css";
 @import "./checkbox.css";
@@ -83,6 +85,13 @@ html:has(.ko-catalogue) { background: var(--ko-bg); }
 .ko-catalogue-static .ko-row { box-shadow: none; }
 .ko-catalogue-static .ko-row[aria-selected="true"] { background: color-mix(in srgb, var(--ko-fg) var(--marked), var(--ko-bg)); }
 .ko-catalogue-topics { display: grid; gap: var(--s-5); }
+.ko-catalogue-reply { outline: 0; }
+.ko-catalogue [data-component="topic-groups"] .ko-topic-group,
+.ko-catalogue [data-component="topic-groups"] .ko-unread { margin-top: round(calc(var(--px) * 18), 1px); }
+.ko-catalogue [data-component="topic-groups"] > .ko-unread + div > .ko-topic-group { margin-top: round(calc(var(--px) * 6), 1px); }
+.ko-catalogue [data-component="topic-groups"] .ko-topic-group + .ko-band { margin-top: round(calc(var(--px) * 2), 1px); }
+.ko-catalogue [data-component="topic-groups"] .ko-reply { margin-top: round(calc(var(--px) * 10), 1px); }
+.ko-catalogue [data-component="topic-groups"] > .ko-catalogue-controls { padding: var(--s-3) var(--side); }
 .ko-catalogue-topics-wide { width: round(calc(var(--px) * 300), 1px); }
 .ko-catalogue-topics-narrow { position: relative; width: round(calc(var(--px) * 340), 1px); height: calc(var(--h-row) * 11); }
 .ko-catalogue-surface { width: round(calc(var(--px) * 320), 1px); margin: var(--s-4) var(--side) var(--s-6); padding: var(--s-4) var(--s-5); font-size: var(--fs-ui); }

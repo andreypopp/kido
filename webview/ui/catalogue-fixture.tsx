@@ -23,7 +23,7 @@ function MenuFixture(props: { action(name: string): void }): ReactNode {
     {open && opener && <Popup anchor={{ left: 300, right: 340, top: 100, bottom: 120 }} label="Send" role="menu" align="end" opener={opener} closeOnEscape={false} onClose={() => { props.action('close'); setOpen(false); }}><div className="ko-row" role="menuitem">A row that is wider than the opener</div></Popup>}
   </div>;
 }
-function TopicsFixture(props: { action(name: string): void }): ReactNode {
+function TopicsFixture(props: { action(name: string): void; first: { type: 'new'; id: string } | { type: 'all'; id: string } }): ReactNode {
   const topic = (id: string, archived = false): TopicRow => ({ id, name: 'Topic ' + id, colour: 0, archived, working: false, waiting: false, queued: false, unread: 0, at: 0, kids: [] });
   const [rows, setRows] = useState(() => [topic('a'), topic('b'), topic('c'), topic('d', true)]);
   const [current, setCurrent] = useState('a');
@@ -39,7 +39,7 @@ function TopicsFixture(props: { action(name: string): void }): ReactNode {
     <button type="button" onClick={() => setRows(old => [...old].reverse())}>Reverse</button>
     <button type="button" onClick={() => setRows(old => old.map(row => row.id === 'c' ? { ...row, waiting: true } : row))}>Wait c</button>
     <button type="button" onClick={() => setShown(false)}>Unmount</button>
-    {shown && <TopicsList onChild={() => {}} hold={hold} rows={rows} current={current} newId="new" form="wide" onShow={id => { props.action('show:' + id); setCurrent(id); }} onName={(id, name) => { props.action('name:' + id + ':' + name); setRows(old => old.map(row => row.id === id ? { ...row, name } : row)); }} onArchive={(id, archived) => { props.action('archive:' + id + ':' + archived); setRows(old => old.map(row => row.id === id ? { ...row, archived } : row)); }} onMerge={(from, into) => { props.action('merge:' + from + '>' + into); if (!keep) setRows(old => old.filter(row => row.id !== from)); }} onDrag={id => props.action('drag:' + id)} />}
+    {shown && <TopicsList onChild={() => {}} hold={hold} rows={rows} current={current} first={props.first} form="wide" onShow={id => { props.action('show:' + id); setCurrent(id); }} onName={(id, name) => { props.action('name:' + id + ':' + name); setRows(old => old.map(row => row.id === id ? { ...row, name } : row)); }} onArchive={(id, archived) => { props.action('archive:' + id + ':' + archived); setRows(old => old.map(row => row.id === id ? { ...row, archived } : row)); }} onMerge={(from, into) => { props.action('merge:' + from + '>' + into); if (!keep) setRows(old => old.filter(row => row.id !== from)); }} onDrag={id => props.action('drag:' + id)} />}
   </>;
 }
 
@@ -61,7 +61,8 @@ export function mountFixture(host: HTMLElement, name: string): () => void {
     const action = (name: string) => setEvents(events => [...events, name]);
     let content: ReactNode;
     switch (name) {
-      case 'topics-keys': case 'topics-rename': case 'topics-hover': case 'topics-drag': case 'topics-hold': content = <TopicsFixture action={action} />; break;
+      case 'topics-all': content = <TopicsFixture action={action} first={{ type: 'all', id: 'all' }} />; break;
+      case 'topics-keys': case 'topics-rename': case 'topics-hover': case 'topics-drag': case 'topics-hold': content = <TopicsFixture action={action} first={{ type: 'new', id: 'new' }} />; break;
       case 'multiline': content = <><button type="button" onClick={() => setValue('one\ntwo\nthree\nfour\nfive')}>External long</button><button type="button" onClick={() => setValue('one')}>External short</button><button type="button" onClick={() => setValue('word '.repeat(12))}>External wrap</button><div onKeyDown={event => { if (event.key === 'Enter') action('enter:' + event.defaultPrevented); }}><LineField lines={3} label="Message" value={value} state={active ? 'error' : 'rest'} onChange={value => { setValue(value); action('edit:' + value); }} /></div></>; break;
       case 'chip-node': content = <Chip icon="▫" name="image.png" detail={<><span className="ko-dot ko-dot-running" /> Active</>} tone="rest" onOpen={() => action('open')} onRemove={() => action('remove')} />; break;
       case 'row-key': content = <button type="button" className="ko-row" aria-selected={active}><span className="ko-row-key">1</span><span>Command</span></button>; break;

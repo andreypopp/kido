@@ -39,7 +39,7 @@ const childRows: TopicRow[] = [
   { id: 'side', name: 'Sidebar polish', colour: 3, archived: false, working: false, waiting: false, queued: false, unread: 2, at: day, kids: [kid('s1', '@x', 0, 'failed', ''), kid('s2', '@y', 0, 'waits', ''), ...['1', '2', '3', '4', '5', '6', '7'].map(id => kid('r' + id, '@r' + id, 0, 'works', ''))] },
 ];
 function TopicChildren(): ReactNode {
-  return <section className="ko-catalogue-topics" data-component="topics-children"><div className="ko-catalogue-topics-wide"><TopicsList rows={childRows} current="stop" newId="new" form="wide" onShow={() => {}} onName={() => {}} onArchive={() => {}} onMerge={() => {}} onDrag={() => {}} onChild={() => {}} /></div></section>;
+  return <section className="ko-catalogue-topics" data-component="topics-children"><div className="ko-catalogue-topics-wide"><TopicsList rows={childRows} current="stop" first={{ type: 'new', id: 'new' }} form="wide" onShow={() => {}} onName={() => {}} onArchive={() => {}} onMerge={() => {}} onDrag={() => {}} onChild={() => {}} /></div></section>;
 }
 function Topics(): ReactNode {
   const [rows, setRows] = useState(topicRows);
@@ -53,7 +53,7 @@ function Topics(): ReactNode {
     pane?.querySelector<HTMLElement>('[role="dialog"] [role="listbox"]')?.focus({ preventScroll: true });
     return () => pane?.querySelector<HTMLElement>('button')?.focus({ preventScroll: true });
   }, [open]);
-  const list = (form: 'wide' | 'narrow') => <TopicsList rows={rows} current={current} newId="new" form={form} onShow={id => { setCurrent(id); setAnchor(undefined); }} onName={(id, name) => setRows(old => old.map(row => row.id === id ? { ...row, name } : row))} onArchive={(id, archived) => setRows(old => old.map(row => row.id === id ? { ...row, archived } : row))} onMerge={(from, into) => { setRows(old => old.filter(row => row.id !== from)); setCurrent(old => old === from ? into : old); }} onDrag={() => {}} onChild={() => {}} onOpen={word => {
+  const list = (form: 'wide' | 'narrow') => <TopicsList rows={rows} current={current} first={{ type: 'new', id: 'new' }} form={form} onShow={id => { setCurrent(id); setAnchor(undefined); }} onName={(id, name) => setRows(old => old.map(row => row.id === id ? { ...row, name } : row))} onArchive={(id, archived) => setRows(old => old.map(row => row.id === id ? { ...row, archived } : row))} onMerge={(from, into) => { setRows(old => old.filter(row => row.id !== from)); setCurrent(old => old === from ? into : old); }} onDrag={() => {}} onChild={() => {}} onOpen={word => {
     const pane = word.offsetParent?.getBoundingClientRect(), name = word.firstElementChild?.getBoundingClientRect();
     if (pane && name) setAnchor(old => old ? undefined : { left: name.left - pane.left, top: name.top - pane.top, bottom: name.bottom - pane.top });
   }} />;
@@ -62,6 +62,28 @@ function Topics(): ReactNode {
     <div className="ko-catalogue-topics-wide">{list('wide')}</div>
     <div ref={narrow} className="ko-catalogue-topics-narrow">{list('narrow')}{anchor && <Popup anchor={anchor} label="Topics" onClose={() => setAnchor(undefined)}><div className="ko-catalogue-topics-wide">{list('wide')}</div></Popup>}</div>
     <div data-topic-colour={colour}><Band tint="accent" bar="accent" width="measure">A user message in the topic on the screen.</Band><Band tint="neutral" bar="accent" width="measure">The composer in that topic.</Band></div>
+  </section>;
+}
+function AllTopics(): ReactNode {
+  const [current, setCurrent] = useState('all');
+  const rows = topicRows.map(row => ({ ...row, unread: row.id === 'stop' ? 2 : row.archived ? 9 : row.unread }));
+  return <section className="ko-catalogue-topics" data-component="all-topics">{(['wide', 'narrow'] as const).map(form => <div key={form} className="ko-catalogue-topics-wide"><TopicsList rows={rows} current={current} first={{ type: 'all', id: 'all' }} form={form} onShow={setCurrent} onName={() => {}} onArchive={() => {}} onMerge={() => {}} onDrag={() => {}} onChild={() => {}} /></div>)}</section>;
+}
+function TopicGroups(): ReactNode {
+  const reply = useRef<HTMLDivElement>(null);
+  return <section className="ko-catalogue-turn" data-component="topic-groups">
+    <div className="ko-unread">new messages</div>
+    <div data-topic-colour="2">
+      <div className="ko-topic-group"><button type="button" tabIndex={-1} aria-label="Show topic Release 0.32">Release 0.32</button></div>
+      <Band tint="accent" bar="accent" width="measure">Prepare the release notes for 0.32.</Band>
+      <div className="ko-reply"><div className="ko-draft"><span className="ko-catalogue-faint">Reply</span></div></div>
+    </div>
+    <div data-topic-colour="1">
+      <div className="ko-topic-group"><button type="button" tabIndex={-1} aria-label="Show topic Protocol docs, section 4">Protocol docs, section 4</button></div>
+      <Band tint="accent" bar="accent" width="measure">Update section 4 for the refusal.</Band>
+      <div className="ko-reply"><div ref={reply} className="ko-draft ko-catalogue-reply" tabIndex={-1}>Yes, show the count in the example</div></div>
+    </div>
+    <div className="ko-catalogue-controls"><button type="button" onClick={() => reply.current?.focus({ preventScroll: true })}>Focus reply</button></div>
   </section>;
 }
 function Theme(): ReactNode {
@@ -156,6 +178,10 @@ function Parts(): ReactNode {
     </section>
     <h2>Topics</h2>
     <Topics />
+    <h2>All topics</h2>
+    <AllTopics />
+    <h2>Topic groups</h2>
+    <TopicGroups />
     <h2>Topics with subagents and jobs</h2>
     <TopicChildren />
     <h2>PathRow</h2>

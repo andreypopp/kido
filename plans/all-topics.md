@@ -93,7 +93,8 @@ Dispatch inventory (extend unless explicitly replaced):
 - `koa/page/page.ts:1836`: `topicChanged` becomes selection change;
   use the same atomic cover, history fill and scroll placement.
 - `koa/page/page.ts:1964-2022`, `koa/page/topics.tsx:9-56`: pass typed
-  selection, aggregate unread and callbacks; remove minted `newId`.
+  selection, per-topic unread and callbacks; remove minted `newId`.
+  TopicsList derives all's count from non-archived input rows' unread.
   Group-title clicks use the same selection-change path.
 - `webview/ui/topics-list.tsx:5,35-66`: replace the special new row with
   all topics; use a neutral selected band and a count, not topic mark

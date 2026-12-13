@@ -1,0 +1,12 @@
+.ko-unread {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  max-width: var(--measure);
+  height: round(calc(var(--px) * 16), 1px);
+  padding: 0 var(--side);
+  gap: round(calc(var(--px) * 10), 1px);
+  color: var(--accent);
+  font: var(--fs-mini)/round(calc(var(--px) * 16), 1px) var(--code);
+}
+.ko-unread::before, .ko-unread::after { content: ""; flex: 1; height: 1px; background: color-mix(in srgb, var(--accent) 55%, var(--ko-bg)); }
