@@ -1528,21 +1528,6 @@ echo release
             near(latestSpacing.x, 0, 1, 'Latest and draft first glyphs align');
             equal(latestSpacing.bar, true, 'The same 2 px bar joins Latest to the band');
             await capture(prefix + "new")
-            if (width >= 600) {
-                mkdirSync('/tmp/koa-latest-spec', { recursive: true });
-                for (const theme of ['light', 'dark'] as const) {
-                    await setTheme(theme);
-                    const clip = await webviewJS<{ x: number; y: number; width: number; height: number }>(web, "(()=>{const row=document.querySelector('#latest').getBoundingClientRect(),line=document.querySelector('#prompt .cm-line').getBoundingClientRect();return {x:row.left,y:row.top,width:row.width,height:line.bottom-row.top+4}})()");
-                    await web.mouse.move(1, 1);
-                    await web.screenshot({ path: '/tmp/koa-latest-spec/' + theme + '-rest.png', clip });
-                    await web.locator('#latest').hover();
-                    await web.screenshot({ path: '/tmp/koa-latest-spec/' + theme + '-hover.png', clip });
-                    await web.mouse.down();
-                    await web.screenshot({ path: '/tmp/koa-latest-spec/' + theme + '-pressed.png', clip });
-                    await web.mouse.move(1, 1); await web.mouse.up();
-                }
-                await setTheme('light');
-            }
             await webviewJS(web, "(()=>{const scroll=document.querySelector('#scroll');const second=document.querySelector('[data-seq=\"13\"]'),third=document.querySelector('[data-seq=\"14\"]');scroll.scrollTop+=(second.getBoundingClientRect().top+third.getBoundingClientRect().top)/2-document.querySelector('#dock').getBoundingClientRect().top;scroll.dispatchEvent(new Event('scroll'));return true})()")
             await webviewJS(web, "new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))")
             await webviewUntil(web, "document.querySelector('#latest').textContent==='↓ 1 new'")
