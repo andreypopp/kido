@@ -98,8 +98,8 @@ use crate::api::WaitMs;
 pub const BUILD: &str = env!("KO_BUILD");
 use crate::http::Status;
 use crate::ids::{
-    ClientId, IdSpace, Instance, MAX_STATUS_MESSAGE, MAX_STATUS_TITLE, MessageId, Name, PaneId,
-    SessionId, StatusApp, StatusId, StatusText, VarName, WindowId,
+    ClientId, IdSpace, Instance, MAX_STATUS_LABEL, MAX_STATUS_MESSAGE, MAX_STATUS_TITLE, MessageId,
+    Name, PaneId, SessionId, StatusApp, StatusId, StatusText, VarName, WindowId,
 };
 use crate::route::{Body, Invalid};
 use crate::vars::{Loose, Vars};
@@ -561,9 +561,47 @@ pub enum RecordSelection {
     Selected,
 }
 
+/// Index of Koa's topic colours: 0 is the theme accent; 1..5 rotate its hue (webview/ui/topic-colour.css).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "u8", into = "u8")]
+pub struct RecordColour(u8);
+
+impl TryFrom<u8> for RecordColour {
+    type Error = &'static str;
+
+    fn try_from(index: u8) -> Result<Self, Self::Error> {
+        if index > 5 {
+            return Err("record colour must be between 0 and 5");
+        }
+        Ok(Self(index))
+    }
+}
+
+impl From<RecordColour> for u8 {
+    fn from(colour: RecordColour) -> Self {
+        colour.0
+    }
+}
+
+impl JsonSchema for RecordColour {
+    fn schema_name() -> Cow<'static, str> {
+        "RecordColour".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({"type":"integer", "minimum":0, "maximum":5,
+            "description":"Index of Koa's topic colours: 0 is the theme accent; 1..5 rotate its hue (webview/ui/topic-colour.css)."})
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct StatusRecord {
     pub id: StatusId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// A short text shown in the trailing slot, in place of the elapsed clock.
+    pub label: Option<StatusText<MAX_STATUS_LABEL>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colour: Option<RecordColour>,
     #[serde(flatten)]
     pub state: ProgramState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -588,6 +626,11 @@ pub struct StatusRecord {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProgramRecord {
     pub id: StatusId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// A short text shown in the trailing slot, in place of the elapsed clock.
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colour: Option<RecordColour>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     /// The server's monotonic start time in nanoseconds for a child record; absent on the root.
     pub started: Option<u64>,
@@ -2862,6 +2905,44 @@ mod tests {
             r#"{"type":"replace_subtrees","roots":["jobs"],"records":[{"id":"jobs/a","state":"idle","title":""}]}"#,
         ] {
             assert!(decode::<StatusReport>(body.as_bytes()).is_err(), "{body}");
+        }
+    }
+
+    #[test]
+    fn status_record_colours_validate_and_round_trip() {
+        for colour in 0..=5 {
+            let body =
+                serde_json::json!({"type":"set", "id":"task", "state":"idle", "colour":colour});
+            let decoded = decode::<StatusReport>(&serde_json::to_vec(&body).unwrap()).unwrap();
+            assert_eq!(serde_json::to_value(decoded).unwrap(), body);
+        }
+        for colour in [
+            serde_json::json!(6),
+            serde_json::json!(-1),
+            serde_json::json!("a"),
+        ] {
+            let body =
+                serde_json::json!({"type":"set", "id":"task", "state":"idle", "colour":colour});
+            assert!(
+                decode::<StatusReport>(&serde_json::to_vec(&body).unwrap()).is_err(),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn status_record_labels_validate_and_round_trip() {
+        for label in ["3", "99+", "1234567890123456"] {
+            let body = serde_json::json!({"type":"set","id":"task","state":"idle","label":label});
+            let decoded = decode::<StatusReport>(&serde_json::to_vec(&body).unwrap()).unwrap();
+            assert_eq!(serde_json::to_value(decoded).unwrap(), body);
+        }
+        for label in ["", "12345678901234567", "bad\u{85}text"] {
+            let body = serde_json::json!({"type":"set","id":"task","state":"idle","label":label});
+            assert!(
+                decode::<StatusReport>(&serde_json::to_vec(&body).unwrap()).is_err(),
+                "{body}"
+            );
         }
     }
 

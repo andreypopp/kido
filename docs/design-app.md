@@ -966,6 +966,27 @@ amounts. A mix is per sRGB component (as CSS `color-mix(in srgb,
 gives a different colour. A reload gives the new value to the list and
 its live cells. The command palette keeps the system's status colours.
 
+A child row whose record has a `colour` draws its title in the ink of
+that koa topic colour, so a topic reads the same in the sidebar and in
+koa's page; nothing else in the row takes the colour, except the
+label. The error colour wins over it, and a quiet title dims it as it
+dims the ink.
+
+A child row whose record has a `label` draws it in the clock's slot,
+in place of the elapsed clock: the clock's font, gap to the mark and
+centre line, never cut, so the title cuts before it. It is the
+record's topic ink when the record has a colour, otherwise the
+clock's faint tone, at full strength on an error or a quiet row,
+because it is not status (design agent, 2026-12-13). The app does not
+format it; koa writes "99+". The pane row and the folded children
+line show no label.
+`webview/ui/topic-colour.css` is the one source of the hue rotations
+and the ink rule: `app/scripts/gen-topic-colours.py` writes them into
+`app/App/TopicColours.swift` (`make schemas`; lint compares). The
+theme rotates the accent's hue in OKLCH and mixes in extended sRGB, as
+WebKit does, so a colour outside sRGB is not clipped before the
+display converts it.
+
 The file reloads live, with no polling. The app watches the file and
 its directory, so a save in place, a save by atomic rename, and the
 creation or deletion of the file all cause a reload. A deleted file
@@ -2897,8 +2918,12 @@ its cause, in the secondary ink; a live pane with a `fixed_title`
 shows its foreground program's name (design-program-status.md, "The
 pane title"); every other pane (a Terminal, an app,
 an ssh pane, a job, an agent without a caption, a completed or lingering
-pane) has no second line. A record row shows its `msg`, else its
-state word: working, needs your input, error, done or idle. Every
+pane) has no second line. A record row shows its `msg`; without one
+(absent, empty or only white space) it is one line, except that a
+blocked row shows "needs your input". The mark and the title's
+colour already say the other states, so a topic row keeps its height
+through a turn (user, 2026-12-13); the accessibility label still
+names the state. Every
 title is regular, also on the focused and the selected row. A row
 whose status is error has its title and second line in the error
 colour; a lingering failed row does not. A row has no kind icon: the

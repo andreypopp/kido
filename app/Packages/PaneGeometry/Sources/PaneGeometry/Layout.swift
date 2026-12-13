@@ -5,19 +5,25 @@ public struct Layout: Equatable, Sendable {
     public let root: Node
 }
 
+extension KoSchema.Window {
+    public var effectiveZoom: PaneID? {
+        Layout(self).root.panes.filter { $0.layer == .tiled }.count > 1 ? zoom : nil
+    }
+}
+
 extension Layout {
     // Siblings of a split are separated by one divider cell. The floats follow the tiled panes in the root split.
     // With `visible`, a zoomed pane alone fills the window and is its active pane. Otherwise `active` is the pane
     // of the client's selection, else the window's focus.
     public init(_ window: KoSchema.Window, visible: Bool = false, active: PaneID? = nil) {
-        let active = (visible ? window.zoom : nil) ?? active ?? window.focus
+        let active = (visible ? window.effectiveZoom : nil) ?? active ?? window.focus
         var index = 0
         func pane(_ id: PaneID, _ geometry: Geometry, _ layer: Layer, border: Bool = false) -> Node {
             defer { index += 1 }
             return .pane(Pane(id: id, index: index, geometry: geometry, active: id == active, layer: layer, border: border))
         }
         let whole = Geometry(x: 0, y: 0, width: window.cols, height: window.rows)
-        if visible, let zoom = window.zoom {
+        if visible, let zoom = window.effectiveZoom {
             root = pane(zoom, whole, .tiled)
             return
         }

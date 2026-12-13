@@ -1,0 +1,42 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Kido palette: Move Pane to Window (proposal 2026-12-13)</title>
+<style>
+body{margin:0;font:13px/1.45 -apple-system,BlinkMacSystemFont,system-ui,sans-serif;background:#8d8a84;color:#111}
+.controls{padding:10px 16px;background:#eee;display:flex;gap:14px;align-items:center}
+.grid{display:flex;gap:22px;padding:18px;flex-wrap:wrap;align-items:flex-start}
+.col{width:600px}.col h2{font-size:13px;margin:0 0 2px;color:#fff}.col p{margin:0 0 8px;color:#eee;font-size:11px;line-height:1.45;min-height:64px}
+.st{--bg:#fff9ec;--fg:#424242;--accent:#014ca6;--text:#000000d9;--dimtext:#00000080;--sel:#0000001a;--running:#34c759;--card:color-mix(in srgb,var(--bg) 93%,var(--fg));--edge:color-mix(in srgb,var(--fg) 14%,transparent)}
+.st.dark{--bg:#171717;--fg:#c9c9c9;--accent:#2466b5;--text:#dddddd;--dimtext:#9a9a9a;--sel:#ffffff1a;--running:#30d158}
+.palette{width:600px;background:var(--card);border-radius:12px;box-shadow:0 0 0 .5px var(--edge),0 14px 40px #0006;color:var(--text);font-size:13px;overflow:hidden}
+.head{display:flex;align-items:center;height:45px;padding:0 16px;gap:8px;border-bottom:1px solid var(--edge)}
+.chip{display:flex;align-items:center;height:22px;padding:0 8px;border-radius:6px;background:color-mix(in srgb,var(--text) 10%,transparent);font-size:12px;font-weight:500;white-space:nowrap;flex-shrink:0}
+.field{flex:1;font-size:16px;line-height:22px;display:flex;align-items:center}.field .ph{color:var(--dimtext)}
+.caret{display:inline-block;width:1px;height:18px;background:var(--text);margin-right:1px}
+.list{padding:4px 0}
+.item{display:flex;align-items:center;height:34px;margin:0 6px;padding:0 10px 0 0;border-radius:6px;white-space:nowrap}
+.item.on{background:var(--sel)}
+.item .ic{width:36px;flex-shrink:0;display:flex;justify-content:center;align-items:center;font:11px "SF Mono",Menlo,monospace;color:var(--dimtext)}
+.item .t{flex:1;overflow:hidden;text-overflow:ellipsis}.item .d{color:var(--dimtext)}.item .sep{color:var(--dimtext);opacity:.6;margin:0 5px}
+.item .k{margin-left:12px;font-size:11px;color:var(--dimtext)}
+.item.off .t,.item.off .ic{color:var(--dimtext)}
+.item.action .t{color:var(--accent)}
+.mini{width:22px;height:14px;box-shadow:inset 0 0 0 1px var(--dimtext);position:relative;border-radius:2px}
+.mini i{position:absolute;background:var(--accent)}
+.mini .r{inset:0 0 0 auto;width:8px}.mini .l{inset:0 auto 0 0;width:8px}.mini .b{inset:auto 0 0 0;height:6px}.mini .a{inset:0 0 auto 0;height:6px}
+</style>
+<div class="controls"><b>Kido palette: Move Pane to Window…</b><label><input type="checkbox" id="dk"> Dark</label><span>Proposal, 2026-12-13. The focused pane is "make test" in window 1 of session "main".</span></div>
+<div class="grid" id="g"></div>
+<script>
+const I=(cls,ic,t,d,k='')=>`<div class="item ${cls}"><span class="ic">${ic}</span><span class="t">${t}${d?`<span class="sep">·</span><span class="d">${d}</span>`:''}</span><span class="k">${k}</span></div>`;
+const P=(chip,ph,rows)=>`<div class="palette"><div class="head"><span class="chip">${chip}</span><span class="field"><span class="caret"></span><span class="ph">${ph}</span></span></div><div class="list">${rows}</div></div>`;
+const m=c=>`<span class="mini"><i class="${c}"></i></span>`;
+const s1=P('Move Pane','Window',I('on','2','@docs','Terminal','↩')+I('','3','@review','')+I('off','4','make verify','zoomed')+I('action','+','New Window','the pane alone'));
+const s2=P('Move Pane › 2','Place',I('on',m('r'),'Right of @docs','','↩')+I('',m('b'),'Below @docs','')+I('',m('l'),'Left of @docs','')+I('',m('a'),'Above @docs','')+I('',m('r'),'Right edge of the window','')+I('',m('b'),'Bottom edge of the window',''));
+const cols=[
+ ['1. The window','Root row "Move Pane to Window…" (no key). The step lists the other windows of the pane\'s session in the sidebar\'s order: the number, then the names of the window\'s panes (the first as the title, the rest as the detail). Typing filters. A zoomed window is faint and says "zoomed"; Return on it does nothing. The last row moves the pane into a new window of its own. The pane\'s own window, other sessions and floats are not in the list.',s1],
+ ['2. The place','Return on a window opens the place. The first row is the default, so Return, Return is "put it beside that window\'s active pane": the same place as Dock Pane. "@docs" here is the window\'s last active tiled pane. The small picture shows the side. Escape or Backspace in the empty field goes back to the windows. After Return the palette closes, window 2 is shown and the moved pane has the focus.',s2],
+];
+function render(){const d=document.getElementById('dk').checked;document.getElementById('g').innerHTML=cols.map(c=>`<div class="col"><h2>${c[0]}</h2><p>${c[1]}</p><div class="st${d?' dark':''}">${c[2]}</div></div>`).join('')}
+document.getElementById('dk').onchange=render;if(location.hash=='#dark')document.getElementById('dk').checked=true;render();
+</script>

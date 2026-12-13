@@ -1495,7 +1495,10 @@ export interface components {
              *     message of this record.
              */
             closeable?: boolean;
+            colour?: components["schemas"]["RecordColour"];
             id: components["schemas"]["StatusId"];
+            /** @description A short text shown in the trailing slot, in place of the elapsed clock. */
+            label?: string;
             msg?: string;
             /** @description True: the program delivers a user message for this non-root record to its agent. */
             promptable?: boolean;
@@ -1548,6 +1551,8 @@ export interface components {
             pane: components["schemas"]["PaneId"];
             pwd: string;
         };
+        /** @description Index of Koa's topic colours: 0 is the theme accent; 1..5 rotate its hue (webview/ui/topic-colour.css). */
+        RecordColour: number;
         /**
          * @description Whether selecting a record means something to the program that reports it.
          * @enum {string}
@@ -1860,7 +1865,9 @@ export interface components {
              *     message of this record.
              */
             closeable?: boolean;
+            colour?: components["schemas"]["RecordColour"];
             id: components["schemas"]["StatusId"];
+            label?: components["schemas"]["StatusText16"];
             msg?: components["schemas"]["StatusText2048"];
             /** @description True: the program delivers a user message for this non-root record to its agent. */
             promptable?: boolean;
@@ -1892,7 +1899,9 @@ export interface components {
              *     message of this record.
              */
             closeable?: boolean;
+            colour?: components["schemas"]["RecordColour"];
             id: components["schemas"]["StatusId"];
+            label?: components["schemas"]["StatusText16"];
             msg?: components["schemas"]["StatusText2048"];
             /** @description True: the program delivers a user message for this non-root record to its agent. */
             promptable?: boolean;
@@ -1928,6 +1937,8 @@ export interface components {
             /** @constant */
             type: "replace_subtrees";
         };
+        /** @description One to 16 UTF-8 bytes, without control characters. */
+        StatusText16: string;
         /** @description One to 192 UTF-8 bytes, without control characters. */
         StatusText192: string;
         /** @description One to 2048 UTF-8 bytes, without control characters. */

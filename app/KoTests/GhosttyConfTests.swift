@@ -336,7 +336,7 @@ import XCTest
         let list = owner.sidebar.list
         let phase = KoSchema.Phase.running(.init(fullscreen: false, origin: .command(.init(command: "make", startedAt: 0))))
         let pane = KoSchema.PaneJson(command: [], cwd: "/tmp", id: PaneID(number: 1), inbox: false, label: "Building", mark: .running, recordsSeen: false, started: 0,
-            status: .init(kind: .host(.init(pane: .terminal(.init(phase: phase)))), programStatus: .init(records: [.working(.init(id: "task", started: 0))], serial: 0), since: 0, title: "Building"), surface: .terminal(.init()), title: "Building", vars: [:])
+            status: .init(kind: .host(.init(pane: .terminal(.init(phase: phase)))), programStatus: .init(records: [.working(.init(id: "task", msg: "Reading", started: 0))], serial: 0), since: 0, title: "Building"), surface: .terminal(.init()), title: "Building", vars: [:])
         let snapshot = Snapshot(clock: .init(now: 0, local: 0), client: .init(session: SessionID(number: 0), window: WindowID(number: 1), pane: PaneID(number: 1)), serverInstance: .init("4242/1791000000"), sessions: [.init(id: SessionID(number: 0), name: "main", nodes: [.item(Item(pane: pane, window: WindowID(number: 1), runtime: .known(.init(kind: .ssh, name: "buildbox", source: .config, state: .up), routed: false)))])])
         list.showFixture(snapshot)
         list.setExpanded(.pane(snapshot.client.session, pane.id), true)

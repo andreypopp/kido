@@ -139,6 +139,11 @@ extension KoModel {
 }
 
 extension KoSchema.Window {
+    func canZoom(_ pane: PaneID) -> Bool {
+        let tiled = Layout(self).root.panes.filter { $0.layer == .tiled }
+        return tiled.contains { $0.id == pane } && tiled.count > 1
+    }
+
     func floatState(_ pane: PaneID) -> PaneFloatState {
         let floating = floats.contains { $0.pane == pane }
         if floatEdit(pane) == nil { return floating ? .cannotDock : .cannotFloat }
@@ -146,7 +151,7 @@ extension KoSchema.Window {
     }
 
     func floatEdit(_ pane: PaneID, last: PaneID? = nil, parent: PaneID? = nil) -> KoSchema.Edit? {
-        guard zoom == nil else { return nil }
+        guard effectiveZoom == nil else { return nil }
         let tiled = Layout(self).root.panes.filter { $0.layer == .tiled }
         if floats.contains(where: { $0.pane == pane }) {
             return (tiled.first { $0.id == parent } ?? tiled.first { $0.id == last } ?? tiled.first).map { .unfloat(KoSchema.EditUnfloat(edge: .right, pane: pane, target: $0.id)) }

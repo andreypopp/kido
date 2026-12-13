@@ -105,7 +105,7 @@ route set.
   supply the stamp: it is a fact of the set, not of the program.
 - The serial starts at 0 and increases by one on every change.
 - The published records are sorted by id, bytewise. A working record
-  with progress 0 and no app, title, message or selection is dropped
+  with progress 0 and no app, title, message, selection, colour or label is dropped
   from the published set, not from the stored one.
 
 The records supply:
@@ -124,6 +124,15 @@ The records supply:
   that it shows now (protocol.md, section 6). The set stores it as
   any other field: a change of it alone is a change of the record.
   The reduction and the outcomes do not read it.
+- `colour`: only from the route. The index of a koa topic colour
+  (protocol.md, section 6). The set stores it as any other field: a
+  colour-only record is published, and a change of it alone is a change
+  of the record. The reduction and the outcomes do not read it.
+- `label`: only from the route. A short text for the record's
+  trailing slot (protocol.md, section 6). The set stores it as
+  `colour`: a label-only record is published, and a change of it alone
+  is a change of the record. The reduction and the outcomes do not
+  read it.
 - `promptable`: only from the route, and only on a non-root record.
   The program delivers a prompt for the record to the agent that the
   record stands for, so `POST /prompt` accepts the record as a target

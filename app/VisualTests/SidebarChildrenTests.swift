@@ -368,7 +368,7 @@ import XCTest
             cell.configure(row, now: 0)
             return cell.accessibilityLabel() ?? ""
         }
-        XCTAssertTrue(labels[1].contains("idle"), labels[1])
+        XCTAssertTrue(labels[1].contains("done"), labels[1])
         XCTAssertTrue(labels[0].contains("boom"), labels[0])
     }
 

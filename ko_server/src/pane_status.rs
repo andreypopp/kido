@@ -555,6 +555,8 @@ mod tests {
 
     fn rec(id: &str, state: ProgramState, app: Option<&str>, msg: Option<&str>) -> ProgramRecord {
         ProgramRecord {
+            colour: None,
+            label: None,
             id: id.to_owned().try_into().unwrap(),
             started: None,
             state,

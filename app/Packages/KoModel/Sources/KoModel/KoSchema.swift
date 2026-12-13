@@ -2147,6 +2147,15 @@ public enum KoSchema {
             case .error(let value): value.closeable
             }
         }
+        public var colour: RecordColour? {
+            switch self {
+            case .idle(let value): value.colour
+            case .working(let value): value.colour
+            case .done(let value): value.colour
+            case .blocked(let value): value.colour
+            case .error(let value): value.colour
+            }
+        }
         public var id: StatusId {
             switch self {
             case .idle(let value): value.id
@@ -2154,6 +2163,15 @@ public enum KoSchema {
             case .done(let value): value.id
             case .blocked(let value): value.id
             case .error(let value): value.id
+            }
+        }
+        public var label: String? {
+            switch self {
+            case .idle(let value): value.label
+            case .working(let value): value.label
+            case .done(let value): value.label
+            case .blocked(let value): value.label
+            case .error(let value): value.label
             }
         }
         public var msg: String? {
@@ -2206,19 +2224,23 @@ public enum KoSchema {
     public struct ProgramRecordBlocked: Codable, Equatable, Sendable {
         public var app: String?
         public var closeable: Bool?
+        public var colour: RecordColour?
         public var id: StatusId
         public var kind: ProgramKind?
+        public var label: String?
         public var msg: String?
         public var progress: StatusProgress?
         public var promptable: Bool?
         public var selection: RecordSelection?
         public var started: Int?
         public var title: String?
-        public init(app: String? = nil, closeable: Bool? = nil, id: StatusId, kind: ProgramKind? = nil, msg: String? = nil, progress: StatusProgress? = nil, promptable: Bool? = nil, selection: RecordSelection? = nil, started: Int? = nil, title: String? = nil) {
+        public init(app: String? = nil, closeable: Bool? = nil, colour: RecordColour? = nil, id: StatusId, kind: ProgramKind? = nil, label: String? = nil, msg: String? = nil, progress: StatusProgress? = nil, promptable: Bool? = nil, selection: RecordSelection? = nil, started: Int? = nil, title: String? = nil) {
             self.app = app
             self.closeable = closeable
+            self.colour = colour
             self.id = id
             self.kind = kind
+            self.label = label
             self.msg = msg
             self.progress = progress
             self.promptable = promptable
@@ -2230,14 +2252,19 @@ public enum KoSchema {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             self.app = try container.decodeIfPresent(String.self, forKey: .app)
             self.closeable = try container.decodeIfPresent(Bool.self, forKey: .closeable)
+            self.colour = try container.decodeIfPresent(RecordColour.self, forKey: .colour)
             self.id = try container.decode(StatusId.self, forKey: .id)
             self.kind = try container.decodeIfPresent(ProgramKind.self, forKey: .kind)
+            self.label = try container.decodeIfPresent(String.self, forKey: .label)
             self.msg = try container.decodeIfPresent(String.self, forKey: .msg)
             self.progress = try container.decodeIfPresent(StatusProgress.self, forKey: .progress)
             self.promptable = try container.decodeIfPresent(Bool.self, forKey: .promptable)
             self.selection = try container.decodeIfPresent(RecordSelection.self, forKey: .selection)
             self.started = try container.decodeIfPresent(Int.self, forKey: .started)
             self.title = try container.decodeIfPresent(String.self, forKey: .title)
+            if let value = self.colour {
+                guard 0 <= value, value <= 5 else { throw DecodingError.dataCorruptedError(forKey: .colour, in: container, debugDescription: "colour is 0...5, not \(value)") }
+            }
             if let value = self.progress {
                 guard 0 <= value, value <= 100 else { throw DecodingError.dataCorruptedError(forKey: .progress, in: container, debugDescription: "progress is 0...100, not \(value)") }
             }
@@ -2248,8 +2275,10 @@ public enum KoSchema {
         private enum CodingKeys: String, CodingKey {
             case app
             case closeable
+            case colour
             case id
             case kind
+            case label
             case msg
             case progress
             case promptable
@@ -2262,16 +2291,20 @@ public enum KoSchema {
     public struct ProgramRecordDone: Codable, Equatable, Sendable {
         public var app: String?
         public var closeable: Bool?
+        public var colour: RecordColour?
         public var id: StatusId
+        public var label: String?
         public var msg: String?
         public var promptable: Bool?
         public var selection: RecordSelection?
         public var started: Int?
         public var title: String?
-        public init(app: String? = nil, closeable: Bool? = nil, id: StatusId, msg: String? = nil, promptable: Bool? = nil, selection: RecordSelection? = nil, started: Int? = nil, title: String? = nil) {
+        public init(app: String? = nil, closeable: Bool? = nil, colour: RecordColour? = nil, id: StatusId, label: String? = nil, msg: String? = nil, promptable: Bool? = nil, selection: RecordSelection? = nil, started: Int? = nil, title: String? = nil) {
             self.app = app
             self.closeable = closeable
+            self.colour = colour
             self.id = id
+            self.label = label
             self.msg = msg
             self.promptable = promptable
             self.selection = selection
@@ -2282,12 +2315,17 @@ public enum KoSchema {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             self.app = try container.decodeIfPresent(String.self, forKey: .app)
             self.closeable = try container.decodeIfPresent(Bool.self, forKey: .closeable)
+            self.colour = try container.decodeIfPresent(RecordColour.self, forKey: .colour)
             self.id = try container.decode(StatusId.self, forKey: .id)
+            self.label = try container.decodeIfPresent(String.self, forKey: .label)
             self.msg = try container.decodeIfPresent(String.self, forKey: .msg)
             self.promptable = try container.decodeIfPresent(Bool.self, forKey: .promptable)
             self.selection = try container.decodeIfPresent(RecordSelection.self, forKey: .selection)
             self.started = try container.decodeIfPresent(Int.self, forKey: .started)
             self.title = try container.decodeIfPresent(String.self, forKey: .title)
+            if let value = self.colour {
+                guard 0 <= value, value <= 5 else { throw DecodingError.dataCorruptedError(forKey: .colour, in: container, debugDescription: "colour is 0...5, not \(value)") }
+            }
             if let value = self.started {
                 guard 0 <= value else { throw DecodingError.dataCorruptedError(forKey: .started, in: container, debugDescription: "started is at least 0, not \(value)") }
             }
@@ -2295,7 +2333,9 @@ public enum KoSchema {
         private enum CodingKeys: String, CodingKey {
             case app
             case closeable
+            case colour
             case id
+            case label
             case msg
             case promptable
             case selection
@@ -2307,16 +2347,20 @@ public enum KoSchema {
     public struct ProgramRecordError: Codable, Equatable, Sendable {
         public var app: String?
         public var closeable: Bool?
+        public var colour: RecordColour?
         public var id: StatusId
+        public var label: String?
         public var msg: String?
         public var promptable: Bool?
         public var selection: RecordSelection?
         public var started: Int?
         public var title: String?
-        public init(app: String? = nil, closeable: Bool? = nil, id: StatusId, msg: String? = nil, promptable: Bool? = nil, selection: RecordSelection? = nil, started: Int? = nil, title: String? = nil) {
+        public init(app: String? = nil, closeable: Bool? = nil, colour: RecordColour? = nil, id: StatusId, label: String? = nil, msg: String? = nil, promptable: Bool? = nil, selection: RecordSelection? = nil, started: Int? = nil, title: String? = nil) {
             self.app = app
             self.closeable = closeable
+            self.colour = colour
             self.id = id
+            self.label = label
             self.msg = msg
             self.promptable = promptable
             self.selection = selection
@@ -2327,12 +2371,17 @@ public enum KoSchema {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             self.app = try container.decodeIfPresent(String.self, forKey: .app)
             self.closeable = try container.decodeIfPresent(Bool.self, forKey: .closeable)
+            self.colour = try container.decodeIfPresent(RecordColour.self, forKey: .colour)
             self.id = try container.decode(StatusId.self, forKey: .id)
+            self.label = try container.decodeIfPresent(String.self, forKey: .label)
             self.msg = try container.decodeIfPresent(String.self, forKey: .msg)
             self.promptable = try container.decodeIfPresent(Bool.self, forKey: .promptable)
             self.selection = try container.decodeIfPresent(RecordSelection.self, forKey: .selection)
             self.started = try container.decodeIfPresent(Int.self, forKey: .started)
             self.title = try container.decodeIfPresent(String.self, forKey: .title)
+            if let value = self.colour {
+                guard 0 <= value, value <= 5 else { throw DecodingError.dataCorruptedError(forKey: .colour, in: container, debugDescription: "colour is 0...5, not \(value)") }
+            }
             if let value = self.started {
                 guard 0 <= value else { throw DecodingError.dataCorruptedError(forKey: .started, in: container, debugDescription: "started is at least 0, not \(value)") }
             }
@@ -2340,7 +2389,9 @@ public enum KoSchema {
         private enum CodingKeys: String, CodingKey {
             case app
             case closeable
+            case colour
             case id
+            case label
             case msg
             case promptable
             case selection
@@ -2352,16 +2403,20 @@ public enum KoSchema {
     public struct ProgramRecordIdle: Codable, Equatable, Sendable {
         public var app: String?
         public var closeable: Bool?
+        public var colour: RecordColour?
         public var id: StatusId
+        public var label: String?
         public var msg: String?
         public var promptable: Bool?
         public var selection: RecordSelection?
         public var started: Int?
         public var title: String?
-        public init(app: String? = nil, closeable: Bool? = nil, id: StatusId, msg: String? = nil, promptable: Bool? = nil, selection: RecordSelection? = nil, started: Int? = nil, title: String? = nil) {
+        public init(app: String? = nil, closeable: Bool? = nil, colour: RecordColour? = nil, id: StatusId, label: String? = nil, msg: String? = nil, promptable: Bool? = nil, selection: RecordSelection? = nil, started: Int? = nil, title: String? = nil) {
             self.app = app
             self.closeable = closeable
+            self.colour = colour
             self.id = id
+            self.label = label
             self.msg = msg
             self.promptable = promptable
             self.selection = selection
@@ -2372,12 +2427,17 @@ public enum KoSchema {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             self.app = try container.decodeIfPresent(String.self, forKey: .app)
             self.closeable = try container.decodeIfPresent(Bool.self, forKey: .closeable)
+            self.colour = try container.decodeIfPresent(RecordColour.self, forKey: .colour)
             self.id = try container.decode(StatusId.self, forKey: .id)
+            self.label = try container.decodeIfPresent(String.self, forKey: .label)
             self.msg = try container.decodeIfPresent(String.self, forKey: .msg)
             self.promptable = try container.decodeIfPresent(Bool.self, forKey: .promptable)
             self.selection = try container.decodeIfPresent(RecordSelection.self, forKey: .selection)
             self.started = try container.decodeIfPresent(Int.self, forKey: .started)
             self.title = try container.decodeIfPresent(String.self, forKey: .title)
+            if let value = self.colour {
+                guard 0 <= value, value <= 5 else { throw DecodingError.dataCorruptedError(forKey: .colour, in: container, debugDescription: "colour is 0...5, not \(value)") }
+            }
             if let value = self.started {
                 guard 0 <= value else { throw DecodingError.dataCorruptedError(forKey: .started, in: container, debugDescription: "started is at least 0, not \(value)") }
             }
@@ -2385,7 +2445,9 @@ public enum KoSchema {
         private enum CodingKeys: String, CodingKey {
             case app
             case closeable
+            case colour
             case id
+            case label
             case msg
             case promptable
             case selection
@@ -2397,17 +2459,21 @@ public enum KoSchema {
     public struct ProgramRecordWorking: Codable, Equatable, Sendable {
         public var app: String?
         public var closeable: Bool?
+        public var colour: RecordColour?
         public var id: StatusId
+        public var label: String?
         public var msg: String?
         public var progress: StatusProgress?
         public var promptable: Bool?
         public var selection: RecordSelection?
         public var started: Int?
         public var title: String?
-        public init(app: String? = nil, closeable: Bool? = nil, id: StatusId, msg: String? = nil, progress: StatusProgress? = nil, promptable: Bool? = nil, selection: RecordSelection? = nil, started: Int? = nil, title: String? = nil) {
+        public init(app: String? = nil, closeable: Bool? = nil, colour: RecordColour? = nil, id: StatusId, label: String? = nil, msg: String? = nil, progress: StatusProgress? = nil, promptable: Bool? = nil, selection: RecordSelection? = nil, started: Int? = nil, title: String? = nil) {
             self.app = app
             self.closeable = closeable
+            self.colour = colour
             self.id = id
+            self.label = label
             self.msg = msg
             self.progress = progress
             self.promptable = promptable
@@ -2419,13 +2485,18 @@ public enum KoSchema {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             self.app = try container.decodeIfPresent(String.self, forKey: .app)
             self.closeable = try container.decodeIfPresent(Bool.self, forKey: .closeable)
+            self.colour = try container.decodeIfPresent(RecordColour.self, forKey: .colour)
             self.id = try container.decode(StatusId.self, forKey: .id)
+            self.label = try container.decodeIfPresent(String.self, forKey: .label)
             self.msg = try container.decodeIfPresent(String.self, forKey: .msg)
             self.progress = try container.decodeIfPresent(StatusProgress.self, forKey: .progress)
             self.promptable = try container.decodeIfPresent(Bool.self, forKey: .promptable)
             self.selection = try container.decodeIfPresent(RecordSelection.self, forKey: .selection)
             self.started = try container.decodeIfPresent(Int.self, forKey: .started)
             self.title = try container.decodeIfPresent(String.self, forKey: .title)
+            if let value = self.colour {
+                guard 0 <= value, value <= 5 else { throw DecodingError.dataCorruptedError(forKey: .colour, in: container, debugDescription: "colour is 0...5, not \(value)") }
+            }
             if let value = self.progress {
                 guard 0 <= value, value <= 100 else { throw DecodingError.dataCorruptedError(forKey: .progress, in: container, debugDescription: "progress is 0...100, not \(value)") }
             }
@@ -2436,7 +2507,9 @@ public enum KoSchema {
         private enum CodingKeys: String, CodingKey {
             case app
             case closeable
+            case colour
             case id
+            case label
             case msg
             case progress
             case promptable
@@ -2501,6 +2574,8 @@ public enum KoSchema {
             self.record = record
         }
     }
+
+    public typealias RecordColour = Int
 
     public enum RecordSelection: String, Codable, Equatable, Sendable {
         case offered

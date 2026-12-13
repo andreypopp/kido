@@ -686,6 +686,21 @@ does not remove the record itself; the program's clear removes it.
 On the root record it means that the program takes the close of its
 pane (section 7, "Messages").
 
+A record of the route can carry `colour` (`RecordColour` in
+`ko_wire/src/protocol.rs`), again never from OSC 7501, so an OSC set
+of an id clears the colour that the route gave it. It is an index of
+koa's topic colours: koa sends a topic's colour as the index, so a
+client can draw the record in the colour that koa's page gives the
+topic. Absent, the record has the client's normal ink. The server
+stores it as any other field and reads it nowhere.
+
+A record of the route can also carry `label` (`MAX_STATUS_LABEL` in
+`ko_wire/src/ids.rs`), again never from OSC 7501, so an OSC set of an
+id clears it. It is a short plain text that the program formats, such
+as an unread count ("3", "99+"); a client shows it in the record's
+trailing slot, in place of the elapsed clock. The server stores it as
+any other field and reads it nowhere.
+
 In a page pane the route is the only edge, and its root record binds
 to the pane's program (design-program-status.md, "The record set").
 

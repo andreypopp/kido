@@ -8,7 +8,7 @@ import { mountSessions, type Sessions } from './sessions.tsx';
 import { marked } from './session-match.ts';
 import { listKey } from '../../webview/ui/list-key.ts';
 import { annotations, update } from './annotations.ts';
-import { head, quote } from './answers.ts';
+import { head } from './answers.ts';
 import { heldAnchor, scrollInitial, scrollMemory, type ScrollMemory, type Scope, type Anchor, scrollStored, reduce, place, scrollWindow, type ItemId, type ScrollEvent, type Measure, type Decision, type Row, type Lookup } from './scroll.ts';
 import { pathToken } from '../path-token.ts';
 import { markdown, type Tail } from './markdown.ts';
@@ -1046,17 +1046,30 @@ function patchRunLine(marks: RunMarks, input: Step[], links = JSON.stringify(sta
     marks.summary.parentElement?.setAttribute('title', [...counts.values()].map(({ count, info }) => (info.card ? (info.card.direction === 'in' ? 'from @' + info.card.from.name : 'to @' + info.card.to.name) : info.summary ?? info.kind) + (count > 1 ? ' x' + count : '')).join(', '));
   }
   const intervals = input.flatMap(step => {
-    if (step.kind !== 'block') return [];
+    if (step.kind !== 'block') return [[step.item.at, step.item.at]];
     const block = step.block;
     const start = block.started;
     if (start === undefined) return [];
-    const end = block.ended ?? (block.type === 'tool' && block.durationMs !== undefined ? start + block.durationMs : step.item.stop === 'aborted' ? step.item.ended : isLive(step) ? Date.now() : undefined);
-    return end === undefined ? [] : [[start, Math.max(start, end)]];
+    const end = Math.max(start, block.ended ?? (block.type === 'tool' && block.durationMs !== undefined ? start + block.durationMs : start), step.item.ended ?? start);
+    return [[start, end]];
   }).sort((a, b) => a[0] - b[0]);
   if (input.some(step => step.kind === 'block')) {
-    let total = 0, end = -Infinity;
-    for (const [start, finish] of intervals) { total += Math.max(0, finish - Math.max(start, end)); end = Math.max(end, finish); }
-    const seconds = Math.max(1, Math.ceil(total / 1000));
+    const start = intervals[0]?.[0];
+    let end = Math.max(...intervals.map(interval => interval[1]));
+    const last = input.at(-1);
+    if (last) {
+      for (let seq: number | undefined = last.item.seq; seq !== undefined; seq = nextSeq(seq)) {
+        const item = shown(seq);
+        if (!item) break;
+        if (item.kind === 'assistant') {
+          if (item.post) { end = item.at; break; }
+          end = Math.max(end, item.ended ?? -Infinity);
+        }
+        if (seq !== last.item.seq && runParts(item).some(part => part.kind === 'boundary')) break;
+      }
+    }
+    if (active) end = Date.now();
+    const seconds = Math.max(1, Math.ceil(start === undefined ? 0 : (end - start) / 1000));
     const text = seconds < 60 ? seconds + 's' : seconds < 3600 ? Math.floor(seconds / 60) + 'm ' + seconds % 60 + 's' : Math.floor(seconds / 3600) + 'h ' + Math.floor(seconds % 3600 / 60) + 'm';
     marks.names.replaceChildren(...(active ? [] : ['Worked for ']), node('span', text, 'dur'));
     if (aborted) marks.names.append(' ', node('span', '· aborted', 'ab'));
@@ -1181,7 +1194,7 @@ function reconcileRuns() {
         const previous = records[index]?.current;
         return !previous || previous.key !== step.key || (step.kind === 'block' ? previous.kind !== 'block' || previous.block !== step.block || previous.item.final !== step.item.final || previous.item.stop !== step.item.stop || previous.item.ended !== step.item.ended : previous.kind !== step.kind || previous.item !== step.item);
       })) patchRun(marks, steps, links);
-      else steps.forEach((step, index) => { records[index].current = step; });
+      else { steps.forEach((step, index) => { records[index].current = step; }); patchRunLine(marks, steps, links); }
     }
     for (const step of steps.slice(1)) {
       const slot = views.get(step.item.seq)?.slots.get(step.key);
@@ -2000,6 +2013,13 @@ function moveDrafts(moves: readonly { from: TopicId; to: TopicId | undefined }[]
     if (owner.submitting.has(source)) owner.deferred.set(source, to); else moveDraft(source, target);
   }
 }
+let wantedLocation: string | undefined;
+let locationTimer: ReturnType<typeof setTimeout> | undefined;
+function flushLocation() {
+  clearTimeout(locationTimer); locationTimer = undefined;
+  if (wantedLocation === undefined || wantedLocation === location.pathname + location.search) return;
+  try { history.replaceState(history.state, '', wantedLocation); } catch {}
+}
 function writeLocation(live?: { measurement: Measure; fresh: boolean }) {
   if (state.view.type !== 'root' || !state.sessionFile || !state.sessionId || state.life.type !== 'ready') return;
   const selection = topics.shown();
@@ -2011,7 +2031,8 @@ function writeLocation(live?: { measurement: Measure; fresh: boolean }) {
   }
   const params = new URLSearchParams({ session: state.sessionFile, topic: selection.type === 'all' ? 'all' : selection.topic, at: anchor?.item.kind === 'message' ? JSON.stringify(anchor) : 'following' });
   const path = '/?' + params;
-  if (path !== location.pathname + location.search) history.replaceState(history.state, '', path);
+  wantedLocation = path;
+  if (locationTimer === undefined && path !== location.pathname + location.search) locationTimer = setTimeout(flushLocation, 500);
 }
 function topicChanged(from: RootSelection, to: RootSelection, moves: readonly { from: TopicId; to: TopicId | undefined }[] = [], landing?: number) {
   activateInput();
@@ -2708,12 +2729,13 @@ document.addEventListener('click', event => {
 window.addEventListener('pagehide', () => {
   reduceEvents();
   const scroll = scrollMemory(scrolling.mode.kind === 'reader' ? { ...scrolling, mode: { kind: 'reader', anchor: measure().anchor } } : scrolling);
+  writeLocation({ measurement: measure(), fresh: true }); flushLocation();
   decide({ type: 'visibility' }); stopFrames();
   writeDraft(draftKey(inputTarget()), activeBinding().editor.text(), activeBinding().editor.selection());
   const saved: PageMemory = { scroll: transition?.memory.scroll ?? scroll, drafts: savedDrafts(), topics: topics.memory() };
-  history.replaceState(saved, '');
+  try { history.replaceState(saved, ''); } catch {}
 });
-document.addEventListener('visibilitychange', () => { decide({ type: 'visibility' }); cancelPending(); if (!document.hidden) { revealDirty ||= revealing.size > 0; windowDirty = true; armCap(); } schedule(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) { reduceEvents(); writeLocation({ measurement: measure(), fresh: true }); flushLocation(); } decide({ type: 'visibility' }); cancelPending(); if (!document.hidden) { revealDirty ||= revealing.size > 0; windowDirty = true; armCap(); } schedule(); });
 document.addEventListener('focusin', composerFocus);
 document.addEventListener('focusout', composerFocus);
 const previewModifiers = (event: MouseEvent | KeyboardEvent) => event.shiftKey && event.metaKey && !event.ctrlKey && !event.altKey;
@@ -2739,26 +2761,80 @@ function reportComposer() {
 function jobSelected(selection: Selection | null) {
   return selection && !selection.isCollapsed && element('jobv').contains(selection.anchorNode) && element('jobv').contains(selection.focusNode);
 }
+const selectionExcluded = 'button, time, .ko-option-set, .message-time, .ko-time, .ko-run-mark, .outcome, .post-name, .new-messages, .transcript-run>.ko-run-line';
+function selectionMarkdown(root: Node): string {
+  const render = (part: Node): string => {
+    if (part.nodeType === 3 || !(part instanceof Element) || part.tagName === '#text') return part.textContent ?? '';
+    const tag = part.tagName.toLowerCase();
+    const children = Array.from(part.childNodes);
+    const text = children.length ? children.map(render).reduce((text, next) => text.endsWith('\n') && next.startsWith('\n') ? text.replace(/\n+$/, '\n\n') + next.replace(/^\n+/, '') : text + next, '') : part.textContent ?? '';
+    switch (tag) {
+      case 'br': return '\n';
+      case 'strong': case 'b': return text ? '**' + text + '**' : '';
+      case 'em': case 'i': return text ? '*' + text + '*' : '';
+      case 'del': return text ? '~~' + text + '~~' : '';
+      case 'code': {
+        const fence = '`'.repeat(Math.max(1, ...Array.from(text.matchAll(/`+/g), match => match[0].length + 1)));
+        const pad = text.startsWith('`') || text.endsWith('`') || text.startsWith(' ') && text.endsWith(' ') ? ' ' : '';
+        return fence + pad + text + pad + fence;
+      }
+      case 'pre': {
+        const code = Array.from(part.children).find(child => child.tagName === 'CODE'), source = code?.textContent ?? part.textContent ?? '';
+        if (part.classList.contains('ko-run-output')) return '\n\n' + source + '\n\n';
+        const fence = '`'.repeat(Math.max(3, ...Array.from(source.matchAll(/`+/g), match => match[0].length + 1)));
+        const language = code?.className.match(/(?:^|\s)language-([^\s]+)/)?.[1] ?? '';
+        return '\n\n' + fence + language + '\n' + source.replace(/\n$/, '') + '\n' + fence + '\n\n';
+      }
+      case 'a': return '[' + text + '](' + (part.getAttribute('href') ?? '') + ')';
+      case 'img': return part.getAttribute('alt') ?? '';
+      case 'ul': case 'ol': return '\n\n' + Array.from(part.children).map((child, index) => {
+        const prefix = tag === 'ol' ? String(Number(part.getAttribute('start') ?? 1) + index) + '. ' : '- ';
+        return prefix + render(child).trim().replace(/\n/g, '\n' + ' '.repeat(prefix.length));
+      }).join('\n') + '\n\n';
+      case 'blockquote': return '\n\n' + text.trim().split('\n').map(line => '> ' + line).join('\n') + '\n\n';
+      case 'hr': return '\n\n---\n\n';
+      case 'h1': case 'h2': case 'h3': case 'h4': case 'h5': case 'h6': return '\n\n' + '#'.repeat(Number(tag[1])) + ' ' + text.trim() + '\n\n';
+      case 'table': {
+        const rows = Array.from(part.querySelectorAll('tr')).map(row => '| ' + Array.from(row.children).map(cell => render(cell).trim().replaceAll('|', '\\|')).join(' | ') + ' |');
+        if (rows.length) rows.splice(1, 0, '| ' + Array.from(part.querySelectorAll('tr')[0].children).map(() => '---').join(' | ') + ' |');
+        return '\n\n' + rows.join('\n') + '\n\n';
+      }
+      case 'p': case 'div': return text ? '\n\n' + text.trim() + '\n\n' : '';
+      default: return text;
+    }
+  };
+  return render(root).trim();
+}
+function selectedTranscript(selection: Selection) {
+  const fragment = selection.getRangeAt(0).cloneContents();
+  const host = document.createElement('div'); host.append(fragment);
+  for (const child of host.querySelectorAll('*')) if (child.matches(selectionExcluded)) child.remove();
+  for (const option of host.querySelectorAll('.ko-option')) option.replaceWith(...Array.from(option.childNodes));
+  return { text: wholeSelection() ? transcriptText() : selectionMarkdown(host), html: host.innerHTML };
+}
 function quoteSelection() {
   const selection = window.getSelection();
   if (state.view.type === 'job') return window.ko ? { record: state.view.record, ...(selection && jobSelected(selection) ? { quote: selection.toString() } : {}) } : undefined;
   if (selection && !selection.isCollapsed && (activeBinding().host.contains(selection.anchorNode) || activeBinding().host.contains(selection.focusNode))) return;
   if (selection && transcriptSelected(selection)) {
-    const text = quote(wholeSelection() ? transcriptText() : selection.toString());
+    const text = selectedTranscript(selection).text;
     if (text) {
       const draft = activeBinding().editor.text();
       escaped = false;
       selection.removeAllRanges();
-      activeBinding().editor.setText(draft + (draft && !draft.endsWith('\n\n') ? draft.endsWith('\n') ? '\n' : '\n\n' : '') + head(text));
+      activeBinding().editor.setText(draft + (draft && !draft.endsWith('\n\n') ? draft.endsWith('\n') ? '\n' : '\n\n' : '') + head(text).replace(/^> $/gm, '>'));
     }
   }
   activeBinding().editor.focus();
 }
 if (window.ko) window.__koQuoteSelection = quoteSelection;
 document.addEventListener('copy', event => {
-  if (state.view.type === 'job' || !wholeSelection()) return;
+  const selection = getSelection();
+  if (state.view.type === 'job' || !selection || !transcriptSelected(selection)) return;
+  const content = selectedTranscript(selection);
   event.preventDefault();
-  event.clipboardData?.setData('text/plain', transcriptText());
+  event.clipboardData?.setData('text/plain', content.text);
+  event.clipboardData?.setData('text/html', content.html);
 });
 function stopRunning(): boolean {
   if (bashHere().some(item => item.phase === 'running')) { escaped = false; void stop(); return true; }

@@ -88,6 +88,8 @@ public struct SidebarRow: Equatable, Sendable {
     public internal(set) var kind: Kind
     public let indent: Int
     public let title: String
+    public fileprivate(set) var colour: Int? = nil
+    public fileprivate(set) var label: String? = nil
     public fileprivate(set) var second: SecondLine
     // The runtime after the title; a nested row omits the one of the pane row above it.
     public var runtime: RuntimeMark?
@@ -108,15 +110,9 @@ public struct SidebarRow: Equatable, Sendable {
         case .none: text = ""
         case .activity(let activity): text = activity
         case .record(let msg):
-            if let msg, !msg.isEmpty { text = msg }
+            if let msg, !msg.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { text = msg }
             else {
-                text = switch status {
-                case .working, .running: "working"
-                case .waiting: "needs your input"
-                case .error, .endedFailed: "error"
-                case .done, .endedClean: "done"
-                case .quiet: "idle"
-                }
+                text = status == .waiting ? "needs your input" : ""
             }
         }
         return text.split(whereSeparator: \.isNewline).joined(separator: " ")
@@ -421,7 +417,7 @@ public func sidebarRows(_ snapshot: Snapshot?, scope: SidebarScope?, expanded: S
                     }
                     let id = Data(record.id.utf8)
                     let row = SidebarRow(id: .program(session, item.id, id), kind: .program(item.pane.inbox == true ? offered(record, on: target) : nil), indent: depth,
-                                         title: title.flatMap { $0.isEmpty ? nil : $0 } ?? record.id,
+                                         title: title.flatMap { $0.isEmpty ? nil : $0 } ?? record.id, colour: record.colour, label: record.label,
                                          second: .record(msg: msg), status: [.done, .error].contains(status) && item.pane.recordsSeen ? .quiet : status,
                                          indicatorDescription: description, focus: isClient ? (record.id == markedRecord ? .selected : .within) : .none,
                                          root: root, started: started)

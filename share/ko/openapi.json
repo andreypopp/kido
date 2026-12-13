@@ -3640,8 +3640,15 @@
             "description": "False: the program offers no close of the record. True: the program acts on a `close`\nmessage of this record.",
             "type": "boolean"
           },
+          "colour": {
+            "$ref": "#/components/schemas/RecordColour"
+          },
           "id": {
             "$ref": "#/components/schemas/StatusId"
+          },
+          "label": {
+            "description": "A short text shown in the trailing slot, in place of the elapsed clock.",
+            "type": "string"
           },
           "msg": {
             "type": "string"
@@ -3757,6 +3764,12 @@
           "pwd"
         ],
         "type": "object"
+      },
+      "RecordColour": {
+        "description": "Index of Koa's topic colours: 0 is the theme accent; 1..5 rotate its hue (webview/ui/topic-colour.css).",
+        "maximum": 5,
+        "minimum": 0,
+        "type": "integer"
       },
       "RecordSelection": {
         "description": "Whether selecting a record means something to the program that reports it.",
@@ -4982,8 +4995,14 @@
             "description": "False: the program offers no close of the record. True: the program acts on a `close`\nmessage of this record.",
             "type": "boolean"
           },
+          "colour": {
+            "$ref": "#/components/schemas/RecordColour"
+          },
           "id": {
             "$ref": "#/components/schemas/StatusId"
+          },
+          "label": {
+            "$ref": "#/components/schemas/StatusText16"
           },
           "msg": {
             "$ref": "#/components/schemas/StatusText2048"
@@ -5086,8 +5105,14 @@
                 "description": "False: the program offers no close of the record. True: the program acts on a `close`\nmessage of this record.",
                 "type": "boolean"
               },
+              "colour": {
+                "$ref": "#/components/schemas/RecordColour"
+              },
               "id": {
                 "$ref": "#/components/schemas/StatusId"
+              },
+              "label": {
+                "$ref": "#/components/schemas/StatusText16"
               },
               "msg": {
                 "$ref": "#/components/schemas/StatusText2048"
@@ -5160,6 +5185,13 @@
             "type": "object"
           }
         ]
+      },
+      "StatusText16": {
+        "description": "One to 16 UTF-8 bytes, without control characters.",
+        "maxLength": 16,
+        "minLength": 1,
+        "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]+$",
+        "type": "string"
       },
       "StatusText192": {
         "description": "One to 192 UTF-8 bytes, without control characters.",

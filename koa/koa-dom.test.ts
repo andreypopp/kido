@@ -450,7 +450,8 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single') {
     };
   };
   const location = new URL('http://koa/');
-  const history: { state: unknown; replaceState(state: unknown, title?: string, url?: string): void } = { state: stored !== null && typeof stored === 'object' && !Array.isArray(stored) ? { ...stored, ...(mode === 'single' && !('topics' in stored) ? { topics: [] } : {}), ...(!('since' in stored) ? { since: [] } : {}) } : stored, replaceState(state, _title, url) { this.state = state; if (url) location.href = new URL(url, location).href; } };
+  let historyCalls: number[] = [];
+  const history: { state: unknown; replaceState(state: unknown, title?: string, url?: string): void } = { state: stored !== null && typeof stored === 'object' && !Array.isArray(stored) ? { ...stored, ...(mode === 'single' && !('topics' in stored) ? { topics: [] } : {}), ...(!('since' in stored) ? { since: [] } : {}) } : stored, replaceState(state, _title, url) { const now = context.performance.now(); historyCalls = historyCalls.filter(at => now - at < 10000); historyCalls.push(now); if (historyCalls.length > 100) throw Error('SecurityError: too many history writes'); this.state = state; if (url) location.href = new URL(url, location).href; } };
   const mountDock = (_host: unknown, _slots: unknown, actions: unknown) => { Reflect.set(context.window, 'dockActions', actions); return Object.assign((dock: unknown) => { Reflect.set(context.window, 'dockShown', dock); }, { job: (job: unknown) => { Reflect.get(context.window, 'dockShown').job = job; } }); };
   const mountPicker = (_host: unknown, choose: unknown, close: unknown) => { Object.assign(context.window, { pickerChoose: choose, pickerClose: close }); return (picker: unknown) => { Reflect.set(context.window, 'pickerShown', picker); }; };
   const mountSessions = (_host: unknown, actions: unknown) => { Reflect.set(context.window, 'sessionActions', actions); return (sessions: unknown) => { Reflect.set(context.window, 'sessionsShown', sessions); }; };
@@ -526,9 +527,9 @@ if(fixture){dockModel=fixtureUI(dockModel);stop=fixtureUI(stop);refreshComposer=
 test('root session and shown topic are written to the location without replacing memory', async () => {
   const app = await page(null, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords() });
-  evaluate('for(const record of records)apply(record.type === "state" ? {...record,sessionFile:"/saved/session.jsonl"} : record);renderDirty()');
+  evaluate('for(const record of records)apply(record.type === "state" ? {...record,sessionFile:"/saved/session.jsonl"} : record);renderDirty();flushLocation()');
   assert.equal(app.context.location.searchParams.get('session'), '/saved/session.jsonl');
-  evaluate('window.topicsShown.onShow("bbbbbbbb")');
+  evaluate('window.topicsShown.onShow("bbbbbbbb");flushLocation()');
   assert.equal(app.context.location.searchParams.get('topic'), B);
   assert.equal(app.context.history.state, null);
 });
@@ -1011,19 +1012,41 @@ test('unfiltered row ownership reads grow linearly across a tool-only run', asyn
   assert.ok(typeof reads === 'number' && reads <= 200 * 8, `expected at most 1600 item reads, got ${reads}`);
 });
 
+test('selected transcript fragments retain Markdown and omit question controls', async () => {
+  const app = await page();
+  const result = app.run(`(()=>{
+    const fragment=node('div');
+    const p=node('p');p.append('A ',node('strong','bold'),' and ',node('code','code'));fragment.append(p);
+    const pre=node('pre'),code=node('code','const x = 1;\\n');code.className='language-ts';pre.append(code);fragment.append(pre);
+    const list=node('ul'),li=node('li','item');list.append(li);fragment.append(list);
+    const question=node('p'),controls=node('span',undefined,'ko-option-set');controls.append(node('button','Yes'),node('button','No'),node('button','Other'));question.append('Continue?',controls);fragment.append(question);
+    window.getSelection=()=>({anchorNode:element('items'),focusNode:element('items'),isCollapsed:false,rangeCount:1,getRangeAt:()=>({cloneContents:()=>fragment.cloneNode(true)}),removeAllRanges(){}});
+    return selectionMarkdown(node('p','inside'));
+  })()`);
+  const expected = 'A **bold** and `code`\n\n```ts\nconst x = 1;\n```\n\n- item\n\nContinue?';
+  assert.equal(result, 'inside');
+  const written: Record<string, string> = {};
+  app.listeners.get('copy')?.({ preventDefault() {}, clipboardData: { setData(type: string, value: string) { written[type] = value; } } });
+  assert.equal(written['text/plain'], expected);
+  assert.equal(typeof written['text/html'], 'string');
+  app.run('quoteSelection()');
+  assert.equal(app.text(), expected.split('\n').map(line => line ? '> ' + line : '>').join('\n') + '\n\n');
+  assert.ok(app.text().startsWith('> A **bold** and `code`\n>\n> ```ts'));
+});
+
 test('quoteSelection appends transcript quotes, preserves composer selections and follows the view', async () => {
   const app = await page(), evaluate = app.repl();
   evaluate(`state={...state,life:{type:'ready'}};
-    window.getSelection=()=>({anchorNode:element('items'),focusNode:element('items'),isCollapsed:false,toString:()=>'**First** line\\n\\n[Second](url)',removeAllRanges(){window.cleared=true}});`);
+    window.getSelection=()=>({anchorNode:element('items'),focusNode:element('items'),isCollapsed:false,getRangeAt:()=>({cloneContents:()=>node('p','**First** line\\n\\n[Second](url)')}),removeAllRanges(){window.cleared=true}});`);
   evaluate('window.__koComposer=value=>{window.composerState=value};reportComposer()');
   assert.equal(evaluate('window.composerState.type'), 'quote');
   evaluate('window.__koQuoteSelection()');
-  assert.equal(app.text(), '> First line\n> Second\n\n');
+  assert.equal(app.text(), '> **First** line\n>\n> [Second](url)\n\n');
   assert.equal(evaluate('window.cleared'), true);
   assert.equal(app.context.document.activeElement, app.prompt());
   for (const ending of ['Answer', 'Answer\n', 'Answer\n\n']) {
     evaluate(`editor.setText(${JSON.stringify(ending)});quoteSelection()`);
-    assert.equal(app.text(), 'Answer\n\n> First line\n> Second\n\n');
+    assert.equal(app.text(), 'Answer\n\n> **First** line\n>\n> [Second](url)\n\n');
     assert.equal(app.prompt()?.selectionStart, app.text().length);
   }
   evaluate("window.getSelection=()=>null;document.activeElement=element('items');quoteSelection();reportComposer()");
@@ -1036,7 +1059,7 @@ test('quoteSelection appends transcript quotes, preserves composer selections an
   assert.equal(evaluate('window.composerState.type'), 'prompt');
   assert.equal(app.text(), before);
   assert.notEqual(app.context.document.activeElement, app.prompt());
-  evaluate("apply({...state,type:'state',view:{type:'subagent',id:'child',path:[]}});apply({type:'reset',epoch:'child',items:[],more:false});for(let i=0;i<8;i++)frame();editor.setText('Child draft');window.getSelection=()=>({anchorNode:element('items'),focusNode:element('items'),isCollapsed:false,toString:()=> 'Child quote',removeAllRanges(){}});quoteSelection()");
+  evaluate("apply({...state,type:'state',view:{type:'subagent',id:'child',path:[]}});apply({type:'reset',epoch:'child',items:[],more:false});for(let i=0;i<8;i++)frame();editor.setText('Child draft');window.getSelection=()=>({anchorNode:element('items'),focusNode:element('items'),isCollapsed:false,getRangeAt:()=>({cloneContents:()=>node('p','Child quote')}),removeAllRanges(){}});quoteSelection()");
   assert.equal(app.text(), 'Child draft\n\n> Child quote\n\n');
   evaluate("apply({...state,type:'state',view:{type:'root',id:'root',path:[]}});apply({type:'reset',epoch:'root',items:[],more:false});for(let i=0;i<8;i++)frame();editor.setText('Root draft');apply({...state,type:'state',view:{type:'subagent',id:'child',path:[]}});apply({type:'reset',epoch:'child',items:[],more:false});for(let i=0;i<8;i++)frame()");
   assert.equal(app.text(), 'Child draft\n\n> Child quote\n\n');
@@ -1066,7 +1089,7 @@ test('quoteSelection restores composer focus from a collapsed composer caret', a
 
 test('a quote edit resets the Escape sequence like typing', async () => {
   const app = await page(), evaluate = app.repl();
-  evaluate("state={...state,life:{type:'ready'}};editor.setText('Keep the draft');window.getSelection=()=>({anchorNode:element('items'),focusNode:element('items'),isCollapsed:false,toString:()=> 'Keep this quote',removeAllRanges(){}})");
+  evaluate("state={...state,life:{type:'ready'}};editor.setText('Keep the draft');window.getSelection=()=>({anchorNode:element('items'),focusNode:element('items'),isCollapsed:false,getRangeAt:()=>({cloneContents:()=>node('p','Keep this quote')}),removeAllRanges(){}})");
   const escape = () => app.listeners.get('keydown')?.({ key: 'Escape', target: app.prompt(), preventDefault() {} });
   escape();
   evaluate('quoteSelection()');
@@ -2514,20 +2537,20 @@ test('an aborted message times only the blocks that worked', async () => {
     const line=run(item.blocks.map((block,index)=>({kind:'block',block,index,key:'abort'+index,item}))).firstElementChild;
     return line.querySelector('.dur').textContent;
   })()`);
-  assert.equal(result, '2s');
+  assert.equal(result, '1m 39s');
 });
 
-test('a working turn between steps keeps dots and a held duration until the turn ends', async () => {
+test('a working turn between steps keeps dots and a live duration until the turn ends', async () => {
   const app = await page();
   const result = app.run(`(()=>{
     state={...state,working:true,since:1700000000000};
     put({seq:0,revision:0,at:1700000000000,final:true,kind:'assistant',stop:'stop',error:'',blocks:[{type:'thinking',text:'Checked',started:1700000000000,ended:1700000002000}]});
-    reconcileWorking();const marks=runMarks.get(openers.get('run:0:0').view),primary=working.primary;
+    Date=class extends Date{static now(){return 1700000002000}};reconcileWorking();const marks=runMarks.get(openers.get('run:0:0').view),primary=working.primary;
     const contents=value=>typeof value==='string'?value:value.textContent+value.children.map(contents).join('');
     const before=contents(marks.names);Date=class extends Date{static now(){return 1700000013000}};tick();const after=contents(marks.names),stable=primary===marks.summary.children[0];
     state={...state,working:false};reconcileWorking();return [before,after,stable,contents(marks.names)];
   })()`);
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), ['2s','2s',true,'Worked for 2s']);
+  assert.deepEqual(JSON.parse(JSON.stringify(result)), ['2s','13s',true,'Worked for 2s']);
 });
 
 test('an ended shell command shows its end clock time', async () => {
@@ -2536,13 +2559,24 @@ test('an ended shell command shows its end clock time', async () => {
   assert.deepEqual(Array.from(result), ['12:34', '12:34']);
 });
 
+test('run duration includes a five second tool gap and three seconds to its closing post', async () => {
+  const app = await page();
+  const result = app.run(`(()=>{
+    const tool=(id,started,ended)=>({type:'tool',id,name:'read',args:{text:'{}'},state:{type:'done',error:false},started,ended});
+    put({seq:0,revision:0,at:1000,final:true,kind:'assistant',stop:'toolUse',error:'',blocks:[tool('a',1000,3000),tool('b',8000,10000)]});
+    put({seq:1,revision:0,at:13000,final:true,kind:'assistant',post:{call:'post'},stop:'stop',error:'',blocks:[{type:'text',text:'Done'}]});
+    return openers.get('run:0:0').view.firstElementChild.querySelector('.dur').textContent;
+  })()`);
+  assert.equal(result, '12s');
+});
+
 test('a folded run has a chevron before its summary', async () => {
   const app = await page();
   assert.equal(app.run(`(()=>{const block={type:'thinking',text:'Reason',started:0,ended:1000};const item={seq:1,at:0,kind:'assistant',final:true,stop:'stop',blocks:[block]};const view=run([{kind:'block',key:'1:0',index:0,item,block,slots:new Map()}]);return view.firstElementChild.firstElementChild.className})()`), 'ko-run-mark');
 });
 
 
-test('worked run lines union intervals and format rounded durations', async () => {
+test('worked run lines span intervals and format rounded durations', async () => {
   const app = await page();
   const result = app.run(`(()=>{
     const contents=value=>typeof value==='string'?value:value.textContent+value.children.map(contents).join('');
@@ -2553,7 +2587,7 @@ test('worked run lines union intervals and format rounded durations', async () =
     ['›Worked for 1s',true,'read','Worked for 1s, read'],
     ['›Worked for 1m 5s',true,'read','Worked for 1m 5s, read'],
     ['›Worked for 1h 12m',true,'read','Worked for 1h 12m, read'],
-    ['›Worked for 20s',true,'read x3','Worked for 20s, read x3'],
+    ['›Worked for 25s',true,'read x3','Worked for 25s, read x3'],
   ]);
 });
 
@@ -2627,7 +2661,7 @@ test('event-only run summaries keep names without a right-side time', async () =
   assert.deepEqual(JSON.parse(JSON.stringify(result)), [null,null,null,true,'names worked']);
 });
 
-test('mixed run durations ignore moments and outgoing calls show their tool duration', async () => {
+test('mixed run durations include moments and outgoing calls show their tool duration', async () => {
   const app = await page(), morning = new Date(1700000012000); morning.setHours(9, 0, 0, 0);
   const result = app.run(`(()=>{
     const at=${morning.getTime()},report=(seq,at)=>({seq,at,revision:0,final:true,kind:'agent',direction:'in',from:{name:'worker'},text:{text:'Report',cut:0},inbound:{form:'report'}});
@@ -2640,7 +2674,7 @@ test('mixed run durations ignore moments and outgoing calls show their tool dura
     const outgoing=openers.get('3:0').view.querySelector('.ko-time').textContent,afterCall=time();put(report(4,at+1200000));
     return [first,afterJob,outgoing,afterCall,time()];
   })()`);
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), ['4s','4s','1.5s','6s','6s']);
+  assert.deepEqual(JSON.parse(JSON.stringify(result)), ['5s','10m 0s','1.5s','10m 0s','20m 0s']);
 });
 
 test('an active tool keeps the run duration live when a later outgoing call is complete', async () => {
@@ -3842,6 +3876,34 @@ test('replacing a running compaction with its summary keeps the reader anchor of
   assert.equal(page.offset(anchorSeq), anchor);
 });
 
+test('scrolling coalesces location writes and retries a refused write', async () => {
+  const page = await flowPage();
+  page.go('r'); page.open(Array.from({ length: 20 }, (_, seq) => page.text(seq))); page.settle();
+  page.evaluate('state.sessionFile="/saved";state.sessionId="session";state.view.type="root";state.life={type:"ready"}');
+  let calls = 0;
+  const replace = page.app.context.history.replaceState.bind(page.app.context.history);
+  page.app.context.history.replaceState = (...args) => { calls++; replace(...args); };
+  for (let i = 0; i < 180; i++) { page.reader(250 + i); page.settle(2); }
+  assert.ok(calls < 20, `bounded writes: ${calls}`);
+  page.step(500);
+  assert.equal(new URL(page.app.context.location.href).searchParams.get('at'), page.evaluate('JSON.stringify(measure().anchor)'));
+  page.app.context.history.replaceState = () => { throw Error('SecurityError'); };
+  page.reader(500); page.settle(2); page.step(500);
+  assert.doesNotThrow(() => page.app.windowListeners.get('pagehide')?.());
+  page.app.context.history.replaceState = replace;
+  page.reader(550); page.settle(2); page.step(500);
+  assert.equal(new URL(page.app.context.location.href).searchParams.get('at'), page.evaluate('JSON.stringify(measure().anchor)'));
+});
+
+test('pagehide flushes the pending reader location', async () => {
+  const page = await flowPage();
+  page.go('r'); page.open(Array.from({ length: 10 }, (_, seq) => page.text(seq))); page.settle();
+  page.evaluate('state.sessionFile="/saved";state.sessionId="session";state.view.type="root";state.life={type:"ready"}');
+  page.reader(250); page.settle(2);
+  page.app.windowListeners.get('pagehide')?.();
+  assert.equal(new URL(page.app.context.location.href).searchParams.get('at'), page.evaluate('JSON.stringify(measure().anchor)'));
+});
+
 test('pagehide saves the measured reader offset rather than its fractional target', async () => {
   const page = await flowPage();
   page.go('r'); page.open(Array.from({ length: 10 }, (_, seq) => page.text(seq))); page.settle();
@@ -4894,10 +4956,11 @@ test('the location records only settled reader placement', async () => {
   const page = await windowPage();
   page.open(page.rows(0, 100)); page.settle(8);
   page.evaluate('state.sessionFile="/saved";state.sessionId="session";state.life={type:"ready"};writeLocation()');
+  page.step(500);
   assert.equal(page.app.context.location.searchParams.get('at'), 'following');
   page.evaluate("decide({type:'input',direction:'up'});element('scroll').scrollTop=1500;element('scroll').onscroll()");
   assert.equal(page.app.context.location.searchParams.get('at'), 'following');
-  page.settle(8);
+  page.settle(8); page.step(500);
   const anchor = JSON.parse(page.app.context.location.searchParams.get('at') ?? 'null');
   assert.equal(anchor.item.kind, 'message');
   assert.equal(page.offset(anchor.item.seq), anchor.offset);
@@ -5459,7 +5522,7 @@ async function selectionPage() {
   const page = await findPage();
   const { app, evaluate } = page;
   type Pick = { rangeCount: number; isCollapsed: boolean; whole: boolean; startContainer?: unknown; endContainer?: unknown };
-  const selection: Pick & { containsNode(node: unknown): boolean; getRangeAt(): { startContainer: unknown; endContainer: unknown } } = { rangeCount: 0, isCollapsed: true, whole: false, containsNode() { return this.whole; }, getRangeAt() { return { startContainer: this.startContainer, endContainer: this.endContainer }; } };
+  const selection: Pick & { containsNode(node: unknown): boolean; getRangeAt(): { startContainer: unknown; endContainer: unknown; cloneContents(): unknown } } = { rangeCount: 0, isCollapsed: true, whole: false, containsNode() { return this.whole; }, getRangeAt() { return { startContainer: this.startContainer, endContainer: this.endContainer, cloneContents: () => list.cloneNode(true) }; } };
   Object.assign(app.context, { getSelection: () => selection });
   const list = app.context.document.getElementById('items');
   Object.assign(list, { compareDocumentPosition: (other: unknown) => other instanceof app.context.Node && list.contains(other) ? 20 : 4 });

@@ -253,7 +253,7 @@ final class PaneToolbar: PaneCapsule {
         super.init(runtime: runtime, radius: 12, separators: 1)
         for (button, x) in [(grip, 3.0), (right, 29.0), (down, 55.0), (zoom, 81.0), (float, 107.0), (close, 142.0)] {
             button.frame = NSRect(x: x, y: 3, width: 26, height: 26)
-            button.acceptsFirstClick = false
+            button.acceptsFirstClick = button === grip
             addSubview(button)
         }
         separatorX = [137]
@@ -261,7 +261,7 @@ final class PaneToolbar: PaneCapsule {
         alphaValue = 0
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-    func update(command: @escaping (PaneCommand) -> Void, zoomed: Bool, floatState: PaneFloatState?, drag: @escaping (NSEvent) -> Void) {
+    func update(command: @escaping (PaneCommand) -> Void, zoomed: Bool, canZoom: Bool, floatState: PaneFloatState?, drag: @escaping (NSEvent) -> Void) {
         let floating = (superview as? PaneChrome)?.kind == .floating
         for button in [grip, right, down, zoom] { button.isHidden = floating }
         float.frame.origin.x = floating ? 3 : 107
@@ -275,7 +275,8 @@ final class PaneToolbar: PaneCapsule {
         grip.press = zoomed ? nil : drag
         right.invoke = { command(.split(.right)) }
         down.invoke = { command(.split(.down)) }
-        zoom.invoke = { command(.zoom) }
+        zoom.isEnabled = canZoom
+        zoom.invoke = { if canZoom { command(.zoom) } }
         close.invoke = { command(NSApp.currentEvent?.modifierFlags.contains(.option) == true ? .forceClose : .close) }
         guard self.zoomed != zoomed else { return }
         self.zoomed = zoomed

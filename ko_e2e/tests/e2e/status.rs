@@ -197,7 +197,7 @@ fn status_route_replaces_subtrees_atomically() {
     );
     let before = probe.next();
     let body = json!({"type":"replace_subtrees","roots":["agents","jobs"],"records":[
-        {"id":"agents/a","state":"working","selection":"offered"},
+        {"id":"agents/a","state":"working","selection":"offered","colour":2},
         {"id":"agents/a/jobs/b","state":"working","title":"build"}
     ]});
     assert_eq!(
@@ -213,6 +213,7 @@ fn status_route_replaces_subtrees_atomically() {
     assert_eq!(records(&first).len(), 4);
     assert_eq!(record(&first, "")["app"], "koa");
     assert_eq!(record(&first, "outside")["state"], "idle");
+    assert_eq!(record(&first, "agents/a")["colour"], 2);
     let mut selected = body.clone();
     selected["records"][0]["selection"] = json!("selected");
     crate::panes::post(&s, None, &path, &selected);
@@ -278,6 +279,68 @@ fn status_route_replaces_subtrees_atomically() {
     assert_eq!(records(&cleared).len(), 2);
     assert_eq!(record(&cleared, "")["app"], "koa");
     assert_eq!(record(&cleared, "outside")["state"], "idle");
+    for state in [
+        json!({"state":"idle"}),
+        json!({"state":"working","progress":0}),
+    ] {
+        let mut body = state;
+        body["type"] = json!("set");
+        body["id"] = json!("labelled");
+        body["label"] = json!("3");
+        assert_eq!(
+            s.ko(
+                &["api", "-X", "POST", "--input", "-", &path],
+                &body.to_string()
+            )
+            .json(),
+            json!({})
+        );
+        let status = probe.next();
+        assert_eq!(record(&status, "labelled")["label"], "3");
+    }
+    let osc = probe.osc("id=labelled:state=idle");
+    assert!(record(&osc, "labelled")["label"].is_null());
+    for label in ["", "12345678901234567"] {
+        let body = json!({"type":"set","id":"labelled","state":"idle","label":label});
+        crate::panes::refused(
+            crate::panes::api(&s, None, "POST", &path, &body),
+            400,
+            "invalid",
+            "",
+        );
+    }
+    for colour in 0..=5 {
+        let body =
+            json!({"type":"set","id":"coloured","state":"working","progress":0,"colour":colour});
+        assert_eq!(
+            s.ko(
+                &["api", "-X", "POST", "--input", "-", &path],
+                &body.to_string()
+            )
+            .json(),
+            json!({})
+        );
+        let status = probe.next();
+        assert_eq!(record(&status, "coloured")["colour"], colour);
+    }
+    let osc = probe.osc("id=coloured:state=idle");
+    assert!(record(&osc, "coloured")["colour"].is_null());
+    for colour in [json!(6), json!(-1), json!("a")] {
+        let body = json!({"type":"set","id":"coloured","state":"idle","colour":colour});
+        crate::panes::refused(
+            crate::panes::api(&s, None, "POST", &path, &body),
+            400,
+            "invalid",
+            "",
+        );
+        assert_ne!(
+            crate::harness::code(&s.ko(
+                &["api", "-X", "POST", "--input", "-", &path],
+                &body.to_string()
+            )),
+            0
+        );
+    }
 }
 
 #[test]

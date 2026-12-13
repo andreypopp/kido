@@ -12,6 +12,8 @@ pub(crate) struct CapacityExceeded;
 fn convert(report: StatusRecord, started: Option<u64>) -> ProgramRecord {
     ProgramRecord {
         id: report.id,
+        colour: report.colour,
+        label: report.label.map(String::from),
         state: report.state,
         app: report.app.map(String::from),
         title: report.title.map(String::from),
@@ -179,6 +181,8 @@ impl Set {
                         title: None,
                         msg: None,
                         selection: None,
+                        colour: None,
+                        label: None,
                         closeable: false,
                         promptable: false,
                         ..
@@ -231,6 +235,8 @@ mod tests {
         StatusReport::Set {
             record: ko_wire::protocol::StatusRecord {
                 id: id.to_owned().try_into().unwrap(),
+                colour: None,
+                label: None,
                 state,
                 app: (!app.is_empty()).then(|| app.to_owned().try_into().unwrap()),
                 title: None,

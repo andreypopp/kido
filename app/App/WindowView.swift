@@ -550,7 +550,7 @@ final class WindowView: NSView {
         for overlay in view.chromeViews where overlay.superview !== chrome { chrome.addSubview(overlay); view.needsLayout = true }
         if let toolbar, toolbar.superview === chrome {
             if toolbar.frame != chrome.toolbarFrame { toolbar.frame = chrome.toolbarFrame }
-            toolbar.update(command: { view.onSelect(); view.onCommand($0) }, zoomed: zoomed, floatState: view.floatState(),
+            toolbar.update(command: { view.onSelect(); view.onCommand($0) }, zoomed: zoomed, canZoom: view.canZoom(), floatState: view.floatState(),
                            drag: { [weak self, pane = chrome.pane] in self?.beginDrag(pane, $0) })
         }
         if case .terminal(let terminal) = view.paneContent { terminal.setRenderInsets(insets, paneView: view) }
@@ -593,7 +593,7 @@ final class WindowView: NSView {
                 chrome.addSubview(toolbar, positioned: find == nil ? .above : .below, relativeTo: find)
             }
             toolbar.frame = chrome.toolbarFrame
-            toolbar.update(command: { view.onSelect(); view.onCommand($0) }, zoomed: zoomed, floatState: view.floatState(), drag: { [weak self, pane = chrome.pane] in self?.beginDrag(pane, $0) })
+            toolbar.update(command: { view.onSelect(); view.onCommand($0) }, zoomed: zoomed, canZoom: view.canZoom(), floatState: view.floatState(), drag: { [weak self, pane = chrome.pane] in self?.beginDrag(pane, $0) })
         }
         guard let toolbar, toolbar.superview === chrome else { return }
         NSAnimationContext.runAnimationGroup { context in
@@ -633,6 +633,7 @@ final class WindowView: NSView {
         view.cursorHost = self
         view.onCommand = { [weak self] command in self?.session?.paneCommand(command, id) }
         view.floatState = { [weak self] in self?.session?.floatState(id) }
+        view.canZoom = { [weak self] in self?.session?.canZoom(id) == true }
         view.onAlternateChange = { [weak self] in self?.place() }
         view.onFindChange = { [weak self] in self?.place(); self?.invalidateCursorRects() }
         view.onCellChange = { [weak self] in self?.session?.cellChanged() }
@@ -653,7 +654,7 @@ final class WindowView: NSView {
         return box
     }
 
-    private var zoomed: Bool { shown?.visible.root.panes.count == 1 && (shown?.layout.root.panes.count ?? 0) > 1 }
+    private var zoomed: Bool { shown?.visible.root.panes.count == 1 && (shown?.layout.root.panes.filter { $0.layer == .tiled }.count ?? 0) > 1 }
 
     private enum Edge { case left, right, top, bottom }
     private enum DropZone {

@@ -344,7 +344,7 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         return clock.now + Int(clock_gettime_nsec_np(CLOCK_UPTIME_RAW)) - clock.local
     }
     private func updateTick() {
-        guard window != nil, !isHidden, items.contains(where: { if case .pane(_, let row) = $0 { row.started != nil } else { false } }) else { tick?.invalidate(); tick = nil; return }
+        guard window != nil, !isHidden, items.contains(where: { if case .pane(_, let row) = $0 { row.label == nil && row.started != nil } else { false } }) else { tick?.invalidate(); tick = nil; return }
         guard tick == nil else { return }
         tick = Timer(timeInterval: 1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.ticked() } }
         if let tick { RunLoop.main.add(tick, forMode: .common) }
@@ -354,7 +354,7 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         let visible = table.rows(in: table.visibleRect)
         guard visible.location != NSNotFound else { return }
         for index in visible.location..<min(table.numberOfRows, NSMaxRange(visible)) {
-            if let (target, row) = pane(index), row.started != nil { (table.view(atColumn: 0, row: index, makeIfNecessary: false) as? SidebarCell)?.updateClock(now: now(target)) }
+            if let (target, row) = pane(index), row.label == nil && row.started != nil { (table.view(atColumn: 0, row: index, makeIfNecessary: false) as? SidebarCell)?.updateClock(now: now(target)) }
         }
     }
     func focus() {

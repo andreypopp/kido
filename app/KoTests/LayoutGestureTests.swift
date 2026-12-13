@@ -264,6 +264,53 @@ import XCTest
         wait("with its record gone the float docks right of the first tiled pane") { self.panes(client).map(\.id) == [two, one, three] }
     }
 
+    func testZoomAvailability() throws {
+        let (owner, client) = try shown(#"[{"name":"s","windows":[{"name":"w","tree":\#(sleep)}]}]"#)
+        let session = try XCTUnwrap(owner.testSession)
+        let one = PaneID(number: 1)
+        wait("the first pane is installed") { session.pane(one) != nil }
+        let view = try XCTUnwrap(session.pane(one))
+        let menu = try XCTUnwrap(PaneCommand.menu.submenu)
+        let item = try XCTUnwrap(menu.items.first { if case .zoom? = $0.representedObject as? PaneCommand { true } else { false } })
+        func check(_ enabled: Bool) throws {
+            let float = try toolbarButton(session, one)
+            let toolbar = try XCTUnwrap(float.superview)
+            let zoom = try XCTUnwrap(toolbar.subviews.compactMap { $0 as? IconButton }.first { ["Zoom pane", "Unzoom pane"].contains($0.accessibilityLabel() ?? "") })
+            XCTAssertEqual(zoom.isEnabled, enabled)
+            XCTAssertEqual(view.canPerformMenuItem(item), enabled)
+        }
+        try check(false)
+        session.paneCommand(.split(.right), one)
+        wait("two panes") { self.panes(client).count == 2 }
+        ownerCaughtUp(owner, client)
+        try check(true)
+        try client.delete(KO_DELETE_PANE, PaneID(number: 2))
+        wait("one pane again") { self.panes(client).count == 1 }
+        ownerCaughtUp(owner, client)
+        try check(false)
+        session.paneCommand(.zoom, one)
+        wait("the sole pane is zoomed") { owner.testModel?.layout.layout.windows.first?.zoom == one }
+        try check(false)
+        XCTAssertNil(try XCTUnwrap(windows(client).first).effectiveZoom)
+        session.paneCommand(.split(.right), one)
+        wait("another tiled pane") { self.panes(client).count == 2 }
+        ownerCaughtUp(owner, client)
+        let other = try XCTUnwrap(panes(client).first { $0.id != one }?.id)
+        session.paneCommand(.float, other)
+        wait("one tiled pane and a float") { self.windows(client).first?.floats.first?.pane == other }
+        ownerCaughtUp(owner, client)
+        let edited = try client.edit(.zoom(.init(pane: one, window: try XCTUnwrap(windows(client).first).id)))
+        wait("the stored zoom edit reaches the owner") { owner.testModel?.layout.revision == edited.snapshot.revision }
+        ownerCaughtUp(owner, client)
+        let stored = try XCTUnwrap(windows(client).first)
+        XCTAssertEqual(stored.zoom, one)
+        XCTAssertNil(stored.effectiveZoom)
+        XCTAssertEqual(Layout(stored, visible: true).root.panes.count, 2)
+        XCTAssertEqual(stored.floatState(other), .dock)
+        XCTAssertTrue(try XCTUnwrap(session.pane(other)).canPerformMenuItem(try floatItem()))
+        try check(false)
+    }
+
     func testToolbarFloatIsDisabledForTheLastTiledPaneAndWhileZoomed() throws {
         let (owner, client) = try shown(#"[{"name":"s","windows":[{"name":"w","tree":\#(sleep)}]}]"#)
         let session = try XCTUnwrap(owner.testSession)

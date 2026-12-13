@@ -26,6 +26,20 @@ private func programs(_ rows: [SidebarRow]) -> [String] { rows.filter { if case 
 
 
 
+@Test func recordLabelsReachRows() throws {
+    let records = try JSONDecoder().decode([KoSchema.ProgramRecord].self, from: Data(#"[{"id":"","state":"idle","label":"root"},{"id":"a","state":"idle","label":"3"},{"id":"a/b","state":"working","label":"99+"}]"#.utf8))
+    let snapshot = makeSnapshot([pane(0, records: records)], client: away)
+    let expanded = sidebarRows(snapshot, expanded: snapshot.sidebarRowIDs)
+    #expect(expanded.map(\.label) == [nil, "3", "99+"])
+}
+
+@Test func recordColoursReachRows() throws {
+    let records = try JSONDecoder().decode([KoSchema.ProgramRecord].self, from: Data(#"[{"id":"a","state":"idle","colour":3},{"id":"a/b","state":"working","colour":5}]"#.utf8))
+    let snapshot = makeSnapshot([pane(0, records: records)], client: away)
+    let expanded = sidebarRows(snapshot, expanded: snapshot.sidebarRowIDs)
+    #expect(expanded.map(\.colour) == [nil, 3, 5])
+}
+
 @Test func recordsStayFoldedWhenPaneFocusChanges() {
     let records: [KoSchema.ProgramRecord] = [.working(.init(id: "a")), .done(.init(id: "a/b"))]
     for focus in [away, 0, 1] {
@@ -265,9 +279,26 @@ private func fixture(client: Int = 0, sessions: [Int] = [0], grouped: Bool = fal
     #expect(status == .working)
 }
 
-@Test func secondLineNormalizesNewlinesAndKeepsRecordFallbacks() {
+@Test func secondLineNormalizesNewlinesAndOmitsQuietRecordWords() {
     let snapshot = makeSnapshot([pane(0, lifecycle: agent(working(), msg: "one\ntwo"), records: [.working(.init(id: "task"))])])
-    #expect(sidebarRows(snapshot, expanded: [rootID]).map(\.secondText) == ["one two", "working"])
+    #expect(sidebarRows(snapshot, expanded: [rootID]).map(\.secondText) == ["one two", ""])
+}
+
+@Test(arguments: [nil, "", "  ", "\n\t"] as [String?])
+func recordSecondLineOnlyFallsBackToBlockedWord(msg: String?) {
+    let records: [KoSchema.ProgramRecord] = [
+        .idle(.init(id: "idle", msg: msg)),
+        .working(.init(id: "working", msg: msg, promptable: true)),
+        .working(.init(id: "running", msg: msg)),
+        .done(.init(id: "done", msg: msg)),
+        .blocked(.init(id: "blocked", msg: msg)),
+        .error(.init(id: "error", msg: msg))
+    ]
+    for seen in [false, true] {
+        let rows = sidebarRows(makeSnapshot([pane(0, lifecycle: koaAgent(), records: records, recordsSeen: seen)]), expanded: [rootID]).dropFirst()
+        #expect(rows.map(\.status) == [.waiting, seen ? .quiet : .done, seen ? .quiet : .error, .quiet, .running, .working])
+        #expect(rows.map(\.secondText) == ["needs your input", "", "", "", "", ""])
+    }
 }
 
 @Test func aDisplayedRecordMakesAnActiveWindowBlock() {
