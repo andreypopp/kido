@@ -1,0 +1,64 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Kido: drag a pane to another window through the sidebar (approved 2026-12-13)</title>
+<style>
+.th{--bg:#FFF9EC;--fg:#424242;--c2:#008550;--c4:#014ca6}
+.th.dark{--bg:#171717;--fg:#C9C9C9;--c2:#05ab69;--c4:#2466b5}
+.th{--accent:var(--c4);--sec:color-mix(in srgb,var(--fg) 65%,var(--bg));--faint:color-mix(in srgb,var(--fg) 45%,var(--bg));
+ --line:color-mix(in srgb,var(--fg) 18%,var(--bg));--strong:color-mix(in srgb,var(--fg) 30%,var(--bg));
+ --band:color-mix(in srgb,var(--accent) 12%,var(--bg));--prose:-apple-system,BlinkMacSystemFont,sans-serif;--code:"SF Mono",Menlo,monospace}
+body{margin:0;font:13px -apple-system,system-ui,sans-serif;background:#8a8a8a;color:#111}
+.controls{padding:10px 16px;background:#eee;display:flex;gap:14px;align-items:center}
+.grid{display:flex;gap:22px;padding:18px;flex-wrap:wrap;align-items:flex-start}
+.col{width:620px}.col h2{font-size:13px;margin:0 0 2px;color:#fff}.col p{margin:0 0 8px;color:#eee;font-size:11px;line-height:1.45;min-height:64px}
+.win{display:flex;height:330px;background:var(--bg);color:var(--fg);box-shadow:0 2px 12px rgba(0,0,0,.3);font:14px/19px var(--prose);position:relative;overflow:hidden}
+.side{width:230px;flex:none;box-shadow:inset -1px 0 0 var(--line);padding-top:4px;box-sizing:border-box}
+.head{height:34px;line-height:34px;padding:0 8px 0 26px;font-weight:600;font-size:14px}
+.head.off{color:var(--faint)}
+.r{position:relative;height:23px;box-sizing:border-box;padding:2px 8px 0 12px;display:flex;align-items:baseline;gap:6px;white-space:nowrap;line-height:19px}
+.r .num{font:10px/19px var(--code);color:var(--faint);width:8px;text-align:right;flex:none}
+.r .t{flex:1;overflow:hidden;text-overflow:ellipsis}.r.nonum{padding-left:26px}
+.dot{width:6px;height:6px;border-radius:50%;background:var(--faint);flex:none;align-self:center}.dot.run{background:var(--c2)}
+.r::before{content:"";position:absolute;inset:0 auto 0 0;width:0}
+.r.on{background:var(--band)}.r.on::before{width:3px;background:var(--accent)}
+.r.win2::before{width:2px;background:var(--strong)}
+.r.src .t{color:var(--faint)}
+.r.off .t,.r.off .num{color:var(--faint)}.r.off .dot{opacity:.4}
+.gap{height:6px}
+.grp{position:relative}
+.grp.tgt::after{content:"";position:absolute;inset:0;box-shadow:inset 0 0 0 1px var(--accent);background:color-mix(in srgb,var(--accent) 8%,transparent);pointer-events:none}
+.r.ins::after{content:"";position:absolute;left:26px;right:8px;bottom:-1px;height:2px;background:var(--accent);z-index:2}
+.area{flex:1;position:relative;padding:8px;display:flex;gap:6px;box-sizing:border-box}
+.pane{flex:1;box-shadow:inset 0 0 0 1px var(--line);font:11px/16px var(--code);color:var(--sec);padding:8px;box-sizing:border-box;position:relative}
+.pane.foc{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 50%,var(--bg))}
+.pane.srcp{opacity:.45}
+.half{position:absolute;inset:0 0 0 auto;width:4px;background:var(--accent)}
+.ghost{position:absolute;width:150px;height:84px;background:color-mix(in srgb,var(--bg) 88%,transparent);box-shadow:0 0 0 1px var(--accent),0 8px 24px rgba(0,0,0,.25);font:11px/16px var(--code);color:var(--sec);padding:6px;box-sizing:border-box;z-index:5}
+.chip{position:absolute;z-index:5;height:20px;line-height:20px;padding:0 8px;background:var(--bg);box-shadow:0 0 0 1px var(--accent),0 4px 12px rgba(0,0,0,.2);font:11px/20px var(--code);color:var(--fg)}
+.cur{position:absolute;z-index:6;width:0;height:0;border-left:9px solid var(--fg);border-top:6px solid transparent;border-bottom:6px solid transparent;transform:rotate(-135deg)}
+.no{position:absolute;z-index:7;font:12px var(--prose);color:var(--fg)}
+</style>
+<div class="controls"><b>Kido: drag a pane to another window through the sidebar</b><label><input type="checkbox" id="dk"> Dark</label><span>Approved for implementation, 2026-12-13: spring-load only (600 ms), no drop on a row. Session "main" has windows 1, 2 and 3; window 1 is shown; the pane "make test" is dragged by its grip.</span></div>
+<div class="grid" id="g"></div>
+<script>
+const run='<i class="dot run"></i>',idle='<i class="dot"></i>';
+const R=(cls,num,title,mark)=>`<div class="r ${cls} ${num?'':'nonum'}">${num?`<span class="num">${num}</span>`:''}<span class="t">${title}</span>${mark}</div>`;
+const side=(o)=>`<div class="side"><div class="head">main</div>
+<div class="grp ${o.g1||''}">${R((o.shown==1?'on':'')+(o.moved?' ':''),'1','@ko',run)}${o.moved?'':R((o.shown==1?'win2 ':'')+'src','','make test',run)}</div><div class="gap"></div>
+<div class="grp ${o.g2||''}">${R((o.shown==2?'win2 ':'')+(o.ins||''),'2','@docs',idle)}${o.moved?R('on','','make test',run):''}${R(o.shown==2&&!o.moved?'on':(o.shown==2?'win2':''),'','Terminal',idle)}</div><div class="gap"></div>
+<div class="grp">${R('','3','@review',run)}</div>
+<div class="head ${o.other||''}" style="margin-top:6px">scratch</div>${R(o.other||'','1','Terminal',idle)}</div>`;
+const w1=(src)=>`<div class="pane">@ko<br>…</div><div class="pane foc ${src?'srcp':''}">make test<br>running 412 tests</div>`;
+const w2=(half,moved)=>`<div class="pane" style="position:relative">@docs<br>…${half?'<div class="half"></div>':''}</div>${moved?'<div class="pane foc">make test<br>running 412 tests</div>':''}<div class="pane ${moved?'':'foc'}">~/Workspace/kido $</div>`;
+const ghost=(x,y)=>`<div class="ghost" style="left:${x}px;top:${y}px">make test</div><div class="cur" style="left:${x+70}px;top:${y+34}px"></div>`;
+const chip=(x,y)=>`<div class="cur" style="left:${x}px;top:${y}px"></div><div class="chip" style="left:${x+14}px;top:${y+12}px">make test</div>`;
+const frame=(o,area,extra='')=>`<div class="win th">${side(o)}<div class="area">${area}</div>${extra}</div>`;
+const cols=[
+ ['1. The drag is over a row of another window','The whole group of that window\'s rows gets the accent outline and a pale fill: "this window is the target". The pane\'s own row is faint. Over the sidebar the dragged pane\'s ghost becomes a small chip with its name, so the rows stay in view. Nothing moves yet. The pointer rests here for 600 ms and the window is shown (2). The row is not a drop target (the user, 2026-12-13): a release here before the switch cancels the drag.',frame({shown:1,g2:'tgt'},w1(true),chip(150,262-190))],
+ ['2. After 600 ms the window is shown','Window 2 is on the screen, and its rows keep the outline while the pointer is on them. The drag goes on with the marks of a relayout inside one window: here the 4 pt accent bar on the right edge of @docs (dock beside it). The chip stays at the pointer in this window: no ghost, because a pop out is not offered after the switch.',frame({shown:2,g2:'tgt'},w2(true),chip(318,120))],
+ ['3. Rows that refuse','Rows of another session or another host are faint for the whole drag and get no outline; the pointer shows the "not allowed" sign (the closed hand everywhere else in the drag). The same for a session head, a location head and the empty space: a release there does nothing, and the pane goes back.',frame({shown:1,other:'off'},w1(true),chip(120,214)+'<div class="no" style="left:106px;top:226px">⃠</div>')],
+ ['4. After the drop','The pane is in window 2, that window is shown and the pane has the focus. Window 1 keeps @ko. If the moved pane was the last pane of its window, that window is gone.',frame({shown:2,moved:true},w2(false,true))],
+];
+function render(){const d=document.getElementById('dk').checked;document.getElementById('g').innerHTML=cols.map(c=>`<div class="col"><h2>${c[0]}</h2><p>${c[1]}</p>${d?c[2].replace('win th','win th dark'):c[2]}</div>`).join('')}
+document.getElementById('dk').onchange=render;if(location.hash=='#dark')document.getElementById('dk').checked=true;render();
+</script>
