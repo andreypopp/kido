@@ -16,6 +16,7 @@ struct SidebarText {
         context.translateBy(x: baseline.x, y: baseline.y)
         context.scaleBy(x: 1, y: -1)
         context.textPosition = .zero
+        context.textMatrix = .identity
         CTLineDraw(line, context)
     }
 }
