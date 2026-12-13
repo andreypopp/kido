@@ -1141,7 +1141,7 @@ fn status_report(pane: &str, body: &str) -> ExitCode {
                         .iter()
                         .any(|root| record.id.is_within(root))
                 });
-                if status.records.len() + replacement.records().len() > MAX_STATUS_RECORDS {
+                if !replacement.fits_capacity() {
                     return Err((409, ErrorKind::Refused, "status record capacity exceeded"));
                 }
                 replacement.records().to_vec()
@@ -1152,9 +1152,6 @@ fn status_report(pane: &str, body: &str) -> ExitCode {
             }
             StatusReport::Set { record } => {
                 status.records.retain(|old| old.id != record.id);
-                if status.records.len() >= MAX_STATUS_RECORDS {
-                    status.records.remove(0);
-                }
                 vec![record]
             }
         };
@@ -1169,18 +1166,12 @@ fn status_report(pane: &str, body: &str) -> ExitCode {
                     .or(Some(status.serial + 1))
             };
             status.records.push(ProgramRecord {
-                colour: record.colour,
-                label: record.label.map(String::from),
-                id: record.id,
-                state: record.state,
                 started,
-                app: record.app.map(String::from),
-                title: record.title.map(String::from),
-                msg: record.msg.map(String::from),
-                selection: record.selection,
-                closeable: record.closeable,
-                promptable: record.promptable,
+                ..record.into()
             });
+        }
+        if !ProgramRecord::fits_capacity(&status.records) {
+            return Err((409, ErrorKind::Refused, "status record capacity exceeded"));
         }
         status.records.sort_by(|a, b| a.id.cmp(&b.id));
         let mut sorted_before = before;
@@ -1269,6 +1260,7 @@ fn api(argv: &[String]) -> ExitCode {
                 protocol::json(&ServerVersion {
                     instance: fixture(&json!(instance)),
                     status_record_limit: protocol::MAX_STATUS_RECORDS,
+                    status_record_byte_limit: protocol::MAX_STATUS_BYTES,
                     version: Version {
                         build: "fake".to_owned(),
                         protocol: "1".to_owned(),

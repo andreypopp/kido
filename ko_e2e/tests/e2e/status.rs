@@ -249,8 +249,30 @@ fn status_route_replaces_subtrees_atomically() {
         "refused",
         "change only its own status",
     );
-    let full: Vec<_> = (0..ko_wire::protocol::MAX_STATUS_RECORDS)
-        .map(|i| json!({"id":format!("jobs/j{i}"),"state":"idle"}))
+    let version = s.ko(&["api", "/version"], "").json();
+    assert_eq!(version["status_record_limit"], 1 << 16);
+    assert_eq!(version["status_record_byte_limit"], 256 * 1024);
+    let roots: Vec<_> = (0..=ko_wire::protocol::MAX_STATUS_RECORDS)
+        .map(|i| format!("r{i:x}"))
+        .collect();
+    crate::panes::refused(
+        crate::panes::api(
+            &s,
+            None,
+            "POST",
+            &path,
+            &json!({"type":"replace_subtrees","roots":roots,"records":[]}),
+        ),
+        409,
+        "refused",
+        "capacity",
+    );
+    assert_eq!(
+        s.row(&pane)["status"]["program_status"],
+        second["program_status"]
+    );
+    let full: Vec<_> = (0..150)
+        .map(|i| json!({"id":format!("jobs/j{i}"),"state":"idle","msg":"x".repeat(2048)}))
         .collect();
     crate::panes::refused(
         crate::panes::api(
@@ -543,13 +565,13 @@ fn record_set_rules() {
     }
     probe.feed(&batch);
     let status = probe.until("all 65 reports", |status| {
-        status["program_status"]["records"].as_array().map(Vec::len) == Some(64)
+        status["program_status"]["records"].as_array().map(Vec::len) == Some(65)
             && serial(status) == 65
     });
     let ids: Vec<String> = records(&status).into_iter().map(|(id, _)| id).collect();
     assert!(
-        !ids.contains(&"r00".to_owned()),
-        "the oldest is evicted: {ids:?}"
+        ids.contains(&"r00".to_owned()),
+        "the oldest is retained: {ids:?}"
     );
     assert!(ids.contains(&"r64".to_owned()));
 
@@ -569,8 +591,8 @@ fn record_set_rules() {
         "an updated record moved to the newest: {ids:?}"
     );
     assert!(
-        !ids.contains(&"r01".to_owned()),
-        "r01 became the oldest: {ids:?}"
+        ids.contains(&"r01".to_owned()),
+        "identical records are retained: {ids:?}"
     );
 
     probe.osc("state=clear");

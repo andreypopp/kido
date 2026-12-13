@@ -25,8 +25,8 @@ import { createJobPage } from './job.ts';
 import { dots } from './working.ts';
 import { install } from './metrics.ts';
 import { ATTACHMENT_LIMITS, pathArg } from '../koa-records.ts';
-import type { Attachment, State, WireItem, QueuedPrompt, Patch, PageRecord, MetricsSample, Stages, PromptMode, ImageRef, Bash, SessionRow, SessionScope } from '../koa-records.ts';
-import { parseTopicId, parseRootSelection, relationWords, type RootSelection, type TopicId, type AgentRef, type JobRef } from '../records.ts';
+import type { Attachment, State, RootState, WireItem, QueuedPrompt, Patch, PageRecord, MetricsSample, Stages, PromptMode, ImageRef, Bash, SessionRow, SessionScope } from '../koa-records.ts';
+import { sameRootSelection, parseTopicId, parseRootSelection, relationWords, type RootSelection, type TopicId, type AgentRef, type JobRef } from '../records.ts';
 import { createTopics, topicKids } from './topics.ts';
 const activeTopic = () => { const selection = topics.shown(); return state.view.type === 'root' && selection.type === 'topic' ? selection.topic : undefined; };
 type DraftTarget = { type: 'new' } | { type: 'topic'; topic: TopicId } | { type: 'agent'; view: string };
@@ -88,6 +88,8 @@ function decodeDraftKey(key: string): DraftScope | undefined {
 const query = new URLSearchParams(location.search);
 let queryRestore = stored == null;
 let queryAnchor: Anchor | undefined;
+const restoredSelections = new Set<string>();
+let restoration: { sessionId: string; selection: RootSelection; anchor?: Anchor } | undefined;
 try { const at: unknown = JSON.parse(query.get('at') ?? 'null'); if (isAnchor(at) && at.item.kind === 'message') queryAnchor = at; } catch {}
 let locationPending = true;
 const pageMemory = (stored: unknown): stored is PageMemory => isRecord(stored) && isRecord(stored.scroll) && Array.isArray(stored.scroll.positions) && stored.scroll.positions.every(saved => {
@@ -173,7 +175,7 @@ const growing: HTMLElement[] = [], measuredHolds = new Map<HTMLElement, number>(
 let fontsReady = false;
 const pathWarnings = new Map<number, string>();
 let pathWarningEpoch = 0;
-let state: State = { jobs: [], topics: [], merged: [], pathEditor: false, view: { id: '', path: [], type: 'root' }, agents: [], bash: [], compaction: 'idle', life: { type: 'starting' }, working: false, aborted: false, name: '', levels: [], cwd: '', home: '', statuses: {}, queue: { steering: [], followUp: [] }, dialogs: [] };
+let state: State = { jobs: [], topics: [], merged: [], pathEditor: false, view: { id: '', path: [], type: 'root', selection: { type: 'all' } }, agents: [], bash: [], compaction: 'idle', life: { type: 'starting' }, working: false, aborted: false, name: '', levels: [], cwd: '', home: '', statuses: {}, queue: { steering: [], followUp: [] }, dialogs: [] };
 const topics = createTopics({ changed: schedule });
 type Transition = {
   cover: HTMLElement; memory: PageMemory; outgoingDraftSaved: boolean; generation: number;
@@ -619,6 +621,7 @@ function tick() {
   if (events.length || scrolled || layout || stored !== undefined || !settled || scrollDecision.request || scrolling.mode.kind === 'landing') locationPending = true;
   if (locationPending && settled && stored === undefined && !scrollDecision.request && scrolling.mode.kind !== 'landing') { writeLocation({ measurement, fresh: measuredNow }); locationPending = false; }
   renderTopics();
+  reportUnread();
   for (const resolve of waiters.splice(0)) resolve();
   for (const waiter of metrics?.waiting.splice(0) ?? []) waiter();
   schedule();
@@ -2062,13 +2065,24 @@ function applyState(record: State) {
   if (scopeChanged) leaveView();
   if (scopeChanged) { textBirths.clear(); pathWarnings.clear(); pathWarningEpoch++; }
   const previous = topics.aliases(state.sessionId);
-  const restore = queryRestore && record.life.type === 'ready' && record.view.type === 'root' && record.sessionFile === query.get('session') && record.sessionId !== undefined;
-  const queryTopic = restore ? parseRootSelection(query.get('topic')) : undefined;
+  let restore = false;
+  let restoreSend: typeof restoration;
+  const queryTopic = queryRestore && record.sessionFile === query.get('session') ? parseRootSelection(query.get('topic')) : undefined;
   const savedSelection = memory?.topics.find(([id]) => id === record.sessionId)?.[1];
-  const topicState = record.view.type === 'root' && 'topics' in record ? topics.state(record.sessionId, record.topics, record.merged, savedSelection ?? queryTopic) : undefined;
-  if (restore) {
+  const beforeTopic = topics.shown();
+  const topicState = record.view.type === 'root' && 'topics' in record ? topics.state(record.sessionId, record.topics, record.merged, record.view.selection) : undefined;
+  if (record.view.type === 'root') {
+    topics.show(record.view.selection);
+    if (topicState && !sameRootSelection(beforeTopic, topics.shown())) topicState.selection = { from: beforeTopic, to: topics.shown() };
+  }
+  if (record.view.type === 'root' && record.life.type === 'ready' && record.sessionId && !restoredSelections.has(record.sessionId)) {
+    restoredSelections.add(record.sessionId);
     const requested = savedSelection ?? queryTopic;
-    if (requested) { const resolved = requested.type === 'topic' ? topics.resolveTopic(record.sessionId, requested.topic) : undefined; topics.show(resolved ? { type: 'topic', topic: resolved } : { type: 'all' }); }
+    if (requested) {
+      const target = requested.type === 'topic' ? topics.resolveTopic(record.sessionId, requested.topic) : undefined;
+      restoration = { sessionId: record.sessionId, selection: target ? { type: 'topic', topic: target } : requested, ...(queryTopic && sameRootSelection(requested, queryTopic) && queryAnchor ? { anchor: queryAnchor } : {}) };
+      restoreSend = restoration;
+    } else queryRestore = false;
   }
   if (focusedReply && 'topics' in record && !record.topics.some(topic => topic.id === focusedReply?.topic && !topic.archived)) { activateInput(); bottomEditor.focus(); }
   const change = topicState?.selection, aliases = topics.aliases(record.sessionId), merged = [...aliases], aliasesChanged = JSON.stringify([...previous]) !== JSON.stringify(merged);
@@ -2084,9 +2098,9 @@ function applyState(record: State) {
   }
   state = record; pendingSubmissions(); invalidateTopics();
   for (const link of document.querySelectorAll<HTMLElement>('[data-job]')) link.hidden = !state.jobs.includes(link.dataset.job ?? '');
-  if (record.view.type === 'root' && record.life.type === 'ready' && record.sessionId && record.sessionFile) queryRestore = false;
-  if (restore) {
-    if (JSON.stringify(queryTopic) === JSON.stringify(topics.shown()) && queryAnchor) scrolling = reduce(scrolling, [{ type: 'restore', saved: { scope: { view: record.view.id, sessionId: record.sessionId, type: 'root', selection: topics.shown() }, anchor: queryAnchor } }]).state;
+  if (record.view.type === 'root' && restoration && restoration.sessionId === record.sessionId && sameRootSelection(restoration.selection, record.view.selection)) {
+    if (restoration.anchor) scrolling = reduce(scrolling, [{ type: 'restore', saved: { scope: { view: record.view.id, sessionId: record.sessionId, type: 'root', selection: record.view.selection }, anchor: restoration.anchor } }]).state;
+    restore = true; restoration = undefined; queryRestore = false;
   }
   if (!change || scopeChanged) {
     if (!scopeChanged && moves.length) writeDraft(previousKey, activeBinding().editor.text());
@@ -2124,6 +2138,10 @@ function applyState(record: State) {
     void fetchJSON('/editor/ack', { sessionId: state.sessionId, id: state.editor.id }).catch(reportError);
   }
   if (wasEditing && !state.edit) focusComposer();
+  if (restoreSend) {
+    const sent = restoreSend;
+    void fetchJSON('/view', { type: 'root', sessionId: sent.sessionId, selection: sent.selection }).catch(error => { if (restoration === sent) restoration = undefined; if (error?.status !== 409) reportError(error); });
+  }
 }
 function leaveView() {
   activateInput();
@@ -2161,7 +2179,7 @@ function jobOpen(ref: JobRef) {
   const link = node('a', 'open', 'jopen');
   link.dataset.job = ref.id;
   link.hidden = !state.jobs.includes(ref.id);
-  link.onclick = event => { event.preventDefault(); event.stopPropagation(); fetchJSON('/view', { sessionId: state.sessionId, id: ref.id }).catch(reportError); };
+  link.onclick = event => { event.preventDefault(); event.stopPropagation(); fetchJSON('/view', { type: 'record', sessionId: state.sessionId, id: ref.id }).catch(reportError); };
   return link;
 }
 function jobLog(ref: JobRef) { const result = node('div', 'log: ' + ref.log, 'delta'); result.append(' ', jobOpen(ref)); return result; }
@@ -2188,9 +2206,8 @@ function resizeTopics() {
 function showTopic(id: string) {
   const selection = parseRootSelection(id);
   if (!selection || state.view.type !== 'root') return;
-  const from = topics.shown();
-  activateInput(); topics.show(selection);
-  if (from !== topics.shown()) topicChanged(from, topics.shown());
+  activateInput();
+  void fetchJSON('/view', { type: 'root', sessionId: state.sessionId, selection }).catch(reportError);
   topicsView.closeMenu();
   bottomEditor.focus();
 }
@@ -2209,16 +2226,55 @@ function tickClocks() {
   for (const clock of clocks) setText(clock, runTime(Date.now() - Number(clock.dataset.clock)));
   if (clocks.length) kidTick = setTimeout(tickClocks, 1000);
 }
+type UnreadReport = { key: string; binding: string; body: { sessionId: string; epoch: string; counts: { topic: TopicId; count: number }[] } };
+let unreadProjection: { ledger: typeof scrolling.unread; rows: RootState['topics']; aliases: RootState['merged']; sessionId?: string; epoch: string; transcript?: string; counts: Map<TopicId, number>; report?: UnreadReport } | undefined;
+function topicUnread(): Map<TopicId, number> {
+  if (state.view.type !== 'root' || !('topics' in state)) return new Map();
+  if (unreadProjection && unreadProjection.ledger === scrolling.unread && unreadProjection.rows === state.topics && unreadProjection.aliases === state.merged && unreadProjection.sessionId === state.sessionId && unreadProjection.epoch === epoch && unreadProjection.transcript === scrolling.transcript) return unreadProjection.counts;
+  const counts = new Map<TopicId, number>(), live = new Set(state.topics.filter(topic => !topic.archived).map(topic => topic.id));
+  for (const candidate of scrolling.unread.candidates.values()) {
+    const topic = candidate.topic && topics.resolveTopic(state.sessionId, candidate.topic);
+    if (topic && live.has(topic) && candidate.kind === 'assistant' && candidate.status === 'unread') counts.set(topic, (counts.get(topic) ?? 0) + 1);
+  }
+  const body = state.sessionId && epoch && scrolling.transcript === epoch ? { sessionId: state.sessionId, epoch, counts: [...counts].sort(([a], [b]) => a.localeCompare(b)).map(([topic, count]) => ({ topic, count })) } : undefined;
+  unreadProjection = { ledger: scrolling.unread, rows: state.topics, aliases: state.merged, sessionId: state.sessionId, epoch, transcript: scrolling.transcript, counts, ...(body ? { report: { body, key: JSON.stringify(body), binding: JSON.stringify([body.sessionId, body.epoch]) } } : {}) };
+  return counts;
+}
+const unreadQueue: UnreadReport[] = [];
+let unreadAcknowledged: string | undefined, unreadExhausted: string | undefined, unreadRejectedBinding: string | undefined, unreadSending = false;
+function reportUnread() {
+  if (state.view.type !== 'root' || resetting || transition) return;
+  topicUnread();
+  const report = unreadProjection?.report;
+  if (!report || report.key === unreadAcknowledged || report.key === unreadExhausted || report.binding === unreadRejectedBinding) return;
+  unreadQueue.splice(0, unreadQueue.length, report);
+  if (unreadSending) return;
+  unreadSending = true;
+  void (async () => {
+    try {
+      while (unreadQueue.length) {
+        const current = unreadQueue.shift();
+        if (!current) break;
+        if (current.key === unreadAcknowledged || current.key === unreadExhausted || current.binding === unreadRejectedBinding) continue;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try { await fetchJSON('/topics/unread', current.body); unreadAcknowledged = current.key; break; }
+          catch (error) {
+            if (isRecord(error) && error.status === 409) { unreadRejectedBinding = current.binding; break; }
+            if (attempt === 2) { unreadExhausted = current.key; reportError(error); break; }
+            await new Promise<void>(resolve => setTimeout(resolve, 100 * (attempt + 1)));
+            if (unreadQueue.some(next => next.key !== current.key)) break;
+          }
+        }
+      }
+    } finally { unreadSending = false; }
+  })();
+}
 function renderTopics() {
   if (!topicsDirty) return;
   topicsDirty = false; topicPresentation();
   if (state.view.type !== 'root' || !('topics' in state)) return;
   const root = state, current = topics.shown(), queued = new Set([...root.queue.steering, ...root.queue.followUp].flatMap(row => row.topic ? [row.topic] : []));
-  const unread = new Map<TopicId, number>(), live = new Set(root.topics.filter(topic => !topic.archived).map(topic => topic.id));
-  for (const candidate of scrolling.unread.candidates.values()) {
-    const topic = candidate.topic && topics.resolveTopic(state.sessionId, candidate.topic);
-    if (topic && live.has(topic) && candidate.kind === 'assistant' && candidate.status === 'unread') unread.set(topic, (unread.get(topic) ?? 0) + 1);
-  }
+  const unread = topicUnread();
   const now = Date.now(), aliases = topics.aliases(state.sessionId), resolve = (topic: TopicId): TopicId => aliases.get(topic) ?? topic, kids = topicKids(root.children ?? [], resolve, child => child.state === 'blocked' || child.started === undefined || child.state !== 'working' && child.state !== 'idle' ? '' : runTime(now - child.started));
   clearTimeout(kidTick);
   if (current.type === 'topic' && kids.get(current.topic)?.some(kid => kid.clock !== undefined)) kidTick = setTimeout(tickClocks, 1000);
@@ -2228,7 +2284,7 @@ function renderTopics() {
     onArchive(id, archived) { const topic = parseTopicId(id); if (topic) void fetchJSON('/topics/archive', { sessionId: state.sessionId, topic, archived }).catch(reportError); },
     onMerge(source, target) { const from = parseTopicId(source), into = parseTopicId(target); if (from && into) void fetchJSON('/topics/merge', { sessionId: state.sessionId, from, into }).catch(reportError); },
     onDrag(id) { draggedTopic = id === undefined ? undefined : parseTopicId(id); clearTopicOver(); },
-    onChild(id) { fetchJSON('/view', { sessionId: state.sessionId, id }).catch(reportError); },
+    onChild(id) { fetchJSON('/view', { type: 'record', sessionId: state.sessionId, id }).catch(reportError); },
   });
 }
 function clearTopicOver() { topicOver?.classList.remove('topic-over'); topicOver = undefined; }
@@ -2246,7 +2302,7 @@ let shownPath = '';
 const viewedName = () => state.view.path.length > 1 ? '@' + (state.view.path.at(-1)?.name ?? '') : 'koa';
 function viewTo(id: string) {
   pathRow.closeMenu();
-  fetchJSON('/view', { sessionId: transition?.phase.kind === 'snapshot' ? transition.phase.next.sessionId : state.sessionId, id }).catch(error => { if (error?.status !== 409) reportError(error); });
+  fetchJSON('/view', { type: 'record', sessionId: transition?.phase.kind === 'snapshot' ? transition.phase.next.sessionId : state.sessionId, id }).catch(error => { if (error?.status !== 409) reportError(error); });
 }
 function renderBar() {
   const path = state.view.path, shown = path.length > 1;

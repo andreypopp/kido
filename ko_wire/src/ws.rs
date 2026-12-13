@@ -1,5 +1,7 @@
 #![deny(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
+pub const MAX_MESSAGE: usize = 1 << 20;
+
 use crate::http;
 use crate::ids::ClientId;
 use crate::protocol::RequestTarget;

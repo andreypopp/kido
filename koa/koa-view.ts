@@ -56,10 +56,11 @@ function messageLine(message: Extract<AgentSessionEvent, { type: 'message_end' }
 
 export function createView(options: ViewOptions) {
   let topics = noTopics();
-  const listedTopics = () => {
+  let unread: { epoch: string; counts: Map<TopicId, number> } | undefined;
+  const listedTopics = (keep: ReadonlySet<TopicId> = new Set()) => {
     const activity = pendingPrompts.topics();
     for (const [topic, at] of feed.topicActivity()) activity.set(topic, Math.max(activity.get(topic) ?? 0, at));
-    return topicSnapshot(topics, activity);
+    return topicSnapshot(topics, activity, keep);
   };
   const completedTopics: TopicId[] = [];
   const naming = new Map<TopicId, AbortController>();
@@ -125,7 +126,7 @@ export function createView(options: ViewOptions) {
       else waiters.push(waiter);
     }
   };
-  const newSessionScope = () => { cancelNames(); wake('stopped'); sessionStop.abort(); sessionStop = new AbortController(); };
+  const newSessionScope = () => { unread = undefined; cancelNames(); wake('stopped'); sessionStop.abort(); sessionStop = new AbortController(); };
   const pending = new Map<string, (answer: DialogAnswer) => void>();
   const dialogTimers = new Map<string, NodeJS.Timeout>();
   const cancelDialogs = () => {
@@ -293,6 +294,7 @@ export function createView(options: ViewOptions) {
     }
   };
   const resetSession = () => {
+    unread = undefined;
     cancelNames(); wake('stopped');
     topics = noTopics(); completedTopics.length = 0; unrecorded.length = 0;
     state.working = false; state.aborted = false; delete state.since; delete state.editor; delete state.context;
@@ -378,7 +380,13 @@ export function createView(options: ViewOptions) {
   };
   return {
     feed, attached, prompts: pendingPrompts, state, hooks, own, editTopic, ensureTopic,
-    dropEmptyTopic(topic: TopicId) { if (!listedTopics().topics.some(row => row.id === resolveTopic(topics, topic))) editTopic({ topic, change: { type: 'dropped' } }); },
+    unreadCounts: (): ReadonlyMap<TopicId, number> => unread?.epoch === feed.epoch ? unread.counts : new Map(),
+    acceptUnread(epoch: string, counts: Map<TopicId, number>): 'stale' | 'changed' | 'unchanged' {
+      if (epoch !== feed.epoch) return 'stale';
+      if (unread?.epoch === epoch && counts.size === unread.counts.size && [...counts].every(([topic, count]) => unread?.counts.get(topic) === count)) return 'unchanged';
+      unread = { epoch, counts }; return 'changed';
+    },
+    dropEmptyTopic(topic: TopicId, keep: ReadonlySet<TopicId>) { if (!listedTopics(keep).topics.some(row => row.id === resolveTopic(topics, topic))) editTopic({ topic, change: { type: 'dropped' } }); },
     workTopic,
     post(call: string, text: string, message: string): string {
       if (!message.trim()) throw Error('The message is empty');
@@ -451,7 +459,7 @@ export function createView(options: ViewOptions) {
       return { type: 'changed' };
     },
     get topics(): Topics { return topics; },
-    topicsState: () => listedTopics(),
+    topicsState: listedTopics,
     get life() { return life; },
     set life(next: Life) { life = next; },
     get root() { return root; },

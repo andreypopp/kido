@@ -52,7 +52,7 @@ test("service snapshots stay idle, text is bounded, and synthetic jobs must be r
   captureStatusRecords(t);
   const fx = makeFixture();
   const reports = () => fx.posts(`/panes/${process.env.KO_PANE}/status`);
-  const latest = (id: string) => getRows(reports().at(-1), "records").find(record => record.id === `jobs/${id}`);
+  const latest = (id: string) => getRows(reports().at(-1), "records").find(record => typeof record.id === "string" && record.id.endsWith(`/j/${id}`));
   try {
     fx.setPanes([selfPane()]);
     const s = await startSession(fx);
@@ -66,7 +66,7 @@ test("service snapshots stay idle, text is bounded, and synthetic jobs must be r
     registry.owner.onStart(encoded); registry.owner.onStart(bounded);
     await s.channel.host.records.drain();
     assert.equal(latest("encoded")?.title, "a:b; λ");
-    assert.equal(latest("encoded")?.msg, "a:b; λ");
+    assert.equal(latest("encoded")?.msg, undefined);
     assert.equal(latest("bounded")?.title, "λ".repeat(96));
     assert.equal(latest("bounded")?.msg, "λ".repeat(1024));
     assert.equal(latest(id)?.state, "idle");

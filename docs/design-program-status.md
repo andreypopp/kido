@@ -65,16 +65,19 @@ route set.
   [root record](https://www.superlogical.com/rex/docs/build/program-status#records-and-ids)
   has the empty id and reports the program's overall status. Ids nest
   with `/` (`build`, `build/test`).
-- The set holds at most `MAX_STATUS_RECORDS` records
-  (`ko_wire/src/protocol.rs`), which `GET /version` reports. A new
-  record of a `set` over the limit removes the one updated longest
-  ago. A route `replace_subtrees` replaces whole subtrees atomically
-  and never evicts: over the limit it changes nothing
-  (protocol.md, section 6).
+- The set has two bounds (`ko_wire/src/protocol.rs`), which
+  `GET /version` reports: a count of records, `MAX_STATUS_RECORDS`,
+  and a byte budget, `MAX_STATUS_BYTES`, on the JSON of the whole
+  record array, sized with the largest `started` stamp, so a stamp
+  that the server adds later cannot push an accepted set over it. The
+  budget is a quarter of the smaller of the request and WebSocket
+  message limits, which leaves the rest of a pane's event inside them.
+  A report that would exceed either bound changes nothing, an OSC
+  `set` as well as a route `replace_subtrees` (protocol.md, section
+  6). Nothing evicts. A `clear` always succeeds.
 - A report whose id is in the set and whose fields equal the stored
-  record changes nothing: no serial, no event, no move in the
-  eviction order. Otherwise the stored record is removed and the new
-  one appended, which makes it the newest.
+  record changes nothing: no serial and no event. Otherwise the stored
+  record is removed and the new one appended.
 - A `clear` with the empty id removes every record. A `clear` with id
   `x` removes `x` and every record whose id starts with `x/`.
 - A primary prompt start (OSC 133 `A`) removes every record whose
@@ -89,7 +92,7 @@ route set.
   route root in a page pane binds to the pane's program, and holds
   for the pane's life: every process with the pane's token descends
   from that one program. A
-  prompt start, and a clear or eviction that removes the root, drop
+  prompt start, and a clear that removes the root, drop
   the binding. The root's app identifies an agent only while the
   binding equals the pane's current owner (`Set::owned_app`): the
   foreground, or the program of a page pane. A program

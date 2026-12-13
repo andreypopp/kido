@@ -25,6 +25,61 @@ async function finished(app: App, text: string, topic = A) {
   await app.until(ofType('item', record => record.item.kind === 'assistant' && record.item.final), cursor);
   await app.until(ofType('state', record => !record.working), app.count() - 1);
 }
+test('a selected child-only topic stays readable after its child ends and is archived', { timeout: 15000 }, async t => {
+  const app = await realFixture(t, { panes: [selfPane()], settings: { koa: { topics: { model: 'off' } } }, replies: [
+    { when: 'spawn', tools: [{ name: 'spawn_agent', args: { topic: 'Work', name: 'kid', task: 'wait', model: 'fake/fake-model' } }] },
+    { when: 'spawn', text: 'started' }, { when: 'wait', gate: 'child', text: 'done' }, { when: 'message from', text: 'noted' },
+  ] });
+  try {
+    await send(app, 'spawn');
+    const root = await app.until(ofType('state', record => 'topics' in record && record.topics.some(topic => topic.name === 'Work') && !!record.children?.length));
+    assert.ok('topics' in root);
+    const topic = root.topics.find(topic => topic.name === 'Work'); assert.ok(topic); assert.equal(topic.at, 0);
+    const child = root.children?.find(child => child.name === 'kid'); assert.ok(child);
+    let address = '';
+    await pollUntil(async () => { address = (await app.statusRevisions()).at(-1)?.status.records.find(record => record.title === 'Work')?.id ?? ''; return !!address; });
+    const rootEpoch = app.records().filter(ofType('reset')).at(-1)?.epoch; assert.ok(rootEpoch);
+    assert.equal((await app.post('view', { type: 'record', id: child.id })).status, 200);
+    const childState = await app.until(ofType('state', record => record.view.type === 'subagent'));
+    assert.equal((await app.post('topics/unread', { sessionId: root.sessionId, epoch: rootEpoch, counts: [{ topic: topic.id, count: 100 }] })).status, 200);
+    assert.equal(state(app).view.id, childState.view.id, 'a root unread report does not navigate away from a child');
+    await app.feed({ id: 'select-child-topic', kind: 'select', text: address });
+    await app.until(ofType('state', record => record.view.type === 'root' && record.view.selection.type === 'topic' && record.view.selection.topic === topic.id));
+    const items = await (await fetch(app.url(`items?before=10000&topic=${topic.id}`))).json();
+    assert.deepEqual(items.items, []);
+    await app.feed({ id: 'close-child-topic', kind: 'close', text: child.id });
+    await app.until(ofType('state', record => 'topics' in record && record.view.type === 'root' && record.view.selection.type === 'topic' && !record.children?.length && record.topics.some(row => row.id === topic.id)));
+    assert.equal((await app.post('topics/archive', { topic: topic.id, archived: true })).status, 200);
+    await app.until(ofType('state', record => 'topics' in record && record.topics.some(row => row.id === topic.id && row.archived)));
+    assert.equal((await app.post('view', { type: 'root', selection: { type: 'topic', topic: topic.id } })).status, 200);
+  } finally { app.provider.release('child'); }
+});
+
+test('topic unread reports replace labels without navigation and refuse stale reports', { timeout: 15000 }, async t => {
+  const app = await realFixture(t, { panes: [selfPane()], settings: { koa: { topics: { model: 'off' } } }, replies: [{ text: 'answer' }] });
+  await finished(app, 'First topic');
+  const epoch = app.records().filter(ofType('reset')).at(-1)?.epoch; assert.ok(epoch);
+  const label = async () => (await app.statusRevisions()).at(-1)?.status.records.find(record => record.id.startsWith('topic/'))?.label;
+  const before = state(app).view;
+  assert.equal((await app.post('topics/unread', { epoch, counts: [{ topic: A, count: 100 }] })).status, 200);
+  await pollUntil(async () => await label() === '99+', 5000, 'unread label');
+  assert.deepEqual(state(app).view, before);
+  assert.equal((await app.post('view', { type: 'root', selection: { type: 'topic', topic: A } })).status, 200);
+  await app.until(ofType('state', record => record.view.type === 'root' && record.view.selection.type === 'topic'));
+  await pollUntil(async () => await label() === undefined, 5000, 'shown topic suppression');
+  assert.equal(app.records().filter(ofType('reset')).at(-1)?.epoch, epoch, 'root topic navigation keeps the feed identity');
+  await app.feed({ id: 'pane-select-all', kind: 'select', text: '' });
+  await app.until(ofType('state', record => record.view.type === 'root' && record.view.selection.type === 'all'));
+  await pollUntil(async () => await label() === '99+', 5000, 'stored count after selecting all');
+  assert.equal((await app.post('view', { type: 'root', selection: { type: 'topic', topic: 'deadbeef' } })).status, 409);
+  assert.equal((await app.post('topics/unread', { epoch: 'stale', counts: [] })).status, 409);
+  assert.equal((await app.post('topics/unread', { sessionId: 'stale', epoch, counts: [] })).status, 409);
+  assert.equal((await app.post('topics/unread', { epoch, counts: [{ topic: A, count: 0 }] })).status, 400);
+  assert.equal(await label(), '99+');
+  assert.equal((await app.post('topics/unread', { epoch, counts: [] })).status, 200);
+  await pollUntil(async () => await label() === undefined, 5000, 'cleared unread label');
+});
+
 test('unit3 cross-topic Return steers during work and explicit follow-up keeps its mode', { timeout: 15000 }, async t => {
   const app = await realFixture(t, { settings: { koa: { topics: { model: 'off' } } }, replies: [
     { gate: 'working', text: 'initial reply' }, { text: 'steered reply' }, { text: 'followed reply' },
@@ -366,11 +421,11 @@ test('a queued root prompt survives selecting a child view', { timeout: 20000 },
   const child = kid.target.id;
   await pollUntil(() => app.provider.requests.length === 3, 5000, 'root and child runs');
   await send(app, 'held B', B);
-  assert.deepEqual((await app.post('view', { id: child })).status, 200);
+  assert.deepEqual((await app.post('view', { type: 'record', id: child })).status, 200);
   await app.until(ofType('state', record => record.view.id === child));
   app.provider.release('A');
   await pollUntil(() => app.provider.requests.some(request => JSON.stringify(request.body.messages.at(-1)).includes('held B')), 5000, 'B after view change');
-  await app.post('view', { id: root });
+  await app.post('view', { type: 'record', id: root });
   const cursor = app.count(); app.provider.release('B');
   const reply = await app.until(ofType('item', record => record.item.kind === 'assistant' && record.item.final && record.item.blocks.some(block => block.type === 'output' && block.text === 'B done')), cursor);
   assert.ok(reply.item.kind === 'assistant' && reply.item.topic === undefined);

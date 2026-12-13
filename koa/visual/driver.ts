@@ -135,10 +135,12 @@ if (context.fixture === 'AllTopics') {
 if (context.fixture === 'TopicsWidget') {
   const initial = `const NativeDate=Date;window.Date=class extends NativeDate{constructor(...args){super(...(args.length?args:[1700000012000]))}static now(){return 1700000012000}};history.replaceState({scroll:{positions:[]},drafts:[],topics:[['widget-session',{type:'topic',topic:'aaaaaaaa'}]]},'');`;
   const web = await context.start(browser, 'topics-widget', context.selection?.has('drag-merge') || context.selection?.has('drag-move') ? 'drag' : 'widget', context.replayRoot(), { width: 1080, height: 800 }, [initial]);
-  const show = async (colour: string) => { await web.locator('#topics .ko-topic[data-topic-colour="' + colour + '"]').click(); await context.until(web, '!document.querySelector("#presentation")'); await ready(web); };
+  const show = async (colour: string) => { await web.locator('#topics .ko-topic[data-topic-colour="' + colour + '"]').click(); await context.until(web, '!!document.querySelector(\'#topics .ko-topic-current[data-topic-colour="' + colour + '"]\')&&!document.querySelector("#presentation")'); await ready(web); };
   const advance = async () => { equal(await js(web, "fetch('/replay/next',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(r=>r.status)"),200); };
   const capture = async (name: string) => { for (const theme of ['light','dark'] as const) { await context.setTheme(theme); await context.pageSnapshot(name + '-' + theme,'testKoaTopicsWidget()'); } };
   await context.until(web,"document.querySelectorAll('#topics .ko-topic').length===7&&!document.querySelector('#presentation')");
+  equal(await js(web, "fetch('/view',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:'root',sessionId:'widget-session',selection:{type:'topic',topic:'aaaaaaaa'}})}).then(r=>r.status)"),200);
+  await context.until(web,"document.querySelector('#dock').dataset.topicColour==='0'&&!document.querySelector('#presentation')");
   if (context.selection?.has('drag-merge') || context.selection?.has('drag-move')) {
     for (const name of ['drag-merge', 'drag-move']) {
       if (!context.selection.has(name)) continue;
@@ -294,11 +296,15 @@ if (context.fixture === 'Topics') {
   const web = await context.start(browser, 'topics', 'topics', context.replayRoot(), { width: 680, height: 900 }, [initial]);
   async function capture(name: string) { for (const theme of ['light', 'dark'] as const) { await context.setTheme(theme); await context.pageSnapshot(name + '-' + theme, 'testKoaWebviewTopics()'); } }
   await context.until(web, `document.body.dataset.sessionId===${JSON.stringify(session)}&&!!document.querySelector('#dialogs .koa-question')`);
+  equal(await js(web, `fetch('/view',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:'root',sessionId:${JSON.stringify(session)},selection:{type:'topic',topic:${JSON.stringify(A)}}})}).then(r=>r.status)`), 200);
+  await context.until(web, "document.querySelector('#dock').dataset.topicColour==='0'&&!document.querySelector('#presentation')");
   equal(await js(web, "document.querySelector('#items').textContent.includes('A reply about Beta.')"), false, "Beta's segment stays out of Alpha's chat");
   await capture('alpha');
   const url = new URL(web.url()); url.searchParams.set('beta', '1');
   await web.goto(url.href, { waitUntil: 'load', timeout: 15000 });
-  await context.until(web, "!!document.querySelector('#dialogs .koa-question')&&document.querySelector('#items').textContent.includes('A reply about Beta.')");
+  await context.until(web, "!!document.querySelector('#dialogs .koa-question')");
+  equal(await js(web, `fetch('/view',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({type:'root',sessionId:${JSON.stringify(session)},selection:{type:'topic',topic:${JSON.stringify(B)}}})}).then(r=>r.status)`), 200);
+  await context.until(web, "document.querySelector('#dock').dataset.topicColour==='1'&&document.querySelector('#items').textContent.includes('A reply about Beta.')&&!document.querySelector('#presentation')");
   equal(await js(web, "document.querySelector('#items').textContent.includes('Work on Alpha')"), false);
   await capture('beta');
   await js(web, "fetch('/replay/next',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(r=>r.status)");

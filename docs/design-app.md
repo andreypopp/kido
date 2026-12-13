@@ -2798,8 +2798,8 @@ Non-root status records (OSC 7501 or the status route) follow their pane, ordere
 by slash components in UTF-8 byte order. A record row is indented one level
 under its pane, plus one level for each ancestor id (a slash prefix) that is
 present among the pane's non-root records. Thus
-koa's `jobs/<id>` rows, which have no `jobs` record, are one level under
-the pane. Each record is mapped to a program
+koa's topic rows (`topic/<topic>`), which have no `topic` record, are
+one level under the pane, and a child under a topic one level more. Each record is mapped to a program
 row (title or full id, message as the second line, state mapped
 working→running, blocked→waiting, error→failed, done→done, idle after the
 parent's seen suppression for done/error) and drawn through the same row

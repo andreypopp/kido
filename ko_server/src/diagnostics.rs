@@ -25,6 +25,9 @@ pub enum InputSource {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
+    StatusRefused {
+        pane: PaneId,
+    },
     Hello {
         client: ClientId,
     },

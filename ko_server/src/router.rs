@@ -321,6 +321,7 @@ pub(crate) fn handle(state: &mut State, poll: &mut Poll, index: usize, incoming:
                 version: ours,
                 instance: state.instance().clone(),
                 status_record_limit: protocol::MAX_STATUS_RECORDS,
+                status_record_byte_limit: protocol::MAX_STATUS_BYTES,
             };
             ok::<routes::Version>(&mut state.conns[index], &version);
         }
@@ -511,6 +512,16 @@ pub(crate) fn handle(state: &mut State, poll: &mut Poll, index: usize, incoming:
         Request::SetStatus { id, body } => {
             if let Err(refused) = acts_as(caller, id, "change only its own status") {
                 return reply::<routes::SetStatus>(&mut state.conns[index], Err(refused));
+            }
+            if matches!(&body, protocol::StatusReport::ReplaceSubtrees { replacement } if !replacement.fits_capacity())
+            {
+                return reply::<routes::SetStatus>(
+                    &mut state.conns[index],
+                    Err(Error::new(
+                        ErrorKind::Refused,
+                        "status record capacity exceeded",
+                    )),
+                );
             }
             let result = state
                 .set_status(poll, id, body, crate::telemetry::Writer::Route)
@@ -948,6 +959,7 @@ mod tests {
             version: ours.clone(),
             instance: server.state.instance().clone(),
             status_record_limit: protocol::MAX_STATUS_RECORDS,
+            status_record_byte_limit: protocol::MAX_STATUS_BYTES,
         });
         let mismatch = format!(
             r#"{{"kind":"protocol_mismatch","protocol":"{}","vt":"{}","build":"{}","message":"protocol major mismatch"}}"#,

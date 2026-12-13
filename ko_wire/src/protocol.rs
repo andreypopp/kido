@@ -259,6 +259,7 @@ pub struct ServerVersion {
     pub version: Version,
     pub instance: Instance,
     pub status_record_limit: usize,
+    pub status_record_byte_limit: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -480,7 +481,12 @@ pub enum StatusReport {
     },
 }
 
-pub const MAX_STATUS_RECORDS: usize = 64;
+pub const MAX_STATUS_RECORDS: usize = 1 << 16;
+pub const MAX_STATUS_BYTES: usize = if crate::http::MAX_BODY < crate::ws::MAX_MESSAGE {
+    crate::http::MAX_BODY / 4
+} else {
+    crate::ws::MAX_MESSAGE / 4
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 struct RawStatusReplacement {
@@ -510,26 +516,32 @@ impl TryFrom<RawStatusReplacement> for StatusReplacement {
     type Error = &'static str;
 
     fn try_from(raw: RawStatusReplacement) -> Result<Self, Self::Error> {
-        if raw.roots.is_empty()
-            || raw.roots.len() > MAX_STATUS_RECORDS
-            || raw.records.len() > MAX_STATUS_RECORDS
-        {
+        if raw.roots.is_empty() {
             return Err("invalid status replacement length");
         }
-        for (index, root) in raw.roots.iter().enumerate() {
-            if root.is_root()
-                || raw
-                    .roots
-                    .iter()
-                    .take(index)
-                    .any(|other| root.is_within(other) || other.is_within(root))
-            {
-                return Err("status roots must be non-root and disjoint");
+        let roots: std::collections::BTreeSet<_> = raw.roots.iter().map(StatusId::as_str).collect();
+        if roots.len() != raw.roots.len() || roots.contains("") {
+            return Err("status roots must be non-root and disjoint");
+        }
+        for root in &roots {
+            let mut path = *root;
+            while let Some((parent, _)) = path.rsplit_once('/') {
+                if roots.contains(parent) {
+                    return Err("status roots must be non-root and disjoint");
+                }
+                path = parent;
             }
         }
         let mut ids = std::collections::BTreeSet::new();
         for record in &raw.records {
-            if !raw.roots.iter().any(|root| record.id.is_within(root)) || !ids.insert(&record.id) {
+            let mut path = record.id.as_str();
+            while !roots.contains(path) {
+                let Some((parent, _)) = path.rsplit_once('/') else {
+                    return Err("status ids must be unique and within a root");
+                };
+                path = parent;
+            }
+            if !ids.insert(&record.id) {
                 return Err("status ids must be unique and within a root");
             }
         }
@@ -550,6 +562,18 @@ impl StatusReplacement {
 
     pub fn records(&self) -> &[StatusRecord] {
         &self.0.records
+    }
+
+    pub fn fits_capacity(&self) -> bool {
+        self.0.roots.len() <= MAX_STATUS_RECORDS && self.0.records.len() <= MAX_STATUS_RECORDS && {
+            let mut bytes = StatusBytes(0);
+            serde_json::to_writer(&mut bytes, &self.0.records).is_ok()
+                && self
+                    .0
+                    .records
+                    .iter()
+                    .all(|record| record.id.is_root() || bytes.reserve_started(None).is_ok())
+        }
     }
 }
 
@@ -653,6 +677,71 @@ pub struct ProgramRecord {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     /// True: the program delivers a user message for this non-root record to its agent.
     pub promptable: bool,
+}
+
+impl From<StatusRecord> for ProgramRecord {
+    fn from(record: StatusRecord) -> Self {
+        Self {
+            id: record.id,
+            colour: record.colour,
+            label: record.label.map(String::from),
+            state: record.state,
+            app: record.app.map(String::from),
+            title: record.title.map(String::from),
+            msg: record.msg.map(String::from),
+            started: None,
+            selection: record.selection,
+            closeable: record.closeable,
+            promptable: record.promptable,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct StatusBytes(usize);
+
+impl StatusBytes {
+    fn add(&mut self, count: usize) -> std::io::Result<()> {
+        self.0 = self
+            .0
+            .checked_add(count)
+            .filter(|bytes| *bytes <= MAX_STATUS_BYTES)
+            .ok_or_else(|| std::io::Error::other("status record capacity exceeded"))?;
+        Ok(())
+    }
+
+    fn reserve_started(&mut self, started: Option<u64>) -> std::io::Result<()> {
+        let count = match started {
+            Some(started) => {
+                usize::try_from(u64::MAX.ilog10() - started.checked_ilog10().unwrap_or(0))
+                    .map_err(std::io::Error::other)?
+            }
+            None => b",\"started\":18446744073709551615".len(),
+        };
+        self.add(count)
+    }
+}
+
+impl std::io::Write for StatusBytes {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.add(bytes.len())?;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl ProgramRecord {
+    pub fn fits_capacity(records: &[Self]) -> bool {
+        let mut bytes = StatusBytes(0);
+        records.len() <= MAX_STATUS_RECORDS
+            && serde_json::to_writer(&mut bytes, records).is_ok()
+            && records
+                .iter()
+                .all(|record| record.id.is_root() || bytes.reserve_started(record.started).is_ok())
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -2865,6 +2954,53 @@ mod tests {
     use serde::de::DeserializeOwned;
 
     #[test]
+    fn status_capacity_decodes_large_well_formed_replacements() {
+        assert_eq!(MAX_STATUS_RECORDS, 1 << 16);
+        let records: Vec<_> = (0..100)
+            .map(|index| serde_json::json!({"id":format!("jobs/j{index}"),"state":"idle"}))
+            .collect();
+        let body =
+            serde_json::json!({"type":"replace_subtrees","roots":["jobs"],"records":records});
+        assert!(decode::<StatusReport>(&serde_json::to_vec(&body).unwrap()).is_ok());
+    }
+
+    #[test]
+    fn status_capacity_reserves_canonical_stamps_and_escaped_bytes() {
+        let report: StatusRecord = serde_json::from_value(
+            serde_json::json!({"id":"j","state":"idle","title":"wide: 雪 escaped: \"\\","msg":"x"}),
+        )
+        .unwrap();
+        let record = ProgramRecord::from(report);
+        let mut records = vec![record; 200];
+        let bytes = |records: &[ProgramRecord]| {
+            let mut reserved = records.to_vec();
+            for record in &mut reserved {
+                record.started = Some(u64::MAX);
+            }
+            serde_json::to_vec(&reserved).unwrap().len()
+        };
+        let mut used = bytes(&records);
+        let mut index = 0;
+        while used < MAX_STATUS_BYTES {
+            let extra = (MAX_STATUS_BYTES - used).min(2047);
+            records[index].msg = Some("x".repeat(extra + 1));
+            used = bytes(&records);
+            index += 1;
+        }
+        assert_eq!(bytes(&records), MAX_STATUS_BYTES);
+        assert!(ProgramRecord::fits_capacity(&records));
+        records[index - 1].msg.as_mut().unwrap().push('x');
+        assert!(!ProgramRecord::fits_capacity(&records));
+        let minimal: StatusRecord = decode(br#"{"id":"j","state":"idle"}"#).unwrap();
+        assert!(!ProgramRecord::fits_capacity(&vec![
+            ProgramRecord::from(
+                minimal
+            );
+            MAX_STATUS_RECORDS + 1
+        ]));
+    }
+
+    #[test]
     fn status_replacements_validate_subtrees() {
         let roots: Vec<_> = (0..=MAX_STATUS_RECORDS)
             .map(|index| format!("r{index}"))
@@ -2876,7 +3012,12 @@ mod tests {
             serde_json::json!({"type":"replace_subtrees","roots":roots,"records":[]}),
             serde_json::json!({"type":"replace_subtrees","roots":["jobs"],"records":records}),
         ] {
-            assert!(decode::<StatusReport>(&serde_json::to_vec(&body).unwrap()).is_err());
+            let StatusReport::ReplaceSubtrees { replacement } =
+                decode::<StatusReport>(&serde_json::to_vec(&body).unwrap()).unwrap()
+            else {
+                panic!("replacement");
+            };
+            assert!(!replacement.fits_capacity());
         }
         let schema = serde_json::to_value(schemars::schema_for!(StatusReplacement)).unwrap();
         assert_eq!(schema["properties"]["roots"]["minItems"], 1);

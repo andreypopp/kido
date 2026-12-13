@@ -31,9 +31,9 @@ import { wholePath } from "./path-token.ts";
 import { pathPreviews } from './koa-path-preview.ts';
 import { findOnPath, apiArgs } from "./runtime-exec.ts";
 import { jobView, liveSource } from "./koa-job-view.ts";
-import { parseTopicId, parseTopicName, type TopicId, type JobSnapshot } from "./records.ts";
+import { sameRootSelection, parseTopicId, parseTopicName, type TopicId, type JobSnapshot } from "./records.ts";
 import type { Agent, Selection, Tree } from "./koa-agents.ts";
-import { jobRecord, agentPath, liveRecords } from "./koa-status.ts";
+import { jobRecord, liveRecords } from "./koa-status.ts";
 import type { AgentView, Own, TopicModels } from "./koa-view.ts";
 import { agentCompletionItems, type AgentRow } from "./agents.ts";
 import { ATTACHMENT_LIMITS, type ViewGone, type QueuedPrompt, type PromptMode, type PageRecord, type State, type ThinkingLevel, type Dialog, type TopicChild, type CompletionCommand, type CompletionQuery, type SessionStats, type Bash, type View, metricsRequest } from "./koa-records.ts";
@@ -305,22 +305,28 @@ Everything after -- is message text.
     const jobViewOf = (current: Viewed, path: View["path"]): Extract<View, { type: 'job' }> => {
       const { agent } = current, id = viewedId(current);
       const job: JobSnapshot = agent.host.jobs.snapshot(current.job);
-      return { id, path: [...path, { id, name: job.name, type: "job" }], type: "job", job, record: jobRecord(agent, id) };
+      return { id, path: [...path, { id, name: job.name, type: "job" }], type: "job", job, record: jobRecord(agent, current.job) };
     };
     const facts = koaAgents.hostFacts(process.env);
     const pathEditor = !!facts.pane && !browser && !facts.runtime;
-    const topicChildren = (rootAgent: Agent): TopicChild[] => liveRecords(rootAgent, tree.view()).map(entry => {
-      const owner = entry.owner, top = chain(entry.kind === 'agent' ? entry.agent : owner).find(agent => agent.parent === rootAgent);
-      const topic = top ? rootAgent.extension?.childTopic(top.id) : entry.kind === 'job' ? entry.job.topic : undefined;
+    const topicChildren = (rootAgent: Agent): TopicChild[] => liveRecords(rootAgent, tree.view()).filter(entry => entry.kind !== "topic").map(entry => {
+      const topic = entry.topic;
       const started = entry.kind === 'job' ? Date.parse(entry.job.startedAt) : entry.agent.runtime ? Date.parse(entry.agent.session.sessionManager.getHeader()?.timestamp ?? '') : NaN;
-      return { id: entry.record.id, kind: entry.kind, name: entry.record.title ?? '', state: entry.record.state, ...(owner !== rootAgent ? { parent: agentPath(owner) } : {}), ...(topic ? { topic } : {}), ...(Number.isFinite(started) ? { started } : {}) };
+      return { id: entry.record.id, kind: entry.kind, name: entry.record.title ?? '', state: entry.record.state, ...(entry.parent ? { parent: entry.parent } : {}), ...(topic ? { topic } : {}), ...(Number.isFinite(started) ? { started } : {}) };
     });
+    const topicProjection = (agent: Agent) => {
+      const children = topicChildren(agent), keep = new Set(children.flatMap(child => child.topic ? [child.topic] : [])), selected = tree.view();
+      if (selected.type === 'root' && selected.root.type === 'topic') keep.add(selected.root.topic);
+      return { children, keep };
+    };
     let rootRepublish = false;
     const republishRoot = () => { if (rootRepublish) return; rootRepublish = true; queueMicrotask(() => { rootRepublish = false; root().view.publish(); }); };
     const compose = (agent: Agent) => (own: Own): State => {
-      const view = agentViewOf(agent);
+      const view = agentViewOf(agent), selected = tree.view();
       const common = { ...own, jobs: [...agent.host.jobs.registry.jobs.values()].filter(job => job.mode.type === 'job' && job.state.type === 'running').map(job => job.id), dialogs: closeDialog ? [closeDialog, ...own.dialogs] : own.dialogs, pathEditor, ...(agent === tree.selected() ? { edit: edits.view() } : {}), agents: agentsFor(agent) };
-      return view.type === 'root' ? { ...common, ...agent.view.topicsState(), children: topicChildren(agent), view: { ...view, type: 'root' } } : { ...common, view: { ...view, type: 'subagent' } };
+      if (view.type !== 'root') return { ...common, view: { ...view, type: 'subagent' } };
+      const { children, keep } = topicProjection(agent);
+      return { ...common, ...agent.view.topicsState(keep), children, view: { ...view, type: 'root', selection: selected.type === 'root' ? selected.root : { type: 'all' } } };
     };
     const makeView = (agentRef: () => Agent, parent: Agent | undefined, name: string | undefined, cwd: string, topics: TopicModels | undefined): AgentView => {
       const first = !parent;
@@ -363,12 +369,12 @@ Everything after -- is message text.
         changed: () => tree?.changed(),
       });
     };
-    type Viewed = Exclude<Selection, { type: "agent" }>;
+    type Viewed = Extract<Selection, { type: "job" }>;
     const feeds = new Map<string, { selection: Viewed; feed: ReturnType<typeof jobView> }>();
     const viewedId = (current: Viewed) => current.job.id;
     const retire = (id: string) => {
       const open = feeds.get(id), current = tree.view();
-      if (!open || open.feed.subscribed() || current.type !== "agent" && viewedId(current) === id) return;
+      if (!open || open.feed.subscribed() || current.type === "job" && viewedId(current) === id) return;
       open.feed.close();
       feeds.delete(id);
     };
@@ -382,8 +388,8 @@ Everything after -- is message text.
       }
       return open.feed;
     };
-    const feedOf = (selection: Selection) => selection.type === "agent" ? selection.agent.view.feed : jobFeed(selection);
-    const sameView = (a: Selection, b: Selection): boolean => a.agent === b.agent && (a.type === "agent" ? b.type === "agent" : b.type === "job" && a.job === b.job);
+    const feedOf = (selection: Selection) => selection.type !== "job" ? selection.agent.view.feed : jobFeed(selection);
+    const sameView = (a: Selection, b: Selection): boolean => a.agent === b.agent && (a.type === "root" ? b.type === "root" && sameRootSelection(a.root, b.root) : a.type === "agent" ? b.type === "agent" : b.type === "job" && a.job === b.job);
     teardown.push(() => { for (const open of feeds.values()) open.feed.close(); });
     const switchView = (next: Selection) => {
       const previous = tree.view();
@@ -395,8 +401,8 @@ Everything after -- is message text.
       next.agent.view.publish(true);
       if (previous.agent !== next.agent) previous.agent.view.publish();
       refreshRows(next.agent);
-      incoming.show(holder);
-      if (previous.type !== "agent") retire(viewedId(previous));
+      if (incoming !== holder) incoming.show(holder);
+      if (previous.type === "job") retire(viewedId(previous));
     };
     const tree: Tree = koaAgents.createTree({
       sdk, args: sdk.pi.parseArgs(restartArgs(parsed, undefined)), cwd: process.cwd(), agentDir, facts, browser, pathEditor, makeView,
@@ -406,7 +412,7 @@ Everything after -- is message text.
           const open = feeds.get(job.id);
           open?.feed.expire(root().id);
           const current = tree.view();
-          if (current.type === 'job' && current.job === job) switchView({ type: 'agent', agent: root() });
+          if (current.type === 'job' && current.job === job) switchView({ type: "root", agent: root(), root: { type: "all" } });
           if (open) { open.feed.close(); feeds.delete(job.id); }
         }
         agent.view.publish();
@@ -416,7 +422,7 @@ Everything after -- is message text.
         const parent = root().id, inside = (member: Agent) => chain(member).includes(agent);
         for (const member of tree.all()) if (inside(member)) member.view.feed.expire(parent);
         for (const open of feeds.values()) if (inside(open.selection.agent)) open.feed.expire(parent);
-        if (inside(tree.selected())) switchView({ type: "agent", agent: root() });
+        if (inside(tree.selected())) switchView({ type: "root", agent: root(), root: { type: "all" } });
         for (const [id, open] of [...feeds]) if (inside(open.selection.agent)) retire(id);
         root().view.publish();
       },
@@ -480,7 +486,7 @@ Everything after -- is message text.
         await tree.start(sdk.pi.parseArgs(restartArgs(parsed, v.state.sessionFile ?? restoredSession)));
         restoredSession = undefined;
         v.refresh();
-        if (tree.view().type !== "agent") switchView({ type: "agent", agent: root() }); else tree.select({ type: "agent", agent: root() });
+        if (tree.view().type === "job") switchView({ type: "root", agent: root(), root: { type: "all" } }); else tree.select({ type: "root", agent: root(), root: { type: "all" } });
         refreshRows(root());
         if (!started) { started = true; tree.openInbox(); publishRoot(); }
         return true;
@@ -540,9 +546,9 @@ Everything after -- is message text.
         const entry = v.prompts.add(message, sending, files.files, warning, topic);
         try {
           const disposition = await koaAgents.submitPrompt(v.hooks.notify, session, message, { ...(files.images.length ? { images: files.images } : {}), ...(sending !== 'prompt' ? { streamingBehavior: sending } : {}), accepted: disposition => { if (disposition === 'started' && sending !== 'prompt') v.prompts.started(entry); } });
-          if (disposition === 'handled') { v.prompts.reject(entry); if (topic) v.dropEmptyTopic(topic); }
+          if (disposition === 'handled') { v.prompts.reject(entry); if (topic) v.dropEmptyTopic(topic, topicProjection(root()).keep); }
           return disposition;
-        } catch (error) { v.prompts.reject(entry); if (topic) v.dropEmptyTopic(topic); throw error; }
+        } catch (error) { v.prompts.reject(entry); if (topic) v.dropEmptyTopic(topic, topicProjection(root()).keep); throw error; }
       };
     };
     const changeQueue = (value: unknown, response: ServerResponse, req: Req, action: 'clear' | 'remove') => {
@@ -570,18 +576,18 @@ Everything after -- is message text.
               if (disposition !== 'handled') v.attached.consume(entry.attachments.map(file => file.id), disposition === 'queued' ? 'queued' : 'used');
             } catch (error) {
               const unsent = all.filter(item => returned.includes(item) || keep.indexOf(item) >= done);
-              for (const { entry } of unsent) if (entry.topic) v.dropEmptyTopic(entry.topic);
+              for (const { entry } of unsent) if (entry.topic) v.dropEmptyTopic(entry.topic, topicProjection(root()).keep);
               v.publish(); respond(response, 409, JSON.stringify({ error: errorText(error), unsent: { steering: unsent.filter(item => item.behavior === 'steer').map(item => item.entry), followUp: unsent.filter(item => item.behavior === 'follow_up').map(item => item.entry) } })); return;
             }
           }
-          for (const { entry } of returned) if (entry.topic) v.dropEmptyTopic(entry.topic);
+          for (const { entry } of returned) if (entry.topic) v.dropEmptyTopic(entry.topic, topicProjection(root()).keep);
           v.publish();
           respond(response, 200, JSON.stringify(action === 'remove' ? {} : { steering: returned.filter(item => item.behavior === 'steer').map(item => item.entry), followUp: returned.filter(item => item.behavior === 'follow_up').map(item => item.entry) }));
         } finally { v.prompts.endClear(); }
       });
     };
     type Req = { address: ViewAddress; selection: Selection; agent: Agent; valid(): boolean };
-    type Route = { method: 'GET' | 'POST'; access: Access; scope: 'agent' | 'view' | 'job'; handle(value: unknown, response: ServerResponse, req: Req): void | Promise<void> };
+    type Route = { method: 'GET' | 'POST'; handle(value: unknown, response: ServerResponse, req: Req): void | Promise<void> } & ({ scope: 'root' } | { scope: 'agent' | 'view' | 'job'; access: Access });
     const topicRoute = (handle: (value: Record<string, unknown>, response: ServerResponse, view: AgentView) => ReturnType<AgentView['nameTopic']> | undefined): Route => ({
       method: 'POST', access: 'session', scope: 'agent', handle: (value, response, req) => {
         const { agent } = req, view = agent.view, owner = agent.session;
@@ -610,17 +616,37 @@ Everything after -- is message text.
       return id;
     };
     const routes: Record<string, Route> = {
+      "/topics/unread": { method: "POST", scope: "root", handle: (value, response) => {
+        if (!isRecord(value) || typeof value.sessionId !== "string" || typeof value.epoch !== "string" || !Array.isArray(value.counts)) { respond(response, 400, "{}"); return; }
+        const counts = new Map<TopicId, number>();
+        for (const entry of value.counts) {
+          const topic = isRecord(entry) ? parseTopicId(entry.topic) : undefined;
+          if (!topic || !isRecord(entry) || typeof entry.count !== "number" || !Number.isSafeInteger(entry.count) || entry.count <= 0 || counts.has(topic)) { respond(response, 400, "{}"); return; }
+          counts.set(topic, entry.count);
+        }
+        const view = root().view;
+        if (value.sessionId !== view.state.sessionId) { respond(response, 409, "{}"); return; }
+        const accepted = view.acceptUnread(value.epoch, counts);
+        if (accepted === "stale") { respond(response, 409, "{}"); return; }
+        if (accepted === "changed") tree.records.changed();
+        respond(response, 200, "{}");
+      } },
       "/view": { method: "POST", access: "any", scope: "view", handle: (value, response) => {
-        const id = idBody(value);
-        if ("error" in id) { respond(response, 400, JSON.stringify(id)); return; }
-        const next = tree.resolveView(id.id);
+        let next: Selection | undefined;
+        if (isRecord(value) && value.type === "root" && isRecord(value.selection)) {
+          const topic = parseTopicId(value.selection.topic);
+          if (value.selection.type === "all") next = tree.resolveRoot({ type: "all" });
+          else if (value.selection.type === "topic" && topic) next = tree.resolveRoot({ type: "topic", topic });
+          else { respond(response, 400, "{}"); return; }
+        } else if (isRecord(value) && value.type === "record" && typeof value.id === "string") next = tree.resolveView(value.id);
+        else { respond(response, 400, "{}"); return; }
         if (!next || next.agent.stopping || !next.agent.runtime) { respond(response, 409, JSON.stringify({ error: "that view is not available" })); return; }
         switchView(next);
         respond(response, 200, "{}");
       } },
       "/job/earlier": { method: "POST", access: "any", scope: "job", handle: async (value, response, { selection, valid }) => {
         if (!isRecord(value) || typeof value.id !== "string" || typeof value.epoch !== "string" || typeof value.before !== "number") { respond(response, 400, JSON.stringify({ error: "A job id, epoch and offset are required" })); return; }
-        const reader = selection.type === "agent" || viewedId(selection) !== value.id ? undefined : feeds.get(value.id)?.feed;
+        const reader = selection.type !== "job" || viewedId(selection) !== value.id ? undefined : feeds.get(value.id)?.feed;
         if (!reader) { respond(response, 409, JSON.stringify({ error: "that job is not open" })); return; }
         const { epoch, before } = value;
         await withRequestSignal(response, lifetime.signal, async signal => {
@@ -636,7 +662,7 @@ Everything after -- is message text.
         respond(response, 200, "{}");
       } },
       "/job/log": { method: "GET", access: "any", scope: "job", handle: async (_value, response, { selection }) => {
-        if (selection.type === "agent") { respond(response, 409, JSON.stringify({ error: "no job is open" })); return; }
+        if (selection.type !== "job") { respond(response, 409, JSON.stringify({ error: "no job is open" })); return; }
         const log = selection.job.mode.log;
         await serveFile(response, log, basename(log), 404);
       } },
@@ -898,12 +924,12 @@ Everything after -- is message text.
         const valid = () => agent.view.state.sessionId === entrySession && (address.type === "selected" ? tree.view() === selection : !agent.stopping && tree.all().includes(agent));
         const accessScoped = () => access(agent, "alive", url.searchParams.get("sessionId") ?? undefined);
         if (request.method === 'GET' && url.pathname.startsWith('/path-previews/')) {
-          if (selection.type !== 'agent') { respond(response, 409, '{}'); return; }
+          if (selection.type === 'job') { respond(response, 409, '{}'); return; }
           accessScoped(); await previews.serve(url.pathname.slice('/path-previews/'.length), agent.view.state.sessionId, response, agent); return;
         }
         if (await stepFile(request, response, agent.view.feed.itemFile, agent.view.state.cwd, agent.view.state.home, accessScoped)) return;
         if (request.method === "GET" && ["/images/", "/history", "/items"].some(path => url.pathname.startsWith(path))) access(agent, "any", url.searchParams.get("sessionId") ?? undefined);
-        if (selection.type === "agent" ? agent.view.feed.handle(request, response, address) : request.method === "GET" && url.pathname === "/events" && jobFeed(selection).handle(request, response, address)) {
+        if (selection.type !== "job" ? agent.view.feed.handle(request, response, address) : request.method === "GET" && url.pathname === "/events" && jobFeed(selection).handle(request, response, address)) {
           return;
         }
         if (request.method === "GET" && url.pathname === "/") {
@@ -911,7 +937,8 @@ Everything after -- is message text.
           return;
         }
         if (!route || route.method !== request.method) { respond(response, 404, "{}"); return; }
-        if (selection.type !== "agent" && route.scope === "agent") { respond(response, 409, JSON.stringify({ error: "a job view takes no agent action" })); return; }
+        if (route.scope === "root") { await route.handle(value, response, { address, selection, agent: root(), valid: () => !root().stopping }); return; }
+        if (selection.type === "job" && route.scope === "agent") { respond(response, 409, JSON.stringify({ error: "a job view takes no agent action" })); return; }
         if (!valid()) throw new Error("pi session changed");
         access(agent, route.access, isRecord(value) ? value.sessionId : undefined);
         await route.handle(value, response, { address, selection, agent, valid });

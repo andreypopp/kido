@@ -1046,7 +1046,8 @@ the user started `ko server`: once its configuration is read, the
 server opens `DIR/log` and puts it on its stderr. The coordinator
 records the lifecycle of its connections (`ko_server/src/diagnostics.rs`):
 a client's hello and close, a view's open and close with its pane,
-its client and its cause, and each selection of a client. A failure
+its client and its cause, each selection of a client, and each
+OSC 7501 record that a pane's status set refused for capacity. A failure
 of the saved sessions (4.5), such as a file set aside as
 `layout.bad` or a failed opening, is one line `ko server: saved
 <operation> <path>: <reason>`. `ko server`

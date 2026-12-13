@@ -25,9 +25,9 @@ async function viewing(t: TestContext, before = "hello\n", env: NodeJS.ProcessEn
   const app = await realFixture(t, { panes: [selfPane()], replies: [{ tools }, { text: "started" }], env: { KO_RUNTIME: "", ...env } });
   await app.post("prompt", { text: "run a job", mode: "prompt", attachments: [] });
   const statuses = async () => (await app.statusRevisions()).flatMap(revision => revision.status.records);
-  await pollUntil(async () => (await statuses()).some(r => r.id.startsWith("jobs/")), 10000, "the job record");
-  const record = (await statuses()).find(r => r.id.startsWith("jobs/"))?.id ?? "";
-  const id = record.slice("jobs/".length);
+  await pollUntil(async () => (await statuses()).some(r => r.id.includes("/j/")), 10000, "the job record");
+  const record = (await statuses()).find(r => r.id.includes("/j/"))?.id ?? "";
+  const id = record.slice(record.lastIndexOf("/j/") + 3);
   let seq = 0;
   const select = (target: string) => app.feed({ id: `select-${++seq}-xxxxxx`, kind: "select", text: target });
   const close = (target: string) => app.feed({ id: `close-${++seq}-xxxxxx`, kind: "close", text: target });
@@ -80,9 +80,9 @@ test("a job view takes no agent action: abort and prompts are refused, and a vie
   assert.equal((await f.app.post("abort")).status, 409);
   assert.equal((await f.app.post("prompt", { text: "hi", mode: "prompt", attachments: [] })).status, 409);
   const self = f.states().at(0)?.view.id ?? "";
-  assert.equal((await f.app.post("view", { id: self })).status, 200);
+  assert.equal((await f.app.post("view", { type: 'record', id: self })).status, 200);
   await f.app.until(ofType("state", record => record.view.type === "root" && f.app.records().indexOf(record) > f.app.records().findIndex(isReset)));
-  assert.equal((await f.app.post("view", { id: f.id })).status, 200);
+  assert.equal((await f.app.post("view", { type: 'record', id: f.id })).status, 200);
   await pollUntil(async () => f.app.records().filter(isReset).length === 2, 5000, "the job opens again");
 });
 
@@ -124,7 +124,7 @@ test("a job end removes its record and topic row and moves selected and named vi
   const removal = changes.findIndex(revision => !revision.status.records.some(record => record.id === f.record));
   assert.ok(removal >= 0);
   assert.ok(changes.slice(removal).every(revision => !revision.status.records.some(record => record.id === f.record)));
-  assert.equal((await f.app.post("view", { id: f.id })).status, 409);
+  assert.equal((await f.app.post("view", { type: 'record', id: f.id })).status, 409);
 });
 
 for (const action of ['job/stop', 'sidebar close'] as const) test(`${action} stops a selected job and returns to the root without its record`, { timeout: 30000 }, async t => {
@@ -137,7 +137,7 @@ for (const action of ['job/stop', 'sidebar close'] as const) test(`${action} sto
   const back = await f.app.until(ofType('state', record => record.view.type === 'root' && !record.jobs.includes(f.id)), cursor);
   assert.equal(back.view.id, root);
   await pollUntil(async () => !(await f.app.statusRevisions()).at(-1)?.status.records.some(record => record.id === f.record), 5000, 'the stopped job record is removed');
-  assert.equal((await f.app.post('view', { id: f.id })).status, 409);
+  assert.equal((await f.app.post('view', { type: 'record', id: f.id })).status, 409);
 });
 
 test("a transcript job card loses its open link when the job ends", { timeout: 30000 }, async t => {

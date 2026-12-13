@@ -1446,7 +1446,12 @@ impl State {
                 }
             }
             Event::Record(report) => {
-                let _ = self.set_status(poll, id, report, crate::telemetry::Writer::Terminal);
+                if self
+                    .set_status(poll, id, report, crate::telemetry::Writer::Terminal)
+                    .is_err()
+                {
+                    self.record(diagnostics::Event::StatusRefused { pane: id });
+                }
             }
             Event::Foreground(foreground) => {
                 if self.panes.find_mut(id).is_some_and(crate::resume::reap) {
@@ -2448,6 +2453,61 @@ mod tests {
     use std::os::unix::net::UnixStream;
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn an_osc_status_capacity_refusal_records_a_diagnostic_without_mutation() {
+        let exe =
+            PathBuf::from(std::env::var_os("KO_PANE_EXE").expect("KO_PANE_EXE names ko-pane"));
+        let mut rig = Rig::new(scratch("status-refused"), exe, "exec cat");
+        rig.state.config.diagnostics = crate::config::Diagnostics::Events { cap: 1024 };
+        let mut refused = None;
+        for index in 0..200 {
+            let report: ko_wire::protocol::StatusReport = ko_wire::protocol::decode(&serde_json::to_vec(&serde_json::json!({"type":"set","id":format!("r{index}"),"state":"idle","msg":"x".repeat(2048)})).unwrap()).unwrap();
+            if rig
+                .state
+                .set_status(
+                    &mut rig.poll,
+                    rig.pane,
+                    report.clone(),
+                    crate::telemetry::Writer::Route,
+                )
+                .is_err()
+            {
+                refused = Some(report);
+                break;
+            }
+        }
+        let report = refused.expect("the records fill the byte budget");
+        let before = rig
+            .state
+            .panes
+            .find(rig.pane)
+            .unwrap()
+            .telemetry()
+            .records
+            .published();
+        rig.state.take_diagnostics();
+        rig.state.event(
+            &mut rig.poll,
+            rig.pane,
+            crate::pane_proc::Event::Record(report),
+        );
+        assert_eq!(
+            rig.state
+                .panes
+                .find(rig.pane)
+                .unwrap()
+                .telemetry()
+                .records
+                .published(),
+            before
+        );
+        let events = rig.state.take_diagnostics();
+        assert_eq!(
+            events,
+            vec![crate::diagnostics::Event::StatusRefused { pane: rig.pane }]
+        );
+    }
 
     #[test]
     fn opening_drops_a_missing_runtime_without_starting_a_program() {

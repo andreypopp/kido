@@ -4630,6 +4630,10 @@
           "protocol": {
             "type": "string"
           },
+          "status_record_byte_limit": {
+            "minimum": 0,
+            "type": "integer"
+          },
           "status_record_limit": {
             "minimum": 0,
             "type": "integer"
@@ -4643,7 +4647,8 @@
           "vt",
           "build",
           "instance",
-          "status_record_limit"
+          "status_record_limit",
+          "status_record_byte_limit"
         ],
         "type": "object"
       },
@@ -5161,14 +5166,14 @@
                 "items": {
                   "$ref": "#/components/schemas/StatusRecord"
                 },
-                "maxItems": 64,
+                "maxItems": 65536,
                 "type": "array"
               },
               "roots": {
                 "items": {
                   "$ref": "#/components/schemas/StatusId"
                 },
-                "maxItems": 64,
+                "maxItems": 65536,
                 "minItems": 1,
                 "type": "array"
               },

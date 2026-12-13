@@ -4,10 +4,10 @@ import { randomUUID } from "node:crypto";
 import { EventEmitter, once } from "node:events";
 import type { TestContext } from "node:test";
 import { hostFacts, type Agent, type AgentHost, type Delivery } from "./koa-agents.ts";
-import { foldTopics, resolveTopicRef, stepTopics, TOPIC, allTopics, topicLabel } from './koa-topics.ts';
+import { noTopics, topicSnapshot, foldTopics, resolveTopicRef, stepTopics, TOPIC, allTopics, topicLabel } from './koa-topics.ts';
 import { parseTopicId } from './records.ts';
 import type { CompletionContext } from "./completion-context.ts";
-import { createPublisher, deriveRecords } from "./koa-status.ts";
+import { createPublisher, deriveRecords, jobRecord } from "./koa-status.ts";
 import type { PageRecord } from "./koa-records.ts";
 
 import assert from "node:assert/strict";
@@ -432,9 +432,12 @@ type Entry = { type: "custom"; customType: string; data: Record<string, unknown>
 
 // A tree member that has only the fields a test names; the extension reads no others.
 export const stubAgent = (fields: object): Agent => {
-  const agent: Agent = Object.assign(Object.create(null), fields);
+  const agent: Agent = Object.assign(Object.create(null), { id: randomUUID() }, fields);
   if (agent.view) {
     agent.view.life ??= { type: "ready" };
+    if (!agent.view.topics) Object.assign(agent.view, { topics: noTopics() });
+    agent.view.unreadCounts ??= () => new Map();
+    agent.view.topicsState ??= () => topicSnapshot(agent.view.topics);
     agent.view.root.message ??= "";
   }
   return agent;
@@ -455,9 +458,9 @@ export function createChannel(active = true) {
     stepTopics(topics, { type: 'custom', id: '00000000', parentId: null, timestamp: new Date().toISOString(), customType: TOPIC, data: { topic, change: { type: 'name', name: ref.name, by: 'model' } } });
     return topic;
   }, feed: {}, state: { name: "Self", cwd: process.cwd(), dialogs: [] }, root: { value: "idle" } } });
-  const records = createPublisher({ active: active && !!facts.pane && facts.insideKo, pane: facts.pane ?? "", derive: budget => deriveRecords(self, viewing.job ? { type: "job", agent: self, job: viewing.job } : { type: "agent", agent: self }, budget) });
+  const records = createPublisher({ active: active && !!facts.pane && facts.insideKo, pane: facts.pane ?? "", derive: (budget, bytes) => deriveRecords(self, viewing.job ? { type: "job", agent: self, job: viewing.job } : { type: "root", agent: self, root: { type: "all" } }, budget, bytes) });
   const host: AgentHost = {
-    self, get facts() { return hostFacts(process.env); }, browser: false, pathEditor: true, trusted: undefined, records, jobs: createJobs({ changed: () => records.changed(), path: () => "jobs", sink: () => host.extension, place: { type: "machine" }, view: { output() {}, changed() {} } }), extension: undefined,
+    self, get facts() { return hostFacts(process.env); }, browser: false, pathEditor: true, trusted: undefined, records, jobs: createJobs({ changed: () => records.changed(), path: job => jobRecord(self, job), sink: () => host.extension, place: { type: "machine" }, view: { output() {}, changed() {} } }), extension: undefined,
     deliver: unused,
     panesChanged() {}, notify() {}, scope: () => [], find: () => undefined, spawn: unused, stop: unused, stopDescendants: async () => {},
   };

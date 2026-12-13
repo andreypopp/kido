@@ -1,13 +1,12 @@
 import type { Topic, TopicChild } from '../koa-records.ts';
 import type { TopicKid } from '../../webview/ui/topic-row.ts';
-import type { RootSelection, TopicId } from '../records.ts';
+import { sameRootSelection, type RootSelection, type TopicId } from '../records.ts';
 
 export function createTopics(deps: { changed(): void }) {
   let session: string | undefined;
   const all: RootSelection = { type: 'all' };
   const sessions = new Map<string | undefined, { shown: RootSelection; known: Map<TopicId, Topic>; aliases: Map<TopicId, TopicId> }>();
   const shown = () => sessions.get(session)?.shown ?? all;
-  const same = (a: RootSelection, b: RootSelection) => a.type === 'all' ? b.type === 'all' : b.type === 'topic' && a.topic === b.topic;
   return {
     shown,
     state(id: string | undefined, topics: readonly Topic[], merged: readonly [TopicId, TopicId][], saved: RootSelection | undefined): { selection?: { from: RootSelection; to: RootSelection }; moves: { from: TopicId; to: TopicId | undefined }[] } {
@@ -18,15 +17,15 @@ export function createTopics(deps: { changed(): void }) {
       const target: RootSelection = resolved && known.has(resolved) ? { type: 'topic', topic: resolved } : all;
       const moves = [...before?.known.keys() ?? []].filter(topic => !known.has(topic)).map(topic => ({ from: topic, to: aliases.get(topic) }));
       session = id; sessions.set(id, { shown: target, known, aliases });
-      if (!same(from, target)) deps.changed();
-      return { ...(sameSession && !same(from, target) ? { selection: { from, to: target } } : {}), moves };
+      if (!sameRootSelection(from, target)) deps.changed();
+      return { ...(sameSession && !sameRootSelection(from, target) ? { selection: { from, to: target } } : {}), moves };
     },
     ordered(rows: readonly Topic[]): Topic[] {
       return [...rows].sort((a, b) => b.at - a.at);
     },
     show(selection: RootSelection): void {
       const current = sessions.get(session);
-      if (current && !same(selection, current.shown) && (selection.type === 'all' || current.known.has(selection.topic))) {
+      if (current && !sameRootSelection(selection, current.shown) && (selection.type === 'all' || current.known.has(selection.topic))) {
         current.shown = selection; deps.changed();
       }
     },

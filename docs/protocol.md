@@ -660,9 +660,12 @@ occurs once. The server does not read the id grammar further, so a
 writer that wants each record's ancestors present must send them; koa
 does (design-koa.md, "Status records and signals"). An invalid body is
 400 `invalid`. The change is atomic: when the records outside the
-roots and the new records together exceed the server's limit
-(`status_record_limit` of `GET /version`), the reply is 409 `refused`
-and nothing changes; a replacement never evicts. Otherwise the root
+roots and the new records together exceed either of the server's
+bounds, a count of records (`status_record_limit` of `GET /version`)
+and a byte budget on the JSON of the pane's whole record array
+(`status_record_byte_limit`; design-program-status.md, "The record
+set"), the reply is 409 `refused` and nothing changes; a replacement
+never evicts. Otherwise the root
 record and every record outside the roots stay, each retained id keeps
 its `started`, and a changed set increases the serial once. An equal
 replacement, such as a retry after a lost response, changes nothing.
@@ -1247,7 +1250,8 @@ spelling. The pane is an agent pane: `Kind::is_agent` and not dead
 (design-program-status.md, "Pane kinds"). A non-root record must be
 a published record of that pane with `promptable`: its program says
 that it delivers a prompt for that record to the agent the record
-stands for (koa sets it on its `agents/...` records, never on a job;
+stands for (koa sets it on its subagent records, never on a job or a
+topic;
 an OSC record cannot set it). A record adds no authority: it is an
 address inside a pane the caller may already prompt. The text form
 `pane_N` or `pane_N/<record id>` is the CLI's `--target` and the C

@@ -67,8 +67,8 @@ export function resolveTopic(topics: Topics, topic: TopicId): TopicId {
   while ((next = topics[state].merges.get(topic)) !== undefined) topic = next;
   return topic;
 }
-export function topicSnapshot(topics: Topics, queued: ReadonlyMap<TopicId, number> = new Map()) {
-  const keep = new Set(queued.keys());
+export function topicSnapshot(topics: Topics, queued: ReadonlyMap<TopicId, number> = new Map(), kept: ReadonlySet<TopicId> = new Set()) {
+  const keep = new Set([...queued.keys(), ...kept]);
   const rows = topicList(topics, keep).map(row => ({ ...row, at: Math.max(row.at, queued.get(row.id) ?? 0) })), visible = new Set(rows.map(row => row.id));
   const data = topics[state], edges = new Map(data.merges), result: [TopicId, TopicId][] = [];
   for (const [from, into] of data.receivers) if (!visible.has(from) && !edges.has(from)) edges.set(from, into);
@@ -94,6 +94,9 @@ export function topicList(topics: Topics, keep: ReadonlySet<TopicId> = new Set()
   return rows.filter(row => occupied.has(row.id));
 }
 export function allTopics(topics: Topics): Topic[] { return topicRows(topics).rows; }
+export function topicIndices(topics: Topics): Map<TopicId, number> {
+  return new Map([...topics[state].rows.keys()].map((id, index) => [id, index]));
+}
 function topicRows(topics: Topics): { rows: Topic[]; occupied: Set<TopicId> } {
   const data = topics[state], rows = new Map<TopicId, Topic>(), occupied = new Set<TopicId>();
   for (const row of data.rows.values()) {

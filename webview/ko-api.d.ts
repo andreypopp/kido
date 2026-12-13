@@ -1795,6 +1795,7 @@ export interface components {
             build: string;
             instance: components["schemas"]["Instance"];
             protocol: string;
+            status_record_byte_limit: number;
             status_record_limit: number;
             vt: string;
         };

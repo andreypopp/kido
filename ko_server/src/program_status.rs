@@ -2,8 +2,7 @@ use ko_sys::clock::Mono;
 
 use ko_wire::ids::StatusId;
 use ko_wire::protocol::{
-    Foreground, MAX_STATUS_RECORDS, ProgramRecord, ProgramState, ProgramStatus, StatusRecord,
-    StatusReport,
+    Foreground, ProgramRecord, ProgramState, ProgramStatus, StatusRecord, StatusReport,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -11,17 +10,8 @@ pub(crate) struct CapacityExceeded;
 
 fn convert(report: StatusRecord, started: Option<u64>) -> ProgramRecord {
     ProgramRecord {
-        id: report.id,
-        colour: report.colour,
-        label: report.label.map(String::from),
-        state: report.state,
-        app: report.app.map(String::from),
-        title: report.title.map(String::from),
-        msg: report.msg.map(String::from),
         started,
-        selection: report.selection,
-        closeable: report.closeable,
-        promptable: report.promptable,
+        ..report.into()
     }
 }
 
@@ -80,9 +70,6 @@ impl Set {
                         .any(|root| record.id.is_within(root))
                 };
                 let preserved = self.records.iter().filter(|record| !owned(record)).count();
-                if preserved + replacement.records().len() > MAX_STATUS_RECORDS {
-                    return Err(CapacityExceeded);
-                }
                 let mut updates: Vec<_> = replacement
                     .records()
                     .iter()
@@ -106,6 +93,9 @@ impl Set {
                 }
                 updates.sort_by(|a, b| a.id.cmp(&b.id));
                 candidate.extend(updates);
+                if !ProgramRecord::fits_capacity(&candidate) {
+                    return Err(CapacityExceeded);
+                }
                 if candidate == self.records {
                     return Ok(false);
                 }
@@ -116,9 +106,6 @@ impl Set {
         };
         let id = &report.id;
         let rebound = id.is_root() && self.owner != owner;
-        if id.is_root() {
-            self.owner = owner;
-        }
         let stored = self.records.iter().position(|record| &record.id == id);
         let started = if id.is_root() {
             None
@@ -128,16 +115,25 @@ impl Set {
                 .or(Some(now.nanos()))
         };
         let record = convert(report, started);
+        let mut candidate = self.records.clone();
         if let Some(index) = stored {
-            if self.records.get(index) == Some(&record) {
+            if candidate.get(index) == Some(&record) {
+                if record.id.is_root() {
+                    self.owner = owner;
+                }
                 return Ok(rebound && self.changed());
             }
-            self.records.remove(index);
+            candidate.remove(index);
         }
-        if self.records.len() >= MAX_STATUS_RECORDS {
-            self.records.remove(0);
+        let is_root = record.id.is_root();
+        candidate.push(record);
+        if !ProgramRecord::fits_capacity(&candidate) {
+            return Err(CapacityExceeded);
         }
-        self.records.push(record);
+        self.records = candidate;
+        if is_root {
+            self.owner = owner;
+        }
         self.unbind_without_root();
         Ok(self.changed())
     }
@@ -248,6 +244,10 @@ mod tests {
         }
     }
 
+    fn replace(records: serde_json::Value) -> StatusReport {
+        ko_wire::protocol::decode::<StatusReport>(&serde_json::to_vec(&serde_json::json!({"type":"replace_subtrees","roots":["agents","jobs"],"records":records})).unwrap()).unwrap()
+    }
+
     #[test]
     fn replacements_are_atomic_and_keep_starts() {
         let mut found = set_of(&[("", "koa"), ("outside", ""), ("agents/a", "")]);
@@ -259,9 +259,6 @@ mod tests {
                 Some(Owner::Foreground(foreground.clone())),
             )
             .unwrap();
-        let replace = |records: serde_json::Value| {
-            ko_wire::protocol::decode::<StatusReport>(&serde_json::to_vec(&serde_json::json!({"type":"replace_subtrees","roots":["agents","jobs"],"records":records})).unwrap()).unwrap()
-        };
         let body = serde_json::json!([
             {"id":"agents/a", "state":"working", "title":"new"},
             {"id":"agents/a/jobs/b", "state":"idle"}
@@ -309,8 +306,8 @@ mod tests {
         );
         assert_eq!(found.records, before);
         assert_eq!(found.serial, serial + 1);
-        let full: Vec<_> = (0..64)
-            .map(|i| serde_json::json!({"id":format!("jobs/j{i}"),"state":"idle"}))
+        let full: Vec<_> = (0..150)
+            .map(|i| serde_json::json!({"id":format!("jobs/j{i}"),"state":"idle","msg":"x".repeat(2048)}))
             .collect();
         assert_eq!(
             found.apply(replace(serde_json::json!(full)), Mono::from_nanos(5), None),
@@ -340,6 +337,61 @@ mod tests {
                 .started,
             Some(7)
         );
+    }
+
+    #[test]
+    fn status_capacity_preserves_large_trees_and_refuses_bytes_atomically() {
+        let mut found = Set::default();
+        let records: Vec<_> = (0..100)
+            .map(|i| serde_json::json!({"id":format!("jobs/j{i}"),"state":"idle"}))
+            .collect();
+        assert_eq!(
+            found.apply(
+                replace(serde_json::json!(records)),
+                Mono::from_nanos(1),
+                None
+            ),
+            Ok(true)
+        );
+        assert_eq!(found.records.len(), 100);
+        let before = found.published();
+        let records: Vec<_> = (0..150)
+            .map(|i| serde_json::json!({"id":format!("jobs/j{i}"),"state":"idle","msg":"x".repeat(2048)}))
+            .collect();
+        assert_eq!(
+            found.apply(
+                replace(serde_json::json!(records)),
+                Mono::from_nanos(2),
+                None
+            ),
+            Err(CapacityExceeded)
+        );
+        assert_eq!(found.published(), before);
+        for i in 0..10 {
+            let report: StatusReport = serde_json::from_value(serde_json::json!({"type":"set","id":format!("outside/r{i}"),"state":"idle","msg":"x".repeat(2048)})).unwrap();
+            found.apply(report, Mono::from_nanos(2), None).unwrap();
+        }
+        let within: Vec<_> = (0..120).map(|i| serde_json::json!({"id":format!("jobs/j{i}"),"state":"idle","msg":"x".repeat(2048)})).collect();
+        let report = replace(serde_json::json!(within));
+        let StatusReport::ReplaceSubtrees { replacement } = &report else {
+            panic!("replacement");
+        };
+        assert!(replacement.fits_capacity());
+        let before = found.published();
+        assert_eq!(
+            found.apply(report, Mono::from_nanos(2), None),
+            Err(CapacityExceeded)
+        );
+        assert_eq!(found.published(), before);
+        for i in 0..150 {
+            let report: StatusReport = serde_json::from_value(serde_json::json!({"type":"set","id":format!("large/r{i}"),"state":"idle","msg":"x".repeat(2048)})).unwrap();
+            let before = found.published();
+            if found.apply(report, Mono::from_nanos(3), None).is_err() {
+                assert_eq!(found.published(), before);
+                return;
+            }
+        }
+        panic!("oversized set was accepted");
     }
 
     #[test]
@@ -411,7 +463,7 @@ mod tests {
     }
 
     #[test]
-    fn sixty_five_records_evict_the_oldest_updated_and_an_identical_report_moves_nothing() {
+    fn sixty_five_records_are_retained_and_an_identical_report_moves_nothing() {
         let mut found = Set::default();
         for index in 0..64 {
             assert!(
@@ -441,15 +493,15 @@ mod tests {
                 .unwrap()
         );
         let published = ids(&found);
-        assert_eq!(published.len(), 64);
-        assert!(!published.contains(&"r00".to_owned()));
+        assert_eq!(published.len(), 65);
+        assert!(published.contains(&"r00".to_owned()));
         assert!(published.contains(&"r01".to_owned()));
         assert!(
             found
                 .apply(working("another", 1), Mono::from_nanos(1), None)
                 .unwrap()
         );
-        assert!(!ids(&found).contains(&"r02".to_owned()));
+        assert!(ids(&found).contains(&"r02".to_owned()));
         assert!(ids(&found).contains(&"r01".to_owned()));
     }
 

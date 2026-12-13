@@ -486,7 +486,7 @@ test("a routed async_bash is an exec session with a host log, a notice, and canc
     const gate = join(t.rt, "gate");
     const command = `env; printf 'before\\n'; ${gatedCommand(gate, "", "after\n", 3)}`;
     const result = await withEnv({ HOST_SECRET: "host-only" }, () => run(s, "async_bash", { topic: '00000000', command, name: "build", stream: true }));
-    const records = () => getRows(fx.posts(`/panes/${process.env.KO_PANE}/status`).at(-1), "records").filter(record => record.id === `jobs/${jobId(result)}`);
+    const records = () => getRows(fx.posts(`/panes/${process.env.KO_PANE}/status`).at(-1), "records").filter(record => typeof record.id === "string" && record.id.endsWith(`/j/${jobId(result)}`));
     await pollUntil(() => records()[0]?.state === "working");
     await pollUntil(() => fx.running() === baseline + 1);
     await pollUntil(() => getList(at(fx.execLog(), -1).request, "argv")[2] === command);

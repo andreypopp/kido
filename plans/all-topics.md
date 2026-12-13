@@ -400,8 +400,15 @@ the repository's 15-minute limit. Plan-only check: `scripts/lint.sh docs`.
 Run after unit 3, before unit 4's closing integration. It also depends on
 `reccolor-mgr`'s record-colour unit landing on main and being merged into
 all-topics first. This is a coordinated Koa/ko/client unit, not a koa-only
-unit. Publish each active, non-archived topic subject to capacity: idle,
-no unread/running mark, with its topic colour index. Use the route-only
+unit. Design: `~/Workspace/kido-design/app/design/sidebar/topic-rows.html`
+form 1 (one line, a count), with the designer's rules: the shown topic has
+the strong selection band, the pane row and other records the pale one; on
+all topics the pane row has the strong band and no topic is marked; the
+folded pane row shows no total. Publish each active, non-archived topic,
+in creation order, subject to capacity: idle, no msg (one line), with its
+topic colour index as its `colour`, and its unread count as the record
+`label` (Koa formats it: the number, `99+` above 99). The label is absent
+when the count is zero and on the topic the page shows. No running mark. Use the route-only
 `RecordColour` (u8, 0..=5) supplied on StatusRecord and ProgramRecord by
 that dependency; do not introduce a second colour type or OSC encoding. Publish its topic record
 with its name (or `New topic`), selectable but
@@ -414,16 +421,19 @@ its entry union with topic, and factor the child-topic derivation from
 `koa/koa.ts:312` into this owner: use the top child's topic, resolve merges,
 and use a root job's own topic, as the widget does. Keep the agent tree
 inside each topic. Designer rule: display topics oldest-created first,
-not in widget activity order. Encode `topic/<16-hex-creation-index>-<id>`;
+not in widget activity order. Encode `topic/<8-hex-creation-index>-<key>`;
 derive the index from the topic fold's insertion order, including dropped
 and merged entries, so archive/restore never renumbers it. Keep the actual
 topic id in the address, so an old session's click cannot hit a new topic.
 Child ids append `/a/<session-key>` for each agent and `/j/<job-id>` for
-a job; encode the full 128-bit session id as 22 base64url characters,
-never a name or a truncated prefix. At depth two, a 36-character topic id
-and an eight-character job id give 120 bytes/eight segments, within
-`StatusId`'s limits (`ko_wire/src/ids.rs:230`). If a session id is not
-128-bit, resolve its codec before implementation. Names remain titles.
+a job. A session key is the full 128-bit id as 22 base64url characters,
+never a name or a truncated prefix. A topic key is `u` and those 22
+characters for a 128-bit id (32 hex digits), else the raw id when it has
+at most 23 characters (an imported pi entry id); another id gets no
+record, and its children go under `z/`. The topic segment is then at most
+32 bytes, within `StatusId`'s 32-byte segment, 128-byte id and depth 8
+(`ko_wire/src/ids.rs:230`). Addresses decode only by matching live
+entries. Names remain titles.
 `agentPath` now returns this status address, not name-based ancestry;
 `jobsPath`/`jobRecord` take the actual job so root jobs can have different
 prefixes. Agents retain promptable/closeable; jobs retain closeable and

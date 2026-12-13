@@ -490,6 +490,85 @@ import WebKit
         XCTAssertEqual(table.visualReloadCount, reloads, "pane selection must not reload the table")
     }
 
+    func testKoaTopicRecords() async throws {
+        let previousNow = SidebarView.visualNow
+        SidebarView.visualNow = 300_000_000_000
+        defer { SidebarView.visualNow = previousNow }
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 292, height: 390),
+                          styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+        window.colorSpace = .displayP3
+        let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
+        list.captionDelay = 0
+        window.contentView = list
+        let pane = SidebarRow.ID.pane(.init(number: 0), .init(number: 2000))
+        let stop = "topic/00000000-uEREREREREREREREREREREQ"
+        let docs = "topic/00000001-uIiIiIiIiIiIiIiIiIiIiIg"
+        let release = "topic/00000002-uMzMzMzMzMzMzMzMzMzMzMw"
+        let flake = "topic/00000003-uRERERERERERERERERERERA"
+        let stopRow = SidebarRow.ID.program(.init(number: 0), .init(number: 2000), Data(stop.utf8))
+        let board = NSPasteboard(name: .init("koa-topics-" + UUID().uuidString))
+        defer { board.releaseGlobally() }
+        let colors = try XCTUnwrap(GhosttyRuntime(pasteboard: board))
+        for dark in [false, true] {
+            colors.previewTheme(dark ? "kido-dark" : "kido-light")
+            colors.flushTheme()
+            try await drain(colors)
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            list.theme = colors.chromeTheme
+            list.terminalDark = dark
+            list.layer?.backgroundColor = colors.background.cgColor
+            for selected in [true, false] {
+                let records: [KoSchema.ProgramRecord] = [
+                    .working(.init(app: "koa", id: "")),
+                    .idle(.init(colour: 0, id: stop, selection: .offered, title: "Stop the server only without clients")),
+                    .working(.init(closeable: true, id: stop + "/a/VVVVVVVVVVVVVVVVVVVVVQ", msg: "reading stop.rs", promptable: true, selection: .offered, started: 48_000_000_000, title: "@planner")),
+                    .working(.init(closeable: true, id: stop + "/j/abcdef12", selection: .offered, started: 235_000_000_000, title: "make e2e")),
+                    .idle(.init(colour: 1, id: docs, label: "3", selection: .offered, title: "Protocol docs, section 4")),
+                    .idle(.init(colour: 2, id: release, selection: selected ? .selected : .offered, title: "Release 0.32")),
+                    .idle(.init(colour: 3, id: flake, label: "99+", selection: .offered, title: "The e2e flake on Linux")),
+                    .working(.init(closeable: true, id: "z/a/ZmZmZmZmZmZmZmZmZmZmZg", promptable: true, selection: .offered, started: 180_000_000_000, title: "@unfiled")),
+                ]
+                let fixture = fixtureSnapshot(window: 2000, pane: 2000, [("main", [
+                    .item(fixtureItem(2000, "@ko", piLifecycle(.running(.init())), records: records)),
+                    .item(fixtureItem(2001, "Terminal", shellLifecycle())),
+                    .item(fixtureItem(2002, "@docs", piLifecycle())),
+                ])])
+                list.showFixture(fixture, expanded: [pane, stopRow])
+                let root = try XCTUnwrap(list.visualRows.first { $0.id == pane })
+                XCTAssertEqual(root.focus, selected ? .within : .selected)
+                for (title, colour) in [("Stop the server only without clients", 0), ("Protocol docs, section 4", 1), ("Release 0.32", 2), ("The e2e flake on Linux", 3)] {
+                    let row = try XCTUnwrap(list.visualRows.first { $0.title == title })
+                    XCTAssertEqual(row.colour, colour)
+                    XCTAssertEqual(list.theme.titleInk(row), list.theme.recordInk(colour))
+                    XCTAssertEqual(row.secondText, "")
+                    XCTAssertEqual(list.metrics.height(row), 23)
+                    XCTAssertNil(row.closing)
+                }
+                let shown = try XCTUnwrap(list.visualRows.first { $0.title == "Release 0.32" })
+                XCTAssertEqual(shown.focus, selected ? .selected : .within)
+                XCTAssertNil(shown.label)
+                XCTAssertEqual(list.visualRows.first { $0.title == "Protocol docs, section 4" }?.label, "3")
+                XCTAssertEqual(list.visualRows.first { $0.title == "The e2e flake on Linux" }?.label, "99+")
+                XCTAssertEqual(list.visualRows.filter(\.focused).count, 1)
+                sidebarSnapshot(list, "\(selected ? "topic" : "all")-\(dark ? "dark" : "light")")
+                list.setExpanded(stopRow, false)
+                let foldedTopic = try XCTUnwrap(list.visualRows.first { $0.id == stopRow })
+                XCTAssertFalse(foldedTopic.hidden.isEmpty)
+                XCTAssertEqual(list.theme.titleInk(foldedTopic), list.theme.recordInk(0))
+                if !selected {
+                    list.setExpanded(pane, false)
+                    let foldedPane = try XCTUnwrap(list.visualRows.first { $0.id == pane })
+                    XCTAssertEqual(foldedPane.focus, .selected)
+                    XCTAssertNil(foldedPane.label)
+                    let cell = try XCTUnwrap(list.visualTable.view(atColumn: 0, row: 0, makeIfNecessary: true) as? SidebarCell)
+                    XCTAssertEqual(cell.clock, "")
+                    XCTAssertFalse(list.visualRows.contains { if case .program = $0.id { true } else { false } })
+                    sidebarSnapshot(list, dark ? "folded-dark" : "folded-light")
+                }
+            }
+        }
+    }
+
     func testRecordColours() async throws {
         let cssURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("webview/ui/topic-colour.css")
         let css = try String(contentsOf: cssURL, encoding: .utf8)

@@ -21,7 +21,7 @@ use ko_wire::http::{Head, MAX_HEAD};
 use ko_wire::protocol::{CloseCode, CloseReason, EXEC_CHUNK};
 use ko_wire::ws::{self, RECORD_HEADER};
 const MAX_HEADER: usize = 10 + RECORD_HEADER;
-const MAX_MESSAGE: usize = 1 << 20;
+use ko_wire::ws::MAX_MESSAGE;
 const MAX_SENT: usize = 32 << 20;
 pub(crate) const PING_INTERVAL: Duration = Duration::from_secs(30);
 const PONG: Duration = Duration::from_secs(10);

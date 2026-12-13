@@ -16,6 +16,7 @@ const isTopicId = (value: string): value is TopicId => /^[0-9a-f-]{8,36}$/.test(
 export const parseTopicId = (value: unknown): TopicId | undefined => typeof value === 'string' && isTopicId(value) ? value : undefined;
 
 export type RootSelection = { type: 'all' } | { type: 'topic'; topic: TopicId };
+export const sameRootSelection = (a: RootSelection, b: RootSelection): boolean => a.type === 'all' ? b.type === 'all' : b.type === 'topic' && a.topic === b.topic;
 export const parseRootSelection = (value: unknown): RootSelection | undefined => {
   if (value === 'all') return { type: 'all' };
   const topic = parseTopicId(value);

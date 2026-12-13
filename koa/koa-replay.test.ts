@@ -42,6 +42,22 @@ async function start(t: TestContext, name: string) {
   return { base, json, events, status: () => json("replay/status"), dir };
 }
 
+test('topic side channels validate their scope without consuming replay steps', async t => {
+  const app = await start(t, 'hold'), feed = await app.events();
+  await feed.until(ofType('state'));
+  const counts = { sessionId: 's1', epoch: 'e1', counts: [{ topic: fixtureTopic, count: 3 }] };
+  assert.equal((await app.json('topics/unread', counts)).status, 200);
+  assert.equal((await app.json('topics/unread', { ...counts, epoch: 'stale' })).status, 409);
+  assert.equal((await app.json('topics/unread', { ...counts, counts: [{ topic: fixtureTopic, count: 0 }] })).status, 400);
+  assert.equal((await app.json('view', { type: 'root', sessionId: 's1', selection: { type: 'topic', topic: 'deadbeef' } })).status, 409);
+  assert.equal((await app.json('view', { type: 'root', sessionId: 's1', selection: { type: 'topic', topic: fixtureTopic } })).status, 200);
+  await feed.until(ofType('state', record => record.view.type === 'root' && record.view.selection.type === 'topic'));
+  assert.equal(feed.state.records.filter(ofType('reset')).length, 1);
+  const reconnect = await app.events(), selected = await reconnect.until(ofType('state'));
+  assert.deepEqual(selected.view.type === 'root' && selected.view.selection, { type: 'topic', topic: fixtureTopic });
+  assert.deepEqual((await app.status()).body, { step: 0, total: 2, mismatches: 0, pending: [] });
+});
+
 test("a held reply waits for its release, then pushes its after records; a disconnect is no mismatch", async t => {
   const app = await start(t, "hold");
   const feed = await app.events();

@@ -380,14 +380,11 @@ export type JobSink = {
 };
 
 // The jobs of one agent live as long as the agent: a reload replaces the extension that delivers their notices, not them.
-export function createJobs(options: { changed(): void; path: () => string; sink: () => JobSink | undefined; view: JobsView | undefined; place: JobPlace }) {
+export function createJobs(options: { changed(): void; path: (job: BackgroundJob) => string; sink: () => JobSink | undefined; view: JobsView | undefined; place: JobPlace }) {
   const registry = createJobRegistry("");
   let working = false;
   const recordOf = (record: string): BackgroundJob | undefined => {
-    const prefix = `${options.path()}/`;
-    if (!record.startsWith(prefix)) return;
-    const job = registry.jobs.get(record.slice(prefix.length));
-    return job && isBackgroundJob(job) && job.state.type === "running" ? job : undefined;
+    return [...registry.jobs.values()].find((job): job is BackgroundJob => isBackgroundJob(job) && job.state.type === "running" && options.path(job) === record);
   };
   const interval = (): number => envMs("KO_STREAM_INTERVAL_MS", 5000);
   const untilDue = (stream: BackgroundJob["mode"]["stream"]): number => stream.lastBatch + interval() - performance.now();
@@ -460,7 +457,7 @@ export function createJobs(options: { changed(): void; path: () => string; sink:
     detach(): void { for (const job of background()) detachJob(job); },
     owns: (record: string): boolean => recordOf(record) !== undefined,
     job(key: string): BackgroundJob | undefined {
-      const job = registry.jobs.get(key.startsWith(`${options.path()}/`) ? key.slice(options.path().length + 1) : key);
+      const job = registry.jobs.get(key) ?? [...registry.jobs.values()].find(job => isBackgroundJob(job) && options.path(job) === key);
       return job && isBackgroundJob(job) ? job : undefined;
     },
     reference: (job: BackgroundJob): JobRef => jobReference(job, options.place),

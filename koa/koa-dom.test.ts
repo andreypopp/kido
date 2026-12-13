@@ -25,9 +25,10 @@ import { pathToken } from './path-token.ts';
 import { promptHistory } from './page/history.ts';
 import { webcrypto } from 'node:crypto';
 import { ATTACHMENT_LIMITS, pathArg, newestTopic } from "./koa-records.ts";
-import { jobEndText, parseTopicId, parseRootSelection, relationWords } from "./records.ts";
+import { jobEndText, sameRootSelection, parseTopicId, parseRootSelection, relationWords } from "./records.ts";
 import type { PromptMode } from "./koa-records.ts";
 import { singleTopicTypedFixture, fixtureTopic } from './testdata/single-topic.ts';
+import { createTopicHost } from './testdata/topic-host.ts';
 import { createTopics, topicKids } from './page/topics.ts';
 import { scenarios, A, B, session } from './testdata/scenarios/topics.ts';
 import { heldAnchor, scrollInitial, scrollMemory, scrollStored, reduce, place, scrollWindow } from "./page/scroll.ts";
@@ -462,7 +463,7 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single') {
   const mountPath = (_host: unknown) => ({ render: (path: unknown) => { Reflect.set(context.window, 'pathShown', path); }, closeMenu: () => false });
   let topicOrder: string[] = [];
   const mountTopics = (_host: unknown) => ({ order: () => topicOrder, render: (model: { focus(): void; [key: string]: unknown } | undefined) => { if (model && Array.isArray(model.rows)) topicOrder = ['all', ...model.rows.map(row => String(row.id))]; Reflect.set(context.window, 'topicsShown', model ? { ...model, ...Object.fromEntries(['onShow','onName','onArchive','onMerge','onDrag'].map(key=>[key,(...args: unknown[])=>{const callback=model[key];assert.equal(typeof callback,'function');if(typeof callback==='function')callback(...args);if(key!=='onDrag'||args[0]===undefined)model.focus()}])) } : undefined); }, closeMenu: () => false });
-  const context = { location, URLSearchParams, relationWords, mountTopics, singleTopicTypedFixture, fixtureTopic, createTopics, topicKids, fixtureMode: mode, crypto: webcrypto, parseTopicId, parseRootSelection, newestTopic, mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, history, ResizeObserver, matchMedia: () => ({ matches: false, addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, fetch: async () => ({ ok: true, json: async () => ({}) }) };
+  const context = { location, URLSearchParams, relationWords, mountTopics, singleTopicTypedFixture, fixtureTopic, createTopics, topicKids, createTopicHost, fixtureMode: mode, crypto: webcrypto, parseTopicId, parseRootSelection, sameRootSelection, newestTopic, mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, history, ResizeObserver, matchMedia: () => ({ matches: false, addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, fetch: async () => ({ ok: true, json: async () => ({}) }) };
   const answersSource = pageSource('page/answers.ts').replace(/^export /gm, '');
   const annotationsSource = pageSource('page/annotations.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(answersSource + '\n' + annotationsSource + '\n({annotations,update,head,quote})', context));
@@ -502,6 +503,10 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single') {
   Object.assign(document, { fonts: { ready: { then(resolve: () => void) { resolve(); } } } });
   const fixtureSource = `
 const editor=bottomEditor;
+const topicHost=createTopicHost();
+const restoredSessions=new Set();
+const stateRecord=applyState;applyState=record=>{let normalized=topicHost.accept([{...record,type:'state'}])[0];if(record.view.type==='root'&&record.sessionId&&!restoredSessions.has(record.sessionId)){restoredSessions.add(record.sessionId);const saved=memory?.topics.find(([id])=>id===record.sessionId)?.[1];if(saved){const reply=topicHost.request('/view',{type:'root',sessionId:record.sessionId,selection:saved});if(reply?.status===200&&reply.records.length)normalized=reply.records[0]}}stateRecord(normalized)};
+const requestJSON=fetchJSON;fetchJSON=(path,body,...args)=>{const reply=topicHost.request(path,body);if(!reply)return requestJSON(path,body,...args);if(reply.status!==200)return Promise.reject({status:reply.status});for(const record of reply.records)apply(record);return Promise.resolve({})};
 const fixture = fixtureMode === 'single' ? singleTopicTypedFixture([{...state,type:'state'}]) : undefined;
 function fixtureMemory(record) {
   if (record.type!=='state' || record.view.type!=='root' || !record.view.id || record.topics?.length!==1 || record.topics[0].id!==fixtureTopic) return;
@@ -516,7 +521,7 @@ function fixtureRecord(record) {
   const next=fixture.records([record])[0];fixtureMemory(next);return next;
 }
 if(fixture){state=fixture.records([{...state,type:'state'}])[0];topics.state(state.sessionId,state.topics,state.merged,{type:'topic',topic:fixtureTopic});const fieldInert=element('field').inert;draft.view(draftKey(inputTarget()));element('field').inert=fieldInert;scrolling=scrollInitial({...scrolling.scope,type:'root',selection:topics.shown()},memory?.scroll)}
-const applyRecord=apply;apply=(record,origin)=>{applyRecord(fixtureRecord(record),origin);if(fixture&&record.type==='state'&&state.view.type==='root'&&activeTopic()!==fixtureTopic){topics.show({type:'topic',topic:fixtureTopic});draft.view(draftKey(inputTarget()));editor.setText(draftText(draftKey(inputTarget()))??'');refreshItems()}renderTopics()};
+const applyRecord=apply;apply=(record,origin)=>{if(record.type==='reset')topicHost.accept([record]);applyRecord(fixtureRecord(record),origin);if(fixture&&record.type==='state'&&state.view.type==='root'&&activeTopic()!==fixtureTopic){topics.show({type:'topic',topic:fixtureTopic});draft.view(draftKey(inputTarget()));editor.setText(draftText(draftKey(inputTarget()))??'');refreshItems()}renderTopics()};
 if(fixture){dockModel=fixtureUI(dockModel);stop=fixtureUI(stop);refreshComposer=fixtureUI(refreshComposer);refreshBash=fixtureUI(refreshBash);renderDirty=fixtureUI(renderDirty);reconcileRuns=fixtureUI(reconcileRuns);const acceptItem=accept;accept=item=>acceptItem(fixtureRecord({type:'item',item}).item);const historyItems=acceptHistory;acceptHistory=(rows,origin)=>historyItems(rows.map(item=>fixtureRecord({type:'item',item}).item),origin)}
 `;
   const body = source.replace(/^import .*;\n/gm, "").replace('refreshComposer(); focusComposer(); void connect();', '') + fixtureSource + "\nfunction dispatch(event, measurement) { const original = measure; measure = () => ({ ...original(), ...measurement }); try { decide(event); } finally { measure = original; } }\nfunction frame(measurement) { const original = measure; if (measurement) { lastMeasurement = undefined; measure = () => lastMeasurement = ({ ...original(), ...measurement }); } try { tick(); } finally { measure = original; } }\nfunction put(item) { item=fixtureRecord({type:'item',item}).item;if(item.kind==='assistant')item.blocks.forEach((block,index)=>{if((block.type==='text'||block.type==='thinking')&&!items.get(item.seq)?.blocks?.[index])textBirths.add(item.seq+':'+index)}); accept(item); renderDirty(); return views.get(item.seq)?.view; }\nlet agentTestSeq=10000;function agentStep(card,at,key,slots=new Map()){let seq=slots.get(key);if(seq===undefined){seq=agentTestSeq++;slots.set(key,seq)}const base={seq,revision:0,at,final:true};accept(card.direction==='in'?{...base,kind:'agent',...card}:{...base,kind:'assistant',stop:'stop',error:'',blocks:[{type:'tool',id:key,name:'spawn_agent',args:{text:'{}'},state:{type:'done',error:false,result:{text:'',images:[]}},agent:card}]});live.add(seq);renderDirty();live.delete(seq);const owner=runOwner(runContext(),card.direction==='in'?{kind:'item',seq}:{kind:'block',seq,index:0});return openers.get(sourceKey(card.direction==='in'?{kind:'item',seq}:{kind:'block',seq,index:0})).view;}";
@@ -1450,7 +1455,7 @@ test('Escape from session confirmation returns focus to the composer and Enter a
 test('session search matches letters in order, keeps newest first, and restores the draft on a switch', async () => {
   const app = await page(undefined,'raw');
   const result = await app.run(`(async()=>{
-    apply({...state,type:'state',view:{id:'root',type:'root',path:[]},life:{type:'ready'},sessionId:'old',topics:[{id:'aaaaaaaa',colour:0,archived:false,at:1}]});
+    apply({...state,type:'state',view:{id:'root',type:'root',path:[],selection:{type:'all'}},life:{type:'ready'},sessionId:'old',topics:[{id:'aaaaaaaa',colour:0,archived:false,at:1}]});
     editor.setText('keep my draft');
     const calls=[];
     fetchJSON=async(path,body)=>{calls.push([path,body]);return path==='/sessions/list'?{rows:[
@@ -4035,7 +4040,7 @@ test('the view bar names the path, goes to an ancestor through /view and is gone
   assert.deepEqual(result.child, [false, true, ['@ko', '@reviewer'], 'Message @reviewer…']);
   assert.equal(result.steer, 'Steer @reviewer…');
   assert.deepEqual(result.grandchild, ['@ko', '@reviewer', '@checker']);
-  assert.deepEqual(result.sent, [['/view', { sessionId: 'b', id: 'a' }], ['/view', { sessionId: 'b', id: 'r' }], ['/view', { sessionId: 'b', id: 'a' }]]);
+  assert.deepEqual(result.sent, [['/view', { type: 'record', sessionId: 'b', id: 'a' }], ['/view', { type: 'record', sessionId: 'b', id: 'r' }], ['/view', { type: 'record', sessionId: 'b', id: 'a' }]]);
   assert.equal(result.stale, '');
   assert.deepEqual(result.after, [true, false]);
 });
@@ -4226,6 +4231,56 @@ test('a steer leaves the view in place when its user row arrives', async () => {
 
 
 
+test('restoration sends stored selection once and waits for a delayed host confirmation', async () => {
+  const app = await page({ scroll: { positions: [] }, drafts: [], topics: [[session, { type: 'topic', topic: A }]] }, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords() });
+  evaluate(`window.calls=[];fetchJSON=async(path,body)=>{window.calls.push([path,body]);return {}};const initial=records.find(record=>record.type==='state');stateRecord(initial);stateRecord(initial)`);
+  assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify(window.calls)'))), [['/view', { type: 'root', sessionId: session, selection: { type: 'topic', topic: A } }]]);
+  assert.equal(evaluate('activeTopic()'), undefined);
+  evaluate(`stateRecord({...state,view:{...state.view,selection:{type:'topic',topic:'aaaaaaaa'}}})`);
+  assert.equal(evaluate('activeTopic()'), A);
+});
+
+test('query restoration retains its anchor until the requested host selection arrives', async () => {
+  const app = await page(null, 'raw'), anchor = { item: { kind: 'message', seq: 100 }, offset: -23, edge: 'row' };
+  app.context.location.search = new URLSearchParams({ session: '/saved', topic: B, at: JSON.stringify(anchor) }).toString();
+  const evaluate = app.repl(); Object.assign(app.context, { records: idleTopicRecords(), restoredAnchor: anchor });
+  evaluate(`fetchJSON=async()=>({});const initial=records.find(record=>record.type==='state');stateRecord({...initial,sessionFile:'/saved'});stateRecord({...state,view:{...state.view,selection:{type:'topic',topic:'bbbbbbbb'}}})`);
+  assert.equal(evaluate('activeTopic()'), B);
+  assert.equal(evaluate("JSON.stringify(scrollMemory(scrolling).positions.find(saved=>saved.scope.type==='root'&&saved.scope.selection.type==='topic'&&saved.scope.selection.topic==='bbbbbbbb')?.anchor)"), JSON.stringify(anchor));
+});
+
+test('an unchanged unread snapshot retries after a transient report failure', { timeout: 1000 }, async () => {
+  const app = await page(null, 'raw'), evaluate = app.repl();
+  evaluate(`window.delivered=Promise.withResolvers();window.attempts=0;fetchJSON=async()=>{if(++window.attempts===1)throw Error('offline');window.delivered.resolve();return {}};
+    state={...state,sessionId:'r',topics:[{id:'aaaaaaaa',colour:0,archived:false,at:0}],merged:[],view:{...state.view,type:'root',selection:{type:'all'}}};topics.state('r',state.topics,[],{type:'all'});epoch='e';scrolling={...scrolling,transcript:'e',unread:{...scrolling.unread,candidates:new Map([[1,{topic:'aaaaaaaa',kind:'assistant',status:'unread'}]])}};reportUnread()`);
+  await evaluate('window.delivered.promise');
+  assert.equal(evaluate('window.attempts'), 2);
+});
+
+test('unread reports serialize one request and coalesce the latest ledger snapshot', { timeout: 5000 }, async () => {
+  const app = await page(null, 'raw'), evaluate = app.repl();
+  evaluate(`window.calls=[];window.second=Promise.withResolvers();let release;const gate=new Promise(resolve=>{release=resolve});window.release=release;
+    fetchJSON=async(path,body)=>{window.calls.push([path,body]);if(window.calls.length===1)await gate;else window.second.resolve();return {}};
+    state={...state,sessionId:'r',topics:[{id:'aaaaaaaa',colour:0,archived:false,at:0}],merged:[],view:{...state.view,type:'root',selection:{type:'all'}}};
+    topics.state('r',state.topics,[],{type:'all'});epoch='e';scrolling={...scrolling,transcript:'e',unread:{...scrolling.unread,candidates:new Map([[1,{topic:'aaaaaaaa',kind:'assistant',status:'unread'}]])}};
+    reportUnread();scrolling.unread.candidates.set(2,{topic:'aaaaaaaa',kind:'assistant',status:'unread'});scrolling.unread={...scrolling.unread};reportUnread();scrolling.unread.candidates.set(3,{topic:'aaaaaaaa',kind:'assistant',status:'unread'});scrolling.unread={...scrolling.unread};reportUnread();`);
+  assert.equal(evaluate('window.calls.length'), 1);
+  evaluate('window.release()'); await evaluate('window.second.promise');
+  assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify(window.calls.map(call=>call[1].counts[0].count))'))), [1, 3]);
+});
+
+test('topic navigation requests a semantic selection and waits for the host state', async () => {
+  const app = await page(null, 'raw'), evaluate = app.repl();
+  evaluate(`window.calls=[];fetchJSON=async(path,body)=>{window.calls.push([path,body]);return {}};
+    state={...state,sessionId:'r',life:{type:'ready'},topics:[{id:'aaaaaaaa',colour:0,archived:false,at:0},{id:'bbbbbbbb',colour:1,archived:false,at:1}],merged:[],view:{...state.view,type:'root',selection:{type:'topic',topic:'aaaaaaaa'}}};
+    stateRecord(state);showTopic('bbbbbbbb');`);
+  assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify(window.calls)'))), [['/view', { type: 'root', sessionId: 'r', selection: { type: 'topic', topic: 'bbbbbbbb' } }]]);
+  assert.equal(evaluate('topics.shown().topic'), 'aaaaaaaa');
+  evaluate(`stateRecord({...state,view:{...state.view,selection:{type:'topic',topic:'bbbbbbbb'}}})`);
+  assert.equal(evaluate('topics.shown().topic'), 'bbbbbbbb');
+});
+
 test('a name link opens the view of its agent, and a pane link still focuses the pane', async () => {
   const app = await page();
   const link = app.run(`(()=>{${views}
@@ -4237,7 +4292,7 @@ test('a name link opens the view of its agent, and a pane link still focuses the
   const focused: string[] = [];
   app.context.window.ko = { focus: (pane: string) => { focused.push(pane); } };
   for (const target of [link.view, link.pane]) app.listeners.get('click')?.({ target, preventDefault() {} });
-  assert.deepEqual(JSON.parse(app.run('JSON.stringify(window.calls)')), [['/view', { sessionId: 'r', id: 'v1' }]]);
+  assert.deepEqual(JSON.parse(app.run('JSON.stringify(window.calls)')), [['/view', { type: 'record', sessionId: 'r', id: 'v1' }]]);
   assert.deepEqual(focused, ['p3']);
   assert.equal(link.twin.className, 'ko-mention');
   assert.equal(link.twin.getAttribute('data-view'), 'v1');

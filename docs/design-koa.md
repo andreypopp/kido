@@ -467,8 +467,16 @@ is the session gate for them.
 
 ### Views
 
-Each agent has a feed. The pane selects one agent or job view.
-`switchView` in `koa/koa.ts` is the selection owner. Sidebar record
+Each agent has a feed. The pane selects one agent or job view, and
+in the root view all topics or one topic. `switchView` in `koa/koa.ts`
+is the selection owner, also of the root's topic, so a sidebar click
+works without a mounted page. The page asks for a change through
+`/view`, with a root selection (all or a topic) or a record id, and
+follows the selection that the host reports in the root's state. A
+topic must exist; an archived topic is selectable, and a merged topic
+resolves to its target. A change of only the root's topic keeps the
+feed. A saved or URL selection of the page is input to one restoring
+request, not a second store. Sidebar record
 actions, page links and the view bar use it. The view bar is the
 library's path row (`koa/page/path.tsx`): when the names do not fit,
 the middle ancestors go into one "…" whose popup lists them; a
@@ -2282,11 +2290,42 @@ in a child-process callback.
 
 ### Status records and signals
 
-The subagent and job records are derived, never written one by one.
-`deriveRecords` in `koa/koa-status.ts` is a pure function from the
-tree (each agent's view, life, dialogs and the selection) and each
-agent's running jobs to the whole record set of the `agents` and
-`jobs` subtrees. Every revision contains each record's ancestors by
+The topic, subagent and job records are derived, never written one
+by one. `deriveRecords` in `koa/koa-status.ts` is a pure function from
+the root's topics, the tree (each agent's view, life, dialogs and the
+selection) and each agent's running jobs to the whole record set of
+the `topic` and `z` subtrees.
+
+Each live topic has one idle record, with its name (or "New topic")
+and its colour, so the sidebar shows the session's topics under the
+pane, whose own row is all topics. Its address is
+`topic/<index>-<key>`: the index is the topic's place in the order of
+creation, eight hex digits, so the sidebar's byte order of ids is the
+order of creation; it never changes on an archive or a restore. The
+key is the topic id: `u` and its 128 bits in base64url, or the id
+itself when it is short (an imported pi entry id). A topic with
+another id has no record. A topic record is selectable, not
+promptable or closeable; a select of it shows the topic, and a
+select of the empty record shows all topics. The shown topic is
+`selected`; on all topics or a child's view no topic is. The label is
+the topic's count of unread replies, `99+` above 99, absent at zero
+and on the shown topic. The page owns the read state ("Unread"), so
+the page reports the counts of the live topics to the host
+(`POST /topics/unread`, bound to the session and the feed epoch, a
+whole replacement, one request in flight). The host keeps the last
+report for that epoch, also while no page is open, so a label can be
+stale until a page shows the session again; a new session or epoch
+drops it.
+
+A subagent's record is `/a/<session key>` under its parent's record,
+or under its topic's record for a child of the root; a job's is
+`/j/<job id>` under its agent's record, or under its own topic's
+record for a root job. The session key is the session's 128 bits in
+base64url, never its name. A child with no topic, of an archived
+topic or of a topic without a record goes under `z`, after the topics,
+and moves back when its topic is restored. An address is resolved
+only against the live entries, so a stale click after a merge, an
+archive or a new session finds nothing. Every revision contains each record's ancestors by
 construction: a record of a stopped or stopping agent's subtree is
 not in it, so no job completion can restore that subtree. A report
 does not remove an agent's record; the agent stays a live member that
@@ -2325,7 +2364,7 @@ there is none. An open dialog's title replaces the message while the
 dialog is open.
 
 One publisher sends each revision as one `replace_subtrees` of
-`agents` and `jobs` (protocol.md, section 6), so ko never holds a
+`topic` and `z` (protocol.md, section 6), so ko never holds a
 child without its parent and a restarted koa replaces its
 predecessor's rows in its first publication. Any change of a
 derivation input marks a new revision. The publisher coalesces the
@@ -2339,12 +2378,14 @@ change starts a new revision. Exit cleanup sends an empty
 replacement synchronously. Publication needs only the pane identity,
 also with `--browser`.
 
-The budget is pane-wide: ko's `status_record_limit` from
-`GET /version`, less one slot for the root and the pane's records
-outside the two subtrees. The derivation fits the budget by removing
-whole entries only: it admits agents parent first and then the jobs
-of admitted agents. It never publishes more records than ko keeps, so ko's
-eviction never cuts a subtree. A 409 for capacity, because another
+The budget is pane-wide: ko's `status_record_limit` and
+`status_record_byte_limit` from `GET /version`, less the root and the
+pane's records outside the two subtrees. The derivation fits both
+bounds with whole groups only: first each child of the root with its
+whole subtree and its topic's record, then the remaining topics in
+the widget's order. A group that does not fit is left out whole, and
+the next is tried. Beyond the budget, children and topics are not
+published; the widget still lists them. A 409 for capacity, because another
 writer added records, makes the next attempt read the pane again.
 
 A job's record exists only while the job runs; its end removes the

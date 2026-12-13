@@ -1,7 +1,7 @@
 import type { ViewRequest, AbortTarget, LogChunk, CompletionQuery, CompletionResult, PromptMode, PromptResult, QueuedPrompt, SessionRow, SessionScope, ThinkingLevel, UploadProgress, WireItem } from '../koa-records.ts';
 
 
-import type { TopicId } from '../records.ts';
+import type { TopicId, RootSelection } from '../records.ts';
 
 type Session =  { sessionId: string | undefined } & ViewRequest;
 type Empty = Record<string, never>;
@@ -22,6 +22,7 @@ export type Routes = {
   '/editor/path': { request: Session & ({ text: string } | { attachment: { seq: number; index: number } }); response: { type: 'opened'; pane: string } | { type: 'preview'; url: string } | { type: 'warning'; text: string } };
   '/editor/open': { request: Session & { text: string }; response: { pane: string } };
   '/editor/ack': { request: Session & { id: string }; response: Empty };
+  '/topics/unread': { request: Session & { epoch: string; counts: { topic: TopicId; count: number }[] }; response: Empty };
   '/topics/name': { request: Session & { topic: TopicId; name: string }; response: Empty };
   '/topics/archive': { request: Session & { topic: TopicId; archived: boolean }; response: Empty };
   '/topics/merge': { request: Session & { from: TopicId; into: TopicId }; response: Empty };
@@ -30,7 +31,7 @@ export type Routes = {
   '/queue/remove': { request: Session & { kind: 'steer' | 'follow-up'; index: number; text: string; topic?: TopicId }; response: Empty };
   '/agent/start': { request: Session; response: Empty };
   '/quit': { request: Session; response: Empty };
-  '/view': { request: Session & { id: string }; response: Empty };
+  '/view': { request: Session & ({ type: 'root'; selection: RootSelection } | { type: 'record'; id: string }); response: Empty };
   '/job/earlier': { request: Session & { id: string; epoch: string; before: number }; response: LogChunk };
   '/job/stop': { request: Session & { id: string }; response: Empty };
   '/attachments': { request: { name: string; type: string; size: number }; response: { id: string; path: string } };

@@ -135,7 +135,7 @@ test("reply annotations reach events live and on a rebuild", { timeout: 30000 },
   await send(app, 'spawn');
   const listed = await app.until(ofType('state', record => record.agents.some(agent => agent.name === 'kid')));
   const child = listed.agents.find(agent => agent.name === 'kid'); assert.ok(child?.target.type === 'view');
-  await app.post('view', { id: child.target.id });
+  await app.post('view', { type: 'record', id: child.target.id });
   const cursor = app.count(); app.provider.release('question');
   const live = await app.until(ofType('item', record => record.item.kind === 'annotations'), cursor);
   await app.until(ofType('state', record => record.view.type === 'subagent' && !record.working), app.count() - 1);

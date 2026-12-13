@@ -471,6 +471,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn topic_addresses_fit_with_two_agents_and_a_job() {
+        let address = "topic/00000000-uERERERERQRGBEREREREREQ/a/AAAAAAAAQACAAAAAAAAAAQ/a/AAAAAAAAQACAAAAAAAAAAQ/j/j1234567";
+        let id = StatusId::try_from(address.to_owned()).unwrap();
+        assert_eq!(id.as_str(), address);
+    }
+
+    #[test]
     fn names_are_one_to_256_bytes_without_control_characters() {
         assert!(VarName::new("").is_err());
         assert!(VarName::new(&"n".repeat(256)).is_ok());

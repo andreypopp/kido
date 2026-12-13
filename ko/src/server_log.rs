@@ -43,6 +43,9 @@ impl Log {
         );
         for event in events {
             let detail = match event {
+                Event::StatusRefused { pane } => {
+                    format!("status of {pane} refused: record capacity exceeded")
+                }
                 Event::Hello { client } => format!("client {client} hello"),
                 Event::ClientClosed { client, cause } => {
                     format!("client {client} closed: {}", cause_name(cause))

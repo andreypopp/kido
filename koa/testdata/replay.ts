@@ -11,6 +11,7 @@ import { pathArg, type Attachment, type PageRecord, type WireItem } from "../koa
 import { findOnPath } from "../runtime-exec.ts";
 import { errorText, isRecord } from "../text.ts";
 import type { Batch, Input, Scenarios } from "./scenario.ts";
+import { createTopicHost } from './topic-host.ts';
 import { fixtureTopic, singleTopicScenario } from "./single-topic.ts";
 
 const argv = process.argv.slice(2);
@@ -47,10 +48,11 @@ const changed = (ms: number) => new Promise<void>(resolve => { const timer = set
 const held = new Map<string, () => void>();
 const subscribers = new Set<ServerResponse>();
 const items = new Map<number, WireItem>();
+const topicHost = createTopicHost();
 const queued = { steer: [] as Attachment[][], followUp: [] as Attachment[][] };
 
 const push = (records: PageRecord[]) => {
-  for (const record of records) {
+  for (const record of topicHost.accept(records)) {
     if (record.type === "reset") { items.clear(); for (const item of record.items) items.set(item.seq, item); }
     else if (record.type === "item") items.set(record.item.seq, record.item);
     else if (record.type === "patch") {
@@ -83,7 +85,10 @@ const events = (url: URL, response: ServerResponse) => {
   if (url.searchParams.has("koa") && url.searchParams.get("koa") !== instance) { respond(response, 200, `data: ${JSON.stringify({ type: "reload" } satisfies PageRecord)}\n\n`, "text/event-stream"); return; }
   response.writeHead(200, { "Content-Type": "text/event-stream" });
   if (url.searchParams.get("epoch")) response.write(":\n\n");
-  else for (const record of open) response.write(`data: ${JSON.stringify(record)}\n\n`);
+  else for (const record of open) {
+    const current = record.type === 'state' && record.view.type === 'root' && topicHost.root?.sessionId === record.sessionId ? topicHost.root : record;
+    response.write(`data: ${JSON.stringify(current)}\n\n`);
+  }
   response.once("close", () => subscribers.delete(response));
   subscribers.add(response);
 };
@@ -139,6 +144,10 @@ const handle = async (request: IncomingMessage, response: ServerResponse) => {
     try { value = JSON.parse(bytes.toString("utf8")); } catch { respond(response, 400, JSON.stringify({ error: "A JSON body is required" })); return; }
   }
   await serial(async () => {
+    if (request.method === 'POST') {
+      const topic = topicHost.request(url.pathname, value);
+      if (topic) { respond(response, topic.status, '{}'); push(topic.records); return; }
+    }
     const step = steps[index], actual = `${request.method} ${url.pathname}`;
     if (!step || step.on === "next" || step.on.method !== request.method || step.on.path !== url.pathname || step.on.body && !step.on.body(value)) { mismatch(response, `expected ${step ? describe(step) : "no request"}, got ${actual} ${JSON.stringify(value)}`); return; }
     const mode = isRecord(value) && value.mode === "follow_up" ? queued.followUp : queued.steer;
