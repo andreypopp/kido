@@ -3,7 +3,7 @@ use std::time::Instant;
 
 use ko_config::values::RuntimeName;
 use ko_pane_wire::frame::Limits;
-use ko_wire::ids::{ClientId, Instance, PaneId, SessionId, VarName, WindowId};
+use ko_wire::ids::{ClientId, IdSpace, Instance, PaneId, SessionId, VarName, WindowId};
 use ko_wire::protocol::{
     self, ClientEvent, ClientRequest, ClientRuntime, ClipboardContent, ClipboardLocation, Hello,
     LayoutPanes, Listing, Live, Local, Row, Selection, Snapshot,
@@ -64,6 +64,7 @@ pub struct Pane {
 pub struct Model {
     pub client: ClientId,
     pub instance: Instance,
+    pub id_space: IdSpace,
     pub limits: Limits,
     pub layout: Snapshot,
     pub selection: Selection,
@@ -109,6 +110,7 @@ impl Place {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Item {
     Session { id: SessionId, name: String },
+    ClosedSession { id: SessionId, name: String },
     Pane { id: PaneId, window: WindowId },
 }
 
@@ -136,6 +138,7 @@ pub(crate) struct ModelJson<'a> {
     /// The server's estimated monotonic time in nanoseconds when this model was read.
     now: u64,
     instance: String,
+    id_space: &'a IdSpace,
     selection: &'a Selection,
     layout: &'a Snapshot,
     panes: Vec<PaneJson<'a>>,
@@ -163,7 +166,7 @@ pub enum Applied {
     Nothing,
     State,
     Layout,
-    Selected(Option<protocol::NavigationId>),
+    Selected(Option<protocol::NavigationId>, Option<protocol::Error>),
     Notice(Notice),
 }
 
@@ -188,7 +191,10 @@ pub(crate) enum Greeting {
 }
 
 impl Greeting {
-    pub(crate) fn advance(&mut self, event: ClientEvent) -> Result<Option<Model>, JoinError> {
+    pub(crate) fn advance(
+        &mut self,
+        event: ClientEvent,
+    ) -> Result<Option<(Model, Applied)>, JoinError> {
         if let ClientEvent::Refused { message } = event {
             return Err(JoinError::Refused(message));
         }
@@ -201,9 +207,9 @@ impl Greeting {
                 *self = Self::Selected(Model::new(welcome, layout));
                 Ok(None)
             }
-            (Self::Selected(mut model), ClientEvent::Selected { selection, .. }) => {
-                model.selection = selection;
-                Ok(Some(model))
+            (Self::Selected(mut model), event @ ClientEvent::Selected { .. }) => {
+                let applied = model.apply(event);
+                Ok(Some((model, applied)))
             }
             (Self::Welcome, _) => Err(JoinError::Protocol("welcome missing".to_owned())),
             (Self::Layout(_), _) => Err(JoinError::Protocol("layout missing".to_owned())),
@@ -224,7 +230,7 @@ impl Model {
             };
             let event = protocol::decode::<ClientEvent>(event.as_bytes())
                 .map_err(|error| JoinError::Protocol(text(error)))?;
-            if let Some(model) = greeting.advance(event)? {
+            if let Some((model, _)) = greeting.advance(event)? {
                 return Ok(model);
             }
         }
@@ -235,6 +241,7 @@ impl Model {
         let mut model = Model {
             client: welcome.client,
             instance: welcome.instance,
+            id_space: welcome.id_space,
             limits: welcome.limits.terminal.limits(),
             layout: snapshot,
             selection: Selection::default(),
@@ -250,13 +257,20 @@ impl Model {
         model
     }
 
+    pub fn remembered_selection(&self) -> protocol::RememberedSelection {
+        protocol::RememberedSelection {
+            id_space: self.id_space.clone(),
+            selection: self.selection,
+        }
+    }
+
     pub fn rejoin(&mut self, link: &mut Link, hello: Hello) -> Result<Rejoin, JoinError> {
         let joined = Model::join(link, hello)?;
         Ok(self.gate(joined))
     }
 
     pub(crate) fn gate(&mut self, mut joined: Model) -> Rejoin {
-        if joined.instance == self.instance {
+        if joined.instance == self.instance && joined.id_space == self.id_space {
             joined.seen = std::mem::replace(&mut self.seen, Seen::new(joined.anchor.0));
             Rejoin::Resume(joined)
         } else {
@@ -269,6 +283,7 @@ impl Model {
         ModelJson {
             now: self.server_now(),
             instance: self.instance.to_string(),
+            id_space: &self.id_space,
             selection: &self.selection,
             layout: &self.layout,
             panes: self
@@ -435,6 +450,7 @@ impl Model {
                     .layout
                     .sessions
                     .iter_mut()
+                    .filter_map(protocol::Session::open_mut)
                     .flat_map(|session| &mut session.windows)
                     .find(|candidate| candidate.id == window);
                 if let Some(found) = found {
@@ -460,9 +476,13 @@ impl Model {
                     return Applied::State;
                 }
             }
-            ClientEvent::Selected { request, selection } => {
+            ClientEvent::Selected {
+                request,
+                selection,
+                error,
+            } => {
                 self.selection = selection;
-                return Applied::Selected(request);
+                return Applied::Selected(request, error);
             }
             ClientEvent::Title(title) => {
                 if let Some(pane) = self.pane_mut(title.pane) {
@@ -587,7 +607,7 @@ impl Model {
                     .layout
                     .sessions
                     .first()
-                    .map(|session| session.id)
+                    .map(protocol::Session::id)
             })
     }
 
@@ -625,7 +645,14 @@ impl Model {
 
     pub fn outline(&self) -> Vec<Item> {
         let mut items = Vec::new();
-        for session in &self.layout.layout.sessions {
+        for entry in &self.layout.layout.sessions {
+            let Some(session) = entry.open() else {
+                items.push(Item::ClosedSession {
+                    id: entry.id(),
+                    name: entry.name().clone().into(),
+                });
+                continue;
+            };
             items.push(Item::Session {
                 id: session.id,
                 name: String::from(session.name.clone()),
@@ -645,7 +672,7 @@ impl Model {
             .into_iter()
             .filter_map(|item| match item {
                 Item::Pane { id, .. } => Some(id),
-                Item::Session { .. } => None,
+                Item::Session { .. } | Item::ClosedSession { .. } => None,
             })
             .collect()
     }
@@ -740,52 +767,68 @@ mod tests {
             sessions: sessions
                 .iter()
                 .zip(1..)
-                .map(|(windows, n)| Session {
-                    id: id("session_", n),
-                    name: name(),
-                    vars: Vars::default(),
-                    windows: windows
-                        .iter()
-                        .map(|(shape, floats)| {
-                            window += 1;
-                            let tree = build(shape, &mut pane);
-                            let floats = (0..*floats)
-                                .map(|z| {
-                                    pane += 1;
-                                    Float {
-                                        pane: id("pane_", pane),
-                                        x: 0,
-                                        y: 0,
-                                        cols: cells(),
-                                        rows: cells(),
-                                        z: u32::try_from(z).unwrap(),
-                                        border: false,
-                                        title: String::new(),
-                                    }
-                                })
-                                .collect();
-                            let focus = {
-                                let mut leaves = Vec::new();
-                                tree.leaves(&mut leaves);
-                                leaves[0].pane
-                            };
-                            Window {
-                                id: id("window_", window),
-                                name: name(),
-                                vars: Vars::default(),
-                                cols: cells(),
-                                rows: cells(),
-                                cell_px: None,
-                                zoom: None,
-                                focus,
-                                tree,
-                                floats,
-                            }
-                        })
-                        .collect(),
+                .map(|(windows, n)| {
+                    Session::Open(protocol::OpenSession {
+                        id: id("session_", n),
+                        name: name(),
+                        vars: Vars::default(),
+                        windows: windows
+                            .iter()
+                            .map(|(shape, floats)| {
+                                window += 1;
+                                let tree = build(shape, &mut pane);
+                                let floats = (0..*floats)
+                                    .map(|z| {
+                                        pane += 1;
+                                        Float {
+                                            pane: id("pane_", pane),
+                                            x: 0,
+                                            y: 0,
+                                            cols: cells(),
+                                            rows: cells(),
+                                            z: u32::try_from(z).unwrap(),
+                                            border: false,
+                                            title: String::new(),
+                                        }
+                                    })
+                                    .collect();
+                                let focus = {
+                                    let mut leaves = Vec::new();
+                                    tree.leaves(&mut leaves);
+                                    leaves[0].pane
+                                };
+                                Window {
+                                    id: id("window_", window),
+                                    name: name(),
+                                    vars: Vars::default(),
+                                    cols: cells(),
+                                    rows: cells(),
+                                    cell_px: None,
+                                    zoom: None,
+                                    focus,
+                                    tree,
+                                    floats,
+                                }
+                            })
+                            .collect(),
+                    })
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn remembered_selection_is_kept_only_in_its_id_space() {
+        let mut current = model(Layout { sessions: vec![] });
+        current.selection = Selection {
+            session: Some(SessionId::new(1)),
+            window: Some(WindowId::new(2)),
+            pane: Some(PaneId::new(3)),
+        };
+        let remembered = current.remembered_selection();
+        assert_eq!(remembered.resolve(&current.id_space), current.selection);
+        let other: IdSpace = "fedcba9876543210fedcba9876543210".parse().unwrap();
+        assert_eq!(remembered.resolve(&other), Selection::default());
     }
 
     fn model(layout: Layout) -> Model {
@@ -794,6 +837,7 @@ mod tests {
             "limits": {"terminal": {"scrollback": {"type": "disabled"}, "apc_max_bytes": 0,
                 "kitty_images_max_bytes": 0, "continuation_max_bytes": 0}, "media": []},
             "instance": "0123456789abcdef0123456789abcdef",
+            "id_space": "0123456789abcdef0123456789abcdef",
             "now": 1000,
             "runtimes": []
         }))
@@ -888,7 +932,12 @@ mod tests {
             .map(|_| vec![(Shape::Leaf, 0)])
             .collect::<Vec<_>>();
         let mut layout = layout_of(&sessions);
-        for (session, number) in layout.sessions.iter_mut().zip(numbers) {
+        for (session, number) in layout
+            .sessions
+            .iter_mut()
+            .filter_map(Session::open_mut)
+            .zip(numbers)
+        {
             session.windows[0].tree = Node::Leaf(Leaf {
                 pane: pane(*number),
                 cols: cells(),
@@ -939,7 +988,9 @@ mod tests {
             .outline()
             .iter()
             .map(|item| match item {
-                Item::Session { id, name } => format!("{id} {name}"),
+                Item::Session { id, name } | Item::ClosedSession { id, name } => {
+                    format!("{id} {name}")
+                }
                 Item::Pane { id, .. } => id.to_string(),
             })
             .collect();
@@ -972,7 +1023,7 @@ mod tests {
             .iter()
             .filter_map(|item| match item {
                 Item::Pane { id, .. } => Some(id.to_string()),
-                Item::Session { .. } => None,
+                Item::Session { .. } | Item::ClosedSession { .. } => None,
             })
             .collect()
     }
@@ -1065,9 +1116,10 @@ mod tests {
         assert_eq!(
             model.apply(ClientEvent::Selected {
                 request: None,
+                error: None,
                 selection
             }),
-            Applied::Selected(None)
+            Applied::Selected(None, None)
         );
         assert_eq!(model.selection, selection);
         let title = ClientEvent::Title(protocol::Title {
@@ -1204,7 +1256,7 @@ mod tests {
     fn runtime_sources_keep_equal_names_apart_and_place_uses_the_panes_session() {
         let mut model = model(Layout { sessions: vec![] });
         let snapshot = one_pane_layout(&[1, 2]);
-        let id = snapshot.layout.sessions[0].id;
+        let id = snapshot.layout.sessions[0].id();
         let mut entries = vec![entry(1, &[]), entry(2, &[])];
         for entry in &mut entries {
             entry.row.runtime = Some("dev".parse().unwrap());
@@ -1309,6 +1361,7 @@ mod tests {
             "limits": {"terminal": {"scrollback": {"type": "disabled"}, "apc_max_bytes": 0,
                 "kitty_images_max_bytes": 0, "continuation_max_bytes": 0}, "media": []},
             "instance": "0123456789abcdef0123456789abcdef",
+            "id_space": "0123456789abcdef0123456789abcdef",
             "now": 1000,
             "runtimes": [{"source": {"type": "config"}, "name": "c", "kind": "command", "state": {"type": "up"}}]
         }))
@@ -1412,7 +1465,12 @@ mod tests {
     fn program_failure_survives_coalesced_removal() {
         let mut model = model(Layout { sessions: vec![] });
         let mut listing = entry(1, &[]);
-        listing.row.surface = protocol::Surface::Page { serving: false };
+        listing.row.surface = protocol::Surface::Page {
+            serving: false,
+            page: ko_wire::protocol::webview::Page {
+                path: "/".to_owned().try_into().unwrap(),
+            },
+        };
         listing.row.title = "Configuration draft".to_owned();
         listing.row.command = vec![
             "/usr/bin/konfigure".to_owned(),
@@ -1442,11 +1500,21 @@ mod tests {
     fn page_failure_keeps_the_row_until_layout_removes_it() {
         let mut model = model(Layout { sessions: vec![] });
         let mut listing = entry(1, &[]);
-        listing.row.surface = protocol::Surface::Page { serving: false };
+        listing.row.surface = protocol::Surface::Page {
+            serving: false,
+            page: protocol::webview::Page {
+                path: "/".to_owned().try_into().unwrap(),
+            },
+        };
         model.apply(announced(one_pane_layout(&[1]), vec![listing]));
         model.apply(ClientEvent::Surface {
             pane: pane(1),
-            surface: protocol::Surface::Page { serving: true },
+            surface: protocol::Surface::Page {
+                serving: true,
+                page: protocol::webview::Page {
+                    path: "/".to_owned().try_into().unwrap(),
+                },
+            },
         });
         let before = model.panes.clone();
         assert_eq!(
@@ -1470,7 +1538,12 @@ mod tests {
         assert_eq!(model.panes, before);
         assert_eq!(
             model.panes[0].row.surface,
-            protocol::Surface::Page { serving: true }
+            protocol::Surface::Page {
+                serving: true,
+                page: protocol::webview::Page {
+                    path: "/".to_owned().try_into().unwrap()
+                }
+            }
         );
         model.apply(announced(one_pane_layout(&[]), vec![]));
         assert_eq!(model.panes, vec![]);

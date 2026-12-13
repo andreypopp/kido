@@ -128,6 +128,7 @@ fn environment(
         .map(|(name, value)| (name.as_bytes(), value.as_slice()))
         .collect();
     let mut env = crate::config::overlay(&given, &config.env);
+    env.retain(|entry| !entry.starts_with(b"OSC7577_TOKEN="));
     if page {
         env.retain(|entry| !entry.starts_with(b"TERM=") && !entry.starts_with(b"TERMINFO_DIRS="));
     }
@@ -342,6 +343,11 @@ impl Panes {
         );
         let launch = match birth.launch {
             LaunchKind::Terminal { webview_supported } => Spawn::Terminal(Launch {
+                resume_token: if birth.destination.inside().is_none() && ko_sys::sock::uid() != 0 {
+                    Some(ko_pane_wire::resume::ResumeToken::mint().map_err(AddError::Io)?)
+                } else {
+                    None
+                },
                 id,
                 cwd: &cwd,
                 argv: &argv,
@@ -466,11 +472,11 @@ impl Panes {
                     proc.reap(io)?;
                     proc.life() == Life::Reaped
                 }
-                Body::Page { process } => process.peek_exit()?.is_some(),
+                Body::Page { process, .. } => process.peek_exit()?.is_some(),
             };
             if ended {
                 let ending = self.removed.swap_remove(at);
-                if let Body::Page { process } = ending.body {
+                if let Body::Page { process, .. } = ending.body {
                     process.kill()?;
                     process.reap()?;
                 }
@@ -1104,7 +1110,7 @@ mod tests {
                 close: Default::default(),
                 fixed_title: None,
                 close_confirm: Default::default(),
-                runtime: None,
+                destination: crate::pane::Destination::Host,
                 program,
             };
             panes.add(

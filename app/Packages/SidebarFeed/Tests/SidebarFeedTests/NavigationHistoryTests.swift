@@ -22,17 +22,32 @@ extension NavigationHistory {
     }
 }
 
+@Test func closedHistoryEntriesAreSkippedAndKept() {
+    var h = NavigationHistory()
+    let closed = Snapshot.Position(session: .init(number: 2), window: .init(number: 2), pane: .init(number: 2))
+    h.push(at(1))
+    h.push(closed)
+    h.push(at(3))
+    h.prune(closed: [closed.session], live: live([1, 3]))
+    #expect(h.target(.back, skipping: [closed.session]) == at(1))
+    h.go(.back, to: at(1))
+    #expect(h.target(.forward, skipping: [closed.session]) == at(3))
+    #expect(h.target(.forward) == closed)
+    h.go(.forward, to: closed)
+    #expect(h.current == closed)
+}
+
 @Test func pushRepeatsDoNothingAndBothEndsDisable() {
     var h = NavigationHistory()
-    #expect(!h.canBack && !h.canForward)
+    #expect(h.target(.back) == nil && h.target(.forward) == nil)
     h.push(at(1))
     h.push(at(1))
-    #expect(!h.canBack && !h.canForward)
+    #expect(h.target(.back) == nil && h.target(.forward) == nil)
     h.push(at(2))
-    #expect(h.canBack && !h.canForward)
+    #expect(h.target(.back) != nil && h.target(.forward) == nil)
     #expect(h.target(.back) == at(1))
     h.go(.back)
-    #expect(!h.canBack && h.canForward)
+    #expect(h.target(.back) == nil && h.target(.forward) != nil)
     #expect(h.target(.forward) == at(2))
     h.go(.back)
     #expect(h.current == at(1))
@@ -43,7 +58,7 @@ extension NavigationHistory {
     h.go(.back)
     h.go(.back)
     h.push(at(4))
-    #expect(!h.canForward)
+    #expect(h.target(.forward) == nil)
     h.go(.back)
     #expect(h.current == at(1))
     h.go(.forward)
@@ -54,7 +69,7 @@ extension NavigationHistory {
     var h = NavigationHistory()
     for number in 0..<150 { h.push(at(UInt32(number))) }
     var steps = 0
-    while h.canBack { h.go(.back); steps += 1 }
+    while h.target(.back) != nil { h.go(.back); steps += 1 }
     #expect(steps == NavigationHistory.capacity - 1)
     #expect(h.current == at(50))
 }
@@ -85,7 +100,7 @@ extension NavigationHistory {
     var forward = h
     forward.go(.forward)
     #expect(forward.current == at(3))
-    #expect(!forward.canForward)
+    #expect(forward.target(.forward) == nil)
     h.go(.back)
     #expect(h.current == at(1))
     var pushed = history([1, 2, 3])
@@ -93,19 +108,19 @@ extension NavigationHistory {
     pushed.prune(live: live([1, 3]))
     pushed.push(at(5))
     #expect(pushed.target(.back) == at(1))
-    #expect(!pushed.canForward)
+    #expect(pushed.target(.forward) == nil)
 }
 
 @Test func pruneDropsEverythingAndMergesRepeatsAndFollowsMoves() {
     var empty = history([1, 2])
     empty.prune { _ in nil }
-    #expect(empty.isEmpty && !empty.canBack && !empty.canForward)
+    #expect(empty.isEmpty && empty.target(.back) == nil && empty.target(.forward) == nil)
     empty.push(at(7))
     #expect(empty.current == at(7))
 
     var merged = history([1, 2, 1])
     merged.prune(live: live([1]))
-    #expect(!merged.canBack && !merged.canForward)
+    #expect(merged.target(.back) == nil && merged.target(.forward) == nil)
 
     var moved = history([1, 2])
     moved.prune { $0.number == 1 ? at(1, window: 5) : at(2) }

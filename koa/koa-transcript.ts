@@ -1,4 +1,4 @@
-import { messageTopic, postMessage, resolveTopicRef, resolveTopic, firstTopic, pairedBashTopic, type Topics } from './koa-topics.ts';
+import { messageTopic, postMessage, resolveTopicRef, resolveTopic, firstTopic, topicList, pairedBashTopic, type Topics } from './koa-topics.ts';
 import { parseTopicId, type TopicId } from './records.ts';
 import { countedMessage, visibleText, runParts, runOf, selectTopicRows, placeInTopic, fileSegments, type Placed, type RunContext } from './runs.ts';
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -139,7 +139,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     switch (item.kind) {
       case 'user': return messageTopic(topics(), item.at, item.index);
       case 'assistant': { const post = item.post && tools.get(item.post.call)?.block.post; return item.post ? postMessage(topics(), item.post.call)?.topic ?? (post?.type === 'topic' ? resolveTopic(topics(), post.topic) : undefined) : undefined; }
-      case 'job': case 'agent': return item.topic ? resolveTopic(topics(), item.topic) : undefined;
+      case 'job': case 'agent': { const target = item.topic ? resolveTopic(topics(), item.topic) : undefined; return target && topicList(topics()).some(row => row.id === target) ? target : undefined; }
       case 'notice': return undefined;
       case 'bash': return item.topic ? resolveTopic(topics(), item.topic) : undefined;
       case 'notify': case 'command': return item.topic ? resolveTopic(topics(), item.topic) : undefined;

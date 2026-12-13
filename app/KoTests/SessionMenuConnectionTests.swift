@@ -69,7 +69,7 @@ import XCTest
         wait("first disconnect attachment") { first.testBanner.isHidden }
         let client = try XCTUnwrap(first.testClient)
         _ = try client.edit(try client.model().newSession("other"))
-        wait("second disconnect session") { connection.model?.layout.layout.sessions.count == 2 }
+        wait("second disconnect session") { connection.model?.layout.layout.openSessions.count == 2 }
         let second = try XCTUnwrap(app.open(connection.host, initialTarget: .init(instance: try XCTUnwrap(first.snapshot).serverInstance, session: SessionID(number: 2))))
         wait("both host attachments") { first.testBanner.isHidden && second.testBanner.isHidden }
         panel.activate(.disconnect(connection.id))
@@ -152,7 +152,7 @@ import XCTest
         wait("first identity attachment") { first.testBanner.isHidden }
         let client = try XCTUnwrap(first.testClient)
         _ = try client.edit(try client.model().newSession("other"))
-        wait("second identity session") { first.connection.model?.layout.layout.sessions.count == 2 }
+        wait("second identity session") { first.connection.model?.layout.layout.openSessions.count == 2 }
         let second = try XCTUnwrap(app.open(host, initialTarget: .init(instance: try XCTUnwrap(first.snapshot).serverInstance, session: SessionID(number: 2))))
         defer { app.owners.forEach { $0.close() }; app.connections.forEach { $0.close() } }
         wait("both TLS test attachments") { first.testBanner.isHidden && second.testBanner.isHidden }
@@ -180,7 +180,7 @@ import XCTest
         wait("first mismatch attachment") { first.testBanner.isHidden }
         let client = try XCTUnwrap(first.testClient)
         _ = try client.edit(try client.model().newSession("other"))
-        wait("second mismatch session") { first.connection.model?.layout.layout.sessions.count == 2 }
+        wait("second mismatch session") { first.connection.model?.layout.layout.openSessions.count == 2 }
         let second = try XCTUnwrap(app.open(.remote("devbox"), initialTarget: .init(instance: try XCTUnwrap(first.snapshot).serverInstance, session: SessionID(number: 2))))
         defer { app.closeSessionMenu(.moved); app.owners.forEach { $0.close() }; app.connections.forEach { $0.close() } }
         wait("three attachments") { anchor.testBanner.isHidden && first.testBanner.isHidden && second.testBanner.isHidden && first.connection.model != nil }
@@ -199,7 +199,7 @@ import XCTest
         connection.testDirectoryEvent(.mismatch(code: KO_ERR_PROTOCOL_MISMATCH, server: KoClient.version, own: KoClient.version), generation: connection.generation)
         XCTAssertNil(anchor.preparedAlert)
         let model = try XCTUnwrap(connection.model)
-        let target = SessionMenuRow.Target(place: connection.id, instance: ServerInstance(model.instance), session: try XCTUnwrap(model.layout.layout.sessions.first?.id))
+        let target = SessionMenuRow.Target(place: connection.id, instance: ServerInstance(model.instance), session: try XCTUnwrap(model.layout.layout.openSessions.first?.id))
         app.showSessionMenu(in: anchor)
         try XCTUnwrap(app.sessionMenuPanel).activate(.session(target, newWindow: false))
         XCTAssertNil(app.sessionMenuPanel)

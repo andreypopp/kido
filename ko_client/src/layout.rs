@@ -24,10 +24,9 @@ pub struct Document {
 
 pub(crate) type Put = Result<Snapshot, Snapshot>;
 
-// What an edit made: the outermost of a new session, window or pane.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub enum Created {
+pub enum Target {
     Session { session: SessionId },
     Window { window: WindowId },
     Pane { pane: PaneId },
@@ -37,7 +36,7 @@ pub enum Created {
 pub struct Edited {
     pub snapshot: Snapshot,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub created: Option<Created>,
+    pub target: Option<Target>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,12 +114,11 @@ pub(crate) fn send(
     }
 }
 
-fn created(draft: &DraftLayout, done: &Snapshot) -> Option<Created> {
+fn target(draft: &DraftLayout, done: &Snapshot) -> Option<Target> {
     let layout = &done.layout;
     let drafted = || draft.sessions.iter().flat_map(|session| &session.windows);
     let session = layout
-        .sessions
-        .iter()
+        .open_sessions()
         .map(|session| session.id)
         .find(|id| !draft.sessions.iter().any(|known| known.id == Some(*id)));
     let window = || {
@@ -136,9 +134,9 @@ fn created(draft: &DraftLayout, done: &Snapshot) -> Option<Created> {
             .find(|id| draft.locate(*id).is_none())
     };
     session
-        .map(|session| Created::Session { session })
-        .or_else(|| window().map(|window| Created::Window { window }))
-        .or_else(|| pane().map(|pane| Created::Pane { pane }))
+        .map(|session| Target::Session { session })
+        .or_else(|| window().map(|window| Target::Window { window }))
+        .or_else(|| pane().map(|pane| Target::Pane { pane }))
 }
 
 // Applies the edit to `first`, and again to each newer document that a conflict returns.
@@ -149,12 +147,29 @@ pub(crate) fn edit_from(
 ) -> Result<Edited, EditError> {
     let mut current = first;
     for _ in 0..ATTEMPTS {
+        if matches!(edit, Edit::EnsureSession { .. }) && !current.layout.sessions.is_empty() {
+            let target = if current.layout.open_sessions().next().is_some() {
+                None
+            } else {
+                current
+                    .layout
+                    .sessions
+                    .first()
+                    .map(|session| Target::Session {
+                        session: session.id(),
+                    })
+            };
+            return Ok(Edited {
+                snapshot: current,
+                target,
+            });
+        }
         let mut layout = DraftLayout::from(&current.layout);
         apply(&mut layout, edit).map_err(EditError::Refused)?;
         match put(current.revision, layout.clone()).map_err(EditError::from)? {
             Ok(done) => {
                 return Ok(Edited {
-                    created: created(&layout, &done),
+                    target: target(&layout, &done),
                     snapshot: done,
                 });
             }
@@ -203,12 +218,13 @@ fn ko_name() -> Result<Name, String> {
 // The one pane of the session or window that the edit made.
 fn single(edited: &Edited) -> Result<PaneId, String> {
     let layout = &edited.snapshot.layout;
-    let window = match edited.created {
-        Some(Created::Session { session }) => layout
+    let window = match edited.target {
+        Some(Target::Session { session }) => layout
             .session(session)
+            .and_then(protocol::Session::open)
             .and_then(|session| session.windows.first()),
-        Some(Created::Window { window }) => layout.window(window).map(|(_, window)| window),
-        Some(Created::Pane { .. }) | None => None,
+        Some(Target::Window { window }) => layout.window(window).map(|(_, window)| window),
+        Some(Target::Pane { .. }) | None => None,
     };
     match window.map(|window| &window.tree) {
         Some(Node::Leaf(leaf)) => Ok(leaf.pane),
@@ -246,12 +262,12 @@ mod tests {
 
     fn busy(revision: u64, extra: bool) -> Snapshot {
         let more = if extra {
-            r#",{"id":"session_2","name":"other","vars":{},"windows":[{"id":"window_3","name":"w","vars":{},"cols":80,"rows":24,"focus":"pane_5","tree":{"pane":"pane_5","cols":80,"rows":24},"floats":[]}]}"#
+            r#",{"state":"open","id":"session_2","name":"other","vars":{},"windows":[{"id":"window_3","name":"w","vars":{},"cols":80,"rows":24,"focus":"pane_5","tree":{"pane":"pane_5","cols":80,"rows":24},"floats":[]}]}"#
         } else {
             ""
         };
         let text = format!(
-            r#"{{"revision":{revision},"layout":{{"sessions":[{{"id":"session_1","name":"main","vars":{{}},"windows":[{{"id":"window_1","name":"a","vars":{{}},"cols":80,"rows":24,"focus":"pane_1","tree":{{"split":"h","children":[{{"pane":"pane_1","cols":40,"rows":24}},{{"pane":"pane_2","cols":39,"rows":24}}]}},"floats":[{{"pane":"pane_4","x":1,"y":1,"cols":10,"rows":5,"z":1,"border":false,"title":""}}]}},{{"id":"window_2","name":"b","vars":{{}},"cols":80,"rows":24,"focus":"pane_3","tree":{{"pane":"pane_3","cols":80,"rows":24}},"floats":[]}}]}}{more}]}}}}"#
+            r#"{{"revision":{revision},"layout":{{"sessions":[{{"state":"open","id":"session_1","name":"main","vars":{{}},"windows":[{{"id":"window_1","name":"a","vars":{{}},"cols":80,"rows":24,"focus":"pane_1","tree":{{"split":"h","children":[{{"pane":"pane_1","cols":40,"rows":24}},{{"pane":"pane_2","cols":39,"rows":24}}]}},"floats":[{{"pane":"pane_4","x":1,"y":1,"cols":10,"rows":5,"z":1,"border":false,"title":""}}]}},{{"id":"window_2","name":"b","vars":{{}},"cols":80,"rows":24,"focus":"pane_3","tree":{{"pane":"pane_3","cols":80,"rows":24}},"floats":[]}}]}}{more}]}}}}"#
         );
         protocol::decode(text.as_bytes()).unwrap()
     }
@@ -276,25 +292,39 @@ mod tests {
             })
         })
         .unwrap();
-        assert_eq!(sent.len(), 2);
+        assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].0, busy(0, false).revision);
         assert_eq!(sent[0].1.sessions.len(), 1);
         assert_eq!(sent[0].1.sessions[0].id, None);
-        assert_eq!(
-            sent[1],
-            (
-                busy(1, false).revision,
-                DraftLayout::from(&busy(1, false).layout)
-            )
-        );
-        assert_eq!(done.created, None);
+        assert_eq!(done.snapshot, busy(1, false));
+        assert_eq!(done.target, None);
         assert_eq!(done.snapshot.layout.sessions.len(), 1);
+    }
+
+    #[test]
+    fn ensure_session_selects_closed_without_put_and_leaves_open_sessions_alone() {
+        let closed: Snapshot = protocol::decode(br#"{"revision":1,"layout":{"sessions":[{"state":"closed","id":"session_8","name":"saved","windows":["work"]}]}}"#).unwrap();
+        let edit: Edit =
+            protocol::decode(br#"{"type":"ensure_session","name":"first","new":{}}"#).unwrap();
+        let done = edit_from(closed.clone(), &edit, |_, _| panic!("unexpected PUT")).unwrap();
+        assert_eq!(
+            done.target,
+            Some(Target::Session {
+                session: SessionId::new(8)
+            })
+        );
+        assert_eq!(done.snapshot, closed);
+        assert!(single(&done).is_err());
+        let open = busy(1, false);
+        let done = edit_from(open.clone(), &edit, |_, _| panic!("unexpected PUT")).unwrap();
+        assert_eq!(done.target, None);
+        assert_eq!(done.snapshot, open);
     }
 
     #[test]
     fn every_kind_of_edit_is_applied_again_to_the_newer_document_after_a_conflict() {
         let name = |text: &str| Name::try_from(text.to_owned()).unwrap();
-        let created = || CreatePane {
+        let target = || CreatePane {
             cwd: None,
             command: None,
             env: Vec::new(),
@@ -312,7 +342,7 @@ mod tests {
                 pane: pane(2),
                 axis: Axis::Vertical,
                 before: false,
-                new: created(),
+                new: target(),
             },
             Edit::ResizeBy {
                 pane: pane(1),
@@ -362,11 +392,11 @@ mod tests {
             Edit::AddWindow {
                 session: "session_1".parse().unwrap(),
                 after: "window_1".parse().unwrap(),
-                new: created(),
+                new: target(),
             },
             Edit::AddSession {
                 name: name("fresh"),
-                new: created(),
+                new: target(),
             },
             Edit::RenameSession {
                 session: "session_1".parse().unwrap(),
@@ -450,10 +480,10 @@ mod tests {
 
     #[test]
     fn an_edit_names_the_outermost_thing_that_it_made() {
-        let created = |edit: Edit, done: Snapshot| {
+        let target = |edit: Edit, done: Snapshot| {
             edit_from(busy(1, false), &edit, |_, _| Ok(Ok(done.clone())))
                 .unwrap()
-                .created
+                .target
         };
         let new = || CreatePane {
             cwd: None,
@@ -467,14 +497,14 @@ mod tests {
             runtime: None,
         };
         assert_eq!(
-            created(
+            target(
                 Edit::AddSession {
                     name: Name::try_from("other".to_owned()).unwrap(),
                     new: new(),
                 },
                 busy(2, true)
             ),
-            Some(Created::Session {
+            Some(Target::Session {
                 session: "session_2".parse().unwrap()
             })
         );
@@ -485,7 +515,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            created(
+            target(
                 Edit::Split {
                     pane: "pane_3".parse().unwrap(),
                     axis: ko_wire::protocol::Axis::Horizontal,
@@ -494,12 +524,12 @@ mod tests {
                 },
                 split
             ),
-            Some(Created::Pane {
+            Some(Target::Pane {
                 pane: "pane_9".parse().unwrap()
             })
         );
         let mut floating = busy(2, false);
-        floating.layout.sessions[0].windows[0]
+        floating.layout.sessions[0].open_mut().unwrap().windows[0]
             .floats
             .push(protocol::Float {
                 pane: "pane_9".parse().unwrap(),
@@ -512,9 +542,9 @@ mod tests {
                 title: String::new(),
             });
         assert_eq!(
-            created(
+            target(
                 Edit::AddFloat {
-                    window: floating.layout.sessions[0].windows[0].id,
+                    window: floating.layout.sessions[0].open().unwrap().windows[0].id,
                     new: new(),
                     x: 7,
                     y: 9,
@@ -523,12 +553,12 @@ mod tests {
                 },
                 floating
             ),
-            Some(Created::Pane {
+            Some(Target::Pane {
                 pane: "pane_9".parse().unwrap()
             })
         );
         assert_eq!(
-            created(
+            target(
                 Edit::Equalize {
                     pane: "pane_1".parse().unwrap()
                 },

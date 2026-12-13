@@ -250,7 +250,7 @@ final class PaletteList: NSTableView, NSTableViewDataSource, NSTableViewDelegate
                 line.append(part(entry.detail, .systemFont(ofSize: 13), Chrome.inkSecondary))
                 line.append(part(" › ", .systemFont(ofSize: 13), Chrome.inkTertiary))
             }
-            let titleColor: NSColor = entry.id == .connectTyped ? Chrome.linkText : entry.id == .clearRecent ? Chrome.inkSecondary : Chrome.ink
+            let titleColor: NSColor = entry.isClosedSession ? Chrome.inkSecondary : entry.id == .connectTyped ? Chrome.linkText : entry.id == .clearRecent ? Chrome.inkSecondary : Chrome.ink
             let left: CGFloat = entry.id == .clearRecent ? 78 : entry.theme != nil ? 46 : 42
             let titleFont = NSFont.systemFont(ofSize: entry.id == .clearRecent || entry.id == .pairHint ? 12 : 13, weight: entry.agent ? .semibold : .regular)
             let title = NSMutableAttributedString(attributedString: part(entry.title, titleFont, titleColor))

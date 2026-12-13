@@ -68,6 +68,7 @@ function placeLeaves(node: Api["LeafNode"] | Api["Float"], place: Place, into: M
 export function placesOf(layout: Api["LayoutPanes"]): Map<string, Place> {
   const places = new Map<string, Place>();
   for (const session of layout.layout.sessions) {
+    if (session.state === "closed") continue;
     for (const window of session.windows) {
       const place = { session: session.id, window: window.id };
       placeLeaves(window.tree, place, places);

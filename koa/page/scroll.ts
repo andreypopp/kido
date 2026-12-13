@@ -44,6 +44,7 @@ export type ScrollEvent =
   | { type: 'history' }
   | { type: 'reset'; epoch: string }
   | { type: 'scope'; scope: Scope; anchor?: Anchor }
+  | { type: 'restore'; saved: Saved }
   | { type: 'load-failed'; generation: number }
   | { type: 'navigate'; anchor: Anchor; lead?: true };
 export type Row = { item: ItemId; top: number; bottom: number; windowTop?: number };
@@ -180,6 +181,7 @@ export function reduce(previous: State, events: readonly ScrollEvent[]): { state
     const nextUnread = unread(state, event, previous.unread.candidates);
     if (event.type !== 'scope') state.unread = nextUnread;
     switch (event.type) {
+      case 'restore': state.saved = new Map(state.saved).set(scopeKey(event.saved.scope), event.saved); break;
       case 'scope': {
         const sameSession = state.scope.view === event.scope.view && state.scope.sessionId === event.scope.sessionId;
         if (sameSession && state.scope.topic === event.scope.topic) break;

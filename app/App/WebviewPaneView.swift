@@ -150,6 +150,9 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         }
     }
 
+    private var locationObservation: NSKeyValueObservation?
+    private var locationReport: DispatchWorkItem?
+
     init(pane: PaneView, client: KoClient) {
         self.pane = pane
         self.client = client
@@ -172,6 +175,17 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
         bridge.owner = self
         wantsLayer = true
         browser.navigationDelegate = self
+        locationObservation = browser.observe(\.url, options: [.new]) { [weak self] _, _ in
+            guard let self, !stopped, locationReport == nil, case .page? = self.pane?.paneContent else { return }
+            let report = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                locationReport = nil
+                guard !stopped, let pane = self.pane, allowed(browser.url), let url = browser.url else { return }
+                try? self.client?.page(pane: pane.pane, url: url)
+            }
+            locationReport = report
+            DispatchQueue.main.async(execute: report)
+        }
         browser.uiDelegate = self
         browser.allowsLinkPreview = false
         addSubview(browser)
@@ -277,7 +291,12 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
     }
 
     func update(path: String, serving: Bool) {
-        let changed = page != path || self.serving != serving
+        let pathChanged = page != path
+        let changed: Bool
+        switch pane?.paneContent {
+        case .page?: changed = page == nil || self.serving != serving
+        default: changed = pathChanged || self.serving != serving
+        }
         let transferFocus = self.serving != serving && ownsFocus
         page = path
         self.serving = serving
@@ -368,6 +387,10 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
     func close() {
         guard !stopped else { return }
         stopped = true
+        locationObservation?.invalidate()
+        locationObservation = nil
+        locationReport?.cancel()
+        locationReport = nil
         loadingDeadline?.cancel()
         loadingDeadline = nil
         placeholder.cancel()

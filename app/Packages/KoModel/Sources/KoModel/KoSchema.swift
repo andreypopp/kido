@@ -315,6 +315,17 @@ public enum KoSchema {
         case never
     }
 
+    public struct ClosedSession: Codable, Equatable, Sendable {
+        public var id: SessionId
+        public var name: Name
+        public var windows: [Name]
+        public init(id: SessionId, name: Name, windows: [Name]) {
+            self.id = id
+            self.name = name
+            self.windows = windows
+        }
+    }
+
     public enum Command: Codable, Equatable, Sendable {
         case page(CommandPage)
         case argv(CommandArgv)
@@ -466,57 +477,6 @@ public enum KoSchema {
             case parent
             case runtime
             case vars
-        }
-    }
-
-    public enum Created: Codable, Equatable, Sendable {
-        case session(CreatedSession)
-        case window(CreatedWindow)
-        case pane(CreatedPane)
-        private enum Tag: String, CodingKey { case type = "type" }
-        public init(from decoder: Decoder) throws {
-            let container = try decoder.container(keyedBy: Tag.self)
-            switch try container.decode(String.self, forKey: .type) {
-            case "session": self = .session(try CreatedSession(from: decoder))
-            case "window": self = .window(try CreatedWindow(from: decoder))
-            case "pane": self = .pane(try CreatedPane(from: decoder))
-            case let other: throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown Created \(other)")
-            }
-        }
-        public func encode(to encoder: Encoder) throws {
-            var container = encoder.container(keyedBy: Tag.self)
-            switch self {
-            case .session(let value):
-                try container.encode("session", forKey: .type)
-                try value.encode(to: encoder)
-            case .window(let value):
-                try container.encode("window", forKey: .type)
-                try value.encode(to: encoder)
-            case .pane(let value):
-                try container.encode("pane", forKey: .type)
-                try value.encode(to: encoder)
-            }
-        }
-    }
-
-    public struct CreatedPane: Codable, Equatable, Sendable {
-        public var pane: PaneId
-        public init(pane: PaneId) {
-            self.pane = pane
-        }
-    }
-
-    public struct CreatedSession: Codable, Equatable, Sendable {
-        public var session: SessionId
-        public init(session: SessionId) {
-            self.session = session
-        }
-    }
-
-    public struct CreatedWindow: Codable, Equatable, Sendable {
-        public var window: WindowId
-        public init(window: WindowId) {
-            self.window = window
         }
     }
 
@@ -976,11 +936,185 @@ public enum KoSchema {
     }
 
     public struct Edited: Codable, Equatable, Sendable {
-        public var created: Created?
         public var snapshot: Snapshot
-        public init(created: Created? = nil, snapshot: Snapshot) {
-            self.created = created
+        public var target: Target?
+        public init(snapshot: Snapshot, target: Target? = nil) {
             self.snapshot = snapshot
+            self.target = target
+        }
+    }
+
+    public enum Error: Codable, Equatable, Sendable {
+        case invalid(ErrorInvalid)
+        case refused(ErrorRefused)
+        case noAgent(ErrorNoAgent)
+        case multipleAgents(ErrorMultipleAgents)
+        case gone(ErrorGone)
+        case io(ErrorIo)
+        case preconditionFailed(ErrorPreconditionFailed)
+        case unavailable(ErrorUnavailable)
+        case notFound(ErrorNotFound)
+        case protocolMismatch(ErrorProtocolMismatch)
+        case vtMismatch(ErrorVtMismatch)
+        private enum Tag: String, CodingKey { case kind = "kind" }
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: Tag.self)
+            switch try container.decode(String.self, forKey: .kind) {
+            case "invalid": self = .invalid(try ErrorInvalid(from: decoder))
+            case "refused": self = .refused(try ErrorRefused(from: decoder))
+            case "no_agent": self = .noAgent(try ErrorNoAgent(from: decoder))
+            case "multiple_agents": self = .multipleAgents(try ErrorMultipleAgents(from: decoder))
+            case "gone": self = .gone(try ErrorGone(from: decoder))
+            case "io": self = .io(try ErrorIo(from: decoder))
+            case "precondition_failed": self = .preconditionFailed(try ErrorPreconditionFailed(from: decoder))
+            case "unavailable": self = .unavailable(try ErrorUnavailable(from: decoder))
+            case "not_found": self = .notFound(try ErrorNotFound(from: decoder))
+            case "protocol_mismatch": self = .protocolMismatch(try ErrorProtocolMismatch(from: decoder))
+            case "vt_mismatch": self = .vtMismatch(try ErrorVtMismatch(from: decoder))
+            case let other: throw DecodingError.dataCorruptedError(forKey: .kind, in: container, debugDescription: "unknown Error \(other)")
+            }
+        }
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: Tag.self)
+            switch self {
+            case .invalid(let value):
+                try container.encode("invalid", forKey: .kind)
+                try value.encode(to: encoder)
+            case .refused(let value):
+                try container.encode("refused", forKey: .kind)
+                try value.encode(to: encoder)
+            case .noAgent(let value):
+                try container.encode("no_agent", forKey: .kind)
+                try value.encode(to: encoder)
+            case .multipleAgents(let value):
+                try container.encode("multiple_agents", forKey: .kind)
+                try value.encode(to: encoder)
+            case .gone(let value):
+                try container.encode("gone", forKey: .kind)
+                try value.encode(to: encoder)
+            case .io(let value):
+                try container.encode("io", forKey: .kind)
+                try value.encode(to: encoder)
+            case .preconditionFailed(let value):
+                try container.encode("precondition_failed", forKey: .kind)
+                try value.encode(to: encoder)
+            case .unavailable(let value):
+                try container.encode("unavailable", forKey: .kind)
+                try value.encode(to: encoder)
+            case .notFound(let value):
+                try container.encode("not_found", forKey: .kind)
+                try value.encode(to: encoder)
+            case .protocolMismatch(let value):
+                try container.encode("protocol_mismatch", forKey: .kind)
+                try value.encode(to: encoder)
+            case .vtMismatch(let value):
+                try container.encode("vt_mismatch", forKey: .kind)
+                try value.encode(to: encoder)
+            }
+        }
+        public var message: String {
+            switch self {
+            case .invalid(let value): value.message
+            case .refused(let value): value.message
+            case .noAgent(let value): value.message
+            case .multipleAgents(let value): value.message
+            case .gone(let value): value.message
+            case .io(let value): value.message
+            case .preconditionFailed(let value): value.message
+            case .unavailable(let value): value.message
+            case .notFound(let value): value.message
+            case .protocolMismatch(let value): value.message
+            case .vtMismatch(let value): value.message
+            }
+        }
+    }
+
+    public struct ErrorGone: Codable, Equatable, Sendable {
+        public var message: String
+        public init(message: String) {
+            self.message = message
+        }
+    }
+
+    public struct ErrorInvalid: Codable, Equatable, Sendable {
+        public var message: String
+        public init(message: String) {
+            self.message = message
+        }
+    }
+
+    public struct ErrorIo: Codable, Equatable, Sendable {
+        public var message: String
+        public init(message: String) {
+            self.message = message
+        }
+    }
+
+    public struct ErrorMultipleAgents: Codable, Equatable, Sendable {
+        public var message: String
+        public init(message: String) {
+            self.message = message
+        }
+    }
+
+    public struct ErrorNoAgent: Codable, Equatable, Sendable {
+        public var message: String
+        public init(message: String) {
+            self.message = message
+        }
+    }
+
+    public struct ErrorNotFound: Codable, Equatable, Sendable {
+        public var message: String
+        public init(message: String) {
+            self.message = message
+        }
+    }
+
+    public struct ErrorPreconditionFailed: Codable, Equatable, Sendable {
+        public var message: String
+        public init(message: String) {
+            self.message = message
+        }
+    }
+
+    public struct ErrorProtocolMismatch: Codable, Equatable, Sendable {
+        public var build: String
+        public var message: String
+        public var `protocol`: String
+        public var vt: String
+        public init(build: String, message: String, `protocol`: String, vt: String) {
+            self.build = build
+            self.message = message
+            self.`protocol` = `protocol`
+            self.vt = vt
+        }
+    }
+
+    public struct ErrorRefused: Codable, Equatable, Sendable {
+        public var message: String
+        public init(message: String) {
+            self.message = message
+        }
+    }
+
+    public struct ErrorUnavailable: Codable, Equatable, Sendable {
+        public var message: String
+        public init(message: String) {
+            self.message = message
+        }
+    }
+
+    public struct ErrorVtMismatch: Codable, Equatable, Sendable {
+        public var build: String
+        public var message: String
+        public var `protocol`: String
+        public var vt: String
+        public init(build: String, message: String, `protocol`: String, vt: String) {
+            self.build = build
+            self.message = message
+            self.`protocol` = `protocol`
+            self.vt = vt
         }
     }
 
@@ -1109,14 +1243,18 @@ public enum KoSchema {
 
     public typealias HiddenPages = Int
 
+    public typealias IdSpace = IDSpace
+
     public enum Item: Codable, Equatable, Sendable {
         case session(ItemSession)
+        case closedSession(ItemClosedSession)
         case pane(ItemPane)
         private enum Tag: String, CodingKey { case type = "type" }
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: Tag.self)
             switch try container.decode(String.self, forKey: .type) {
             case "session": self = .session(try ItemSession(from: decoder))
+            case "closed_session": self = .closedSession(try ItemClosedSession(from: decoder))
             case "pane": self = .pane(try ItemPane(from: decoder))
             case let other: throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown Item \(other)")
             }
@@ -1127,10 +1265,22 @@ public enum KoSchema {
             case .session(let value):
                 try container.encode("session", forKey: .type)
                 try value.encode(to: encoder)
+            case .closedSession(let value):
+                try container.encode("closed_session", forKey: .type)
+                try value.encode(to: encoder)
             case .pane(let value):
                 try container.encode("pane", forKey: .type)
                 try value.encode(to: encoder)
             }
+        }
+    }
+
+    public struct ItemClosedSession: Codable, Equatable, Sendable {
+        public var id: SessionId
+        public var name: String
+        public init(id: SessionId, name: String) {
+            self.id = id
+            self.name = name
         }
     }
 
@@ -1458,6 +1608,7 @@ public enum KoSchema {
     }
 
     public struct ModelJson: Codable, Equatable, Sendable {
+        public var idSpace: IdSpace
         public var instance: String
         public var layout: Snapshot
         public var now: Int
@@ -1466,7 +1617,8 @@ public enum KoSchema {
         public var runtimes: [CountedRuntime]
         public var runtimesError: String?
         public var selection: Selection
-        public init(instance: String, layout: Snapshot, now: Int, outline: [Item], panes: [PaneJson], runtimes: [CountedRuntime], runtimesError: String? = nil, selection: Selection) {
+        public init(idSpace: IdSpace, instance: String, layout: Snapshot, now: Int, outline: [Item], panes: [PaneJson], runtimes: [CountedRuntime], runtimesError: String? = nil, selection: Selection) {
+            self.idSpace = idSpace
             self.instance = instance
             self.layout = layout
             self.now = now
@@ -1478,6 +1630,7 @@ public enum KoSchema {
         }
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
+            self.idSpace = try container.decode(IdSpace.self, forKey: .idSpace)
             self.instance = try container.decode(String.self, forKey: .instance)
             self.layout = try container.decode(Snapshot.self, forKey: .layout)
             self.now = try container.decode(Int.self, forKey: .now)
@@ -1489,6 +1642,7 @@ public enum KoSchema {
             guard 0 <= self.now else { throw DecodingError.dataCorruptedError(forKey: .now, in: container, debugDescription: "now is at least 0, not \(self.now)") }
         }
         private enum CodingKeys: String, CodingKey {
+            case idSpace = "id_space"
             case instance
             case layout
             case now
@@ -1514,6 +1668,19 @@ public enum KoSchema {
     }
 
     public typealias Name = String
+
+    public struct OpenSession: Codable, Equatable, Sendable {
+        public var id: SessionId
+        public var name: Name
+        public var vars: [String: JSONValue]
+        public var windows: [Window]
+        public init(id: SessionId, name: Name, vars: [String: JSONValue], windows: [Window]) {
+            self.id = id
+            self.name = name
+            self.vars = vars
+            self.windows = windows
+        }
+    }
 
     public enum OptionAsAlt: String, Codable, Equatable, Sendable {
         case off
@@ -1962,6 +2129,78 @@ public enum KoSchema {
                 try value.encode(to: encoder)
             }
         }
+        public var app: String? {
+            switch self {
+            case .idle(let value): value.app
+            case .working(let value): value.app
+            case .done(let value): value.app
+            case .blocked(let value): value.app
+            case .error(let value): value.app
+            }
+        }
+        public var closeable: Bool? {
+            switch self {
+            case .idle(let value): value.closeable
+            case .working(let value): value.closeable
+            case .done(let value): value.closeable
+            case .blocked(let value): value.closeable
+            case .error(let value): value.closeable
+            }
+        }
+        public var id: StatusId {
+            switch self {
+            case .idle(let value): value.id
+            case .working(let value): value.id
+            case .done(let value): value.id
+            case .blocked(let value): value.id
+            case .error(let value): value.id
+            }
+        }
+        public var msg: String? {
+            switch self {
+            case .idle(let value): value.msg
+            case .working(let value): value.msg
+            case .done(let value): value.msg
+            case .blocked(let value): value.msg
+            case .error(let value): value.msg
+            }
+        }
+        public var promptable: Bool? {
+            switch self {
+            case .idle(let value): value.promptable
+            case .working(let value): value.promptable
+            case .done(let value): value.promptable
+            case .blocked(let value): value.promptable
+            case .error(let value): value.promptable
+            }
+        }
+        public var selection: RecordSelection? {
+            switch self {
+            case .idle(let value): value.selection
+            case .working(let value): value.selection
+            case .done(let value): value.selection
+            case .blocked(let value): value.selection
+            case .error(let value): value.selection
+            }
+        }
+        public var started: Int? {
+            switch self {
+            case .idle(let value): value.started
+            case .working(let value): value.started
+            case .done(let value): value.started
+            case .blocked(let value): value.started
+            case .error(let value): value.started
+            }
+        }
+        public var title: String? {
+            switch self {
+            case .idle(let value): value.title
+            case .working(let value): value.title
+            case .done(let value): value.title
+            case .blocked(let value): value.title
+            case .error(let value): value.title
+            }
+        }
     }
 
     public struct ProgramRecordBlocked: Codable, Equatable, Sendable {
@@ -2372,16 +2611,28 @@ public enum KoSchema {
         }
     }
 
-    public struct Session: Codable, Equatable, Sendable {
-        public var id: SessionId
-        public var name: Name
-        public var vars: [String: JSONValue]
-        public var windows: [Window]
-        public init(id: SessionId, name: Name, vars: [String: JSONValue], windows: [Window]) {
-            self.id = id
-            self.name = name
-            self.vars = vars
-            self.windows = windows
+    public enum Session: Codable, Equatable, Sendable {
+        case `open`(OpenSession)
+        case closed(ClosedSession)
+        private enum Tag: String, CodingKey { case state = "state" }
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: Tag.self)
+            switch try container.decode(String.self, forKey: .state) {
+            case "open": self = .`open`(try OpenSession(from: decoder))
+            case "closed": self = .closed(try ClosedSession(from: decoder))
+            case let other: throw DecodingError.dataCorruptedError(forKey: .state, in: container, debugDescription: "unknown Session \(other)")
+            }
+        }
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: Tag.self)
+            switch self {
+            case .`open`(let value):
+                try container.encode("open", forKey: .state)
+                try value.encode(to: encoder)
+            case .closed(let value):
+                try container.encode("closed", forKey: .state)
+                try value.encode(to: encoder)
+            }
         }
     }
 
@@ -2470,8 +2721,10 @@ public enum KoSchema {
     }
 
     public struct SurfacePage: Codable, Equatable, Sendable {
+        public var page: Page
         public var serving: Bool
-        public init(serving: Bool) {
+        public init(page: Page, serving: Bool) {
+            self.page = page
             self.serving = serving
         }
     }
@@ -2480,6 +2733,57 @@ public enum KoSchema {
         public var webview: Webview?
         public init(webview: Webview? = nil) {
             self.webview = webview
+        }
+    }
+
+    public enum Target: Codable, Equatable, Sendable {
+        case session(TargetSession)
+        case window(TargetWindow)
+        case pane(TargetPane)
+        private enum Tag: String, CodingKey { case type = "type" }
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: Tag.self)
+            switch try container.decode(String.self, forKey: .type) {
+            case "session": self = .session(try TargetSession(from: decoder))
+            case "window": self = .window(try TargetWindow(from: decoder))
+            case "pane": self = .pane(try TargetPane(from: decoder))
+            case let other: throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown Target \(other)")
+            }
+        }
+        public func encode(to encoder: Encoder) throws {
+            var container = encoder.container(keyedBy: Tag.self)
+            switch self {
+            case .session(let value):
+                try container.encode("session", forKey: .type)
+                try value.encode(to: encoder)
+            case .window(let value):
+                try container.encode("window", forKey: .type)
+                try value.encode(to: encoder)
+            case .pane(let value):
+                try container.encode("pane", forKey: .type)
+                try value.encode(to: encoder)
+            }
+        }
+    }
+
+    public struct TargetPane: Codable, Equatable, Sendable {
+        public var pane: PaneId
+        public init(pane: PaneId) {
+            self.pane = pane
+        }
+    }
+
+    public struct TargetSession: Codable, Equatable, Sendable {
+        public var session: SessionId
+        public init(session: SessionId) {
+            self.session = session
+        }
+    }
+
+    public struct TargetWindow: Codable, Equatable, Sendable {
+        public var window: WindowId
+        public init(window: WindowId) {
+            self.window = window
         }
     }
 

@@ -98,8 +98,8 @@ use crate::api::WaitMs;
 pub const BUILD: &str = env!("KO_BUILD");
 use crate::http::Status;
 use crate::ids::{
-    ClientId, Instance, MAX_STATUS_MESSAGE, MAX_STATUS_TITLE, MessageId, Name, PaneId, SessionId,
-    StatusApp, StatusId, StatusText, VarName, WindowId,
+    ClientId, IdSpace, Instance, MAX_STATUS_MESSAGE, MAX_STATUS_TITLE, MessageId, Name, PaneId,
+    SessionId, StatusApp, StatusId, StatusText, VarName, WindowId,
 };
 use crate::route::{Body, Invalid};
 use crate::vars::{Loose, Vars};
@@ -847,6 +847,7 @@ pub struct Progress {
 pub enum Surface {
     Page {
         serving: bool,
+        page: webview::Page,
     },
     Terminal {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1368,7 +1369,51 @@ pub struct Window {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct Session {
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Session {
+    Open(OpenSession),
+    Closed(ClosedSession),
+}
+
+impl Session {
+    pub fn id(&self) -> SessionId {
+        match self {
+            Self::Open(session) => session.id,
+            Self::Closed(session) => session.id,
+        }
+    }
+
+    pub fn name(&self) -> &Name {
+        match self {
+            Self::Open(session) => &session.name,
+            Self::Closed(session) => &session.name,
+        }
+    }
+
+    pub fn open(&self) -> Option<&OpenSession> {
+        match self {
+            Self::Open(session) => Some(session),
+            Self::Closed(_) => None,
+        }
+    }
+
+    pub fn open_mut(&mut self) -> Option<&mut OpenSession> {
+        match self {
+            Self::Open(session) => Some(session),
+            Self::Closed(_) => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ClosedSession {
+    pub id: SessionId,
+    pub name: Name,
+    pub windows: Vec<Name>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OpenSession {
     pub id: SessionId,
     pub name: Name,
     pub vars: Vars,
@@ -1679,21 +1724,24 @@ impl Window {
 }
 
 impl Layout {
-    pub fn windows(&self) -> impl Iterator<Item = (&Session, &Window)> {
-        self.sessions
-            .iter()
+    pub fn open_sessions(&self) -> impl Iterator<Item = &OpenSession> {
+        self.sessions.iter().filter_map(Session::open)
+    }
+
+    pub fn windows(&self) -> impl Iterator<Item = (&OpenSession, &Window)> {
+        self.open_sessions()
             .flat_map(|session| session.windows.iter().map(move |window| (session, window)))
     }
 
     pub fn session(&self, id: SessionId) -> Option<&Session> {
-        self.sessions.iter().find(|session| session.id == id)
+        self.sessions.iter().find(|session| session.id() == id)
     }
 
-    pub fn window(&self, id: WindowId) -> Option<(&Session, &Window)> {
+    pub fn window(&self, id: WindowId) -> Option<(&OpenSession, &Window)> {
         self.windows().find(|(_, window)| window.id == id)
     }
 
-    pub fn locate(&self, pane: PaneId) -> Option<(&Session, &Window)> {
+    pub fn locate(&self, pane: PaneId) -> Option<(&OpenSession, &Window)> {
         self.windows().find(|(_, window)| window.has(pane))
     }
 
@@ -1757,8 +1805,8 @@ impl From<&Window> for DraftWindow {
     }
 }
 
-impl From<&Session> for DraftSession {
-    fn from(session: &Session) -> DraftSession {
+impl From<&OpenSession> for DraftSession {
+    fn from(session: &OpenSession) -> DraftSession {
         DraftSession {
             id: Some(session.id),
             name: session.name.clone(),
@@ -1771,7 +1819,7 @@ impl From<&Session> for DraftSession {
 impl From<&Layout> for DraftLayout {
     fn from(layout: &Layout) -> DraftLayout {
         DraftLayout {
-            sessions: layout.sessions.iter().map(DraftSession::from).collect(),
+            sessions: layout.open_sessions().map(DraftSession::from).collect(),
         }
     }
 }
@@ -1826,8 +1874,8 @@ impl From<ring::Marker> for Marker {
 pub struct Hello {
     pub name: String,
     pub webview: bool,
-    #[serde(flatten)]
-    pub selection: Selection,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection: Option<RememberedSelection>,
     pub focused: bool,
     pub sizing: Sizing,
 }
@@ -1982,6 +2030,10 @@ pub struct Switch {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientRequest {
     Hello(Hello),
+    Page {
+        pane: PaneId,
+        path: webview::PageLocation,
+    },
     Select {
         request: NavigationId,
         #[serde(flatten)]
@@ -2095,7 +2147,25 @@ impl Terminal {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RememberedSelection {
+    pub id_space: IdSpace,
+    #[serde(flatten)]
+    pub selection: Selection,
+}
+
+impl RememberedSelection {
+    pub fn resolve(&self, id_space: &IdSpace) -> Selection {
+        if &self.id_space == id_space {
+            self.selection
+        } else {
+            Selection::default()
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Welcome {
+    pub id_space: IdSpace,
     pub client: ClientId,
     pub limits: Limits,
     pub instance: Instance,
@@ -2192,6 +2262,8 @@ pub enum ClientEvent {
     Selected {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request: Option<NavigationId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<Error>,
         #[serde(flatten)]
         selection: Selection,
     },
@@ -2735,6 +2807,16 @@ impl Body for VarValue {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn closed_sessions_are_not_editable_windows() {
+        let layout: super::Layout = serde_json::from_value(serde_json::json!({
+            "sessions": [{"state": "closed", "id": "session_17", "name": "saved", "windows": ["work"]}]
+        })).unwrap();
+        assert_eq!(layout.windows().count(), 0);
+        assert!(layout.session(super::SessionId::new(17)).is_some());
+        assert!(super::DraftLayout::from(&layout).sessions.is_empty());
+    }
+
     use super::*;
     use proptest::prelude::*;
     use serde::de::DeserializeOwned;
@@ -2902,8 +2984,8 @@ mod tests {
         }
         for json in [
             r#"{"type":"hello","name":"test","webview":false,"focused":true,"sizing":{"type":"windows","viewport":{"cols":80,"rows":24,"cell_px":{"width":8,"height":16}},"windows":[]}}"#,
-            r#"{"type":"hello","name":"app","webview":false,"pane":"pane_3","focused":false,"sizing":{"type":"disabled"}}"#,
-            r#"{"type":"hello","name":"app","webview":false,"session":"session_1","window":"window_2","pane":"pane_3","focused":false,"sizing":{"type":"windows","viewport":{"cols":80,"rows":24},"windows":[]}}"#,
+            r#"{"type":"hello","name":"app","webview":false,"selection":{"id_space":"0123456789abcdef0123456789abcdef","pane":"pane_3"},"focused":false,"sizing":{"type":"disabled"}}"#,
+            r#"{"type":"hello","name":"app","webview":false,"selection":{"id_space":"0123456789abcdef0123456789abcdef","session":"session_1","window":"window_2","pane":"pane_3"},"focused":false,"sizing":{"type":"windows","viewport":{"cols":80,"rows":24},"windows":[]}}"#,
             r#"{"type":"select","request":1,"pane":"pane_3"}"#,
             r#"{"type":"select","request":1,"session":"session_1"}"#,
             r#"{"type":"switch","request":1,"over":"window","direction":"previous"}"#,
@@ -2942,7 +3024,7 @@ mod tests {
             r#"{"type":"runtime_deleted","name":"gpu-1","source":{"type":"session","id":"session_3"}}"#,
         );
         same::<ClientEvent>(
-            r##"{"type":"welcome","client":"client_2","limits":{"terminal":{"scrollback":{"type":"disabled"},"apc_max_bytes":1,"kitty_images_max_bytes":1,"continuation_max_bytes":1},"media":[]},"instance":"0123456789abcdef0123456789abcdef","now":1,"runtimes":[{"name":"buildbox","source":{"type":"config"},"kind":"ssh","color":"#d08a2a","state":{"type":"up"}},{"name":"e2e","source":{"type":"session","id":"session_3"},"kind":"command","state":{"type":"starting"}}]}"##,
+            r##"{"type":"welcome","id_space":"0123456789abcdef0123456789abcdef","client":"client_2","limits":{"terminal":{"scrollback":{"type":"disabled"},"apc_max_bytes":1,"kitty_images_max_bytes":1,"continuation_max_bytes":1},"media":[]},"instance":"0123456789abcdef0123456789abcdef","now":1,"runtimes":[{"name":"buildbox","source":{"type":"config"},"kind":"ssh","color":"#d08a2a","state":{"type":"up"}},{"name":"e2e","source":{"type":"session","id":"session_3"},"kind":"command","state":{"type":"starting"}}]}"##,
         );
         for bad in [
             r#"{"id":"abcdefg","kind":"message","text":"x"}"#,
@@ -2996,11 +3078,11 @@ mod tests {
             same::<ViewRequest>(json);
         }
         for json in [
-            r#"{"type":"welcome","client":"client_2","limits":{"terminal":{"scrollback":{"type":"scrollback","max_bytes":50000000},"apc_max_bytes":68157440,"kitty_images_max_bytes":320000000,"continuation_max_bytes":68157440},"media":[]},"instance":"0123456789abcdef0123456789abcdef","now":123456789,"runtimes":[]}"#,
-            r#"{"type":"welcome","client":"client_2","limits":{"terminal":{"scrollback":{"type":"disabled"},"apc_max_bytes":68157440,"kitty_images_max_bytes":320000000,"continuation_max_bytes":68157440},"media":["file","temp_file","shared_mem"]},"instance":"0123456789abcdef0123456789abcdef","now":123456789,"runtimes":[]}"#,
-            r#"{"type":"welcome","client":"client_2","limits":{"terminal":{"scrollback":{"type":"scrollback","max_bytes":83886080,"max_lines":5000},"apc_max_bytes":68157440,"kitty_images_max_bytes":320000000,"continuation_max_bytes":68157440},"media":[]},"instance":"0123456789abcdef0123456789abcdef","now":123456789,"runtimes":[]}"#,
-            r#"{"type":"welcome","client":"client_2","limits":{"terminal":{"scrollback":{"type":"scrollback"},"apc_max_bytes":68157440,"kitty_images_max_bytes":320000000,"continuation_max_bytes":68157440},"media":[]},"instance":"0123456789abcdef0123456789abcdef","now":123456789,"runtimes":[]}"#,
-            r#"{"type":"layout","revision":3,"layout":{"sessions":[{"id":"session_1","name":"s","vars":{"a":1},"windows":[{"id":"window_1","name":"w","vars":{},"cols":80,"rows":24,"cell_px":{"width":8,"height":16},"zoom":"pane_1","focus":"pane_2","tree":{"split":"h","children":[{"pane":"pane_1","cols":40,"rows":24},{"pane":"pane_2","cols":39,"rows":24}]},"floats":[{"pane":"pane_3","x":6,"y":4,"cols":28,"rows":8,"z":0,"border":false,"title":""}]}]}]},"panes":[{"surface":{"type":"terminal"},"id":"pane_3","started":0,"pid":7,"command":["/bin/sh"],"cwd":"/tmp","title":"t","dead":null,"foreground":{"pid":7,"name":"sh"},"vars":{}}]}"#,
+            r#"{"type":"welcome","id_space":"0123456789abcdef0123456789abcdef","client":"client_2","limits":{"terminal":{"scrollback":{"type":"scrollback","max_bytes":50000000},"apc_max_bytes":68157440,"kitty_images_max_bytes":320000000,"continuation_max_bytes":68157440},"media":[]},"instance":"0123456789abcdef0123456789abcdef","now":123456789,"runtimes":[]}"#,
+            r#"{"type":"welcome","id_space":"0123456789abcdef0123456789abcdef","client":"client_2","limits":{"terminal":{"scrollback":{"type":"disabled"},"apc_max_bytes":68157440,"kitty_images_max_bytes":320000000,"continuation_max_bytes":68157440},"media":["file","temp_file","shared_mem"]},"instance":"0123456789abcdef0123456789abcdef","now":123456789,"runtimes":[]}"#,
+            r#"{"type":"welcome","id_space":"0123456789abcdef0123456789abcdef","client":"client_2","limits":{"terminal":{"scrollback":{"type":"scrollback","max_bytes":83886080,"max_lines":5000},"apc_max_bytes":68157440,"kitty_images_max_bytes":320000000,"continuation_max_bytes":68157440},"media":[]},"instance":"0123456789abcdef0123456789abcdef","now":123456789,"runtimes":[]}"#,
+            r#"{"type":"welcome","id_space":"0123456789abcdef0123456789abcdef","client":"client_2","limits":{"terminal":{"scrollback":{"type":"scrollback"},"apc_max_bytes":68157440,"kitty_images_max_bytes":320000000,"continuation_max_bytes":68157440},"media":[]},"instance":"0123456789abcdef0123456789abcdef","now":123456789,"runtimes":[]}"#,
+            r#"{"type":"layout","revision":3,"layout":{"sessions":[{"state":"open","id":"session_1","name":"s","vars":{"a":1},"windows":[{"id":"window_1","name":"w","vars":{},"cols":80,"rows":24,"cell_px":{"width":8,"height":16},"zoom":"pane_1","focus":"pane_2","tree":{"split":"h","children":[{"pane":"pane_1","cols":40,"rows":24},{"pane":"pane_2","cols":39,"rows":24}]},"floats":[{"pane":"pane_3","x":6,"y":4,"cols":28,"rows":8,"z":0,"border":false,"title":""}]}]}]},"panes":[{"surface":{"type":"terminal"},"id":"pane_3","started":0,"pid":7,"command":["/bin/sh"],"cwd":"/tmp","title":"t","dead":null,"foreground":{"pid":7,"name":"sh"},"vars":{}}]}"#,
             r#"{"type":"layout","revision":0,"layout":{"sessions":[]},"panes":[]}"#,
             r#"{"type":"surface","pane":"pane_3","surface":{"type":"terminal"}}"#,
             r#"{"type":"surface","pane":"pane_3","surface":{"type":"terminal","webview":{"page":{"path":"/"},"serving":true}}}"#,
@@ -3475,7 +3557,7 @@ pub struct ExecRequest {
     pub stdin: bool,
 }
 
-fn invalid_argv(argv: &[String]) -> Option<&'static str> {
+pub fn invalid_argv(argv: &[String]) -> Option<&'static str> {
     if argv.first().is_none_or(String::is_empty) {
         Some("argv needs a program")
     } else if argv.iter().any(|arg| arg.contains('\0')) {

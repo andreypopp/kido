@@ -30,6 +30,13 @@ pub fn decode(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+pub fn encode_url(bytes: &[u8]) -> String {
+    encode(bytes)
+        .trim_end_matches('=')
+        .replace('+', "-")
+        .replace('/', "_")
+}
+
 pub fn encode(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
     for group in bytes.chunks(3) {
@@ -54,6 +61,9 @@ mod tests {
 
     #[test]
     fn encoded_bytes_keep_padding_and_binary_values() {
+        assert_eq!(encode_url(&[0xff, 0xff]), "__8");
+        assert_eq!(encode_url(&[0xfb]), "-w");
+        assert_eq!(encode_url(&[]), "");
         for (bytes, expected) in [
             (&b""[..], ""),
             (b"f", "Zg=="),

@@ -1,0 +1,86 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { realFixture, writeSession } from './koa-program-fixture.ts';
+import { readFile, readdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { ofType, pollUntil } from './koa-agent-fixture.ts';
+
+test('terminal resume report is authenticated and explicit quit clears it', { timeout: 30000 }, async t => {
+  const token = 'restore-test-secret';
+  const app = await realFixture(t, { replies: [{ text: 'initial' }], args: ['repeat-me'], env: { OSC7577_TOKEN: token }, setup: async ({ cwd, sessions }) => ['--session', await writeSession(cwd, sessions, 1, 'saved')] });
+  await pollUntil(() => app.stdout().includes(']7577;'), 5000, 'resume report');
+  const report = app.stdout().match(/\x1b\]7577;([^\x1b]+)\x1b\\/);
+  assert.ok(report);
+  const [payload, mac] = report[1].split(':mac=');
+  assert.equal(mac, createHash('sha256').update(payload + ':' + token).digest('hex'));
+  assert.match(payload, new RegExp(`^pid=${app.pid}:time=\\d+:argv=`));
+  const argv = payload.split(':argv=')[1].split(':cwd=')[0].split(',').map(value => Buffer.from(value, 'base64').toString());
+  assert.equal(argv[0], 'koa');
+  assert.ok(argv.includes('--session'));
+  assert.equal(argv.includes('--browser'), false);
+  assert.equal(argv.includes('--pi'), false);
+  assert.equal(argv.includes('repeat-me'), false);
+  assert.equal(Buffer.from(payload.split(':cwd=')[1], 'base64').toString(), app.cwd);
+  const reports = () => [...app.stdout().matchAll(/\x1b\]7577;[^\x1b]*:argv=/g)].length;
+  const previous = app.records().filter(ofType('state')).at(-1)?.sessionId;
+  assert.equal((await app.post('sessions/new')).status, 200);
+  await pollUntil(() => reports() === 2, 5000, 'new session resume report');
+  await app.until(ofType('state', record => record.sessionId !== previous && record.life.type === 'ready'));
+  assert.equal((await app.post('quit')).status, 200);
+  await app.close;
+  assert.match(app.stdout(), /:clear=1:mac=/);
+});
+
+test('koa children do not inherit the reporter token', { timeout: 30000 }, async t => {
+  let bash = '', job = '', user = '';
+  const replies: import('./koa-fake-provider.ts').Reply[] = [];
+  const command = (path: string) => `if test -z "\u0024{OSC7577_TOKEN+x}"; then echo absent; else echo leaked; fi > '${path}'`;
+  const app = await realFixture(t, {
+    env: { OSC7577_TOKEN: 'secret' }, replies,
+    setup: async ({ dir }) => { bash = join(dir, 'bash-env'); job = join(dir, 'job-env'); user = join(dir, 'user-env'); },
+  });
+  replies.push({ tools: [{ name: 'bash', args: { command: command(bash) } }, { name: 'async_bash', args: { command: command(job), name: 'env', topic: 'aaaaaaaa' } }] }, { text: 'done' });
+  await app.post('prompt', { topic: 'aaaaaaaa', text: 'check', mode: 'prompt', attachments: [] });
+  await pollUntil(async () => await readFile(job, 'utf8').catch(() => '') === 'absent\n', 10000, 'job environment');
+  assert.equal(await readFile(bash, 'utf8'), 'absent\n');
+  await app.post('prompt', { topic: 'aaaaaaaa', text: '!' + command(user), mode: 'prompt', attachments: [] });
+  await pollUntil(async () => await readFile(user, 'utf8').catch(() => '') === 'absent\n', 5000, 'user command environment');
+});
+
+for (const signal of ['SIGTERM', 'SIGHUP'] as const) test(`${signal} retains terminal resume identity`, { timeout: 30000 }, async t => {
+  const app = await realFixture(t, { replies: [], env: { OSC7577_TOKEN: 'secret' }, setup: async ({ cwd, sessions }) => ['--session', await writeSession(cwd, sessions, 1, 'saved')] });
+  await pollUntil(() => app.stdout().includes(']7577;'), 5000, 'resume report');
+  app.signal(signal); await app.close;
+  assert.doesNotMatch(app.stdout(), /:clear=1:mac=/);
+});
+
+test('surface restoration does not replay a positional prompt', { timeout: 30000 }, async t => {
+  let saved = '';
+  const app = await realFixture(t, { page: true, replies: [], args: ['repeat-me'], surfacePath: () => '/?' + new URLSearchParams({ session: saved }), setup: async ({ cwd, sessions }) => { saved = await writeSession(cwd, sessions, 1, 'saved'); } });
+  await app.post('quit'); await app.close;
+  assert.equal(app.records().some(ofType('state', record => record.working)), false);
+  assert.equal(app.provider.requests.length, 0);
+});
+
+test('a missing surface session falls back to startup arguments', { timeout: 30000 }, async t => {
+  let saved = '';
+  const app = await realFixture(t, { page: true, replies: [], surfacePath: () => '/?session=/missing/session.jsonl', setup: async ({ cwd, sessions }) => { saved = await writeSession(cwd, sessions, 1, 'saved'); return ['--session', saved]; } });
+  assert.equal(app.records().filter(ofType('state')).at(-1)?.sessionFile, saved);
+});
+
+for (const start of ['session', 'fork', 'continue', 'resume', 'new']) test(`surface session overrides ${start}`, { timeout: 30000 }, async t => {
+  let saved = '';
+  const app = await realFixture(t, {
+    page: true, replies: [], surfacePath: () => '/?' + new URLSearchParams({ session: saved }),
+    setup: async ({ cwd, sessions }) => {
+      saved = await writeSession(cwd, sessions, 1, 'restored');
+      const other = await writeSession(cwd, sessions, 1, 'other');
+      return start === 'new' ? [] : start === 'session' || start === 'fork' ? [`--${start}`, other] : [`--${start}`];
+    },
+  });
+  const state = app.records().filter(ofType('state')).at(-1);
+  assert.equal(state?.sessionFile, saved);
+  assert.equal(state?.sessionId, JSON.parse((await readFile(saved, 'utf8')).split('\n')[0]).id);
+  assert.equal((await readdir(app.sessions)).filter(path => path.endsWith('.jsonl')).length, 2);
+});

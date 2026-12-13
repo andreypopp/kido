@@ -153,8 +153,8 @@ typealias AppWindow = StressWindow
             pane.mouseUp(with: event(.leftMouseUp, point))
             counts["strip-press-delivered", default: 0] += 1
         case .alternate, .webview:
-            guard let model = owner.stressModel, let session = model.selection.session ?? model.layout.layout.sessions.first?.id,
-                  let last = model.layout.layout.sessions.first(where: { $0.id == session })?.windows.last else { return }
+            guard let model = owner.stressModel, let session = model.selection.session ?? model.layout.layout.openSessions.first?.id,
+                  let last = model.layout.layout.openSessions.first(where: { $0.id == session })?.windows.last else { return }
             let script = action == .webview ? "'\(tools.ko)' webview enter; exec /bin/cat"
                 : "while :; do printf '\\033[?1049hALT SCREEN\\n'; sleep 2; printf '\\033[?1049l'; sleep 2; done"
             owner.stressEdit(.addWindow(KoSchema.EditAddWindow(after: last.id, new: KoSchema.CreatePane(command: .shell(.init(command: script))), session: session)))

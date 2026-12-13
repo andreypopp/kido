@@ -630,8 +630,8 @@ impl Engine<'_> {
                 sizing: greeting.sizing.clone(),
                 selection: locked(&shared.model)
                     .as_ref()
-                    .map(|model| model.selection)
-                    .unwrap_or_default(),
+                    .map(super::Model::remembered_selection)
+                    .or_else(|| greeting.selection.clone()),
             }
         }
     }
@@ -738,14 +738,14 @@ impl Engine<'_> {
                         Next::Text(event) => {
                             let event = protocol::decode::<ClientEvent>(event.as_bytes())
                                 .map_err(|error| protocol_error(text(error)))?;
-                            if let Some(model) =
+                            if let Some((model, applied)) =
                                 greeting.advance(event).map_err(|error| match error {
                                     JoinError::Refused(message) => (Code::Refused, message),
                                     JoinError::Protocol(message) => protocol_error(message),
                                     JoinError::Io(error) => failure(&error),
                                 })?
                             {
-                                return self.joined(link, token, model);
+                                return self.joined(link, token, model, applied);
                             }
                         }
                         _ => return Err(protocol_error("client event missing".to_owned())),
@@ -762,7 +762,13 @@ impl Engine<'_> {
         }
     }
 
-    fn joined(&mut self, link: Box<Link>, token: Token, joined: Model) -> Result<(), Failed> {
+    fn joined(
+        &mut self,
+        link: Box<Link>,
+        token: Token,
+        joined: Model,
+        applied: Applied,
+    ) -> Result<(), Failed> {
         let shared = self.shared;
         self.poll.stop(self.joining);
         let (rejoin, first) = match locked(&shared.model).as_mut() {
@@ -791,6 +797,9 @@ impl Engine<'_> {
         shared.up.store(true, Ordering::SeqCst);
         post(shared, welcome);
         post(shared, layout);
+        if matches!(&applied, Applied::Selected(_, Some(_))) {
+            self.announce(&applied);
+        }
         self.backoff = BACKOFF_FIRST;
         self.reported = None;
         let watch = WATCH.min(shared.watchdog);
@@ -1013,8 +1022,8 @@ impl Engine<'_> {
                 Some(model) => Posted::Layout(layout_of(model)),
                 None => return,
             },
-            Applied::Selected(request) => match locked(&shared.model).as_ref() {
-                Some(model) => Posted::Selected(*request, model.selection),
+            Applied::Selected(request, error) => match locked(&shared.model).as_ref() {
+                Some(model) => Posted::Selected(*request, model.selection, error.clone()),
                 None => return,
             },
             Applied::Notice(notice) => Posted::Alert(notice.clone()),

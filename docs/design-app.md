@@ -304,9 +304,12 @@ resets the rule, so a window that reconnects to a layout emptied during
 the outage makes a session again. The app keeps running without windows;
 a Dock reopen opens a window, which makes a session. A welcome with `fresh`
 (another server instance) resets the
-session view and the model, because ids mean something only to the server
-that issued them, the owner makes a new `LayoutEditor` (a held edit's
-revision belongs to the old server) and selects the first session again. A welcome
+session view and the model, also when the core kept the same client
+through the reconnect, because the old surfaces belong to the old
+process. The owner makes a new `LayoutEditor` (a held edit's
+revision belongs to the old server) and selects the session that the
+window showed when it is in the same id space ("Closed sessions"),
+else the first session. A welcome
 of the same instance keeps the selection: the core sends the client's
 selection again in every hello. `invalidate()` advances the owner's
 generation and closes the client on a utility queue, because the close
@@ -421,8 +424,8 @@ an action of the user that opens the place: the banner's button in any
 window, New Local Window, Connect to Local Host, Connect to Remote Host,
 a recent host's row (`AppDelegate.open` starts the connection before it
 brings an existing window forward). Then every window of the place
-attaches again, and the fresh welcome selects the new server's first
-session. A server that another client stops or that dies is an outage of
+attaches again, and the fresh welcome selects the session that the
+window showed, as any fresh welcome does. A server that another client stops or that dies is an outage of
 the old kind, with the automatic start.
 
 ### The log
@@ -2343,8 +2346,15 @@ its Ghostty surface and an optional page over it, or a page, with no
 surface, no view of the pane (`ko_view_open` refuses one) and no
 feed. The look of each state is in `app/design/page-panes/NOTES.md`.
 
-- The page is `/`, and the web view is the pane's input for its
-  life. The cell and the font come from the session's metric
+- The page is the row's location (`page.path`), and the web view
+  is the pane's input for its life. A new web view loads it: at the
+  first show, after a restore and after a release. A `surface` event
+  that only changes the location does not navigate a live page.
+  The view observes its web view's URL (a navigation, a `pushState`
+  or a `replaceState`) and sends the path and the query, never the
+  fragment, with `ko_client_page`, at most one report on the main
+  queue at a time, with the newest URL when it runs
+  (protocol.md, section 16). The cell and the font come from the session's metric
   ("The session's metric"), and the theme from the owner's Ghostty
   configuration and the pane's paper, as for a page over a terminal
   (`updateTheme` in `app/App/WebviewPaneView.swift`).
@@ -3436,12 +3446,14 @@ Each window has a history of the panes that the user went to, for Back
 and Forward (`SidebarFeed/NavigationHistory.swift`), for each place
 that it showed. A switch to another place keeps the old place's
 history, and a switch back restores it, so Back and Forward never
-cross places. It is client state: ko knows nothing of it, and a
-welcome of another server instance clears that place's history; a
-reconnect to the same instance keeps it. Every new client's first
-welcome is fresh, so a switch back compares the instance instead of
-clearing on that first welcome. An entry is the
-position of the pane that the window shows.
+cross places. It is client state: ko knows nothing of it. A welcome
+of another server instance keeps the place's history and its pane
+memory while the welcome's `id_space` equals the one they were
+recorded under, because such a server kept its ids (docs/protocol.md,
+section 2); another id space clears them. An
+entry is the position of the pane that the window shows. An entry of
+a closed session stays in the history, and Back and Forward step over
+it, so it works again when the session is open.
 
 Beside the history, each window remembers for each session of a place
 the last pane that it showed there (`WindowOwner.History`), with the
@@ -3497,6 +3509,53 @@ selects it, as Split Down does below. It has no key equivalent, so the user
 can assign one in System Settings, Keyboard Shortcuts, App Shortcuts by its
 title "Split Up". It is not a palette command; Ghostty's split-up action runs
 the same command.
+
+### Closed sessions
+
+After a server restart each saved session is closed until a client
+picks it (docs/design-ko.md, "Saved sessions" in 4.5). The user's
+words for the two states are "stopped" and "starting" (decided
+2026-12-12); the code and the protocol keep `closed` and `open`. The model
+carries it as its case, and the sidebar projection gives it its own
+node (`SessionNodes` in `SidebarFeed/Snapshot.swift`), not a second
+list. A pick is a `select` of the session (`ko_client_select` with
+`KO_SELECT_SESSION`), and the server opens it: from the sidebar, the
+session menu, the palette's session rows or the context menu's Start.
+The window keeps the opening state (`SessionOpening` in
+`SidebarFeed/SessionOpening.swift`) from the request to the
+`selected` with its request id; a second pick of the same session
+meanwhile does nothing. A `selected` that does not name the session
+is a failed opening: the notice "Kido did not start NAME" shows the
+`error` of that `selected` (`ko_selected`'s error JSON), and points
+to the server's log when it has none. A lost
+connection drops every opening state.
+
+The look is `app/design/sessions/closed.html` (user, 2026-12-12). In
+the sidebar a closed session is its session head only, in the
+server's order: no rows, fold mark, status or +, and no hover fill. A
+click or Return starts it, and Left and Right do nothing on it; while
+it starts, its head says "starting" with the working dots and ignores
+clicks. The session title's menu lists a location's stopped sessions
+after its open ones. The palette's row of a stopped session is the
+open session's row in the secondary colour, without a status dot,
+with "stopped" as its detail; the filter does not match that word.
+
+A closed session has two actions: Start, and Delete Session…, which always
+confirms (the saved session goes for good, even with no running
+pane) and sends `DELETE /sessions/{id}`. It has no Rename, no Close
+and no New Window. Next and Previous Window step over the windows
+of open sessions, so they never enter a closed one.
+
+The app keeps, in its preferences (`lastSessions`), the session that
+a window showed last for each server: Local by its state
+directory, a remote host by its ssh destination, a tls host by its
+name, each with the id space that it was recorded under. Its first
+hello names that session with its id space (`ko_hello`), so after a
+restart the server opens it before the welcome, and a server of
+another id space ignores it; a
+reconnect names the model's selection as before. A window that has
+no such session, or whose session is gone, takes the first open
+session, else `EnsureSession` names the first closed one.
 
 ## Command palette
 

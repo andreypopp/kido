@@ -27,13 +27,13 @@ import XCTest
         let connection = owner.connection
         let client = try XCTUnwrap(owner.testClient)
         let before = try client.model()
-        let session = try XCTUnwrap(before.layout.layout.sessions.first)
+        let session = try XCTUnwrap(before.layout.layout.openSessions.first)
         let surviving = try XCTUnwrap(session.windows.first?.id)
         let gate = URL(fileURLWithPath: dir).appendingPathComponent("window-failure-gate")
         XCTAssertEqual(mkfifo(gate.path, 0o600), 0)
         let command = "read line < '\(gate.path)'; printf 'last\\n'; exit 3"
         let edited = try client.edit(.addWindow(.init(after: surviving, new: .init(command: .page(.init(argv: ["/bin/sh", "-c", command])), fixedTitle: "Page window"), session: session.id)))
-        guard case .window(let made) = edited.created else { return XCTFail("Expected a new ko window") }
+        guard case .window(let made) = edited.target else { return XCTFail("Expected a new ko window") }
         let pane = try XCTUnwrap(edited.snapshot.layout.window(made.window)?.panes.first)
         owner.perform(.jump(.init(session: session.id, window: made.window, pane: pane)))
         try await wait("page ko window shown") { owner.shownWindow == made.window }
@@ -66,7 +66,7 @@ import XCTest
         XCTAssertEqual(mkfifo(gate.path, 0o600), 0)
         let command = "read line < '\(gate.path)'; printf 'last\\n'; exit 3"
         let edited = try client.edit(.addSession(.init(name: "page-only", new: .init(command: .page(.init(argv: ["/bin/sh", "-c", command])), fixedTitle: "Only page"))))
-        guard case .session(let made) = edited.created else { return XCTFail("Expected a new session") }
+        guard case .session(let made) = edited.target else { return XCTFail("Expected a new session") }
         try await wait("page-only session listed in directory") { connection.model?.layout.layout.session(made.session) != nil }
         let owner = try XCTUnwrap(app.open(.local, initialTarget: .init(instance: ServerInstance(try client.model().instance), session: made.session)))
         try await wait("page-only session shown") { owner.currentSession?.id == made.session && owner.testClient != nil }
@@ -133,7 +133,7 @@ import XCTest
         owner.connection.programFailed = { failure in received.append(failure); owner.showProgramFailure(failure) }
         let command = "read line < '\(gate.path)'; printf 'first\\nlast\\n'; exit 3"
         let edited = try client.edit(.addFloat(.init(cols: 40, new: .init(command: .page(.init(argv: ["/bin/sh", "-c", command])), fixedTitle: "Failing page"), rows: 10, window: window, x: 0, y: 0)))
-        guard case .pane(let created) = edited.created else { return XCTFail("Expected a new page pane") }
+        guard case .pane(let created) = edited.target else { return XCTFail("Expected a new page pane") }
         try await Task.detached { try Data("go\n".utf8).write(to: gate) }.value
         try await wait("failure and removal") { received.count == 1 && owner.connection.model?.panes.contains { $0.id == created.pane } == false }
         XCTAssertEqual(received[0].title, "Failing page")
@@ -279,7 +279,7 @@ import XCTest
                 if ["columns", "float", "banner"].contains(state) {
                     let dir = try XCTUnwrap(owner.connection.testServerDir)
                     let current = try JSONDecoder().decode(KoSchema.Snapshot.self, from: Data(try await ko(["api", "/layout"], dir: dir).utf8))
-                    let session = try XCTUnwrap(current.layout.sessions.first)
+                    let session = try XCTUnwrap(current.layout.openSessions.first)
                     let window = try XCTUnwrap(session.windows.first)
                     let applied = try await ko(layoutPut(#"{"revision":\#(current.revision),"layout":{"sessions":[{"id":"\#(session.id)","name":"main","windows":[{"id":"\#(window.id)","name":"make verify","tree":\#(tree)\#(floats)}]}]}}"#, dir: dir), dir: dir)
                     guard let snapshot = try? JSONDecoder().decode(KoSchema.Snapshot.self, from: Data(applied.utf8)) else {

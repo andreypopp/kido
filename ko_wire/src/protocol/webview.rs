@@ -66,6 +66,38 @@ impl JsonSchema for PagePath {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct PageLocation(PagePath);
+
+impl TryFrom<String> for PageLocation {
+    type Error = String;
+    fn try_from(path: String) -> Result<Self, Self::Error> {
+        if path.contains('#') {
+            return Err("fragment in page location".to_owned());
+        }
+        PagePath::try_from(path).map(Self)
+    }
+}
+impl From<PageLocation> for String {
+    fn from(path: PageLocation) -> Self {
+        path.0.into()
+    }
+}
+impl From<PageLocation> for PagePath {
+    fn from(path: PageLocation) -> Self {
+        path.0
+    }
+}
+impl JsonSchema for PageLocation {
+    fn schema_name() -> Cow<'static, str> {
+        "PageLocation".into()
+    }
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({"type":"string","minLength":1,"maxLength":ko_pane_wire::frame::WEBVIEW_PATH_MAX_BYTES,"pattern":r"^/[\x20-\x22\x24-\x7e]*$"})
+    }
+}
+
 pub const MAX_IN_FLIGHT: usize = 16;
 
 const MAX_ENCODED_DATA: usize = super::EXEC_CHUNK.div_ceil(3).saturating_mul(4);

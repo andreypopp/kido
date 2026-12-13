@@ -50,6 +50,36 @@ impl State {
         self.serve(poll, index);
     }
 
+    pub(super) fn webview_location(
+        &mut self,
+        poll: &mut Poll,
+        index: usize,
+        id: PaneId,
+        path: protocol::webview::PageLocation,
+    ) {
+        let Some(pane) = self.panes.find_mut(id) else {
+            return;
+        };
+        match pane.webview_mut().set_location(path) {
+            Some(true) => {
+                self.webview_event(id);
+                self.mark_saved(poll, id, crate::saved::Cause::Change);
+            }
+            Some(false) => {}
+            None => {
+                if let Some((_, wire)) = self.conns.get_mut(index).and_then(Conn::role_mut) {
+                    wire.ws.send(
+                        wire.out,
+                        protocol::json(&ClientEvent::Refused {
+                            message: "not a live page location".to_owned(),
+                        }),
+                    );
+                    wire.ws.reject(wire.out, crate::ws::Rejection::Invalid);
+                }
+            }
+        }
+    }
+
     fn webview_event(&mut self, pane: PaneId) {
         if let Some(surface) = self.panes.find(pane).map(Pane::surface) {
             self.broadcast(&ClientEvent::Surface { pane, surface });

@@ -37,8 +37,9 @@ import XCTest
             case .terminal(let terminal):
                 pagePath = terminal.webview?.page?.path
                 return pagePath != nil && terminal.webview?.serving == true
-            case .page:
-                return false
+            case .page(let page):
+                pagePath = page.page.path
+                return page.serving
             }
         }
         let startupScreen = pagePath == nil ? try? output(["api", "/panes/\(PaneID(number: 1))/screen"], dir: dir) : nil
@@ -153,11 +154,13 @@ import XCTest
         }
     }
 
-    func testHTTPFailureCanRetry() throws { try documentFailure(.http) }
-    func testTransportFailureCanRetry() throws { try documentFailure(.transport) }
-    func testPageFirstLoadFailureCanReload() throws { try documentFailure(.http, pageOnly: true) }
+    func testHTTPFailureCanRetry() throws { try document(.failure(.http)) }
+    func testTransportFailureCanRetry() throws { try document(.failure(.transport)) }
+    func testPageFirstLoadFailureCanReload() throws { try document(.failure(.http), pageOnly: true) }
 
-    func testControlTabReachesPage() throws { try documentFailure(.success, pageOnly: true, keys: true) }
+    func testPageLocationReportingAndEcho() throws { try document(.location, pageOnly: true) }
+
+    func testControlTabReachesPage() throws { try document(.keys, pageOnly: true) }
 
     func testPageInputFontAndEvictionWithoutTerminal() throws {
         let dir = try server()
@@ -166,7 +169,7 @@ import XCTest
         let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: NSPasteboard(name: .init(UUID().uuidString))))
         let session = SessionView(runtime: runtime)
         defer { session.close() }
-        let value = KoSchema.Surface.page(.init(serving: false))
+        let value = KoSchema.Surface.page(.init(page: .init(path: "/"), serving: false))
         let pane = try XCTUnwrap(PaneView(runtime: runtime, pane: PaneID(number: 1), font: 0, surface: value))
         pane.pageMetric = { (session.font, session.cell ?? .zero) }
         pane.onFontKey = { session.fontKey($0) }
@@ -216,7 +219,7 @@ import XCTest
         try put(#"{"revision":0,"layout":{"sessions":[{"name":"pages","windows":[{"tree":{"pane":{"new":{"command":{"type":"page","argv":["/bin/sleep","60"]}}}}}]}]}}"#, dir: dir)
         let client = try connect(dir, hello: KoHello(webview: true)) { _ in }
         let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: NSPasteboard(name: .init(UUID().uuidString))))
-        let pane = try XCTUnwrap(PaneView(runtime: runtime, pane: PaneID(number: 1), font: 0, surface: .page(.init(serving: false))))
+        let pane = try XCTUnwrap(PaneView(runtime: runtime, pane: PaneID(number: 1), font: 0, surface: .page(.init(page: .init(path: "/"), serving: false))))
         let view = WebviewPaneView(pane: pane, client: client)
         defer { view.close(); pane.dispose() }
         let placeholder = try XCTUnwrap(view.subviews.compactMap { $0 as? PagePlaceholder }.first)
@@ -236,7 +239,7 @@ import XCTest
         let dir = try stateDir(), config = dir + "/config.yaml"
         try "app: {webview: {enabled: false}, window: {unfocused_shift: 10}}\n".write(toFile: config, atomically: true, encoding: .utf8)
         let runtime = try XCTUnwrap(GhosttyRuntime(configFile: config, pasteboard: NSPasteboard(name: .init(UUID().uuidString))))
-        let value = KoSchema.Surface.page(.init(serving: false))
+        let value = KoSchema.Surface.page(.init(page: .init(path: "/"), serving: false))
         let pane = try XCTUnwrap(PaneView(runtime: runtime, pane: PaneID(number: 1), font: 0, surface: value))
         defer { pane.dispose() }
         pane.updateSurface(value)
@@ -264,7 +267,11 @@ import XCTest
         return try XCTUnwrap(result).get()
     }
 
-    private func documentFailure(_ failure: DocumentServer.Reply, pageOnly: Bool = false, keys: Bool = false) throws {
+    private enum Scenario { case failure(DocumentServer.Reply), keys, location }
+
+    private func document(_ scenario: Scenario, pageOnly: Bool = false) throws {
+        let failure: DocumentServer.Reply
+        switch scenario { case .failure(let reply): failure = reply; case .keys, .location: failure = .success }
         let dir = try stateDir(), socket = dir + "/document.sock"
         let toy = try DocumentServer(path: socket, reply: failure)
         try toy.start()
@@ -288,19 +295,68 @@ import XCTest
         defer { board.releaseGlobally() }
         let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: board))
         let pane = try XCTUnwrap(PaneView(runtime: runtime, pane: PaneID(number: 1), font: 0, surface: try XCTUnwrap(client.model().pane(PaneID(number: 1))).surface))
-        let view = WebviewPaneView(pane: pane, client: client)
-        defer { view.close() }
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         let content = NSView(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
-        view.frame = content.bounds
-        view.autoresizingMask = [.width, .height]
-        content.addSubview(view)
         window.contentView = content
-        window.orderFront(nil)
         defer { window.close() }
-        view.update(path: "/", serving: true)
-        if keys {
+        let view: WebviewPaneView
+        if case .location = scenario {
+            pane.frame = content.bounds
+            pane.attach(client)
+            content.addSubview(pane)
+            pane.updateSurface(.page(.init(page: .init(path: "/initial?at=a%20b"), serving: true)))
+            view = try XCTUnwrap(pane.webviewView)
+        } else {
+            view = WebviewPaneView(pane: pane, client: client)
+            view.frame = content.bounds
+            view.autoresizingMask = [.width, .height]
+            content.addSubview(view)
+        }
+        window.orderFront(nil)
+        switch scenario { case .location: break; default: view.update(path: "/", serving: true) }
+        defer { view.close(); pane.releaseWebview() }
+        if case .location = scenario {
+            wait("the initial page loads") { !view.browser.isLoading && !view.browser.isHidden }
+            XCTAssertEqual(try javascript(view.browser, "return location.pathname + location.search") as? String, "/initial?at=a%20b")
+            _ = try javascript(view.browser, "window.kept = 42; history.replaceState(null, '', '/topic?at=c%20d#private')")
+            wait("the location reaches the server") {
+                guard case .page(let value)? = (try? client.model())?.pane(PaneID(number: 1))?.surface else { return false }
+                return value.page.path == "/topic?at=c%20d"
+            }
+            let requests = toy.requests
+            pane.updateSurface(try XCTUnwrap(client.model().pane(PaneID(number: 1))).surface)
+            XCTAssertEqual(try javascript(view.browser, "return window.kept") as? Int, 42)
+            XCTAssertEqual(toy.requests, requests)
+            _ = try javascript(view.browser, "history.pushState(null, '', '/pushed?at=next#private')")
+            wait("pushState reaches the server") {
+                guard case .page(let value)? = (try? client.model())?.pane(PaneID(number: 1))?.surface else { return false }
+                return value.page.path == "/pushed?at=next"
+            }
+            view.browser.load(URLRequest(url: URL(string: "ko://pane_1/navigated?at=last#private")!))
+            wait("navigation reaches the server") {
+                guard case .page(let value)? = (try? client.model())?.pane(PaneID(number: 1))?.surface else { return false }
+                return !view.browser.isLoading && value.page.path == "/navigated?at=last"
+            }
+            view.browser.navigationDelegate = nil
+            view.browser.loadHTMLString("<p>Blank</p>", baseURL: nil)
+            wait("the invalid location finishes") { view.browser.url?.scheme == "about" && !view.browser.isLoading }
+            view.browser.navigationDelegate = view
+            view.browser.load(URLRequest(url: URL(string: "ko://pane_1/after-blank?ok=yes")!))
+            wait("a valid location follows the invalid one") {
+                guard case .page(let value)? = (try? client.model())?.pane(PaneID(number: 1))?.surface else { return false }
+                return !view.browser.isLoading && value.page.path == "/after-blank?ok=yes"
+            }
+            let surface = try XCTUnwrap(client.model().pane(PaneID(number: 1))).surface
+            pane.releaseWebview()
+            pane.updateSurface(surface)
+            let recreated = try XCTUnwrap(pane.webviewView)
+            XCTAssertFalse(recreated === view)
+            wait("the recreated browser loads the stored location") { !recreated.browser.isLoading && !recreated.browser.isHidden }
+            XCTAssertEqual(try javascript(recreated.browser, "return location.pathname + location.search") as? String, "/after-blank?ok=yes")
+            return
+        }
+        if case .keys = scenario {
             wait("the page loads") { !view.browser.isLoading && !view.browser.isHidden && window.firstResponder === view.browser }
             _ = try javascript(view.browser, "window.keys = []; addEventListener('keydown', e => { window.keys.push([e.key, e.ctrlKey, e.shiftKey]); e.preventDefault() }, true)")
             for (shift, flags) in [(false, NSEvent.ModifierFlags.control), (true, [.control, .shift])] {
@@ -348,17 +404,20 @@ import XCTest
             wait("a new serving document takes focus") { !view.browser.isLoading && window.firstResponder === view.browser }
 
             toy.reply = .held
-            view.update(path: "/held", serving: true)
+            if pageOnly { view.browser.load(URLRequest(url: URL(string: "ko://pane_1/held")!)) }
+            else { view.update(path: "/held", serving: true) }
             wait("navigation A waits for its response") { toy.heldCount == 1 }
             toy.reply = .http
-            view.update(path: "/failure", serving: true)
+            if pageOnly { view.browser.load(URLRequest(url: URL(string: "ko://pane_1/failure")!)) }
+            else { view.update(path: "/failure", serving: true) }
             wait("navigation B shows its own HTTP error") { !placeholder.isHidden && !message.isHidden && message.stringValue.contains("502") }
             XCTAssertTrue(view.browser.isHidden)
             XCTAssertFalse(retry.isHidden)
 
             toy.release()
             toy.reply = .held
-            view.update(path: "/focus", serving: true)
+            if pageOnly { view.browser.load(URLRequest(url: URL(string: "ko://pane_1/focus")!)) }
+            else { view.update(path: "/focus", serving: true) }
             wait("the focus test document waits") { toy.heldCount == 1 }
             let elsewhere = NSButton(title: "Elsewhere", target: nil, action: nil)
             content.addSubview(elsewhere)

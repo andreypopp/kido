@@ -124,7 +124,7 @@ private func tree(instance: Int = 12345, sessions: [Int] = [0, 1], client: Int =
     let projection = sidebarWindows(snapshot, projection: PaneProjection(snapshot), session: s0, surviving: Set(([0, 1, 2, 3, 6, 8] as [UInt32]).map(w)))
     #expect(projection.order == [w(0), w(3), w(6)])
     var orphaned = snapshot
-    orphaned.sessions[0].nodes = [pane(1, parent: 0), snapshot.sessions[0].nodes[2]]
+    orphaned.sessions[0] = .open(id: s0, name: snapshot.sessions[0].name, nodes: [pane(1, parent: 0), snapshot.sessions[0].nodes[2]])
     let orphan = sidebarWindows(orphaned, projection: PaneProjection(orphaned), session: s0, surviving: [w(1), w(6)])
     #expect(orphan.order == [w(1), w(6)], "an orphaned run is ordered where its subtree sits")
     #expect(arranged([w(6), w(8), w(3), w(0)], by: projection.order, \.self) == [w(0), w(8), w(3), w(6)],

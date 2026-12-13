@@ -22,6 +22,7 @@ mod protocol;
 mod remote;
 mod runtime;
 mod runtime_ssh;
+mod saved;
 mod search;
 mod shell;
 mod sshd;

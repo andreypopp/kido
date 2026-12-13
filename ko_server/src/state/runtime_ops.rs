@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
 use super::*;
-use crate::pane::Birth;
+use crate::pane::{Birth, Destination};
 use crate::panes::{AddError, Start, is_descendant, program, scope};
 use crate::runtime::pane::{self, Dir, Wrap as Entering, socket_path};
 use crate::runtime::{CLEANUP_LIMIT, Due, PASS_HOLD, RuntimeKey, Wait, Who};
@@ -27,22 +27,6 @@ pub(super) fn resolve_runtime(
             ErrorKind::Refused,
             format!("a connection of runtime {own} creates panes in {own}, not in {named}"),
         )),
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Destination {
-    Host,
-    Routed { key: RuntimeKey },
-    Inside { key: RuntimeKey },
-}
-
-impl Destination {
-    pub(super) fn inside(&self) -> Option<&RuntimeKey> {
-        match self {
-            Destination::Inside { key } => Some(key),
-            Destination::Host | Destination::Routed { .. } => None,
-        }
     }
 }
 
@@ -98,7 +82,7 @@ impl State {
     }
 
     pub(super) fn remove_session_runtimes(&mut self, poll: &mut Poll, before: &Layout) {
-        for session in &before.sessions {
+        for session in before.open_sessions() {
             if self.document.layout().session(session.id).is_none() {
                 for (key, settings) in self.runtimes.session_definitions(session.id) {
                     self.force_down_runtime(poll, &key);
@@ -203,11 +187,10 @@ impl State {
                 return Err(AddError::Invalid("page panes require close exit"));
             }
             crate::pane::LaunchKind::Page {
-                command: if matches!(request.command, Some(Command::Page { .. })) {
-                    crate::pane::PageCommand::Direct
-                } else {
-                    crate::pane::PageCommand::Shell
-                },
+                command: request
+                    .command
+                    .clone()
+                    .ok_or(AddError::Invalid("missing page command"))?,
             }
         } else {
             crate::pane::LaunchKind::Terminal {
@@ -258,7 +241,7 @@ impl State {
             close: request.close,
             fixed_title: request.fixed_title.clone(),
             close_confirm: request.close_confirm,
-            runtime: destination.inside().cloned(),
+            destination: destination.clone(),
             program,
         })
     }

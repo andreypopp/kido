@@ -327,7 +327,9 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
                 (controlView as? SessionTitleButton)?.drawIdentity(in: cellFrame)
             }
         }
-        var theme = Chrome.defaultTheme { didSet { needsDisplay = true } }
+        private let working = WorkingDots()
+        var starting = false { didSet { working.isHidden = !starting; fittedName = nil; invalidateIntrinsicContentSize(); needsLayout = true; needsDisplay = true } }
+        var theme = Chrome.defaultTheme { didSet { working.color = theme.faint; needsDisplay = true } }
         private var hovered = false
         private var fullName: SidebarText?
         private var fullHost: SidebarText?
@@ -350,6 +352,8 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
             super.init(frame: frame)
             cell = TitleCell(textCell: "")
             font = Self.nameFont
+            working.isHidden = true
+            addSubview(working)
         }
         required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
         private var nameText: SidebarText {
@@ -376,7 +380,12 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
             let result = SidebarText(String(characters.prefix(lower)) + "…", font: font)
             return result.bounds.width <= width ? result : SidebarText("", font: font)
         }
-        fileprivate var chevronWidth: CGFloat { Self.chevron.bounds.width }
+        fileprivate var chevronWidth: CGFloat { Self.chevron.bounds.width + (starting ? 24 : 0) }
+        override func layout() {
+            super.layout()
+            let geometry = geometry(in: bounds)
+            working.frame = NSRect(x: geometry.name.maxX + 6, y: geometry.baseline - Self.nameFont.capHeight / 2 - 10, width: 18, height: 20)
+        }
         private func geometry(in bounds: NSRect) -> (text: SidebarText, name: NSRect, chevron: NSRect, baseline: CGFloat) {
             let x = bounds.minX + 3
             let width = max(0, bounds.maxX - x - 6 - chevronWidth)
@@ -386,7 +395,7 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
             let baseline = bounds.midY + Self.nameFont.capHeight / 2
             let frame = NSRect(x: x, y: baseline - Self.nameFont.ascender, width: ink.width, height: 22)
             let chevronInk = Self.chevron.bounds
-            return (name, frame, NSRect(x: frame.maxX + 6, y: baseline - Self.nameFont.xHeight / 2 - chevronInk.height / 2, width: chevronInk.width, height: chevronInk.height), baseline)
+            return (name, frame, NSRect(x: frame.maxX + 6 + (starting ? 24 : 0), y: baseline - Self.nameFont.xHeight / 2 - chevronInk.height / 2, width: chevronInk.width, height: chevronInk.height), baseline)
         }
         var textOrigin: NSPoint { geometry(in: bounds).name.origin }
         override var intrinsicContentSize: NSSize {
@@ -426,15 +435,16 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
     private lazy var toolbarSection = ToolbarSectionHost(sidebar: self)
     private var toolbarControls: ToolbarControlsHost { toolbarSection.controls }
     var sessionTitle: SessionTitleButton { toolbarSection.button }
-    func updateSession(_ model: SessionModel, hostLabel: String? = nil) {
-        updateSessionTitle(model.sessions.first { $0.id == model.session }?.name ?? "", hostLabel: hostLabel)
+    func updateSession(_ model: SessionModel, hostLabel: String? = nil, starting: String? = nil) {
+        updateSessionTitle(starting ?? model.sessions.first { $0.id == model.session }?.name ?? "", hostLabel: hostLabel, starting: starting != nil)
     }
-    func updateSessionTitle(_ name: String, hostLabel: String?) {
-        guard sessionTitle.title != name || sessionTitle.hostLabel != hostLabel else { return }
+    func updateSessionTitle(_ name: String, hostLabel: String?, starting: Bool = false) {
+        guard sessionTitle.title != name || sessionTitle.hostLabel != hostLabel || sessionTitle.starting != starting else { return }
+        sessionTitle.starting = starting
         sessionTitle.hostLabel = hostLabel
         sessionTitle.title = name
         sessionTitle.toolTip = hostLabel.map { "\(name) — \($0)" } ?? name
-        sessionTitle.setAccessibilityLabel(name)
+        sessionTitle.setAccessibilityLabel(starting ? name + ", starting" : name)
         sessionTitle.invalidateIntrinsicContentSize()
         toolbarSection.refreshSize()
     }

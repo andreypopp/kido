@@ -90,7 +90,7 @@ enum PaneAction: Equatable {
 
 // The pane that a gesture's edit selects: a split selects the pane it made, a zoom the pane it zooms.
 func selectedPane(by edit: KoSchema.Edit, _ edited: KoSchema.Edited) -> PaneID? {
-    switch (edit, edited.created) {
+    switch (edit, edited.target) {
     case (.split, .pane(let created)?), (.addFloat, .pane(let created)?): created.pane
     case (.float(let float), _): float.pane
     case (.unfloat(let unfloat), _): unfloat.pane

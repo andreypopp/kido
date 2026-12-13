@@ -315,7 +315,7 @@ import XCTest
         wait("the result") { result != nil }
         XCTAssertEqual(result, .some(nil))
         _ = try client.edit(.renameSession(.init(name: "renamed", session: try XCTUnwrap(owner.navigation.session))))
-        wait("renamed") { (try? client.model())?.layout.layout.sessions.last?.name == "renamed" }
+        wait("renamed") { (try? client.model())?.layout.layout.openSessions.last?.name == "renamed" }
     }
 
     func testAnOptionClickOnTheTabPlusRunsKoaInAWindowAfterTheCurrentOne() throws {
@@ -347,7 +347,7 @@ import XCTest
         let windows = owner.navigation.windows.map(\.id)
         owner.sidebar.list.move(try XCTUnwrap(owner.sidebar.list.visualTarget), .window(session, windows[1], relativeTo: windows[0], .before))
         XCTAssertNotNil(owner.reorder.state.pending, "the drop shows its order at once")
-        wait("the server's order") { (try? client.model())?.layout.layout.sessions.first?.windows.map(\.name) == ["second", "first"] }
+        wait("the server's order") { (try? client.model())?.layout.layout.openSessions.first?.windows.map(\.name) == ["second", "first"] }
         wait("the order settled") { owner.reorder.state.pending == nil }
         XCTAssertEqual(owner.navigation.windows.map(\.id), [windows[1], windows[0]])
     }

@@ -5,10 +5,10 @@ export async function fakeKo(directory: string) {
   const listing = (id: string, title: string, state: string) => ({ id, title, parent: id === "pane_9" ? "pane_1" : undefined,
     status: { kind: { type: "host", pane: { type: "koa_agent", session: "kido", status: { state: { type: state } } } } } });
   const candidates = ["kido-main", "reviewer", "docs", "ios"].map((title, index) => ({ target: { pane: `pane_${index + 1}`, record: "" }, title, session: "session_1", window: index < 2 ? "window_1" : "window_2" }));
-  const layout = { layout: { sessions: [{ id: "session_1", name: "kido", windows: [
+  const layout = { layout: { sessions: [{ state: "open", id: "session_1", name: "kido", windows: [
     { id: "window_1", tree: { pane: "pane_1" }, floats: [{ pane: "pane_9" }] },
     { id: "window_2", tree: { pane: "pane_3" }, floats: [] },
-  ] }] }, panes: [listing("pane_9", "kodiff", "idle"), ...candidates.map((candidate, index) => listing(candidate.target.pane, candidate.title, ["running", "idle", "idle", "waiting"][index])),
+  ] }, { state: "closed", id: "session_2", name: "stopped", windows: ["saved window"] }] }, panes: [listing("pane_9", "kodiff", "idle"), ...candidates.map((candidate, index) => listing(candidate.target.pane, candidate.title, ["running", "idle", "idle", "waiting"][index])),
     {id:"pane_10",title:"program report",status:{kind:{type:"host",pane:{type:"program",report:{state:{type:"running"},since:1}}}}},
     {id:"pane_11",title:"program without report",status:{kind:{type:"host",pane:{type:"program"}}}}] };
   await writeFile(join(directory, "ko-plan.json"), JSON.stringify({ candidates, layout, pane: layout.panes[0], sends: [{ type: "sent" }] }));

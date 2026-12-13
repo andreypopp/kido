@@ -226,7 +226,15 @@ mirror before it opens a view. The `Welcome` event also carries
 the OS, made once at server start. Two server starts never share an
 instance, and every client of one server gets the same one. The
 value is opaque to a client, which only compares it for equality
-(section 12).
+(section 12). The `Welcome` also carries `id_space`, the identity of
+the server's ids (`IdSpace` in `ko_wire/src/ids.rs`), which is not
+the instance: a restart that keeps the saved sessions keeps the id
+space and changes the instance (design-ko.md, "Saved sessions" in
+4.5). An id names the same object only within one id space, so a
+client keeps state that names ids across a `Welcome` (a history, a
+remembered pane or session) only while the `id_space` equals the one
+it was recorded under, and clears it otherwise. A view offset keeps
+its own gate, the `instance`.
 
 Every other request carries the `Ko-Protocol` and `Ko-Vt` headers; a
 request without them is refused as a mismatch. The protocol version
@@ -271,7 +279,8 @@ the viewport and the windows that it displays with their sizes. It also reports 
 limits and the runtimes with their link states (section 15), then the
 full layout document with every pane's row (section 7), then events
 (section 6). Later the client sends a selection, a relative switch, a size
-report, a focus change or a clipboard answer, all on this connection.
+report, a focus change, a clipboard answer or a page pane's location
+(section 16), all on this connection.
 A size has at least one column and row and at most
 `MAX_DIMENSION` (`ko_pane_wire/src/frame.rs`) of each; the server refuses
 a hello or a size outside that range, and a report that names a window
@@ -369,6 +378,10 @@ with a request's own id completes that request, so a cancelled or
 superseded request, or an unsolicited `selected` between them, never
 completes a later one. A client never reuses an id, also across a
 reconnect.
+A hello's selection is one record with the `id_space` that it was
+recorded under; the server ignores the whole selection, and opens
+nothing for it, when that is not its own id space. A `select` or a
+`switch` after the `Welcome` is in that `Welcome`'s id space.
 A reconnecting client names its last selection in its hello, so the
 reconnect does not move it.
 
@@ -380,6 +393,22 @@ document order, next or previous, and wraps; a window that holds a
 child pane is a window like any other. A client selects only
 over its own connection: there is no route that moves another client
 (decided 2026-11-03).
+
+A closed session (section 7) opens only by a direct pick: a hello or
+a `select` whose `session` names it. The server opens it, then
+resolves the selection as for an open session: a window or a pane
+that the message names is used when the opened session has it, else
+the session's first window and its focus. The opening is one change on the loop thread, so a second
+client's `select` finds an open session and only selects it; the
+server keeps no opening state. The answer is the usual `selected`,
+with the request's id for a `select`; a failed opening answers with
+the client's unchanged selection and the reason as its `error`, the
+error body of section 2 (`gone` when the saved file was set aside,
+`io` when a pane could not start); no other `selected` has an
+`error`. A hello whose session failed to open gets that answer after
+its `Welcome` and its layout; the server's log has the reason too. A `switch` never opens: it moves over open sessions
+only, and a window step that crosses sessions passes a closed one.
+No route opens a session.
 
 The input focus of a pane is derived, not sent as input: a pane is
 focused while at least one client whose `focused` is true has it as
@@ -825,10 +854,23 @@ invariants.
   2026-11-02). A pane whose `ko-pane` process ends
   leaves the document by itself, and so does a page pane whose
   program ends; a terminal pane whose program exits stays,
-  dead, until a `DELETE`. The server starts with an empty
-  document, and it keeps running with an empty document when the
-  last session goes; a client that finds it empty `PUT`s one new
-  session with one new pane.
+  dead, until a `DELETE`. The server keeps running with an empty
+  document when the last session goes.
+- A session is `open` or `closed`, by its `state`. A closed session
+  is a saved session of an earlier server (design-ko.md, "Saved
+  sessions" in 4.5): the server starts with one for each saved
+  session, and it has only its id, its name and the names of its
+  windows. A `PUT` names open sessions only, a closed `id` in it is
+  `invalid`, and the server keeps each closed session directly after
+  the session that was before it, else first. `DELETE
+  /sessions/session_N` of a closed session removes it and its saved
+  directory in one revision. A `POST /panes` whose place names a
+  closed session is `refused`, "session_N is closed". A client that
+  finds no open session selects the first closed one (section 3),
+  and one that finds no session at all `PUT`s one new session with
+  one new pane. Ids are never reused within one id space (section
+  2), also across restarts: the server keeps its id counters with
+  the saved sessions.
 - Each window's `focus` is read-only: the server sets it and a `PUT`
   ignores it. It names the window's last-focused pane (section 3); a
   new window starts with its first leaf, and when that pane leaves
@@ -1353,10 +1395,13 @@ a progress `remove` before its reset. The webview page has no such
 report, so `ko-pane` registers the `RESET` callback and sends a
 `webview` frame with `leave` for it.
 
-OSC 7502 is the one sequence that `ko-pane` parses itself, from the
-unknown-sequence callback (section 16): it sends the `webview` frame with
-the decoded action, and it answers the query from the `supported` value
-that `init` and the `webview_supported` frame give it.
+OSC 7502 and OSC 7577 are the sequences that `ko-pane` parses itself,
+from the unknown-sequence callback. For OSC 7502 (section 16) it sends
+the `webview` frame with the decoded action, and it answers the query
+from the `supported` value that `init` and the `webview_supported`
+frame give it. For OSC 7577 (section 17) it checks the report with the
+token of `init` and sends the `resume` frame; the coordinator never
+sees the report's text or the token.
 
 Rules: `bytes` offsets are consecutive from zero; a `resize` is
 applied by `ko-pane` between two `bytes` records and written as a
@@ -1637,11 +1682,30 @@ pane's page, its serve stream and its requests in flight. The wire
 form is `Webview` in `ko_wire/src/protocol/webview.rs`: the page, if the
 program entered one, and `serving`, derived from the open stream. A terminal pane's surface (`Surface`) carries it as
 `webview`, absent when there is no page and no stream; a page pane's
-surface carries only `serving`. A `surface`
+surface carries `serving` and its location, `page`. A `surface`
 event carries the pane's whole surface on each change (section 6). `leave`, the pane's death, RIS and a primary
 prompt start (OSC 133 `A`) remove the page; the death also closes the
-serve stream. The alternate screen does not touch it. Nothing
-persists. The status model does not read it.
+serve stream. The alternate screen does not touch it. A terminal
+pane's page does not persist; a page pane's location is saved with its
+session. The status model does not read it.
+
+**The location of a page pane.** It is `/` at birth and never
+absent. The server cannot see it change: a page changes it with
+`history.replaceState` or `pushState` without a request, and a
+fragment never reaches a server. So the client that shows the page
+reports it with the client message `page`: the pane and the path with
+its query, never the fragment, when the main frame's location changed.
+The server stores it, sends `surface`, and saves the session. A report
+for a pane that no longer exists is ignored, as a size report that
+crosses a removal; a terminal pane or a path with `#` is refused
+(section 3). A report of the stored path changes nothing. The last
+report wins when two clients show the pane. A `surface` event does not
+navigate a page that a client shows: a client loads `page.path` only
+when it makes the page's web view. After a restore the pane has its
+saved location before its program can open its serve stream, so the
+first `surface` message carries it. The location is in every client's
+`surface` event and in the saved file, so a program does not put a
+secret or a draft there.
 
 **The serve stream**, `GET /panes/{id}/webview_serve`, a WebSocket of
 JSON text messages (`ServeIn` and `ServeOut` in
@@ -1751,3 +1815,59 @@ closes keeps its queue until the queue drains or `READ_TIMEOUT`
 (`ko_client/src/wire.rs`) ends, so the program gets the close code. Its HTTP client is
 `ko_client/src/webview.rs`, over the response reader of
 `ko_wire/src/http/response.rs`.
+
+## 17. OSC 7577: a program's resume command
+
+ko implements [OSC 7577](https://www.superlogical.com/rex/docs/build/program-resume),
+revision 0.6: a program in a terminal pane reports the command that
+starts it again, and ko runs that command when the pane's session
+opens after a restart (design-ko.md, "Saved sessions").
+
+**The token.** The server mints a token (`ResumeToken` in
+`ko_pane_wire/src/resume.rs`) for each spawn of a host terminal pane
+and sends it in `init`; it keeps no copy. `ko-pane` puts it in its
+program's environment as `OSC7577_TOKEN` and keeps it for the pane's
+life. No token goes to a page pane, a pane born in a runtime (the
+token must not leave the machine, and the server cannot check a pid
+there), or any pane while the server's real uid is root. The server
+removes an `OSC7577_TOKEN` that it inherited or that a creation
+request or a runtime's `env` names, for every pane, and `ko ssh`
+removes it before it execs ssh.
+
+**The check.** `ko-pane` checks each report in the spec's order
+(`parse` in `ko_pane_wire/src/resume.rs`): the `mac`, then `time`
+within 60 s of its wall clock and not before the last accepted time
+of the same pid, then the strict grammar. A failure of the first two
+sends nothing. A report that passes them but fails the grammar is
+rejected: `ko-pane` sends a `resume` frame with its pid and no
+report. A cut sequence never reaches the check (libghostty-vt's
+unknown-sequence callback drops it).
+
+**The record.** A terminal pane has at most one record: the command,
+its `cwd`, and its owner as a pid with its start time
+(`ko_server/src/resume.rs`). A report is accepted only while its pid
+lives in the pane's session; else it counts as rejected. An accepted
+`argv` replaces the record, whatever its owner. An accepted `clear`
+or a rejection removes the record only when that pid owns it. A
+report without `cwd` takes the owner's directory at the report, when
+the OS gives it. On each prompt start, `foreground` frame and `dead`
+frame of the pane the server checks that the owner still lives with
+the same start time, and removes the record when it does not; a
+stopped job keeps it. RIS, a prompt mark and the alternate screen do
+not touch the record. Only the command and its `cwd` are saved: no
+pid, time or token.
+
+**The resume.** When a session opens, the server writes each saved
+command to `sessions/<session id>/resume/<pane id>` (`0600`, the
+directory emptied first): the `cwd` (empty when absent), then each
+argument, each ended by a NUL. The restored pane starts as `ko shell`
+with `KO_RESUME` naming that file, in the command's `cwd` when it has
+one, so the shell's prompt hooks see that directory. The integrations run `command ko
+shell --resume FILE` once at the first prompt, after the user's prompt
+hooks (design.md, "Priming a local shell"). `ko shell --resume`
+accepts only the user's regular `0600` file, removes it before it runs
+anything (a second shell that inherited `KO_RESUME` finds no file),
+changes to the `cwd` (a missing one fails, as the spec asks), finds a
+bare name on the shell's `PATH` and `exec`s the argv; no shell parses
+the command. A restored pane has no record until its program reports
+again, so a second restart without a new report gives a shell.

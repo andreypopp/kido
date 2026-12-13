@@ -18,7 +18,7 @@ pub const MAX_FRAME_BYTES: usize = MAX_FRAME as usize + 4;
 const MAX_DIMENSION: u16 = 4096;
 pub const MAX_KEY: u16 = 175;
 const HEADER: usize = 5;
-const INIT_VERSION: u16 = 4;
+const INIT_VERSION: u16 = 5;
 const MAX_STRINGS: u32 = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +64,7 @@ pub enum Kind {
     SearchDone = 38,
     Webview = 39,
     WebviewSupported = 40,
+    Resume = 41,
 }
 
 impl Kind {
@@ -109,6 +110,7 @@ impl Kind {
             38 => Kind::SearchDone,
             39 => Kind::Webview,
             40 => Kind::WebviewSupported,
+            41 => Kind::Resume,
             _ => return None,
         })
     }
@@ -760,6 +762,7 @@ impl TryFrom<u8> for MouseButton {
 
 #[derive(Debug, Clone)]
 pub struct Init<'a> {
+    pub resume_token: Option<crate::resume::ResumeToken>,
     pub webview_supported: bool,
     pub size: Size,
     pub limits: Limits,
@@ -930,6 +933,10 @@ impl Body<'_> {
     fn init(&mut self, init: &Init<'_>) -> Result<(), Oversize> {
         self.u16(INIT_VERSION);
         self.bool(init.webview_supported);
+        self.bool(init.resume_token.is_some());
+        if let Some(token) = &init.resume_token {
+            self.string(token.as_str().as_bytes())?;
+        }
         self.size(init.size);
         let limits = init.limits;
         let (max_bytes, max_lines) = match limits.scrollback {
@@ -1001,6 +1008,22 @@ impl Body<'_> {
 
     fn pane_frame(&mut self, frame: &FromPane<'_>) -> Result<Kind, Oversize> {
         Ok(match *frame {
+            FromPane::Resume { pid, ref report } => {
+                self.u32(pid);
+                match report {
+                    None => self.u8(0),
+                    Some(crate::resume::Report::Clear) => self.u8(1),
+                    Some(crate::resume::Report::Set { argv, cwd }) => {
+                        self.u8(2);
+                        self.strings(argv.as_slice().iter().map(|arg| arg.as_bytes()))?;
+                        self.bool(cwd.is_some());
+                        if let Some(cwd) = cwd {
+                            self.string(cwd.as_str().as_bytes())?;
+                        }
+                    }
+                }
+                Kind::Resume
+            }
             FromPane::Ready(pid) => {
                 self.i32(i32::try_from(pid).map_err(|_| Oversize)?);
                 Kind::Ready
@@ -1329,8 +1352,12 @@ impl fmt::Display for Malformed {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FromPane<'a> {
+    Resume {
+        pid: u32,
+        report: Option<crate::resume::Report>,
+    },
     Webview(WebviewReport<'a>),
     Ready(i64),
     Head(Pos),
@@ -1497,6 +1524,41 @@ pub fn decode(frame: &[u8]) -> Result<Option<FromPane<'_>>, Malformed> {
     let kind = Kind::of_code(code).ok_or(Malformed::Unknown)?;
     let byte_is_one = |at: usize| body.get(at) == Some(&1);
     Ok(Some(match kind {
+        Kind::Resume => {
+            let mut fields = Fields(body);
+            let pid = fields.u32()?;
+            if pid == 0 {
+                return Err(Malformed::Field);
+            }
+            let report = match fields.u8()? {
+                0 => None,
+                1 => Some(crate::resume::Report::Clear),
+                2 => {
+                    let argv = fields
+                        .texts()?
+                        .into_iter()
+                        .map(String::from_utf8)
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(|_| Malformed::Field)?;
+                    let argv =
+                        crate::resume::ResumeArgv::try_from(argv).map_err(|_| Malformed::Field)?;
+                    let cwd = if fields.flag()? {
+                        let text =
+                            std::str::from_utf8(fields.text()?).map_err(|_| Malformed::Field)?;
+                        Some(
+                            crate::resume::ResumeDir::try_from(text.to_owned())
+                                .map_err(|_| Malformed::Field)?,
+                        )
+                    } else {
+                        None
+                    };
+                    Some(crate::resume::Report::Set { argv, cwd })
+                }
+                _ => return Err(Malformed::Field),
+            };
+            fields.end()?;
+            FromPane::Resume { pid, report }
+        }
         Kind::Ready => match body {
             &[a, b, c, d] => FromPane::Ready(i64::from(i32::from_le_bytes([a, b, c, d]))),
             _ => return Err(Malformed::Ready),
@@ -1894,6 +1956,18 @@ impl<'a> Fields<'a> {
             return Err(Malformed::Field);
         }
         let webview_supported = self.flag()?;
+        let resume_token = if self.flag()? {
+            Some(
+                crate::resume::ResumeToken::try_from(
+                    std::str::from_utf8(self.text()?)
+                        .map_err(|_| Malformed::Field)?
+                        .to_owned(),
+                )
+                .map_err(|_| Malformed::Field)?,
+            )
+        } else {
+            None
+        };
         let size = self.size()?;
         let (bytes, lines) = (self.limit()?, self.limit()?);
         let scrollback = if bytes == Some(0) || lines == Some(0) {
@@ -1927,6 +2001,7 @@ impl<'a> Fields<'a> {
         .map(|(_, medium)| medium)
         .collect();
         Ok(Init {
+            resume_token,
             webview_supported,
             size,
             limits: Limits {
@@ -2073,6 +2148,7 @@ pub fn decode_request(frame: &[u8]) -> Result<Request<'_>, Malformed> {
         | Kind::Bell
         | Kind::Notify
         | Kind::Webview
+        | Kind::Resume
         | Kind::Progress
         | Kind::ImageReply
         | Kind::ImageGone
@@ -2227,6 +2303,7 @@ mod tests {
     #[test]
     fn the_init_frame_has_its_wire_layout() {
         let init = Init {
+            resume_token: None,
             webview_supported: false,
             size: Size::DEFAULT,
             limits: Limits {
@@ -2242,7 +2319,7 @@ mod tests {
             id: "pane_1".into(),
         };
         let body = encoded(&ToPane::Init(&init))[5..].to_vec();
-        let mut expected = vec![4, 0, 0, 80, 0, 24, 0, 8, 0, 16, 0];
+        let mut expected = vec![5, 0, 0, 0, 80, 0, 24, 0, 8, 0, 16, 0];
         expected.extend([1, 0, 0, 0, 0, 0, 0, 0, 0]);
         expected.extend([0, 0, 0, 0, 0, 0, 0, 0, 0]);
         expected.extend(3u64.to_le_bytes());
@@ -2265,6 +2342,9 @@ mod tests {
     #[test]
     fn the_pane_decodes_what_the_server_encodes() {
         let init = Init {
+            resume_token: Some(
+                crate::resume::ResumeToken::try_from("abcdefghijklmnopqrstuv".to_owned()).unwrap(),
+            ),
             webview_supported: true,
             size: Size::DEFAULT,
             limits: Limits {
@@ -2286,6 +2366,7 @@ mod tests {
             let Request::Init(got) = request else {
                 panic!("not an init");
             };
+            assert_eq!(got.resume_token, init.resume_token);
             assert_eq!(
                 (
                     got.webview_supported,
@@ -2477,7 +2558,7 @@ mod tests {
         );
         let init = |version: u16, argv: &[&[u8]], cwd: &[u8]| {
             let mut body = version.to_le_bytes().to_vec();
-            body.push(0);
+            body.extend([0, 0]);
             body.extend([80, 0, 24, 0, 8, 0, 16, 0]);
             body.extend([0; 18]);
             body.extend([0; 8]);
@@ -2495,11 +2576,11 @@ mod tests {
             body.extend([0; 4]);
             frame(Kind::Init, &body)
         };
-        assert!(decode_request(&init(4, &[b"/bin/sh"], b"/")).is_ok());
-        refused(init(3, &[b"/bin/sh"], b"/"), "version");
-        refused(init(4, &[], b"/"), "no program");
-        refused(init(4, &[b"sh"], b"/"), "relative program");
-        refused(init(4, &[b"/bin/sh"], b"/\0"), "NUL in a string");
+        assert!(decode_request(&init(5, &[b"/bin/sh"], b"/")).is_ok());
+        refused(init(4, &[b"/bin/sh"], b"/"), "version");
+        refused(init(5, &[], b"/"), "no program");
+        refused(init(5, &[b"sh"], b"/"), "relative program");
+        refused(init(5, &[b"/bin/sh"], b"/\0"), "NUL in a string");
     }
 
     #[test]
@@ -2509,7 +2590,50 @@ mod tests {
             cause: DeathCause::Exit(Exit::Signaled(9)),
         };
         let req = Req::of_serial(1);
+        let mut malformed = Vec::new();
+        encode_from(
+            &FromPane::Resume {
+                pid: 0,
+                report: None,
+            },
+            &mut malformed,
+        )
+        .unwrap();
+        assert_eq!(decode(&malformed), Err(Malformed::Field));
+        malformed.clear();
+        encode_from(
+            &FromPane::Resume {
+                pid: 7,
+                report: Some(crate::resume::Report::Clear),
+            },
+            &mut malformed,
+        )
+        .unwrap();
+        *malformed.last_mut().unwrap() = 3;
+        assert_eq!(decode(&malformed), Err(Malformed::Field));
+        malformed.pop();
+        assert_eq!(decode(&malformed), Err(Malformed::Short));
         let cases = [
+            FromPane::Resume {
+                pid: 7,
+                report: None,
+            },
+            FromPane::Resume {
+                pid: 7,
+                report: Some(crate::resume::Report::Clear),
+            },
+            FromPane::Resume {
+                pid: 7,
+                report: Some(crate::resume::Report::Set {
+                    argv: crate::resume::ResumeArgv::try_from(vec![
+                        "prog".into(),
+                        "$(touch nope);".into(),
+                        "".into(),
+                    ])
+                    .unwrap(),
+                    cwd: Some(crate::resume::ResumeDir::try_from("/tmp/work".to_owned()).unwrap()),
+                }),
+            },
             FromPane::Ready(4242),
             FromPane::Head(Pos::new(123)),
             FromPane::Title(b"a title"),

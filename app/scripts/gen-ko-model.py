@@ -11,10 +11,10 @@ import json
 import re
 import sys
 
-ROOTS = ['ModelJson', 'Edit', 'Edited', 'Candidate', 'Version', 'ProgramFailure', 'Posted']
+ROOTS = ['ModelJson', 'Edit', 'Edited', 'Candidate', 'Version', 'ProgramFailure', 'Posted', 'Error']
 CONFIG_ROOTS = ['App']
 # ko's ids decode as the typed IDs of ID.swift, which validate them.
-IDS = {'PaneId': 'PaneID', 'WindowId': 'WindowID', 'SessionId': 'SessionID'}
+IDS = {'PaneId': 'PaneID', 'WindowId': 'WindowID', 'SessionId': 'SessionID', 'IdSpace': 'IDSpace'}
 KEYWORDS = {
     'protocol', 'default', 'in', 'init', 'class', 'struct', 'enum', 'case', 'switch', 'for', 'as', 'is', 'true',
     'false', 'nil', 'repeat', 'return', 'throw', 'try', 'where', 'while', 'let', 'var', 'func', 'import', 'internal',
@@ -192,11 +192,12 @@ class Generator:
         tag = common.pop()
         shared = {key: value for key, value in schema.get('properties', {}).items()}
         shared_required = set(schema.get('required', []))
-        cases, decodes, encodes, payloads = [], [], [], []
+        cases, decodes, encodes, payloads, names = [], [], [], [], []
         for variant in variants:
             fields, required = self.fields(variant, name)
             value = fields[tag]['const']
             case = ident(value)
+            names.append(case)
             own = {key: kind for key, kind in fields.items() if key != tag}
             reference = variant.get('allOf')
             if reference and len(reference) == 1 and not variant.get('properties', {}).keys() - {tag} and not shared:
@@ -231,7 +232,15 @@ class Generator:
             '        public func encode(to encoder: Encoder) throws {',
             '            var container = encoder.container(keyedBy: Tag.self)',
             '            switch self {',
-        ] + encodes + ['            }', '        }', '    }']
+        ] + encodes + ['            }', '        }']
+        for key, field in shared.items():
+            value_type = self.type_of(field, name + upper(key))
+            if key not in shared_required and not value_type.endswith('?'):
+                value_type += '?'
+            lines += [f'        public var {ident(key)}: {value_type} {{', '            switch self {']
+            lines += [f'            case .{case}(let value): value.{ident(key)}' for case in names]
+            lines += ['            }', '        }']
+        lines += ['    }']
         self.out[name] = '\n'.join(lines)
         for payload, merged in payloads:
             self.struct(payload, merged)

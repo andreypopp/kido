@@ -115,6 +115,9 @@ enum Command {
     /// With a command, the command runs through an interactive login shell without priming, with
     /// the ko bin directory first on PATH.
     Shell {
+        /// Run a saved command once from its private file.
+        #[arg(long, value_name = "FILE", conflicts_with = "command")]
+        resume: Option<PathBuf>,
         /// The command and its arguments, after --.
         #[arg(last = true, value_name = "CMD")]
         command: Vec<String>,
@@ -357,6 +360,21 @@ fn server(args: ServerArgs, server: Option<PathBuf>) -> ExitCode {
         .and_then(|listener| Server::new(config, listener, Timing::DEFAULT))
         .and_then(|mut server| {
             loop {
+                for failure in server.take_saved_failures() {
+                    let operation = match failure.operation {
+                        ko_server::saved::Operation::Scan => "scan",
+                        ko_server::saved::Operation::Quarantine => "quarantine",
+                        ko_server::saved::Operation::Write => "write",
+                        ko_server::saved::Operation::Delete => "delete",
+                        ko_server::saved::Operation::Open => "open",
+                    };
+                    let _ = writeln!(
+                        io::stderr().lock(),
+                        "ko server: saved {operation} {}: {}",
+                        failure.path.display(),
+                        failure.message
+                    );
+                }
                 let status = server.turn()?;
                 let events = server.take_diagnostics();
                 if log
@@ -503,9 +521,8 @@ fn ssh_binary() -> Result<PathBuf, String> {
     match bin_dir::of_exe(&invoked()) {
         Some(dir) => bin_dir::look_path_past(&path, &dir, "ssh")
             .ok_or_else(|| format!("no ssh on PATH past {}", dir.display())),
-        None => {
-            ko_sys::file::look_path(&path, "ssh").ok_or_else(|| "ssh not found on PATH".to_owned())
-        }
+        None => ko_sys::file::look_path(std::ffi::OsStr::new(&path), "ssh")
+            .ok_or_else(|| "ssh not found on PATH".to_owned()),
     }
 }
 
@@ -544,6 +561,7 @@ fn ssh(args: &[OsString]) -> ExitCode {
     fail(
         "ssh",
         std::process::Command::new(&ssh_path)
+            .env_remove("OSC7577_TOKEN")
             .arg0(first)
             .args(rest)
             .exec(),
@@ -836,7 +854,13 @@ fn main() -> ExitCode {
                 Err(error) => fail("drop", error),
             }
         }
-        Command::Shell { command } => {
+        Command::Shell {
+            resume: Some(path), ..
+        } => fail("shell", shell::resume(&path)),
+        Command::Shell {
+            resume: None,
+            command,
+        } => {
             let error = shell::exec(&command, &invoked(), inside_runtime().is_some());
             let target = target(None);
             fail_before_program(

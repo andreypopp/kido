@@ -133,6 +133,7 @@ extension Snapshot {
 
     mutating func mapItems(_ edit: (String, inout Item) -> Void) {
         sessions = sessions.map { session in
+            guard case .open = session else { return session }
             func item(_ item: Item) -> Item {
                 var item = item
                 edit(session.name, &item)
@@ -145,7 +146,7 @@ extension Snapshot {
                 }
             }
             var session = session
-            session.nodes = session.nodes.map(node)
+            session.openNodes = session.openNodes.map(node)
             return session
         }
     }
@@ -162,8 +163,8 @@ extension Snapshot {
 
     // Copies of the first session under the given numbers.
     mutating func repeatWindows(_ numbers: [UInt32]) {
-        let original = sessions[0].nodes
-        sessions[0].nodes = numbers.flatMap { number in
+        let original = sessions[0].openNodes
+        sessions[0].openNodes = numbers.flatMap { number in
             original.map { node in
                 let window = WindowID(number: node.window.number + number * 10_000)
                 let children = node.items.map { item in
@@ -184,15 +185,15 @@ let sidebarChildrenNow = 2_951_768_000_000_000
 func sidebarChildrenFixture(records: Bool = false) -> Snapshot {
     var snapshot = sidebarFixture()
     snapshot.client = .init(session: .init(number: 0), window: .init(number: 458), pane: .init(number: 937))
-    snapshot.sessions[0].nodes[0].group.children[0].pane.mark = .done
-    snapshot.sessions[0].nodes[1].group.children[0].fixtureLifecycle = piLifecycle(.running(.init()), msg: "Refining the native sidebar")
-    snapshot.sessions[0].nodes[1].group.children[0].pane.mark = .running
-    snapshot.sessions[0].nodes[1].group.children[2].fixtureLifecycle = piLifecycle(.running(.init()), msg: "Designing session cards and pane states")
-    snapshot.sessions[0].nodes[1].group.children[2].pane.parent = .init(number: 502)
-    snapshot.sessions[0].nodes[1].group.children[2].pane.started = 184_000_000_000
+    snapshot.sessions[0].openNodes[0].group.children[0].pane.mark = .done
+    snapshot.sessions[0].openNodes[1].group.children[0].fixtureLifecycle = piLifecycle(.running(.init()), msg: "Refining the native sidebar")
+    snapshot.sessions[0].openNodes[1].group.children[0].pane.mark = .running
+    snapshot.sessions[0].openNodes[1].group.children[2].fixtureLifecycle = piLifecycle(.running(.init()), msg: "Designing session cards and pane states")
+    snapshot.sessions[0].openNodes[1].group.children[2].pane.parent = .init(number: 502)
+    snapshot.sessions[0].openNodes[1].group.children[2].pane.started = 184_000_000_000
     var tests = fixtureItem(940, window: 458, parent: 502, "sidebar-tests", piLifecycle(.waiting(.init()), msg: "Allow running make test?"), mark: .waiting)
     tests.pane.started = 41_000_000_000
-    snapshot.sessions[0].nodes[1].group.children += [
+    snapshot.sessions[0].openNodes[1].group.children += [
         tests,
         fixtureItem(941, window: 458, parent: 940, "review-notes", .ended(.exited(.init(code: 0))), mark: .done),
         fixtureItem(942, window: 458, parent: 941, "lint", shellLifecycle(.running(.init(fullscreen: false, origin: .command(.init(command: "lint", startedAt: 0))))), mark: .running),
@@ -200,11 +201,11 @@ func sidebarChildrenFixture(records: Bool = false) -> Snapshot {
         fixtureItem(944, window: 458, parent: 940, "perf-notes", agentLifecycle(.idle(.init()), name: "pi")),
         fixtureItem(945, window: 458, parent: 502, "make test", .ended(.exited(.init(code: 0))), mark: .done),
     ]
-    snapshot.sessions[0].nodes[1].group.children[1].pane.mark = .done
-    snapshot.sessions[0].nodes[2].group.children[1].fixtureLifecycle = piLifecycle(.idle(.init(outcome: .init(result: .failure, serial: 1))), msg: "Profiling long sidebar updates")
-    snapshot.sessions[0].nodes[2].group.children[1].pane.mark = .failed
-    snapshot.sessions[1].name = "work"
-    snapshot.sessions[1].nodes = [
+    snapshot.sessions[0].openNodes[1].group.children[1].pane.mark = .done
+    snapshot.sessions[0].openNodes[2].group.children[1].fixtureLifecycle = piLifecycle(.idle(.init(outcome: .init(result: .failure, serial: 1))), msg: "Profiling long sidebar updates")
+    snapshot.sessions[0].openNodes[2].group.children[1].pane.mark = .failed
+    snapshot.sessions[1].openName = "work"
+    snapshot.sessions[1].openNodes = [
         .window(.init(id: .init(number: 2000), children: [
             fixtureItem(2001, window: 2000, "cargo build --release", shellLifecycle(.unknown), mark: .failed),
             fixtureItem(2002, window: 2000, "ssh devbox: tail -f /var/log/system.log", .live(.ssh(.init(destination: "devbox", foreground: 1, pane: .terminal(.init(interactive: true, status: .init(phase: .running(.init(fullscreen: false, origin: .command(.init(command: "tail -f /var/log/system.log", startedAt: 0)))))))))), mark: .running),
@@ -213,12 +214,12 @@ func sidebarChildrenFixture(records: Bool = false) -> Snapshot {
         .item(fixtureItem(2004, "review the sidebar implementation and accessibility changes", piLifecycle(.waiting(.init()), msg: "Needs your review before continuing"), mark: .waiting)),
     ]
     snapshot.mapItems { $0.pane.started += sidebarChildrenNow - 368_000_000_000 }
-    snapshot.sessions[0].nodes[2].group.children[1].pane.parent = .init(number: 905)
-    snapshot.sessions[0].nodes[2].group.children[1].pane.started = sidebarChildrenNow - 368_000_000_000
-    snapshot.sessions[1].nodes[2].item.pane.parent = PaneID(number: 502)
-    snapshot.sessions[1].nodes[2].item.pane.started = sidebarChildrenNow - 143_000_000_000
+    snapshot.sessions[0].openNodes[2].group.children[1].pane.parent = .init(number: 905)
+    snapshot.sessions[0].openNodes[2].group.children[1].pane.started = sidebarChildrenNow - 368_000_000_000
+    snapshot.sessions[1].openNodes[2].item.pane.parent = PaneID(number: 502)
+    snapshot.sessions[1].openNodes[2].item.pane.started = sidebarChildrenNow - 143_000_000_000
     if records {
-        snapshot.sessions[0].nodes.insert(.item(fixtureItem(3000, "Claude Code", agentLifecycle(.running(.init())), records: [
+        snapshot.sessions[0].openNodes.insert(.item(fixtureItem(3000, "Claude Code", agentLifecycle(.running(.init())), records: [
             .working(.init(app: "claude-code", id: "")),
             .working(.init(id: "agent-c", title: "Review accessibility")),
             .blocked(.init(id: "agent-a/permission", kind: .permission, msg: "May I run the integration tests?", title: "Approve test command")),

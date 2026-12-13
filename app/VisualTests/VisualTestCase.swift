@@ -438,7 +438,12 @@ let rawEchoScript = "while IFS= read -r -k 1 -u 0 byte; do printf '%s' \"$byte\"
             }
         }
         var snapshot = snapshot
-        snapshot.sessions = snapshot.sessions.map { SessionNodes(id: $0.id, name: $0.name, nodes: $0.nodes.map(node)) }
+        snapshot.sessions = snapshot.sessions.map { session in
+            switch session {
+            case .closed: return session
+            case .open(let id, let name, let nodes): return .open(id: id, name: name, nodes: nodes.map(node))
+            }
+        }
         return snapshot
     }
 }

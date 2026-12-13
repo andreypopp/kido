@@ -61,6 +61,7 @@ struct SidebarMetrics: Equatable {
     var minimumWidth: CGFloat { min(400, max(256, (title * 18.3).rounded())) }
     var maximumWidth: CGFloat { max(360, minimumWidth) }
 
+    var stoppedNameFont: NSFont { .systemFont(ofSize: title + 2, weight: .regular) }
     var sessionNameFont: NSFont { .systemFont(ofSize: title + 2, weight: .semibold) }
     var sessionBaseHeight: CGFloat { sessionNameLine + 12 }
     var sessionGap: CGFloat { 10 }
@@ -80,6 +81,7 @@ struct SidebarMetrics: Equatable {
     var newSessionHeight: CGFloat { 22 }
     var sessionMinimumName: CGFloat { 40 }
     func sessionHeight(_ header: SessionHeader) -> CGFloat {
+        switch header.disclosure { case .closed, .opening: return sessionBaseHeight; case .open, .folded: break }
         if case .local = header.place, case .needsUser = header.availability { return sessionBaseHeight + actionLine }
         return sessionBaseHeight
     }

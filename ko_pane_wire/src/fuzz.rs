@@ -6,6 +6,40 @@
     clippy::arithmetic_side_effects
 )]
 
+pub fn resume(data: &[u8]) {
+    use crate::resume::{Outcome, ResumeToken};
+    use sha2::{Digest, Sha256};
+    let token = ResumeToken::try_from("abcdefghijklmnopqrstuv".to_owned()).unwrap();
+    let history = std::collections::BTreeMap::new();
+    let _ = crate::resume::parse(data, &token, 1795543200, &history);
+    if data.len() > 4000 {
+        return;
+    }
+    let mut body = b"pid=7:time=1795543200:".to_vec();
+    body.extend_from_slice(data);
+    let mut hash = Sha256::new();
+    hash.update(&body);
+    hash.update(b":");
+    hash.update(token.as_str().as_bytes());
+    body.extend_from_slice(b":mac=");
+    for byte in hash.finalize() {
+        body.extend_from_slice(format!("{byte:02x}").as_bytes());
+    }
+    if let Outcome::Accepted { pid, time, report } =
+        crate::resume::parse(&body, &token, 1795543200, &history)
+    {
+        assert_eq!(pid, 7);
+        assert_eq!(time, 1795543200);
+        let frame = crate::frame::FromPane::Resume {
+            pid,
+            report: Some(report),
+        };
+        let mut bytes = Vec::new();
+        crate::frame::encode_from(&frame, &mut bytes).unwrap();
+        assert_eq!(crate::frame::decode(&bytes).unwrap(), Some(frame));
+    }
+}
+
 pub fn webview(data: &[u8]) {
     if data.len() > crate::webview::MAX_BYTES {
         return;
@@ -348,6 +382,20 @@ pub fn ring(data: &[u8]) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn resume_corpus() {
+        for data in [
+            b"argv=cHJvZw==".as_slice(),
+            b"clear=1",
+            b"argv=",
+            b"argv=cHJvZw,,:cwd=L3RtcA==",
+            b"argv=AA==",
+            b"\xff",
+        ] {
+            super::resume(data);
+        }
+    }
+
     #[test]
     fn webview_corpus() {
         for data in [

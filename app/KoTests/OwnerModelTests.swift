@@ -156,7 +156,7 @@ import XCTest
         XCTAssertEqual(URL(fileURLWithPath: owner.testModel?.panes.first?.cwd ?? "").resolvingSymlinksInPath(), cwd)
         let second = try self.owner(dir)
         wait("the second owner shows the session") { second.currentSession != nil }
-        let id = try XCTUnwrap(owner.testModel?.layout.layout.sessions.first?.id)
+        let id = try XCTUnwrap(owner.testModel?.layout.layout.openSessions.first?.id)
         try run(["api", "-X", "DELETE", "/sessions/\(id)"], dir: dir)
         wait("both owners detach") { !owner.alive && !second.alive }
         let layout = try JSONDecoder().decode(KoSchema.Snapshot.self, from: Data(output(["api", "/layout"], dir: dir).utf8))
@@ -202,7 +202,7 @@ import XCTest
         wait("both owners show one session") { first.navigation.sessions.count == 1 && second.navigation.sessions.count == 1 && first.testBanner.isHidden && second.testBanner.isHidden && !first.testEditing && !second.testEditing }
         let layout = try JSONDecoder().decode(KoSchema.Snapshot.self, from: Data(output(["api", "/layout"], dir: dir).utf8))
         XCTAssertEqual(layout.layout.sessions.count, 1)
-        XCTAssertEqual(first.testModel?.layout.layout.sessions.first?.id, second.testModel?.layout.layout.sessions.first?.id)
+        XCTAssertEqual(first.testModel?.layout.layout.openSessions.first?.id, second.testModel?.layout.layout.openSessions.first?.id)
     }
 
     func testSwitchingWindowsVisitsAChildWindowOfItsOwn() throws {

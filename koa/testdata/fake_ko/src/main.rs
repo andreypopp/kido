@@ -250,35 +250,37 @@ fn layout(table: &[Value]) -> LayoutPanes {
     };
     let sessions = sessions
         .iter()
-        .map(|(id, windows)| Session {
-            id: fixture(&json!(id)),
-            name: fixture(&json!(id)),
-            vars: fixture(&json!({})),
-            windows: windows
-                .iter()
-                .map(|(window, panes)| Window {
-                    id: fixture(&json!(window)),
-                    name: fixture(&json!(window)),
-                    vars: fixture(&json!({})),
-                    cols: fixture(&json!(80)),
-                    rows: fixture(&json!(24)),
-                    cell_px: None,
-                    zoom: None,
-                    focus: fixture(&json!(panes[0])),
-                    tree: match panes.as_slice() {
-                        [only] => leaf(only),
-                        many => Node::Split {
-                            split: Axis::Horizontal,
-                            children: many.iter().map(leaf).collect(),
+        .map(|(id, windows)| {
+            Session::Open(ko_wire::protocol::OpenSession {
+                id: fixture(&json!(id)),
+                name: fixture(&json!(id)),
+                vars: fixture(&json!({})),
+                windows: windows
+                    .iter()
+                    .map(|(window, panes)| Window {
+                        id: fixture(&json!(window)),
+                        name: fixture(&json!(window)),
+                        vars: fixture(&json!({})),
+                        cols: fixture(&json!(80)),
+                        rows: fixture(&json!(24)),
+                        cell_px: None,
+                        zoom: None,
+                        focus: fixture(&json!(panes[0])),
+                        tree: match panes.as_slice() {
+                            [only] => leaf(only),
+                            many => Node::Split {
+                                split: Axis::Horizontal,
+                                children: many.iter().map(leaf).collect(),
+                            },
                         },
-                    },
-                    floats: floats
-                        .iter()
-                        .filter(|(owner, _)| owner == window)
-                        .map(|(_, float)| float.clone())
-                        .collect(),
-                })
-                .collect(),
+                        floats: floats
+                            .iter()
+                            .filter(|(owner, _)| owner == window)
+                            .map(|(_, float)| float.clone())
+                            .collect(),
+                    })
+                    .collect(),
+            })
         })
         .collect();
     LayoutPanes {
@@ -483,7 +485,12 @@ fn new_pane(body: &str) -> ExitCode {
             | None => false,
         };
         let surface = if page {
-            protocol::Surface::Page { serving: false }
+            protocol::Surface::Page {
+                serving: false,
+                page: ko_wire::protocol::webview::Page {
+                    path: fixture(&json!("/")),
+                },
+            }
         } else {
             protocol::Surface::Terminal { webview: None }
         };
@@ -816,15 +823,11 @@ fn stream_client() -> ExitCode {
     let Ok(ClientRequest::Hello(hello)) = protocol::decode(hello.as_bytes()) else {
         return http_error(400, ErrorKind::Invalid, "invalid observer hello");
     };
-    if hello.focused
-        || hello.sizing != Sizing::Disabled
-        || hello.selection.pane.is_some()
-        || hello.selection.window.is_some()
-        || hello.selection.session.is_some()
-    {
+    if hello.focused || hello.sizing != Sizing::Disabled || hello.selection.is_some() {
         return http_error(400, ErrorKind::Invalid, "invalid observer hello");
     }
     emit_message(&ClientEvent::Welcome(Welcome {
+        id_space: fixture(&json!(env("KO_FAKE_INSTANCE"))),
         client: fixture(&json!("client_1")),
         instance: fixture(&json!(env("KO_FAKE_INSTANCE"))),
         limits: Limits::of(

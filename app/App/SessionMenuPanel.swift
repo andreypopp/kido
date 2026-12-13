@@ -114,14 +114,14 @@ final class SessionMenuPanel: NSPanel {
         init(_ row: SessionMenuRow, frame: NSRect, activate: @escaping (Bool) -> Void) {
             self.row = row
             self.activate = activate
-            if case .session(_, _, .unshown, _) = row { newWindow = MenuButton("rectangle.on.rectangle", label: "Open in New Window") }
+            if case .session(_, _, let presence, _) = row, presence.offersNewWindow { newWindow = MenuButton("rectangle.on.rectangle", label: "Open in New Window") }
             else { newWindow = nil }
             super.init()
             self.frame = frame
             invoke = { [weak self] in self?.click(modifiers: NSApp.currentEvent?.modifierFlags ?? []) }
             switch row {
             case .session(_, let name, let presence, _):
-                setAccessibilityLabel(name)
+                setAccessibilityLabel(presence == .closed ? name + ", stopped" : name)
                 setAccessibilityValue([presence == .selected ? "Selected" : nil, presence == .elsewhere ? "Open in another window" : nil].compactMap { $0 }.joined(separator: ", "))
                 if presence == .elsewhere {
                     let font = NSFont.systemFont(ofSize: 13)
@@ -166,8 +166,16 @@ final class SessionMenuPanel: NSPanel {
             switch row {
             case .session(_, let text, let presence, let availability):
                 name = text
-                if availability == .outage { color = Chrome.inkSecondary }
+                if availability == .outage || presence == .closed { color = Chrome.inkSecondary }
                 trailing = 30
+                if presence == .closed {
+                    let font = NSFont.systemFont(ofSize: 11)
+                    let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: Chrome.inkTertiary]
+                    let word = "stopped" as NSString
+                    let width = word.size(withAttributes: attributes).width
+                    word.draw(at: NSPoint(x: bounds.width - 30 - width, y: 5 + NSFont.systemFont(ofSize: 13).ascender - font.ascender), withAttributes: attributes)
+                    trailing += width + 8
+                }
                 if presence == .selected {
                     ("✓" as NSString).draw(in: NSRect(x: 8, y: 6, width: 14, height: 15), withAttributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: Chrome.ink])
                 }

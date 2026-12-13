@@ -272,7 +272,8 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single') {
       placeholder(text: string) { content.placeholder = text; },
     };
   };
-  const history: { state: unknown; replaceState(state: unknown): void } = { state: stored !== null && typeof stored === 'object' && !Array.isArray(stored) ? { ...stored, ...(mode === 'single' && !('topics' in stored) ? { topics: [] } : {}), ...(!('since' in stored) ? { since: [] } : {}) } : stored, replaceState(state) { this.state = state; } };
+  const location = new URL('http://koa/');
+  const history: { state: unknown; replaceState(state: unknown, title?: string, url?: string): void } = { state: stored !== null && typeof stored === 'object' && !Array.isArray(stored) ? { ...stored, ...(mode === 'single' && !('topics' in stored) ? { topics: [] } : {}), ...(!('since' in stored) ? { since: [] } : {}) } : stored, replaceState(state, _title, url) { this.state = state; if (url) location.href = new URL(url, location).href; } };
   const mountDock = (_host: unknown, _slots: unknown, actions: unknown) => { Reflect.set(context.window, 'dockActions', actions); return Object.assign((dock: unknown) => { Reflect.set(context.window, 'dockShown', dock); }, { job: (job: unknown) => { Reflect.get(context.window, 'dockShown').job = job; } }); };
   const mountPicker = (_host: unknown, choose: unknown, close: unknown) => { Object.assign(context.window, { pickerChoose: choose, pickerClose: close }); return (picker: unknown) => { Reflect.set(context.window, 'pickerShown', picker); }; };
   const mountSessions = (_host: unknown, actions: unknown) => { Reflect.set(context.window, 'sessionActions', actions); return (sessions: unknown) => { Reflect.set(context.window, 'sessionsShown', sessions); }; };
@@ -283,7 +284,7 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single') {
   const mountPath = (_host: unknown) => ({ render: (path: unknown) => { Reflect.set(context.window, 'pathShown', path); }, closeMenu: () => false });
   let topicOrder: string[] = [];
   const mountTopics = (_host: unknown) => ({ order: () => topicOrder, render: (model: { focus(): void; [key: string]: unknown } | undefined) => { if (model && Array.isArray(model.rows)) topicOrder = [String(model.newId), ...model.rows.map(row => String(row.id))]; Reflect.set(context.window, 'topicsShown', model ? { ...model, ...Object.fromEntries(['onShow','onName','onArchive','onMerge','onDrag'].map(key=>[key,(...args: unknown[])=>{const callback=model[key];assert.equal(typeof callback,'function');if(typeof callback==='function')callback(...args);if(key!=='onDrag'||args[0]===undefined)model.focus()}])) } : undefined); }, closeMenu: () => false });
-  const context = { relationWords, mountTopics, singleTopicTypedFixture, fixtureTopic, createTopics, topicKids, fixtureMode: mode, crypto: webcrypto, parseTopicId, newestTopic, mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, history, ResizeObserver, matchMedia: () => ({ matches: false, addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, fetch: async () => ({ ok: true, json: async () => ({}) }) };
+  const context = { location, URLSearchParams, relationWords, mountTopics, singleTopicTypedFixture, fixtureTopic, createTopics, topicKids, fixtureMode: mode, crypto: webcrypto, parseTopicId, newestTopic, mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, history, ResizeObserver, matchMedia: () => ({ matches: false, addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, fetch: async () => ({ ok: true, json: async () => ({}) }) };
   const answersSource = pageSource('page/answers.ts').replace(/^export /gm, '');
   const annotationsSource = pageSource('page/annotations.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(answersSource + '\n' + annotationsSource + '\n({annotations,update,head,quote})', context));
@@ -345,6 +346,34 @@ if(fixture){dockModel=fixtureUI(dockModel);stop=fixtureUI(stop);refreshComposer=
   return { observers, repl: (): ((code: string) => unknown) => runInNewContext("(() => {\n" + body + "\nreturn code => { renderTopics(); const result=eval(code); renderTopics(); return result; };\n})()", context), context, elements, listeners, captures, windowListeners, completionResets: () => completionResets, handlers: () => handlers, prompt: () => prompt, text: () => text(), run: (code: string) => runInNewContext("{\n" + body + "\n" + code + "\n}", context) };
 }
 
+
+test('root session and shown topic are written to the location without replacing memory', async () => {
+  const app = await page(null, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords() });
+  evaluate('for(const record of records)apply(record.type === "state" ? {...record,sessionFile:"/saved/session.jsonl"} : record);renderDirty()');
+  assert.equal(app.context.location.searchParams.get('session'), '/saved/session.jsonl');
+  evaluate('window.topicsShown.onShow("bbbbbbbb")');
+  assert.equal(app.context.location.searchParams.get('topic'), B);
+  assert.equal(app.context.history.state, null);
+});
+
+test('query restoration selects the shown topic and retains an unloaded message anchor', async () => {
+  const app = await page(null, 'raw');
+  const anchor = { item: { kind: 'message', seq: 100, row: { kind: 'text', source: { kind: 'block', seq: 100, index: 0 } } }, offset: -23, edge: 'row' };
+  app.context.location.search = new URLSearchParams({ session: '/saved', topic: B, at: JSON.stringify(anchor) }).toString();
+  const evaluate = app.repl(); Object.assign(app.context, { records: idleTopicRecords() });
+  evaluate('const root=records.find(record=>record.type==="state");apply({...root,sessionFile:"/saved",life:{type:"starting"},topics:[]});for(const record of records)apply(record.type === "state" ? {...record,sessionFile:"/saved"} : record);renderDirty()');
+  assert.equal(evaluate('topics.shown()'), B);
+  assert.equal(evaluate('JSON.stringify(scrollMemory(scrolling).find(saved => saved.scope.topic === topics.shown()).anchor)'), JSON.stringify(anchor));
+});
+
+test('history topic selection takes precedence over query restoration', async () => {
+  const app = await page({ scroll: [], drafts: [], topics: [[session, A]] }, 'raw');
+  app.context.location.search = new URLSearchParams({ session: '/saved', topic: B, at: 'following' }).toString();
+  const evaluate = app.repl(); Object.assign(app.context, { records: idleTopicRecords() });
+  evaluate('for(const record of records)apply(record.type === "state" ? {...record,sessionFile:"/saved"} : record);renderDirty()');
+  assert.equal(evaluate('topics.shown()'), A);
+});
 
 test('the topics widget switches drafts and wires rename archive and merge routes', async () => {
   const app=await page({scroll:[],drafts:[],topics:[[session,A]]},'raw'),evaluate=app.repl();
@@ -4719,6 +4748,19 @@ test('a reset mounts only the end window and pads the absent rows by their exten
   assert.ok(shown.size < 80, 'the window never mounted the history: ' + shown.size);
   assert.equal(page.top(), page.bottom());
   assert.equal(page.evaluate('scrolling.mode.kind'), 'following');
+});
+
+test('the location records only settled reader placement', async () => {
+  const page = await windowPage();
+  page.open(page.rows(0, 100)); page.settle(8);
+  page.evaluate('state.sessionFile="/saved";state.sessionId="session";state.life={type:"ready"};writeLocation()');
+  assert.equal(page.app.context.location.searchParams.get('at'), 'following');
+  page.evaluate("decide({type:'input',direction:'up'});element('scroll').scrollTop=1500;element('scroll').onscroll()");
+  assert.equal(page.app.context.location.searchParams.get('at'), 'following');
+  page.settle(8);
+  const anchor = JSON.parse(page.app.context.location.searchParams.get('at') ?? 'null');
+  assert.equal(anchor.item.kind, 'message');
+  assert.equal(page.offset(anchor.item.seq), anchor.offset);
 });
 
 test('a scrollbar jump mounts the reader and preserves its offset', async () => {

@@ -3,9 +3,16 @@ use std::io;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-pub fn look_path(path: &str, name: &str) -> Option<PathBuf> {
-    path.split(':')
-        .map(|dir| Path::new(if dir.is_empty() { "." } else { dir }).join(name))
+pub fn look_path(path: &std::ffi::OsStr, name: &str) -> Option<PathBuf> {
+    std::env::split_paths(path)
+        .map(|dir| {
+            if dir.as_os_str().is_empty() {
+                PathBuf::from(".")
+            } else {
+                dir
+            }
+            .join(name)
+        })
         .find(|candidate| is_executable(candidate))
 }
 
@@ -19,7 +26,7 @@ pub fn program_path(path: &str, program: &str) -> Option<PathBuf> {
     if program.contains('/') {
         Some(PathBuf::from(program))
     } else {
-        look_path(path, program)
+        look_path(std::ffi::OsStr::new(path), program)
     }
 }
 

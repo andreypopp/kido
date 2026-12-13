@@ -253,7 +253,7 @@ import XCTest
     func testTheMismatchSheetOfARemoteHostNamesTheSideThatUpdates() {
         let own = KoSchema.Version(build: "mine", protocol: "1.2", vt: "aaaaaaaaaaaa")
         let host = Host.remote("devbox")
-        let recovery = "\n\nOn devbox, stop the server with the command below, then run ko server. All sessions and panes on that server will end."
+        let recovery = "\n\nOn devbox, stop the server with the command below, then run ko server. All panes on that server will end and their programs will stop. The sessions stay and start again when you select them."
         func alert(_ code: ko_code, _ server: KoSchema.Version) -> NSAlert { WindowOwner.mismatchAlert(host: host, code: code, server: server, own: own, serverDir: "/tmp/remote-ko") }
 
         let older = alert(KO_ERR_PROTOCOL_MISMATCH, KoSchema.Version(build: "theirs", protocol: "0.9", vt: own.vt))
@@ -375,7 +375,7 @@ import XCTest
         let view = try client.openView(pane: leaf.pane, surface: surface.surface) { recorder.view.append($0) }
         addTeardownBlock { @MainActor in view.close() }
         wait("the restored screen") { surface.text.contains("remote-ok") }
-        let session = try XCTUnwrap(owner.testModel?.layout.layout.sessions.first?.id)
+        let session = try XCTUnwrap(owner.testModel?.layout.layout.openSessions.first?.id)
         try run(["api", "-X", "DELETE", "/sessions/\(session)"], dir: scope.dir)
         wait("the remote owner detaches") { !owner.alive }
         let reopened = try self.owner(host, scope)
@@ -447,10 +447,11 @@ import XCTest
         XCTAssertTrue(owner.testClient === client, "the engine reconnected the same client over the same forward")
         XCTAssertEqual(owner.connection.ssh?.directory, directory)
         XCTAssertEqual(names(owner), ["s"])
+        let instance = try XCTUnwrap(owner.snapshot).serverInstance
 
         try run(["kill-server"], dir: dir)
-        wait("the client starts the new server and ensures one session", within: 20) {
-            self.names(owner) == ["session"] && owner.testBanner.isHidden && !owner.testEditing
+        wait("the client opens the saved session on the new server", within: 20) {
+            owner.snapshot?.serverInstance != instance && self.names(owner) == ["s"] && owner.testBanner.isHidden && !owner.testEditing
         }
         let layout = try JSONDecoder().decode(KoSchema.Snapshot.self, from: Data(output(["api", "/layout"], dir: dir).utf8))
         let pane = try XCTUnwrap(owner.testModel?.panes.first?.id)
@@ -505,7 +506,7 @@ import XCTest
         connected(first)
         let firstClient = try XCTUnwrap(first.testClient)
         _ = try firstClient.edit(try firstClient.model().newSession("other"))
-        wait("second shared-host session") { first.connection.model?.layout.layout.sessions.count == 2 }
+        wait("second shared-host session") { first.connection.model?.layout.layout.openSessions.count == 2 }
         let second = try XCTUnwrap(app.open(.remote("h"), initialTarget: .init(instance: try XCTUnwrap(first.snapshot).serverInstance, session: SessionID(number: 2))))
         connected(second)
         let ssh = try XCTUnwrap(first.connection.ssh)

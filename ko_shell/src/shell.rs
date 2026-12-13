@@ -48,11 +48,7 @@ pub fn exec(command: &[String], exe: &Path, in_runtime: bool) -> io::Error {
             if path.components().count() > 1 {
                 Some(path)
             } else {
-                std::env::var_os("PATH").and_then(|paths| {
-                    std::env::split_paths(&paths)
-                        .map(|dir| dir.join(program))
-                        .find(|path| is_executable(path))
-                })
+                std::env::var_os("PATH").and_then(|paths| ko_sys::file::look_path(&paths, program))
             }
         }
         _ => None,
@@ -97,6 +93,72 @@ pub fn exec(command: &[String], exe: &Path, in_runtime: bool) -> io::Error {
             .exec()
     } else {
         Command::new(program).args(arguments).exec()
+    }
+}
+
+pub fn resume(path: &Path) -> io::Error {
+    fn prepare(path: &Path) -> io::Result<Command> {
+        use std::io::Read;
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
+            .open(path)?;
+        let meta = file.metadata()?;
+        if !meta.is_file() || meta.uid() != ko_sys::sock::uid() || meta.mode() & 0o7777 != 0o600 {
+            return Err(io::Error::other(
+                "resume file is not an owned 0600 regular file",
+            ));
+        }
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        let text =
+            std::str::from_utf8(&bytes).map_err(|_| io::Error::other("invalid resume file"))?;
+        let text = text
+            .strip_suffix('\0')
+            .ok_or_else(|| io::Error::other("invalid resume file"))?;
+        let (cwd, argv) = text
+            .split_once('\0')
+            .ok_or_else(|| io::Error::other("invalid resume file"))?;
+        let cwd = if cwd.is_empty() {
+            None
+        } else {
+            Some(
+                ko_pane_wire::resume::ResumeDir::try_from(cwd.to_owned())
+                    .map_err(io::Error::other)?,
+            )
+        };
+        let argv = ko_pane_wire::resume::ResumeArgv::try_from(
+            argv.split('\0').map(str::to_owned).collect::<Vec<_>>(),
+        )
+        .map_err(io::Error::other)?;
+        std::fs::remove_file(path)?;
+        if let Some(cwd) = cwd {
+            std::env::set_current_dir(cwd.as_str())?;
+        }
+        let (first, rest) = argv
+            .as_slice()
+            .split_first()
+            .ok_or_else(|| io::Error::other("empty resume command"))?;
+        let program = if first.starts_with('/') {
+            PathBuf::from(first)
+        } else {
+            std::env::var_os("PATH")
+                .and_then(|path| ko_sys::file::look_path(&path, first))
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::NotFound,
+                        "resume command was not found on PATH",
+                    )
+                })?
+        };
+        let mut command = Command::new(program);
+        command.arg0(first).args(rest);
+        Ok(command)
+    }
+    match prepare(path) {
+        Ok(mut command) => command.exec(),
+        Err(error) => error,
     }
 }
 

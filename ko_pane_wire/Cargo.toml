@@ -8,6 +8,9 @@ publish.workspace = true
 fuzz = []
 
 [dependencies]
+ko_config = { path = "../ko_config" }
+serde.workspace = true
+sha2.workspace = true
 ko_sys = { path = "../ko_sys" }
 verus_state_machines_macros.workspace = true
 vstd.workspace = true

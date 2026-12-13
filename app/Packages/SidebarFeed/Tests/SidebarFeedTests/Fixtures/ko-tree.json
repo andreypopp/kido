@@ -1,9 +1,11 @@
 {
+  "id_space" : "0123456789abcdef0123456789abcdef",
   "instance" : "8e241a16b47ddb4c58065ba88d439a16",
   "layout" : {
     "layout" : {
       "sessions" : [
         {
+          "state" : "open",
           "id" : "session_1",
           "name" : "main",
           "vars" : {
@@ -149,6 +151,7 @@
           ]
         },
         {
+          "state" : "open",
           "id" : "session_2",
           "name" : "other",
           "vars" : {

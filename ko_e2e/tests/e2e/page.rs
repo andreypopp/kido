@@ -33,6 +33,32 @@ fn headers(s: &Server, pane: &str) -> crate::harness::Headers {
 }
 
 #[test]
+fn page_location_reports_and_refusals() {
+    let s = start(&[]);
+    let pane = page(&s, "exec cat", json!({}));
+    let (mut client, _) = s.client(None);
+    client.send(&json!({"type":"page","pane":pane,"path":"/topic?at=a%20b"}));
+    let surface = client.event("surface");
+    assert_eq!(surface["surface"]["page"]["path"], "/topic?at=a%20b");
+    assert_eq!(s.row(&pane)["surface"], surface["surface"]);
+    let terminal = s.new_pane(json!({}));
+    let dead = s.new_pane(
+        json!({"command":{"type":"argv","argv":["/bin/sh","-c","exit 0"]},"close":"keep"}),
+    );
+    s.wait_row(&dead, "dead terminal", |row| !row["dead"].is_null());
+    for (target, path) in [(&pane, "/#bad"), (&terminal, "/"), (&dead, "/")] {
+        let (mut client, _) = s.client(None);
+        client.send(&json!({"type":"page","pane":target,"path":path}));
+        client.event("refused");
+    }
+    s.delete(&format!("/panes/{pane}"));
+    client.event("layout");
+    client.send(&json!({"type":"page","pane":pane,"path":"/late"}));
+    client.send(&json!({"type":"select","request":91,"pane":terminal}));
+    assert_eq!(client.event("selected")["request"], 91);
+}
+
+#[test]
 fn page_contract_proxy_status_and_refusals() {
     let s = crate::runtime::serve_in(
         crate::harness::Dir::new("ko-page-"),
@@ -51,7 +77,10 @@ fn page_contract_proxy_status_and_refusals() {
     let row = s.wait_row(&pane, "program status", |row| {
         row["status"]["kind"]["pane"]["type"] == "program"
     });
-    assert_eq!(row["surface"], json!({"type":"page","serving":false}));
+    assert_eq!(
+        row["surface"],
+        json!({"type":"page","serving":false,"page":{"path":"/"}})
+    );
     assert_eq!(row["title"], "");
     assert_eq!(row["cwd"], text_of(&s.scratch));
     assert!(row["dead"].is_null());
@@ -154,7 +183,7 @@ fn page_contract_proxy_status_and_refusals() {
     match serving.read() {
         Message::Text(text) => assert_eq!(
             serde_json::from_str::<Value>(&text).unwrap(),
-            json!({"type":"surface","surface":{"type":"page","serving":true}})
+            json!({"type":"surface","surface":{"type":"page","serving":true,"page":{"path":"/"}}})
         ),
         other => panic!("{other:?}"),
     }
@@ -240,11 +269,14 @@ fn runtime_page_sdk_serves_through_the_client_proxy_and_owns_its_root() {
         .join("../share/ko/webview/index.ts")
         .canonicalize()
         .unwrap();
+    let started = s.scratch.join("node-started");
     let source = format!(
-        "import {{ createServer }} from 'node:http';\nimport {{ webview }} from {};\nconst server = createServer((req, res) => res.end('runtime sdk page'));\nconst view = await webview(server);\nif (view.surface.type !== 'page') throw new Error('not page');\nawait view.status({{state:'idle',app:'koa',title:'Runtime SDK'}});\nview.on('end', async () => {{ await view.close(); process.exit(0); }});\n",
-        serde_json::to_string(text_of(&sdk)).unwrap()
+        "import {{ createServer }} from 'node:http';\nimport {{ writeFileSync }} from 'node:fs';\nimport {{ webview }} from {};\nwriteFileSync({}, 'started');\nconst server = createServer((req, res) => res.end('runtime sdk page'));\nconst view = await webview(server);\nif (view.surface.type !== 'page') throw new Error('not page');\nawait view.status({{state:'idle',app:'koa',title:'Runtime SDK'}});\nview.on('end', async () => {{ await view.close(); process.exit(0); }});\n",
+        serde_json::to_string(text_of(&sdk)).unwrap(),
+        serde_json::to_string(text_of(&started)).unwrap()
     );
     let pane = s.new_pane(json!({"runtime":"dev", "vars":{"koa.session":"runtime-sdk"}, "command":{"type":"page","argv":[text_of(&node),"--input-type=module","-e",source]}}));
+    poll("the runtime Node program to start", || started.is_file());
     let row = s.wait_row(&pane, "runtime SDK root and bridge", |row| {
         row["surface"]["serving"] == true && row["status"]["kind"]["pane"]["type"] == "koa_agent"
     });

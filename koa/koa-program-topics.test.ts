@@ -498,7 +498,7 @@ test('a one-row move persists over a real reopen without rebuilt retopic', { tim
   assert.ok(changed.items.filter(item => item.kind === 'user').every(item => item.topic === B));
   assert.ok(changed.items.filter(item => item.kind === 'assistant').every(item => item.topic === undefined));
   const reportAfter = changed.items.find(item => item.kind === 'agent' && item.inbound.form === 'report'); assert.ok(reportAfter?.kind === 'agent');
-  assert.equal(reportAfter.topic, A, 'the report keeps the topic of its work, not of the moved message');
+  assert.equal(reportAfter.topic, undefined, 'the move empties and drops A, so the report of its work has no topic left and shows session-wide');
   const file = state(app).sessionFile; assert.ok(file); const switching = app.count();
   assert.deepEqual((await app.post('sessions/switch', { path: file })).status, 200);
   await app.until(ofType('state', record => record.life.type === 'ready'), switching);

@@ -335,6 +335,27 @@ fn recorded(file: &Path) -> Vec<Vec<String>> {
 }
 
 #[test]
+fn ko_ssh_drops_the_resume_token_but_keeps_other_environment() {
+    let scratch = Dir::new("ko-ssh-resume-");
+    let home = Dir::new("ko-ssh-home-");
+    script(
+        &scratch,
+        "ssh",
+        "#!/bin/sh\nprintf '%s\\n' \"${OSC7577_TOKEN-unset}\" \"$RESUME_OTHER\"\n",
+    );
+    let mut env = test_env(&home);
+    env.retain(|entry| !entry.starts_with(b"PATH=") && !entry.starts_with(b"OSC7577_TOKEN="));
+    env.extend([
+        format!("PATH={}", path_with(&scratch)).into_bytes(),
+        b"OSC7577_TOKEN=must-not-cross".to_vec(),
+        b"RESUME_OTHER=retained".to_vec(),
+    ]);
+    let run = run_ko(&scratch, &env, &["ssh", "alias", "uptime"], "");
+    assert_eq!(run.exit, ko_sys::pid::Exit::Exited(0), "{}", run.stderr);
+    assert_eq!(run.stdout, "unset\nretained\n");
+}
+
+#[test]
 fn ko_ssh_arguments() {
     let fakes = Dir::new("ko-fake-ssh-");
     let record = fakes.join("record");
