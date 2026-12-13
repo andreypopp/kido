@@ -1169,6 +1169,7 @@ fn status_report(pane: &str, body: &str) -> ExitCode {
                     .or(Some(status.serial + 1))
             };
             status.records.push(ProgramRecord {
+                colour: record.colour,
                 id: record.id,
                 state: record.state,
                 started,

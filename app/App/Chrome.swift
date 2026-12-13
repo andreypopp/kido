@@ -25,6 +25,51 @@ enum Chrome {
             running = palette[2]
             waiting = palette[3]
         }
+        func recordColour(_ index: Int) -> NSColor {
+            let degrees = TopicColours.hueOffsets[index]
+            if degrees == 0 { return accent }
+            let rgb = accent.usingColorSpace(.sRGB)!
+            func linear(_ channel: Double) -> Double {
+                channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
+            }
+            let r = linear(rgb.redComponent), g = linear(rgb.greenComponent), b = linear(rgb.blueComponent)
+            let l = cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b)
+            let m = cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b)
+            let s = cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b)
+            let lightness = 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s
+            let a = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s
+            let labB = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s
+            let angle = degrees * .pi / 180
+            let rotatedA = a * cos(angle) - labB * sin(angle)
+            let rotatedB = a * sin(angle) + labB * cos(angle)
+            let ll = pow(lightness + 0.3963377774 * rotatedA + 0.2158037573 * rotatedB, 3)
+            let mm = pow(lightness - 0.1055613458 * rotatedA - 0.0638541728 * rotatedB, 3)
+            let ss = pow(lightness - 0.0894841775 * rotatedA - 1.2914855480 * rotatedB, 3)
+            func encoded(_ channel: Double) -> Double {
+                abs(channel) <= 0.0031308 ? 12.92 * channel : copysign(1.055 * pow(abs(channel), 1 / 2.4) - 0.055, channel)
+            }
+            return NSColor(colorSpace: .extendedSRGB, components: [
+                encoded(4.0767416621 * ll - 3.3077115913 * mm + 0.2309699292 * ss),
+                encoded(-1.2684380046 * ll + 2.6097574011 * mm - 0.3413193965 * ss),
+                encoded(-0.0041960863 * ll - 0.7034186147 * mm + 1.7076147010 * ss), 1
+            ], count: 4)
+        }
+        func recordInk(_ index: Int) -> NSColor {
+            let foreground = ink.usingColorSpace(.extendedSRGB)!
+            let topic = recordColour(index).usingColorSpace(.extendedSRGB)!
+            let amount = TopicColours.inkTopicAmount
+            return NSColor(colorSpace: .extendedSRGB, components: [
+                foreground.redComponent * (1 - amount) + topic.redComponent * amount,
+                foreground.greenComponent * (1 - amount) + topic.greenComponent * amount,
+                foreground.blueComponent * (1 - amount) + topic.blueComponent * amount, 1
+            ], count: 4)
+        }
+        func titleInk(_ row: SidebarRow) -> NSColor {
+            if row.status == .error { return error }
+            guard let index = row.colour else { return row.quietShell ? secondary : ink }
+            let colour = recordInk(index)
+            return row.quietShell ? paper.mixed(toward: colour, amount: 0.65) : colour
+        }
         func status(_ status: SidebarRow.Status) -> NSColor {
             switch status {
             case .quiet: faint

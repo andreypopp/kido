@@ -966,6 +966,17 @@ amounts. A mix is per sRGB component (as CSS `color-mix(in srgb,
 gives a different colour. A reload gives the new value to the list and
 its live cells. The command palette keeps the system's status colours.
 
+A child row whose record has a `colour` draws its title in the ink of
+that koa topic colour, so a topic reads the same in the sidebar and in
+koa's page; nothing else in the row takes the colour. The error colour
+wins over it, and a quiet title dims it as it dims the ink.
+`webview/ui/topic-colour.css` is the one source of the hue rotations
+and the ink rule: `app/scripts/gen-topic-colours.py` writes them into
+`app/App/TopicColours.swift` (`make schemas`; lint compares). The
+theme rotates the accent's hue in OKLCH and mixes in extended sRGB, as
+WebKit does, so a colour outside sRGB is not clipped before the
+display converts it.
+
 The file reloads live, with no polling. The app watches the file and
 its directory, so a save in place, a save by atomic rename, and the
 creation or deletion of the file all cause a reload. A deleted file

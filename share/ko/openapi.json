@@ -3640,6 +3640,9 @@
             "description": "False: the program offers no close of the record. True: the program acts on a `close`\nmessage of this record.",
             "type": "boolean"
           },
+          "colour": {
+            "$ref": "#/components/schemas/RecordColour"
+          },
           "id": {
             "$ref": "#/components/schemas/StatusId"
           },
@@ -3757,6 +3760,12 @@
           "pwd"
         ],
         "type": "object"
+      },
+      "RecordColour": {
+        "description": "Index of Koa's topic colours: 0 is the theme accent; 1..5 rotate its hue (webview/ui/topic-colour.css).",
+        "maximum": 5,
+        "minimum": 0,
+        "type": "integer"
       },
       "RecordSelection": {
         "description": "Whether selecting a record means something to the program that reports it.",
@@ -4982,6 +4991,9 @@
             "description": "False: the program offers no close of the record. True: the program acts on a `close`\nmessage of this record.",
             "type": "boolean"
           },
+          "colour": {
+            "$ref": "#/components/schemas/RecordColour"
+          },
           "id": {
             "$ref": "#/components/schemas/StatusId"
           },
@@ -5085,6 +5097,9 @@
               "closeable": {
                 "description": "False: the program offers no close of the record. True: the program acts on a `close`\nmessage of this record.",
                 "type": "boolean"
+              },
+              "colour": {
+                "$ref": "#/components/schemas/RecordColour"
               },
               "id": {
                 "$ref": "#/components/schemas/StatusId"

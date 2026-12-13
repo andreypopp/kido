@@ -181,6 +181,14 @@ elif ! diff -u share/ko/config-schema.json "$scratch/config-schema.json"; then
   echo 'share/ko/config-schema.json:1: configuration schema differs; regenerate: scripts/lint.sh --update-schemas'
   failed=1
 fi
+python3 app/scripts/gen-topic-colours.py webview/ui/topic-colour.css "$scratch/TopicColours.swift"
+if [[ "${1:-}" == --update-schemas ]]; then
+  cp "$scratch/TopicColours.swift" app/App/TopicColours.swift
+  make -C app ko-model
+elif ! diff -u app/App/TopicColours.swift "$scratch/TopicColours.swift"; then
+  echo 'app/App/TopicColours.swift:1: generated colours differ; regenerate: make schemas'
+  failed=1
+fi
 . ./koa/scripts/node.sh
 if node_ok; then
   :

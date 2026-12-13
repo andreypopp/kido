@@ -411,7 +411,7 @@ final class SidebarCell: NSTableCellView {
             context?.setAlpha(pending ? 0.5 : 1)
             let font = metrics.regular
             if dirtyRect.intersects(g.title), g.title.width >= ceil(("…" as NSString).size(withAttributes: [.font: font]).width) {
-                SidebarText(g.titleText, font: font).draw(at: NSPoint(x: g.title.minX, y: g.title.minY + font.ascender), color: row.status == .error ? theme.error : row.quietShell ? theme.secondary : theme.ink)
+                SidebarText(g.titleText, font: font).draw(at: NSPoint(x: g.title.minX, y: g.title.minY + font.ascender), color: theme.titleInk(row))
             }
             if dirtyRect.intersects(g.number), case .first(let number) = row.placement {
                 SidebarText("\(number)", font: metrics.code).draw(at: NSPoint(x: g.number.minX, y: g.number.minY + metrics.code.ascender), color: theme.faint)

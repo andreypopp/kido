@@ -7,6 +7,7 @@ import SnapshotTesting
 import SidebarFeed
 import PaneGeometry
 import XCTest
+import WebKit
 @testable import Kido
 
 @MainActor final class SidebarNavigationTests: AppWindowCase {
@@ -487,6 +488,92 @@ import XCTest
         XCTAssertTrue(table.view(atColumn: 0, row: finalIndex, makeIfNecessary: false) === cell)
         XCTAssertNotNil(cell.superview)
         XCTAssertEqual(table.visualReloadCount, reloads, "pane selection must not reload the table")
+    }
+
+    func testRecordColours() async throws {
+        let cssURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("webview/ui/topic-colour.css")
+        let css = try String(contentsOf: cssURL, encoding: .utf8)
+        let web = WKWebView(frame: .zero)
+        web.loadHTMLString("<style>" + css + "</style><body class='ko-ui'><div id='topic'></div></body>", baseURL: nil)
+        try await wait("topic CSS loaded") { !web.isLoading }
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 292, height: 640),
+                          styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false)
+        window.colorSpace = .displayP3
+        let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
+        list.captionDelay = 0
+        window.contentView = list
+        let records: [KoSchema.ProgramRecord] = (0...5).map { (index: Int) in .idle(.init(colour: index, id: "topic-\(index)", title: "Topic \(index)")) } + [
+            .working(.init(colour: 2, id: "selected", selection: .selected, title: "Selected topic")),
+            .done(.init(colour: 3, id: "ended", title: "Completed topic")),
+            .error(.init(colour: 4, id: "error", msg: "Failure caption", title: "Failed topic")),
+            .idle(.init(colour: 5, id: "folded", title: "Folded head")),
+            .idle(.init(colour: 1, id: "folded/child", title: "Hidden child"))
+        ]
+        let fixture = fixtureSnapshot(window: 2000, pane: 2000, [("Topics", [.item(fixtureItem(2000, "Koa", piLifecycle(), records: records))])])
+        for (dark, saturated) in [(false, false), (true, false), (false, true)] {
+            let board = NSPasteboard(name: .init("record-colours-" + UUID().uuidString))
+            defer { board.releaseGlobally() }
+            let colors = try XCTUnwrap(GhosttyRuntime(pasteboard: board))
+            colors.previewTheme(dark ? "kido-dark" : "kido-light")
+            colors.flushTheme()
+            try await drain(colors)
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            let topicTheme = saturated ? Chrome.Theme(background: colors.background, foreground: colors.foreground,
+                palette: [.black, .red, .green, .yellow, NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1)]) : colors.chromeTheme
+            list.theme = topicTheme
+            list.terminalDark = dark
+            list.layer?.backgroundColor = colors.background.cgColor
+            list.showFixture(fixture, expanded: [.pane(.init(number: 0), .init(number: 2000))])
+            let accent = topicTheme.accent.usingColorSpace(.sRGB)!
+            let fg = topicTheme.ink.usingColorSpace(.sRGB)!
+            let script = """
+            (() => {
+                document.body.style.setProperty('--accent', 'rgb(\(accent.redComponent * 255) \(accent.greenComponent * 255) \(accent.blueComponent * 255))');
+                document.body.style.setProperty('--ko-fg', 'rgb(\(fg.redComponent * 255) \(fg.greenComponent * 255) \(fg.blueComponent * 255))');
+                const node = document.getElementById('topic');
+                return Array.from({length:6}, (_, i) => {
+                    node.dataset.topicColour = String(i);
+                    return ['--ko-topic', '--ko-topic-ink'].map(variable => {
+                        node.style.color = `color(from var(${variable}) srgb r g b)`;
+                        const value = getComputedStyle(node).color;
+                        if (!value.startsWith('color(srgb ')) throw Error(value);
+                        const channels = value.slice(11, -1).split(' ').map(Number);
+                        const canvas = document.createElement('canvas');
+                        canvas.width = canvas.height = 1;
+                        const context = canvas.getContext('2d', {colorSpace:'srgb'});
+                        context.fillStyle = value;
+                        context.fillRect(0, 0, 1, 1);
+                        return channels.concat(Array.from(context.getImageData(0, 0, 1, 1).data).slice(0, 3));
+                    });
+                });
+            })()
+            """
+            let computed = try await web.evaluateJavaScript(script)
+            let references = try XCTUnwrap(computed as? [[[Double]]])
+            for index in 0...5 {
+                for (actual, expected) in [(topicTheme.recordColour(index), references[index][0]), (topicTheme.recordInk(index), references[index][1])] {
+                    let rgb = try XCTUnwrap(actual.usingColorSpace(.extendedSRGB))
+                    for (channel, reference) in zip([rgb.redComponent, rgb.greenComponent, rgb.blueComponent], expected.prefix(3)) {
+                        XCTAssertEqual(channel, reference, accuracy: 0.0002, "topic \(index), dark=\(dark)")
+                    }
+                }
+                var pixel = [UInt8](repeating: 0, count: 4)
+                let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+                try pixel.withUnsafeMutableBytes { bytes in
+                    let context = try XCTUnwrap(CGContext(data: bytes.baseAddress, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+                    context.setFillColor(topicTheme.recordInk(index).cgColor)
+                    context.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
+                }
+                for (channel, reference) in zip(pixel.prefix(3), references[index][1].suffix(3)) {
+                    XCTAssertEqual(Double(channel), reference, accuracy: 1, "rendered ink \(index), dark=\(dark)")
+                }
+            }
+            func hex(_ channels: [Double]) -> String {
+                "#" + channels.prefix(3).map { String(format: "%02X", Int((min(1, max(0, $0)) * 255).rounded())) }.joined()
+            }
+            print("Record colours \(saturated ? "saturated" : dark ? "dark" : "light"): " + references.map { hex($0[0]) + "/" + hex($0[1]) }.joined(separator: " "))
+            if !saturated { sidebarSnapshot(list, dark ? "colours-dark" : "colours-light") }
+        }
     }
 
     func testProgramRecords() throws {

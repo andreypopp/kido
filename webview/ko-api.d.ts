@@ -1495,6 +1495,7 @@ export interface components {
              *     message of this record.
              */
             closeable?: boolean;
+            colour?: components["schemas"]["RecordColour"];
             id: components["schemas"]["StatusId"];
             msg?: string;
             /** @description True: the program delivers a user message for this non-root record to its agent. */
@@ -1548,6 +1549,8 @@ export interface components {
             pane: components["schemas"]["PaneId"];
             pwd: string;
         };
+        /** @description Index of Koa's topic colours: 0 is the theme accent; 1..5 rotate its hue (webview/ui/topic-colour.css). */
+        RecordColour: number;
         /**
          * @description Whether selecting a record means something to the program that reports it.
          * @enum {string}
@@ -1860,6 +1863,7 @@ export interface components {
              *     message of this record.
              */
             closeable?: boolean;
+            colour?: components["schemas"]["RecordColour"];
             id: components["schemas"]["StatusId"];
             msg?: components["schemas"]["StatusText2048"];
             /** @description True: the program delivers a user message for this non-root record to its agent. */
@@ -1892,6 +1896,7 @@ export interface components {
              *     message of this record.
              */
             closeable?: boolean;
+            colour?: components["schemas"]["RecordColour"];
             id: components["schemas"]["StatusId"];
             msg?: components["schemas"]["StatusText2048"];
             /** @description True: the program delivers a user message for this non-root record to its agent. */

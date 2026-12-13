@@ -26,6 +26,13 @@ private func programs(_ rows: [SidebarRow]) -> [String] { rows.filter { if case 
 
 
 
+@Test func recordColoursReachRows() throws {
+    let records = try JSONDecoder().decode([KoSchema.ProgramRecord].self, from: Data(#"[{"id":"a","state":"idle","colour":3},{"id":"a/b","state":"working","colour":5}]"#.utf8))
+    let snapshot = makeSnapshot([pane(0, records: records)], client: away)
+    let expanded = sidebarRows(snapshot, expanded: snapshot.sidebarRowIDs)
+    #expect(expanded.map(\.colour) == [nil, 3, 5])
+}
+
 @Test func recordsStayFoldedWhenPaneFocusChanges() {
     let records: [KoSchema.ProgramRecord] = [.working(.init(id: "a")), .done(.init(id: "a/b"))]
     for focus in [away, 0, 1] {
