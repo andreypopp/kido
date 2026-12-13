@@ -897,17 +897,30 @@ function patchRunLine(marks: RunMarks, input: Step[], links = JSON.stringify(sta
     marks.summary.parentElement?.setAttribute('title', [...counts.values()].map(({ count, info }) => (info.card ? (info.card.direction === 'in' ? 'from @' + info.card.from.name : 'to @' + info.card.to.name) : info.summary ?? info.kind) + (count > 1 ? ' x' + count : '')).join(', '));
   }
   const intervals = input.flatMap(step => {
-    if (step.kind !== 'block') return [];
+    if (step.kind !== 'block') return [[step.item.at, step.item.at]];
     const block = step.block;
     const start = block.started;
     if (start === undefined) return [];
-    const end = block.ended ?? (block.type === 'tool' && block.durationMs !== undefined ? start + block.durationMs : step.item.stop === 'aborted' ? step.item.ended : isLive(step) ? Date.now() : undefined);
-    return end === undefined ? [] : [[start, Math.max(start, end)]];
+    const end = Math.max(start, block.ended ?? (block.type === 'tool' && block.durationMs !== undefined ? start + block.durationMs : start), step.item.ended ?? start);
+    return [[start, end]];
   }).sort((a, b) => a[0] - b[0]);
   if (input.some(step => step.kind === 'block')) {
-    let total = 0, end = -Infinity;
-    for (const [start, finish] of intervals) { total += Math.max(0, finish - Math.max(start, end)); end = Math.max(end, finish); }
-    const seconds = Math.max(1, Math.ceil(total / 1000));
+    const start = intervals[0]?.[0];
+    let end = Math.max(...intervals.map(interval => interval[1]));
+    const last = input.at(-1);
+    if (last) {
+      for (let seq: number | undefined = last.item.seq; seq !== undefined; seq = nextSeq(seq)) {
+        const item = shown(seq);
+        if (!item) break;
+        if (item.kind === 'assistant') {
+          if (item.post) { end = item.at; break; }
+          end = Math.max(end, item.ended ?? -Infinity);
+        }
+        if (seq !== last.item.seq && runParts(item).some(part => part.kind === 'boundary')) break;
+      }
+    }
+    if (active) end = Date.now();
+    const seconds = Math.max(1, Math.ceil(start === undefined ? 0 : (end - start) / 1000));
     const text = seconds < 60 ? seconds + 's' : seconds < 3600 ? Math.floor(seconds / 60) + 'm ' + seconds % 60 + 's' : Math.floor(seconds / 3600) + 'h ' + Math.floor(seconds % 3600 / 60) + 'm';
     marks.names.replaceChildren(...(active ? [] : ['Worked for ']), node('span', text, 'dur'));
     if (aborted) marks.names.append(' ', node('span', '· aborted', 'ab'));
@@ -1028,7 +1041,7 @@ function reconcileRuns() {
         const previous = records[index]?.current;
         return !previous || previous.key !== step.key || (step.kind === 'block' ? previous.kind !== 'block' || previous.block !== step.block || previous.item.final !== step.item.final || previous.item.stop !== step.item.stop || previous.item.ended !== step.item.ended : previous.kind !== step.kind || previous.item !== step.item);
       })) patchRun(marks, steps, links);
-      else steps.forEach((step, index) => { records[index].current = step; });
+      else { steps.forEach((step, index) => { records[index].current = step; }); patchRunLine(marks, steps, links); }
     }
     for (const step of steps.slice(1)) {
       const slot = views.get(step.item.seq)?.slots.get(step.key);

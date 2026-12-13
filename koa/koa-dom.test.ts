@@ -2383,20 +2383,20 @@ test('an aborted message times only the blocks that worked', async () => {
     const line=run(item.blocks.map((block,index)=>({kind:'block',block,index,key:'abort'+index,item}))).firstElementChild;
     return line.querySelector('.dur').textContent;
   })()`);
-  assert.equal(result, '2s');
+  assert.equal(result, '1m 39s');
 });
 
-test('a working turn between steps keeps dots and a held duration until the turn ends', async () => {
+test('a working turn between steps keeps dots and a live duration until the turn ends', async () => {
   const app = await page();
   const result = app.run(`(()=>{
     state={...state,working:true,since:1700000000000};
     put({seq:0,revision:0,at:1700000000000,final:true,kind:'assistant',stop:'stop',error:'',blocks:[{type:'thinking',text:'Checked',started:1700000000000,ended:1700000002000}]});
-    reconcileWorking();const marks=runMarks.get(openers.get('run:0:0').view),primary=working.primary;
+    Date=class extends Date{static now(){return 1700000002000}};reconcileWorking();const marks=runMarks.get(openers.get('run:0:0').view),primary=working.primary;
     const contents=value=>typeof value==='string'?value:value.textContent+value.children.map(contents).join('');
     const before=contents(marks.names);Date=class extends Date{static now(){return 1700000013000}};tick();const after=contents(marks.names),stable=primary===marks.summary.children[0];
     state={...state,working:false};reconcileWorking();return [before,after,stable,contents(marks.names)];
   })()`);
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), ['2s','2s',true,'Worked for 2s']);
+  assert.deepEqual(JSON.parse(JSON.stringify(result)), ['2s','13s',true,'Worked for 2s']);
 });
 
 test('an ended shell command shows its end clock time', async () => {
@@ -2405,13 +2405,24 @@ test('an ended shell command shows its end clock time', async () => {
   assert.deepEqual(Array.from(result), ['12:34', '12:34']);
 });
 
+test('run duration includes a five second tool gap and three seconds to its closing post', async () => {
+  const app = await page();
+  const result = app.run(`(()=>{
+    const tool=(id,started,ended)=>({type:'tool',id,name:'read',args:{text:'{}'},state:{type:'done',error:false},started,ended});
+    put({seq:0,revision:0,at:1000,final:true,kind:'assistant',stop:'toolUse',error:'',blocks:[tool('a',1000,3000),tool('b',8000,10000)]});
+    put({seq:1,revision:0,at:13000,final:true,kind:'assistant',post:{call:'post'},stop:'stop',error:'',blocks:[{type:'text',text:'Done'}]});
+    return openers.get('run:0:0').view.firstElementChild.querySelector('.dur').textContent;
+  })()`);
+  assert.equal(result, '12s');
+});
+
 test('a folded run has a chevron before its summary', async () => {
   const app = await page();
   assert.equal(app.run(`(()=>{const block={type:'thinking',text:'Reason',started:0,ended:1000};const item={seq:1,at:0,kind:'assistant',final:true,stop:'stop',blocks:[block]};const view=run([{kind:'block',key:'1:0',index:0,item,block,slots:new Map()}]);return view.firstElementChild.firstElementChild.className})()`), 'ko-run-mark');
 });
 
 
-test('worked run lines union intervals and format rounded durations', async () => {
+test('worked run lines span intervals and format rounded durations', async () => {
   const app = await page();
   const result = app.run(`(()=>{
     const contents=value=>typeof value==='string'?value:value.textContent+value.children.map(contents).join('');
@@ -2422,7 +2433,7 @@ test('worked run lines union intervals and format rounded durations', async () =
     ['›Worked for 1s',true,'read','Worked for 1s, read'],
     ['›Worked for 1m 5s',true,'read','Worked for 1m 5s, read'],
     ['›Worked for 1h 12m',true,'read','Worked for 1h 12m, read'],
-    ['›Worked for 20s',true,'read x3','Worked for 20s, read x3'],
+    ['›Worked for 25s',true,'read x3','Worked for 25s, read x3'],
   ]);
 });
 
@@ -2496,7 +2507,7 @@ test('event-only run summaries keep names without a right-side time', async () =
   assert.deepEqual(JSON.parse(JSON.stringify(result)), [null,null,null,true,'names worked']);
 });
 
-test('mixed run durations ignore moments and outgoing calls show their tool duration', async () => {
+test('mixed run durations include moments and outgoing calls show their tool duration', async () => {
   const app = await page(), morning = new Date(1700000012000); morning.setHours(9, 0, 0, 0);
   const result = app.run(`(()=>{
     const at=${morning.getTime()},report=(seq,at)=>({seq,at,revision:0,final:true,kind:'agent',direction:'in',from:{name:'worker'},text:{text:'Report',cut:0},inbound:{form:'report'}});
@@ -2509,7 +2520,7 @@ test('mixed run durations ignore moments and outgoing calls show their tool dura
     const outgoing=openers.get('3:0').view.querySelector('.ko-time').textContent,afterCall=time();put(report(4,at+1200000));
     return [first,afterJob,outgoing,afterCall,time()];
   })()`);
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), ['4s','4s','1.5s','6s','6s']);
+  assert.deepEqual(JSON.parse(JSON.stringify(result)), ['5s','10m 0s','1.5s','10m 0s','20m 0s']);
 });
 
 test('an active tool keeps the run duration live when a later outgoing call is complete', async () => {

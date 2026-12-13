@@ -683,17 +683,18 @@ opens the folded run; copy takes the steps from the model, never the
 run line.
 
 A run's line, folded or open, says how long the run worked, not
-which tools ran: the union of its timed steps' intervals (tools,
-thinking and outgoing agent calls, each from its start to its end,
-or to now while it is live), so parallel steps count once and the
-gaps between steps count not at all. A moment step (a message, a
-report, a notice, a job event) adds nothing, so a late report does
-not change a finished run's time. A step counts only from its own
-start, and an aborted step ends at the abort, as its own time does;
-a tool that never started adds nothing, and a run without timed
-steps keeps the names summary instead. While the turn's dots stand on the run
+which tools ran: the wall-clock span from the earliest step start
+(or the item's time for a moment step) to the closing post's time.
+Without a closing post, the end is the latest step or assistant item
+end in the run, including the final output or thinking message's end.
+A tool's start plus its duration supplies an end when needed; a
+moment step uses its item's time. Thus gaps between steps count.
+While live, the end is now. If the closing time has not loaded, the
+last known step end supplies the end. The feed's existing timestamps
+supply these times; missing timestamps are not invented. A run without
+block steps keeps the names summary instead. While the turn's dots stand on the run
 (a live step, or the tail run of a working turn between steps), the
-line is the dots and the duration, which holds between steps; after
+line is the dots and the duration, which increases between steps; after
 the turn it reads "Worked for", in the error colour when a step of
 its own turn failed (a failed tool, an errored reply) and with
 "· aborted" after an abort. A session-wide notice inside the run
