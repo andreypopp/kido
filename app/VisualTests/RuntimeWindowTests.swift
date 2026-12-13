@@ -230,6 +230,12 @@ import XCTest
         try await hover(PaneID(number: 1))
         try assertFloatButton(try XCTUnwrap(terminal?.displayedPanes.first { $0.pane == PaneID(number: 1) }), enabled: false, label: "Float pane")
         try await runtimeSnapshot(dark, "zoomed-toolbar")
+        try await hover(PaneID(number: 1), entering: false)
+        try await toggleZoom(1)
+        try XCTUnwrap(client).delete(KO_DELETE_PANE, PaneID(number: 2))
+        try await wait("one tiled pane remains") { self.terminal?.displayedPanes.count == 1 }
+        try await hover(PaneID(number: 1))
+        try await runtimeSnapshot(dark, "single-toolbar")
     }
 
     func testPaneToolbarLight() async throws { try await toolbarStates(dark: false) }

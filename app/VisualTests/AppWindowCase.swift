@@ -171,6 +171,7 @@ import XCTest
         session.edit = { edit, key in editor.submit(edit, key: key) }
         session.editing = { editor.holding }
         session.floatState = { [weak self] pane in self?.koModel?.layout.layout.locate(pane)?.window.floatState(pane) }
+        session.canZoom = { [weak self] pane in self?.koModel?.layout.layout.locate(pane)?.window.canZoom(pane) == true }
         session.floatDropView = { [weak self] point, _ in
             guard let self, window.frame.contains(point), let shown = model.window,
                   koModel?.layout.layout.window(shown)?.zoom == nil,

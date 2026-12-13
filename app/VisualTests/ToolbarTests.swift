@@ -550,7 +550,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
         toolbar.frame = chrome.toolbarFrame
         toolbar.alphaValue = 1
         var commands: [PaneCommand] = []
-        toolbar.update(command: { commands.append($0) }, zoomed: false, floatState: nil, drag: { _ in })
+        toolbar.update(command: { commands.append($0) }, zoomed: false, canZoom: false, floatState: nil, drag: { _ in })
         let split = try XCTUnwrap(toolbar.subviews.compactMap { $0 as? IconButton }.first { $0.toolTip == "Split right" })
         let splitPoint = split.convert(NSPoint(x: split.bounds.midX, y: split.bounds.midY), to: nil)
         XCTAssertTrue(root.hitTest(root.convert(splitPoint, from: nil)) === split)

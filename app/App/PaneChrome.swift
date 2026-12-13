@@ -261,7 +261,7 @@ final class PaneToolbar: PaneCapsule {
         alphaValue = 0
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
-    func update(command: @escaping (PaneCommand) -> Void, zoomed: Bool, floatState: PaneFloatState?, drag: @escaping (NSEvent) -> Void) {
+    func update(command: @escaping (PaneCommand) -> Void, zoomed: Bool, canZoom: Bool, floatState: PaneFloatState?, drag: @escaping (NSEvent) -> Void) {
         let floating = (superview as? PaneChrome)?.kind == .floating
         for button in [grip, right, down, zoom] { button.isHidden = floating }
         float.frame.origin.x = floating ? 3 : 107
@@ -275,7 +275,8 @@ final class PaneToolbar: PaneCapsule {
         grip.press = zoomed ? nil : drag
         right.invoke = { command(.split(.right)) }
         down.invoke = { command(.split(.down)) }
-        zoom.invoke = { command(.zoom) }
+        zoom.isEnabled = canZoom
+        zoom.invoke = { if canZoom { command(.zoom) } }
         close.invoke = { command(NSApp.currentEvent?.modifierFlags.contains(.option) == true ? .forceClose : .close) }
         guard self.zoomed != zoomed else { return }
         self.zoomed = zoomed

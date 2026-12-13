@@ -46,6 +46,7 @@ final class SessionView: NSView {
     var edit: (KoSchema.Edit, LayoutEditor.Key?) -> Void = { _, _ in }
     var editSelecting: (KoSchema.Edit) -> Void = { _ in }
     var floatState: (PaneID) -> PaneFloatState? = { _ in nil }
+    var canZoom: (PaneID) -> Bool = { _ in false }
     var editing: () -> Bool = { false }
     var selectPane: (PaneID) -> Void = { _ in }
     var paneCommand: (PaneCommand, PaneID) -> Void = { _, _ in }
