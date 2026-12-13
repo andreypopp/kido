@@ -394,3 +394,130 @@ unrelated differences as faults. The manager inspects every mockup state
 and gets designer approval before the demo. Final recording covers the
 feature once; no repeated whole-suite runs. Existing-test update work has
 the repository's 15-minute limit. Plan-only check: `scripts/lint.sh docs`.
+
+## Unit 5: topic records in the native sidebar
+
+Run after unit 3, before unit 4's closing integration. This is a coordinated
+Koa/ko/client unit, not a koa-only unit. The user requires every active,
+non-archived topic, subject to the capacity policy below: idle, no
+unread/running mark, no colour in this unit. Publish its topic record
+with its name (or `New topic`), selectable but
+not promptable or closeable. No all-topics record: the pane row is all.
+Only the shown topic is selected; all other topic records are offered.
+When showing all or a child, no topic record is selected.
+
+`koa/koa-status.ts:10-54` owns status ids and the whole replacement. Extend
+its entry union with topic, and factor the child-topic derivation from
+`koa/koa.ts:312` into this owner: use the top child's topic, resolve merges,
+and use a root job's own topic, as the widget does. Keep the agent tree
+inside each topic. Designer rule: display topics oldest-created first,
+not in widget activity order. Encode `topic/<16-hex-creation-index>-<id>`;
+derive the index from the topic fold's insertion order, including dropped
+and merged entries, so archive/restore never renumbers it. Keep the actual
+topic id in the address, so an old session's click cannot hit a new topic.
+Child ids append `/a/<session-key>` for each agent and `/j/<job-id>` for
+a job; encode the full 128-bit session id as 22 base64url characters,
+never a name or a truncated prefix. At depth two, a 36-character topic id
+and an eight-character job id give 120 bytes/eight segments, within
+`StatusId`'s limits (`ko_wire/src/ids.rs:230`). If a session id is not
+128-bit, resolve its codec before implementation. Names remain titles.
+`agentPath` now returns this status address, not name-based ancestry;
+`jobsPath`/`jobRecord` take the actual job so root jobs can have different
+prefixes. Agents retain promptable/closeable; jobs retain closeable and
+existing selectability. Topic rows must not inherit those capabilities.
+
+Update every address consumer together: `koa/koa-agents.ts:264,284,580-607`
+(byRecord, resolveView, prompt/close/select), `koa/koa-agent.ts:382,463`
+(job lookup/owns/close), `koa/koa.ts:305-318` (job view record and widget
+children), quote targets, and id-based tests. Resolve records against live
+entries; do not parse an old name path or accept stale addresses after a
+merge/archive. Topic archive removes only its topic record, not its live
+children. Designer rule: reparent that child tree to the root, after topic
+rows, with no phantom topic parent; restore moves it back. Use a `z/`
+prefix for root-level child addresses so bytewise sorting puts them after
+`topic/`; it replaces the absent topic prefix, not an extra nesting level
+inside topic trees. Replace the `topic` and `z` subtrees atomically,
+including cleanup and publisher ownership
+checks; delete the old `agents`/`jobs` address codec, without aliases.
+
+Selection becomes authoritative in the host, because a sidebar request
+must work without a mounted page. Extend `Selection` in
+`koa/koa-agents.ts:90` with a root case containing `RootSelection`, distinct
+from a subagent case; extend all matches in `koa/koa.ts` (feedOf, sameView,
+switchView, compose, route scopes). Root `View` reports that selection to
+the page; unit 3's navigation consumes it and sends changes through the
+existing `/view` endpoint. `id: ''` selects root/all; the topic record's
+encoded id selects root/topic. The existing user-only inbox `select` message follows the same
+resolver (`koa/koa-inbox.ts:73`), with no new ko route. Changing only a root
+topic must bypass the current same-agent early return, publish state and
+status, and leave the feed identity intact. Local saved URL selection is
+restoration input, not a competing selected-record store. An archive or
+merge resolves the current selection before publishing one coherent set.
+Check strict iOS root-View decoding when adding the field.
+
+Native audit: `app/Packages/SidebarFeed/Sources/SidebarFeed/Rows.swift:358-432`
+already supports a selectable record with children, independent disclosure,
+selected descendants through folded ancestors, and pane focus `.within`
+when a record is selected. `app/App/SidebarView.swift:377` sends the empty
+record on a pane-row click; `app/App/WindowOwner.swift:1902` sends ids opaquely.
+No topic-specific Swift renderer or id parser is needed. The sidebar sorts
+ids, not widget activity; the creation prefix supplies the designer's
+order without a generic order field. `ko_tui/src/sidebar.rs`
+has pane rows, not program-record rows, and parses no agent/job ids; do not
+add terminal topic navigation as a hidden part of this unit.
+
+**Capacity: latest user decision supersedes unlimited publication.** Set
+`MAX_STATUS_RECORDS = 1 << 16` in `ko_wire/src/protocol.rs:483`; keep
+`status_record_limit`. Add `status_record_byte_limit` to ServerVersion.
+Define `MAX_STATUS_BYTES = min(MAX_BODY, MAX_MESSAGE) / 4` (256 KiB): move
+the shared WebSocket receive constant into `ko_wire::ws`, then reference
+it from `ko_server/src/ws.rs:24` and the protocol budget. This leaves
+768 KiB under the 1 MiB envelope for a single pane's other fields; it is
+not a proof for an aggregate Welcome/Layout containing many panes.
+The checked code has a 1 MiB WebSocket RECEIVE limit, a 32 MiB server
+send limit and a 128 MiB client control receive limit. Keep those separate;
+verify aggregate events against their actual send/receive bounds. If the
+product requires every aggregate below 1 MiB, it needs a separate aggregate
+budget or snapshot framing decision, not a smaller per-pane constant.
+
+Budget the canonical JSON encoding of the complete ProgramRecord array,
+including brackets, separators, escaping, root/outside records and each
+server-added `started` value. For admission/decode reserve the maximum
+u64 spelling for that stamp; do not size the smaller StatusRecord body.
+Enforce count and bytes at the StatusReplacement decoding boundary and in
+`program_status::Set` before mutation. Capacity is the existing 409 refused
+result after structural decoding, not a string match on a serde error.
+Set and replacement both refuse atomically: remove oldest-record eviction.
+An OSC/set overflow leaves the old set intact and reports through the
+existing non-HTTP diagnostic path. Empty cleanup still works at capacity.
+
+Koa reads both version limits, subtracts root/outside encoded cost, and
+admits whole child subtrees first (agents plus their running jobs, with a
+topic parent if live), then childless topics in widget priority order.
+Do not publish an orphan, truncate a child tree, or let childless topics
+consume a child's allowance. Admission priority and stable display order
+are different. Skip an oversized subtree as a whole, then consider the
+next; do not silently flatten it to fit. Re-read outside usage on a 409.
+Document omitted topics/children at capacity in `docs/design-koa.md`.
+A short-name idle topic with offered selection and reserved stamp is about
+160 bytes: roughly 1,600 topics fit before root/outside/child costs.
+
+Audit `ko_client`, Kido.app, `ko_tui`, fuzz targets and all tests for 64,
+byte lengths, capacities and event sizes. Update the fake ko, both version
+responses, generated schemas/Swift, and docs. Unit 5 touches `ko_wire` and
+`ko_server`: run path-selected `scripts/checks.sh` as well as Koa's checks.
+`reccolor` is a separate colour dependency: do not prohibit its field, but
+retain this unit's user-approved idle/no-colour rule until the top-level
+session resolves the designer's later own-status/colour proposal.
+
+Tests: topic/child derivation and address round trips; idle topic parent
+with working child; selected topic with children; pane click returns all;
+archive/merge reparenting and stale picks; named prompts/close still reach
+only their child; repeated publication/reconnect; more than 64 topics plus
+children without loss when within bytes; count and byte boundary refusal;
+whole-subtree admission; escaped/wide text and stamp costs; oversized set
+or replacement leaves the old tree intact; aggregate multi-pane events.
+Use `koa/koa-status.test.ts`, program page/agent tests, status e2e tests,
+SidebarFeed package tests and named sidebar visual cases. Regenerate
+schemas if capacity changes. Manager updates status/protocol/Koa docs;
+record these visuals only at the whole feature's approved closing stage.
