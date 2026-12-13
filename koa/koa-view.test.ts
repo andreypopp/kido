@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { sessionEntryToContextMessages, SessionManager, type AgentSession, type AgentSessionRuntime, type SessionEntry } from '@earendil-works/pi-coding-agent';
 import { attachments } from './koa-attach.ts';
 import { createView } from './koa-view.ts';
-import { foldTopics, topicSnapshot } from './koa-topics.ts';
+import { allTopics, foldTopics, topicSnapshot } from './koa-topics.ts';
 import { parseTopicId, parseTopicName } from './records.ts';
 
 
@@ -42,8 +42,19 @@ test('posts make named topics, restore archives, move alone and set the root sid
   assert.throws(() => view.post('empty', 'New name', '  '), /empty/i);
   assert.equal(manager.getBranch().length, before);
   const other = view.workTopic('Other');
+  const commandTopic = parseTopicId('cccccccc'); assert.ok(commandTopic);
+  view.prepareCommand(commandTopic, 'echo hello');
+  assert.equal(allTopics(view.topics).find(row => row.id === commandTopic)?.name, 'echo hello');
+  assert.deepEqual(manager.getBranch().filter(entry => entry.type === 'custom_message'), notices);
   const name = parseTopicName('Work'); assert.ok(name);
-  view.nameTopic(other, name);
+  assert.deepEqual(view.nameTopic(other, name), { type: 'changed' });
+  const renamed = manager.getBranch().filter(entry => entry.type === 'custom_message');
+  assert.equal(renamed.length, 2);
+  assert.deepEqual(renamed[1].type === 'custom_message' && { customType: renamed[1].customType, display: renamed[1].display, content: renamed[1].content, details: renamed[1].details }, {
+    customType: 'koa.topic-notice', display: false, content: `[topic ${other}: Work] The user renamed this topic from "Other" to "Work".`, details: undefined,
+  });
+  assert.deepEqual(view.nameTopic(other, name), { type: 'unchanged' });
+  assert.deepEqual(manager.getBranch().filter(entry => entry.type === 'custom_message'), renamed);
   const unchanged = manager.getBranch().length;
   assert.throws(() => view.post('ambiguous', 'work', 'No'), error => error instanceof Error && /Ambiguous/.test(error.message) && error.message.includes(topic) && error.message.includes(other));
   assert.equal(manager.getBranch().length, unchanged);
@@ -69,6 +80,14 @@ test('posts make named topics, restore archives, move alone and set the root sid
   assert.equal(view.topicsState().topics.find(row => row.id === topic)?.at, clock - 1000);
   view.feed.rebuild(manager.getBranch(), 'other-session', manager.getBranch().at(-1)?.id);
   assert.equal(view.topicsState().topics.find(row => row.id === topic)?.at, started);
+  assert.deepEqual(view.mergeTopic(other, topic), { type: 'changed' });
+  const merged = manager.getBranch().filter(entry => entry.type === 'custom_message');
+  assert.equal(merged.length, 3);
+  assert.deepEqual(merged[2].type === 'custom_message' && { customType: merged[2].customType, display: merged[2].display, content: merged[2].content, details: merged[2].details }, {
+    customType: 'koa.topic-notice', display: false, content: `[topic ${topic}: Work] The user merged topic "Work" (${other}) into this topic; use this topic for it.`, details: undefined,
+  });
+  assert.deepEqual(view.mergeTopic(topic, topic), { type: 'refused', reason: 'same' });
+  assert.deepEqual(manager.getBranch().filter(entry => entry.type === 'custom_message'), merged);
 });
 
 for (const mode of ['no-chat', 'composer', 'old-made', 'after-owned'] as const) test(`first-topic claim ${mode} is equal live and after rebuild`, t => {

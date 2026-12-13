@@ -372,6 +372,9 @@ export function createView(options: ViewOptions) {
     if (!topic) throw Error('Invalid minted topic id');
     ensureTopic(topic); editTopic({ topic, change: { type: 'name', name: ref.name, by: 'model' } }); publish(); return topic;
   };
+  const notice = (id: TopicId, name: string, text: string) => {
+    void options.agent().session.sendCustomMessage({ customType: 'koa.topic-notice', display: false, content: `[topic ${id}: ${name}] ${text}` });
+  };
   return {
     feed, attached, prompts: pendingPrompts, state, hooks, own, editTopic, ensureTopic,
     dropEmptyTopic(topic: TopicId) { if (!listedTopics().topics.some(row => row.id === resolveTopic(topics, topic))) editTopic({ topic, change: { type: 'dropped' } }); },
@@ -412,14 +415,17 @@ export function createView(options: ViewOptions) {
     nameTopic(id: TopicId, name: TopicName): TopicResult {
       const row = lookupTopic(id); if (!row) return { type: 'unknown' };
       if (row.name === name) return { type: 'unchanged' };
-      editTopic({ topic: row.id, change: { type: 'name', name, by: 'user' } }); publish();
+      const old = row.name ?? 'New topic';
+      editTopic({ topic: row.id, change: { type: 'name', name, by: 'user' } });
+      notice(row.id, name, `The user renamed this topic from "${old}" to "${name}".`);
+      publish();
       return { type: 'changed' };
     },
     archiveTopic(id: TopicId, archived: boolean): TopicResult {
       const row = lookupTopic(id); if (!row) return { type: 'unknown' };
       if (row.archived === archived) return { type: 'unchanged' };
       editTopic({ topic: row.id, change: { type: 'archive', archived } });
-      void options.agent().session.sendCustomMessage({ customType: 'koa.topic-notice', display: false, content: `[topic ${row.id}: ${row.name ?? 'New topic'}] ${archived ? 'The user archived this topic. Post into it only when it has new input.' : 'The user restored this topic from the archive.'}` });
+      notice(row.id, row.name ?? 'New topic', archived ? 'The user archived this topic. Post into it only when it has new input.' : 'The user restored this topic from the archive.');
       publish();
       return { type: 'changed' };
     },
@@ -427,7 +433,9 @@ export function createView(options: ViewOptions) {
       const from = lookupTopic(source), into = lookupTopic(target);
       if (!from || !into) return { type: 'unknown' };
       if (from.id === into.id) return { type: 'refused', reason: 'same' };
+      const sourceName = from.name ?? 'New topic', targetName = into.name ?? 'New topic';
       editTopic({ topic: from.id, change: { type: 'merge', into: into.id } });
+      notice(into.id, targetName, `The user merged topic "${sourceName}" (${from.id}) into this topic; use this topic for it.`);
       publish();
       return { type: 'changed' };
     },

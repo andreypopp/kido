@@ -4,8 +4,8 @@ import type { SessionEntry } from '@earendil-works/pi-coding-agent';
 import { parseTopicId, parseTopicName } from './records.ts';
 import { MESSAGE, TOPIC, BASH, noTopics, foldTopics, stepTopics, topicList, allTopics, messageTopic, resolveTopicRef, topicLabel, nameTopic, parseTopicAnswer, topicSnapshot, firstTopic, hasTopic, resolveTopic, pairedBashTopic, nameable } from './koa-topics.ts';
 
-const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb');
-assert.ok(A && B);
+const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'), C = parseTopicId('cccccccc');
+assert.ok(A && B && C);
 let id = 0;
 const entry = (customType: string, data: unknown): SessionEntry => ({ type: 'custom', id: String(++id).padStart(8, '0'), parentId: null, timestamp: new Date(id).toISOString(), customType, data });
 const made = (topic: string) => entry(TOPIC, { topic, change: { type: 'made' } });
@@ -34,11 +34,22 @@ test('work topics stay empty and a name finds them without restoring their archi
   assert.equal(topicLabel(topics, A), 'topic aaaaaaaa: Build work (archived)');
   assert.deepEqual(resolveTopicRef(topics, 'New work'), { type: 'new', name: parseTopicName('New work') });
   assert.deepEqual(resolveTopicRef(topics, B), { type: 'unknown' });
+  stepTopics(topics, named(A, 'Earlier work'));
+  assert.deepEqual(resolveTopicRef(topics, ' build   WORK '), { type: 'known', topic: A });
+  stepTopics(topics, named(A, 'Build work'));
   stepTopics(topics, made(B)); stepTopics(topics, named(B, 'Build work'));
   assert.deepEqual(resolveTopicRef(topics, 'Build work'), { type: 'ambiguous' });
+  stepTopics(topics, named(A, 'Renamed work'));
+  assert.deepEqual(resolveTopicRef(topics, 'Renamed work'), { type: 'known', topic: A });
+  stepTopics(topics, named(B, 'Target work'));
+  assert.deepEqual(resolveTopicRef(topics, ' build   WORK '), { type: 'known', topic: B });
   stepTopics(topics, entry(TOPIC, { topic: A, change: { type: 'merge', into: B } }));
   assert.deepEqual(resolveTopicRef(topics, A), { type: 'known', topic: B });
+  assert.deepEqual(resolveTopicRef(topics, 'Renamed work'), { type: 'known', topic: B });
+  assert.deepEqual(resolveTopicRef(topics, 'Earlier work'), { type: 'known', topic: B });
   assert.deepEqual(resolveTopicRef(topics, 'Build work'), { type: 'known', topic: B });
+  stepTopics(topics, made(C)); stepTopics(topics, named(C, 'Build work'));
+  assert.deepEqual(resolveTopicRef(topics, 'Build work'), { type: 'known', topic: C });
 });
 test('bash pairs occupy topics but an unpaired command does not', () => {
   const topics = noTopics(); stepTopics(topics, made(A));
@@ -55,7 +66,6 @@ test('the naming model has a deadline and returns a normalized name', async () =
   await assert.rejects(nameTopic({ complete: async () => new Promise(() => {}) }, 'input', new AbortController().signal, 1), /timed out/);
 });
 
-const C = parseTopicId('cccccccc'); assert.ok(C);
 const edit = (topic: string, change: object) => entry(TOPIC, { topic, change });
 const owned = (topic: string, at = 7) => entry(MESSAGE, { type: 'user', topic, at, index: 0 });
 const user = (text: string, at = 7): SessionEntry => ({ type: 'message', id: '12345678', parentId: null, timestamp: new Date(at).toISOString(), message: { role: 'user', content: text, timestamp: at } });

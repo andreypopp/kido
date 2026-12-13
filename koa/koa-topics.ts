@@ -13,6 +13,7 @@ type Data = {
   messages: Map<string, MessageTopic>;
   users: Map<number, number>;
   merges: Map<TopicId, TopicId>;
+  aliases: Map<string, TopicId>;
   receivers: Map<TopicId, TopicId>;
   bash: number[];
   pairs: TopicId[];
@@ -26,7 +27,7 @@ const topicName = (data: Data, row: TopicData): string | undefined => row.naming
 const state = Symbol();
 export type Topics = { readonly [state]: Data };
 export function noTopics(): Topics {
-  return { [state]: { rows: new Map(), messages: new Map(), users: new Map(), merges: new Map(), receivers: new Map(), bash: [], pairs: [], firstAt: 0 } };
+  return { [state]: { rows: new Map(), messages: new Map(), users: new Map(), merges: new Map(), aliases: new Map(), receivers: new Map(), bash: [], pairs: [], firstAt: 0 } };
 }
 type MessageKey = { type: 'user'; at: number; index: number } | { type: 'post'; call: string };
 const messageKey = (message: MessageKey) => message.type === 'user' ? `user:${message.at}:${message.index}` : `post:${message.call}`;
@@ -140,12 +141,20 @@ export function stepTopics(topics: Topics, entry: SessionEntry): void {
       if (!row || row.dropped) return;
       const change = edit.change;
       switch (change.type) {
-        case 'name': row.naming = { name: change.name, by: change.by }; break;
+        case 'name': {
+          const old = topicName(data, row);
+          if (old !== undefined && normalizeTopicName(old).toLowerCase() !== normalizeTopicName(change.name).toLowerCase()) data.aliases.set(normalizeTopicName(old).toLowerCase(), id);
+          row.naming = { name: change.name, by: change.by }; break;
+        }
         case 'archive': row.archived = change.archived; break;
         case 'merge': {
           if (data.merges.has(edit.topic)) return;
           const into = resolveTopic(topics, change.into);
-          if (id !== into && hasTopic(topics, into)) data.merges.set(id, into);
+          if (id !== into && hasTopic(topics, into)) {
+            const name = topicName(data, row);
+            if (name !== undefined) data.aliases.set(normalizeTopicName(name).toLowerCase(), id);
+            data.merges.set(id, into);
+          }
           break;
         }
         case 'dropped': if (!topicList(topics).some(topic => topic.id === id)) row.dropped = true;
@@ -188,6 +197,8 @@ export function resolveTopicRef(topics: Topics, text: string): TopicRef {
   const matching = normalized ? [...data.rows.values()].filter(row => !row.dropped && !data.merges.has(row.id) && normalizeTopicName(topicName(data, row) ?? '').toLowerCase() === normalized) : [];
   if (matching.length === 1) return { type: 'known', topic: matching[0].id };
   if (matching.length > 1) return { type: 'ambiguous' };
+  const alias = normalized ? data.aliases.get(normalized) : undefined;
+  if (alias !== undefined && hasTopic(topics, alias)) return { type: 'known', topic: resolveTopic(topics, alias) };
   return !id && name ? { type: 'new', name } : { type: 'unknown' };
 }
 export function topicLabel(topics: Topics, id: TopicId): string {

@@ -35,22 +35,23 @@ test('archive notices enter context without a turn or a page row', { timeout: 15
   const notices = () => branch(app).flatMap(entry => entry.type === 'custom_message' && entry.customType === 'koa.topic-notice' ? [entry] : []);
   const before = await pageItems(app), cursor = app.count();
   assert.equal((await app.post('topics/archive', { topic: A, archived: true })).status, 200);
-  assert.equal(notices().length, 1);
-  assert.equal(notices()[0].content, `[topic ${A}: Archive subject] The user archived this topic. Post into it only when it has new input.`);
-  assert.equal(notices()[0].display, false);
+  assert.equal(notices().length, 2);
+  assert.equal(notices()[0].content, `[topic ${A}: Archive subject] The user renamed this topic from "New topic" to "Archive subject".`);
+  assert.equal(notices()[1].content, `[topic ${A}: Archive subject] The user archived this topic. Post into it only when it has new input.`);
+  assert.equal(notices()[1].display, false);
   assert.equal(state(app).working, false); assert.equal(app.provider.requests.length, 1);
   assert.deepEqual((await pageItems(app)).items, before.items);
   assert.equal(app.records().slice(cursor).filter(ofType('item')).length, 0);
   await app.post('topics/archive', { topic: A, archived: true });
-  assert.equal(notices().length, 1);
+  assert.equal(notices().length, 2);
   await finished(app, 'Next request');
   assert.match(JSON.stringify(app.provider.requests[1].body.messages), /The user archived this topic\. Post into it only when it has new input\./);
   await app.post('topics/archive', { topic: A, archived: false });
-  assert.equal(notices().length, 2);
-  assert.equal(notices()[1].content, `[topic ${A}: Archive subject] The user restored this topic from the archive.`);
+  assert.equal(notices().length, 3);
+  assert.equal(notices()[2].content, `[topic ${A}: Archive subject] The user restored this topic from the archive.`);
   await app.post('topics/archive', { topic: A, archived: true });
   await finished(app, 'New input');
-  assert.equal(notices().length, 3);
+  assert.equal(notices().length, 4);
   const current = state(app); assert.ok('topics' in current); assert.equal(current.topics.find(row => row.id === A)?.archived, false);
   const rows = (await pageItems(app)).items;
   const rebuild = app.count(); await send(app, '/back'); await app.until(ofType('reset'), rebuild);
@@ -276,7 +277,7 @@ function labels(app: App, index: number): string[] {
 }
 
 test('a queued topic keeps its user name and colour after delivery', { timeout: 15000 }, async t => {
-  const app = await realFixture(t, { replies: [{ gate: 'A', text: 'A done' }, { gate: 'B', text: 'B done' }] });
+  const app = await realFixture(t, { replies: [{ gate: 'A', text: 'A done' }, { gate: 'B', text: 'B done' }, { when: 'The user renamed this topic', text: 'Notice received' }] });
   await send(app, 'A'); await pollUntil(() => app.provider.requests.length === 1, 5000, 'A request');
   await send(app, 'B', B);
   const held = await app.until(ofType('state', record => record.queue.steering.some(row => row.topic === B))); assert.ok('topics' in held);
@@ -286,7 +287,10 @@ test('a queued topic keeps its user name and colour after delivery', { timeout: 
   app.provider.release('A'); await pollUntil(() => app.provider.requests.length === 2, 5000, 'B request');
   assert.ok(labels(app, 1).includes(`[topic ${B}: Beta work]`));
   app.provider.release('B');
+  await pollUntil(() => app.provider.requests.length === 3, 5000, 'rename notice continuation');
+  assert.ok(labels(app, 2).includes(`[topic ${B}: Beta work] The user renamed this topic from "New topic" to "Beta work".`));
   await app.until(ofType('state', record => !record.working && 'topics' in record && record.topics.some(row => row.id === B && row.name === 'Beta work' && row.colour === colour && row.at > 0)));
+  assert.deepEqual(app.provider.violations, []);
 });
 
 test('a rename updates each message label in the next model request', { timeout: 15000 }, async t => {
@@ -294,7 +298,7 @@ test('a rename updates each message label in the next model request', { timeout:
   await finished(app, 'first');
   assert.deepEqual((await app.post('topics/name', { topic: A, name: 'Revised' })).status, 200);
   await finished(app, 'next');
-  assert.deepEqual(labels(app, 1), [`[topic ${A}: Revised]`, `[topic ${A}: Revised]`]);
+  assert.deepEqual(labels(app, 1), [`[topic ${A}: Revised]`, `[topic ${A}: Revised] The user renamed this topic from "New topic" to "Revised".`, `[topic ${A}: Revised]`]);
 });
 
 test('a move updates each message label in the next model request', { timeout: 15000 }, async t => {
@@ -308,7 +312,7 @@ test('a move updates each message label in the next model request', { timeout: 1
   assert.deepEqual(moved.topics.map(row => row.id), [B]);
   assert.deepEqual(moved.merged, [[A, B]]);
   await finished(app, 'next', B);
-  assert.deepEqual(labels(app, 2), Array(3).fill(`[topic ${B}: Destination]`));
+  assert.deepEqual(labels(app, 2), [`[topic ${B}: Destination]`, `[topic ${B}: Destination]`, `[topic ${B}: Destination] The user renamed this topic from "New topic" to "Destination".`, `[topic ${B}: Destination]`]);
   assert.deepEqual((await app.post('topics/name', { topic: A, name: 'Restored' })).status, 200);
   assert.deepEqual((await app.post('topics/archive', { topic: A, archived: true })).status, 200);
   const after = await pageItems(app);

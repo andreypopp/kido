@@ -1602,8 +1602,14 @@ the row is a step. The topic only gives the model's context its line.
   names. A known id is that topic, a merged id its target. Else a
   name that exactly one topic has (compared without case, among
   every topic that is not dropped or merged, also a hidden one) is
-  that topic; a name of two topics is ambiguous. Else a text that is
-  a valid name is a new topic: the view mints an id and appends the
+  that topic; a name of two topics is ambiguous. Else a name that a
+  topic had is an alias: the fold records a topic's old name at each
+  rename and a source's name at each merge, the newest wins, and the
+  alias resolves to that topic, or to the target of its merges, while
+  that is not dropped. A current name always wins over an alias, and
+  an alias never makes a topic. The model gets no notice of it; the
+  user's rename and merge notices ("The user's changes") tell it the
+  old names. Else a text that is a valid name is a new topic: the view mints an id and appends the
   `made` edit and a name edit by the model. A text in the form of an
   id that no topic has is unknown, not a name. An ambiguous or
   unknown text is an error that holds the topic list, and the tool
@@ -1735,15 +1741,22 @@ acts on its target, an unknown or dropped id is refused, and a
 request that changes nothing appends nothing. A topic can be archived
 while the session works.
 
-An archive and a restore tell the agent: after the edit the view sends
-one hidden custom message (`koa.topic-notice`) through pi's
-`sendCustomMessage` with no `triggerTurn`, which names the topic as the
-context's line does and says that the user archived it (post into it
-only when it has new input) or restored it. It starts no turn: with no
+An archive, a restore, a rename and a merge tell the agent: after the
+edit the view sends one hidden custom message (`koa.topic-notice`)
+through pi's `sendCustomMessage` with no `triggerTurn`, which names the
+topic as the context's line does (a merge names its target) and says
+what the user did: archived it (post into it only when it has new
+input), restored it, renamed it from the old name, or merged the source,
+by name and id, into it. The notice has no `topic` in its details, so
+the context handler adds no line to it: its text keeps the names of the
+moment it was sent, and a later rename or merge sends its own notice
+that links the old name to the new one. It starts no turn: with no
 run, and during a compaction outside a run, pi appends it at once; in
 a run, after the current model step (`koa/koa-pi-topics.test.ts`
 pins both). It shows no row. A request that changes nothing sends
-nothing, and the agent's own restore by a post sends none. A
+nothing. Only the user's requests send one: the agent's own restore by
+a post, and a name from the small model, a command or a post, send
+none. A
 compaction can summarize it away; `list_topics` is the state.
 
 A move names its row by the feed's epoch and seq (a tree navigation
