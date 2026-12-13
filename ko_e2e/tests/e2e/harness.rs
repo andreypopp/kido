@@ -1208,13 +1208,18 @@ impl Server {
             "focused": hello.focused,
             "sizing": {"type": "windows", "viewport": hello.size, "windows": hello.windows.iter().map(|window| json!({"window": window, "size": hello.size})).collect::<Vec<_>>() },
         });
-        if let Value::Object(fields) = hello.selection {
-            for (name, value) in fields {
-                body[name] = value;
-            }
+        if let Value::Object(mut fields) = hello.selection
+            && !fields.is_empty()
+        {
+            fields.insert("id_space".to_owned(), self.id_space());
+            body["selection"] = Value::Object(fields);
         }
         ws.send(&body);
         ws
+    }
+
+    pub(crate) fn id_space(&self) -> Value {
+        self.client(None).1["id_space"].clone()
     }
 
     pub(crate) fn client(&self, pane: Option<&str>) -> (Ws, Value) {
@@ -1269,13 +1274,15 @@ impl Server {
                 None => sessions.push(json!({"name": "test", "windows": [window]})),
             }
         });
-        let windows = put["layout"]["sessions"][0]["windows"]
-            .as_array()
-            .expect("windows");
-        windows[windows.len() - 1]["tree"]["pane"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned()
+        let snapshot: ko_wire::protocol::Snapshot = serde_json::from_value(put).unwrap();
+        snapshot
+            .layout
+            .open_sessions()
+            .next()
+            .and_then(|session| session.windows.last())
+            .and_then(|window| window.panes().first().copied())
+            .expect("the new pane")
+            .to_string()
     }
 
     pub(crate) fn shell_pane(&self) -> String {
@@ -1370,7 +1377,8 @@ impl Server {
     }
 
     pub(crate) fn edit(&self, change: impl FnOnce(&mut Value)) -> Value {
-        let mut document = self.doc();
+        let snapshot: ko_wire::protocol::Snapshot = serde_json::from_value(self.doc()).unwrap();
+        let mut document = json!({"revision": snapshot.revision, "layout": ko_wire::protocol::DraftLayout::from(&snapshot.layout)});
         change(&mut document["layout"]);
         self.put(&document)
     }

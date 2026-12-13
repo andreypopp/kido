@@ -47,6 +47,10 @@ pub(crate) enum Change {
     Select(NavigationId, Selection),
     Switch(NavigationId, Switch),
     Claim,
+    Page {
+        pane: PaneId,
+        path: ko_wire::protocol::webview::PageLocation,
+    },
     Resize {
         previous: Sizing,
     },
@@ -106,7 +110,12 @@ impl Client {
                     focused: hello.focused,
                     sizing: hello.sizing,
                 });
-                Ok(Change::Hello(hello.selection))
+                Ok(Change::Hello(
+                    hello
+                        .selection
+                        .map(|remembered| remembered.selection)
+                        .unwrap_or_default(),
+                ))
             }
             (None, _) => Err("hello must be first"),
             (Some(_), ClientRequest::Select { selection, .. })
@@ -135,6 +144,7 @@ impl Client {
             (Some(_), ClientRequest::ClipboardAnswer { id, served }) => {
                 Ok(Change::Answer { id, served })
             }
+            (Some(_), ClientRequest::Page { pane, path }) => Ok(Change::Page { pane, path }),
             (Some(_), ClientRequest::Hello(_)) => Err("hello already received"),
         }
     }
@@ -166,7 +176,7 @@ impl Client {
         let (session, window) = match (selection.window, selection.session) {
             (Some(window), _) => layout.window(window)?,
             (None, Some(session)) => {
-                let session = layout.session(session)?;
+                let session = layout.session(session)?.open()?;
                 let window = self
                     .window_history
                     .get(&session.id)
@@ -201,18 +211,15 @@ impl Client {
                 }
             }
             Over::Session => {
-                let from = current.and_then(|c| {
-                    layout
-                        .sessions
-                        .iter()
-                        .position(|session| session.id == c.session)
-                });
-                if layout.sessions.is_empty() {
+                let sessions: Vec<_> = layout.open_sessions().collect();
+                let from = current
+                    .and_then(|c| sessions.iter().position(|session| session.id == c.session));
+                if sessions.is_empty() {
                     return None;
                 }
-                let at = step(layout.sessions.len(), from, switch.direction);
+                let at = step(sessions.len(), from, switch.direction);
                 Selection {
-                    session: Some(layout.sessions[at].id),
+                    session: Some(sessions[at].id),
                     ..Selection::default()
                 }
             }
@@ -313,7 +320,7 @@ mod tests {
                 None,
             )
             .unwrap();
-        document.publish();
+        document.publish(None);
         document
     }
 
@@ -416,7 +423,15 @@ mod tests {
 
     #[test]
     fn a_switch_moves_in_document_order_wraps_and_starts_at_either_end() {
-        let layout = three();
+        let mut layout = three();
+        layout.sessions.insert(
+            1,
+            ko_wire::protocol::Session::Closed(ko_wire::protocol::ClosedSession {
+                id: SessionId::new(9),
+                name: ko_wire::ids::Name::try_from("closed".to_owned()).unwrap(),
+                windows: vec![],
+            }),
+        );
         let switch = |over, direction| Switch { over, direction };
         let windows = |from: Option<Current>, direction| {
             let mut client = Client::new(ClientId::new(1));
@@ -642,7 +657,7 @@ mod tests {
             Err("hello must be first")
         );
         let hello: ClientRequest = serde_json::from_str(
-            r#"{"type":"hello","webview":false,"name":"t","window":"window_2","focused":false,"sizing":{"type":"windows","viewport":{"cols":8,"rows":8},"windows":[]}}"#,
+            r#"{"type":"hello","webview":false,"name":"t","selection":{"id_space":"0123456789abcdef0123456789abcdef","window":"window_2"},"focused":false,"sizing":{"type":"windows","viewport":{"cols":8,"rows":8},"windows":[]}}"#,
         )
         .unwrap();
         assert_eq!(

@@ -33,7 +33,7 @@ export function agents(from: string | undefined) {
         const layout: Schema["LayoutPanes"] = JSON.parse(layoutResult.output);
         const pane: Schema["Listing"] = JSON.parse(paneResult.output);
         const contains = (node: Schema["LeafNode"]): boolean => "pane" in node ? node.pane === from : node.children.some(contains);
-        const windows = layout.layout.sessions.flatMap(session => session.windows);
+        const windows = layout.layout.sessions.flatMap(session => session.state === "open" ? session.windows : []);
         const own = windows.find(window => contains(window.tree) || window.floats.some(float => float.pane === from));
         candidates = JSON.parse(resolved.output);
         if (!Array.isArray(candidates)) throw Error("Invalid candidates");

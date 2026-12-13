@@ -28,8 +28,8 @@ extension KoSchema.ModelJson {
 
     // The client's pane, else the selected session (else the first one), its selected window (else the
     // first one) and that window's focus.
-    public var current: (session: KoSchema.Session, window: KoSchema.Window, pane: PaneID)? {
-        let sessions = layout.layout.sessions
+    public var current: (session: KoSchema.OpenSession, window: KoSchema.Window, pane: PaneID)? {
+        let sessions = layout.layout.openSessions
         if let pane = selection.pane, let (session, window) = layout.layout.locate(pane) { return (session, window, pane) }
         guard let session = sessions.first(where: { $0.id == selection.session }) ?? sessions.first,
               let window = session.windows.first(where: { $0.id == selection.window }) ?? session.windows.first else { return nil }
@@ -37,14 +37,30 @@ extension KoSchema.ModelJson {
     }
 }
 
+extension KoSchema.Session {
+    public var id: SessionID {
+        switch self { case .open(let session): session.id; case .closed(let session): session.id }
+    }
+    public var name: String {
+        switch self { case .open(let session): session.name; case .closed(let session): session.name }
+    }
+}
+
 extension KoSchema.Layout {
-    public var windows: [KoSchema.Window] { sessions.flatMap(\.windows) }
-    public func session(_ id: SessionID) -> KoSchema.Session? { sessions.first { $0.id == id } }
+    public func sessionEntry(_ id: SessionID) -> KoSchema.Session? { sessions.first { $0.id == id } }
+    public var closedSessions: Set<SessionID> {
+        Set(sessions.compactMap { if case .closed(let session) = $0 { session.id } else { nil } })
+    }
+    public var openSessions: [KoSchema.OpenSession] {
+        sessions.compactMap { if case .open(let session) = $0 { session } else { nil } }
+    }
+    public var windows: [KoSchema.Window] { openSessions.flatMap(\.windows) }
+    public func session(_ id: SessionID) -> KoSchema.OpenSession? { openSessions.first { $0.id == id } }
     public func window(_ id: WindowID) -> KoSchema.Window? { windows.first { $0.id == id } }
 
     // The session and window that hold the pane.
-    public func locate(_ pane: PaneID) -> (session: KoSchema.Session, window: KoSchema.Window)? {
-        for session in sessions {
+    public func locate(_ pane: PaneID) -> (session: KoSchema.OpenSession, window: KoSchema.Window)? {
+        for session in openSessions {
             if let window = session.windows.first(where: { $0.panes.contains(pane) }) { return (session, window) }
         }
         return nil

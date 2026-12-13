@@ -28,7 +28,7 @@ test('runtime values reach the existing extension flag path', () => {
 });
 
 test('reload keeps koa options and repeated pi context options', () => {
-  const parsed = parseKoaArgs(['--browser', '--pi=/pi', '--metrics=/metrics', '--metrics-mode=probe', '-e', 'first', '-e', 'second', '--append-system-prompt=one', '--append-system-prompt=two', '--session-id=old', '--fork=old', '-c', '--no-session', '--provider=p', '--model=m', '--thinking=high', 'task']);
+  const parsed = parseKoaArgs(['--browser', '--pi=/pi', '--metrics=/metrics', '--metrics-mode=probe', '-e', 'first', '-e', 'second', '--append-system-prompt=one', '--append-system-prompt=two', '--session-id=old', '--fork=old', '-c', '--resume', '--no-session', '--provider=p', '--model=m', '--thinking=high', 'task']);
   assert.deepEqual(restartArgs(parsed, '/saved', true), ['--browser', '--pi=/pi', '--metrics=/metrics', '--metrics-mode=probe', '--extension=first', '--extension=second', '--append-system-prompt=one', '--append-system-prompt=two', '--session=/saved', '--', 'task']);
 });
 

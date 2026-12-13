@@ -542,7 +542,9 @@ mod tests {
         let page = super::entry(
             ssh,
             &crate::pane::LaunchKind::Page {
-                command: crate::pane::PageCommand::Direct,
+                command: ko_wire::protocol::Command::Page {
+                    argv: vec!["test".to_owned()],
+                },
             },
             &context(&key, &env, &socket),
         );

@@ -13,6 +13,9 @@ use crate::signal::Signal;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Pid(libc::pid_t);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StartTime(u64);
+
 impl Exit {
     fn new(exited: bool, value: i32) -> Exit {
         if exited {
@@ -48,9 +51,22 @@ impl Pid {
         self.0
     }
 
+    pub fn start_time(self, session: Pid) -> Option<StartTime> {
+        checked_start(session, snapshot(self)?, identity(self)?)
+    }
+
     pub fn cwd(self, session: Pid) -> Option<PathBuf> {
         let before = identity(self)?;
         if before.pgid != self.0 || before.sid != session.0 {
+            return None;
+        }
+        let path = self.session_cwd(session)?;
+        (identity(self)? == before).then_some(path)
+    }
+
+    pub fn session_cwd(self, session: Pid) -> Option<PathBuf> {
+        let before = identity(self)?;
+        if before.sid != session.0 {
             return None;
         }
         #[cfg(target_os = "linux")]
@@ -278,28 +294,44 @@ fn pidinfo<T>(pid: Pid, flavor: Flavor<T>) -> Option<T> {
     Some(unsafe { info.assume_init() })
 }
 
-#[cfg(target_os = "linux")]
+fn checked_start(
+    session: Pid,
+    (before, zombie): (Identity, bool),
+    after: Identity,
+) -> Option<StartTime> {
+    (!zombie && before.sid == session.0 && before == after).then_some(StartTime(before.start))
+}
+
 fn identity(pid: Pid) -> Option<Identity> {
-    Some(proc::read(pid)?.identity)
+    snapshot(pid).map(|(identity, _)| identity)
+}
+
+#[cfg(target_os = "linux")]
+fn snapshot(pid: Pid) -> Option<(Identity, bool)> {
+    let info = proc::read(pid)?;
+    Some((info.identity, info.zombie))
 }
 
 #[cfg(target_os = "macos")]
-fn identity(pid: Pid) -> Option<Identity> {
+fn snapshot(pid: Pid) -> Option<(Identity, bool)> {
     let info = pidinfo(pid, BSD_INFO)?;
     // SAFETY: getsid has no preconditions.
     let sid = unsafe { libc::getsid(pid.0) };
     if sid < 0 {
         return None;
     }
-    Some(Identity {
-        ppid: libc::pid_t::try_from(info.pbi_ppid).ok()?,
-        pgid: libc::pid_t::try_from(info.pbi_pgid).ok()?,
-        sid,
-        start: info
-            .pbi_start_tvsec
-            .saturating_mul(1_000_000)
-            .saturating_add(info.pbi_start_tvusec),
-    })
+    Some((
+        Identity {
+            ppid: libc::pid_t::try_from(info.pbi_ppid).ok()?,
+            pgid: libc::pid_t::try_from(info.pbi_pgid).ok()?,
+            sid,
+            start: info
+                .pbi_start_tvsec
+                .saturating_mul(1_000_000)
+                .saturating_add(info.pbi_start_tvusec),
+        },
+        info.pbi_status == 5,
+    ))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -417,6 +449,33 @@ mod tests {
     use std::path::Path;
 
     #[test]
+    fn a_reused_pid_does_not_match_the_observed_start_time() {
+        let before = Identity {
+            ppid: 2,
+            pgid: 3,
+            sid: 3,
+            start: 10,
+        };
+        assert_eq!(
+            checked_start(Pid(3), (before, false), before),
+            Some(StartTime(10))
+        );
+        assert_eq!(
+            checked_start(
+                Pid(3),
+                (before, false),
+                Identity {
+                    start: 11,
+                    ..before
+                }
+            ),
+            None
+        );
+        assert_eq!(checked_start(Pid(3), (before, true), before), None);
+        assert_eq!(checked_start(Pid(4), (before, false), before), None);
+    }
+
+    #[test]
     fn a_directory_is_read_only_for_a_group_leader_in_the_expected_session() {
         let (mut reader, output) = std::io::pipe().unwrap();
         let (input, release) = std::io::pipe().unwrap();
@@ -445,10 +504,57 @@ mod tests {
         let expected = std::fs::canonicalize(".").unwrap();
         let matching = child.cwd(child);
         let foreign = child.cwd(Pid(i32::try_from(std::process::id()).unwrap()));
+        let start = child.start_time(child);
+        assert!(start.is_some());
+        assert_eq!(
+            child.start_time(Pid(i32::try_from(std::process::id()).unwrap())),
+            None
+        );
         drop(release);
         assert_eq!(child.wait().unwrap(), Waited::Ended(Exit::Exited(0)));
         assert_eq!(matching, Some(expected));
         assert_eq!(foreign, None);
+        assert_eq!(child.start_time(child), None);
+    }
+
+    #[test]
+    fn a_session_member_directory_does_not_require_group_leadership() {
+        use std::io::BufRead;
+        let (reader, output) = std::io::pipe().unwrap();
+        let (input, release) = std::io::pipe().unwrap();
+        let leader = spawn::program(Path::new("/usr/bin/perl"), &["-e", "use POSIX; $|=1; POSIX::setsid(); my $kid=fork(); if (!$kid) { print qq($$\\n); <>; exit; } <>; waitpid($kid, 0);"], &[(input.as_fd(), 0), (output.as_fd(), 1)], spawn::Env::Inherit, None).unwrap();
+        drop(input);
+        drop(output);
+        assert_eq!(
+            crate::fd::wait(
+                reader.as_fd(),
+                crate::fd::Want::Read,
+                None,
+                Some(std::time::Duration::from_secs(5))
+            )
+            .unwrap(),
+            crate::fd::Waited::Ready
+        );
+        let mut line = String::new();
+        std::io::BufReader::new(reader)
+            .read_line(&mut line)
+            .unwrap();
+        let member = Pid::new(line.trim().parse().unwrap()).unwrap();
+        assert_eq!(member.cwd(leader), None);
+        assert_eq!(
+            member.session_cwd(leader),
+            Some(std::fs::canonicalize(".").unwrap())
+        );
+        assert!(member.start_time(leader).is_some());
+        drop(release);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            if leader.try_wait().unwrap() == Waited::Ended(Exit::Exited(0)) {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "session did not exit");
+            std::thread::yield_now();
+        }
     }
 
     fn killed_by_sigkill(pid: Pid) -> bool {
@@ -460,13 +566,21 @@ mod tests {
     fn a_stopped_child_has_not_exited_and_its_exit_follows_a_kill() {
         use std::time::{Duration, Instant};
         let pid = spawn::program(
-            Path::new("/bin/sleep"),
-            &["30"],
+            Path::new("/usr/bin/perl"),
+            &["-e", "use POSIX; POSIX::setsid(); exec q(sleep), q(30)"],
             &[],
             spawn::Env::Inherit,
             None,
         )
         .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let start = loop {
+            if let Some(start) = pid.start_time(pid) {
+                break start;
+            }
+            assert!(Instant::now() < deadline, "child did not start its session");
+            std::thread::yield_now();
+        };
         let id = libc::id_t::try_from(pid.get()).unwrap();
         pid.signal(Signal::Stop).unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -488,6 +602,7 @@ mod tests {
             assert!(Instant::now() < deadline, "the child never stopped");
         }
         assert_eq!(pid.peek_exit().unwrap(), None);
+        assert_eq!(pid.start_time(pid), Some(start));
         pid.signal(Signal::Cont).unwrap();
         assert_eq!(pid.peek_exit().unwrap(), None);
         pid.signal(Signal::Kill).unwrap();

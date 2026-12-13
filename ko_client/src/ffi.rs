@@ -130,6 +130,7 @@ pub struct Selected {
     pub session: *const c_char,
     pub window: *const c_char,
     pub pane: *const c_char,
+    pub error: *const c_char,
 }
 
 #[repr(C)]
@@ -258,6 +259,13 @@ pub struct FeedItem {
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
+pub struct KeptSessionIn {
+    pub id_space: *const c_char,
+    pub session: *const c_char,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
 pub struct HelloIn {
     pub cols: u16,
     pub rows: u16,
@@ -265,6 +273,7 @@ pub struct HelloIn {
     pub sizes_windows: bool,
     pub webview: bool,
     pub name: *const c_char,
+    pub selection: *const KeptSessionIn,
 }
 
 #[repr(C)]
@@ -291,7 +300,11 @@ enum Posted {
     },
     Layout(Layout),
     Model,
-    Selected(Option<protocol::NavigationId>, Selection),
+    Selected(
+        Option<protocol::NavigationId>,
+        Selection,
+        Option<protocol::Error>,
+    ),
     Alert(Notice),
     Failed(Code, CString),
     Mismatch(Code, Version),
@@ -378,6 +391,7 @@ impl TryFrom<Size> for protocol::Size {
 
 #[derive(Debug)]
 struct Greeting {
+    selection: Option<protocol::RememberedSelection>,
     name: String,
     webview: bool,
     focused: bool,
@@ -547,7 +561,8 @@ extern "C" fn deliver(context: *mut c_void) {
                 },
             });
         }
-        Posted::Selected(request, selection) => {
+        Posted::Selected(request, selection, error) => {
+            let error = error.as_ref().map(|error| string(&protocol::json(error)));
             let name = |id: Option<String>| id.map(|id| string(&id));
             let (session, window, pane) = (
                 name(selection.session.map(|id| id.to_string())),
@@ -562,6 +577,7 @@ extern "C" fn deliver(context: *mut c_void) {
                         session: pointer(&session),
                         window: pointer(&window),
                         pane: pointer(&pane),
+                        error: pointer(&error),
                     },
                 },
             });
@@ -720,7 +736,7 @@ fn layout_of(model: &Model) -> Layout {
     let layout = &model.layout.layout;
     Layout {
         revision: model.layout.revision.get(),
-        sessions: count(layout.sessions.len()),
+        sessions: count(layout.open_sessions().count()),
         windows: count(layout.windows().count()),
         panes: count(model.order().len()),
     }
@@ -879,13 +895,22 @@ unsafe fn connect(
         return Code::Argument;
     };
     let scope = ();
-    // SAFETY: ko_client.h requires hello and its name to remain readable for this call.
-    let (hello, name) = unsafe {
+    // SAFETY: ko_client.h requires hello and its strings to remain readable for this call.
+    let (hello, name, selection) = unsafe {
         let hello = hello.as_ref().copied();
         let name = hello
             .filter(|hello| !hello.name.is_null())
             .map(|hello| text_of(hello.name, &scope));
-        (hello, name)
+        let selection = hello
+            .filter(|hello| !hello.selection.is_null())
+            .map(|hello| {
+                let selection = &*hello.selection;
+                (
+                    text_of(selection.id_space, &scope),
+                    text_of(selection.session, &scope),
+                )
+            });
+        (hello, name, selection)
     };
     let hello = hello.unwrap_or(HelloIn {
         cols: 80,
@@ -894,6 +919,7 @@ unsafe fn connect(
         sizes_windows: false,
         webview: false,
         name: std::ptr::null(),
+        selection: std::ptr::null(),
     });
     let (Some(cols), Some(rows)) = (frame::Dim::new(hello.cols), frame::Dim::new(hello.rows))
     else {
@@ -905,9 +931,24 @@ unsafe fn connect(
         Some(None) => return Code::Argument,
     }
     .to_owned();
+    let selection = match selection {
+        None => None,
+        Some((Some(id_space), Some(session))) => match (id_space.parse(), session.parse()) {
+            (Ok(id_space), Ok(session)) => Some(protocol::RememberedSelection {
+                id_space,
+                selection: Selection {
+                    session: Some(session),
+                    ..Selection::default()
+                },
+            }),
+            _ => return Code::Argument,
+        },
+        Some(_) => return Code::Argument,
+    };
     // SAFETY: queue is a live dispatch queue by contract; Queue releases this retain.
     unsafe { dispatch_retain(queue) };
     let hello = Greeting {
+        selection,
         name,
         webview: hello.webview,
         focused: hello.focused,
@@ -1418,6 +1459,31 @@ pub unsafe extern "C" fn ko_client_focus(client_: *const Client, focused: bool) 
 
 /// # Safety
 ///
+/// `client` is a live handle; `pane` and `path` are NUL-terminated strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ko_client_page(
+    client_: *const Client,
+    pane: *const c_char,
+    path: *const c_char,
+) -> Code {
+    let client = client_call!(client_);
+    let scope = ();
+    // SAFETY: ko_client.h requires these strings to remain readable for this call.
+    let (pane, path) = unsafe { (text_of(pane, &scope), text_of(path, &scope)) };
+    let (Some(pane), Some(path)) = (pane, path) else {
+        return Code::Argument;
+    };
+    let (Ok(pane), Ok(path)) = (pane.parse(), path.to_owned().try_into()) else {
+        return Code::Argument;
+    };
+    request(
+        &client,
+        Command::Request(ClientRequest::Page { pane, path }),
+    )
+}
+
+/// # Safety
+///
 /// `client` is a live handle. `panes` is null with `count` 0, or points to
 /// `count` NUL-terminated strings.
 #[unsafe(no_mangle)]
@@ -1670,7 +1736,7 @@ mod tests {
 
     fn welcome(instance: &str, continuation: usize) -> String {
         format!(
-            r#"{{"type":"welcome","client":"client_7","limits":{{"terminal":{{"scrollback":{{"type":"disabled"}},"apc_max_bytes":1,"kitty_images_max_bytes":1,"continuation_max_bytes":{continuation}}},"media":[]}},"instance":"{instance}","now":42,"runtimes":[]}}"#
+            r#"{{"type":"welcome","client":"client_7","limits":{{"terminal":{{"scrollback":{{"type":"disabled"}},"apc_max_bytes":1,"kitty_images_max_bytes":1,"continuation_max_bytes":{continuation}}},"media":[]}},"instance":"{instance}","id_space":"0123456789abcdef0123456789abcdef","now":42,"runtimes":[]}}"#
         )
     }
 
@@ -1681,7 +1747,7 @@ mod tests {
     fn layout_with(revision: u64, rows: &[Listing]) -> String {
         let panes = serde_json::to_string(rows).unwrap();
         format!(
-            r#"{{"type":"layout","revision":{revision},"layout":{{"sessions":[{{"id":"session_1","name":"s","vars":{{}},"windows":[{{"id":"window_1","name":"w","vars":{{}},"cols":80,"rows":24,"focus":"pane_1","tree":{{"split":"h","children":[{{"pane":"pane_1","cols":40,"rows":24}},{{"pane":"pane_2","cols":39,"rows":24}}]}},"floats":[]}}]}}]}},"panes":{panes}}}"#
+            r#"{{"type":"layout","revision":{revision},"layout":{{"sessions":[{{"state":"open","id":"session_1","name":"s","vars":{{}},"windows":[{{"id":"window_1","name":"w","vars":{{}},"cols":80,"rows":24,"focus":"pane_1","tree":{{"split":"h","children":[{{"pane":"pane_1","cols":40,"rows":24}},{{"pane":"pane_2","cols":39,"rows":24}}]}},"floats":[]}}]}}]}},"panes":{panes}}}"#
         )
     }
 
@@ -1690,7 +1756,13 @@ mod tests {
         Welcome(String, String, bool),
         Layout(u64, u32, u32, u32),
         Model,
-        Selected(u64, Option<String>, Option<String>, Option<String>),
+        Selected(
+            u64,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        ),
         Alert(c_int, String, Option<String>, Option<String>),
         ClipboardWrite(String, c_int, Vec<(String, Vec<u8>)>),
         ClipboardRead(String, u64, c_int, Vec<String>, bool),
@@ -1779,17 +1851,17 @@ mod tests {
             }
             EVENT_MODEL => Seen::Model,
             EVENT_SELECTED => {
-                // SAFETY: this arm matches the event kind for this union member.
-                let selected = unsafe { event.body.selected };
-                Seen::Selected(
-                    selected.request,
-                    // SAFETY: the callback or ABI keeps this string readable and NUL-terminated through this read.
-                    unsafe { optional(selected.session) },
-                    // SAFETY: the callback or ABI keeps this string readable and NUL-terminated through this read.
-                    unsafe { optional(selected.window) },
-                    // SAFETY: the callback or ABI keeps this string readable and NUL-terminated through this read.
-                    unsafe { optional(selected.pane) },
-                )
+                // SAFETY: this arm matches the union member; its strings stay readable through the callback.
+                unsafe {
+                    let selected = event.body.selected;
+                    Seen::Selected(
+                        selected.request,
+                        optional(selected.session),
+                        optional(selected.window),
+                        optional(selected.pane),
+                        optional(selected.error),
+                    )
+                }
             }
             EVENT_ALERT => {
                 // SAFETY: this arm matches the event kind for this union member.
@@ -1949,6 +2021,7 @@ mod tests {
             watchdog: Duration,
         ) -> *mut Client {
             let hello = hello.unwrap_or(Greeting {
+                selection: None,
                 name: "app".to_owned(),
                 webview: false,
                 focused: false,
@@ -3528,6 +3601,7 @@ mod tests {
         let client = fixture.connect_as(
             &server,
             Some(Greeting {
+                selection: None,
                 name: "app".to_owned(),
                 webview: false,
                 focused: false,
@@ -3548,6 +3622,93 @@ mod tests {
                 json!([{"window": "window_1", "size": {"cols": 91, "rows": 31}}])
             );
         }
+        close(client);
+    }
+
+    #[test]
+    fn hello_opening_failure_reaches_the_selected_callback() {
+        let server = serve(
+            "hello-open-failure",
+            client_script(|socket, hello| {
+                let hello: Value = serde_json::from_str(&hello).unwrap();
+                assert_eq!(hello["selection"]["session"], "session_2");
+                send(socket, &welcome(INSTANCE, 1));
+                let mut announced: Value = serde_json::from_str(&layout(0)).unwrap();
+                announced["layout"]["sessions"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(
+                        json!({"state":"closed","id":"session_2","name":"saved","windows":["w"]}),
+                    );
+                send(socket, &announced.to_string());
+                send(
+                    socket,
+                    r#"{"type":"selected","error":{"kind":"io","message":"cannot start"}}"#,
+                );
+                wait_for_hangup(socket);
+            }),
+        );
+        let fixture = Fixture::new();
+        let client = fixture.connect_as(
+            &server,
+            Some(Greeting {
+                selection: Some(protocol::RememberedSelection {
+                    id_space: INSTANCE.parse().unwrap(),
+                    selection: Selection {
+                        session: Some(ko_wire::ids::SessionId::new(2)),
+                        ..Selection::default()
+                    },
+                }),
+                name: "app".to_owned(),
+                focused: false,
+                webview: false,
+                sizing: protocol::Sizing::Disabled,
+            }),
+            crate::wire::WATCHDOG,
+        );
+        assert!(matches!(fixture.next(), Seen::Welcome(..)));
+        assert!(matches!(fixture.next(), Seen::Layout(..)));
+        let Seen::Selected(0, None, None, None, Some(error)) = fixture.next() else {
+            panic!("hello failure missing");
+        };
+        assert_eq!(
+            protocol::decode::<protocol::Error>(error.as_bytes()).unwrap(),
+            protocol::Error::new(protocol::ErrorKind::Io, "cannot start")
+        );
+        close(client);
+    }
+
+    #[test]
+    fn initial_hello_names_the_kept_session() {
+        let (sent, received) = channel();
+        let server = serve(
+            "kept-session",
+            client_script(move |socket, hello| {
+                sent.send(hello).unwrap();
+                welcomed(socket);
+                wait_for_hangup(socket);
+            }),
+        );
+        let fixture = Fixture::new();
+        let client = fixture.connect_as(
+            &server,
+            Some(Greeting {
+                selection: Some(protocol::RememberedSelection {
+                    id_space: "0123456789abcdef0123456789abcdef".parse().unwrap(),
+                    selection: Selection {
+                        session: Some("session_7".parse().unwrap()),
+                        ..Selection::default()
+                    },
+                }),
+                name: "app".to_owned(),
+                webview: false,
+                focused: false,
+                sizing: protocol::Sizing::Disabled,
+            }),
+            crate::wire::WATCHDOG,
+        );
+        let hello: Value = serde_json::from_str(&received.recv_timeout(WAIT).unwrap()).unwrap();
+        assert_eq!(hello["selection"]["session"], json!("session_7"));
         close(client);
     }
 
@@ -3581,6 +3742,7 @@ mod tests {
         let client = fixture.connect_as(
             &server,
             Some(Greeting {
+                selection: None,
                 sizing: protocol::Sizing::Windows {
                     viewport: protocol::Size(frame::Size {
                         cols: frame::Dim::new(90).unwrap(),
@@ -3773,14 +3935,15 @@ mod tests {
                 4,
                 Some("session_1".to_owned()),
                 Some("window_1".to_owned()),
-                Some("pane_2".to_owned())
+                Some("pane_2".to_owned()),
+                None
             )
         );
         drop_first.send(()).unwrap();
         let hello: Value = serde_json::from_str(&hellos.recv_timeout(WAIT).unwrap()).unwrap();
         assert_eq!(
             (
-                hello["session"].clone(),
+                hello["selection"]["session"].clone(),
                 hello["focused"].clone(),
                 hello["sizing"]["type"].clone(),
                 hello["sizing"]["viewport"].clone()
@@ -3802,7 +3965,7 @@ mod tests {
 
     #[test]
     fn an_edit_is_applied_in_the_core_and_applied_again_to_the_newer_document_after_a_conflict() {
-        let newer = r#"{"revision":5,"layout":{"sessions":[{"id":"session_1","name":"s","vars":{},"windows":[{"id":"window_1","name":"w","vars":{},"cols":80,"rows":24,"focus":"pane_1","tree":{"split":"h","children":[{"pane":"pane_1","cols":40,"rows":24},{"pane":"pane_2","cols":39,"rows":24}]},"floats":[]},{"id":"window_7","name":"added","vars":{},"cols":80,"rows":24,"focus":"pane_8","tree":{"pane":"pane_8","cols":80,"rows":24},"floats":[]}]}]}}"#;
+        let newer = r#"{"revision":5,"layout":{"sessions":[{"state":"open","id":"session_1","name":"s","vars":{},"windows":[{"id":"window_1","name":"w","vars":{},"cols":80,"rows":24,"focus":"pane_1","tree":{"split":"h","children":[{"pane":"pane_1","cols":40,"rows":24},{"pane":"pane_2","cols":39,"rows":24}]},"floats":[]},{"id":"window_7","name":"added","vars":{},"cols":80,"rows":24,"focus":"pane_8","tree":{"pane":"pane_8","cols":80,"rows":24},"floats":[]}]}]}}"#;
         let server = serve(
             "edit",
             client_script(|socket, _| {
@@ -4884,6 +5047,7 @@ mod tests {
             sizes_windows: false,
             webview: false,
             name: std::ptr::null(),
+            selection: std::ptr::null(),
         };
         // SAFETY: the socket, the queue and the hello are valid, and out is writable.
         let code = unsafe {
@@ -5023,7 +5187,12 @@ mod tests {
         {
             let connected = super::client(client).unwrap();
             let mut row = pane_row(1, None).row;
-            row.surface = ko_wire::protocol::Surface::Page { serving: true };
+            row.surface = ko_wire::protocol::Surface::Page {
+                serving: true,
+                page: ko_wire::protocol::webview::Page {
+                    path: "/".to_owned().try_into().unwrap(),
+                },
+            };
             locked(&connected.shared.model)
                 .as_mut()
                 .unwrap()
@@ -5958,7 +6127,7 @@ mod tests {
         drop_client.send(()).unwrap();
         let hello: Value =
             serde_json::from_str(&hello_received.recv_timeout(WAIT).unwrap()).unwrap();
-        assert_eq!(hello["pane"], json!("pane_2"));
+        assert_eq!(hello["selection"]["pane"], json!("pane_2"));
         assert!(matches!(fixture.next(), Seen::Failed(..)));
         assert!(matches!(fixture.next(), Seen::Welcome(_, _, false)));
         assert!(matches!(fixture.next(), Seen::Layout(..)));

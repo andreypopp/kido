@@ -69,7 +69,12 @@ impl State {
             self.config.linger()
         });
         for pane in swept.removed {
-            self.delete(poll, crate::layout::Remove::Pane(pane));
+            self.mark_saved(poll, pane, crate::saved::Cause::Exit);
+            self.delete(
+                poll,
+                crate::layout::Remove::Pane(pane),
+                crate::saved::Cause::Exit,
+            );
         }
         match swept.next {
             Some(next) => {

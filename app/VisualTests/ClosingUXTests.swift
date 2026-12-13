@@ -39,7 +39,7 @@ import SnapshotTesting
         let client = try XCTUnwrap(owner.testClient)
         let initial = try client.model()
         let root = try XCTUnwrap(initial.panes.first?.id)
-        let current = try XCTUnwrap(initial.layout.layout.sessions.first)
+        let current = try XCTUnwrap(initial.layout.layout.openSessions.first)
         _ = try client.edit(.addWindow(.init(after: current.windows[0].id, new: .init(parent: root), session: current.id)))
         try await wait("cross-window child") { connection.model?.panes.contains { $0.parent == root } == true }
         var model = try XCTUnwrap(connection.model)
@@ -55,7 +55,9 @@ import SnapshotTesting
                 var shown = model
                 if name == "force" {
                     shown.panes.removeAll { $0.id != root }
-                    shown.layout.layout.sessions[0].windows.removeAll { !$0.panes.contains(root) }
+                    var session = try XCTUnwrap(shown.layout.layout.openSessions.first)
+                    session.windows.removeAll { !$0.panes.contains(root) }
+                    shown.layout.layout.sessions[0] = .open(session)
                 }
                 connection.testReadyDirectory(shown)
                 owner.testReceive(try XCTUnwrap(Snapshot(model: shown, marks: shown.runtimeMarks)))
@@ -82,7 +84,7 @@ import SnapshotTesting
         let client = try XCTUnwrap(owner.testClient)
         let initial = try client.model()
         let root = try XCTUnwrap(initial.panes.first?.id)
-        let current = try XCTUnwrap(initial.layout.layout.sessions.first)
+        let current = try XCTUnwrap(initial.layout.layout.openSessions.first)
         _ = try client.edit(.addWindow(.init(after: current.windows[0].id, new: .init(parent: root), session: current.id)))
         try await wait("cross-window child") { owner.connection.model?.panes.contains { $0.parent == root } == true }
         var model = try XCTUnwrap(owner.connection.model)

@@ -29,7 +29,7 @@ export function restartArgs(parsed: ReturnType<typeof parseKoaArgs>, sessionFile
   const args: string[] = [];
   for (const [name, value] of Object.entries(parsed.values)) {
     if (!includeOwn && ['help', 'browser', 'pi', 'metrics', 'metrics-mode'].includes(name)) continue;
-    if (sessionFile && ['session', 'session-id', 'fork', 'continue', 'no-session', 'provider', 'model', 'thinking'].includes(name)) continue;
+    if (sessionFile && ['session', 'session-id', 'fork', 'continue', 'resume', 'no-session', 'provider', 'model', 'thinking'].includes(name)) continue;
     for (const item of Array.isArray(value) ? value : [value]) {
       if (item === true) args.push(`--${name}`);
       else if (typeof item === 'string') args.push(...(includeOwn || name === 'runtime' ? [`--${name}=${item}`] : [`--${name}`, item]));

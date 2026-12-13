@@ -2,6 +2,11 @@
 
 # PS0 and PROMPT_COMMAND are read nowhere but an interactive shell.
 [[ $- == *i* ]] || return 0
+if [[ -n ${KO_RESUME-} ]]; then
+  ko_resume_file=$KO_RESUME
+  unset KO_RESUME
+fi
+export -n ko_resume_file
 _ko_complete() {
   local IFS=$'\013'
   local _CLAP_COMPLETE_INDEX=0
@@ -52,6 +57,27 @@ else
 fi
 # PS0 arrived in bash 4.4, and macOS still ships 3.2 as /bin/bash.
 ((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4))) || return 0
+ko_resume_once() {
+  [[ -n ${ko_resume_file-} ]] || return 0
+  local resume_file=$ko_resume_file ret
+  unset ko_resume_file
+  printf '\033]133;C;cmdline_url=resume\007'
+  command ko shell --resume "$resume_file"
+  ret=$?
+  printf '\033]133;D;%s\007' "$ret"
+  if declare -F ko_osc133_precmd >/dev/null; then
+    ko_osc133_precmd
+  fi
+}
+if [[ -n ${ko_resume_file-} && ${PROMPT_COMMAND[*]} != *ko_resume_once* ]]; then
+  if [[ -z ${PROMPT_COMMAND[*]} ]]; then
+    PROMPT_COMMAND=(ko_resume_once)
+  elif [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == "declare -a"* ]]; then
+    PROMPT_COMMAND+=(ko_resume_once)
+  else
+    PROMPT_COMMAND+=';ko_resume_once'
+  fi
+fi
 # With promptvars unset bash does not expand a prompt string at all, so
 # PS0 would print its own source text before every command.
 shopt -q promptvars || return 0

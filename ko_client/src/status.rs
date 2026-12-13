@@ -320,7 +320,12 @@ mod tests {
                 },
             }),
         );
-        program.row.surface = ko_wire::protocol::Surface::Page { serving: true };
+        program.row.surface = ko_wire::protocol::Surface::Page {
+            serving: true,
+            page: ko_wire::protocol::webview::Page {
+                path: "/".to_owned().try_into().unwrap(),
+            },
+        };
         assert!(program.row.status.as_ref().unwrap().kind.agent().is_none());
         assert_eq!(seen.mark(&program), Mark::Failed);
         seen.observe(&[id(1)], true, std::slice::from_ref(&program));

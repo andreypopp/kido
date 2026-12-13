@@ -1,7 +1,11 @@
 # ko: upgrade in place
 
 Status: tabled (2026-11-04). Until it is built, an upgrade of `ko`
-restarts the server and ends its panes.
+restarts the server and ends its panes. The saved sessions come back
+closed, and each opens on a client's pick with its shells in their
+directories and each program that reported a resume command
+(docs/design-ko.md, 4.5). This design would keep the live processes
+instead; the two share no state.
 
 When it is taken up again, consider the simpler variant first: one
 mechanism for both processes, "write state, keep the descriptors,

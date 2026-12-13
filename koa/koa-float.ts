@@ -22,7 +22,7 @@ const draftWindow = (window: Api["Window"], extra: Api["DraftFloat"][]): Api["Dr
   floats: [...window.floats.map(({ pane, x, y, cols, rows, z, border, title }) => ({ pane, x, y, cols, rows, z, border, title })), ...extra],
 });
 
-const windowOf = (layout: Api["Layout"], pane: string): Api["Window"] | undefined => layout.sessions.flatMap(session => session.windows).find(window => leaves(window.tree).includes(pane) || window.floats.some(float => float.pane === pane));
+const windowOf = (layout: Api["Layout"], pane: string): Api["Window"] | undefined => layout.sessions.flatMap(session => session.state === "open" ? session.windows : []).find(window => leaves(window.tree).includes(pane) || window.floats.some(float => float.pane === pane));
 
 const FLOAT_SHARE = 0.8;
 const MIN_FLOAT = { cols: 60, rows: 16 };
@@ -73,12 +73,12 @@ export async function placeFloat(pane: Api["CreatePane"], self: string, valid: (
     if (!target) return { error: "the pane is not in the layout" };
     const known = new Set([...leaves(target.tree), ...target.floats.map(float => float.pane)]);
     const float: Api["DraftFloat"] = { pane: { new: pane }, border: true, ...floatRect(target, self) };
-    const draft: Api["DraftLayout"] = { sessions: snapshot.layout.sessions.map(session => ({ id: session.id, name: session.name, vars: session.vars, windows: session.windows.map(one => draftWindow(one, one.id === target.id ? [float] : [])) })) };
+    const draft: Api["DraftLayout"] = { sessions: snapshot.layout.sessions.filter(session => session.state === "open").map(session => ({ id: session.id, name: session.name, vars: session.vars, windows: session.windows.map(one => draftWindow(one, one.id === target.id ? [float] : [])) })) };
     const put = await apiCall("PUT", "/layout", { revision: snapshot.revision, layout: draft } satisfies Api["PutLayout"]);
     if ("error" in put) return put;
     if (put.status === 200) {
       const placed: Api["Snapshot"] = JSON.parse(put.body);
-      const created = placed.layout.sessions.flatMap(session => session.windows).find(one => one.id === target.id)?.floats.find(float => !known.has(float.pane));
+      const created = placed.layout.sessions.flatMap(session => session.state === "open" ? session.windows : []).find(one => one.id === target.id)?.floats.find(float => !known.has(float.pane));
       return created ? { pane: created.pane } : { error: "the layout has no new float" };
     }
     if (put.status !== 409 || attempt >= STALE_RETRIES) return { error: `the layout was refused (${put.status})` };
@@ -100,7 +100,7 @@ export function createFloat(options: { label: string; changed(): void; notify(te
         if (stage.type === "open" && stage.pane === event.pane) void end(stage, { type: "dead", cause: event.dead.cause });
         else if (stage.type === "opening" && stage.run === run) watch.deaths.set(event.pane, event.dead.cause);
       } else if (event.type === "layout") {
-        watch.latest = new Set(event.layout.sessions.flatMap(session => session.windows).flatMap(window => [...leaves(window.tree), ...window.floats.map(float => float.pane)]));
+        watch.latest = new Set(event.layout.sessions.flatMap(session => session.state === "open" ? session.windows : []).flatMap(window => [...leaves(window.tree), ...window.floats.map(float => float.pane)]));
         watch.latest.forEach(pane => watch.seen.add(pane));
         if (stage.type === "open" && stage.observer === watch.child && !watch.latest.has(stage.pane)) void end(stage, { type: "removed" });
       }

@@ -114,13 +114,13 @@ async function launch(t: After, dir: string, cwd: string, env: NodeJS.ProcessEnv
       post: (path: string, body: object = {}) => fetch(base + path, { method: "POST", headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sessionId: own(), view, ...withTopic(path, body, opened.state.records) }) }),
     };
   };
-  return { pid: child.pid, endStdin: () => child.stdin.end(), post, url, subscribe, until, records: () => stream.records, count: () => stream.records.length, disconnect: () => controller.abort(), close, stdout, stderr, base };
+  return { signal: (signal: 'SIGTERM' | 'SIGHUP') => child.kill(signal), pid: child.pid, endStdin: () => child.stdin.end(), post, url, subscribe, until, records: () => stream.records, count: () => stream.records.length, disconnect: () => controller.abort(), close, stdout, stderr, base };
 }
 export const assistantMessage = { ...assistant("stop"), api: "test", provider: "test", model: "test", usage: {}, timestamp: 42 };
 
 const isApiCall = (value: unknown): value is { method: string; path: string; body: string } => typeof value === "object" && value !== null && "method" in value && typeof value.method === "string" && "path" in value && typeof value.path === "string" && "body" in value && typeof value.body === "string";
 export const realPi = fileURLToPath(new URL("./node_modules/.bin/pi", import.meta.url));
-export type Real = { page?: boolean; resources?: boolean; discover?: boolean; panes?: object[]; replies: Reply[]; models?: Model[]; args?: string[]; env?: NodeJS.ProcessEnv; extensions?: Record<string, string>; settings?: object; program?: string; setup?: (paths: { dir: string; cwd: string; sessions: string }) => Promise<string[] | void>; start?: boolean };
+export type Real = { surfacePath?: () => string; page?: boolean; resources?: boolean; discover?: boolean; panes?: object[]; replies: Reply[]; models?: Model[]; args?: string[]; env?: NodeJS.ProcessEnv; extensions?: Record<string, string>; settings?: object; program?: string; setup?: (paths: { dir: string; cwd: string; sessions: string }) => Promise<string[] | void>; start?: boolean };
 export async function realFixture(t: After, options: Real) {
   const hooks: (() => unknown)[] = [];
   t.after(async () => {
@@ -145,12 +145,12 @@ export async function realFixture(t: After, options: Real) {
   const extra = (await options.setup?.({ dir, cwd, sessions })) ?? [];
   if (options.panes || options.page) {
     await linkFakeKo(dir);
-    await writeFile(join(dir, "panes.json"), JSON.stringify(options.panes ?? [{ ...selfPane(), surface: { type: "page", serving: true } }]));
+    await writeFile(join(dir, "panes.json"), JSON.stringify(options.panes ?? [{ ...selfPane(), surface: { type: "page", serving: true, page: { path: "/" } } }]));
     await writeFile(join(dir, "feed.jsonl"), "");
     await writeFile(join(dir, "acks.jsonl"), "");
     await writeFile(join(dir, "status-revisions.jsonl"), "");
   }
-  if (options.page) await writeFile(join(dir, "serve.jsonl"), JSON.stringify({ type: "surface", surface: { type: "page", serving: true } }) + "\n" + JSON.stringify({ type: "supported", supported: true }) + "\n");
+  if (options.page) await writeFile(join(dir, "serve.jsonl"), JSON.stringify({ type: "surface", surface: { type: "page", serving: true, page: { path: options.surfacePath?.() ?? "/" } } }) + "\n" + JSON.stringify({ type: "supported", supported: true }) + "\n");
   const ko = options.panes || options.page ? { KO_FAKE_LOG: join(dir, "ko-log"), KO_FAKE_SERVE: join(dir, "serve.jsonl"), KO_PANE: "pane_1", KO_SOCKET: "/tmp/koa-agent-test/socket", KO_PANE_TOKEN: "", KO_FAKE_PANES: join(dir, "panes.json"), KO_FAKE_API_LOG: join(dir, "api-log"), KO_FAKE_FEED: join(dir, "feed.jsonl"), KO_FAKE_ACKS: join(dir, "acks.jsonl"), KO_FAKE_STATUS_REVISIONS: join(dir, "status-revisions.jsonl") } : {};
   const app = await launch(scope, dir, cwd, { PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1", PI_SKIP_VERSION_CHECK: "1", ...ko, ...options.env }, realPi, [...(options.discover ? [] : ["--no-extensions"]), ...(options.resources ? [] : ["--no-skills", "--no-prompt-templates"]), "--no-context-files", "--session-dir", sessions, ...extensions.flat(), ...extra, ...options.args ?? []], options.program ?? resolve("../build/koa/share/koa/koa/koa.ts"), options.page);
   if (options.start !== false) await app.until(ofType("state", record => record.life?.type === "ready"));

@@ -197,6 +197,8 @@ impl JsonSchema for Idle {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, default)]
 pub struct Server {
+    /// Save sessions across server restarts. Read at server start only.
+    pub persist: bool,
     /// The history that a new pane keeps.
     pub scrollback: Scrollback,
     /// The shell of new panes. Absent means the SHELL of the server's start, else /bin/sh.
@@ -213,6 +215,7 @@ pub struct Server {
 impl Default for Server {
     fn default() -> Server {
         Server {
+            persist: true,
             scrollback: Scrollback::default(),
             shell: None,
             kitty_images_max_bytes: KITTY_IMAGES_BYTES,
@@ -239,6 +242,7 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&found).unwrap(),
             serde_json::json!({
+                "persist": true,
                 "scrollback": {"bytes": 50_000_000, "lines": "unlimited"},
                 "kitty_images_max_bytes": 320_000_000,
                 "linger_seconds": 30.0,
@@ -253,6 +257,7 @@ mod tests {
         let found = server(
             "
 server:
+  persist: false
   scrollback: {bytes: 1000, lines: 20}
   shell: /bin/zsh
   kitty_images_max_bytes: 5
@@ -264,6 +269,7 @@ server:
         assert_eq!(
             json,
             serde_json::json!({
+                "persist": false,
                 "scrollback": {"bytes": 1000, "lines": 20},
                 "shell": "/bin/zsh",
                 "kitty_images_max_bytes": 5,
@@ -353,7 +359,7 @@ server:
             ),
             (
                 "server:\n  linger: 1\n",
-                "server: unknown field `linger`, expected one of `scrollback`, `shell`, `kitty_images_max_bytes`, `linger_seconds`, `runtime_idle_seconds` at line 2 column 3",
+                "server: unknown field `linger`, expected one of `persist`, `scrollback`, `shell`, `kitty_images_max_bytes`, `linger_seconds`, `runtime_idle_seconds` at line 2 column 3",
             ),
         ]);
     }

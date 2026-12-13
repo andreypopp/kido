@@ -156,7 +156,7 @@ import PaneGeometry
         let report = #"printf '%s' '{"type":"set","id":"","state":"idle","title":"Page float"}' | "$1" api -X POST --input - "/panes/$KO_PANE/status" >/dev/null; shift; exec "$@""#
         let argv = ["/bin/sh", "-c", report, "page-float", tools.ko] + row.command
         let edit = try client.edit(.addFloat(.init(cols: 40, new: .init(command: .page(.init(argv: argv))), rows: 12, window: windowID, x: 8, y: 4)))
-        let id = try XCTUnwrap(edit.created.flatMap { if case .pane(let value) = $0 { value.pane } else { nil } })
+        let id = try XCTUnwrap(edit.target.flatMap { if case .pane(let value) = $0 { value.pane } else { nil } })
         try await wait("floating page loaded") { self.session.pane(id)?.webviewView?.browser.isHidden == false && self.session.pane(id)?.webviewView?.browser.isLoading == false }
         let pane = try XCTUnwrap(session.pane(id)), host = try XCTUnwrap(pane.webviewView)
         let float = try XCTUnwrap(pane.window as? FloatWindow)
@@ -225,8 +225,16 @@ import PaneGeometry
         let config = directory.appendingPathComponent("page-states.yaml")
         let enabled = "app: {webview: {enabled: true}}\n"
         try enabled.write(to: config, atomically: true, encoding: .utf8)
-        try await start(configFile: config.path, windows: #"[{"name":"page","tree":{"pane":{"new":{"fixed_title":"konfigure","command":{"type":"page","argv":["/bin/sleep","60"]}}}}}]"#)
+        let toy = try WebviewToy(path: directory.appendingPathComponent("page-states.sock").path)
+        try await toy.start()
+        addTeardownBlock { toy.stop() }
+        let argv = try String(decoding: JSONEncoder().encode([tools.ko, "webview", "serve", "--socket", toy.path]), as: UTF8.self)
+        try await start(configFile: config.path, windows: #"[{"name":"page","tree":{"pane":{"new":{"fixed_title":"konfigure","command":{"type":"page","argv":\#(argv)}}}}}]"#)
         let pane = try XCTUnwrap(terminal?.displayedPanes.first)
+        try await wait("page bridge serves") {
+            guard case .page(let value)? = self.koModel?.pane(pane.pane)?.surface else { return false }
+            return value.serving
+        }
         for dark in [false, true] {
             if dark { try await darken() }
             let suffix = dark ? "dark" : "light"
@@ -243,7 +251,7 @@ import PaneGeometry
                 XCTAssertFalse(placeholder.isHiddenOrHasHiddenAncestor)
                 XCTAssertFalse(spinner.isHidden)
             }
-            host.update(path: "/unavailable", serving: true)
+            host.browser.load(URLRequest(url: try XCTUnwrap(URL(string: "ko://\(pane.pane)/unavailable"))))
             try await wait("failed navigation shows Reload") {
                 !placeholder.isHiddenOrHasHiddenAncestor && placeholder.subviews.compactMap { $0 as? NSButton }.contains { !$0.isHidden && $0.title == "Reload" }
             }

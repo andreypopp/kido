@@ -88,6 +88,18 @@ impl SessionId {
     }
 }
 
+impl PaneId {
+    pub fn number(self) -> u64 {
+        self.0
+    }
+}
+
+impl WindowId {
+    pub fn number(self) -> u64 {
+        self.0
+    }
+}
+
 fn hex32(text: String) -> Result<String, InvalidId> {
     if text.len() == 32
         && text
@@ -153,6 +165,7 @@ macro_rules! hex_id {
 }
 
 hex_id!(pub Instance);
+hex_id!(pub IdSpace);
 hex_id!(pub PaneToken);
 
 impl PaneToken {
@@ -173,12 +186,9 @@ pub struct MessageId(String);
 
 impl MessageId {
     pub fn mint() -> io::Result<MessageId> {
-        let text = ko_pane_wire::base64::encode(&ko_sys::entropy::bytes()?);
-        Ok(MessageId(
-            text.trim_end_matches('=')
-                .replace('+', "-")
-                .replace('/', "_"),
-        ))
+        Ok(MessageId(ko_pane_wire::base64::encode_url(
+            &ko_sys::entropy::bytes()?,
+        )))
     }
 }
 

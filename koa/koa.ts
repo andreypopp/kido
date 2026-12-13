@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import { enableCompileCache } from "node:module";
 import { spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { appendFile, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { appendFile, stat, writeFile } from "node:fs/promises";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { basename, join, resolve } from "node:path";
@@ -93,6 +93,15 @@ async function withRequestSignal(response: ServerResponse, lifetime: AbortSignal
 }
 
 async function main(): Promise<void> {
+  const resumeToken = process.env.OSC7577_TOKEN;
+  delete process.env.OSC7577_TOKEN;
+  let terminalReporter = false;
+  const reportResume = (body: string) => {
+    if (!resumeToken || !terminalReporter) return;
+    const payload = `pid=${process.pid}:time=${Math.floor(Date.now() / 1000)}:${body}`;
+    if (Buffer.byteLength(payload) + 69 > 4096) return;
+    process.stdout.write(`\x1b]7577;${payload}:mac=${createHash('sha256').update(payload + ':' + resumeToken).digest('hex')}\x1b\\`);
+  };
   process.stderr.on("error", () => {});
   process.stdout.on("error", () => {});
   const pane = process.env.KO_PANE, ko = findOnPath("ko");
@@ -106,7 +115,6 @@ async function main(): Promise<void> {
   });
   const reloaded = process.env.KOA_RELOAD === undefined ? undefined : Number(process.env.KOA_RELOAD);
   delete process.env.KOA_RELOAD;
-  const reloadTopic = parseTopicId(process.env.KOA_RELOAD_TOPIC); delete process.env.KOA_RELOAD_TOPIC;
   const location = pathToFileURL(process.argv[1] ?? "");
   const parsed = parseKoaArgs(process.argv.slice(2));
   if (parsed.values.help) {
@@ -193,14 +201,8 @@ Everything after -- is message text.
   const { createView } = await import('./koa-view.ts');
   const agentDir = sdk.pi.getAgentDir();
   const { catalog, completion } = await commandCatalog(packageRoot);
-  if (resume) {
-    if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error("--resume requires a terminal; use --session FILE");
-    const result = await pickSession(executable, pass, fileURLToPath(new URL("./koa-resume.ts", location)), 10000);
-    if (result.type === "cancel") { process.stderr.write("No session selected\n"); return; }
-    if (result.type === "selected") {
-      parsed.values.session = result.path;
-    }
-  }
+  let restoredSession: string | undefined;
+  if (resume && browser && (!process.stdin.isTTY || !process.stdout.isTTY)) throw new Error("--resume requires a terminal; use --session FILE");
   if (metricsFile) await writeFile(metricsFile, "");
   let reloading = false;
   const teardown: (() => void | Promise<void>)[] = [];
@@ -212,7 +214,7 @@ Everything after -- is message text.
     await Promise.allSettled(teardown.reverse().map(async close => close()));
   })();
   const flushed = () => Promise.all([process.stdout, process.stderr].map(stream => new Promise<void>(resolve => { const timer = later(resolve, QUIT_REPLY_MS); stream.write("", () => { clearTimeout(timer); resolve(); }); })));
-  const quit = () => shutdown().then(flushed).then(() => process.exit(process.exitCode ?? 0));
+  const quit = (cause: 'user' | 'shutdown' = 'user') => { if (cause === 'user') reportResume('clear=1'); return shutdown().then(flushed).then(() => process.exit(process.exitCode ?? 0)); };
   const start = async () => {
     let metricsWrites: Promise<void> | undefined;
     const dir = mkdtempSync(join(tmpdir(), `koa-${process.pid}-`));
@@ -231,6 +233,7 @@ Everything after -- is message text.
     teardown.push(() => attached.close());
     const root = () => tree.root;
     let view: Awaited<ReturnType<typeof webview>> | undefined;
+    let reportedSession: string | undefined;
     let closeDialog: Extract<Dialog, { method: "close" }> | undefined;
     let rootReport: { state: "idle" | "working" | "done" | "error"; message: string; question?: string; title: string } = { state: "idle", message: "", title: "" };
     let statusWrite: { pending: RootStatus | undefined } | undefined;
@@ -332,6 +335,14 @@ Everything after -- is message text.
         },
         title: own => {
           if (!first) return;
+          if (own.sessionFile && own.sessionFile !== reportedSession && terminalReporter) {
+            const args = restartArgs(parsed, own.sessionFile), end = args.indexOf('--');
+            const argv = ['koa', ...args.slice(0, end === -1 ? undefined : end)], cwd = process.cwd();
+            if (argv.length <= 64 && [...argv, cwd].every(value => !/[\x00-\x1f\x7f-\x9f]/u.test(value))) {
+              reportResume(`argv=${argv.map(value => Buffer.from(value).toString('base64')).join(',')}:cwd=${Buffer.from(cwd).toString('base64')}`);
+              reportedSession = own.sessionFile;
+            }
+          }
           rootReport.title = `koa - ${own.name} - ${basename(own.cwd)}`;
           if (view && view.surface?.type !== "page") process.stdout.write(`\x1b]0;${utf8Prefix(replaceControlCharacters(rootReport.title), 2048)}\x1b\\`);
           if (view?.surface?.type === "page") publishRoot();
@@ -392,7 +403,7 @@ Everything after -- is message text.
       },
       changed: () => refreshRows(tree.selected()),
       select: switchView,
-      shutdown: () => background(quit()),
+      shutdown: () => background(quit('shutdown')),
       closeRoot: () => {
         if (view?.surface?.type !== "page") return "refuse";
         setImmediate(requestClose);
@@ -437,7 +448,7 @@ Everything after -- is message text.
         if (reloading) return;
         reloading = true;
         const ended = tree.all().filter(agent => agent.parent).length;
-        void shutdown().then(() => Promise.all([process.stdout, process.stderr].map(stream => new Promise<void>(resolve => { const timer = later(resolve, QUIT_REPLY_MS); stream.write("", () => { clearTimeout(timer); resolve(); }); })))).then(() => { if (!process.execve) throw Error("this node has no process.execve"); process.execve(found, [found, ...(source ? [fileURLToPath(location)] : []), ...restartArgs(parsed, root().view.state.sessionFile, true)], { ...process.env, KOA_RELOAD: String(ended), ...(topic ? { KOA_RELOAD_TOPIC: topic } : {}) }); }).catch(error => { process.stderr.write(`koa: reload: ${errorText(error)}\n`); process.exitCode = 1; });
+        void shutdown().then(() => Promise.all([process.stdout, process.stderr].map(stream => new Promise<void>(resolve => { const timer = later(resolve, QUIT_REPLY_MS); stream.write("", () => { clearTimeout(timer); resolve(); }); })))).then(() => { if (!process.execve) throw Error("this node has no process.execve"); process.execve(found, [found, ...(source ? [fileURLToPath(location)] : []), ...restartArgs(parsed, root().view.state.sessionFile, true)], { ...process.env, KOA_RELOAD: String(ended), ...(resumeToken ? { OSC7577_TOKEN: resumeToken } : {}) }); }).catch(error => { process.stderr.write(`koa: reload: ${errorText(error)}\n`); process.exitCode = 1; });
       };
       afterReply(response, QUIT_REPLY_MS, restart);
       respond(response, 200, JSON.stringify({ disposition: "handled", action: { type: "reload" }, row: false }));
@@ -447,7 +458,8 @@ Everything after -- is message text.
       const v = root().view;
       v.life = { type: "starting" }; v.resetSession(); v.newSessionScope(); v.publish(true);
       try {
-        await tree.start(sdk.pi.parseArgs(restartArgs(parsed, v.state.sessionFile)));
+        await tree.start(sdk.pi.parseArgs(restartArgs(parsed, v.state.sessionFile ?? restoredSession)));
+        restoredSession = undefined;
         v.refresh();
         if (tree.view().type !== "agent") switchView({ type: "agent", agent: root() }); else tree.select({ type: "agent", agent: root() });
         refreshRows(root());
@@ -914,21 +926,32 @@ Everything after -- is message text.
       } catch (error) { respond(response, 409, JSON.stringify({ error: errorText(error) })); }
     };
     const server = createServer((request, response) => { background(handle(request, response)); });
-    const onSignal = () => background(quit());
+    const onSignal = () => background(quit('shutdown'));
+    const onInterrupt = () => background(quit('user'));
     process.stdout.on("error", onSignal);
-    teardown.push(() => { for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.off(signal, onSignal); });
-    for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(signal, onSignal);
+    teardown.push(() => { for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.off(signal, signal === 'SIGINT' ? onInterrupt : onSignal); });
+    for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(signal, signal === 'SIGINT' ? onInterrupt : onSignal);
     const opened = await webview(server, { target: browser ? "browser" : "pane" });
     if (!opened) throw new Error("koa requires a Kido pane or --browser");
     view = opened;
+    terminalReporter = opened.surface?.type !== 'page';
+    const surfaceQuery = opened.surface?.type === 'page' ? new URL(opened.surface.page.path, 'http://koa').searchParams : undefined;
+    const surfaceSession = surfaceQuery?.get('session');
+    if (surfaceSession && await stat(surfaceSession).then(value => value.isFile(), () => false)) { restoredSession = surfaceSession; initialMessages = []; }
     teardown.push(() => opened.close(!reloading).catch(error => { process.stderr.write(`koa: close: ${errorText(error)}\n`); }));
-    opened.on("end", () => background(quit()));
-    if (opened.ended) { await quit(); return; }
+    opened.on("end", () => background(quit('shutdown')));
+    if (opened.ended) { await quit('shutdown'); return; }
+    if (resume && !restoredSession) {
+      if (!process.stdin.isTTY || !process.stdout.isTTY) throw new Error("--resume requires a terminal; use --session FILE");
+      const result = await pickSession(executable, pass, fileURLToPath(new URL('./koa-resume.ts', location)), 10000);
+      if (result.type === 'cancel') { process.stderr.write('No session selected\n'); await quit('shutdown'); return; }
+      if (result.type === 'selected') restoredSession = result.path;
+    }
     if (!stopping) {
       root().view.status("idle", "");
       background((async () => {
         if (!await startRoot()) return;
-        if (reloaded !== undefined) root().view.feed.notify(reloaded ? `restarted · ${reloaded} ${reloaded === 1 ? "subagent" : "subagents"} ended` : "reloaded", "info", reloadTopic);
+        if (reloaded !== undefined) root().view.feed.notify(reloaded ? `restarted · ${reloaded} ${reloaded === 1 ? "subagent" : "subagents"} ended` : "reloaded", "info", parseTopicId(surfaceQuery?.get('topic')));
         const messages = initialMessages; initialMessages = [];
         for (const text of messages) {
           const v = root().view;

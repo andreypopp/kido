@@ -801,7 +801,9 @@ mod tests {
                 &rig.key,
                 &engine,
                 &crate::pane::LaunchKind::Page {
-                    command: crate::pane::PageCommand::Direct,
+                    command: ko_wire::protocol::Command::Page {
+                        argv: vec!["test".to_owned()],
+                    },
                 },
                 (&[], file),
             );

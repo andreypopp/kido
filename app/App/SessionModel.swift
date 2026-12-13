@@ -83,7 +83,7 @@ extension SessionModel {
     #endif
 
     init(_ model: KoModel) {
-        sessions = model.layout.layout.sessions.compactMap { session in
+        sessions = model.layout.layout.openSessions.compactMap { session in
             session.windows.first.map { Session(id: session.id, name: session.name, window: $0.id) }
         }
         let current = model.current

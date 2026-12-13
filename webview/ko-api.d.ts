@@ -622,6 +622,7 @@ export interface components {
             type: "focus";
             window: components["schemas"]["WindowId"];
         } | {
+            error?: components["schemas"]["Error"];
             pane?: components["schemas"]["PaneId"];
             request?: components["schemas"]["NavigationId"];
             session?: components["schemas"]["SessionId"];
@@ -718,6 +719,11 @@ export interface components {
             /** @constant */
             type: "hello";
         } & components["schemas"]["Hello"]) | {
+            pane: components["schemas"]["PaneId"];
+            path: components["schemas"]["PageLocation"];
+            /** @constant */
+            type: "page";
+        } | {
             pane?: components["schemas"]["PaneId"];
             request: components["schemas"]["NavigationId"];
             session?: components["schemas"]["SessionId"];
@@ -773,6 +779,11 @@ export interface components {
          */
         CloseConfirm: "busy" | "never";
         CloseReason: string;
+        ClosedSession: {
+            id: components["schemas"]["SessionId"];
+            name: components["schemas"]["Name"];
+            windows: components["schemas"]["Name"][];
+        };
         Command: {
             argv: string[];
             /** @constant */
@@ -1067,14 +1078,13 @@ export interface components {
         Hello: {
             focused: boolean;
             name: string;
-            pane?: components["schemas"]["PaneId"];
-            session?: components["schemas"]["SessionId"];
+            selection?: components["schemas"]["RememberedSelection"];
             sizing: components["schemas"]["Sizing"];
             webview: boolean;
-            window?: components["schemas"]["WindowId"];
         };
         /** @enum {string} */
         History: "none" | "all";
+        IdSpace: string;
         /** @description The id a program gave an image. */
         ImageId: number;
         ImageShm: {
@@ -1335,6 +1345,14 @@ export interface components {
         };
         /** @description A byte offset of the pane's stream. */
         Offset: number;
+        OpenSession: {
+            id: components["schemas"]["SessionId"];
+            name: components["schemas"]["Name"];
+            vars: {
+                [key: string]: unknown;
+            };
+            windows: components["schemas"]["Window"][];
+        };
         /** @description an image reference or a container name */
         Operand: string;
         Origin: {
@@ -1357,6 +1375,7 @@ export interface components {
         Page: {
             path: components["schemas"]["WebviewPath"];
         };
+        PageLocation: string;
         PaneDead: {
             dead: components["schemas"]["Dead"];
             pane: components["schemas"]["PaneId"];
@@ -1539,6 +1558,12 @@ export interface components {
          * @enum {string}
          */
         Relation: "parent" | "child" | "sibling" | "descendant" | "sibling_descendant";
+        RememberedSelection: {
+            id_space: components["schemas"]["IdSpace"];
+            pane?: components["schemas"]["PaneId"];
+            session?: components["schemas"]["SessionId"];
+            window?: components["schemas"]["WindowId"];
+        };
         Remote: {
             interactive: boolean;
             status: components["schemas"]["Shell"];
@@ -1768,14 +1793,13 @@ export interface components {
             status_record_limit: number;
             vt: string;
         };
-        Session: {
-            id: components["schemas"]["SessionId"];
-            name: components["schemas"]["Name"];
-            vars: {
-                [key: string]: unknown;
-            };
-            windows: components["schemas"]["Window"][];
-        };
+        Session: ({
+            /** @constant */
+            state: "open";
+        } & components["schemas"]["OpenSession"]) | ({
+            /** @constant */
+            state: "closed";
+        } & components["schemas"]["ClosedSession"]);
         SessionId: string;
         /** @description A session id, or the name of a session. */
         SessionRef: components["schemas"]["SessionId"] | components["schemas"]["Name"];
@@ -1930,6 +1954,7 @@ export interface components {
             type: "refuse";
         };
         Surface: {
+            page: components["schemas"]["Page"];
             serving: boolean;
             /** @constant */
             type: "page";
@@ -2062,6 +2087,7 @@ export interface components {
         WebviewStatus: 101 | number;
         Welcome: {
             client: components["schemas"]["ClientId"];
+            id_space: components["schemas"]["IdSpace"];
             instance: components["schemas"]["Instance"];
             limits: components["schemas"]["Limits"];
             now: number;

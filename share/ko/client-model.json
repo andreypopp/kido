@@ -21,58 +21,6 @@
         ],
         "type": "object"
       },
-      "Created": {
-        "oneOf": [
-          {
-            "properties": {
-              "session": {
-                "$ref": "#/components/schemas/SessionId"
-              },
-              "type": {
-                "const": "session",
-                "type": "string"
-              }
-            },
-            "required": [
-              "type",
-              "session"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "type": {
-                "const": "window",
-                "type": "string"
-              },
-              "window": {
-                "$ref": "#/components/schemas/WindowId"
-              }
-            },
-            "required": [
-              "type",
-              "window"
-            ],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "pane": {
-                "$ref": "#/components/schemas/PaneId"
-              },
-              "type": {
-                "const": "pane",
-                "type": "string"
-              }
-            },
-            "required": [
-              "type",
-              "pane"
-            ],
-            "type": "object"
-          }
-        ]
-      },
       "Edge": {
         "enum": [
           "left",
@@ -551,11 +499,11 @@
       },
       "Edited": {
         "properties": {
-          "created": {
-            "$ref": "#/components/schemas/Created"
-          },
           "snapshot": {
             "$ref": "#/components/schemas/Snapshot"
+          },
+          "target": {
+            "$ref": "#/components/schemas/Target"
           }
         },
         "required": [
@@ -575,6 +523,26 @@
               },
               "type": {
                 "const": "session",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "id",
+              "name"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/SessionId"
+              },
+              "name": {
+                "type": "string"
+              },
+              "type": {
+                "const": "closed_session",
                 "type": "string"
               }
             },
@@ -619,6 +587,9 @@
       },
       "ModelJson": {
         "properties": {
+          "id_space": {
+            "$ref": "#/components/schemas/IdSpace"
+          },
           "instance": {
             "type": "string"
           },
@@ -658,6 +629,7 @@
         "required": [
           "now",
           "instance",
+          "id_space",
           "selection",
           "layout",
           "panes",
@@ -866,6 +838,58 @@
           }
         },
         "type": "object"
+      },
+      "Target": {
+        "oneOf": [
+          {
+            "properties": {
+              "session": {
+                "$ref": "#/components/schemas/SessionId"
+              },
+              "type": {
+                "const": "session",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "session"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "type": {
+                "const": "window",
+                "type": "string"
+              },
+              "window": {
+                "$ref": "#/components/schemas/WindowId"
+              }
+            },
+            "required": [
+              "type",
+              "window"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "pane": {
+                "$ref": "#/components/schemas/PaneId"
+              },
+              "type": {
+                "const": "pane",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "pane"
+            ],
+            "type": "object"
+          }
+        ]
       }
     }
   },

@@ -25,6 +25,24 @@ import KoModel
     ])
 }
 
+@Test func sessionMenuGroupsOpenBeforeStoppedInEachLocation() {
+    let local = UUID(), remote = UUID(), instance = ServerInstance("fixture")
+    let sessions: [SessionNodes] = [
+        .closed(id: .init(number: 7), name: "first stopped"),
+        .open(id: .init(number: 4), name: "first open", nodes: []),
+        .closed(id: .init(number: 2), name: "second stopped"),
+        .open(id: .init(number: 9), name: "second open", nodes: []),
+    ]
+    let directory = SessionMenuRow.Directory(instance: instance, sessions: sessions)
+    let rows = sessionMenuRows(groups: [.init(id: local, place: .local, directory: directory), .init(id: remote, place: .remote("host"), directory: directory)], selected: nil, elsewhere: [])
+    let targets = rows.compactMap { row -> SessionMenuRow.Target? in
+        if case .session(let target, _, _, _) = row { target } else { nil }
+    }
+    #expect(targets == [local, remote].flatMap { place in
+        [4, 9, 7, 2].map { SessionMenuRow.Target(place: place, instance: instance, session: .init(number: UInt32($0))) }
+    })
+}
+
 @Test func sessionMenuWithoutSessions() {
     let local = UUID()
     #expect(sessionMenuRows(groups: [.init(id: local, place: .local, directory: nil)], selected: nil, elsewhere: []) == [

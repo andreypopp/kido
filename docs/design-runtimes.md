@@ -461,7 +461,11 @@ The server builds the pane's argv in one place
 pane's: the server's environment with the host's `KO_SOCKET` and the
 pane's `KO_PANE` and `KO_PANE_TOKEN`; its cwd is the server's. The
 runtime's `env`, then the request's, go into the runtime as `--env`
-only. A shell-form command runs as `/bin/sh -c` inside the runtime,
+only. Neither carries `OSC7577_TOKEN`: the server removes
+it, because a pane born in a runtime gets no resume token (the token
+must not leave the machine, and the server cannot check a pid there;
+protocol.md, section 17). Such a pane comes back as the runtime's
+shell in its directory. A shell-form command runs as `/bin/sh -c` inside the runtime,
 because the host's shell path means nothing there. The row's
 `command` is the requested command, not the wrapper's argv.
 

@@ -8,8 +8,15 @@ use ko_wire::protocol::{Cause, ClientRuntime, Dead, LinkState};
 
 pub(crate) const DEFAULT_WIDTH: usize = 24;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tone {
+    Normal,
+    Dim,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Line {
+    pub(crate) tone: Tone,
     pub(crate) pane: Option<PaneId>,
     pub(crate) lead: String,
     pub(crate) mark: Mark,
@@ -128,7 +135,17 @@ pub(crate) fn lines(
     items
         .iter()
         .map(|item| match item {
+            Item::ClosedSession { name, .. } => Line {
+                tone: Tone::Dim,
+                pane: None,
+                lead: String::new(),
+                mark: Mark::None,
+                title: format!("{name} stopped"),
+                runtime: String::new(),
+                selected: false,
+            },
             Item::Session { name, .. } => Line {
+                tone: Tone::Normal,
                 pane: None,
                 lead: String::new(),
                 mark: Mark::None,
@@ -148,6 +165,7 @@ pub(crate) fn lines(
                     None => String::new(),
                 };
                 Line {
+                    tone: Tone::Normal,
                     pane: Some(*id),
                     lead: format!("{number} "),
                     mark: pane.map_or(Mark::None, &mark),
@@ -312,6 +330,25 @@ mod tests {
         ] {
             assert_eq!(width(requested, cols), expected);
         }
+    }
+
+    #[test]
+    fn closed_rows_are_dim_and_have_no_pane_target() {
+        let rows = lines(
+            None,
+            &[Item::ClosedSession {
+                id: ko_wire::ids::SessionId::new(1),
+                name: "saved".to_owned(),
+            }],
+            &[],
+            |_| Mark::None,
+            (&[], |_| None),
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].tone, Tone::Dim);
+        assert_eq!(rows[0].title, "saved stopped");
+        assert_eq!(rows[0].pane, None);
+        assert!(!rows[0].selected);
     }
 
     #[test]

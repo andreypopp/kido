@@ -71,6 +71,7 @@
       "default": {
         "kitty_images_max_bytes": 320000000,
         "linger_seconds": 30.0,
+        "persist": true,
         "runtime_idle_seconds": 600.0,
         "scrollback": {
           "bytes": 50000000,
@@ -931,6 +932,11 @@
           "description": "How long a finished pane that closes on exit stays in sight, in seconds.",
           "$ref": "#/$defs/Seconds",
           "default": 30.0
+        },
+        "persist": {
+          "description": "Save sessions across server restarts. Read at server start only.",
+          "type": "boolean",
+          "default": true
         },
         "runtime_idle_seconds": {
           "description": "How long a runtime link stays up without a pane, in seconds.",

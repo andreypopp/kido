@@ -201,7 +201,7 @@ fn webview_fetch_streams_headers_query_body_and_client_identity() {
         assert_eq!(header(&request.head,"X-Input"),Some("value"));
         assert_eq!(header(&request.head,"Ko-Pane"),None);
         stream.set_write_timeout(Some(WAIT)).unwrap();
-        stream.write_all(b"HTTP/1.1 201 Created\r\nContent-Type: text/html\r\nTransfer-Encoding: chunked\r\nConnection: X-Private\r\nX-Private: hidden\r\nProxy-Custom: hidden\r\nX-Reply: yes\r\n\r\n3\r\none\r\n").unwrap();
+        stream.write_all(b"HTTP/1.1 201 Target\r\nContent-Type: text/html\r\nTransfer-Encoding: chunked\r\nConnection: X-Private\r\nX-Private: hidden\r\nProxy-Custom: hidden\r\nX-Reply: yes\r\n\r\n3\r\none\r\n").unwrap();
         locked(&gate).recv_timeout(WAIT).unwrap();
         stream.write_all(b"3\r\ntwo\r\n0\r\n\r\n").unwrap();true
     }));
@@ -209,6 +209,7 @@ fn webview_fetch_streams_headers_query_body_and_client_identity() {
     let client = fixture.connect_as(
         &server,
         Some(Greeting {
+            selection: None,
             name: "app".to_owned(),
             webview: true,
             focused: false,

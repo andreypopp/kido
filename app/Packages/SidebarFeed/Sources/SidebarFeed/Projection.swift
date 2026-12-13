@@ -5,10 +5,13 @@ extension Snapshot {
     /// The sidebar tree of the model, in the core's outline. Nil when the model holds no pane.
     public init?(model: KoModel, marks: [PaneID: RuntimeMark]? = nil) {
         guard let (session, window, pane) = model.current else { return nil }
-        let projection = Projection(model, marks: marks ?? model.runtimeMarks)
         self.init(clock: .init(now: model.now, local: Int(clock_gettime_nsec_np(CLOCK_UPTIME_RAW))), client: Position(session: session.id, window: window.id, pane: pane), serverInstance: ServerInstance(model.instance),
-                  sessions: projection.sessions())
+                  sessions: sessionNodes(model: model, marks: marks))
     }
+}
+
+public func sessionNodes(model: KoModel, marks: [PaneID: RuntimeMark]? = nil) -> [SessionNodes] {
+    Projection(model, marks: marks ?? model.runtimeMarks).sessions()
 }
 
 private struct Projection {
@@ -29,7 +32,10 @@ private struct Projection {
         var outline: [KoSchema.ItemPane] = []
         func close() {
             guard let last = result.indices.last else { return }
-            result[last].nodes = nodes(outline)
+            switch result[last] {
+            case .open(let id, let name, _): result[last] = .open(id: id, name: name, nodes: nodes(outline))
+            case .closed: break
+            }
             outline = []
         }
         for entry in model.outline {
@@ -37,6 +43,9 @@ private struct Projection {
             case .session(let session):
                 close()
                 result.append(SessionNodes(id: session.id, name: session.name, nodes: []))
+            case .closedSession(let session):
+                close()
+                result.append(.closed(id: session.id, name: session.name))
             case .pane(let pane): outline.append(pane)
             }
         }

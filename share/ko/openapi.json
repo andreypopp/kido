@@ -371,6 +371,9 @@
           },
           {
             "properties": {
+              "error": {
+                "$ref": "#/components/schemas/Error"
+              },
               "pane": {
                 "$ref": "#/components/schemas/PaneId"
               },
@@ -795,6 +798,26 @@
               "pane": {
                 "$ref": "#/components/schemas/PaneId"
               },
+              "path": {
+                "$ref": "#/components/schemas/PageLocation"
+              },
+              "type": {
+                "const": "page",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "pane",
+              "path"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "pane": {
+                "$ref": "#/components/schemas/PaneId"
+              },
               "request": {
                 "$ref": "#/components/schemas/NavigationId"
               },
@@ -997,6 +1020,28 @@
       "CloseReason": {
         "maxLength": 123,
         "type": "string"
+      },
+      "ClosedSession": {
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/SessionId"
+          },
+          "name": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "windows": {
+            "items": {
+              "$ref": "#/components/schemas/Name"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "windows"
+        ],
+        "type": "object"
       },
       "Command": {
         "oneOf": [
@@ -1950,20 +1995,14 @@
           "name": {
             "type": "string"
           },
-          "pane": {
-            "$ref": "#/components/schemas/PaneId"
-          },
-          "session": {
-            "$ref": "#/components/schemas/SessionId"
+          "selection": {
+            "$ref": "#/components/schemas/RememberedSelection"
           },
           "sizing": {
             "$ref": "#/components/schemas/Sizing"
           },
           "webview": {
             "type": "boolean"
-          },
-          "window": {
-            "$ref": "#/components/schemas/WindowId"
           }
         },
         "required": [
@@ -1979,6 +2018,10 @@
           "none",
           "all"
         ],
+        "type": "string"
+      },
+      "IdSpace": {
+        "pattern": "^[0-9a-f]{32}$",
         "type": "string"
       },
       "ImageId": {
@@ -3026,6 +3069,33 @@
         "minimum": 0,
         "type": "integer"
       },
+      "OpenSession": {
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/SessionId"
+          },
+          "name": {
+            "$ref": "#/components/schemas/Name"
+          },
+          "vars": {
+            "additionalProperties": true,
+            "type": "object"
+          },
+          "windows": {
+            "items": {
+              "$ref": "#/components/schemas/Window"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "vars",
+          "windows"
+        ],
+        "type": "object"
+      },
       "Operand": {
         "description": "an image reference or a container name",
         "pattern": "^[A-Za-z0-9][A-Za-z0-9_.:/@+-]*$",
@@ -3108,6 +3178,12 @@
           "path"
         ],
         "type": "object"
+      },
+      "PageLocation": {
+        "maxLength": 2048,
+        "minLength": 1,
+        "pattern": "^/[\\x20-\\x22\\x24-\\x7e]*$",
+        "type": "string"
       },
       "PaneDead": {
         "properties": {
@@ -3700,6 +3776,26 @@
           "sibling_descendant"
         ],
         "type": "string"
+      },
+      "RememberedSelection": {
+        "properties": {
+          "id_space": {
+            "$ref": "#/components/schemas/IdSpace"
+          },
+          "pane": {
+            "$ref": "#/components/schemas/PaneId"
+          },
+          "session": {
+            "$ref": "#/components/schemas/SessionId"
+          },
+          "window": {
+            "$ref": "#/components/schemas/WindowId"
+          }
+        },
+        "required": [
+          "id_space"
+        ],
+        "type": "object"
       },
       "Remote": {
         "oneOf": [
@@ -4539,31 +4635,42 @@
         "type": "object"
       },
       "Session": {
-        "properties": {
-          "id": {
-            "$ref": "#/components/schemas/SessionId"
-          },
-          "name": {
-            "$ref": "#/components/schemas/Name"
-          },
-          "vars": {
-            "additionalProperties": true,
+        "oneOf": [
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/OpenSession"
+              }
+            ],
+            "properties": {
+              "state": {
+                "const": "open",
+                "type": "string"
+              }
+            },
+            "required": [
+              "state"
+            ],
             "type": "object"
           },
-          "windows": {
-            "items": {
-              "$ref": "#/components/schemas/Window"
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ClosedSession"
+              }
+            ],
+            "properties": {
+              "state": {
+                "const": "closed",
+                "type": "string"
+              }
             },
-            "type": "array"
+            "required": [
+              "state"
+            ],
+            "type": "object"
           }
-        },
-        "required": [
-          "id",
-          "name",
-          "vars",
-          "windows"
-        ],
-        "type": "object"
+        ]
       },
       "SessionId": {
         "pattern": "^session_(0|[1-9][0-9]*)$",
@@ -5126,6 +5233,9 @@
         "oneOf": [
           {
             "properties": {
+              "page": {
+                "$ref": "#/components/schemas/Page"
+              },
               "serving": {
                 "type": "boolean"
               },
@@ -5136,7 +5246,8 @@
             },
             "required": [
               "type",
-              "serving"
+              "serving",
+              "page"
             ],
             "type": "object"
           },
@@ -5650,6 +5761,9 @@
           "client": {
             "$ref": "#/components/schemas/ClientId"
           },
+          "id_space": {
+            "$ref": "#/components/schemas/IdSpace"
+          },
           "instance": {
             "$ref": "#/components/schemas/Instance"
           },
@@ -5673,6 +5787,7 @@
           }
         },
         "required": [
+          "id_space",
           "client",
           "limits",
           "instance",

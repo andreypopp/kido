@@ -128,16 +128,32 @@ to the clients of the server's user. A missing `koa` on the login
 PATH is an exit 1 of `ko shell` with its line, and a crash is its
 stack.
 
-**The program's contract.** The page is `/` and shows from birth:
-there is no `enter`, no `leave` and no way to remove the page. The
-program serves through the pane's serve stream, whose first message
-is the pane's surface; the SDK reads it and makes `show()` and
+**The program's contract.** The page shows from birth: there is no
+`enter`, no `leave` and no way to remove the page. The program
+serves through the pane's serve stream, whose first message is the
+pane's surface, with the page's location; the SDK reads it and makes `show()` and
 `hide()` do nothing in a page pane. `supported` keeps its meaning,
 and the program continues to serve when no client can show the page.
 The status route is the program's only status edge and carries its
 title (design-program-status.md, "The record set" and "The pane
 title"). A program can take its pane's close with a `closeable` root
-record and an open inbox (protocol.md, section 7, "Messages").
+record and an open inbox (protocol.md, section 7, "Messages"). The
+program answers every path and query that its page ever set, also
+after its own upgrade, and ignores a query that it does not know.
+
+**The location.** What a page shows is its location: the program
+puts its view state into the page's path and query, and ko brings it
+back after a restart. The client that shows the page reports it,
+because the server cannot see a `replaceState` or a fragment; the
+server only stores it in the pane's `PaneWebview`
+(`ko_server/src/webview.rs`) and in the saved session (protocol.md,
+section 16, "The location of a page pane"). The creation command
+runs again at each restore, and the program reads the location from
+the first surface message before it serves. Limits: 2048 bytes of
+printable ASCII, no fragment, visible to every client of the user and
+stored in the session's file, and a page that no client showed after
+its last change has its older location. `ko_tui` shows no page and
+reports nothing.
 
 **What does not exist.** A view, input, a screen, a search, images,
 a history, drops and a visit need a terminal, and the server refuses
@@ -150,8 +166,7 @@ pane's area, and ignores the `failed` event.
 
 **Not built.** A page pane with no program, whose page a parent pane
 serves, would be a third case of the body. The server stays a proxy
-and serves no page itself. The program does not navigate: the path
-is always `/`.
+and serves no page itself.
 
 **Known limits.** After a coordinator crash, a host page program
 that does not follow its stdin lives on; the SDK follows it, and a

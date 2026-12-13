@@ -2,6 +2,18 @@ import Foundation
 import Testing
 import KoModel
 
+@Test func idSpacesValidateTheirWireValueAndRoundTrip() throws {
+    let wire = "0123456789abcdef0123456789abcdef"
+    let space = try #require(IDSpace(wire: wire))
+    #expect(space.description == wire)
+    let encoded = try JSONEncoder().encode(space)
+    #expect(try JSONDecoder().decode(IDSpace.self, from: encoded) == space)
+    for invalid in ["", "0123456789abcdef", wire.uppercased(), wire + "0", "z" + String(wire.dropFirst())] {
+        #expect(IDSpace(wire: invalid) == nil)
+        #expect(throws: DecodingError.self) { try JSONDecoder().decode(IDSpace.self, from: JSONEncoder().encode(invalid)) }
+    }
+}
+
 @Test func koIDsUseTheirPrefixAndKeepTheNumber() throws {
     #expect(PaneID(ko: "pane_12") == PaneID(number: 12))
     #expect(WindowID(ko: "window_3")?.description == "window_3")

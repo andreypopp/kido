@@ -4,10 +4,13 @@ public enum CloseTarget: Equatable, Sendable {
     case pane(PaneID), window(WindowID), session(SessionID)
 }
 
-public struct CloseScope: Equatable, Sendable {
-    public let panes: Int
-    public let running: Int
-    public var ask: Bool { running > 0 }
+public enum CloseScope: Equatable, Sendable {
+    case panes(count: Int, running: Int)
+    case savedSession
+
+    public var panes: Int { switch self { case .panes(let count, _): count; case .savedSession: 0 } }
+    var running: Int { switch self { case .panes(_, let running): running; case .savedSession: 0 } }
+    public var ask: Bool { switch self { case .panes(_, let running): running > 0; case .savedSession: true } }
 }
 
 // One line, with the middle of a long name cut so that the title stays at 40 characters.
@@ -38,7 +41,7 @@ public func closeScope(_ projection: PaneProjection, target: CloseTarget, delega
         if case .live = entry.item.lifecycle, !entry.item.closesQuietly, !delegated { running += 1 }
         pending.append(contentsOf: children[id] ?? [])
     }
-    return CloseScope(panes: seen.count, running: running)
+    return .panes(count: seen.count, running: running)
 }
 
 public struct WindowProjection: Equatable, Sendable {

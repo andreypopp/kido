@@ -130,6 +130,7 @@ serde_derive
 serde_derive_internals
 serde_json
 sha1
+sha2
 sharded-slab
 shlex
 slab

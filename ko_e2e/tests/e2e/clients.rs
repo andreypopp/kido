@@ -230,7 +230,7 @@ fn one_client_sizes_each_reported_window_independently_of_its_selection() {
         &json!({"parent": parent["pane"], "command": {"type": "shell", "command": "exec /bin/sh"}}),
     );
     let mut client = s.ws("/client");
-    client.send(&json!({"type": "hello", "webview": false, "name": "test", "pane": child["pane"], "focused": true, "sizing": {"type": "windows", "viewport": size(120, 40), "windows": []}}));
+    client.send(&json!({"type": "hello", "webview": false, "name": "test", "selection": {"id_space": s.id_space(), "pane": child["pane"]}, "focused": true, "sizing": {"type": "windows", "viewport": size(120, 40), "windows": []}}));
     client.welcome();
     let before = s.doc()["revision"].as_u64().unwrap();
     let mut report = json!({"type": "size", "sizing": {"type": "windows", "viewport": size(120, 40), "windows": [
@@ -272,7 +272,7 @@ fn one_client_sizes_each_reported_window_independently_of_its_selection() {
             && dimensions(doc, &sibling["window"]) == (60, 20)
     });
     let mut peer = s.ws("/client");
-    peer.send(&json!({"type": "hello", "webview": false, "name": "peer", "pane": sibling["pane"], "focused": true, "sizing": {"type": "windows", "viewport": size(90, 30), "windows": [{"window": child["window"], "size": size(51, 21)}]}}));
+    peer.send(&json!({"type": "hello", "webview": false, "name": "peer", "selection": {"id_space": s.id_space(), "pane": sibling["pane"]}, "focused": true, "sizing": {"type": "windows", "viewport": size(90, 30), "windows": [{"window": child["window"], "size": size(51, 21)}]}}));
     peer.welcome();
     wait_doc("peer claims its reported child", &s, |doc| {
         dimensions(doc, &child["window"]) == (51, 21)
@@ -406,7 +406,7 @@ fn removing_a_window_returns_the_client_to_its_previous_visit() {
             {"name": "b", "tree": new()}]}
     ]}}));
     let mut client = s.ws("/client");
-    client.send(&json!({"type": "hello", "webview": false, "name": "test", "pane": "pane_1", "focused": false, "sizing": {"type": "disabled"}}));
+    client.send(&json!({"type": "hello", "webview": false, "name": "test", "selection": {"id_space": s.id_space(), "pane": "pane_1"}, "focused": false, "sizing": {"type": "disabled"}}));
     let hello = client.event("selected");
     assert_eq!(hello["pane"], "pane_1");
     assert!(hello.get("request").is_none());

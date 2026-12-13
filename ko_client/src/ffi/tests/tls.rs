@@ -225,6 +225,7 @@ fn tls_client(fixture: &Fixture, target: Arc<crate::endpoint::Tls>) -> *mut Clie
     let client = start(
         Endpoint::Remote(remote),
         Greeting {
+            selection: None,
             name: "tls".to_owned(),
             webview: false,
             focused: false,

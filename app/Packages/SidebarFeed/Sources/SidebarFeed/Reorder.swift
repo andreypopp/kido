@@ -30,9 +30,13 @@ extension Snapshot {
         var result = self
         switch move {
         case .window(let session, let source, let anchor, let placement):
-            guard let index = sessions.firstIndex(where: { $0.id == session }),
-                  let nodes = moved(sessions[index].nodes, \.window, source, anchor, placement) else { return nil }
-            result.sessions[index].nodes = nodes
+            guard let index = sessions.firstIndex(where: { $0.id == session }) else { return nil }
+            switch sessions[index] {
+            case .open(let id, let name, let sourceNodes):
+                guard let nodes = moved(sourceNodes, \.window, source, anchor, placement) else { return nil }
+                result.sessions[index] = .open(id: id, name: name, nodes: nodes)
+            case .closed: return nil
+            }
         }
         return result
     }

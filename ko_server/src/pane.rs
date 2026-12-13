@@ -33,20 +33,30 @@ pub(crate) struct Birth {
     pub(crate) close: Close,
     pub(crate) fixed_title: Option<Name>,
     pub(crate) close_confirm: CloseConfirm,
-    pub(crate) runtime: Option<RuntimeKey>,
+    pub(crate) destination: Destination,
     pub(crate) program: Program,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LaunchKind {
     Terminal { webview_supported: bool },
-    Page { command: PageCommand },
+    Page { command: ko_wire::protocol::Command },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PageCommand {
-    Direct,
-    Shell,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Destination {
+    Host,
+    Routed { key: RuntimeKey },
+    Inside { key: RuntimeKey },
+}
+
+impl Destination {
+    pub(crate) fn inside(&self) -> Option<&RuntimeKey> {
+        match self {
+            Destination::Inside { key } => Some(key),
+            Destination::Host | Destination::Routed { .. } => None,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -63,11 +73,12 @@ pub(crate) enum Spawn<'a> {
 #[derive(Debug)]
 pub(crate) enum Body {
     Terminal {
+        resume: Option<crate::resume::TerminalResume>,
         proc: Box<PaneProc>,
-        page: Option<ko_wire::protocol::webview::Page>,
     },
     Page {
-        process: crate::page_program::PageProgram,
+        process: Box<crate::page_program::PageProgram>,
+        command: ko_wire::protocol::Command,
     },
 }
 
@@ -75,7 +86,7 @@ impl Body {
     pub(crate) fn kill(&self) -> io::Result<()> {
         match self {
             Body::Terminal { proc, .. } => proc.kill(),
-            Body::Page { process } => process.kill(),
+            Body::Page { process, .. } => process.kill(),
         }
     }
 }
@@ -107,6 +118,8 @@ pub(crate) struct Pane {
     fixed_title: Option<Name>,
     close_confirm: CloseConfirm,
     membership: Option<Membership>,
+    creation_runtime: Option<RuntimeKey>,
+    creation_dir: crate::runtime::pane::Dir,
     token: PaneToken,
     model: PaneModel,
     inbox: Inbox,
@@ -122,28 +135,46 @@ impl Pane {
         stamps: &mut Stamps,
         io: &mut Io<'_>,
     ) -> io::Result<Pane> {
+        let creation_dir = birth.program.cwd.clone();
+        let (membership, creation_runtime) = match birth.destination {
+            Destination::Host => (None, None),
+            Destination::Routed { key } => (None, Some(key)),
+            Destination::Inside { key } => (Some(Membership::Born { key: key.clone() }), Some(key)),
+        };
         let (id, size, body) = match spawn {
             Spawn::Terminal(launch) => (
                 launch.id,
                 launch.size,
                 Body::Terminal {
+                    resume: None,
                     proc: Box::new(PaneProc::spawn(config, &launch, stamps, io)?),
-                    page: None,
                 },
             ),
             Spawn::Page { id, size, env, cwd } => (
                 id,
                 size,
                 Body::Page {
-                    process: crate::page_program::PageProgram::spawn(
+                    command: match birth.launch {
+                        LaunchKind::Page { command } => command,
+                        LaunchKind::Terminal { .. } => {
+                            return Err(io::Error::other("terminal launch for page"));
+                        }
+                    },
+                    process: Box::new(crate::page_program::PageProgram::spawn(
                         &birth.program.argv,
                         env,
                         birth.program.cwd,
                         cwd,
                         io.poll,
-                    )?,
+                    )?),
                 },
             ),
+        };
+        let location = match &body {
+            Body::Terminal { .. } => crate::webview::Location::Terminal { page: None },
+            Body::Page { .. } => crate::webview::Location::Page {
+                path: "/".to_owned().try_into().map_err(io::Error::other)?,
+            },
         };
         Ok(Pane {
             id,
@@ -158,11 +189,17 @@ impl Pane {
             close: birth.close,
             fixed_title: birth.fixed_title,
             close_confirm: birth.close_confirm,
-            membership: birth.runtime.map(|key| Membership::Born { key }),
+            creation_runtime,
+            creation_dir,
+            membership,
             token,
             model: PaneModel::default(),
             inbox: Inbox::default(),
-            webview: crate::webview::PaneWebview::default(),
+            webview: crate::webview::PaneWebview {
+                location,
+                serial: 0,
+                serving: None,
+            },
         })
     }
 
@@ -197,6 +234,25 @@ impl Pane {
         }
     }
 
+    pub(crate) fn saved_facts(
+        &self,
+        hostname: &str,
+    ) -> (&Body, Option<&RuntimeKey>, Option<PathBuf>) {
+        let place = match &self.creation_dir {
+            crate::runtime::pane::Dir::Host(_) => crate::pane_proc::Place::Host(hostname),
+            crate::runtime::pane::Dir::Runtime(_) | crate::runtime::pane::Dir::Default => {
+                crate::pane_proc::Place::Runtime
+            }
+        };
+        let directory = match &self.body {
+            Body::Terminal { proc, .. } => proc
+                .saved_directory(place)
+                .or_else(|| self.creation_dir.path().map(std::path::Path::to_path_buf)),
+            Body::Page { process, .. } => process.directory().map(std::path::Path::to_path_buf),
+        };
+        (&self.body, self.creation_runtime.as_ref(), directory)
+    }
+
     pub(crate) fn body_mut(&mut self) -> &mut Body {
         &mut self.body
     }
@@ -207,14 +263,14 @@ impl Pane {
     pub(crate) fn child_pid(&self) -> Option<ko_sys::pid::Pid> {
         match &self.body {
             Body::Terminal { proc, .. } => proc.child_pid(),
-            Body::Page { process } => Some(process.pid()),
+            Body::Page { process, .. } => Some(process.pid()),
         }
     }
 
     pub(crate) fn cwd(&self) -> &[u8] {
         match &self.body {
             Body::Terminal { proc, .. } => proc.cwd(),
-            Body::Page { process } => process
+            Body::Page { process, .. } => process
                 .directory()
                 .map_or(&[], |path| path.as_os_str().as_encoded_bytes()),
         }
@@ -228,7 +284,7 @@ impl Pane {
     ) -> Option<PathBuf> {
         match &self.body {
             Body::Terminal { proc, .. } => proc.directory(place, foreground, resolve),
-            Body::Page { process } => process
+            Body::Page { process, .. } => process
                 .directory()
                 .and_then(|path| resolve(path.to_owned())),
         }
@@ -255,15 +311,15 @@ impl Pane {
     }
 
     pub(crate) fn page(&self) -> Option<&ko_wire::protocol::webview::Page> {
-        match &self.body {
-            Body::Terminal { page, .. } => page.as_ref(),
-            Body::Page { .. } => None,
+        match &self.webview.location {
+            crate::webview::Location::Terminal { page } => page.as_ref(),
+            crate::webview::Location::Page { .. } => None,
         }
     }
 
     pub(crate) fn set_page(&mut self, next: Option<ko_wire::protocol::webview::Page>) -> bool {
-        match &mut self.body {
-            Body::Terminal { page, .. } if *page != next => {
+        match &mut self.webview.location {
+            crate::webview::Location::Terminal { page } if *page != next => {
                 *page = next;
                 true
             }
@@ -273,9 +329,14 @@ impl Pane {
 
     pub(crate) fn surface(&self) -> ko_wire::protocol::Surface {
         let serving = self.webview.serving.is_some();
-        match &self.body {
-            Body::Page { .. } => ko_wire::protocol::Surface::Page { serving },
-            Body::Terminal { page, .. } => ko_wire::protocol::Surface::Terminal {
+        match &self.webview.location {
+            crate::webview::Location::Page { path } => ko_wire::protocol::Surface::Page {
+                serving,
+                page: ko_wire::protocol::webview::Page {
+                    path: path.clone().into(),
+                },
+            },
+            crate::webview::Location::Terminal { page } => ko_wire::protocol::Surface::Terminal {
                 webview: (page.is_some() || serving).then(|| ko_wire::protocol::webview::Webview {
                     page: page.clone(),
                     serving,
@@ -287,14 +348,14 @@ impl Pane {
     pub(crate) fn token_ready(&self) -> Option<Token> {
         match &self.body {
             Body::Terminal { proc, .. } => proc.token(),
-            Body::Page { process } => process.token(),
+            Body::Page { process, .. } => process.token(),
         }
     }
 
     pub(crate) fn shutdown(&mut self, io: &mut Io<'_>) {
         match &mut self.body {
             Body::Terminal { proc, .. } => proc.shutdown(io),
-            Body::Page { process } => process.shutdown(io.poll),
+            Body::Page { process, .. } => process.shutdown(io.poll),
         }
     }
 

@@ -203,18 +203,25 @@ impl State {
                 layout
                     .session(*id)
                     .ok_or_else(|| Error::new(ErrorKind::Missing, format!("no session {id}")))?
-                    .id,
+                    .id(),
             ),
             Some(SessionRef::Name(name)) => Some(
                 layout
                     .sessions
                     .iter()
-                    .find(|session| session.name == *name)
+                    .find(|session| session.name() == name)
                     .ok_or_else(|| Error::new(ErrorKind::Missing, "no such session"))?
-                    .id,
+                    .id(),
             ),
             None => session_of(pane.parent).or_else(|| session_of(caller)),
         };
+        if let Some(id) = chosen
+            && layout
+                .session(id)
+                .is_some_and(|session| session.open().is_none())
+        {
+            return Err(Error::new(ErrorKind::Refused, format!("{id} is closed")));
+        }
         let mut draft = DraftLayout::from(layout);
         match chosen {
             Some(id) => {
@@ -348,6 +355,10 @@ impl State {
     }
 
     pub(super) fn kill_pane(&mut self, poll: &mut Poll, pane: PaneId) {
-        self.delete(poll, crate::layout::Remove::Pane(pane));
+        self.delete(
+            poll,
+            crate::layout::Remove::Pane(pane),
+            crate::saved::Cause::Change,
+        );
     }
 }

@@ -27,6 +27,13 @@ facts (protocol.md, section 7):
 Nothing caches these facts. A pane can move between windows and
 sessions while its process runs.
 
+**The saved sessions, for what outlives the server.** Each open
+session's file under `<dir>/sessions/` (design-ko.md, "Saved
+sessions" in 4.5) is derived from the document and the pane records
+and written by the server only. It is read only at the server's start,
+where each file becomes a closed session, and at the opening of that
+session. No client reads it.
+
 **Harness identity and session state.** See [design-koa.md](design-koa.md#extension-boundary-and-identity) for koa's identity publication and registry; ko keeps only pane state.
 
 Only OSC 7501 root records supply status, from the terminal or, in a
@@ -423,6 +430,25 @@ tab starts there (protocol.md, section 15, "The cwd of a new pane").
 The real hostname matters: the same integrations run on the far side
 of `ko ssh`, and the server ignores a host pane's report for another
 host.
+
+**Resume.** With `KO_RESUME` set (a restored pane whose program
+reported OSC 7577; protocol.md, section 17), the integration removes
+it from the environment when it loads, so no child shell inherits it,
+and runs `command ko shell --resume FILE` once, at the first prompt,
+after the user's own prompt hooks, so a hook such as direnv's has set
+the environment first. The command is a job of the shell in the
+pane's pty: when it ends, the user has a prompt. No shell text is made
+from the command; only the file's path is quoted. bash runs it from a
+`PROMPT_COMMAND` entry after the user's, also with `promptvars` off,
+and gives it OSC 133 `C` and `D` marks. zsh runs it from a one-shot
+`zle-line-init` hook, which runs after every `precmd` hook: the hook
+puts the line into the buffer and accepts it, so preexec and the
+marks run as for a typed command. A buffer that another hook prepared
+is pushed and comes back at the next prompt, and a one-shot
+`zshaddhistory` hook keeps exactly that line out of the history. zsh
+without ZLE, plain mode and fish do not resume; the spec permits it.
+The ko bin directory is first on `PATH` before the integration loads,
+so `ko` resolves at the first prompt.
 
 **Completion.** Every primed shell completes `ko` with no change to the user's
 dotfiles. The shells ask the `ko` that the pane's PATH resolves (the

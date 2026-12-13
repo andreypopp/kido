@@ -465,15 +465,27 @@ pub(crate) fn handle(state: &mut State, poll: &mut Poll, index: usize, incoming:
             reply::<routes::PatchPane>(&mut state.conns[index], result);
         }
         Request::DeletePane { id } => {
-            state.delete(poll, crate::layout::Remove::Pane(id));
+            state.delete(
+                poll,
+                crate::layout::Remove::Pane(id),
+                crate::saved::Cause::Change,
+            );
             ok::<routes::DeletePane>(&mut state.conns[index], &Empty {});
         }
         Request::DeleteWindow { id } => {
-            let deleted = state.delete(poll, crate::layout::Remove::Window(id));
+            let deleted = state.delete(
+                poll,
+                crate::layout::Remove::Window(id),
+                crate::saved::Cause::Change,
+            );
             ok_or_missing::<routes::DeleteWindow>(&mut state.conns[index], deleted, "window");
         }
         Request::DeleteSession { id } => {
-            let deleted = state.delete(poll, crate::layout::Remove::Session(id));
+            let deleted = state.delete(
+                poll,
+                crate::layout::Remove::Session(id),
+                crate::saved::Cause::Change,
+            );
             ok_or_missing::<routes::DeleteSession>(&mut state.conns[index], deleted, "session");
         }
         Request::Input { id, body } => {
@@ -1316,9 +1328,21 @@ mod tests {
         }
     }
 
-    fn hello(extra: &str, focused: bool, cols: u16, rows: u16) -> String {
+    fn hello(
+        id_space: &ko_wire::ids::IdSpace,
+        extra: &str,
+        focused: bool,
+        cols: u16,
+        rows: u16,
+    ) -> String {
+        let extra = extra.trim_end_matches(',');
+        let extra = if extra.is_empty() {
+            String::new()
+        } else {
+            format!(",{extra}")
+        };
         format!(
-            r#"{{"type":"hello","webview":false,"name":"t",{extra}"focused":{focused},"sizing":{{"type":"windows","viewport":{{"cols":{cols},"rows":{rows}}},"windows":[]}}}}"#
+            r#"{{"type":"hello","webview":false,"name":"t","selection":{{"id_space":"{id_space}"{extra}}},"focused":{focused},"sizing":{{"type":"windows","viewport":{{"cols":{cols},"rows":{rows}}},"windows":[]}}}}"#
         )
     }
 
@@ -1378,7 +1402,7 @@ mod tests {
     #[test]
     fn a_client_gets_the_layout_after_its_welcome_and_every_change_after_that() {
         let mut server = harness("layout-events");
-        let mut peer = server.peer(&hello("", false, 80, 24));
+        let mut peer = server.peer(&hello(server.state.saved.id_space(), "", false, 80, 24));
         let joined = peer.events(&mut server);
         assert_eq!(kinds(&joined), ["welcome", "layout", "selected"]);
         assert_eq!(joined[2], json!({"type": "selected"}));
@@ -1422,7 +1446,7 @@ mod tests {
     #[test]
     fn a_failed_pane_start_rolls_the_whole_put_back() {
         let mut server = harness("rollback");
-        let mut peer = server.peer(&hello("", false, 80, 24));
+        let mut peer = server.peer(&hello(server.state.saved.id_space(), "", false, 80, 24));
         peer.events(&mut server);
         let before = server.state.layout_panes().snapshot;
         let reply = server.put(|layout| {
@@ -1446,7 +1470,7 @@ mod tests {
         server.put(|layout| {
             layout["sessions"] = json!([{"name":"s","windows":[{"tree":{"pane":{"new":cat()}}}]}])
         });
-        let mut peer = server.peer(&hello("", false, 80, 24));
+        let mut peer = server.peer(&hello(server.state.saved.id_space(), "", false, 80, 24));
         peer.events(&mut server);
         peer.send(
             &mut server,
@@ -1483,8 +1507,14 @@ mod tests {
         let mut server = harness("select");
         three_windows(&mut server);
         assert_eq!(windows(&server).len(), 3);
-        let mut a = server.peer(&hello(r#""pane":"pane_1","#, false, 80, 24));
-        let mut b = server.peer(&hello("", false, 80, 24));
+        let mut a = server.peer(&hello(
+            server.state.saved.id_space(),
+            r#""pane":"pane_1","#,
+            false,
+            80,
+            24,
+        ));
+        let mut b = server.peer(&hello(server.state.saved.id_space(), "", false, 80, 24));
         let joined = a.events(&mut server);
         assert_eq!(kinds(&joined), ["welcome", "layout", "selected pane_1"]);
         assert_eq!(
@@ -1574,7 +1604,13 @@ mod tests {
             layout["sessions"][0]["windows"][1]["tree"] = json!({"split": "h", "children": [
                 {"pane": "pane_2"}, {"pane": {"new": cat()}}]});
         });
-        let mut peer = server.peer(&hello(r#""pane":"pane_2","#, false, 80, 24));
+        let mut peer = server.peer(&hello(
+            server.state.saved.id_space(),
+            r#""pane":"pane_2","#,
+            false,
+            80,
+            24,
+        ));
         peer.events(&mut server);
         assert_eq!(
             server.reply("DELETE /panes/pane_2", "\r\n")[..12].to_owned(),
@@ -1640,10 +1676,22 @@ mod tests {
                 .collect()
         };
         assert_eq!(focused(&server), [false, false, false]);
-        let mut a = server.peer(&hello(r#""pane":"pane_1","#, true, 80, 24));
+        let mut a = server.peer(&hello(
+            server.state.saved.id_space(),
+            r#""pane":"pane_1","#,
+            true,
+            80,
+            24,
+        ));
         a.events(&mut server);
         assert_eq!(focused(&server), [true, false, false]);
-        let mut b = server.peer(&hello(r#""pane":"pane_1","#, false, 80, 24));
+        let mut b = server.peer(&hello(
+            server.state.saved.id_space(),
+            r#""pane":"pane_1","#,
+            false,
+            80,
+            24,
+        ));
         b.events(&mut server);
         a.send(
             &mut server,
@@ -1673,7 +1721,13 @@ mod tests {
             layout["sessions"][0]["windows"][0]["tree"] = json!({"split": "h", "children": [
                 {"pane": "pane_1"}, {"pane": {"new": cat()}}]});
         });
-        let mut peer = server.peer(&hello(r#""pane":"pane_4","#, true, 80, 24));
+        let mut peer = server.peer(&hello(
+            server.state.saved.id_space(),
+            r#""pane":"pane_4","#,
+            true,
+            80,
+            24,
+        ));
         peer.events(&mut server);
         peer.send(
             &mut server,
@@ -1696,16 +1750,46 @@ mod tests {
                 {"pane": "pane_1"}, {"pane": {"new": cat()}}]});
         });
         let pane_of = |server: &Harness, client| server.current(client).unwrap().pane.to_string();
-        let _unfocused = server.peer(&hello(r#""pane":"pane_1","#, false, 80, 24));
-        let _focused = server.peer(&hello(r#""pane":"pane_4","#, true, 80, 24));
-        let _third = server.peer(&hello(r#""window":"window_1","#, false, 80, 24));
+        let _unfocused = server.peer(&hello(
+            server.state.saved.id_space(),
+            r#""pane":"pane_1","#,
+            false,
+            80,
+            24,
+        ));
+        let _focused = server.peer(&hello(
+            server.state.saved.id_space(),
+            r#""pane":"pane_4","#,
+            true,
+            80,
+            24,
+        ));
+        let _third = server.peer(&hello(
+            server.state.saved.id_space(),
+            r#""window":"window_1","#,
+            false,
+            80,
+            24,
+        ));
         assert_eq!(pane_of(&server, 3), "pane_4");
-        let mut gains = server.peer(&hello(r#""pane":"pane_1","#, false, 80, 24));
+        let mut gains = server.peer(&hello(
+            server.state.saved.id_space(),
+            r#""pane":"pane_1","#,
+            false,
+            80,
+            24,
+        ));
         gains.send(
             &mut server,
             r#"{"type":"select","request":1,"pane":"pane_4"}"#,
         );
-        let _fourth = server.peer(&hello(r#""window":"window_1","#, false, 80, 24));
+        let _fourth = server.peer(&hello(
+            server.state.saved.id_space(),
+            r#""window":"window_1","#,
+            false,
+            80,
+            24,
+        ));
         assert_eq!(
             pane_of(&server, 5),
             "pane_4",
@@ -1716,7 +1800,13 @@ mod tests {
             r#"{"type":"select","request":1,"pane":"pane_1"}"#,
         );
         gains.send(&mut server, r#"{"type":"focused","focused":true}"#);
-        let _fifth = server.peer(&hello(r#""window":"window_1","#, false, 80, 24));
+        let _fifth = server.peer(&hello(
+            server.state.saved.id_space(),
+            r#""window":"window_1","#,
+            false,
+            80,
+            24,
+        ));
         assert_eq!(
             pane_of(&server, 6),
             "pane_1",
@@ -1757,7 +1847,7 @@ mod tests {
     #[test]
     fn a_new_pane_arrives_in_its_layout_event_before_any_event_of_its_own() {
         let mut server = harness("pane-order");
-        let mut peer = server.peer(&hello("", false, 80, 24));
+        let mut peer = server.peer(&hello(server.state.saved.id_space(), "", false, 80, 24));
         peer.events(&mut server);
         let revision = server.state.layout_panes().snapshot.revision;
         let titled = json!({

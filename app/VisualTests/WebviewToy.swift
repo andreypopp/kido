@@ -133,6 +133,10 @@ final class WebviewToy: @unchecked Sendable {
                 if path.contains("held") { heldPreviews.append(connection) } else { previewReply(connection, path: String(path)) }
                 return
             }
+            if text.hasPrefix("GET /unavailable ") {
+                connection.send(content: Data("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8), completion: .contentProcessed { _ in connection.cancel() })
+                return
+            }
             if text.hasPrefix("GET /held ") { documents.append(connection); return }
             if text.hasPrefix("GET /encoded ") {
                 encodedHead = text

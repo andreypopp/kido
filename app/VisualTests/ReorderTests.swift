@@ -175,9 +175,9 @@ import PaneGeometry
 
     func testWindowDragCarriesAndHidesItsWholeGroup() async throws {
         let snapshot = sidebarFixture { snapshot in
-            var extra = snapshot.sessions[0].nodes[1].group.children[1]
+            var extra = snapshot.sessions[0].openNodes[1].group.children[1]
             extra.pane.id = PaneID(number: 1458)
-            snapshot.sessions[0].nodes[1].group.children.append(extra)
+            snapshot.sessions[0].openNodes[1].group.children.append(extra)
         }
         let owner = try owner(snapshot)
         let list = owner.sidebar.list, table = list.visualTable as! Table
@@ -226,7 +226,7 @@ import PaneGeometry
         let owner = try owner(snapshot)
         let list = owner.sidebar.list, table = list.visualTable
         let main = SessionID(number: 0)
-        for root in snapshot.sessions[0].nodes.map(\.window) {
+        for root in snapshot.sessions[0].openNodes.map(\.window) {
             let row = try XCTUnwrap(list.visualRows.firstIndex { $0.id.session == main && $0.root == root })
             _ = try await nativeDrop(list, start: row, cancel: true, midway: {
                 let rows = list.visualRows.filter { $0.id.session == main }
@@ -236,8 +236,8 @@ import PaneGeometry
                 XCTAssertEqual(Set(roots).count, roots.count)
             }) { self.center(table, 0) }
         }
-        let first = snapshot.sessions[0].nodes[0].window
-        let last = snapshot.sessions[0].nodes[2].window
+        let first = snapshot.sessions[0].openNodes[0].window
+        let last = snapshot.sessions[0].openNodes[2].window
         let row = try XCTUnwrap(list.visualRows.firstIndex { $0.root == first && $0.id.session == main })
         let result = try await nativeDrop(list, start: row) {
             self.center(table, list.visualRows.firstIndex { $0.root == last }!, dy: -10)

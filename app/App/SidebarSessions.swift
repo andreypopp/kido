@@ -8,7 +8,7 @@ struct SessionDestination: Equatable {
     let selection: Selection
 }
 
-enum SessionAction { case newWindow, newAgent, openWindow, rename, close, reconnect }
+enum SessionAction { case open, newWindow, newAgent, openWindow, rename, close, reconnect }
 
 enum LocationAction { case connect(Host), reconnect(UUID), create(UUID), disconnect(UUID), removeRecent(Host) }
 
@@ -38,14 +38,22 @@ struct SessionSection {
     let target: SessionMenuRow.Target
     let name: String
     let place: SessionMenuRow.Place
-    let presence: SessionMenuRow.Presence
-    let snapshot: Snapshot
-    let scope: SidebarScope
-    let projection: PaneProjection
+    enum Content { case open(SessionMenuRow.Presence, Snapshot, SidebarScope, PaneProjection), closed, opening }
+    let content: Content
+    var presence: SessionMenuRow.Presence { if case .open(let presence, _, _, _) = content { presence } else { .unshown } }
+    var snapshot: Snapshot? { if case .open(_, let snapshot, _, _) = content { snapshot } else { nil } }
+    var projection: PaneProjection { if case .open(_, _, _, let projection) = content { projection } else { PaneProjection(nil) } }
+    init(target: SessionMenuRow.Target, name: String, place: SessionMenuRow.Place, presence: SessionMenuRow.Presence, snapshot: Snapshot, scope: SidebarScope, projection: PaneProjection) {
+        self.target = target; self.name = name; self.place = place
+        content = .open(presence, snapshot, scope, projection)
+    }
+    init(target: SessionMenuRow.Target, name: String, place: SessionMenuRow.Place, content: Content) {
+        self.target = target; self.name = name; self.place = place; self.content = content
+    }
 }
 
 struct SessionHeader: Equatable {
-    enum Disclosure: Equatable { case open, folded([SidebarRow.HiddenChild]) }
+    enum Disclosure: Equatable { case open, folded([SidebarRow.HiddenChild]), closed, opening }
     let target: SessionMenuRow.Target
     let name: String
     let place: SessionMenuRow.Place
@@ -122,12 +130,19 @@ enum SidebarContent {
                 }
                 let suffix: [SidebarEntry] = if case .local(let connection, .ready, _) = group { [.newSession(connection)] } else { [] }
                 return prefix + group.sessions.flatMap { section -> [SidebarEntry] in
-                let rows = captions(section.target, sidebarRows(section.snapshot, scope: section.scope, expanded: expanded[section.target] ?? [], pending: pending[section.target]))
-                let closed = folded.contains(section.target)
-                let header = SessionHeader(target: section.target, name: section.name, place: section.place,
-                                           presence: section.presence, availability: state,
-                                           disclosure: closed ? .folded(sidebarSessionSummary(section.snapshot, session: section.target.session)) : .open)
-                return [.session(header)] + (closed ? [] : rows.map { .pane(section.target, $0) })
+                    let disclosure: SessionHeader.Disclosure
+                    let rows: [SidebarRow]
+                    switch section.content {
+                    case .closed: disclosure = .closed; rows = []
+                    case .opening: disclosure = .opening; rows = []
+                    case .open(_, let snapshot, let scope, _):
+                        let isFolded = folded.contains(section.target)
+                        disclosure = isFolded ? .folded(sidebarSessionSummary(snapshot, session: section.target.session)) : .open
+                        rows = isFolded ? [] : captions(section.target, sidebarRows(snapshot, scope: scope, expanded: expanded[section.target] ?? [], pending: pending[section.target]))
+                    }
+                    let header = SessionHeader(target: section.target, name: section.name, place: section.place,
+                                               presence: section.presence, availability: state, disclosure: disclosure)
+                    return [.session(header)] + rows.map { .pane(section.target, $0) }
                 } + suffix
             }
         }

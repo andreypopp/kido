@@ -216,7 +216,7 @@ import XCTest
     private func receive() {
         guard let client, let next = try? client.model() else { return }
         koModel = next
-        if next.selection.session == nil, let first = next.layout.layout.sessions.first { try? client.select(KO_SELECT_SESSION, first.id) }
+        if next.selection.session == nil, let first = next.layout.layout.openSessions.first { try? client.select(KO_SELECT_SESSION, first.id) }
         model = SessionModel(next)
         let windows = next.layout.layout.windows
         session.update(windows, shown: model.window, selected: next.selection.pane, marks: next.runtimeMarks)

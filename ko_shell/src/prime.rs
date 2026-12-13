@@ -225,7 +225,7 @@ pub(crate) fn local(
 ) -> io::Result<Vec<(String, String)>> {
     let with_path = |integration: &str| {
         format!(
-            "{integration}{}",
+            "{}{integration}",
             bin_dir.map_or(String::new(), path_prepend_script)
         )
     };

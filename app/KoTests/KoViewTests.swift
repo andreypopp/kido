@@ -186,7 +186,7 @@ final class Decoded: @unchecked Sendable {
         XCTAssertEqual(model.outline, [.session(.init(id: session, name: "s")), .pane(.init(id: pane, window: window))])
 
         let request = try connection.select(KO_SELECT_WINDOW, window)
-        wait("the selection") { recorder.events.contains(.selected(request: request, session: session, window: window, pane: pane)) }
+        wait("the selection") { recorder.events.contains(.selected(request: request, session: session, window: window, pane: pane, error: nil)) }
         try connection.focus(true)
         try connection.observe([pane], attending: true)
 
