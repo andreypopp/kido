@@ -1656,13 +1656,24 @@ does not end the turn: the agent can post several messages, into
 different topics, in one turn.
 
 - **The stream.** pi parses a tool call's partial arguments on each
-  delta. The transcript reserves an empty post item at a call's first
-  delta, so the posts of one message keep the order of their calls,
-  live and in a rebuild. The item shows when the `topic` argument
-  resolves to a known topic and the `message` argument exists, and its
-  text grows by patches; the schema names `topic` before `message`
-  for this. A post into a topic that the call makes shows whole at the
-  execution.
+  delta, but a partial string does not say whether it is complete: a
+  prefix of a name can equal another topic's name or an old alias. So
+  while the call streams, the post is only the pending "post to …"
+  step, and no post item exists. The transcript resolves the `topic`
+  argument only when it is complete: when a later key follows it in
+  the parsed arguments (pi's parser adds a key only when its value
+  starts, after the string before it closed), or when the call's
+  arguments are complete (pi's `toolcall_end`, or the message's end).
+  A known topic then makes the post item, with the text so far, in
+  its topic, and its text grows from there; the schema names `topic`
+  before `message` for this, and a call that writes `message` first
+  shows its post whole at the end. The post item goes out whole, with
+  its topic as a rebuild gives it, when it is placed and whenever its
+  topic changes; between those, its text grows by suffix patches to an
+  item that already carries the topic, so live and a reconnect place
+  it the same. A post into
+  a topic that the call makes shows whole at the execution, so it can
+  follow a later call's post of the same message.
 - **The execution.** The tool calls the view's `post`, which holds
   every rule: it resolves the topic (`resolveTopicRef`, "Topics of
   work"), makes a new name's topic, restores an archived topic with
