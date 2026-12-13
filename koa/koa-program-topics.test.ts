@@ -22,6 +22,40 @@ async function finished(app: App, text: string, topic = A) {
   await app.until(ofType('item', record => record.item.kind === 'assistant' && record.item.final), cursor);
   await app.until(ofType('state', record => !record.working), app.count() - 1);
 }
+test('archive notices enter context without a turn or a page row', { timeout: 15000 }, async t => {
+  const app = await realFixture(t, { settings: { koa: { topics: { model: 'off' } } }, replies: [
+    { text: 'initial' }, { text: 'next' },
+    { tools: [{ name: 'post_message', args: { topic: A, message: 'New input answer' } }] }, { text: 'done' },
+  ], extensions: { 'back.ts': `export default function(pi){pi.registerCommand('back',{description:'rebuild',handler:async(_args,ctx)=>{const entry=ctx.sessionManager.getLeafId();await ctx.navigateTree(entry,{summarize:false})}})}` } });
+  await finished(app, 'Archive subject');
+  await app.post('topics/name', { topic: A, name: 'Archive subject' });
+  const notices = () => branch(app).flatMap(entry => entry.type === 'custom_message' && entry.customType === 'koa.topic-notice' ? [entry] : []);
+  const before = await pageItems(app), cursor = app.count();
+  assert.equal((await app.post('topics/archive', { topic: A, archived: true })).status, 200);
+  assert.equal(notices().length, 1);
+  assert.equal(notices()[0].content, `[topic ${A}: Archive subject] The user archived this topic. Post into it only when it has new input.`);
+  assert.equal(notices()[0].display, false);
+  assert.equal(state(app).working, false); assert.equal(app.provider.requests.length, 1);
+  assert.deepEqual((await pageItems(app)).items, before.items);
+  assert.equal(app.records().slice(cursor).filter(ofType('item')).length, 0);
+  await app.post('topics/archive', { topic: A, archived: true });
+  assert.equal(notices().length, 1);
+  await finished(app, 'Next request');
+  assert.match(JSON.stringify(app.provider.requests[1].body.messages), /The user archived this topic\. Post into it only when it has new input\./);
+  await app.post('topics/archive', { topic: A, archived: false });
+  assert.equal(notices().length, 2);
+  assert.equal(notices()[1].content, `[topic ${A}: Archive subject] The user restored this topic from the archive.`);
+  await app.post('topics/archive', { topic: A, archived: true });
+  await finished(app, 'New input');
+  assert.equal(notices().length, 3);
+  const current = state(app); assert.ok('topics' in current); assert.equal(current.topics.find(row => row.id === A)?.archived, false);
+  const rows = (await pageItems(app)).items;
+  const rebuild = app.count(); await send(app, '/back'); await app.until(ofType('reset'), rebuild);
+  assert.equal((await pageItems(app)).items.some(item => JSON.stringify(item).includes('The user archived this topic') || JSON.stringify(item).includes('The user restored this topic')), false);
+  assert.equal(rows.some(item => JSON.stringify(item).includes('The user archived this topic')), false);
+  assert.deepEqual(app.provider.violations, []);
+});
+
 test('root posts go to their topics and copy excludes plain model output', { timeout: 15000 }, async t => {
   const app = await realFixture(t, { settings: { koa: { topics: { model: 'off' } } }, replies: [
     { text: 'Private work', tools: [{ name: 'post_message', args: { topic: A, message: 'Answer A' }, pieces: 8 }, { name: 'post_message', args: { topic: 'Another subject', message: 'Answer B' } }] },

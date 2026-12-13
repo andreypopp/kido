@@ -1623,6 +1623,17 @@ acts on its target, an unknown or dropped id is refused, and a
 request that changes nothing appends nothing. A topic can be archived
 while the session works.
 
+An archive and a restore tell the agent: after the edit the view sends
+one hidden custom message (`koa.topic-notice`) through pi's
+`sendCustomMessage` with no `triggerTurn`, which names the topic as the
+context's line does and says that the user archived it (post into it
+only when it has new input) or restored it. It starts no turn: with no
+run, and during a compaction outside a run, pi appends it at once; in
+a run, after the current model step (`koa/koa-pi-topics.test.ts`
+pins both). It shows no row. A request that changes nothing sends
+nothing, and the agent's own restore by a post sends none. A
+compaction can summarize it away; `list_topics` is the state.
+
 A move names its row by the feed's epoch and seq (a tree navigation
 rebuilds the feed and uses the seqs again). A user's message and a
 post can move; the view derives the message's key from the item and

@@ -12,7 +12,7 @@ import { parseTopicId, parseTopicName } from './records.ts';
 
 test('posts make named topics, restore archives, move alone and set the root sidebar', t => {
   const dir = mkdtempSync('/tmp/koa-view-post-'), manager = SessionManager.inMemory(dir);
-  const session: AgentSession = Object.assign(Object.create(null), { sessionManager: manager });
+  const session: AgentSession = Object.assign(Object.create(null), { sessionManager: manager, async sendCustomMessage(message: Parameters<AgentSession['sendCustomMessage']>[0]) { manager.appendCustomMessageEntry(message.customType, message.content, message.display, message.details); } });
   const runtime: AgentSessionRuntime = Object.assign(Object.create(null), { cwd: dir });
   let line = '';
   const view = createView({ sessionEntryToContextMessages, root: { small: undefined, warning(error) { throw error; }, namingDeadlineMs: 1000 }, dir, metrics: false, attached: attachments(dir), name: 'test', cwd: dir, home: dir, agent: () => ({ session, runtime }), compose: () => { throw Error('starting'); }, status(_value, text) { line = text; }, title() {}, closed: () => false, cancelEditor() {}, shutdown() {}, agentsChanged() {}, changed() {} });
@@ -28,9 +28,15 @@ test('posts make named topics, restore archives, move alone and set the root sid
   assert.match(view.post('second', 'work', 'Posted second'), /Posted to topic/);
   assert.equal(view.topicsState().topics.length, 1);
   view.archiveTopic(topic, true);
+  const notices = manager.getBranch().filter(entry => entry.type === 'custom_message');
+  assert.equal(notices.length, 1);
+  assert.ok(notices[0].type === 'custom_message');
+  assert.equal(notices[0].customType, 'koa.topic-notice');
+  assert.equal(notices[0].display, false);
+  assert.equal(notices[0].content, `[topic ${topic}: Work] The user archived this topic. Post into it only when it has new input.`);
   assert.match(view.post('third', topic, 'Restored'), /restored from the archive/);
   assert.equal(view.topicsState().topics[0].archived, false);
-  assert.equal(manager.getBranch().some(entry => entry.type === 'custom_message'), false);
+  assert.deepEqual(manager.getBranch().filter(entry => entry.type === 'custom_message'), notices);
   const before = manager.getBranch().length;
   assert.throws(() => view.post('bad', 'dddddddd', 'bad'), /Unknown topic/);
   assert.throws(() => view.post('empty', 'New name', '  '), /empty/i);

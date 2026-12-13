@@ -418,7 +418,9 @@ export function createView(options: ViewOptions) {
     archiveTopic(id: TopicId, archived: boolean): TopicResult {
       const row = lookupTopic(id); if (!row) return { type: 'unknown' };
       if (row.archived === archived) return { type: 'unchanged' };
-      editTopic({ topic: row.id, change: { type: 'archive', archived } }); publish();
+      editTopic({ topic: row.id, change: { type: 'archive', archived } });
+      void options.agent().session.sendCustomMessage({ customType: 'koa.topic-notice', display: false, content: `[topic ${row.id}: ${row.name ?? 'New topic'}] ${archived ? 'The user archived this topic. Post into it only when it has new input.' : 'The user restored this topic from the archive.'}` });
+      publish();
       return { type: 'changed' };
     },
     mergeTopic(source: TopicId, target: TopicId): TopicResult {

@@ -51,6 +51,36 @@ test('real pi supplies partial tool arguments in updates and clears them on abor
   assert.deepEqual(call.arguments, {});
 });
 
+test('real pi hidden custom messages append without starting a turn, including compaction', { timeout: 15000 }, async t => {
+  const { session, manager, provider } = await fixture(t, [{ gate: 'step', text: 'first reply' }, { text: 'after notice' }, { text: 'history two' }, { gate: 'summary', text: 'Summary' }, { text: 'Split-turn summary' }]);
+  let runs = 0;
+  session.subscribe(event => { if (event.type === 'agent_start') runs++; });
+  const notice = (content: string) => session.sendCustomMessage({ customType: 'koa.topic-notice', content, display: false });
+  const recorded = (text: string) => manager.getBranch().some(entry => entry.type === 'custom_message' && entry.content === text);
+  await notice('idle notice');
+  assert.equal(recorded('idle notice'), true);
+  assert.equal(runs, 0); assert.equal(provider.requests.length, 0);
+  const running = session.prompt('first');
+  await pollUntil(() => provider.requests.length === 1, 5000, 'model step');
+  await notice('running notice');
+  assert.equal(recorded('running notice'), false);
+  provider.release('step'); await running;
+  const branch = manager.getBranch();
+  assert.ok(branch.findIndex(entry => entry.type === 'custom_message' && entry.content === 'running notice') > branch.findIndex(entry => entry.type === 'message' && entry.message.role === 'assistant'));
+  assert.equal(runs, 1);
+  await session.prompt('history two');
+  const compaction = session.compact();
+  await pollUntil(() => provider.requests.length === 4, 5000, 'summary request');
+  try {
+    await notice('compaction notice');
+    assert.equal(recorded('compaction notice'), true);
+    assert.equal(runs, 2);
+    assert.equal(provider.requests.length, 4);
+  } finally { provider.release('summary'); }
+  await compaction;
+  assert.deepEqual(provider.violations, []);
+});
+
 test('real pi queued user timestamps remain stable and messages keep send order', { timeout: 15000 }, async t => {
   const { session, manager, provider } = await fixture(t, [{ gate: 'first', text: 'first reply' }, { text: 'second reply' }, { text: 'third reply' }]);
   const starts = new Map<string, number>();
