@@ -5,7 +5,7 @@ import SidebarFeed
 enum Chrome {
     struct Theme: Equatable {
         let paper, ink, secondary, faint, strong, line, edge: NSColor
-        let accent, band, error, running, waiting: NSColor
+        let accent, band, childBand, childBar, error, running, waiting: NSColor
         let dark: Bool
         var outageAlpha: CGFloat { dark ? 0.65 : 0.5 }
         init(background: NSColor, foreground: NSColor, palette: [NSColor]) {
@@ -19,6 +19,8 @@ enum Chrome {
             edge = background.mixed(toward: foreground, amount: dark ? 0.18 : 0.28)
             accent = palette[4]
             band = background.mixed(toward: palette[4], amount: 0.12)
+            childBand = background.mixed(toward: palette[4], amount: dark ? 0.08 : 0.05)
+            childBar = background.mixed(toward: palette[4], amount: 0.35)
             error = palette[1]
             running = palette[2]
             waiting = palette[3]

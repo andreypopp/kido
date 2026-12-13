@@ -61,6 +61,57 @@ import XCTest
         }
     }
 
+    func testFocusedHierarchyTint() async throws {
+        try await start()
+        let owner = try sidebarOwner()
+        defer { owner.close() }
+        let sidebar = owner.sidebar
+        owner.window.setContentSize(NSSize(width: 900, height: 560))
+        owner.window.makeKeyAndOrderFront(nil)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("hierarchy-\(UUID().uuidString).yaml")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let board = NSPasteboard(name: .init(UUID().uuidString))
+        defer { board.releaseGlobally() }
+        for dark in [false, true] {
+            try "app: {theme: kido-\(dark ? "dark" : "light")}\n".write(to: file, atomically: true, encoding: .utf8)
+            let runtime = try XCTUnwrap(GhosttyRuntime(configFile: file.path, pasteboard: board))
+            owner.window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            sidebar.updateAppearance(runtime: runtime)
+            for floating in [false, true] {
+                sidebar.dismissFloating()
+                sidebar.isCollapsed = floating
+                for selected in [false, true] {
+                    if floating { sidebar.dismissFloating() }
+                    let snapshot = fixtureSnapshot(window: 1, pane: 10, [("main", [
+                        .window(.init(id: WindowID(number: 1), children: [
+                            fixtureItem(10, window: 1, "Focused agent", piLifecycle(), records: [
+                                .working(.init(id: "agent", title: "Review layout")),
+                                .idle(.init(id: "agent/check", selection: selected ? .selected : .offered, title: "Check nested rows")),
+                                .idle(.init(id: "job", title: "Preview service")),
+                            ]),
+                            fixtureItem(11, window: 1, "Sibling pane", shellLifecycle()),
+                        ])),
+                        .window(.init(id: WindowID(number: 2), children: [fixtureItem(12, window: 2, "Other window", shellLifecycle())])),
+                    ])])
+                    sidebar.list.showFixture(snapshot, expanded: snapshot.sidebarRowIDs)
+                    if floating { sidebar.focusSidebar(nil) }
+                    owner.window.makeFirstResponder(nil)
+                    try await settle()
+                    let root = try XCTUnwrap(owner.window.contentView?.superview)
+                    root.layoutSubtreeIfNeeded()
+                    sidebar.viewDidLayout()
+                    XCTAssertEqual(sidebar.list.visualRows.map(\.focus), selected
+                        ? [.within, .within, .selected, .within, .none, .none]
+                        : [.selected, .within, .within, .within, .none, .none])
+                    let card = sidebar.visualCard.convert(sidebar.visualCard.bounds, to: root)
+                    let crop = NSRect(x: max(0, card.minX - 4), y: card.minY, width: card.width + 8, height: card.height)
+                    let image = familyImage(of: root, in: crop, hosts: [])
+                    checkSnapshot { verifySnapshot(of: image, as: .pixels, named: "\(floating ? "floating" : "docked")-\(selected ? "record" : "pane")-\(dark ? "dark" : "light")", record: $0) }
+                }
+            }
+        }
+    }
+
     func testFloatingRowsStayInsideCard() async throws {
         try await start()
         let owner = try sidebarOwner()
