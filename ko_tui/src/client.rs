@@ -716,7 +716,7 @@ impl Client {
             .model
             .locate(pane)
             .and_then(|(_, window)| self.model.layout.layout.window(window?))
-            && window.zoom.is_some_and(|zoom| zoom != pane)
+            && hidden_by_zoom(window, pane)
             && self
                 .edit(Edit::Zoom {
                     window: window.id,
@@ -766,7 +766,9 @@ impl Client {
             return Ok(());
         };
         let window_id = window.id;
-        let zoom = window.zoom;
+        let zoom = window
+            .zoom
+            .filter(|_| self.pane().is_some_and(|pane| hidden_by_zoom(window, pane)));
         let geometry = geometry::window(window, &session.floats);
         if let Some(Drag {
             button,
@@ -806,7 +808,6 @@ impl Client {
         if let Some(zoom) = zoom
             && self.reconnecting.is_none()
             && self.pending_selection.is_none()
-            && self.pane() != Some(zoom)
         {
             self.select(zoom)?;
         }
@@ -1329,7 +1330,7 @@ impl Client {
             })
             .map(|cursor| (usize::from(cursor.x), usize::from(cursor.y)))
             .unwrap_or((0, 0));
-        let Some((_, window)) = self.shown() else {
+        let Some((session, window)) = self.shown() else {
             return Ok(());
         };
         if command == PaneSelect::Edge(Edge::Left)
@@ -1342,19 +1343,17 @@ impl Client {
         }
         let target = match command {
             PaneSelect::Next => cycle(
-                &window.panes(),
+                &pane_order(session, window),
                 Some(pane),
                 direction_steps(Direction::Next),
             ),
             PaneSelect::Last => self.last.panes.get(&window.id).copied().filter(|id| {
-                self.model
-                    .locate(*id)
-                    .is_some_and(|(_, id)| id == Some(window.id))
+                window.has(*id) || session.floats.iter().any(|float| float.pane == *id)
             }),
             PaneSelect::Edge(edge) => geometry::neighbour(window, pane, edge, cursor),
         };
         if let Some(target) = target {
-            if window.zoom.is_some_and(|zoom| zoom != target)
+            if hidden_by_zoom(window, target)
                 && self
                     .edit(Edit::Zoom {
                         window: window.id,
@@ -1373,7 +1372,7 @@ impl Client {
         let Some(pane) = self.pane() else {
             return Ok(());
         };
-        let Some((_, window)) = self.shown() else {
+        let Some((session, window)) = self.shown() else {
             return Ok(());
         };
         let edit = match command {
@@ -1403,9 +1402,12 @@ impl Client {
                 delta: dim(amount.cells()).into(),
             },
             PaneEdit::Swap(direction) => {
-                let Some(other) = cycle(&window.panes(), Some(pane), direction_steps(direction))
-                    .filter(|other| *other != pane)
-                else {
+                let Some(other) = cycle(
+                    &pane_order(session, window),
+                    Some(pane),
+                    direction_steps(direction),
+                )
+                .filter(|other| *other != pane) else {
                     return Ok(());
                 };
                 Edit::Swap { pane, other }
@@ -1426,18 +1428,9 @@ impl Client {
                         title: None,
                     }
                 } else {
-                    let Some(target) =
-                        [Some(window.focus), self.last.panes.get(&window.id).copied()]
-                            .into_iter()
-                            .flatten()
-                            .chain(window.panes())
-                            .find(|id| window.tree.contains(*id))
-                    else {
-                        return Ok(());
-                    };
                     Edit::Unfloat {
                         pane,
-                        target,
+                        target: window.focus,
                         edge: Edge::Right,
                     }
                 }
@@ -2387,9 +2380,43 @@ pub fn run_remote(
     )?)
 }
 
+fn hidden_by_zoom(window: &protocol::Window, pane: PaneId) -> bool {
+    window.zoom.is_some_and(|zoom| zoom != pane) && window.has(pane)
+}
+
+fn pane_order(session: &protocol::OpenSession, window: &protocol::Window) -> Vec<PaneId> {
+    let mut panes = window.panes();
+    panes.extend(
+        geometry::ordered_floats(&session.floats)
+            .into_iter()
+            .map(|float| float.pane),
+    );
+    panes
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zoom_hides_only_other_tiles_not_floats() {
+        let mut window: protocol::Window = protocol::decode(br#"{"id":"window_1","name":"w","vars":{},"cols":80,"rows":24,"focus":"pane_1","tree":{"split":"h","children":[{"pane":"pane_1","cols":40,"rows":24},{"pane":"pane_2","cols":39,"rows":24}]},"zoom":"pane_1"}"#).unwrap();
+        assert!(!hidden_by_zoom(&window, "pane_1".parse().unwrap()));
+        assert!(hidden_by_zoom(&window, "pane_2".parse().unwrap()));
+        assert!(!hidden_by_zoom(&window, "pane_4".parse().unwrap()));
+        window.zoom = None;
+        assert!(!hidden_by_zoom(&window, "pane_2".parse().unwrap()));
+    }
+
+    #[test]
+    fn pane_cycle_puts_session_floats_after_the_shown_windows_tiles() {
+        let session: protocol::OpenSession = protocol::decode(br#"{"id":"session_1","name":"s","vars":{},"windows":[{"id":"window_1","name":"w","vars":{},"cols":80,"rows":24,"focus":"pane_1","tree":{"split":"h","children":[{"pane":"pane_1","cols":40,"rows":24},{"pane":"pane_2","cols":39,"rows":24}]}},{"id":"window_2","name":"other","vars":{},"cols":80,"rows":24,"focus":"pane_3","tree":{"pane":"pane_3","cols":80,"rows":24}}],"floats":[{"pane":"pane_4","x":3,"y":2,"cols":10,"rows":5,"z":1,"border":true,"title":""},{"pane":"pane_5","x":3,"y":2,"cols":10,"rows":5,"z":0,"border":true,"title":""}]}"#).unwrap();
+        let panes = pane_order(&session, &session.windows[0]);
+        let expected = ["pane_1", "pane_2", "pane_5", "pane_4"].map(|id| id.parse().unwrap());
+        assert_eq!(panes, expected);
+        assert_eq!(cycle(&panes, Some(expected[1]), 1), Some(expected[2]));
+        assert_eq!(cycle(&panes, Some(expected[3]), 1), Some(expected[0]));
+    }
 
     #[test]
     fn consecutive_drag_motions_keep_only_the_last_before_other_events() {

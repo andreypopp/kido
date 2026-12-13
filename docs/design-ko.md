@@ -650,12 +650,20 @@ terminal's input, and `ko_tui::input` translates its events.
 `ko_tui/src/geometry.rs` walks the window into one rectangle for each
 leaf, with one divider cell between the children of a split, as the
 document reserves it, and a junction glyph where dividers meet. The
-active pane's dividers are green. A zoomed window has one rectangle,
-the zoomed pane, and only that pane has a view: closing the hidden
-panes' views keeps the server's write work proportional to the screen,
-and a snapshot reload on unzoom costs milliseconds. Floats are drawn
-after the tree in `z` order, with their border outside the content
-and clipped to the pane area. The module is pure, in `ko_tui` and not
+active pane's dividers are green. A zoomed window has one tiled
+rectangle, the zoomed pane, and of the tiled panes only that pane has
+a view: closing the hidden panes' views keeps the server's write work
+proportional to the screen, and a snapshot reload on unzoom costs
+milliseconds. The session's floats are drawn over whichever window
+the client shows, zoomed or not, after the tree in `z` order, with
+their border outside the content. A float's box is its content plus
+the border. A box that does not fit the window's `cols` and `rows` moves into
+them by the least distance; on an axis where it is larger, it starts
+at 0 and its content is cut at the right or bottom so that the box
+fills the area. The renderer clips the pane's frame to the cut
+rectangle. This placement is the client's display only: it sends no
+edit, so a small terminal never changes a float that another client
+shows. The module is pure, in `ko_tui` and not
 in `ko_client`, because it has one user: Kido.app computes its
 rectangles in Swift (`PaneGeometry`) and keeps them. A dead pane's
 line is the last row of its rectangle. Keys go to the active pane, the client's current pane;
@@ -801,12 +809,15 @@ A refused edit (a float cannot be split, the pane is gone) does not
 end the client. After a split the client selects the new pane, as
 Kido.app does; a split of a zoomed pane ends the zoom, so the new
 pane is visible. Selection commands only send `Select`: `o` takes the
-next pane in document order, floats after the tree; `;` the pane the
-client showed before in that window; a direction the neighbour across
+next pane of the window's tiled panes in document order, then the
+session's floats in `z` order, and `{` and `}` swap along the same
+order; `;` the pane the client showed before in that window, a tiled
+pane of it or a float of its session; a direction the neighbour across
 the divider on that side whose span holds the active pane's cursor
 row or column, else the one with the largest overlap, with no wrap.
 Floats are never neighbours, and a float has none. A direction to a
-pane that a zoom hides ends the zoom first. Selection and resize keys
+pane that a zoom hides ends the zoom first; a float is never hidden,
+so its selection keeps the zoom. Selection and resize keys
 repeat as tmux's `bind -r` does: for 500 ms after one, another
 repeatable key acts without the prefix. `C-a l` selects the right
 neighbour, the user's choice over tmux's last window, which is
@@ -821,7 +832,7 @@ new float is `C-a %` then `C-a *`. The client core
 (`ko_client/src/edit.rs`) places a float with no geometry: half of its
 window, rounded up, centred in it, with the window's `cell_px`; the
 server has no room from which to place one. A float docks on the
-right of a tiled pane of the shown window. `C-a !` is `Edit::BreakPane`, an
+right of the shown window's `focus`, its last active tiled pane. `C-a !` is `Edit::BreakPane`, an
 edit of `ko_client`, so Kido.app and `ko layout edit` share it: a
 tiled pane leaves its window and becomes the tree of a new window
 after it, which takes the name of the window it leaves, and a float

@@ -225,24 +225,22 @@ pub(crate) fn neighbour(
 }
 
 pub(crate) fn window(window: &Window, floats: &[ko_wire::protocol::Float]) -> Geometry {
-    if let Some(pane) = window.zoom {
-        return Geometry {
-            panes: vec![Pane {
-                pane,
-                rect: Rect {
-                    x: 0,
-                    y: 0,
-                    cols: usize::from(window.cols.get()),
-                    rows: usize::from(window.rows.get()),
-                },
-                border: None,
-            }],
-            dividers: Vec::new(),
-        };
-    }
     let mut result = Geometry::default();
     let mut lines = Vec::new();
-    walk(&window.tree, 0, 0, &mut result.panes, &mut lines);
+    if let Some(pane) = window.zoom {
+        result.panes.push(Pane {
+            pane,
+            rect: Rect {
+                x: 0,
+                y: 0,
+                cols: usize::from(window.cols.get()),
+                rows: usize::from(window.rows.get()),
+            },
+            border: None,
+        });
+    } else {
+        walk(&window.tree, 0, 0, &mut result.panes, &mut lines);
+    }
     let mut cells = BTreeSet::new();
     for (_, r) in &lines {
         for y in r.y..r.y + r.rows {
@@ -315,19 +313,35 @@ pub(crate) fn window(window: &Window, floats: &[ko_wire::protocol::Float]) -> Ge
             });
         }
     }
+    result
+        .panes
+        .extend(ordered_floats(floats).into_iter().map(|float| {
+            let cols = usize::from(window.cols.get());
+            let rows = usize::from(window.rows.get());
+            let border_x = usize::from(float.border && cols >= 3);
+            let border_y = usize::from(float.border && rows >= 3);
+            let width = usize::from(float.cols.get()).min(cols - 2 * border_x);
+            let height = usize::from(float.rows.get()).min(rows - 2 * border_y);
+            Pane {
+                pane: float.pane,
+                rect: Rect {
+                    x: usize::from(float.x).clamp(border_x, cols - border_x - width),
+                    y: usize::from(float.y).clamp(border_y, rows - border_y - height),
+                    cols: width,
+                    rows: height,
+                },
+                border: float.border.then(|| float.title.clone()),
+            }
+        }));
+    result
+}
+
+pub(crate) fn ordered_floats(
+    floats: &[ko_wire::protocol::Float],
+) -> Vec<&ko_wire::protocol::Float> {
     let mut floats: Vec<_> = floats.iter().collect();
     floats.sort_by_key(|float| float.z);
-    result.panes.extend(floats.into_iter().map(|float| Pane {
-        pane: float.pane,
-        rect: Rect {
-            x: usize::from(float.x),
-            y: usize::from(float.y),
-            cols: usize::from(float.cols.get()),
-            rows: usize::from(float.rows.get()),
-        },
-        border: float.border.then(|| float.title.clone()),
-    }));
-    result
+    floats
 }
 
 #[cfg(test)]
@@ -356,6 +370,84 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn a_zoomed_window_keeps_session_floats_over_only_the_zoomed_tile() {
+        let mut w = sample();
+        w.zoom = Some("pane_2".parse().unwrap());
+        let floats = [ko_wire::protocol::decode(br#"{"pane":"pane_4","x":79,"y":23,"cols":10,"rows":5,"z":0,"border":true,"title":"float"}"#).unwrap()];
+        let g = window(&w, &floats);
+        assert_eq!(
+            g.panes.iter().map(|p| p.pane).collect::<Vec<_>>(),
+            ["pane_2".parse().unwrap(), "pane_4".parse().unwrap()]
+        );
+        assert_eq!(
+            g.panes[1].rect,
+            Rect {
+                x: 69,
+                y: 18,
+                cols: 10,
+                rows: 5
+            }
+        );
+        assert!(g.dividers.is_empty());
+    }
+
+    #[test]
+    fn a_float_past_the_edges_moves_in_with_its_border() {
+        let w = sample();
+        let floats = [ko_wire::protocol::decode(br#"{"pane":"pane_4","x":79,"y":23,"cols":10,"rows":5,"z":0,"border":true,"title":"float"}"#).unwrap()];
+        let g = window(&w, &floats);
+        let pane = g.panes.last().unwrap();
+        assert_eq!(
+            pane.rect,
+            Rect {
+                x: 69,
+                y: 18,
+                cols: 10,
+                rows: 5
+            }
+        );
+        assert_eq!(
+            pane.outer(),
+            Rect {
+                x: 68,
+                y: 17,
+                cols: 12,
+                rows: 7
+            }
+        );
+        assert_eq!(g.top(79, 23).map(|p| p.pane), Some(pane.pane));
+        assert_eq!(g.top(80, 23), None);
+    }
+
+    #[test]
+    fn a_float_larger_than_the_area_is_cut_with_its_border_inside() {
+        let w = sample();
+        let floats = [ko_wire::protocol::decode(br#"{"pane":"pane_4","x":9,"y":8,"cols":100,"rows":40,"z":0,"border":true,"title":"float"}"#).unwrap()];
+        let g = window(&w, &floats);
+        let pane = g.panes.last().unwrap();
+        assert_eq!(
+            pane.outer(),
+            Rect {
+                x: 0,
+                y: 0,
+                cols: 80,
+                rows: 24
+            }
+        );
+        assert_eq!(
+            pane.rect,
+            Rect {
+                x: 1,
+                y: 1,
+                cols: 78,
+                rows: 22
+            }
+        );
+        assert_eq!(g.top(0, 0).map(|p| p.pane), Some(pane.pane));
+        assert_eq!(g.top(79, 23).map(|p| p.pane), Some(pane.pane));
     }
 
     fn sample() -> Window {

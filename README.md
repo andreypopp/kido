@@ -83,12 +83,12 @@ terminal. A status line at the bottom shows the session, its windows
 | `C-a x` | kill the pane, after `y` |
 | `C-a %` / `"` | split the pane left and right / top and bottom; the new pane is selected |
 | `C-a z` | zoom the pane, or end the zoom |
-| `C-a o` / `;` | select the next pane of the window / the pane selected before |
+| `C-a o` / `;` | select the next pane of the window, then the session's floats / the pane selected before |
 | `C-a` arrow, `h` `j` `k` `l`, `C-h` `C-j` `C-k` `C-l` | select the pane on that side (r) |
 | `C-a C-`arrow / `M-`arrow | move the pane's divider by 1 / 5 cells (r) |
 | `C-a {` / `}` | swap the pane with the previous / next pane |
 | `C-a E` | give the panes of the split equal sizes |
-| `C-a *` | float the pane over the window, or dock a float back into the window's split |
+| `C-a *` | float the pane over the session's windows, or dock a float on the right of the window's active pane |
 | `C-a !` | move the pane into a new window after the shown one |
 | `C-a R` | resize mode: `h` `j` `k` `l` or arrows move the pane's divider by 1, `H` `J` `K` `L` or Shift+arrows by 5, `=` equal sizes, `z` zoom; `Enter`, `Escape` or `q` leaves; while the list has focus, `h` or `Left` narrows the list by 1 and `l` or `Right` widens it by 1, `H` `L` or Shift+arrows by 5, and leaving returns focus to the list |
 | `C-a s` or `w` | choose a pane from the list with `Up`, `Down`, `Enter`; `Escape` leaves |
@@ -109,10 +109,10 @@ the prefix, `h` `j` `k` `l` and `C-h` `C-j` `C-k` `C-l` go to the
 program. `C-a l` selects the pane on the right, so the last window
 is `C-a Tab`.
 
-The terminal client shows the window's splits, zoom and floats as
-Kido.app does, and both edit the same layout. A click in a pane
-selects it, a drag on a divider moves it, and the wheel scrolls the
-pane under the pointer.
+The terminal client shows the window's splits and zoom, and the
+session's floats over it, as Kido.app does, and both edit the same
+layout. A click in a pane selects it, a drag on a divider moves it,
+and the wheel scrolls the pane under the pointer.
 
 Copy mode uses vi keys over the pane's whole history. The pane's
 output stops on the screen until you leave, and the pane's top right
