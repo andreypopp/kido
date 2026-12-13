@@ -397,10 +397,13 @@ the repository's 15-minute limit. Plan-only check: `scripts/lint.sh docs`.
 
 ## Unit 5: topic records in the native sidebar
 
-Run after unit 3, before unit 4's closing integration. This is a coordinated
-Koa/ko/client unit, not a koa-only unit. The user requires every active,
-non-archived topic, subject to the capacity policy below: idle, no
-unread/running mark, no colour in this unit. Publish its topic record
+Run after unit 3, before unit 4's closing integration. It also depends on
+`reccolor-mgr`'s record-colour unit landing on main and being merged into
+all-topics first. This is a coordinated Koa/ko/client unit, not a koa-only
+unit. Publish each active, non-archived topic subject to capacity: idle,
+no unread/running mark, with its topic colour index. Use the route-only
+`RecordColour` (u8, 0..=5) supplied on StatusRecord and ProgramRecord by
+that dependency; do not introduce a second colour type or OSC encoding. Publish its topic record
 with its name (or `New topic`), selectable but
 not promptable or closeable. No all-topics record: the pane row is all.
 Only the shown topic is selected; all other topic records are offered.
@@ -469,16 +472,16 @@ add terminal topic navigation as a hidden part of this unit.
 **Capacity: latest user decision supersedes unlimited publication.** Set
 `MAX_STATUS_RECORDS = 1 << 16` in `ko_wire/src/protocol.rs:483`; keep
 `status_record_limit`. Add `status_record_byte_limit` to ServerVersion.
-Define `MAX_STATUS_BYTES = min(MAX_BODY, MAX_MESSAGE) / 4` (256 KiB): move
+The approved budget is `MAX_STATUS_BYTES = min(MAX_BODY, MAX_MESSAGE) / 4`
+(256 KiB): move
 the shared WebSocket receive constant into `ko_wire::ws`, then reference
 it from `ko_server/src/ws.rs:24` and the protocol budget. This leaves
 768 KiB under the 1 MiB envelope for a single pane's other fields; it is
 not a proof for an aggregate Welcome/Layout containing many panes.
 The checked code has a 1 MiB WebSocket RECEIVE limit, a 32 MiB server
-send limit and a 128 MiB client control receive limit. Keep those separate;
-verify aggregate events against their actual send/receive bounds. If the
-product requires every aggregate below 1 MiB, it needs a separate aggregate
-budget or snapshot framing decision, not a smaller per-pane constant.
+send limit and a 128 MiB client control receive limit. Keep those separate.
+Retain existing aggregate envelope checks and verify multi-pane events
+against their actual bounds; no new 1 MiB outbound guarantee is required.
 
 Budget the canonical JSON encoding of the complete ProgramRecord array,
 including brackets, separators, escaping, root/outside records and each
@@ -500,15 +503,15 @@ are different. Skip an oversized subtree as a whole, then consider the
 next; do not silently flatten it to fit. Re-read outside usage on a 409.
 Document omitted topics/children at capacity in `docs/design-koa.md`.
 A short-name idle topic with offered selection and reserved stamp is about
-160 bytes: roughly 1,600 topics fit before root/outside/child costs.
+171 bytes with colour: roughly 1,500 topics fit before root/outside/child costs.
 
 Audit `ko_client`, Kido.app, `ko_tui`, fuzz targets and all tests for 64,
 byte lengths, capacities and event sizes. Update the fake ko, both version
 responses, generated schemas/Swift, and docs. Unit 5 touches `ko_wire` and
 `ko_server`: run path-selected `scripts/checks.sh` as well as Koa's checks.
-`reccolor` is a separate colour dependency: do not prohibit its field, but
-retain this unit's user-approved idle/no-colour rule until the top-level
-session resolves the designer's later own-status/colour proposal.
+State stays idle by user decision; do not implement the designer's later
+waiting/working proposal. Include colour's encoded cost in admission and
+check that selected and folded topic rows retain their title colour.
 
 Tests: topic/child derivation and address round trips; idle topic parent
 with working child; selected topic with children; pane click returns all;
