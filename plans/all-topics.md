@@ -43,11 +43,15 @@ must name this correction to the user at the demo. This follows
 The segment placement below is the designer's clarification, not a
 separate user decision. It assigns work once to the message that ends
 the segment, or to the starting message while the segment is open.
+The steps stand inside that group's title, directly before the post,
+not as a separate run before its title. The top-level session authorised
+following this designer rule where its “before the group” wording differs.
 Neither delivery nor shared-work placement blocks a unit.
 
-Use all topics as the unsaved root selection, including an empty
-session. This replaces the newest-topic default; confirm at design
-review. The first-row count covers live topics, not the unread archive.
+The user selected all topics as the unsaved root default: both a new
+session and a session without saved selection or `topic=` open there.
+This replaces the newest-topic default. The first-row count covers live
+topics, not the unread archive.
 
 ## Selection, addressing, and owners
 
@@ -265,8 +269,12 @@ When it starts a group, render before the title, not between title and
 message. Its height participates in the same-frame anchor correction.
 Unread landing targets that decoration at the lead; no-unread landing
 restores that selection's saved anchor or end. Do not add a scroll write
-outside `applyScroll`. Send landing keeps the selection and uses the
-submission's destination and boundary, not `scope.topic === send.topic`.
+outside `applyScroll`. A bottom-composer send landing keeps the selection
+and uses the submission's destination and boundary, not
+`scope.topic === send.topic`. Designer rule: an inline reply does not
+start a sent-turn landing or scroll to its new message. Add a typed send
+origin (`composer` or `reply`) to submit state so own-message tracking and
+acknowledgement remain shared without forcing both origins to land.
 
 ## Multiple editors and submission
 
@@ -284,9 +292,13 @@ Replace implicit draft-key defaults with
 selection with that target. The all bottom editor always uses new;
 a topic screen and its inline replies use the same topic draft.
 Keep one mounted editor per group as needed, but one draft per topic.
-Under the accepted draft rule, only the newest group shows stored content;
-an older field's activation transfers focus to that newest field before
-editing. Do not create two writable copies of a draft.
+Designer clarification of the accepted draft rule: the focused field
+shows the topic's one draft, even in an older group. A click leaves focus
+and scroll there, with the caret at the draft's end. On blur, the draft
+shows in the newest group; the other fields show Reply/Steer. Keyboard
+entry to a reply field targets the newest group. Never make two writable
+copies. After an inline send, empty that field and keep its focus; do not
+scroll to the new message. These focus rules are the designer's.
 
 Refactor `send` (`koa/page/page.ts:2420`) to
 `send(target, editor, mode)` and capture session, view, draft revision,
@@ -303,7 +315,8 @@ Generalize input ownership in `page.ts:247,2484-2489,2563-2605`:
 keys, paste, completion, history, quote insertion, attachments, Ctrl-G,
 Escape and focus restoration go to the active editor's target. Pin that
 row during selection/IME and streaming regrouping; do not steal focus on
-a patch. Widget actions focus the destination's bottom editor. All's
+a patch. Keep the focused inline field at its group when a send creates
+or extends the last group; new group placement must not move that field. Widget actions focus the destination's bottom editor. All's
 bottom remains the normal Tab stop; inline fields are pointer-focusable
 and do not add every group to Tab traversal. The accepted Control-Tab
 rule works from either editor and preserves the topic draft.
@@ -357,7 +370,9 @@ First write and observe these failures before changing their mechanisms:
 - `koa/koa-dom.test.ts`: two all sends make distinct topics without
   navigation; an inline send uses its topic and leaves all selected;
   failures, merges and queue take-back restore the right draft. Assert
-  focus and text after a new group arrives during IME. Check history.state,
+  focus and text after a new group arrives during IME. Click an older
+  field, edit, blur and send: assert one draft, no focus jump and no
+  sent-turn landing for inline replies. Check history.state,
   `topic=all`, Control-Tab, Ctrl-G, commands, copy/find and child views.
 - `koa/koa-program-topics.test.ts`, `koa/koa-pi-topics.test.ts`: force
   cross-topic input during work, and between queue update/message_start/
