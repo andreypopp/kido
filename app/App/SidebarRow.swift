@@ -277,7 +277,7 @@ final class SidebarCell: NSTableCellView {
         g.title = NSRect(x: leading, y: y, width: drawnWidth, height: metrics.titleLine)
         g.suffix = NSRect(x: g.title.maxX, y: y, width: suffixWidth, height: metrics.titleLine)
         let chevronWidth: CGFloat = row.expandable ? min(foldWidth, max(0, end)) : 0
-        g.chevron = NSRect(x: max(0, min(g.suffix.maxX + 6, end - chevronWidth)), y: y + metrics.detailBaseline, width: chevronWidth, height: metrics.titleLine)
+        g.chevron = NSRect(x: max(0, min(g.suffix.maxX + 6, end - chevronWidth)), y: center - metrics.titleLine / 2, width: chevronWidth, height: metrics.titleLine)
         g.cluster = NSRect(x: g.chevron.maxX + 4, y: center - 6, width: clusterWidth, height: 12)
         g.disclosureHit = NSRect(x: g.chevron.minX, y: center - metrics.titleLine / 2,
                                  width: chevronWidth + (clusterWidth > 0 ? 4 + clusterWidth : 0), height: metrics.titleLine)
@@ -413,7 +413,23 @@ final class SidebarCell: NSTableCellView {
                 text.draw(in: NSRect(x: g.suffix.minX + 16, y: g.suffix.minY + metrics.detailBaseline, width: max(0, g.suffix.width - 16), height: metrics.titleLine))
             }
             if row.expandable, dirtyRect.intersects(g.chevron) {
-                ((disclosure.expanded ? "⌄" : "›") as NSString).draw(in: g.chevron, withAttributes: [.font: metrics.code, .foregroundColor: theme.faint])
+                let text = SidebarText(disclosure.expanded ? "⌄" : "›", font: metrics.code)
+                if let runs = CTLineGetGlyphRuns(text.line) as? [CTRun],
+                   let run = runs.first, CTRunGetGlyphCount(run) == 1,
+                   let font = (CTRunGetAttributes(run) as NSDictionary)[kCTFontAttributeName] as? NSFont,
+                   let context {
+                    var glyph: CGGlyph = 0
+                    CTRunGetGlyphs(run, CFRange(location: 0, length: 1), &glyph)
+                    if let path = CTFontCreatePathForGlyph(font as CTFont, glyph, nil) {
+                        NSGraphicsContext.saveGraphicsState()
+                        context.translateBy(x: g.chevron.minX, y: g.dot.y + path.boundingBoxOfPath.midY)
+                        context.scaleBy(x: 1, y: -1)
+                        context.setFillColor(theme.faint.cgColor)
+                        context.addPath(path)
+                        context.fillPath()
+                        NSGraphicsContext.restoreGraphicsState()
+                    }
+                }
             }
             if dirtyRect.intersects(g.second) {
                 (row.secondText as NSString).draw(in: g.second, withAttributes: [.font: metrics.tail, .foregroundColor: row.status == .error ? theme.error : theme.secondary, .paragraphStyle: paragraph])
