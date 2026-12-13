@@ -9,10 +9,9 @@ examples").
 
 A pi extension draws in koa's page: widgets beside the topics list
 and at the composer, and rows in the transcript. It gives koa a tree
-of plain data. The page renders the tree with the components of
+of plain data, which the page renders with the components of
 `webview/ui/`. An action of a control goes back to a handler of the
-extension. For what a tree cannot express, an extension gives koa a
-page module.
+extension.
 
 Parts marked **[design]** need `@kido-app-design`: the look of a
 slot or a component. This plan fixes no visual choice.
@@ -31,10 +30,9 @@ slot or a component. This plan fixes no visual choice.
   extension writes and koa draws. It stays as it is.
 - `plans/koa-reload-ui.md`, "Later: UI extensions", decided that an
   extension registers its page files at run time and that they join
-  the page's hash and document. This plan keeps that, with one
-  change: the registration is in `session_start`, not in the
-  factory, because the handle is on `ctx.ui`. `session_start` runs
-  after each factory run, so the reload order of that plan holds.
+  the page's hash and document. This plan keeps that, but registers
+  in `session_start`, where the handle is; it runs after each
+  factory run, so the reload order of that plan holds.
 
 ## The model
 
@@ -187,7 +185,6 @@ Node side, the page and an author's test import.
   Find, copy and the phone use it.
 - **No node changes its box by itself.** No image in the first
   version (it needs its size before insertion), no remote content.
-  `time` in the `elapsed` form ticks with the page's one clock.
 
 ## Actions
 
@@ -212,9 +209,8 @@ Node side, the page and an author's test import.
 - **Errors.** A throw answers `failed` with its message and goes to
   pi's extension error path. **[design]** The page shows the pending
   state on the control and the failure at the owner.
-- The route is session-gated and view-addressed as every route
-  (`docs/design-koa.md`, "Requests and delivery"). A job view has no
-  extension UI.
+- The route is session-gated and view-addressed as every route. A
+  job view has no extension UI.
 
 ## Transport
 
@@ -354,10 +350,9 @@ mechanism, because a tree is drawn only from records.
   work, so a call that waited has no result: its row is `not_run`,
   and the agent can ask again.
 - **Abort.** Escape stops the turn; pi aborts the tool through its
-  signal, and the row ends as an error or `not_run`.
-- **An extension that is gone.** Its messages are `notice` items,
-  its entries show nothing and its tools' steps are koa's plain
-  steps. Nothing in the session file depends on koa.
+  signal, and the row ends as an error.
+- **An extension that is gone.** Its rows fall back to koa's
+  defaults. Nothing in the session file depends on koa.
 
 ## Subagents and the phone
 
@@ -405,9 +400,8 @@ extension registers one bundled ES module and an optional sheet:
   changes its box without it breaks the reader's anchor. A module
   that is absent or throws shows the node's `fallback`.
 - **Versioning.** The page API has no version, as the page protocol
-  has none: a module runs against the koa that serves it. A removed
-  or changed member of `koa/ext.d.ts` needs a minor version of koa,
-  as a removed tool does.
+  has none. A removed or changed member of `koa/ext.d.ts` needs a
+  minor version of koa, as a removed tool does.
 - **CSS.** The host of an element is a shadow root with the
   library's sheets and the module's sheet as shared constructed
   sheets and a container of class `ko-ui`. The `--ko-*` colours and
@@ -415,10 +409,9 @@ extension registers one bundled ES module and an optional sheet:
 - **Trust.** A page module has the page's rights: every route of
   koa's origin. That is less than its extension has, which runs in
   koa's process with the user's rights. So there is one trust
-  decision, pi's: a global extension is trusted by its install, and
-  a project's `.pi/extensions` loads only after project trust, which
-  koa resolves for each directory (`trustByCwd` in
-  `koa/koa-agents.ts`). In Kido.app the page stays in the sandbox.
+  decision, pi's: a project's `.pi/extensions` loads only after
+  project trust, which koa resolves for each directory (`trustByCwd`
+  in `koa/koa-agents.ts`). In Kido.app the page stays in the sandbox.
 
 ## Other slots
 
@@ -431,8 +424,8 @@ shortcuts and context-menu actions, and sidebar records for Kido.app
 
 ## Worked examples
 
-The three files are sketches; they become fixtures of the units'
-program tests and the examples of the authors' doc.
+The sketches become the fixtures of the program tests and the
+examples of the authors' doc. The types ship in koa's share tree.
 
 ### 1. Pull requests of the chat
 
@@ -569,11 +562,10 @@ mechanism, and a row that asks does not use the dock's question host.
 
 ## Tests
 
-**An author** tests plain functions: a renderer is `data → tree`, so
-a test compares its value; a handler is a function of an event. The
-author imports `parseNode` from the installed `koa/ui-tree.ts` to
-check a tree against koa's limits, and looks at the result in
-`koa --browser`. koa gives no harness beyond that.
+**An author** tests plain functions: a renderer gives a tree, which
+a test compares, and a handler takes an event. `parseNode` of the
+installed `koa/ui-tree.ts` checks a tree against koa's limits, and
+`koa --browser` shows it. koa gives no harness beyond that.
 
 **koa** tests the mechanism at the boundaries of `docs/dev-koa.md`:
 
@@ -658,17 +650,13 @@ the `ios-native` branch, after the merge.
    JSON Schema, which puts the schema's meaning into koa and the
    phone? Recommendation: the extension; a `form` node can follow
    when two extensions repeat the walk.
-8. **The form's first-version subset:** strings, numbers, booleans,
-   enums, nested objects, arrays of enums and of strings; no arrays
-   of objects, no `oneOf`. Recommendation: accept.
-9. **Focus.** koa never moves the focus from the composer to a form
+   The first subset is strings, numbers, booleans, enums, nested
+   objects and arrays of enums and of strings.
+8. **Focus.** koa never moves the focus from the composer to a form
    by itself; the dock shows a key that goes there. Recommendation:
    accept; the designer chooses the key and its mark.
-10. **A per-topic widget** is a widget with `topic`, which the page
-    filters; koa does not know the shown topic. Recommendation:
-    accept.
-11. **The types for authors.** `koa/ext.d.ts` and `koa/ui-tree.ts` in
-    koa's share tree only, or also a types package on npm?
-    Recommendation: the share tree only, for now.
-12. **The phone** shows the text of a row, no widgets and cannot
+9. **A per-topic widget** is a widget with `topic`, which the page
+   filters; koa does not know the shown topic. Recommendation:
+   accept.
+10. **The phone** shows the text of a row, no widgets and cannot
     answer a form in the first version. Recommendation: accept.
