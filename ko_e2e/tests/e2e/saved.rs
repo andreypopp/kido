@@ -3,11 +3,12 @@ use serde_json::{Value, json};
 
 use crate::harness::{poll, start};
 use crate::outer::{Keys, Outer};
+use crate::status::{Flavour, shell_of};
 
-fn saved_resume(shell_name: &str, promptvars: bool) {
-    use crate::harness::{quote, start_with, which};
+fn saved_resume(flavour: Flavour, promptvars: bool) {
+    use crate::harness::{quote, start_with};
     use std::os::unix::fs::PermissionsExt;
-    let Some(shell) = which(shell_name) else {
+    let Some(shell) = shell_of(&flavour) else {
         return;
     };
     let shell_text = shell.to_str().unwrap();
@@ -20,7 +21,7 @@ fn saved_resume(shell_name: &str, promptvars: bool) {
         &[],
     );
     let root = server.dir.to_path_buf();
-    if shell_name == "bash" {
+    if matches!(flavour, Flavour::Bash) {
         std::fs::write(
             root.join(".bash_profile"),
             format!(
@@ -91,7 +92,7 @@ read answer
     let mut no_zle = None;
     for mode in ["valid", "wrong", "clear"]
         .into_iter()
-        .chain((shell_name == "zsh").then_some("no-zle"))
+        .chain(matches!(flavour, Flavour::Zsh).then_some("no-zle"))
     {
         let pane = crate::panes::post(
             &server,
@@ -276,7 +277,7 @@ read answer
     }
     assert!(!cwd.join("NOT-RUN").exists());
     let id = panes[0]["pane"].as_str().unwrap();
-    if shell_name == "zsh" {
+    if matches!(flavour, Flavour::Zsh) {
         server.screen_has(id, "KEPT- LINE");
         server.text(id, "CURSOR-\x05\n");
         server.screen_has(id, "KEPT-CURSOR-LINE");
@@ -315,17 +316,17 @@ read answer
 
 #[test]
 fn saved_resume_bash() {
-    saved_resume("bash", true);
+    saved_resume(Flavour::Bash, true);
 }
 
 #[test]
 fn saved_resume_bash_without_promptvars() {
-    saved_resume("bash", false);
+    saved_resume(Flavour::Bash, false);
 }
 
 #[test]
 fn saved_resume_zsh() {
-    saved_resume("zsh", true);
+    saved_resume(Flavour::Zsh, true);
 }
 
 #[test]
