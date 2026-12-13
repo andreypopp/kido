@@ -1050,8 +1050,11 @@ work before it moves the selection.
 
 Select All copy uses the model when the selection covers the whole
 transcript. It exports all loaded items without mounting every row.
-Other selections use WebKit's copy. A quote-selection action changes
-the composer but sends nothing. In a job view, Kido's prompt palette
+Transcript selections copy Markdown as `text/plain` and filtered HTML as
+`text/html`. Partial selections convert the selected DOM to Markdown.
+The copy excludes question controls, timestamps, topic and thread chips,
+buttons, the new-messages line and run-widget chrome; step content stays.
+Cmd-O quotes the same Markdown in the composer but sends nothing. In a job view, Kido's prompt palette
 receives the selection and preselects the job's owner. The native
 bridge contract stays in [design-app.md](design-app.md#webview-panes).
 

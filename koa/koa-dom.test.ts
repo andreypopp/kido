@@ -858,19 +858,41 @@ test('unfiltered row ownership reads grow linearly across a tool-only run', asyn
   assert.ok(typeof reads === 'number' && reads <= 200 * 8, `expected at most 1600 item reads, got ${reads}`);
 });
 
+test('selected transcript fragments retain Markdown and omit question controls', async () => {
+  const app = await page();
+  const result = app.run(`(()=>{
+    const fragment=node('div');
+    const p=node('p');p.append('A ',node('strong','bold'),' and ',node('code','code'));fragment.append(p);
+    const pre=node('pre'),code=node('code','const x = 1;\\n');code.className='language-ts';pre.append(code);fragment.append(pre);
+    const list=node('ul'),li=node('li','item');list.append(li);fragment.append(list);
+    const question=node('p'),controls=node('span',undefined,'ko-option-set');controls.append(node('button','Yes'),node('button','No'),node('button','Other'));question.append('Continue?',controls);fragment.append(question);
+    window.getSelection=()=>({anchorNode:element('items'),focusNode:element('items'),isCollapsed:false,rangeCount:1,getRangeAt:()=>({cloneContents:()=>fragment.cloneNode(true)}),removeAllRanges(){}});
+    return selectionMarkdown(node('p','inside'));
+  })()`);
+  const expected = 'A **bold** and `code`\n\n```ts\nconst x = 1;\n```\n\n- item\n\nContinue?';
+  assert.equal(result, 'inside');
+  const written: Record<string, string> = {};
+  app.listeners.get('copy')?.({ preventDefault() {}, clipboardData: { setData(type: string, value: string) { written[type] = value; } } });
+  assert.equal(written['text/plain'], expected);
+  assert.equal(typeof written['text/html'], 'string');
+  app.run('quoteSelection()');
+  assert.equal(app.text(), expected.split('\n').map(line => line ? '> ' + line : '>').join('\n') + '\n\n');
+  assert.ok(app.text().startsWith('> A **bold** and `code`\n>\n> ```ts'));
+});
+
 test('quoteSelection appends transcript quotes, preserves composer selections and follows the view', async () => {
   const app = await page(), evaluate = app.repl();
   evaluate(`state={...state,life:{type:'ready'}};
-    window.getSelection=()=>({anchorNode:element('items'),focusNode:element('items'),isCollapsed:false,toString:()=>'**First** line\\n\\n[Second](url)',removeAllRanges(){window.cleared=true}});`);
+    window.getSelection=()=>({anchorNode:element('items'),focusNode:element('items'),isCollapsed:false,getRangeAt:()=>({cloneContents:()=>node('p','**First** line\\n\\n[Second](url)')}),removeAllRanges(){window.cleared=true}});`);
   evaluate('window.__koComposer=value=>{window.composerState=value};reportComposer()');
   assert.equal(evaluate('window.composerState.type'), 'quote');
   evaluate('window.__koQuoteSelection()');
-  assert.equal(app.text(), '> First line\n> Second\n\n');
+  assert.equal(app.text(), '> **First** line\n>\n> [Second](url)\n\n');
   assert.equal(evaluate('window.cleared'), true);
   assert.equal(app.context.document.activeElement, app.prompt());
   for (const ending of ['Answer', 'Answer\n', 'Answer\n\n']) {
     evaluate(`editor.setText(${JSON.stringify(ending)});quoteSelection()`);
-    assert.equal(app.text(), 'Answer\n\n> First line\n> Second\n\n');
+    assert.equal(app.text(), 'Answer\n\n> **First** line\n>\n> [Second](url)\n\n');
     assert.equal(app.prompt()?.selectionStart, app.text().length);
   }
   evaluate("window.getSelection=()=>null;document.activeElement=element('items');quoteSelection();reportComposer()");
@@ -883,7 +905,7 @@ test('quoteSelection appends transcript quotes, preserves composer selections an
   assert.equal(evaluate('window.composerState.type'), 'prompt');
   assert.equal(app.text(), before);
   assert.notEqual(app.context.document.activeElement, app.prompt());
-  evaluate("apply({...state,type:'state',view:{type:'subagent',id:'child',path:[]}});apply({type:'reset',epoch:'child',items:[],more:false});for(let i=0;i<8;i++)frame();editor.setText('Child draft');window.getSelection=()=>({anchorNode:element('items'),focusNode:element('items'),isCollapsed:false,toString:()=> 'Child quote',removeAllRanges(){}});quoteSelection()");
+  evaluate("apply({...state,type:'state',view:{type:'subagent',id:'child',path:[]}});apply({type:'reset',epoch:'child',items:[],more:false});for(let i=0;i<8;i++)frame();editor.setText('Child draft');window.getSelection=()=>({anchorNode:element('items'),focusNode:element('items'),isCollapsed:false,getRangeAt:()=>({cloneContents:()=>node('p','Child quote')}),removeAllRanges(){}});quoteSelection()");
   assert.equal(app.text(), 'Child draft\n\n> Child quote\n\n');
   evaluate("apply({...state,type:'state',view:{type:'root',id:'root',path:[]}});apply({type:'reset',epoch:'root',items:[],more:false});for(let i=0;i<8;i++)frame();editor.setText('Root draft');apply({...state,type:'state',view:{type:'subagent',id:'child',path:[]}});apply({type:'reset',epoch:'child',items:[],more:false});for(let i=0;i<8;i++)frame()");
   assert.equal(app.text(), 'Child draft\n\n> Child quote\n\n');
@@ -913,7 +935,7 @@ test('quoteSelection restores composer focus from a collapsed composer caret', a
 
 test('a quote edit resets the Escape sequence like typing', async () => {
   const app = await page(), evaluate = app.repl();
-  evaluate("state={...state,life:{type:'ready'}};editor.setText('Keep the draft');window.getSelection=()=>({anchorNode:element('items'),focusNode:element('items'),isCollapsed:false,toString:()=> 'Keep this quote',removeAllRanges(){}})");
+  evaluate("state={...state,life:{type:'ready'}};editor.setText('Keep the draft');window.getSelection=()=>({anchorNode:element('items'),focusNode:element('items'),isCollapsed:false,getRangeAt:()=>({cloneContents:()=>node('p','Keep this quote')}),removeAllRanges(){}})");
   const escape = () => app.listeners.get('keydown')?.({ key: 'Escape', target: app.prompt(), preventDefault() {} });
   escape();
   evaluate('quoteSelection()');
@@ -5335,7 +5357,7 @@ async function selectionPage() {
   const page = await findPage();
   const { app, evaluate } = page;
   type Pick = { rangeCount: number; isCollapsed: boolean; whole: boolean; startContainer?: unknown; endContainer?: unknown };
-  const selection: Pick & { containsNode(node: unknown): boolean; getRangeAt(): { startContainer: unknown; endContainer: unknown } } = { rangeCount: 0, isCollapsed: true, whole: false, containsNode() { return this.whole; }, getRangeAt() { return { startContainer: this.startContainer, endContainer: this.endContainer }; } };
+  const selection: Pick & { containsNode(node: unknown): boolean; getRangeAt(): { startContainer: unknown; endContainer: unknown; cloneContents(): unknown } } = { rangeCount: 0, isCollapsed: true, whole: false, containsNode() { return this.whole; }, getRangeAt() { return { startContainer: this.startContainer, endContainer: this.endContainer, cloneContents: () => list.cloneNode(true) }; } };
   Object.assign(app.context, { getSelection: () => selection });
   const list = app.context.document.getElementById('items');
   Object.assign(list, { compareDocumentPosition: (other: unknown) => other instanceof app.context.Node && list.contains(other) ? 20 : 4 });
