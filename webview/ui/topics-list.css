@@ -41,7 +41,7 @@
   flex: none;
   align-items: center;
   justify-content: flex-end;
-  width: round(calc(var(--px) * 44), 1px);
+  width: max(round(calc(var(--px) * 44), 1px), 7ch);
   color: var(--faint-text);
   font: var(--fs-mini)/var(--lh-ui) var(--code);
 }
@@ -49,6 +49,7 @@
 .ko-dot-waiting { background: var(--warning); }
 .ko-topic-act {
   display: none;
+  height: var(--h-row);
   padding: 0;
   border: 0;
   background: transparent;
@@ -56,8 +57,8 @@
   font: inherit;
 }
 .ko-topic-act:hover { color: var(--ko-fg); }
-.ko-topic:hover .ko-topic-act { display: inline; }
-.ko-topic:hover .ko-topic-mark-rest:has(+ .ko-topic-act) { display: none; }
+.ko-topic:is(:hover, .ko-topic-marked) .ko-topic-act { display: inline; }
+.ko-topic:is(:hover, .ko-topic-marked) .ko-topic-mark-rest:has(+ .ko-topic-act) { display: none; }
 .ko-topic-label {
   box-sizing: border-box;
   height: var(--h-row);

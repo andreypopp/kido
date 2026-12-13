@@ -21,7 +21,7 @@ else
 fi
 printf 'Base: %s\n' "$base"
 if [[ -z $paths ]]; then echo 'no changes'; exit 0; fi
-all='build build-linux lint unit e2e ts verus app ko-test visual koa-visual'
+all='build build-linux lint unit e2e ts verus app ko-test visual koa-visual kodiff-visual kodiff-page'
 stages=' '
 e2e=' '
 visual=' '
@@ -78,11 +78,13 @@ ko_pane_wire/* ko_server/* ko_wire/*|build lint unit e2e verus app ko-test
 ko_client/* share/ko/*.json|build lint unit e2e app ko-test
 ko_sys/* ko_vt_sys/*|build build-linux lint unit e2e
 ko/* ko_*/* fuzz/* share/ko/*|build lint unit e2e
+kodiff/*|lint-sh ts kodiff-page kodiff-visual ko-test
 koa/testdata/theme-*.json|ko-test koa-visual
-koa/visual/*|lint ts koa-visual
+koa/visual/*|lint ts koa-visual kodiff-visual
 koa/page/*|page
 koa/testdata/replay.ts koa/testdata/scenario.ts koa/testdata/scenario-parts.ts koa/testdata/scenarios/*|replay
-webview/ui/* webview/theme.css|page
+webview/theme.css|build lint ts koa-visual kodiff-page kodiff-visual
+webview/ui/*|build lint ts koa-visual kodiff-page kodiff-visual
 koa/* webview/* .pi/* koa/scripts/* scripts/test-pi.sh|build lint ts
 app/VisualTests/__Snapshots__/*/*|snapshot
 app/VisualTests/*.swift|swift
@@ -96,7 +98,7 @@ kow/*|lint-sh
 TABLE
 done <<< "$paths"
 selected=
-for stage in build build-linux lint lint-rs lint-sh unit e2e ts verus app ko-test visual koa-visual; do
+for stage in build build-linux lint lint-rs lint-sh unit e2e ts verus app ko-test visual koa-visual kodiff-visual kodiff-page; do
   [[ $stages == *" $stage "* ]] || continue
   case $stage in
     lint-rs|lint-sh) [[ $stages != *' lint '* ]] || continue ;;

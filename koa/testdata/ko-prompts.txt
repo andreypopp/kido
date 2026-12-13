@@ -194,7 +194,7 @@ parameters:
 Guidelines:
 
 ```
-A hidden line [topic …] names the topic of the messages after it. Topics are separate lines of work. Answer in the topic of the message.
+A hidden line [topic …] names the topic of the messages after it. Topics are separate lines of work. Answer in the topic of the message. Use one subagent for one topic. For work in another topic, spawn a new subagent. Do not message a subagent from a different topic.
 ```
 
 Sections:

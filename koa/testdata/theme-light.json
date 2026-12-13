@@ -1,7 +1,6 @@
 {
   "pane": "pane_1",
   "theme": {
-    "--ko-focus": "rgba(0,122,255,0.5)",
     "--ko-font-family": "\".AppleSystemUIFontMonospaced\", monospace",
     "--ko-font-size": "13.0px",
     "--ko-cell-width": "8.0px",

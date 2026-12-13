@@ -55,6 +55,30 @@ if (context.fixture === 'TopicsWidget') {
     }
     return;
   }
+  if (!context.selection || context.selection.has('cover-scope')) {
+    for (const theme of ['light', 'dark'] as const) {
+      await context.setTheme(theme); await ready(web);
+      await js(web, `(()=>{
+        window.topicAppearance=root=>Array.from(root.querySelectorAll('#topics .ko-topic[data-topic-colour]'),row=>{
+          const box=row.getBoundingClientRect(),bar=getComputedStyle(row,'::before');
+          return {name:getComputedStyle(row.querySelector('.ko-topic-name')).color,background:getComputedStyle(row).backgroundColor,bar:bar.backgroundColor,geometry:[box.x,box.y,box.width,box.height,bar.top,bar.bottom,bar.left,bar.width,bar.height]};
+        });
+        window.outgoingTopics=window.topicAppearance(document);
+        const remove=Element.prototype.remove;
+        Element.prototype.remove=function(){if(this.id==='presentation'){window.releaseCover=()=>{remove.call(this);Element.prototype.remove=remove};return}return remove.call(this)};
+        return true;
+      })()`);
+      await web.locator('#topics .ko-topic[data-topic-colour="1"]').click();
+      await context.until(web, '!!window.releaseCover');
+      equal(await js(web, "JSON.stringify(window.topicAppearance(document.querySelector('#presentation').shadowRoot))"), await js(web, 'JSON.stringify(window.outgoingTopics)'), 'The frozen topics retain outgoing colours and bar geometry in ' + theme);
+      equal(await js(web, "(()=>{const box=document.querySelector('#presentation').shadowRoot.querySelector('body').getBoundingClientRect();return [box.x,box.y,box.width,box.height]})()"), [0,0,1080,800], 'The cover body fills the viewport');
+      await js(web, '(()=>{window.releaseCover();window.releaseCover=undefined;return true})()');
+      await context.until(web, "!!document.querySelector('#topics .ko-topic-current[data-topic-colour=\"1\"]')&&!document.querySelector('#presentation')");
+      await show('0');
+    }
+    await web.mouse.move(700,500);
+    context.captured.add('cover-scope');
+  }
   await advance(); await context.until(web,"!!document.querySelector('#topics .ko-count')");
   equal(await js(web,"getComputedStyle(document.querySelector('#transcript')).paddingTop"),'50px','The wide transcript starts 14 px below the 36 px title');
   equal(await js(web,"(()=>{const title=document.querySelector('#topics>div.ko-topics-line').getBoundingClientRect(),list=document.querySelector('#topics>.ko-topics').getBoundingClientRect();return title.left===0&&title.top===0&&title.height===36&&title.right<=list.left})()"),true,'The pinned wide title does not cover the widget');
@@ -65,6 +89,14 @@ if (context.fixture === 'TopicsWidget') {
   }
   await js(web,"document.querySelector('#scroll').scrollTop=0"); await ready(web);
   await context.until(web,"document.querySelector('#topics').dataset.form==='wide'&&!!document.querySelector('#topics>.ko-topics .ko-topic')");await capture('main');
+  if (!context.selection || [...context.selection].some(name => /^(hover-active|hover-archived|marked)-/.test(name))) {
+    await web.locator('#topics .ko-topic[data-topic-colour="1"] .ko-topic-name').hover(); await capture('hover-active');
+    await web.locator('#topics .ko-topic-archived .ko-topic-name').first().hover(); await capture('hover-archived');
+    await web.mouse.move(700,500);
+    await web.locator('#topics .ko-topics').dispatchEvent('keydown', { key: 'ArrowDown', bubbles: true });
+    await context.until(web, '!!document.querySelector("#topics .ko-topic-marked")'); await capture('marked');
+    await web.locator('#topics .ko-topics').dispatchEvent('focusout', { relatedTarget: null });
+  }
   const boxes = () => js(web,"JSON.stringify({top:document.querySelector('#scroll').scrollTop,rows:Array.from(document.querySelectorAll('#items .user,#items .assistant')).map(row=>{const r=row.getBoundingClientRect();return [row.dataset.seq,r.top,r.height]})})");
   await web.setViewportSize({width:1080,height:240});await context.until(web,"(()=>{const s=document.querySelector('#scroll');return Math.abs(s.scrollHeight-s.clientHeight-s.scrollTop)<1})()");await ready(web);
   await context.until(web,"getComputedStyle(document.querySelector('#topics .ko-topics-line'),'::after').opacity==='1'");await capture('main-scrolled');
@@ -85,6 +117,8 @@ if (context.fixture === 'TopicsWidget') {
   await show('2');await web.mouse.move(700,500);await context.until(web,"document.querySelector('#dock').textContent.includes('Use the short form')&&!!document.querySelector('#topics .ko-topic[data-topic-colour=\"0\"] .ko-dot-waiting')");equal(await js(web,"document.querySelector('#topics .ko-dots')===null&&document.querySelector('#dock').textContent.includes('waits for Stop the server on exit')&&getComputedStyle(document.querySelector('#topics .ko-topic[data-topic-colour=\"2\"] .ko-topic-mark-rest')).display!=='none'"),true,'The held row waits for the dialog-owning topic, which is waiting rather than working');await capture('waiting');
   await advance();await show('0');await web.setViewportSize({width:520,height:800});await context.until(web,"document.querySelector('#topics').dataset.form==='narrow'&&!!document.querySelector('.ko-topics-line .ko-dot-waiting')");equal(await js(web,"getComputedStyle(document.querySelector('#transcript')).paddingTop"),'50px','The narrow transcript uses the same title spacing');await capture('narrow');
   await web.locator('.ko-topics-line').click();await context.until(web,"!!document.querySelector('#topics .ko-popup')");equal(await js(web,"document.activeElement.closest('#prompt')!==null"),true,'Opening the popup leaves the composer focused');await capture('narrow-open');
+  await web.locator('#topics .ko-popup .ko-topic[data-topic-colour="3"] .ko-topic-name').hover();
+  await web.locator('#topics .ko-popup .ko-topic[data-topic-colour="3"] .ko-topic-act').waitFor({ state: 'visible' }); await capture('narrow-hover');
   const currentName=web.locator('#topics .ko-popup .ko-topic[data-topic-colour="0"] .ko-topic-name');
   await currentName.dblclick();await context.until(web,"!!document.querySelector('#topics .ko-popup input')");
   await web.locator('#topics .ko-popup input').fill('Renamed stop');await web.locator('#topics .ko-popup input').press('Enter');await context.until(web,"document.querySelector('#topics .ko-popup')?.textContent.includes('Renamed stop')&&!document.querySelector('#topics input')");

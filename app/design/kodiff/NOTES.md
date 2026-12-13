@@ -34,7 +34,8 @@ and the diff, edge to edge.
     foot's left then).
 - **Diff**: every file in one scroll, in the patch's order, from
   the pane's top edge to its bottom edge, with no margins. A file
-  is a 28 px header that sticks to the top while its file is in
+  has a header of one code row's height, with no gap between files.
+  The header sticks to the top while its file is in
   view, then the hunks, with "N unchanged lines · Show" between
   them; a hairline ends the file. The header's content is at its
   LEFT: fold chevron, status, path with the name at 600, `+n −n`,
@@ -168,14 +169,10 @@ split layout one side (old or new). A row is a code line, a file's
 header, a file comment, a comment band, or an "N unchanged lines"
 row. A code line under the cursor has a 1 px accent line above and
 below, on its side only, and its number at full strength, 600. A
-comment under the cursor has a 1.5 px accent outline. A row that
-spans both sides (a file's header, a hunk line, an "unchanged"
-row) has the same 1 px accent lines above and below, over the
-row's full width, also in the split layout; they are inset
-shadows and change no size. No cursor has a fill ("Fewer
-surfaces"). At the start the cursor is on
+comment under the cursor has a 1.5 px accent outline; a header or
+an "unchanged" row has the 8% fill. At the start the cursor is on
 the first changed line of the first file. The scroll keeps the
-cursor in view, with three lines of room and under the sticky
+cursor in view, with four lines of room and under the sticky
 header. A click puts the cursor on the row; the pointer's hover
 does not move it.
 
@@ -186,13 +183,13 @@ does not move it.
 | `n`, `p` | The first line of the next, the previous hunk. |
 | `J`, `K` | The next, the previous file's header. |
 | `]`, `[` | The next, the previous comment. |
-| Space, Shift-Space | A page down, up; the cursor goes with it. |
+| Control-D, Control-U | Half a page down, up (the user: vim-style); the cursor goes with it. |
 | `g`, `G` | The first, the last row. |
 | `V`, then `j`, `k` (also Shift-Down, Shift-Up) | `V` starts a range at the cursor; moving grows or shrinks it. Shift with an arrow does both at once. Grow or shrink a range from the cursor: lines of one hunk and one side. The range has the 14% accent tint. |
 | Escape | Drop the range. With no range: nothing. |
 | `c` | Comment on the cursor's line or on the range. On a header: on the file. |
 | `C` | Comment on the cursor's file. |
-| Return | The row's action. A code line: the same as `c`. A header: fold or unfold. An "unchanged" row or a folded file's "Show": show the lines. A comment: edit. |
+| Return, Space | The row's action; Space never scrolls (the user). A code line: the same as `c`. A header: fold or unfold. An "unchanged" row or a folded file's "Show": show the lines. A comment: edit. |
 | `e` | A comment: edit. |
 | Backspace, Delete | A comment: delete it. The cursor goes to the line it was under. |
 | `u` | Bring back the comment that was deleted last, while its toast shows (5 s). |
@@ -200,7 +197,8 @@ does not move it.
 | `s` | Split or stacked (from 700 px). |
 | `r` | Comments only, or the whole diff. The cursor stays on its row if it shows, else it goes to the nearest comment. |
 | `/` | The files' filter. |
-| `t` | The tree, at the cursor's file. |
+| `t` | The tree, at the cursor's file; a hidden tree opens as the floating tree, and `t` again closes it ("Hiding the tree"). |
+| `T` | Hide or show the tree's column, where the width permits a column. |
 | `S` | The Send menu. |
 | `y` | Copy as Markdown; a toast says "Copied". |
 | `?` | The list of keys, as a card; Escape closes it. |
@@ -215,19 +213,21 @@ cancels; with text, the composer's foot says "Discard the comment?
 Escape again discards, any other key goes on". Tab goes to Cancel,
 then Comment. After a cancel the cursor is on the line it was on.
 
-**The filter** (`/`): typing filters the tree. Down or Return goes
-to the tree's first match; Escape empties the filter and goes back
-to the diff's cursor. In a narrow pane `/` and `t` open the Files
-menu.
+**The filter** (`/`): typing filters the tree. Down puts the
+tree's cursor on the first match; Return goes to the first match in
+the diff, its header at the top of the view, and the keys go back to
+the diff (the user, 2026-12-12); Escape empties the filter and goes back
+to the diff's cursor. While the tree is hidden, `/` opens the
+floating tree with the filter in focus.
 
-**The tree** (`t`, or Return or Down from the filter): `j` and `k`
+**The tree** (`t`, or Down from the filter): `j` and `k`
 (or Down and Up) move over the rows; `h` and `l` (or Left and
 Right) fold and unfold a directory;
 Return goes to the file in the diff, with the cursor on its
-header, and the keys go back to the diff; `v` marks the file;
+header and the header at the top of the view (also on a click), and the keys go back to the diff; `v` marks the file;
 Escape goes back to the diff's cursor without a move. The tree's
-cursor is the 8% fill with a 1 px accent outline; the row of the
-file in view keeps its plain fill.
+cursor has a 1 px accent line above and below its row; the row of
+the file in view has its bar and its 12% fill ("Fewer surfaces").
 
 **The Send menu** (`S`): it opens at the button with the chosen
 agent marked. Up and Down move; Return sends to the marked agent
@@ -332,7 +332,7 @@ beside a column with stretched gaps, and keys as accent text.
   accent: accent text reads as a link.
 - **Texts** are short, with no article at the start: "Next row",
   "Old side, or fold a file", "Extend the range down", "Undo the
-  delete", "Comments only, or all", "Send menu", "Go to the tree",
+  delete", "Comments only, or all", "Send menu", "Open or close the tree",
   "This list", "Clear; back to the diff". The mockup's KEYS table
   has all of them. "Backspace, Delete" is the two chips "⌫" and
   "Delete".
@@ -368,7 +368,7 @@ through rounded tokens: one design px is the font size / 13, and
 every size, line height, spacing, row height, radius and width is
 `round(calc(var(--px) * N), 1px)`; a code line's height rounds up.
 Never plain `em`: it gives rows of a fraction of a pixel. Where
-these notes give px, they are at a 13 px font (28 px header, 22 px
+these notes give px, they are at a 13 px font (19 px header, 22 px
 tree row, 232 px tree, and so on).
 
 ## Fewer surfaces (the user approved it, 2026-12-08)
@@ -393,12 +393,12 @@ current file. No hairline divides regions.
 | Tree panel | Merges with the page: no fill, no line at its right. The diff's number column and 8 px of space divide them. | The user. |
 | Tree's top block (source, totals) | Stays as text. | It was text already. |
 | Filter | Becomes text: "Filter files" and `/` in the faint tone, with no field. While it has the focus: the typed text and a 1 px accent line under it. | A field with a border is a surface for a control that is used seldom. |
-| Current file in the tree | A 2 px accent bar in a fixed slot at the row's left edge. No fill, no weight change. | The user: bold moves the text. |
+| Current file in the tree | A 2 px accent bar in a fixed slot at the row's left edge and a fill of 12% accent in the page's colour (the user, 2026-12-12: as the current topic in koa; the bar alone made the tree's cursor read as the current file). No weight change. The tree's keyboard cursor keeps its two accent lines; a row that is both has both. Mockup state 6e. | The user: bold moves the text. |
 | Tree's keyboard cursor | The same 1 px accent lines above and below the row as the diff's cursor. | One cursor look. |
 | Comment count in the tree | The number in the accent colour, no pill. | A pill is a fill. |
 | Tree's foot | No line above it. "Comments 4" and "Split Stacked" are text: on is the text colour (Comments also has a 1 px accent underline), off is the secondary tone. No weight change. | Buttons with borders were three more surfaces. |
 | Send | Stays the one filled button. | It is the page's one action; it must be found at once. |
-| File header | Merges with the page: no fill, no line. It has the height of one code row, and there is no space between files (the user, 2026-12-09; the 14 px gap is gone). The name at 600 and the header's own row divide the files. While it sticks to the top it has the page's colour so the code does not show through it. | The band of the header was the most frequent surface. |
+| File header | Merges with the page: no fill, no line. The header has one code row's height, with no gap between files; the name is at 600. While it sticks to the top it has the page's colour so the code does not show through it. | The band of the header was the most frequent surface. |
 | Hunk line (`@@`) | Text in the secondary tone, no tint. | |
 | "N unchanged lines · Show" | Text in the faint tone, at the code's column, no fill, no lines. | |
 | The empty side in the split layout | The page; no hatch. No line between the two sides: the number columns divide them. | |
@@ -613,3 +613,38 @@ with the font, as every size).
 - When a resize or a layout change hides or shows the column, the
   cursor's row keeps its height on the screen. An open floating
   tree closes when the column comes back.
+
+## The page on the shared library (the user accepted it, 2026-12-12)
+
+kodiff's page takes the look of `webview/ui` where the two differ.
+docs/design-kodiff.md has the built design; the list below has every
+look decision. These change what the sections above say, and hold
+over them:
+
+- The Send menu, the floating tree, the tree button's surface and
+  the keys card are square, with the library's surface: a 1 px
+  edge at 18% and a soft shadow in light; no shadow and an edge at
+  30% in dark. ("Hiding the tree" and "The list of keys" gave them
+  radii 8 to 12 and one shadow in both themes.)
+- A menu's rows are 22 high, square, with no padding round them,
+  and the menu is as wide as its content. It closes on a press
+  outside it.
+- A text control's focus mark is a 2 px accent underline, not an
+  outline. The outline stays for the tree's and the diff's own
+  controls.
+- Edit and Delete on a comment have no underline.
+- The gap between the layout words is 12.
+- The main text action (Comment, Save) keeps its colour rule, now
+  the library's `--action`: the accent in light, 70% accent with
+  30% text in dark. The Send button's text is white (`--on-accent`)
+  and its radius 6 (`--r-control`); a key chip's radius is 4
+  (`--r-chip`).
+- Not changed: the three neutral lines, the control height, the
+  line heights of small text, the band with no tint and its bar on
+  the gutter, the range tint, the added and deleted fills, the
+  filter with no line at rest, the Comments word's underline when
+  on, the tree's and the sent band's opacities, a comment's text
+  as typed, the foot's words at 11.
+
+`mockup.html` is changed for each of these before the unit that
+builds it; until then it shows the look before this decision.

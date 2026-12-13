@@ -1,6 +1,6 @@
-# Focused pane treatment (shipped: Shift + focus edge)
+# Focused pane treatment
 
-`mockup.html` is a self-contained reference for how Kido.app can show which pane has keyboard focus in a multi-pane window. Open it in a browser; no network access. Code is the source of truth (docs/design-app.md, "Focus treatment"). Shipped: **Shift + focus edge**, with a 3% shift by default (`window.unfocused_shift`, same range and direction rule as the sidebar shade) and the 1pt `controlAccentColor` stroke at 50% inside the chrome rect; where a corner of the pane is a corner of the window the stroke follows the window's rounded corner, concentric (outside full screen). The 45% overlay stays only on floating panes that are not active. Not shipped: the 5, 8 and 12% strengths, the accent dividers, the overlay on tiled panes.
+`mockup.html` contains pane focus studies. Code is the source of truth (docs/design-app.md, "Focus treatment"). The focused pane keeps pure paper and its solid cursor. Other tiled panes use a 3% paper shift by default (`window.unfocused_shift`). Inactive floats use a 45% overlay. No pane draws a focus stroke, in a window or in full screen.
 
 ## Treatments
 
@@ -17,7 +17,7 @@ When the sidebar is first responder (Focus control, or click the sidebar), it ge
 
 ## Window chrome
 
-As in the real window: a 1 device pixel line under the toolbar across the terminal area (`placement.topLine` in WindowView), the split view divider at the sidebar's right edge, full height through the toolbar, and the pane dividers. Both stay in every focus state; the focus edge draws inside them.
+As in the real window: a 1 device pixel line under the toolbar across the terminal area (`placement.topLine` in WindowView), the split view divider at the sidebar's right edge, full height through the toolbar, and the pane dividers. Both stay in every focus state.
 
 Line colour: `separatorColor` is about 10% over the background, and over a shifted surface it nearly disappears, because the sidebar and an inactive pane are the same tone. These lines use the terminal background mixed 18% toward the terminal foreground instead (light `#f6ede0`-ish over `#fff9ec`, dark `#373737` over `#171717`). It follows the theme and stays visible over the shift in both appearances.
 
@@ -38,7 +38,7 @@ Sidebar mode control. The floating card (shown over the terminal when the docked
 - The same soft shadow, but ambient rather than cast to the right, because a one-sided shadow looks wrong on a rounded card: offset x 0, y 4pt, blur 14pt, spread −2pt, black 40% dark / 18% light, following the 18pt corner. This replaces whatever shadow the card draws today.
 - When it is first responder, the same 1pt inset accent stroke at 50%, inset 1pt inside the border and following the corner (radius 17pt). The shadow stays. The panes behave as under docked sidebar focus: all shifted, no pane edge, hollow cursor.
 
-The terminal area under the card is unchanged; the shift and the focused pane's edge draw as if the card were not there, and the card covers them.
+The terminal area under the card is unchanged; the paper shift draws as if the card were not there, and the card covers them.
 
 ## Rules shared by every treatment
 

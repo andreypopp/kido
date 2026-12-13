@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { writeFileSync } from 'node:fs';
-import { makeFixture, selfPane, startSession, createChannel, stubAgent, entriesOf, gatedCommand, jobId, jobOf, pollUntil, assistant } from './koa-agent-fixture.ts';
+import { makeFixture, selfPane, startSession, createChannel, stubAgent, entriesOf, gatedCommand, jobId, jobOf, pollUntil, assistant, savedSession } from './koa-agent-fixture.ts';
 import { isRecord } from './text.ts';
 import { parseTurnId } from './records.ts';
 
@@ -27,6 +27,30 @@ test('a child records its spawn turn and its reports and notices inherit it', as
     await extension.receive({ kind: 'notice', agent: { name: 'kid', session: String(child.session) }, text: 'kid stopped' });
     await extension.receive({ kind: 'system', child: String(child.session), text: 'the user stopped subagent @kid' });
     assert.deepEqual(channel.deliveries.slice(-3).map(entry => entry.source), [{ type: 'turn', turn: P }, { type: 'turn', turn: P }, { type: 'turn', turn: P }]);
+  } finally { await fx.restore(); }
+});
+for (const resume of ['message_agent', 'spawn_agent'] as const) test(`a child resumed by ${resume} keeps its spawn turn for reports`, async () => {
+  const fx = makeFixture();
+  try {
+    fx.setPanes([selfPane()]);
+    const channel = createChannel(); channel.turn = P;
+    let starts = 0;
+    Object.assign(channel.host, {
+      spawn: async (plan: { id: string }) => { starts++; return stubAgent({ id: plan.id, extension: { receive: async () => {} } }); },
+      find: () => undefined,
+    });
+    const s = await startSession(fx, { channel });
+    await s.tool('spawn_agent').execute('spawn', { name: 'kid', task: 'work', model: 'acme/m' });
+    const child = entriesOf(s, 'koa.agent').find(entry => entry.role === 'subagent');
+    assert.ok(child);
+    savedSession(join(fx.dir, 'sessions', 'caller'), process.cwd(), String(child.session));
+    channel.turn = parseTurnId('22222222');
+    if (resume === 'message_agent') await s.tool(resume).execute('resume', { to: 'kid', message: 'continue' });
+    else await s.tool(resume).execute('resume', { resume_from: String(child.session), name: 'kid', task: 'continue' });
+    assert.equal(starts, 2);
+    const extension = channel.host.extension; assert.ok(extension);
+    extension.receiveReport({ name: 'kid', session: String(child.session) }, 'done', false);
+    assert.deepEqual(channel.deliveries.at(-1)?.source, { type: 'turn', turn: P });
   } finally { await fx.restore(); }
 });
 test('users stay current while peer messages carry classification context', async () => {

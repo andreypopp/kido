@@ -309,7 +309,7 @@ export function place(previous: State, m: Measure): { state: State; decision: De
   state.turnTop = roomTop === undefined ? undefined : roomTop - m.lead;
   state.inTurn = roomTop !== undefined && (mode.kind === 'landing' && mode.target.at === 'sent' || top + m.lead >= roomTop - 1);
   if (!elastic) state.seen = { top, max };
-  if (m.scrolled && focused) {
+  if (focused && (m.scrolled || m.settled) && mode.kind !== 'landing' && !frame && !request) {
     for (const [seq, rows] of state.unread.candidates) for (const candidate of rows.values()) {
       if (!candidate.visible || candidate.status !== 'unread') continue;
       const found = m.lookup({ kind: 'message', seq, row: candidate.row });

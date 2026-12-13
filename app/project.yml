@@ -166,6 +166,7 @@ schemes:
         XDG_STATE_HOME: "$(SRCROOT)/build/bundle/ko-tests/state"
         XDG_CONFIG_HOME: "$(SRCROOT)/build/bundle/ko-tests/home/.config"
         KO_CHECKOUT: "$(KO_CHECKOUT)"
+        KO_NODE: "$(KO_NODE)"
         KIDO_APP_SERVER: "$(KIDO_APP_SERVER)"
         KO_RECORD_FIXTURES: "$(KO_RECORD_FIXTURES)"
   Kido:

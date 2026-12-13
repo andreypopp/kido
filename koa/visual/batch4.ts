@@ -136,7 +136,7 @@ export async function batch4(context: Context, page: Page): Promise<void> {
           require((await marked())[0]?.startsWith('Topic c'), 'The mark is on the waiting topic');
           await web.keyboard.press('Delete');
           equal((await events()).at(-1), 'show:d', 'A waiting topic is not archived by the key');
-          equal(await list.locator('.ko-topic', { hasText: 'Topic c' }).getByRole('button', { name: 'Archive' }).count(), 0, 'A waiting topic has no archive control');
+          equal(await list.locator('.ko-topic', { hasText: 'Topic c' }).getByRole('button', { name: 'Archive Topic c', exact: true }).count(), 0, 'A waiting topic has no archive control');
         } else if (scenario === 'topics-rename') {
           await list.focus();
           await web.keyboard.press('ArrowDown');
@@ -173,7 +173,11 @@ export async function batch4(context: Context, page: Page): Promise<void> {
           equal((await events()).at(-1), 'name:a:Kept', 'A click outside keeps the name');
           require(await focused() !== 'listbox', 'A click outside does not take the focus back');
         } else if (scenario === 'topics-hover') {
-          await list.getByText('Topic b').hover();
+          const name = list.getByText('Topic b', { exact: true });
+          await web.locator('.ko-fixture-before').hover();
+          const box = await name.boundingBox();
+          await name.hover();
+          equal(await name.boundingBox(), box, 'The topic name keeps its box when the action word shows');
           const first = await order();
           await press('Reverse');
           equal(await order(), first, 'The order holds under the pointer');
@@ -182,9 +186,9 @@ export async function batch4(context: Context, page: Page): Promise<void> {
           equal(await order(), ['+ new topic', 'Topic m', 'Topic n', ...first.slice(1)], 'A new topic goes first once, and then holds');
           await press('Reverse');
           await list.getByText('Topic b').hover();
-          await list.locator('.ko-topic', { hasText: 'Topic b' }).getByRole('button', { name: 'Archive' }).click();
+          await list.locator('.ko-topic', { hasText: 'Topic b' }).getByRole('button', { name: 'Archive Topic b', exact: true }).click();
           equal(await order(), ['+ new topic', 'Topic m', 'Topic n', ...first.slice(1)], 'An archived row keeps its place under the pointer');
-          await list.locator('.ko-topic', { hasText: 'Topic b' }).getByRole('button', { name: 'Restore' }).waitFor({ state: 'attached' });
+          await list.locator('.ko-topic', { hasText: 'Topic b' }).getByRole('button', { name: 'Restore Topic b', exact: true }).waitFor({ state: 'attached' });
           await web.locator('.ko-fixture-before').hover();
           await web.waitForFunction(() => [...document.querySelectorAll('.ko-topic-name')].at(-1)?.textContent === 'Topic d');
           equal(await order(), ['+ new topic', 'Topic m', 'Topic n', 'Topic a', 'Topic c', 'Topic b', 'Topic d'], 'The given order shows when the pointer leaves');

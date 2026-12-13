@@ -311,7 +311,7 @@ nor its page bridge.
 ### The component library
 
 `webview/ui/` is the one React component library of the webview
-pages: koa's page now, kodiff and konfigure later. The designer owns
+pages: koa's page and kodiff's page now, konfigure later. The designer owns
 its look and its list of components
 (`app/design/webview-ui/NOTES.md`); `webview/ui/catalogue.html`
 shows each component in each state (`make -C webview/ui serve`).
@@ -347,6 +347,16 @@ sizes, the narrow limit and the listeners in WebKit.
 `koa/koa-build.test.ts` measures the bytes that the library and React
 add to koa's `page.js`; the cap in the test is the decision of the
 unit that adds them.
+
+A page can take a component's look without its React code: kodiff's
+diff library makes and removes its own elements, so kodiff builds
+those as DOM with the component's class names and imports its sheet
+(design-kodiff.md, "The libraries"). Such a page keeps a check
+that renders the component in React with the same properties and
+compares the markup, so the two cannot drift. A component's
+property that only one page needs (`LineField`'s `rest: 'none'` for
+kodiff's filter, the `Popup`'s `opener` and `align`) is still the library's: the
+designer adds it to the catalogue with its states.
 
 ### Surfaces
 
@@ -490,6 +500,8 @@ session state.
 A switch of view or session shows once. Until the new
 view is placed, the page shows a frozen copy of the old view as an
 opaque cover: the transcript, the bar, the dock and the composer.
+The copy keeps the attributes of the document element, so the rules
+that `.ko-ui` and the theme scope also match in it.
 Under the cover, the page applies the new state only when its
 snapshot arrives. It then renders and measures the rows, loads the
 required history and catch-up and restores the saved position. It
@@ -920,8 +932,10 @@ not. A
 message becomes unread when it arrives while the view is a reader
 whose top is not in the last sent turn, or without focus. The reply
 to the user's send is not new while the user reads that turn. Unread state ends when a focused
-follower shows the bottom, when the reader scrolls the message into
-view, on the user's send, and on a view or session switch, a reload,
+follower shows the bottom, when a focused, visible page shows the
+message's whole row in the view, after a scroll or once the layout
+settles, so a topic whose unread messages fit on the screen is read
+when it opens or when its page gets focus, on the user's send, and on a view or session switch, a reload,
 a restart and a new session. A topic switch keeps it: a message of a
 topic that is not on the screen is unread until that topic shows it,
 and the topics list counts it. The state machine's candidates are the
@@ -1485,10 +1499,16 @@ child agent has no gate.
 - A message with no choice (`ko prompt`, the command line, a system
   notice) goes to the running turn's topic, else the newest topic,
   else a new one. A subagent keeps the topic of the turn that spawned
-  it, also when a turn of another topic messages it later; the
-  user's stop of a subagent goes to that subagent's topic.
+  it, also when a turn of another topic messages it later or resumes
+  it after it ended; the user's stop of a subagent goes to that
+  subagent's topic. Only a child with no recorded turn takes the
+  turn that resumes it. So the root's prompt tells it to give each
+  topic its own subagents.
 - A waiting prompt shows as a row only in its topic's chat; a
-  waiting notice is not shown until its turn starts.
+  waiting notice is not shown until its turn starts. A waiting input
+  stays held until its turn's marker is recorded, and leaves the held
+  list in the same step, so a new topic never disappears from the
+  state between its held input and its turn.
 
 The gate has an explicit state, because pi has a time between a send
 and its run: `prompt` awaits the input hooks and the auth check

@@ -14,13 +14,16 @@ describes the build. Kido.app's checks are in design-app.md,
 build-linux check-static` (build-linux), fmt, clippy and
 `scripts/lint.sh` (lint; lint-rs is the stage without lint.sh), ko's
 cargo tests (unit), ko's e2e (e2e), the TypeScript suite (ts: `make
--C koa typecheck test` and `scripts/test-pi.sh`), and
+-C koa typecheck test`, `make -C kodiff typecheck test` and
+`scripts/test-pi.sh`), and
 `make verus`. `STAGES=` selects stages, and `E2E=client_` limits the
 e2e stage to the tests whose names contain the text (a cargo test
 filter). `scripts/lint.sh docs` runs only the doc reference and
 Markdown checks, with no build. The stages `lint-sh` (`scripts/lint.sh` only), `app` (the
 app's `make test`), `ko-test`, `visual` (the app's `make visual`,
-limited by `VISUAL_ONLY`) and `koa-visual` (`make -C koa visual`) are not in the default list;
+limited by `VISUAL_ONLY`) and `koa-visual` (`make -C koa visual`), `kodiff-page` (`make -C kodiff
+page`) and `kodiff-visual` (`make -C kodiff visual`) are not in the
+default list;
 `scripts/checks.sh` selects them. Every selected stage runs even after
 a failure and prints PASS/FAIL/SKIP with its time, unless
 `KO_FAIL_FAST=1`: then the first FAIL stops the loop and each
@@ -58,7 +61,9 @@ push and PR: one `make verify` with the default stages, under
 the installed layout check (`make install PREFIX=$HOME/ko-install`,
 `ko version` from it, and the `ko` shim executable under its
 `share/ko/bin`), and koa's own install (`make -C koa install
-PREFIX=$HOME/koa-install`, then its `koa --help --pi /nonexistent`). Its `app` job builds Kido.app and runs the app's
+PREFIX=$HOME/koa-install`, then its `koa --help --pi /nonexistent`),
+and kodiff's (`make -C kodiff install PREFIX=$HOME/kodiff-install`,
+then its `kodiff --help`). Its `app` job builds Kido.app and runs the app's
 `make test GUEST=0` and `make ko-test GUEST=0` on the runner (design-app.md, "Testing"), not `make
 visual` (known-issues-app.md, "Visual tests do not run in CI"). Visual
 snapshots are recorded and checked only in the guest, never on the host:
@@ -67,7 +72,9 @@ the host's macOS build is not the reference. `make visual` prints one
 tests, the quit check and the total; `test` and `ko-test` print the
 same lines without the quit check.
 
-See [dev-koa.md](dev-koa.md#checks) for koa's checks.
+See [dev-koa.md](dev-koa.md#checks) for koa's checks and
+[design-kodiff.md](design-kodiff.md#development-and-checks) for
+kodiff's.
 
 `scripts/main-watch.sh` watches main and reports each observed head's
 CI. `/gh-watch` starts it through streamed `async_bash`.

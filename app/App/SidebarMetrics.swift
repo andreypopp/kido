@@ -36,10 +36,9 @@ struct SidebarMetrics: Equatable {
     var numberColumn: CGFloat { (detail * 1.4).rounded() }
     func markWidth(_ status: SidebarRow.Status) -> CGFloat {
         switch status {
-        case .working: 15
         case .done, .endedClean: 2 * Self.checkArm + Self.markStroke
         case .endedFailed: 2 * Self.endedArm + Self.markStroke
-        case .error, .waiting, .running, .quiet: 6
+        case .error, .waiting, .working, .running, .quiet: 6
         }
     }
     func capitalBaseline(_ font: NSFont, center: CGFloat) -> CGFloat { center + font.capHeight / 2 }

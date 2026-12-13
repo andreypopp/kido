@@ -402,6 +402,48 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
         }
     }
 
+    func testDockedTabsDoNotCoverTerminal() async throws {
+        let board = NSPasteboard(name: .init("docked-band-\(UUID().uuidString)"))
+        defer { board.releaseGlobally() }
+        let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: board))
+        let owner = privateOwner(host: .local, runtime: runtime, start: false)
+        let pane = try XCTUnwrap(PaneView(runtime: runtime, pane: PaneID(number: 0), font: 13) { _ in })
+        defer { pane.dispose(); owner.close() }
+        let sidebar = owner.sidebar
+        owner.window.appearance = NSAppearance(named: .darkAqua)
+        pane.frame = sidebar.content.bounds
+        pane.autoresizingMask = [.width, .height]
+        sidebar.content.addSubview(pane)
+        owner.window.orderFront(nil)
+        let root = try XCTUnwrap(owner.window.contentView?.superview)
+        enum Mode { case docked, collapsed, floating }
+        for count in [1, 2] {
+            sidebar.tabs.entries = SessionModel(session: SessionID(number: 0), windows: (0..<count).map {
+                .init(id: WindowID(number: UInt32($0)), name: "Shell")
+            }, window: WindowID(number: 0)).navigation(nil).tabs
+            for mode in [Mode.docked, .collapsed, .docked, .floating, .docked] {
+                sidebar.dismissFloating()
+                sidebar.isCollapsed = mode != .docked
+                if mode == .floating { sidebar.focusSidebar(nil) }
+                root.layoutSubtreeIfNeeded()
+                owner.window.display()
+                await mainQueueFence()
+                root.layoutSubtreeIfNeeded()
+                let header = sidebar.tabs.visualHeader
+                let visible = !header.isHiddenOrHasHiddenAncestor && header.superview != nil
+                XCTAssertEqual(visible, mode != .docked, "\(count) windows \(mode): tab background visibility")
+                pane.visualFeed(Data("\u{1b}[2J\u{1b}[Hfirst row".utf8))
+                let content = try terminalContent(pane)
+                let firstRow = pane.convert(NSRect(x: 0, y: pane.bounds.maxY - content.renderInsets.top - pane.cell.height,
+                                                  width: pane.bounds.width, height: pane.cell.height), to: root)
+                if mode == .docked, visible, header.isOpaque {
+                    XCTAssertFalse(header.convert(header.visibleRect, to: root).intersects(firstRow),
+                                   "\(count) windows \(mode): opaque tab background covers terminal first row")
+                }
+            }
+        }
+    }
+
     func testTopPaneClickAndSelectionReachTerminal() async throws {
         let board = NSPasteboard(name: .init("top-pane-\(UUID().uuidString)"))
         defer { board.releaseGlobally() }
@@ -1009,7 +1051,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                     root.cacheDisplay(in: crop, to: bitmap)
                     let image = NSImage(size: crop.size)
                     image.addRepresentation(bitmap)
-                    if let failure = verifySnapshot(of: image, as: .pixels, named: "\(hex)-\(transferred ? "fullscreen" : "windowed")-\(state)", record: false) { XCTFail(failure) }
+                    checkSnapshot { verifySnapshot(of: image, as: .pixels, named: "\(hex)-\(transferred ? "fullscreen" : "windowed")-\(state)", record: $0) }
                 }
             }
             let exited = expectation(description: "fullscreen exited")
@@ -1318,6 +1360,8 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
                     XCTAssertEqual(inside.blueComponent, outside.blueComponent, accuracy: 2 / 255, "\(hex) \(name) \(mode) shadow blue continuity")
                 }
                 for backing in [owner.sidebar.tabs.visualHeader, paintedBackground] where !backing.bounds.isEmpty {
+                    XCTAssertEqual(backing.isHidden, mode.hasPrefix("docked"))
+                    if backing.isHidden { continue }
                     let image = try XCTUnwrap(backing.bitmapImageRepForCachingDisplay(in: backing.bounds))
                     backing.cacheDisplay(in: backing.bounds, to: image)
                     let scale = CGFloat(image.pixelsHigh) / backing.bounds.height

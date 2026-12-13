@@ -485,21 +485,9 @@ import XCTest
                 try await drain(runtime)
                 let side = hidden ? "left" : "right"
                 try await snapshot(hidden || dark ? "corner-\(side)-\(name)" : "pane-\(name)", view: root)
-                let radii = try XCTUnwrap(window.contentView?.effectiveCornerRadii)
-                let radius = hidden ? radii.bottomLeft : radii.bottomRight
-                XCTAssertGreaterThan(radius, 0)
-                let offset = radius - (radius - 0.5) / sqrt(2)
-                let point = CGPoint(x: hidden ? offset : chrome.bounds.maxX - offset, y: chrome.bounds.maxY - offset)
-                let image = try capture()
-                let curve = try color(image, chrome, point)
-                let contrast = zip([curve.redComponent, curve.greenComponent, curve.blueComponent], pure).map { abs($0 * 255 - Double($1)) }.max() ?? 0
-                XCTAssertGreaterThan(contrast, 30, "focus stroke follows the window curve")
                 focusWindow.fullscreen = true
                 chrome.needsDisplay = true
                 try await snapshot("corner-\(side)-fullscreen-\(name)", view: root)
-                let square = try capture()
-                let edge = try color(square, chrome, CGPoint(x: hidden ? 0.75 : chrome.bounds.maxX - 0.75, y: chrome.bounds.maxY - 5))
-                XCTAssertGreaterThan(abs(edge.blueComponent * 255 - Double(pure[2])), 3, "full-screen focus edge stays square")
                 focusWindow.fullscreen = false
                 chrome.needsDisplay = true
             }
@@ -508,7 +496,7 @@ import XCTest
             try await settle()
             terminal.focus(active.pane)
             terminal.updateFocusTreatment()
-            func expectLook(_ looksFocused: Bool, _ message: String, edge: Bool = true) async throws {
+            func expectLook(_ looksFocused: Bool, _ message: String) async throws {
                 let chromes = terminal.visualChromes.filter { !$0.isHidden }
                 for chrome in chromes {
                     let frame = expectation(description: "presented \(chrome.pane)")
@@ -519,11 +507,9 @@ import XCTest
                 for chrome in chromes {
                     let pane = try XCTUnwrap(terminal.displayedPanes.first { $0.pane == chrome.pane })
                     let focused = looksFocused && chrome.pane == terminal.active
-                    XCTAssertEqual(chrome.treatment, focused && edge ? .edge : .plain, "\(message) \(chrome.pane) treatment")
                     check(try color(image, pane, CGPoint(x: pane.bounds.midX, y: 35)), focused ? pure : shifted, "\(message) \(chrome.pane) paper")
                     let inset = try color(image, chrome, CGPoint(x: chrome.bounds.maxX - 0.75, y: chrome.bounds.midY))
-                    if focused && edge { XCTAssertGreaterThan(abs(inset.blueComponent * 255 - Double(pure[2])), 3, "\(message) focused pane edge") }
-                    else { check(inset, focused ? pure : shifted, "\(message) \(chrome.pane) has no edge") }
+                    check(inset, focused ? pure : shifted, "\(message) \(chrome.pane) has no edge")
                     var metrics = ghostty_surface_grid_metrics_s()
                     XCTAssertTrue(ghostty_surface_grid_metrics(try XCTUnwrap(pane.surface), &metrics))
                     let cursor = CGPoint(x: (CGFloat(metrics.cursor_column) + 0.5) * pane.cell.width,
@@ -650,10 +636,8 @@ import XCTest
                 let fill = chrome.pane == active.pane ? pure : shifted
                 check(try color(image, pane, CGPoint(x: pane.bounds.midX, y: 35)), fill, "pane paper \(name) \(chrome.pane)")
                 let inset = try color(image, chrome, CGPoint(x: chrome.bounds.maxX - 0.75, y: chrome.bounds.midY))
-                if chrome.pane == active.pane {
-                    XCTAssertGreaterThan(abs(inset.blueComponent * 255 - Double(fill[2])), 3, "focused pane edge")
-                } else {
-                    check(inset, shifted, "inactive pane has no edge")
+                check(inset, fill, "pane has no edge")
+                if chrome.pane != active.pane {
                     var metrics = ghostty_surface_grid_metrics_s()
                     XCTAssertTrue(ghostty_surface_grid_metrics(try XCTUnwrap(pane.surface), &metrics))
                     XCTAssertTrue(metrics.cursor_in_viewport)
@@ -720,9 +704,6 @@ import XCTest
                 XCTAssertEqual(near.redComponent * 255, dark ? (paper[0] == 23 ? 21 : 28) : (paper[0] == 255 ? 246 : 238), accuracy: dark ? 0.75 : 1.1, "floating shadow strength 4pt from card edge")
                 check(try color(floating, card, CGPoint(x: card.bounds.maxX + 50, y: card.bounds.midY)), paper, "floating shadow ends before distant paper")
                 check(try color(floating, card, CGPoint(x: card.bounds.maxX - 4, y: card.bounds.midY)), pure, "floating shadow must not fill the card")
-                for chrome in terminal.visualChromes.filter({ !$0.isHidden }) {
-                    XCTAssertEqual(chrome.treatment, !sidebarFocused && chrome.pane == active.pane ? .edge : .plain)
-                }
             }
             sidebar.dismissFloating()
             sidebar.isCollapsed = false
@@ -752,15 +733,15 @@ import XCTest
             let chrome = try XCTUnwrap(terminal.visualChromes.first { !$0.isHidden })
             let pane = try XCTUnwrap(terminal.displayedPanes.first { !$0.isHidden })
             window.makeFirstResponder(pane)
-            try await expectLook(true, "single pane key", edge: false)
+            try await expectLook(true, "single pane key")
             NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: window)
             await mainQueueFence()
             try await drain(runtime)
             try await snapshot("single-window-not-key-\(name)", view: root)
-            try await expectLook(false, "single pane window not key", edge: false)
+            try await expectLook(false, "single pane window not key")
             NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
             try await drain(runtime)
-            try await expectLook(true, "single pane window key again", edge: false)
+            try await expectLook(true, "single pane window key again")
             sidebar.focusSidebar(nil)
             terminal.updateFocusTreatment()
             sidebar.view.needsLayout = true

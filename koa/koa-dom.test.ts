@@ -513,6 +513,27 @@ test('taking back a fresh topic only held prompt shows new topic with its draft'
   await evaluate('takeBack()');evaluate('applyState({...state,topics:state.topics.filter(row=>row.id!==window.heldTopic),held:[]})');
   assert.equal(evaluate('window.topicsShown.current===window.topicsShown.newId'),true);assert.equal(evaluate('editor.text()'),'Held fresh text');assert.equal(evaluate('document.body.classList.contains("empty-topic")'),true);
 });
+test('a held first send keeps its topic selected when its turn starts',{timeout:3000},async()=>{
+  const {createGate,noTopics,stepTopics,topicSnapshot,TOPIC,TURN}=await import('./koa-topics.ts');
+  const app=await page(null,'raw'),evaluate=app.repl();Object.assign(app.context,{records:idleTopicRecords()});evaluate('rendered=()=>Promise.resolve();for(const record of records)apply(record);for(let n=0;n<8;n++)frame()');
+  const model=noTopics();let gate: ReturnType<typeof createGate>;const snapshots: ReturnType<typeof topicSnapshot>[]=[];
+  const entry=(body: { type: 'custom'; customType: string; data: unknown } | { type: 'custom_message'; customType: string; content: string; display: boolean; details: unknown })=>({id:webcrypto.randomUUID(),parentId:null,timestamp:new Date().toISOString(),...body});
+  gate=createGate({topics:()=>model,id:()=>webcrypto.randomUUID(),classify:async()=>undefined,named(){},made:topic=>stepTopics(model,entry({type:'custom',customType:TOPIC,data:{topic,change:{type:'made'}}})),dropped(){},mark:async details=>{gatePublication();await Promise.resolve();stepTopics(model,entry({type:'custom_message',customType:TURN,content:'',display:false,details}));gatePublication();},changed:()=>gatePublication(),failed(error){throw error;}});
+  function gatePublication() {
+    const next={...topicSnapshot(model,new Set(gate.held().map(row=>row.topic))),held:gate.held(),turn:gate.turn()?{topic:gate.turn()}:undefined};snapshots.push(JSON.parse(JSON.stringify(next)));Object.assign(app.context,{next});evaluate('apply({...state,type:"state",...next})');
+  }
+  const first=await gate.enter({source:{type:'chosen',topic:A},send:async()=> 'run'});if(first.type==='sent')await first.accepted;gate.event('agent_start');
+  await gate.enter({source:{type:'chosen',topic:A},send:async()=> 'run'});
+  evaluate('window.topicsShown.onShow(topics.newId());window.sentTopic=topics.shown();editor.setText("First held send")');
+  const topic=parseTopicId(evaluate('window.sentTopic'));assert.ok(topic);const dispatched=Promise.withResolvers<void>();
+  Object.assign(app.context,{fetch:async()=>{const result=await gate.enter({source:{type:'chosen',topic},text:'First held send',prompt:{text:'First held send',attachments:[]},send:async()=>{dispatched.resolve();return 'run'}});return {ok:true,json:async()=>({disposition:result.type==='held'?'queued':'started'})};}});
+  await evaluate('send()');assert.equal(evaluate('topics.shown()'),topic);
+  const offset=snapshots.length;gate.event('agent_settled');await dispatched.promise;
+  evaluate(`apply({type:'item',item:{kind:'user',seq:20,revision:0,at:2,final:true,topic:window.sentTopic,text:'First held send',images:[],attachments:[]}});for(let n=0;n<8;n++)frame()`);
+  assert.equal(evaluate('topics.shown()'),topic,'a held first send must remain selected after its turn starts');
+  assert.ok(snapshots.slice(offset).every(snapshot=>snapshot.topics.some(row=>row.id===topic)),'a held first send must remain in every published topic snapshot');
+});
+
 function idleTopicRecords() { return scenarios.topics('/tmp/topics-fixture').open.map(record => record.type === 'state' ? { ...record, working: false, turn: undefined, since: undefined, dialogs: [], queue: { steering: [], followUp: [] }, held: [] } : record.type === 'reset' ? { ...record, items: record.items.map(item => item.kind === 'assistant' && !item.final ? { ...item, final: true, stop: 'stop' as const } : item) } : record); }
 for (const topic of [A, B]) test(`saved topic ${topic} projects the chat, queue and dialog`, async () => {
   const app = await page({ scroll: [], drafts: [], topics: [[session, topic]] }, 'raw'), evaluate = app.repl();
@@ -3380,6 +3401,28 @@ test('a delivery of only a reveal child still scrolls a following pane to the gr
 
 
 
+
+for (const focused of [true, false]) test(`a short topic acknowledges visible unread rows only while focused (${focused})`, async () => {
+  const p = await flowPage(); p.monitor.enabled = false;
+  p.evaluate("element('scroll').clientHeight=1000");
+  Object.assign(p.app.context, { records: idleTopicRecords().map(record => record.type === 'state' && 'topics' in record ? { ...record, topics: record.topics.filter(t => t.id === A || t.id === B) } : record.type === 'reset' ? { ...record, items: [{ ...p.text(0), topic: A }, { ...p.text(1), topic: B }] } : record) });
+  p.evaluate("for(const record of records)apply(record);showTopic('aaaaaaaa')"); p.settle();
+  p.focus(focused);
+  p.add({ ...p.text(8), topic: B }); p.settle();
+  const status = () => p.evaluate("[...scrolling.unread.candidates.get(8).values()].find(row=>row.visible)?.status");
+  const badge = () => p.evaluate("window.topicsShown.rows.find(row=>row.id==='bbbbbbbb').unread");
+  assert.equal(badge(), 1);
+  p.evaluate("showTopic('bbbbbbbb')"); p.settle();
+  assert.equal(p.evaluate('!!transition'), false);
+  assert.equal(p.evaluate("(()=>{const row=[...scrolling.unread.candidates.get(8).values()].find(row=>row.visible);const found=measure().lookup({kind:'message',seq:8,row:row.row});return found.kind==='mounted'&&found.row.top>=geometry().top&&found.row.bottom<=geometry().top+measure().dock})()"), true);
+  if (!focused) {
+    assert.equal(status(), 'unread'); assert.equal(badge(), 1);
+    p.focus(true); p.settle();
+  }
+  assert.equal(status(), 'read');
+  assert.equal(badge(), 0);
+  assert.equal(p.evaluate('scrolling.mode.kind'), 'reader');
+});
 
 async function flowPage(margin = 0) {
   const page = await latestPage(), { app, evaluate, layout } = page, doc = app.context.document;

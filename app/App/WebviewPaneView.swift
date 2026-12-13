@@ -665,10 +665,10 @@ final class WebviewPaneView: NSView, WKNavigationDelegate, WKUIDelegate {
     }
 
     static func contentFrame(chrome: CGRect, top: CGFloat, stripeTop: CGFloat?) -> CGRect {
-        var interior = chrome.insetBy(dx: 1, dy: 1)
+        var interior = chrome
         interior.origin.y = max(interior.minY, top)
         if let stripeTop { interior.origin.y = max(interior.minY, stripeTop + PaneChrome.stripeBand) }
-        interior.size.height = max(0, chrome.maxY - 1 - interior.minY)
+        interior.size.height = max(0, chrome.maxY - interior.minY)
         return interior
     }
 

@@ -49,6 +49,7 @@ final class WindowTabs: NSView {
         guard let window = headerBackground.window, let content = headerBackground.superview else { return }
         let left = sidebar?.headerDivider(in: window) ?? 0
         let main = window === sidebar?.view.window
+        headerBackground.isHidden = sidebar?.hasPaneHeader == false
         let height = main ? window.frame.height - window.contentLayoutRect.maxY : content.bounds.height
         let frame = NSRect(x: left, y: content.bounds.maxY - height, width: max(0, content.bounds.maxX - left), height: height)
         let moved = headerBackground.frame != frame

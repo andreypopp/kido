@@ -25,9 +25,9 @@ enum Chrome {
         }
         func status(_ status: SidebarRow.Status) -> NSColor {
             switch status {
-            case .quiet, .working: faint
+            case .quiet: faint
             case .endedClean, .endedFailed: secondary
-            case .running, .done: running
+            case .working, .running, .done: running
             case .waiting: waiting
             case .error: error
             }
@@ -75,7 +75,6 @@ enum Chrome {
     static var modeChipInk: NSColor { NSColor.labelColor.withAlphaComponent(0.8) }
     static var disabledFill: NSColor { NSColor.labelColor.withAlphaComponent(0.14) }
     static var floatingListHairline: NSColor { NSColor.labelColor.withAlphaComponent(0.12) }
-    static var focusStroke: NSColor { NSColor.controlAccentColor.withAlphaComponent(0.5) }
     static var dropGhostFill: NSColor { NSColor.controlAccentColor.withAlphaComponent(0.08) }
     static var dropGhostStroke: NSColor { NSColor.controlAccentColor.withAlphaComponent(0.5) }
     static var dropPreview: NSColor { NSColor.controlAccentColor.withAlphaComponent(0.3) }

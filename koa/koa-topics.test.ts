@@ -492,6 +492,30 @@ test('taking back a prompt keeps held reports and job notices', { timeout: 1000 
   await probe.called; probe.accepted.resolve('none');
   assert.deepEqual(marks.map(mark => turnDetails(mark)?.origin), [{ type: 'topic', topic: B }, { type: 'turn', turn: P }, { type: 'turn', turn: Q }, { type: 'topic', topic: C }]);
 });
+test('a held input cannot be retracted while its turn marker is recorded', { timeout: 1000 }, async () => {
+  const topics = noTopics(), marking = Promise.withResolvers<void>(), marked = Promise.withResolvers<void>(), sent = Promise.withResolvers<void>();
+  let sends = 0;
+  const gate = createGate({
+    topics: () => topics, classify: async () => undefined, named() {}, id: () => '11111111',
+    made: topic => stepTopics(topics, made(topic)),
+    dropped: topic => stepTopics(topics, edit(topic, { type: 'dropped' })),
+    mark: async details => { marking.resolve(); await marked.promise; stepTopics(topics, marker(details.turn, details.origin)); },
+    changed() {}, failed(error) { throw error; },
+  });
+  gate.suspend();
+  await gate.enter({ source: { type: 'chosen', topic: A }, prompt: { text: 'first', attachments: [] }, send: async () => { sends++; sent.resolve(); return 'run'; } });
+  await gate.enter({ source: { type: 'chosen', topic: B }, prompt: { text: 'second', attachments: [] }, send: async () => { throw new Error('Removed input was sent'); } });
+  gate.resume(); await marking.promise;
+  assert.deepEqual(gate.takeBack(A), [], 'an input recording its turn marker is no longer retractable');
+  assert.equal(gate.remove(0, 'first'), false);
+  assert.equal(gate.remove(1, 'second'), true);
+  assert.deepEqual(gate.held(), [{ topic: A, text: 'first', attachments: [] }]);
+  assert.equal(hasTopic(topics, A), true);
+  marked.resolve(); await sent.promise;
+  assert.equal(sends, 1);
+  assert.deepEqual(gate.held(), []);
+  assert.equal(hasTopic(topics, A), true);
+});
 test('gate take-back and removal drop only unused new topics', async () => {
   const { gate, topics } = gateFixture();
   gate.event('compaction_start');

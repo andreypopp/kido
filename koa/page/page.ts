@@ -141,7 +141,12 @@ function cover(): HTMLElement {
   body.style.width = innerWidth + 'px'; body.style.height = innerHeight + 'px';
   const originals = [...document.body.children].filter(child => child.tagName !== 'SCRIPT');
   for (const child of originals) body.append(child.cloneNode(true));
-  shadow.append(body);
+  const html = document.documentElement.cloneNode(false);
+  if (html instanceof HTMLElement) {
+    html.style.width = innerWidth + 'px'; html.style.height = innerHeight + 'px';
+    html.append(body);
+  }
+  shadow.append(html);
   const frozen = document.createElement('style'); frozen.textContent = '*{animation-play-state:paused!important;caret-color:transparent!important}'; shadow.append(frozen);
   const source = originals.flatMap(child => [child, ...child.querySelectorAll('*')]);
   const copied = [...body.querySelectorAll('*')];

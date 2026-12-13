@@ -362,7 +362,7 @@ import XCTest
                         let number = try ink(tabs, in: NSRect(x: 14, y: 0, width: label.minX - 20, height: tabs.bounds.height))
                         XCTAssertEqual(number.upperBound, tabTitle.upperBound, accuracy: 0.5, "tab baseline \(state)")
                         let mark = try ink(tabs, in: NSRect(x: label.maxX + 6, y: 0, width: 18, height: tabs.bounds.height))
-                        XCTAssertEqual((mark.lowerBound + mark.upperBound) / 2, tabs.bounds.midY, accuracy: 0.5, "tab working dots \(state)")
+                        XCTAssertEqual((mark.lowerBound + mark.upperBound) / 2, tabs.bounds.midY, accuracy: 0.5, "tab working dot \(state)")
                         let tabWindow = try XCTUnwrap(tabs.window)
                         let point = tabs.convert(NSPoint(x: label.maxX + 14, y: tabs.bounds.midY), to: nil)
                         tabs.mouseMoved(with: try XCTUnwrap(NSEvent.mouseEvent(with: .mouseMoved, location: point, modifierFlags: [], timestamp: 0, windowNumber: tabWindow.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0)))
@@ -464,9 +464,6 @@ import XCTest
     }
 
     func testTrailingInkAlignment() throws {
-        let previous = WorkingDots.visualReduceMotion
-        WorkingDots.visualReduceMotion = true
-        defer { WorkingDots.visualReduceMotion = previous }
         let defaults = try AppConfig.defaults().config.app.sidebar
         for settings in [defaults, .init(detailFontSize: 13, fontSize: 18, sessions: .current)] {
             let metrics = SidebarMetrics(settings)
@@ -523,7 +520,7 @@ import XCTest
                     let title = try middle(bitmap, rect: cell.visualTitleRect, size: cell.bounds.size)
                     let clock = try middle(bitmap, rect: NSRect(x: cell.clockRect.minX, y: 0, width: ("0" as NSString).size(withAttributes: [.font: metrics.code]).width, height: 25), size: cell.bounds.size)
                     let mark = try middle(bitmap, rect: NSRect(x: cell.visualMarkCenter.x - metrics.markWidth(row.status) / 2 - 0.5, y: 0, width: metrics.markWidth(row.status) + 1, height: 25), size: cell.bounds.size)
-                    print("INK PROBE size=\(settings.fontSize) title=\(title) clock=\(clock) mark=\(mark) target=\(cell.visualMarkCenter) font=\(metrics.regular) ascender=\(metrics.regular.ascender) cap=\(metrics.regular.capHeight) working=\(cell.subviews.compactMap { $0 as? WorkingDots }.first.map { $0.frame } ?? .zero)")
+                    print("INK PROBE size=\(settings.fontSize) title=\(title) clock=\(clock) mark=\(mark) target=\(cell.visualMarkCenter) font=\(metrics.regular) ascender=\(metrics.regular.ascender) cap=\(metrics.regular.capHeight)")
                     XCTAssertEqual(clock, title, accuracy: 0.5, "clock/title \(cell.clock): \(clock)/\(title)")
                     XCTAssertEqual(mark, title, accuracy: 0.5, "mark/title: \(mark)/\(title)")
                     XCTAssertEqual(clock, mark, accuracy: 0.5, "clock/mark: \(clock)/\(mark)")
@@ -536,7 +533,63 @@ import XCTest
                     XCTAssertEqual(children.frame.minY + digits, title, accuracy: 0.5, "folded digits/title")
                     XCTAssertEqual(children.frame.minY + dots, title, accuracy: 0.5, "folded dots/title")
                     print("FOLDED INK size=\(settings.fontSize) digits=\(children.frame.minY + digits) dots=\(children.frame.minY + dots) title=\(title)")
+                    for expanded in [false, true] {
+                        var fixture = row
+                        fixture.started = 0
+                        fixture.disclosure = .branch(expanded: expanded, hidden: Array(repeating: .init(status: .quiet), count: 3))
+                        cell.configure(fixture, now: 368_000_000_000)
+                        cell.layoutSubtreeIfNeeded()
+                        let bitmap = try XCTUnwrap(cell.bitmapImageRepForCachingDisplay(in: cell.bounds))
+                        cell.cacheDisplay(in: cell.bounds, to: bitmap)
+                        let title = try middle(bitmap, rect: cell.visualTitleRect, size: cell.bounds.size)
+                        let chevron = try middle(bitmap, rect: NSRect(x: cell.visualChevronRect.minX, y: 0, width: cell.visualChevronRect.width, height: 25), size: cell.bounds.size)
+                        if settings.fontSize == defaults.fontSize, row.status == .working {
+                            let source = try XCTUnwrap(bitmap.cgImage)
+                            let scale = CGFloat(bitmap.pixelsHigh) / cell.bounds.height
+                            let crop = try XCTUnwrap(source.cropping(to: CGRect(x: 0, y: 0, width: source.width, height: Int(25 * scale))))
+                            let directory = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TEST_RUNNER_SNAPSHOT_ARTIFACTS"] ?? "/tmp")
+                            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                            try XCTUnwrap(NSBitmapImageRep(cgImage: crop).representation(using: .png, properties: [:])).write(to: directory.appendingPathComponent("align-fixed-\(dark ? "dark" : "light")-\(expanded ? "expanded" : "collapsed").png"))
+                        }
+                        let label = "size=\(settings.fontSize) dark=\(dark) expanded=\(expanded) status=\(row.status)"
+                        XCTAssertEqual(chevron, title, accuracy: 0.5, "chevron/title \(label): \(chevron)/\(title)")
+                        let status = try middle(bitmap, rect: NSRect(x: cell.visualMarkCenter.x - 4, y: 0, width: 8, height: cell.bounds.height), size: cell.bounds.size)
+                        XCTAssertEqual(status, title, accuracy: 0.5, "status/title \(label): \(status)/\(title)")
+                        XCTAssertEqual(children.circleCount, 3)
+                        for index in 0..<children.circleCount {
+                            let rect = NSRect(x: children.frame.minX + CGFloat(index * 10) - 0.5, y: 0, width: 7, height: 25)
+                            let child = try middle(bitmap, rect: rect, size: cell.bounds.size)
+                            XCTAssertEqual(child, title, accuracy: 0.5, "child[\(index)]/title \(label): \(child)/\(title)")
+                        }
+                    }
+                    var original = row
+                    original.started = 0
+                    original.disclosure = .branch(expanded: false, hidden: Array(repeating: .init(status: .running), count: 8))
+                    cell.configure(original, now: 368_000_000_000)
+                    cell.layoutSubtreeIfNeeded()
                 }
+                let header = SessionHeaderCell(metrics)
+                header.frame = NSRect(x: 0, y: 0, width: 292, height: metrics.sessionBaseHeight)
+                header.theme = runtime.chromeTheme
+                host.addSubview(header)
+                header.configure(.init(target: .init(place: UUID(), instance: ServerInstance("visual"), session: SessionID(number: 1)), name: "HH", place: .local, presence: .selected, availability: .ready, disclosure: .folded(Array(repeating: .init(status: .quiet), count: 3))))
+                header.layoutSubtreeIfNeeded()
+                let fold = try XCTUnwrap(header.subviews.compactMap { $0 as? SidebarTextButton }.first { $0.title == "›" })
+                let summary = try XCTUnwrap(header.subviews.compactMap { $0 as? SidebarChildren }.first)
+                let name = try XCTUnwrap(header.subviews.compactMap { $0 as? NSTextField }.first { $0.stringValue == "HH" })
+                let headerCenter = name.frame.minY + name.firstBaselineOffsetFromTop - metrics.sessionNameFont.capHeight / 2
+                let foldBitmap = try XCTUnwrap(fold.bitmapImageRepForCachingDisplay(in: fold.bounds))
+                fold.cacheDisplay(in: fold.bounds, to: foldBitmap)
+                let foldCenter = fold.frame.minY + (try middle(foldBitmap, rect: fold.bounds, size: fold.bounds.size))
+                print("HEADER INK size=\(settings.fontSize) dark=\(dark) fold=\(foldCenter) center=\(headerCenter)")
+                XCTAssertEqual(foldCenter, headerCenter, accuracy: 0.5, "header fold/center size=\(settings.fontSize) dark=\(dark): \(foldCenter)/\(headerCenter)")
+                let summaryBitmap = try XCTUnwrap(summary.bitmapImageRepForCachingDisplay(in: summary.bounds))
+                summary.cacheDisplay(in: summary.bounds, to: summaryBitmap)
+                for index in 0..<3 {
+                    let dot = summary.frame.minY + (try middle(summaryBitmap, rect: NSRect(x: CGFloat(index * 10), y: 0, width: 6, height: summary.bounds.height), size: summary.bounds.size))
+                    XCTAssertEqual(dot, headerCenter, accuracy: 0.5, "header child[\(index)]/center: \(dot)/\(headerCenter)")
+                }
+                header.removeFromSuperview()
                 let tabs = WindowTabs(frame: NSRect(x: 0, y: 0, width: 292, height: 36))
                 host.addSubview(tabs)
                 var tabCenters: [CGFloat] = []
@@ -590,11 +643,9 @@ import XCTest
             case withPane = "with-pane", childrenOpen = "children-open", selection
             case selectionFocused = "selection-focused", closeHover = "close-hover"
         }
-        let previous = WorkingDots.visualReduceMotion
         let previousNow = SidebarView.visualNow
-        WorkingDots.visualReduceMotion = true
         SidebarView.visualNow = 130_000_000_000
-        defer { WorkingDots.visualReduceMotion = previous; SidebarView.visualNow = previousNow }
+        defer { SidebarView.visualNow = previousNow }
         for dark in [false, true] {
             let board = NSPasteboard(name: .init(UUID().uuidString))
             defer { board.releaseGlobally() }
