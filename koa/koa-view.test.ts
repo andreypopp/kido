@@ -45,6 +45,24 @@ test('posts make named topics, restore archives, move alone and set the root sid
   const moved = manager.getBranch().at(-1);
   assert.ok(moved?.type === 'custom');
   assert.deepEqual(moved.data, { type: 'post', call: 'first', at: view.feed.items()[0].at, topic: other });
+  let clock = Date.now() + 1000; t.mock.method(Date, 'now', () => clock);
+  const started = clock;
+  const streamed = { ...output, timestamp: started, content: [{ type: 'toolCall' as const, id: 'streamed', name: 'post_message', arguments: { topic, message: 'First words' } }] };
+  view.feed.message(streamed, 'start');
+  assert.equal(view.topicsState().topics.find(row => row.id === topic)?.at, started);
+  streamed.content[0].arguments.message = 'First words and more'; view.feed.message(streamed, 'update');
+  assert.equal(view.topicsState().topics.find(row => row.id === topic)?.at, started);
+  view.post('streamed', topic, 'First words and more');
+  assert.equal(view.topicsState().topics.find(row => row.id === topic)?.at, started);
+  clock = started + 1000;
+  view.feed.notify('Owned warning', 'warning', topic);
+  assert.equal(view.topicsState().topics.find(row => row.id === topic)?.at, clock);
+  clock += 1000; view.feed.notify('Session warning', 'warning');
+  assert.equal(view.topicsState().topics.find(row => row.id === topic)?.at, clock - 1000);
+  view.feed.rebuild(manager.getBranch(), 'session', manager.getBranch().at(-1)?.id);
+  assert.equal(view.topicsState().topics.find(row => row.id === topic)?.at, clock - 1000);
+  view.feed.rebuild(manager.getBranch(), 'other-session', manager.getBranch().at(-1)?.id);
+  assert.equal(view.topicsState().topics.find(row => row.id === topic)?.at, started);
 });
 
 for (const mode of ['no-chat', 'composer', 'old-made', 'after-owned'] as const) test(`first-topic claim ${mode} is equal live and after rebuild`, t => {

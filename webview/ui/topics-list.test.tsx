@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { topicLabel, topicMark, topicOrder, type TopicRow } from './topic-row.ts';
+import { topicLabel, topicMark, topicOrder, createTopicOrder, type TopicRow } from './topic-row.ts';
 import { TopicTitle } from './topic-title.tsx';
 import { TopicsList } from './topics-list.tsx';
 
@@ -21,17 +21,40 @@ test('a topic has one mark, by rank, and its time by the day', () => {
   assert.deepEqual(topicMark(row('a', { at: new Date(2025, 11, 11, 9, 5).getTime() }), now), { type: 'time', text: 'Dec 11' });
 });
 
-test('with no hold archived rows go last; a hold keeps every place and takes a new row first', () => {
+test('with no hold archived rows go last; a hold appends new rows to their group', () => {
   const ids = (rows: TopicRow[], held?: string[]) => topicOrder(rows, held).map(item => item.id);
   assert.deepEqual(ids([row('x', { archived: true }), row('b'), row('a')]), ['b', 'a', 'x']);
   assert.deepEqual(ids([row('b'), row('a'), row('c')], ['a', 'b', 'c']), ['a', 'b', 'c']);
-  assert.deepEqual(ids([row('b'), row('n'), row('a')], ['a', 'b', 'gone']), ['n', 'a', 'b']);
-  assert.deepEqual(ids([row('b'), row('m'), row('n'), row('a')], ['n', 'a', 'b']), ['m', 'n', 'a', 'b']);
+  assert.deepEqual(ids([row('b'), row('n'), row('a')], ['a', 'b', 'gone']), ['a', 'b', 'n']);
+  assert.deepEqual(ids([row('b'), row('m'), row('n'), row('a')], ['n', 'a', 'b']), ['n', 'a', 'b', 'm']);
   assert.deepEqual(ids([row('b'), row('a', { archived: true }), row('c')], ['a', 'b', 'c']), ['a', 'b', 'c']);
+  assert.deepEqual(ids([row('new-live'), row('x', { archived: true }), row('new-archived', { archived: true }), row('a')], ['a', 'x']), ['a', 'new-live', 'x', 'new-archived']);
   assert.equal(topicLabel([row('a'), row('b')]), -1);
   assert.equal(topicLabel([row('a'), row('b', { archived: true }), row('c', { archived: true })]), 1);
   assert.equal(topicLabel([row('a', { archived: true }), row('b'), row('c', { archived: true })]), 2);
   assert.equal(topicLabel([row('a', { archived: true })]), 0);
+});
+
+test('a popup transfers its held order to a keyboard walk across two list renders', () => {
+  const order = createTopicOrder(), popup = {}, walk = {};
+  order.rows([row('a'), row('b'), row('c')]); order.hold(popup, true);
+  const newest = [row('b'), row('a'), row('c')];
+  order.rows(newest); order.rows(newest);
+  order.hold(walk, true); order.hold(popup, false); order.rows(newest);
+  assert.deepEqual(order.ids(), ['a', 'b', 'c']);
+  order.hold(walk, false); order.rows(newest);
+  assert.deepEqual(order.ids(), ['b', 'a', 'c']);
+});
+
+test('release takes the newest supplied activity order without changing the current topic', () => {
+  const before = [row('a'), row('b')];
+  const held = topicOrder(before, undefined).map(item => item.id);
+  const activity = [row('b', { at: 20 }), row('a', { at: 10 })];
+  assert.deepEqual(topicOrder(activity, held).map(item => item.id), ['a', 'b']);
+  assert.deepEqual(topicOrder(activity, undefined).map(item => item.id), ['b', 'a']);
+  const markup = list(activity, 'a');
+  assert.ok(markup.indexOf('>b</span>') < markup.indexOf('>a</span>'));
+  assert.match(markup, /ko-topic-current[^>]*id="[^"]*2"/);
 });
 
 test('the wide list marks the topic on the screen and gives each row its colour', () => {

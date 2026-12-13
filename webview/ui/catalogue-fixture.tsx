@@ -29,14 +29,17 @@ function TopicsFixture(props: { action(name: string): void }): ReactNode {
   const [current, setCurrent] = useState('a');
   const [shown, setShown] = useState(true);
   const [keep, setKeep] = useState(false);
+  const [hold, setHold] = useState(false);
   return <>
     <button type="button" onClick={() => setKeep(true)}>Keep source</button>
+    <button type="button" onClick={() => setHold(true)}>Hold order</button>
+    <button type="button" onClick={() => setHold(false)}>Release order</button>
     {['a', 'b', 'c'].map(id => <button type="button" key={id} onClick={() => setRows(old => old.filter(row => row.id !== id))}>Remove {id}</button>)}
     {['m', 'n', 'c'].map(id => <button type="button" key={id} onClick={() => setRows(old => [...old, topic(id)])}>Add {id}</button>)}
     <button type="button" onClick={() => setRows(old => [...old].reverse())}>Reverse</button>
     <button type="button" onClick={() => setRows(old => old.map(row => row.id === 'c' ? { ...row, waiting: true } : row))}>Wait c</button>
     <button type="button" onClick={() => setShown(false)}>Unmount</button>
-    {shown && <TopicsList rows={rows} current={current} newId="new" form="wide" onShow={id => { props.action('show:' + id); setCurrent(id); }} onName={(id, name) => { props.action('name:' + id + ':' + name); setRows(old => old.map(row => row.id === id ? { ...row, name } : row)); }} onArchive={(id, archived) => { props.action('archive:' + id + ':' + archived); setRows(old => old.map(row => row.id === id ? { ...row, archived } : row)); }} onMerge={(from, into) => { props.action('merge:' + from + '>' + into); if (!keep) setRows(old => old.filter(row => row.id !== from)); }} onDrag={id => props.action('drag:' + id)} />}
+    {shown && <TopicsList hold={hold} rows={rows} current={current} newId="new" form="wide" onShow={id => { props.action('show:' + id); setCurrent(id); }} onName={(id, name) => { props.action('name:' + id + ':' + name); setRows(old => old.map(row => row.id === id ? { ...row, name } : row)); }} onArchive={(id, archived) => { props.action('archive:' + id + ':' + archived); setRows(old => old.map(row => row.id === id ? { ...row, archived } : row)); }} onMerge={(from, into) => { props.action('merge:' + from + '>' + into); if (!keep) setRows(old => old.filter(row => row.id !== from)); }} onDrag={id => props.action('drag:' + id)} />}
   </>;
 }
 
@@ -58,7 +61,7 @@ export function mountFixture(host: HTMLElement, name: string): () => void {
     const action = (name: string) => setEvents(events => [...events, name]);
     let content: ReactNode;
     switch (name) {
-      case 'topics-keys': case 'topics-rename': case 'topics-hover': case 'topics-drag': content = <TopicsFixture action={action} />; break;
+      case 'topics-keys': case 'topics-rename': case 'topics-hover': case 'topics-drag': case 'topics-hold': content = <TopicsFixture action={action} />; break;
       case 'multiline': content = <><button type="button" onClick={() => setValue('one\ntwo\nthree\nfour\nfive')}>External long</button><button type="button" onClick={() => setValue('one')}>External short</button><button type="button" onClick={() => setValue('word '.repeat(12))}>External wrap</button><div onKeyDown={event => { if (event.key === 'Enter') action('enter:' + event.defaultPrevented); }}><LineField lines={3} label="Message" value={value} state={active ? 'error' : 'rest'} onChange={value => { setValue(value); action('edit:' + value); }} /></div></>; break;
       case 'chip-node': content = <Chip icon="▫" name="image.png" detail={<><span className="ko-dot ko-dot-running" /> Active</>} tone="rest" onOpen={() => action('open')} onRemove={() => action('remove')} />; break;
       case 'row-key': content = <button type="button" className="ko-row" aria-selected={active}><span className="ko-row-key">1</span><span>Command</span></button>; break;

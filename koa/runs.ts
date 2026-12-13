@@ -29,6 +29,11 @@ type RunPart = { kind: 'step' | 'notice'; source: Source } | { kind: 'boundary' 
 type RunTail = { owner: Source };
 type OwnerItem = { sources: Map<string, Source>; tail?: RunTail };
 export type RunContext = { items: (seq: number) => WireItem | undefined; previous(seq: number): number | undefined; next(seq: number): number | undefined; owners: Map<number, OwnerItem> };
+export function shownInTopic(item: WireItem, topic: TopicId): WireItem {
+  if (item.kind !== 'assistant') return item;
+  const hidden = (block: Block) => block.type === 'tool' && block.post?.type === 'topic' && block.post.topic === topic && (block.state.type === 'pending' || block.state.type === 'running' || block.state.type === 'done' && !block.state.error);
+  return item.blocks.some(hidden) ? { ...item, blocks: item.blocks.map(block => hidden(block) ? { type: 'text', text: '' } : block) } : item;
+}
 export const visibleText = (block: Block) => block.type === 'text' && block.text.trim() !== '';
 export const sourceKey = (source: Source) => source.seq + ':' + (source.kind === 'block' ? source.index : 'item');
 export function runParts(item: WireItem | undefined): RunPart[] {

@@ -21,6 +21,11 @@ test('messages with the same timestamp have independent topics and moves', () =>
   assert.deepEqual(topicList(topics).map(row => row.id), [B]);
   assert.deepEqual(topicList(foldTopics([...branch, move])), topicList(topics));
 });
+test('the state activity includes queued sends without changing stored message times', () => {
+  const topics = foldTopics([made(A), made(B), entry(MESSAGE, { type: 'user', topic: A, at: 100, index: 0 })]);
+  assert.deepEqual(topicSnapshot(topics, new Map([[A, 50], [B, 200]])).topics.map(row => [row.id, row.at]), [[A, 100], [B, 200]]);
+  assert.deepEqual(topicSnapshot(topics).topics.map(row => [row.id, row.at]), [[A, 100]]);
+});
 test('work topics stay empty and a name finds them without restoring their archive', () => {
   const topics = foldTopics([made(A), named(A, 'Build work'), entry(TOPIC, { topic: A, change: { type: 'archive', archived: true } })]);
   assert.deepEqual(topicList(topics), []);

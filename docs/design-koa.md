@@ -606,8 +606,9 @@ Transport loss and revision gaps have their explicit recovery paths.
 ### Runs, Markdown and rendering
 
 A run is page presentation, not a feed record. It groups consecutive
-thinking, tool, agent and job steps between visible prose or user
-messages. A notice joins an existing run but does not open one.
+thinking, output, tool, agent and job steps between visible prose or
+user messages; in a root, a post is the prose ("Topics", "The agent's
+posts"). A notice joins an existing run but does not open one.
 Whitespace-only text and hidden metadata do not split a run. A `!`
 command row does. The walk follows the shown rows, not the seqs: in
 the root view a run joins steps over the hidden rows of another
@@ -877,7 +878,8 @@ glide (Latest's and the sent turn's) one write.
 **Unread.** Only messages can be unread: a user item with content
 and the visible text blocks of an assistant item (`countedMessage`
 in `koa/runs.ts` is the one rule). Runs, agent reports and job
-events never are. The page's own send is never unread, and its row
+events never are, and neither is a message with no topic in a root.
+The page's own send is never unread, and its row
 keeps that status through later restorations. The page keeps one
 pending send for each topic, so a queued send is still its own
 when its row comes, on the screen or not. A
@@ -1552,6 +1554,25 @@ different topics, in one turn.
   rebuild has no text to show (`koa/koa-pi-topics.test.ts` pins it).
 - A post item is final when its call has a result or will not run.
 
+**On the page.** An `output` step has the thinking step's shape,
+with the word "output" in the name's place; it is one step for each
+stretch of text between two tool calls, does not open by itself, and
+its open body is as open thinking, with no height limit and with the
+fold of a long code block as in a reply. A post is a plain message
+with no mark; in its own chat its call has no step, so the post splits
+the run where it stands. In every other chat the call is the step
+"post to NAME", NAME in the topic's colour, and a click on NAME shows
+that topic; open, it shows the text. `shownInTopic` in `koa/runs.ts`
+hides the call only where the message is its display: in its topic's
+chat, while the call runs or after it ended with no error. A failed
+post, and one that did not run, is the same step in every chat, its
+name in the error colour, and open it shows the tool's error line,
+then the text. A call whose topic did not resolve (an unknown id, an
+ambiguous name) carries the given name instead of a topic, cleaned to
+one line; its step shows that name as plain text, with no colour and
+no link. A post into a topic that is not on the screen is unread until
+that topic shows it.
+
 `list_topics` gives one line for each listed topic, archived ones
 too, in the form of the context's line. A turn that ends with text
 and no post shows only its `output` step: no nudge and no hint. Root
@@ -1618,7 +1639,8 @@ and the destination of a `retopic`, so a move back into a topic that
 was hidden as empty is not sent on through that topic's old alias.
 So no order of the state, a replay and a history answer leaves an
 old id, and a page that shows a merged topic goes to its target from
-the state alone.
+the state alone. The pass also sets the topic of a post's call block,
+so the step names the target and is hidden in the target's chat.
 
 ### The page
 
@@ -1657,19 +1679,34 @@ it was sent in, not by the chat on the screen.
 
 The widget gets facts and an order from koa and owns the rest (the
 one mark of a row, the time's form, "New topic", the rename field).
-koa derives the facts in the page and stores none: queued is a
-prompt in pi's queue that has the topic, and the unread count comes
-from the scroll state's candidates; the time is the fold's. The
-widget shows no working state: the session works in every chat. The
-order of the topics that the list already has is stable: it changes
-only at the user's own send, where the sending topic goes first and
-the others follow by their newest activity. A topic that the page
-sees for the first time goes before them, and a topic that comes
-back from hiding takes its old place. Control-Tab and
-Control-Shift-Tab walk "+ new topic" and the live topics in that
-order; the focus stays in the composer, which is koa's only Tab
-stop, and koa gives the focus back to the composer after each action
-of the widget.
+koa derives the facts and stores none: queued is a prompt in pi's
+queue that has the topic, and the unread count comes from the scroll
+state's candidates. The widget shows no working state: the session
+works in every chat.
+
+The order is the newest activity first, and it follows every
+activity. A topic's activity is the time of its newest message, which
+the session side gives as the topic's time in the state: a user's
+message from its send (also while it waits in pi's queue, by the
+queue record's send time), a post from its start (its stream is not
+new activity, and its entry keeps that start), and a notice that
+belongs to that topic alone. A run's steps, a session-wide row, a
+rename, an archive, a merge, a move and reading a topic are not
+activity; a merge's target stands by its newest message. So every
+page and a reload see one order. "+ new topic" is always the first
+row; archived topics stay under their label by the same key.
+
+The order holds, so that a row never moves under the user: while the
+pointer is over the list, during a drag, a rename and while the list
+has the keyboard's mark, while the narrow form's popup is open, and
+during a Control-Tab walk until Control goes up. The list
+(`webview/ui/topics-list.tsx`) owns that hold; a new row that comes
+during a hold joins the end of its group. When the hold ends the list
+takes koa's order at once, with no animation. Control-Tab and
+Control-Shift-Tab walk "+ new topic" and the live topics in the order
+that the list shows; the focus stays in the composer, which is koa's
+only Tab stop, and koa gives the focus back to the composer after
+each action of the widget.
 
 The working dots and a dialog of the agent show in every chat while
 the session works (`state.working`). Escape and the stop act in every

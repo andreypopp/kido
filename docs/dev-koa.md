@@ -211,7 +211,12 @@ The layers for a topic rule:
 - The look: the visual fixtures `Topics` (one topic's chat, a moved
   message, a merge) and `TopicsWidget` (the ten states of the mockup,
   and a geometry check with no capture: a switch to another topic
-  and back gives the same row boxes and position).
+  and back gives the same row boxes and position), and
+  `TopicMessages` (an open output step, a post in its own chat and as
+  a step in another, a failed post, a turn with no post) and
+  `TopicOrder` (a geometry check with no capture: the popup's order
+  holds through a Control-Tab walk). The list's hold is checked by
+  the catalogue's `topics` events.
 
 ## Measurement
 

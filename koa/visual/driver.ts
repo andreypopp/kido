@@ -118,6 +118,47 @@ if (context.fixture === 'TopicsWidget') {
   await web.locator('.ko-topics-line').click();
   await web.locator('#topics .ko-popup .ko-topic[data-topic-colour="2"]').click();await context.until(web,"!document.querySelector('#topics .ko-popup')&&!document.querySelector('#presentation')");equal(await js(web,"document.activeElement.closest('#prompt')!==null"),true,'A popup choice focuses the composer');return;
 }
+if (context.fixture === 'TopicOrder') {
+  const initial = `history.replaceState({scroll:[],drafts:[],since:[],topics:[['00000000-0000-7000-8000-000000000001','aaaaaaaa']]},'');`;
+  const web = await context.start(browser, 'topic-messages', 'TopicOrder', context.replayRoot(), { width: 400, height: 900 }, [initial]);
+  await context.until(web, "!!document.querySelector('.ko-topics-line-name')");
+  await web.locator('#topics button.ko-topics-line').click();
+  await context.until(web, "!!document.querySelector('#topics .ko-popup')");
+  await js(web, "fetch('/replay/next',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(r=>r.status)");
+  await context.until(web, "document.querySelector('#topics .ko-popup').textContent.includes('Checks')");
+  await web.keyboard.down('Control'); await web.keyboard.press('Tab');
+  await context.until(web, "!document.querySelector('#presentation')&&!document.querySelector('#topics .ko-popup')&&document.querySelector('.ko-topics-line-name').textContent==='Checks'");
+  await web.keyboard.press('Tab');
+  await context.until(web, "!document.querySelector('#presentation')&&document.querySelector('.ko-topics-line-name').textContent!=='Checks'");
+  equal(await js(web, "document.querySelector('.ko-topics-line-name').textContent"), 'Other', 'A popup and a Control-Tab walk share one held order');
+  await web.keyboard.up('Control'); context.captured.add('order'); return;
+}
+if (context.fixture === 'TopicMessages') {
+  const initial = `history.replaceState({scroll:[],drafts:[],since:[],topics:[['00000000-0000-7000-8000-000000000001','aaaaaaaa']]},'');Date.now=()=>1794177130000;`;
+  const web = await context.start(browser, 'topic-messages', 'TopicMessages', context.replayRoot(), { width: 1100, height: 900 }, [initial]);
+  const capture = async (name: string) => { for (const theme of ['light', 'dark'] as const) { await context.setTheme(theme); await context.pageSnapshot(name + '-' + theme, 'testKoaTopicMessages()'); } };
+  const openRun = async () => { await web.locator('#items .transcript-run > .ko-run-line').first().click(); };
+  await context.until(web, "document.querySelector('#items').textContent.includes('output')");
+  await openRun();
+  await web.locator('.step .ko-run-line').filter({ hasText: 'output' }).click();
+  await context.until(web, "!!document.querySelector('.output-body pre')");
+  await capture('output');
+  await web.locator('.step .ko-run-line').filter({ hasText: 'output' }).click();
+  await web.locator('.step .ko-run-line').filter({ hasText: 'post to' }).click();
+  await capture('post-step');
+  await web.locator('.post-name').click();
+  await context.until(web, "!document.querySelector('#presentation')&&document.querySelector('#items').textContent.includes('Report the page checks here.')");
+  await capture('post-own');
+  await web.locator('#topics .ko-topic').filter({ hasText: 'Page' }).click();
+  await js(web, "fetch('/replay/next',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(r=>r.status)");
+  await context.until(web, "!document.querySelector('#presentation')&&!!document.querySelector('.post-name')");
+  await openRun();
+  await web.locator('.step .ko-run-line').filter({ hasText: 'post to' }).click();
+  await capture('post-failed');
+  await js(web, "fetch('/replay/next',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(r=>r.status)");
+  await context.until(web, "!document.querySelector('.post-name')&&document.querySelector('#items').textContent.includes('output')");
+  await capture('no-post'); return;
+}
 if (context.fixture === 'Topics') {
   const initial = `history.replaceState({scroll:[],drafts:[],since:[],topics:[[${JSON.stringify(session)},new URL(location.href).searchParams.has('beta')?${JSON.stringify(B)}:${JSON.stringify(A)}]]},'');Date.now=()=>${now};`;
   const web = await context.start(browser, 'topics', 'topics', context.replayRoot(), { width: 680, height: 900 }, [initial]);

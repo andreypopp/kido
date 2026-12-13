@@ -280,7 +280,10 @@ What follows from the rules that a session-wide row has:
 - A post's call is a step "post to NAME" in every chat but NAME's,
   where the message itself stands. `shownInTopic` (`koa/runs.ts`)
   gets this as its one job: in the chat of topic T it empties the
-  tool blocks whose `post.topic` is T. Its present job, the error
+  tool blocks whose `post` names T and whose message stands there,
+  that is a call in flight or a call that ended with no error. A
+  call that failed or did not run (an abort) has no message, so its
+  failed step shows in T's chat too. Its present job, the error
   line of another topic's reply, goes: the model's item with its
   error is session-wide whole.
 - Find matches the steps in every chat.
@@ -368,8 +371,14 @@ that text + `]`.
   `turn` and gets `post?: { call: string }`; only a post has a
   topic. The `user`, `agent`, `job` and `notice` items lose `turn`
   too. `Block` gets `{ type: 'output'; text:
-  string }`, and the `tool` block gets `post?: { topic: TopicId }`
-  beside `agent` and `job`.
+  string }`, and the `tool` block of a `post_message` call gets
+  `post: { type: 'topic'; topic: TopicId } | { type: 'name'; name:
+  string }` beside `agent` and `job`. The `name` kind is a call
+  whose `topic` argument named no topic (an unknown id, a name of
+  two topics): it holds the given text, cleaned to one line and
+  cut, so the page never parses the arguments. Its step is the
+  failed "post to NAME" in every chat, NAME as plain text with no
+  colour and no link.
 - **The stream.** pi parses a tool call's partial arguments on each
   delta (`parseStreamingJson` in pi-ai). `applyAssistant`
   (`koa/koa-transcript.ts:238`) makes the post item, after the

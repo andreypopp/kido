@@ -14,7 +14,7 @@ import { followMonitor, type FollowSample } from './testdata/follow-monitor.ts';
 import { markdownLine } from "./markdown-line.ts";
 import { revealHeight, type Unit } from "./page/reveal.ts";
 import { estimateExtent, windowOf } from "./page/extent.ts";
-import { selectTopicRows, placeInTopic, runOwner, runOf, invalidateRuns, type RunContext } from "./runs.ts";
+import { selectTopicRows, shownInTopic, placeInTopic, runOwner, runOf, invalidateRuns, type RunContext } from "./runs.ts";
 import type { Block, WireItem } from "./koa-records.ts";
 import { createTopics } from './page/topics.ts';
 import { createTranscriptHistory } from './page/transcript-history.ts';
@@ -46,19 +46,21 @@ test('topic projection starts at its first own row, hides other posts and shares
   assert.deepEqual(selectTopicRows(rows, row => row, row => row.kind === 'annotations' ? row.reply.seq : undefined, topicId('cccccccc')), []);
   assert.deepEqual(selectTopicRows(rows.filter(row => row.seq >= 2), row => row, row => row.kind === 'annotations' ? row.reply.seq : undefined, A), []);
 });
-test('a submitted fresh topic enters the widget order exactly once',()=>{
-  const A=topicId('aaaaaaaa'),N=topicId('dddddddd'),M=topicId('eeeeeeee'),ids=[N,M],model=createTopics({mint:()=>{const id=ids.shift();assert.ok(id);return id},changed(){}});
-  const rows=[{id:A,colour:0 as const,archived:false,at:1}];model.state('s',rows,[],undefined);model.show(N);model.submitted(rows,N);
-  const made=[...rows,{id:N,colour:1 as const,archived:false,at:2}];model.state('s',made,[],undefined);assert.deepEqual(model.ordered(made).map(row=>row.id),[N,A]);
+test('a post call is hidden only where its message stands, not when it failed or did not run', () => {
+  const A = topicId('aaaaaaaa');
+  for (const state of [{ type: 'pending' }, { type: 'running' }, { type: 'done', error: false }, { type: 'done', error: true }, { type: 'not_run' }] as const) {
+    const item: WireItem = { kind: 'assistant', seq: 0, revision: 0, at: 1, final: true, stop: 'stop', error: '', blocks: [{ type: 'tool', id: 'post', name: 'post_message', post: { type: 'topic', topic: A }, args: { text: '{}', cut: 0 }, state: state.type === 'done' ? { ...state, result: { text: 'result', cut: 0, images: [] } } : state }] };
+    const row = shownInTopic(item, A); assert.ok(row.kind === 'assistant');
+    assert.equal(row.blocks[0].type, state.type === 'not_run' || state.type === 'done' && state.error ? 'tool' : 'text');
+  }
 });
-test('topic widget order changes only for membership or an own submit',()=>{
+test('topic widget order follows message activity, not membership',()=>{
   const A=topicId('aaaaaaaa'),B=topicId('bbbbbbbb'),C=topicId('cccccccc'),N=topicId('dddddddd');const model=createTopics({mint:()=>N,changed(){}});
   const rows=[{id:A,colour:0 as const,archived:false,at:1},{id:B,colour:1 as const,archived:false,at:2}];
   model.state('s',rows,[],undefined);assert.deepEqual(model.ordered(rows).map(row=>row.id),[B,A]);
-  const updated=rows.map(row=>({...row,at:row.id===A?10:2}));model.state('s',updated,[],undefined);assert.deepEqual(model.ordered(updated).map(row=>row.id),[B,A]);
-  model.submitted(rows,A);assert.deepEqual(model.ordered(updated).map(row=>row.id),[A,B]);
-  const added=[...updated,{id:C,colour:2 as const,archived:false,at:0}];model.state('s',added,[],undefined);assert.deepEqual(model.ordered(added).map(row=>row.id),[C,A,B]);
-  model.state('s',added.filter(row=>row.id!==A),[],undefined);assert.deepEqual(model.ordered(added).map(row=>row.id),[C,B]);
+  const updated=rows.map(row=>({...row,at:row.id===A?10:2}));model.state('s',updated,[],undefined);assert.deepEqual(model.ordered(updated).map(row=>row.id),[A,B]);
+  const added=[...updated,{id:C,colour:2 as const,archived:false,at:0}];model.state('s',added,[],undefined);assert.deepEqual(model.ordered(added).map(row=>row.id),[A,B,C]);
+  model.state('s',added.filter(row=>row.id!==A),[],undefined);assert.deepEqual(model.ordered(added.filter(row=>row.id!==A)).map(row=>row.id),[B,C]);
 });
 test('topic selection remembers sessions, replaces dropped choices and mints after a first send', () => {
   const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb'), N = topicId('cccccccc'), M = topicId('dddddddd');

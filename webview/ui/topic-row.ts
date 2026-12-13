@@ -13,7 +13,18 @@ export function topicMark(row: TopicRow, now: Date): TopicMark {
 export function topicOrder(rows: readonly TopicRow[], held: readonly string[] | undefined): TopicRow[] {
   if (!held) return [...rows.filter(row => !row.archived), ...rows.filter(row => row.archived)];
   const place = (row: TopicRow) => held.indexOf(row.id);
-  return [...rows.filter(row => place(row) < 0), ...rows.filter(row => place(row) >= 0).sort((a, b) => place(a) - place(b))];
+  const known = rows.filter(row => place(row) >= 0).sort((a, b) => place(a) - place(b));
+  const end = known.findLastIndex(row => !row.archived) + 1;
+  return [...known.slice(0, end), ...rows.filter(row => place(row) < 0 && !row.archived), ...known.slice(end), ...rows.filter(row => place(row) < 0 && row.archived)];
+}
+export function createTopicOrder() {
+  let ids: readonly string[] | undefined;
+  const holds = new Set<object>();
+  return {
+    hold(owner: object, active: boolean) { if (active) holds.add(owner); else holds.delete(owner); },
+    rows(rows: readonly TopicRow[]) { const ordered = topicOrder(rows, holds.size ? ids : undefined); ids = ordered.map(row => row.id); return ordered; },
+    ids: () => ids ?? [],
+  };
 }
 export function topicLabel(rows: readonly TopicRow[]): number {
   let at = rows.length;

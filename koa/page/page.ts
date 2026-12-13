@@ -14,7 +14,7 @@ import { pathToken } from '../path-token.ts';
 import { markdown, type Tail } from './markdown.ts';
 import { revealHeight, unitsOf, type Unit } from './reveal.ts';
 import { estimateExtent, groupAt, windowOf, rowKey, sameRow, type RowId, type SeqRange } from './extent.ts';
-import { selectTopicRows, placeInTopic, countedMessage, visibleText, runParts, runOwner, runOf, invalidateRuns, sourceKey, type RunContext } from '../runs.ts';
+import { selectTopicRows, shownInTopic, placeInTopic, countedMessage, visibleText, runParts, runOwner, runOf, invalidateRuns, sourceKey, type RunContext } from '../runs.ts';
 import { composer } from './composer.ts';
 import { stepInfo, stepParts, toolArgs, noticeOf, noticeText, sessionFields, type NoticeData, type StepInput } from './steps.ts';
 import { exportText, findSegments, lowered, matchesIn, type Segment } from './find.ts';
@@ -90,9 +90,9 @@ const folds = new Map<string, boolean>();
 const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
 const REVEAL = { cap: .4, wait: 1500, fold: 15, grow: 220 };
 type Reveal = { at: number; landing?: true; tail?: { block: Tail; view: HTMLElement; shown: number; clip: number; units?: Unit[] } };
-type TextMemo = { origin: RenderOrigin; render: ReturnType<typeof markdown>; view: HTMLElement; blocks: { block: ReturnType<ReturnType<typeof markdown>>[number]; nodes: ChildNode[] }[]; final?: boolean; source?: string; annotationItem?: Extract<WireItem, { kind: 'annotations' }>; assistant: boolean; paths: boolean; key?: string; reveal?: Reveal; grown: number };
+type TextMemo = { origin: RenderOrigin; render: ReturnType<typeof markdown>; view: HTMLElement; blocks: { block: ReturnType<ReturnType<typeof markdown>>[number]; nodes: ChildNode[] }[]; final?: boolean; source?: string; annotationItem?: Extract<WireItem, { kind: 'annotations' }>; fences: boolean; paths: boolean; key?: string; reveal?: Reveal; grown: number };
 const texts = new Map<string, TextMemo>();
-type StepMarks = { key: string; shape: string; links: string; cwd: string; card?: NonNullable<ReturnType<typeof stepInfo>['card']>; child: HTMLElement; sum: HTMLElement; name?: HTMLElement; label: HTMLElement; after: HTMLElement; tail: HTMLElement[]; tailKey: string; result: HTMLElement; time: HTMLElement; detail: HTMLElement; current: Step; live: boolean; file?: string; images?: ReturnType<typeof thumbnails>; show?: () => void };
+type StepMarks = { key: string; shape: string; links: string; cwd: string; card?: NonNullable<ReturnType<typeof stepInfo>['card']>; child: HTMLElement; sum: HTMLElement; name?: HTMLElement; label: HTMLElement; postName?: HTMLElement; after: HTMLElement; tail: HTMLElement[]; tailKey: string; result: HTMLElement; time: HTMLElement; detail: HTMLElement; current: Step; live: boolean; file?: string; images?: ReturnType<typeof thumbnails>; show?: () => void };
 type RunMarks = { key: string; links: string; cwd: string; summary: HTMLElement; names: HTMLElement; namesKey: string; children: HTMLElement; steps: StepMarks[] };
 const runMarks = new WeakMap<HTMLElement, RunMarks>();
 const liveMarks = new Map<string, RunMarks>();
@@ -186,7 +186,7 @@ function refreshItems(outgoing?: { anchor: Measure['anchor'] }) {
   order.length = 0; extents.clear(); table = undefined;
   projection.clear();
   const rows = [...items.values()].filter(item => !freshTopic() || placeInTopic(item, topics.shown(), true) !== 'none').sort((a, b) => a.seq - b.seq);
-  for (const item of state.view.type === 'root' ? selectTopicRows(rows.filter(item => item.seq >= transcriptHistory.covered), item => item, item => item.kind === 'annotations' ? item.reply.seq : undefined, topics.shown(), 'topics' in state && state.first === topics.shown() ? 0 : scrolling.transcript === epoch ? topics.since(topics.shown(), epoch) : undefined) : rows) { projection.set(item.seq, item); order.push(item.seq); dirty.add(item.seq); }
+  for (const item of state.view.type === 'root' ? selectTopicRows(rows.filter(item => item.seq >= transcriptHistory.covered), item => item, item => item.kind === 'annotations' ? item.reply.seq : undefined, topics.shown(), 'topics' in state && state.first === topics.shown() ? 0 : scrolling.transcript === epoch ? topics.since(topics.shown(), epoch) : undefined) : rows) { projection.set(item.seq, shownInTopic(item, topics.shown())); order.push(item.seq); dirty.add(item.seq); }
   for (const seq of views.keys()) if (!shown(seq)) unmountRow(seq);
   decide({ type: 'layout', cause: 'layout' }); windowDirty = true; invalidateTopics();
 }
@@ -314,10 +314,10 @@ function decoratePaths(fragment: DocumentFragment, attachment?: { seq: number; i
   }
 }
 
-function prose(key: string | undefined, source: string, final: boolean, annotationItem?: Extract<WireItem, { kind: 'annotations' }>, kind: 'assistant' | 'user' | 'agent' | 'plain' = 'plain', origin: RenderOrigin = 'landing') {
+function prose(key: string | undefined, source: string, final: boolean, annotationItem?: Extract<WireItem, { kind: 'annotations' }>, kind: 'assistant' | 'user' | 'agent' | 'plain' | 'output' = 'plain', origin: RenderOrigin = 'landing') {
   let memo = key === undefined ? undefined : texts.get(key);
   if (!memo) {
-    memo = { origin, render: markdown(kind === 'user'), view: node('div', undefined, 'msg ko-prose'), blocks: [], assistant: kind === 'assistant', paths: kind !== 'plain', key, reveal: kind === 'assistant' && !final ? { at: performance.now(), landing: origin === 'landing' ? true : undefined } : undefined, grown: 0 };
+    memo = { origin, render: markdown(kind === 'user'), view: node('div', undefined, 'msg ko-prose'), blocks: [], fences: kind === 'assistant' || kind === 'output', paths: kind !== 'plain' && kind !== 'output', key, reveal: kind === 'assistant' && !final ? { at: performance.now(), landing: origin === 'landing' ? true : undefined } : undefined, grown: 0 };
     if (key !== undefined) texts.set(key, memo);
   }
   if (memo.annotationItem === annotationItem && (memo.final && final || memo.source === source && memo.final === final)) return memo.view;
@@ -345,7 +345,7 @@ function show(memo: TextMemo, source: string, final: boolean, changed = 0) {
     if (memo.paths && state.pathEditor) decoratePaths(template.content);
     const pres = [...template.content.querySelectorAll<HTMLElement>('pre')];
     pres.forEach((pre, ordinal) => {
-      if (memo.assistant && memo.key !== undefined) foldFence(pre, memo.key + ':' + index + '.' + ordinal);
+      if (memo.fences && memo.key !== undefined) foldFence(pre, memo.key + ':' + index + '.' + ordinal);
     });
     const { tail } = block, content = [...template.content.childNodes];
     if (!block.streaming) delete block.html;
@@ -747,6 +747,7 @@ const stepFailed = (step: Step) => step.kind === 'block' && step.block.type === 
 function rescue(host: HTMLElement, into: HTMLElement) {
   if (working) for (const mark of [working.primary, ...working.extra.values()]) if (host.contains(mark)) into.append(mark);
 }
+function topicName(id: TopicId) { return 'topics' in state ? state.topics.find(topic => topic.id === id)?.name ?? 'New topic' : 'New topic'; }
 function stepMarks(step: Step): StepMarks {
   const child = node('div', undefined, 'ko-run step'), row = node('div', undefined, 'ko-run-line'), sum = node('span', undefined, 'ko-run-summary');
   const block = step.kind === 'block' ? step.block : undefined;
@@ -768,6 +769,7 @@ function stepDetail(marks: StepMarks, step: Step & { args: Record<string, unknow
       case 'notice': { const body = noticeRow(part.row, true); if (body.childNodes.length) nodes.push(body); break; }
       case 'agent': { const body = prose(undefined, part.text, true, undefined, 'agent'); body.className = 'agent-body ko-prose'; nodes.push(body); break; }
       case 'job': { const head = node('div', undefined, 'job-head'); head.append(jobOpen(part.job)); nodes.push(head, node('pre', part.text, 'ko-run-output')); if (part.facts) nodes.push(node('div', part.facts, 'delta')); break; }
+      case 'prose': { const body = prose(step.key + ':post', part.text, step.item.final, undefined, 'output'); body.className = 'think output-body ko-prose ko-prose-quiet'; nodes.push(body); break; }
       case 'redacted': nodes.push(node('div', part.text, 'think redacted')); break;
       case 'head': diff = node('div', undefined, 'ko-diff-lines'); diff.append(node('div', part.text, 'ko-diff-head')); nodes.push(diff); break;
       case 'diff': { const row = node('div', part.mark + part.text, 'ko-diff-line' + (part.change === 'ctx' ? '' : ' ko-diff-' + part.change)); diff?.append(row); break; }
@@ -819,7 +821,16 @@ function patchStep(marks: StepMarks, step: Step & { args: Record<string, unknown
   const labelClass = (info.labelClass === 'name' ? 'ko-run-name' : info.labelClass === 'cmd' ? 'ko-run-command' : info.labelClass === 'path' ? 'ko-run-path' : info.labelClass) + (error ? ' ko-run-error' : '');
   marks.label.className = marks.file ? labelClass + ' preview-file' : labelClass;
   if (info.card && (marks.card !== info.card || marks.links !== links)) marks.label.replaceChildren(...agentLead(info.card, info.label).childNodes);
-  else if (!info.card) setText(marks.label, info.label);
+  else if (!info.card && info.post) {
+    const post = info.post.destination, tag = post.type === 'topic' ? 'a' : 'span';
+    if (marks.postName?.tagName !== tag.toUpperCase()) {
+      const name = node(tag, undefined, 'post-name'); marks.postName = name;
+      if (post.type === 'topic') { name.setAttribute('href', '#'); name.onclick = event => { event.preventDefault(); event.stopPropagation(); const current = marks.current; if (current.kind === 'block' && current.block.type === 'tool' && current.block.post?.type === 'topic') showTopic(current.block.post.topic); }; }
+      marks.label.replaceChildren(info.post.prefix, name);
+    }
+    const name = marks.postName;
+    if (name) { setText(name, info.post.name); if (post.type === 'topic') { const topic = 'topics' in state ? state.topics.find(topic => topic.id === post.topic) : undefined, colour = String(topic?.colour ?? 'new'); if (name.dataset.topicColour !== colour) name.dataset.topicColour = colour; } }
+  } else if (!info.card) setText(marks.label, info.label);
   for (const mention of marks.label.querySelectorAll('.ko-mention')) mention.classList.toggle('ko-run-error', error);
   marks.card = info.card; marks.links = links; marks.cwd = cwd;
   if (marks.tailKey !== info.detail || !marks.tail.length) {
@@ -831,19 +842,19 @@ function patchStep(marks: StepMarks, step: Step & { args: Record<string, unknown
   }
   stepTime(marks, step, info);
   if (detailsChanged) {
-    const thinking = block?.type === 'thinking' && !block.redacted;
-    if (!thinking) stepDetail(marks, step, info);
-    marks.show = thinking ? () => {
+    const thinking = block?.type === 'thinking' && !block.redacted || block?.type === 'output';
+    if (!thinking && !info.post) stepDetail(marks, step, info);
+    marks.show = info.post ? () => stepDetail(marks, step, info) : thinking ? () => {
       const current = marks.current;
-      if (current.kind !== 'block' || current.block.type !== 'thinking' || !current.block.text) return;
-      const view = prose(current.key, current.block.text, current.item.final, undefined, 'plain', textBirths.has(current.key) ? 'live' : 'landing'); view.className = 'think ko-prose ko-prose-quiet';
+      if (current.kind !== 'block' || !['thinking', 'output'].includes(current.block.type) || !('text' in current.block) || !current.block.text) return;
+      const view = prose(current.key, current.block.text, current.item.final, undefined, current.block.type === 'output' ? 'output' : 'plain', textBirths.has(current.key) ? 'live' : 'landing'); view.className = 'think ko-prose ko-prose-quiet' + (current.block.type === 'output' ? ' output-body' : '');
       if (marks.detail.firstChild !== view) marks.detail.replaceChildren(view);
     } : marks.images?.load;
   }
   if (folds.get(step.key)) marks.show?.();
 }
 function patchRunLine(marks: RunMarks, input: Step[], links = JSON.stringify(state.agents)) {
-  const entries = input.map(step => { const block = step.kind === 'block' ? step.block : undefined; const value = { ...step, args: block?.type === 'tool' ? toolArgs(block) : {}, file: block ? pathArg(block) : undefined }; return { step, value, info: stepInfo(value) }; });
+  const entries = input.map(step => { const block = step.kind === 'block' ? step.block : undefined; const value = { ...step, args: block?.type === 'tool' ? toolArgs(block) : {}, file: block ? pathArg(block) : undefined }; return { step, value, info: stepInfo(value, topicName) }; });
   const failed = new Set(entries.filter(({ step, info }) => (step.kind !== 'notice' || step.item.kind === 'assistant') && (stepFailed(step) || info.failed)).map(({ info }) => info.kind));
   marks.names.className = 'names worked' + (failed.size ? ' ko-run-error' : '');
   const aborted = input.some(step => step.kind === 'block' && step.item.stop === 'aborted' && step.item.blocks.slice(step.index + 1).every(block => block.type !== 'text' || !block.text));
@@ -1076,8 +1087,9 @@ function canonicalItem(item: WireItem): WireItem {
   if (state.view.type !== 'root') return item;
   switch (item.kind) {
     case 'user': case 'assistant': case 'agent': case 'job': case 'notice': case 'bash': case 'notify': case 'command': {
-      const topic = item.topic && topics.aliases(state.sessionId).get(item.topic);
-      return topic ? { ...item, topic } : item;
+      const aliases = topics.aliases(state.sessionId), topic = item.topic && aliases.get(item.topic);
+      const blocks = item.kind === 'assistant' && item.blocks.some(block => block.type === 'tool' && block.post?.type === 'topic' && aliases.has(block.post.topic)) ? item.blocks.map(block => { const topic = block.type === 'tool' && block.post?.type === 'topic' ? aliases.get(block.post.topic) : undefined; return topic ? { ...block, post: { type: 'topic' as const, topic } } : block; }) : undefined;
+      return topic || blocks ? { ...item, ...(topic ? { topic } : {}), ...(blocks ? { blocks } : {}) } : item;
     }
     default: return item;
   }
@@ -1134,11 +1146,11 @@ function accept(value: WireItem) {
   if (topic && place === 'wide' && !order.length && 'topics' in state && state.first !== topic || !previous && order.length && item.seq < order[order.length - 1]) {
     refreshItems(); advanceAfter(); return;
   }
-  if (state.view.type === 'root') projection.set(item.seq, item);
+  if (state.view.type === 'root') projection.set(item.seq, shownInTopic(item, topics.shown()));
   if (!previous) order.splice(orderIndex(item.seq), 0, item.seq);
   if (!views.has(item.seq)) extents.delete(item.seq);
   const topology = (item: WireItem) => runParts(item).map(part => part.kind === 'boundary' ? 'boundary' : part.kind + ':' + sourceKey(part.source)).join('|');
-  const same = previous && topology(previous) === topology(item);
+  const same = previous && topology(previous) === topology(shown(item.seq) ?? item);
   const appended = !previous && table && order.at(-1) === item.seq;
   const affected = same ? item.seq : invalidateRuns(runContext(), item.seq);
   for (let at: number | undefined = item.seq; at !== undefined && at <= affected; at = nextSeq(at)) { segmentCache.delete(at); if (!views.has(at)) extents.delete(at); }
@@ -1698,7 +1710,7 @@ function applyPatch(record: Patch, buffer: boolean) {
   for (const change of record.blocks) {
     if ('block' in change) {
       const key = record.seq + ':' + change.index;
-      if (buffer && !current.blocks[change.index] && (change.block.type === 'text' || change.block.type === 'thinking')) textBirths.add(key);
+      if (buffer && !current.blocks[change.index] && (change.block.type === 'text' || change.block.type === 'thinking' || change.block.type === 'output')) textBirths.add(key);
       item.blocks[change.index] = change.block;
       if (current.blocks[change.index]?.type !== change.block.type) stale.add(key);
     }
@@ -1731,7 +1743,7 @@ function apply(record: PageRecord, origin: RenderOrigin = 'live') {
     const current = items.get(record.item.seq);
     if (!current && transcriptHistory.outside(record.item.seq)) { transcriptHistory.buffer(record); return; }
     if (!current || record.item.revision > current.revision || record.item.kind === 'retopic' && origin === 'landing') {
-      if (origin === 'live' && record.item.kind === 'assistant') record.item.blocks.forEach((block, index) => { if ((block.type === 'text' || block.type === 'thinking') && (current?.kind !== 'assistant' || !current.blocks[index])) textBirths.add(record.item.seq + ':' + index); });
+      if (origin === 'live' && record.item.kind === 'assistant') record.item.blocks.forEach((block, index) => { if ((block.type === 'text' || block.type === 'thinking' || block.type === 'output') && (current?.kind !== 'assistant' || !current.blocks[index])) textBirths.add(record.item.seq + ':' + index); });
       if (record.item.kind === 'retopic' && origin === 'live') transcriptHistory.buffer(record);
       accept(record.item); changedItem(record.item.seq, !current || !countedMessage(current) && countedMessage(record.item) || origin === 'live' && state.view.type === 'root' && placeInTopic(current, topics.shown()) !== 'wide' && placeInTopic(record.item, topics.shown()) === 'wide');
     }
@@ -1797,6 +1809,7 @@ function applyState(record: State) {
   if (state.sessionId !== record.sessionId || state.life.type !== record.life.type) editor.resetCompletion();
   if (state.sessionId && state.sessionId !== record.sessionId) { closeSessions(); closePicker(); editorId = undefined; }
   const agentsChanged = JSON.stringify(state.agents) !== JSON.stringify(record.agents);
+  const topicLabelsChanged = JSON.stringify('topics' in state ? state.topics.map(topic => [topic.id, topic.name, topic.colour]) : []) !== JSON.stringify('topics' in record ? record.topics.map(topic => [topic.id, topic.name, topic.colour]) : []);
   const wasEditing = !!state.edit, viewChanged = state.view.id !== record.view.id, transcriptWasVisible = transcriptVisible();
   const bindSnapshot = state.sessionId === undefined && epoch !== '', wasFirst = 'topics' in state && state.first === topics.shown();
   const previousKey = draftKey(), scopeChanged = viewChanged || state.sessionId !== record.sessionId, outgoingAnchor = scopeChanged ? measure().anchor : undefined;
@@ -1834,7 +1847,8 @@ function applyState(record: State) {
     refreshItems({ anchor: outgoingAnchor });
   } else if (change) topicChanged(change.from, change.to, moves, landing);
   else if (aliasesChanged || wasFirst !== ('topics' in state && state.first === topics.shown())) { find = undefined; selected = undefined; refreshItems(); }
-  windowDirty = true; schedule(); if (agentsChanged || viewChanged) for (const seq of views.keys()) dirty.add(seq);
+  if (topicLabelsChanged) { segmentCache.clear(); find = undefined; }
+  windowDirty = true; schedule(); if (agentsChanged || topicLabelsChanged || viewChanged) for (const seq of views.keys()) dirty.add(seq);
   document.body.dataset.sessionId = state.sessionId ?? ''; element('items').hidden = state.life.type === 'switching';
   showJobView();
   if (!transcriptWasVisible && transcriptVisible()) invalidateExtents();
@@ -1890,6 +1904,7 @@ function jobOpen(ref: WireJob) {
 function jobLog(ref: WireJob) { const result = node('div', 'log: ' + ref.log, 'delta'); result.append(' ', jobOpen(ref)); return result; }
 const pathRow = mountPath(element('path'));
 const topicsView = mountTopics(element('topics'));
+let topicWalking = false;
 let topicsDirty = true, topicsForm: 'wide' | 'narrow' = 'narrow', draggedTopic: TopicId | undefined, topicOver: HTMLElement | undefined;
 function refuseTopicDrop(event: DragEvent): boolean {
   if (draggedTopic === undefined) return false;
@@ -1929,7 +1944,7 @@ function renderTopics() {
     if (topic && [...candidates.values()].some(candidate => candidate.status === 'unread')) unread.set(topic, (unread.get(topic) ?? 0) + 1);
   }
   const rows = topics.ordered(root.topics).map(topic => ({ ...topic, name: topic.name, working: false, waiting: false, queued: queued.has(topic.id), unread: unread.get(topic.id) ?? 0 }));
-  topicsView.render({ rows, current, newId: topics.newId(), form: topicsForm, focus: editor.focus, onShow: showTopic,
+  topicsView.render({ rows, current, newId: topics.newId(), form: topicsForm, walking: topicWalking, focus: editor.focus, onShow: showTopic,
     onName(id, name) { const topic = parseTopicId(id); if (topic) void fetchJSON('/topics/name', { sessionId: state.sessionId, topic, name }).catch(reportError); },
     onArchive(id, archived) { const topic = parseTopicId(id); if (topic) void fetchJSON('/topics/archive', { sessionId: state.sessionId, topic, archived }).catch(reportError); },
     onMerge(source, target) { const from = parseTopicId(source), into = parseTopicId(target); if (from && into) void fetchJSON('/topics/merge', { sessionId: state.sessionId, from, into }).catch(reportError); },
@@ -1974,7 +1989,7 @@ type FindAnswer = { index: number; count: number; loading: boolean } | { cancell
 let find: Find | undefined;
 type Cached = { item: WireItem; previous: WireItem | undefined; segments: Segment[]; needle?: string; starts?: number[][] };
 const segmentCache = new Map<number, Cached>(), owners: RunContext['owners'] = new Map();
-const findContext = () => ({ ...runContext(), fold: REVEAL.fold, cwd: displayPath(state.cwd) });
+const findContext = () => ({ ...runContext(), fold: REVEAL.fold, cwd: displayPath(state.cwd), topicName });
 let selected: { from: number; to: number } | undefined;
 function rowSeq(node: Node | null) {
   for (let at = node; at; at = at.parentNode) if (at.parentNode === element('items') && at instanceof HTMLElement && at.dataset.seq !== undefined) return Number(at.dataset.seq);
@@ -2337,7 +2352,6 @@ async function send(mode: PromptMode = 'prompt') {
   if (!canSend(text) || isSubmitting()) return;
   const id = ++sendId, sendingSession = state.sessionId, origin = state.view.id, sendingTopic = activeTopic(), key = draftKey(), generation = scrolling.generation;
   owner.submitting.add(key);
-  if ('topics' in state) topics.submitted(state.topics, topics.shown());
   invalidateTopics();
   let boundary: number | undefined;
   for (const seq of items.keys()) if (boundary === undefined || seq > boundary) boundary = seq;
@@ -2427,8 +2441,8 @@ document.addEventListener('focusin', composerFocus);
 document.addEventListener('focusout', composerFocus);
 const previewModifiers = (event: MouseEvent | KeyboardEvent) => event.shiftKey && event.metaKey && !event.ctrlKey && !event.altKey;
 const previewHover = (event: KeyboardEvent) => document.documentElement.classList.toggle('preview-modifiers', previewModifiers(event));
-document.addEventListener('keyup', previewHover);
-window.addEventListener('blur', () => { decide({ type: 'focus' }); document.documentElement.classList.remove('preview-modifiers'); composerFocus(); });
+document.addEventListener('keyup', event => { previewHover(event); if (event.key === 'Control') { topicWalking = false; invalidateTopics(); } });
+window.addEventListener('blur', () => { topicWalking = false; invalidateTopics(); decide({ type: 'focus' }); document.documentElement.classList.remove('preview-modifiers'); composerFocus(); });
 document.addEventListener('selectionchange', () => {
   reportComposer();
   const next = pinnedRows();
@@ -2477,7 +2491,9 @@ function stopRunning(): boolean {
 document.addEventListener('keydown', event => {
   if (event.target instanceof HTMLElement && element('topics').contains(event.target) && isTextInput(event.target)) return;
   if (!event.defaultPrevented && event.key === 'Tab' && event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing && editor.hasFocus() && state.view.type === 'root' && 'topics' in state) {
-    const ids = [topics.newId(), ...topics.ordered(state.topics).filter(topic => !topic.archived).map(topic => topic.id)], index = ids.indexOf(topics.shown());
+    topicWalking = true; invalidateTopics(); renderTopics();
+    const archived = new Set<string>(state.topics.filter(topic => topic.archived).map(topic => topic.id));
+    const ids = topicsView.order().filter(id => !archived.has(id)), index = ids.indexOf(topics.shown());
     event.preventDefault(); showTopic(ids[index < 0 ? event.shiftKey ? ids.length - 1 : 0 : (index + (event.shiftKey ? -1 : 1) + ids.length) % ids.length]); return;
   }
   if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && (event.key.toLowerCase() === 'c' || /[^\x00-\x7f]/.test(event.key) && event.code === 'KeyC')) { event.preventDefault(); if (state.view.type !== 'job' && !(state.dialogs.length) && !pickerModel && sessionPicker === 'closed' && !editing()) stopRunning(); return; }

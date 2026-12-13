@@ -55,15 +55,19 @@ function messageLine(message: Extract<AgentSessionEvent, { type: 'message_end' }
 }
 
 export function createView(options: ViewOptions) {
-  let topics = noTopics(), listed: ReturnType<typeof topicSnapshot> | undefined;
-  const listedTopics = () => listed ??= topicSnapshot(topics, pendingPrompts.topics());
+  let topics = noTopics();
+  const listedTopics = () => {
+    const activity = pendingPrompts.topics();
+    for (const [topic, at] of feed.topicActivity()) activity.set(topic, Math.max(activity.get(topic) ?? 0, at));
+    return topicSnapshot(topics, activity);
+  };
   const completedTopics: TopicId[] = [];
   const naming = new Map<TopicId, AbortController>();
   const cancelNames = () => { for (const controller of naming.values()) controller.abort(); naming.clear(); };
-  const feed = transcript({ dir: options.dir, flushMs: FLUSH_MS, metrics: options.metrics, sessionEntryToContextMessages: options.sessionEntryToContextMessages, ...(options.root ? { topics: () => topics, completedBash: () => completedTopics.shift() } : {}) });
+  const feed = transcript({ dir: options.dir, flushMs: FLUSH_MS, metrics: options.metrics, sessionEntryToContextMessages: options.sessionEntryToContextMessages, ...(options.root ? { topics: () => topics, completedBash: () => completedTopics.shift(), activityChanged: () => publish() } : {}) });
   const syncTopics = (id: string | null) => {
     const entry = id === null ? undefined : options.agent().session.sessionManager.getEntry(id);
-    if (entry) { stepTopics(topics, entry); listed = undefined; }
+    if (entry) { stepTopics(topics, entry); }
   };
   const appendTopic = (customType: string, data: unknown) => syncTopics(options.agent().session.sessionManager.appendCustomEntry(customType, data));
   const editTopic = (edit: TopicEdit) => {
@@ -74,7 +78,7 @@ export function createView(options: ViewOptions) {
     const topic = resolveTopic(topics, id);
     return allTopics(topics).find(row => row.id === topic);
   };
-  const ensureTopic = (topic: TopicId) => { if (!hasTopic(topics, topic)) editTopic({ topic, change: { type: 'made' } }); listed = undefined; };
+  const ensureTopic = (topic: TopicId) => { if (!hasTopic(topics, topic)) editTopic({ topic, change: { type: 'made' } }); };
   const named = (topic: TopicId, text: string) => {
     const config = options.root;
     if (!config?.small || naming.has(topic) || !nameable(topics, topic)) return;
@@ -163,7 +167,7 @@ export function createView(options: ViewOptions) {
     const previous = state.bash;
     state.bash = previous.filter(item => !completed.includes(item));
     try {
-      topics = foldTopics(session.sessionManager.getBranch()); listed = undefined;
+      topics = foldTopics(session.sessionManager.getBranch());
       completedTopics.length = 0;
       feed.rebuild(session.sessionManager.getEntries(), state.sessionId, session.sessionManager.getLeafId());
     }
@@ -205,7 +209,6 @@ export function createView(options: ViewOptions) {
     const first = options.agent().session.sessionManager.getBranch()[0];
     if (!first) return;
     for (const message of unrecorded.splice(0)) stepTopics(topics, { type: 'message', id: first.id, parentId: null, timestamp: new Date(message.timestamp).toISOString(), message });
-    listed = undefined;
   };
   let userAttachments: Attachment[] = [];
   let userWarning: string | undefined;
@@ -240,7 +243,7 @@ export function createView(options: ViewOptions) {
       case "message_update": {
         feed.message(event.message, "update");
         const delta = event.assistantMessageEvent;
-        if (delta.type === "thinking_start" || delta.type === "thinking_end") feed.thinking(delta.contentIndex, delta.type === "thinking_start" ? "started" : "ended", Date.now());
+        if (delta.type === 'thinking_start' || delta.type === 'thinking_end' || delta.type === 'text_start' || delta.type === 'text_end') feed.textTime(delta.contentIndex, delta.type.endsWith('_start') ? 'started' : 'ended', Date.now());
         break;
       }
       case "message_end": {
@@ -269,7 +272,7 @@ export function createView(options: ViewOptions) {
         state.working = false; delete state.since; state.aborted = event.aborted; state.sessionFile = options.agent().session.sessionFile;
         status(event.aborted ? "idle" : outcome, lastText); publish(); stats(); settleBash(); wake('agent_settled');
         break;
-      case "queue_update": pendingPrompts.update({ steering: event.steering, followUp: event.followUp }); listed = undefined; publish(); break;
+      case "queue_update": pendingPrompts.update({ steering: event.steering, followUp: event.followUp }); publish(); break;
       case "thinking_level_changed": state.thinking = event.level; publish(); break;
       case "session_info_changed": {
         const entry = options.agent().session.sessionManager.getBranch().findLast(entry => entry.type === 'session_info');
@@ -290,7 +293,7 @@ export function createView(options: ViewOptions) {
   };
   const resetSession = () => {
     cancelNames(); wake('stopped');
-    topics = noTopics(); listed = undefined; completedTopics.length = 0; unrecorded.length = 0;
+    topics = noTopics(); completedTopics.length = 0; unrecorded.length = 0;
     state.working = false; state.aborted = false; delete state.since; delete state.editor; delete state.context;
     options.cancelEditor(); dropBash(); pendingPrompts.reset(); userAttachments = []; userWarning = undefined; attached.reset();
     compaction = undefined; outcome = "done"; lastText = ""; state.statuses = {};
@@ -371,7 +374,7 @@ export function createView(options: ViewOptions) {
   };
   return {
     feed, attached, prompts: pendingPrompts, state, hooks, own, editTopic, ensureTopic,
-    dropEmptyTopic(topic: TopicId) { listed = undefined; if (!listedTopics().topics.some(row => row.id === resolveTopic(topics, topic))) editTopic({ topic, change: { type: 'dropped' } }); listed = undefined; },
+    dropEmptyTopic(topic: TopicId) { if (!listedTopics().topics.some(row => row.id === resolveTopic(topics, topic))) editTopic({ topic, change: { type: 'dropped' } }); },
     workTopic,
     post(call: string, text: string, message: string): string {
       if (!message.trim()) throw Error('The message is empty');
