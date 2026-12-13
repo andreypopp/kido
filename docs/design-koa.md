@@ -492,8 +492,8 @@ Escape would stop work, Control-C stops it the same way: a running
 it ("Topics", "The page"). When nothing runs, Control-C does
 nothing; it does not clear a draft as a second Escape does.
 
-The page keeps drafts and scroll positions by view, and in the root
-view by topic ("Topics"), with session
+The page keeps drafts by target and scroll positions by view, and
+in the root view by selection ("Topics"), with session
 identity for a saved scroll position. A switch cancels uploads and
 pending completion/history requests and closes transient UI. Returning
 to a reader position loads older content until its anchor is present;
@@ -524,7 +524,7 @@ the memory of the view that the cover shows.
 
 A reload of the same document entry keeps this memory: the saved
 positions with the current reader anchor, the non-empty drafts and
-each session's shown topic.
+each session's selection.
 The page writes
 them to `history.state` on `pagehide`, so a `reload` record and the app's Reload Page keep them,
 and reads them once at start. `history.state` needs no storage
@@ -537,16 +537,16 @@ so the memory is gone.
 
 The location is the part of that memory that a restore keeps
 (design-webview.md, "Page panes"). In the root view the page
-puts the root session's file, the shown topic and that topic's
-position (the following intent or a message anchor) into the query
+puts the root session's file, the selection (`topic=all` or
+`topic=` and the topic's id) and its position (the following intent or a message anchor) into the query
 of its URL with `replaceState`, and keeps `history.state` as it is.
-It writes on a session change, a topic switch and a reader position
+It writes on a session change, a selection switch and a reader position
 that has settled: no load request is open and the placement is
 done, so an interim position never reaches the location. A
 subagent or job view does not write it. Kido.app reports the
 location to ko, which keeps it in the pane's surface and in the
 saved session. A document with no `history.state` (a restore or a
-`/restart`) takes its shown topic and position from the query, only
+`/restart`) takes its selection and position from the query, only
 for the session that the query names; a document with
 `history.state` uses its memory, so a reload of the same entry is
 unchanged. A query anchor that is not loaded loads as a saved
@@ -846,7 +846,7 @@ write. The state holds one mode: following, a reader, or a landing.
 A landing is a view that koa is placing: at the end, at the first
 unread message, at a saved anchor, or at the user's sent turn. It
 starts at the page's start, a reset, a resize, a view, session or
-topic switch, a find navigation and the user's send (a reader's
+selection switch, a find navigation and the user's send (a reader's
 reset or resize lands at its own anchor), and it writes its target in every
 frame, with or without focus. Reader input cancels it. It ends in
 the first frame that the page reports as settled: the view's
@@ -898,7 +898,13 @@ page knew at the submit, lands at the transcript's top padding in
 about 150 ms. The answer starts the move, not the row, so the order
 of answer and row does not matter. A `queued` answer, a delivered
 steer or follow-up, and a command that writes no row (`/model`,
-`/thinking`, `/resume`, `/reload`, `/restart`) move nothing. The
+`/thinking`, `/resume`, `/reload`, `/restart`) move nothing. A send
+from a reply field on all topics moves nothing either: the user
+reads where the field is (the designer's rule). On all topics, a
+send of the bottom composer whose first row starts a group lands at
+that group's name, a row of its own, so the name stands whole under
+the pinned title and the message directly under it; a "new
+messages" line above that name stays above the landing. The
 landing writes its target in every frame until the turn's first row
 is mounted, so a row that arrives after the answer lands at the top
 in its own frame; then the view is a reader anchored at that row.
@@ -969,13 +975,14 @@ message or goes. It is a decoration of its message's row, not a
 row of its own: its height is part of that message's extent, so the
 anchor correction of its frame includes it, and a reader's anchor
 never names it, only its message, so a return without the line puts
-the message where it stood. Child views have no line.
+the message where it stood. When the message also starts a group,
+the line stands above the group's name. Child views have no line.
 
-**A topic switch** is a view switch, with one difference in its
-landing: a topic with unread messages opens as a reader with its
-"new messages" line at the lead; a topic with none opens
+**A selection switch** is a view switch, with one difference in its
+landing: a selection with unread messages opens as a reader with its
+"new messages" line at the lead; one with none opens
 where it was left, at its end if it was following. The scroll
-state's scope has the topic, so each topic keeps its own position
+state's scope has the selection, so all topics and each topic keep their own position
 and room. When the shown topic becomes empty because its last
 message was moved, the chat goes to the topic that received the
 message and lands at that message. Both landings put their row at the lead, the
@@ -1098,6 +1105,11 @@ paragraph break, an empty line; inside a list item or a quote it
 continues the marker. In `!` mode it inserts a plain newline. The
 composer must never show a gap that the sent message lacks, so one
 Backspace after a paragraph break removes the whole break.
+
+A reply field of all topics is the same editor in its inline form:
+one visible line that scrolls sideways, with no line wrapping and no
+foot. Its document is the same Markdown, so a draft or a paste with
+several lines stays whole and is sent unchanged.
 
 The composer draws what the transcript draws. An empty line, also a
 quote's `>` alone, is compact, so one composer gap reads as one
@@ -1385,7 +1397,7 @@ A root session's conversation has topics, as a Zulip stream has.
 Topics organise the messages between the user and the agent, and
 nothing else: a user's message has the topic of the chat that sent
 it, and a run, a step, a job and a subagent have none. The chat
-shows one topic at a time, with no view of all messages. A subagent's
+shows one topic or all topics ("The page"). A subagent's
 view and a job's view have no topics. `koa/koa-topics.ts` owns the
 session side (the entries, the fold, the agent's topic references and
 the small model), `koa/runs.ts` the one rule of what a topic shows,
@@ -1397,11 +1409,11 @@ mounts; its look is the designer's.
 
 A topic is an id, not a name: the user makes a topic before it has a
 name, and two topics can have one name. The page mints the id of a
-new topic. A send and a `!` command make the topic when the session
-does not know their id; the edit routes refuse an unknown id, and a
-typed built-in command makes no topic. So no request has a "new"
-case, no answer returns an id, and "+ new topic" has its key before
-its first send.
+new topic: the composer of all topics mints one id for each prompt
+or `!` command that it submits. A send and a `!` command make the
+topic when the session does not know their id; the edit routes
+refuse an unknown id, and a typed built-in command makes no topic.
+So no request has a "new" case and no answer returns an id.
 
 Everything that koa knows of topics is in the root's pi session, in
 three entry kinds that `koa/koa-topics.ts` names and parses: a
@@ -1446,13 +1458,13 @@ else stores a topic. The rules that a change can break:
 - A topic exists from its `made` edit. A `dropped` edit removes a
   topic that holds no message, no `!` row and no queued prompt; the view appends it
   when a take-back or a failed send leaves such a topic of its own
-  making, and the page then shows "+ new topic" with the text in its
-  draft. A later `made` of that id makes it again, with its old
+  making, and the page then gives the text to the new-topic draft,
+  the composer of all topics. A later `made` of that id makes it again, with its old
   colour and name.
 - A topic's colour is its place in the making order, modulo six. The
   place depends only on the order of the entries, so a merge, an
   archive, a rename, a move and a `!` command's late pair change no
-  colour. "+ new topic" has no colour until its first send.
+  colour.
 - A merge resolves its source to its target, and a chain to its end;
   the target keeps its name, colour and archived state. A merge of a
   source that is already merged is ignored. An archived topic can be
@@ -1510,13 +1522,15 @@ branch's order, as the live path does. The kinds:
   later, in the order of completion, with no place for koa's data;
   so koa appends the command's topic at its completion, and the fold
   pairs the n-th such entry with the n-th command message. A command
-  with no pair (an older session) is session-wide. In "+ new topic" a
-  command makes the topic and names it with its first line.
+  with no pair (an older session) is session-wide. From the composer
+  of all topics a command makes a new topic and names it with its
+  first line.
 - A row that a typed built-in command writes (`/model`, `/session`,
   a reload's line) belongs to the topic in which it was typed and
   shows in no other. These rows are koa's own items, so the topic is
   on the item and lives as it does (over a reload and a rebuild, not
-  over a restart). A typed command never makes a topic.
+  over a restart). A typed command never makes a topic; typed in
+  all topics, its row is session-wide.
 - A summary and every other notice are session-wide.
 
 A session-wide row shows in the session's first topic from the
@@ -1594,15 +1608,12 @@ the page projects the rows back to the previous message again ("The
 scroll contract"). A run joins the steps that are adjacent in the
 chat's own order. Find matches a step only in the chats that show it.
 
-"+ new topic" is not a topic and has no row, so it shows no steps and
-no dots. A typed command's row, and a notice that arrives while that
-chat shows, are shown; they stay above the first message when the
-send makes the topic. That is the page's own memory
-(`topics.notice`), which takes a notice and a command's row only, not
-a step: a rebuild drops it, and such a notice that is older than the
-reset's window does not come back after a reload. If the user leaves
-"+ new topic" with no send, the page mints a new id and those rows
-are gone from that screen.
+On all topics, the working dots stand in the group that the next
+work joins. `fileSegments` gives that edge with the segments
+(`nextWork`): the last post that ends the newest segment, else the
+message that started it. With no such edge, or a topicless one, the
+dots stand after the groups, as session-wide work; an archived
+topic's edge makes no group of its own.
 
 ### Delivery
 
@@ -1619,8 +1630,8 @@ run, is pi's case: pi queues it, or refuses it before it accepts it
 and the page gives the text back to the draft. koa holds nothing of
 its own.
 
-What stays in the view is the topic's life: the first send of
-"+ new topic" makes the topic, and a take-back or a failed send that
+What stays in the view is the topic's life: the first send with a
+new id makes the topic, and a take-back or a failed send that
 leaves it with no message drops it. The first user message of a topic
 that the model may name starts the small model's call.
 
@@ -1851,23 +1862,60 @@ a merge can end a topic's exhaustion, so the page asks again. The
 reconnect cursor starts from the reset's window, because a topic's
 older pages are sparse.
 
-A topic switch is a view switch with no request: the cover, the
-projection, the landing, one write ("The scroll contract"). The page
-keeps, for each session, the shown topic, the topic ids of its last
-state and the aliases of merged topics, and this module is the one
-owner of the aliases. A topic that left the list shows its target,
-or "+ new topic" when it was dropped.
+The root's selection (`RootSelection` in `koa/records.ts`) is all
+topics or one topic; all topics is never a topic id. A new session,
+and a session with no saved selection and no `topic=` in its URL,
+opens on all topics. A selection switch is a view switch with no
+request: the cover, the projection, the landing, one write ("The
+scroll contract"). `koa/page/topics.ts` keeps, for each session, the
+selection, the topics of its last state and the aliases of merged
+topics, and it is the one owner of the aliases. All topics stays
+selected through a send, a merge, a move and an archive. A selected
+topic that was merged shows its target; one that was dropped shows
+all topics. An archived topic can still be selected and read, from
+its row; only the all-topics screen and Control-Tab leave it out.
 
-A draft, text and attachments, belongs to a topic and is never
-thrown away: when a topic is merged its draft is added to the
-target's, when it is dropped to that of "+ new topic", and an
-answer that gives text back (a take-back, a failed send) goes to
-the draft of the topic that the request named, resolved at the time
-of the answer. So the answer and the state can come in either
-order. A draft whose topic has a send in flight does not move until
-that send ends. Sends are independent per topic: a pending send
-blocks only its own chat, and its answer is routed by the topic that
-it was sent in, not by the chat on the screen.
+All topics shows the all-topics projection ("Where the work shows")
+as groups. Each group has the topic's name before it, in the topic's
+colour, and a one-line reply field after it; a click on the name
+shows that topic. The name, the field and the "new messages" line
+are decorations of the group's first or last message, with row ids
+of their own (`RowId` in `koa/page/extent.ts`), so they are measured
+and windowed with that message but never count as its visibility. A
+group is not one windowing unit. The bottom composer is neutral and
+makes a new topic with each send; the view stays on all topics, and
+the new topic's group comes with its first feed row.
+
+A draft, text, attachments and the editor's selection, belongs to
+one target (`DraftTarget` in `koa/page/page.ts`): a topic, the new
+topic of the all-topics composer, or a child view. A topic's chat
+and every reply field of that topic share its one draft. A field
+with the focus shows the draft, also in an older group; a click
+there leaves the focus and the scroll where they are, with the caret
+at the draft's end. Without the focus, only the topic's newest group
+shows the draft, and the other fields show only "Steer" while the
+session works and "Reply" while it is idle. So there are never two
+writable copies. Keyboard entry to a topic's replies goes to its
+newest group; the fields are pointer stops, and the bottom composer
+stays the one Tab stop. A focused field keeps its group and its
+node through a regroup and a stream, and it is not windowed away.
+After an inline send the field is empty and keeps the focus; the
+view does not move ("The scroll contract").
+
+A draft is never thrown away: when a topic is merged its draft is
+added to the target's, when it is dropped to the new-topic draft,
+and an answer that gives text back (a take-back, a failed send, an
+external editor's result) goes to the draft of the target that the
+request captured, resolved through the aliases at the time of the
+answer. So the answer and the state can come in either order. A
+send clears only the draft revision that it submitted, so text typed
+while it is in flight stays. A draft whose topic has a send in
+flight does not move until that send ends. Sends are independent per
+target: a pending send blocks only its own target, and its answer is
+routed by that target, not by the chat or the field that has the
+focus. An upload belongs to its target's draft: a focus change
+between fields of one topic keeps it, a change of target cancels it,
+and a late answer never attaches to another target.
 
 The widget gets facts and an order from koa and owns the rest (the
 one mark of a row, the time's form, "New topic", the rename field).
@@ -1903,8 +1951,8 @@ new activity, and its entry keeps that start), and a notice that
 belongs to that topic alone. A run's steps, a session-wide row, a
 rename, an archive, a merge, a move and reading a topic are not
 activity; a merge's target stands by its newest message. So every
-page and a reload see one order. "+ new topic" is always the first
-row; archived topics stay under their label by the same key.
+page and a reload see one order. "all topics" is always the first
+row, with the sum of the live topics' unread replies; archived topics stay under their label by the same key.
 
 The order holds, so that a row never moves under the user: while the
 pointer is over the list, during a drag, a rename and while the list
@@ -1913,9 +1961,10 @@ during a Control-Tab walk until Control goes up. The list
 (`webview/ui/topics-list.tsx`) owns that hold; a new row that comes
 during a hold joins the end of its group. When the hold ends the list
 takes koa's order at once, with no animation. Control-Tab and
-Control-Shift-Tab walk "+ new topic" and the live topics in the order
-that the list shows; the focus stays in the composer, which is koa's
-only Tab stop, and koa gives the focus back to the composer after
+Control-Shift-Tab walk all topics and the live topics in the order
+that the list shows, from the bottom composer or a reply field; the
+focus goes to the bottom composer, which is koa's only Tab stop, and
+koa gives the focus back to the composer of the destination after
 each action of the widget.
 
 The working dots and a dialog of the agent show in every chat while
@@ -1924,20 +1973,18 @@ chat, in this order: a running `!` command that shows there; else,
 while the session works, the stop of the run, which gives the queued
 prompts of that chat back to its draft; else nothing. The abort
 request names its target, a command or the turn. A queued prompt
-shows as a row only in the chat of its topic (`QueuedPrompt.topic`);
-it goes at its delivery, when it becomes a transcript row.
-
-While "+ new topic" has no row, the composer stands in the middle
-of the chat's column; the first row of any kind puts it at the
-bottom at once.
+is a row of the dock, never of a group: a topic's chat shows only
+the prompts of its topic (`QueuedPrompt.topic`), and all topics
+shows every queued prompt with its topic's name. A take-back gives
+the text to the draft of that prompt's topic. A queued prompt goes
+at its delivery, when it becomes a transcript row; a queued new
+topic has a widget row but no group until then.
 
 ### Limits
 
 - The phone's decoder (the `ios-native` branch) does not know the
   `retopic` item, the required topic of a prompt or the session-wide
   steps.
-- A notice that showed on "+ new topic" does not survive a rebuild,
-  nor a reload once it is older than the reset's window.
 - A topic with few messages over a long session gets a large history
   page, because the page holds every step of the session between its
   rows.

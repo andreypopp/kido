@@ -6,7 +6,7 @@ import { TopicTitle } from '../../webview/ui/topic-title.tsx';
 import { Popup, type Anchor } from '../../webview/ui/popup.tsx';
 import { createTopicOrder, type TopicRow } from '../../webview/ui/topic-row.ts';
 
-type Model = { rows: TopicRow[]; current: string; newId: string; form: 'wide' | 'narrow'; walking: boolean; focus(): void; onShow(id: string): void; onName(id: string, name: string): void; onArchive(id: string, archived: boolean): void; onMerge(from: string, into: string): void; onDrag(id: string | undefined): void; onChild(id: string): void };
+type Model = { rows: TopicRow[]; current: string; form: 'wide' | 'narrow'; walking: boolean; focus(): void; onShow(id: string): void; onName(id: string, name: string): void; onArchive(id: string, archived: boolean): void; onMerge(from: string, into: string): void; onDrag(id: string | undefined): void; onChild(id: string): void };
 function TopicsView({ model, host, register, order }: { model: Model; host: HTMLElement; register(close: () => boolean): void; order: ReturnType<typeof createTopicOrder> }) {
   const [menu, setMenu] = useState<{ word: HTMLElement; anchor: Anchor }>();
   const gesture = useRef({ active: false, pending: false }), walkHold = useRef({}), popupHold = useRef({}), popupInteractions = useRef({});
@@ -45,12 +45,12 @@ function TopicsView({ model, host, register, order }: { model: Model; host: HTML
     return () => observer.disconnect();
   }, [menu, model.form, host]);
   const current = model.rows.find(row => row.id === model.current);
-  return <>{model.form === 'wide' && current && <TopicTitle row={current} />}<TopicsList first={{ type: 'new', id: model.newId }} {...model} {...callbacks} order={order} onOpen={word => after(() => { const rect = word.getBoundingClientRect(); setMenu({ word, anchor: { left: rect.left, top: rect.top, bottom: rect.bottom } }); })} />{menu && <Popup anchor={menu.anchor} label="Topics" onClose={() => { close(); }}><div className="koa-topics-popup"><TopicsList first={{ type: 'new', id: model.newId }} {...model} {...callbacks} form="wide" order={order} holder={popupInteractions.current} /></div></Popup>}</>;
+  return <>{model.form === 'wide' && current && <TopicTitle row={current} />}<TopicsList first={{ type: 'all', id: 'all' }} {...model} {...callbacks} order={order} onOpen={word => after(() => { const rect = word.getBoundingClientRect(); setMenu({ word, anchor: { left: rect.left, top: rect.top, bottom: rect.bottom } }); })} />{menu && <Popup anchor={menu.anchor} label="Topics" onClose={() => { close(); }}><div className="koa-topics-popup"><TopicsList first={{ type: 'all', id: 'all' }} {...model} {...callbacks} form="wide" order={order} holder={popupInteractions.current} /></div></Popup>}</>;
 }
 export function mountTopics(host: HTMLElement): { render(model: Model | undefined): void; closeMenu(): boolean; order(): readonly string[] } {
   const root = createRoot(host);
   const order = createTopicOrder();
   let close = () => false, current: Model | undefined;
   const register = (next: () => boolean) => { close = next; };
-  return { render: model => { current = model; flushSync(() => root.render(model ? <TopicsView model={model} host={host} register={register} order={order} /> : null)); }, closeMenu: () => close(), order: () => current ? [current.newId, ...order.ids()] : [] };
+  return { render: model => { current = model; flushSync(() => root.render(model ? <TopicsView model={model} host={host} register={register} order={order} /> : null)); }, closeMenu: () => close(), order: () => current ? ['all', ...order.ids()] : [] };
 }

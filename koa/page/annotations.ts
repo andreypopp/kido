@@ -11,7 +11,7 @@ export function update(text: string): void {
   }
 }
 
-export function annotations(source: string, questions: Annotation[], editor: Pick<ReturnType<typeof composer>, 'text' | 'setText' | 'focus'>) {
+export function annotations(source: string, questions: Annotation[], getEditor: () => Pick<ReturnType<typeof composer>, 'text' | 'setText' | 'focus'>) {
   const points = Array.from(source), offsets = [0];
   for (const point of points) offsets.push(offsets[offsets.length - 1] + point.length);
   const marks: Mark[] = [];
@@ -42,7 +42,7 @@ export function annotations(source: string, questions: Annotation[], editor: Pic
     result.className = 'ko-option';
     if (label) result.textContent = label;
     result.dataset.quote = data.quote; result.dataset.answer = data.answer;
-    result.onclick = () => { editor.setText(answer(editor.text(), data.quote, data.answer, data.overwrite)); editor.focus(); };
+    result.onclick = () => { const editor = getEditor(); editor.setText(answer(editor.text(), data.quote, data.answer, data.overwrite)); editor.focus(); };
     return result;
   };
   return { marks, decorate(root: DocumentFragment) {

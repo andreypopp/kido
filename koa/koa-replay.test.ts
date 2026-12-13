@@ -10,13 +10,15 @@ import { sse, ofType, pollUntil } from "./koa-agent-fixture.ts";
 import { serveChild } from "./koa-program-fixture.ts";
 import { expect, next, sequence, type Scenarios, type Scenario } from "./testdata/scenario.ts";
 
-import { singleTopicScenario, fixtureTopic } from './testdata/single-topic.ts';
+import { singleTopicScenario, singleTopicTypedFixture, fixtureTopic } from './testdata/single-topic.ts';
 import { stateIdle } from './testdata/scenario-parts.ts';
 
 test('single-topic adapter scopes a reset before its first root state', () => {
   const scenario: Scenario = {open:[{type:'reset',epoch:'e',more:false,items:[{kind:'user',seq:0,revision:0,at:1,final:true,text:'First',images:[],attachments:[]}]},stateIdle('/tmp')],steps:[],files:{}};
   const reset=singleTopicScenario(scenario).open[0];assert.ok(reset.type==='reset');
   assert.deepEqual(reset.items[0].kind==='user'&&reset.items[0].topic,fixtureTopic);
+  const fixture = singleTopicTypedFixture([stateIdle('/tmp')]);
+  assert.deepEqual(fixture.response({ steering: [{ text: 'Restored draft', attachments: [] }], followUp: [] }), { steering: [{ text: 'Restored draft', attachments: [], topic: fixtureTopic }], followUp: [] });
 });
 const replay = fileURLToPath(new URL("./testdata/replay.ts", import.meta.url));
 

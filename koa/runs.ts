@@ -9,7 +9,8 @@ export const isWork = (place: Placed) => !place.topic && (place.kind === 'assist
 type Edge = { seq: number; topic?: TopicId };
 type Segment = { start?: Edge; end: { type: 'open' } | { type: 'input'; message: Edge } | { type: 'posts'; messages: [Edge, ...Edge[]] } };
 export const segmentEdges = (segment: Segment | undefined): readonly Edge[] => segment ? [...(segment.start ? [segment.start] : []), ...(segment.end.type === 'posts' ? segment.end.messages : segment.end.type === 'input' ? [segment.end.message] : [])] : [];
-export function fileSegments<T extends { seq: number }>(items: Iterable<T>, placed: (item: T) => Placed): Map<number, Segment> {
+type Filing = { segments: Map<number, Segment>; nextWork?: Edge };
+export function fileSegments<T extends { seq: number }>(items: Iterable<T>, placed: (item: T) => Placed): Filing {
   const filing = new Map<number, Segment>();
   let segment: Segment = { end: { type: 'open' } };
   for (const item of items) {
@@ -27,7 +28,7 @@ export function fileSegments<T extends { seq: number }>(items: Iterable<T>, plac
       filing.set(item.seq, segment);
     }
   }
-  return filing;
+  return { segments: filing, nextWork: segment.end.type === 'posts' ? segment.end.messages.at(-1) : segment.start };
 }
 export const segmentTopics = (segment: Segment | undefined): readonly TopicId[] | undefined => segment?.end.type === 'posts' ? [...new Set(segment.end.messages.flatMap(edge => edge.topic ? [edge.topic] : []))] : segment?.end.type === 'input' && segment.start?.topic ? [segment.start.topic] : undefined;
 export function placeInTopic(item: Placed, topic: TopicId, fresh = false): 'own' | 'wide' | 'none' {
@@ -41,8 +42,8 @@ export function placeInTopic(item: Placed, topic: TopicId, fresh = false): 'own'
     case 'retopic': case 'annotations': return 'none';
   }
 }
-export function selectTopicRows<T extends { seq: number }>(items: Iterable<T>, given: (item: T) => Placed, reply: (item: T) => number | undefined, topic: TopicId, since?: number, filing?: Map<number, Segment>): T[] {
-  const rows = [...items], segments = filing ?? fileSegments(rows, given), topics = new Map<Segment, readonly TopicId[] | undefined>();
+export function selectTopicRows<T extends { seq: number }>(items: Iterable<T>, given: (item: T) => Placed, reply: (item: T) => number | undefined, topic: TopicId, since?: number, filing?: Filing): T[] {
+  const rows = [...items], segments = (filing ?? fileSegments(rows, given)).segments, topics = new Map<Segment, readonly TopicId[] | undefined>();
   const placed = (item: T): Placed => {
     const segment = segments.get(item.seq);
     if (segment && !topics.has(segment)) topics.set(segment, segmentTopics(segment));
@@ -57,9 +58,9 @@ export function selectTopicRows<T extends { seq: number }>(items: Iterable<T>, g
     return place === 'own' || place === 'wide' && floor !== undefined && item.seq >= floor;
   });
 }
-export function projectRows<T extends { seq: number }>(items: Iterable<T>, given: (item: T) => Placed, reply: (item: T) => number | undefined, selection: RootSelection, live: ReadonlySet<TopicId>, since?: number, filing?: Map<number, Segment>): { rows: T[]; groups: { topic: TopicId; first: number; last: number }[]; breaks: Set<number> } {
-  const source = [...items], segments = filing ?? fileSegments(source, given);
-  if (selection.type === 'topic') return { rows: selectTopicRows(source, given, reply, selection.topic, since, segments), groups: [], breaks: new Set() };
+export function projectRows<T extends { seq: number }>(items: Iterable<T>, given: (item: T) => Placed, reply: (item: T) => number | undefined, selection: RootSelection, live: ReadonlySet<TopicId>, since?: number, filing?: Filing): { rows: T[]; groups: { topic: TopicId; first: number; last: number }[]; breaks: Set<number> } {
+  const source = [...items], filed = filing ?? fileSegments(source, given), segments = filed.segments;
+  if (selection.type === 'topic') return { rows: selectTopicRows(source, given, reply, selection.topic, since, filed), groups: [], breaks: new Set() };
   const rows: T[] = [], groups: { topic: TopicId; first: number; last: number }[] = [], selected = new Set<number>(), breaks = new Set<number>();
   let group: (typeof groups)[number] | undefined;
   for (const item of source) {

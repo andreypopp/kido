@@ -25,6 +25,25 @@ async function finished(app: App, text: string, topic = A) {
   await app.until(ofType('item', record => record.item.kind === 'assistant' && record.item.final), cursor);
   await app.until(ofType('state', record => !record.working), app.count() - 1);
 }
+test('unit3 cross-topic Return steers during work and explicit follow-up keeps its mode', { timeout: 15000 }, async t => {
+  const app = await realFixture(t, { settings: { koa: { topics: { model: 'off' } } }, replies: [
+    { gate: 'working', text: 'initial reply' }, { text: 'steered reply' }, { text: 'followed reply' },
+  ] });
+  const cursor = app.count();
+  await send(app, 'A working', A);
+  await pollUntil(() => app.provider.requests.length === 1, 5000, 'working request');
+  try {
+    assert.deepEqual(await (await send(app, 'B steer', B)).json(), { disposition: 'queued' });
+    assert.deepEqual(await (await app.post('prompt', { topic: A, text: 'A follow', mode: 'follow_up', attachments: [] })).json(), { disposition: 'queued' });
+    const queued = await app.until(ofType('state', record => record.queue.steering.some(row => row.text === 'B steer') && record.queue.followUp.some(row => row.text === 'A follow')));
+    assert.equal(queued.queue.steering.find(row => row.text === 'B steer')?.topic, B);
+    assert.equal(queued.queue.followUp.find(row => row.text === 'A follow')?.topic, A);
+  } finally { app.provider.release('working'); }
+  await app.until(ofType('state', record => !record.working && !record.queue.steering.length && !record.queue.followUp.length), cursor);
+  assert.ok(app.provider.requests.some(request => JSON.stringify(request.body.messages).includes('B steer')));
+  assert.ok(app.provider.requests.some(request => JSON.stringify(request.body.messages).includes('A follow')));
+  assert.deepEqual(app.provider.violations, []);
+});
 test('archive notices enter context without a turn or a page row', { timeout: 15000 }, async t => {
   const app = await realFixture(t, { settings: { koa: { topics: { model: 'off' } } }, replies: [
     { text: 'initial' }, { text: 'next' },

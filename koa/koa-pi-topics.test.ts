@@ -26,6 +26,22 @@ async function fixture(t: { after(hook: () => unknown): void }, replies: Reply[]
   return { session, manager, provider };
 }
 
+test('unit3 real pi cross-topic steer and follow-up reach the model in their existing modes', { timeout: 15000 }, async t => {
+  const { session, provider } = await fixture(t, [{ gate: 'A', text: 'A reply' }, { text: 'B reply' }, { text: 'A follow reply' }]);
+  const running = session.prompt('[topic aaaaaaaa] A working');
+  await pollUntil(() => provider.requests.length === 1, 5000, 'A request');
+  try {
+    await session.prompt('[topic bbbbbbbb] B steer', { streamingBehavior: 'steer' });
+    await session.prompt('[topic aaaaaaaa] A follow', { streamingBehavior: 'followUp' });
+    assert.deepEqual(session.getSteeringMessages(), ['[topic bbbbbbbb] B steer']);
+    assert.deepEqual(session.getFollowUpMessages(), ['[topic aaaaaaaa] A follow']);
+  } finally { provider.release('A'); }
+  await running;
+  assert.deepEqual(session.messages.flatMap(message => message.role === 'user' ? [contentText(message.content)] : []), ['[topic aaaaaaaa] A working', '[topic bbbbbbbb] B steer', '[topic aaaaaaaa] A follow']);
+  assert.ok(provider.requests.some(request => JSON.stringify(request.body.messages).includes('B steer')));
+  assert.ok(provider.requests.some(request => JSON.stringify(request.body.messages).includes('A follow')));
+  assert.deepEqual(provider.violations, []);
+});
 test('real pi supplies partial tool arguments in updates and clears them on abort', { timeout: 15000 }, async t => {
   const { session, manager } = await fixture(t, [{ tools: [{ name: 'post_message', args: { topic: 'Work', message: 'A message that is still streaming' }, pieces: 12 }] }]);
   const updates: object[] = [];

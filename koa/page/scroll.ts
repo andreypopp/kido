@@ -59,6 +59,7 @@ export type Measure = Geometry & Observation & {
   lead: number;
   tail: number;
   lookup: (item: ItemId) => Lookup;
+  sent?: RowId;
   windowMax?: number;
   settled: boolean;
   layout: 'none' | 'layout' | 'toggle';
@@ -275,6 +276,8 @@ export function place(previous: State, m: Measure): { state: State; decision: De
   if (awaiting) mode = { kind: 'landing', target: awaiting.otherwise };
   const next = state.room && m.lookup({ kind: 'message', seq: (state.room.after ?? -1) + 1 });
   const roomTop = !next || next.kind === 'unloaded' ? undefined : next.kind === 'removed' ? next.next?.top ?? m.tail : next.row.top;
+  const landing = state.room && m.sent ? m.lookup({ kind: 'message', seq: m.sent.source.seq, row: m.sent }) : next;
+  const landingTop = !landing || landing.kind === 'unloaded' ? undefined : landing.kind === 'removed' ? landing.next?.top ?? m.tail : landing.row.top;
   const room = roomTop === undefined ? 0 : Math.max(0, roomTop - m.lead - m.end);
   const end = Math.max(0, m.end), max = Math.max(0, m.end + room);
   let frame = false;
@@ -294,11 +297,11 @@ export function place(previous: State, m: Measure): { state: State; decision: De
       scrollTop = mode.glide ? glide(max, mode.glide) : max;
       if (!frame) mode = { kind: 'following' };
     }
-    else if (mode.kind === 'landing' && mode.target.at === 'sent' && roomTop !== undefined) {
+    else if (mode.kind === 'landing' && mode.target.at === 'sent' && landingTop !== undefined) {
       const motion = mode.target.glide ?? { from: m.top, start: m.now };
       mode = { ...mode, target: { ...mode.target, glide: motion } };
-      scrollTop = glide(Math.max(0, roomTop - m.lead), motion);
-      if (!frame && m.settled && next?.kind === 'mounted') mode = { kind: 'reader', anchor: { item: next.row.item, offset: next.row.top - scrollTop, edge: 'row' } };
+      scrollTop = glide(Math.max(0, landingTop - m.lead), motion);
+      if (!frame && m.settled && landing?.kind === 'mounted') mode = { kind: 'reader', anchor: { item: landing.row.item, offset: landing.row.top - scrollTop, edge: 'row' } };
     }
     else if (mode.kind === 'landing' || mode.kind === 'reader' && m.layout !== 'none') {
       const target = mode.kind === 'landing' ? mode.target.at === 'unread' ? mode.target.otherwise : mode.target : undefined;

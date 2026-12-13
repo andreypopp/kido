@@ -1,57 +1,41 @@
-import { newestTopic, type Topic, type TopicChild } from '../koa-records.ts';
+import type { Topic, TopicChild } from '../koa-records.ts';
 import type { TopicKid } from '../../webview/ui/topic-row.ts';
-import type { TopicId } from '../records.ts';
+import type { RootSelection, TopicId } from '../records.ts';
 
-export function createTopics(deps: { mint(): TopicId; changed(): void; since?: readonly [TopicId, string, number][] }) {
-  let fresh = deps.mint(), session: string | undefined;
-  const sessions = new Map<string | undefined, { shown: TopicId; known: Set<TopicId>; aliases: Map<TopicId, TopicId> }>();
-  const notices = new Map((deps.since ?? []).map(([topic, epoch, seq]) => [topic, { epoch, seq }]));
-  const shown = () => sessions.get(session)?.shown ?? fresh;
+export function createTopics(deps: { changed(): void }) {
+  let session: string | undefined;
+  const all: RootSelection = { type: 'all' };
+  const sessions = new Map<string | undefined, { shown: RootSelection; known: Map<TopicId, Topic>; aliases: Map<TopicId, TopicId> }>();
+  const shown = () => sessions.get(session)?.shown ?? all;
+  const same = (a: RootSelection, b: RootSelection) => a.type === 'all' ? b.type === 'all' : b.type === 'topic' && a.topic === b.topic;
   return {
     shown,
-    newId: () => fresh,
-    state(id: string | undefined, topics: readonly Topic[], merged: readonly [TopicId, TopicId][], saved: TopicId | undefined): { selection?: { from: TopicId; to: TopicId }; moves: { from: TopicId; to: TopicId }[] } {
-      const from = shown(), same = sessions.has(session) && session === id, before = sessions.get(id);
-      const known = new Set(topics.map(topic => topic.id)), aliases = new Map(merged);
-      const oldFresh = fresh;
-      if (known.has(fresh) || aliases.has(fresh)) fresh = deps.mint();
-      const remembered = before?.shown ?? saved, resolved = remembered && (aliases.get(remembered) ?? remembered);
-      const target = resolved === undefined ? newestTopic(topics) ?? fresh : known.has(resolved) || resolved === fresh ? resolved : fresh;
-      const removed = [...before?.known ?? []];
-      if (aliases.has(oldFresh) && !removed.includes(oldFresh)) removed.push(oldFresh);
-      const moves = removed.filter(topic => !known.has(topic)).map(topic => ({ from: topic, to: aliases.get(topic) ?? fresh }));
-      for (const move of moves) notices.delete(move.from);
+    state(id: string | undefined, topics: readonly Topic[], merged: readonly [TopicId, TopicId][], saved: RootSelection | undefined): { selection?: { from: RootSelection; to: RootSelection }; moves: { from: TopicId; to: TopicId | undefined }[] } {
+      const from = shown(), sameSession = sessions.has(session) && session === id, before = sessions.get(id);
+      const known = new Map(topics.map(topic => [topic.id, topic])), aliases = new Map(merged);
+      const remembered = before?.shown ?? saved ?? all;
+      const resolved = remembered.type === 'topic' ? aliases.get(remembered.topic) ?? remembered.topic : undefined;
+      const target: RootSelection = resolved && known.has(resolved) ? { type: 'topic', topic: resolved } : all;
+      const moves = [...before?.known.keys() ?? []].filter(topic => !known.has(topic)).map(topic => ({ from: topic, to: aliases.get(topic) }));
       session = id; sessions.set(id, { shown: target, known, aliases });
-      if (from !== target) deps.changed();
-      return { ...(same && from !== target ? { selection: { from, to: target } } : {}), moves };
+      if (!same(from, target)) deps.changed();
+      return { ...(sameSession && !same(from, target) ? { selection: { from, to: target } } : {}), moves };
     },
     ordered(rows: readonly Topic[]): Topic[] {
       return [...rows].sort((a, b) => b.at - a.at);
     },
-    show(topic: TopicId, sending = false): { moves: { from: TopicId; to: TopicId }[] } {
-      const current = sessions.get(session), moves: { from: TopicId; to: TopicId }[] = [];
-      if (current && topic !== current.shown && (topic === fresh || current.known.has(topic))) {
-        if (current.shown === fresh && !current.known.has(fresh) && !sending) { const from = fresh; fresh = deps.mint(); notices.delete(from); moves.push({ from, to: fresh }); }
-        current.shown = topic; deps.changed();
+    show(selection: RootSelection): void {
+      const current = sessions.get(session);
+      if (current && !same(selection, current.shown) && (selection.type === 'all' || current.known.has(selection.topic))) {
+        current.shown = selection; deps.changed();
       }
-      return { moves };
     },
-    notice(epoch: string, seq: number): boolean {
-      if (shown() !== fresh || sessions.get(session)?.known.has(fresh) || notices.get(fresh)?.epoch === epoch) return false;
-      notices.set(fresh, { epoch, seq }); return true;
-    },
-    since(topic: TopicId, epoch: string): number | undefined {
-      const value = notices.get(topic);
-      if (value?.epoch !== epoch) { notices.delete(topic); return undefined; }
-      return value.seq;
-    },
-    sinceMemory: (): [TopicId, string, number][] => [...notices].map(([topic, value]) => [topic, value.epoch, value.seq]),
     aliases: (id: string | undefined): ReadonlyMap<TopicId, TopicId> => sessions.get(id)?.aliases ?? new Map(),
-    resolve(id: string | undefined, topic: TopicId): TopicId {
+    resolveTopic(id: string | undefined, topic: TopicId): TopicId | undefined {
       const current = sessions.get(id), target = current?.aliases.get(topic) ?? topic;
-      return target === fresh || current?.known.has(target) ? target : fresh;
+      return current?.known.has(target) ? target : undefined;
     },
-    memory: (): [string, TopicId][] => [...sessions].flatMap<[string, TopicId]>(([id, value]) => id === undefined ? [] : [[id, value.shown]]),
+    memory: (): [string, RootSelection][] => [...sessions].flatMap<[string, RootSelection]>(([id, value]) => id === undefined ? [] : [[id, value.shown]]),
   };
 }
 

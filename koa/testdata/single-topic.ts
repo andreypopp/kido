@@ -51,6 +51,7 @@ export function singleTopicTypedFixture(initial: readonly PageRecord[] = []) {
     return accept?.(value) ?? true;
   }
   function response(value: Routes[StepPath]['response']): Routes[StepPath]['response'] {
+    if (scope.type === 'single' && 'steering' in value && 'followUp' in value) return { ...value, steering: value.steering.map(entry => ({ ...entry, topic: entry.topic ?? fixtureTopic })), followUp: value.followUp.map(entry => ({ ...entry, topic: entry.topic ?? fixtureTopic })) };
     if ('epoch' in value && typeof value.epoch === 'string' && 'from' in value && typeof value.from === 'number' && 'more' in value && typeof value.more === 'boolean' && 'items' in value && Array.isArray(value.items)) return { epoch: value.epoch, from: value.from, more: value.more, items: value.items.map(item) };
     return value;
   }

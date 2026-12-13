@@ -245,14 +245,14 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     if (part && part.kind !== 'boundary') { const owner = runOf(context, part.source); if (owner) start = positions.get(owner.seq) ?? start; }
     if (selection.type === 'all') {
       const tail = selected.slice(start), from = start > 0 ? tail[0]?.seq ?? 0 : 0, answer = new Map(tail.map(row => [row.seq, row]));
-      for (const row of tail) for (const edge of segmentEdges(filing.get(row.seq))) { const item = items[edge.seq]; if (item) answer.set(item.seq, item); }
+      for (const row of tail) for (const edge of segmentEdges(filing.segments.get(row.seq))) { const item = items[edge.seq]; if (item) answer.set(item.seq, item); }
       return { items: [...answer.values()].sort((a, b) => a.seq - b.seq).map(wireItem), from, more: start > 0 };
     }
-    const topic = selection.topic, filed = (item: Parameters<typeof placed>[0]): Placed => ({ ...placed(item), filed: segmentTopics(filing.get(item.seq)) });
+    const topic = selection.topic, filed = (item: Parameters<typeof placed>[0]): Placed => ({ ...placed(item), filed: segmentTopics(filing.segments.get(item.seq)) });
     const tail = selected.slice(start), first = tail.find(item => placeInTopic(filed(item), topic) === 'own')?.seq;
     const rows = primary ? tail : tail.filter(item => placeInTopic(filed(item), topic) !== 'wide' || first !== undefined && item.seq >= first), from = rows[0]?.seq ?? before;
     const shown = new Set(rows.map(row => row.seq)), edges = new Map<number, Item>();
-    for (const row of rows) if (isWork(placed(row))) for (const edge of segmentEdges(filing.get(row.seq))) { const item = items[edge.seq]; if (item && !shown.has(edge.seq)) edges.set(edge.seq, item); }
+    for (const row of rows) if (isWork(placed(row))) for (const edge of segmentEdges(filing.segments.get(row.seq))) { const item = items[edge.seq]; if (item && !shown.has(edge.seq)) edges.set(edge.seq, item); }
     const answer = [...rows, ...edges.values()].sort((a, b) => a.seq - b.seq);
     return { items: answer.map(row => wireItem(row)), from, more: items.some(item => item.seq < from && (placeInTopic(filed(item), topic) === 'own' || primary && placeInTopic(filed(item), topic) === 'wide')) };
   };

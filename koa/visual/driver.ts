@@ -24,8 +24,116 @@ function requireLess(a: number, b: number, message = ""): void { require(a < b, 
 function requireLessEqual(a: number, b: number, message = ""): void { require(a <= b, message); }
 function requireGreaterEqual(a: number, b: number, message = ""): void { require(a >= b, message); }
 export async function run(context: Context, browser: Browser, shared?: Page): Promise<void> {
+if (context.fixture === 'AllTopics') {
+  const initial = `
+    const NativeDate = Date;
+    window.Date = class extends NativeDate {
+      constructor(...args) { super(...(args.length ? args : [1700000012000])); }
+      static now() { return 1700000012000; }
+    };
+    window.koaFocused = false;
+    history.replaceState({
+      scroll: {
+        positions: [],
+        ledger: {
+          view: '00000000-0000-7000-8000-000000000001',
+          sessionId: 'topics-session',
+          epoch: 'all-topics',
+          lastSeq: 5,
+          candidates: []
+        }
+      },
+      drafts: [],
+      topics: []
+    }, '');
+    const Source = EventSource;
+    window.EventSource = class extends Source {
+      constructor(...args) {
+        super(...args);
+        window.topicsSource = this;
+        this.addEventListener('message', event => {
+          const record = JSON.parse(event.data);
+          if (record.type === 'state') window.topicsState = record;
+          if (record.type === 'reset') window.topicsReset = record;
+        });
+      }
+    };
+  `;
+  const web = await context.start(browser, 'topics', 'allTopics', context.replayRoot(), { width: 1080, height: 700 }, [initial]);
+  await context.until(web, "document.querySelectorAll('.ko-topic-group').length>=3&&!document.querySelector('#presentation')");
+  const capture = async (name: string) => {
+    for (const theme of ['light', 'dark'] as const) {
+      await context.setTheme(theme);
+      await ready(web);
+      await js(web, `new Promise((resolve, reject) => {
+        let previous, stable = 0;
+        const timer = setTimeout(() => reject(Error('Scroll did not settle')), 5000);
+        const frame = () => {
+          const top = document.querySelector('#scroll').scrollTop;
+          stable = top === previous ? stable + 1 : 0;
+          previous = top;
+          if (stable === 3) { clearTimeout(timer); resolve(true); }
+          else requestAnimationFrame(frame);
+        };
+        requestAnimationFrame(frame);
+      })`);
+      await context.until(web, "getComputedStyle(document.querySelector('#latest')).opacity===(document.querySelector('#latest').classList.contains('show')?'1':'0')");
+      await context.pageSnapshot(name + '-' + theme, 'testKoaAllTopics()');
+    }
+  };
+  const push = async (source: string) => { await js(web, `(()=>{const push=record=>topicsSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(record)}));${source};return true})()`); await ready(web); };
+  await js(web, "(()=>{const scroll=document.querySelector('#scroll');scroll.scrollTop=0;scroll.dispatchEvent(new WheelEvent('wheel',{deltaY:-1}));return true})()"); await ready(web);
+  await capture('all');
+  await push("window.allWorkingState=topicsState;push({...topicsState,working:false,turn:undefined,since:undefined})");
+  await capture('reply-rest');
+  await push("push(allWorkingState)");
+  const field = web.locator('#items [data-seq="7"] .ko-reply .cm-content');
+  await field.click(); await web.keyboard.insertText('Yes, show the count in the example');
+  await context.until(web, "document.activeElement?.closest('.ko-reply')!==null");
+  equal(await js(web, "(()=>{const field=document.querySelector('#items>[data-seq=\"7\"] .ko-reply'),row=document.querySelector('#items>[data-seq=\"8\"]'),title=document.querySelector('#items>[data-seq=\"7\"] .ko-topic-group');return Math.round(row.getBoundingClientRect().top-field.getBoundingClientRect().bottom)-Math.round(parseFloat(getComputedStyle(title).marginTop)||0)})()"),0,'A session-wide row has a group-sized gap after the reply field');
+  await capture('reply-focus');
+  const focused = await js(web, "document.activeElement.closest('[data-seq]').dataset.seq");
+  await web.setViewportSize({ width: 800, height: 650 }); await ready(web);
+  equal(await js(web, "document.activeElement.closest('[data-seq]').dataset.seq"), focused, 'Resize retains the focused reply');
+  context.captured.add('focused-resize'); await capture('reply-resize');
+  await web.setViewportSize({ width: 1080, height: 700 });
+  await web.locator('#topics .ko-topic[data-topic-colour="2"]').click();
+  await push("push({type:'item',item:{kind:'assistant',seq:11,revision:0,at:1700000012000,final:true,topic:'cccccccc',post:{call:'release-unread'},blocks:[{type:'text',text:'The release notes include the refusal.'}],stop:'stop',error:''}})");
+  await context.until(web, "!document.querySelector('#presentation')&&document.querySelector('.ko-unread')!==null");
+  await capture('topic');
+  const topicRun = await js(web, "document.querySelector('#items>[data-seq=\"10\"] .ko-run-line')?.textContent");
+  await web.locator('#topics .ko-topic-all').click();
+  await context.until(web, "!document.querySelector('#presentation')&&document.querySelector('.ko-topic-group')!==null");
+  const allRun = await js(web, "document.querySelector('#items>[data-seq=\"10\"] .ko-run-line')?.textContent");
+  require(typeof topicRun === 'string' && topicRun.includes('1s'), 'The topic fixture has a folded run');
+  equal(allRun, topicRun, 'The same folded run has the same label in all and topic');
+  console.log('AllTopics folded run', JSON.stringify({ topic: topicRun, all: allRun }));
+  await capture('middle-unread');
+  await web.route('**/prompt', async route => {
+    const request = JSON.parse(route.request().postData() ?? '{}');
+    require(typeof request.topic === 'string');
+    await push(`push({...topicsState,topics:[...topicsState.topics,{id:${JSON.stringify(request.topic)},colour:3,archived:false,at:1700000012000}]});push({type:'item',item:{seq:12,revision:0,at:1700000012000,final:true,kind:'user',topic:${JSON.stringify(request.topic)},text:${JSON.stringify(request.text)},images:[],attachments:[]}})`);
+    await route.fulfill({ json: { disposition: 'started' } });
+  });
+  await js(web, "window.composer.setText('Why does client_reconnect_keeps_scroll fail only on Linux?')");
+  await web.locator('#prompt .cm-content').press('Enter');
+  await context.until(web, "document.querySelector('#items').textContent.includes('client_reconnect')&&!window.composer.text()");
+  await capture('sent'); await web.unroute('**/prompt');
+  await web.setViewportSize({ width: 460, height: 700 }); await ready(web); await capture('narrow');
+  equal(await js(web, "document.querySelector('#items>[data-seq=\"12\"] .ko-topic-group').getBoundingClientRect().top>=document.querySelector('.ko-topics-line').getBoundingClientRect().bottom"),true,'The landed title stays below the pinned header');
+  await web.setViewportSize({ width: 1080, height: 700 });
+  await push(`const rows=Array.from({length:400},(_,seq)=>({kind:'user',seq,revision:0,at:1700000012000+seq,final:true,topic:seq%2?'aaaaaaaa':'bbbbbbbb',text:'Windowed message '+seq,images:[],attachments:[]}));push({type:'reset',epoch:'all-long',more:false,items:rows})`);
+  await context.until(web, "document.querySelector('#items').textContent.includes('Windowed message 399')");
+  equal(await js(web, "document.querySelectorAll('#items>[data-seq]').length<100"), true, 'Long all history stays windowed');
+  await capture('long');
+  await push("push({...topicsState,sessionId:'empty-session',sessionFile:'/tmp/empty.jsonl',topics:[],working:false,turn:undefined,since:undefined,held:[],queue:{steering:[],followUp:[]}});push({type:'reset',epoch:'all-empty',more:false,items:[]})");
+  await web.setViewportSize({ width: 1080, height: 260 }); await ready(web);
+  await js(web, "document.querySelector('#latest').click()"); await ready(web);
+  equal(await js(web, "document.querySelector('.ko-topics-line')===null"), true, 'An empty session has no pinned title');
+  await capture('empty'); return;
+}
 if (context.fixture === 'TopicsWidget') {
-  const initial = `const NativeDate=Date;window.Date=class extends NativeDate{constructor(...args){super(...(args.length?args:[1700000012000]))}static now(){return 1700000012000}};history.replaceState({scroll:{positions:[]},drafts:[],since:[],topics:[['widget-session','aaaaaaaa']]},'');`;
+  const initial = `const NativeDate=Date;window.Date=class extends NativeDate{constructor(...args){super(...(args.length?args:[1700000012000]))}static now(){return 1700000012000}};history.replaceState({scroll:{positions:[]},drafts:[],topics:[['widget-session',{type:'topic',topic:'aaaaaaaa'}]]},'');`;
   const web = await context.start(browser, 'topics-widget', context.selection?.has('drag-merge') || context.selection?.has('drag-move') ? 'drag' : 'widget', context.replayRoot(), { width: 1080, height: 800 }, [initial]);
   const show = async (colour: string) => { await web.locator('#topics .ko-topic[data-topic-colour="' + colour + '"]').click(); await context.until(web, '!document.querySelector("#presentation")'); await ready(web); };
   const advance = async () => { equal(await js(web, "fetch('/replay/next',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(r=>r.status)"),200); };
@@ -105,19 +213,18 @@ if (context.fixture === 'TopicsWidget') {
     const before=await boxes();await show('1');await show('0');equal(await boxes(),before,reader?'Reader geometry survives a topic switch':'Follower geometry survives a topic switch');
   }
   context.captured.add('geometry');await web.setViewportSize({width:1080,height:800});await ready(web);
-  await web.locator('#topics .ko-topic-new').click();await context.until(web,"document.body.classList.contains('empty-topic')&&!document.querySelector('#presentation')");
-  equal(await js(web, "(()=>{const latest=document.querySelector('#latest');return getComputedStyle(latest).opacity==='0'&&latest.getAnimations().length===0})()"), true, 'A new topic hides Latest without a fade');
-  const centred=await js(web,"(()=>{const d=document.querySelector('#dock').getBoundingClientRect();return Math.abs(d.top+d.height/2-innerHeight/2)<1&&d.width<=560&&Math.abs(d.left+d.width/2-360)<1})()");equal(centred,true,'The empty composer is centred in the measure and capped at 560');await capture('fresh');
+  await web.locator('#topics .ko-topic-new').click();await context.until(web,"document.querySelector('#dock').dataset.selection==='all'&&!document.querySelector('#presentation')");
+  equal(await js(web, "Math.abs(document.querySelector('#dock').getBoundingClientRect().bottom-innerHeight)<1"), true, 'All topics keeps the composer at the bottom');
   await web.route('**/sessions/list', async route => { await route.fulfill({ json: { rows: [] } }); });
   await web.route('**/prompt', async route => { equal(JSON.parse(route.request().postData() ?? '{}').text, '/resume'); await route.fulfill({ json: { disposition: 'handled', row: false, action: { type: 'session', kind: 'resume' } } }); });
   await js(web, "window.composer.setText('/resume')"); await web.locator('#prompt .cm-content').press('Enter');
   await context.until(web, "!document.querySelector('#sessions').hidden||document.querySelector('#dialogs')?.textContent.includes('Switch session?')");
   if (await web.locator('#dialogs').getByRole('button', { name: /^Switch/ }).count()) await web.locator('#dialogs').getByRole('button', { name: /^Switch/ }).click();
-  await context.until(web, "!document.querySelector('#sessions').hidden&&!document.body.classList.contains('empty-topic')"); await ready(web);
+  await context.until(web, "!document.querySelector('#sessions').hidden"); await ready(web);
   await context.until(web, "(()=>{const dock=document.querySelector('#dock').getBoundingClientRect();return Math.abs(parseFloat(getComputedStyle(document.body).getPropertyValue('--dock-h'))-dock.height)<1})()");
   equal(await js(web, "(()=>{const dock=document.querySelector('#dock').getBoundingClientRect(),list=document.querySelector('#sessions').getBoundingClientRect(),height=parseFloat(getComputedStyle(document.body).getPropertyValue('--dock-h'));return Math.abs(dock.bottom-innerHeight)<1&&Math.abs(height-dock.height)<1&&Math.abs(list.bottom-dock.top)<1})()"), true, 'Sessions puts the empty-topic dock at the bottom and measures the list above it '+JSON.stringify(await js(web,"(()=>{const d=document.querySelector('#dock').getBoundingClientRect(),s=document.querySelector('#sessions').getBoundingClientRect();return {dock:d.toJSON(),list:s.toJSON(),height:getComputedStyle(document.body).getPropertyValue('--dock-h'),viewport:innerHeight}})()")));
-  await web.keyboard.press('Escape'); await context.until(web, "document.querySelector('#sessions').hidden&&document.body.classList.contains('empty-topic')"); await ready(web);
-  equal(await js(web, "(()=>{const dock=document.querySelector('#dock').getBoundingClientRect();return Math.abs(dock.top+dock.height/2-innerHeight/2)<1})()"), true, 'Closing Sessions centres the empty-topic dock again');
+  await web.keyboard.press('Escape'); await context.until(web, "document.querySelector('#sessions').hidden&&document.querySelector('#dock').dataset.selection==='all'"); await ready(web);
+  equal(await js(web, "Math.abs(document.querySelector('#dock').getBoundingClientRect().bottom-innerHeight)<1"), true, 'Closing Sessions keeps the all-topics composer at the bottom');
   await web.unroute('**/sessions/list'); await web.unroute('**/prompt');
   await show('5');await js(web,`window.composer.setText("Can the sidebar show a job's log in a float?")`);await web.locator('#prompt .cm-content').press('Enter');await context.until(web,"document.querySelector('#items').textContent.includes('sidebar show')");await capture('unnamed');
   await web.locator('#topics .ko-topic[data-topic-colour="5"] .ko-topic-name').dblclick();await context.until(web,"!!document.querySelector('#topics input')");await capture('rename');await web.locator('#topics input').press('Escape');
@@ -142,7 +249,7 @@ if (context.fixture === 'TopicsWidget') {
   await web.locator('#topics .ko-popup .ko-topic[data-topic-colour="2"]').click();await context.until(web,"!document.querySelector('#topics .ko-popup')&&!document.querySelector('#presentation')");equal(await js(web,"document.activeElement.closest('#prompt')!==null"),true,'A popup choice focuses the composer');return;
 }
 if (context.fixture === 'TopicOrder') {
-  const initial = `history.replaceState({scroll:{positions:[]},drafts:[],since:[],topics:[['00000000-0000-7000-8000-000000000001','aaaaaaaa']]},'');`;
+  const initial = `history.replaceState({scroll:{positions:[]},drafts:[],topics:[['00000000-0000-7000-8000-000000000001',{type:'topic',topic:'aaaaaaaa'}]]},'');`;
   const web = await context.start(browser, 'topic-messages', 'TopicOrder', context.replayRoot(), { width: 400, height: 900 }, [initial]);
   await context.until(web, "!!document.querySelector('.ko-topics-line-name')");
   await web.locator('#topics button.ko-topics-line').click();
@@ -157,7 +264,7 @@ if (context.fixture === 'TopicOrder') {
   await web.keyboard.up('Control'); context.captured.add('order'); return;
 }
 if (context.fixture === 'TopicMessages') {
-  const initial = `history.replaceState({scroll:{positions:[]},drafts:[],since:[],topics:[['00000000-0000-7000-8000-000000000001','aaaaaaaa']]},'');Date.now=()=>1794177130000;`;
+  const initial = `history.replaceState({scroll:{positions:[]},drafts:[],topics:[['00000000-0000-7000-8000-000000000001',{type:'topic',topic:'aaaaaaaa'}]]},'');Date.now=()=>1794177130000;`;
   const web = await context.start(browser, 'topic-messages', 'TopicMessages', context.replayRoot(), { width: 1100, height: 900 }, [initial]);
   const capture = async (name: string) => { for (const theme of ['light', 'dark'] as const) { await context.setTheme(theme); await context.pageSnapshot(name + '-' + theme, 'testKoaTopicMessages()'); } };
   const openRun = async () => { await web.locator('#items .transcript-run > .ko-run-line').first().click(); };
@@ -183,7 +290,7 @@ if (context.fixture === 'TopicMessages') {
   await capture('no-post'); return;
 }
 if (context.fixture === 'Topics') {
-  const initial = `history.replaceState({scroll:{positions:[]},drafts:[],since:[],topics:[[${JSON.stringify(session)},new URL(location.href).searchParams.has('beta')?${JSON.stringify(B)}:${JSON.stringify(A)}]]},'');Date.now=()=>${now};`;
+  const initial = `history.replaceState({scroll:{positions:[]},drafts:[],topics:[[${JSON.stringify(session)},{type:'topic',topic:new URL(location.href).searchParams.has('beta')?${JSON.stringify(B)}:${JSON.stringify(A)}}]]},'');Date.now=()=>${now};`;
   const web = await context.start(browser, 'topics', 'topics', context.replayRoot(), { width: 680, height: 900 }, [initial]);
   async function capture(name: string) { for (const theme of ['light', 'dark'] as const) { await context.setTheme(theme); await context.pageSnapshot(name + '-' + theme, 'testKoaWebviewTopics()'); } }
   await context.until(web, `document.body.dataset.sessionId===${JSON.stringify(session)}&&!!document.querySelector('#dialogs .koa-question')`);
@@ -247,7 +354,7 @@ function captureTarget(name: string, scenario: Scenario): { selector: string; pa
       return { selector: "#picker > .ko-popup", padding: { top: 8, left: 2, bottom: 8, right: 8 } };
     case "composer/foot-waiting":
     case "composer/foot-exited":
-      return { selector: "#dock .ko-band", padding: { top: 0, left: 0, bottom: 0, right: 0 } };
+      return { selector: ".koa-dock > .ko-band", padding: { top: 0, left: 0, bottom: 0, right: 0 } };
     case "composer/foot-editing":
     case "bang/bang":
     case "bang/bang2":

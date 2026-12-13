@@ -17,7 +17,7 @@
 .koa-latest:active { color: var(--ko-fg); }
 @media (prefers-reduced-motion: reduce) { .koa-latest { transition: none; } }
 .koa-latest.show { opacity: 1; pointer-events: auto; }
-.empty-topic .koa-latest, .koa-session-controls ~ .koa-latest { opacity: 0; pointer-events: none; transition: none; }
+.koa-session-controls ~ .koa-latest { opacity: 0; pointer-events: none; transition: none; }
 .koa-dock .ko-foot-cells { margin-top: var(--s-1); }
 .koa-dock .ko-foot-cell:first-child { flex: 0 1 auto; }
 .koa-dock .ko-foot-cell:last-child { min-width: 0; max-width: 40cqw; }

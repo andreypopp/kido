@@ -175,7 +175,7 @@ requests that a scenario expects. It leaves a record that states a
 topic or more than one topic exactly as it is, and it does
 not touch a subagent's or a job's records. Replay applies it to
 every scenario but `topics`; the visual driver applies it where it
-pushes records. A test of the session-wide rules, of "+ new topic"
+pushes records. A test of the session-wide rules, of all topics
 or of several topics uses raw records, so the adapter cannot hide a
 fault there.
 
@@ -206,8 +206,8 @@ The layers for a topic rule:
   the file.
 - The projection, the selection and the drafts: `koa/koa-page.test.ts`
   and `koa/koa-scroll.test.ts`; the page in the DOM:
-  `koa/koa-dom.test.ts`. A page starts on a topic through its saved
-  topic in `history.state`.
+  `koa/koa-dom.test.ts`. A page starts on all topics; it starts on a
+  topic through its saved selection in `history.state`.
 - The look: the visual fixtures `Topics` (one topic's chat, a moved
   message, a merge) and `TopicsWidget` (the ten states of the mockup,
   and a geometry check with no capture: a switch to another topic
@@ -215,7 +215,10 @@ The layers for a topic rule:
   `TopicMessages` (an open output step, a post in its own chat and as
   a step in another, a failed post, a turn with no post) and
   `TopicOrder` (a geometry check with no capture: the popup's order
-  holds through a Control-Tab walk). The list's hold is checked by
+  holds through a Control-Tab walk) and `AllTopics` (the five states
+  of the all-topics mockup, the reply field at rest and focused, the
+  "new messages" line inside a group, a long windowed history and a
+  resize with a focused field). The list's hold is checked by
   the catalogue's `topics` events.
 
 ## Measurement

@@ -13,8 +13,8 @@ import { markdown, type Mark } from "./page/markdown.ts";
 import { followMonitor, type FollowSample } from './testdata/follow-monitor.ts';
 import { markdownLine } from "./markdown-line.ts";
 import { revealHeight, type Unit } from "./page/reveal.ts";
-import { estimateExtent, windowOf } from "./page/extent.ts";
-import { projectRows, selectTopicRows, shownInTopic, placeInTopic, runOwner, runOf, invalidateRuns, type RunContext } from "./runs.ts";
+import { estimateExtent, windowOf, rowKey, sameRow, type RowId } from "./page/extent.ts";
+import { fileSegments, projectRows, selectTopicRows, shownInTopic, placeInTopic, runOwner, runOf, invalidateRuns, type RunContext } from "./runs.ts";
 import type { Block, WireItem } from "./koa-records.ts";
 import { createTopics } from './page/topics.ts';
 import { createTranscriptHistory } from './page/transcript-history.ts';
@@ -28,6 +28,27 @@ import { Fake, feedbackFixture, settle, shellReply } from './testdata/completion
 
 const unfiltered = { breakBefore: () => false, previous: (seq: number) => seq > 0 ? seq - 1 : undefined, next: (seq: number) => seq + 1 };
 function topicId(value: string) { const id = parseTopicId(value); assert.ok(id); return id; }
+test('unit3 next-work metadata uses the last post while closed work stays with the first', () => {
+  const A=parseTopicId('aaaaaaaa'),B=parseTopicId('bbbbbbbb');assert.ok(A&&B);
+  const rows=[{seq:0,kind:'user' as const,topic:A},{seq:1,kind:'assistant' as const,blocks:[{type:'thinking' as const,text:'work'}]},{seq:2,kind:'assistant' as const,topic:A,blocks:[{type:'text' as const,text:'A post'}]},{seq:3,kind:'assistant' as const,topic:B,blocks:[{type:'text' as const,text:'B post'}]}];
+  const filing=fileSegments(rows,row=>row);
+  assert.deepEqual(filing.nextWork,{seq:3,topic:B});
+  assert.deepEqual(projectRows(rows,row=>row,()=>undefined,{type:'all'},new Set([A,B]),undefined,filing).groups,[{topic:A,first:0,last:2},{topic:B,first:3,last:3}]);
+});
+test('unit3 decorations have independent row identities', () => {
+  const kinds: ('topic-title' | 'reply' | 'unread')[] = ['topic-title', 'reply', 'unread'];
+  const rows: RowId[] = kinds.map(kind => ({ kind, source: { kind: 'item', seq: 10 } }));
+  assert.deepEqual(rows.map(rowKey), ['topic-title:10:item', 'reply:10:item', 'unread:10:item']);
+  assert.equal(sameRow(rows[0], rows[1]), false);
+});
+test('unit3 root selection defaults to all and survives topic changes', () => {
+  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
+  const topics = createTopics({ changed() {} });
+  topics.state('s', [{ id: A, colour: 0, archived: false, at: 1 }], [], undefined);
+  assert.deepEqual(topics.shown(), { type: 'all' });
+  topics.state('s', [{ id: B, colour: 1, archived: false, at: 2 }], [[A, B]], undefined);
+  assert.deepEqual(topics.shown(), { type: 'all' });
+});
 test('all projection preserves A/B/A groups and standalone notices', () => {
   const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
   const message = (seq: number, topic: TopicId): WireItem => ({ kind: 'user', seq, topic, revision: 0, at: 0, final: true, text: 'message', images: [], attachments: [] });
@@ -153,61 +174,21 @@ test('a post call is hidden only where its message stands, not when it failed or
     assert.equal(row.blocks[0].type, state.type === 'not_run' || state.type === 'done' && state.error ? 'tool' : 'text');
   }
 });
-test('topic widget order follows message activity, not membership',()=>{
-  const A=topicId('aaaaaaaa'),B=topicId('bbbbbbbb'),C=topicId('cccccccc'),N=topicId('dddddddd');const model=createTopics({mint:()=>N,changed(){}});
-  const rows=[{id:A,colour:0 as const,archived:false,at:1},{id:B,colour:1 as const,archived:false,at:2}];
-  model.state('s',rows,[],undefined);assert.deepEqual(model.ordered(rows).map(row=>row.id),[B,A]);
-  const updated=rows.map(row=>({...row,at:row.id===A?10:2}));model.state('s',updated,[],undefined);assert.deepEqual(model.ordered(updated).map(row=>row.id),[A,B]);
-  const added=[...updated,{id:C,colour:2 as const,archived:false,at:0}];model.state('s',added,[],undefined);assert.deepEqual(model.ordered(added).map(row=>row.id),[A,B,C]);
-  model.state('s',added.filter(row=>row.id!==A),[],undefined);assert.deepEqual(model.ordered(added.filter(row=>row.id!==A)).map(row=>row.id),[B,C]);
-});
-test('topic selection remembers sessions, replaces dropped choices and mints after a first send', () => {
-  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb'), N = topicId('cccccccc'), M = topicId('dddddddd');
-  const ids = [N, M], topics = createTopics({ mint: () => { const id = ids.shift(); assert.ok(id); return id; }, changed() {} });
-  const rows = [{ id: A, colour: 0 as const, archived: false, at: 1 }, { id: B, colour: 1 as const, archived: false, at: 2 }];
-  topics.state('one', rows, [], undefined); assert.deepEqual(topics.shown(), B);
-  topics.show(A); topics.state('two', rows, [], undefined); topics.state('one', rows, [], A); assert.deepEqual(topics.shown(), A);
-  topics.state('one', rows.slice(1), [], A); assert.deepEqual(topics.shown(), N);
-  topics.state('one', [...rows, { id: N, colour: 2 as const, archived: false, at: 3 }], [], undefined);
-  assert.deepEqual(topics.shown(), N); assert.deepEqual(topics.newId(), M);
-  topics.state('one', rows, [[N, B]], undefined); assert.deepEqual(topics.shown(), B);
-  assert.deepEqual(topics.memory().find(([session]) => session === 'one'), ['one', B]);
-});
-test('topic state resolves a merged shown or saved id before selecting the newest', () => {
-  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb'), C = topicId('cccccccc'), N = topicId('dddddddd');
-  const topics = createTopics({ mint: () => N, changed() {} }), rows = [{ id: A, colour: 0 as const, archived: false, at: 1 }];
+test('topic selection remembers sessions and resolves merged or dropped choices', () => {
+  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
+  const topics = createTopics({ changed() {} });
+  const rows = [A, B].map((id, at) => ({ id, colour: 0 as const, archived: false, at }));
   topics.state('one', rows, [], undefined);
-  const targets = [{ id: B, colour: 1 as const, archived: false, at: 1 }, { id: C, colour: 2 as const, archived: false, at: 2 }];
-  assert.deepEqual(topics.state('one', targets, [[A, B]], undefined), { selection: { from: A, to: B }, moves: [{ from: A, to: B }] });
-  const restored = createTopics({ mint: () => N, changed() {} });
-  restored.state('saved', targets, [[A, B]], A); assert.deepEqual(restored.shown(), B);
-});
-test('topic state reports hidden draft moves in its own session only', () => {
-  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb'), C = topicId('cccccccc'), D = topicId('dddddddd'), N = topicId('eeeeeeee');
-  const topics = createTopics({ mint: () => N, changed() {} });
-  const row = (id: TopicId) => ({ id, colour: 0 as const, archived: false, at: 1 });
-  topics.state('one', [row(A), row(B), row(C)], [], C);
-  assert.deepEqual(topics.state('one', [row(B), row(C)], [[A, B]], undefined)?.moves, [{ from: A, to: B }]);
-  assert.deepEqual(topics.shown(), C);
-  assert.deepEqual(topics.state('two', [row(D)], [], undefined)?.moves, []);
-  const returning = topics.state('one', [row(C)], [], undefined);
-  assert.deepEqual(returning?.moves, [{ from: B, to: N }]); assert.deepEqual(returning?.selection, undefined);
-  assert.deepEqual(topics.shown(), C);
-});
-test('a missing saved topic restores the new draft rather than the newest topic', () => {
-  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb'), N = topicId('eeeeeeee');
-  const topics = createTopics({ mint: () => N, changed() {} });
-  topics.state('saved', [{ id: B, colour: 0, archived: false, at: 2 }], [], A);
-  assert.deepEqual(topics.shown(), N);
-});
-test('a reserved new id that was merged before its first state moves its draft and rotates', () => {
-  const B = topicId('bbbbbbbb'), N = topicId('dddddddd'), M = topicId('eeeeeeee'), ids = [N, M];
-  const topics = createTopics({ mint: () => { const id = ids.shift(); assert.ok(id); return id; }, changed() {} });
-  const rows = [{ id: B, colour: 0 as const, archived: false, at: 1 }];
-  topics.state('one', rows, [], N);
-  const changed = topics.state('one', rows, [[N, B]], undefined);
-  assert.deepEqual(topics.newId(), M);
-  assert.deepEqual(changed.moves, [{ from: N, to: B }]); assert.deepEqual(topics.shown(), B);
+  assert.deepEqual(topics.shown(), { type: 'all' });
+  assert.deepEqual(topics.ordered(rows).map(row => row.id), [B, A]);
+  topics.show({ type: 'topic', topic: A });
+  topics.state('two', rows, [], undefined);
+  assert.deepEqual(topics.shown(), { type: 'all' });
+  topics.state('one', rows, [], undefined);
+  assert.deepEqual(topics.shown(), { type: 'topic', topic: A });
+  assert.deepEqual(topics.state('one', rows.slice(1), [[A, B]], undefined), { selection: { from: { type: 'topic', topic: A }, to: { type: 'topic', topic: B } }, moves: [{ from: A, to: B }] });
+  assert.deepEqual(topics.memory(), [['one', { type: 'topic', topic: B }], ['two', { type: 'all' }]]);
+  assert.deepEqual(topics.state('one', [], [], undefined), { selection: { from: { type: 'topic', topic: B }, to: { type: 'all' } }, moves: [{ from: B, to: undefined }] });
 });
 for (const fails of [true,false]) test(`automatic history stops at a failed or stalled cursor (${fails})`, async t => {
   const A=topicId('aaaaaaaa');let calls=0;
@@ -224,18 +205,6 @@ test('typed notifications own their topic and raw wide notices need an own row o
   assert.deepEqual(selectTopicRows(rows,row=>row,()=>undefined,A).map(row=>row.seq),[0,1,2]);
   assert.deepEqual(selectTopicRows(rows.slice(2),row=>row,()=>undefined,B),[]);
   assert.deepEqual(selectTopicRows(rows.slice(2),row=>row,()=>undefined,B,2).map(row=>row.seq),[2]);
-});
-test('new topic live notices survive a send but an unsent leave retires them', () => {
-  const A=topicId('aaaaaaaa'),N=topicId('dddddddd'),M=topicId('eeeeeeee'),ids=[N,M];
-  const model=createTopics({mint:()=>{const id=ids.shift();assert.ok(id);return id},changed(){}});
-  model.state('s',[{id:A,colour:0,archived:false,at:1}],[],N);model.notice('e',2);model.notice('e',3);assert.equal(model.since(N,'e'),2);
-  const change=model.show(A,false);assert.deepEqual(change.moves,[{from:N,to:M}]);assert.equal(model.since(N,'e'),undefined);assert.equal(model.newId(),M);
-});
-test('a send in flight keeps the reserved new id and its notice coverage', () => {
-  const A=topicId('aaaaaaaa'),N=topicId('dddddddd'),M=topicId('eeeeeeee'),ids=[N,M],model=createTopics({mint:()=>{const id=ids.shift();assert.ok(id);return id},changed(){}});
-  const row={id:A,colour:0 as const,archived:false,at:1};model.state('s',[row],[],N);model.notice('e',2);
-  assert.deepEqual(model.show(A,true).moves,[]);assert.equal(model.newId(),N);
-  model.state('s',[row,{id:N,colour:1,archived:false,at:2}],[],undefined);assert.equal(model.newId(),M);assert.equal(model.since(N,'e'),2);assert.equal(model.since(N,'different'),undefined);
 });
 test('topic history preserves coverage after a move and loads an already stored row', async t => {
   const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb'); let selected = B;

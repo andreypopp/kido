@@ -4,16 +4,21 @@ import { preview } from './preview.ts';
 import { mountChips } from './chips.tsx';
 import type { Attachment } from '../koa-records.ts';
 
-type Chip = { key: number; controller: AbortController; state: { type: 'pending'; name: string; id?: string } | { type: 'ready'; file: Attachment } | { type: 'refused'; name: string; reason: string } };
+type Chip = { key: number; owner: AttachmentState; controller: AbortController; state: { type: 'pending'; name: string; id?: string } | { type: 'ready'; file: Attachment } | { type: 'refused'; name: string; reason: string } };
 const sizeLabel = (size: number) => size >= 1048576 ? (size / 1048576).toFixed(size >= 10 * 1048576 ? 0 : 1) + ' MB' : size >= 1024 ? Math.ceil(size / 1024) + ' KB' : size + ' B';
 
+export type AttachmentState = { chips: Chip[] };
+let nextKey = 0;
+export function attachmentState(files: readonly Attachment[] = []): AttachmentState { const owner: AttachmentState = { chips: [] }; owner.chips = files.map(file => ({ key: nextKey++, owner, controller: new AbortController(), state: { type: 'ready', file } })); return owner; }
+export const attachmentBusy = (state: AttachmentState): boolean => state.chips.some(chip => chip.state.type === 'pending');
+export const attachmentFiles = (state: AttachmentState): Attachment[] => state.chips.flatMap(chip => chip.state.type === 'ready' ? [chip.state.file] : []);
+export const isAttachmentFiles = (value: unknown): value is Attachment[] => Array.isArray(value) && value.every(file => typeof file === 'object' && file !== null && typeof file.id === 'string' && typeof file.name === 'string' && typeof file.path === 'string' && Number.isFinite(file.size) && (file.kind === 'file' || file.kind === 'image' && typeof file.mimeType === 'string' && (file.width === undefined || Number.isFinite(file.width)) && (file.height === undefined || Number.isFinite(file.height))));
 const COMMAND_REFUSAL = 'a command takes no attachments';
 
-export function attach(host: HTMLElement, changed: () => void, refusal: () => 'command' | 'editing' | undefined) {
-  const chips: Chip[] = [], saved = new Map<string, Chip[]>();
-  let current: string | undefined;
+export function attach(host: HTMLElement, changed: () => void, refusal: () => 'command' | 'editing' | undefined, resolve: (key?: string) => AttachmentState) {
+  let current = resolve(), chips = current.chips;
   const renderChips = mountChips(host);
-  let nextKey = 0, rendered = '';
+  let rendered = '';
   let timer: ReturnType<typeof setTimeout> | undefined, hover = false, depth = 0, transient = '';
   const layout = () => {
     const command = refusal() === 'command';
@@ -49,7 +54,7 @@ export function attach(host: HTMLElement, changed: () => void, refusal: () => 'c
     refresh();
   };
   const create = (state: Chip['state']) => {
-    const chip: Chip = { key: nextKey++, controller: new AbortController(), state };
+    const chip: Chip = { key: nextKey++, owner: current, controller: new AbortController(), state };
     chips.push(chip); refresh();
     return chip;
   };
@@ -60,13 +65,13 @@ export function attach(host: HTMLElement, changed: () => void, refusal: () => 'c
     const chip = create({ type: 'pending', name });
     try {
       const created = await fetchJSON('/attachments', { name, type: source.type, size: source.size });
-      if (!chips.includes(chip)) { deleteFile(created.id); return; }
+      if (!chip.owner.chips.includes(chip)) { deleteFile(created.id); return; }
       chip.state = { type: 'pending', name, id: created.id };
       let offset = 0;
       do {
         const bytes = new Uint8Array(await source.slice(offset, offset + ATTACHMENT_LIMITS.chunkBytes).arrayBuffer());
         const result = await fetchJSON(`/attachments/${created.id}/${offset}`, bytes, 'POST', chip.controller.signal);
-        if (!chips.includes(chip)) return;
+        if (!chip.owner.chips.includes(chip)) return;
         if (result.received !== offset + bytes.length) throw Error('Upload offset does not match');
         offset = result.received;
         if (result.attachment) chip.state = { type: 'ready', file: result.attachment }; else chip.state = { type: 'pending', name, id: created.id };
@@ -74,7 +79,7 @@ export function attach(host: HTMLElement, changed: () => void, refusal: () => 'c
       } while (offset < source.size);
       if (chip.state.type !== 'ready') throw Error('Upload did not finish');
     } catch (error) {
-      if (!chips.includes(chip)) return;
+      if (!chip.owner.chips.includes(chip)) return;
       const id = chip.state.type === 'pending' ? chip.state.id : undefined;
       if (id) deleteFile(id);
       chip.state = { type: 'refused', name, reason: error instanceof Error ? error.name === 'TimeoutError' ? 'upload timed out' : error.message : 'not readable' }; refresh();
@@ -111,38 +116,31 @@ export function attach(host: HTMLElement, changed: () => void, refusal: () => 'c
     drop, paste, refresh: layout,
     move(from: string, to: string) {
       if (from === to) return;
-      const source = from === current ? chips.splice(0) : saved.get(from) ?? [];
-      saved.delete(from);
-      if (from === current) {
-        chips.push(...saved.get(to) ?? [], ...source); saved.delete(to); current = to;
-      } else if (source.length) {
-        if (to === current) chips.push(...source); else saved.set(to, [...saved.get(to) ?? [], ...source]);
-      } else return;
+      const source = resolve(from), target = resolve(to);
+      if (source === target) return;
+      for (const chip of source.chips) chip.owner = target;
+      target.chips.push(...source.chips.splice(0));
+      if (current === source) { current = target; chips = target.chips; }
       refresh();
     },
     view(id: string) {
-      if (id === current) return;
-      const previous = current; current = id;
-      if (previous === undefined) return;
+      const target = resolve(id);
+      if (target === current) return;
       for (const chip of [...chips]) if (chip.state.type !== 'ready') remove(chip);
-      const hidden = chips.splice(0);
-      saved.set(previous, hidden);
-      for (const chip of saved.get(id) ?? []) chips.push(chip);
-      saved.delete(id); beginDrop();
+      current = target; chips = target.chips; beginDrop();
     },
     get hover() { return hover; },
-    get busy() { return chips.some(chip => chip.state.type === 'pending'); },
+    get busy() { return attachmentBusy(current); },
     get count() { return chips.filter(chip => chip.state.type === 'ready').length; },
-    get files() { return chips.flatMap(chip => chip.state.type === 'ready' ? [chip.state.file] : []); },
-    sent(files: readonly Attachment[]) {
+    get files() { return attachmentFiles(current); },
+    sent(files: readonly Attachment[], state = current) {
       const ids = new Set(files.map(file => file.id));
-      for (const chip of [...chips]) if (chip.state.type === 'ready' && ids.has(chip.state.file.id)) remove(chip, false);
-      for (const [id, list] of saved) saved.set(id, list.filter(chip => chip.state.type !== 'ready' || !ids.has(chip.state.file.id)));
+      for (let index = state.chips.length - 1; index >= 0; index--) { const chip = state.chips[index]; if (chip.state.type === 'ready' && ids.has(chip.state.file.id)) state.chips.splice(index, 1); }
+      if (state === current) refresh();
     },
-    restore(files: readonly Attachment[], scope = current) {
-      const target = scope === current || scope === undefined ? chips : saved.get(scope) ?? [];
-      if (scope !== undefined && scope !== current) saved.set(scope, target);
-      for (const file of files) if (!target.some(chip => chip.state.type === 'ready' && chip.state.file.id === file.id)) target.push({ key: nextKey++, controller: new AbortController(), state: { type: 'ready', file } });
+    restore(files: readonly Attachment[], scope?: string) {
+      const owner = scope === undefined ? current : resolve(scope), target = owner.chips;
+      for (const file of files) if (!target.some(chip => chip.state.type === 'ready' && chip.state.file.id === file.id)) target.push({ key: nextKey++, owner, controller: new AbortController(), state: { type: 'ready', file } });
       refresh();
     },
   };

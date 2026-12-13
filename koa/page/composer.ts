@@ -23,7 +23,7 @@ export const composerLanguage = new Language(markdownLanguage.data, parser.confi
 
 const outsideComposition = (command: Command): Command => view => !view.compositionStarted && command(view);
 
-export function composer(host: HTMLElement, handlers: { input(user: boolean): void; send(mode: PromptMode): void; drop(event: DragEvent): boolean; dragover(event: DragEvent): boolean; paste(event: ClipboardEvent): boolean }) {
+export function composer(host: HTMLElement, handlers: { input(user: boolean): void; send(mode: PromptMode): void; drop(event: DragEvent): boolean; dragover(event: DragEvent): boolean; paste(event: ClipboardEvent): boolean; focus?(): void; blur?(): void }, presentation: 'full' | 'inline' = 'full') {
   const hint = new Compartment(), language = new Compartment(), locked = new Compartment();
   let label = 'Message koa…', running = false, plain = false;
   const setPlain = StateEffect.define<boolean>();
@@ -66,7 +66,7 @@ export function composer(host: HTMLElement, handlers: { input(user: boolean): vo
     parent: host,
     extensions: [
       history(),
-      EditorView.domEventHandlers({ drop: event => handlers.drop(event), dragover: event => handlers.dragover(event), paste: event => handlers.paste(event) }),
+      EditorView.domEventHandlers({ drop: event => handlers.drop(event), dragover: event => handlers.dragover(event), paste: event => handlers.paste(event), focus: () => { handlers.focus?.(); }, blur: () => { handlers.blur?.(); } }),
       language.of(composerLanguage),
       ViewPlugin.fromClass(class {
         decorations = Decoration.none;
@@ -175,9 +175,9 @@ export function composer(host: HTMLElement, handlers: { input(user: boolean): vo
           return deleteMarkupBackward(view);
         }) },
       ])),
-      EditorView.lineWrapping,
+      presentation === 'full' ? EditorView.lineWrapping : [],
       drawSelection(),
-      EditorView.contentAttributes.of({ 'aria-label': 'Message koa' }),
+      EditorView.contentAttributes.of({ 'aria-label': presentation === 'full' ? 'Message koa' : 'Reply', ...(presentation === 'inline' ? { tabindex: '-1' } : {}) }),
       hint.of(placeholder(label)),
       locked.of(EditorState.readOnly.of(false)),
       EditorView.updateListener.of(update => { if (update.docChanged) { refreshMode(); if (!recalling) prompts.reset(); handlers.input(update.transactions.some(transaction => transaction.annotation(Transaction.userEvent) !== undefined)); } }),
@@ -185,12 +185,14 @@ export function composer(host: HTMLElement, handlers: { input(user: boolean): vo
   });
   return {
     empty,
+    selection: () => ({ anchor: view.state.selection.main.anchor, head: view.state.selection.main.head }),
+    destroy: () => view.destroy(),
     resetCompletion: completions.reset,
     plain(value: boolean) { plain = value; completions.reset(); view.dispatch({ effects: setPlain.of(value) }); refreshMode(); },
     bash: () => view.state.field(mode),
     running(value: boolean) { running = value; refreshMode(); },
     text: () => view.state.doc.toString(),
-    setText(text: string) { prompts.reset(); view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, selection: { anchor: text.length }, scrollIntoView: true }); },
+    setText(text: string, selection = { anchor: text.length, head: text.length }) { prompts.reset(); view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, selection }); },
     insert(text: string) { view.dispatch(view.state.replaceSelection(text), { scrollIntoView: true, userEvent: 'input.type' }); },
     readonly(value: boolean) { if (value !== view.state.readOnly) view.dispatch({ effects: locked.reconfigure(EditorState.readOnly.of(value)) }); },
     focus: () => view.focus(),

@@ -11,7 +11,7 @@ import { pathArg, type Attachment, type PageRecord, type WireItem } from "../koa
 import { findOnPath } from "../runtime-exec.ts";
 import { errorText, isRecord } from "../text.ts";
 import type { Batch, Input, Scenarios } from "./scenario.ts";
-import { singleTopicScenario } from "./single-topic.ts";
+import { fixtureTopic, singleTopicScenario } from "./single-topic.ts";
 
 const argv = process.argv.slice(2);
 const presentation = argv[0] !== "--browser" ? "pane" : argv[1] === "--headless" ? "headless" : "browser";
@@ -25,7 +25,16 @@ const scenario = build(dir);
 const { open, steps, files } = module === 'topics' ? scenario : singleTopicScenario(scenario);
 
 const instance = randomUUID();
-const page = assemblePage(await readPage(new URL("../../build/koa/share/koa/koa/koa.ts", import.meta.url)), instance);
+const selection: [string, { type: 'topic'; topic: typeof fixtureTopic }][] = [];
+if (module !== 'topics') {
+  const records = [...scenario.open, ...scenario.steps.flatMap(step => step.on === 'next' ? step.records : [...(Array.isArray(step.before) ? step.before : []), ...(Array.isArray(step.after) ? step.after : [])])];
+  const sessions = new Set<string>();
+  for (const record of records) {
+    if (record.type !== 'state' || record.view.type !== 'root' || !('topics' in record) || record.topics.some(topic => topic.id !== fixtureTopic) || !record.sessionId || sessions.has(record.sessionId)) continue;
+    sessions.add(record.sessionId); selection.push([record.sessionId, { type: 'topic', topic: fixtureTopic }]);
+  }
+}
+const page = assemblePage(await readPage(new URL("../../build/koa/share/koa/koa/koa.ts", import.meta.url)), instance).replace('<head>', `<head><script>history.replaceState({scroll:{positions:[]},drafts:[],...history.state,topics:history.state?.topics??${JSON.stringify(selection)}},'')</script>`);
 const store = mkdtempSync(join(tmpdir(), `koa-replay-${process.pid}-`));
 const attached = attachments(store);
 
