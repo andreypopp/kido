@@ -302,7 +302,7 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single') {
   const revealSource = pageSource('page/reveal.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(revealSource + '\n({revealHeight,unitsOf})', context));
   const runSource = pageSource('runs.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
-  Object.assign(context, runInNewContext(runSource + '\n({selectTopicRows,placeInTopic,runParts,runOwner,runOf,invalidateRuns,sourceKey,visibleText,countedMessage})', context));
+  Object.assign(context, runInNewContext(runSource + '\n({selectTopicRows,fileSegments,isInput,listedPlace,placeInTopic,runParts,runOwner,runOf,invalidateRuns,sourceKey,visibleText,countedMessage})', context));
   const extentSource = pageSource('page/extent.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(extentSource + '\n({estimateExtent,windowOf,groupAt,rowKey,sameRow})', context));
   const stepsSource = pageSource('page/steps.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
@@ -5587,3 +5587,31 @@ test('a live post into a topic that is not shown counts as unread there', async 
   assert.equal(unreadOf(), true);
 });
 
+
+test('a post that loses its text live gives its segment back to every chat', async () => {
+  const app = await page({ scroll: [], drafts: [], topics: [[session, A]] }, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords() });
+  const post = (text: string, revision: number) => `apply({type:'item',item:{kind:'assistant',seq:9,revision:${revision},at:9,final:true,stop:'stop',error:'',topic:'bbbbbbbb',post:{call:'p'},blocks:[{type:'text',text:'${text}'}]}})`;
+  evaluate(`for(const record of records)apply(record);apply({type:'item',item:{kind:'user',topic:'aaaaaaaa',seq:20,revision:0,at:20,final:true,text:'go',images:[],attachments:[]}});apply({type:'item',item:{kind:'assistant',seq:21,revision:0,at:21,final:true,stop:'stop',error:'',blocks:[{type:'thinking',text:'work'}]}});${post('Answer', 0).replace('seq:9', 'seq:22').replace('at:9', 'at:22')};renderDirty()`);
+  assert.equal(evaluate('order.includes(21)'), false, 'the post files the work into B');
+  evaluate(`${post('', 1).replace('seq:9', 'seq:22').replace('at:9', 'at:22')};renderDirty()`);
+  assert.equal(evaluate('order.includes(21)'), true, 'the emptied post files nothing, so the open segment shows in A again');
+});
+
+test('history work that arrives between loaded boundary messages files into its segment', async () => {
+  const app = await page({ scroll: [], drafts: [], topics: [[session, A]] }, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords() });
+  evaluate(`for(const record of records)apply(record);apply({type:'item',item:{kind:'user',topic:'aaaaaaaa',seq:20,revision:0,at:20,final:true,text:'go',images:[],attachments:[]}});apply({type:'item',item:{kind:'assistant',seq:22,revision:0,at:22,final:true,stop:'stop',error:'',topic:'bbbbbbbb',post:{call:'p'},blocks:[{type:'text',text:'Answer'}]}});renderDirty();acceptHistory([{kind:'assistant',seq:21,revision:0,at:21,final:true,stop:'stop',error:'',blocks:[{type:'thinking',text:'work'}]}]);renderDirty()`);
+  assert.equal(evaluate('order.includes(21)'), false, 'the late work belongs to B, not A');
+});
+
+test('a report follows the listing of its topic live: with its segment while unlisted, in its topic once listed', async () => {
+  const app = await page({ scroll: [], drafts: [], topics: [[session, B]] }, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords() });
+  evaluate(`for(const record of records)apply(record);apply({type:'item',item:{kind:'user',topic:'bbbbbbbb',seq:20,revision:0,at:20,final:true,text:'go',images:[],attachments:[]}});apply({type:'item',item:{kind:'agent',topic:'dddddddd',seq:21,revision:0,at:21,final:true,direction:'in',from:{name:'kid'},text:{text:'done',cut:0},inbound:{form:'report',relation:'child'}}});apply({type:'item',item:{kind:'assistant',seq:22,revision:0,at:22,final:true,stop:'stop',error:'',topic:'bbbbbbbb',post:{call:'p'},blocks:[{type:'text',text:'Answer'}]}});renderDirty()`);
+  assert.equal(evaluate('order.includes(21)'), true, "D is not listed: the report is work of B's segment");
+  evaluate(`applyState({...state,topics:[...state.topics,{id:'dddddddd',colour:2,archived:false,at:30}]});renderDirty()`);
+  assert.equal(evaluate('order.includes(21)'), false, 'D is listed: the report leaves B');
+  evaluate(`applyState({...state,topics:state.topics.filter(topic=>topic.id!=='dddddddd')});renderDirty()`);
+  assert.equal(evaluate('order.includes(21)'), true, 'unlisted again: back with its segment');
+});

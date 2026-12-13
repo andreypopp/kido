@@ -15,7 +15,7 @@ import { ToggleWord } from './toggle-word.tsx';
 import { ToggleWords } from './toggle-words.tsx';
 import { PathRow, type Crumb } from './path-row.tsx';
 import { TopicsList } from './topics-list.tsx';
-import type { TopicRow } from './topic-row.ts';
+import type { TopicRow, TopicKid } from './topic-row.ts';
 const day = new Date().setHours(14, 1, 0, 0);
 const topicRows: TopicRow[] = [
   { id: 'stop', name: 'Stop the server only without clients', colour: 0, archived: false, working: true, waiting: false, queued: false, unread: 0, at: day, kids: [] },
@@ -32,6 +32,15 @@ const keyGroups: KeyGroup[] = [
   { name: 'View', rows: [{ chips: ['s'], label: 'Split or stacked' }, { chips: ['w'], label: 'Wrap long lines, with a long text that is cut at its end' }, { chips: ['?'], label: 'This list' }] },
   { name: 'Everywhere', rows: [{ chips: ['Esc'], label: 'Clear; back to the diff' }] },
 ];
+const kid = (id: string, name: string, depth: number, status: TopicKid['status'], time: string): TopicKid => ({ id, name, depth, status, time });
+const childRows: TopicRow[] = [
+  { id: 'stop', name: 'Stop the server only without clients', colour: 0, archived: false, working: false, waiting: false, queued: false, unread: 0, at: day, kids: [kid('p', '@planner', 0, 'works', '4m12s'), kid('r', '@explore-router', 1, 'works', '2m03s'), kid('g', 'rg ServerStop', 2, 'works', '8s'), kid('t', '@explore-tests', 1, 'ended', '1m40s'), kid('l', 'make lint', 0, 'failed', '12s'), kid('v', '@reviewer', 0, 'waits', ''), kid('e', 'make e2e', 0, 'works', '1m05s'), kid('w', '@docs', 0, 'works', '40s')] },
+  { id: 'docs', name: 'Protocol docs, section 4', colour: 1, archived: false, working: false, waiting: false, queued: false, unread: 0, at: day, kids: [kid('d', '@docs', 0, 'ended', '2m40s'), kid('x', 'make lint', 0, 'failed', '12s')] },
+  { id: 'side', name: 'Sidebar polish', colour: 3, archived: false, working: false, waiting: false, queued: false, unread: 2, at: day, kids: [kid('s1', '@x', 0, 'failed', ''), kid('s2', '@y', 0, 'waits', ''), ...['1', '2', '3', '4', '5', '6', '7'].map(id => kid('r' + id, '@r' + id, 0, 'works', ''))] },
+];
+function TopicChildren(): ReactNode {
+  return <section className="ko-catalogue-topics" data-component="topics-children"><div className="ko-catalogue-topics-wide"><TopicsList rows={childRows} current="stop" newId="new" form="wide" onShow={() => {}} onName={() => {}} onArchive={() => {}} onMerge={() => {}} onDrag={() => {}} onChild={() => {}} /></div></section>;
+}
 function Topics(): ReactNode {
   const [rows, setRows] = useState(topicRows);
   const [current, setCurrent] = useState('docs');
@@ -147,6 +156,8 @@ function Parts(): ReactNode {
     </section>
     <h2>Topics</h2>
     <Topics />
+    <h2>Topics with subagents and jobs</h2>
+    <TopicChildren />
     <h2>PathRow</h2>
     <section className="ko-catalogue-turn" data-component="path-row"><PathRow onBack={() => {}} crumbs={[{ label: '@kido-main', onClick: () => {} }, { label: '@reviewer' }]} /><div className="ko-catalogue-narrow"><PathRow crumbs={ancestors} onMore={(cut, word) => {
       const pane = word.closest<HTMLElement>('.ko-catalogue');

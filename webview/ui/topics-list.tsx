@@ -93,7 +93,7 @@ export function TopicsList(props: { rows: readonly TopicRow[]; current: string; 
           </span>
         </div>
         {row.id === props.current && row.kids.length > 0 && <div className="ko-topic-kids" data-topic-colour={row.colour} role="presentation">
-          {(more === row.id ? row.kids : row.kids.slice(0, KID_LIMIT)).map(kid => <div key={kid.id} className={`ko-topic-kid ko-topic-kid-${kid.status}`} style={{ paddingInlineStart: `calc(var(--side) + ${kid.depth} * var(--s-5))` }} onClick={() => props.onChild(kid.id)}><span className="ko-topic-kid-name">{kid.name}</span>{kid.time && <span className="ko-topic-kid-time">{kid.time}</span>}{kidMark(kid.status)}</div>)}
+          {(more === row.id ? row.kids : row.kids.slice(0, KID_LIMIT)).map(kid => <div key={kid.id} className={`ko-topic-kid ko-topic-kid-${kid.status}`} style={{ paddingInlineStart: `calc(var(--side) + ${kid.depth} * var(--s-5))` }} onClick={() => props.onChild(kid.id)}><span className="ko-topic-kid-name">{kid.name}</span>{kid.time && <span className="ko-topic-kid-time" data-clock={kid.clock}>{kid.time}</span>}{kidMark(kid.status)}</div>)}
           {more !== row.id && row.kids.length > KID_LIMIT && <div className="ko-topic-kid-more" onClick={() => setMore(row.id)}>+ {row.kids.length - KID_LIMIT} more</div>}
         </div>}
       </div>;

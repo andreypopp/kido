@@ -1,6 +1,6 @@
 import { messageTopic, postMessage, resolveTopicRef, resolveTopic, firstTopic, topicList, pairedBashTopic, type Topics } from './koa-topics.ts';
 import { parseTopicId, type TopicId } from './records.ts';
-import { countedMessage, visibleText, runParts, runOf, selectTopicRows, placeInTopic, fileSegments, type Placed, type RunContext } from './runs.ts';
+import { countedMessage, visibleText, runParts, runOf, selectTopicRows, placeInTopic, fileSegments, segmentEdges, isMessage, isWork, listedPlace, type Placed, type RunContext } from './runs.ts';
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { later } from "./koa-timer.ts";
 import { respond, serveFile } from "./koa-http.ts";
@@ -139,14 +139,15 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     switch (item.kind) {
       case 'user': return messageTopic(topics(), item.at, item.index);
       case 'assistant': { const post = item.post && tools.get(item.post.call)?.block.post; return item.post ? postMessage(topics(), item.post.call)?.topic ?? (post?.type === 'topic' ? resolveTopic(topics(), post.topic) : undefined) : undefined; }
-      case 'job': case 'agent': { const target = item.topic ? resolveTopic(topics(), item.topic) : undefined; return target && topicList(topics()).some(row => row.id === target) ? target : undefined; }
+      case 'job': case 'agent': return item.topic ? resolveTopic(topics(), item.topic) : undefined;
       case 'notice': return undefined;
       case 'bash': return item.topic ? resolveTopic(topics(), item.topic) : undefined;
       case 'notify': case 'command': return item.topic ? resolveTopic(topics(), item.topic) : undefined;
       default: return undefined;
     }
   };
-  const placed = (item: Item): Placed => ({ kind: item.kind, topic: itemTopic(item), ...(item.kind === 'assistant' ? { stop: item.stop, error: item.error, blocks: item.blocks } : {}) });
+  let listed: Set<TopicId> | undefined;
+  const placed = (item: Item): Placed => { const place: Placed = { kind: item.kind, topic: itemTopic(item), ...(item.kind === 'assistant' ? { stop: item.stop, error: item.error, blocks: item.blocks } : item.kind === 'agent' ? { inbound: item.inbound } : {}) }; return topics ? listedPlace(place, listed ?? new Set(topicList(topics()).map(row => row.id))) : place; };
   const wireItem = (item: Item, seen = new Map<string, boolean>()): WireItem => {
     const topic = itemTopic(item), owner = topic ? { topic } : {};
     switch (item.kind) {
@@ -228,11 +229,16 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
   };
   const flushRecord = (bytes: number, id: number): Extract<PageRecord, { type: "flush" }> => ({ type: "flush", id, t: Date.now(), bytes });
   const window = (before: number, topic?: TopicId) => {
+    listed = topics ? new Set(topicList(topics()).map(row => row.id)) : undefined;
+    try { return windowRows(before, topic); } finally { listed = undefined; }
+  };
+  const windowRows = (before: number, topic?: TopicId) => {
     const end = Math.min(before, items.length), seen = new Map<string, boolean>();
     if (!topic) {
       let start = end, messages = 0;
       while (start > 0 && messages < MAX_WEBVIEW_WINDOW_MESSAGES) { start--; if (countedMessage(items[start])) messages++; }
       while (start > 0 && runParts(items[start])[0]?.kind !== 'boundary') start--;
+      for (let row = items[start]; start > 0 && start < end && row && !isMessage(placed(row)); row = items[start]) start--;
       return { items: items.slice(start, end).map(item => wireItem(item, seen)), more: start > 0, from: start < end ? start : before };
     }
     const primary = topics !== undefined && firstTopic(topics()) === topic;
@@ -246,7 +252,10 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     if (part && part.kind !== 'boundary') { const owner = runOf(context, part.source); if (owner) start = positions.get(owner.seq) ?? start; }
     const tail = selected.slice(start), first = tail.find(item => placeInTopic(filed(item), topic) === 'own')?.seq;
     const rows = primary ? tail : tail.filter(item => placeInTopic(filed(item), topic) !== 'wide' || first !== undefined && item.seq >= first), from = rows[0]?.seq ?? before;
-    return { items: rows.map(row => wireItem(row, seen)), from, more: items.some(item => item.seq < from && (placeInTopic(filed(item), topic) === 'own' || primary && placeInTopic(filed(item), topic) === 'wide')) };
+    const shown = new Set(rows.map(row => row.seq)), edges = new Map<number, Item>();
+    for (const row of rows) if (isWork(placed(row))) for (const edge of segmentEdges(items, placed, row.seq)) if (!shown.has(edge.seq)) edges.set(edge.seq, edge);
+    const answer = [...rows, ...edges.values()].sort((a, b) => a.seq - b.seq);
+    return { items: answer.map(row => wireItem(row, seen)), from, more: items.some(item => item.seq < from && (placeInTopic(filed(item), topic) === 'own' || primary && placeInTopic(filed(item), topic) === 'wide')) };
   };
   const reset = (): string => { const { items: rows, more } = window(items.length); return frame(JSON.stringify({ type: 'reset', epoch, items: rows, more })); };
   const schedule = (): void => {

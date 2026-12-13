@@ -661,11 +661,15 @@ A run is page presentation, not a feed record. It groups consecutive
 thinking, output, tool, agent and job steps between visible prose or
 user messages; in a root, a post is the prose ("Topics", "The agent's
 posts"). A notice joins an existing run but does not open one.
-Whitespace-only text and hidden metadata do not split a run. A `!`
-command row does. The walk follows the shown rows, not the seqs: in
-the root view a run joins steps over the hidden rows of another
-topic, and a run's steps are session-wide, so they show in every
-topic ("Topics", "Rows"). The feed has no hole in its seqs, so the one real gap is the
+Whitespace-only text and hidden metadata do not split a run. An
+output or thinking block with no text (a model that sends only its
+encrypted reasoning, or an empty text after its last post) shows while
+it streams and makes no step once it ends, also in a rebuild;
+redacted thinking stays a step. A `!` command row does split a run.
+The walk follows the shown rows, not the seqs: in the root view a run
+joins steps over the hidden rows of another topic, and the root's
+work shows in the topics that the projection files it into ("Topics",
+"Where the work shows"). The feed has no hole in its seqs, so the one real gap is the
 unloaded history above the lowest shown row, where the walk ends.
 `koa/runs.ts` assigns each run one owner for rendering, positioning,
 unread counts and find.
@@ -991,7 +995,11 @@ view's mode, anchor and room is in the page's history state; `pagehide`
 saves it before its last scroll update. The start of a page and a
 reset are landings at the view's saved anchor, or at the end, so
 only growth after the landing ends makes an unfocused view a
-reader. Unread state is in memory only.
+reader. The unread rows themselves are in memory, but each view's
+memory holds the last seq that the page received while it showed
+(per topic in a root), so after a reload a row past that seq is
+unread again, also in a topic that is not on the screen; a reset
+with another epoch drops it.
 
 **While following, nothing moves down and no blank space but the
 room appears at the bottom.** A follower's position is the content's bottom in every
@@ -1004,7 +1012,12 @@ shape. A height change above the view (a remeasured row, a
 measurement that replaces an estimate) does not move visible content:
 the follower is pinned to the bottom and the reader to its anchor,
 in the frame of the change. A dock that grows or shrinks moves the
-last row with it, as a resize does.
+last row with it, as a resize does. One case takes shown rows away:
+in a root, a message that ends the open segment files its work into
+its topics, and the run that showed that work in another chat goes.
+A folded run has the height of the ending row's slot, so nothing
+moves; an open run takes its steps with it, and a reader whose anchor
+was in it lands at the end.
 
 **A fresh render equals the live view.** A switch away and back, a
 reload or a reset shows the same rows at the same places and the
@@ -1455,10 +1468,15 @@ branch's order, as the live path does. The kinds:
 - A user's message has the topic of its entry; one with no entry is
   session-wide.
 - A post has the topic of its entry ("The agent's posts").
-- The model's item (its `output` text, its thinking and its tools), a
-  subagent's and a job's row and an extension's notice are steps of
-  the session: they have no topic and are session-wide (`placeInTopic`
-  in `koa/runs.ts`).
+- The model's item (its `output` text, its thinking and its tools)
+  and a notice inside the run have no topic of their own: they are the
+  root's work, which the projection files into topics by segments
+  ("Where the work shows").
+- A subagent's and a job's row shows in the topic of its work ("Topics
+  of work"). While that topic is not listed, the row has no topic of
+  its own: it is work of the segment in which it stands ("Where the
+  work shows"). A work row never keeps a topic listed. An extension's notice outside a run is
+  session-wide.
 - A `!` command belongs to the topic in which it was typed: it runs
   at once, also while the session works. pi records its message
   later, in the order of completion, with no place for koa's data;
@@ -1481,12 +1499,47 @@ on, so a new topic does not begin with the session's old runs. The
 state names the first topic, because the page cannot tell it after a
 merge.
 
-So a run's steps show in every topic's chat. A run joins the steps
-that are adjacent in the chat's own order: between two messages of
-one chat, the work of the whole session in that time is one run, also
-when it served other topics. A topic's history page ends at its
-hundredth counted message and holds every step of the session
-between its rows.
+### Where the work shows
+
+The root agent's work is partitioned between topics when a chat is
+projected, from the order of the rows, with no stored state
+(`fileSegments` and `selectTopicRows` in `koa/runs.ts`, which the
+host's history window and the page both use).
+
+- A message cuts the work: a user's message, a post that shows text,
+  or an input with no topic (another agent's message, a `ko prompt`
+  message). An emptied post and a subagent's or job's row with a
+  topic cut nothing.
+- A segment is the work between two messages; it never crosses a
+  user's message. When posts end it, it shows in the topics of those
+  posts (all the posts up to the next work row, so posts to X and Y
+  show it in both). When another message ends it with no post, it
+  shows in the topic of the message that started it: the work before
+  a steer, the work of a turn that ended with no post, the model's
+  last words after a post. A segment that an input with no topic
+  started, or that no message started, stays session-wide.
+- The newest segment, which nothing ends yet, is open and shows in
+  every chat, with the working dots. So no work is filed into a later
+  turn's post, and no work stays in every chat for ever.
+- An input with no topic shows with the segment that it starts.
+- A move of a message changes only the message's topic; the next
+  projection gives its segments their new chats.
+
+The host derives the segments over all its items and then cuts the
+window, so the end of a history page does not hide the message that
+ends its last segment. Because a topic's pages are sparse, the history
+answer for a topic also holds, for each segment that it returns, the
+messages that start and end it when those are rows of another topic
+or have no topic: whole rows, so the page's projection of its loaded
+rows gives the host's answer. Such a row does not move the cursor of
+its own topic, is never appended and never unread, and does not count
+for the page's `more` or its next cursor. The reset's window starts at
+the message that starts its lowest segment. A topic's page ends at its hundredth counted
+message and holds its messages and the work filed to it. When a
+message ends the open segment, its work leaves every other chat:
+the page projects the rows back to the previous message again ("The
+scroll contract"). A run joins the steps that are adjacent in the
+chat's own order. Find matches a step only in the chats that show it.
 
 "+ new topic" is not a topic and has no row, so it shows no steps and
 no dots. A typed command's row, and a notice that arrives while that
@@ -1616,7 +1669,10 @@ the run where it stands. In every other chat the call is the step
 "post to NAME", NAME in the topic's colour, and a click on NAME shows
 that topic; open, it shows the text. `shownInTopic` in `koa/runs.ts`
 hides the call only where the message is its display: in its topic's
-chat, while the call runs or after it ended with no error. A failed
+chat, while the call runs or after it ended with no error. Because the
+segment before a post is filed to the post's topic, the step shows
+only where that segment also shows: a segment with posts to two
+topics, or a failed post. A failed
 post, and one that did not run, is the same step in every chat, its
 name in the error colour, and open it shows the tool's error line,
 then the text. A call whose topic did not resolve (an unknown id, an
@@ -1744,8 +1800,26 @@ The widget gets facts and an order from koa and owns the rest (the
 one mark of a row, the time's form, "New topic", the rename field).
 koa derives the facts and stores none: queued is a prompt in pi's
 queue that has the topic, and the unread count comes from the scroll
-state's candidates. The widget shows no working state: the session
-works in every chat.
+state's candidates. The widget shows no working state of the turn:
+the session works in every chat.
+
+A topic's subagents and jobs stand under it in the widget; the
+designer's notes ("Subagents and jobs under their topic" in
+`app/design/topics/NOTES.md` of the design checkout) give the look.
+A child stands under the topic of its `spawn_agent` or `async_bash`
+call; a nested child under the topic of its ancestor that the root
+started; a merged topic's children under its target. A child with no
+topic, or whose topic is not listed, is not in the widget. The
+root's state carries each such
+child's topic, parent, start, end and status (`topicChildren` in
+`koa/koa.ts`); the status is the one of its sidebar record
+(`agentState` and `jobState` in `koa/koa-status.ts`). The selected
+topic lists its children as rows that open their views; another
+topic shows one mark for each child that works, waits or failed. An
+ended or failed child stays until its topic has been seen past its
+end, by the unread owner's saved seq (`seenUpTo` in
+`koa/page/scroll.ts`) against the feed's seq at the child's end; so it
+survives a reload as unread does, and a rebuild ends it.
 
 The order is the newest activity first, and it follows every
 activity. A topic's activity is the time of its newest message, which

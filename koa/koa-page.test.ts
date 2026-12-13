@@ -74,6 +74,13 @@ test('work steps file into the topics of the posts that follow them', () => {
   const prompted = [user(0), work(1), post(2, B)];
   assert.deepEqual([seqs(prompted, A), seqs(prompted, B)], [[], [0, 1, 2]], 'a topic-less input goes with the segment it starts');
   assert.deepEqual(seqs([user(0, C), work(1), user(2, B)], C), [0, 1], 'a moved starting message takes its segment');
+  const message: WireItem = { kind: 'agent', seq: 2, revision: 1, at: 2, final: true, direction: 'in', from: { name: 'other' }, text: { text: 'hi', cut: 0 }, inbound: { form: 'message', relation: 'sibling' } };
+  const peered = [user(0, A), work(1), message, work(3), post(4, B)];
+  assert.deepEqual([seqs(peered, A), seqs(peered, B)], [[0, 1], [2, 3, 4]], 'a topic-less agent message cuts and goes with the segment it starts');
+  const report: WireItem = { kind: 'agent', seq: 2, revision: 1, at: 2, final: true, direction: 'in', from: { name: 'kid' }, text: { text: 'done', cut: 0 }, inbound: { form: 'report', relation: 'child' } };
+  const reported = [user(0, A), work(1), report, post(3, B)];
+  assert.deepEqual([seqs(reported, A), seqs(reported, B), seqs(reported, C)], [[0], [1, 2, 3], []], 'a report whose topic is not listed is a work row of its segment and cuts nothing');
+  assert.deepEqual(seqs([user(0, A), work(1), { ...report, topic: A }, post(3, B)], A), [0, 2], 'a report of a listed topic shows in that topic');
   const moved = [user(0, A), work(1), { ...post(2, B), topic: C }];
   assert.deepEqual([seqs(moved, B), seqs(moved, C)], [[], [1, 2]], 'a moved post takes its segment with it');
 });
@@ -81,8 +88,8 @@ test('children file under their topic, nested ones under their ancestor, and end
   const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb'), M = topicId('cccccccc');
   const names = (map: Map<TopicId, { name: string; depth: number; status: string }[]>, topic: TopicId) => (map.get(topic) ?? []).map(kid => kid.name + ':' + kid.depth + ':' + kid.status);
   const children: TopicChild[] = [
-    { id: 'p', kind: 'agent', name: 'planner', topic: A, status: 'works' }, { id: 'n', kind: 'agent', name: 'router', parent: 'p', status: 'works' },
-    { id: 'j', kind: 'job', name: 'make lint', parent: 'n', status: 'failed', endSeq: 10 }, { id: 'd', kind: 'agent', name: 'docs', topic: B, status: 'ended', endSeq: 10 },
+    { id: 'p', kind: 'agent', name: 'planner', topic: A, status: 'works' }, { id: 'n', kind: 'agent', name: 'router', parent: 'p', topic: A, status: 'works' },
+    { id: 'j', kind: 'job', name: 'make lint', parent: 'n', topic: A, status: 'failed', endSeq: 10 }, { id: 'd', kind: 'agent', name: 'docs', topic: B, status: 'ended', endSeq: 10 },
     { id: 'old', kind: 'agent', name: 'rebuilt', topic: B, status: 'ended' }, { id: 'loose', kind: 'job', name: 'background bash', status: 'works' }, { id: 'm', kind: 'job', name: 'merged', topic: M, status: 'works' },
   ];
   const kids = (seen: Record<string, number | undefined>) => topicKids(children, topic => topic === M ? B : topic, topic => seen[topic], () => '');

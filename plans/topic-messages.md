@@ -306,6 +306,16 @@ second mechanism.
 - **A subagent's and a job's row with a topic** show in that topic
   and are not part of the rule. They are steps, not messages, so
   they do not cut a segment.
+- **While that topic is not listed** (it has no message: it is
+  hidden as empty, or a `spawn_agent` made it and no post came),
+  such a row is a row with no topic of its own: it is part of the
+  segment in which it stands and shows where that segment shows.
+  It still cuts nothing. When the topic gets a message, the next
+  projection shows the row there. A work row never keeps a topic
+  listed: only a message and a `!` row occupy a topic, so the
+  widget never shows a topic whose chat has no message. A child of
+  such a topic is in no place of the widget until the topic is
+  listed ("Children in the widget").
 - **A move of a message** changes nothing but the message's topic;
   the next projection gives the segments their new chats. History,
   the live feed and a reconnect use the same projection.
@@ -318,6 +328,19 @@ What follows:
   post. The host derives over all its items and then cuts the
   window, so a page's end does not hide the message that ends its
   last segment.
+- A topic's history answer is sparse, so the page would miss a
+  message of another topic that cuts a segment, and would join two
+  segments. So the host's answer for a topic also holds, for each
+  segment that it returns, the message that starts it and the
+  messages that end it, when they are rows of another topic. They
+  are whole rows, not a new record: the page stores them as it
+  stores every row of a topic that is not on the screen, and its
+  one projection then gives the host's result. They do not move
+  the cursor of their own topic, which is what was fetched, so that
+  topic does not show them before its own page holds them; they are
+  history, so they are never unread. The reset's window, which is
+  not filtered, goes back to the message that starts its lowest
+  segment, for the same reason.
 - When a message ends the open segment, the segment leaves every
   chat but its own: the post's, or the chat of the message that
   started it. In another chat the run that showed the running work

@@ -8,7 +8,7 @@ import { sessionDir } from "./koa-session-dir.ts";
 import type { AgentView, TopicModels } from "./koa-view.ts";
 import { openInbox, type Inbox } from "./koa-inbox.ts";
 import type { SessionRow, SessionScope } from "./koa-records.ts";
-import type { AgentEnd, JobPlace, JobRef, InProcessMessage } from "./records.ts";
+import type { AgentEnd, JobPlace, JobRef, InProcessMessage, TopicId } from "./records.ts";
 import type { AgentRow } from "./agents.ts";
 import { errorText, isRecord, contentText } from "./text.ts";
 import { agentPath, createPublisher, deriveRecords, jobsPath } from "./koa-status.ts";
@@ -64,6 +64,7 @@ export type Extension = JobSink & {
   scope(maxAgeMs: number, ended?: boolean): Promise<AgentRow[]>;
   markWork(child: string): void;
   childState(child: string): { reported: boolean; text?: string };
+  childTopic(child: string): TopicId | undefined;
   receiveReport(child: { session: string; name: string }, text: string, interim: boolean): void;
   markEnded(child: string, cause: AgentEnd): void;
 };

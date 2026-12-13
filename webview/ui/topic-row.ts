@@ -1,5 +1,5 @@
-export type KidStatus = 'works' | 'waits' | 'failed' | 'ended';
-export type TopicKid = { id: string; name: string; depth: number; status: KidStatus; time: string };
+type KidStatus = 'works' | 'waits' | 'failed' | 'ended';
+export type TopicKid = { id: string; name: string; depth: number; status: KidStatus; time: string; clock?: number };
 export type TopicRow = { id: string; name: string | undefined; colour: 0 | 1 | 2 | 3 | 4 | 5; archived: boolean; working: boolean; waiting: boolean; queued: boolean; unread: number; at: number; kids: readonly TopicKid[] };
 const urgency: Record<KidStatus, number> = { failed: 0, waits: 1, works: 2, ended: 3 };
 export const KID_LIMIT = 6;

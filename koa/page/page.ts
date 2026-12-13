@@ -14,7 +14,7 @@ import { pathToken } from '../path-token.ts';
 import { markdown, type Tail } from './markdown.ts';
 import { revealHeight, unitsOf, type Unit } from './reveal.ts';
 import { estimateExtent, groupAt, windowOf, rowKey, sameRow, type RowId, type SeqRange } from './extent.ts';
-import { selectTopicRows, fileSegments, shownInTopic, placeInTopic, countedMessage, visibleText, runParts, runOwner, runOf, invalidateRuns, sourceKey, type RunContext } from '../runs.ts';
+import { selectTopicRows, fileSegments, isInput, listedPlace, shownInTopic, placeInTopic, countedMessage, visibleText, runParts, runOwner, runOf, invalidateRuns, sourceKey, type RunContext } from '../runs.ts';
 import { composer } from './composer.ts';
 import { stepInfo, stepParts, toolArgs, noticeOf, noticeText, sessionFields, type NoticeData, type StepInput } from './steps.ts';
 import { exportText, findSegments, lowered, matchesIn, type Segment } from './find.ts';
@@ -184,6 +184,16 @@ function commitTransition(settled: boolean) {
   if (!transition || transition.phase.kind !== 'layout') return;
   if (settled && !scrollDecision.request) { drafts.delete(draftKey()); transition.cover.remove(); transition = undefined; }
 }
+let filingCache: Map<number, readonly TopicId[]> | undefined;
+const filingKey = (item: WireItem | undefined) => !item ? 'missing' : item.kind === 'assistant' && !item.topic ? 'work' : item?.kind === 'user' ? 'u' + (item.topic ?? '') : item?.kind === 'agent' && isInput(item) ? 'a' : item?.kind === 'assistant' && item.topic && item.blocks.some(visibleText) ? 'p' + item.topic : item?.kind === 'agent' || item?.kind === 'job' ? 't' + (item.topic ?? '') : '';
+const listedTopics = () => new Set('topics' in state ? state.topics.map(topic => topic.id) : []);
+const currentFiling = () => { const listed = listedTopics(); return filingCache ??= fileSegments([...items.values()].sort((a, b) => a.seq - b.seq), row => listedPlace(row, listed)); };
+function topicSelection(): WireItem[] {
+  const rows = [...items.values()].filter(item => !freshTopic() || placeInTopic(item, topics.shown(), true) !== 'none').sort((a, b) => a.seq - b.seq);
+  if (state.view.type !== 'root') return rows;
+  const listed = listedTopics();
+  return selectTopicRows(rows.filter(item => item.seq >= transcriptHistory.covered), item => listedPlace(item, listed), item => item.kind === 'annotations' ? item.reply.seq : undefined, topics.shown(), 'topics' in state && state.first === topics.shown() ? 0 : scrolling.transcript === epoch ? topics.since(topics.shown(), epoch) : undefined, currentFiling());
+}
 function refreshItems(outgoing?: { anchor: Measure['anchor'] }) {
   const anchor = outgoing ? outgoing.anchor : measure().anchor;
   textBirths.clear();
@@ -193,8 +203,7 @@ function refreshItems(outgoing?: { anchor: Measure['anchor'] }) {
   segmentCache.clear(); owners.clear();
   order.length = 0; extents.clear(); table = undefined;
   projection.clear();
-  const rows = [...items.values()].filter(item => !freshTopic() || placeInTopic(item, topics.shown(), true) !== 'none').sort((a, b) => a.seq - b.seq);
-  for (const item of state.view.type === 'root' ? selectTopicRows(rows.filter(item => item.seq >= transcriptHistory.covered), item => item, item => item.kind === 'annotations' ? item.reply.seq : undefined, topics.shown(), 'topics' in state && state.first === topics.shown() ? 0 : scrolling.transcript === epoch ? topics.since(topics.shown(), epoch) : undefined, fileSegments(rows, item => item)) : rows) { projection.set(item.seq, shownInTopic(item, topics.shown())); order.push(item.seq); dirty.add(item.seq); }
+  for (const item of topicSelection()) { projection.set(item.seq, shownInTopic(item, topics.shown())); order.push(item.seq); dirty.add(item.seq); }
   for (const seq of views.keys()) if (!shown(seq)) unmountRow(seq);
   decide({ type: 'layout', cause: 'layout' }); windowDirty = true; invalidateTopics();
 }
@@ -662,7 +671,7 @@ function changedItem(seq: number, appended: boolean) {
   const item = shown(seq), visible = new Set(unitRows(seq).map(rowKey));
   const topic = state.view.type === 'root' && 'topic' in stored ? stored.topic : undefined;
   const counts = countedMessage(stored) && (state.view.type !== 'root' || topic !== undefined);
-  if (!item || placeInTopic(stored, topics.shown(), freshTopic()) === 'none' || stored.kind === 'assistant' && item.kind !== 'assistant') {
+  if (!item || placeInTopic(state.view.type === 'root' ? { ...listedPlace(stored, listedTopics()), filed: currentFiling().get(seq) } : stored, topics.shown(), freshTopic()) === 'none' || stored.kind === 'assistant' && item.kind !== 'assistant') {
     decide({ type: 'item', seq, topic, shown: false, kind: counts ? stored.kind === 'user' ? 'user' : 'assistant' : 'other', visible: false, appended });
     return;
   }
@@ -1106,7 +1115,8 @@ function canonicalItem(item: WireItem): WireItem {
   }
 }
 function installItem(value: WireItem, source: 'snapshot' | 'update' = 'update') {
-  const item = source === 'snapshot' ? value : canonicalItem(value);
+  const item = source === 'snapshot' ? value : canonicalItem(value), filingChanged = filingKey(items.get(item.seq)) !== filingKey(item);
+  if (filingChanged) filingCache = undefined;
   items.set(item.seq, item);
   if (item.kind === 'assistant' && !item.final || item.kind === 'command' && item.result.type === 'compaction' && item.result.state.type === 'running') live.add(item.seq); else live.delete(item.seq);
   let related: number | undefined;
@@ -1116,7 +1126,7 @@ function installItem(value: WireItem, source: 'snapshot' | 'update' = 'update') 
     const previous = blocks.get(item.reply.block);
     if (!previous || previous.seq < item.seq) { blocks.set(item.reply.block, item); related = item.reply.seq; annotated = true; }
   }
-  return { related, item };
+  return { related, item, filingChanged };
 }
 function advanceAfter() {
   after = Math.max(after, (floor ?? 0) - 1);
@@ -1132,7 +1142,7 @@ function acceptHistory(rows: readonly WireItem[], source: 'snapshot' | 'update' 
 }
 let movedTurn: { from: TopicId; to: TopicId; seq: number } | undefined;
 function accept(value: WireItem) {
-  const previous = shown(value.seq), { item, related } = installItem(value);
+  const previous = shown(value.seq), { item, related, filingChanged } = installItem(value);
   if (item.kind === 'retopic') {
     const first = item.ranges[0]?.[0], old = first === undefined ? undefined : items.get(first);
     movedTurn = undefined;
@@ -1144,15 +1154,17 @@ function accept(value: WireItem) {
           break;
       }
     }
+    filingCache = undefined;
     if (item.ranges.length) transcriptHistory.reopen(item.topic, item.ranges.reduce((lowest, [first]) => Math.min(lowest, first), Infinity));
     find = undefined; selected = undefined;
     refreshItems(); advanceAfter(); return;
   }
-  if (!previous && state.view.type === 'root' && (item.kind === 'assistant' && item.topic || item.kind === 'user') && 'topics' in state) {
-    const filing = fileSegments([...items.values()].sort((a, b) => a.seq - b.seq), row => row), shownTopic = topics.shown();
-    if ([...items.values()].some(row => { if (row.kind !== 'assistant' && row.kind !== 'user' || row.topic || row.seq < transcriptHistory.covered) return false; const place = placeInTopic({ ...row, filed: filing.get(row.seq) }, shownTopic); return place === 'none' ? projection.has(row.seq) : place === 'own' && !projection.has(row.seq); })) { refreshItems(); advanceAfter(); return; }
+  if (filingChanged && state.view.type === 'root' && 'topics' in state) {
+    const selected = topicSelection();
+    const row = (seq: number) => seq !== item.seq && items.get(seq)?.kind !== 'annotations', others = selected.filter(entry => row(entry.seq));
+    if (others.length !== [...projection.keys()].filter(row).length || others.some(entry => !projection.has(entry.seq))) { refreshItems(); advanceAfter(); return; }
   }
-  const topic = activeTopic(), filed = (item.kind === 'assistant' || item.kind === 'user') && !item.topic ? fileSegments([...items.values()].sort((a, b) => a.seq - b.seq), row => row).get(item.seq) : undefined, place = topic ? placeInTopic({ ...item, filed }, topic, freshTopic()) : 'own';
+  const topic = activeTopic(), place = topic ? placeInTopic({ ...listedPlace(item, listedTopics()), filed: currentFiling().get(item.seq) }, topic, freshTopic()) : 'own';
   if (topic && item.kind === 'annotations') { if (related !== undefined) { const target = items.get(related); if (target) items.set(related, { ...target }); } refreshItems(); advanceAfter(); return; }
   if (topic && (item.seq < transcriptHistory.covered || place === 'none')) {
     if (previous) refreshItems();
@@ -1747,7 +1759,7 @@ function apply(record: PageRecord, origin: RenderOrigin = 'live') {
     textBirths.clear();
     pathWarnings.clear(); pathWarningEpoch++;
     editor.resetCompletion();
-    find = undefined; selected = undefined; segmentCache.clear(); owners.clear(); epoch = record.epoch; after = -1; floor = record.items.length ? record.items.reduce((lowest, item) => Math.min(lowest, item.seq), Infinity) : undefined; items.clear(); projection.clear(); order.length = 0; extents.clear(); live.clear(); dirty.clear(); stale.clear(); annotationItems.clear(); folds.clear(); transcriptHistory.cancel('request');
+    find = undefined; selected = undefined; segmentCache.clear(); owners.clear(); epoch = record.epoch; after = -1; floor = record.items.length ? record.items.reduce((lowest, item) => Math.min(lowest, item.seq), Infinity) : undefined; items.clear(); filingCache = undefined; projection.clear(); order.length = 0; extents.clear(); live.clear(); dirty.clear(); stale.clear(); annotationItems.clear(); folds.clear(); transcriptHistory.cancel('request');
     decide({ type: 'reset', epoch: record.epoch });
     lastMeasurement = undefined;
     resetting = true;
@@ -1839,6 +1851,8 @@ function applyState(record: State) {
   if (state.sessionId !== record.sessionId || state.life.type !== record.life.type) editor.resetCompletion();
   if (state.sessionId && state.sessionId !== record.sessionId) { closeSessions(); closePicker(); editorId = undefined; }
   const agentsChanged = JSON.stringify(state.agents) !== JSON.stringify(record.agents);
+  const listingChanged = JSON.stringify('topics' in state ? state.topics.map(topic => topic.id).sort() : []) !== JSON.stringify('topics' in record ? record.topics.map(topic => topic.id).sort() : []);
+  if (listingChanged) filingCache = undefined;
   const topicLabelsChanged = JSON.stringify('topics' in state ? state.topics.map(topic => [topic.id, topic.name, topic.colour]) : []) !== JSON.stringify('topics' in record ? record.topics.map(topic => [topic.id, topic.name, topic.colour]) : []);
   const wasEditing = !!state.edit, viewChanged = state.view.id !== record.view.id, transcriptWasVisible = transcriptVisible();
   const bindSnapshot = state.sessionId === undefined && epoch !== '', wasFirst = 'topics' in state && state.first === topics.shown();
@@ -1878,6 +1892,7 @@ function applyState(record: State) {
   if (aliasesChanged) decide({ type: 'merged', aliases: merged });
   if (aliasesChanged && aliases.size) {
     for (const [seq, item] of items) items.set(seq, canonicalItem(item));
+    filingCache = undefined;
     if (!scopeChanged) for (const [from, to] of aliases) if (previous.get(from) !== to) transcriptHistory.reopen(to, undefined);
   }
   reportComposer();
@@ -1887,7 +1902,7 @@ function applyState(record: State) {
     if (!transition) drafts.delete(draftKey());
     refreshItems({ anchor: outgoingAnchor });
   } else if (change) topicChanged(change.from, change.to, moves, landing);
-  else if (aliasesChanged || wasFirst !== ('topics' in state && state.first === topics.shown())) { find = undefined; selected = undefined; refreshItems(); }
+  else if (aliasesChanged || listingChanged || wasFirst !== ('topics' in state && state.first === topics.shown())) { find = undefined; selected = undefined; refreshItems(); }
   if (topicLabelsChanged) { segmentCache.clear(); find = undefined; }
   writeLocation();
   windowDirty = true; schedule(); if (agentsChanged || topicLabelsChanged || viewChanged) for (const seq of views.keys()) dirty.add(seq);
@@ -1977,6 +1992,11 @@ function topicPresentation() {
 }
 const runTime = (ms: number) => { const seconds = Math.max(0, Math.floor(ms / 1000)); return seconds < 60 ? seconds + 's' : Math.floor(seconds / 60) + 'm' + String(seconds % 60).padStart(2, '0') + 's'; };
 let kidTick: ReturnType<typeof setTimeout> | undefined;
+function tickClocks() {
+  const clocks = [...document.querySelectorAll<HTMLElement>('.ko-topic-kid-time[data-clock]')];
+  for (const clock of clocks) setText(clock, runTime(Date.now() - Number(clock.dataset.clock)));
+  if (clocks.length) kidTick = setTimeout(tickClocks, 1000);
+}
 function renderTopics() {
   if (!topicsDirty) return;
   topicsDirty = false; topicPresentation();
@@ -1987,9 +2007,9 @@ function renderTopics() {
     const item = items.get(seq), topic = item && 'topic' in item ? item.topic : undefined;
     if (topic && [...candidates.values()].some(candidate => candidate.status === 'unread')) unread.set(topic, (unread.get(topic) ?? 0) + 1);
   }
-  const now = Date.now(), merged = new Map(root.merged), resolve = (topic: TopicId): TopicId => { let at = topic; for (let hop = 0; hop < 64 && merged.has(at); hop++) at = merged.get(at) ?? at; return at; }, kids = topicKids(root.children ?? [], resolve, topic => seenUpTo(scrolling, topic), child => child.status === 'waits' || child.started === undefined || child.status !== 'works' && child.ended === undefined ? '' : runTime((child.ended ?? now) - child.started));
+  const now = Date.now(), aliases = topics.aliases(state.sessionId), resolve = (topic: TopicId): TopicId => aliases.get(topic) ?? topic, kids = topicKids(root.children ?? [], resolve, topic => seenUpTo(scrolling, topic), child => child.status === 'waits' || child.started === undefined || child.status !== 'works' && child.ended === undefined ? '' : runTime((child.ended ?? now) - child.started));
   clearTimeout(kidTick);
-  if ((root.children ?? []).some(child => child.status === 'works')) kidTick = setTimeout(invalidateTopics, 1000);
+  if (kids.get(current)?.some(kid => kid.clock !== undefined)) kidTick = setTimeout(tickClocks, 1000);
   const rows = topics.ordered(root.topics).map(topic => ({ ...topic, name: topic.name, working: false, waiting: false, queued: queued.has(topic.id), unread: unread.get(topic.id) ?? 0, kids: kids.get(topic.id) ?? [] }));
   topicsView.render({ rows, current, newId: topics.newId(), form: topicsForm, walking: topicWalking, focus: editor.focus, onShow: showTopic,
     onName(id, name) { const topic = parseTopicId(id); if (topic) void fetchJSON('/topics/name', { sessionId: state.sessionId, topic, name }).catch(reportError); },

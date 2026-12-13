@@ -2810,7 +2810,7 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
 
   host.extension = {
     jobEnded: () => { if (settled) void reportIfPending().catch((error: unknown) => session?.ui?.notify(errorText(error), "error")); },
-    completionContext, receive, childState, scope: async (maxAgeMs, ended = false) => (await discovery(maxAgeMs, !ended)).rows, jobNotice: (text, details) => deliverNotice(text, details), jobStream,
+    completionContext, receive, childState, childTopic: (child: string) => childTopic(child), scope: async (maxAgeMs, ended = false) => (await discovery(maxAgeMs, !ended)).rows, jobNotice: (text, details) => deliverNotice(text, details), jobStream,
     markWork: (child) => { const known = children().find((c) => c.session === child); if (known) markChildWork(known); },
     receiveReport: (child, text, interim) => {
       append(ENTRY_REPORT, { child: child.session, name: child.name, text, interim });

@@ -309,11 +309,9 @@ Everything after -- is message text.
     };
     const facts = koaAgents.hostFacts(process.env);
     const pathEditor = !!facts.pane && !browser && !facts.runtime;
-    const endSeqs = new Map<string, { epoch: string; seq: number }>();
+    const ended = new Map<string, { epoch: string; child: TopicChild }>();
     const childStatus = (state: RecordState): TopicChild['status'] => state === 'working' || state === 'idle' ? 'works' : state === 'blocked' ? 'waits' : state === 'error' ? 'failed' : 'ended';
     const topicChildren = (rootAgent: Agent): TopicChild[] => {
-      const recorded = new Map<string, TopicId>();
-      for (const entry of rootAgent.runtime ? rootAgent.session.sessionManager.getBranch() : []) if (entry.type === 'custom' && entry.customType === 'koa.agent' && isRecord(entry.data) && typeof entry.data.session === 'string') { const topic = parseTopicId(entry.data.topic); if (topic) recorded.set(entry.data.session, topic); }
       const rows: TopicChild[] = [];
       const walk = (agent: Agent, topic: TopicId | undefined, parent: string | undefined) => {
         for (const job of agent.host.jobs.registry.jobs.values()) {
@@ -324,7 +322,7 @@ Everything after -- is message text.
           rows.push({ id: background.id, kind: 'job', name: snapshot.name, ...(parent ? { parent } : {}), ...(owner ? { topic: owner } : {}), status, started: snapshot.startedAt, ...(snapshot.state.type === 'ended' ? { ended: snapshot.state.at } : {}) });
         }
         for (const child of agent.children) {
-          const owner = agent === rootAgent ? recorded.get(child.id) : topic;
+          const owner = agent === rootAgent ? rootAgent.extension?.childTopic(child.id) : topic;
           const status = child.stopping ? 'ended' : childStatus(agentState(child));
           const started = child.runtime ? Date.parse(child.session.sessionManager.getHeader()?.timestamp ?? '') : NaN;
           rows.push({ id: child.id, kind: 'agent', name: child.name, ...(parent ? { parent } : {}), ...(owner ? { topic: owner } : {}), status, ...(Number.isFinite(started) ? { started } : {}) });
@@ -332,13 +330,16 @@ Everything after -- is message text.
         }
       };
       walk(rootAgent, undefined, undefined);
-      const feed = rootAgent.view.feed, last = feed.items().length - 1;
-      return rows.map(row => {
-        if (row.status !== 'ended' && row.status !== 'failed') { endSeqs.delete(row.id); return row; }
-        const known = endSeqs.get(row.id), end = known?.epoch === feed.epoch ? known.seq : known ? undefined : last;
-        if (!known) endSeqs.set(row.id, { epoch: feed.epoch, seq: last });
-        return end === undefined ? row : { ...row, endSeq: end };
+      const feed = rootAgent.view.feed, last = feed.items().length - 1, live = new Set(rows.map(row => row.id));
+      const current = rows.map(row => {
+        if (row.status !== 'ended' && row.status !== 'failed') { ended.delete(row.id); return row; }
+        const known = ended.get(row.id);
+        if (known && known.epoch !== feed.epoch) return row;
+        const child = { ...row, endSeq: known?.child.endSeq ?? last };
+        ended.set(row.id, { epoch: feed.epoch, child });
+        return child;
       });
+      return [...current, ...[...ended.values()].flatMap(known => live.has(known.child.id) || known.epoch !== feed.epoch ? [] : [known.child])];
     };
     let rootRepublish = false;
     const republishRoot = () => { if (rootRepublish) return; rootRepublish = true; queueMicrotask(() => { rootRepublish = false; root().view.publish(); }); };
@@ -427,7 +428,7 @@ Everything after -- is message text.
       sdk, args: sdk.pi.parseArgs(restartArgs(parsed, undefined)), cwd: process.cwd(), agentDir, facts, browser, pathEditor, makeView,
       jobOutput: job => feeds.get(job.id)?.feed.output(),
       jobWatched: job => feeds.get(job.id)?.feed.subscribed() ?? false,
-      jobChanged: (agent, job) => { if (feeds.has(job.id)) agent.view.publish(); },
+      jobChanged: (agent, job) => { if (feeds.has(job.id)) agent.view.publish(); republishRoot(); },
       beforeStop: agent => {
         const parent = (agent.parent ?? root()).id, inside = (member: Agent) => chain(member).includes(agent);
         for (const member of tree.all()) if (inside(member)) member.view.feed.expire(parent);

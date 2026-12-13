@@ -1,29 +1,44 @@
 import type { Block, WireItem } from './koa-records.ts';
 import type { TopicId } from './records.ts';
 
-export type Placed = { kind: WireItem['kind']; topic?: TopicId; stop?: string; error?: string; blocks?: readonly Block[]; filed?: readonly TopicId[] };
+export type Placed = { kind: WireItem['kind']; topic?: TopicId; stop?: string; error?: string; blocks?: readonly Block[]; inbound?: { form: string }; filed?: readonly TopicId[] };
+export const listedPlace = <T extends Placed>(place: T, listed: ReadonlySet<TopicId>): T => (place.kind === 'job' || place.kind === 'agent') && place.topic && !listed.has(place.topic) ? { ...place, topic: undefined } : place;
+export const isInput = (place: Placed) => place.kind === 'user' || place.kind === 'agent' && !place.topic && (place.inbound?.form === 'message' || place.inbound?.form === 'steer');
+export const isMessage = (place: Placed) => isInput(place) || place.kind === 'assistant' && !!place.topic && !!place.blocks?.some(visibleText);
+export const isWork = (place: Placed) => !place.topic && (place.kind === 'assistant' || place.kind === 'job' || place.kind === 'agent' && !isInput(place));
+export function segmentEdges<T>(items: readonly T[], placed: (item: T) => Placed, index: number): T[] {
+  const edges: T[] = [];
+  for (let at = index - 1; at >= 0; at--) { const row = items[at]; if (row !== undefined && isMessage(placed(row))) { edges.push(row); break; } }
+  let ended = false;
+  for (let at = index + 1; at < items.length; at++) {
+    const row = items[at];
+    if (row === undefined) continue;
+    const place = placed(row);
+    if (isMessage(place)) { edges.push(row); ended = true; if (place.kind !== 'assistant') break; }
+    else if (ended && isWork(place)) break;
+  }
+  return edges;
+}
 export function fileSegments<T extends { seq: number }>(items: Iterable<T>, placed: (item: T) => Placed): Map<number, readonly TopicId[]> {
   const filing = new Map<number, readonly TopicId[]>();
   let pending: number[] = [], posts: TopicId[] | undefined, start: TopicId | undefined;
   const close = () => { if (!posts && start) for (const seq of pending) filing.set(seq, [start]); pending = []; posts = undefined; };
   for (const item of items) {
     const place = placed(item);
-    if (place.kind === 'user') { close(); start = place.topic; if (!place.topic) pending.push(item.seq); }
+    if (isInput(place)) { close(); start = place.topic; if (!place.topic) pending.push(item.seq); }
     else if (place.kind === 'assistant' && place.topic) {
       if (!place.blocks?.some(visibleText)) continue;
       if (!posts) { posts = []; for (const seq of pending) filing.set(seq, posts); pending = []; }
       if (!posts.includes(place.topic)) posts.push(place.topic);
-    } else if (place.kind === 'assistant') { if (posts) { start = posts.at(-1); posts = undefined; } pending.push(item.seq); }
+    } else if (isWork(place)) { if (posts) { start = posts.at(-1); posts = undefined; } pending.push(item.seq); }
   }
   return filing;
 }
 export function placeInTopic(item: Placed, topic: TopicId, fresh = false): 'own' | 'wide' | 'none' {
   if (fresh && item.kind !== 'notify' && item.kind !== 'command') return 'none';
   switch (item.kind) {
-    case 'assistant': { const topics = item.topic ? [item.topic] : item.filed; return topics ? topics.includes(topic) ? 'own' : 'none' : 'wide'; }
-    case 'agent': case 'job': return item.topic ? item.topic === topic ? 'own' : 'none' : 'wide';
+    case 'assistant': case 'user': case 'agent': case 'job': { const topics = item.topic ? [item.topic] : item.filed; return topics ? topics.includes(topic) ? 'own' : 'none' : 'wide'; }
     case 'notice': return 'wide';
-    case 'user': { const topics = item.topic ? [item.topic] : item.filed; return topics ? topics.includes(topic) ? 'own' : 'none' : 'wide'; }
     case 'bash': return item.topic ? item.topic === topic ? 'own' : 'none' : 'wide';
     case 'notify': case 'command': return item.topic ? item.topic === topic ? 'own' : 'none' : 'wide';
     case 'summary': return 'wide';

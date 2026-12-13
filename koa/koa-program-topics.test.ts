@@ -8,6 +8,9 @@ import { ofType, pollUntil, gatedCommand, selfPane } from './koa-agent-fixture.t
 import type { Routes } from './page/http.ts';
 import { TOPIC, MESSAGE } from './koa-topics.ts';
 import { contentText } from './text.ts';
+import { selectTopicRows } from './runs.ts';
+import { parseTopicId, type TopicId } from './records.ts';
+const topicOf = (value: string): TopicId => { const id = parseTopicId(value); assert.ok(id); return id; };
 
 const A = 'aaaaaaaa', B = 'bbbbbbbb';
 type App = Awaited<ReturnType<typeof realFixture>>;
@@ -73,7 +76,7 @@ test('root posts go to their topics and copy excludes plain model output', { tim
     const response = await send(app, '/copy', topic);
     assert.deepEqual(await response.json(), { disposition: 'handled', action: { type: 'copy', text }, row: false });
     const page: Routes['/items']['response'] = await (await fetch(app.url(`items?topic=${topic}&before=999`))).json();
-    const posts = page.items.filter(item => item.kind === 'assistant' && item.post);
+    const posts = selectTopicRows(page.items, item => item, () => undefined, topicOf(topic), 0).filter(item => item.kind === 'assistant' && item.post);
     assert.equal(posts.length, 1); assert.ok(posts[0].kind === 'assistant');
     assert.deepEqual(posts[0].blocks, [{ type: 'text', text }]);
     assert.equal(posts[0].topic, topic);
@@ -184,8 +187,8 @@ test('items requires a root topic and returns its hundred, coverage, shared summ
   assert.deepEqual((await fetch(missing)).status, 400);
   const response = await fetch(app.url(`items?topic=${A}&before=${Number.MAX_SAFE_INTEGER}`)); assert.deepEqual(response.status, 200);
   const page: Routes['/items']['response'] = await response.json();
-  const messages = page.items.filter(item => item.kind === 'user');
-  assert.deepEqual(messages.length, 55); assert.equal(page.items.some(item => item.kind === 'user' && item.topic === B), false); assert.deepEqual(page.more, false);
+  const shown = selectTopicRows(page.items, item => item, () => undefined, topicOf(A), 0), messages = shown.filter(item => item.kind === 'user');
+  assert.deepEqual(messages.length, 55); assert.equal(shown.some(item => item.kind === 'user' && item.topic === B), false); assert.deepEqual(page.more, false);
   assert.ok(page.items.some(item => item.kind === 'summary' && item.text === 'session-wide summary'));
   assert.equal(page.items.some(item => item.kind === 'assistant' && item.error === 'B failed'), false, 'the error of B\'s segment files into B');
   const other: Routes['/items']['response'] = await (await fetch(app.url(`items?topic=${B}&before=${Number.MAX_SAFE_INTEGER}`))).json();
@@ -498,7 +501,7 @@ test('a one-row move persists over a real reopen without rebuilt retopic', { tim
   assert.ok(changed.items.filter(item => item.kind === 'user').every(item => item.topic === B));
   assert.ok(changed.items.filter(item => item.kind === 'assistant').every(item => item.topic === undefined));
   const reportAfter = changed.items.find(item => item.kind === 'agent' && item.inbound.form === 'report'); assert.ok(reportAfter?.kind === 'agent');
-  assert.equal(reportAfter.topic, undefined, 'the move empties and drops A, so the report of its work has no topic left and shows session-wide');
+  assert.equal(reportAfter.topic, A, 'the wire keeps the work\'s topic; the projection applies the listing');
   const file = state(app).sessionFile; assert.ok(file); const switching = app.count();
   assert.deepEqual((await app.post('sessions/switch', { path: file })).status, 200);
   await app.until(ofType('state', record => record.life.type === 'ready'), switching);
@@ -597,4 +600,29 @@ test('automatic compaction retains both queued-message topics and their context 
   const current=state(app); assert.ok('topics' in current); assert.deepEqual(current.topics.map(row=>row.id),[A,B]);
   await finished(app,'After compaction',B);
   assert.equal(labels(app,app.provider.requests.length-1).at(-1),'[topic bbbbbbbb: New topic]');
+});
+
+test('an ended job keeps its widget row after its record is dismissed, until the topic is seen', { timeout: 20000 }, async t => {
+  const app = await realFixture(t, { env: { KO_JOB_RECORD_LINGER_MS: '1' }, replies: [{ tools: [{ name: 'async_bash', args: { topic: A, name: 'quick', command: 'true' } }] }, { text: 'started' }, { when: 'quick', text: 'noted' }] });
+  await finished(app, 'start');
+  await pollUntil(async () => !(await app.statusRevisions()).at(-1)?.status.records.some(row => row.id.startsWith('jobs/')) && app.provider.requests.length >= 3, 10000, 'the job record is dismissed after its linger');
+  const cursor = app.count();
+  await app.post('prompt', { topic: A, text: '/name probe', mode: 'prompt', attachments: [] });
+  const state = await app.until(ofType('state', record => 'children' in record), cursor);
+  assert.ok('children' in state);
+  assert.deepEqual(state.children?.map(child => [child.name, child.status, child.endSeq !== undefined]), [['quick', 'ended', true]]);
+  const file = state.sessionFile; assert.ok(file); const switching = app.count();
+  assert.deepEqual((await app.post('sessions/switch', { path: file })).status, 200);
+  const rebuilt = await app.until(ofType('state', record => record.life.type === 'ready' && 'children' in record), switching);
+  assert.ok('children' in rebuilt);
+  assert.equal(rebuilt.children?.some(child => child.name === 'quick' && child.endSeq !== undefined), false, 'a completion from before the rebuild does not come back unseen');
+});
+
+test('a service job that ends with no model turn changes its widget row', { timeout: 20000 }, async t => {
+  const app = await realFixture(t, { replies: [{ tools: [{ name: 'async_bash', args: { topic: A, name: 'serve', command: 'sleep 1', service: true } }] }, { text: 'started' }] });
+  await finished(app, 'start');
+  const requests = app.provider.requests.length;
+  const ended = await app.until(ofType('state', record => 'children' in record && !!record.children?.some(child => child.name === 'serve' && child.status === 'ended')));
+  assert.ok(ended);
+  assert.equal(app.provider.requests.length, requests, 'no model turn published it');
 });

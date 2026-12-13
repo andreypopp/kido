@@ -9,8 +9,8 @@ import { sessionEntryToContextMessages, type SessionEntry } from "@earendil-work
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { transcript, appendBashOutput } from "./koa-transcript.ts";
 import type { WireItem } from "./koa-records.ts";
-import { countedMessage, selectTopicRows } from './runs.ts';
-import { foldTopics, stepTopics, MESSAGE, TOPIC } from './koa-topics.ts';
+import { countedMessage, selectTopicRows, listedPlace } from './runs.ts';
+import { foldTopics, stepTopics, topicList, MESSAGE, TOPIC } from './koa-topics.ts';
 import { parseTopicId, type TopicId } from './records.ts';
 
 function directory(t: TestContext) {
@@ -239,7 +239,7 @@ test('a topic window files work steps by the posts after them, as the live proje
   view.message({ ...assistant(''), content: [{ type: 'thinking', thinking: 'Work for B' }] }, 'end');
   stepTopics(topics, { type: 'custom', id: 'post', parentId: null, timestamp: new Date(2).toISOString(), customType: MESSAGE, data: { type: 'post', call: 'post', topic: B, at: 2 } });
   view.post('post', B, 'Answer in B', 2);
-  const window = (topic: TopicId) => JSON.parse(request(view, `/items?topic=${topic}&before=99`).join('')).items.map((item: WireItem) => item.seq);
+  const window = (topic: TopicId) => selectTopicRows(JSON.parse(request(view, `/items?topic=${topic}&before=99`).join('')).items, (item: WireItem) => item, () => undefined, topic, 0).map(item => item.seq);
   const live = request(view, '/events').map(record).filter(row => row.type === 'item' || row.type === 'reset').flatMap(row => row.type === 'reset' ? row.items : [row.item]);
   for (const topic of [A, B]) assert.deepEqual(window(topic), selectTopicRows(live, (item: WireItem) => item, () => undefined, topic, 0).map(item => item.seq), topic);
   assert.deepEqual([window(A), window(B)], [[0], [1, 2]]);
@@ -888,4 +888,49 @@ test('a job notice and a subagent report show only in the topic of their work', 
   view.message({ role: 'custom', customType: 'koa.notice', content: 'report', display: true, details: { agent: { name: 'probe', session: 's1' }, body: 'probe done', inbound: { form: 'report', relation: 'child' }, topic: A }, timestamp: 4 }, 'end');
   const window = (topic: TopicId) => JSON.parse(request(view, `/items?topic=${topic}&before=99`).join('')).items.map((item: WireItem) => item.kind + ('topic' in item && item.topic ? ':' + item.topic : ''));
   assert.deepEqual([window(A), window(B)], [['user:' + A, 'job:' + A, 'agent:' + A], ['user:' + B]]);
+});
+for (const promptStart of [false, true]) test(`topic windows hold the messages that start and end their segments, so loaded pages project as the host does (${promptStart ? 'session-wide segment' : 'topic segment'})`, t => {
+  const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'), C = parseTopicId('cccccccc'); assert.ok(A && B && C);
+  const topics = foldTopics([A, B, C].map((topic, index): SessionEntry => ({ type: 'custom', id: String(index).padStart(8, '0'), parentId: null, timestamp: new Date(1).toISOString(), customType: TOPIC, data: { topic, change: { type: 'made' } } })));
+  const user = (topic: TopicId | undefined, at: number) => { if (topic) stepTopics(topics, { type: 'custom', id: 'u' + at, parentId: null, timestamp: new Date(at).toISOString(), customType: MESSAGE, data: { type: 'user', topic, at, index: 0 } }); };
+  const view = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages, topics: () => topics }); t.after(() => view.close());
+  user(A, 1); view.message({ role: 'user', content: 'in A', timestamp: 1 }, 'end');
+  if (promptStart) { user(undefined, 2); view.message({ role: 'user', content: 'ko prompt', timestamp: 2 }, 'end'); }
+  view.message({ ...assistant(''), content: [{ type: 'thinking', thinking: 'W' }] }, 'end');
+  user(B, 3); view.message({ role: 'user', content: 'in B', timestamp: 3 }, 'end');
+  view.message({ ...assistant(''), content: [{ type: 'thinking', thinking: 'V' }] }, 'end');
+  stepTopics(topics, { type: 'custom', id: 'post', parentId: null, timestamp: new Date(4).toISOString(), customType: MESSAGE, data: { type: 'post', call: 'post', topic: C, at: 4 } });
+  view.post('post', C, 'Answer in C', 4);
+  const all: WireItem[] = request(view, '/events').map(record).flatMap(row => row.type === 'reset' ? row.items : row.type === 'item' ? [row.item] : []);
+  const pages: WireItem[] = [A, C].flatMap(topic => JSON.parse(request(view, `/items?topic=${topic}&before=99`).join('')).items);
+  const store = [...new Map(pages.map(item => [item.seq, item])).values()].sort((a, b) => a.seq - b.seq);
+  for (const topic of [A, C]) assert.deepEqual(selectTopicRows(store, (item: WireItem) => item, () => undefined, topic, 0).map(item => item.seq), selectTopicRows(all, (item: WireItem) => item, () => undefined, topic, 0).map(item => item.seq), topic);
+});
+test('a report whose topic is not listed shows with its segment, and in its topic once that topic is listed', t => {
+  const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'), C = parseTopicId('cccccccc'); assert.ok(A && B && C);
+  const topics = foldTopics([A, B, C].map((topic, index): SessionEntry => ({ type: 'custom', id: String(index).padStart(8, '0'), parentId: null, timestamp: new Date(1).toISOString(), customType: TOPIC, data: { topic, change: { type: 'made' } } })));
+  for (const [index, topic] of [C, B].entries()) stepTopics(topics, { type: 'custom', id: 'u' + index, parentId: null, timestamp: new Date(index + 1).toISOString(), customType: MESSAGE, data: { type: 'user', topic, at: index + 1, index: 0 } });
+  const view = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages, topics: () => topics }); t.after(() => view.close());
+  view.message({ role: 'user', content: 'in C', timestamp: 1 }, 'end');
+  view.message({ role: 'user', content: 'in B', timestamp: 2 }, 'end');
+  view.message({ ...assistant(''), content: [{ type: 'thinking', thinking: 'W' }] }, 'end');
+  view.message({ role: 'custom', customType: 'koa.notice', content: 'report', display: true, details: { agent: { name: 'kid', session: 's1' }, body: 'kid done', inbound: { form: 'report', relation: 'child' }, topic: A }, timestamp: 3 }, 'end');
+  const post = (call: string, topic: TopicId, at: number) => { stepTopics(topics, { type: 'custom', id: call, parentId: null, timestamp: new Date(at).toISOString(), customType: MESSAGE, data: { type: 'post', call, topic, at } }); view.post(call, topic, 'Answer', at); };
+  post('one', B, 4);
+  const shows = (topic: TopicId) => { const listed = new Set(topicList(topics).map(row => row.id)); return selectTopicRows(JSON.parse(request(view, `/items?topic=${topic}&before=99`).join('')).items, (item: WireItem) => listedPlace(item, listed), () => undefined, topic, 0).some(item => item.kind === 'agent'); };
+  assert.deepEqual([shows(B), shows(C)], [true, false], 'with its segment in B, not in C');
+  post('two', A, 5);
+  assert.deepEqual([shows(A), shows(B)], [true, false], 'a post lists A, and the report shows in A');
+});
+test('a page that ends between work and its closing post still holds that post', t => {
+  const A = parseTopicId('aaaaaaaa'), C = parseTopicId('cccccccc'); assert.ok(A && C);
+  const topics = foldTopics([A, C].map((topic, index): SessionEntry => ({ type: 'custom', id: String(index).padStart(8, '0'), parentId: null, timestamp: new Date(1).toISOString(), customType: TOPIC, data: { topic, change: { type: 'made' } } })));
+  stepTopics(topics, { type: 'custom', id: 'u', parentId: null, timestamp: new Date(1).toISOString(), customType: MESSAGE, data: { type: 'user', topic: A, at: 1, index: 0 } });
+  const view = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages, topics: () => topics }); t.after(() => view.close());
+  view.message({ role: 'user', content: 'in A', timestamp: 1 }, 'end');
+  view.message({ ...assistant(''), content: [{ type: 'thinking', thinking: 'W' }] }, 'end');
+  stepTopics(topics, { type: 'custom', id: 'post', parentId: null, timestamp: new Date(3).toISOString(), customType: MESSAGE, data: { type: 'post', call: 'post', topic: C, at: 3 } });
+  view.post('post', C, 'Answer in C', 3);
+  const page: WireItem[] = JSON.parse(request(view, `/items?topic=${C}&before=2`).join('')).items;
+  assert.deepEqual(selectTopicRows(page, (item: WireItem) => item, () => undefined, A, 0).map(item => item.seq), [0], 'W is C\'s, so A shows only its own message');
 });
