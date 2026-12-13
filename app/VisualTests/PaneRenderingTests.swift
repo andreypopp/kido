@@ -11,6 +11,72 @@ import XCTest
 
 @MainActor final class PaneRenderingTests: AppWindowCase {
 
+    func testTopAndLowerPaneGripsStartPaneDrags() async throws {
+        try await start()
+        try await split(1, .v)
+        try await wait("two panes") { self.terminal?.displayedPanes.count == 2 }
+        let owner = privateOwner(host: .local, runtime: runtime, start: false)
+        defer { owner.close() }
+        let content = owner.sidebar.content
+        content.addSubview(session)
+        session.frame = content.bounds
+        session.autoresizingMask = [.width, .height]
+        let window = try XCTUnwrap(owner.window as? OwnerWindow)
+        let root = try XCTUnwrap(window.contentView?.superview)
+        let previousKeyWindow = NSApp.keyWindow
+        let previousResponder = previousKeyWindow?.firstResponder
+        defer {
+            window.makeFirstResponder(nil)
+            window.orderOut(nil)
+            previousKeyWindow?.makeKey()
+            previousKeyWindow?.makeFirstResponder(previousResponder)
+        }
+        window.setFrameOrigin(NSPoint(x: -10000, y: -10000))
+        window.makeKeyAndOrderFront(nil)
+        root.layoutSubtreeIfNeeded()
+        let terminal = try XCTUnwrap(terminal)
+        var windowDrags = 0
+        window.visualDrag = { _ in windowDrags += 1 }
+        defer { window.visualDrag = nil }
+        let chromes = terminal.visualChromes.sorted(by: { $0.frame.minY < $1.frame.minY })
+        XCTAssertEqual(chromes.count, 2)
+        for (index, chrome) in chromes.enumerated() {
+            windowDrags = 0
+            func event(_ type: NSEvent.EventType, _ point: NSPoint) throws -> NSEvent {
+                try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: type == .leftMouseDragged ? [.option] : [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1))
+            }
+            let hover = chrome.convert(NSPoint(x: chrome.toolbarFrame.midX, y: chrome.toolbarFrame.midY), to: nil)
+            chrome.mouseMoved(with: try event(.mouseMoved, hover))
+            let toolbar = try XCTUnwrap(chrome.subviews.compactMap { $0 as? PaneToolbar }.first)
+            toolbar.alphaValue = 1
+            let grip = try XCTUnwrap(toolbar.subviews.compactMap { $0 as? IconButton }.first { $0.accessibilityLabel() == "Drag pane" })
+            let point = grip.convert(NSPoint(x: grip.bounds.midX, y: grip.bounds.midY), to: nil)
+            if index == 0 {
+                XCTAssertGreaterThan(point.y, window.contentLayoutRect.maxY, "the top grip is in the titlebar band")
+            } else {
+                XCTAssertLessThan(point.y, window.contentLayoutRect.maxY, "the lower grip is below the titlebar band")
+            }
+            let hit = try XCTUnwrap(root.hitTest(root.convert(point, from: nil)))
+            XCTAssertTrue(hit === grip, "pane \(chrome.pane): hit \(hit), moves window: \(hit.mouseDownCanMoveWindow), grip moves window: \(grip.mouseDownCanMoveWindow)")
+            XCTAssertFalse(hit.mouseDownCanMoveWindow, "pane \(chrome.pane): hit \(type(of: hit))")
+            let frame = window.frame
+            window.sendEvent(try event(.leftMouseDown, point))
+            let dragged = NSPoint(x: point.x - 50, y: point.y - 60)
+            window.sendEvent(try event(.leftMouseDragged, dragged))
+            XCTAssertEqual(windowDrags, 0)
+            XCTAssertEqual(window.frame, frame)
+            XCTAssertTrue(terminal.visualGhostView.ghost != nil || terminal.visualPreview.rect != nil, "pane \(chrome.pane) drag started")
+            window.sendEvent(try event(.leftMouseUp, point))
+        }
+        window.makeFirstResponder(nil)
+        window.orderOut(nil)
+        previousKeyWindow?.makeKey()
+        previousKeyWindow?.makeFirstResponder(previousResponder)
+        await mainQueueFence()
+    }
+
     func testSinglePaneHeaderPaper() async throws {
         let config = directory.appendingPathComponent("single-pane-header.yaml")
         try configYAML(at: config, background: "fffaf0").write(to: config, atomically: true, encoding: .utf8)
