@@ -11,7 +11,7 @@
 .koa-dock .ko-band:not(.ko-band-off) #field[inert] .cm-content { color: var(--faint-text); }
 .koa-dock .ko-band-row { align-items: baseline; gap: var(--s-3); min-height: var(--h-row); }
 .koa-dock .koa-drop { color: var(--ko-fg); }
-.koa-latest { position: absolute; bottom: 100%; left: var(--side); right: var(--side); background: color-mix(in srgb, var(--ko-fg) var(--band), var(--ko-bg)); min-height: var(--h-row); opacity: 0; pointer-events: none; transition: opacity 120ms; }
+.koa-latest { position: absolute; bottom: 100%; left: 0; right: 0; padding: 0 var(--side); min-height: var(--h-row); opacity: 0; pointer-events: none; transition: opacity 120ms; }
 .koa-latest.show { opacity: 1; pointer-events: auto; }
 .koa-dock .ko-foot-cells { margin-top: var(--s-1); }
 .koa-dock .ko-foot-cell:first-child { flex: 0 1 auto; }

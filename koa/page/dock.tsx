@@ -59,7 +59,7 @@ export function mountDock(host: HTMLElement, slots: DockSlots, actions: DockActi
     <div className="koa-dock" title={dock.editing ? 'Editing in ' + dock.editing : undefined} onMouseDown={event => { if (dock.editing) event.preventDefault(); }} onClickCapture={event => { if (dock.editing) { event.preventDefault(); event.stopPropagation(); actions.editorPane(); } }}>
       <Band tint="neutral" bar={dock.bar} width="measure" off={dock.editing !== undefined}>
         {dock.sessions && <div className="koa-session-controls" onMouseDown={event => event.preventDefault()}><span>{dock.sessions.shown} of {dock.sessions.total} sessions</span><ToggleWords words={[{ value: 'current', label: 'this folder' }, { value: 'all', label: 'all' }]} value={dock.sessions.scope} onChange={actions.scope} /></div>}
-        <div id="latest" hidden={!!dock.sessions} inert={!dock.latest} className={dock.latest ? "koa-latest show" : "koa-latest"} onMouseDown={event => event.preventDefault()}><button type="button" tabIndex={-1} className="ko-text-button ko-text-button-rest" onClick={actions.latest}>{dock.latest?.unread ? <>↓ <span className="ko-count">{dock.latest.unread}</span> new</> : '↓ Latest'}</button></div>
+        <div id="latest" hidden={!!dock.sessions} inert={!dock.latest} className={`ko-band ko-band-tint-neutral ko-band-bar-${dock.bar} koa-latest${dock.latest ? ' show' : ''}`} onMouseDown={event => event.preventDefault()}><button type="button" tabIndex={-1} className="ko-text-button ko-text-button-rest" onClick={actions.latest}>{dock.latest?.unread ? <>↓ <span className="ko-count">{dock.latest.unread}</span> new</> : '↓ Latest'}</button></div>
         <div ref={questionSlot} />
         <div ref={exitSlot} />
         <div ref={jobSlot} />
