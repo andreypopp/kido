@@ -935,7 +935,10 @@ glide (Latest's and the sent turn's) one write.
 and the visible text blocks of an assistant item (`countedMessage`
 in `koa/runs.ts` is the one rule). Runs, agent reports and job
 events never are, and neither is a message with no topic in a root.
-The page's own send is never unread, and its row
+Seen is one flag for each message, not for each block or screen:
+a message read on one screen of the root is read on every other
+screen, and a read message never becomes unread again because
+another projection shows it. The page's own send is never unread, and its row
 keeps that status through later restorations. The page keeps one
 pending send for each topic, so a queued send is still its own
 when its row comes, on the screen or not. A
@@ -945,15 +948,32 @@ to the user's send is not new while the user reads that turn. Unread state ends 
 follower shows the bottom, when a focused, visible page shows the
 message's whole row in the view, after a scroll or once the layout
 settles, so a topic whose unread messages fit on the screen is read
-when it opens or when its page gets focus, on the user's send, and on a view or session switch, a reload,
-a restart and a new session. A topic switch keeps it: a message of a
+when it opens or when its page gets focus, on a view or session switch, a reload,
+a restart and a new session. A send reads only the shown messages
+of its destination topic and the shown session-wide ones, never the
+unread replies of another topic; a send that makes a new topic reads
+no topic's messages. A topic switch keeps it: a message of a
 topic that is not on the screen is unread until that topic shows it,
-and the topics list counts it. The state machine's candidates are the
-one store for the count on Latest. The count counts messages, not blocks.
+and the topics list counts it. The topics list counts unread replies
+only: assistant messages, not another client's user messages. The
+state machine's candidates are the one store for both counts, the
+list's and Latest's.
+
+**The "new messages" line** stands above the first unread message
+that a root screen shows when the screen opens, or above the first
+unread message that arrives while it shows, when none was unread.
+It marks the place for the whole visit: it stays while the user
+reads, goes on a send, and the next visit chooses it again. When
+its message goes (a move, an archive), it moves to the next unread
+message or goes. It is a decoration of its message's row, not a
+row of its own: its height is part of that message's extent, so the
+anchor correction of its frame includes it, and a reader's anchor
+never names it, only its message, so a return without the line puts
+the message where it stood. Child views have no line.
 
 **A topic switch** is a view switch, with one difference in its
-landing: a topic with unread messages opens as a reader at the
-top of its first unread row; a topic with none opens
+landing: a topic with unread messages opens as a reader with its
+"new messages" line at the lead; a topic with none opens
 where it was left, at its end if it was following. The scroll
 state's scope has the topic, so each topic keeps its own position
 and room. When the shown topic becomes empty because its last
@@ -973,7 +993,7 @@ keeps its own position. A view
 left as a reader restores its anchor without animation, loads the
 anchor's history when it is absent. A view left
 following opens at the end with no count. The
-saved last sequence decides only for rows that the page did not
+receipt cursor decides only for rows that the page did not
 know: a known row keeps its unread state.
 
 **A reset keeps what the page knows of its transcript.** The scroll
@@ -995,11 +1015,15 @@ view's mode, anchor and room is in the page's history state; `pagehide`
 saves it before its last scroll update. The start of a page and a
 reset are landings at the view's saved anchor, or at the end, so
 only growth after the landing ends makes an unfocused view a
-reader. The unread rows themselves are in memory, but each view's
-memory holds the last seq that the page received while it showed
-(per topic in a root), so after a reload a row past that seq is
-unread again, also in a topic that is not on the screen; a reset
-with another epoch drops it.
+reader. The memory also holds one ledger of the shown feed for its
+epoch: the read, unread and own flag of each known message and the
+receipt cursor, the last seq that the page received. It is one
+ledger for every screen of the root, never a copy for each topic.
+After a reload, a known message keeps its flag, and an unknown
+message past the cursor is unread, also in a topic that is not on
+the screen; one at or below the cursor is history and read. A
+reset with another epoch, or another agent or session, drops the
+ledger.
 
 **While following, nothing moves down and no blank space but the
 room appears at the bottom.** A follower's position is the content's bottom in every
@@ -1529,6 +1553,24 @@ host's history window and the page both use).
 - A move of a message changes only the message's topic; the next
   projection gives its segments their new chats.
 
+The all-topics projection (`projectRows` in `koa/runs.ts`, which
+also serves a topic's chat) shows each message of a live topic once,
+in the feed's order, and gives each segment one owner: a closed
+segment belongs to the topic of the first post that ends it, so a
+later post to another topic starts its own group without the steps;
+a segment that an input ends with no post, and the open segment,
+belong to the topic of the message that starts it; with neither,
+the work is session-wide. The owner is decided before archived
+topics are taken away, so work of an archived topic is absent, never
+given to the next live post. Consecutive rows of one topic are one
+group; a session-wide row stands once between groups and splits
+them, and rows that the screen does not show split nothing. Group
+edges and session-wide rows also end runs, so a run never crosses
+from one group into the next; in a topic's chat, runs still join
+across hidden rows. The projection decides only which rows show and
+where groups start; the items stay canonical, and the hiding of a
+post's call is a step of the rendering.
+
 The host derives the segments over all its items and then cuts the
 window, so the end of a history page does not hide the message that
 ends its last segment. Because a topic's pages are sparse, the history
@@ -1537,7 +1579,14 @@ messages that start and end it when those are rows of another topic
 or have no topic: whole rows, so the page's projection of its loaded
 rows gives the host's answer. Such a row does not move the cursor of
 its own topic, is never appended and never unread, and does not count
-for the page's `more` or its next cursor. The reset's window starts at
+for the page's `more` or its next cursor. The history of all topics
+(`/items?topic=all`) counts the visible messages of live topics with
+the same projection, so a stretch of archived messages neither
+stops its cursor nor reports it exhausted; when no earlier visible
+message exists, its cursor is 0. The page keeps the coverage of all
+topics and of each topic apart, so a sparse topic page does not move
+the cursor of all; a restore, an archive, a merge or a move opens the
+affected coverage again from the reset's boundary. The reset's window starts at
 the message that starts its lowest segment. A topic's page ends at its hundredth counted
 message and holds its messages and the work filed to it. When a
 message ends the open segment, its work leaves every other chat:

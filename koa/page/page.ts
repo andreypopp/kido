@@ -9,12 +9,12 @@ import { marked } from './session-match.ts';
 import { listKey } from '../../webview/ui/list-key.ts';
 import { annotations, update } from './annotations.ts';
 import { head, quote } from './answers.ts';
-import { scrollInitial, scrollMemory, type Saved, type Anchor, scrollStored, reduce, place, scrollWindow, type ItemId, type ScrollEvent, type Measure, type Decision, type Row, type Lookup } from './scroll.ts';
+import { heldAnchor, scrollInitial, scrollMemory, type ScrollMemory, type Scope, type Anchor, scrollStored, reduce, place, scrollWindow, type ItemId, type ScrollEvent, type Measure, type Decision, type Row, type Lookup } from './scroll.ts';
 import { pathToken } from '../path-token.ts';
 import { markdown, type Tail } from './markdown.ts';
 import { revealHeight, unitsOf, type Unit } from './reveal.ts';
 import { estimateExtent, groupAt, windowOf, rowKey, sameRow, type RowId, type SeqRange } from './extent.ts';
-import { selectTopicRows, fileSegments, isInput, listedPlace, shownInTopic, placeInTopic, countedMessage, visibleText, runParts, runOwner, runOf, invalidateRuns, sourceKey, type RunContext } from '../runs.ts';
+import { projectRows, segmentTopics, fileSegments, isInput, listedPlace, shownInTopic, placeInTopic, countedMessage, visibleText, runParts, runOwner, runOf, invalidateRuns, sourceKey, type RunContext } from '../runs.ts';
 import { composer } from './composer.ts';
 import { stepInfo, stepParts, toolArgs, noticeOf, noticeText, sessionFields, type NoticeData, type StepInput } from './steps.ts';
 import { exportText, findSegments, lowered, matchesIn, type Segment } from './find.ts';
@@ -63,23 +63,23 @@ const node = <K extends keyof HTMLElementTagNameMap>(tag: K, text?: string, clas
   return result;
 };
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
-type PageMemory = { scroll: Saved[]; drafts: [view: string, text: string][]; topics: [sessionId: string, topic: TopicId][]; since: [TopicId, string, number][] };
+type PageMemory = { scroll: ScrollMemory; drafts: [view: string, text: string][]; topics: [sessionId: string, topic: TopicId][]; since: [TopicId, string, number][] };
 const stored: unknown = history.state;
 const isAnchor = (anchor: unknown): anchor is Anchor => {
   if (!isRecord(anchor) || anchor.edge !== 'row' || typeof anchor.offset !== 'number' || !Number.isFinite(anchor.offset) || !isRecord(anchor.item)) return false;
   const item = anchor.item;
-  return item.kind === 'message' && Number.isInteger(item.seq) && (item.row === undefined || isRecord(item.row) && isRecord(item.row.source) && Number.isInteger(item.row.source.seq) && (item.row.kind === 'text' && item.row.source.kind === 'block' && Number.isInteger(item.row.source.index) || item.row.kind === 'run' && (item.row.source.kind === 'item' || item.row.source.kind === 'block' && Number.isInteger(item.row.source.index)))) || item.kind === 'job' && Number.isInteger(item.byte);
+  return item.kind === 'message' && Number.isInteger(item.seq) && (item.row === undefined || isRecord(item.row) && isRecord(item.row.source) && Number.isInteger(item.row.source.seq) && (item.row.kind === 'text' && item.row.source.kind === 'block' && Number.isInteger(item.row.source.index) || item.row.kind === 'unread' && item.row.source.kind === 'item' || item.row.kind === 'run' && (item.row.source.kind === 'item' || item.row.source.kind === 'block' && Number.isInteger(item.row.source.index)))) || item.kind === 'job' && Number.isInteger(item.byte);
 };
 const query = new URLSearchParams(location.search);
 let queryRestore = stored == null;
 let queryAnchor: Anchor | undefined;
 try { const at: unknown = JSON.parse(query.get('at') ?? 'null'); if (isAnchor(at) && at.item.kind === 'message') queryAnchor = at; } catch {}
 let locationPending = true;
-const pageMemory = (stored: unknown): stored is PageMemory => isRecord(stored) && Array.isArray(stored.scroll) && stored.scroll.every(saved => {
-  if (!isRecord(saved) || !isRecord(saved.scope) || typeof saved.scope.view !== 'string' || saved.scope.topic !== undefined && !parseTopicId(saved.scope.topic) || saved.scope.sessionId !== undefined && typeof saved.scope.sessionId !== 'string' || !Number.isInteger(saved.last) || saved.transcript !== undefined && typeof saved.transcript !== 'string' || saved.room !== undefined && (!isRecord(saved.room) || saved.room.after !== undefined && !Number.isInteger(saved.room.after) || typeof saved.room.epoch !== 'string')) return false;
+const pageMemory = (stored: unknown): stored is PageMemory => isRecord(stored) && isRecord(stored.scroll) && Array.isArray(stored.scroll.positions) && stored.scroll.positions.every(saved => {
+  if (!isRecord(saved) || !isRecord(saved.scope) || typeof saved.scope.view !== 'string' || (saved.scope.type !== 'view' && (saved.scope.type !== 'root' || !isRecord(saved.scope.selection) || saved.scope.selection.type !== 'all' && (saved.scope.selection.type !== 'topic' || !parseTopicId(saved.scope.selection.topic)))) || saved.scope.sessionId !== undefined && typeof saved.scope.sessionId !== 'string' || saved.transcript !== undefined && typeof saved.transcript !== 'string' || saved.room !== undefined && (!isRecord(saved.room) || saved.room.after !== undefined && !Number.isInteger(saved.room.after) || typeof saved.room.epoch !== 'string')) return false;
   if (!('anchor' in saved)) return true;
   return isAnchor(saved.anchor);
-}) && Array.isArray(stored.since) && stored.since.every(entry => Array.isArray(entry) && entry.length === 3 && parseTopicId(entry[0]) !== undefined && typeof entry[1] === 'string' && Number.isInteger(entry[2]) && entry[2] >= 0) && Array.isArray(stored.topics) && stored.topics.every(entry => Array.isArray(entry) && entry.length === 2 && typeof entry[0] === 'string' && parseTopicId(entry[1]) !== undefined) && Array.isArray(stored.drafts) && stored.drafts.every(entry => Array.isArray(entry) && entry.length === 2 && entry.every(value => typeof value === 'string'));
+}) && (stored.scroll.ledger === undefined || isRecord(stored.scroll.ledger) && typeof stored.scroll.ledger.view === 'string' && (stored.scroll.ledger.sessionId === undefined || typeof stored.scroll.ledger.sessionId === 'string') && typeof stored.scroll.ledger.epoch === 'string' && Number.isInteger(stored.scroll.ledger.lastSeq) && Array.isArray(stored.scroll.ledger.candidates) && stored.scroll.ledger.candidates.every(entry => Array.isArray(entry) && entry.length === 2 && Number.isInteger(entry[0]) && isRecord(entry[1]) && (entry[1].kind === 'user' || entry[1].kind === 'assistant') && (entry[1].status === 'read' || entry[1].status === 'unread' || entry[1].status === 'own') && (entry[1].topic === undefined || parseTopicId(entry[1].topic) !== undefined))) && Array.isArray(stored.since) && stored.since.every(entry => Array.isArray(entry) && entry.length === 3 && parseTopicId(entry[0]) !== undefined && typeof entry[1] === 'string' && Number.isInteger(entry[2]) && entry[2] >= 0) && Array.isArray(stored.topics) && stored.topics.every(entry => Array.isArray(entry) && entry.length === 2 && typeof entry[0] === 'string' && parseTopicId(entry[1]) !== undefined) && Array.isArray(stored.drafts) && stored.drafts.every(entry => Array.isArray(entry) && entry.length === 2 && entry.every(value => typeof value === 'string'));
 const memory = pageMemory(stored) ? stored : undefined;
 
 const rhythmPending = new Set<HTMLElement>();
@@ -108,7 +108,7 @@ type WorkingPlace = { kind: 'bare'; row: HTMLElement; line: HTMLElement; sum: HT
 let working: { view: string; since: number; primary: HTMLElement; place: WorkingPlace; extra: Map<string, HTMLElement> } | undefined;
 const previousSeq = (seq: number): number | undefined => order[orderIndex(seq) - 1];
 const nextSeq = (seq: number): number | undefined => order[orderIndex(seq) + 1];
-const runContext = (): RunContext => ({ items: shown, previous: previousSeq, next: nextSeq, owners });
+const runContext = (): RunContext => ({ items: shown, previous: previousSeq, next: nextSeq, owners, breakBefore: () => false });
 type Spot = { key: string; parent: HTMLElement; before: ChildNode | null };
 const revealing = new Set<TextMemo>(), revealPreparation = new Set<TextMemo>();
 let capTimer: number | undefined;
@@ -184,7 +184,7 @@ function commitTransition(settled: boolean) {
   if (!transition || transition.phase.kind !== 'layout') return;
   if (settled && !scrollDecision.request) { drafts.delete(draftKey()); transition.cover.remove(); transition = undefined; }
 }
-let filingCache: Map<number, readonly TopicId[]> | undefined;
+let filingCache: ReturnType<typeof fileSegments> | undefined;
 const filingKey = (item: WireItem | undefined) => !item ? 'missing' : item.kind === 'assistant' && !item.topic ? 'work' : item?.kind === 'user' ? 'u' + (item.topic ?? '') : item?.kind === 'agent' && isInput(item) ? 'a' : item?.kind === 'assistant' && item.topic && item.blocks.some(visibleText) ? 'p' + item.topic : item?.kind === 'agent' || item?.kind === 'job' ? 't' + (item.topic ?? '') : '';
 const listedTopics = () => new Set('topics' in state ? state.topics.map(topic => topic.id) : []);
 const currentFiling = () => { const listed = listedTopics(); return filingCache ??= fileSegments([...items.values()].sort((a, b) => a.seq - b.seq), row => listedPlace(row, listed)); };
@@ -192,22 +192,23 @@ function topicSelection(): WireItem[] {
   const rows = [...items.values()].filter(item => !freshTopic() || placeInTopic(item, topics.shown(), true) !== 'none').sort((a, b) => a.seq - b.seq);
   if (state.view.type !== 'root') return rows;
   const listed = listedTopics();
-  return selectTopicRows(rows.filter(item => item.seq >= transcriptHistory.covered), item => listedPlace(item, listed), item => item.kind === 'annotations' ? item.reply.seq : undefined, topics.shown(), 'topics' in state && state.first === topics.shown() ? 0 : scrolling.transcript === epoch ? topics.since(topics.shown(), epoch) : undefined, currentFiling());
+  return projectRows(rows.filter(item => item.seq >= transcriptHistory.covered), item => listedPlace(item, listed), item => item.kind === 'annotations' ? item.reply.seq : undefined, { type: 'topic', topic: topics.shown() }, new Set('topics' in state ? state.topics.filter(topic => !topic.archived).map(topic => topic.id) : []), 'topics' in state && state.first === topics.shown() ? 0 : scrolling.transcript === epoch ? topics.since(topics.shown(), epoch) : undefined, currentFiling()).rows;
 }
 function refreshItems(outgoing?: { anchor: Measure['anchor'] }) {
   const anchor = outgoing ? outgoing.anchor : measure().anchor;
   textBirths.clear();
   reduceEvents();
-  const scope = { view: state.view.id, sessionId: state.sessionId, ...(activeTopic() ? { topic: activeTopic() } : {}) };
-  if (scrolling.scope.view !== scope.view || scrolling.scope.sessionId !== scope.sessionId || scrolling.scope.topic !== scope.topic) { scrolling = reduce(scrolling, [{ type: 'scope', scope, anchor }]).state; find = undefined; selected = undefined; }
+  const scope: Scope = { view: state.view.id, sessionId: state.sessionId, ...(state.view.type === 'root' ? { type: 'root', selection: { type: 'topic', topic: topics.shown() } } as const : { type: 'view' } as const) };
+  if (scrolling.scope.view !== scope.view || scrolling.scope.sessionId !== scope.sessionId || JSON.stringify(scrolling.scope) !== JSON.stringify(scope)) { scrolling = reduce(scrolling, [{ type: 'scope', scope, anchor }]).state; find = undefined; selected = undefined; }
   segmentCache.clear(); owners.clear();
   order.length = 0; extents.clear(); table = undefined;
   projection.clear();
   for (const item of topicSelection()) { projection.set(item.seq, shownInTopic(item, topics.shown())); order.push(item.seq); dirty.add(item.seq); }
   for (const seq of views.keys()) if (!shown(seq)) unmountRow(seq);
+  for (const seq of scrolling.unread.candidates.keys()) if (items.has(seq)) changedItem(seq, false);
   decide({ type: 'layout', cause: 'layout' }); windowDirty = true; invalidateTopics();
 }
-let scrolling = scrollInitial({ view: '', sessionId: undefined }, memory?.scroll);
+let scrolling = scrollInitial({ view: '', sessionId: undefined, type: 'view' }, memory?.scroll);
 let scrollDecision: Decision = { room: 0, latest: { show: false, count: 0 }, windowTop: 0, frame: false };
 let lastMeasurement: Measure | undefined;
 let dockHeight = 0, roomHeight = 0;
@@ -227,7 +228,7 @@ function isSubmitting() {
 }
 let sendId = 0, editorId: string | undefined, shownExit: number | undefined;
 const transcriptHistory = createTranscriptHistory({
-  epoch: () => epoch, session: () => state.sessionId, view: () => state.view.type, topic: activeTopic,
+  epoch: () => epoch, session: () => state.sessionId, view: () => state.view.type, scope: () => state.view.type === 'root' ? { type: 'topic', topic: topics.shown() } : { type: 'agent' },
   viewport: () => element('scroll'), has: seq => items.has(seq), accept: rows => acceptHistory(rows),
   apply: record => { if (record.type === 'patch') applyPatch(record, false); else apply(record, 'landing'); },
   history: () => decide({ type: 'history' }), rendered: () => rendered(), error: reportError,
@@ -476,8 +477,9 @@ function tick() {
   }
   for (const [pre] of commandTails) if (pre.isConnected) pre.scrollTop = pre.scrollHeight;
   commandTails.clear();
-  const layout = flushExtents();
+  let layout = flushExtents();
   reduceEvents();
+  if (dirty.size) { renderDirty(geo); layout = flushExtents() || layout; reduceEvents(); }
   const scroll = element('scroll'), viewport = scroll.clientHeight;
   const fresh = { now, top: scroll.scrollTop, end: contentEnd(viewport), max: Math.max(0, scroll.scrollHeight - viewport), viewport, width: scroll.clientWidth };
   const measuredNow = !lastMeasurement || layout || fresh.end !== lastMeasurement.end || fresh.max !== lastMeasurement.max || fresh.viewport !== lastMeasurement.viewport || fresh.width !== lastMeasurement.width;
@@ -510,13 +512,21 @@ type Geo = { top: number; max: number; viewport: number; width: number; origin: 
 const geometry = (): Geo => { const m = lastMeasurement ?? measure(); return { ...m, top: scrolling.seen?.top ?? m.top }; };
 const messageRows = (): ArrayLike<Element> => state.view.type === 'job' ? job.rows() : element('items').children;
 const itemOf = (row: Element | undefined): ItemId | undefined => row instanceof HTMLElement ? row.dataset.seq !== undefined ? { kind: 'message', seq: Number(row.dataset.seq) } : row.dataset.byte !== undefined ? { kind: 'job', byte: Number(row.dataset.byte) } : undefined : undefined;
-const unitView = (row: RowId) => row.kind === 'run' ? openers.get(rowKey(row))?.view : texts.get(rowKey(row))?.view;
+function unitView(row: RowId): HTMLElement | undefined {
+  switch (row.kind) {
+    case 'unread': return views.get(row.source.seq)?.view.querySelector<HTMLElement>('.ko-unread') ?? undefined;
+    case 'run': return openers.get(rowKey(row))?.view;
+    case 'text': return texts.get(rowKey(row))?.view;
+  }
+}
 const rowOf = (item: ItemId): HTMLElement | undefined => {
   if (item.kind === 'job') return job.row(item.byte);
-  if (item.row) return sameRow(unitRows(item.seq)[0], item.row) ? views.get(item.seq)?.view : unitView(item.row);
+  if (item.row) return item.row.kind !== 'unread' && sameRow(unitRows(item.seq)[0], item.row) ? views.get(item.seq)?.view : unitView(item.row);
   const parts = runParts(shown(item.seq)), first = parts[0];
   const seq = first && first.kind !== 'boundary' ? runOf(runContext(), first.source)?.seq ?? item.seq : item.seq;
-  return views.get(seq)?.view;
+  const view = views.get(seq)?.view;
+  if (shown(seq)?.kind === 'assistant') return Array.from(view?.children ?? []).find((child): child is HTMLElement => child instanceof HTMLElement && child.classList.contains('msg')) ?? view;
+  return shown(seq)?.kind === 'user' && hasDivider(seq) ? view?.querySelector<HTMLElement>('.user') ?? view : view;
 };
 function measure(): Measure {
   const scroll = element('scroll');
@@ -539,7 +549,7 @@ function measure(): Measure {
     if (item.kind === 'message') {
       const keys = unitRows(item.seq); units.set(item.seq, keys);
       for (const key of keys) {
-        const address: ItemId = { ...item, row: key }, target = key === keys[0] ? view : unitView(key);
+        const address: ItemId = { ...item, row: key }, target = key === keys[0] && key.kind !== 'unread' ? view : unitView(key);
         if (!target) continue;
         const bounds = target === view ? box : target.getBoundingClientRect();
         const row: Row = { item: address, top: top + bounds.top - rect.top, bottom: top + bounds.bottom - rect.top };
@@ -548,7 +558,7 @@ function measure(): Measure {
     }
   }
   let anchorRow: Row | undefined;
-  for (const { row } of [...mounted.values()].filter(({ row }) => row.item.kind !== 'message' || !units.get(row.item.seq)?.length).concat([...projected.values()])) {
+  for (const { row } of [...mounted.values()].filter(({ row }) => row.item.kind !== 'message' || !units.get(row.item.seq)?.some(row => row.kind !== 'unread')).concat([...projected.values()])) {
     if (row.bottom > top && (!anchorRow || row.top < anchorRow.top)) anchorRow = row;
   }
   if (!jobView && (!anchorRow || anchorRow.top > top + viewport)) {
@@ -564,7 +574,7 @@ function measure(): Measure {
       anchorRow = { item: { kind: 'message', seq }, top: y, bottom: y + extentOf(seq) };
     }
   }
-  return lastMeasurement = {
+  const measurement: Measure = {
     now: performance.now(),
     settled: false, layout: 'none', scrolled: false,
     top,
@@ -583,8 +593,9 @@ function measure(): Measure {
     anchor: anchorRow && { item: anchorRow.item, offset: anchorRow.top - top, edge: 'row' },
     lookup(item): Lookup {
       const key = item.kind === 'message' ? item.seq : item.byte;
-      const target = item.kind === 'message' && item.row ? sameRow(units.get(item.seq)?.[0], item.row) ? views.get(item.seq)?.view : unitView(item.row) : rowOf(item), unit = item.kind === 'message' && item.row ? projected.get(rowKey(item.row)) : undefined;
+      const target = item.kind === 'message' && item.row ? item.row.kind !== 'unread' && sameRow(units.get(item.seq)?.[0], item.row) ? views.get(item.seq)?.view : unitView(item.row) : rowOf(item), unit = item.kind === 'message' && item.row ? projected.get(rowKey(item.row)) : undefined;
       if (unit && target === unit.element) return { kind: 'mounted', row: unit.row };
+      if (item.kind === 'message' && !item.row && target && target !== views.get(key)?.view) { const box = target.getBoundingClientRect(); return { kind: 'mounted', row: { item, top: top + box.top - rect.top, bottom: top + box.bottom - rect.top } }; }
       const found = mounted.get(item.kind === 'message' && target ? rowSeq(target) ?? key : key);
       if (found && target === found.element) return { kind: 'mounted', row: { ...found.row, item } };
       if (item.kind === 'message') {
@@ -611,6 +622,8 @@ function measure(): Measure {
       return { kind: 'removed', next };
     },
   };
+  if (measurement.anchor) measurement.anchor = heldAnchor(measurement.anchor, measurement.lookup);
+  return lastMeasurement = measurement;
 }
 function applyScroll(decision: Decision) {
   let stored: number | undefined;
@@ -636,10 +649,14 @@ function applyScroll(decision: Decision) {
 type PageScrollEvent = ScrollEvent extends infer E ? E extends import('./scroll.ts').Observation ? Omit<E, keyof import('./scroll.ts').Observation | 'layout'> : E extends { type: 'item' } ? Omit<E, 'focused'> : E : never;
 function reduceEvents() {
   const events = scrollEvents.splice(0);
-  const before = scrolling.unread;
+  const before = scrolling.unread, divider = scrolling.divider;
   const reduced = reduce(scrolling, events);
   scrolling = reduced.state;
   if (scrolling.unread !== before) topicsDirty = true;
+  if (JSON.stringify(divider) !== JSON.stringify(scrolling.divider)) {
+    for (const target of [divider, scrolling.divider]) if (target.type === 'at') { dirty.add(target.seq); const view = views.get(target.seq)?.view; if (view) dirtyExtent(view); else extents.delete(target.seq); }
+    windowDirty = true;
+  }
   return { events, scrolled: reduced.scrolled };
 }
 function decide(event: PageScrollEvent) {
@@ -657,12 +674,15 @@ function decide(event: PageScrollEvent) {
   }
   schedule();
 }
+const hasDivider = (seq: number) => state.view.type === 'root' && scrolling.divider.type === 'at' && scrolling.divider.seq === seq;
 function unitRows(seq: number): RowId[] {
   const item = shown(seq), context = runContext(), keys: RowId[] = [];
   if (!item) return keys;
   if (item.kind === 'assistant') item.blocks.forEach((block, index) => { if (visibleText(block)) keys.push({ kind: 'text', source: { kind: 'block', seq, index } }); });
   for (const part of runParts(item)) if (part.kind === 'step' && sourceKey(part.source) === sourceKey(runOwner(context, part.source))) keys.push({ kind: 'run', source: part.source });
-  return keys.sort((a, b) => (a.source.kind === 'block' ? a.source.index : 0) - (b.source.kind === 'block' ? b.source.index : 0));
+  keys.sort((a, b) => (a.source.kind === 'block' ? a.source.index : 0) - (b.source.kind === 'block' ? b.source.index : 0));
+  if (hasDivider(seq)) keys.unshift({ kind: 'unread', source: { kind: 'item', seq } });
+  return keys;
 }
 function changedItem(seq: number, appended: boolean) {
   const stored = items.get(seq);
@@ -671,11 +691,11 @@ function changedItem(seq: number, appended: boolean) {
   const item = shown(seq), visible = new Set(unitRows(seq).map(rowKey));
   const topic = state.view.type === 'root' && 'topic' in stored ? stored.topic : undefined;
   const counts = countedMessage(stored) && (state.view.type !== 'root' || topic !== undefined);
-  if (!item || placeInTopic(state.view.type === 'root' ? { ...listedPlace(stored, listedTopics()), filed: currentFiling().get(seq) } : stored, topics.shown(), freshTopic()) === 'none' || stored.kind === 'assistant' && item.kind !== 'assistant') {
+  if (!item || placeInTopic(state.view.type === 'root' ? { ...listedPlace(stored, listedTopics()), filed: segmentTopics(currentFiling().get(seq)) } : stored, topics.shown(), freshTopic()) === 'none' || stored.kind === 'assistant' && item.kind !== 'assistant') {
     decide({ type: 'item', seq, topic, shown: false, kind: counts ? stored.kind === 'user' ? 'user' : 'assistant' : 'other', visible: false, appended });
     return;
   }
-  decide({ type: 'item', seq, topic, shown: true, kind: item.kind === 'user' ? 'user' : item.kind === 'assistant' ? 'assistant' : 'other', visible: counts, rows: item.kind === 'assistant' ? unitRows(seq).filter(row => row.kind === 'text').map(row => ({ row, visible: visible.has(rowKey(row)) })) : item.kind === 'user' && countedMessage(item) ? [{ visible: true }] : undefined, appended });
+  decide({ type: 'item', seq, topic, shown: true, kind: counts ? item.kind === 'user' ? 'user' : 'assistant' : 'other', visible: counts, rows: item.kind === 'assistant' ? unitRows(seq).filter(row => row.kind === 'text').map(row => ({ row, visible: visible.has(rowKey(row)) })) : item.kind === 'user' && countedMessage(item) ? [{ visible: true }] : undefined, appended });
 }
 function revealStep(memo: TextMemo, now: number, viewport: number) {
   const { reveal } = memo, tail = reveal?.tail;
@@ -1155,7 +1175,7 @@ function accept(value: WireItem) {
       }
     }
     filingCache = undefined;
-    if (item.ranges.length) transcriptHistory.reopen(item.topic, item.ranges.reduce((lowest, [first]) => Math.min(lowest, first), Infinity));
+    if (item.ranges.length) transcriptHistory.reopen(item.topic);
     find = undefined; selected = undefined;
     refreshItems(); advanceAfter(); return;
   }
@@ -1164,7 +1184,7 @@ function accept(value: WireItem) {
     const row = (seq: number) => seq !== item.seq && items.get(seq)?.kind !== 'annotations', others = selected.filter(entry => row(entry.seq));
     if (others.length !== [...projection.keys()].filter(row).length || others.some(entry => !projection.has(entry.seq))) { refreshItems(); advanceAfter(); return; }
   }
-  const topic = activeTopic(), place = topic ? placeInTopic({ ...listedPlace(item, listedTopics()), filed: currentFiling().get(item.seq) }, topic, freshTopic()) : 'own';
+  const topic = activeTopic(), place = topic ? placeInTopic({ ...listedPlace(item, listedTopics()), filed: segmentTopics(currentFiling().get(item.seq)) }, topic, freshTopic()) : 'own';
   if (topic && item.kind === 'annotations') { if (related !== undefined) { const target = items.get(related); if (target) items.set(related, { ...target }); } refreshItems(); advanceAfter(); return; }
   if (topic && (item.seq < transcriptHistory.covered || place === 'none')) {
     if (previous) refreshItems();
@@ -1214,7 +1234,7 @@ function messageTime(message: HTMLElement, at: number) {
 }
 function renderItem(item: WireItem) {
   const previous = views.get(item.seq), warning = pathWarnings.get(item.seq);
-  const context = runContext(), runs = runParts(item).map(part => part.kind === 'boundary' ? 'boundary' : part.kind + ':' + sourceKey(part.source) + ':' + (runOf(context, part.source) ? sourceKey(runOwner(context, part.source)) : '')).join('|');
+  const context = runContext(), runs = String(hasDivider(item.seq)) + runParts(item).map(part => part.kind === 'boundary' ? 'boundary' : part.kind + ':' + sourceKey(part.source) + ':' + (runOf(context, part.source) ? sourceKey(runOwner(context, part.source)) : '')).join('|');
   if (previous?.item === item && previous.warning === warning && previous.runs === runs) return false;
   const view = previous?.view ?? node('div');
   view.dataset.seq = String(item.seq);
@@ -1286,6 +1306,10 @@ function renderItem(item: WireItem) {
     if (item.kind === 'user') { const user = node('div', undefined, 'msg user ko-band ko-band-tint-accent ko-band-bar-accent ko-band-width-measure'); user.append(...children); children.splice(0, children.length, user); view.className = ''; }
     children.push(noticeRow({ key: 'path:' + item.seq, at: item.at, level: 'warning', content: { type: 'text', text: warning } }));
   }
+  if (hasDivider(item.seq)) {
+    if (item.kind === 'user' && !warning) { const user = node('div', undefined, view.className); user.append(...children); children.splice(0, children.length, user); view.className = ''; }
+    children.unshift(node('div', 'new messages', 'ko-unread'));
+  }
   syncChildren(view, children);
   views.set(item.seq, { view, item, warning, slots, runs });
   if (!previous) {
@@ -1305,7 +1329,7 @@ const lineHeight = () => parseFloat(getComputedStyle(element('items')).lineHeigh
 function readMetrics() { measured = { width: element('items').clientWidth, lh: lineHeight() }; }
 function extentOf(seq: number) {
   let extent = extents.get(seq);
-  if (!extent) { const item = shown(seq); extent = { kind: 'estimated', px: !item ? 0 : estimateExtent(item, measured.lh, runContext()) }; extents.set(seq, extent); }
+  if (!extent) { const item = shown(seq); extent = { kind: 'estimated', px: !item ? 0 : estimateExtent(item, measured.lh, runContext()) + (hasDivider(seq) ? 16 : 0) }; extents.set(seq, extent); }
   return extent.px;
 }
 function groupsAfter(t: Table, seq: number) {
@@ -1472,7 +1496,7 @@ function rhythm(changed: Iterable<Element> = []) {
     const blocks: HTMLElement[] = [];
     const collect = (view: HTMLElement) => {
       if (view.hidden) return;
-      if (view.matches('.msg,' + lines + ',.gap')) blocks.push(view);
+      if (view.matches('.msg,.ko-unread,' + lines + ',.gap')) blocks.push(view);
       else for (const child of view.children) if (child instanceof HTMLElement) collect(child);
     };
     collect(root); cached.set(root, blocks); return blocks;
@@ -1826,7 +1850,7 @@ function writeLocation(live?: { measurement: Measure; fresh: boolean }) {
   let anchor: Anchor | undefined;
   if (live) anchor = scrolling.mode.kind === 'reader' ? (live.fresh ? live.measurement : measure()).anchor : undefined;
   else {
-    const saved = scrollMemory(scrolling).find(saved => saved.scope.view === state.view.id && saved.scope.sessionId === state.sessionId && saved.scope.topic === topic);
+    const saved = scrollMemory(scrolling).positions.find(saved => saved.scope.view === state.view.id && saved.scope.sessionId === state.sessionId && saved.scope.type === 'root' && saved.scope.selection.type === 'topic' && saved.scope.selection.topic === topic);
     anchor = saved && 'anchor' in saved ? saved.anchor : undefined;
   }
   const params = new URLSearchParams({ session: state.sessionFile, topic, at: anchor?.item.kind === 'message' ? JSON.stringify(anchor) : 'following' });
@@ -1852,6 +1876,7 @@ function applyState(record: State) {
   const agentsChanged = JSON.stringify(state.agents) !== JSON.stringify(record.agents);
   const listingChanged = JSON.stringify('topics' in state ? state.topics.map(topic => topic.id).sort() : []) !== JSON.stringify('topics' in record ? record.topics.map(topic => topic.id).sort() : []);
   if (listingChanged) filingCache = undefined;
+  if (JSON.stringify('topics' in state ? state.topics.map(topic => [topic.id, topic.archived]) : []) !== JSON.stringify('topics' in record ? record.topics.map(topic => [topic.id, topic.archived]) : [])) transcriptHistory.reopenAll();
   const topicLabelsChanged = JSON.stringify('topics' in state ? state.topics.map(topic => [topic.id, topic.name, topic.colour]) : []) !== JSON.stringify('topics' in record ? record.topics.map(topic => [topic.id, topic.name, topic.colour]) : []);
   const wasEditing = !!state.edit, viewChanged = state.view.id !== record.view.id, transcriptWasVisible = transcriptVisible();
   const bindSnapshot = state.sessionId === undefined && epoch !== '', wasFirst = 'topics' in state && state.first === topics.shown();
@@ -1882,7 +1907,7 @@ function applyState(record: State) {
   for (const link of document.querySelectorAll<HTMLElement>('[data-job]')) link.hidden = !state.jobs.includes(link.dataset.job ?? '');
   if (record.view.type === 'root' && record.life.type === 'ready' && record.sessionId && record.sessionFile) queryRestore = false;
   if (restore) {
-    if (queryTopic === topics.shown() && queryAnchor) scrolling = reduce(scrolling, [{ type: 'restore', saved: { scope: { view: record.view.id, sessionId: record.sessionId, topic: topics.shown() }, anchor: queryAnchor, last: -1 } }]).state;
+    if (queryTopic === topics.shown() && queryAnchor) scrolling = reduce(scrolling, [{ type: 'restore', saved: { scope: { view: record.view.id, sessionId: record.sessionId, type: 'root', selection: { type: 'topic', topic: topics.shown() } }, anchor: queryAnchor } }]).state;
   }
   if (!change || scopeChanged) {
     if (!scopeChanged && moves.length) drafts.set(previousKey, editor.text());
@@ -1893,7 +1918,7 @@ function applyState(record: State) {
   if (aliasesChanged && aliases.size) {
     for (const [seq, item] of items) items.set(seq, canonicalItem(item));
     filingCache = undefined;
-    if (!scopeChanged) for (const [from, to] of aliases) if (previous.get(from) !== to) transcriptHistory.reopen(to, undefined);
+    if (!scopeChanged) for (const [from, to] of aliases) if (previous.get(from) !== to) transcriptHistory.reopen(to);
   }
   reportComposer();
   if (scopeChanged || restore) {
@@ -2003,10 +2028,10 @@ function renderTopics() {
   topicsDirty = false; topicPresentation();
   if (state.view.type !== 'root' || !('topics' in state)) return;
   const root = state, current = topics.shown(), queued = new Set([...root.queue.steering, ...root.queue.followUp].flatMap(row => row.topic ? [row.topic] : []));
-  const unread = new Map<TopicId, number>();
-  for (const [seq, candidates] of scrolling.unread.candidates) {
-    const item = items.get(seq), topic = item && 'topic' in item ? item.topic : undefined;
-    if (topic && [...candidates.values()].some(candidate => candidate.status === 'unread')) unread.set(topic, (unread.get(topic) ?? 0) + 1);
+  const unread = new Map<TopicId, number>(), live = new Set(root.topics.filter(topic => !topic.archived).map(topic => topic.id));
+  for (const candidate of scrolling.unread.candidates.values()) {
+    const topic = candidate.topic && topics.resolve(state.sessionId, candidate.topic);
+    if (topic && live.has(topic) && candidate.kind === 'assistant' && candidate.status === 'unread') unread.set(topic, (unread.get(topic) ?? 0) + 1);
   }
   const now = Date.now(), aliases = topics.aliases(state.sessionId), resolve = (topic: TopicId): TopicId => aliases.get(topic) ?? topic, kids = topicKids(root.children ?? [], resolve, child => child.state === 'blocked' || child.started === undefined || child.state !== 'working' && child.state !== 'idle' ? '' : runTime(now - child.started));
   clearTimeout(kidTick);
@@ -2426,7 +2451,7 @@ async function send(mode: PromptMode = 'prompt') {
   invalidateTopics();
   let boundary: number | undefined;
   for (const seq of items.keys()) if (boundary === undefined || seq > boundary) boundary = seq;
-  decide({ type: 'submit', id, topic: sendingTopic, after: boundary, epoch });
+  decide({ type: 'submit', origin: 'composer', id, topic: sendingTopic, after: boundary, epoch });
   const response = fetchJSON('/prompt', { sessionId: sendingSession, text, mode, attachments: files.map(file => file.id), ...topicBody() });
   let copied: Promise<{ characters: number } | { error: unknown }> | undefined;
   if (/^\/copy(?:\s|$)/.test(text.trim())) {

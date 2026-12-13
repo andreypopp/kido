@@ -15,6 +15,13 @@ export type TopicId = string & { readonly [topicId]: true };
 const isTopicId = (value: string): value is TopicId => /^[0-9a-f-]{8,36}$/.test(value);
 export const parseTopicId = (value: unknown): TopicId | undefined => typeof value === 'string' && isTopicId(value) ? value : undefined;
 
+export type RootSelection = { type: 'all' } | { type: 'topic'; topic: TopicId };
+export const parseRootSelection = (value: unknown): RootSelection | undefined => {
+  if (value === 'all') return { type: 'all' };
+  const topic = parseTopicId(value);
+  return topic ? { type: 'topic', topic } : undefined;
+};
+
 export type Relation = components["schemas"]["Relation"];
 const relations = new Set<string>(["parent", "child", "sibling", "descendant", "sibling_descendant"] satisfies Relation[]);
 export const relationWords: Record<Relation, string> = { parent: 'parent', child: 'subagent', sibling: 'peer', descendant: 'subagent', sibling_descendant: 'peer' };

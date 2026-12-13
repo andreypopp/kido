@@ -1,21 +1,23 @@
 import type { PageRecord, Patch, WireItem } from '../koa-records.ts';
-import type { TopicId } from '../records.ts';
+import type { RootSelection, TopicId } from '../records.ts';
 import type { Routes } from './http.ts';
 import { scoped } from './http.ts';
 
 type Snapshot = Extract<PageRecord, { type: 'reset' }>;
 type Buffered = Patch | Extract<PageRecord, { type: 'item' }>;
 type Coverage = { covered: number; more: boolean; stopped?: number };
-type Request = { key: string; topic: TopicId | undefined; before: number; patches: Buffered[]; done: Promise<void>; anchor?: { seq: number; generation: number } };
+type HistoryScope = RootSelection | { type: 'agent' };
+const scopeKey = (scope: HistoryScope) => scope.type === 'topic' ? 'topic:' + scope.topic : scope.type;
+type Request = { key: string; scope: HistoryScope; epoch: string; before: number; patches: Buffered[]; done: Promise<void>; anchor?: { seq: number; generation: number } };
 export function createTranscriptHistory(deps: {
-  epoch(): string; session(): string | undefined; view(): 'root' | 'job' | 'subagent'; topic(): TopicId | undefined;
+  epoch(): string; session(): string | undefined; view(): 'root' | 'job' | 'subagent'; scope(): HistoryScope;
   viewport(): { scrollHeight: number; clientHeight: number; scrollTop: number };
   has(seq: number): boolean; accept(items: readonly WireItem[]): void; apply(record: Buffered): void;
   history(): void; rendered(): Promise<void>; error(error: unknown): void; changed(): void; failed(generation: number): void;
 }) {
   let base: Coverage = { covered: 0, more: false }, request: Request | undefined;
   const byKey = new Map<string, Coverage>();
-  const key = () => deps.topic() ?? '';
+  const key = () => scopeKey(deps.scope());
   const read = (key: string) => byKey.get(key) ?? base;
   function cancel(mode: 'request' | 'scope') {
     request = undefined;
@@ -33,15 +35,15 @@ export function createTranscriptHistory(deps: {
   function earlier() {
     const current = key(), coverage = read(current);
     if (deps.view() === 'job' || !coverage.more) return;
-    if (!request) { const mine = request = { key: current, topic: deps.topic(), before: coverage.covered, patches: [], done: Promise.resolve() }; mine.done = load(mine); }
+    if (!request) { const mine = request = { key: current, scope: deps.scope(), epoch: deps.epoch(), before: coverage.covered, patches: [], done: Promise.resolve() }; mine.done = load(mine); }
     return request.done;
   }
   async function load(mine: Request) {
     try {
-      const response = await fetch(scoped('/items?before=' + mine.before + (mine.topic ? '&topic=' + encodeURIComponent(mine.topic) : ''), deps.session()));
+      const response = await fetch(scoped('/items?before=' + mine.before + (mine.scope.type === 'agent' ? '' : '&topic=' + encodeURIComponent(mine.scope.type === 'all' ? 'all' : mine.scope.topic)), deps.session()));
       if (!response.ok) throw Error('Could not load earlier messages');
       const result: Routes['/items']['response'] = await response.json();
-      if (request === mine && result.epoch === deps.epoch()) {
+      if (request === mine && result.epoch === mine.epoch && result.epoch === deps.epoch()) {
         deps.history(); byKey.set(mine.key, { covered: result.from, more: result.more, ...(result.from >= mine.before ? { stopped: result.from } : {}) });
         deps.accept(result.items.filter(item => !deps.has(item.seq)));
         for (const patch of mine.patches) {
@@ -56,10 +58,10 @@ export function createTranscriptHistory(deps: {
   }
   return {
     get more() { return read(key()).more; }, get covered() { return read(key()).covered; }, get pending() { return request !== undefined; }, cancel, reset, earlier, fill,
-    reopen(destination: TopicId, lowest: number | undefined) {
-      const current = read(destination);
-      byKey.set(destination, { covered: current.covered, more: current.more || lowest === undefined || lowest < current.covered });
+    reopen(destination: TopicId) {
+      for (const key of ['topic:' + destination, 'all']) { if (request?.key === key) request = undefined; byKey.set(key, { ...base }); }
     },
+    reopenAll() { if (request?.key === 'all') request = undefined; byKey.set('all', { ...base }); },
     anchor(seq: number, generation: number) { if (read(key()).stopped === read(key()).covered) { deps.failed(generation); return; } void earlier(); if (request) request.anchor = { seq, generation }; else deps.failed(generation); },
     buffer(record: Buffered) { request?.patches.push(record); },
     outside(seq: number) { return seq < read(key()).covered; },

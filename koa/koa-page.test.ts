@@ -14,11 +14,11 @@ import { followMonitor, type FollowSample } from './testdata/follow-monitor.ts';
 import { markdownLine } from "./markdown-line.ts";
 import { revealHeight, type Unit } from "./page/reveal.ts";
 import { estimateExtent, windowOf } from "./page/extent.ts";
-import { selectTopicRows, shownInTopic, placeInTopic, runOwner, runOf, invalidateRuns, type RunContext } from "./runs.ts";
+import { projectRows, selectTopicRows, shownInTopic, placeInTopic, runOwner, runOf, invalidateRuns, type RunContext } from "./runs.ts";
 import type { Block, WireItem } from "./koa-records.ts";
 import { createTopics } from './page/topics.ts';
 import { createTranscriptHistory } from './page/transcript-history.ts';
-import { parseTopicId, type TopicId } from './records.ts';
+import { parseTopicId, parseRootSelection, type RootSelection, type TopicId } from './records.ts';
 import { type JobRef } from "./records.ts";
 import { answer, current, quote } from "./page/answers.ts";
 import { composerLanguage } from "./page/composer.ts";
@@ -26,8 +26,70 @@ import { highlightTree, tags } from '@lezer/highlight';
 import { HighlightStyle } from '@codemirror/language';
 import { Fake, feedbackFixture, settle, shellReply } from './testdata/completion-fixture.ts';
 
-const unfiltered = { previous: (seq: number) => seq > 0 ? seq - 1 : undefined, next: (seq: number) => seq + 1 };
+const unfiltered = { breakBefore: () => false, previous: (seq: number) => seq > 0 ? seq - 1 : undefined, next: (seq: number) => seq + 1 };
 function topicId(value: string) { const id = parseTopicId(value); assert.ok(id); return id; }
+test('all projection preserves A/B/A groups and standalone notices', () => {
+  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
+  const message = (seq: number, topic: TopicId): WireItem => ({ kind: 'user', seq, topic, revision: 0, at: 0, final: true, text: 'message', images: [], attachments: [] });
+  const rows: WireItem[] = [message(0, A), message(1, B), message(2, A), { kind: 'notify', seq: 3, revision: 0, at: 0, final: true, level: 'info', text: { text: 'notice', cut: 0 } }, message(4, A)];
+  const projection = projectRows(rows, row => row, () => undefined, { type: 'all' }, new Set([A, B]));
+  assert.deepEqual(projection.rows.map(row => row.seq), [0, 1, 2, 3, 4]);
+  assert.deepEqual([...projection.breaks], [0, 1, 2, 3, 4]);
+  assert.deepEqual(projection.groups, [{ topic: A, first: 0, last: 0 }, { topic: B, first: 1, last: 1 }, { topic: A, first: 2, last: 2 }, { topic: A, first: 4, last: 4 }]);
+  assert.deepEqual(projectRows(rows, row => row, () => undefined, { type: 'all' }, new Set([A])).rows.map(row => row.seq), [0, 2, 3, 4]);
+});
+test('all work belongs once to its first closing post, or its open start', () => {
+  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
+  const user: WireItem = { kind: 'user', seq: 0, topic: A, revision: 0, at: 0, final: true, text: 'start', images: [], attachments: [] };
+  const work: WireItem = { kind: 'assistant', seq: 1, revision: 0, at: 0, final: true, stop: '', error: '', blocks: [{ type: 'output', text: 'work' }] };
+  const post = (seq: number, topic: TopicId): WireItem => ({ kind: 'assistant', seq, topic, revision: 0, at: 0, final: true, stop: 'stop', error: '', post: { call: 'p' + seq }, blocks: [{ type: 'text', text: 'post' }] });
+  const topics = new Set([A, B]);
+  assert.deepEqual(projectRows([user, work], row => row, () => undefined, { type: 'all' }, topics).groups, [{ topic: A, first: 0, last: 1 }]);
+  const rows = [user, work, post(2, B), post(3, A)];
+  assert.deepEqual(projectRows(rows, row => row, () => undefined, { type: 'all' }, topics).groups, [{ topic: A, first: 0, last: 0 }, { topic: B, first: 1, last: 2 }, { topic: A, first: 3, last: 3 }]);
+  assert.deepEqual(projectRows(rows, row => row, () => undefined, { type: 'all' }, new Set([A])).rows.map(row => row.seq), [0, 3]);
+});
+test('root history selections have distinct all and topic codecs', () => {
+  const A = topicId('aaaaaaaa');
+  assert.deepEqual(parseRootSelection('all'), { type: 'all' });
+  assert.deepEqual(parseRootSelection(A), { type: 'topic', topic: A });
+  assert.equal(parseTopicId('all'), undefined);
+  assert.equal(parseRootSelection('invalid'), undefined);
+});
+test('all run boundaries isolate shared notices and invalidate changed edges', () => {
+  const work = (seq: number): WireItem => ({ kind: 'assistant', seq, revision: 0, at: 0, final: true, stop: '', error: '', blocks: [{ type: 'output', text: 'work' }] });
+  const rows: WireItem[] = [work(0), { kind: 'notify', seq: 1, revision: 0, at: 0, final: true, level: 'info', text: { text: 'shared', cut: 0 } }, work(2)];
+  const { breaks } = projectRows(rows, row => row, () => undefined, { type: 'all' }, new Set()), context: RunContext = { ...unfiltered, items: seq => rows[seq], owners: new Map(), breakBefore: seq => breaks.has(seq) };
+  assert.equal(runOf(context, { kind: 'item', seq: 1 }), undefined);
+  assert.deepEqual(runOwner(context, { kind: 'block', seq: 2, index: 0 }), { kind: 'block', seq: 2, index: 0 });
+  breaks.clear(); invalidateRuns(context, 1);
+  assert.deepEqual(runOwner(context, { kind: 'block', seq: 2, index: 0 }), { kind: 'block', seq: 0, index: 0 });
+});
+test('all and topic history retain independent coverage and reopen together', async t => {
+  const A = topicId('aaaaaaaa'); let selection: RootSelection = { type: 'topic', topic: A };
+  const requests: string[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => { requests.push(url); return Response.json({ epoch: 'e', from: selection.type === 'all' ? 100 : 10, more: false, items: [] }); });
+  const history = createTranscriptHistory({ epoch: () => 'e', session: () => 's', view: () => 'root', scope: () => selection, viewport: () => ({ scrollHeight: 100, clientHeight: 100, scrollTop: 0 }), has: () => false, accept() {}, apply() {}, history() {}, rendered: async () => {}, error(error) { throw error; }, changed() {}, failed() {} });
+  history.reset({ type: 'reset', epoch: 'e', more: true, items: [{ kind: 'user', seq: 200, revision: 0, at: 0, final: true, topic: A, text: 'latest', images: [], attachments: [] }] });
+  await history.earlier(); assert.equal(history.covered, 10);
+  selection = { type: 'all' }; assert.equal(history.covered, 200);
+  await history.earlier(); assert.equal(history.covered, 100); assert.equal(history.more, false);
+  history.reopen(A); assert.equal(history.more, true);
+  selection = { type: 'topic', topic: A }; assert.equal(history.covered, 200); assert.equal(history.more, true);
+  assert.deepEqual(requests.map(url => new URL(url, 'http://koa').searchParams.get('topic')), [A, 'all']);
+});
+test('restoring archived history rescans the raw reset boundary after all coverage is exhausted', async t => {
+  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb'); let restored = false;
+  const row = (seq: number, topic: TopicId): WireItem => ({ kind: 'user', seq, topic, revision: 0, at: seq, final: true, text: topic, images: [], attachments: [] });
+  const store = new Map<number, WireItem>(), requests: number[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string) => { const before = Number(new URL(url, 'http://koa').searchParams.get('before')); requests.push(before); return Response.json({ epoch: 'e', from: 0, more: false, items: before > 0 ? [row(100, A), ...(restored ? [row(50, B)] : [])] : [] }); });
+  const history = createTranscriptHistory({ epoch: () => 'e', session: () => 's', view: () => 'root', scope: () => ({ type: 'all' }), viewport: () => ({ scrollHeight: 100, clientHeight: 100, scrollTop: 0 }), has: seq => store.has(seq), accept: rows => { for (const row of rows) store.set(row.seq, row); }, apply() {}, history() {}, rendered: async () => {}, error(error) { throw error; }, changed() {}, failed() {} });
+  history.reset({ type: 'reset', epoch: 'e', more: true, items: [row(200, A)] });
+  await history.earlier(); assert.equal(history.covered, 0); assert.equal(history.more, false); assert.equal(store.has(50), false);
+  restored = true; history.reopenAll(); await history.earlier();
+  assert.equal(store.has(50), true); assert.deepEqual(requests, [200, 200]);
+  history.reopen(B); assert.equal(history.covered, 200);
+});
 test('topic projection starts at its first own row, hides other posts and shares model steps', () => {
   const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
   const rows: WireItem[] = [
@@ -150,7 +212,7 @@ test('a reserved new id that was merged before its first state moves its draft a
 for (const fails of [true,false]) test(`automatic history stops at a failed or stalled cursor (${fails})`, async t => {
   const A=topicId('aaaaaaaa');let calls=0;
   t.mock.method(globalThis,'fetch',async()=>{calls++;return fails?new Response('{}',{status:500}):Response.json({epoch:'e',from:10,more:true,items:[]})});
-  const history=createTranscriptHistory({epoch:()=> 'e',session:()=> 's',view:()=> 'root',topic:()=> A,viewport:()=>({scrollHeight:100,clientHeight:100,scrollTop:0}),has:()=>false,accept(){},apply(){},history(){},rendered:async()=>{},error(){},changed(){},failed(){}});
+  const history=createTranscriptHistory({epoch:()=> 'e',session:()=> 's',view:()=> 'root',scope:()=> ({type:'topic',topic:A}),viewport:()=>({scrollHeight:100,clientHeight:100,scrollTop:0}),has:()=>false,accept(){},apply(){},history(){},rendered:async()=>{},error(){},changed(){},failed(){}});
   history.reset({type:'reset',epoch:'e',more:true,items:[{kind:'user',seq:10,revision:0,at:1,final:true,topic:A,text:'A',images:[],attachments:[]}]});
   await history.earlier();history.fill();assert.deepEqual(calls,1);
   await history.earlier();assert.deepEqual(calls,2);
@@ -181,14 +243,14 @@ test('topic history preserves coverage after a move and loads an already stored 
   const store = new Map<number, WireItem>(), requests: string[] = []; let shown: number[] = [];
   const replies = [{ epoch: 'e', from: 200, more: false, items: [] }, { epoch: 'e', from: 10, more: false, items: [row] }];
   t.mock.method(globalThis, 'fetch', async (url: string) => { requests.push(url); const reply = replies.shift(); assert.ok(reply); return Response.json(reply); });
-  const history = createTranscriptHistory({ epoch: () => 'e', session: () => 's', view: () => 'root', topic: () => selected,
+  const history = createTranscriptHistory({ epoch: () => 'e', session: () => 's', view: () => 'root', scope: () => ({ type: 'topic', topic: selected }),
     viewport: () => ({ scrollHeight: 100, clientHeight: 100, scrollTop: 0 }), has: seq => store.has(seq),
     accept: rows => { for (const item of rows) store.set(item.seq, item); shown = selectTopicRows([...store.values()].filter(item => item.seq >= history.covered), row => row, row => row.kind === 'annotations' ? row.reply.seq : undefined, selected).map(item => item.seq); },
     apply() {}, history() {}, rendered: async () => {}, error(error) { throw error; }, changed() {}, failed() {},
   });
   history.reset({ type: 'reset', epoch: 'e', more: true, items: [{ ...row, seq: 200, topic: A }] });
   await history.earlier(); assert.deepEqual(history.more, false); assert.deepEqual(history.covered, 200);
-  store.set(10, row); history.reopen(B, 10); assert.deepEqual(history.more, true); assert.deepEqual(history.covered, 200);
+  store.set(10, row); history.reopen(B); assert.deepEqual(history.more, true); assert.deepEqual(history.covered, 200);
   await history.earlier(); assert.deepEqual(requests.map(url => new URL(url, 'http://koa').searchParams.get('before')), ['200', '200']);
   assert.ok(requests.every(url => new URL(url, 'http://koa').searchParams.get('topic') === B));
   assert.deepEqual(shown, [10]); selected = A; assert.deepEqual(history.covered, 200);
@@ -793,7 +855,7 @@ test('session-wide steps join across a hidden user and a changed boundary invali
     { kind: 'assistant', seq: 2, revision: 1, at: 2, final: true, blocks: [{ type: 'thinking', text: 'second' }], stop: 'stop', error: '' },
   ];
   const rows = selectTopicRows(all, row => row, () => undefined, A, 0), sources = new Map(rows.map(item => [item.seq, item]));
-  const context: RunContext = { items: seq => sources.get(seq), previous: seq => rows[rows.findIndex(item => item.seq === seq) - 1]?.seq, next: seq => rows[rows.findIndex(item => item.seq === seq) + 1]?.seq, owners: new Map() };
+  const context: RunContext = { breakBefore: () => false, items: seq => sources.get(seq), previous: seq => rows[rows.findIndex(item => item.seq === seq) - 1]?.seq, next: seq => rows[rows.findIndex(item => item.seq === seq) + 1]?.seq, owners: new Map() };
   assert.deepEqual(runOwner(context, { kind: 'block', seq: 2, index: 0 }), { kind: 'block', seq: 0, index: 0 });
   sources.set(0, { ...all[0], kind: 'assistant', blocks: [{ type: 'text', text: 'prose boundary' }], stop: 'stop', error: '' });
   invalidateRuns(context, 0);

@@ -1,16 +1,18 @@
-import { rowKey, type RowId } from './extent.ts';
-import type { TopicId } from '../records.ts';
+import { sameRow, type RowId } from './extent.ts';
+import type { RootSelection, TopicId } from '../records.ts';
 import type { PromptResult } from '../koa-records.ts';
 
 export type ItemId = { kind: 'message'; seq: number; row?: RowId } | { kind: 'job'; byte: number };
 export type Anchor = { item: ItemId; offset: number; edge: 'row' };
-type Scope = { view: string; sessionId: string | undefined; topic?: TopicId };
-const scopeKey = (scope: Scope): string => scope.view + (scope.topic ? ':' + scope.topic : '');
+export type Scope = { view: string; sessionId: string | undefined } & ({ type: 'root'; selection: RootSelection } | { type: 'view' });
+const scopeKey = (scope: Scope): string => scope.view + ':' + (scope.type === 'view' ? 'agent' : scope.selection.type === 'all' ? 'all' : 'topic:' + scope.selection.topic);
+const destination = (scope: Scope, topic: string | undefined) => scope.type === 'view' || scope.selection.type === 'all' || scope.selection.topic === topic;
 type Room = { after: number | undefined; epoch: string };
-export type Saved = ({ scope: Scope; anchor: Anchor; last: number } | { scope: Scope; last: number }) & { room?: Room; transcript?: string };
+type Saved = { scope: Scope; anchor?: Anchor; room?: Room; transcript?: string };
+export type ScrollMemory = { positions: Saved[]; ledger?: { view: string; sessionId?: string; epoch: string; lastSeq: number; candidates: [number, Omit<Candidate, 'rows'>][] } };
 type Geometry = { top: number; max: number; viewport: number; width: number; origin: number };
-type Candidate = { row?: RowId; index: number; visible: boolean; status: 'read' | 'unread' | 'own' };
-type PendingSend = Room & { id: number; topic: string; state: 'sent' | 'shown' | 'started' | 'queued' };
+type Candidate = { kind: 'user' | 'assistant'; topic?: TopicId; status: 'read' | 'unread' | 'own'; rows: { row?: RowId; visible: boolean }[] };
+type PendingSend = Room & { id: number; topic: string; origin: 'composer' | 'reply'; state: 'sent' | 'shown' | 'started' | 'queued' };
 type Restore = { at: 'end' } | { at: 'reader'; anchor: Anchor; lead?: true } | { at: 'anchor'; saved: Saved & { anchor: Anchor } };
 type Glide = { from: number; start: number };
 type Mode =
@@ -27,7 +29,9 @@ export type State = {
   saved: Map<string, Saved>;
   generation: number;
   transcript?: string;
-  unread: { candidates: Map<number, Map<string, Candidate>>; lastSeq: number; pendingSends: PendingSend[] };
+  unread: { candidates: Map<number, Candidate>; lastSeq: number; pendingSends: PendingSend[] };
+  ledger?: ScrollMemory['ledger'];
+  divider: { type: 'waiting' } | { type: 'at'; seq: number } | { type: 'cleared' };
 };
 export type Observation = { top: number; max: number; anchor?: Anchor; now: number; focused: boolean; visible: boolean; reducedMotion: boolean };
 export type ScrollEvent =
@@ -35,12 +39,12 @@ export type ScrollEvent =
   | ({ type: 'scroll'; layout: boolean } & Observation)
   | { type: 'layout'; cause: 'layout' }
   | { type: 'layout'; cause: 'toggle'; anchor: Anchor }
-  | { type: 'submit'; id: number; topic?: TopicId; after: number | undefined; epoch: string }
+  | { type: 'submit'; id: number; origin: 'composer' | 'reply'; topic?: TopicId; after: number | undefined; epoch: string }
   | { type: 'send-result'; id: number; result: PromptResult['disposition'] | 'row' | 'failed' }
   | { type: 'item'; topic?: TopicId; seq: number; kind: 'user' | 'assistant' | 'other'; shown: boolean; visible: boolean; appended: boolean; focused: boolean; rows?: { row?: RowId; visible: boolean }[] }
   | ({ type: 'focus' | 'visibility' | 'latest' } & Observation)
   | ({ type: 'resize' } & Observation)
-  | { type: 'merged'; aliases: readonly [from: string, into: string][] }
+  | { type: 'merged'; aliases: readonly [from: TopicId, into: TopicId][] }
   | { type: 'history' }
   | { type: 'reset'; epoch: string }
   | { type: 'scope'; scope: Scope; anchor?: Anchor }
@@ -68,19 +72,23 @@ export type Decision = {
   request?: { type: 'mount'; item: ItemId } | { type: 'load'; item: ItemId; generation: number };
   frame: boolean;
 };
-export function scrollMemory(state: State): Saved[] {
+export function heldAnchor(anchor: Anchor, lookup: (item: ItemId) => Lookup): Anchor {
+  if (anchor.item.kind !== 'message' || anchor.item.row?.kind !== 'unread') return anchor;
+  const item: ItemId = { kind: 'message', seq: anchor.item.seq }, decoration = lookup(anchor.item), content = lookup(item);
+  return decoration.kind === 'mounted' && content.kind === 'mounted' ? { ...anchor, item, offset: anchor.offset + content.row.top - decoration.row.top } : anchor;
+}
+export function scrollMemory(state: State): ScrollMemory {
   const saved = new Map(state.saved), mode = state.mode;
   const target = mode.kind === 'landing' ? mode.target.at === 'unread' ? mode.target.otherwise : mode.target : undefined;
-  if (mode.kind === 'reader' && mode.anchor) saved.set(scopeKey(state.scope), { scope: state.scope, anchor: mode.anchor, last: state.unread.lastSeq });
-  else if (target?.at === 'anchor') saved.set(scopeKey(state.scope), target.saved);
-  else if (target?.at === 'reader') saved.set(scopeKey(state.scope), { scope: state.scope, anchor: target.anchor, last: state.unread.lastSeq });
-  else saved.set(scopeKey(state.scope), { scope: state.scope, last: state.unread.lastSeq });
+  const anchor = mode.kind === 'reader' ? mode.anchor : target?.at === 'anchor' ? target.saved.anchor : target?.at === 'reader' ? target.anchor : undefined;
+  const transient = anchor?.item.kind === 'message' && anchor.item.row?.kind === 'unread';
+  if (!transient || !saved.has(scopeKey(state.scope))) saved.set(scopeKey(state.scope), { scope: state.scope, ...(anchor && !transient ? { anchor } : {}) });
   const current = saved.get(scopeKey(state.scope));
   if (current) saved.set(scopeKey(state.scope), { ...current, ...(state.room === undefined ? {} : { room: state.room }), ...(state.transcript === undefined ? {} : { transcript: state.transcript }) });
-  return [...saved.values()];
+  return { positions: [...saved.values()], ...(state.transcript === undefined ? state.ledger ? { ledger: state.ledger } : {} : { ledger: { view: state.scope.view, sessionId: state.scope.sessionId, epoch: state.transcript, lastSeq: state.unread.lastSeq, candidates: [...state.unread.candidates].map(([seq, { rows: _rows, ...candidate }]) => [seq, candidate]) } }) };
 }
-export function scrollInitial(scope: Scope, memory: Saved[] = []): State {
-  return { mode: { kind: 'landing', target: { at: 'end' } }, scope, saved: new Map(memory.map(saved => [scopeKey(saved.scope), saved])), generation: 0, inTurn: false, unread: { candidates: new Map(), lastSeq: -1, pendingSends: [] } };
+export function scrollInitial(scope: Scope, memory: ScrollMemory = { positions: [] }): State {
+  return restoreLedger({ mode: { kind: 'landing', target: { at: 'end' } }, scope, saved: new Map(memory.positions.map(saved => [scopeKey(saved.scope), saved])), ledger: memory.ledger, divider: { type: 'waiting' }, generation: 0, inTurn: false, unread: { candidates: new Map(), lastSeq: -1, pendingSends: [] } });
 }
 export function scrollWindow(state: State, position: (item: ItemId) => number | undefined, top: number, bottom: number): number {
   const mode = state.mode;
@@ -95,124 +103,114 @@ export function scrollStored(state: State, top: number): State {
   return { ...state, seen: state.seen && { ...state.seen, top } };
 }
 export function unreadSeqs(state: State): number[] {
-  return [...state.unread.candidates].filter(([, rows]) => [...rows.values()].some(row => row.status === 'unread')).map(([seq]) => seq);
+  return [...state.unread.candidates].filter(([, candidate]) => candidate.status === 'unread').map(([seq]) => seq);
 }
-function firstUnread(state: State): { seq: number; row?: RowId } | undefined {
-  let first: { seq: number; row?: RowId } | undefined, index = Infinity;
-  for (const [seq, rows] of state.unread.candidates) for (const row of rows.values()) {
-    if (row.visible && row.status === 'unread' && (!first || seq < first.seq || seq === first.seq && row.index < index)) { first = { seq, row: row.row }; index = row.index; }
-  }
+function firstUnread(state: State, after = -1): number | undefined {
+  let first: number | undefined;
+  for (const [seq, candidate] of state.unread.candidates) if (seq > after && candidate.status === 'unread' && candidate.rows.some(row => row.visible) && (first === undefined || seq < first)) first = seq;
   return first;
 }
-function unread(state: State, event: ScrollEvent | { type: 'clear' }, original = state.unread.candidates): State['unread'] {
+function unread(state: State, event: ScrollEvent | { type: 'clear'; topic?: string }, owned = new WeakSet<Map<number, Candidate>>()): State['unread'] {
   const before = state.unread;
   let result = before;
-  const changed = new Set<number>();
-  const candidates = (seq: number) => {
-    if (result.candidates === original) result = { ...result, candidates: new Map(original) };
-    let rows = result.candidates.get(seq);
-    if (!rows || !changed.has(seq)) { rows = new Map(rows); result.candidates.set(seq, rows); changed.add(seq); }
-    return rows;
-  };
-  const pending = (id: number, value: PendingSend | undefined) => {
-    const sends = result.pendingSends.filter(send => send.id !== id);
-    if (value) sends.push(value);
-    result = { ...result, pendingSends: sends };
+  const set = (seq: number, candidate: Candidate) => {
+    const prior = result.candidates.get(seq);
+    if (prior && prior.kind === candidate.kind && prior.topic === candidate.topic && prior.status === candidate.status && prior.rows.length === candidate.rows.length && prior.rows.every((row, index) => row.visible === candidate.rows[index]?.visible && sameRow(row.row, candidate.rows[index]?.row))) return;
+    if (!owned.has(result.candidates)) { result = { ...result, candidates: new Map(result.candidates) }; owned.add(result.candidates); }
+    result.candidates.set(seq, candidate);
   };
   if (event.type === 'clear') {
-    for (const [seq, rows] of before.candidates) if (Array.from(rows.values()).some(candidate => candidate.status === 'unread' && candidate.visible)) {
-      for (const [key, candidate] of rows) if (candidate.status === 'unread') candidates(seq).set(key, { ...candidate, status: 'read' });
-    }
-  } else if (event.type === 'submit') result = { ...before, pendingSends: [...before.pendingSends.filter(send => send.topic !== (event.topic ?? '')), { id: event.id, topic: event.topic ?? '', after: event.after, epoch: event.epoch, state: 'sent' }] };
+    for (const [seq, candidate] of before.candidates) if (candidate.status === 'unread' && candidate.rows.some(row => row.visible) && (event.topic === undefined || candidate.topic === undefined || candidate.topic === event.topic)) set(seq, { ...candidate, status: 'read' });
+  } else if (event.type === 'submit') result = { ...before, pendingSends: [...before.pendingSends.filter(send => send.topic !== (event.topic ?? '')), { id: event.id, topic: event.topic ?? '', origin: event.origin, after: event.after, epoch: event.epoch, state: 'sent' }] };
   else if (event.type === 'send-result') {
-    const send = before.pendingSends.find(send => send.id === event.id);
-    if (event.result === 'handled' || event.result === 'failed' || event.result === 'row' || send?.state === 'shown') pending(event.id, undefined);
-    else if (send && (event.result === 'queued' || event.result === 'started')) pending(event.id, { ...send, state: event.result });
+    result = { ...before, pendingSends: before.pendingSends.flatMap(send => send.id !== event.id ? [send] : event.result === 'handled' || event.result === 'failed' || event.result === 'row' || send.state === 'shown' ? [] : event.result === 'queued' || event.result === 'started' ? [{ ...send, state: event.result }] : [send]) };
   } else if (event.type === 'merged') {
-    const aliases = new Map(event.aliases);
+    const aliases: ReadonlyMap<string, TopicId> = new Map(event.aliases);
     result = { ...before, pendingSends: before.pendingSends.map(send => ({ ...send, topic: aliases.get(send.topic) ?? send.topic })) };
+    for (const [seq, candidate] of before.candidates) if (candidate.topic && aliases.has(candidate.topic)) set(seq, { ...candidate, topic: aliases.get(candidate.topic) });
   } else if (event.type === 'reset') {
-    if (state.transcript !== undefined && state.transcript !== event.epoch) result = { ...before, candidates: new Map(), lastSeq: -1, pendingSends: [] };
-    else {
-      for (const [seq, rows] of before.candidates) for (const [key, candidate] of rows) if (candidate.visible) candidates(seq).set(key, { ...candidate, visible: false });
-    }
+    if (state.transcript !== undefined && state.transcript !== event.epoch) result = { candidates: new Map(), lastSeq: -1, pendingSends: [] };
+    else for (const [seq, candidate] of before.candidates) set(seq, { ...candidate, rows: [] });
   } else if (event.type === 'scope') {
-    if (state.scope.view === event.scope.view && state.scope.sessionId === event.scope.sessionId) {
-      if (state.scope.topic === event.scope.topic) return before;
-      for (const [seq, rows] of before.candidates) for (const [key, candidate] of rows) if (candidate.visible) candidates(seq).set(key, { ...candidate, visible: false });
+    if (state.scope.view === event.scope.view && state.scope.sessionId === event.scope.sessionId || state.scope.view === '') {
+      if (scopeKey(state.scope) === scopeKey(event.scope) && state.scope.sessionId === event.scope.sessionId) return before;
+      for (const [seq, candidate] of before.candidates) set(seq, { ...candidate, rows: [] });
     } else result = { candidates: new Map(), lastSeq: -1, pendingSends: [] };
   } else if (event.type === 'item') {
     const send = before.pendingSends.filter(send => send.topic === (event.topic ?? '') && send.state !== 'shown').sort((a, b) => Number(a.state === 'queued') - Number(b.state === 'queued') || a.id - b.id)[0];
     const own = event.appended && event.kind === 'user' && send;
-    if (event.kind !== 'other' && !event.shown) {
-      const saved = event.topic ? state.saved.get(scopeKey({ ...state.scope, topic: event.topic })) : undefined;
-      const behind = event.kind === 'assistant' && !!saved && (saved.transcript === undefined || saved.transcript === state.transcript) && event.seq > saved.last;
-      if ((event.appended || behind) && !before.candidates.has(event.seq)) candidates(event.seq).set('', { index: 0, visible: false, status: own ? 'own' : 'unread' });
-    } else if (event.kind !== 'other') {
-      const rows = event.rows?.length ? event.rows : [{ row: undefined, visible: event.visible }];
-      const known = before.candidates.get(event.seq);
-      const target = state.mode.kind === 'landing' ? state.mode.target.at === 'unread' ? state.mode.target.otherwise : state.mode.target : undefined;
-      const restoring = target?.at === 'anchor' ? target.saved : undefined;
-      const baseline = !event.appended && !known && !restoring;
-      const keys = new Set(rows.map(({ row }) => row ? rowKey(row) : ''));
-      for (const [key, candidate] of known ?? []) if (!keys.has(key) && (candidate.visible || candidate.status === 'unread')) candidates(event.seq).set(key, { ...candidate, visible: false, status: candidate.status === 'unread' ? 'read' : candidate.status });
-      rows.forEach(({ row, visible }, index) => {
-        const key = row ? rowKey(row) : '', prior = known?.get(key);
-        const arrived = event.rows?.length ? event.kind === 'user' ? !known?.size : !Array.from(known?.values() ?? []).some(candidate => candidate.row) : !prior?.visible;
-        const isUnread = (prior ? prior.status === 'unread' : Array.from(known?.values() ?? []).some(candidate => candidate.status === 'unread')) && visible || (!!event.rows?.length || event.visible) && arrived && !baseline && !(event.focused && visible && (state.mode.kind === 'following' || state.inTurn)) && (!restoring || event.seq > restoring.last);
-        const status = own || prior?.status === 'own' ? 'own' : isUnread ? 'unread' : 'read';
-        if (prior?.visible !== visible || prior?.status !== status || prior?.index !== index) candidates(event.seq).set(key, { row, index, visible, status });
-      });
-    }
-    if (own) pending(send.id, send.state === 'sent' ? { ...send, state: 'shown' } : undefined);
-    result = { ...result, lastSeq: Math.max(before.lastSeq, event.seq) };
+    const known = before.candidates.get(event.seq);
+    if (event.kind !== 'other') {
+      const rows = event.shown ? (event.rows?.length ? event.rows : [{ visible: event.visible }]) : [];
+      const arriving = event.appended || before.lastSeq >= 0 && event.seq > before.lastSeq;
+      const status = own ? 'own' : known?.status ?? (arriving && !(event.focused && event.shown && event.visible && (state.mode.kind === 'following' || state.inTurn)) ? 'unread' : 'read');
+      set(event.seq, { kind: event.kind, topic: event.topic, status, rows });
+    } else if (known) set(event.seq, { ...known, rows: [] });
+    if (own) result = { ...result, pendingSends: result.pendingSends.flatMap(pending => pending.id !== send.id ? [pending] : send.state === 'sent' ? [{ ...pending, state: 'shown' }] : []) };
   }
   return result;
 }
+function restoreLedger(state: State): State {
+  const ledger = state.ledger;
+  if (!ledger || ledger.view !== state.scope.view || ledger.sessionId !== state.scope.sessionId || state.transcript !== undefined && state.transcript !== ledger.epoch) return state;
+  const candidates = new Map<number, Candidate>(ledger.candidates.map(([seq, candidate]) => [seq, { ...candidate, rows: [] }]));
+  for (const [seq, candidate] of state.unread.candidates) candidates.set(seq, { ...candidate, status: candidates.get(seq)?.status ?? (candidate.status === 'own' ? 'own' : seq > ledger.lastSeq ? 'unread' : 'read') });
+  return { ...state, transcript: ledger.epoch, ledger: undefined, unread: { candidates, lastSeq: ledger.lastSeq, pendingSends: state.unread.pendingSends } };
+}
 export function reduce(previous: State, events: readonly ScrollEvent[]): { state: State; scrolled: boolean } {
-  let state = { ...previous }, scrolled = false;
-  const follow = () => { state.mode = { kind: 'following' }; state.unread = unread(state, { type: 'clear' }, previous.unread.candidates); };
+  let state = { ...previous }, scrolled = false, highest = state.unread.lastSeq;
+  const owned = new WeakSet<Map<number, Candidate>>();
+  const follow = () => { state.mode = { kind: 'following' }; state.unread = unread(state, { type: 'clear' }, owned); };
   for (const event of events) {
+    const boundary = event.type === 'reset' || event.type === 'scope' && (state.scope.view !== event.scope.view || state.scope.sessionId !== event.scope.sessionId);
+    if (boundary && highest > state.unread.lastSeq) state.unread = { ...state.unread, lastSeq: highest };
     const pending = event.type === 'send-result' ? state.unread.pendingSends.find(send => send.id === event.id) : undefined;
-    const nextUnread = unread(state, event, previous.unread.candidates);
+    const nextUnread = unread(state, event, owned);
     if (event.type !== 'scope') state.unread = nextUnread;
     switch (event.type) {
       case 'restore': state.saved = new Map(state.saved).set(scopeKey(event.saved.scope), event.saved); break;
       case 'scope': {
         const sameSession = state.scope.view === event.scope.view && state.scope.sessionId === event.scope.sessionId;
-        if (sameSession && state.scope.topic === event.scope.topic) break;
-        state.saved = new Map(scrollMemory(state).map(saved => [scopeKey(saved.scope), saved]));
+        if (sameSession && scopeKey(state.scope) === scopeKey(event.scope)) break;
+        state.saved = new Map(scrollMemory(state).positions.map(saved => [scopeKey(saved.scope), saved]));
         const target = state.saved.get(scopeKey(event.scope));
         if (!sameSession) state.transcript = state.scope.view === '' ? state.transcript : target && target.scope.sessionId === event.scope.sessionId ? target.transcript : undefined;
-        state.scope = event.scope; state.seen = undefined; state.generation++; state.unread = nextUnread;
+        state.scope = event.scope; state.seen = undefined; state.generation++; state.unread = nextUnread; state.divider = { type: 'waiting' };
+        state = restoreLedger(state);
         state.room = target && target.scope.sessionId === event.scope.sessionId && target.room?.epoch === state.transcript ? target.room : undefined;
         state.inTurn = false; state.turnTop = undefined;
-        const otherwise: Restore = target && 'anchor' in target && target.scope.sessionId === event.scope.sessionId ? { at: 'anchor', saved: target } : { at: 'end' };
-        state.mode = { kind: 'landing', target: sameSession ? { at: 'unread', otherwise } : otherwise };
+        const otherwise: Restore = target?.anchor && target.scope.sessionId === event.scope.sessionId ? { at: 'anchor', saved: { ...target, anchor: target.anchor } } : { at: 'end' };
+        state.mode = { kind: 'landing', target: event.scope.type === 'root' ? { at: 'unread', otherwise } : otherwise };
         break;
       }
       case 'reset': case 'resize': {
         if (event.type === 'resize' && (event.top < -1 || event.top > event.max + 1)) break;
         if (event.type === 'reset' && state.room && state.room.epoch !== event.epoch) { state.room = undefined; state.turnTop = undefined; state.inTurn = false; }
         if (event.type === 'reset' && state.transcript !== undefined && state.transcript !== event.epoch) {
+          state.divider = { type: 'waiting' }; state.ledger = undefined;
           state.saved = new Map([...state.saved].filter(([, saved]) => saved.scope.view !== state.scope.view || saved.scope.sessionId !== state.scope.sessionId));
           if (state.mode.kind === 'landing' && state.mode.target.at === 'anchor') state.mode = { kind: 'landing', target: { at: 'reader', anchor: state.mode.target.saved.anchor } };
         }
         const mode = state.mode;
         state.mode = mode.kind === 'reader' && mode.anchor ? { kind: 'landing', target: { at: 'reader', anchor: mode.anchor } } : mode.kind === 'landing' ? mode : { kind: 'landing', target: { at: 'end' } };
-        if (event.type === 'reset') { state.transcript = event.epoch; state.seen = undefined; state.generation++; }
-        break;
-      }
-      case 'submit': if (event.topic === state.scope.topic) state.unread = unread(state, { type: 'clear' }, previous.unread.candidates); break;
-      case 'send-result':
-        if (pending && pending.topic === (state.scope.topic ?? '') && (event.result === 'started' || event.result === 'row')) {
-          let newest = pending;
-          for (const send of state.unread.pendingSends) if (send.topic === pending.topic && send.state !== 'queued' && send.id > newest.id) newest = send;
-          if (newest.id === pending.id) { state.room = { after: pending.after, epoch: pending.epoch }; state.inTurn = true; state.mode = { kind: 'landing', target: { at: 'sent' } }; state.unread = unread(state, { type: 'clear' }, previous.unread.candidates); }
+        if (event.type === 'reset') {
+          state.transcript = event.epoch; state.seen = undefined; state.generation++;
+          if (state.ledger && state.ledger.epoch !== event.epoch) state.ledger = undefined;
+          state = restoreLedger(state);
         }
         break;
+      }
+      case 'submit': state.divider = { type: 'cleared' }; state.unread = unread(state, { type: 'clear', topic: event.topic ?? '' }, owned); break;
+      case 'send-result':
+        if (pending && pending.origin === 'composer' && destination(state.scope, pending.topic) && (event.result === 'started' || event.result === 'row')) {
+          let newest = pending;
+          for (const send of state.unread.pendingSends) if (send.topic === pending.topic && send.state !== 'queued' && send.id > newest.id) newest = send;
+          if (newest.id === pending.id) { state.room = { after: pending.after, epoch: pending.epoch }; state.inTurn = true; state.mode = { kind: 'landing', target: { at: 'sent' } }; }
+        }
+        if (pending && (event.result === 'started' || event.result === 'row')) state.unread = unread(state, { type: 'clear', topic: pending.topic }, owned);
+        break;
       case 'item':
-        if (state.mode.kind === 'following' && Array.from(nextUnread.candidates.get(event.seq)?.values() ?? []).some(candidate => candidate.visible && candidate.status === 'unread')) state.mode = { kind: 'reader' };
+        if (state.mode.kind === 'following' && nextUnread.candidates.get(event.seq)?.status === 'unread' && nextUnread.candidates.get(event.seq)?.rows.some(row => row.visible)) state.mode = { kind: 'reader' };
         break;
       case 'input': {
         if (event.top < -1 || event.top > event.max + 1) break;
@@ -248,10 +246,26 @@ export function reduce(previous: State, events: readonly ScrollEvent[]): { state
       case 'load-failed': if (state.generation === event.generation && state.mode.kind === 'landing') state.mode = { kind: 'landing', target: { at: 'end' } }; break;
       case 'history': case 'focus': case 'merged': break;
     }
+    if (boundary) { highest = state.unread.lastSeq; for (const seq of state.unread.candidates.keys()) highest = Math.max(highest, seq); }
+    if (event.type === 'item') highest = Math.max(highest, event.seq);
   }
-  if (state.mode.kind === 'landing' && state.mode.target.at === 'unread') {
-    const first = firstUnread(state);
-    if (first) state.mode = { kind: 'landing', target: { at: 'reader', lead: true, anchor: { item: { kind: 'message', seq: first.seq, ...(first.row ? { row: first.row } : {}) }, offset: 0, edge: 'row' } } };
+  if (highest > state.unread.lastSeq) state.unread = { ...state.unread, lastSeq: highest };
+  const candidatesChanged = state.unread.candidates !== previous.unread.candidates || state.scope !== previous.scope;
+  if (candidatesChanged && state.scope.type === 'root' && state.divider.type !== 'cleared') {
+    const target = state.divider.type === 'at' ? state.divider.seq : undefined;
+    const candidate = target === undefined ? undefined : state.unread.candidates.get(target);
+    const hasItems = events.some(event => event.type === 'item');
+    if (target === undefined || hasItems && !candidate?.rows.some(row => row.visible)) {
+      const first = firstUnread(state, target ?? -1);
+      state.divider = first === undefined ? { type: 'waiting' } : { type: 'at', seq: first };
+    }
+  }
+  if (candidatesChanged && state.mode.kind === 'landing' && state.mode.target.at === 'unread') {
+    const first = state.scope.type === 'root' ? state.divider.type === 'at' ? state.divider.seq : undefined : firstUnread(state);
+    if (first !== undefined) {
+      const row: RowId | undefined = state.scope.type === 'root' ? { kind: 'unread', source: { kind: 'item', seq: first } } : undefined;
+      state.mode = { kind: 'landing', target: { at: 'reader', lead: true, anchor: { item: { kind: 'message', seq: first, ...(row ? { row } : {}) }, offset: 0, edge: 'row' } } };
+    }
   }
   return { state, scrolled };
 }
@@ -305,6 +319,7 @@ export function place(previous: State, m: Measure): { state: State; decision: De
       } else if (mode.kind === 'landing') { scrollTop = max; if (m.settled) mode = { kind: 'following' }; }
     }
   }
+  if (mode.kind === 'reader' && mode.anchor) mode = { ...mode, anchor: heldAnchor(mode.anchor, m.lookup) };
   state.mode = awaiting && mode.kind === 'landing' ? { kind: 'landing', target: awaiting } : mode;
   if (mode.kind === 'following' && focused) state.unread = unread(state, { type: 'clear' });
   const top = scrollTop ?? (elastic ? state.seen?.top ?? Math.max(0, Math.min(max, m.top)) : m.top);
@@ -312,21 +327,25 @@ export function place(previous: State, m: Measure): { state: State; decision: De
   state.inTurn = roomTop !== undefined && (mode.kind === 'landing' && mode.target.at === 'sent' || top + m.lead >= roomTop - 1);
   if (!elastic) state.seen = { top, max };
   if (focused && (m.scrolled || m.settled) && mode.kind !== 'landing' && !frame && !request) {
-    for (const [seq, rows] of state.unread.candidates) for (const candidate of rows.values()) {
-      if (!candidate.visible || candidate.status !== 'unread') continue;
-      const found = m.lookup({ kind: 'message', seq, row: candidate.row });
-      if (found.kind === 'mounted' && found.row.top >= top && found.row.bottom <= top + m.dock) {
-        const candidates = new Map(state.unread.candidates), next = new Map(rows);
-        for (const [key, item] of rows) if (item.status === 'unread') next.set(key, { ...item, status: 'read' });
-        candidates.set(seq, next); state.unread = { ...state.unread, candidates };
+    let candidates = state.unread.candidates;
+    for (const [seq, candidate] of state.unread.candidates) {
+      const visible = candidate.rows.filter(row => row.visible);
+      if (candidate.status !== 'unread' || !visible.length) continue;
+      if (visible.every(row => { const found = m.lookup({ kind: 'message', seq, row: row.row }); return found.kind === 'mounted' && found.row.top >= top && found.row.bottom <= top + m.dock; })) {
+        if (candidates === state.unread.candidates) candidates = new Map(candidates);
+        candidates.set(seq, { ...candidate, status: 'read' });
       }
     }
+    if (candidates !== state.unread.candidates) state.unread = { ...state.unread, candidates };
   }
   const counted = new Set<number>();
-  for (const [seq, rows] of state.unread.candidates) for (const candidate of rows.values()) {
-    if (candidate.status !== 'unread' || !candidate.visible) continue;
-    const found = m.lookup({ kind: 'message', seq, row: candidate.row });
-    if ((found.kind === 'mounted' || found.kind === 'unmounted') && found.row.top >= top + m.dock) counted.add(seq);
+  for (const [seq, candidate] of state.unread.candidates) {
+    if (candidate.status !== 'unread') continue;
+    for (const row of candidate.rows) {
+      if (!row.visible) continue;
+      const found = m.lookup({ kind: 'message', seq, row: row.row });
+      if ((found.kind === 'mounted' || found.kind === 'unmounted') && found.row.top >= top + m.dock) counted.add(seq);
+    }
   }
   const windowTop = scrollWindow(state, item => {
     const found = m.lookup(item);

@@ -43,6 +43,6 @@ export const scenarios: Scenarios = {
       { ...base, seq: 7, at: since, final: false, kind: 'assistant', blocks: [{ type: 'thinking', text: 'Check the Alpha implementation.' }], stop: 'pending', error: '' },
     ];
     const move: PageRecord = { type: 'item', item: { ...base, seq: 8, kind: 'retopic', topic: B, ranges: [[0, 0]] } };
-    return { open: [state, { type: 'reset', epoch: 'topics', items, more: false }], steps: [next([move]), next([{ ...state, topics: state.topics.filter(row => row.id !== A).map(row => row.id === B ? { ...row, at: since } : row), merged: [[A, B]], first: B }]), expect({ on: { method: 'GET', path: '/items', body: value => same(value, { before: '0', topic: B, sessionId: session }) }, reply: { status: 200, json: { epoch: 'topics', from: 0, more: false, items: [] } } })], files: {} };
+    return { open: [state, { type: 'reset', epoch: 'topics', items, more: false }], steps: [next([move]), next([{ ...state, topics: state.topics.filter(row => row.id !== A).map(row => row.id === B ? { ...row, at: since } : row), merged: [[A, B]], first: B }])], files: {} };
   },
 };

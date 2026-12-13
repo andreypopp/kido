@@ -9,7 +9,7 @@ import { sessionEntryToContextMessages, type SessionEntry } from "@earendil-work
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { transcript, appendBashOutput } from "./koa-transcript.ts";
 import type { WireItem } from "./koa-records.ts";
-import { countedMessage, selectTopicRows, listedPlace } from './runs.ts';
+import { projectRows, shownInTopic, countedMessage, selectTopicRows, listedPlace } from './runs.ts';
 import { foldTopics, stepTopics, topicList, MESSAGE, TOPIC } from './koa-topics.ts';
 import { parseTopicId, type TopicId } from './records.ts';
 
@@ -57,8 +57,11 @@ test('posts to a new name and a known topic keep call order live and after rebui
   }
   const order = () => view.items().flatMap(item => item.kind === 'assistant' && item.post ? [item.post.call] : []);
   const live = order(); assert.deepEqual(live, ['new', 'known']);
+  const projection = () => { const rows: WireItem[] = JSON.parse(request(view, '/items?topic=all&before=999').join('')).items; const projected = projectRows(rows, row => row, () => undefined, { type: 'all' }, new Set([A, B])); return { groups: projected.groups, rows: projected.rows.map(row => ({ seq: row.seq, kind: row.kind, topic: 'topic' in row ? row.topic : undefined })) }; };
+  const before = projection();
   view.rebuild(entries, 'session', entries.at(-1)?.id);
   assert.deepEqual(order(), live);
+  assert.deepEqual(projection(), before);
 });
 
 test('root output and streamed posts patch with a suffix and rebuild from successful calls only', t => {
@@ -91,6 +94,14 @@ test('root output and streamed posts patch with a suffix and rebuild from succes
   assert.deepEqual(live[1].post, { call: 'post' });
   assert.equal(live[1].topic, A); assert.equal(live[1].final, true);
   assert.equal(countedMessage(live[0]), false); assert.equal(countedMessage(live[1]), true);
+  const all = JSON.parse(request(view, '/items?topic=all&before=99').join(''));
+  assert.equal(all.from, 0);
+  assert.equal(all.more, false);
+  assert.deepEqual(all.items.map((item: WireItem) => item.seq), live.map((item: WireItem) => item.seq));
+  const stored: WireItem = all.items[0]; assert.ok(stored.kind === 'assistant');
+  assert.equal(stored.blocks[1]?.type, 'tool', 'History retains the canonical post_message block');
+  assert.equal(shownInTopic(stored, new Set([A])).blocks[1]?.type, 'text');
+  assert.equal(shownInTopic(stored, new Set<TopicId>()).blocks[1]?.type, 'tool', 'A hidden destination exposes its retained tool block');
   const page = JSON.parse(request(view, '/items?topic=' + A + '&before=99').join(''));
   assert.ok(page.items.some((item: WireItem) => item.seq === 1));
   entries.push({ type: 'message', id: '00000003', parentId: '00000002', timestamp: new Date(2).toISOString(), message }, { type: 'message', id: '00000004', parentId: '00000003', timestamp: new Date(5).toISOString(), message: result });
@@ -266,6 +277,30 @@ test('a sparse topic window counts posts not output and reports coverage', t => 
   assert.equal(page.from, 4); assert.equal(page.more, true); assert.equal(page.items[0].seq, 4);
   assert.equal(page.items.some((item: WireItem) => item.seq === 2), false);
   assert.deepEqual(JSON.parse(request(view, `/items?topic=${B}&before=2`).join('')), { epoch: view.epoch, from: 2, more: false, items: [] });
+});
+test('all history crosses archived-only spans and reopens after restore and merge', t => {
+  const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'); assert.ok(A && B);
+  const topics = foldTopics([A, B].map((topic, index): SessionEntry => ({ type: 'custom', id: 'made' + index, parentId: null, timestamp: new Date(0).toISOString(), customType: TOPIC, data: { topic, change: { type: 'made' } } })));
+  const edit = (change: unknown) => stepTopics(topics, { type: 'custom', id: 'edit', parentId: null, timestamp: new Date(0).toISOString(), customType: TOPIC, data: { topic: B, change } });
+  const view = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages, topics: () => topics }); t.after(() => view.close());
+  const post = (call: string, topic: TopicId, text: string, at: number) => { stepTopics(topics, { type: 'custom', id: call, parentId: null, timestamp: new Date(at).toISOString(), customType: MESSAGE, data: { type: 'post', call, topic, at } }); view.post(call, topic, text, at); };
+  post('old', A, 'old live', 0);
+  for (let seq = 1; seq <= 150; seq++) post('hidden' + seq, B, 'archived', seq);
+  for (let seq = 151; seq <= 251; seq++) post('live' + seq, A, 'live', seq);
+  edit({ type: 'archive', archived: true });
+  const fetchPage = (before: number) => JSON.parse(request(view, '/items?topic=all&before=' + before).join(''));
+  const newest = fetchPage(252); assert.equal(newest.from, 152); assert.equal(newest.more, true); assert.equal(newest.items.length, 100);
+  const oldest = fetchPage(newest.from); assert.deepEqual(oldest.items.map((row: WireItem) => row.seq), [0, 151]); assert.equal(oldest.from, 0); assert.equal(oldest.more, false);
+  const empty = fetchPage(151); assert.deepEqual(empty.items.map((row: WireItem) => row.seq), [0]); assert.equal(empty.more, false);
+  stepTopics(topics, { type: 'custom', id: 'moved-old', parentId: null, timestamp: new Date(0).toISOString(), customType: MESSAGE, data: { type: 'post', call: 'old', topic: B, at: 0 } });
+  const prefix = fetchPage(152); assert.deepEqual(prefix.items.map((row: WireItem) => row.seq), [151]); assert.equal(prefix.from, 0); assert.equal(prefix.more, false);
+  const remaining = fetchPage(252); assert.equal(remaining.from, 152); assert.equal(remaining.more, true);
+  edit({ type: 'archive', archived: false });
+  const restored = fetchPage(151); assert.equal(restored.from, 51); assert.equal(restored.items.length, 100); assert.equal(restored.more, true);
+  edit({ type: 'merge', into: A });
+  const merged = fetchPage(151); assert.equal(merged.from, 51); assert.equal(merged.items.length, 100); assert.equal(merged.more, true);
+  const child = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages }); t.after(() => child.close());
+  assert.deepEqual(JSON.parse(request(child, '/items?topic=all&before=0').join('')), { error: 'The history scope is invalid' });
 });
 test('large resets keep a stalled stream open until live output exceeds the cap', t => {
   const parent = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages });
@@ -966,4 +1001,8 @@ test('a page that ends between work and its closing post still holds that post',
   view.post('post', C, 'Answer in C', 3);
   const page: WireItem[] = JSON.parse(request(view, `/items?topic=${C}&before=2`).join('')).items;
   assert.deepEqual(selectTopicRows(page, (item: WireItem) => item, () => undefined, A, 0).map(item => item.seq), [0], 'W is C\'s, so A shows only its own message');
+  const all = JSON.parse(request(view, '/items?topic=all&before=2').join(''));
+  assert.equal(all.from, 0); assert.equal(all.more, false);
+  assert.deepEqual(all.items.map((row: WireItem) => row.seq), [0, 1, 2]);
+  assert.deepEqual(projectRows<WireItem>(all.items, row => row, () => undefined, { type: 'all' }, new Set([A, C])).groups, [{ topic: A, first: 0, last: 0 }, { topic: C, first: 1, last: 2 }]);
 });

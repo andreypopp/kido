@@ -1,9 +1,23 @@
 import type { WireItem } from '../koa-records.ts';
 import { runParts, runOwner, runOf, sourceKey, visibleText, type Source, type RunContext } from '../runs.ts';
 
-export type RowId = { kind: 'text'; source: Extract<Source, { kind: 'block' }> } | { kind: 'run'; source: Source };
-export const rowKey = (row: RowId) => (row.kind === 'run' ? 'run:' : '') + sourceKey(row.source);
-export const sameRow = (a: RowId | undefined, b: RowId | undefined) => a === b || !!a && !!b && a.kind === b.kind && a.source.seq === b.source.seq && (a.source.kind === 'item' ? b.source.kind === 'item' : b.source.kind === 'block' && a.source.index === b.source.index);
+export type RowId = { kind: 'text'; source: Extract<Source, { kind: 'block' }> } | { kind: 'run'; source: Source } | { kind: 'unread'; source: Extract<Source, { kind: 'item' }> };
+export const rowKey = (row: RowId) => {
+  switch (row.kind) {
+    case 'run': return 'run:' + sourceKey(row.source);
+    case 'unread': return 'unread:' + sourceKey(row.source);
+    case 'text': return sourceKey(row.source);
+  }
+};
+export function sameRow(a: RowId | undefined, b: RowId | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.source.seq !== b.source.seq) return false;
+  switch (a.kind) {
+    case 'unread': return b.kind === 'unread';
+    case 'text': return b.kind === 'text' && a.source.index === b.source.index;
+    case 'run': return b.kind === 'run' && (a.source.kind === 'item' ? b.source.kind === 'item' : b.source.kind === 'block' && a.source.index === b.source.index);
+  }
+}
 
 export type SeqRange = { from: number; to: number };
 

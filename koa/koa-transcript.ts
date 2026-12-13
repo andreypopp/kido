@@ -1,6 +1,6 @@
 import { messageTopic, postMessage, resolveTopicRef, resolveTopic, firstTopic, topicList, pairedBashTopic, type Topics } from './koa-topics.ts';
-import { parseTopicId, type TopicId } from './records.ts';
-import { countedMessage, visibleText, runParts, runOf, selectTopicRows, placeInTopic, fileSegments, segmentEdges, isMessage, isWork, listedPlace, type Placed, type RunContext } from './runs.ts';
+import { parseTopicId, parseRootSelection, type RootSelection, type TopicId } from './records.ts';
+import { projectRows, segmentTopics, countedMessage, visibleText, runParts, runOf, placeInTopic, fileSegments, segmentEdges, isMessage, isWork, listedPlace, type Placed, type RunContext } from './runs.ts';
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { later } from "./koa-timer.ts";
 import { respond, serveFile } from "./koa-http.ts";
@@ -221,32 +221,38 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     for (const req of subscribers) body(req, line, "live");
   };
   const flushRecord = (bytes: number, id: number): Extract<PageRecord, { type: "flush" }> => ({ type: "flush", id, t: Date.now(), bytes });
-  const window = (before: number, topic?: TopicId) => {
+  const window = (before: number, selection?: RootSelection) => {
     listed = topics ? new Set(topicList(topics()).map(row => row.id)) : undefined;
-    try { return windowRows(before, topic); } finally { listed = undefined; }
+    try { return windowRows(before, selection); } finally { listed = undefined; }
   };
-  const windowRows = (before: number, topic?: TopicId) => {
+  const windowRows = (before: number, selection?: RootSelection) => {
     const end = Math.min(before, items.length);
-    if (!topic) {
+    if (!selection) {
       let start = end, messages = 0;
       while (start > 0 && messages < MAX_WEBVIEW_WINDOW_MESSAGES) { start--; if (countedMessage(items[start])) messages++; }
       while (start > 0 && runParts(items[start])[0]?.kind !== 'boundary') start--;
       for (let row = items[start]; start > 0 && start < end && row && !isMessage(placed(row)); row = items[start]) start--;
       return { items: items.slice(start, end).map(item => wireItem(item)), more: start > 0, from: start < end ? start : before };
     }
-    const primary = topics !== undefined && firstTopic(topics()) === topic;
-    const filing = fileSegments(items, placed), filed = (item: Parameters<typeof placed>[0]): Placed => ({ ...placed(item), filed: filing.get(item.seq) });
-    const selected = selectTopicRows(items.slice(0, end), placed, item => item.kind === 'annotations' ? item.reply.seq : undefined, topic, primary ? 0 : undefined, filing);
-    const positions = new Map(selected.map((item, index) => [item.seq, index]));
-    const context: RunContext = { items: seq => { const index = positions.get(seq); return index === undefined ? undefined : selected[index]; }, previous: seq => { const index = positions.get(seq); return index === undefined ? undefined : selected[index - 1]?.seq; }, next: seq => { const index = positions.get(seq); return index === undefined ? undefined : selected[index + 1]?.seq; }, owners: new Map() };
+    const live = new Set(topics ? topicList(topics()).filter(row => !row.archived).map(row => row.id) : []);
+    const filing = fileSegments(items, placed), primary = selection.type === 'topic' && topics !== undefined && firstTopic(topics()) === selection.topic;
+    const projected = projectRows(items.slice(0, end), placed, item => item.kind === 'annotations' ? item.reply.seq : undefined, selection, live, primary ? 0 : undefined, filing);
+    const selected = projected.rows, positions = new Map(selected.map((item, index) => [item.seq, index]));
+    const context: RunContext = { breakBefore: seq => projected.breaks.has(seq), items: seq => { const index = positions.get(seq); return index === undefined ? undefined : selected[index]; }, previous: seq => { const index = positions.get(seq); return index === undefined ? undefined : selected[index - 1]?.seq; }, next: seq => { const index = positions.get(seq); return index === undefined ? undefined : selected[index + 1]?.seq; }, owners: new Map() };
     let start = selected.length, messages = 0;
     while (start > 0 && messages < MAX_WEBVIEW_WINDOW_MESSAGES) { start--; if (countedMessage(selected[start])) messages++; }
     const part = runParts(selected[start])[0];
     if (part && part.kind !== 'boundary') { const owner = runOf(context, part.source); if (owner) start = positions.get(owner.seq) ?? start; }
+    if (selection.type === 'all') {
+      const tail = selected.slice(start), from = start > 0 ? tail[0]?.seq ?? 0 : 0, answer = new Map(tail.map(row => [row.seq, row]));
+      for (const row of tail) for (const edge of segmentEdges(filing.get(row.seq))) { const item = items[edge.seq]; if (item) answer.set(item.seq, item); }
+      return { items: [...answer.values()].sort((a, b) => a.seq - b.seq).map(wireItem), from, more: start > 0 };
+    }
+    const topic = selection.topic, filed = (item: Parameters<typeof placed>[0]): Placed => ({ ...placed(item), filed: segmentTopics(filing.get(item.seq)) });
     const tail = selected.slice(start), first = tail.find(item => placeInTopic(filed(item), topic) === 'own')?.seq;
     const rows = primary ? tail : tail.filter(item => placeInTopic(filed(item), topic) !== 'wide' || first !== undefined && item.seq >= first), from = rows[0]?.seq ?? before;
     const shown = new Set(rows.map(row => row.seq)), edges = new Map<number, Item>();
-    for (const row of rows) if (isWork(placed(row))) for (const edge of segmentEdges(items, placed, row.seq)) if (!shown.has(edge.seq)) edges.set(edge.seq, edge);
+    for (const row of rows) if (isWork(placed(row))) for (const edge of segmentEdges(filing.get(row.seq))) { const item = items[edge.seq]; if (item && !shown.has(edge.seq)) edges.set(edge.seq, item); }
     const answer = [...rows, ...edges.values()].sort((a, b) => a.seq - b.seq);
     return { items: answer.map(row => wireItem(row)), from, more: items.some(item => item.seq < from && (placeInTopic(filed(item), topic) === 'own' || primary && placeInTopic(filed(item), topic) === 'wide')) };
   };
@@ -598,7 +604,7 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     } else if (request.method === "GET" && url.pathname === "/items") {
       flush();
       const before = Number(url.searchParams.get("before"));
-      const topic = parseTopicId(url.searchParams.get('topic'));
+      const topic = parseRootSelection(url.searchParams.get('topic'));
       if (!Number.isSafeInteger(before) || before < 0 || (topics ? !topic : url.searchParams.has('topic'))) respond(req, 400, JSON.stringify({ error: 'The history scope is invalid' }));
       else respond(req, 200, JSON.stringify({ epoch, ...window(before, topic) }));
     } else if (request.method === "GET" && url.pathname === "/events") {

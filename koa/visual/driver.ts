@@ -25,7 +25,7 @@ function requireLessEqual(a: number, b: number, message = ""): void { require(a 
 function requireGreaterEqual(a: number, b: number, message = ""): void { require(a >= b, message); }
 export async function run(context: Context, browser: Browser, shared?: Page): Promise<void> {
 if (context.fixture === 'TopicsWidget') {
-  const initial = `const NativeDate=Date;window.Date=class extends NativeDate{constructor(...args){super(...(args.length?args:[1700000012000]))}static now(){return 1700000012000}};history.replaceState({scroll:[],drafts:[],since:[],topics:[['widget-session','aaaaaaaa']]},'');`;
+  const initial = `const NativeDate=Date;window.Date=class extends NativeDate{constructor(...args){super(...(args.length?args:[1700000012000]))}static now(){return 1700000012000}};history.replaceState({scroll:{positions:[]},drafts:[],since:[],topics:[['widget-session','aaaaaaaa']]},'');`;
   const web = await context.start(browser, 'topics-widget', context.selection?.has('drag-merge') || context.selection?.has('drag-move') ? 'drag' : 'widget', context.replayRoot(), { width: 1080, height: 800 }, [initial]);
   const show = async (colour: string) => { await web.locator('#topics .ko-topic[data-topic-colour="' + colour + '"]').click(); await context.until(web, '!document.querySelector("#presentation")'); await ready(web); };
   const advance = async () => { equal(await js(web, "fetch('/replay/next',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(r=>r.status)"),200); };
@@ -122,6 +122,7 @@ if (context.fixture === 'TopicsWidget') {
   await show('5');await js(web,`window.composer.setText("Can the sidebar show a job's log in a float?")`);await web.locator('#prompt .cm-content').press('Enter');await context.until(web,"document.querySelector('#items').textContent.includes('sidebar show')");await capture('unnamed');
   await web.locator('#topics .ko-topic[data-topic-colour="5"] .ko-topic-name').dblclick();await context.until(web,"!!document.querySelector('#topics input')");await capture('rename');await web.locator('#topics input').press('Escape');
   equal(await js(web,"document.activeElement.closest('#prompt')!==null"),true,'Rename Escape returns focus to the composer');
+  await context.until(web,"!!document.querySelector('#prompt .cm-editor.cm-focused')");
   await js(web,"(()=>{const dt=new DataTransfer(),from=document.querySelector('#topics .ko-topic[data-topic-colour=\"5\"]'),into=document.querySelector('#topics .ko-topic[data-topic-colour=\"1\"]');from.dispatchEvent(new DragEvent('dragstart',{bubbles:true,dataTransfer:dt}));into.dispatchEvent(new DragEvent('dragover',{bubbles:true,cancelable:true,dataTransfer:dt}));return true})()");await capture('merge');
   await js(web,"document.querySelector('#topics .ko-topic[data-topic-colour=\"5\"]').dispatchEvent(new DragEvent('dragend',{bubbles:true}))");await show('0');await js(web,"(()=>{const s=document.querySelector('#scroll');s.scrollTop=0;s.dispatchEvent(new Event('scroll'));return true})()");await ready(web);
   await js(web,"(()=>{const dt=new DataTransfer(),from=document.querySelector('#topics .ko-topic[data-topic-colour=\"1\"]'),into=document.querySelector('#items .user');from.dispatchEvent(new DragEvent('dragstart',{bubbles:true,dataTransfer:dt}));into.dispatchEvent(new DragEvent('dragover',{bubbles:true,cancelable:true,dataTransfer:dt}));return true})()");await context.until(web,"!!document.querySelector('.topic-over')");await web.mouse.move(700,500);await context.until(web,"JSON.stringify(Array.from(document.querySelectorAll('#topics>.ko-topics .ko-topic:not(.ko-topic-archived):not(.ko-topic-new)'),row=>row.dataset.topicColour))===JSON.stringify(['0','1','2','3','5'])");await capture('move');await js(web,"document.querySelector('#topics .ko-topic[data-topic-colour=\"1\"]').dispatchEvent(new DragEvent('dragend',{bubbles:true}))");
@@ -141,7 +142,7 @@ if (context.fixture === 'TopicsWidget') {
   await web.locator('#topics .ko-popup .ko-topic[data-topic-colour="2"]').click();await context.until(web,"!document.querySelector('#topics .ko-popup')&&!document.querySelector('#presentation')");equal(await js(web,"document.activeElement.closest('#prompt')!==null"),true,'A popup choice focuses the composer');return;
 }
 if (context.fixture === 'TopicOrder') {
-  const initial = `history.replaceState({scroll:[],drafts:[],since:[],topics:[['00000000-0000-7000-8000-000000000001','aaaaaaaa']]},'');`;
+  const initial = `history.replaceState({scroll:{positions:[]},drafts:[],since:[],topics:[['00000000-0000-7000-8000-000000000001','aaaaaaaa']]},'');`;
   const web = await context.start(browser, 'topic-messages', 'TopicOrder', context.replayRoot(), { width: 400, height: 900 }, [initial]);
   await context.until(web, "!!document.querySelector('.ko-topics-line-name')");
   await web.locator('#topics button.ko-topics-line').click();
@@ -156,7 +157,7 @@ if (context.fixture === 'TopicOrder') {
   await web.keyboard.up('Control'); context.captured.add('order'); return;
 }
 if (context.fixture === 'TopicMessages') {
-  const initial = `history.replaceState({scroll:[],drafts:[],since:[],topics:[['00000000-0000-7000-8000-000000000001','aaaaaaaa']]},'');Date.now=()=>1794177130000;`;
+  const initial = `history.replaceState({scroll:{positions:[]},drafts:[],since:[],topics:[['00000000-0000-7000-8000-000000000001','aaaaaaaa']]},'');Date.now=()=>1794177130000;`;
   const web = await context.start(browser, 'topic-messages', 'TopicMessages', context.replayRoot(), { width: 1100, height: 900 }, [initial]);
   const capture = async (name: string) => { for (const theme of ['light', 'dark'] as const) { await context.setTheme(theme); await context.pageSnapshot(name + '-' + theme, 'testKoaTopicMessages()'); } };
   const openRun = async () => { await web.locator('#items .transcript-run > .ko-run-line').first().click(); };
@@ -182,7 +183,7 @@ if (context.fixture === 'TopicMessages') {
   await capture('no-post'); return;
 }
 if (context.fixture === 'Topics') {
-  const initial = `history.replaceState({scroll:[],drafts:[],since:[],topics:[[${JSON.stringify(session)},new URL(location.href).searchParams.has('beta')?${JSON.stringify(B)}:${JSON.stringify(A)}]]},'');Date.now=()=>${now};`;
+  const initial = `history.replaceState({scroll:{positions:[]},drafts:[],since:[],topics:[[${JSON.stringify(session)},new URL(location.href).searchParams.has('beta')?${JSON.stringify(B)}:${JSON.stringify(A)}]]},'');Date.now=()=>${now};`;
   const web = await context.start(browser, 'topics', 'topics', context.replayRoot(), { width: 680, height: 900 }, [initial]);
   async function capture(name: string) { for (const theme of ['light', 'dark'] as const) { await context.setTheme(theme); await context.pageSnapshot(name + '-' + theme, 'testKoaWebviewTopics()'); } }
   await context.until(web, `document.body.dataset.sessionId===${JSON.stringify(session)}&&!!document.querySelector('#dialogs .koa-question')`);

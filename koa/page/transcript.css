@@ -2,6 +2,7 @@
 #transcript{overflow:clip;display:flow-root;position:relative;max-width:var(--measure);margin:0;padding:calc(round(calc(var(--px) * 14),1px) + var(--ko-inset-top,0px)) var(--side) calc(var(--dock-h,96px) + var(--s-4));font:var(--fs-ui)/var(--lh-ui) var(--prose)}
 @container (width < calc(750em / 13)){#transcript{padding:calc(round(calc(var(--px) * 10),1px) + var(--ko-inset-top,0px)) var(--side) calc(var(--dock-h,96px) + var(--s-4))}}
 .msg{margin:0}
+#items .ko-unread{padding-inline:0}
 .ko-prose{position:relative}
 .user.ko-band{margin-inline:calc(var(--side) * -1);color:var(--ko-fg);display:flow-root}
 .user .t{min-width:0;overflow-wrap:anywhere}
