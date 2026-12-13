@@ -1,20 +1,37 @@
 import type { Block, WireItem } from './koa-records.ts';
 import type { TopicId } from './records.ts';
 
-export type Placed = { kind: WireItem['kind']; topic?: TopicId; stop?: string; error?: string };
+export type Placed = { kind: WireItem['kind']; topic?: TopicId; stop?: string; error?: string; blocks?: readonly Block[]; filed?: readonly TopicId[] };
+export function fileSegments<T extends { seq: number }>(items: Iterable<T>, placed: (item: T) => Placed): Map<number, readonly TopicId[]> {
+  const filing = new Map<number, readonly TopicId[]>();
+  let pending: number[] = [], posts: TopicId[] | undefined, start: TopicId | undefined;
+  const close = () => { if (!posts && start) for (const seq of pending) filing.set(seq, [start]); pending = []; posts = undefined; };
+  for (const item of items) {
+    const place = placed(item);
+    if (place.kind === 'user') { close(); start = place.topic; if (!place.topic) pending.push(item.seq); }
+    else if (place.kind === 'assistant' && place.topic) {
+      if (!place.blocks?.some(visibleText)) continue;
+      if (!posts) { posts = []; for (const seq of pending) filing.set(seq, posts); pending = []; }
+      if (!posts.includes(place.topic)) posts.push(place.topic);
+    } else if (place.kind === 'assistant') { if (posts) { start = posts.at(-1); posts = undefined; } pending.push(item.seq); }
+  }
+  return filing;
+}
 export function placeInTopic(item: Placed, topic: TopicId, fresh = false): 'own' | 'wide' | 'none' {
   if (fresh && item.kind !== 'notify' && item.kind !== 'command') return 'none';
   switch (item.kind) {
-    case 'assistant': return item.topic ? item.topic === topic ? 'own' : 'none' : 'wide';
-    case 'agent': case 'job': case 'notice': return 'wide';
-    case 'user': case 'bash': return item.topic ? item.topic === topic ? 'own' : 'none' : 'wide';
+    case 'assistant': { const topics = item.topic ? [item.topic] : item.filed; return topics ? topics.includes(topic) ? 'own' : 'none' : 'wide'; }
+    case 'agent': case 'job': return item.topic ? item.topic === topic ? 'own' : 'none' : 'wide';
+    case 'notice': return 'wide';
+    case 'user': { const topics = item.topic ? [item.topic] : item.filed; return topics ? topics.includes(topic) ? 'own' : 'none' : 'wide'; }
+    case 'bash': return item.topic ? item.topic === topic ? 'own' : 'none' : 'wide';
     case 'notify': case 'command': return item.topic ? item.topic === topic ? 'own' : 'none' : 'wide';
     case 'summary': return 'wide';
     case 'retopic': case 'annotations': return 'none';
   }
 }
-export function selectTopicRows<T extends { seq: number }>(items: Iterable<T>, placed: (item: T) => Placed, reply: (item: T) => number | undefined, topic: TopicId, since?: number): T[] {
-  const rows = [...items], own = new Set(rows.filter(item => placeInTopic(placed(item), topic) === 'own').map(item => item.seq));
+export function selectTopicRows<T extends { seq: number }>(items: Iterable<T>, given: (item: T) => Placed, reply: (item: T) => number | undefined, topic: TopicId, since?: number, filing?: Map<number, readonly TopicId[]>): T[] {
+  const rows = [...items], segments = filing ?? fileSegments(rows, given), placed = (item: T): Placed => ({ ...given(item), filed: segments.get(item.seq) }), own = new Set(rows.filter(item => placeInTopic(placed(item), topic) === 'own').map(item => item.seq));
   const first = rows.find(item => own.has(item.seq))?.seq, floor = first === undefined ? since : since === undefined ? first : Math.min(first, since);
   return rows.filter(item => {
     const target = reply(item);
@@ -41,7 +58,7 @@ export function runParts(item: WireItem | undefined): RunPart[] {
   if (!item) return [{ kind: 'boundary' }];
   const notice = isRunNotice(item) ? [{ kind: 'notice' as const, source: { kind: 'item' as const, seq: item.seq } }] : [];
   switch (item.kind) {
-    case 'assistant': return [...item.blocks.flatMap((block, index): RunPart[] => block.type === 'text' ? visibleText(block) ? [{ kind: 'boundary' }] : [] : [{ kind: 'step', source: { kind: 'block', seq: item.seq, index } }]), ...notice];
+    case 'assistant': return [...item.blocks.flatMap((block, index): RunPart[] => block.type === 'text' ? visibleText(block) ? [{ kind: 'boundary' }] : [] : (block.type === 'output' || block.type === 'thinking' && !block.redacted) && !block.text.trim() && (item.final || block.ended !== undefined) ? [] : [{ kind: 'step', source: { kind: 'block', seq: item.seq, index } }]), ...notice];
     case 'agent': case 'job': return [{ kind: 'step', source: { kind: 'item', seq: item.seq } }];
     default: return notice.length ? notice : [{ kind: 'boundary' }];
   }

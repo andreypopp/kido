@@ -1,4 +1,5 @@
-import { newestTopic, type Topic } from '../koa-records.ts';
+import { newestTopic, type Topic, type TopicChild } from '../koa-records.ts';
+import type { TopicKid } from '../../webview/ui/topic-row.ts';
 import type { TopicId } from '../records.ts';
 
 export function createTopics(deps: { mint(): TopicId; changed(): void; since?: readonly [TopicId, string, number][] }) {
@@ -52,4 +53,22 @@ export function createTopics(deps: { mint(): TopicId; changed(): void; since?: r
     },
     memory: (): [string, TopicId][] => [...sessions].flatMap<[string, TopicId]>(([id, value]) => id === undefined ? [] : [[id, value.shown]]),
   };
+}
+
+export function topicKids(children: readonly TopicChild[], resolve: (topic: TopicId) => TopicId, seen: (topic: TopicId) => number | undefined, time: (child: TopicChild) => string): Map<TopicId, TopicKid[]> {
+  const byId = new Map(children.map(child => [child.id, child]));
+  const topicOf = (child: TopicChild, hops = 0): TopicId | undefined => { if (child.topic) return resolve(child.topic); const parent = child.parent === undefined || hops > 64 ? undefined : byId.get(child.parent); return parent ? topicOf(parent, hops + 1) : undefined; };
+  const shown = (child: TopicChild, topic: TopicId) => { if (child.status !== 'ended' && child.status !== 'failed') return true; const boundary = seen(topic); return child.endSeq !== undefined && (boundary === undefined || boundary < child.endSeq); };
+  const result = new Map<TopicId, TopicKid[]>(), under = new Map<string | undefined, TopicChild[]>();
+  for (const child of children) { const parent = child.parent !== undefined && byId.has(child.parent) ? child.parent : undefined; under.set(parent, [...under.get(parent) ?? [], child]); }
+  const visit = (parent: string | undefined, depth: number, hops: number) => {
+    if (hops > 64) return;
+    for (const child of under.get(parent) ?? []) {
+      const topic = topicOf(child), visible = !!topic && shown(child, topic);
+      if (topic && visible) result.set(topic, [...result.get(topic) ?? [], { id: child.id, name: child.kind === 'agent' ? '@' + child.name : child.name, depth, status: child.status, time: time(child) }]);
+      visit(child.id, visible ? depth + 1 : depth, hops + 1);
+    }
+  };
+  visit(undefined, 0, 0);
+  return result;
 }

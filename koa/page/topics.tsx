@@ -6,7 +6,7 @@ import { TopicTitle } from '../../webview/ui/topic-title.tsx';
 import { Popup, type Anchor } from '../../webview/ui/popup.tsx';
 import { createTopicOrder, type TopicRow } from '../../webview/ui/topic-row.ts';
 
-type Model = { rows: TopicRow[]; current: string; newId: string; form: 'wide' | 'narrow'; walking: boolean; focus(): void; onShow(id: string): void; onName(id: string, name: string): void; onArchive(id: string, archived: boolean): void; onMerge(from: string, into: string): void; onDrag(id: string | undefined): void };
+type Model = { rows: TopicRow[]; current: string; newId: string; form: 'wide' | 'narrow'; walking: boolean; focus(): void; onShow(id: string): void; onName(id: string, name: string): void; onArchive(id: string, archived: boolean): void; onMerge(from: string, into: string): void; onDrag(id: string | undefined): void; onChild(id: string): void };
 function TopicsView({ model, host, register, order }: { model: Model; host: HTMLElement; register(close: () => boolean): void; order: ReturnType<typeof createTopicOrder> }) {
   const [menu, setMenu] = useState<{ word: HTMLElement; anchor: Anchor }>();
   const gesture = useRef({ active: false, pending: false }), walkHold = useRef({}), popupHold = useRef({}), popupInteractions = useRef({});
@@ -21,6 +21,7 @@ function TopicsView({ model, host, register, order }: { model: Model; host: HTML
     onName: (id: string, name: string) => after(() => model.onName(id, name)),
     onArchive: (id: string, archived: boolean) => after(() => model.onArchive(id, archived)),
     onMerge: (from: string, into: string) => after(() => model.onMerge(from, into)),
+    onChild: (id: string) => after(() => { setMenu(undefined); model.onChild(id); }),
     onDrag: (id: string | undefined) => { if (id === undefined) after(() => model.onDrag(id)); else model.onDrag(id); },
   };
   useLayoutEffect(() => {

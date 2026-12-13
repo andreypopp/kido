@@ -39,8 +39,8 @@ export type Annotation = { type: "question"; range: [number, number] } & ({ kind
 export type Item = { seq: number; revision: number; at: number; final: boolean } & (
   { kind: "user"; index: number; text: string; images: ImageRef[]; attachments: Attachment[] } |
   { kind: "assistant"; post?: { call: string }; blocks: Block[]; stop: string; error: string; ended?: number; lifecycle: "streaming" | "ended" } |
-  { kind: "agent"; direction: "in"; from: AgentRef; text: Text; inbound: Inbound } |
-  { kind: "job"; job: WireJob; event: { type: "ended"; end: JobEnd; tail: Text } | { type: "stream"; batch: Text; omitted: number; cut: boolean } } |
+  { kind: "agent"; direction: "in"; from: AgentRef; text: Text; inbound: Inbound; topic?: TopicId } |
+  { kind: "job"; topic?: TopicId; job: WireJob; event: { type: "ended"; end: JobEnd; tail: Text } | { type: "stream"; batch: Text; omitted: number; cut: boolean } } |
   { kind: "annotations"; reply: { seq: number; block: number }; annotations: Annotation[] } |
   { kind: 'retopic'; ranges: [first: number, last: number][]; topic: TopicId } |
   { kind: "notify"; topic?: TopicId; level: NotifyLevel; text: Text } |
@@ -68,7 +68,9 @@ export type LogChunk = { start: number; end: number; data: string };
 type ViewEntry = { id: string; name: string; type: "agent" | "job" };
 export type View = { id: string; path: ViewEntry[] } & ({ type: "root" } | { type: "subagent" } | { type: "job"; job: JobSnapshot; record: string });
 export type StateData = { pathEditor: boolean; compaction: 'idle' | 'running'; agents: { name: string; target: { type: "view"; id: string } | { type: "pane"; pane: string } }[]; bash: Bash[]; working: boolean; since?: number; aborted: boolean; name: string; model?: { provider: string; id: string }; thinking?: ThinkingLevel; levels: ThinkingLevel[]; context?: { tokens: number | null; window: number; percent: number | null }; cwd: string; home: string; sessionId?: string; sessionFile?: string; queue: { steering: readonly QueuedPrompt[]; followUp: readonly QueuedPrompt[] }; dialogs: Dialog[]; statuses: Record<string, string>; editor?: { id: string; text: string; attachments?: Attachment[]; topic?: TopicId }; edit?: { pane: string; editor: string }; life: Life };
-export type RootState = StateData & { view: Extract<View, { type: 'root' }>; topics: Topic[]; merged: [from: TopicId, into: TopicId][]; first?: TopicId };
+export type ChildStatus = 'works' | 'waits' | 'failed' | 'ended';
+export type TopicChild = { id: string; kind: 'agent' | 'job'; name: string; parent?: string; topic?: TopicId; status: ChildStatus; started?: number; ended?: number; endSeq?: number };
+export type RootState = StateData & { view: Extract<View, { type: 'root' }>; topics: Topic[]; merged: [from: TopicId, into: TopicId][]; first?: TopicId; children?: TopicChild[] };
 export type State = RootState | (StateData & { view: Exclude<View, { type: 'root' }> });
 export function pathArg(block: Block | undefined): string | undefined {
   if (block?.type !== "tool" || !["read", "edit", "write"].includes(block.name)) return;

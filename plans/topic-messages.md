@@ -71,6 +71,16 @@ as the one formatter.
     The user approved the designer's details ("The widget's
     order").
 
+19. The root agent's work steps are partitioned between topics, by
+    the posts that follow them ("Where a run's steps show"). This
+    replaces decision 14 where the two conflict: only an open
+    segment shows in every chat. A segment never crosses a user's
+    message.
+
+20. Subagents and jobs show in the topics widget under their topic
+    ("Children in the widget"). The user approved the mockup and
+    its rules.
+
 ## The model
 
 **Messages have topics; nothing else does.** A message is a user's
@@ -95,9 +105,12 @@ The compiler names the places that need a label
 text is prose, also the text that a fork copied from a root; a
 copied `post_message` call is there a plain tool step.
 
-**A step is a session-wide row.** A run has no topic, so its steps
-show in every chat, by the rule that a session-wide notice has
-today ("Where a run's steps show").
+**A step belongs to the messages around it.** A run has no topic.
+Its steps show in the chats of the posts that end their segment,
+else in the chat of the message that started it, and in every chat
+while the segment is open. The projection derives this
+from the order of the rows; nothing stores it ("Where a run's steps
+show").
 
 ## Topics of messages
 
@@ -188,8 +201,9 @@ schema has no such argument.
 - Each delivery that the extension makes for that child or job puts
   the recorded topic in the message's details: the details types of
   `koa/records.ts` get `topic?: TopicId`. The handler writes the
-  line from it. The transcript does not read it: the row is a step
-  and shows in every chat.
+  line from it, and the transcript gives the row that topic: a
+  subagent's and a job's row show in the topic of their work, as a
+  step of that chat's run.
 - A resume and `message_agent` keep the recorded topic. With
   `resume_from` of a recorded child the argument is optional; when
   it is given, it replaces the record, because the agent can give a
@@ -259,50 +273,80 @@ goes back to the planner.
 
 ## Where a run's steps show
 
-The user's decision: in every topic's chat. The existing case for it
-is the session-wide row. `placeInTopic` (`koa/runs.ts:5`) gives
-`wide` for the model's item, for a subagent's and a job's row and
-for an extension's notice, and for a user's message that has no
-topic. A user's message with a topic, a post, a `!` command and a
-typed command's row stay `own`.
+The user's decision 19. The rule is derived when a chat is
+projected, from the order of the rows, with no stored state. It
+extends the one projection, `selectTopicRows` in `koa/runs.ts`,
+which the host's history window and the page both use; there is no
+second mechanism.
 
-What follows from the rules that a session-wide row has:
+- **A message** is a user's message, a post (a post item that shows
+  text; an emptied post item is none) or an input with no topic (a
+  message of another agent, a `ko prompt` message).
+- **A segment** is the root agent's work between two messages: the
+  model's items with their thinking, output and tool steps, the
+  step of a post into another topic, and a notice inside the run.
+  It starts after one message and ends at the next message of any
+  kind. It never crosses a user's message.
+- **Posts end it:** it belongs to the topics of those posts, the
+  posts between its last row and the next work row. Two posts
+  there, to X and to Y, show the segment in both chats.
+- **Another message ends it, with no post:** it belongs to the
+  topic of the message that started it. This is the work before a
+  steer, and the work of a turn that ended with no post before a
+  new message came. A segment that a post started (the model's last
+  words after its post) belongs to that post's topic. A segment
+  that an input with no topic started, or that no message started,
+  stays session-wide.
+- **Nothing ends it yet:** an open segment shows in every chat. Only
+  the newest segment can be open. So no work is filed to a later
+  turn's post, and no work stays in every chat for ever, but the
+  work that an input with no topic started.
+- **An input with no topic** shows with the segment that it starts:
+  in the chats of that segment's posts, else session-wide.
+- **A subagent's and a job's row with a topic** show in that topic
+  and are not part of the rule. They are steps, not messages, so
+  they do not cut a segment.
+- **A move of a message** changes nothing but the message's topic;
+  the next projection gives the segments their new chats. History,
+  the live feed and a reconnect use the same projection.
 
-- In the session's first topic the steps show from the session's
-  start. In a topic that was made later they show only from that
-  topic's first row on, so a new topic does not begin with the
-  session's old runs.
-- A run joins the steps that are adjacent in the chat's own order.
-  Between two messages of one chat, the work of the whole session
-  in that time is one run, also when it served other topics. A post
-  into another topic does not split the run here, because that chat
-  does not show it.
-- A post's call is a step "post to NAME" in every chat but NAME's,
-  where the message itself stands. `shownInTopic` (`koa/runs.ts`)
-  gets this as its one job: in the chat of topic T it empties the
-  tool blocks whose `post` names T and whose message stands there,
-  that is a call in flight or a call that ended with no error. A
-  call that failed or did not run (an abort) has no message, so its
-  failed step shows in T's chat too. Its present job, the error
-  line of another topic's reply, goes: the model's item with its
-  error is session-wide whole.
-- Find matches the steps in every chat.
-- A topic's history page still ends at its hundredth counted
-  message, and now holds every step of the session between its
-  rows. A topic with few messages over a long session gets a large
-  page. This is accepted with the decision and is a line of
-  "Limits".
+What follows:
+
+- `placeInTopic` cannot decide a model's item alone. The projection
+  walks the rows once and gives each segment its topics; a model's
+  item is `own` in those topics, or `wide` while its segment has no
+  post. The host derives over all its items and then cuts the
+  window, so a page's end does not hide the message that ends its
+  last segment.
+- When a message ends the open segment, the segment leaves every
+  chat but its own: the post's, or the chat of the message that
+  started it. In another chat the run that showed the running work
+  goes. A folded run has the height of the ending row's slot, so
+  nothing moves; an open run takes its steps with it, and a reader
+  whose anchor was in it lands at the end. This is the one case in
+  which shown rows leave a chat, and "The scroll contract" names it.
+- A post's call is emptied in the chat of its topic, where the
+  message stands (`shownInTopic`, in flight or ended with no
+  error). The step "post to NAME" therefore shows only while its
+  segment is in another chat too: a segment with posts to two
+  topics, a failed post while its segment is open, and a failed
+  post in a segment that goes to the chat of its start.
+- A topic's history page holds its messages and the segments that
+  are filed to it, so the page is bounded by the topic's own work.
+  The limit of the earlier design (every step of the session in
+  each page) does not exist.
+- An open or session-wide segment shows, in a topic that was made
+  later, only from that topic's first row on, by the rule of a
+  session-wide row.
+- Unread does not change: a step is never unread.
+- Find matches a step only in the chats that show it.
 - "+ new topic" is not a topic and has no row, so it shows no steps
-  and no dots: its composer stands in the middle until its first
-  send. The page's memory of rows that arrive on "+ new topic"
-  (`topics.notice`, `koa/page/page.ts:651`) takes a notice and a
-  command's row only, not a step. This is the one place where "in
-  every chat" does not hold.
+  and no dots until its first send (decision 14).
 
 **The working dots show in every chat while the session works,**
-by the same rule: the run is in every chat, so the dots stand on it
-where the chat ends in a run, and on the ending row's slot where it
-ends in a message. `here` and `workingHere`
+by the same rule: the running segment is open and is in every
+chat, so the dots stand on it where the chat ends in a run,
+and on the ending row's slot where it ends in a message. `here` and `workingHere`
 (`koa/page/page.ts:35`) become `state.working`; `state.turn` goes.
 The stop and Escape work in every chat. A dialog of the agent shows
 in every chat. The topics widget shows no dots: the `working` fact
@@ -322,8 +366,9 @@ it appends a `koa.message` entry with the new topic.
 - It stays because the user can send in the wrong chat, and now the
   agent can post into the wrong topic. A junk topic that a wrong
   name made is fixed with a merge, which exists.
-- Each message moves alone; the steps are in every chat. An answer
-  does not follow its question: the user moves both.
+- Each message moves alone. A moved message takes the segments that
+  belong to it to its new chat, by the projection. An answer does not follow
+  its question: the user moves both.
 - The `retopic` item stays as the page's notice of the change, with
   the one row.
   `receivers` in the fold (the topic that got an emptied topic's
@@ -403,7 +448,8 @@ that text + `]`.
   text goes away.
 - **The call's step.** The call stays a `tool` block with `post`
   and its arguments cut as every tool's. It is the step "post to
-  NAME" in every chat but NAME's ("Where a run's steps show"). The step holds the text a
+  NAME" in each chat that shows its segment, but NAME's ("Where a
+  run's steps show"). The step holds the text a
   second time because one topic does not load another topic's
   history; the cut bounds it.
 - `final` (`koa/koa-transcript.ts:130`): a post item is final when
@@ -447,7 +493,7 @@ compatibility" applies; the report to the user names this.
 | Feed item kinds | `Item` in `koa/koa-records.ts` | Extend: `assistant` is the model's item or a post; no new kind |
 | Blocks | `Block` in `koa/koa-records.ts` | Extend: `output`; `post` on a tool block |
 | Prose or step | `runParts`, `koa/runs.ts:41` | No change: `output` is not `text`, so it is a step |
-| What a chat shows | `placeInTopic`, `shownInTopic`, `koa/runs.ts` | Replace: steps are `wide`; a post's call is emptied in its own chat; the error case goes |
+| What a chat shows | `selectTopicRows`, `placeInTopic`, `shownInTopic`, `koa/runs.ts` | Extend the projection: a segment of steps is in the chats of the posts after it, else `wide`; a post's call is emptied in its own chat; the error case goes |
 | Run splitting | `koa/runs.ts` | No change: a post is visible prose. An `output` step opens a run |
 | Step label and detail | `koa/page/steps.ts:83`, `:124` | Extend: the `output` case; `post` as `agent` is read |
 | Unread | `countedMessage`, `koa/runs.ts`; `changedItem`, `koa/page/page.ts:648` | Extend: a message with no topic is never unread. A post into a topic that is not on the screen is unread until that topic shows it, and the widget counts it |
@@ -575,6 +621,47 @@ newest activity (`at`), which a post now moves; the page's stable
 order and its "first seen" rule in `koa/page/topics.ts` are what
 the unit replaces.
 
+## Children in the widget
+
+The user's decision 20. The specification is the approved mockup
+`~/Workspace/kido-design/app/design/topics/children.html` and the
+last section of `~/Workspace/kido-design/app/design/topics/NOTES.md`,
+"Subagents and jobs under their topic"; the rules of the notes win
+over the mockup's pixels. The plan repeats none of them.
+
+What the plan fixes for it:
+
+- A child's topic is the `topic` argument of its `spawn_agent` or
+  `async_bash` call, which the registry record and the job's record
+  hold ("Topics of work"). A nested child (a subagent's subagent or
+  job) has no argument and takes the topic of its ancestor that the
+  root started.
+- A child with no topic (a job that the `bash` tool moved to the
+  background, a child that an older session recorded) stands under
+  no topic and shows nowhere in the widget.
+- A merged topic's children stand under its target, through
+  `resolveTopic`, as its rows do.
+- The root's state gets, for each such child, its topic, its place
+  under its parent, its start time and its status; the page stores
+  none of it. The status is the one that the child's status record
+  and the job's snapshot have today, not a second derivation.
+- The status marks of children are not the working dots of the
+  turn, which the widget does not show (decision 6).
+- "Until the topic was seen" is the user's decision: it is the
+  "seen" of the unread count, derived from the existing unread
+  owner (the scroll state of `koa/page/scroll.ts`, with the
+  boundaries that it saves), and it survives a reload exactly as
+  unread does. No new fact is stored, and it is not a second
+  memory of the page. An ended or failed child's row goes when its
+  topic has been seen past the child's end. For the comparison the
+  state gives an ended child the feed seq at its end (the last seq
+  of the feed at that moment), because the unread owner's
+  boundaries are seqs; a rebuild, which gives the feed new seqs,
+  ends these rows as it ends unread.
+
+It is built on this feature's branch after the segments of
+decision 19.
+
 ## Units
 
 Each unit is a koa unit (`docs/dev-koa.md`). The feature lands on a
@@ -616,8 +703,19 @@ Unit 1, in `koa/koa-topics.test.ts`, `koa/koa-transcript.test.ts`,
   row has topic B, the branch holds one `koa.message` entry for it
   and no `koa.turn` entry, and the request holds the line of B
   directly before it, once.
-- The model's items have no topic on the wire, and the history
-  window of each topic holds them from that topic's first row on.
+- The model's items have no topic on the wire. With no post after
+  them, the history window of each topic holds them from that
+  topic's first row on. After a post to X, only X's window holds
+  the segment before it; after posts to X and Y with no step
+  between, both do. A window that ends between a segment and its
+  post still files the segment. A segment that a user's message of
+  A started and that a steer of B ends, with no post, is in A's
+  window only; so is the work of a turn that ended with no post,
+  after the next message. A segment that a `ko prompt` started and
+  that ends with no post is in every window. The page's projection
+  of a topic equals the host's window of the same range when pages
+  of other topics are loaded too. A move of the post, or of the
+  starting message, moves the segment.
 - A report of a subagent that was spawned with topic A enters a run
   that a message of B started: the request holds A's line before
   it. A job's notice the same. A resumed child keeps its topic.

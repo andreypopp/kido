@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { parseTopicId } from './records.ts';
 import { test } from 'node:test';
-import { scrollInitial, scrollMemory, scrollStored, reduce, place, type State, type Row, type ItemId, type Lookup } from './page/scroll.ts';
+import { scrollInitial, scrollMemory, seenUpTo, scrollStored, reduce, place, type State, type Row, type ItemId, type Lookup } from './page/scroll.ts';
 
 type Event = import('./page/scroll.ts').ScrollEvent;
 type Placement = import('./page/scroll.ts').Measure;
@@ -781,4 +781,19 @@ test('replacing a transcript discards candidates and saved sequence boundaries',
   assert.deepEqual(replaced.mode, { kind: 'landing', target: { at: 'reader', anchor } });
   const accepted = reduce(replaced, [{ type: 'item', shown: true, seq: 60, kind: 'assistant', visible: true, appended: false, focused: false }]).state;
   assert.equal(accepted.unread.candidates.get(60)?.get('')?.status, 'read');
+});
+
+test('a topic is seen up to the last seq that its saved boundary holds, from before its current visit', () => {
+  const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'), C = parseTopicId('cccccccc'); assert.ok(A && B && C);
+  const state = scrollInitial({ view: 'root', sessionId: 's', topic: A }, [{ scope: { view: 'root', sessionId: 's', topic: B }, last: 7, transcript: 'e' }, { scope: { view: 'root', sessionId: 's', topic: C }, last: 7, transcript: 'old' }]);
+  state.transcript = 'e';
+  assert.deepEqual([seenUpTo(state, A), seenUpTo(state, B), seenUpTo(state, C), seenUpTo(state, parseTopicId('dddddddd') ?? A)], [-1, 7, Infinity, -1]);
+});
+test('history rows of another topic past its saved boundary count as unread there after a reload', () => {
+  const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'); assert.ok(A && B);
+  const state = scrollInitial({ view: 'root', sessionId: 's', topic: A }, [{ scope: { view: 'root', sessionId: 's', topic: B }, last: 5, transcript: 'e' }]);
+  state.transcript = 'e';
+  const item = (seq: number) => ({ type: 'item' as const, seq, topic: B, shown: false, kind: 'assistant' as const, visible: false, appended: false, focused: true });
+  const next = reduce(state, [item(4), item(7)]).state;
+  assert.deepEqual([...next.unread.candidates].map(([seq, rows]) => [seq, [...rows.values()].map(row => row.status)]), [[7, ['unread']]]);
 });

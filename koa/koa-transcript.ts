@@ -1,6 +1,6 @@
 import { messageTopic, postMessage, resolveTopicRef, resolveTopic, firstTopic, pairedBashTopic, type Topics } from './koa-topics.ts';
 import { parseTopicId, type TopicId } from './records.ts';
-import { countedMessage, visibleText, runParts, runOf, selectTopicRows, placeInTopic, type Placed, type RunContext } from './runs.ts';
+import { countedMessage, visibleText, runParts, runOf, selectTopicRows, placeInTopic, fileSegments, type Placed, type RunContext } from './runs.ts';
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { later } from "./koa-timer.ts";
 import { respond, serveFile } from "./koa-http.ts";
@@ -139,13 +139,14 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
     switch (item.kind) {
       case 'user': return messageTopic(topics(), item.at, item.index);
       case 'assistant': { const post = item.post && tools.get(item.post.call)?.block.post; return item.post ? postMessage(topics(), item.post.call)?.topic ?? (post?.type === 'topic' ? resolveTopic(topics(), post.topic) : undefined) : undefined; }
-      case 'job': case 'agent': case 'notice': return undefined;
+      case 'job': case 'agent': return item.topic ? resolveTopic(topics(), item.topic) : undefined;
+      case 'notice': return undefined;
       case 'bash': return item.topic ? resolveTopic(topics(), item.topic) : undefined;
       case 'notify': case 'command': return item.topic ? resolveTopic(topics(), item.topic) : undefined;
       default: return undefined;
     }
   };
-  const placed = (item: Item): Placed => ({ kind: item.kind, topic: itemTopic(item), ...(item.kind === 'assistant' ? { stop: item.stop, error: item.error } : {}) });
+  const placed = (item: Item): Placed => ({ kind: item.kind, topic: itemTopic(item), ...(item.kind === 'assistant' ? { stop: item.stop, error: item.error, blocks: item.blocks } : {}) });
   const wireItem = (item: Item, seen = new Map<string, boolean>()): WireItem => {
     const topic = itemTopic(item), owner = topic ? { topic } : {};
     switch (item.kind) {
@@ -154,10 +155,12 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
         return { ...wire, ...owner, blocks: wire.blocks.map(block => block.type === 'tool' ? { ...block, ...(block.job ? { job: logged(block.job, seen) } : {}), ...(block.post?.type === 'topic' && topics ? { post: { type: 'topic' as const, topic: resolveTopic(topics(), block.post.topic) } } : {}) } : block) };
       }
       case 'job': {
-        return { ...item, ...owner, job: logged(item.job, seen) };
+        const { topic, ...wire } = item;
+        return { ...wire, ...owner, job: logged(item.job, seen) };
       }
       case 'user': { const { index, ...wire } = item; return { ...wire, ...owner }; }
-      case 'agent': case 'notice': return { ...item, ...owner };
+      case 'agent': { const { topic, ...wire } = item; return { ...wire, ...owner }; }
+      case 'notice': return { ...item, ...owner };
       case 'bash': {
         const { topic, ...wire } = item;
         return { ...wire, ...owner };
@@ -233,16 +236,17 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       return { items: items.slice(start, end).map(item => wireItem(item, seen)), more: start > 0, from: start < end ? start : before };
     }
     const primary = topics !== undefined && firstTopic(topics()) === topic;
-    const selected = selectTopicRows(items.slice(0, end), placed, item => item.kind === 'annotations' ? item.reply.seq : undefined, topic, primary ? 0 : undefined);
+    const filing = fileSegments(items, placed), filed = (item: Parameters<typeof placed>[0]): Placed => ({ ...placed(item), filed: filing.get(item.seq) });
+    const selected = selectTopicRows(items.slice(0, end), placed, item => item.kind === 'annotations' ? item.reply.seq : undefined, topic, primary ? 0 : undefined, filing);
     const positions = new Map(selected.map((item, index) => [item.seq, index]));
     const context: RunContext = { items: seq => { const index = positions.get(seq); return index === undefined ? undefined : selected[index]; }, previous: seq => { const index = positions.get(seq); return index === undefined ? undefined : selected[index - 1]?.seq; }, next: seq => { const index = positions.get(seq); return index === undefined ? undefined : selected[index + 1]?.seq; }, owners: new Map() };
     let start = selected.length, messages = 0;
     while (start > 0 && messages < MAX_WEBVIEW_WINDOW_MESSAGES) { start--; if (countedMessage(selected[start])) messages++; }
     const part = runParts(selected[start])[0];
     if (part && part.kind !== 'boundary') { const owner = runOf(context, part.source); if (owner) start = positions.get(owner.seq) ?? start; }
-    const tail = selected.slice(start), first = tail.find(item => placeInTopic(placed(item), topic) === 'own')?.seq;
-    const rows = primary ? tail : tail.filter(item => placeInTopic(placed(item), topic) !== 'wide' || first !== undefined && item.seq >= first), from = rows[0]?.seq ?? before;
-    return { items: rows.map(row => wireItem(row, seen)), from, more: items.some(item => item.seq < from && (placeInTopic(placed(item), topic) === 'own' || primary && placeInTopic(placed(item), topic) === 'wide')) };
+    const tail = selected.slice(start), first = tail.find(item => placeInTopic(filed(item), topic) === 'own')?.seq;
+    const rows = primary ? tail : tail.filter(item => placeInTopic(filed(item), topic) !== 'wide' || first !== undefined && item.seq >= first), from = rows[0]?.seq ?? before;
+    return { items: rows.map(row => wireItem(row, seen)), from, more: items.some(item => item.seq < from && (placeInTopic(filed(item), topic) === 'own' || primary && placeInTopic(filed(item), topic) === 'wide')) };
   };
   const reset = (): string => { const { items: rows, more } = window(items.length); return frame(JSON.stringify({ type: 'reset', epoch, items: rows, more })); };
   const schedule = (): void => {
@@ -434,9 +438,10 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
         if (!message.display) return;
         const details = isRecord(message.details) ? message.details : undefined;
         const agent = agentDetails(details), notice = agent ? undefined : noticeDetails(details), stream = agent || notice ? undefined : streamDetails(details);
-        if (agent) item = { seq, revision: 0, at: message.timestamp, final: true, kind: 'agent', direction: 'in', from: agent.agent, text: cap(agent.body, MAX_WEBVIEW_RESULT_BYTES), inbound: agent.inbound };
-        else if (notice) { const { end, ...job } = notice.job; item = { seq, revision: 0, at: message.timestamp, final: true, kind: 'job', job, event: { type: 'ended', end, tail: cap(notice.tail, MAX_WEBVIEW_RESULT_BYTES) } }; }
-        else if (stream) item = { seq, revision: 0, at: message.timestamp, final: true, kind: 'job', job: stream.job, event: { type: 'stream', batch: cap(stream.batch, MAX_WEBVIEW_RESULT_BYTES), omitted: stream.omitted, cut: stream.cut } };
+        const owner = parseTopicId(details?.topic), topic = owner ? { topic: owner } : {};
+        if (agent) item = { seq, revision: 0, at: message.timestamp, final: true, kind: 'agent', ...topic, direction: 'in', from: agent.agent, text: cap(agent.body, MAX_WEBVIEW_RESULT_BYTES), inbound: agent.inbound };
+        else if (notice) { const { end, ...job } = notice.job; item = { seq, revision: 0, at: message.timestamp, final: true, kind: 'job', ...topic, job, event: { type: 'ended', end, tail: cap(notice.tail, MAX_WEBVIEW_RESULT_BYTES) } }; }
+        else if (stream) item = { seq, revision: 0, at: message.timestamp, final: true, kind: 'job', ...topic, job: stream.job, event: { type: 'stream', batch: cap(stream.batch, MAX_WEBVIEW_RESULT_BYTES), omitted: stream.omitted, cut: stream.cut } };
         else item = { seq, revision: 0, at: message.timestamp, final: true, kind: 'notice', customType: message.customType, from: typeof details?.from === 'string' ? details.from : '', text: contentText(message.content) };
         break;
       }

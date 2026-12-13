@@ -9,9 +9,9 @@ import { sessionEntryToContextMessages, type SessionEntry } from "@earendil-work
 import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import { transcript, appendBashOutput } from "./koa-transcript.ts";
 import type { WireItem } from "./koa-records.ts";
-import { countedMessage } from './runs.ts';
+import { countedMessage, selectTopicRows } from './runs.ts';
 import { foldTopics, stepTopics, MESSAGE, TOPIC } from './koa-topics.ts';
-import { parseTopicId } from './records.ts';
+import { parseTopicId, type TopicId } from './records.ts';
 
 function directory(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "koa-transcript-test-"));
@@ -229,6 +229,22 @@ test('a message move changes one user row and rebuild keeps the same projection'
   assert.equal(replay.item.topic, undefined);
   view.rebuild(entries, 'session', '00000008');
   assert.deepEqual(JSON.parse(request(view, '/items?topic=' + B + '&before=99').join('')).items, live.map((row: WireItem) => ({ ...row, revision: 0 })));
+});
+test('a topic window files work steps by the posts after them, as the live projection does', t => {
+  const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'); assert.ok(A && B);
+  const topics = foldTopics([A, B].map((topic, index): SessionEntry => ({ type: 'custom', id: String(index).padStart(8, '0'), parentId: null, timestamp: new Date(1).toISOString(), customType: TOPIC, data: { topic, change: { type: 'made' } } })));
+  stepTopics(topics, { type: 'custom', id: '00000005', parentId: null, timestamp: new Date(1).toISOString(), customType: MESSAGE, data: { type: 'user', topic: A, at: 1, index: 0 } });
+  const view = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages, topics: () => topics }); t.after(() => view.close());
+  view.message({ role: 'user', content: 'in A', timestamp: 1 }, 'end');
+  view.message({ ...assistant(''), content: [{ type: 'thinking', thinking: 'Work for B' }] }, 'end');
+  stepTopics(topics, { type: 'custom', id: 'post', parentId: null, timestamp: new Date(2).toISOString(), customType: MESSAGE, data: { type: 'post', call: 'post', topic: B, at: 2 } });
+  view.post('post', B, 'Answer in B', 2);
+  const window = (topic: TopicId) => JSON.parse(request(view, `/items?topic=${topic}&before=99`).join('')).items.map((item: WireItem) => item.seq);
+  const live = request(view, '/events').map(record).filter(row => row.type === 'item' || row.type === 'reset').flatMap(row => row.type === 'reset' ? row.items : [row.item]);
+  for (const topic of [A, B]) assert.deepEqual(window(topic), selectTopicRows(live, (item: WireItem) => item, () => undefined, topic, 0).map(item => item.seq), topic);
+  assert.deepEqual([window(A), window(B)], [[0], [1, 2]]);
+  const pages: WireItem[] = [A, B].flatMap(topic => JSON.parse(request(view, `/items?topic=${topic}&before=99`).join('')).items), store = [...new Map(pages.map(item => [item.seq, item])).values()].sort((a, b) => a.seq - b.seq);
+  for (const topic of [A, B]) assert.deepEqual(selectTopicRows(store, (item: WireItem) => item, () => undefined, topic, 0).map(item => item.seq), window(topic), 'the page projection of loaded pages equals the host window');
 });
 test('a sparse topic window counts posts not output and reports coverage', t => {
   const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'); assert.ok(A && B);
@@ -859,4 +875,17 @@ test('counted messages require user content or assistant text', () => {
     [{ ...base, kind: 'assistant', blocks: [{ type: 'text', text: 'hello' }], stop: 'stop', error: '' }, true],
   ];
   for (const [item, expected] of cases) assert.equal(countedMessage(item), expected);
+});
+test('a job notice and a subagent report show only in the topic of their work', t => {
+  const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'); assert.ok(A && B);
+  const topics = foldTopics([A, B].map((topic, index): SessionEntry => ({ type: 'custom', id: String(index).padStart(8, '0'), parentId: null, timestamp: new Date(1).toISOString(), customType: TOPIC, data: { topic, change: { type: 'made' } } })));
+  for (const [index, topic] of [A, B].entries()) stepTopics(topics, { type: 'custom', id: 'u' + index, parentId: null, timestamp: new Date(index + 1).toISOString(), customType: MESSAGE, data: { type: 'user', topic, at: index + 1, index: 0 } });
+  const view = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages, topics: () => topics }); t.after(() => view.close());
+  view.message({ role: 'user', content: 'in A', timestamp: 1 }, 'end');
+  view.message({ role: 'user', content: 'in B', timestamp: 2 }, 'end');
+  const job = { id: 'j1', name: 'sleep', service: false, log: '/tmp/log', command: 'sleep 1', startedAt: 1, place: { type: 'mac' } };
+  view.message({ role: 'custom', customType: 'koa.notice', content: 'job ended', display: true, details: { kind: 'job', job: { ...job, end: { type: 'exit', code: 0 } }, tail: '', topic: A }, timestamp: 3 }, 'end');
+  view.message({ role: 'custom', customType: 'koa.notice', content: 'report', display: true, details: { agent: { name: 'probe', session: 's1' }, body: 'probe done', inbound: { form: 'report', relation: 'child' }, topic: A }, timestamp: 4 }, 'end');
+  const window = (topic: TopicId) => JSON.parse(request(view, `/items?topic=${topic}&before=99`).join('')).items.map((item: WireItem) => item.kind + ('topic' in item && item.topic ? ':' + item.topic : ''));
+  assert.deepEqual([window(A), window(B)], [['user:' + A, 'job:' + A, 'agent:' + A], ['user:' + B]]);
 });

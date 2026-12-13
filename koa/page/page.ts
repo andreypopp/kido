@@ -9,12 +9,12 @@ import { marked } from './session-match.ts';
 import { listKey } from '../../webview/ui/list-key.ts';
 import { annotations, update } from './annotations.ts';
 import { head, quote } from './answers.ts';
-import { scrollInitial, scrollMemory, type Saved, scrollStored, reduce, place, scrollWindow, type ItemId, type ScrollEvent, type Measure, type Decision, type Row, type Lookup } from './scroll.ts';
+import { scrollInitial, scrollMemory, seenUpTo, type Saved, scrollStored, reduce, place, scrollWindow, type ItemId, type ScrollEvent, type Measure, type Decision, type Row, type Lookup } from './scroll.ts';
 import { pathToken } from '../path-token.ts';
 import { markdown, type Tail } from './markdown.ts';
 import { revealHeight, unitsOf, type Unit } from './reveal.ts';
 import { estimateExtent, groupAt, windowOf, rowKey, sameRow, type RowId, type SeqRange } from './extent.ts';
-import { selectTopicRows, shownInTopic, placeInTopic, countedMessage, visibleText, runParts, runOwner, runOf, invalidateRuns, sourceKey, type RunContext } from '../runs.ts';
+import { selectTopicRows, fileSegments, shownInTopic, placeInTopic, countedMessage, visibleText, runParts, runOwner, runOf, invalidateRuns, sourceKey, type RunContext } from '../runs.ts';
 import { composer } from './composer.ts';
 import { stepInfo, stepParts, toolArgs, noticeOf, noticeText, sessionFields, type NoticeData, type StepInput } from './steps.ts';
 import { exportText, findSegments, lowered, matchesIn, type Segment } from './find.ts';
@@ -27,7 +27,7 @@ import { install } from './metrics.ts';
 import { ATTACHMENT_LIMITS, pathArg } from '../koa-records.ts';
 import type { State, WireJob, WireItem, QueuedPrompt, Patch, PageRecord, MetricsSample, Stages, PromptMode, ImageRef, Bash, SessionRow, SessionScope } from '../koa-records.ts';
 import { parseTopicId, relationWords, type TopicId, type AgentRef } from '../records.ts';
-import { createTopics } from './topics.ts';
+import { createTopics, topicKids } from './topics.ts';
 const activeTopic = () => state.view.type === 'root' ? topics.shown() : undefined;
 const freshTopic = () => state.view.type === 'root' && 'topics' in state && !state.topics.some(row => row.id === topics.shown());
 const topicBody = () => state.view.type === 'root' ? { topic: topics.shown() } : {};
@@ -186,7 +186,7 @@ function refreshItems(outgoing?: { anchor: Measure['anchor'] }) {
   order.length = 0; extents.clear(); table = undefined;
   projection.clear();
   const rows = [...items.values()].filter(item => !freshTopic() || placeInTopic(item, topics.shown(), true) !== 'none').sort((a, b) => a.seq - b.seq);
-  for (const item of state.view.type === 'root' ? selectTopicRows(rows.filter(item => item.seq >= transcriptHistory.covered), item => item, item => item.kind === 'annotations' ? item.reply.seq : undefined, topics.shown(), 'topics' in state && state.first === topics.shown() ? 0 : scrolling.transcript === epoch ? topics.since(topics.shown(), epoch) : undefined) : rows) { projection.set(item.seq, shownInTopic(item, topics.shown())); order.push(item.seq); dirty.add(item.seq); }
+  for (const item of state.view.type === 'root' ? selectTopicRows(rows.filter(item => item.seq >= transcriptHistory.covered), item => item, item => item.kind === 'annotations' ? item.reply.seq : undefined, topics.shown(), 'topics' in state && state.first === topics.shown() ? 0 : scrolling.transcript === epoch ? topics.since(topics.shown(), epoch) : undefined, fileSegments(rows, item => item)) : rows) { projection.set(item.seq, shownInTopic(item, topics.shown())); order.push(item.seq); dirty.add(item.seq); }
   for (const seq of views.keys()) if (!shown(seq)) unmountRow(seq);
   decide({ type: 'layout', cause: 'layout' }); windowDirty = true; invalidateTopics();
 }
@@ -400,7 +400,7 @@ function foldFence(pre: HTMLElement, key: string) {
   pre.after(bar);
 }
 const transcriptVisible = () => state.view.type !== 'job' && !element('items').hidden;
-const wanted = () => fontsReady && (transcriptVisible() && (liveMarks.size > 0 && runClock !== Math.floor(Date.now() / 1000) || extentDirty.size > 0 || commandTails.size > 0 || animating.size > 0 || windowDirty || revealDirty || growing.length > 0 || measuredHolds.size > 0) || dirty.size > 0 || resetting || scrollEvents.length > 0 || scrollDecision.frame || waiters.length > 0 || transition?.phase.kind === 'layout' && !transcriptHistory.pending || !!metrics?.waiting.length);
+const wanted = () => fontsReady && (transcriptVisible() && (liveMarks.size > 0 && runClock !== Math.floor(Date.now() / 1000) || extentDirty.size > 0 || commandTails.size > 0 || animating.size > 0 || windowDirty || revealDirty || growing.length > 0 || measuredHolds.size > 0) || dirty.size > 0 || topicsDirty || resetting || scrollEvents.length > 0 || scrollDecision.frame || waiters.length > 0 || transition?.phase.kind === 'layout' && !transcriptHistory.pending || !!metrics?.waiting.length);
 function schedule() {
   if (pending || !wanted()) return;
   pending = document.hidden ? { kind: 'timer', id: setTimeout(tick, 50) } : { kind: 'frame', id: requestAnimationFrame(tick) };
@@ -1137,7 +1137,11 @@ function accept(value: WireItem) {
     find = undefined; selected = undefined;
     refreshItems(); advanceAfter(); return;
   }
-  const topic = activeTopic(), place = topic ? placeInTopic(item, topic, freshTopic()) : 'own';
+  if (!previous && state.view.type === 'root' && (item.kind === 'assistant' && item.topic || item.kind === 'user') && 'topics' in state) {
+    const filing = fileSegments([...items.values()].sort((a, b) => a.seq - b.seq), row => row), shownTopic = topics.shown();
+    if ([...items.values()].some(row => { if (row.kind !== 'assistant' && row.kind !== 'user' || row.topic || row.seq < transcriptHistory.covered) return false; const place = placeInTopic({ ...row, filed: filing.get(row.seq) }, shownTopic); return place === 'none' ? projection.has(row.seq) : place === 'own' && !projection.has(row.seq); })) { refreshItems(); advanceAfter(); return; }
+  }
+  const topic = activeTopic(), filed = (item.kind === 'assistant' || item.kind === 'user') && !item.topic ? fileSegments([...items.values()].sort((a, b) => a.seq - b.seq), row => row).get(item.seq) : undefined, place = topic ? placeInTopic({ ...item, filed }, topic, freshTopic()) : 'own';
   if (topic && item.kind === 'annotations') { if (related !== undefined) { const target = items.get(related); if (target) items.set(related, { ...target }); } refreshItems(); advanceAfter(); return; }
   if (topic && (item.seq < transcriptHistory.covered || place === 'none')) {
     if (previous) refreshItems();
@@ -1206,8 +1210,9 @@ function renderItem(item: WireItem) {
   if (item.kind === 'assistant') {
     view.className = 'assistant';
     item.blocks.forEach((block, index) => {
-      if (block.type === 'text' && !visibleText(block)) return;
-      const previousStep = steps.at(-1), context = runContext();
+      const context = runContext();
+      if (block.type === 'text' ? !visibleText(block) : !runOf(context, { kind: 'block', seq: item.seq, index })) return;
+      const previousStep = steps.at(-1);
       if (block.type === 'text' || previousStep?.kind === 'block' && sourceKey(runOwner(context, { kind: 'block', seq: item.seq, index })) !== sourceKey(runOwner(context, { kind: 'block', seq: item.seq, index: previousStep.index }))) flush();
       const key = item.seq + ':' + index;
       if (block.type === 'text') {
@@ -1933,6 +1938,8 @@ function topicPresentation() {
   for (const id of ['transcript', 'dock']) { if (root) element(id).dataset.topicColour = String(topic?.colour ?? 'new'); else delete element(id).dataset.topicColour; }
   document.body.classList.toggle('empty-topic', !!root && !topic && !order.some(seq => { const item = shown(seq); return item && item.kind !== 'annotations' && item.kind !== 'retopic'; }) && !isSubmitting() && !scrolling.unread.pendingSends.some(send => send.topic === current));
 }
+const runTime = (ms: number) => { const seconds = Math.max(0, Math.floor(ms / 1000)); return seconds < 60 ? seconds + 's' : Math.floor(seconds / 60) + 'm' + String(seconds % 60).padStart(2, '0') + 's'; };
+let kidTick: ReturnType<typeof setTimeout> | undefined;
 function renderTopics() {
   if (!topicsDirty) return;
   topicsDirty = false; topicPresentation();
@@ -1943,12 +1950,16 @@ function renderTopics() {
     const item = items.get(seq), topic = item && 'topic' in item ? item.topic : undefined;
     if (topic && [...candidates.values()].some(candidate => candidate.status === 'unread')) unread.set(topic, (unread.get(topic) ?? 0) + 1);
   }
-  const rows = topics.ordered(root.topics).map(topic => ({ ...topic, name: topic.name, working: false, waiting: false, queued: queued.has(topic.id), unread: unread.get(topic.id) ?? 0 }));
+  const now = Date.now(), merged = new Map(root.merged), resolve = (topic: TopicId): TopicId => { let at = topic; for (let hop = 0; hop < 64 && merged.has(at); hop++) at = merged.get(at) ?? at; return at; }, kids = topicKids(root.children ?? [], resolve, topic => seenUpTo(scrolling, topic), child => child.status === 'waits' || child.started === undefined || child.status !== 'works' && child.ended === undefined ? '' : runTime((child.ended ?? now) - child.started));
+  clearTimeout(kidTick);
+  if ((root.children ?? []).some(child => child.status === 'works')) kidTick = setTimeout(invalidateTopics, 1000);
+  const rows = topics.ordered(root.topics).map(topic => ({ ...topic, name: topic.name, working: false, waiting: false, queued: queued.has(topic.id), unread: unread.get(topic.id) ?? 0, kids: kids.get(topic.id) ?? [] }));
   topicsView.render({ rows, current, newId: topics.newId(), form: topicsForm, walking: topicWalking, focus: editor.focus, onShow: showTopic,
     onName(id, name) { const topic = parseTopicId(id); if (topic) void fetchJSON('/topics/name', { sessionId: state.sessionId, topic, name }).catch(reportError); },
     onArchive(id, archived) { const topic = parseTopicId(id); if (topic) void fetchJSON('/topics/archive', { sessionId: state.sessionId, topic, archived }).catch(reportError); },
     onMerge(source, target) { const from = parseTopicId(source), into = parseTopicId(target); if (from && into) void fetchJSON('/topics/merge', { sessionId: state.sessionId, from, into }).catch(reportError); },
     onDrag(id) { draggedTopic = id === undefined ? undefined : parseTopicId(id); clearTopicOver(); },
+    onChild(id) { fetchJSON('/view', { sessionId: state.sessionId, id }).catch(reportError); },
   });
 }
 function clearTopicOver() { topicOver?.classList.remove('topic-over'); topicOver = undefined; }

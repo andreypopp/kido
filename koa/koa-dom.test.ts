@@ -28,9 +28,9 @@ import { ATTACHMENT_LIMITS, pathArg, newestTopic } from "./koa-records.ts";
 import { jobEndText, parseTopicId, relationWords } from "./records.ts";
 import type { PromptMode } from "./koa-records.ts";
 import { singleTopicTypedFixture, fixtureTopic } from './testdata/single-topic.ts';
-import { createTopics } from './page/topics.ts';
+import { createTopics, topicKids } from './page/topics.ts';
 import { scenarios, A, B, session } from './testdata/scenarios/topics.ts';
-import { scrollInitial, scrollMemory, scrollStored, reduce, place, scrollWindow } from "./page/scroll.ts";
+import { scrollInitial, scrollMemory, seenUpTo, scrollStored, reduce, place, scrollWindow } from "./page/scroll.ts";
 
 test('dock model carries the neutral focus, queue, alert and editor state without a status cell', async () => {
   const app = await page(), evaluate = app.repl();
@@ -283,7 +283,7 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single') {
   const mountPath = (_host: unknown) => ({ render: (path: unknown) => { Reflect.set(context.window, 'pathShown', path); }, closeMenu: () => false });
   let topicOrder: string[] = [];
   const mountTopics = (_host: unknown) => ({ order: () => topicOrder, render: (model: { focus(): void; [key: string]: unknown } | undefined) => { if (model && Array.isArray(model.rows)) topicOrder = [String(model.newId), ...model.rows.map(row => String(row.id))]; Reflect.set(context.window, 'topicsShown', model ? { ...model, ...Object.fromEntries(['onShow','onName','onArchive','onMerge','onDrag'].map(key=>[key,(...args: unknown[])=>{const callback=model[key];assert.equal(typeof callback,'function');if(typeof callback==='function')callback(...args);if(key!=='onDrag'||args[0]===undefined)model.focus()}])) } : undefined); }, closeMenu: () => false });
-  const context = { relationWords, mountTopics, singleTopicTypedFixture, fixtureTopic, createTopics, fixtureMode: mode, crypto: webcrypto, parseTopicId, newestTopic, mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, history, ResizeObserver, matchMedia: () => ({ matches: false, addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, fetch: async () => ({ ok: true, json: async () => ({}) }) };
+  const context = { relationWords, mountTopics, singleTopicTypedFixture, fixtureTopic, createTopics, topicKids, fixtureMode: mode, crypto: webcrypto, parseTopicId, newestTopic, mountPath, mountPreview, mountChips, mountExit, mountQuestion, mountSessions, marked, listKey, mountPicker, mountDock, history, ResizeObserver, matchMedia: () => ({ matches: false, addEventListener() {} }), Date: class extends Date { constructor(value: string | number = 1700000012000) { super(value); } static now() { return 1700000012000; } }, getComputedStyle: (node?: { tagName?: string }, pseudo?: string) => ({ top: pseudo === '::after' ? '-7.5px' : 'auto', [Symbol.iterator]: function* () {}, display: 'block', paddingTop: '14px', paddingBottom: '0px', lineHeight: '20px', fontFamily: 'sans-serif', fontSize: '13px', getPropertyValue: () => '', marginBottom: node?.tagName === 'P' ? '10px' : '0px' }), composer, bashCommand, pathToken, ATTACHMENT_LIMITS, pathArg, jobEndText, AbortController, AbortSignal, CustomEvent: class { type: string; detail?: unknown; constructor(type: string, options?: { detail?: unknown }) { this.type = type; this.detail = options?.detail; } }, Node, Element: Node, HTMLElement: class { static [Symbol.hasInstance](value: unknown) { return value instanceof Node && value.tagName !== '#text'; } }, HTMLButtonElement: Node, HTMLImageElement: Node, HTMLInputElement: class {}, HTMLTextAreaElement: class {}, markdown, markdownLine, document, window: { ko: {}, getSelection: () => null, addEventListener(type: string, handler: (event?: unknown) => void) { windowListeners.set(type, handler); } }, innerWidth: 980, innerHeight: 560, Event: class { type: string; constructor(type: string) { this.type = type; } }, console, setInterval() {}, clearInterval() {}, setTimeout(callback: () => void, delay: number) { if (callback.name !== 'clock') return setTimeout(callback, delay); }, clearTimeout, requestAnimationFrame() {}, cancelAnimationFrame() {}, performance: { now: () => 0 }, fetch: async () => ({ ok: true, json: async () => ({}) }) };
   const answersSource = pageSource('page/answers.ts').replace(/^export /gm, '');
   const annotationsSource = pageSource('page/annotations.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(answersSource + '\n' + annotationsSource + '\n({annotations,update,head,quote})', context));
@@ -319,7 +319,7 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single') {
   }
   const workingSource = pageSource('page/working.ts').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(workingSource + '\n({dots})', context));
-  Object.assign(context, { scrollInitial, scrollMemory, scrollStored, reduce, place, scrollWindow });
+  Object.assign(context, { scrollInitial, scrollMemory, seenUpTo, scrollStored, reduce, place, scrollWindow });
   Object.assign(document, { fonts: { ready: { then(resolve: () => void) { resolve(); } } } });
   const fixtureSource = `
 const fixture = fixtureMode === 'single' ? singleTopicTypedFixture([{...state,type:'state'}]) : undefined;
@@ -363,7 +363,7 @@ test('wide topic titles are plain text and fresh topics have only a narrow title
   const compiled = await build({
     stdin: { contents: `
       import {mountTopics} from './page/topics.tsx';
-      const host={},topics=mountTopics(host),row={id:'aaaaaaaa',name:'Alpha',colour:0,archived:false,unread:2,working:true,waiting:false,queued:false};
+      const host={},topics=mountTopics(host),row={id:'aaaaaaaa',name:'Alpha',colour:0,archived:false,unread:2,working:true,waiting:false,queued:false,kids:[]};
       const model={rows:[row],current:row.id,newId:'bbbbbbbb',form:'wide',focus(){},onShow(){},onName(){},onArchive(){},onMerge(){},onDrag(){}};
       topics.render(model);const wide=host.html;
       topics.render({...model,current:model.newId});const fresh=host.html;
@@ -486,9 +486,9 @@ test('retopic changes the loaded projection and a merge switches with the cover'
   const scenario = scenarios.topics('/tmp/topics-fixture'), app = await page({ scroll: [], drafts: [], topics: [[session, A]] }, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { topicRecords: scenario.open, topicMove: scenario.steps[0], topicMerge: scenario.steps[1] });
   evaluate('for(const record of topicRecords)apply(record);renderDirty()');
-  assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify(order)'))), [0, 1, 2, 4, 5, 6, 7]);
+  assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify(order)'))), [0, 1, 2, 5, 6, 7]);
   evaluate('for(const record of topicMove.records)apply(record);renderDirty()');
-  assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify(order)'))), [1, 2, 4, 5, 6, 7]);
+  assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify(order)'))), [2, 5, 6, 7]);
   assert.deepEqual(evaluate('items.get(0).topic'), B);
   evaluate('for(const record of topicMerge.records)apply(record);renderDirty()');
   assert.deepEqual(evaluate('topics.shown()'), B); assert.deepEqual(evaluate('transition?.cover.isConnected'), true);
@@ -5194,6 +5194,19 @@ test('a match in a live thinking step and a live fence opens them in the DOM', a
   assert.equal(page.pres.at(-1)?.classList.contains('folded'), false, 'the fence of the live row is open');
 });
 
+test('empty output steps disappear when their stream ends and stay absent on rebuild', async () => {
+  const app = await page({ scroll: [], drafts: [] }), evaluate = app.repl();
+  for (const [type, text] of [['output', ''], ['output', ' \n\t'], ['thinking', ''], ['thinking', ' \n']]) {
+    Object.assign(app.context, { outputText: text, blockType: type });
+    assert.equal(evaluate(`JSON.stringify((()=>{const item={kind:'assistant',seq:39,final:false,stop:'',error:'',blocks:[{type:blockType,text:outputText,redacted:false}]};return [runParts(item).length,runParts({...item,blocks:[{...item.blocks[0],ended:1}]}).length,runParts({...item,final:true}).length]})())`), '[1,0,0]');
+  }
+  assert.equal(evaluate(`runParts({kind:'assistant',seq:39,final:true,stop:'stop',error:'',blocks:[{type:'output',text:'Model text'},{type:'thinking',text:'Plan',redacted:false},{type:'thinking',text:'',redacted:true}]}).length`), 3);
+  const p = await findPage(), items = p.history({});
+  items[39] = { ...items[39], blocks: [{ type: 'output', text: ' \n\t' }] };
+  p.open(items); p.settle(8);
+  assert.equal(p.evaluate("views.get(39).view.querySelectorAll('.step').length"), 0);
+});
+
 test('find opens an output step and renders its Markdown body', async () => {
   const p = await findPage();
   const items = p.history({});
@@ -5209,7 +5222,7 @@ test('find opens an output step and renders its Markdown body', async () => {
 for (const target of [A, B]) test(`a post is prose in its own chat and a linked step elsewhere (${target})`, async () => {
   const app = await page({ scroll: [], drafts: [], topics: [[session, target]] }, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords() });
-  evaluate(`for(const record of records)apply(record);apply({type:'item',item:{kind:'assistant',seq:8,revision:0,at:8,final:true,stop:'stop',error:'',blocks:[{type:'tool',id:'post',name:'post_message',args:{text:JSON.stringify({topic:'bbbbbbbb',message:'Posted **text**'}),cut:0},post:{type:'topic',topic:'bbbbbbbb'},state:{type:'done',error:false,result:{text:'Posted',cut:0,images:[]}}}]}});apply({type:'item',item:{kind:'assistant',seq:9,revision:0,at:9,final:true,stop:'stop',error:'',topic:'bbbbbbbb',post:{call:'post'},blocks:[{type:'text',text:'Posted **text**'}]}});renderDirty()`);
+  evaluate(`for(const record of records)apply(record);apply({type:'item',item:{kind:'assistant',seq:8,revision:0,at:8,final:true,stop:'stop',error:'',blocks:[{type:'tool',id:'post',name:'post_message',args:{text:JSON.stringify({topic:'bbbbbbbb',message:'Posted **text**'}),cut:0},post:{type:'topic',topic:'bbbbbbbb'},state:{type:'done',error:false,result:{text:'Posted',cut:0,images:[]}}}]}});apply({type:'item',item:{kind:'assistant',seq:9,revision:0,at:9,final:true,stop:'stop',error:'',topic:'bbbbbbbb',post:{call:'post'},blocks:[{type:'text',text:'Posted **text**'}]}});apply({type:'item',item:{kind:'assistant',seq:10,revision:0,at:10,final:true,stop:'stop',error:'',topic:'aaaaaaaa',post:{call:'also'},blocks:[{type:'text',text:'Also in Alpha'}]}});renderDirty()`);
   assert.equal(evaluate("!!openers.get('8:0')"), target === A);
   if (target === A) {
     assert.equal(evaluate("openers.get('8:0').view.querySelector('.post-name')?.textContent"), 'Beta');
@@ -5445,7 +5458,7 @@ for (const topic of [A, B]) test(`saved topic ${topic} projects its chat and que
   const app = await page({ scroll: [], drafts: [], topics: [[session, topic]] }, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: scenarios.topics('/tmp/topics-fixture').open });
   const result = JSON.parse(String(evaluate(`for(const record of records)apply(record);renderDirty();JSON.stringify({order,queue:window.dockShown.queue,blocked:composerBlocked()})`)));
-  assert.deepEqual(result.order, topic === A ? [0,1,2,4,5,6,7] : [3,4,5,7]);
+  assert.deepEqual(result.order, topic === A ? [0,1,2,5,6,7] : [3,4,5,7]);
   assert.equal(result.blocked, true);
   assert.deepEqual(result.queue.map((row: { kind: string; text: string }) => [row.kind,row.text]), [['steer', topic === A ? 'Alpha steering' : 'Beta queued']]);
 });
@@ -5523,3 +5536,12 @@ for (const post of [false, true]) for (const focused of [true, false]) test(`a s
   assert.equal(badge(), 0);
   assert.equal(p.evaluate('scrolling.mode.kind'), 'reader');
 });
+
+test('a live post into a topic that is not shown counts as unread there', async () => {
+  const app = await page({ scroll: [], drafts: [], topics: [[session, A]] }, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords() });
+  evaluate(`for(const record of records)apply(record);renderDirty();apply({type:'item',item:{kind:'assistant',seq:8,revision:0,at:8,final:true,stop:'stop',error:'',blocks:[{type:'tool',id:'post',name:'post_message',args:{text:'{}',cut:0},post:{type:'topic',topic:'bbbbbbbb'},state:{type:'done',error:false,result:{text:'Posted',cut:0,images:[]}}}]}});apply({type:'item',item:{kind:'assistant',seq:9,revision:0,at:9,final:true,stop:'stop',error:'',topic:'bbbbbbbb',post:{call:'post'},blocks:[{type:'text',text:'An update for Beta'}]}});renderDirty();reduceEvents();renderTopics()`);
+  const unreadOf = () => evaluate(`[...scrolling.unread.candidates.get(9)?.values() ?? []].some(row=>row.status==='unread')`);
+  assert.equal(unreadOf(), true);
+});
+

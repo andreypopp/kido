@@ -167,7 +167,7 @@ test('off makes no small-model call or warning for names and peer messages',{tim
   const app=await realFixture(t,{panes:[selfPane()],settings:{koa:{topics:{model:'off'}}},replies:[{text:'A'},{text:'B'},{text:'Peer'}]});await finished(app,'A',A);await finished(app,'B',B);const cursor=app.count();await app.feed({id:'off-peer',kind:'message',text:'Peer report',from:{type:'pane',pane:'pane_2',session:'peer-session',name:'Reporter'}});const delivered=await app.until(ofType('item',record=>record.item.kind==='agent'),cursor);assert.ok(delivered.item.kind==='agent');assert.ok(delivered.item.topic!==A&&delivered.item.topic!==B);assert.ok(app.provider.requests.every(request=>request.body.model==='fake-model'));assert.equal(app.records().filter(ofType('item',record=>record.item.kind==='notify'&&record.item.level==='warning')).length,0);
 });
 
-test('items requires a root topic and returns its hundred, coverage, shared summary and session-wide error', { timeout: 15000 }, async t => {
+test('items requires a root topic and returns its hundred, coverage, shared summary and files a segment\'s error into its topic', { timeout: 15000 }, async t => {
   const app = await realFixture(t, { replies: [], setup: async ({ cwd, sessions }) => {
     const manager = SessionManager.create(cwd, sessions);
     for (const topic of [A, B]) manager.appendCustomEntry(TOPIC, { topic, change: { type: 'made' } });
@@ -187,7 +187,7 @@ test('items requires a root topic and returns its hundred, coverage, shared summ
   const messages = page.items.filter(item => item.kind === 'user');
   assert.deepEqual(messages.length, 55); assert.equal(page.items.some(item => item.kind === 'user' && item.topic === B), false); assert.deepEqual(page.more, false);
   assert.ok(page.items.some(item => item.kind === 'summary' && item.text === 'session-wide summary'));
-  assert.ok(page.items.some(item => item.kind === 'assistant' && item.topic === undefined && item.error === 'B failed'));
+  assert.equal(page.items.some(item => item.kind === 'assistant' && item.error === 'B failed'), false, 'the error of B\'s segment files into B');
   const other: Routes['/items']['response'] = await (await fetch(app.url(`items?topic=${B}&before=${Number.MAX_SAFE_INTEGER}`))).json();
   assert.ok(other.items.some(item => item.kind === 'assistant' && item.topic === undefined && item.error === 'B failed'));
 });
@@ -498,7 +498,7 @@ test('a one-row move persists over a real reopen without rebuilt retopic', { tim
   assert.ok(changed.items.filter(item => item.kind === 'user').every(item => item.topic === B));
   assert.ok(changed.items.filter(item => item.kind === 'assistant').every(item => item.topic === undefined));
   const reportAfter = changed.items.find(item => item.kind === 'agent' && item.inbound.form === 'report'); assert.ok(reportAfter?.kind === 'agent');
-  assert.equal(reportAfter.topic, undefined);
+  assert.equal(reportAfter.topic, A, 'the report keeps the topic of its work, not of the moved message');
   const file = state(app).sessionFile; assert.ok(file); const switching = app.count();
   assert.deepEqual((await app.post('sessions/switch', { path: file })).status, 200);
   await app.until(ofType('state', record => record.life.type === 'ready'), switching);

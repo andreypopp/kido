@@ -16,7 +16,8 @@ import { revealHeight, type Unit } from "./page/reveal.ts";
 import { estimateExtent, windowOf } from "./page/extent.ts";
 import { selectTopicRows, shownInTopic, placeInTopic, runOwner, runOf, invalidateRuns, type RunContext } from "./runs.ts";
 import type { Block, WireItem } from "./koa-records.ts";
-import { createTopics } from './page/topics.ts';
+import { createTopics, topicKids } from './page/topics.ts';
+import type { TopicChild } from './koa-records.ts';
 import { createTranscriptHistory } from './page/transcript-history.ts';
 import { parseTopicId, type TopicId } from './records.ts';
 import { type JobRef } from "./records.ts";
@@ -45,6 +46,53 @@ test('topic projection starts at its first own row, hides other posts and shares
   assert.deepEqual(placeInTopic(rows[5], A), 'none');
   assert.deepEqual(selectTopicRows(rows, row => row, row => row.kind === 'annotations' ? row.reply.seq : undefined, topicId('cccccccc')), []);
   assert.deepEqual(selectTopicRows(rows.filter(row => row.seq >= 2), row => row, row => row.kind === 'annotations' ? row.reply.seq : undefined, A), []);
+});
+test('work steps file into the topics of the posts that follow them', () => {
+  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb'), C = topicId('cccccccc');
+  const user = (seq: number, topic?: TopicId): WireItem => ({ kind: 'user', seq, revision: 1, at: seq, final: true, ...(topic ? { topic } : {}), text: 'u', images: [], attachments: [] });
+  const work = (seq: number, final = true): WireItem => ({ kind: 'assistant', seq, revision: 1, at: seq, final, stop: '', error: '', blocks: [{ type: 'thinking', text: 'step', redacted: false }] });
+  const post = (seq: number, topic: TopicId): WireItem => ({ kind: 'assistant', seq, revision: 1, at: seq, final: true, stop: 'stop', error: '', topic, post: { call: 'c' + seq }, blocks: [{ type: 'text', text: 'p' }] });
+  const seqs = (rows: WireItem[], topic: TopicId) => selectTopicRows(rows, row => row, () => undefined, topic, 0).map(row => row.seq);
+  const filed = [user(0, A), work(1), post(2, B)];
+  assert.deepEqual([seqs(filed, A), seqs(filed, B)], [[0], [1, 2]], 'a post after work files the segment');
+  const both = [user(0, A), work(1), post(2, B), post(3, C), work(4), post(5, A)];
+  assert.deepEqual([seqs(both, A), seqs(both, B), seqs(both, C)], [[0, 4, 5], [1, 2], [1, 3]], 'several posts file the segment in each of their topics');
+  const running = [user(0, A), work(1), post(2, B), work(3, false)];
+  assert.deepEqual([seqs(running, A), seqs(running, B), seqs(running, C)], [[0, 3], [1, 2, 3], [3]], 'a segment with no post yet shows in every topic');
+  const peer = [user(0), work(1)];
+  assert.deepEqual(seqs(peer, C), [0, 1], 'a segment after a message with no topic stays session-wide');
+  const steer = [user(0, A), work(1), user(2, B), work(3), post(4, A)];
+  assert.deepEqual([seqs(steer, A), seqs(steer, B)], [[0, 1, 3, 4], [2]], 'a steer ends the segment, which goes to the topic that started it');
+  const unposted = [user(0, A), work(1), user(2, B)];
+  assert.deepEqual([seqs(unposted, A), seqs(unposted, B)], [[0, 1], [2]], 'an unposted turn goes to its start topic when a new message comes');
+  const loose = [user(0), work(1), user(2, B)];
+  assert.deepEqual([seqs(loose, A), seqs(loose, B)], [[0, 1], [0, 1, 2]], 'a segment with a topic-less start stays session-wide');
+  const afterPost = [user(0, A), work(1), post(2, A), work(3), user(4, B)];
+  assert.deepEqual([seqs(afterPost, A), seqs(afterPost, B)], [[0, 1, 2, 3], [4]], 'a segment that a post started belongs to that post when a message ends it');
+  const emptied: WireItem[] = [user(0, A), work(1), { kind: 'assistant', seq: 2, revision: 1, at: 2, final: true, stop: 'stop', error: '', topic: B, post: { call: 'c2' }, blocks: [{ type: 'text', text: '' }] }, work(3)];
+  assert.deepEqual([seqs(emptied, A), seqs(emptied, B)], [[0, 1, 3], [1, 2, 3]], 'an emptied post cuts nothing, so the segment stays open');
+  const prompted = [user(0), work(1), post(2, B)];
+  assert.deepEqual([seqs(prompted, A), seqs(prompted, B)], [[], [0, 1, 2]], 'a topic-less input goes with the segment it starts');
+  assert.deepEqual(seqs([user(0, C), work(1), user(2, B)], C), [0, 1], 'a moved starting message takes its segment');
+  const moved = [user(0, A), work(1), { ...post(2, B), topic: C }];
+  assert.deepEqual([seqs(moved, B), seqs(moved, C)], [[], [1, 2]], 'a moved post takes its segment with it');
+});
+test('children file under their topic, nested ones under their ancestor, and ended ones go once the topic was seen past their end', () => {
+  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb'), M = topicId('cccccccc');
+  const names = (map: Map<TopicId, { name: string; depth: number; status: string }[]>, topic: TopicId) => (map.get(topic) ?? []).map(kid => kid.name + ':' + kid.depth + ':' + kid.status);
+  const children: TopicChild[] = [
+    { id: 'p', kind: 'agent', name: 'planner', topic: A, status: 'works' }, { id: 'n', kind: 'agent', name: 'router', parent: 'p', status: 'works' },
+    { id: 'j', kind: 'job', name: 'make lint', parent: 'n', status: 'failed', endSeq: 10 }, { id: 'd', kind: 'agent', name: 'docs', topic: B, status: 'ended', endSeq: 10 },
+    { id: 'old', kind: 'agent', name: 'rebuilt', topic: B, status: 'ended' }, { id: 'loose', kind: 'job', name: 'background bash', status: 'works' }, { id: 'm', kind: 'job', name: 'merged', topic: M, status: 'works' },
+  ];
+  const kids = (seen: Record<string, number | undefined>) => topicKids(children, topic => topic === M ? B : topic, topic => seen[topic], () => '');
+  let shown = kids({ [B]: -1 });
+  assert.deepEqual([names(shown, A), names(shown, B)], [['@planner:0:works', '@router:1:works', 'make lint:2:failed'], ['@docs:0:ended', 'merged:0:works']], 'nested under the ancestor topic, merged under the target; no topic and no end seq mean no row');
+  shown = kids({ [A]: 9 });
+  assert.deepEqual(names(shown, A), ['@planner:0:works', '@router:1:works', 'make lint:2:failed'], 'A was seen only up to 9, before the end at 10');
+  shown = kids({ [A]: 10 });
+  assert.deepEqual(names(shown, A), ['@planner:0:works', '@router:1:works'], 'seen past its end, the failed job goes');
+  assert.deepEqual(names(kids({ [B]: 12 }), B), ['merged:0:works']);
 });
 test('a post call is hidden only where its message stands, not when it failed or did not run', () => {
   const A = topicId('aaaaaaaa');

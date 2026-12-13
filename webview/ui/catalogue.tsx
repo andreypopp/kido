@@ -18,12 +18,12 @@ import { TopicsList } from './topics-list.tsx';
 import type { TopicRow } from './topic-row.ts';
 const day = new Date().setHours(14, 1, 0, 0);
 const topicRows: TopicRow[] = [
-  { id: 'stop', name: 'Stop the server only without clients', colour: 0, archived: false, working: true, waiting: false, queued: false, unread: 0, at: day },
-  { id: 'docs', name: 'Protocol docs, section 4', colour: 1, archived: false, working: false, waiting: true, queued: false, unread: 0, at: day },
-  { id: 'release', name: 'Release 0.32', colour: 2, archived: false, working: false, waiting: false, queued: false, unread: 3, at: day },
-  { id: 'queue', name: undefined, colour: 3, archived: false, working: false, waiting: false, queued: true, unread: 0, at: day },
-  { id: 'flake', name: 'The e2e flake on Linux, with a long name that is cut', colour: 4, archived: false, working: false, waiting: false, queued: false, unread: 0, at: day },
-  { id: 'old', name: 'Sidebar numbers', colour: 5, archived: true, working: false, waiting: false, queued: false, unread: 0, at: day - 6 * 86400000 },
+  { id: 'stop', name: 'Stop the server only without clients', colour: 0, archived: false, working: true, waiting: false, queued: false, unread: 0, at: day, kids: [] },
+  { id: 'docs', name: 'Protocol docs, section 4', colour: 1, archived: false, working: false, waiting: true, queued: false, unread: 0, at: day, kids: [] },
+  { id: 'release', name: 'Release 0.32', colour: 2, archived: false, working: false, waiting: false, queued: false, unread: 3, at: day, kids: [] },
+  { id: 'queue', name: undefined, colour: 3, archived: false, working: false, waiting: false, queued: true, unread: 0, at: day, kids: [] },
+  { id: 'flake', name: 'The e2e flake on Linux, with a long name that is cut', colour: 4, archived: false, working: false, waiting: false, queued: false, unread: 0, at: day, kids: [] },
+  { id: 'old', name: 'Sidebar numbers', colour: 5, archived: true, working: false, waiting: false, queued: false, unread: 0, at: day - 6 * 86400000, kids: [] },
 ];
 const keyGroups: KeyGroup[] = [
   { name: 'Move', rows: [{ chips: ['j', '↓'], label: 'Next row' }, { chips: ['k', '↑'], label: 'Previous row' }, { chips: ['J'], label: 'Next file' }, { chips: ['n'], label: 'Next change' }] },
@@ -44,7 +44,7 @@ function Topics(): ReactNode {
     pane?.querySelector<HTMLElement>('[role="dialog"] [role="listbox"]')?.focus({ preventScroll: true });
     return () => pane?.querySelector<HTMLElement>('button')?.focus({ preventScroll: true });
   }, [open]);
-  const list = (form: 'wide' | 'narrow') => <TopicsList rows={rows} current={current} newId="new" form={form} onShow={id => { setCurrent(id); setAnchor(undefined); }} onName={(id, name) => setRows(old => old.map(row => row.id === id ? { ...row, name } : row))} onArchive={(id, archived) => setRows(old => old.map(row => row.id === id ? { ...row, archived } : row))} onMerge={(from, into) => { setRows(old => old.filter(row => row.id !== from)); setCurrent(old => old === from ? into : old); }} onDrag={() => {}} onOpen={word => {
+  const list = (form: 'wide' | 'narrow') => <TopicsList rows={rows} current={current} newId="new" form={form} onShow={id => { setCurrent(id); setAnchor(undefined); }} onName={(id, name) => setRows(old => old.map(row => row.id === id ? { ...row, name } : row))} onArchive={(id, archived) => setRows(old => old.map(row => row.id === id ? { ...row, archived } : row))} onMerge={(from, into) => { setRows(old => old.filter(row => row.id !== from)); setCurrent(old => old === from ? into : old); }} onDrag={() => {}} onChild={() => {}} onOpen={word => {
     const pane = word.offsetParent?.getBoundingClientRect(), name = word.firstElementChild?.getBoundingClientRect();
     if (pane && name) setAnchor(old => old ? undefined : { left: name.left - pane.left, top: name.top - pane.top, bottom: name.bottom - pane.top });
   }} />;

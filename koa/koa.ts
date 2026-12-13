@@ -33,10 +33,10 @@ import { findOnPath, apiArgs } from "./runtime-exec.ts";
 import { fileSource, jobView, liveSource } from "./koa-job-view.ts";
 import { parseTopicId, parseTopicName, type TopicId, type JobSnapshot } from "./records.ts";
 import type { Agent, Selection, Tree } from "./koa-agents.ts";
-import { jobRecord } from "./koa-status.ts";
+import { jobRecord, agentState, jobState, type RecordState } from "./koa-status.ts";
 import type { AgentView, Own, TopicModels } from "./koa-view.ts";
 import { agentCompletionItems, type AgentRow } from "./agents.ts";
-import { ATTACHMENT_LIMITS, type ViewGone, type QueuedPrompt, type PromptMode, type PageRecord, type State, type ThinkingLevel, type Dialog, type CompletionCommand, type CompletionQuery, type SessionStats, type Bash, type View, metricsRequest } from "./koa-records.ts";
+import { ATTACHMENT_LIMITS, type ViewGone, type QueuedPrompt, type PromptMode, type PageRecord, type State, type ThinkingLevel, type Dialog, type TopicChild, type CompletionCommand, type CompletionQuery, type SessionStats, type Bash, type View, metricsRequest } from "./koa-records.ts";
 
 enableCompileCache();
 
@@ -306,10 +306,43 @@ Everything after -- is message text.
     };
     const facts = koaAgents.hostFacts(process.env);
     const pathEditor = !!facts.pane && !browser && !facts.runtime;
+    const endSeqs = new Map<string, { epoch: string; seq: number }>();
+    const childStatus = (state: RecordState): TopicChild['status'] => state === 'working' || state === 'idle' ? 'works' : state === 'blocked' ? 'waits' : state === 'error' ? 'failed' : 'ended';
+    const topicChildren = (rootAgent: Agent): TopicChild[] => {
+      const recorded = new Map<string, TopicId>();
+      for (const entry of rootAgent.runtime ? rootAgent.session.sessionManager.getBranch() : []) if (entry.type === 'custom' && entry.customType === 'koa.agent' && isRecord(entry.data) && typeof entry.data.session === 'string') { const topic = parseTopicId(entry.data.topic); if (topic) recorded.set(entry.data.session, topic); }
+      const rows: TopicChild[] = [];
+      const walk = (agent: Agent, topic: TopicId | undefined, parent: string | undefined) => {
+        for (const job of agent.host.jobs.registry.jobs.values()) {
+          const background = agent.host.jobs.job(job.id);
+          if (!background || background.mode.retention.type === 'dismissed') continue;
+          const snapshot = agent.host.jobs.snapshot(background), owner = agent === rootAgent ? background.topic : topic;
+          const status = childStatus(jobState(background));
+          rows.push({ id: background.id, kind: 'job', name: snapshot.name, ...(parent ? { parent } : {}), ...(owner ? { topic: owner } : {}), status, started: snapshot.startedAt, ...(snapshot.state.type === 'ended' ? { ended: snapshot.state.at } : {}) });
+        }
+        for (const child of agent.children) {
+          const owner = agent === rootAgent ? recorded.get(child.id) : topic;
+          const status = child.stopping ? 'ended' : childStatus(agentState(child));
+          const started = child.runtime ? Date.parse(child.session.sessionManager.getHeader()?.timestamp ?? '') : NaN;
+          rows.push({ id: child.id, kind: 'agent', name: child.name, ...(parent ? { parent } : {}), ...(owner ? { topic: owner } : {}), status, ...(Number.isFinite(started) ? { started } : {}) });
+          walk(child, owner, child.id);
+        }
+      };
+      walk(rootAgent, undefined, undefined);
+      const feed = rootAgent.view.feed, last = feed.items().length - 1;
+      return rows.map(row => {
+        if (row.status !== 'ended' && row.status !== 'failed') { endSeqs.delete(row.id); return row; }
+        const known = endSeqs.get(row.id), end = known?.epoch === feed.epoch ? known.seq : known ? undefined : last;
+        if (!known) endSeqs.set(row.id, { epoch: feed.epoch, seq: last });
+        return end === undefined ? row : { ...row, endSeq: end };
+      });
+    };
+    let rootRepublish = false;
+    const republishRoot = () => { if (rootRepublish) return; rootRepublish = true; queueMicrotask(() => { rootRepublish = false; root().view.publish(); }); };
     const compose = (agent: Agent) => (own: Own): State => {
       const view = agentViewOf(agent);
       const common = { ...own, dialogs: closeDialog ? [closeDialog, ...own.dialogs] : own.dialogs, pathEditor, ...(agent === tree.selected() ? { edit: edits.view() } : {}), agents: agentsFor(agent) };
-      return view.type === 'root' ? { ...common, ...agent.view.topicsState(), view: { ...view, type: 'root' } } : { ...common, view: { ...view, type: 'subagent' } };
+      return view.type === 'root' ? { ...common, ...agent.view.topicsState(), children: topicChildren(agent), view: { ...view, type: 'root' } } : { ...common, view: { ...view, type: 'subagent' } };
     };
     const makeView = (agentRef: () => Agent, parent: Agent | undefined, name: string | undefined, cwd: string, topics: TopicModels | undefined): AgentView => {
       const first = !parent;
@@ -320,6 +353,7 @@ Everything after -- is message text.
         agent: () => { const agent = agentRef(); if (!agent.runtime) throw new Error("the agent is not started"); return { session: agent.runtime.session, runtime: agent.runtime }; },
         compose: (own) => {
           const agent = agentRef(), state = compose(agent)(own);
+          if (agent.parent) republishRoot();
           for (const open of feeds.values()) if (open.selection.agent === agent) open.feed.state({ ...own, dialogs: state.dialogs, pathEditor: state.pathEditor, agents: state.agents, view: jobViewOf(open.selection, state.view.path), type: "state" });
           return state;
         },

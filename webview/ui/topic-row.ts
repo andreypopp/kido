@@ -1,4 +1,12 @@
-export type TopicRow = { id: string; name: string | undefined; colour: 0 | 1 | 2 | 3 | 4 | 5; archived: boolean; working: boolean; waiting: boolean; queued: boolean; unread: number; at: number };
+export type KidStatus = 'works' | 'waits' | 'failed' | 'ended';
+export type TopicKid = { id: string; name: string; depth: number; status: KidStatus; time: string };
+export type TopicRow = { id: string; name: string | undefined; colour: 0 | 1 | 2 | 3 | 4 | 5; archived: boolean; working: boolean; waiting: boolean; queued: boolean; unread: number; at: number; kids: readonly TopicKid[] };
+const urgency: Record<KidStatus, number> = { failed: 0, waits: 1, works: 2, ended: 3 };
+export const KID_LIMIT = 6;
+export function kidDots(kids: readonly TopicKid[]): { dots: KidStatus[]; more: number } {
+  const live = kids.filter(kid => kid.status !== 'ended').map(kid => kid.status).sort((a, b) => urgency[a] - urgency[b]);
+  return { dots: live.slice(0, KID_LIMIT), more: Math.max(0, live.length - KID_LIMIT) };
+}
 export type TopicMark = { type: 'working' } | { type: 'waiting' } | { type: 'queued' } | { type: 'unread'; count: number } | { type: 'time'; text: string };
 const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 export function topicMark(row: TopicRow, now: Date): TopicMark {
