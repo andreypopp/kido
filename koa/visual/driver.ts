@@ -336,7 +336,7 @@ function captureTarget(name: string, scenario: Scenario): { selector: string; pa
     case "jobs/job-running":
       return { selector: "#jobv, .koa-job-foot, #path", padding: { top: 0, left: 0, bottom: 0, right: 0 } };
     case "jobs/job-service":
-      return { selector: "#jobv .ln:nth-child(-n+6), .koa-job-foot, #path, #latest", padding: { top: 0, left: 0, bottom: 0, right: 0 } };
+      return { selector: "#jobv .ln:nth-child(-n+6), .koa-job-foot, #path", padding: { top: 0, left: 0, bottom: 0, right: 0 } };
     case "media/media-user-images":
     case "attachments/media-sent":
       return { selector: ".user", padding: { top: 4, left: 4, bottom: 4, right: 4 } };
@@ -1072,7 +1072,7 @@ async function testKoaWebviewSendToTop() {
   await advanceReplay(web);
   await webviewUntil(web, "document.querySelector('#latest').classList.contains('show')&&" + koaIdle);
   near(await webviewJS<number>(web, "document.querySelector('#items>[data-seq=\"2\"]').getBoundingClientRect().top"), before, 1, 'A reply past the dock holds the sent row');
-  await web.locator('#latest button').click();
+  await web.locator('#latest').click();
   await webviewUntil(web, "(()=>{const s=document.querySelector('#scroll');return Math.abs(s.scrollHeight-s.clientHeight-s.scrollTop)<=1})()&&" + koaIdle);
   await webviewJS(web, "(()=>{window.koaFollowEnabled=true;window.koaFollowSample();return true})()");
   await webviewJS(web, '(()=>{' + followHelpers + "push({type:'item',item:{seq:5,revision:0,at:1700000000005,kind:'assistant',final:true,blocks:[{type:'text',text:'Following still holds after Latest.'}],stop:'stop',error:''}});return true})()");
@@ -1130,7 +1130,7 @@ async function testKoaWebviewExplicitRowExtents() {
           window.extentRows=Array.from({length:80},(_,seq)=>({kind:'assistant',seq,revision:0,at:1700000000000,final:seq!==77,blocks:[{type:'text',text:'Row '+seq+' '+Array(seq===79?12:1).fill('A stable reader paragraph. '.repeat(12)).join('\\n\\n')}],stop:'stop',error:''}));
           push(view(root,[root]));push({type:'reset',epoch:'extents',more:false,items:extentRows});
           window.extentFrames=async()=>{for(let i=0;i<6;i++)await new Promise(requestAnimationFrame)};
-          await extentFrames();document.querySelector('#latest button').click();
+          await extentFrames();document.querySelector('#latest').click();
           await until(()=>document.querySelector('#items>[data-seq="79"]')&&gap()<=1,5000);
           if(!document.querySelector('#items>[data-seq="79"]'))throw Error('Tail not mounted '+JSON.stringify({top:s.scrollTop,height:s.scrollHeight,rows:[...document.querySelectorAll('#items>[data-seq]')].map(row=>row.dataset.seq)}));
           await extentFrames();moveTo(s.scrollTop-120);await extentFrames();window.extentReads=[];
@@ -1521,7 +1521,28 @@ echo release
             await webviewUntil(web, "document.querySelectorAll('.assistant').length===9")
             await webviewUntil(web, "document.querySelector('#latest').textContent==='↓ 3 new'")
             latestText = "↓ 3 new"
+            const latestSpacing = await webviewJS<{ top: number; line: number; gap: number; x: number; bar: boolean }>(web, "(()=>{const latest=document.querySelector('#latest'),band=latest.closest('section.ko-band'),row=latest.getBoundingClientRect(),label=latest.firstElementChild.getBoundingClientRect(),draft=document.querySelector('#prompt .cm-line').getBoundingClientRect(),box=band.getBoundingClientRect(),bar=getComputedStyle(band,'::before'),extension=getComputedStyle(latest,'::before');return {top:label.top-row.top,line:label.height,gap:draft.top-label.bottom,x:label.left-draft.left,bar:Math.abs(row.bottom-box.top)<1&&row.left===box.left&&bar.width==='2px'&&extension.width===bar.width&&extension.backgroundColor===bar.backgroundColor&&parseFloat(extension.top)===0&&parseFloat(extension.bottom)===0}})()");
+            near(latestSpacing.top, 12, 1, 'Latest top inset');
+            near(latestSpacing.line, 18, 1, 'Latest line height');
+            near(latestSpacing.gap, 12, 1, 'Latest to draft line gap');
+            near(latestSpacing.x, 0, 1, 'Latest and draft first glyphs align');
+            equal(latestSpacing.bar, true, 'The same 2 px bar joins Latest to the band');
             await capture(prefix + "new")
+            if (width >= 600) {
+                mkdirSync('/tmp/koa-latest-spec', { recursive: true });
+                for (const theme of ['light', 'dark'] as const) {
+                    await setTheme(theme);
+                    const clip = await webviewJS<{ x: number; y: number; width: number; height: number }>(web, "(()=>{const row=document.querySelector('#latest').getBoundingClientRect(),line=document.querySelector('#prompt .cm-line').getBoundingClientRect();return {x:row.left,y:row.top,width:row.width,height:line.bottom-row.top+4}})()");
+                    await web.mouse.move(1, 1);
+                    await web.screenshot({ path: '/tmp/koa-latest-spec/' + theme + '-rest.png', clip });
+                    await web.locator('#latest').hover();
+                    await web.screenshot({ path: '/tmp/koa-latest-spec/' + theme + '-hover.png', clip });
+                    await web.mouse.down();
+                    await web.screenshot({ path: '/tmp/koa-latest-spec/' + theme + '-pressed.png', clip });
+                    await web.mouse.move(1, 1); await web.mouse.up();
+                }
+                await setTheme('light');
+            }
             await webviewJS(web, "(()=>{const scroll=document.querySelector('#scroll');const second=document.querySelector('[data-seq=\"13\"]'),third=document.querySelector('[data-seq=\"14\"]');scroll.scrollTop+=(second.getBoundingClientRect().top+third.getBoundingClientRect().top)/2-document.querySelector('#dock').getBoundingClientRect().top;scroll.dispatchEvent(new Event('scroll'));return true})()")
             await webviewJS(web, "new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve(true))))")
             await webviewUntil(web, "document.querySelector('#latest').textContent==='↓ 1 new'")
@@ -1530,7 +1551,8 @@ echo release
             const latestGeometry = await webviewJS<{ before: number[]; hidden: number[]; shown: number[] }>(web, `(async()=>{const latest=document.querySelector('#latest'),scroll=document.querySelector('#scroll'),dock=document.querySelector('#dock'),sample=()=>[scroll.clientHeight,scroll.scrollTop,dock.getBoundingClientRect().height],frames=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));await frames();const before=sample();latest.hidden=true;await frames();const hidden=sample();latest.hidden=false;await frames();return {before,hidden,shown:sample()}})()`)
             equal(JSON.stringify(latestGeometry.hidden), JSON.stringify(latestGeometry.before), 'Hiding Latest keeps scroller height, scrollTop and dock height')
             equal(JSON.stringify(latestGeometry.shown), JSON.stringify(latestGeometry.before), 'Showing Latest keeps scroller height, scrollTop and dock height')
-            await web.locator('#latest button').click()
+            const latestBox = await web.locator('#latest').boundingBox(); require(latestBox);
+            await web.locator('#latest').click({ position: { x: latestBox.width - 4, y: latestBox.height / 2 } })
             await webviewUntil(web, "!document.querySelector('#latest').classList.contains('show')&&(()=>{const s=document.querySelector('#scroll');return Math.abs(s.scrollHeight-s.clientHeight-s.scrollTop)<=1})()&&" + koaIdle)
             return
         }

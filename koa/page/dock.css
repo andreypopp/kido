@@ -11,7 +11,11 @@
 .koa-dock .ko-band:not(.ko-band-off) #field[inert] .cm-content { color: var(--faint-text); }
 .koa-dock .ko-band-row { align-items: baseline; gap: var(--s-3); min-height: var(--h-row); }
 .koa-dock .koa-drop { color: var(--ko-fg); }
-.koa-latest { position: absolute; bottom: 100%; left: 0; right: 0; padding: 0 var(--side); min-height: var(--h-row); opacity: 0; pointer-events: none; transition: opacity 120ms; }
+.koa-latest { position: absolute; bottom: 100%; left: 0; right: 0; display: block; box-sizing: border-box; width: 100%; height: calc(var(--lh-ui) + var(--s-5)); padding: var(--s-5) var(--side) 0; border: 0; outline: none; text-align: start; font: 400 var(--fs-ui)/var(--lh-ui) var(--prose); color: var(--secondary); background: color-mix(in srgb, var(--ko-fg) var(--band), var(--ko-bg)); cursor: pointer; text-decoration: none; opacity: 0; pointer-events: none; transition: opacity 120ms; }
+.koa-latest > span { display: block; }
+.koa-latest:hover { color: var(--ko-fg); }
+.koa-latest:active { color: var(--ko-fg); background: color-mix(in srgb, var(--ko-fg) calc(var(--band) * 2), var(--ko-bg)); }
+@media (prefers-reduced-motion: reduce) { .koa-latest { transition: none; } }
 .koa-latest.show { opacity: 1; pointer-events: auto; }
 .empty-topic .koa-latest, .koa-session-controls ~ .koa-latest { opacity: 0; pointer-events: none; transition: none; }
 .koa-dock .ko-foot-cells { margin-top: var(--s-1); }
