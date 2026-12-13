@@ -34,7 +34,7 @@ export function agents(from: string | undefined) {
         const pane: Schema["Listing"] = JSON.parse(paneResult.output);
         const contains = (node: Schema["LeafNode"]): boolean => "pane" in node ? node.pane === from : node.children.some(contains);
         const windows = layout.layout.sessions.flatMap(session => session.state === "open" ? session.windows : []);
-        const own = windows.find(window => contains(window.tree) || window.floats.some(float => float.pane === from));
+        const own = windows.find(window => contains(window.tree))?.id;
         candidates = JSON.parse(resolved.output);
         if (!Array.isArray(candidates)) throw Error("Invalid candidates");
         const rows: AgentRow[] = candidates.map(candidate => {
@@ -42,7 +42,7 @@ export function agents(from: string | undefined) {
           const pane = kind?.pane;
           const state = candidate.target.record || !pane || pane.type === "terminal" || pane.type === "program" ? undefined : pane.status.state;
           return { target: candidate.target.pane + (candidate.target.record ? `/${candidate.target.record}` : ""),
-            title: candidate.title, window: candidate.window === own?.id ? "this" : "other",
+            title: candidate.title, window: own === undefined || candidate.window === undefined || candidate.window === own ? "this" : "other",
             session: layout.layout.sessions.find(session => session.id === candidate.session)?.name ?? candidate.session, ...(state ? { state } : {}) };
         });
         const nearest = rows.find(row => row.target === pane.parent)?.target ?? rows[0]?.target;

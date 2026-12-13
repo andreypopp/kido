@@ -25,7 +25,8 @@ pub struct ProgramFailure {
     title: String,
     command: Vec<String>,
     session: SessionId,
-    window: WindowId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    window: Option<WindowId>,
     exit: protocol::ProgramExit,
     output: String,
     cut: bool,
@@ -112,6 +113,7 @@ pub enum Item {
     Session { id: SessionId, name: String },
     ClosedSession { id: SessionId, name: String },
     Pane { id: PaneId, window: WindowId },
+    Float { id: PaneId },
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -663,6 +665,12 @@ impl Model {
                     window: window.id,
                 })
             }));
+            items.extend(
+                session
+                    .floats
+                    .iter()
+                    .map(|float| Item::Float { id: float.pane }),
+            );
         }
         items
     }
@@ -671,7 +679,7 @@ impl Model {
         self.outline()
             .into_iter()
             .filter_map(|item| match item {
-                Item::Pane { id, .. } => Some(id),
+                Item::Pane { id, .. } | Item::Float { id } => Some(id),
                 Item::Session { .. } | Item::ClosedSession { .. } => None,
             })
             .collect()
@@ -681,11 +689,16 @@ impl Model {
         cycle(&self.order(), from, steps)
     }
 
-    pub fn locate(&self, pane: PaneId) -> Option<(SessionId, WindowId)> {
-        self.layout
-            .layout
-            .locate(pane)
-            .map(|(session, window)| (session.id, window.id))
+    pub fn locate(&self, pane: PaneId) -> Option<(SessionId, Option<WindowId>)> {
+        self.layout.layout.locate(pane).map(|(session, spot)| {
+            (
+                session.id,
+                match spot {
+                    protocol::Spot::Tiled(window) => Some(window.id),
+                    protocol::Spot::Float(_) => None,
+                },
+            )
+        })
     }
 }
 
@@ -768,6 +781,7 @@ mod tests {
                 .iter()
                 .zip(1..)
                 .map(|(windows, n)| {
+                    let mut session_floats = Vec::new();
                     Session::Open(protocol::OpenSession {
                         id: id("session_", n),
                         name: name(),
@@ -777,7 +791,7 @@ mod tests {
                             .map(|(shape, floats)| {
                                 window += 1;
                                 let tree = build(shape, &mut pane);
-                                let floats = (0..*floats)
+                                let floats: Vec<_> = (0..*floats)
                                     .map(|z| {
                                         pane += 1;
                                         Float {
@@ -786,12 +800,14 @@ mod tests {
                                             y: 0,
                                             cols: cells(),
                                             rows: cells(),
+                                            cell_px: None,
                                             z: u32::try_from(z).unwrap(),
                                             border: false,
                                             title: String::new(),
                                         }
                                     })
                                     .collect();
+                                session_floats.extend(floats);
                                 let focus = {
                                     let mut leaves = Vec::new();
                                     tree.leaves(&mut leaves);
@@ -807,10 +823,10 @@ mod tests {
                                     zoom: None,
                                     focus,
                                     tree,
-                                    floats,
                                 }
                             })
                             .collect(),
+                        floats: session_floats,
                     })
                 })
                 .collect(),
@@ -991,7 +1007,7 @@ mod tests {
                 Item::Session { id, name } | Item::ClosedSession { id, name } => {
                     format!("{id} {name}")
                 }
-                Item::Pane { id, .. } => id.to_string(),
+                Item::Pane { id, .. } | Item::Float { id } => id.to_string(),
             })
             .collect();
         assert_eq!(
@@ -1000,15 +1016,15 @@ mod tests {
                 "session_1 n",
                 "pane_1",
                 "pane_2",
-                "pane_3",
                 "pane_4",
+                "pane_3",
                 "session_2 n",
                 "pane_5"
             ]
         );
         assert_eq!(
             model.locate(pane(4)),
-            Some((id("session_", 1), id("window_", 2)))
+            Some((id("session_", 1), Some(id("window_", 2))))
         );
         assert_eq!(model.locate(pane(9)), None);
     }
@@ -1022,7 +1038,7 @@ mod tests {
             .outline()
             .iter()
             .filter_map(|item| match item {
-                Item::Pane { id, .. } => Some(id.to_string()),
+                Item::Pane { id, .. } | Item::Float { id } => Some(id.to_string()),
                 Item::Session { .. } | Item::ClosedSession { .. } => None,
             })
             .collect()
@@ -1491,7 +1507,7 @@ mod tests {
         assert_eq!(failure.title, "Configuration draft");
         assert_eq!(failure.command, ["/usr/bin/konfigure", "/tmp/config.yaml"]);
         assert_eq!(failure.session.to_string(), "session_1");
-        assert_eq!(failure.window.to_string(), "window_1");
+        assert_eq!(failure.window.unwrap().to_string(), "window_1");
         assert_eq!(failure.output, "last");
         assert!(failure.cut);
     }
@@ -1529,7 +1545,7 @@ mod tests {
                 title: crate::status::title(&before[0]),
                 command: before[0].row.command.clone(),
                 session: "session_1".parse().unwrap(),
-                window: "window_1".parse().unwrap(),
+                window: Some("window_1".parse().unwrap()),
                 exit: protocol::ProgramExit::Exited { code: 3 },
                 output: "last".to_owned(),
                 cut: true
@@ -1675,7 +1691,7 @@ mod tests {
                 prop_assert_eq!(sorted.len(), order.len());
                 for (session, window) in layout.windows() {
                     for pane in window.panes() {
-                        prop_assert_eq!(model.locate(pane), Some((session.id, window.id)));
+                        prop_assert_eq!(model.locate(pane), Some((session.id, Some(window.id))));
                     }
                 }
                 if order.is_empty() {

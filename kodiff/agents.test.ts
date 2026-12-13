@@ -30,7 +30,19 @@ test("program agents and send use checked wire targets, revisions and one-shot d
   try {
     let agents = await get<Agents>("agents"); assert.equal(agents.type, "agents");
     if (agents.type !== "agents") throw Error("No agents");
-    assert.equal(agents.nearest, "pane_3"); assert.deepEqual(agents.rows.map(row => [row.window, row.state?.type]), [["this", "running"], ["this", "idle"], ["other", "idle"], ["other", "waiting"]]);
+    assert.equal(agents.nearest, "pane_3"); assert.deepEqual(agents.rows.map(row => [row.window, row.state?.type]), [["this", "running"], ["this", "idle"], ["this", "idle"], ["this", "waiting"]]);
+    plan.layout.layout.sessions[0].windows[0].tree = { split: "h", children: [{ pane: "pane_1" }, { pane: "pane_9" }] };
+    plan.layout.layout.sessions[0].floats = [{ pane: "pane_2" }];
+    delete plan.candidates[1].window;
+    await writeFile(planPath, JSON.stringify(plan)); agents = await get<Agents>("agents");
+    assert.equal(agents.type, "agents");
+    if (agents.type !== "agents") throw Error("No agents for tiled caller");
+    assert.equal(agents.nearest, "pane_3"); assert.deepEqual(agents.rows.map(row => row.window), ["this", "this", "other", "other"]);
+    plan.layout.layout.sessions[0].windows[0].tree = { pane: "pane_1" };
+    await writeFile(planPath, JSON.stringify(plan)); agents = await get<Agents>("agents");
+    assert.equal(agents.type, "agents");
+    if (agents.type !== "agents") throw Error("No agents for unplaced caller");
+    assert.deepEqual(agents.rows.map(row => row.window), ["this", "this", "this", "this"]);
     plan.candidates.push(...["pane_10","pane_11"].map(pane=>({...plan.candidates[0],target:{pane,record:""},title:"resolve/layout race"})));
     await writeFile(planPath,JSON.stringify(plan));
     const raced = await get<Agents>("agents");

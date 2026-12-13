@@ -8,7 +8,7 @@ use crate::server::Origin;
 use ko_wire::api::routes;
 use ko_wire::ids::StatusId;
 use ko_wire::protocol::{
-    Candidate, Content, Error, ErrorKind, PromptTarget, SendPrompt, Sent, UserPrompt, Via,
+    Candidate, Content, Error, ErrorKind, PromptTarget, SendPrompt, Sent, Spot, UserPrompt, Via,
 };
 
 use super::messages::{Posting, Reply};
@@ -45,36 +45,50 @@ impl State {
         acts_as(caller, from, "prompt only from itself")?;
         let layout = self.document.layout();
         let (session, own) = layout.locate(from).ok_or_else(|| not_found(from))?;
-        let ordered = std::iter::once(own).chain(session.windows.iter().filter(|w| w.id != own.id));
-        let mut found = Vec::new();
+        let own = match own {
+            Spot::Tiled(window) => Some(window),
+            Spot::Float(_) => None,
+        };
+        let ordered = own.into_iter().chain(
+            session
+                .windows
+                .iter()
+                .filter(|w| own.is_none_or(|own| w.id != own.id)),
+        );
+        let mut places = Vec::new();
         for window in ordered {
             let mut ids = window.panes();
             ids.sort();
-            for id in ids {
-                if let Some((pane, kind)) = self.live_agent(id) {
-                    found.push(Candidate {
-                        target: PromptTarget {
-                            pane: id,
-                            record: StatusId::root(),
-                        },
-                        session: session.id,
-                        window: window.id,
-                        title: pane_kind::title(&kind, &pane.status_title()).unwrap_or_default(),
-                    });
-                    for record in pane.telemetry().records.published().records {
-                        if !record.id.is_root() && record.promptable {
-                            found.push(Candidate {
-                                target: PromptTarget {
-                                    pane: id,
-                                    record: record.id.clone(),
-                                },
-                                session: session.id,
-                                window: window.id,
-                                title: record
-                                    .title
-                                    .unwrap_or_else(|| record.id.as_str().to_owned()),
-                            });
-                        }
+            places.extend(ids.into_iter().map(|id| (id, Some(window.id))));
+        }
+        let mut floats: Vec<_> = session.floats.iter().map(|float| float.pane).collect();
+        floats.sort();
+        places.extend(floats.into_iter().map(|id| (id, None)));
+        let mut found = Vec::new();
+        for (id, window) in places {
+            if let Some((pane, kind)) = self.live_agent(id) {
+                found.push(Candidate {
+                    target: PromptTarget {
+                        pane: id,
+                        record: StatusId::root(),
+                    },
+                    session: session.id,
+                    window,
+                    title: pane_kind::title(&kind, &pane.status_title()).unwrap_or_default(),
+                });
+                for record in pane.telemetry().records.published().records {
+                    if !record.id.is_root() && record.promptable {
+                        found.push(Candidate {
+                            target: PromptTarget {
+                                pane: id,
+                                record: record.id.clone(),
+                            },
+                            session: session.id,
+                            window,
+                            title: record
+                                .title
+                                .unwrap_or_else(|| record.id.as_str().to_owned()),
+                        });
                     }
                 }
             }
@@ -92,7 +106,7 @@ impl State {
         let layout = self.document.layout();
         let (session, window) = layout.locate(from).ok_or_else(|| not_found(from))?;
         if let Some(target) = &request.target {
-            let reachable = session.windows.iter().any(|window| window.has(target.pane));
+            let reachable = session.has(target.pane);
             let agent = self
                 .live_agent(target.pane)
                 .filter(|_| (caller.is_none() || target.pane != from) && reachable);
@@ -117,8 +131,15 @@ impl State {
             }
             return Ok(target.clone());
         }
-        let mut agents = window
-            .panes()
+        let shown = match window {
+            Spot::Tiled(window) => window
+                .panes()
+                .into_iter()
+                .chain(session.floats.iter().map(|float| float.pane))
+                .collect(),
+            Spot::Float(_) => session.panes(),
+        };
+        let mut agents = shown
             .into_iter()
             .filter(|&id| (caller.is_none() || id != from) && self.live_agent(id).is_some());
         match (agents.next(), agents.next()) {

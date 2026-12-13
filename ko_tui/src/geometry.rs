@@ -224,7 +224,7 @@ pub(crate) fn neighbour(
         .map(|(pane, _)| pane)
 }
 
-pub(crate) fn window(window: &Window) -> Geometry {
+pub(crate) fn window(window: &Window, floats: &[ko_wire::protocol::Float]) -> Geometry {
     if let Some(pane) = window.zoom {
         return Geometry {
             panes: vec![Pane {
@@ -315,7 +315,7 @@ pub(crate) fn window(window: &Window) -> Geometry {
             });
         }
     }
-    let mut floats: Vec<_> = window.floats.iter().collect();
+    let mut floats: Vec<_> = floats.iter().collect();
     floats.sort_by_key(|float| float.z);
     result.panes.extend(floats.into_iter().map(|float| Pane {
         pane: float.pane,
@@ -336,8 +336,30 @@ mod tests {
     use ko_wire::protocol::Cells;
     use proptest::prelude::*;
 
+    #[test]
+    fn one_session_float_is_drawn_over_each_window() {
+        let first = sample();
+        let mut second = first.clone();
+        second.id = "window_2".parse().unwrap();
+        let floats = [ko_wire::protocol::decode(br#"{"pane":"pane_4","x":3,"y":2,"cols":10,"rows":5,"z":0,"border":true,"title":"float"}"#).unwrap()];
+        for shown in [&first, &second] {
+            let geometry = window(shown, &floats);
+            let float = geometry.panes.last().unwrap();
+            assert_eq!(float.pane, "pane_4".parse().unwrap());
+            assert_eq!(
+                float.rect,
+                Rect {
+                    x: 3,
+                    y: 2,
+                    cols: 10,
+                    rows: 5
+                }
+            );
+        }
+    }
+
     fn sample() -> Window {
-        ko_wire::protocol::decode(br#"{"id":"window_1","name":"w","vars":{},"cols":80,"rows":24,"focus":"pane_1","tree":{"split":"h","children":[{"pane":"pane_1","cols":40,"rows":24},{"split":"v","children":[{"pane":"pane_2","cols":39,"rows":12},{"pane":"pane_3","cols":39,"rows":11}]}]},"floats":[]}"#).unwrap()
+        ko_wire::protocol::decode(br#"{"id":"window_1","name":"w","vars":{},"cols":80,"rows":24,"focus":"pane_1","tree":{"split":"h","children":[{"pane":"pane_1","cols":40,"rows":24},{"split":"v","children":[{"pane":"pane_2","cols":39,"rows":12},{"pane":"pane_3","cols":39,"rows":11}]}]}}"#).unwrap()
     }
 
     #[test]
@@ -354,7 +376,6 @@ mod tests {
         assert!(left_edge(&w, panes[1]));
         assert!(left_edge(&w, panes[2]));
         let float = "pane_4".parse().unwrap();
-        w.floats.push(ko_wire::protocol::decode(br#"{"pane":"pane_4","x":0,"y":0,"cols":5,"rows":4,"z":0,"border":false,"title":""}"#).unwrap());
         assert!(!left_edge(&w, float));
         if let Node::Split { children, .. } = &mut w.tree {
             children.swap(0, 1);
@@ -368,6 +389,7 @@ mod tests {
     #[test]
     fn divider_hits_use_adjacent_children_first_leaves_and_parent_junctions() {
         let mut w = sample();
+        let mut floats = Vec::new();
         let panes = w.panes();
         for (point, pair, moved, size) in [
             ((40, 3), (panes[0], panes[1]), (37, 3), 37),
@@ -375,7 +397,7 @@ mod tests {
             ((50, 12), (panes[1], panes[2]), (50, 10), 10),
             ((40, 12), (panes[0], panes[1]), (38, 12), 38),
         ] {
-            let hit = window(&w).divider(point.0, point.1).unwrap();
+            let hit = window(&w, &[]).divider(point.0, point.1).unwrap();
             assert_eq!((hit.first, hit.second), pair);
             assert_eq!(
                 hit.first_size(moved.0, moved.1),
@@ -383,12 +405,12 @@ mod tests {
             );
             assert_eq!(hit.first_size(0, 0), None);
         }
-        assert_eq!(window(&w).divider(3, 3), None);
-        w.floats.push(ko_wire::protocol::decode(br#"{"pane":"pane_4","x":40,"y":10,"cols":5,"rows":4,"z":0,"border":true,"title":""}"#).unwrap());
-        assert_eq!(window(&w).divider(40, 12), None);
-        assert_eq!(window(&w).divider(40, 9), None);
+        assert_eq!(window(&w, &[]).divider(3, 3), None);
+        floats.push(ko_wire::protocol::decode(br#"{"pane":"pane_4","x":40,"y":10,"cols":5,"rows":4,"z":0,"border":true,"title":""}"#).unwrap());
+        assert_eq!(window(&w, &floats).divider(40, 12), None);
+        assert_eq!(window(&w, &floats).divider(40, 9), None);
         w.zoom = Some(panes[0]);
-        assert_eq!(window(&w).divider(40, 3), None);
+        assert_eq!(window(&w, &[]).divider(40, 3), None);
     }
 
     #[test]
@@ -416,7 +438,6 @@ mod tests {
             Some(panes[2])
         );
         let float = "pane_4".parse().unwrap();
-        w.floats.push(ko_wire::protocol::decode(format!(r#"{{"pane":"{float}","x":0,"y":0,"cols":10,"rows":10,"z":0,"border":false,"title":""}}"#).as_bytes()).unwrap());
         assert_eq!(neighbour(&w, float, Edge::Right, (0, 0)), None);
         assert_eq!(neighbour(&w, panes[0], Edge::Right, (0, 3)), Some(panes[1]));
     }
@@ -424,7 +445,7 @@ mod tests {
     #[test]
     fn nested_splits_join_and_zoom_hides_the_other_panes() {
         let mut w = sample();
-        let g = window(&w);
+        let g = window(&w, &[]);
         assert_eq!(
             g.panes.iter().map(|pane| pane.rect).collect::<Vec<_>>(),
             [
@@ -465,7 +486,7 @@ mod tests {
             63
         );
         w.zoom = Some("pane_2".parse().unwrap());
-        let g = window(&w);
+        let g = window(&w, &[]);
         assert_eq!(g.panes.len(), 1);
         assert_eq!(g.panes[0].pane, w.zoom.unwrap());
         assert_eq!(
@@ -482,20 +503,22 @@ mod tests {
 
     #[test]
     fn overlapping_floats_follow_z_order_after_the_tree() {
-        let mut w = sample();
+        let w = sample();
+        let mut floats = Vec::new();
         for (id, z) in [(4, 10), (5, 2)] {
-            w.floats.push(ko_wire::protocol::Float {
+            floats.push(ko_wire::protocol::Float {
                 pane: format!("pane_{id}").parse().unwrap(),
                 x: 2,
                 y: 2,
                 cols: Cells::try_from(10u16).unwrap(),
                 rows: Cells::try_from(5u16).unwrap(),
+                cell_px: None,
                 z,
                 border: true,
                 title: format!("float {id}"),
             });
         }
-        let g = window(&w);
+        let g = window(&w, &floats);
         assert_eq!(
             g.panes
                 .iter()
@@ -545,7 +568,7 @@ mod tests {
             w.rows = Cells::try_from(rows).unwrap();
             let mut count = 0;
             w.tree = generated(cols, rows, &choices, &mut count);
-            let g = window(&w);
+            let g = window(&w, &[]);
             let mut ids: Vec<_> = g.panes.iter().map(|pane| pane.pane).collect();
             ids.sort(); ids.dedup();
             prop_assert_eq!(ids.len(), usize::try_from(count).unwrap());

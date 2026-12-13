@@ -168,7 +168,6 @@
         "required": [
           "target",
           "session",
-          "window",
           "title"
         ],
         "type": "object"
@@ -1368,6 +1367,9 @@
             "default": false,
             "type": "boolean"
           },
+          "cell_px": {
+            "$ref": "#/components/schemas/CellPixels"
+          },
           "cols": {
             "$ref": "#/components/schemas/Cells"
           },
@@ -1397,7 +1399,11 @@
           }
         },
         "required": [
-          "pane"
+          "pane",
+          "x",
+          "y",
+          "cols",
+          "rows"
         ],
         "type": "object"
       },
@@ -1459,6 +1465,13 @@
       },
       "DraftSession": {
         "properties": {
+          "floats": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/DraftFloat"
+            },
+            "type": "array"
+          },
           "id": {
             "$ref": "#/components/schemas/SessionId"
           },
@@ -1490,13 +1503,6 @@
           },
           "cols": {
             "$ref": "#/components/schemas/Cells"
-          },
-          "floats": {
-            "default": [],
-            "items": {
-              "$ref": "#/components/schemas/DraftFloat"
-            },
-            "type": "array"
           },
           "id": {
             "$ref": "#/components/schemas/WindowId"
@@ -1919,6 +1925,9 @@
         "properties": {
           "border": {
             "type": "boolean"
+          },
+          "cell_px": {
+            "$ref": "#/components/schemas/CellPixels"
           },
           "cols": {
             "$ref": "#/components/schemas/Cells"
@@ -3071,6 +3080,12 @@
       },
       "OpenSession": {
         "properties": {
+          "floats": {
+            "items": {
+              "$ref": "#/components/schemas/Float"
+            },
+            "type": "array"
+          },
           "id": {
             "$ref": "#/components/schemas/SessionId"
           },
@@ -3092,7 +3107,8 @@
           "id",
           "name",
           "vars",
-          "windows"
+          "windows",
+          "floats"
         ],
         "type": "object"
       },
@@ -5836,12 +5852,6 @@
           "cols": {
             "$ref": "#/components/schemas/Cells"
           },
-          "floats": {
-            "items": {
-              "$ref": "#/components/schemas/Float"
-            },
-            "type": "array"
-          },
           "focus": {
             "$ref": "#/components/schemas/PaneId"
           },
@@ -5872,8 +5882,7 @@
           "cols",
           "rows",
           "focus",
-          "tree",
-          "floats"
+          "tree"
         ],
         "type": "object"
       },

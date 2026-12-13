@@ -543,7 +543,8 @@ impl Client {
     }
 
     fn shown(&self) -> Option<(&protocol::OpenSession, &protocol::Window)> {
-        let (session, window) = self.model.locate(self.pane()?)?;
+        let session = self.model.selection.session?;
+        let window = self.model.selection.window?;
         Some((
             self.model.layout.layout.session(session)?.open()?,
             self.model.layout.layout.window(window)?.1,
@@ -604,7 +605,7 @@ impl Client {
             choosing: self.keys.cursor().and_then(|chosen| {
                 outline
                     .iter()
-                    .position(|item| matches!(item, Item::Pane { id, .. } if *id == chosen))
+                    .position(|item| matches!(item, Item::Pane { id, .. } | Item::Float { id } if *id == chosen))
             }),
             runtimes: if matches!(self.panel, Panel::Hidden) {
                 Vec::new()
@@ -714,7 +715,7 @@ impl Client {
         if let Some((_, window)) = self
             .model
             .locate(pane)
-            .and_then(|(_, window)| self.model.layout.layout.window(window))
+            .and_then(|(_, window)| self.model.layout.layout.window(window?))
             && window.zoom.is_some_and(|zoom| zoom != pane)
             && self
                 .edit(Edit::Zoom {
@@ -760,13 +761,13 @@ impl Client {
         }) {
             self.leave_copy()?;
         }
-        let Some((_, window)) = self.shown() else {
+        let Some((session, window)) = self.shown() else {
             self.close_view();
             return Ok(());
         };
         let window_id = window.id;
         let zoom = window.zoom;
-        let geometry = geometry::window(window);
+        let geometry = geometry::window(window, &session.floats);
         if let Some(Drag {
             button,
             target: Target::Divider(grip, _),
@@ -882,7 +883,10 @@ impl Client {
         let Some(pane) = self.pane() else {
             return;
         };
-        let Some((session, window)) = self.model.locate(pane) else {
+        let Some((session, window)) = self
+            .shown()
+            .map(|(session, window)| (session.id, window.id))
+        else {
             return;
         };
         if let Some((was_session, was_window, was_pane)) = self.last.at {
@@ -937,10 +941,10 @@ impl Client {
     }
 
     fn new_window(&mut self) -> Result<(), String> {
-        let Some((source, place)) = self
-            .pane()
-            .and_then(|pane| Some((pane, self.model.locate(pane)?)))
-        else {
+        let Some((source, place)) = self.pane().and_then(|pane| {
+            self.shown()
+                .map(|(session, window)| (pane, (session.id, window.id)))
+        }) else {
             return self.create_pane();
         };
         let runtime = self.row(source).and_then(|row| row.runtime.clone());
@@ -1345,7 +1349,7 @@ impl Client {
             PaneSelect::Last => self.last.panes.get(&window.id).copied().filter(|id| {
                 self.model
                     .locate(*id)
-                    .is_some_and(|(_, id)| id == window.id)
+                    .is_some_and(|(_, id)| id == Some(window.id))
             }),
             PaneSelect::Edge(edge) => geometry::neighbour(window, pane, edge, cursor),
         };
@@ -1416,6 +1420,7 @@ impl Client {
                         y: None,
                         cols: None,
                         rows: None,
+                        cell_px: None,
                         z: None,
                         border: Some(true),
                         title: None,
@@ -2092,7 +2097,7 @@ impl Client {
         }
         let geometry = self
             .shown()
-            .map(|(_, window)| (window.id, geometry::window(window)));
+            .map(|(session, window)| (window.id, geometry::window(window, &session.floats)));
         match (&mut self.view, geometry) {
             (Some(shown), Some((window, geometry))) if shown.window == window => {
                 shown.retain(&geometry, &mut self.poll);
@@ -2169,13 +2174,13 @@ impl Client {
                         let resizing = (self.keys.mode() == KeyMode::Resize)
                             .then(|| {
                                 self.pane().and_then(|pane| {
-                                    self.model.locate(pane).map(|(_, window)| (pane, window))
+                                    self.shown().map(|(_, window)| (pane, window.id))
                                 })
                             })
                             .flatten();
                         let applied = self.apply(event);
                         if let Some((pane, window)) = resizing
-                            && (self.model.locate(pane).map(|(_, id)| id) != Some(window)
+                            && (self.pane() != Some(pane)
                                 || self.shown().map(|(_, shown)| shown.id) != Some(window))
                         {
                             self.keys.leave();

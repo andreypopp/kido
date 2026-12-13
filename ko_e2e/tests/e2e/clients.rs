@@ -835,15 +835,9 @@ fn window_switching_visits_every_window_including_a_child_window_and_windows_wit
         &s,
         &json!({"session": "session_1", "command": {"type": "shell", "command": "exec cat"}}),
     );
-    let float = |owner: &str| json!({"pane": {"new": {"parent": owner, "close": "on_exit", "command": {"type": "shell", "command": "exec cat"}}}, "border": true});
+    let float = |owner: &str| json!({"pane": {"new": {"parent": owner, "close": "on_exit", "command": {"type": "shell", "command": "exec cat"}}}, "x":1,"y":1,"cols":40,"rows":12,"border": true});
     s.edit(|layout| {
-        for window in layout["sessions"][0]["windows"].as_array_mut().unwrap() {
-            for owner in [&root, &child] {
-                if window["tree"]["pane"] == json!(owner) {
-                    window["floats"] = json!([float(owner)]);
-                }
-            }
-        }
+        layout["sessions"][0]["floats"] = json!([float(&root), float(&child)]);
     });
     let (mut c, _) = s.app_client(json!({"pane": root}), true, (80, 24));
     let shown = |c: &mut crate::harness::Ws, direction: &str| {
@@ -856,18 +850,10 @@ fn window_switching_visits_every_window_including_a_child_window_and_windows_wit
     assert_eq!(shown(&mut c, "previous"), json!(plain));
     s.edit(|layout| {
         let windows = layout["sessions"][0]["windows"].as_array_mut().unwrap();
-        let at = windows
-            .iter()
-            .position(|window| window["tree"]["pane"] == json!(child))
-            .unwrap();
-        let carried = windows.remove(at)["floats"].clone();
+        windows.retain(|window| window["tree"]["pane"] != json!(child));
         for window in windows {
             if window["tree"]["pane"] == json!(root) {
                 window["tree"] = split("h", vec![old(&child), old(&root)]);
-                window["floats"]
-                    .as_array_mut()
-                    .unwrap()
-                    .extend(carried.as_array().unwrap().clone());
             }
         }
     });

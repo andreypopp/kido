@@ -8,9 +8,9 @@ use ko_pane_wire::frame::{Dim, Size};
 
 use ko_wire::ids::{Name, PaneId, SessionId, WindowId};
 use ko_wire::protocol::{
-    Axis, CellPixels, Cells, ClosedSession, Command, CreatePane, DraftFloat, DraftLayout,
-    DraftLeaf, DraftWindow, Float, Layout, Leaf, Node, OpenSession, PaneRef, PutLayout, Revision,
-    Session, Snapshot, Tile, Window, pick,
+    Axis, CellPixels, Cells, ClosedSession, Command, CreatePane, DraftLayout, DraftLeaf,
+    DraftWindow, Float, Layout, Leaf, Node, OpenSession, PaneRef, PutLayout, Revision, Session,
+    Snapshot, Spot, Tile, Window, pick,
 };
 use ko_wire::vars::Vars;
 
@@ -258,15 +258,14 @@ impl Document {
                 .layout
                 .session(session)?
                 .open()?
-                .windows
-                .iter()
-                .flat_map(Window::panes)
+                .panes()
+                .into_iter()
                 .map(|pane| (pane, false))
                 .collect(),
         };
         pending.reverse();
         let mut children: BTreeMap<PaneId, Vec<PaneId>> = BTreeMap::new();
-        for pane in self.layout.windows().flat_map(|(_, window)| window.panes()) {
+        for pane in self.layout.panes() {
             if let Some(parent) = parent_of(pane) {
                 children.entry(parent).or_default().push(pane);
             }
@@ -469,17 +468,6 @@ struct Raw {
     rows: Option<usize>,
 }
 
-struct FloatIn {
-    pane: PaneId,
-    x: Option<usize>,
-    y: Option<usize>,
-    cols: Option<usize>,
-    rows: Option<usize>,
-    z: Option<u32>,
-    border: bool,
-    title: String,
-}
-
 impl Tile for Raw {
     fn pane_id(&self) -> Option<PaneId> {
         Some(self.pane)
@@ -570,79 +558,24 @@ fn first_leaf<L>(node: &Node<L>) -> Option<&L> {
     }
 }
 
-fn place(floats: Vec<FloatIn>, cols: usize, rows: usize) -> Vec<Float> {
-    let mut floats = floats;
-    floats.sort_by_key(|float| float.z.unwrap_or(u32::MAX));
-    floats
-        .into_iter()
-        .zip(0..)
-        .map(|(float, z)| {
-            let pad = usize::from(float.border);
-            let size = |wanted: Option<usize>, window: usize| {
-                let room = window.saturating_sub(2 * pad).max(1);
-                wanted.unwrap_or(window.div_ceil(2)).clamp(1, room)
-            };
-            let (width, height) = (size(float.cols, cols), size(float.rows, rows));
-            let offset = |wanted: Option<usize>, window: usize, extent: usize| {
-                let offset = wanted.unwrap_or(window.saturating_sub(extent) / 2).max(pad);
-                if offset + extent + pad <= window {
-                    offset
-                } else if extent + 2 * pad >= window {
-                    pad
-                } else {
-                    window - extent - pad
-                }
-            };
-            Float {
-                pane: float.pane,
-                x: u16::try_from(offset(float.x, cols, width)).unwrap_or(u16::MAX),
-                y: u16::try_from(offset(float.y, rows, height)).unwrap_or(u16::MAX),
-                cols: Cells::clamped(width),
-                rows: Cells::clamped(height),
-                z,
-                border: float.border,
-                title: float.title,
-            }
-        })
-        .collect()
-}
-
-fn extent<L>(tree: &Node<L>, floats: bool, (cols, rows): (usize, usize)) -> (usize, usize) {
-    let outer = if floats { 3 } else { 1 };
+fn extent<L>(tree: &Node<L>, (cols, rows): (usize, usize)) -> (usize, usize) {
     (
-        cols.max(tree.minimum(Axis::Horizontal)).max(outer),
-        rows.max(tree.minimum(Axis::Vertical)).max(outer),
+        cols.max(tree.minimum(Axis::Horizontal)),
+        rows.max(tree.minimum(Axis::Vertical)),
     )
 }
 
 fn resize(window: &mut Window, wanted: (usize, usize), cell_px: Option<CellPixels>) -> bool {
-    let bordered = window.floats.iter().any(|float| float.border);
-    let (cols, rows) = extent(&window.tree, bordered, wanted);
+    let (cols, rows) = extent(&window.tree, wanted);
     let mut tree = window.tree.clone();
     resize_axis(&mut tree, Axis::Horizontal, cols);
     resize_axis(&mut tree, Axis::Vertical, rows);
     let cell_px = cell_px.or(window.cell_px);
-    let floats = window
-        .floats
-        .iter()
-        .map(|float| FloatIn {
-            pane: float.pane,
-            x: Some(usize::from(float.x)),
-            y: Some(usize::from(float.y)),
-            cols: Some(usize::from(float.cols.get())),
-            rows: Some(usize::from(float.rows.get())),
-            z: Some(float.z),
-            border: float.border,
-            title: float.title.clone(),
-        })
-        .collect();
-    let floats = place(floats, cols, rows);
     let (cols, rows) = (Cells::clamped(cols), Cells::clamped(rows));
-    let changed = tree != window.tree
-        || floats != window.floats
-        || (cols, rows, cell_px) != (window.cols, window.rows, window.cell_px);
+    let changed =
+        tree != window.tree || (cols, rows, cell_px) != (window.cols, window.rows, window.cell_px);
     if changed {
-        (window.tree, window.floats) = (tree, floats);
+        window.tree = tree;
         (window.cols, window.rows, window.cell_px) = (cols, rows, cell_px);
     }
     changed
@@ -741,51 +674,79 @@ fn remove_leaf(node: Node<Leaf>, pane: PaneId) -> Option<Node<Leaf>> {
 }
 
 fn remove_pane(layout: &mut Layout, pane: PaneId) {
-    let Some((windows, window)) = layout
+    let Some((session, spot)) = layout.locate(pane) else {
+        return;
+    };
+    let Some(s) = layout
         .sessions
-        .iter_mut()
-        .filter_map(Session::open_mut)
-        .find_map(|session| {
-            let at = session.windows.iter().position(|window| window.has(pane))?;
-            Some((&mut session.windows, at))
-        })
+        .iter()
+        .position(|candidate| candidate.id() == session.id)
     else {
         return;
     };
-    let target = &mut windows[window];
-    if let Some(index) = target.floats.iter().position(|float| float.pane == pane) {
-        target.floats.remove(index);
-    } else {
-        let tree = std::mem::replace(
-            &mut target.tree,
-            Node::Split {
-                split: Axis::Horizontal,
-                children: vec![],
-            },
-        );
-        match remove_leaf(tree, pane) {
-            Some(node) => target.tree = node,
-            None if target.floats.is_empty() => {
-                windows.remove(window);
-                prune(layout);
+    match spot {
+        Spot::Float(float) => {
+            let Some(at) = session
+                .floats
+                .iter()
+                .position(|candidate| candidate.pane == float.pane)
+            else {
                 return;
+            };
+            let Some(session) = layout.sessions.get_mut(s).and_then(Session::open_mut) else {
+                return;
+            };
+            session.floats.remove(at);
+            for (float, z) in session.floats.iter_mut().zip(0..) {
+                float.z = z;
             }
-            None => {
-                let float = target.floats.remove(0);
-                target.tree = Node::Leaf(Leaf {
-                    pane: float.pane,
-                    cols: target.cols,
-                    rows: target.rows,
-                });
+        }
+        Spot::Tiled(window) => {
+            let Some(at) = session
+                .windows
+                .iter()
+                .position(|candidate| candidate.id == window.id)
+            else {
+                return;
+            };
+            let Some(session) = layout.sessions.get_mut(s).and_then(Session::open_mut) else {
+                return;
+            };
+            let last = session.windows.len() == 1;
+            let target = &mut session.windows[at];
+            let tree = std::mem::replace(
+                &mut target.tree,
+                Node::Split {
+                    split: Axis::Horizontal,
+                    children: vec![],
+                },
+            );
+            match remove_leaf(tree, pane) {
+                Some(tree) => target.tree = tree,
+                None if last && !session.floats.is_empty() => {
+                    let float = session.floats.remove(0);
+                    target.tree = Node::Leaf(Leaf {
+                        pane: float.pane,
+                        cols: target.cols,
+                        rows: target.rows,
+                    });
+                    target.focus = float.pane;
+                    for (float, z) in session.floats.iter_mut().zip(0..) {
+                        float.z = z;
+                    }
+                }
+                None => {
+                    session.windows.remove(at);
+                }
+            }
+            if let Some(target) = session.windows.get_mut(at)
+                && target.zoom == Some(pane)
+            {
+                target.zoom = None;
             }
         }
     }
-    for (float, z) in target.floats.iter_mut().zip(0..) {
-        float.z = z;
-    }
-    if target.zoom == Some(pane) {
-        target.zoom = None;
-    }
+    prune(layout);
 }
 
 struct Claims<'a> {
@@ -806,7 +767,11 @@ impl Claims<'_> {
                 return self
                     .current
                     .locate(*pane)
-                    .map_or_else(shell, |(_, window)| Some(window.name.clone()));
+                    .and_then(|(_, spot)| match spot {
+                        Spot::Tiled(window) => Some(window.name.clone()),
+                        Spot::Float(_) => None,
+                    })
+                    .or_else(shell);
             }
             PaneRef::New { new } => match &new.command {
                 None => return shell(),
@@ -875,36 +840,11 @@ fn window(
     };
     let tree = claims.node(draft.tree)?;
     let focus = first_leaf(&tree).ok_or("a window needs a pane")?.pane;
-    let mut floats = vec![];
-    for float in draft.floats {
-        let DraftFloat {
-            pane,
-            x,
-            y,
-            cols,
-            rows,
-            z,
-            border,
-            title,
-        } = float;
-        floats.push(FloatIn {
-            pane: claims.pane(pane)?,
-            x: x.map(usize::from),
-            y: y.map(usize::from),
-            cols: cols.map(|cells| usize::from(cells.get())),
-            rows: rows.map(|cells| usize::from(cells.get())),
-            z,
-            border,
-            title,
-        });
-    }
     let wanted = |given: Option<Cells>, old: Option<Cells>, default: Dim| {
         usize::from(given.or(old).map_or(default.get(), Cells::get))
     };
-    let bordered = floats.iter().any(|float| float.border);
     let (cols, rows) = extent(
         &tree,
-        bordered,
         (
             wanted(draft.cols, previous.map(|old| old.cols), new_window.cols),
             wanted(draft.rows, previous.map(|old| old.rows), new_window.rows),
@@ -927,7 +867,6 @@ fn window(
         zoom: draft.zoom,
         focus,
         tree: fit(tree, cols, rows),
-        floats: place(floats, cols, rows),
     };
     match built.zoom {
         Some(zoom) if !built.has(zoom) => Err(format!("{zoom} is not in {id}")),
@@ -985,15 +924,37 @@ fn normalize(
                 &mut claims,
             )?);
         }
+        let mut floats = draft
+            .floats
+            .into_iter()
+            .map(|float| {
+                Ok(Float {
+                    pane: claims.pane(float.pane)?,
+                    x: float.x,
+                    y: float.y,
+                    cols: float.cols,
+                    rows: float.rows,
+                    cell_px: float.cell_px,
+                    z: float.z.unwrap_or(u32::MAX),
+                    border: float.border,
+                    title: float.title,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        floats.sort_by_key(|float| float.z);
+        for (float, z) in floats.iter_mut().zip(0..) {
+            float.z = z;
+        }
         sessions.push(Session::Open(OpenSession {
             id,
             name: draft.name,
             vars: Vars::checked(draft.vars)?,
             windows,
+            floats,
         }));
     }
     if let Some(pane) = live.iter().find(|pane| !claims.seen.contains(pane)) {
-        return Err(format!("{pane} is in no window"));
+        return Err(format!("{pane} is not in the layout"));
     }
     Ok(Normalized {
         layout: Layout { sessions },
@@ -1004,12 +965,60 @@ fn normalize(
 
 #[cfg(test)]
 mod tests {
+
     use proptest::prelude::*;
     use serde_json::{Value, json};
 
     use super::*;
     use ko_config::values::AbsPath;
     use ko_wire::protocol::Cwd;
+
+    #[test]
+    fn session_floats_survive_window_close_resize_and_promote() {
+        let mut document = Document::empty();
+        let mut draft = session(vec![
+            window(unsized_leaf(new_pane())),
+            window(unsized_leaf(new_pane())),
+        ]);
+        draft["floats"] = json!([
+            {"pane": new_pane(), "x": 500, "y": 400, "cols": 300, "rows": 200, "z": 8},
+            {"pane": new_pane(), "x": 1, "y": 2, "cols": 20, "rows": 10, "z": 0}
+        ]);
+        document.put(request(&document, vec![draft]), None).unwrap();
+        let floats = first_session(&document).floats.clone();
+        assert_eq!(floats.len(), 2);
+        let windows: Vec<_> = document.layout().windows().map(|(_, w)| w.id).collect();
+        document.resize_window(
+            windows[0],
+            Cells::new(10).unwrap(),
+            Cells::new(5).unwrap(),
+            None,
+        );
+        assert_eq!(first_session(&document).floats, floats);
+        document
+            .remove(Remove::Window(windows[0]), &|_| None)
+            .unwrap();
+        assert_eq!(document.layout().windows().count(), 1);
+        assert_eq!(first_session(&document).floats, floats);
+        let promoted = floats[0].pane;
+        document
+            .remove(Remove::Window(windows[1]), &|_| None)
+            .unwrap();
+        let kept = first_window(&document);
+        assert_eq!(kept.id, windows[1]);
+        assert_eq!(kept.focus, promoted);
+        assert_eq!(
+            kept.tree,
+            Node::Leaf(Leaf {
+                pane: promoted,
+                cols: kept.cols,
+                rows: kept.rows
+            })
+        );
+        let mut remaining = floats[1].clone();
+        remaining.z = 0;
+        assert_eq!(first_session(&document).floats, vec![remaining]);
+    }
 
     #[test]
     fn publication_reports_only_the_resized_session_and_an_order_only_edit() {
@@ -1131,6 +1140,21 @@ mod tests {
         assert!(Document::restore(vec![], (u64::MAX, 0, 0)).is_err());
     }
 
+    #[test]
+    fn session_float_cannot_zoom_or_duplicate_a_leaf() {
+        let mut document = document_of(window(unsized_leaf(new_pane())));
+        let mut draft = session(vec![window(unsized_leaf(json!("pane_1")))]);
+        draft["floats"] = json!([{"pane":"pane_1","x":0,"y":0,"cols":200,"rows":100}]);
+        assert_eq!(
+            invalid(&mut document, vec![draft]),
+            "pane_1 is in the layout twice"
+        );
+        let mut draft = session(vec![window(unsized_leaf(json!("pane_1")))]);
+        draft["floats"] = json!([{"pane":new_pane(),"x":0,"y":0,"cols":200,"rows":100}]);
+        draft["windows"][0]["zoom"] = json!("pane_2");
+        assert!(invalid(&mut document, vec![draft]).contains("is not in"));
+    }
+
     fn new_pane() -> Value {
         json!({"new": {}})
     }
@@ -1152,7 +1176,11 @@ mod tests {
     }
 
     fn session(windows: Vec<Value>) -> Value {
-        json!({"name": "s", "windows": windows})
+        json!({"name":"s", "windows":windows, "floats":[]})
+    }
+
+    fn first_session(document: &Document) -> &OpenSession {
+        document.layout().open_sessions().next().unwrap()
     }
 
     fn request(document: &Document, sessions: Vec<Value>) -> PutLayout {
@@ -1164,9 +1192,13 @@ mod tests {
     }
 
     fn document_of(window: Value) -> Document {
+        document(session(vec![window]))
+    }
+
+    fn document(session: Value) -> Document {
         let mut document = Document::empty();
         document
-            .put(request(&document, vec![session(vec![window])]), None)
+            .put(request(&document, vec![session]), None)
             .unwrap();
         document.publish(None);
         document
@@ -1263,17 +1295,11 @@ mod tests {
             let panes = window.panes();
             assert!(panes.iter().all(|pane| seen.insert(*pane)));
             assert!(window.zoom.is_none_or(|zoom| panes.contains(&zoom)));
-            for (z, float) in window.floats.iter().enumerate() {
+        }
+        for session in layout.open_sessions() {
+            for (z, float) in session.floats.iter().enumerate() {
+                assert!(seen.insert(float.pane));
                 assert_eq!(usize::try_from(float.z).unwrap(), z);
-                let pad = usize::from(float.border);
-                let (x, cols) = (usize::from(float.x), usize::from(float.cols.get()));
-                let (y, rows) = (usize::from(float.y), usize::from(float.rows.get()));
-                let (width, height) = (
-                    usize::from(window.cols.get()),
-                    usize::from(window.rows.get()),
-                );
-                assert!(x >= pad && x + cols + pad <= width);
-                assert!(y >= pad && y + rows + pad <= height);
             }
         }
     }
@@ -1335,16 +1361,16 @@ mod tests {
 
     #[test]
     fn a_recorded_float_keeps_its_place_above_a_split() {
-        let mut floating = window(split(
+        let mut floating = session(vec![window(split(
             "v",
             vec![leaf(new_pane(), 80, 12), leaf(new_pane(), 80, 11)],
-        ));
+        ))]);
         floating["floats"] = json!([{"pane": new_pane(), "x": 6, "y": 4, "cols": 28, "rows": 8}]);
-        let document = document_of(floating);
+        let document = document(floating);
         let window = first_window(&document);
         assert_eq!(shape(&window.tree), "v[1:80x12 2:80x11]");
         assert_eq!(
-            serde_json::to_value(&window.floats).unwrap(),
+            serde_json::to_value(&first_session(&document).floats).unwrap(),
             json!([{"pane": "pane_3", "x": 6, "y": 4, "cols": 28, "rows": 8, "z": 0,
                     "border": false, "title": ""}])
         );
@@ -1448,62 +1474,37 @@ mod tests {
     }
 
     #[test]
-    fn floats_are_clamped_into_the_window_and_ordered_by_z() {
-        let mut tree_window = window(unsized_leaf(new_pane()));
-        tree_window["floats"] = json!([
-            {"pane": new_pane(), "x": 70, "y": 20, "cols": 30, "rows": 4, "z": 9},
-            {"pane": new_pane(), "border": true, "x": 0, "y": 0, "cols": 200, "rows": 200,
-             "z": 2, "title": "t"},
-            {"pane": new_pane()},
+    fn session_floats_keep_geometry_and_are_ordered_by_z() {
+        let mut draft = session(vec![window(unsized_leaf(new_pane()))]);
+        draft["floats"] = json!([
+            {"pane": new_pane(), "x":70, "y":20, "cols":300, "rows":40, "z":9},
+            {"pane": new_pane(), "x":0, "y":0, "cols":200, "rows":200, "z":2, "border":true, "title":"t"}
         ]);
-        let floats = first_window(&document_of(tree_window)).floats;
-        let shaped: Vec<_> = floats
-            .iter()
-            .map(|float| {
-                (
-                    float.pane.to_string(),
-                    (
-                        float.x,
-                        float.y,
-                        float.cols.get(),
-                        float.rows.get(),
-                        float.z,
-                    ),
-                )
-            })
-            .collect();
-        assert_eq!(
-            shaped,
-            [
-                ("pane_3".to_owned(), (1, 1, 78, 22, 0)),
-                ("pane_2".to_owned(), (50, 20, 30, 4, 1)),
-                ("pane_4".to_owned(), (20, 6, 40, 12, 2)),
-            ]
-        );
-        assert!(floats[0].border && floats[0].title == "t");
-    }
-
-    #[test]
-    fn a_bordered_float_and_its_border_fit_in_the_window() {
-        let mut tree_window = window(unsized_leaf(new_pane()));
-        tree_window["cols"] = json!(1);
-        tree_window["rows"] = json!(1);
-        tree_window["floats"] = json!([{"pane": new_pane(), "border": true, "cols": 5, "rows": 5}]);
-        let mut document = document_of(tree_window);
-        let shown = first_window(&document);
-        assert_eq!((shown.cols.get(), shown.rows.get()), (3, 3));
+        let mut document = Document::empty();
+        document.put(request(&document, vec![draft]), None).unwrap();
+        let floats = &first_session(&document).floats;
         assert_eq!(
             (
-                shown.floats[0].x,
-                shown.floats[0].y,
-                shown.floats[0].cols.get()
+                floats[0].pane,
+                floats[0].x,
+                floats[0].y,
+                floats[0].cols.get(),
+                floats[0].rows.get(),
+                floats[0].z
             ),
-            (1, 1, 1)
+            (PaneId::new(3), 0, 0, 200, 200, 0)
         );
-        let size = |count| Cells::new(count).unwrap();
-        document.resize_window(WindowId::new(1), size(1), size(1), None);
-        check(document.layout());
-        assert_eq!(first_window(&document).cols.get(), 3);
+        assert_eq!(
+            (
+                floats[1].pane,
+                floats[1].x,
+                floats[1].y,
+                floats[1].cols.get(),
+                floats[1].rows.get(),
+                floats[1].z
+            ),
+            (PaneId::new(2), 70, 20, 300, 40, 1)
+        );
     }
 
     #[test]
@@ -1522,7 +1523,7 @@ mod tests {
         };
         let bare = |pane: &str| unsized_leaf(json!(pane));
         let cases = [
-            (with_ids(bare("pane_1")), "pane_2 is in no window"),
+            (with_ids(bare("pane_1")), "pane_2 is not in the layout"),
             (
                 with_ids(split(
                     "h",
@@ -1730,16 +1731,15 @@ mod tests {
 
     #[test]
     fn removing_a_float_or_the_last_tiled_pane_keeps_the_rest_of_the_window() {
-        let mut tree_window = window(unsized_leaf(new_pane()));
-        tree_window["floats"] = json!([{"pane": new_pane()}, {"pane": new_pane(), "z": 5}]);
-        tree_window["zoom"] = Value::Null;
-        let mut document = document_of(tree_window);
+        let mut draft = session(vec![window(unsized_leaf(new_pane()))]);
+        draft["floats"] = json!([{"pane": new_pane(), "x":0,"y":0,"cols":40,"rows":12}, {"pane": new_pane(), "x":0,"y":0,"cols":40,"rows":12,"z": 5}]);
+        let mut document = document(draft);
         assert!(
             document
                 .remove(crate::layout::Remove::Pane(PaneId::new(2)), &|_| None)
                 .is_some()
         );
-        assert_eq!(first_window(&document).floats.len(), 1);
+        assert_eq!(first_session(&document).floats.len(), 1);
         assert!(
             document
                 .remove(crate::layout::Remove::Pane(PaneId::new(1)), &|_| None)
@@ -1747,7 +1747,7 @@ mod tests {
         );
         let window = first_window(&document);
         assert_eq!(shape(&window.tree), "3:80x24");
-        assert_eq!(window.floats, vec![]);
+        assert_eq!(first_session(&document).floats, vec![]);
     }
 
     #[test]
@@ -1897,14 +1897,14 @@ mod tests {
     }
 
     #[test]
-    fn resizing_distributes_cells_and_clamps_floats_and_keeps_the_pixels() {
-        let mut tree_window = window(split(
+    fn resizing_distributes_cells_and_keeps_floats_and_pixels() {
+        let tree_window = window(split(
             "h",
             vec![leaf(new_pane(), 40, 24), leaf(new_pane(), 39, 24)],
         ));
-        tree_window["floats"] =
-            json!([{"pane": new_pane(), "x": 60, "y": 10, "cols": 20, "rows": 10}]);
-        let mut document = document_of(tree_window);
+        let mut draft = session(vec![tree_window]);
+        draft["floats"] = json!([{"pane": new_pane(), "x": 60, "y": 10, "cols": 20, "rows": 10}]);
+        let mut document = document(draft);
         let pixels = CellPixels(ko_pane_wire::frame::CellPx::DEFAULT);
         let size = |count| Cells::new(count).unwrap();
         assert_eq!(
@@ -1913,7 +1913,13 @@ mod tests {
         );
         let resized = first_window(&document);
         assert_eq!(shape(&resized.tree), "h[1:50x30 2:49x30]");
-        assert_eq!((resized.floats[0].x, resized.floats[0].y), (60, 10));
+        assert_eq!(
+            (
+                first_session(&document).floats[0].x,
+                first_session(&document).floats[0].y
+            ),
+            (60, 10)
+        );
         assert_eq!(resized.cell_px, Some(pixels));
         assert_eq!(
             document.resize_window(WindowId::new(1), size(30), size(8), None),
@@ -1923,11 +1929,11 @@ mod tests {
         assert_eq!(shape(&resized.tree), "h[1:15x8 2:14x8]");
         assert_eq!(
             (
-                resized.floats[0].x,
-                resized.floats[0].y,
-                resized.floats[0].cols.get()
+                first_session(&document).floats[0].x,
+                first_session(&document).floats[0].y,
+                first_session(&document).floats[0].cols.get()
             ),
-            (10, 0, 20)
+            (60, 10, 20)
         );
         assert_eq!(resized.cell_px, Some(pixels));
         assert_eq!(
@@ -2171,10 +2177,10 @@ mod tests {
 
     fn windows() -> impl Strategy<Value = Value> {
         let float = (
-            prop::option::of(0u16..200),
-            prop::option::of(0u16..80),
-            prop::option::of(1u16..200),
-            prop::option::of(1u16..80),
+            0u16..200,
+            0u16..80,
+            1u16..200,
+            1u16..80,
             prop::option::of(0u32..5),
             any::<bool>(),
         )
@@ -2192,8 +2198,9 @@ mod tests {
                 let mut generated = window(tree_json(&shape));
                 generated["cols"] = json!(cols);
                 generated["rows"] = json!(rows);
-                generated["floats"] = json!(floats);
-                generated
+                let mut draft = session(vec![generated]);
+                draft["floats"] = json!(floats);
+                draft
             })
     }
 
@@ -2228,7 +2235,7 @@ mod tests {
             fn any_draft_normalizes_to_a_consistent_document(generated in windows()) {
                 let mut document = Document::empty();
                 let created = document
-                    .put(request(&document, vec![session(vec![generated])]), None)
+                    .put(request(&document, vec![generated]), None)
                     .unwrap();
                 let layout = document.snapshot().layout;
                 check(&layout);
@@ -2241,7 +2248,7 @@ mod tests {
 
             #[test]
             fn a_normalized_document_is_a_fixed_point(generated in windows()) {
-                let mut document = document_of(generated);
+                let mut document = document(generated);
                 let before = document.snapshot();
                 let created = document
                     .put(
@@ -2259,7 +2266,7 @@ mod tests {
 
             #[test]
             fn omitting_every_size_equalizes_into_a_consistent_fixed_point(generated in windows()) {
-                let mut document = document_of(generated);
+                let mut document = document(generated);
                 let before = document.snapshot().layout;
                 let created = document.put(equalizing(&document), None).unwrap();
                 prop_assert!(created.is_empty());
@@ -2310,7 +2317,7 @@ mod tests {
                 cols in 1u16..300,
                 rows in 1u16..100,
             ) {
-                let mut document = document_of(generated);
+                let mut document = document(generated);
                 let start = first_window(&document);
                 let size = |count| Cells::new(count).unwrap();
                 document.resize_window(start.id, size(cols), size(rows), None);
@@ -2318,7 +2325,7 @@ mod tests {
                 document.resize_window(start.id, size(1), size(1), None);
                 let smallest = first_window(&document);
                 check(&document.snapshot().layout);
-                let outer = if smallest.floats.iter().any(|float| float.border) { 3 } else { 1 };
+                let outer = 1;
                 prop_assert_eq!(
                     (usize::from(smallest.cols.get()), usize::from(smallest.rows.get())),
                     (
@@ -2338,7 +2345,7 @@ mod tests {
                 generated in windows(),
                 pick in any::<prop::sample::Index>(),
             ) {
-                let mut document = document_of(generated);
+                let mut document = document(generated);
                 let before = document.snapshot().layout;
                 let panes: Vec<_> = before.panes().into_iter().collect();
                 let victim = panes[pick.index(panes.len())];

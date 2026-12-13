@@ -129,8 +129,8 @@ fn target(draft: &DraftLayout, done: &Snapshot) -> Option<Target> {
     };
     let pane = || {
         layout
-            .windows()
-            .flat_map(|(_, window)| window.panes())
+            .panes()
+            .into_iter()
             .find(|id| draft.locate(*id).is_none())
     };
     session
@@ -262,12 +262,12 @@ mod tests {
 
     fn busy(revision: u64, extra: bool) -> Snapshot {
         let more = if extra {
-            r#",{"state":"open","id":"session_2","name":"other","vars":{},"windows":[{"id":"window_3","name":"w","vars":{},"cols":80,"rows":24,"focus":"pane_5","tree":{"pane":"pane_5","cols":80,"rows":24},"floats":[]}]}"#
+            r#",{"state":"open","id":"session_2","name":"other","vars":{},"windows":[{"id":"window_3","name":"w","vars":{},"cols":80,"rows":24,"focus":"pane_5","tree":{"pane":"pane_5","cols":80,"rows":24}}],"floats":[]}"#
         } else {
             ""
         };
         let text = format!(
-            r#"{{"revision":{revision},"layout":{{"sessions":[{{"state":"open","id":"session_1","name":"main","vars":{{}},"windows":[{{"id":"window_1","name":"a","vars":{{}},"cols":80,"rows":24,"focus":"pane_1","tree":{{"split":"h","children":[{{"pane":"pane_1","cols":40,"rows":24}},{{"pane":"pane_2","cols":39,"rows":24}}]}},"floats":[{{"pane":"pane_4","x":1,"y":1,"cols":10,"rows":5,"z":1,"border":false,"title":""}}]}},{{"id":"window_2","name":"b","vars":{{}},"cols":80,"rows":24,"focus":"pane_3","tree":{{"pane":"pane_3","cols":80,"rows":24}},"floats":[]}}]}}{more}]}}}}"#
+            r#"{{"revision":{revision},"layout":{{"sessions":[{{"state":"open","id":"session_1","name":"main","vars":{{}},"windows":[{{"id":"window_1","name":"a","vars":{{}},"cols":80,"rows":24,"focus":"pane_1","tree":{{"split":"h","children":[{{"pane":"pane_1","cols":40,"rows":24}},{{"pane":"pane_2","cols":39,"rows":24}}]}}}},{{"id":"window_2","name":"b","vars":{{}},"cols":80,"rows":24,"focus":"pane_3","tree":{{"pane":"pane_3","cols":80,"rows":24}}}}],"floats":[{{"pane":"pane_4","x":1,"y":1,"cols":10,"rows":5,"z":1,"border":false,"title":""}}]}}{more}]}}}}"#
         );
         protocol::decode(text.as_bytes()).unwrap()
     }
@@ -380,6 +380,7 @@ mod tests {
                 y: None,
                 cols: None,
                 rows: None,
+                cell_px: None,
                 z: Some(3),
                 border: None,
                 title: None,
@@ -529,7 +530,9 @@ mod tests {
             })
         );
         let mut floating = busy(2, false);
-        floating.layout.sessions[0].open_mut().unwrap().windows[0]
+        floating.layout.sessions[0]
+            .open_mut()
+            .unwrap()
             .floats
             .push(protocol::Float {
                 pane: "pane_9".parse().unwrap(),
@@ -537,6 +540,7 @@ mod tests {
                 y: 9,
                 cols: protocol::Cells::new(80).unwrap(),
                 rows: protocol::Cells::new(24).unwrap(),
+                cell_px: None,
                 z: 0,
                 border: false,
                 title: String::new(),
@@ -544,7 +548,8 @@ mod tests {
         assert_eq!(
             target(
                 Edit::AddFloat {
-                    window: floating.layout.sessions[0].open().unwrap().windows[0].id,
+                    session: floating.layout.sessions[0].open().unwrap().id,
+                    cell_px: None,
                     new: new(),
                     x: 7,
                     y: 9,

@@ -204,10 +204,15 @@ list is unavailable and the menu has Copy only.
 
 - **The nearest agent** is the pane's `parent` when it is a candidate
   (an agent opened kodiff as its child pane), else the first
-  candidate, which is in the pane's window first. The second part is
+  candidate, which is in a tiled pane's window first. The second part is
   the rule of the palette's Prompt (design-app.md, "Prompt mode") for
   a source that is no agent. The button's agent is `review.agent`
   while it is a candidate, else the nearest.
+- **A row is "this"** when its agent shows together with the pane,
+  the scope of the server's implicit prompt target: for a tiled pane,
+  an agent tiled in its window or a float of the session; for a
+  floating pane, every candidate, because a float shows over every
+  window of its session. Every other row is "other".
 - The page loads `/agents` at its start and each time the Send menu
   opens. kodiff does not follow the layout between those times.
 - **Send** mints one message id and sends once, never again by

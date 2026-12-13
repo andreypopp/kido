@@ -325,9 +325,12 @@ by the client, never by replayed bytes.
 ### 4.5 The layout document, panes and clients
 
 The layout is one JSON document in the coordinator: sessions in
-display order, each with windows, each with a split tree of leaves
-with cell geometry, floating panes, a zoom state, a name, a size and
-its cell pixel size. It has no active pane: the current pane is for
+display order, each with windows and floats. A window is a split tree
+of leaves with cell geometry, a zoom state, a name, a size and its
+cell pixel size. A float is one pane of its session, not of a window:
+its cell position over whichever window of the session a client
+shows, its size, its `z` and its own cell pixel size. No window owns,
+sizes, clamps or closes it (protocol.md, section 7). It has no active pane: the current pane is for
 each client. Ids are `session_N`, `window_N`, `pane_N` and
 `client_N`, never reused within one id space (below). A saved session
 keeps its ids across a restart.
@@ -361,7 +364,10 @@ window keeps its size until another client claims it. The rule is
 per window, not per client: one client can own the window of its
 tab while another client owns a window that both display.
 Kido.app and the terminal client follow the same rule for every window,
-with splits and floats too. A client sends the size of the area where
+with splits too. A window's size never changes a float: a float has
+the size and `cell_px` that a client writes into the document, and a
+client that cannot show a float at its cells places it itself and
+writes nothing. A client sends the size of the area where
 it shows the window, never a leaf size, and the server fits the tree
 into it with tmux's rule (`layout_resize_adjust`), so a size change
 gives the panes the sizes that users of tmux expect: along a split, the change goes one cell at a time to
@@ -395,7 +401,10 @@ Not saved: a dead pane, a pane with a `parent` and so its
 descendants (its parent's program makes it again when it needs it),
 and a pane born in an ad-hoc runtime, whose definition does not
 outlive the server. A window or a session that holds only such panes
-has no file. A terminal pane comes back as a default pane, `ko shell`
+has no file. The projection removes the unsaved panes through the
+document, so its removal rules apply: a session whose only saved
+pane is a float is saved as one window with that pane, and the
+session's other floats are saved with it. A terminal pane comes back as a default pane, `ko shell`
 in its directory: the last OSC 7 directory that the server accepted,
 else its start directory, never a read of the foreground's directory.
 Its command, `close`, title and `close_confirm` are not saved. A
@@ -808,12 +817,16 @@ so selecting text in the outer terminal needs its override modifier.
 
 `C-a *` is a toggle, not tmux's new floating pane, because it reuses
 `Edit::Float` and `Edit::Unfloat` and needs no float geometry keys: a
-new float is `C-a %` then `C-a *`. The server places a float with no
-geometry, and a float docks on the right of a tiled pane of its
-window. `C-a !` is `Edit::BreakPane`, an edit of `ko_client`, so
-Kido.app and `ko layout edit` share it: the pane, tiled or a float,
-leaves its window and becomes the tree of a new window after it,
-which takes the name of the window it leaves. After a break the client selects
+new float is `C-a %` then `C-a *`. The client core
+(`ko_client/src/edit.rs`) places a float with no geometry: half of its
+window, rounded up, centred in it, with the window's `cell_px`; the
+server has no room from which to place one. A float docks on the
+right of a tiled pane of the shown window. `C-a !` is `Edit::BreakPane`, an
+edit of `ko_client`, so Kido.app and `ko layout edit` share it: a
+tiled pane leaves its window and becomes the tree of a new window
+after it, which takes the name of the window it leaves, and a float
+becomes a new window at the end of its session. A pane alone in its
+window is refused, because the result would be the same window. After a break the client selects
 the pane, so it shows the new window.
 
 Resize mode (`C-a R`) is a state of the key machine: each key is one

@@ -184,6 +184,7 @@ ko_server:
 | `client.rs` `select`, `reconcile` | rule 9 |
 | `state/media.rs` `viewers` | rule 14 |
 | `state/prompt.rs` | order: own window (none for a float), the other windows, then the floats; `reachable` is `OpenSession::has` |
+| `state/prompt.rs` implicit target | the scope is the panes shown with the caller: for a tiled caller its window's tiled panes and the session's floats; for a float caller every pane of the session; one agent, none or several as today |
 | `state/pane_ops.rs` new-window anchor | a floating anchor gives no window: the new window goes to the end of the session |
 | callers that need only the session (`mark_saved`, `runtime_ops`, `pane_ops:58`, the hello repair) | take `.0` of `locate` |
 | `saved.rs` | section 6 |
@@ -195,6 +196,7 @@ ko_client:
 | --- | --- |
 | `edit.rs` `take` | a float leaves `session.floats`; the refusal "the window keeps its floats on the last tiled pane" goes; rule 3 for the last window |
 | `alone` | one leaf; floats do not count |
+| `BreakPane` | a sole tiled pane is refused ("the pane is alone in the window"), floats or not: the result would be the same window; a float breaks into a new window at the end of its session |
 | `dock`, `Unfloat` | a float docks beside any tiled target, also of another session |
 | `float` | finds the float in its session; a new float follows rule 6; "the last tiled pane cannot float" stays |
 | `Zoom`, `ToggleZoom` | rule 10 |
@@ -415,7 +417,20 @@ the float's end reads the session's list. `koa/testdata/fake_ko` and
 `koa/visual/driver.ts` follow. In the terminal client the editor
 float now shows over every window of its session (decision 4).
 
-Release: the schemas change, so Kido.app, ko, koa and kow ship
+`koa/agents.ts` and `koa/koa-agent.ts` read a pane's `window` as a
+required string (the agent list's `where`); a floating agent pane
+has none, so unit 4 makes it absent there.
+
+**kodiff** (unit 1). `kodiff/agents.ts` labels each prompt candidate "this" or
+"other" by the caller's window, and kodiff often runs as a float. The
+label follows the server's implicit prompt scope (section 3), one
+rule in both places: a candidate is "this" when it is shown with the
+caller. For a tiled caller: a candidate tiled in the caller's window,
+or a floating one (`Candidate.window` absent). For a floating caller:
+every candidate of its session. `kodiff/testdata/ko.ts` puts floats
+on the session. `nearest` (the parent) is unchanged.
+
+Release: the schemas change, so Kido.app, ko, koa, kodiff and kow ship
 together (`/release`). An older koa cannot open its floats on the
 new server until it is upgraded.
 
@@ -479,10 +494,12 @@ Each fails on `main` for the stated reason.
   `focus`; a focus on a float leaves every `Window.focus`.
 - `ko_wire`: a draft float without `cols` does not decode; an
   `OpenSession` without `floats` does not decode.
-- `ko_client/src/edit.rs`: `BreakPane` and `Dock` of the last tiled
+- `ko_client/src/edit.rs`: `Dock` and `DockWindow` of the last tiled
   pane of a window succeed while the session has floats and another
-  window (today: "the window keeps its floats on the last tiled
-  pane"); the same on the last window promotes; `Float` without
+  window, and the source window goes (today: "the window keeps its
+  floats on the last tiled pane"); the same on the session's last
+  window, toward another session, promotes; `BreakPane` of a float
+  appends a window to its session; `Float` without
   geometry gives half of the source window with its `cell_px`;
   `AddFloat` by session; `ToggleZoom` on a float is refused. The
   generators of the property tests put floats on the session
@@ -514,9 +531,10 @@ so the branch is not whole between unit 1 and the end of units 2 to
 planner (this author) advises every unit.
 
 1. **core**: `ko_wire`, `ko_server`, `ko_client`, `ko`, the schemas,
-   `ko_e2e`, and the least change of `ko_tui` and
+   `ko_e2e`, `kodiff` (section 5), and the least change of `ko_tui` and
    `koa/testdata/fake_ko` that compiles and draws the session's
-   floats. Checks: the Rust stages and e2e. The app and koa stages
+   floats. Checks: the Rust stages, e2e and kodiff's own checks
+   (`docs/design-kodiff.md`). The app and koa stages
    are red by design after `make schemas`; the manager says so.
 2. **tui**: section 5's terminal client rules (the place and the cut,
    the cycle, the dock target) and its docs. Small track.

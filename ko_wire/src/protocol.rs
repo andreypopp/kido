@@ -1390,6 +1390,8 @@ pub struct Float {
     pub y: u16,
     pub cols: Cells,
     pub rows: Cells,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cell_px: Option<CellPixels>,
     pub z: u32,
     pub border: bool,
     pub title: String,
@@ -1408,7 +1410,6 @@ pub struct Window {
     pub zoom: Option<PaneId>,
     pub focus: PaneId,
     pub tree: Node<Leaf>,
-    pub floats: Vec<Float>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1461,6 +1462,7 @@ pub struct OpenSession {
     pub name: Name,
     pub vars: Vars,
     pub windows: Vec<Window>,
+    pub floats: Vec<Float>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1500,14 +1502,12 @@ pub struct DraftLeaf {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DraftFloat {
     pub pane: PaneRef,
+    pub x: u16,
+    pub y: u16,
+    pub cols: Cells,
+    pub rows: Cells,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub x: Option<u16>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub y: Option<u16>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cols: Option<Cells>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rows: Option<Cells>,
+    pub cell_px: Option<CellPixels>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub z: Option<u32>,
     #[serde(default)]
@@ -1533,8 +1533,6 @@ pub struct DraftWindow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zoom: Option<PaneId>,
     pub tree: Node<DraftLeaf>,
-    #[serde(default)]
-    pub floats: Vec<DraftFloat>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1545,6 +1543,8 @@ pub struct DraftSession {
     #[serde(default)]
     pub vars: Loose,
     pub windows: Vec<DraftWindow>,
+    #[serde(default)]
+    pub floats: Vec<DraftFloat>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -1552,15 +1552,34 @@ pub struct DraftLayout {
     pub sessions: Vec<DraftSession>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DraftSpot {
+    Tiled(usize),
+    Float(usize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Spot<'a> {
+    Tiled(&'a Window),
+    Float(&'a Float),
+}
+
 impl DraftLayout {
-    // The session and window indices of the window that holds the pane.
-    pub fn locate(&self, pane: PaneId) -> Option<(usize, usize)> {
+    pub fn locate(&self, pane: PaneId) -> Option<(usize, DraftSpot)> {
         self.sessions.iter().enumerate().find_map(|(s, session)| {
             session
                 .windows
                 .iter()
-                .position(|window| window.holds(pane))
-                .map(|w| (s, w))
+                .position(|window| window.tree.contains(pane))
+                .map(DraftSpot::Tiled)
+                .or_else(|| {
+                    session
+                        .floats
+                        .iter()
+                        .position(|float| float.pane == PaneRef::Existing(pane))
+                        .map(DraftSpot::Float)
+                })
+                .map(|spot| (s, spot))
         })
     }
 
@@ -1579,14 +1598,6 @@ impl DraftLayout {
 }
 
 impl DraftWindow {
-    pub fn holds(&self, pane: PaneId) -> bool {
-        self.tree.contains(pane)
-            || self
-                .floats
-                .iter()
-                .any(|float| float.pane == PaneRef::Existing(pane))
-    }
-
     pub fn single(request: &CreatePane) -> DraftWindow {
         Self::leaf(DraftLeaf {
             pane: PaneRef::New {
@@ -1607,7 +1618,6 @@ impl DraftWindow {
             cell_px: None,
             zoom: None,
             tree: Node::Leaf(leaf),
-            floats: Vec::new(),
         }
     }
 }
@@ -1619,6 +1629,7 @@ impl DraftSession {
             name: name.clone(),
             vars: Loose::new(),
             windows: vec![DraftWindow::single(request)],
+            floats: Vec::new(),
         }
     }
 }
@@ -1724,15 +1735,11 @@ impl Window {
     pub fn panes(&self) -> Vec<PaneId> {
         let mut leaves = Vec::new();
         self.tree.leaves(&mut leaves);
-        leaves
-            .into_iter()
-            .map(|leaf| leaf.pane)
-            .chain(self.floats.iter().map(|float| float.pane))
-            .collect()
+        leaves.into_iter().map(|leaf| leaf.pane).collect()
     }
 
     pub fn has(&self, pane: PaneId) -> bool {
-        self.tree.contains(pane) || self.floats.iter().any(|float| float.pane == pane)
+        self.tree.contains(pane)
     }
 
     pub fn pane_sizes(&self) -> Vec<(PaneId, frame::Size)> {
@@ -1742,11 +1749,6 @@ impl Window {
         leaves
             .into_iter()
             .map(|leaf| (leaf.pane, leaf.cols, leaf.rows))
-            .chain(
-                self.floats
-                    .iter()
-                    .map(|float| (float.pane, float.cols, float.rows)),
-            )
             .map(|(pane, cols, rows)| {
                 let (cols, rows) = if self.zoom == Some(pane) {
                     (self.cols, self.rows)
@@ -1763,6 +1765,37 @@ impl Window {
                 )
             })
             .collect()
+    }
+}
+
+impl OpenSession {
+    pub fn panes(&self) -> Vec<PaneId> {
+        self.windows
+            .iter()
+            .flat_map(Window::panes)
+            .chain(self.floats.iter().map(|float| float.pane))
+            .collect()
+    }
+
+    pub fn has(&self, pane: PaneId) -> bool {
+        self.windows.iter().any(|window| window.has(pane))
+            || self.floats.iter().any(|float| float.pane == pane)
+    }
+
+    fn pane_sizes(&self) -> impl Iterator<Item = (PaneId, frame::Size)> {
+        self.windows
+            .iter()
+            .flat_map(Window::pane_sizes)
+            .chain(self.floats.iter().map(|float| {
+                (
+                    float.pane,
+                    frame::Size {
+                        cols: float.cols.into(),
+                        rows: float.rows.into(),
+                        cell_px: float.cell_px.map(|cell| cell.0),
+                    },
+                )
+            }))
     }
 }
 
@@ -1784,19 +1817,39 @@ impl Layout {
         self.windows().find(|(_, window)| window.id == id)
     }
 
-    pub fn locate(&self, pane: PaneId) -> Option<(&OpenSession, &Window)> {
-        self.windows().find(|(_, window)| window.has(pane))
+    pub fn locate(&self, pane: PaneId) -> Option<(&OpenSession, Spot<'_>)> {
+        self.open_sessions().find_map(|session| {
+            session
+                .windows
+                .iter()
+                .find(|window| window.has(pane))
+                .map(Spot::Tiled)
+                .or_else(|| {
+                    session
+                        .floats
+                        .iter()
+                        .find(|float| float.pane == pane)
+                        .map(Spot::Float)
+                })
+                .map(|spot| (session, spot))
+        })
     }
 
     pub fn pane_sizes(&self) -> Vec<(PaneId, frame::Size)> {
-        self.windows()
-            .flat_map(|(_, window)| window.pane_sizes())
+        self.open_sessions()
+            .flat_map(OpenSession::pane_sizes)
             .collect()
     }
 
     pub fn panes(&self) -> BTreeSet<PaneId> {
-        self.windows()
-            .flat_map(|(_, window)| window.panes())
+        self.open_sessions()
+            .flat_map(|session| {
+                session
+                    .windows
+                    .iter()
+                    .flat_map(Window::panes)
+                    .chain(session.floats.iter().map(|float| float.pane))
+            })
             .collect()
     }
 }
@@ -1821,10 +1874,11 @@ impl From<&Float> for DraftFloat {
     fn from(float: &Float) -> DraftFloat {
         DraftFloat {
             pane: PaneRef::Existing(float.pane),
-            x: Some(float.x),
-            y: Some(float.y),
-            cols: Some(float.cols),
-            rows: Some(float.rows),
+            x: float.x,
+            y: float.y,
+            cols: float.cols,
+            rows: float.rows,
+            cell_px: float.cell_px,
             z: Some(float.z),
             border: float.border,
             title: float.title.clone(),
@@ -1843,7 +1897,6 @@ impl From<&Window> for DraftWindow {
             cell_px: window.cell_px,
             zoom: window.zoom,
             tree: Node::from(&window.tree),
-            floats: window.floats.iter().map(DraftFloat::from).collect(),
         }
     }
 }
@@ -1855,6 +1908,7 @@ impl From<&OpenSession> for DraftSession {
             name: session.name.clone(),
             vars: session.vars.loose(),
             windows: session.windows.iter().map(DraftWindow::from).collect(),
+            floats: session.floats.iter().map(DraftFloat::from).collect(),
         }
     }
 }
@@ -2594,7 +2648,8 @@ impl std::fmt::Display for PromptTarget {
 pub struct Candidate {
     pub target: PromptTarget,
     pub session: SessionId,
-    pub window: WindowId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<WindowId>,
     pub title: String,
 }
 
@@ -2850,6 +2905,24 @@ impl Body for VarValue {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use proptest::prelude::*;
+    use serde::de::DeserializeOwned;
+
+    #[test]
+    fn session_float_geometry_and_membership_are_required() {
+        assert!(
+            super::decode::<super::DraftFloat>(br#"{"pane":"pane_1","x":0,"y":0,"rows":4}"#)
+                .is_err()
+        );
+        assert!(
+            super::decode::<super::OpenSession>(
+                br#"{"id":"session_1","name":"s","vars":{},"windows":[]}"#
+            )
+            .is_err()
+        );
+    }
+
     #[test]
     fn closed_sessions_are_not_editable_windows() {
         let layout: super::Layout = serde_json::from_value(serde_json::json!({
@@ -2859,10 +2932,6 @@ mod tests {
         assert!(layout.session(super::SessionId::new(17)).is_some());
         assert!(super::DraftLayout::from(&layout).sessions.is_empty());
     }
-
-    use super::*;
-    use proptest::prelude::*;
-    use serde::de::DeserializeOwned;
 
     #[test]
     fn status_replacements_validate_subtrees() {
@@ -3163,7 +3232,7 @@ mod tests {
             r#"{"type":"welcome","id_space":"0123456789abcdef0123456789abcdef","client":"client_2","limits":{"terminal":{"scrollback":{"type":"disabled"},"apc_max_bytes":68157440,"kitty_images_max_bytes":320000000,"continuation_max_bytes":68157440},"media":["file","temp_file","shared_mem"]},"instance":"0123456789abcdef0123456789abcdef","now":123456789,"runtimes":[]}"#,
             r#"{"type":"welcome","id_space":"0123456789abcdef0123456789abcdef","client":"client_2","limits":{"terminal":{"scrollback":{"type":"scrollback","max_bytes":83886080,"max_lines":5000},"apc_max_bytes":68157440,"kitty_images_max_bytes":320000000,"continuation_max_bytes":68157440},"media":[]},"instance":"0123456789abcdef0123456789abcdef","now":123456789,"runtimes":[]}"#,
             r#"{"type":"welcome","id_space":"0123456789abcdef0123456789abcdef","client":"client_2","limits":{"terminal":{"scrollback":{"type":"scrollback"},"apc_max_bytes":68157440,"kitty_images_max_bytes":320000000,"continuation_max_bytes":68157440},"media":[]},"instance":"0123456789abcdef0123456789abcdef","now":123456789,"runtimes":[]}"#,
-            r#"{"type":"layout","revision":3,"layout":{"sessions":[{"state":"open","id":"session_1","name":"s","vars":{"a":1},"windows":[{"id":"window_1","name":"w","vars":{},"cols":80,"rows":24,"cell_px":{"width":8,"height":16},"zoom":"pane_1","focus":"pane_2","tree":{"split":"h","children":[{"pane":"pane_1","cols":40,"rows":24},{"pane":"pane_2","cols":39,"rows":24}]},"floats":[{"pane":"pane_3","x":6,"y":4,"cols":28,"rows":8,"z":0,"border":false,"title":""}]}]}]},"panes":[{"surface":{"type":"terminal"},"id":"pane_3","started":0,"pid":7,"command":["/bin/sh"],"cwd":"/tmp","title":"t","dead":null,"foreground":{"pid":7,"name":"sh"},"vars":{}}]}"#,
+            r#"{"type":"layout","revision":3,"layout":{"sessions":[{"state":"open","id":"session_1","name":"s","vars":{"a":1},"windows":[{"id":"window_1","name":"w","vars":{},"cols":80,"rows":24,"cell_px":{"width":8,"height":16},"zoom":"pane_1","focus":"pane_2","tree":{"split":"h","children":[{"pane":"pane_1","cols":40,"rows":24},{"pane":"pane_2","cols":39,"rows":24}]}}],"floats":[{"pane":"pane_3","x":6,"y":4,"cols":28,"rows":8,"z":0,"border":false,"title":""}]}]},"panes":[{"surface":{"type":"terminal"},"id":"pane_3","started":0,"pid":7,"command":["/bin/sh"],"cwd":"/tmp","title":"t","dead":null,"foreground":{"pid":7,"name":"sh"},"vars":{}}]}"#,
             r#"{"type":"layout","revision":0,"layout":{"sessions":[]},"panes":[]}"#,
             r#"{"type":"surface","pane":"pane_3","surface":{"type":"terminal"}}"#,
             r#"{"type":"surface","pane":"pane_3","surface":{"type":"terminal","webview":{"page":{"path":"/"},"serving":true}}}"#,
