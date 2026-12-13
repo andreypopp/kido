@@ -93,7 +93,9 @@ public struct SidebarRow: Equatable, Sendable {
     public var runtime: RuntimeMark?
     public let status: Status
     public var indicatorDescription = ""
-    public let focused: Bool
+    public enum Focus: Equatable, Sendable { case none, within, selected }
+    public let focus: Focus
+    public var focused: Bool { focus == .selected }
     public var grouped = false
     public var quietShell = false
     public enum Placement: Equatable, Sendable { case first(number: Int), following }
@@ -388,7 +390,7 @@ public func sidebarRows(_ snapshot: Snapshot?, scope: SidebarScope?, expanded: S
             let row = SidebarRow(id: .pane(session, item.id), kind: .pane(target, shownRecord != nil && item.pane.inbox == true ? .record : .pane), indent: 0,
                                  title: item.rowTitle, second: item.second,
                                  runtime: item.runtime,
-                                 status: status, indicatorDescription: description, focused: isClient && markedRecord == nil,
+                                 status: status, indicatorDescription: description, focus: isClient ? (markedRecord == nil ? .selected : .within) : .none,
                                  quietShell: item.quietShell, root: root,
                                  started: { if case .live = item.lifecycle, item.pane.parent != nil { item.pane.started } else { nil } }())
             let recordIDs = Set(records.map { Data($0.id.utf8) })
@@ -421,7 +423,7 @@ public func sidebarRows(_ snapshot: Snapshot?, scope: SidebarScope?, expanded: S
                     let row = SidebarRow(id: .program(session, item.id, id), kind: .program(item.pane.inbox == true ? offered(record, on: target) : nil), indent: depth,
                                          title: title.flatMap { $0.isEmpty ? nil : $0 } ?? record.id,
                                          second: .record(msg: msg), status: [.done, .error].contains(status) && item.pane.recordsSeen ? .quiet : status,
-                                         indicatorDescription: description, focused: record.id == markedRecord,
+                                         indicatorDescription: description, focus: isClient ? (record.id == markedRecord ? .selected : .within) : .none,
                                          root: root, started: started)
                     let children = recordRows(id, depth: depth + 1)
                     return finish(row, children: children)

@@ -248,7 +248,7 @@ import XCTest
             XCTAssertEqual(list.table.enclosingScrollView?.contentInsets.left, 0)
             let cases: [(Int, SidebarRow.Status)] = [(0, .running), (1, .running), (2, .running), (0, .working)]
             for (indent, status) in cases {
-                var row = SidebarRow(id: .pane(SessionID(number: 0), PaneID(number: 0)), kind: .program(nil), indent: indent, title: "Terminal", second: .none, status: status, focused: false, root: WindowID(number: 0), started: 0)
+                var row = SidebarRow(id: .pane(SessionID(number: 0), PaneID(number: 0)), kind: .program(nil), indent: indent, title: "Terminal", second: .none, status: status, focus: .none, root: WindowID(number: 0), started: 0)
                 row.placement = .first(number: 1)
                 let cell = SidebarCell(metrics)
                 cell.frame = NSRect(x: 0, y: 0, width: 329, height: metrics.height(row))
@@ -287,7 +287,7 @@ import XCTest
                 let markWidth: CGFloat = status == .working ? 15 : 6
                 XCTAssertEqual(cell.visualMarkCenter.x + markWidth / 2, cell.bounds.width - 8)
                 XCTAssertEqual(cell.clockRect.maxX + 6, cell.visualMarkCenter.x - markWidth / 2)
-                let second = SidebarRow(id: row.id, kind: row.kind, indent: indent, title: row.title, second: .record(msg: "working"), status: row.status, focused: false, root: row.root)
+                let second = SidebarRow(id: row.id, kind: row.kind, indent: indent, title: row.title, second: .record(msg: "working"), status: row.status, focus: .none, root: row.root)
                 XCTAssertEqual(metrics.height(second), settings.fontSize == 14 ? 37 : 45)
             }
         }
@@ -297,7 +297,7 @@ import XCTest
         let metrics = SidebarMetrics(.init(detailFontSize: 16, fontSize: 20, sessions: .current))
         let font = NSFont.monospacedSystemFont(ofSize: 16, weight: .regular)
         for expanded in [false, true] {
-            var row = SidebarRow(id: .pane(.init(number: 0), .init(number: 0)), kind: .program(nil), indent: 0, title: "Parent", second: .none, status: .quiet, focused: false, root: .init(number: 0))
+            var row = SidebarRow(id: .pane(.init(number: 0), .init(number: 0)), kind: .program(nil), indent: 0, title: "Parent", second: .none, status: .quiet, focus: .none, root: .init(number: 0))
             row.disclosure = .branch(expanded: expanded, hidden: expanded ? [] : [.init(status: .running)])
             let cell = SidebarCell(metrics)
             cell.frame = NSRect(x: 0, y: 0, width: 360, height: metrics.height(row))
@@ -536,7 +536,7 @@ import XCTest
         XCTAssertEqual(table.numberOfRows, 2)
         XCTAssertEqual(try cell(1).disclosure.accessibilityValue() as? Int, 0, "a recreated record starts folded")
         let base = try XCTUnwrap(sidebarRows(snapshot).first)
-        let deep = SidebarRow(disclosure: base.disclosure, id: .program(snapshot.client.session, pane.id, Data("deep".utf8)), kind: .program(nil), indent: 9, title: "Deep parent", second: .none, status: .running, focused: false, root: snapshot.client.window, started: 0)
+        let deep = SidebarRow(disclosure: base.disclosure, id: .program(snapshot.client.session, pane.id, Data("deep".utf8)), kind: .program(nil), indent: 9, title: "Deep parent", second: .none, status: .running, focus: .none, root: snapshot.client.window, started: 0)
         let deepCell = SidebarCell(list.metrics)
         deepCell.frame = NSRect(x: 0, y: 0, width: list.metrics.minimumWidth - 20, height: list.metrics.height(deep))
         deepCell.configure(deep, now: 445_500_000_000_000)
@@ -563,7 +563,7 @@ import XCTest
         XCTAssertEqual(cell.close.frame.midY, center)
         let glyphCenter = cell.children.countTextOrigin.y + metrics.code.ascender - metrics.code.capHeight / 2
         XCTAssertEqual(cell.children.convert(NSPoint(x: 0, y: glyphCenter), to: cell).y, center)
-        let narrow = SidebarRow(disclosure: summarized.disclosure, id: deep.id, kind: .program(nil), indent: 3, title: "A long nested record title that truncates before its hidden children", second: .none, status: .running, focused: false, root: base.root, started: 0)
+        let narrow = SidebarRow(disclosure: summarized.disclosure, id: deep.id, kind: .program(nil), indent: 3, title: "A long nested record title that truncates before its hidden children", second: .none, status: .running, focus: .none, root: base.root, started: 0)
         let narrowCell = SidebarCell(list.metrics)
         narrowCell.frame = NSRect(x: 0, y: 0, width: list.metrics.minimumWidth - 20, height: list.metrics.height(narrow))
         narrowCell.configure(narrow, now: 3_600_000_000_000)

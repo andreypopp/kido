@@ -381,11 +381,18 @@ final class SidebarCell: NSTableCellView {
             defer { NSGraphicsContext.restoreGraphicsState() }
             let g = geometry
             NSBezierPath(rect: g.content).addClip()
-            if row.grouped {
-                theme.strong.setFill()
+            switch row.focus {
+            case .none:
+                if row.grouped {
+                    theme.strong.setFill()
+                    NSRect(x: 0, y: gap, width: 2, height: g.content.height).fill()
+                }
+            case .within:
+                theme.childBand.setFill()
+                g.content.fill()
+                theme.childBar.setFill()
                 NSRect(x: 0, y: gap, width: 2, height: g.content.height).fill()
-            }
-            if row.focused {
+            case .selected:
                 theme.band.setFill()
                 g.content.fill()
                 theme.accent.setFill()

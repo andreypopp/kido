@@ -1684,3 +1684,29 @@ read as not working: three faint dots do not say "active".
 
 This replaces "the working mark is the three dots" and the bouncing
 working dots for the sidebar's rows in the sections above.
+
+## The focused pane's children have a paler tint (user, 2026-12-13)
+
+Mockup: `hierarchy.html` in the design worktree
+(`~/Workspace/kido-design/app/design/sidebar/`), form A. The user,
+after Koa's topics widget: "highlight the whole hierarchy ... with
+a less pronounced tint"; of the two forms the user chose A.
+
+- The focused pane's row keeps its band (accent 12% into the paper)
+  and its 3 pt accent bar.
+- Every row under the focused pane's row (its program records,
+  at every depth) has a paler band:
+  the accent at 5% into the paper, from edge to edge, and a 2 pt
+  bar at the left in the accent at 35% into the paper, in the place
+  of the active window's gray bar.
+- The other panes of the same window keep the gray bar and no
+  fill. A window with one pane and no children shows nothing new.
+- Folded children have no rows, so nothing is tinted.
+- The designer's details, not the user's: in a dark theme the paler
+  band is the accent at 8% (5% does not show on #171717); when a
+  child record is the selected one, the strong band and bar are on
+  that record, and the pane's row and its other children have the
+  paler band.
+- The keyboard's outline, the hover ×, the marks and the alignment
+  rules do not change. The floating card clips the paler band as it
+  clips the strong one.

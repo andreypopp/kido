@@ -530,6 +530,29 @@ private func recordRows(_ records: [KoSchema.ProgramRecord], client: Int, lifecy
     #expect(recordRows([.working(.init(id: "a")), .idle(.init(id: "b", selection: .offered))], client: 0).map(\.focused) == [true, false, false])
 }
 
+@Test func focusedPaneTintsItsVisibleRecordBlockAtEveryDepth() {
+    let branch = SidebarRow.ID.program(.init(number: 0), .init(number: 0), Data("a".utf8))
+    for selected in [false, true] {
+        let records: [KoSchema.ProgramRecord] = [
+            .working(.init(id: "a")),
+            .idle(.init(id: "a/b", selection: selected ? .selected : .offered)),
+            .idle(.init(id: "c")),
+        ]
+        let snapshot = makeSnapshot([
+            group(0, [pane(0, window: 0, lifecycle: koaAgent(), records: records), pane(1, window: 0)]),
+            pane(2, parent: 0),
+        ])
+        let rows = sidebarRows(snapshot, expanded: [rootID, branch])
+        #expect(rows.filter { if case .program = $0.id { true } else { false } }.map(\.title) == ["a", "a/b", "c"])
+        #expect(rows.map(\.focus) == (selected
+            ? [.within, .within, .selected, .within, .none, .none]
+            : [.selected, .within, .within, .within, .none, .none]))
+        #expect(sidebarRows(snapshot).map(\.focus) == (selected
+            ? [.within, .within, .selected, .none, .none]
+            : [.selected, .none, .none]))
+    }
+}
+
 @Test func theFirstSelectedRecordByIdIsMarked() {
     let rows = recordRows([.idle(.init(id: "b", selection: .selected)), .idle(.init(id: "a", selection: .selected))], client: 0)
     #expect(rows.filter(\.focused).map(\.title) == ["a"])
