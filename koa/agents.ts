@@ -15,7 +15,7 @@ export const MIN_ID_PREFIX = 8;
 const MAX_AGENT_COMPLETIONS = 10;
 const NAME_WORD_SEPARATORS = /[\s\-_/]+/;
 
-export type Where = { type: "process" } | { type: "pane"; pane: string; window: string };
+export type Where = { type: "process" } | { type: "pane"; pane: string; window?: string };
 
 export type AgentCompletionRow = {
   id: string; where: Where; name: string; named: boolean; self: boolean; status: string; activity: string; parent: string;
@@ -30,7 +30,7 @@ export type AgentRow = AgentCompletionRow & {
 export type PaneInfo = {
   pane: string;
   session: string;
-  window: string;
+  window?: string;
   sessionVar: string;
   kind: Api["Live"] | null;
   name: string;
@@ -58,7 +58,7 @@ export function peerPanes(panes: PaneInfo[], of: PaneInfo): PaneInfo[] {
   return panes.filter((p) => p.session === of.session && p.pane !== of.pane && p.parent === of.parent);
 }
 
-type Place = { session: string; window: string };
+type Place = { session: string; window?: string };
 
 function placeLeaves(node: Api["LeafNode"] | Api["Float"], place: Place, into: Map<string, Place>): void {
   if ("pane" in node) into.set(node.pane, place);
@@ -72,8 +72,8 @@ export function placesOf(layout: Api["LayoutPanes"]): Map<string, Place> {
     for (const window of session.windows) {
       const place = { session: session.id, window: window.id };
       placeLeaves(window.tree, place, places);
-      for (const float of window.floats) placeLeaves(float, place, places);
     }
+    for (const float of session.floats) placeLeaves(float, { session: session.id }, places);
   }
   return places;
 }
@@ -89,7 +89,7 @@ export function parsePanes(layout: Api["LayoutPanes"]): PaneInfo[] {
     return {
       pane: row.id,
       session: place?.session ?? "",
-      window: place?.window ?? "",
+      ...(place?.window ? { window: place.window } : {}),
       sessionVar: str(row.vars[VAR_SESSION]),
       kind,
       name: str(row.vars[VAR_NAME]),
@@ -129,7 +129,7 @@ export function runningRows(panes: PaneInfo[], me: PaneInfo | undefined): { pane
   const byPane = new Map(panes.map(p => [p.pane, p]));
   const related = relationships(panes, me);
   return panes.filter(p => !p.dead).map(p => ({ pane: p, row: {
-    id: koaAgent(p.kind)?.session ?? p.pane, where: { type: "pane", pane: p.pane, window: p.window }, name: p.name || p.title, named: p.name !== "", self: p.pane === me?.pane,
+    id: koaAgent(p.kind)?.session ?? p.pane, where: { type: "pane", pane: p.pane, ...(p.window ? { window: p.window } : {}) }, name: p.name || p.title, named: p.name !== "", self: p.pane === me?.pane,
     status: p.root?.state ?? "starting", activity: p.activity, parent: koaAgent(byPane.get(p.parent)?.kind ?? null)?.session ?? "",
     state: "running", relationship: p.pane === me?.pane ? "own" : related.get(p.pane) ?? "other",
   } }));

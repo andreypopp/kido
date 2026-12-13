@@ -1465,7 +1465,7 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
         id: agent?.session || peer?.session || p.pane,
         name: p.name || peer?.name || p.title,
         named: p.name !== "" || !!peer,
-        where: { type: "pane", pane: p.pane, window: p.window }, parent: "", depth: 0, cwd: p.cwd,
+        parent: "", depth: 0, cwd: p.cwd,
         ...(p.runtime ? { runtime: p.runtime } : {}),
         canMessage: p.inbox, kind: "agent",
         relationship: running.relationship === "peer" ? (isRoot() ? "peer" : "relative") : running.relationship,
@@ -1477,7 +1477,7 @@ export const agentExtension = (host: AgentHost) => (pi: ExtensionAPI): void => {
     for (const peer of registryPeers) {
       if (liveSessions.has(peer.session)) continue;
       if (!savedSessions.has(peer.session)) continue;
-      all.push({ id: peer.session, name: peer.name, named: true, where: { type: "pane", pane: "", window: "" }, status: "ended", activity: "", parent: "", depth: 0, self: false, cwd: peer.cwd, canMessage: false, kind: "agent", relationship: "peer", state: "ended", ended: "its pane is gone" });
+      all.push({ id: peer.session, name: peer.name, named: true, where: { type: "pane", pane: "" }, status: "ended", activity: "", parent: "", depth: 0, self: false, cwd: peer.cwd, canMessage: false, kind: "agent", relationship: "peer", state: "ended", ended: "its pane is gone" });
     }
     const rows = all.filter((a) => !a.self && a.relationship !== "other");
     return { rows, all, elsewhere, panes, ok, me };

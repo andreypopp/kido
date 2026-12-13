@@ -115,6 +115,7 @@ interface PaneRow {
   id: string;
   session?: string;
   window?: string;
+  float?: Omit<components["schemas"]["Float"], "pane">;
   parent?: string;
   close?: string;
   inbox?: boolean;
@@ -137,7 +138,7 @@ export const exited = (code: number) => ({ at: 1, cause: { type: "exited", code 
 function paneRow(row: PaneRow): PaneRow {
   return {
     session: "session_1",
-    window: `window_${row.id.replace("pane_", "")}`,
+    ...(!row.float ? { window: `window_${row.id.replace("pane_", "")}` } : {}),
     cwd: "/tmp",
     title: "",
     dead: null,
