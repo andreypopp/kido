@@ -279,9 +279,26 @@ private func fixture(client: Int = 0, sessions: [Int] = [0], grouped: Bool = fal
     #expect(status == .working)
 }
 
-@Test func secondLineNormalizesNewlinesAndKeepsRecordFallbacks() {
+@Test func secondLineNormalizesNewlinesAndOmitsQuietRecordWords() {
     let snapshot = makeSnapshot([pane(0, lifecycle: agent(working(), msg: "one\ntwo"), records: [.working(.init(id: "task"))])])
-    #expect(sidebarRows(snapshot, expanded: [rootID]).map(\.secondText) == ["one two", "working"])
+    #expect(sidebarRows(snapshot, expanded: [rootID]).map(\.secondText) == ["one two", ""])
+}
+
+@Test(arguments: [nil, "", "  ", "\n\t"] as [String?])
+func recordSecondLineOnlyFallsBackToBlockedWord(msg: String?) {
+    let records: [KoSchema.ProgramRecord] = [
+        .idle(.init(id: "idle", msg: msg)),
+        .working(.init(id: "working", msg: msg, promptable: true)),
+        .working(.init(id: "running", msg: msg)),
+        .done(.init(id: "done", msg: msg)),
+        .blocked(.init(id: "blocked", msg: msg)),
+        .error(.init(id: "error", msg: msg))
+    ]
+    for seen in [false, true] {
+        let rows = sidebarRows(makeSnapshot([pane(0, lifecycle: koaAgent(), records: records, recordsSeen: seen)]), expanded: [rootID]).dropFirst()
+        #expect(rows.map(\.status) == [.waiting, seen ? .quiet : .done, seen ? .quiet : .error, .quiet, .running, .working])
+        #expect(rows.map(\.secondText) == ["needs your input", "", "", "", "", ""])
+    }
 }
 
 @Test func aDisplayedRecordMakesAnActiveWindowBlock() {

@@ -508,9 +508,9 @@ import WebKit
             .idle(.init(colour: 2, id: "long-title", label: "16-byte-label-xx", title: "A long topic title that must cut before its trailing label")),
             .working(.init(colour: 3, id: "running", label: "99+", started: 1, title: "Working topic")),
             .blocked(.init(id: "blocked", title: "Blocked topic")),
-            .working(.init(colour: 2, id: "selected", label: "3", selection: .selected, title: "Selected topic")),
+            .working(.init(colour: 2, id: "selected", label: "3", msg: "Reading the plan", selection: .selected, title: "Selected topic")),
             .done(.init(colour: 3, id: "ended", title: "Completed topic")),
-            .error(.init(colour: 4, id: "error", label: "1", msg: "Failure caption", title: "Failed topic")),
+            .error(.init(colour: 4, id: "error", label: "1", title: "Failed topic")),
             .idle(.init(colour: 5, id: "folded", title: "Folded head")),
             .idle(.init(colour: 1, id: "folded/child", title: "Hidden child"))
         ]
@@ -536,6 +536,11 @@ import WebKit
                 XCTAssertTrue(cell.accessibilityLabel()?.contains(label) == true)
                 cell.updateClock(now: 120_000_000_000)
                 XCTAssertEqual(cell.clock, label)
+            }
+            for title in ["Topic 0", "Working topic", "Completed topic", "Failed topic", "Folded head"] {
+                let row = try XCTUnwrap(list.visualRows.first { $0.title == title })
+                XCTAssertEqual(row.secondText, "")
+                XCTAssertEqual(list.metrics.height(row), 23)
             }
             XCTAssertEqual(list.visualRows.first { $0.title == "Blocked topic" }?.secondText, "needs your input")
             let accent = topicTheme.accent.usingColorSpace(.sRGB)!

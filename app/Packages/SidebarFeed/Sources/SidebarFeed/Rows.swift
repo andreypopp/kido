@@ -110,15 +110,9 @@ public struct SidebarRow: Equatable, Sendable {
         case .none: text = ""
         case .activity(let activity): text = activity
         case .record(let msg):
-            if let msg, !msg.isEmpty { text = msg }
+            if let msg, !msg.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { text = msg }
             else {
-                text = switch status {
-                case .working, .running: "working"
-                case .waiting: "needs your input"
-                case .error, .endedFailed: "error"
-                case .done, .endedClean: "done"
-                case .quiet: "idle"
-                }
+                text = status == .waiting ? "needs your input" : ""
             }
         }
         return text.split(whereSeparator: \.isNewline).joined(separator: " ")

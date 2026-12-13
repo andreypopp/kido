@@ -2918,8 +2918,12 @@ its cause, in the secondary ink; a live pane with a `fixed_title`
 shows its foreground program's name (design-program-status.md, "The
 pane title"); every other pane (a Terminal, an app,
 an ssh pane, a job, an agent without a caption, a completed or lingering
-pane) has no second line. A record row shows its `msg`, else its
-state word: working, needs your input, error, done or idle. Every
+pane) has no second line. A record row shows its `msg`; without one
+(absent, empty or only white space) it is one line, except that a
+blocked row shows "needs your input". The mark and the title's
+colour already say the other states, so a topic row keeps its height
+through a turn (user, 2026-12-13); the accessibility label still
+names the state. Every
 title is regular, also on the focused and the selected row. A row
 whose status is error has its title and second line in the error
 colour; a lingering failed row does not. A row has no kind icon: the
