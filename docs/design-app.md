@@ -2843,7 +2843,11 @@ AppKit sets an item's height, and the strip is the height that the
 window gives. The backing exists only while the window has its band
 (sidebar closed or floating): the docked sidebar removes the whole
 band, backing and foot line included, so the panes reach the window's
-top edge uncovered. A floating backing paints only to the right of the
+top edge uncovered. AppKit resizes the full-screen toolbar window by
+itself, without a layout of the sidebar, so the title item's host view
+observes that window's resize and applies the width again: with the
+docked sidebar open, the window ends at the sidebar's edge, or its
+white material covers the top of the panes. A floating backing paints only to the right of the
 live sidebar glass edge, leaving AppKit's own sidebar glass uncovered up
 to the top of the screen; so the foot line spans the window with the
 sidebar closed and starts at the sidebar's edge when it floats.

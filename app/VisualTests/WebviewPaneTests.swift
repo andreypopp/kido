@@ -57,6 +57,94 @@ import PaneGeometry
         return pane
     }
 
+    func testFullscreenDockedPageReachesWindowTop() async throws {
+        _ = try await pageStart()
+        let owner = privateOwner(host: .local, runtime: runtime, start: false)
+        owner.connection.testServerDir = directory.path
+        owner.start()
+        defer { owner.close() }
+        try await wait("owner page loaded") { owner.testSession?.activePane?.webviewView?.browser.isLoading == false }
+        let pane = try XCTUnwrap(owner.testSession?.activePane)
+        let window = try XCTUnwrap(owner.window)
+        owner.sidebar.isCollapsed = false
+        let policy = NSApp.activationPolicy()
+        NSApp.setActivationPolicy(.regular)
+        defer { NSApp.setActivationPolicy(policy) }
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        try await wait("page owner key", within: 5) { NSApp.isActive && window.isKeyWindow }
+        let entered = expectation(description: "fullscreen entered")
+        let observer = NotificationCenter.default.addObserver(forName: NSWindow.didEnterFullScreenNotification, object: window, queue: .main) { _ in entered.fulfill() }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        window.toggleFullScreen(nil)
+        await fulfillment(of: [entered], timeout: 5)
+        for dark in [false, true] {
+            if dark {
+                let changed = expectation(description: "dark appearance applied")
+                let previous = runtime.onConfigChange
+                runtime.onConfigChange = {
+                    owner.testSession?.updateColorScheme()
+                    owner.testSession?.updateBackground()
+                    owner.testSession?.updateWebview()
+                    changed.fulfill()
+                }
+                window.appearance = NSAppearance(named: .darkAqua)
+                NSApp.appearance = window.appearance
+                await fulfillment(of: [changed], timeout: 5)
+                runtime.onConfigChange = previous
+            }
+            owner.updateAppearance()
+            let root = try XCTUnwrap(window.contentView?.superview)
+            owner.sidebar.viewDidLayout()
+            root.layoutSubtreeIfNeeded()
+            let web = try XCTUnwrap(pane.webviewView?.browser)
+            for view in [owner.sidebar.content, pane, web] {
+                XCTAssertEqual(window.convertToScreen(view.convert(view.bounds, to: nil)).maxY,
+                               window.frame.maxY, accuracy: 0.5, "Docked fullscreen \(type(of: view)) must reach the window top")
+            }
+            let host = try XCTUnwrap(owner.sidebar.sessionTitle.window)
+            XCTAssertFalse(host === window, "Full screen must use the separate native toolbar host")
+            let left = window.convertToScreen(pane.convert(pane.bounds, to: nil)).minX
+            XCTAssertLessThanOrEqual(host.frame.maxX, left + 0.5, "The fullscreen toolbar must not cover the page")
+            for trigger in ["toggle", "title", "layout", "native frame reset"] {
+                switch trigger {
+                case "toggle":
+                    owner.sidebar.toggleSidebar(nil)
+                    root.layoutSubtreeIfNeeded()
+                    owner.sidebar.toggleSidebar(nil)
+                case "title": owner.sidebar.updateSessionTitle("A longer fullscreen session title", hostLabel: nil)
+                case "layout": host.contentView?.needsLayout = true
+                default:
+                    var frame = host.frame
+                    frame.size.width = window.frame.maxX - frame.minX
+                    host.setFrame(frame, display: true)
+                    XCTAssertLessThanOrEqual(host.frame.maxX, left + 0.5, "The resize observer must correct the toolbar before layout")
+                }
+                await mainQueueFence()
+                XCTAssertLessThanOrEqual(host.frame.maxX, left + 0.5, "Toolbar must stay beside the page after \(trigger)")
+            }
+            let overlay = NSImageView(frame: web.frame)
+            overlay.image = try await WebviewCapture.page(web)
+            overlay.imageScaling = .scaleAxesIndependently
+            web.superview?.addSubview(overlay)
+            defer { overlay.removeFromSuperview() }
+            let image = familyImage(of: root, hosts: host === window ? [] : [host])
+            let bitmap = try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(image.tiffRepresentation)))
+            let scale = CGFloat(bitmap.pixelsHigh) / root.bounds.height
+            let x = bitmap.pixelsWide - Int(50 * scale)
+            let top = try XCTUnwrap(bitmap.colorAt(x: x, y: Int(10 * scale))?.usingColorSpace(.sRGB))
+            let paper = try XCTUnwrap(bitmap.colorAt(x: x, y: Int(100 * scale))?.usingColorSpace(.sRGB))
+            for (actual, expected) in zip([top.redComponent, top.greenComponent, top.blueComponent], [paper.redComponent, paper.greenComponent, paper.blueComponent]) {
+                XCTAssertEqual(actual, expected, accuracy: 2 / 255, "The region above the page must be paper after the native toolbar frame reset")
+            }
+        }
+        let exited = expectation(description: "fullscreen exited")
+        let exitObserver = NotificationCenter.default.addObserver(forName: NSWindow.didExitFullScreenNotification, object: window, queue: .main) { _ in exited.fulfill() }
+        defer { NotificationCenter.default.removeObserver(exitObserver) }
+        window.toggleFullScreen(nil)
+        await fulfillment(of: [exited], timeout: 5)
+    }
+
     func testPagePaneFocusKeysAndFontWithoutTerminal() async throws {
         let pane = try await pageStart()
         let web = try XCTUnwrap(pane.webviewView?.browser)
