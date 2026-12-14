@@ -667,9 +667,9 @@ delegates as its brief says and does not write code.
   change it.
   - A manager runs on `claude-bridge/claude-opus-5-5`.
   - An implementer and a builder run on
-    `openai-codex/gpt-6.1-sol:low`.
+    `openai-codex/gpt-6.2-sol:low`.
   - Investigation or reproduction work runs on
-    `openai-codex/gpt-6.1-sol:low`.
+    `openai-codex/gpt-6.2-sol:low`.
   - Every reviewer (the four simplify reviewers, the correctness
     reviewer and the modules reviewer) runs on
     `openai-codex/gpt-6.3-astra:medium`.
