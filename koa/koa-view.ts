@@ -241,8 +241,9 @@ export function createView(options: ViewOptions) {
         break;
       }
       case "message_update": {
-        feed.message(event.message, "update");
         const delta = event.assistantMessageEvent;
+        feed.message(event.message, "update");
+        if (delta.type === 'toolcall_end') feed.completeToolCall(delta.toolCall.id);
         if (delta.type === 'thinking_start' || delta.type === 'thinking_end' || delta.type === 'text_start' || delta.type === 'text_end') feed.textTime(delta.contentIndex, delta.type.endsWith('_start') ? 'started' : 'ended', Date.now());
         break;
       }

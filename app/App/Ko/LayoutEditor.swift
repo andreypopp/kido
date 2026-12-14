@@ -138,6 +138,12 @@ extension KoModel {
     }
 }
 
+extension KoSchema.Window {
+    func canZoom(_ pane: PaneID) -> Bool {
+        panes.count > 1 && panes.contains(pane)
+    }
+}
+
 extension KoSchema.OpenSession {
     func floatState(_ pane: PaneID, in window: KoSchema.Window) -> PaneFloatState {
         let floating = floats.contains { $0.pane == pane }
@@ -146,7 +152,7 @@ extension KoSchema.OpenSession {
     }
 
     func floatEdit(_ pane: PaneID, in window: KoSchema.Window, parent: PaneID? = nil) -> KoSchema.Edit? {
-        guard window.zoom == nil else { return nil }
+        guard window.effectiveZoom == nil else { return nil }
         let tiled = window.panes
         if floats.contains(where: { $0.pane == pane }) {
             return .unfloat(KoSchema.EditUnfloat(edge: .right, pane: pane, target: tiled.first { $0 == parent } ?? window.focus))

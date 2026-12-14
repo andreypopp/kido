@@ -64,8 +64,15 @@ test('posts make named topics, restore archives, move alone and set the root sid
   assert.deepEqual(moved.data, { type: 'post', call: 'first', at: view.feed.items()[0].at, topic: other });
   let clock = Date.now() + 1000; t.mock.method(Date, 'now', () => clock);
   const started = clock;
-  const streamed = { ...output, timestamp: started, content: [{ type: 'toolCall' as const, id: 'streamed', name: 'post_message', arguments: { topic, message: 'First words' } }] };
+  const streamed = { ...output, timestamp: started, content: [{ type: 'toolCall' as const, id: 'streamed', name: 'post_message', arguments: { message: 'First words', topic } }] };
   view.feed.message(streamed, 'start');
+  assert.equal(view.feed.items().some(item => item.kind === 'assistant' && item.post?.call === 'streamed'), false);
+  view.hooks.onEvent({ type: 'message_update', message: streamed, assistantMessageEvent: { type: 'toolcall_end', contentIndex: 0, toolCall: streamed.content[0], partial: streamed } });
+  assert.deepEqual(view.feed.items().flatMap(item => item.kind === 'assistant' && item.post?.call === 'streamed' ? [item.blocks] : []), [[{ type: 'text', text: 'First words' }]]);
+  const streamedCall = view.feed.items().flatMap(item => item.kind === 'assistant' ? item.blocks.filter(block => block.type === 'tool' && block.id === 'streamed') : []);
+  assert.equal(streamedCall.length, 1);
+  assert.ok(streamedCall[0].type === 'tool');
+  assert.deepEqual(streamedCall[0].post, { type: 'topic', topic });
   assert.equal(view.topicsState().topics.find(row => row.id === topic)?.at, started);
   streamed.content[0].arguments.message = 'First words and more'; view.feed.message(streamed, 'update');
   assert.equal(view.topicsState().topics.find(row => row.id === topic)?.at, started);

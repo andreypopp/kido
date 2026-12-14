@@ -61,7 +61,7 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
         case #selector(runCommand(_:)):
             if case .forceClose? = item.representedObject as? PaneCommand {
                 (window?.delegate as? WindowOwner)?.projection.items[pane]?.item.pane.rootCloseable == true
-            } else if case .float? = item.representedObject as? PaneCommand { floatState().flatMap { $0.isEnabled ? $0.title : nil }.map { item.title = $0 } != nil } else { true }
+            } else if case .zoom? = item.representedObject as? PaneCommand { canZoom() } else if case .float? = item.representedObject as? PaneCommand { floatState().flatMap { $0.isEnabled ? $0.title : nil }.map { item.title = $0 } != nil } else { true }
         case #selector(showFind(_:)), #selector(findNext(_:)), #selector(findPrevious(_:)): true
         default: false
         }
@@ -96,6 +96,7 @@ final class PaneView: NSView, @preconcurrency NSTextInputClient, NSMenuItemValid
     var onFontAction: (SessionMetric.FontAction) -> Bool = { _ in false }
     var onCommand: (PaneCommand) -> Void = { _ in }
     var floatState: () -> PaneFloatState? = { nil }
+    var canZoom: () -> Bool = { false }
     var onFindChange: () -> Void = {}
     var find: PaneFind? { didSet { needsLayout = true; onFindChange() } }
     var canPrompt: () -> Bool = { false }

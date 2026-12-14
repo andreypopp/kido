@@ -252,7 +252,7 @@ private class AlertEscape: NSView {
                   owner.alive, native.isVisible, !native.isMiniaturized,
                   owner.connection === connection, owner.snapshot?.serverInstance == instance, owner.model.session == source,
                   owner.banner.isHidden, native.frame.contains(point),
-                  let shown = owner.model.window, owner.koModel?.layout.layout.window(shown)?.zoom == nil,
+                  let shown = owner.model.window, owner.koModel?.layout.layout.window(shown)?.effectiveZoom == nil,
                   let view = owner.session?.windows[shown], !view.isHidden else { continue }
             return view
         }
@@ -1271,6 +1271,10 @@ private class AlertEscape: NSView {
         view.edit = { [weak self] edit, key in self?.editor?.submit(edit, key: key) }
         view.editSelecting = { [weak self] in self?.submitSelecting($0) }
         view.floatState = { [weak self] in self?.floatState($0) }
+        view.canZoom = { [weak self] pane in
+            guard case .tiled(let window)? = self?.koModel?.layout.layout.locate(pane)?.place else { return false }
+            return window.canZoom(pane)
+        }
         view.editing = { [weak self] in self?.editor?.holding == true }
         view.selectPane = { [weak self] pane in
             guard let self, accepts(generation), attachment.client != nil, koModel?.selection.pane != pane else { return }
@@ -1573,7 +1577,7 @@ private class AlertEscape: NSView {
             let request: UInt64
             do {
                 if let pane {
-                    if case .tiled(let window)? = ko.layout.layout.locate(pane)?.place, let zoom = window.zoom, zoom != pane { editor?.submit(.zoom(.init(pane: nil, window: window.id))) }
+                    if case .tiled(let window)? = ko.layout.layout.locate(pane)?.place, let zoom = window.effectiveZoom, zoom != pane { editor?.submit(.zoom(.init(pane: nil, window: window.id))) }
                     request = try client.select(KO_SELECT_PANE, pane)
                 } else { request = try selectSession(target.session, client: client, model: ko) }
             } catch { return failed("Could not select the requested session: \(error)") }
@@ -2327,7 +2331,7 @@ private class AlertEscape: NSView {
             case .jump(let target):
                 navigationPhase = .selecting(target.pane, wait)
                 if let window = koModel?.layout.layout.window(target.window),
-                   let zoom = window.zoom, zoom != target.pane, window.panes.contains(target.pane) {
+                   let zoom = window.effectiveZoom, zoom != target.pane, window.panes.contains(target.pane) {
                     editor?.submit(.zoom(KoSchema.EditZoom(pane: nil, window: window.id)))
                 }
                 navigationPhase.sent(try client.select(KO_SELECT_PANE, target.pane))

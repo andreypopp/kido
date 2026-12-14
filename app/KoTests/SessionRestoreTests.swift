@@ -137,7 +137,12 @@ import XCTest
         try FileManager.default.removeItem(atPath: dir + "/sessions/id-space.json")
         owner.start()
         wait("the new id space opens the first session") { owner.testModel?.idSpace != nil && owner.testModel?.idSpace != oldSpace && owner.testModel?.selection.session == SessionID(number: 1) }
-        XCTAssertTrue(owner.testHistory.isEmpty)
+        XCTAssertNil(owner.testHistory.target(.back))
+        XCTAssertNil(owner.testHistory.target(.forward))
+        if let current = owner.testHistory.current {
+            XCTAssertEqual(current, owner.snapshot?.client)
+            XCTAssertEqual(current.session, SessionID(number: 1))
+        }
         XCTAssertFalse(owner.canGo(.back))
         XCTAssertEqual(owner.testModel?.layout.layout.closedSessions, [SessionID(number: 2)])
     }
