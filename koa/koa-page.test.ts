@@ -13,8 +13,9 @@ import { markdown, type Mark } from "./page/markdown.ts";
 import { followMonitor, type FollowSample } from './testdata/follow-monitor.ts';
 import { markdownLine } from "./markdown-line.ts";
 import { revealHeight, type Unit } from "./page/reveal.ts";
-import { estimateExtent, windowOf, rowKey, sameRow, type RowId } from "./page/extent.ts";
-import { fileSegments, projectRows, selectTopicRows, shownInTopic, placeInTopic, runOwner, runOf, invalidateRuns, type RunContext } from "./runs.ts";
+import { project, type Projection } from "./page/transcript/rows.ts";
+import { arrange, span, type Layout } from "./page/transcript/layout.ts";
+import { fileSegments, projectRows, selectTopicRows, shownInTopic, placeInTopic, runs, sourceKey, type Source } from "./runs.ts";
 import type { Block, WireItem } from "./koa-records.ts";
 import { createTopics } from './page/topics.ts';
 import { createTranscriptHistory } from './page/transcript-history.ts';
@@ -27,7 +28,9 @@ import { HighlightStyle } from '@codemirror/language';
 import { Fake, feedbackFixture, settle, shellReply } from './testdata/completion-fixture.ts';
 import { trailingRows, trailingTopic, trailingOther, trailingDemo } from './testdata/trailing.ts';
 
-const unfiltered = { breakBefore: () => false, previous: (seq: number) => seq > 0 ? seq - 1 : undefined, next: (seq: number) => seq + 1 };
+const ownerOf = (rows: readonly WireItem[], source: Source, breaks: ReadonlySet<number> = new Set(), filing?: ReturnType<typeof fileSegments>) => runs([...rows].sort((a, b) => a.seq - b.seq), breaks, filing).owners.get(sourceKey(source));
+const runOwner = (rows: readonly WireItem[], source: Source, breaks?: ReadonlySet<number>, filing?: ReturnType<typeof fileSegments>) => ownerOf(rows, source, breaks, filing) ?? source;
+const agentView = (items: readonly WireItem[], extra: Partial<Projection> = {}) => project({ items: [...items].sort((a, b) => a.seq - b.seq), scope: { type: 'agent' }, listed: new Set(), live: new Set(), first: false, covered: 0, cards: [], line: undefined, warnings: new Set(), open: () => false, working: false, job: false, ...extra });
 function topicId(value: string) { const id = parseTopicId(value); assert.ok(id); return id; }
 for (const kind of ['work', 'only', 'tool', 'two-posts', 'error', 'running'] as const) test(`trailing ${kind} work joins only after the turn ends`, () => {
   const rows = trailingRows(kind), filing = fileSegments(rows, row => row);
@@ -36,8 +39,7 @@ for (const kind of ['work', 'only', 'tool', 'two-posts', 'error', 'running'] as 
   else {
     const first = rows.find(row => row.kind === 'assistant' && !row.topic); assert.ok(first);
     assert.equal(filing.segments.get(trailing.seq), filing.segments.get(first.seq));
-    const context: RunContext = { ...unfiltered, items: seq => rows.find(row => row.seq === seq), owners: new Map(), filing };
-    assert.deepEqual(runOwner(context, { kind: 'block', seq: trailing.seq, index: 0 }), kind === 'only' || kind === 'error' ? { kind: 'item', seq: 1 } : { kind: 'block', seq: 1, index: 0 });
+    assert.deepEqual(runOwner(rows, { kind: 'block', seq: trailing.seq, index: 0 }, new Set(), filing), kind === 'only' || kind === 'error' ? { kind: 'item', seq: 1 } : { kind: 'block', seq: 1, index: 0 });
     if (kind === 'two-posts') {
       assert.deepEqual(selectTopicRows(rows, row => row, () => undefined, trailingOther).map(row => row.seq), [1, 3, 4]);
       assert.deepEqual(projectRows(rows, row => row, () => undefined, { type: 'all' }, new Set([trailingTopic, trailingOther])).groups, [{ topic: trailingTopic, first: 0, last: 2 }, { topic: trailingOther, first: 3, last: 3 }]);
@@ -56,10 +58,11 @@ test('unit3 next-work metadata uses the last post while closed work stays with t
   assert.deepEqual(projectRows(rows,row=>row,()=>undefined,{type:'all'},new Set([A,B]),undefined,filing).groups,[{topic:A,first:0,last:2},{topic:B,first:3,last:3}]);
 });
 test('unit3 decorations have independent row identities', () => {
-  const kinds: ('topic-title' | 'reply' | 'unread')[] = ['topic-title', 'reply', 'unread'];
-  const rows: RowId[] = kinds.map(kind => ({ kind, source: { kind: 'item', seq: 10 } }));
-  assert.deepEqual(rows.map(rowKey), ['topic-title:10:item', 'reply:10:item', 'unread:10:item']);
-  assert.equal(sameRow(rows[0], rows[1]), false);
+  const A = topicId('aaaaaaaa');
+  const items: WireItem[] = [{ kind: 'user', seq: 10, topic: A, revision: 0, at: 0, final: true, text: 'start', images: [], attachments: [] }];
+  const view = project({ items, scope: { type: 'root', selection: { type: 'all' } }, listed: new Set([A]), live: new Set([A]), first: false, covered: 0, cards: [], line: 10, warnings: new Set(), open: () => false, working: false, job: false });
+  assert.deepEqual(view.rows.map(row => row.kind + ':' + row.key), ['unread:new', 'title:g10', 'user:u10', 'reply:f10']);
+  assert.equal(new Set(view.rows.map(row => row.key)).size, view.rows.length);
 });
 test('unit3 root selection defaults to all and survives topic changes', () => {
   const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
@@ -115,8 +118,7 @@ test('all projection keeps session notices inside work without moving a trailing
   const projection = projectRows(rows, row => row, () => undefined, { type: 'all' }, new Set([A]));
   assert.deepEqual(projection.groups, [{ topic: A, first: 0, last: 3 }]);
   assert.deepEqual([...projection.breaks], [0]);
-  const context: RunContext = { ...unfiltered, items: seq => rows[seq], owners: new Map(), breakBefore: seq => projection.breaks.has(seq) };
-  assert.deepEqual(runOwner(context, { kind: 'block', seq: 3, index: 0 }), { kind: 'block', seq: 1, index: 0 });
+  assert.deepEqual(runOwner(rows, { kind: 'block', seq: 3, index: 0 }, projection.breaks), { kind: 'block', seq: 1, index: 0 });
   assert.deepEqual(projectRows(rows.slice(0, 3), row => row, () => undefined, { type: 'all' }, new Set([A])).groups, [{ topic: A, first: 0, last: 1 }]);
 });
 test('all projection keeps an initial session notice outside the first group', () => {
@@ -169,17 +171,15 @@ test('all run ownership continues across another topic report', () => {
     work(3),
   ];
   const { breaks } = projectRows(rows, row => row, () => undefined, { type: 'all' }, new Set([A, B]));
-  const context: RunContext = { ...unfiltered, items: seq => rows[seq], owners: new Map(), breakBefore: seq => breaks.has(seq) };
-  assert.deepEqual(runOwner(context, { kind: 'block', seq: 3, index: 0 }), { kind: 'block', seq: 1, index: 0 });
+  assert.deepEqual(runOwner(rows, { kind: 'block', seq: 3, index: 0 }, breaks), { kind: 'block', seq: 1, index: 0 });
 });
 test('all run boundaries isolate shared notices and invalidate changed edges', () => {
   const work = (seq: number): WireItem => ({ kind: 'assistant', seq, revision: 0, at: 0, final: true, stop: '', error: '', blocks: [{ type: 'output', text: 'work' }] });
   const rows: WireItem[] = [work(0), { kind: 'notify', seq: 1, revision: 0, at: 0, final: true, level: 'info', text: { text: 'shared', cut: 0 } }, work(2)];
-  const { breaks } = projectRows(rows, row => row, () => undefined, { type: 'all' }, new Set()), context: RunContext = { ...unfiltered, items: seq => rows[seq], owners: new Map(), breakBefore: seq => breaks.has(seq) };
-  assert.equal(runOf(context, { kind: 'item', seq: 1 }), undefined);
-  assert.deepEqual(runOwner(context, { kind: 'block', seq: 2, index: 0 }), { kind: 'block', seq: 2, index: 0 });
-  breaks.clear(); invalidateRuns(context, 1);
-  assert.deepEqual(runOwner(context, { kind: 'block', seq: 2, index: 0 }), { kind: 'block', seq: 0, index: 0 });
+  const { breaks } = projectRows(rows, row => row, () => undefined, { type: 'all' }, new Set());
+  assert.equal(ownerOf(rows, { kind: 'item', seq: 1 }, breaks), undefined);
+  assert.deepEqual(runOwner(rows, { kind: 'block', seq: 2, index: 0 }, breaks), { kind: 'block', seq: 2, index: 0 });
+  assert.deepEqual(runOwner(rows, { kind: 'block', seq: 2, index: 0 }, new Set()), { kind: 'block', seq: 0, index: 0 });
 });
 test('all and topic history retain independent coverage and reopen together', async t => {
   const A = topicId('aaaaaaaa'); let selection: RootSelection = { type: 'topic', topic: A };
@@ -676,134 +676,110 @@ const card = (): Block => ({ ...step('message'), agent: { direction: 'out', to: 
 const assistant = (blocks: Block[], error = ''): WireItem => ({ ...base, kind: 'assistant', blocks, stop: '', error });
 const job: JobRef = { id: 'j', name: 'j', service: false, log: '', command: '', startedAt: 0, place: { type: 'mac' } };
 
-test('estimateExtent follows the rule of every item kind', () => {
-  const lh = 20, line = lh + 16;
-  const cases: [string, WireItem, number][] = [
-    ['user', { ...base, kind: 'user', text: 'a\nb\nc', images: [], attachments: [] }, 3 * lh + 30],
-    ['annotations', { ...base, kind: 'annotations', reply: { seq: 0, block: 0 }, annotations: [] }, 0],
-    ['assistant text', assistant([text('one\ntwo')]), 2 * lh],
-    ['assistant empty text', assistant([text(' \n ')]), 0],
-    ['assistant run', assistant([step('read'), { type: 'thinking', text: 'x' }, step('bash')]), line],
-    ['assistant text between runs', assistant([step('read'), text('hi'), step('bash')]), line + lh + line],
-    ['assistant agent step joins a run', assistant([step('read'), card(), step('bash')]), line],
-    ['assistant error', assistant([text('x')], 'boom'), lh + line],
-    ['assistant joined run', { ...assistant([step('read'), text('x')]), seq: 1 }, lh],
-    ['agent', { ...base, kind: 'agent', direction: 'in', from: { name: 'a' }, text: body, inbound: { form: 'notice' } }, line],
-    ['job', { ...base, kind: 'job', job, event: { type: 'stream', batch: body, omitted: 0, cut: false } }, line],
-    ['joined agent', { ...base, seq: 1, kind: 'agent', direction: 'in', from: { name: 'a' }, text: body, inbound: { form: 'notice' } }, 0],
-    ['joined job', { ...base, seq: 1, kind: 'job', job, event: { type: 'stream', batch: body, omitted: 0, cut: false } }, 0],
-    ['notify', { ...base, kind: 'notify', level: 'info', text: body }, line],
-    ['command', { ...base, kind: 'command', result: { type: 'export', path: '/tmp/session.html' } }, line],
-    ['notice', { ...base, kind: 'notice', customType: '', from: '', text: 'x' }, line],
-    ['bash', { ...base, kind: 'bash', command: 'ls', excludeFromContext: false, result: { output: body, cancelled: false, truncated: false } }, line],
-    ['summary', { ...base, kind: 'summary', source: 'branch', text: 'x' }, line],
+test('the projection gives every item kind its rows', () => {
+  const cases: [string, WireItem, string[]][] = [
+    ['user', { ...base, kind: 'user', text: 'a\nb\nc', images: [], attachments: [] }, ['user']],
+    ['annotations', { ...base, kind: 'annotations', reply: { seq: 0, block: 0 }, annotations: [] }, []],
+    ['assistant text', assistant([text('one\ntwo')]), ['text']],
+    ['assistant empty text', assistant([text(' \n ')]), []],
+    ['assistant run', assistant([step('read'), { type: 'thinking', text: 'x' }, step('bash')]), ['run']],
+    ['assistant text between runs', assistant([step('read'), text('hi'), step('bash')]), ['run', 'text', 'run']],
+    ['assistant agent step joins a run', assistant([step('read'), card(), step('bash')]), ['run']],
+    ['assistant error', assistant([text('x')], 'boom'), ['text', 'notice']],
+    ['assistant joined run', { ...assistant([step('read'), text('x')]), seq: 1 }, ['text']],
+    ['agent', { ...base, kind: 'agent', direction: 'in', from: { name: 'a' }, text: body, inbound: { form: 'notice' } }, ['run']],
+    ['job', { ...base, kind: 'job', job, event: { type: 'stream', batch: body, omitted: 0, cut: false } }, ['run']],
+    ['joined agent', { ...base, seq: 1, kind: 'agent', direction: 'in', from: { name: 'a' }, text: body, inbound: { form: 'notice' } }, []],
+    ['joined job', { ...base, seq: 1, kind: 'job', job, event: { type: 'stream', batch: body, omitted: 0, cut: false } }, []],
+    ['notify', { ...base, kind: 'notify', level: 'info', text: body }, ['notice']],
+    ['command', { ...base, kind: 'command', result: { type: 'export', path: '/tmp/session.html' } }, ['notice']],
+    ['notice', { ...base, kind: 'notice', customType: '', from: '', text: 'x' }, ['notice']],
+    ['bash', { ...base, kind: 'bash', command: 'ls', excludeFromContext: false, result: { output: body, cancelled: false, truncated: false } }, ['bash']],
+    ['summary', { ...base, kind: 'summary', source: 'branch', text: 'x' }, ['notice']],
   ];
   for (const [name, item, expected] of cases) {
-    const sources = new Map<number, WireItem>([[0, assistant([step('before')])], [item.seq, item]]);
-    const context = { ...unfiltered, items: (seq: number) => sources.get(seq), owners: new Map() };
-    assert.equal(estimateExtent(item, lh, context), expected, name);
+    const view = agentView(item.seq ? [assistant([step('before')]), item] : [item]);
+    assert.deepEqual(view.rows.filter(row => row.seq === item.seq && row.kind !== 'ending').map(row => row.kind), expected, name);
   }
 });
 
 test('run ownership joins steps across items', () => {
-  const sources = new Map<number, WireItem>([
-    [0, assistant([{ type: 'thinking', text: 'before' }, step('bash')])],
-    [1, { ...base, seq: 1, kind: 'job', job, event: { type: 'stream', batch: body, omitted: 0, cut: false } }],
-    [2, { ...assistant([{ type: 'thinking', text: 'after' }, step('codemode')]), seq: 2 }],
-    [3, { ...assistant([{ ...step('same'), }, { ...step('different'), }]), seq: 3 }],
-  ]);
-  const context: RunContext = { ...unfiltered, items: seq => sources.get(seq), owners: new Map() };
+  const sources: WireItem[] = [
+    assistant([{ type: 'thinking', text: 'before' }, step('bash')]),
+    { ...base, seq: 1, kind: 'job', job, event: { type: 'stream', batch: body, omitted: 0, cut: false } },
+    { ...assistant([{ type: 'thinking', text: 'after' }, step('codemode')]), seq: 2 },
+    { ...assistant([{ ...step('same'), }, { ...step('different'), }]), seq: 3 },
+  ];
   const owner = { kind: 'block', seq: 0, index: 0 };
-  assert.deepEqual(runOwner(context, { kind: 'item', seq: 1 }), owner);
-  assert.deepEqual(runOwner(context, { kind: 'block', seq: 2, index: 1 }), owner);
-  assert.equal([...sources.values()].slice(0, 3).reduce((sum, item) => sum + estimateExtent(item, 20, context), 0), 36, 'one run widget');
-  assert.deepEqual(runOwner(context, { kind: 'block', seq: 3, index: 0 }), owner);
-  assert.deepEqual(runOwner(context, { kind: 'block', seq: 3, index: 1 }), owner);
+  assert.deepEqual(runOwner(sources, { kind: 'item', seq: 1 }), owner);
+  assert.deepEqual(runOwner(sources, { kind: 'block', seq: 2, index: 1 }), owner);
+  assert.equal(agentView(sources.slice(0, 3)).rows.filter(row => row.kind === 'run').length, 1, 'one run row');
+  assert.deepEqual(runOwner(sources, { kind: 'block', seq: 3, index: 0 }), owner);
+  assert.deepEqual(runOwner(sources, { kind: 'block', seq: 3, index: 1 }), owner);
 });
 
-test('notice ownership joins only an existing run and keeps row extents otherwise', () => {
+test('notice ownership joins only an existing run and keeps its own row otherwise', () => {
   const notice = (seq: number): WireItem => ({ ...base, seq, kind: 'notice', customType: '', from: '', text: 'note' });
-  const sources = new Map<number, WireItem>([[0, notice(0)], [1, { ...assistant([step('bash')], 'error'), seq: 1 }], [2, notice(2)], [3, { ...assistant([text('done')]), seq: 3 }], [4, notice(4)]]);
-  const context: RunContext = { ...unfiltered, items: seq => sources.get(seq), owners: new Map() };
-  assert.equal(runOf(context, { kind: 'item', seq: 0 }), undefined);
-  assert.deepEqual(runOf(context, { kind: 'item', seq: 1 }), { kind: 'block', seq: 1, index: 0 });
-  assert.deepEqual(runOf(context, { kind: 'item', seq: 2 }), { kind: 'block', seq: 1, index: 0 });
-  assert.equal(runOf(context, { kind: 'item', seq: 4 }), undefined);
-  assert.deepEqual([...sources.values()].map(item => estimateExtent(item, 20, context)), [36,36,0,20,36]);
-  sources.set(5, { ...assistant([step('next')]), seq: 5 });
-  assert.deepEqual(runOwner(context, { kind: 'block', seq: 5, index: 0 }), { kind: 'block', seq: 5, index: 0 });
-  assert.equal(runOf(context, { kind: 'item', seq: 4 }), undefined);
+  const sources: WireItem[] = [notice(0), { ...assistant([step('bash')], 'error'), seq: 1 }, notice(2), { ...assistant([text('done')]), seq: 3 }, notice(4)];
+  assert.equal(ownerOf(sources, { kind: 'item', seq: 0 }), undefined);
+  assert.deepEqual(ownerOf(sources, { kind: 'item', seq: 1 }), { kind: 'block', seq: 1, index: 0 });
+  assert.deepEqual(ownerOf(sources, { kind: 'item', seq: 2 }), { kind: 'block', seq: 1, index: 0 });
+  assert.equal(ownerOf(sources, { kind: 'item', seq: 4 }), undefined);
+  assert.deepEqual(agentView(sources).rows.filter(row => row.kind !== 'ending').map(row => row.kind + row.seq), ['notice0', 'run1', 'text3', 'notice4']);
+  sources.push({ ...assistant([step('next')]), seq: 5 });
+  assert.deepEqual(runOwner(sources, { kind: 'block', seq: 5, index: 0 }), { kind: 'block', seq: 5, index: 0 });
+  assert.equal(ownerOf(sources, { kind: 'item', seq: 4 }), undefined);
 });
 
-test('run ownership scans a cold item once and keeps owners beyond a stable boundary', () => {
+test('run ownership of a long item and of followers after a boundary change', () => {
   const blocks = Array.from({ length: 200 }, (_, index) => step(String(index)));
-  const sources = new Map<number, WireItem>([
-    [0, assistant(blocks)],
-    [1, { ...assistant([text('boundary'), step('next')]), seq: 1 }],
-    [2, { ...assistant([step('follower')]), seq: 2 }],
-  ]);
-  let reads = 0;
-  const context: RunContext = { ...unfiltered, items: seq => { reads++; return sources.get(seq); }, owners: new Map() };
-  for (let index = 0; index < blocks.length; index++) assert.deepEqual(runOwner(context, { kind: 'block', seq: 0, index }), { kind: 'block', seq: 0, index: 0 });
-  assert.equal(reads, 1, 'the cold item is enumerated once, not once per block');
-  assert.deepEqual(runOwner(context, { kind: 'block', seq: 2, index: 0 }), { kind: 'block', seq: 1, index: 1 });
-  const retained = context.owners.get(2);
-  sources.set(0, assistant([text('new boundary'), ...blocks]));
-  assert.equal(invalidateRuns(context, 0), 1);
-  assert.equal(context.owners.get(2), retained, 'the stable boundary retains the following cached item');
-  assert.deepEqual(runOwner(context, { kind: 'block', seq: 0, index: 200 }), { kind: 'block', seq: 0, index: 1 });
+  const sources: WireItem[] = [assistant(blocks), { ...assistant([text('boundary'), step('next')]), seq: 1 }, { ...assistant([step('follower')]), seq: 2 }];
+  for (let index = 0; index < blocks.length; index++) assert.deepEqual(runOwner(sources, { kind: 'block', seq: 0, index }), { kind: 'block', seq: 0, index: 0 });
+  assert.deepEqual(runOwner(sources, { kind: 'block', seq: 2, index: 0 }), { kind: 'block', seq: 1, index: 1 });
+  sources[0] = assistant([text('new boundary'), ...blocks]);
+  assert.deepEqual(runOwner(sources, { kind: 'block', seq: 2, index: 0 }), { kind: 'block', seq: 1, index: 1 });
+  assert.deepEqual(runOwner(sources, { kind: 'block', seq: 0, index: 200 }), { kind: 'block', seq: 0, index: 1 });
 });
 
-test('ownership invalidation crosses an uncached transparent item', () => {
-  const sources = new Map<number, WireItem>([
-    [0, assistant([step('first')])],
-    [1, { ...base, seq: 1, kind: 'annotations', reply: { seq: 0, block: 0 }, annotations: [] }],
-    [2, { ...assistant([step('last')]), seq: 2 }],
-  ]);
-  const context: RunContext = { ...unfiltered, items: seq => sources.get(seq), owners: new Map() };
-  assert.deepEqual(runOwner(context, { kind: 'block', seq: 2, index: 0 }), { kind: 'block', seq: 0, index: 0 });
-  context.owners.delete(1);
-  sources.set(0, assistant([text('boundary'), step('first')]));
-  assert.equal(invalidateRuns(context, 0), 2);
-  assert.deepEqual(runOwner(context, { kind: 'block', seq: 2, index: 0 }), { kind: 'block', seq: 0, index: 1 });
+test('ownership crosses a transparent item and follows a changed boundary', () => {
+  const sources: WireItem[] = [assistant([step('first')]), { ...base, seq: 1, kind: 'annotations', reply: { seq: 0, block: 0 }, annotations: [] }, { ...assistant([step('last')]), seq: 2 }];
+  assert.deepEqual(runOwner(sources, { kind: 'block', seq: 2, index: 0 }), { kind: 'block', seq: 0, index: 0 });
+  sources[0] = assistant([text('boundary'), step('first')]);
+  assert.deepEqual(runOwner(sources, { kind: 'block', seq: 2, index: 0 }), { kind: 'block', seq: 0, index: 1 });
 });
 
-const prefix = (order: number[], px: Map<number, number>) => order.reduce((sums, seq) => [...sums, sums[sums.length - 1] + (px.get(seq) ?? 0)], [0]);
+const layoutOf = (sizes: number[]): Layout => { const tops = new Float64Array(sizes.length), heights = Float64Array.from(sizes); let y = 0; sizes.forEach((size, at) => { tops[at] = y; y += size; }); return { tops, heights, total: y }; };
 
-test('windowOf covers the viewport and its overscan, and closes over a group', () => {
-  const order = [0, 1, 2, 4, 5, 6, 7, 8], px = new Map([[0, 50], [1, 0], [2, 50], [4, 50], [5, 50], [6, 50], [7, 50], [8, 50]]);
-  const of = (top: number, viewport: number, overscan: number, groups: { from: number; to: number }[] = []) => windowOf(order, prefix(order, px), top, viewport, overscan, groups);
-  assert.equal(windowOf([], [0], 0, 100, 100, []), undefined);
-  assert.deepEqual(of(50, 0, 0), { from: 0, to: 2 }, 'every item that shares the edge touches, a zero extent too');
-  assert.deepEqual(of(0, 10, 0), { from: 0, to: 0 });
-  assert.deepEqual(of(100, 50, 0), { from: 2, to: 5 }, 'inclusive edges touch both neighbours');
-  assert.deepEqual(of(110, 20, 0), { from: 4, to: 4 });
-  assert.deepEqual(of(110, 20, 40), { from: 2, to: 5 }, 'the overscan widens both ends over a seq gap');
-  assert.deepEqual(of(9999, 100, 100), { from: 8, to: 8 }, 'beyond the end is the last item');
-  assert.deepEqual(of(-500, 10, 0), { from: 0, to: 0 });
-  assert.deepEqual(of(110, 20, 0, [{ from: 2, to: 6 }]), { from: 2, to: 6 }, 'a group that the range touches is whole');
-  assert.deepEqual(of(150, 20, 0, [{ from: 2, to: 4 }, { from: 5, to: 7 }]), { from: 2, to: 7 }, 'a range that touches two groups takes both');
-  assert.deepEqual(of(110, 20, 0, [{ from: 7, to: 8 }]), { from: 4, to: 4 }, 'a group out of range stays out');
+test('span covers the viewport and its overscan', () => {
+  const layout = layoutOf([50, 0, 50, 50, 50, 50, 50, 50]);
+  assert.deepEqual(span(layout, 0, 10, 0), [0, 0]);
+  assert.deepEqual(span(layout, 100, 50, 0), [3, 4], 'a row that ends at the top is out, one that starts at the bottom is in');
+  assert.deepEqual(span(layout, 110, 20, 0), [3, 3]);
+  assert.deepEqual(span(layout, 110, 20, 40), [2, 4], 'the overscan widens both ends');
+  assert.deepEqual(span(layout, 9999, 100, 100), [7, 7], 'beyond the end is the last row');
+  assert.deepEqual(span(layout, -500, 10, 0), [0, 0]);
 });
 
-test('windowOf includes every item that the clamped range touches and no other', () => {
+test('span includes every row that the range overlaps and no other', () => {
   let seed = 7;
   const random = (limit: number) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % limit; };
   for (let round = 0; round < 200; round++) {
-    const order: number[] = [], px = new Map<number, number>();
-    for (let seq = 0, at = 0; at < 1 + random(30); seq += 1 + random(3), at++) { order.push(seq); px.set(seq, random(4) * 25); }
+    const sizes = Array.from({ length: 1 + random(30) }, () => 1 + random(4) * 25), layout = layoutOf(sizes);
     const top = random(1500) - 200, viewport = random(200), overscan = random(150);
-    const result = windowOf(order, prefix(order, px), top, viewport, overscan, []);
-    assert.ok(result);
-    const total = order.reduce((sum, seq) => sum + (px.get(seq) ?? 0), 0), low = Math.min(total, Math.max(0, top - overscan)), high = Math.min(total, Math.max(0, top + viewport + overscan));
-    let start = 0;
-    for (const seq of order) {
-      const end = start + (px.get(seq) ?? 0), touches = end >= low && start <= high;
-      if (touches) assert.ok(seq >= result.from && seq <= result.to, 'item ' + seq + ' touches [' + low + ',' + high + ']');
-      start = end;
-    }
-    assert.ok(order.includes(result.from) && order.includes(result.to));
+    const [from, to] = span(layout, top, viewport, overscan), low = top - overscan, high = top + viewport + overscan;
+    sizes.forEach((size, at) => { if (layout.tops[at] + size > low && layout.tops[at] <= high) assert.ok(at >= from && at <= to, 'row ' + at); });
+    assert.ok(from >= 0 && to < sizes.length && from <= to);
   }
+});
+
+test('arrange keeps measured heights by row key across projections', () => {
+  const A = topicId('aaaaaaaa');
+  const items: WireItem[] = [{ kind: 'user', seq: 0, topic: A, revision: 0, at: 0, final: true, text: 'a', images: [], attachments: [] }, { ...assistant([text('reply')]), seq: 1 }, { ...assistant([text('more')]), seq: 2 }];
+  const spacing = { block: 14, compact: 2, title: 16, unread: 16, afterUnread: 6, reply: 8 };
+  const heights = new Map([['u0', { px: 30, exact: true }], ['t1.0', { px: 20, exact: true }]]);
+  const first = arrange(agentView(items.slice(0, 2)), heights, () => 99, spacing, () => false), second = arrange(agentView(items), heights, () => 99, spacing, () => false);
+  assert.deepEqual([...first.tops.slice(0, 2)], [...second.tops.slice(0, 2)], 'a new row below moves no row above');
+  assert.equal(second.tops[2], 30 + 14 + 20 + 14, 'the unmeasured row starts after the measured rows and their gaps');
 });
 
 test('plain search suppresses shell, slash and mention completion requests', async t => {
@@ -918,11 +894,9 @@ test('session-wide steps join across a hidden user and a changed boundary invali
     { kind: 'user', seq: 1, revision: 1, at: 1, final: true, topic: B, text: 'hidden boundary', images: [], attachments: [] },
     { kind: 'assistant', seq: 2, revision: 1, at: 2, final: true, blocks: [{ type: 'thinking', text: 'second' }], stop: 'stop', error: '' },
   ];
-  const rows = selectTopicRows(all, row => row, () => undefined, A, 0), sources = new Map(rows.map(item => [item.seq, item]));
-  const context: RunContext = { breakBefore: () => false, items: seq => sources.get(seq), previous: seq => rows[rows.findIndex(item => item.seq === seq) - 1]?.seq, next: seq => rows[rows.findIndex(item => item.seq === seq) + 1]?.seq, owners: new Map() };
-  assert.deepEqual(runOwner(context, { kind: 'block', seq: 2, index: 0 }), { kind: 'block', seq: 0, index: 0 });
-  sources.set(0, { ...all[0], kind: 'assistant', blocks: [{ type: 'text', text: 'prose boundary' }], stop: 'stop', error: '' });
-  invalidateRuns(context, 0);
-  assert.deepEqual(runOwner(context, { kind: 'block', seq: 2, index: 0 }), { kind: 'block', seq: 2, index: 0 });
-  assert.equal(context.items(1), undefined);
+  const rows = selectTopicRows(all, row => row, () => undefined, A, 0);
+  assert.deepEqual(rows.map(row => row.seq), [0, 2]);
+  assert.deepEqual(runOwner(rows, { kind: 'block', seq: 2, index: 0 }), { kind: 'block', seq: 0, index: 0 });
+  const changed: WireItem[] = [{ ...all[0], kind: 'assistant', blocks: [{ type: 'text', text: 'prose boundary' }], stop: 'stop', error: '' }, rows[1]];
+  assert.deepEqual(runOwner(changed, { kind: 'block', seq: 2, index: 0 }), { kind: 'block', seq: 2, index: 0 });
 });

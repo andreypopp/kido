@@ -51,14 +51,12 @@ button,textarea,input,select{font:inherit;color:inherit}button{appearance:none;c
 #topics>.ko-popup{pointer-events:auto}
 .koa-topics-popup{min-width:round(calc(var(--px) * 260),1px)}
 #transcript{padding-top:calc(var(--h-title) + round(calc(var(--px) * 14),1px) + var(--ko-inset-top,0px))}
-.ko-topic-group{margin-top:var(--s-6);margin-inline:calc(var(--side) * -1)}
-#items>[data-seq]:first-child>.ko-topic-group{margin-top:0}
+.ko-topic-group{margin-inline:calc(var(--side) * -1)}
 body:has(#dock[data-selection=all]):not(:has(#topics>.ko-topics-line)) #transcript{padding-top:calc(round(calc(var(--px) * 14),1px) + var(--ko-inset-top,0px))}
-.ko-reply{margin-top:var(--s-4);margin-inline:calc(var(--side) * -1)}
-#items>[data-seq]:has(>.ko-reply)+.ko-shared-row{margin-top:var(--s-6)}
+.ko-reply{margin-inline:calc(var(--side) * -1)}
+.ko-reply-rest{font:var(--fs-ui)/var(--lh-ui) var(--prose);white-space:pre;overflow:hidden;text-overflow:ellipsis}
+.ko-reply-rest.ko-reply-empty{color:var(--faint-text)}
 #dock[data-selection=all] .ko-band-bar-accent::before{background:var(--secondary)}
-.ko-unread{margin-top:var(--s-6)}
-.ko-unread+.ko-topic-group{margin-top:var(--s-3)}
 .topic-over{box-shadow:inset 0 1px 0 var(--accent),inset 0 -1px 0 var(--accent)}
 #picker{position:fixed;inset:0;pointer-events:none;z-index:40}
 #picker>.ko-popup{pointer-events:auto}

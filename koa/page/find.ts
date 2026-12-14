@@ -1,12 +1,14 @@
-import { runOwner, runOf, sourceKey, visibleText, type RunContext, type Source } from '../runs.ts';
+import { sourceKey, visibleText, type Source } from '../runs.ts';
 import { markdownLine } from '../markdown-line.ts';
 import { markdownPlain } from './markdown.ts';
 import { agentBody, noticeOf, noticeText, sessionFields, stepInfo, stepParts, toolArgs } from './steps.ts';
 import type { TopicId } from '../records.ts';
 import type { WireItem } from '../koa-records.ts';
 
-export type Segment = { text: string; lowered: string; folds: string[]; fences: string[]; lazy?: string; step?: string };
-type FindContext = RunContext & { fold: number; cwd: string; topicName(id: TopicId): string; hiddenRun?(source: Source): boolean };
+export type Segment = { text: string; lowered: string; folds: string[]; fences: string[]; lazy?: string; step?: string; block?: number };
+type FindContext = { owners: ReadonlyMap<string, Source>; fold: number; cwd: string; topicName(id: TopicId): string; hiddenRun?(source: Source): boolean };
+
+const ownerOf = (context: FindContext, source: Source) => context.owners.get(sourceKey(source)) ?? source;
 
 export function lowered(text: string) {
   let result = '';
@@ -23,7 +25,7 @@ const headSegments = (text: string, key: string): Segment[] => { const [first, .
 function blockSegments(item: Extract<WireItem, { kind: 'assistant' }>, index: number, context: FindContext): Segment[] {
   const block = item.blocks[index], key = item.seq + ':' + index;
   if (block.type === 'text') return visibleText(block) ? proseSegments(context, block.text, key, []) : [];
-  const owner = runOwner(context, { kind: 'block', seq: item.seq, index });
+  const owner = ownerOf(context, { kind: 'block', seq: item.seq, index });
   if (context.hiddenRun?.(owner)) return [];
   const run = 'run:' + sourceKey(owner), folds = [run, key];
   const step = { kind: 'block' as const, block, item, index, args: block.type === 'tool' ? toolArgs(block) : {} }, info = stepInfo(step, context.topicName);
@@ -36,7 +38,7 @@ function blockSegments(item: Extract<WireItem, { kind: 'assistant' }>, index: nu
 }
 
 export function findSegments(item: WireItem, context: FindContext): Segment[] {
-  const itemOwner = runOf(context, { kind: 'item', seq: item.seq });
+  const itemOwner = context.owners.get(sourceKey({ kind: 'item', seq: item.seq }));
   if (itemOwner && context.hiddenRun?.(itemOwner)) return [];
   const notice = noticeOf(item), owner = notice && itemOwner;
   let noticeSegments: Segment[] = [];
@@ -53,13 +55,13 @@ export function findSegments(item: WireItem, context: FindContext): Segment[] {
   switch (item.kind) {
     case 'user': return proseSegments(context, item.text, item.seq + ':user', [], true);
     case 'annotations': case 'retopic': return [];
-    case 'assistant': return [...item.blocks.flatMap((block, index) => blockSegments(item, index, context).map(segment => block.type === 'text' ? segment : { ...segment, step: item.seq + ':' + index })), ...noticeSegments];
+    case 'assistant': return [...item.blocks.flatMap((block, index) => blockSegments(item, index, context).map(segment => block.type === 'text' ? { ...segment, block: index } : { ...segment, step: item.seq + ':' + index })), ...noticeSegments];
     case 'agent': {
-      const key = sourceKey({ kind: 'item', seq: item.seq }), run = 'run:' + sourceKey(runOwner(context, { kind: 'item', seq: item.seq }));
+      const key = sourceKey({ kind: 'item', seq: item.seq }), run = 'run:' + sourceKey(ownerOf(context, { kind: 'item', seq: item.seq }));
       return [...plainSegments(stepInfo({ kind: 'agent', item, args: {} }).label, run), ...proseSegments(context, agentBody(item), key, [run, key])].map(segment => ({ ...segment, step: key }));
     }
     case 'job': {
-      const key = sourceKey({ kind: 'item', seq: item.seq }), run = 'run:' + sourceKey(runOwner(context, { kind: 'item', seq: item.seq }));
+      const key = sourceKey({ kind: 'item', seq: item.seq }), run = 'run:' + sourceKey(ownerOf(context, { kind: 'item', seq: item.seq }));
       const step = { kind: 'job' as const, item, args: {} }, info = stepInfo(step);
       return [...plainSegments(info.label, run), ...plainSegments(info.detail, run), ...stepParts(step, info, context.cwd, false).flatMap(part => part.kind === 'notice' ? [] : plainSegments(part.text, run, key))].map(segment => ({ ...segment, step: key }));
     }
