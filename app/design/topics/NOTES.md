@@ -547,8 +547,16 @@ topic" as the widget's first row, and "No unread line".
 - Narrow form: the title row says "All topics" in the text colour
   with the neutral bar.
 - An empty session: only the composer at the bottom.
-- Not answered by the user (the designer's proposals): a reply that
-  waits for another topic's turn shows as the waiting row under
-  its group; the line stays while the user reads and goes on a
-  send or on the next visit; a topic's draft is one, shown in the
-  field of its newest group.
+- Delivery does not change (docs/design-koa.md, "Delivery": no
+  gate). A reply field is the composer for its topic: the same
+  path and modes. Its rest word follows the session: "Reply" with
+  no run, "Steer" while the session works, in every group's field
+  (the designer's correction, 2026-12-13; the mockup draws "Steer"
+  on the last group only). Queued rows show in the bottom dock.
+- Each row stands once. A work segment goes with the topic of the
+  message that ends it (the first post, if several); while open,
+  with the topic of the message that started it (the designer's).
+- Not answered by the user (the designer's proposals): the line
+  stays while the user reads and goes on a send or on the next
+  visit; a topic's draft is one, shown in the field of its newest
+  group; Control-Tab has "all topics" as its first stop.

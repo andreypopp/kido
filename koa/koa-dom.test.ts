@@ -575,10 +575,10 @@ test('wide topic titles are plain text and fresh topics have only a narrow title
     stdin: { contents: `
       import {mountTopics} from './page/topics.tsx';
       const host={},topics=mountTopics(host),row={id:'aaaaaaaa',name:'Alpha',colour:0,archived:false,unread:2,working:true,waiting:false,queued:false,kids:[]};
-      const model={rows:[row],current:row.id,newId:'bbbbbbbb',form:'wide',focus(){},onShow(){},onName(){},onArchive(){},onMerge(){},onDrag(){}};
+      const model={rows:[row],current:row.id,allId:'all',form:'wide',focus(){},onShow(){},onName(){},onArchive(){},onMerge(){},onDrag(){}};
       topics.render(model);const wide=host.html;
-      topics.render({...model,current:model.newId});const fresh=host.html;
-      topics.render({...model,current:model.newId,form:'narrow'});const narrow=host.html;
+      topics.render({...model,current:model.allId});const fresh=host.html;
+      topics.render({...model,current:model.allId,form:'narrow'});const narrow=host.html;
       topics.render(undefined);globalThis.markup={wide,fresh,narrow,absent:host.html};
     `, resolveDir: root },
     bundle: true, write: false, platform: 'node', format: 'cjs', jsx: 'automatic',
@@ -594,7 +594,7 @@ test('wide topic titles are plain text and fresh topics have only a narrow title
   assert.match(markup.wide, /<div class="ko-topics-line" data-topic-colour="0"><span class="ko-topics-line-name">Alpha<\/span><\/div>/);
   assert.doesNotMatch(markup.wide, /<button[^>]*class="ko-topics-line"/);
   assert.doesNotMatch(markup.fresh, /ko-topics-line/);
-  assert.match(markup.narrow, /<button[^>]*class="ko-topics-line"[^>]*>.*\+ new topic/);
+  assert.match(markup.narrow, /<button[^>]*class="ko-topics-line ko-topics-line-all"[^>]*>.*All topics/);
   assert.equal(markup.absent, '');
 });
 test('path views do not render topic titles or the topic widget', async () => {

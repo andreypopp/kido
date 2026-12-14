@@ -1,0 +1,65 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Kido sidebar: a Koa topics as rows (proposal 2026-12-13)</title>
+<style>
+.th{--bg:#FFF9EC;--fg:#424242;--c1:#a4002e;--c2:#008550;--c3:#dc682a;--c4:#014ca6}
+.th.dark{--bg:#171717;--fg:#C9C9C9;--c1:#d4003c;--c2:#05ab69;--c3:#ccbc00;--c4:#2466b5}
+.th{--accent:var(--c4);--sec:color-mix(in srgb,var(--fg) 65%,var(--bg));--faint:color-mix(in srgb,var(--fg) 45%,var(--bg));
+ --line:color-mix(in srgb,var(--fg) 18%,var(--bg));--strong:color-mix(in srgb,var(--fg) 30%,var(--bg));
+ --band:color-mix(in srgb,var(--accent) 12%,var(--bg));--pale:color-mix(in srgb,var(--accent) 5%,var(--bg));--palebar:color-mix(in srgb,var(--accent) 35%,var(--bg));
+ --prose:-apple-system,BlinkMacSystemFont,sans-serif;--code:"SF Mono",Menlo,monospace}
+body{margin:0;font:13px -apple-system,system-ui,sans-serif;background:#8a8a8a;color:#111}
+.controls{padding:10px 16px;background:#eee;display:flex;gap:14px;align-items:center}
+.grid{display:flex;gap:18px;padding:18px;flex-wrap:wrap;align-items:flex-start}
+.col{width:292px}.col h2{font-size:13px;margin:0 0 2px;color:#fff}.col p{margin:0 0 8px;color:#eee;font-size:11px;line-height:1.4;min-height:78px}
+.side{background:var(--bg);color:var(--fg);padding:4px 0 14px;font:14px/19px var(--prose);box-shadow:0 2px 12px rgba(0,0,0,.3)}
+.head{height:34px;display:flex;align-items:baseline;line-height:34px;padding:0 8px 0 26px;font:600 16px/22px var(--prose)}
+.head .sp{flex:1}.head .plus{color:var(--faint);font:400 11px/34px var(--code);width:6px;text-align:center}
+.r{position:relative;height:23px;box-sizing:border-box;padding:2px 8px 0 calc(12px + var(--d,0)*15px);white-space:nowrap}
+.r.two{height:37px}
+.l1{display:flex;align-items:baseline;gap:6px;height:19px;line-height:19px}
+.r .num{font:10px/19px var(--code);color:var(--faint);width:8px;text-align:right;flex:none}
+.r .t{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.r small{display:block;font:10px/14px var(--prose);color:var(--sec);overflow:hidden;text-overflow:ellipsis;padding-left:var(--tx,0)}
+.r .k{font:10px/19px var(--code);color:var(--faint);flex:none}
+.r.nonum .l1{padding-left:14px}.r{--tx:14px}
+.dot{width:6px;height:6px;border-radius:50%;background:var(--faint);flex:none;align-self:center}.dot.run{background:var(--c2)}.dot.wait{background:var(--c3)}
+.r::before{content:"";position:absolute;inset:0 auto 0 0;width:0}
+.r.on{background:var(--band)}.r.on::before{width:3px;background:var(--accent)}
+.r.win::before{width:2px;background:var(--strong)}
+.r.pale{background:var(--pale)}.r.pale::before{width:2px;background:var(--palebar)}
+.gap{height:6px}
+.t0{--t:var(--accent)}.t1{--t:oklch(from var(--accent) l c calc(h + 300))}.t2{--t:oklch(from var(--accent) l c calc(h + 50))}.t3{--t:oklch(from var(--accent) l c calc(h + 215))}
+.t0,.t1,.t2,.t3{--ink:color-mix(in srgb,var(--t) 55%,var(--fg))}
+.r[class*=" t"] .t{color:var(--ink)}
+.r .n{font:10px/19px var(--code);color:var(--ink,var(--accent));flex:none}
+.r .u{width:6px;height:6px;border-radius:50%;background:var(--ink);flex:none;align-self:center}
+
+.col p{min-height:128px}
+</style>
+<div class="controls"><b>Kido sidebar: Koa's topics as rows</b><label><input type="checkbox" id="dk"> Dark</label><span>Proposal for the user, 2026-12-13. Not approved. The pane row @ko is "all topics"; the topic "Release 0.32" is on the screen; "Protocol docs" has 3 unseen replies.</span></div>
+<div class="grid" id="g"></div>
+<script>
+const run='<i class="dot run"></i>',idle='<i class="dot"></i>',wait='<i class="dot wait"></i>';
+const R=(cls,d,num,title,sub,right,mark)=>`<div class="r ${cls} ${sub?'two':''} ${num?'':'nonum'}" style="--d:${d}"><div class="l1">${num?`<span class="num">${num}</span>`:''}<span class="t">${title}</span>${right}${mark}</div>${sub?`<small>${sub}</small>`:''}</div>`;
+const k=x=>`<span class="k">${x}</span>`;
+const list=(two,unread,sel='rel')=>{const s=(a,b)=>two?a:(b??'');const P=sel=='all';return `<div class="head">main<span class="sp"></span><span class="plus">+</span></div>`+
+ R(P?'on':'pale',0,'1','@ko','working','',run)+
+ R('pale t0',1,'','Stop the server only without clients',s('The stop now waits for the clients.'),'',idle)+
+ R('pale',2,'','@planner','reading stop.rs',k('4m12s'),run)+
+ R('pale',2,'','make e2e','',k('1m05s'),run)+
+ R('pale t1',1,'','Protocol docs, section 4',s('The reviewer found one stale example in 4.2.'),unread,idle)+
+ R((P?'pale':'on')+' t2',1,'','Release 0.32',s('make verify passed on both platforms.'),'',idle)+
+ R('pale t3',1,'','The e2e flake on Linux',s('The test must wait for the frame.'),'',idle)+
+ `<div class="gap"></div>`+R('',0,'2','Terminal','','',idle)+
+ `<div class="gap"></div>`+R('',0,'3','@docs','idle','',idle)};
+const n='<span class="n">3</span>',u='<i class="u"></i>';
+const cols=[
+ ['1. One line, a count (recommended)','A topic row is its name only, 23 pt, in the topic\'s colour. Unseen replies: their count in the topic\'s colour, in the clock\'s place before the status mark. It needs a number field in the record. The topic on the screen has the strong band; the pane row and the other records have the pale one. The subagent and the job stand under their topic.',list(false,n)],
+ ['2. Two lines: the newest reply','The second line is the first line of the topic\'s newest agent post. Every topic is then 37 pt, and the text changes with every post.',list(true,n)],
+ ['3. One line, a dot','Unseen replies as a dot in the topic\'s colour. No new field, but it stands beside the status dot, and two dots at the row\'s end are hard to tell apart.',list(false,u)],
+ ['4. The pane row chosen ("all topics")','Form 1 with the pane row clicked: Koa shows all topics, the pane row has the strong band, and no topic is marked.',list(false,n,'all')],
+];
+function render(){document.getElementById('g').innerHTML=cols.map(c=>`<div class="col"><h2>${c[0]}</h2><p>${c[1]}</p><div class="side th${document.getElementById('dk').checked?' dark':''}">${c[2]}</div></div>`).join('')}
+document.getElementById('dk').onchange=render;if(location.hash=='#dark')document.getElementById('dk').checked=true;render();
+</script>

@@ -8,9 +8,9 @@ import { TopicsList } from './topics-list.tsx';
 const now = new Date(2026, 11, 11, 15, 0);
 const row = (id: string, change: Partial<TopicRow> = {}): TopicRow => ({ id, name: id, colour: 0, archived: false, working: false, waiting: false, queued: false, unread: 0, at: new Date(2026, 11, 11, 9, 5).getTime(), kids: [], ...change });
 const noop = () => {};
-const list = (rows: TopicRow[], current: string, form: 'wide' | 'narrow' = 'wide') => renderToStaticMarkup(<TopicsList rows={rows} current={current} first={{ type: 'new', id: 'new' }} form={form} onShow={noop} onName={noop} onArchive={noop} onMerge={noop} onDrag={noop} onChild={noop} />);
+const list = (rows: TopicRow[], current: string, form: 'wide' | 'narrow' = 'wide') => renderToStaticMarkup(<TopicsList rows={rows} current={current} all="all" form={form} onShow={noop} onName={noop} onArchive={noop} onMerge={noop} onDrag={noop} onChild={noop} />);
 
-const allList = (rows: TopicRow[], form: 'wide' | 'narrow' = 'wide') => renderToStaticMarkup(<TopicsList rows={rows} current="all" first={{ type: 'all', id: 'all' }} form={form} onShow={noop} onName={noop} onArchive={noop} onMerge={noop} onDrag={noop} onChild={noop} />);
+const allList = (rows: TopicRow[], form: 'wide' | 'narrow' = 'wide') => renderToStaticMarkup(<TopicsList rows={rows} current="all" all="all" form={form} onShow={noop} onName={noop} onArchive={noop} onMerge={noop} onDrag={noop} onChild={noop} />);
 
 test('all aggregates live unread even while working, with a neutral selection', () => {
   const markup = allList([row('a', { working: true, unread: 2 }), row('b', { unread: 3 }), row('old', { archived: true, unread: 20 })]);
@@ -37,16 +37,10 @@ test('all stays first while the supplied topic order is held', () => {
   const order = createTopicOrder(), holder = {};
   order.rows([row('a'), row('b')]);
   order.hold(holder, true);
-  const markup = renderToStaticMarkup(<TopicsList rows={[row('b'), row('a')]} current="a" first={{ type: 'all', id: 'all' }} form="wide" order={order} onShow={noop} onName={noop} onArchive={noop} onMerge={noop} onDrag={noop} onChild={noop} />);
+  const markup = renderToStaticMarkup(<TopicsList rows={[row('b'), row('a')]} current="a" all="all" form="wide" order={order} onShow={noop} onName={noop} onArchive={noop} onMerge={noop} onDrag={noop} onChild={noop} />);
   assert.ok(markup.indexOf('>all topics<') < markup.indexOf('>a<'));
   assert.ok(markup.indexOf('>a<') < markup.indexOf('>b<'));
   assert.deepEqual(order.ids(), ['a', 'b']);
-});
-
-test('all as the first row does not change a topic narrow line', () => {
-  const rows = [row('a', { colour: 2 }), row('b', { unread: 2, waiting: true })];
-  const markup = renderToStaticMarkup(<TopicsList rows={rows} current="a" first={{ type: 'all', id: 'all' }} form="narrow" onShow={noop} onName={noop} onArchive={noop} onMerge={noop} onDrag={noop} onChild={noop} />);
-  assert.equal(markup, list(rows, 'a', 'narrow'));
 });
 
 test('a topic has one mark, by rank, and its time by the day', () => {
@@ -99,7 +93,7 @@ test('release takes the newest supplied activity order without changing the curr
 test('the wide list marks the topic on the screen and gives each row its colour', () => {
   const markup = list([row('a', { colour: 2, unread: 3 }), row('b', { name: undefined, colour: 5, working: true }), row('w', { waiting: true }), row('c', { archived: true })], 'a');
   assert.match(markup, /class="ko-row ko-topic ko-topic-current"[^>]*data-topic-colour="2"[^>]*aria-current="true"/);
-  assert.match(markup, /class="ko-row ko-topic ko-topic-new"[^>]*data-topic-colour="new"[^>]*aria-current="false"/);
+  assert.match(markup, /class="ko-row ko-topic ko-topic-all"[^>]*data-topic-colour="new"[^>]*aria-current="false"/);
   assert.match(markup, /data-topic-colour="5"[^>]*>.*?New topic<\/span>/);
   assert.match(markup, /aria-label="3 new">3</);
   assert.equal((markup.match(/aria-label="Archive a"/g) ?? []).length, 1);
@@ -107,8 +101,8 @@ test('the wide list marks the topic on the screen and gives each row its colour'
   assert.match(markup, />archive<\/button>/);
   assert.match(markup, />restore<\/button>/);
   assert.ok(markup.indexOf('>archived<') > markup.indexOf('New topic') && markup.indexOf('>archived<') < markup.indexOf('>c<'));
-  assert.match(list([row('a')], 'new'), /ko-topic-new ko-topic-current/);
-  assert.doesNotMatch(list([row('a')], 'new'), />archived</);
+  assert.match(list([row('a')], 'all'), /ko-topic-all ko-topic-current/);
+  assert.doesNotMatch(list([row('a')], 'all'), />archived</);
 });
 
 test('the narrow line names the topic and counts the other live ones', () => {
@@ -118,10 +112,7 @@ test('the narrow line names the topic and counts the other live ones', () => {
   assert.match(markup, /ko-dot ko-dot-waiting/);
   assert.match(markup, /ko-count">3</);
   assert.match(markup, /<span>2 more<\/span>/);
-  const fresh = list([], 'new', 'narrow');
-  assert.match(fresh, /data-topic-colour="new"/);
-  assert.match(fresh, />\+ new topic</);
-  assert.doesNotMatch(fresh, /more/);
+  assert.equal(list([], 'missing', 'narrow'), '');
 });
 
 test('the title of the wide form is the topic\'s name in its colour, with no control', () => {

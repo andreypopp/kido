@@ -124,6 +124,24 @@ if (context.fixture === 'AllTopics') {
   await web.setViewportSize({ width: 1080, height: 700 });
   await push(`const rows=Array.from({length:400},(_,seq)=>({kind:'user',seq,revision:0,at:1700000012000+seq,final:true,topic:seq%2?'aaaaaaaa':'bbbbbbbb',text:'Windowed message '+seq,images:[],attachments:[]}));push({type:'reset',epoch:'all-long',more:false,items:rows})`);
   await context.until(web, "document.querySelector('#items').textContent.includes('Windowed message 399')");
+  await js(web, "(()=>{window.koaFocused=true;window.dispatchEvent(new Event('focus'));document.querySelector('#latest').click();return true})()");
+  try {
+    await js(web, `new Promise((resolve, reject) => {
+      let stable = 0;
+      const timer = setTimeout(() => { cancelAnimationFrame(frame); reject(Error('Long history did not reach its end')); }, 5000);
+      let frame = requestAnimationFrame(check);
+      function check() {
+        const scroll = document.querySelector('#scroll');
+        const atEnd = !!document.querySelector('#items>[data-seq="399"]') && !document.querySelector('#latest').classList.contains('show') && scroll.scrollTop + scroll.clientHeight >= scroll.scrollHeight - 1;
+        stable = atEnd ? stable + 1 : 0;
+        if (stable === 3) { clearTimeout(timer); resolve(true); }
+        else frame = requestAnimationFrame(check);
+      }
+    })`);
+    await ready(web);
+  } finally {
+    console.log('AllTopics long position', await js(web, "(()=>{const s=document.querySelector('#scroll');return JSON.stringify({top:s.scrollTop,height:s.scrollHeight,clientHeight:s.clientHeight,last:[...document.querySelectorAll('#items>[data-seq]')].at(-1)?.dataset.seq,at:new URLSearchParams(location.search).get('at'),latest:document.querySelector('#latest').classList.contains('show')})})()"));
+  }
   equal(await js(web, "document.querySelectorAll('#items>[data-seq]').length<100"), true, 'Long all history stays windowed');
   await capture('long');
   await push("push({...topicsState,sessionId:'empty-session',sessionFile:'/tmp/empty.jsonl',topics:[],working:false,turn:undefined,since:undefined,held:[],queue:{steering:[],followUp:[]}});push({type:'reset',epoch:'all-empty',more:false,items:[]})");
@@ -215,7 +233,7 @@ if (context.fixture === 'TopicsWidget') {
     const before=await boxes();await show('1');await show('0');equal(await boxes(),before,reader?'Reader geometry survives a topic switch':'Follower geometry survives a topic switch');
   }
   context.captured.add('geometry');await web.setViewportSize({width:1080,height:800});await ready(web);
-  await web.locator('#topics .ko-topic-new').click();await context.until(web,"document.querySelector('#dock').dataset.selection==='all'&&!document.querySelector('#presentation')");
+  await web.locator('#topics .ko-topic-all').click();await context.until(web,"document.querySelector('#dock').dataset.selection==='all'&&!document.querySelector('#presentation')");
   equal(await js(web, "Math.abs(document.querySelector('#dock').getBoundingClientRect().bottom-innerHeight)<1"), true, 'All topics keeps the composer at the bottom');
   await web.route('**/sessions/list', async route => { await route.fulfill({ json: { rows: [] } }); });
   await web.route('**/prompt', async route => { equal(JSON.parse(route.request().postData() ?? '{}').text, '/resume'); await route.fulfill({ json: { disposition: 'handled', row: false, action: { type: 'session', kind: 'resume' } } }); });
@@ -234,7 +252,7 @@ if (context.fixture === 'TopicsWidget') {
   await context.until(web,"!!document.querySelector('#prompt .cm-editor.cm-focused')");
   await js(web,"(()=>{const dt=new DataTransfer(),from=document.querySelector('#topics .ko-topic[data-topic-colour=\"5\"]'),into=document.querySelector('#topics .ko-topic[data-topic-colour=\"1\"]');from.dispatchEvent(new DragEvent('dragstart',{bubbles:true,dataTransfer:dt}));into.dispatchEvent(new DragEvent('dragover',{bubbles:true,cancelable:true,dataTransfer:dt}));return true})()");await capture('merge');
   await js(web,"document.querySelector('#topics .ko-topic[data-topic-colour=\"5\"]').dispatchEvent(new DragEvent('dragend',{bubbles:true}))");await show('0');await js(web,"(()=>{const s=document.querySelector('#scroll');s.scrollTop=0;s.dispatchEvent(new Event('scroll'));return true})()");await ready(web);
-  await js(web,"(()=>{const dt=new DataTransfer(),from=document.querySelector('#topics .ko-topic[data-topic-colour=\"1\"]'),into=document.querySelector('#items .user');from.dispatchEvent(new DragEvent('dragstart',{bubbles:true,dataTransfer:dt}));into.dispatchEvent(new DragEvent('dragover',{bubbles:true,cancelable:true,dataTransfer:dt}));return true})()");await context.until(web,"!!document.querySelector('.topic-over')");await web.mouse.move(700,500);await context.until(web,"JSON.stringify(Array.from(document.querySelectorAll('#topics>.ko-topics .ko-topic:not(.ko-topic-archived):not(.ko-topic-new)'),row=>row.dataset.topicColour))===JSON.stringify(['0','1','2','3','5'])");await capture('move');await js(web,"document.querySelector('#topics .ko-topic[data-topic-colour=\"1\"]').dispatchEvent(new DragEvent('dragend',{bubbles:true}))");
+  await js(web,"(()=>{const dt=new DataTransfer(),from=document.querySelector('#topics .ko-topic[data-topic-colour=\"1\"]'),into=document.querySelector('#items .user');from.dispatchEvent(new DragEvent('dragstart',{bubbles:true,dataTransfer:dt}));into.dispatchEvent(new DragEvent('dragover',{bubbles:true,cancelable:true,dataTransfer:dt}));return true})()");await context.until(web,"!!document.querySelector('.topic-over')");await web.mouse.move(700,500);await context.until(web,"JSON.stringify(Array.from(document.querySelectorAll('#topics>.ko-topics .ko-topic:not(.ko-topic-archived):not(.ko-topic-all)'),row=>row.dataset.topicColour))===JSON.stringify(['0','1','2','3','5'])");await capture('move');await js(web,"document.querySelector('#topics .ko-topic[data-topic-colour=\"1\"]').dispatchEvent(new DragEvent('dragend',{bubbles:true}))");
   await advance();await show('1');await web.mouse.move(700,500);await context.until(web,"document.querySelector('#items').textContent.includes('provider answered')");equal(await js(web,"document.querySelector('#topics .ko-topic:hover')===null"),true,'No topic row is hovered in the session capture');await capture('session');
   await show('2');await web.mouse.move(700,500);await context.until(web,"document.querySelector('#dock').textContent.includes('Use the short form')");equal(await js(web,"document.querySelector('#topics .ko-dots,#topics .ko-dot-waiting')===null&&!document.querySelector('#dock').textContent.includes('waits for Stop the server on exit')"),true,'The queue belongs to this chat and the widget has no run status');await capture('waiting');
   await advance();await show('0');await web.setViewportSize({width:520,height:800});await context.until(web,"document.querySelector('#topics').dataset.form==='narrow'&&!document.querySelector('.ko-topics-line .ko-dot-waiting')");equal(await js(web,"getComputedStyle(document.querySelector('#transcript')).paddingTop"),'50px','The narrow transcript uses the same title spacing');await capture('narrow');

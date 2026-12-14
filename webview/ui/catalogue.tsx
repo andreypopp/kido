@@ -39,7 +39,7 @@ const childRows: TopicRow[] = [
   { id: 'side', name: 'Sidebar polish', colour: 3, archived: false, working: false, waiting: false, queued: false, unread: 2, at: day, kids: [kid('s1', '@x', 0, 'failed', ''), kid('s2', '@y', 0, 'waits', ''), ...['1', '2', '3', '4', '5', '6', '7'].map(id => kid('r' + id, '@r' + id, 0, 'works', ''))] },
 ];
 function TopicChildren(): ReactNode {
-  return <section className="ko-catalogue-topics" data-component="topics-children"><div className="ko-catalogue-topics-wide"><TopicsList rows={childRows} current="stop" first={{ type: 'new', id: 'new' }} form="wide" onShow={() => {}} onName={() => {}} onArchive={() => {}} onMerge={() => {}} onDrag={() => {}} onChild={() => {}} /></div></section>;
+  return <section className="ko-catalogue-topics" data-component="topics-children"><div className="ko-catalogue-topics-wide"><TopicsList rows={childRows} current="stop" all="all" form="wide" onShow={() => {}} onName={() => {}} onArchive={() => {}} onMerge={() => {}} onDrag={() => {}} onChild={() => {}} /></div></section>;
 }
 function Topics(): ReactNode {
   const [rows, setRows] = useState(topicRows);
@@ -53,7 +53,7 @@ function Topics(): ReactNode {
     pane?.querySelector<HTMLElement>('[role="dialog"] [role="listbox"]')?.focus({ preventScroll: true });
     return () => pane?.querySelector<HTMLElement>('button')?.focus({ preventScroll: true });
   }, [open]);
-  const list = (form: 'wide' | 'narrow') => <TopicsList rows={rows} current={current} first={{ type: 'new', id: 'new' }} form={form} onShow={id => { setCurrent(id); setAnchor(undefined); }} onName={(id, name) => setRows(old => old.map(row => row.id === id ? { ...row, name } : row))} onArchive={(id, archived) => setRows(old => old.map(row => row.id === id ? { ...row, archived } : row))} onMerge={(from, into) => { setRows(old => old.filter(row => row.id !== from)); setCurrent(old => old === from ? into : old); }} onDrag={() => {}} onChild={() => {}} onOpen={word => {
+  const list = (form: 'wide' | 'narrow') => <TopicsList rows={rows} current={current} all="all" form={form} onShow={id => { setCurrent(id); setAnchor(undefined); }} onName={(id, name) => setRows(old => old.map(row => row.id === id ? { ...row, name } : row))} onArchive={(id, archived) => setRows(old => old.map(row => row.id === id ? { ...row, archived } : row))} onMerge={(from, into) => { setRows(old => old.filter(row => row.id !== from)); setCurrent(old => old === from ? into : old); }} onDrag={() => {}} onChild={() => {}} onOpen={word => {
     const pane = word.offsetParent?.getBoundingClientRect(), name = word.firstElementChild?.getBoundingClientRect();
     if (pane && name) setAnchor(old => old ? undefined : { left: name.left - pane.left, top: name.top - pane.top, bottom: name.bottom - pane.top });
   }} />;
@@ -67,7 +67,7 @@ function Topics(): ReactNode {
 function AllTopics(): ReactNode {
   const [current, setCurrent] = useState('all');
   const rows = topicRows.map(row => ({ ...row, unread: row.id === 'stop' ? 2 : row.archived ? 9 : row.unread }));
-  return <section className="ko-catalogue-topics" data-component="all-topics">{(['wide', 'narrow'] as const).map(form => <div key={form} className="ko-catalogue-topics-wide"><TopicsList rows={rows} current={current} first={{ type: 'all', id: 'all' }} form={form} onShow={setCurrent} onName={() => {}} onArchive={() => {}} onMerge={() => {}} onDrag={() => {}} onChild={() => {}} /></div>)}</section>;
+  return <section className="ko-catalogue-topics" data-component="all-topics">{(['wide', 'narrow'] as const).map(form => <div key={form} className="ko-catalogue-topics-wide"><TopicsList rows={rows} current={current} all="all" form={form} onShow={setCurrent} onName={() => {}} onArchive={() => {}} onMerge={() => {}} onDrag={() => {}} onChild={() => {}} /></div>)}</section>;
 }
 function TopicGroups(): ReactNode {
   const reply = useRef<HTMLDivElement>(null);

@@ -13,7 +13,7 @@
   width: 2px;
   background: var(--ko-topic);
 }
-.ko-topic-new::before { content: none; }
+.ko-topic-all::before { content: none; }
 .ko-topic-current { background: color-mix(in srgb, var(--ko-topic) 12%, var(--ko-bg)); }
 .ko-topic-current::before { content: ""; inset-block: 0; width: round(calc(var(--px) * 3), 1px); }
 .ko-topic-name {
@@ -23,7 +23,7 @@
   color: color-mix(in srgb, var(--ko-topic-ink) 85%, var(--ko-bg));
   text-overflow: ellipsis;
 }
-.ko-topic-new > .ko-topic-name { color: var(--secondary); }
+.ko-topic-all > .ko-topic-name { color: var(--secondary); }
 .ko-topic-current > .ko-topic-name { color: var(--ko-fg); }
 .ko-topic-archived > .ko-topic-name { opacity: 0.45; }
 .ko-topic-edit {

@@ -1875,11 +1875,11 @@ of it (`selectTopicRows` and `shownInTopic` in `koa/runs.ts`, which
 the host's topic window uses too). Runs, the position table, find
 and copy work on the projection.
 
-History is per topic. The reset's window and the live feed stay
+History is per selection. The reset's window and the live feed stay
 unfiltered, because the page needs every topic's rows for the
-marks; under that window the page asks for one topic's older rows,
-and keeps for each topic the seq down to which it holds every row
-of it. That cursor is what was fetched, not the lowest row: a row
+marks; under that window the page asks for the older rows of all
+topics or of one topic, and keeps for each the seq down to which it
+holds every row of it (`koa/page/transcript-history.ts`). That cursor is what was fetched, not the lowest row: a row
 that a move puts under it waits for the history between. A move or
 a merge can end a topic's exhaustion, so the page asks again. The
 reconnect cursor starts from the reset's window, because a topic's
@@ -1899,7 +1899,8 @@ all topics. An archived topic can still be selected and read, from
 its row; only the all-topics screen and Control-Tab leave it out.
 
 All topics shows the all-topics projection ("Where the work shows")
-as groups. Each group has the topic's name before it, in the topic's
+as groups; `app/design/topics/all.html` draws its states and the last
+section of `app/design/topics/NOTES.md` gives the rules. Each group has the topic's name before it, in the topic's
 colour, and a one-line reply field after it; a click on the name
 shows that topic. The name, the field and the "new messages" line
 are decorations of the group's first or last message, with row ids
@@ -1949,7 +1950,7 @@ the session works in every chat.
 
 A topic's subagents and jobs stand under it in the widget; the
 designer's notes ("Subagents and jobs under their topic" in
-`app/design/topics/NOTES.md` of the design checkout) give the look.
+`app/design/topics/NOTES.md`) give the look.
 A child stands under the topic of its `spawn_agent` or `async_bash`
 call; a nested child under the topic of its ancestor that the root
 started; a merged topic's children under its target. A child with no
@@ -2298,7 +2299,8 @@ the `topic` and `z` subtrees.
 
 Each live topic has one idle record, with its name (or "New topic")
 and its colour, so the sidebar shows the session's topics under the
-pane, whose own row is all topics. Its address is
+pane, whose own row is all topics (`app/design/sidebar/topic-rows.html`,
+form 1). Its address is
 `topic/<index>-<key>`: the index is the topic's place in the order of
 creation, eight hex digits, so the sidebar's byte order of ids is the
 order of creation; it never changes on an archive or a restore. The
