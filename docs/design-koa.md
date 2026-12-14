@@ -772,9 +772,14 @@ unit, or else holds its height, with the paint clipped to complete
 units, until the block completes. A Markdown block keeps the height
 that it showed as its minimum through every later render of its
 source, also the final one, so no block gets shorter while it streams
-or when it ends (the four reflows below can only leave space under
-the text). A width or font change resets these heights and the
-tail's clip, and the rows are measured again. A complete unit shows in the frame in
+or when it ends: the user's rule is no ups and downs in the chat. A
+reply that a reflow makes shorter (the four below) keeps its streamed
+height, with empty paper under the text that find, copy and
+selection do not see; the next row stands under the kept height, so
+nothing moves when the reply ends. The kept height lives only as
+long as the page's render: a reset, a history page or a reload shows
+the reply at its natural height. A width or font change resets these
+heights and the tail's clip, and the rows are measured again. A complete unit shows in the frame in
 which it is complete: the reveal has no pacing and no grow animation
 (user decision), so a fresh render (a reset, a history page, a
 remount) shows as much as the live one. Remaining accepted reflows, which can make shown text shorter inside its held height: a
@@ -1548,11 +1553,11 @@ else stores a topic. The rules that a change can break:
   post does.
 - A topic is occupied by its messages, its `!` rows and the prompts
   queued for it (the view gives those, which the fold cannot see),
-  and its activity is the newest time of its messages and rows. An empty topic (also one that
-  only a job or a subagent names) is hidden, not deleted: it leaves
-  the list, and the state names for it the topic that received its
-  last message, so a page that shows it goes there. Its record stays:
-  hiding a topic does not free its place in the making order, so a
+  and its activity is the newest time of its messages and rows. The
+  list also keeps the shown topic and topics with live child rows.
+  Other empty topics are hidden, not deleted. When a move empties a
+  topic, the state can name the topic that received its last message.
+  Hiding a topic does not free its place in creation order, so a
   message that comes back shows it again with its colour and name.
 
 The view (`koa/koa-view.ts`) owns one fold value and changes it in
@@ -2059,7 +2064,7 @@ call; a nested child under the topic of its ancestor that the root
 started; a merged topic's children under its target. A child with no
 topic, or whose topic is not listed, is unfiled: it stands after the
 live topics, under a "no topic" label, before the archived topics. The
-root's children are the sidebar records themselves: `topicChildren`
+root's children are the sidebar records themselves: `topicProjection`
 in `koa/koa.ts` reads the same walk as the record derivation
 (`liveRecords` in `koa/koa-status.ts`), without its budget. So a
 child is in the widget exactly while its record exists, with the
@@ -2441,9 +2446,9 @@ the root's topics, the tree (each agent's view, life, dialogs and the
 selection) and each agent's running jobs to the whole record set of
 the `topic` and `z` subtrees.
 
-Each live topic has one idle record, with its name (or "New topic")
-and its colour, so the sidebar shows the session's topics under the
-pane, whose own row is all topics (`app/design/sidebar/topic-rows.html`,
+The sidebar uses the widget's topic list and gives each non-archived
+entry one idle record with its name (or "New topic") and colour. The
+pane's own row is all topics (`app/design/sidebar/topic-rows.html`,
 form 1). Its address is
 `topic/<index>-<key>`: the index is the topic's place in the order of
 creation, eight hex digits; it never changes on an archive, a restore

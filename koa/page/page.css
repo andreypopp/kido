@@ -85,7 +85,7 @@ body .koa-complete.sh .cm-completionLabel{max-width:100%}
 
 
 
-#path-bar{position:fixed;inset:0 auto auto 0;padding-top:var(--ko-inset-top,0px);z-index:6;pointer-events:none;display:flex;align-items:flex-start;width:100%;max-width:var(--measure);height:var(--h-path);box-sizing:content-box}
+#path-bar{position:fixed;inset:0;padding-top:var(--ko-inset-top,0px);padding-right:max(0px,calc(100% - var(--measure)));z-index:6;pointer-events:none;display:flex;align-items:flex-start}
 #path{flex:1;min-width:0}
 #path>.ko-path-row,#path>.ko-popup,#path-topics>button{pointer-events:auto}
 #path-topics:not(:empty){flex:none;background:var(--ko-bg);box-shadow:inset 0 -1px 0 var(--line-color)}

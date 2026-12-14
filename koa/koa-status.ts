@@ -4,7 +4,7 @@ import type { Agent, Selection } from "./koa-agents.ts";
 import type { BackgroundJob } from "./koa-agent.ts";
 import { allTopics, resolveTopic, topicIndices } from "./koa-topics.ts";
 import type { TopicId } from "./records.ts";
-import { newestActivityFirst, type Topic } from "./koa-records.ts";
+import { newestActivityFirst } from "./koa-records.ts";
 import { apiArgs, apiCall, type Reply } from "./runtime-exec.ts";
 import { cleanLine, errorText, utf8Prefix } from "./text.ts";
 
@@ -18,11 +18,11 @@ function statusKey(id: string): string {
 }
 function topicAddresses(root: Agent) {
   const indices = topicIndices(root.view.topics);
-  const addresses = new Map<TopicId, { topic: Topic; address: string }>();
+  const addresses = new Map<TopicId, string>();
   for (const topic of allTopics(root.view.topics)) {
     const hex = topic.id.replaceAll("-", ""), index = indices.get(topic.id);
     const key = /^[0-9a-f]{32}$/i.test(hex) ? `u${statusKey(topic.id)}` : topic.id.length <= 23 ? topic.id : undefined;
-    if (!topic.archived && key !== undefined && index !== undefined) addresses.set(topic.id, { topic, address: `topic/${index.toString(16).padStart(8, "0")}-${key}` });
+    if (!topic.archived && key !== undefined && index !== undefined) addresses.set(topic.id, `topic/${index.toString(16).padStart(8, "0")}-${key}`);
   }
   return addresses;
 }
@@ -36,7 +36,7 @@ function childTopic(agent: Agent, job?: BackgroundJob): TopicId | undefined {
 }
 function prefix(agent: Agent, addresses: Addresses, job?: BackgroundJob): string {
   const topic = childTopic(agent, job);
-  return topic ? addresses.get(topic)?.address ?? "z" : "z";
+  return topic ? addresses.get(topic) ?? "z" : "z";
 }
 export function agentPath(agent: Agent, addresses = topicAddresses(rootOf(agent))): string {
   if (!agent.parent) return "";
@@ -47,17 +47,8 @@ export const jobRecord = (agent: Agent, job: BackgroundJob, addresses = topicAdd
 type Entry = { owner: Agent; record: Api["StatusRecord"]; topic?: TopicId } & (
   { kind: "topic"; topic: TopicId } | ({ group: string; parent?: string } & ({ kind: "agent"; agent: Agent } | { kind: "job"; job: BackgroundJob }))
 );
-export function liveRecords(root: Agent, selection: Selection): Entry[] {
-  const entries: Entry[] = [], counts = new Map<TopicId, number>(), addresses = topicAddresses(root);
-  for (const [id, count] of root.view.unreadCounts()) {
-    const topic = resolveTopic(root.view.topics, id);
-    counts.set(topic, (counts.get(topic) ?? 0) + count);
-  }
-  for (const { topic, address } of addresses.values()) {
-    const selected = selection.type === "root" && selection.root.type === "topic" && selection.root.topic === topic.id;
-    const unread = counts.get(topic.id) ?? 0;
-    entries.push({ kind: "topic", owner: root, topic: topic.id, record: { id: address, state: "idle", title: utf8Prefix(topic.name ?? "New topic", 192), colour: topic.colour, selection: selected ? "selected" : "offered", ...(!selected && unread ? { label: unread > 99 ? "99+" : String(unread) } : {}) } });
-  }
+export function liveRecords(root: Agent, selection: Selection) {
+  const children: Exclude<Entry, { kind: "topic" }>[] = [], addresses = topicAddresses(root);
   const walk = (agent: Agent, group?: string): void => {
     if (agent.stopping) return;
     const path = agentPath(agent, addresses), top = group ?? path;
@@ -65,18 +56,33 @@ export function liveRecords(root: Agent, selection: Selection): Entry[] {
       const dialog = agent.view.state.dialogs[0]?.title;
       const failed = agent.view.life.type === "failed" ? agent.view.life.message : undefined;
       const title = cleanLine(agent.name, 192), msg = cleanLine(dialog ?? failed ?? agent.view.root.message, 2048);
-      entries.push({ kind: "agent", agent, owner: agent.parent, group: top, ...(agent.parent.parent ? { parent: agentPath(agent.parent, addresses) } : {}), topic: childTopic(agent), record: { id: path, title, selection: selection.type === "agent" && selection.agent === agent ? "selected" : "offered", closeable: true, promptable: true, ...(msg && msg !== title ? { msg } : {}), ...(dialog ? { state: "blocked", kind: "question" } : { state: agent.view.life.type === "failed" ? "error" : agent.view.root.value }) } });
+      children.push({ kind: "agent", agent, owner: agent.parent, group: top, ...(agent.parent.parent ? { parent: agentPath(agent.parent, addresses) } : {}), topic: childTopic(agent), record: { id: path, title, selection: selection.type === "agent" && selection.agent === agent ? "selected" : "offered", closeable: true, promptable: true, ...(msg && msg !== title ? { msg } : {}), ...(dialog ? { state: "blocked", kind: "question" } : { state: agent.view.life.type === "failed" ? "error" : agent.view.root.value }) } });
     }
     for (const job of agent.host.jobs.registry.jobs.values()) {
       const mode = job.mode;
       if (mode.type !== "job" || job.state.type !== "running") continue;
       const title = cleanLine(mode.name, 192), msg = cleanLine(job.command, 2048), running = { ...job, mode }, id = jobRecord(agent, running, addresses);
-      entries.push({ kind: "job", job: running, owner: agent, group: agent.parent ? top : id, ...(agent.parent ? { parent: path } : {}), topic: childTopic(agent, running), record: { id, state: mode.origin.type === "async_bash" && mode.origin.service ? "idle" : "working", ...(title ? { title } : {}), ...(msg && msg !== title ? { msg } : {}), ...(agent.host.jobs.selectable ? { selection: selection.type === "job" && selection.job === job ? "selected" as const : "offered" as const, closeable: true } : {}) } });
+      children.push({ kind: "job", job: running, owner: agent, group: agent.parent ? top : id, ...(agent.parent ? { parent: path } : {}), topic: childTopic(agent, running), record: { id, state: mode.origin.type === "async_bash" && mode.origin.service ? "idle" : "working", ...(title ? { title } : {}), ...(msg && msg !== title ? { msg } : {}), ...(agent.host.jobs.selectable ? { selection: selection.type === "job" && selection.job === job ? "selected" as const : "offered" as const, closeable: true } : {}) } });
     }
     for (const child of agent.children) walk(child, agent.parent ? top : undefined);
   };
   walk(root);
-  return entries;
+  const selectedTopic = selection.type === "root" && selection.root.type === "topic" ? selection.root.topic : undefined;
+  const keep = new Set(children.flatMap(child => child.topic ? [child.topic] : []));
+  if (selectedTopic) keep.add(selectedTopic);
+  const snapshot = root.view.topicsState(keep), counts = new Map<TopicId, number>();
+  for (const [id, count] of root.view.unreadCounts()) {
+    const topic = resolveTopic(root.view.topics, id);
+    counts.set(topic, (counts.get(topic) ?? 0) + count);
+  }
+  const topics = new Map<TopicId, Extract<Entry, { kind: "topic" }>>();
+  for (const topic of [...snapshot.topics].sort((a, b) => newestActivityFirst(a.at, b.at))) {
+    const address = addresses.get(topic.id);
+    if (!address) continue;
+    const selected = selectedTopic === topic.id, unread = counts.get(topic.id) ?? 0;
+    topics.set(topic.id, { kind: "topic", owner: root, topic: topic.id, record: { id: address, state: "idle", title: utf8Prefix(topic.name ?? "New topic", 192), colour: topic.colour, selection: selected ? "selected" : "offered", ...(!selected && unread ? { label: unread > 99 ? "99+" : String(unread) } : {}) } });
+  }
+  return { children, topics, snapshot, keep };
 }
 
 function recordBytes(record: Api["StatusRecord"] | Api["ProgramRecord"]): number {
@@ -85,8 +91,7 @@ function recordBytes(record: Api["StatusRecord"] | Api["ProgramRecord"]): number
 }
 
 export function deriveRecords(root: Agent, selection: Selection, budget: number, byteBudget = Infinity): Replacement {
-  const entries = liveRecords(root, selection), topics = entries.filter(entry => entry.kind === "topic"), children = entries.filter(entry => entry.kind !== "topic");
-  const records = new Map<string, Entry>(), snapshot = root.view.topicsState();
+  const { topics, children } = liveRecords(root, selection), records = new Map<string, Entry>();
   let bytes = 0;
   const admit = (group: Entry[]) => {
     const additions = group.filter(entry => !records.has(entry.record.id));
@@ -95,7 +100,7 @@ export function deriveRecords(root: Agent, selection: Selection, budget: number,
     for (const entry of additions) records.set(entry.record.id, entry);
     bytes += cost;
   };
-  const occupied = new Set<TopicId>(), byTopic = new Map(topics.map(entry => [entry.topic, entry]));
+  const occupied = new Set<TopicId>();
   const groups = new Map<string, { topic?: TopicId; entries: Entry[] }>();
   for (const entry of children) {
     const group = groups.get(entry.group);
@@ -103,15 +108,13 @@ export function deriveRecords(root: Agent, selection: Selection, budget: number,
     else groups.set(entry.group, { topic: entry.topic, entries: [entry] });
   }
   for (const group of groups.values()) {
-    const topic = group.topic && byTopic.get(group.topic);
+    const topic = group.topic && topics.get(group.topic);
     if (topic) { occupied.add(topic.topic); group.entries.unshift(topic); }
     admit(group.entries);
   }
-  const priority = new Map(snapshot.topics.map(topic => [topic.id, topic.at]));
-  for (const topic of topics.filter(topic => !occupied.has(topic.topic)).sort((a, b) => newestActivityFirst(priority.get(a.topic), priority.get(b.topic)))) admit([topic]);
-  const settled = snapshot.topics.filter(topic => !topic.archived && byTopic.has(topic.id)).sort((a, b) => newestActivityFirst(a.at, b.at));
-  const ranks = new Map(settled.map((topic, index) => [topic.id, index]));
-  const rank = (entry: Entry) => entry.topic && byTopic.has(entry.topic) ? ranks.get(entry.topic) ?? settled.length : settled.length;
+  for (const [id, topic] of topics) if (!occupied.has(id)) admit([topic]);
+  const ranks = new Map([...topics.keys()].map((topic, index) => [topic, index]));
+  const rank = (entry: Entry) => (entry.topic ? ranks.get(entry.topic) : undefined) ?? ranks.size;
   return { type: "replace_subtrees", roots: ["topic", "z"], records: [...records.values()].sort((a, b) => rank(a) - rank(b) || (a.record.id < b.record.id ? -1 : a.record.id > b.record.id ? 1 : 0)).map(entry => entry.record) };
 }
 
