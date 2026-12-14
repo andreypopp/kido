@@ -1,4 +1,4 @@
-import { realpathSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { createRequire, registerHooks } from 'node:module';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -13,8 +13,18 @@ export type Sdk = {
   theme: import('@earendil-works/pi-coding-agent').ExtensionUIContext['theme'];
 };
 
+export function checkPiVersion(version: string, root: string): void {
+  const required: string = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).devDependencies['@earendil-works/pi-coding-agent'];
+  const actual = version.split('.').map(Number), minimum = required.split('.').map(Number);
+  for (let i = 0; i < 3; i++) {
+    if (actual[i] > minimum[i]) return;
+    if (actual[i] < minimum[i]) throw Error(`pi ${version} at ${root} is older than ${required}, which koa needs; upgrade pi`);
+  }
+}
+
 // The installed koa has no node_modules.
 export async function loadSdk(root: string): Promise<Sdk> {
+  checkPiVersion(JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version, root);
   const dist = (file: string) => pathToFileURL(join(root, 'dist', file)).href;
   const pi = dist('index.js');
   const require = createRequire(join(realpathSync(root), 'package.json'));
