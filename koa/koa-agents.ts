@@ -1,5 +1,5 @@
 import { hostname } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import type { ImageContent } from "@earendil-works/pi-ai";
 import type { AgentSession, AgentSessionRuntime, Args, ExtensionUIContext, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import type { Sdk } from "./koa-sdk.ts";
@@ -502,7 +502,7 @@ export function createTree(options: TreeOptions): Tree {
     reserved.set(plan.id, agent);
     try {
       const { SessionManager } = pi;
-      const sessionManager = plan.mode.kind === "continue" ? SessionManager.open(plan.mode.file)
+      const sessionManager = plan.mode.kind === "continue" ? SessionManager.open(plan.mode.file, dirname(plan.mode.file))
         : plan.mode.kind === "copy" ? SessionManager.forkFrom(plan.mode.file, plan.cwd, childSessionDir(agentDir, plan.cwd), { id: plan.id })
         : SessionManager.create(plan.cwd, childSessionDir(agentDir, plan.cwd), { id: plan.id });
       sessionManager.appendCustomEntry("koa.edge", { owner: plan.id, at: Date.now(), parent: parent.id });
@@ -544,7 +544,7 @@ export function createTree(options: TreeOptions): Tree {
     if (gone()) return;
     view.life = { type: "starting" }; view.resetSession(); view.newSessionScope(); view.publish(true);
     try {
-      const sessionManager = file ? pi.SessionManager.open(file) : pi.SessionManager.create(plan.cwd, childSessionDir(agentDir, plan.cwd), { id: plan.id });
+      const sessionManager = file ? pi.SessionManager.open(file, dirname(file)) : pi.SessionManager.create(plan.cwd, childSessionDir(agentDir, plan.cwd), { id: plan.id });
       const made = await instantiate(agent, sessionManager, { kind: "child", plan });
       if (gone()) {
         agent.runtime = undefined;

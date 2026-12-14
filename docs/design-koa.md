@@ -1116,10 +1116,11 @@ continues the marker. In `!` mode it inserts a plain newline. The
 composer must never show a gap that the sent message lacks, so one
 Backspace after a paragraph break removes the whole break.
 
-A reply field of all topics is the same editor in its inline form:
-one visible line that scrolls sideways, with no line wrapping and no
-foot. Its document is the same Markdown, so a draft or a paste with
-several lines stays whole and is sent unchanged.
+A reply field of all topics is the same editor in its inline form,
+with no foot. It wraps and grows with its draft up to the bottom
+composer's maximum height, then scrolls inside. It sits below its
+group's last message, so its growth pushes only the rows below it;
+the row's extent is measured again when the field changes height.
 
 The composer draws what the transcript draws. An empty line, also a
 quote's `>` alone, is compact, so one composer gap reads as one

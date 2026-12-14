@@ -29,6 +29,7 @@ import {
   formatSize,
   getAgentDir,
   getShellConfig,
+  SHELL_COMMAND_ENV_VAR,
   truncateHead,
   truncateTail,
   truncateLine,
@@ -655,7 +656,8 @@ function localCompletion(child: ChildProcess): Promise<ExecResult> {
 function localJob(registry: JobRegistry, shell: ReturnType<typeof getShellConfig>, command: string, cwd: string, options: Parameters<JobOperations["exec"]>[2]): ReturnType<BashOperations["exec"]> {
   if (options.signal?.aborted) return Promise.reject(new Error("aborted"));
   const stdin = shell.commandTransport === "stdin";
-  const child = spawn(shell.shell, stdin ? shell.args : [...shell.args, command], { cwd, env: options.env ?? getShellEnv(), detached: true, stdio: [stdin ? "pipe" : "ignore", "pipe", "pipe"] });
+  const env = options.env ?? getShellEnv();
+  const child = spawn(shell.shell, stdin || shell.commandTransport === "env" ? shell.args : [...shell.args, command], { cwd, env: shell.commandTransport === "env" ? { ...env, [SHELL_COMMAND_ENV_VAR]: command } : env, detached: true, stdio: [stdin ? "pipe" : "ignore", "pipe", "pipe"] });
   if (stdin) { child.stdin?.on("error", () => {}); child.stdin?.end(command); }
   const observed = observeJob(registry, { type: "local", child }, command, options, localCompletion(child));
   const data = jobData.bind(null, registry, observed.job);

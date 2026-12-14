@@ -101,12 +101,18 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
         weak var sidebar: Sidebar?
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            NotificationCenter.default.removeObserver(self, name: NSWindow.didResizeNotification, object: nil)
+            if let window {
+                NotificationCenter.default.addObserver(self, selector: #selector(hostResized), name: NSWindow.didResizeNotification, object: window)
+            }
             sidebar?.view.needsLayout = true
+        }
+        @objc private func hostResized() {
+            if let window { sidebar?.resizeToolbarHost(window) }
         }
         override func layout() {
             super.layout()
-            if let sidebar, let window, window !== sidebar.view.window,
-               abs(window.frame.width - sidebar.toolbarBandWidth(in: window)) > 0.5 { sidebar.view.needsLayout = true }
+            hostResized()
         }
         override func hitTest(_ point: NSPoint) -> NSView? {
             !isHiddenOrHasHiddenAncestor && bounds.contains(convert(point, from: superview)) ? self : nil
@@ -635,11 +641,7 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
             }
             titlebar.autoresizesSubviews = hasPaneHeader
         }
-        if let host = sessionTitle.window, host !== view.window {
-            var frame = host.frame
-            frame.size.width = toolbarBandWidth(in: host)
-            if host.frame != frame { host.setFrame(frame, display: false) }
-        }
+        if let host = sessionTitle.window { resizeToolbarHost(host) }
         for item in view.window?.toolbar?.items ?? [] where item.itemIdentifier.rawValue == "sessionTitle" {
             item.view?.appearance = list.appearance
         }
@@ -659,6 +661,15 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
         dockedGlass?.layer?.cornerRadius = 0
         #endif
     }
+    private func resizeToolbarHost(_ host: NSWindow) {
+        guard host !== view.window else { return }
+        let width = toolbarBandWidth(in: host)
+        guard abs(host.frame.width - width) > 0.5 else { return }
+        var frame = host.frame
+        frame.size.width = width
+        host.setFrame(frame, display: false)
+    }
+
     private func toolbarBandWidth(in host: NSWindow) -> CGFloat {
         guard let window = view.window else { return host.frame.width }
         let right = hasPaneHeader ? window.frame.maxX : window.convertPoint(toScreen: dock.convert(NSPoint(x: dock.bounds.maxX, y: dock.bounds.maxY), to: nil)).x

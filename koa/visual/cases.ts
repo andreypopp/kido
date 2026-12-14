@@ -4,6 +4,7 @@ export const fixtures: { name: string; setup?: "dots"; captures: Record<string, 
   {
     "name": "AllTopics",
     "captures": {
+      "reply-growth": "geometry",
       "all-light": "light",
       "all-dark": "dark",
       "topic-light": "light",
