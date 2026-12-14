@@ -109,7 +109,7 @@ import XCTest
         for _ in 0..<2 {
             XCTAssertTrue(palette.control(palette.field, textView: NSTextView(), doCommandBy: #selector(NSResponder.insertNewline(_:))))
         }
-        wait("the move arrives selected") { owner.shownWindow == window && owner.testModel?.selection.pane == pane && owner.testNavigationIdle }
+        wait("the move arrives selected") { owner.shownWindow == window && owner.testModel?.selection.pane == pane && !owner.testEditing && owner.testNavigationIdle }
         XCTAssertEqual(owner.testHistory.target(.back), .init(session: SessionID(number: 1), window: WindowID(number: 1), pane: PaneID(number: 2)))
         owner.navigateHistoryBack(nil)
         wait("Back selects the source window's repaired focus") { owner.shownWindow == WindowID(number: 1) && owner.testModel?.selection.pane == PaneID(number: 2) && owner.testNavigationIdle }
@@ -140,14 +140,14 @@ import XCTest
         let edge = try XCTUnwrap(PaletteEntry.moveStep(.place(pane: pane, window: destination), owner: owner).first { $0.id == .movePlace(4) })
         guard case .run(let moveEdge) = edge.operation else { return XCTFail("the edge row runs its move") }
         moveEdge()
-        wait("the edge move arrives") { owner.shownWindow == destination && owner.testModel?.selection.pane == pane && owner.testNavigationIdle }
+        wait("the edge move arrives") { owner.shownWindow == destination && owner.testModel?.selection.pane == pane && !owner.testEditing && owner.testNavigationIdle }
         XCTAssertEqual(owner.testModel?.layout.layout.window(destination)?.panes, [PaneID(number: 3), pane])
         let new = try XCTUnwrap(PaletteEntry.moveStep(.window(pane: pane), owner: owner).last)
         XCTAssertEqual(new.id, .moveNewWindow)
         guard case .run(let moveNew) = new.operation else { return XCTFail("New Window runs its move") }
         moveNew()
         wait("the new window arrives selected") {
-            owner.testModel?.layout.layout.windows.count == 3 && owner.shownWindow != destination && owner.testModel?.selection.pane == pane && owner.testNavigationIdle
+            owner.testModel?.layout.layout.windows.count == 3 && owner.shownWindow != destination && owner.testModel?.selection.pane == pane && !owner.testEditing && owner.testNavigationIdle
         }
         let created = try XCTUnwrap(owner.shownWindow)
         XCTAssertEqual(owner.testModel?.layout.layout.window(created)?.panes, [pane])
