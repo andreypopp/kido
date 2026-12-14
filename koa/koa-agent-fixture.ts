@@ -438,7 +438,7 @@ export const stubAgent = (fields: object): Agent => {
     agent.view.life ??= { type: "ready" };
     if (!agent.view.topics) Object.assign(agent.view, { topics: noTopics() });
     agent.view.unreadCounts ??= () => new Map();
-    agent.view.topicsState ??= () => topicSnapshot(agent.view.topics);
+    agent.view.topicsState ??= keep => topicSnapshot(agent.view.topics, undefined, keep);
     agent.view.root.message ??= "";
   }
   return agent;

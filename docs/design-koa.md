@@ -1518,11 +1518,11 @@ else stores a topic. The rules that a change can break:
   post does.
 - A topic is occupied by its messages, its `!` rows and the prompts
   queued for it (the view gives those, which the fold cannot see),
-  and its activity is the newest time of its messages and rows. An empty topic (also one that
-  only a job or a subagent names) is hidden, not deleted: it leaves
-  the list, and the state names for it the topic that received its
-  last message, so a page that shows it goes there. Its record stays:
-  hiding a topic does not free its place in the making order, so a
+  and its activity is the newest time of its messages and rows. The
+  list also keeps the shown topic and topics with live child rows.
+  Other empty topics are hidden, not deleted. When a move empties a
+  topic, the state can name the topic that received its last message.
+  Hiding a topic does not free its place in creation order, so a
   message that comes back shows it again with its colour and name.
 
 The view (`koa/koa-view.ts`) owns one fold value and changes it in
@@ -2029,7 +2029,7 @@ A child stands under the topic of its `spawn_agent` or `async_bash`
 call; a nested child under the topic of its ancestor that the root
 started; a merged topic's children under its target. A child with no
 topic, or whose topic is not listed, is not in the widget. The
-root's children are the sidebar records themselves: `topicChildren`
+root's children are the sidebar records themselves: `topicProjection`
 in `koa/koa.ts` reads the same walk as the record derivation
 (`liveRecords` in `koa/koa-status.ts`), without its budget. So a
 child is in the widget exactly while its record exists, with the
@@ -2373,9 +2373,9 @@ the root's topics, the tree (each agent's view, life, dialogs and the
 selection) and each agent's running jobs to the whole record set of
 the `topic` and `z` subtrees.
 
-Each live topic has one idle record, with its name (or "New topic")
-and its colour, so the sidebar shows the session's topics under the
-pane, whose own row is all topics (`app/design/sidebar/topic-rows.html`,
+The sidebar uses the widget's topic list and gives each non-archived
+entry one idle record with its name (or "New topic") and colour. The
+pane's own row is all topics (`app/design/sidebar/topic-rows.html`,
 form 1). Its address is
 `topic/<index>-<key>`: the index is the topic's place in the order of
 creation, eight hex digits; it never changes on an archive, a restore
