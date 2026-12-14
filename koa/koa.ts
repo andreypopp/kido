@@ -705,7 +705,7 @@ Everything after -- is message text.
         const prompt = promptBody(builtin && isRecord(value) ? { ...value, attachments: [] } : value);
         if ("error" in prompt) { respond(response, 400, JSON.stringify(prompt)); return; }
         const topic = isRecord(value) ? parseTopicId(value.topic) : undefined;
-        if (!agent.parent ? !topic : isRecord(value) && value.topic !== undefined) { respond(response, 400, JSON.stringify({ error: !agent.parent ? 'A topic is required' : 'A subagent has no topics' })); return; }
+        if (!agent.parent ? !topic && !builtin : isRecord(value) && value.topic !== undefined) { respond(response, 400, JSON.stringify({ error: !agent.parent ? 'A topic is required' : 'A subagent has no topics' })); return; }
         const bash = bashCommand(prompt.text);
         if (bash) {
           const refusal = prompt.attachments.length ? 'a command takes no attachments' : v.state.bash.some(item => item.phase !== 'completed') ? 'a command is already running' : v.state.bash.length >= MAX_PENDING_BASH ? 'too many commands wait for the turn to end' : !bash.command.trim() ? 'a command is required' : undefined;

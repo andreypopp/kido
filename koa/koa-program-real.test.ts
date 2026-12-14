@@ -35,6 +35,20 @@ test("history comes from the whole transcript and omits consecutive duplicates",
   assert.equal(result.entries.at(-1), "prompt 10");
 });
 
+test("root built-ins need no topic but prompts and bash do", { timeout: 20000 }, async t => {
+  const app = await realFixture(t, { replies: [] });
+  const post = (text: string) => app.post('prompt', { text, mode: 'prompt', attachments: [], topic: undefined });
+  const response = await post('/resume');
+  assert.equal(response.status, 200, await response.clone().text());
+  assert.deepEqual(await response.json(), { disposition: 'handled', row: false, action: { type: 'session', kind: 'resume' } });
+  for (const text of ['Hello', '!echo hello']) {
+    const refused = await post(text);
+    assert.equal(refused.status, 400);
+    assert.deepEqual(await refused.json(), { error: 'A topic is required' });
+  }
+  assert.deepEqual(app.provider.requests, []);
+});
+
 test("built-in commands never become prompts", { timeout: 20000 }, async t => {
   const app = await realFixture(t, { replies: [] });
   for (const text of ["/tree args", "/resume", "/new", "/copy", "/model", "/thinking"]) {
