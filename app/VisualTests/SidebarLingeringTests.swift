@@ -14,12 +14,12 @@ import XCTest
         let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
         window.contentView = list
         list.showFixture(fixtureSnapshot(window: 1, pane: 1, [("main", [
-            .item(fixtureItem(1, "parent", piLifecycle(.running(.init())), records: [
+            fixtureNode(1, "parent", piLifecycle(.running(.init())), records: [
                 .working(.init(id: "job/42", started: 3535_000_000_000, title: "Build app")),
                 .done(.init(id: "job/43", started: 0, title: "Run tests")),
                 .blocked(.init(id: "review", started: 0, title: "Review")),
                 .blocked(.init(id: "review/missing/check", started: 3710_000_000_000, title: "Check guides")),
-            ], serial: 1, mark: .running)),
+            ], serial: 1, mark: .running),
         ])]), expanded: [.pane(.init(number: 0), .init(number: 1))])
         for dark in [false, true] {
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
@@ -35,7 +35,7 @@ import XCTest
         child.pane.started = 0
         child.pane.parent = .init(number: 1)
         let snapshot = fixtureSnapshot(window: 1, pane: 1, [("main", [
-            fixtureNode(1, "parent", piLifecycle()), .item(child),
+            fixtureNode(1, "parent", piLifecycle()), .item(child, .init(number: 2)),
         ])])
         let row = try XCTUnwrap(sidebarRows(snapshot).first { $0.started != nil })
         let cell = SidebarCell(SidebarMetrics(try AppConfig.defaults().config.app.sidebar))

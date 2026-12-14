@@ -21,12 +21,12 @@ private func windowsFixture(_ state: KoSchema.AgentState = waiting(), mark: KoSc
     #expect(sidebarWindows(nil, projection: PaneProjection(nil), session: nil, surviving: []).statuses.isEmpty)
 }
 
-@Test func floatingAgentsStillMarkTheirWindowTab() throws {
-    guard case .item(var floating) = pane(1, window: 0, lifecycle: agent(waiting()), mark: .waiting) else { return }
-    floating.placement = .floating
-    let snapshot = makeSnapshot([pane(0), .item(floating)], client: 1, window: 0)
+@Test func floatingAgentsMarkTheirSessionButNotWindowTabs() throws {
+    guard case .item(let floating, _) = pane(1, window: 0, lifecycle: agent(waiting()), mark: .waiting) else { return }
+    let snapshot = makeSnapshot([pane(0)], client: 1, window: 0, floats: [floating])
     let projection = sidebarWindows(snapshot, projection: PaneProjection(snapshot), session: SessionID(number: 0), surviving: [WindowID(number: 0)])
-    #expect(projection.statuses[WindowID(number: 0)] == .waiting)
+    #expect(projection.statuses[WindowID(number: 0)] == .quiet)
+    #expect(sidebarSessionSummary(snapshot, session: SessionID(number: 0)).contains { $0.status == .waiting })
     #expect(sidebarRows(snapshot).compactMap { $0.target?.pane.number } == [0])
 }
 

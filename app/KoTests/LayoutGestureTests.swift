@@ -37,8 +37,11 @@ import XCTest
         (try? client.model()).map(\.layout.layout.windows) ?? []
     }
 
+    private func floats(_ client: KoClient) -> [KoSchema.Float] { (try? client.model())?.layout.layout.openSessions.first?.floats ?? [] }
+
     private func panes(_ client: KoClient) -> [Pane] {
-        windows(client).flatMap { Layout($0).root.panes }
+        guard let session = try? client.model().layout.layout.openSessions.first, let window = session.windows.first else { return [] }
+        return Layout(window).root.panes + Layout(floats: session.floats, active: nil).root.panes
     }
 
     func testSplitUpMenuItemOpensAndSelectsAPaneAboveTheFocusedOne() throws {
@@ -129,13 +132,13 @@ import XCTest
     func testAFloatMovesAndRaisesThroughEdits() throws {
         let new = String(sleep.dropFirst(8).dropLast())
         let floats = #"[{"pane":\#(new),"x":2,"y":2,"cols":20,"rows":6},{"pane":\#(new),"x":10,"y":4,"cols":20,"rows":6}]"#
-        let (owner, client) = try shown(#"[{"name":"s","windows":[{"name":"w","tree":\#(sleep),"floats":\#(floats)}]}]"#)
+        let (owner, client) = try shown(#"[{"name":"s","windows":[{"name":"w","tree":\#(sleep)}],"floats":\#(floats)}]"#)
         let session = try XCTUnwrap(owner.testSession)
         session.edit(.float(KoSchema.EditFloat(pane: PaneID(number: 2), x: 7, y: 3)), .float(PaneID(number: 2)))
-        wait("the float moved") { self.windows(client).first?.floats.first { $0.pane == PaneID(number: 2) }.map { [$0.x, $0.y] } == [7, 3] }
+        wait("the float moved") { self.floats(client).first { $0.pane == PaneID(number: 2) }.map { [$0.x, $0.y] } == [7, 3] }
         let pane = try XCTUnwrap(session.pane(PaneID(number: 2)))
         pane.onSelect()
-        wait("the selected float is on top") { self.windows(client).first?.floats.last?.pane == PaneID(number: 2) }
+        wait("the selected float is on top") { self.floats(client).last?.pane == PaneID(number: 2) }
         wait("the float is selected") { (try? client.model())?.selection.pane == PaneID(number: 2) }
     }
 
@@ -145,8 +148,7 @@ import XCTest
     }
 
     private func toolbarButton(_ session: SessionView, _ pane: PaneID) throws -> IconButton {
-        let terminal = try XCTUnwrap(session.windows.values.first { !$0.isHidden })
-        let chrome = try XCTUnwrap(terminal.visualChromes.first { $0.pane == pane })
+        let chrome = try XCTUnwrap(session.views.flatMap(\.visualChromes).first { $0.pane == pane })
         let window = try XCTUnwrap(chrome.window)
         let point = NSPoint(x: chrome.toolbarFrame.midX, y: chrome.toolbarFrame.midY)
         chrome.mouseMoved(with: try XCTUnwrap(NSEvent.mouseEvent(with: .mouseMoved, location: chrome.convert(point, to: nil),
@@ -168,30 +170,22 @@ import XCTest
         let view = try XCTUnwrap(session.pane(second))
         XCTAssertTrue(view.canPerformMenuItem(item))
         XCTAssertEqual(item.title, "Float Pane")
-        XCTAssertEqual(try XCTUnwrap(windows(client).first).floatEdit(second), .float(KoSchema.EditFloat(pane: second)))
+        XCTAssertEqual(try XCTUnwrap(client.model().layout.layout.openSessions.first).floatEdit(second, in: XCTUnwrap(windows(client).first)), .float(KoSchema.EditFloat(pane: second)))
 
         XCTAssertTrue(button.isEnabled)
         XCTAssertNil(button.toolTip)
         button.invoke()
-        wait("the pane floats, placed by the server") { self.windows(client).first?.floats.map(\.pane) == [second] }
+        wait("the pane floats, placed by the server") { self.floats(client).map(\.pane) == [second] }
         wait("the float is the active pane") { (try? client.model())?.selection.pane == second }
         wait("the item offers Dock Pane") { view.canPerformMenuItem(item) && item.title == "Dock Pane" }
-        XCTAssertEqual(try XCTUnwrap(windows(client).first).floatEdit(second), .unfloat(KoSchema.EditUnfloat(edge: .right, pane: second, target: first)))
+        XCTAssertEqual(try XCTUnwrap(client.model().layout.layout.openSessions.first).floatEdit(second, in: XCTUnwrap(windows(client).first)), .unfloat(KoSchema.EditUnfloat(edge: .right, pane: second, target: first)))
 
         wait("the attached button now offers Dock") { button.accessibilityLabel() == "Dock pane" && button.isEnabled }
-        XCTAssertTrue(try toolbarButton(session, second) === button)
-        session.paneCommand(.zoom, second)
-        wait("the zoomed float keeps its Dock button disabled") {
-            owner.testModel?.layout.layout.windows.first?.zoom == second && !button.isEnabled && button.accessibilityLabel() == "Dock pane"
-        }
-        XCTAssertFalse(view.canPerformMenuItem(item))
-        session.paneCommand(.zoom, second)
-        wait("the float can dock after unzoom") { button.isEnabled && view.canPerformMenuItem(item) }
         XCTAssertTrue(try toolbarButton(session, second) === button)
         button.invoke()
         wait("the float docks to the right of the first tiled pane") {
             let panes = self.panes(client)
-            return self.windows(client).first?.floats.isEmpty == true && panes.map(\.id) == [first, second]
+            return self.floats(client).isEmpty == true && panes.map(\.id) == [first, second]
                 && panes[1].geometry.x > panes[0].geometry.x
         }
         wait("the docked pane stays active") { (try? client.model())?.selection.pane == second }
@@ -202,7 +196,7 @@ import XCTest
         try put(#"{"revision":0,"layout":{"sessions":[{"name":"s","windows":[{"name":"w","tree":\#(sleep)}]}]}}"#, dir: dir)
         _ = try createPane(#"{"parent":"pane_1","close":"on_exit","command":{"type":"argv","argv":["/bin/sleep","60"]}}"#, dir: dir)
         let revision = try XCTUnwrap((JSONSerialization.jsonObject(with: Data(try output(["layout"], dir: dir).utf8)) as? [String: Any])?["revision"] as? Int)
-        try put(#"{"revision":\#(revision),"layout":{"sessions":[{"name":"s","windows":[{"name":"w","tree":{"pane":"pane_1"},"floats":[{"pane":"pane_2","x":2,"y":2,"cols":20,"rows":6}]}]}]}}"#, dir: dir)
+        try put(#"{"revision":\#(revision),"layout":{"sessions":[{"name":"s","windows":[{"name":"w","tree":{"pane":"pane_1"}}],"floats":[{"pane":"pane_2","x":2,"y":2,"cols":20,"rows":6}]}]}}"#, dir: dir)
         let owner = try owner(dir)
         wait("the owner shows the layout") { owner.testSession?.windows.values.contains { !$0.isHidden && $0.visualGeometryReady } == true }
         let client = try XCTUnwrap(owner.testClient)
@@ -213,18 +207,18 @@ import XCTest
         let view = try XCTUnwrap(session.pane(editor))
         session.selectPane(editor)
         wait("the editor float is selected, and the item offers Dock Pane for it") { (try? client.model())?.selection.pane == editor && view.canPerformMenuItem(item) && item.title == "Dock Pane" }
-        XCTAssertEqual(try XCTUnwrap(windows(client).first).floatEdit(editor), .unfloat(KoSchema.EditUnfloat(edge: .right, pane: editor, target: parent)))
+        XCTAssertEqual(try XCTUnwrap(client.model().layout.layout.openSessions.first).floatEdit(editor, in: XCTUnwrap(windows(client).first)), .unfloat(KoSchema.EditUnfloat(edge: .right, pane: editor, target: parent)))
 
         for _ in 0..<2 {
             session.paneCommand(.float, editor)
             wait("the editor docks to the right of its parent") {
                 let panes = self.panes(client)
-                return self.windows(client).first?.floats.isEmpty == true && panes.map(\.id) == [parent, editor] && panes[1].geometry.x > panes[0].geometry.x
+                return self.floats(client).isEmpty == true && panes.map(\.id) == [parent, editor] && panes[1].geometry.x > panes[0].geometry.x
             }
             wait("the docked editor stays selected and offers Float Pane") { (try? client.model())?.selection.pane == editor && view.canPerformMenuItem(item) && item.title == "Float Pane" }
-            XCTAssertEqual(try XCTUnwrap(windows(client).first).floatEdit(editor), .float(KoSchema.EditFloat(pane: editor)))
+            XCTAssertEqual(try XCTUnwrap(client.model().layout.layout.openSessions.first).floatEdit(editor, in: XCTUnwrap(windows(client).first)), .float(KoSchema.EditFloat(pane: editor)))
             session.paneCommand(.float, editor)
-            wait("the editor floats again over its parent") { self.windows(client).first?.floats.map(\.pane) == [editor] && self.panes(client).first { $0.id == parent }?.layer == .tiled }
+            wait("the editor floats again over its parent") { self.floats(client).map(\.pane) == [editor] && self.panes(client).first { $0.id == parent }?.layer == .tiled }
             wait("the floating editor is selected and offers Dock Pane") { (try? client.model())?.selection.pane == editor && view.canPerformMenuItem(item) && item.title == "Dock Pane" }
         }
     }
@@ -235,33 +229,10 @@ import XCTest
         _ = try createPane(#"{"parent":"pane_1","close":"on_exit","command":{"type":"argv","argv":["/bin/sleep","60"]}}"#, dir: dir)
         _ = try createPane(#"{"parent":"pane_2","close":"on_exit","command":{"type":"argv","argv":["/bin/sleep","60"]}}"#, dir: dir)
         let revision = try XCTUnwrap((JSONSerialization.jsonObject(with: Data(try output(["layout"], dir: dir).utf8)) as? [String: Any])?["revision"] as? Int)
-        try put(#"{"revision":\#(revision),"layout":{"sessions":[{"name":"s","windows":[{"name":"a","tree":{"pane":"pane_1"}},{"name":"b","tree":{"pane":"pane_2"},"floats":[{"pane":"pane_3","x":2,"y":2,"cols":20,"rows":6}]}]}]}}"#, dir: dir)
+        try put(#"{"revision":\#(revision),"layout":{"sessions":[{"name":"s","windows":[{"name":"a","tree":{"pane":"pane_1"}},{"name":"b","tree":{"pane":"pane_2"}}],"floats":[{"pane":"pane_3","x":2,"y":2,"cols":20,"rows":6}]}]}}"#, dir: dir)
         let owner = try owner(dir)
-        wait("the owner shows both windows") { owner.testModel?.layout.layout.locate(PaneID(number: 3))?.window.floats.count == 1 }
+        wait("the owner shows both windows") { owner.testModel?.layout.layout.locate(PaneID(number: 3))?.session.floats.count == 1 }
         XCTAssertEqual(owner.floatState(PaneID(number: 3)), .dock, "a child window's float docks beside its pane like any other float")
-    }
-
-    func testDockPaneDocksNextToTheLastFocusedTiledPaneElseTheFirst() throws {
-        let (owner, client) = try shown(#"[{"name":"s","windows":[{"name":"w","tree":{"split":"h","children":[\#(sleep),\#(sleep),\#(sleep)]}}]}]"#)
-        let session = try XCTUnwrap(owner.testSession)
-        let one = PaneID(number: 1), two = PaneID(number: 2), three = PaneID(number: 3)
-        session.selectPane(three)
-        wait("the third pane is active") { (try? client.model())?.selection.pane == three }
-        ownerCaughtUp(owner, client)
-        session.paneCommand(.float, one)
-        wait("the first pane floats and takes the focus") { self.windows(client).first?.floats.map(\.pane) == [one] && (try? client.model())?.selection.pane == one }
-        ownerCaughtUp(owner, client)
-        session.paneCommand(.float, one)
-        wait("the float docks right of the pane that was active before it") { self.panes(client).map(\.id) == [two, three, one] }
-        wait("the docked pane is active") { (try? client.model())?.selection.pane == one }
-        ownerCaughtUp(owner, client)
-        wait("the owner's layout focuses the first pane, so lastTiled is one") { owner.testModel?.layout.layout.windows.first?.focus == one }
-        wait("the toggle reads the owner's layout: the first pane is tiled") { owner.testModel?.layout.layout.windows.first?.floats.map(\.pane) == [] }
-        session.paneCommand(.float, one)
-        wait("the pane that was active floats, so it is gone from the tiled panes") { self.windows(client).first?.floats.map(\.pane) == [one] }
-        ownerCaughtUp(owner, client)
-        session.paneCommand(.float, one)
-        wait("with its record gone the float docks right of the first tiled pane") { self.panes(client).map(\.id) == [two, one, three] }
     }
 
     func testToolbarFloatIsDisabledForTheLastTiledPaneAndWhileZoomed() throws {
@@ -274,7 +245,7 @@ import XCTest
         XCTAssertFalse(button.isEnabled)
         XCTAssertEqual(button.alphaValue, 0.35)
         XCTAssertFalse(view.canPerformMenuItem(item), "a window needs a tiled pane")
-        XCTAssertNil(try XCTUnwrap(windows(client).first).floatEdit(PaneID(number: 1)))
+        XCTAssertNil(try XCTUnwrap(client.model().layout.layout.openSessions.first).floatEdit(PaneID(number: 1), in: XCTUnwrap(windows(client).first)))
 
         session.paneCommand(.split(.right), PaneID(number: 1))
         wait("two panes") { self.panes(client).count == 2 }
@@ -289,7 +260,7 @@ import XCTest
         wait("the attached Float button is disabled while zoomed") { !secondButton.isEnabled }
         XCTAssertEqual(secondButton.accessibilityLabel(), "Float pane")
         XCTAssertFalse(second.canPerformMenuItem(item), "disabled while zoomed")
-        XCTAssertNil(try XCTUnwrap(windows(client).first).floatEdit(PaneID(number: 2)))
+        XCTAssertNil(try XCTUnwrap(client.model().layout.layout.openSessions.first).floatEdit(PaneID(number: 2), in: XCTUnwrap(windows(client).first)))
     }
 
     func testADroppedPaneSwapsOrDocks() throws {

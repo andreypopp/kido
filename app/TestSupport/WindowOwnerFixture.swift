@@ -9,18 +9,19 @@ import SidebarFeed
     func testReceiveDirectoryAndWindow(_ snapshot: Snapshot) {
         let sessions = snapshot.sessions.map { session in
             let windows = session.nodes.compactMap { node -> KoSchema.Window? in
-                let items = node.items.filter { $0.placement == .tiled }
+                let items = node.items
                 guard let first = items.first else { return nil }
+                let window = node.window
                 let children = items.map { KoSchema.LeafNode.leaf(.init(cols: 80, pane: $0.id, rows: 24)) }
                 let tree = children.count == 1 ? children[0] : .split(.init(children: children, split: .h))
-                let floats = node.items.filter { $0.placement == .floating }.enumerated().map { index, item in
-                    KoSchema.Float(border: false, cols: 40, pane: item.id, rows: 12, title: item.pane.title, x: 0, y: 0, z: index)
-                }
-                return .init(cols: 80, floats: floats, focus: first.id, id: first.window, name: "", rows: 24, tree: tree, vars: [:])
+                return .init(cols: 80, focus: first.id, id: window, name: "", rows: 24, tree: tree, vars: [:])
             }
-            return KoSchema.Session.open(.init(id: session.id, name: session.name, vars: [:], windows: windows))
+            let floats = session.floats.enumerated().map { index, item in
+                KoSchema.Float(border: false, cols: 40, pane: item.id, rows: 12, title: item.pane.title, x: 0, y: 0, z: index)
+            }
+            return KoSchema.Session.open(.init(floats: floats, id: session.id, name: session.name, vars: [:], windows: windows))
         }
-        connection.testReadyDirectory(KoModel(idSpace: IDSpace(wire: "0123456789abcdef0123456789abcdef")!, instance: snapshot.serverInstance.description, layout: .init(layout: .init(sessions: sessions), revision: 0), now: snapshot.clock.now, outline: [], panes: snapshot.sessions.flatMap { $0.nodes.flatMap(\.items).map(\.pane) }, runtimes: [], selection: .init()))
+        connection.testReadyDirectory(KoModel(idSpace: IDSpace(wire: "0123456789abcdef0123456789abcdef")!, instance: snapshot.serverInstance.description, layout: .init(layout: .init(sessions: sessions), revision: 0), now: snapshot.clock.now, outline: [], panes: snapshot.sessions.flatMap { $0.items.map(\.pane) }, runtimes: [], selection: .init()))
         testReceive(snapshot)
     }
 }

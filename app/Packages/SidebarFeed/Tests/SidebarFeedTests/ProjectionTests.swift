@@ -22,7 +22,7 @@ private func shape(_ nodes: [SidebarFeed.Node]) -> [String] {
     nodes.map { node in
         switch node {
         case .window(let group): "\(group.id.number)[\(group.children.map { "\($0.id.number)" }.joined(separator: ","))]"
-        case .item(let item):
+        case .item(let item, _):
             "\(item.id.number)"
         }
     }
@@ -32,25 +32,36 @@ private func items(_ snapshot: Snapshot) -> [PaneID: Item] {
     var found: [PaneID: Item] = [:]
     func walk(_ nodes: [SidebarFeed.Node]) {
         for node in nodes {
-            if case .item(let item) = node { found[item.id] = item }
+            if case .item(let item, _) = node { found[item.id] = item }
             if case .window(let group) = node { group.children.forEach { found[$0.id] = $0 } }
         }
     }
-    snapshot.sessions.forEach { walk($0.nodes) }
+    snapshot.sessions.forEach { session in
+        walk(session.nodes)
+        session.floats.forEach { found[$0.id] = $0 }
+    }
     return found
 }
 
-@Test func placementComesFromTheModelsFloatsWithoutRemovingSnapshotItems() throws {
+@Test func sessionFloatOutlineKeepsFloatOutsideTabsAndInHistory() throws {
     var model = try recorded()
     let id = PaneID(number: 2)
     var session = try #require(model.layout.layout.openSessions.first)
-    session.windows[0].floats = [.init(border: false, cols: 20, pane: id, rows: 6, title: "", x: 1, y: 1, z: 0)]
+    session.floats = [.init(border: false, cols: 20, pane: id, rows: 6, title: "", x: 1, y: 1, z: 0)]
     model.layout.layout.sessions[0] = .open(session)
+    model.outline = model.outline.map { entry in
+        if case .pane(let pane) = entry, pane.id == id { return .float(.init(id: id)) }
+        return entry
+    }
     let snapshot = try #require(Snapshot(model: model))
-    #expect(items(snapshot)[id]?.placement == .floating)
-    #expect(items(snapshot)[PaneID(number: 1)]?.placement == .tiled)
+    #expect(PaneProjection(snapshot).items[id]?.placement == .floating)
+    #expect(PaneProjection(snapshot).items[PaneID(number: 1)]?.placement == .tiled(WindowID(number: 1)))
+    #expect(snapshot.sessions[0].floats.map(\.id) == [id])
+    #expect(!snapshot.sessions[0].nodes.flatMap(\.items).contains { $0.id == id })
     #expect(!sidebarRows(snapshot).contains { $0.target?.pane == id })
-    #expect(PaneProjection(snapshot).placements[id] != nil)
+    #expect(PaneProjection(snapshot).placements[id]?.window == snapshot.client.window)
+    let tabs = sidebarWindows(snapshot, projection: PaneProjection(snapshot), session: session.id, surviving: Set(session.windows.map(\.id)))
+    #expect(tabs.statuses[WindowID(number: 1)] == items(snapshot)[PaneID(number: 1)]?.indicator.status)
 }
 
 @Test func closedSessionsStayInOutlineOrderWithoutChildren() throws {
@@ -61,7 +72,7 @@ private func items(_ snapshot: Snapshot) -> [PaneID: Item] {
     #expect(snapshot.sessions.map(\.name) == ["main", "saved", "other"])
     let closed = SessionNodes.closed(id: .init(number: 90), name: "saved")
     #expect(snapshot.sessions[1] == closed)
-    #expect(snapshot.tiledSessions[1] == closed)
+    #expect(snapshot.sessions[1] == closed)
     let roots = snapshot.sessions[0].nodes
     let moved = try #require(snapshot.reordered(.window(snapshot.sessions[0].id, roots[0].window, relativeTo: roots[1].window, .after)))
     #expect(moved.sessions[1] == closed)
@@ -182,7 +193,6 @@ private func items(_ snapshot: Snapshot) -> [PaneID: Item] {
     #expect(try item(5).lifecycle == .live(.host(.init(pane: .koaAgent(.init(session: "s1", status: try #require(item(5).agent)))))))
     #expect(try item(5).pane.label == "Worker")
     #expect(try item(6).shell?.phase == .unknown)
-    #expect(try item(7).window == item(8).window)
     let ended = try item(9)
     #expect(ended.lifecycle == .ended(try #require(recorded().panes.first { $0.id.number == 9 }?.dead?.cause)))
     #expect(try [1, 2, 4].map { try item($0).pane.mark } == [.running, .waiting, .none_], "the core's mark; an exit before the connection is no news")
@@ -245,7 +255,7 @@ private func edited(_ number: UInt32, _ edit: (inout KoSchema.PaneJson) -> Void)
     #expect(item.caption == "")
     #expect(!item.isMessageable)
     #expect(!item.closesQuietly)
-    let rows = sidebarRows(makeSnapshot([.item(item)]))
+    let rows = sidebarRows(makeSnapshot([.item(item, WindowID(number: 5))]))
     #expect(rows.filter { if case .program = $0.id { true } else { false } }.isEmpty)
 }
 

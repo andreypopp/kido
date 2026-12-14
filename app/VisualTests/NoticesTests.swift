@@ -126,20 +126,20 @@ import XCTest
         try await wait("owner ready") { owner.connection.model?.panes.isEmpty == false && owner.testClient != nil }
         let client = try XCTUnwrap(owner.testClient)
         let model = try client.model()
-        let window = try XCTUnwrap(model.layout.layout.windows.first?.id)
+        let session = try XCTUnwrap(model.layout.layout.openSessions.first?.id)
         let gate = URL(fileURLWithPath: dir).appendingPathComponent("page-exit-gate")
         XCTAssertEqual(mkfifo(gate.path, 0o600), 0)
         var received: [KoSchema.ProgramFailure] = []
         owner.connection.programFailed = { failure in received.append(failure); owner.showProgramFailure(failure) }
         let command = "read line < '\(gate.path)'; printf 'first\\nlast\\n'; exit 3"
-        let edited = try client.edit(.addFloat(.init(cols: 40, new: .init(command: .page(.init(argv: ["/bin/sh", "-c", command])), fixedTitle: "Failing page"), rows: 10, window: window, x: 0, y: 0)))
+        let edited = try client.edit(.addFloat(.init(cols: 40, new: .init(command: .page(.init(argv: ["/bin/sh", "-c", command])), fixedTitle: "Failing page"), rows: 10, session: session, x: 0, y: 0)))
         guard case .pane(let created) = edited.target else { return XCTFail("Expected a new page pane") }
         try await Task.detached { try Data("go\n".utf8).write(to: gate) }.value
         try await wait("failure and removal") { received.count == 1 && owner.connection.model?.panes.contains { $0.id == created.pane } == false }
         XCTAssertEqual(received[0].title, "Failing page")
         XCTAssertEqual(received[0].command, ["/bin/sh", "-c", command])
         XCTAssertEqual(received[0].output, "first\nlast\n")
-        XCTAssertEqual(received[0].window, window)
+        XCTAssertNil(received[0].window)
         XCTAssertEqual(owner.notices.testTransients.entries.last?.title, "Failing page exited with status 3")
         XCTAssertNotNil(owner.notices.lastOutput)
     }
@@ -281,7 +281,7 @@ import XCTest
                     let current = try JSONDecoder().decode(KoSchema.Snapshot.self, from: Data(try await ko(["api", "/layout"], dir: dir).utf8))
                     let session = try XCTUnwrap(current.layout.openSessions.first)
                     let window = try XCTUnwrap(session.windows.first)
-                    let applied = try await ko(layoutPut(#"{"revision":\#(current.revision),"layout":{"sessions":[{"id":"\#(session.id)","name":"main","windows":[{"id":"\#(window.id)","name":"make verify","tree":\#(tree)\#(floats)}]}]}}"#, dir: dir), dir: dir)
+                    let applied = try await ko(layoutPut(#"{"revision":\#(current.revision),"layout":{"sessions":[{"id":"\#(session.id)","name":"main","windows":[{"id":"\#(window.id)","name":"make verify","tree":\#(tree)}]\#(floats)}]}}"#, dir: dir), dir: dir)
                     guard let snapshot = try? JSONDecoder().decode(KoSchema.Snapshot.self, from: Data(applied.utf8)) else {
                         XCTFail(applied)
                         return

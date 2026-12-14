@@ -1053,7 +1053,7 @@ import XCTest
     // ko draws the float with the highest z on top.
     private func waitForZ(_ pane: PaneID, _ expected: Int) async throws {
         try await wait("pane \(pane) at z-index \(expected)", within: 2) {
-            self.koModel.map(\.layout.layout.windows)?.flatMap(\.floats).first { $0.pane == pane }?.z == expected
+            self.koModel.map(\.layout.layout.openSessions)?.flatMap(\.floats).first { $0.pane == pane }?.z == expected
         }
     }
 

@@ -102,14 +102,15 @@ typealias AppWindow = StressWindow
             NSApp.terminate(nil)
             return
         }
-        let items = owner.stressState.3?.sessions.flatMap { $0.nodes.flatMap(\.items) } ?? []
-        for item in items {
-            if item.placement == .tiled, let parent = item.pane.parent,
-               let parentWindow = owner.stressModel?.layout.layout.locate(parent)?.window.id,
-               parentWindow != item.window, case .live(let kind) = item.lifecycle,
-               case .terminal = kind.local, childWindows.insert(item.window).inserted {
+        let entries = owner.projection.items.values
+        for entry in entries {
+            let item = entry.item
+            if case .tiled(let window) = entry.placement, let parent = item.pane.parent,
+               case .tiled(let parentWindow)? = owner.stressModel?.layout.layout.locate(parent)?.place,
+               parentWindow.id != window, case .live(let kind) = item.lifecycle,
+               case .terminal = kind.local, childWindows.insert(window).inserted {
                 counts["child-window-seen", default: 0] += 1
-                log(["event": "child-window-seen", "window": item.window.description, "pane": item.id.description])
+                log(["event": "child-window-seen", "window": window.description, "pane": item.id.description])
             }
         }
         guard waiting == nil else {
@@ -241,7 +242,7 @@ typealias AppWindow = StressWindow
 
     // One random edit of the shown window, through the owner's editor as a gesture sends it.
     private func layoutEdit(_ pane: PaneView) {
-        guard let window = owner.stressModel?.layout.layout.locate(pane.pane)?.window else { return }
+        guard case .tiled(let window)? = owner.stressModel?.layout.layout.locate(pane.pane)?.place else { return }
         let tiled = Layout(window).root.panes
         let other = tiled[random(tiled.count)].id
         let edges: [KoSchema.Edge] = [.left, .right, .top, .bottom]
@@ -261,7 +262,7 @@ typealias AppWindow = StressWindow
     // A pane of a hidden window gets a new size and back, then its window is shown.
     private func hiddenResize(_ all: [NSView]) {
         guard let hidden = all.compactMap({ $0 as? PaneView }).first(where: { $0.isHiddenOrHasHiddenAncestor }),
-              let (session, window) = owner.stressModel?.layout.layout.locate(hidden.pane) else { return }
+              let (session, place) = owner.stressModel?.layout.layout.locate(hidden.pane), case .tiled(let window) = place else { return }
         owner.stressEdit(.resizeBy(KoSchema.EditResizeBy(delta: 3, edge: .right, pane: hidden.pane)))
         owner.stressEdit(.resizeBy(KoSchema.EditResizeBy(delta: 3, edge: .left, pane: hidden.pane)))
         owner.perform(.selectWindow(session.id, window.id))
@@ -284,7 +285,7 @@ typealias AppWindow = StressWindow
         let (current, navigation, session, _) = owner.stressState
         let shown = session?.windows.filter { !$0.value.isHidden }.keys.map { $0 } ?? []
         let selectedFloat = model.selection.pane.flatMap { pane in
-            model.layout.layout.locate(pane)?.window.floats.contains { $0.pane == pane } == true ? pane : nil
+            if case .float? = model.layout.layout.locate(pane)?.place { pane } else { nil }
         }
         let selectionShown = selectedFloat.map { pane in
             guard let view = session?.pane(pane), let host = view.window as? FloatWindow else { return false }

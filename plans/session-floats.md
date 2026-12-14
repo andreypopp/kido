@@ -82,7 +82,8 @@ it or closes it.
    client that has a float.
 10. **Zoom.** `Window.zoom` names a tiled pane of the window.
     `Zoom` and `ToggleZoom` on a float are refused ("a float cannot
-    zoom"). Floats show over a zoomed window, as today.
+    zoom"). Floats show over a zoomed window, in every client: as
+    today in Kido.app, and new in ko_tui (section 5).
 11. **Window close.** `Remove::Window` takes the window's tiled panes
     and their descendants. A float goes with it only as a descendant
     (the parent cascade is unchanged, so koa's editor float still
@@ -362,12 +363,20 @@ drag on the sidebar, the other palette commands of rule 10).
 **ko_tui.** The client draws the floats of the shown session over the
 shown window, whichever window of the session that is, in `z` order
 after the tree (`geometry.rs`, which takes the session's floats beside
-the window). A float that does not fit the pane area is moved into it
-by the least distance; one that is larger is cut at the right and the
-bottom (decision 3). The draw sends no edit. The planner checks that
+the window). The pane area is the shown window's cols and rows, not
+the terminal's size. A float's box is its content, plus one cell on
+each side when it has a border. A box that does not fit the area is
+moved into it by the least distance; one that is larger starts at 0
+on that axis and its content is cut at the right or the bottom, with
+the border on all four sides (decision 3). The draw sends no edit.
+The floats are drawn over a zoomed window too, where ko_tui hides
+them today: a float cannot be the zoomed pane any more, and a hidden
+float could be the client's active pane. The planner checks that
 the renderer draws a frame larger than its rectangle; pane resizes
 already race with frames. The pane cycle is the window's tiled panes,
-then the session's floats. `C-a *` on a float docks to the right of
+then the session's floats in `z` order, lowest first. `C-a ;` (the
+last pane) may name a pane tiled in the shown window or a float of
+its session. `C-a *` on a float docks to the right of
 the shown window's `focus`; the fallback to `last.panes` goes. `C-a
 *` on a tiled pane sends `Edit::Float` without geometry, and the core
 places it (rule 6). A float is never a neighbour, as today.
@@ -376,28 +385,44 @@ places it (rule 6). A float is never a neighbour, as today.
 window, on screen across tab and session switches. The change removes
 the window membership below that:
 
-- One holder for each ko session, owned by `SessionView`, has the
-  session's float hosts, the float gesture state and the remembered
-  docked geometry (`PaneHost`'s float states). `WindowView` keeps
-  only tiled panes. Deleted: `takeFloatHosts(for:)` and
-  `adoptFloatHosts` between WindowViews at a dock, `hasFloatState`
-  and `hasFloats` in the eviction rule, the reconcile case "a float
-  that closes while its window is hidden". The adoption between Kido
-  windows (`WindowOwner.reconcileFloats`) stays, at the holder.
+- One float layer for each ko session, owned by `SessionView`: a
+  `WindowView` whose content is the session's floats
+  (`WindowView.Content`: a window or a session's floats, in place of
+  the optional `windowID`). It is what a hidden `WindowView` with
+  floats is today, so the hosts, the float gestures and the
+  remembered docked geometry stay in their code. A window's
+  `WindowView` has tiled panes only. A pane that changes between
+  tiled and floating moves its pane view and chrome between the two
+  views; the remembered geometry stays in the layer. Deleted: the
+  host moves between WindowViews at a dock (`takeFloatHosts(for:)`),
+  `hasFloatState` and `hasFloats` in the eviction rule, and the
+  float half of the hidden window's reconcile. The adoption between
+  Kido windows (`WindowOwner.reconcileFloats`) stays, layer to
+  layer.
 - Position: a float with the layout's position follows its cells in
-  the owner's pane area, which no longer depends on the shown window.
+  the client's own viewport: the cell grid that the pane area's
+  bounds and the cell size give, never the cols and rows of a ko
+  window. So a tab switch to a window of another size moves no float.
   The server never clamps, so every change of the layout's `x` or `y`
   is another client's move and releases a local frame; the stored
-  room of `releaseMovedFloats` goes. A float can be larger than the
-  pane area. A change of the cell size sends a `float` edit with the
-  new `cell_px`.
-- Focus: the selection's window is the shown window, also while a
-  float is key (rule 8), so `WindowOwner.shownWindow` and the
-  per-window "tiled pane that was active last" (`WindowOwner.swift`
-  near line 263) are candidates for deletion; the planner confirms.
-  Dock Pane docks beside the `focus` of the window that the main
-  window shows when it shows the float's session, else of that
-  session's last window, which it shows first.
+  room of `releaseMovedFloats` goes. A resize of the pane area
+  writes nothing: a float with a local frame keeps its screen origin
+  (the screen rule `constrainFloats` still runs), and its size stays
+  the layout's. The earlier "it may shrink" was the server's clamp
+  into the ko window and is void, so a float can be larger than a
+  shrunk pane area. What the app sends for a move or a resize
+  gesture stays clamped, into the client's viewport in place of the
+  window's room. A change of the cell size sends a `float` edit with
+  the new `cell_px`.
+- Focus: a window's `focus` is its last active tiled pane (rule 8),
+  so the per-window "tiled pane that was active last"
+  (`WindowOwner.lastTiled`) goes. `WindowOwner.shownWindow` stays: a
+  focus route that lands on a float of another session must not
+  switch the main window, and after a dock into another Kido window
+  the client's selection still follows the pane. Dock Pane docks
+  beside the `focus` of the window that the main window shows when
+  it shows the float's session, else of that session's last shown
+  window, which it shows first (D4).
 - Option drag: the target is a tiled pane of any main window that
   shows the float's session. `floatDropView` loses nothing but the
   wording.
@@ -410,8 +435,12 @@ the window membership below that:
 **koa.** `koa/koa-float.ts` reads and writes `session.floats`.
 `floatRect` centres the float over the parent: the parent's tiled
 rectangle in its window, or the parent float's own rectangle. A
-parent under the minimum gives way to its whole window (tiled) or
-keeps the minimum size at the parent's origin (float). The new float
+tiled parent keeps today's rule, with koa's own fit to the window.
+Over a floating parent the size is the larger of the minimum and 80%
+of the parent on each axis, centred in the parent's rectangle, with
+no border inset and no clamp against a window; when either dimension
+of the parent is under the minimum, the float has the minimum size
+(60 by 16) at the parent's origin. The new float
 takes the `cell_px` of the parent's window or float. The watch for
 the float's end reads the session's list. `koa/testdata/fake_ko` and
 `koa/visual/driver.ts` follow. In the terminal client the editor
@@ -599,10 +628,11 @@ top-level session's review.
 Look answers of `@kido-app-design` (2026-12-13; the designer's, not
 the user's):
 
-- **D1. The float's window title** is "<pane title> — <session>". A
-  remote session adds its location after the session, in the form
-  of the main window's title, so that two sessions of one name on
-  two hosts differ.
+- **D1. The float's window title** is "<pane title> — <session>",
+  and for a remote session "<pane title> — <hostTitle> / <session>":
+  the part after the dash is the main window's title string for that
+  session, so the two windows read the same in the Dock menu and
+  Mission Control.
 - **D2. A float's status marks.** No tab shows them. The session's
   aggregate includes them: the session menu, a folded session
   head's dots, the notifications and the Dock badge, as today. No

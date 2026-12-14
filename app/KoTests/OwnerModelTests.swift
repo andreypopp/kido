@@ -41,7 +41,7 @@ import XCTest
     private func items(_ owner: WindowOwner) -> [Item] {
         func items(_ node: SidebarFeed.Node) -> [Item] {
             switch node {
-            case .item(let item): [item]
+            case .item(let item, _): [item]
             case .window(let group): group.children
             }
         }

@@ -12,8 +12,8 @@ final class FloatWindow: OwnerWindow {
 
     enum Position: Equatable {
         case layout
-        case dragging(frame: CGRect, sent: CellPoint?, room: CGSize?)
-        case awaitingMove(frame: CGRect, sent: CellPoint, room: CGSize?)
+        case dragging(frame: CGRect, sent: CellPoint?)
+        case awaitingMove(frame: CGRect, sent: CellPoint)
         case local(frame: CGRect, sent: CellPoint)
         case awaitingDock(frame: CGRect)
     }

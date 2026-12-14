@@ -11,7 +11,6 @@ extension KoSchema.Live {
 }
 
 extension KoSchema.Window {
-    // The panes of the tree in document order, then the floats.
     public var panes: [PaneID] {
         func leaves(_ node: KoSchema.LeafNode) -> [PaneID] {
             switch node {
@@ -19,7 +18,7 @@ extension KoSchema.Window {
             case .split(let split): split.children.flatMap(leaves)
             }
         }
-        return leaves(tree) + floats.map(\.pane)
+        return leaves(tree)
     }
 }
 
@@ -30,7 +29,14 @@ extension KoSchema.ModelJson {
     // first one) and that window's focus.
     public var current: (session: KoSchema.OpenSession, window: KoSchema.Window, pane: PaneID)? {
         let sessions = layout.layout.openSessions
-        if let pane = selection.pane, let (session, window) = layout.layout.locate(pane) { return (session, window, pane) }
+        if let pane = selection.pane, let (session, place) = layout.layout.locate(pane) {
+            let window: KoSchema.Window?
+            switch place {
+            case .tiled(let tiled): window = tiled
+            case .float: window = session.windows.first { $0.id == selection.window } ?? session.windows.first
+            }
+            if let window { return (session, window, pane) }
+        }
         guard let session = sessions.first(where: { $0.id == selection.session }) ?? sessions.first,
               let window = session.windows.first(where: { $0.id == selection.window }) ?? session.windows.first else { return nil }
         return (session, window, window.focus)
@@ -58,10 +64,14 @@ extension KoSchema.Layout {
     public func session(_ id: SessionID) -> KoSchema.OpenSession? { openSessions.first { $0.id == id } }
     public func window(_ id: WindowID) -> KoSchema.Window? { windows.first { $0.id == id } }
 
-    // The session and window that hold the pane.
-    public func locate(_ pane: PaneID) -> (session: KoSchema.OpenSession, window: KoSchema.Window)? {
+    public enum Place: Equatable, Sendable {
+        case tiled(KoSchema.Window), float(KoSchema.Float)
+    }
+
+    public func locate(_ pane: PaneID) -> (session: KoSchema.OpenSession, place: Place)? {
         for session in openSessions {
-            if let window = session.windows.first(where: { $0.panes.contains(pane) }) { return (session, window) }
+            if let window = session.windows.first(where: { $0.panes.contains(pane) }) { return (session, .tiled(window)) }
+            if let float = session.floats.first(where: { $0.pane == pane }) { return (session, .float(float)) }
         }
         return nil
     }

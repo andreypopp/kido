@@ -36,8 +36,8 @@ import XCTest
             owner.sidebar.isCollapsed = false
             let snapshot = fixtureSnapshot(window: 1, pane: 1, [("main", [
                 .window(.init(id: .init(number: 1), children: [
-                    fixtureItem(1, window: 1, "kido", piLifecycle(), mark: .running),
-                    fixtureItem(2, window: 1, "Terminal", shellLifecycle()),
+                    fixtureItem(1, "kido", piLifecycle(), mark: .running),
+                    fixtureItem(2, "Terminal", shellLifecycle()),
                 ])),
             ])])
             owner.testReceive(snapshot)

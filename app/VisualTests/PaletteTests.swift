@@ -552,7 +552,7 @@ import PaneGeometry
                 KoSchema.Candidate(session: session.id, target: .init(pane: PaneID(number: 3), record: ""), title: "sidebar-mockup", window: WindowID(number: 2)),
                 KoSchema.Candidate(session: session.id, target: .init(pane: PaneID(number: 4), record: ""), title: "pi-ui", window: WindowID(number: 3))]
             probe.install(owner)
-            let source = PromptSource(owner: owner, connection: owner.connection, instance: try XCTUnwrap(owner.snapshot).serverInstance, session: session.id, window: near.window, pane: PaneID(number: 0), windowName: "app")
+            let source = PromptSource(owner: owner, connection: owner.connection, instance: try XCTUnwrap(owner.snapshot).serverInstance, session: session.id, window: try XCTUnwrap(near.window), pane: PaneID(number: 0), windowName: "app")
             let typed = "Look at the failing e2e test in the build log.\nIt reports failed where completed is expected.\nFind the cause and propose a fix."
             let q1 = "--- FAIL: TestRunChildOutcome (2.03s)\n    run_test.go:88: outcome = \"failed\", want \"completed\""
             let q2 = "M lib/run.ml\nM lib/reap.ml"

@@ -433,7 +433,7 @@ let rawEchoScript = "while IFS= read -r -k 1 -u 0 byte; do printf '%s' \"$byte\"
         }
         func node(_ node: SidebarFeed.Node) -> SidebarFeed.Node {
             switch node {
-            case .item(let i): .item(item(i))
+            case .item(let i, let window): .item(item(i), window)
             case .window(let group): .window(.init(id: group.id, children: group.children.map(item)))
             }
         }
@@ -441,7 +441,7 @@ let rawEchoScript = "while IFS= read -r -k 1 -u 0 byte; do printf '%s' \"$byte\"
         snapshot.sessions = snapshot.sessions.map { session in
             switch session {
             case .closed: return session
-            case .open(let id, let name, let nodes): return .open(id: id, name: name, nodes: nodes.map(node))
+            case .open(let id, let name, let nodes, let floats): return .open(id: id, name: name, nodes: nodes.map(node), floats: floats)
             }
         }
         return snapshot

@@ -15,28 +15,6 @@
           "windows" : [
             {
               "cols" : 80,
-              "floats" : [
-                {
-                  "border" : false,
-                  "cols" : 20,
-                  "pane" : "pane_5",
-                  "rows" : 6,
-                  "title" : "",
-                  "x" : 12,
-                  "y" : 6,
-                  "z" : 0
-                },
-                {
-                  "border" : false,
-                  "cols" : 28,
-                  "pane" : "pane_4",
-                  "rows" : 8,
-                  "title" : "",
-                  "x" : 6,
-                  "y" : 4,
-                  "z" : 1
-                }
-              ],
               "focus" : "pane_1",
               "id" : "window_1",
               "name" : "tiles",
@@ -72,9 +50,6 @@
             },
             {
               "cols" : 80,
-              "floats" : [
-
-              ],
               "focus" : "pane_6",
               "id" : "window_2",
               "name" : "zoomed",
@@ -98,6 +73,28 @@
 
               },
               "zoom" : "pane_7"
+            }
+          ],
+          "floats" : [
+            {
+              "border" : false,
+              "cols" : 20,
+              "pane" : "pane_5",
+              "rows" : 6,
+              "title" : "",
+              "x" : 12,
+              "y" : 6,
+              "z" : 0
+            },
+            {
+              "border" : false,
+              "cols" : 28,
+              "pane" : "pane_4",
+              "rows" : 8,
+              "title" : "",
+              "x" : 6,
+              "y" : 4,
+              "z" : 1
             }
           ]
         }
@@ -131,18 +128,6 @@
     },
     {
       "depth" : 0,
-      "id" : "pane_5",
-      "type" : "pane",
-      "window" : "window_1"
-    },
-    {
-      "depth" : 0,
-      "id" : "pane_4",
-      "type" : "pane",
-      "window" : "window_1"
-    },
-    {
-      "depth" : 0,
       "id" : "pane_6",
       "type" : "pane",
       "window" : "window_2"
@@ -152,6 +137,14 @@
       "id" : "pane_7",
       "type" : "pane",
       "window" : "window_2"
+    },
+    {
+      "id" : "pane_5",
+      "type" : "float"
+    },
+    {
+      "id" : "pane_4",
+      "type" : "float"
     }
   ],
   "panes" : [

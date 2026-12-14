@@ -8,11 +8,10 @@ private func numbers(_ rows: [SidebarRow]) -> [UInt32] { rows.compactMap { $0.ta
 private func programs(_ rows: [SidebarRow]) -> [String] { rows.filter { if case .program = $0.id { true } else { false } }.map(\.title) }
 
 @Test func tiledChildrenStayVisibleAtRootDepthAndFloatsHaveNoRows() {
-    guard case .item(var floating) = pane(2, window: 0, parent: 0, records: [.blocked(.init(id: "float/task"))]) else { return }
-    floating.placement = .floating
-    let nodes = [group(0, [pane(1, window: 0, parent: 0), pane(0), .item(floating), pane(3, window: 0, parent: 2)])]
+    guard case .item(let floating, _) = pane(2, window: 0, parent: 0, records: [.blocked(.init(id: "float/task"))]) else { return }
+    let nodes = [group(0, [pane(1, window: 0, parent: 0), pane(0), pane(3, window: 0, parent: 2)])]
     for focus in [away, 0, 1, 2, 3] {
-        let snapshot = makeSnapshot(nodes, client: focus, window: 0)
+        let snapshot = makeSnapshot(nodes, client: focus, window: 0, floats: [floating])
         let rows = sidebarRows(snapshot)
         #expect(numbers(rows) == [1, 0, 3])
         #expect(rows.filter { $0.target != nil }.map(\.indent) == [0, 0, 0])
@@ -53,7 +52,7 @@ private func programs(_ rows: [SidebarRow]) -> [String] { rows.filter { if case 
     let rows = sidebarRows(makeSnapshot([node]), expanded: [.pane(SessionID(number: 0), PaneID(number: 0))])
     #expect(rows.first?.title == "Configuration")
     #expect(rows.first?.secondText == "Saving 25%")
-    if case .item(let item) = node {
+    if case .item(let item, _) = node {
         #expect(item.pane.rootCloseable)
         #expect(!item.acceptsRootClose)
     }
@@ -224,9 +223,8 @@ private func fixture(client: Int = 0, sessions: [Int] = [0], grouped: Bool = fal
 }
 
 @Test func scopeUsesShownSessionAndShortcutOrderInsteadOfFloatFocus() {
-    guard case .item(var floating) = pane(9) else { return }
-    floating.placement = .floating
-    let snapshot = makeSnapshot([pane(0), group(1, [pane(1), pane(3, window: 1)]), .item(floating)], client: 9, clientSession: 1, sessions: [0, 1])
+    guard case .item(let floating, _) = pane(9) else { return }
+    let snapshot = makeSnapshot([pane(0), group(1, [pane(1), pane(3, window: 1)])], client: 9, clientSession: 1, sessions: [0, 1], floats: [floating])
     let scope = SidebarScope(session: SessionID(number: 0), presentation: .selected(window: WindowID(number: 1), pane: snapshot.client),
                              windows: [9, 1, 0].map { WindowID(number: UInt32($0)) })
     let rows = SidebarFeed.sidebarRows(snapshot, scope: scope, expanded: [])
@@ -408,7 +406,7 @@ func paneFocusAndIndentMatrix(_ nested: Bool, _ multi: Bool) throws {
         #expect(row.title == title)
         #expect(row.quietShell == quiet)
         if case .live(let kind) = lifecycle, case .terminal(let shell) = kind.local, case .pending(let exit) = shell.phase,
-           case .item(let item) = snapshot.sessions[0].nodes[0] {
+           case .item(let item, _) = snapshot.sessions[0].nodes[0] {
             #expect(item.lastCommand == exit.last)
         }
         #expect(row.status == status)
@@ -503,9 +501,9 @@ func paneFocusAndIndentMatrix(_ nested: Bool, _ multi: Bool) throws {
         RuntimeMark.known(.init(kind: .ssh, name: name, source: .config, state: state), routed: routed)
     }
     func item(_ id: Int, _ runtime: RuntimeMark?) -> Node {
-        guard case .item(var item) = pane(id, title: "pane-\(id)") else { preconditionFailure() }
+        guard case .item(var item, _) = pane(id, title: "pane-\(id)") else { preconditionFailure() }
         item.runtime = runtime
-        return .item(item)
+        return .item(item, WindowID(number: UInt32(id)))
     }
     let tree = [item(0, mark("buildbox")), item(1, mark("buildbox", routed: true)),
                 item(2, mark("py311")), item(3, mark("py311")), item(4, nil), item(5, mark("buildbox")), item(6, nil),

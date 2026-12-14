@@ -39,7 +39,7 @@ func splitTree(_ axis: String, _ children: [String]) -> String { #"{"split":"\#(
 private func marked(_ node: SidebarFeed.Node, _ runtime: RuntimeMark?) -> SidebarFeed.Node {
     var item = node.item
     item.runtime = runtime
-    return .item(item)
+    return .item(item, node.window)
 }
 
 private func runtimeMark(_ name: String, _ state: KoSchema.LinkState = .up, kind: KoSchema.RuntimeKind = .ssh, routed: Bool = false) -> RuntimeMark {

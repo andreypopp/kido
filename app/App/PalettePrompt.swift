@@ -263,7 +263,9 @@ final class PalettePrompt: NSView, NSTextViewDelegate {
     }
 
     private func place(_ candidate: KoSchema.Candidate) -> String {
-        let window = candidate.window == source.window ? (sourceGone ? "window \(source.windowName) (pane closed)" : "this window") : "window \(source.owner.windowName(candidate.window))"
+        let window = candidate.window.map { id in
+            id == source.window ? (sourceGone ? "window \(source.windowName) (pane closed)" : "this window") : "window \(source.owner.windowName(id))"
+        } ?? "floating"
         guard !candidate.target.record.isEmpty, let root = candidates.first(where: { $0.target.pane == candidate.target.pane && $0.target.record.isEmpty }) else { return window }
         return "@\(root.title), \(window)"
     }

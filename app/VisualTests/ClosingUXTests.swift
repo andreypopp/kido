@@ -224,8 +224,8 @@ import SnapshotTesting
         XCTAssertEqual(tabs.addWindow.frame.maxX, tabs.bounds.maxX)
         XCTAssertEqual(tabs.addWindow.frame.width, 28)
 
-        let snapshot = fixtureSnapshot(window: 7, pane: 4, [("s", [.item(fixtureItem(4, window: 7, "agent", piLifecycle(.running(.init())),
-                                                                                       records: [.working(.init(id: "child"))], mark: .running))])])
+        let snapshot = fixtureSnapshot(window: 7, pane: 4, [("s", [fixtureNode(4, window: 7, "agent", piLifecycle(.running(.init())),
+                                                                                       records: [.working(.init(id: "child"))], mark: .running)])])
         let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
         list.frame = NSRect(x: 0, y: 0, width: 300, height: 110)
         window.contentView!.addSubview(list)

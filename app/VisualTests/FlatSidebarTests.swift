@@ -26,7 +26,7 @@ import XCTest
                 sidebar.dismissFloating()
                 sidebar.isCollapsed = floating
                 sidebar.list.showFixture(fixtureSnapshot(window: 1, pane: 10, [("main", [
-                    .window(.init(id: WindowID(number: 1), children: [fixtureItem(10, window: 1, "Focused", shellLifecycle())])),
+                    .window(.init(id: WindowID(number: 1), children: [fixtureItem(10, "Focused", shellLifecycle())])),
                 ])]))
                 sidebar.focusSidebar(nil)
                 try await settle()
@@ -84,14 +84,14 @@ import XCTest
                     if floating { sidebar.dismissFloating() }
                     let snapshot = fixtureSnapshot(window: 1, pane: 10, [("main", [
                         .window(.init(id: WindowID(number: 1), children: [
-                            fixtureItem(10, window: 1, "Focused agent", piLifecycle(), records: [
+                            fixtureItem(10, "Focused agent", piLifecycle(), records: [
                                 .working(.init(id: "agent", title: "Review layout")),
                                 .idle(.init(id: "agent/check", selection: selected ? .selected : .offered, title: "Check nested rows")),
                                 .idle(.init(id: "job", title: "Preview service")),
                             ]),
-                            fixtureItem(11, window: 1, "Sibling pane", shellLifecycle()),
+                            fixtureItem(11, "Sibling pane", shellLifecycle()),
                         ])),
-                        .window(.init(id: WindowID(number: 2), children: [fixtureItem(12, window: 2, "Other window", shellLifecycle())])),
+                        .window(.init(id: WindowID(number: 2), children: [fixtureItem(12, "Other window", shellLifecycle())])),
                     ])])
                     sidebar.list.showFixture(snapshot, expanded: snapshot.sidebarRowIDs)
                     if floating { sidebar.focusSidebar(nil) }
@@ -162,10 +162,10 @@ import XCTest
                     let paper = try capture()
                     let snapshot = fixtureSnapshot(window: 1, pane: 10, [("main", [
                         .window(.init(id: WindowID(number: 1), children: [
-                            fixtureItem(10, window: 1, "Focused", shellLifecycle()),
-                            fixtureItem(11, window: 1, "Sibling", shellLifecycle()),
+                            fixtureItem(10, "Focused", shellLifecycle()),
+                            fixtureItem(11, "Sibling", shellLifecycle()),
                         ])),
-                        .window(.init(id: WindowID(number: 2), children: [fixtureItem(12, window: 2, "Plain", shellLifecycle())])),
+                        .window(.init(id: WindowID(number: 2), children: [fixtureItem(12, "Plain", shellLifecycle())])),
                     ])])
                     sidebar.list.showFixture(snapshot)
                     sidebar.list.layoutSubtreeIfNeeded()
@@ -531,11 +531,11 @@ import XCTest
                 defer { window.close() }
                 let list = SidebarView(metrics: metrics)
                 let snapshot = fixtureSnapshot(window: 1, pane: 10, [("kido", [
-                    .item(fixtureItem(10, "H", piLifecycle(.running(.init())), records: [
+                    fixtureNode(10, "H", piLifecycle(.running(.init())), records: [
                         .idle(.init(id: "dot", title: "HH")),
                         .working(.init(id: "working", promptable: true, started: 0, title: "HH")),
                         .done(.init(id: "check", title: "HH")),
-                    ])),
+                    ]),
                 ])])
                 list.showFixture(snapshot, expanded: snapshot.sidebarRowIDs)
                 let host = NSView(frame: NSRect(x: 0, y: 0, width: 292, height: 150))
@@ -722,11 +722,11 @@ import XCTest
                 .error(.init(id: "4", msg: "exit 101", title: "cargo build")),
             ]
             var snapshot = fixtureSnapshot(window: 1, pane: 10, [("kido", [
-                .item(fixtureItem(0, "@ko", piLifecycle(.running(.init()), msg: "reviewing the sidebar unit"), records: records, mark: .running)),
+                fixtureNode(0, "@ko", piLifecycle(.running(.init()), msg: "reviewing the sidebar unit"), records: records, mark: .running),
                 .window(.init(id: .init(number: 1), children: [
-                    fixtureItem(10, window: 1, "@review", piLifecycle(.running(.init()), msg: "running the visual tests"), mark: .running),
-                    fixtureItem(11, window: 1, "make verify", shellLifecycle(.running(.init(fullscreen: false, origin: .command(.init(command: "make verify", startedAt: 0))))), mark: .running),
-                    fixtureItem(12, window: 1, "Terminal", shellLifecycle()),
+                    fixtureItem(10, "@review", piLifecycle(.running(.init()), msg: "running the visual tests"), mark: .running),
+                    fixtureItem(11, "make verify", shellLifecycle(.running(.init(fullscreen: false, origin: .command(.init(command: "make verify", startedAt: 0))))), mark: .running),
+                    fixtureItem(12, "Terminal", shellLifecycle()),
                 ])),
                 fixtureNode(20, "Terminal", shellLifecycle()),
             ])])

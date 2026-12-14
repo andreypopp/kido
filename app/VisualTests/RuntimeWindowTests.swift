@@ -15,13 +15,13 @@ import XCTest
 
     // The window of the test over a private server. The dark theme is a runtime of its own, with a config file
     // that stays in place.
-    private func startThemed(_ dark: Bool, windows: String) async throws {
+    private func startThemed(_ dark: Bool, windows: String, floats: String = "[]") async throws {
         var config: String?
         if dark {
             config = FileManager.default.temporaryDirectory.appendingPathComponent("kido-runtime-dark-\(getpid()).yaml").path
             try "app: {theme: kido-dark}\n".write(toFile: try XCTUnwrap(config), atomically: true, encoding: .utf8)
         }
-        try await start(configFile: config, windows: windows)
+        try await start(configFile: config, windows: windows, floats: floats)
         if dark {
             window.appearance = NSAppearance(named: .darkAqua)
             session.hostWindows.forEach { $0.appearance = window.appearance }
@@ -135,7 +135,7 @@ import XCTest
         let float = runtimePane("py311", "py311 /work\\r\\n$ pytest -x\\r\\n")
         let tree = splitTree("h", [runtimePane(nil, "left\\r\\n"), runtimePane(nil, "right\\r\\n")])
         let floats = #"[{"pane":\#(String(float.dropFirst(8).dropLast())),"x":10,"y":4,"cols":34,"rows":8}]"#
-        try await startThemed(dark, windows: #"[{"name":"w","tree":\#(tree),"floats":\#(floats)}]"#)
+        try await startThemed(dark, windows: #"[{"name":"w","tree":\#(tree)}]"#, floats: floats)
         let pane = PaneID(number: 3)
         try await marks { $0[pane]?.state == .up }
         try client?.select(KO_SELECT_PANE, pane)
@@ -154,7 +154,7 @@ import XCTest
         let float = runtimePane(nil, "$ make checks\\r\\n")
         let tree = splitTree("h", [runtimePane(nil, "left\\r\\n"), runtimePane(nil, "right\\r\\n")])
         let floats = #"[{"pane":\#(String(float.dropFirst(8).dropLast())),"x":10,"y":4,"cols":34,"rows":8}]"#
-        try await startThemed(dark, windows: #"[{"name":"w","tree":\#(tree),"floats":\#(floats)}]"#)
+        try await startThemed(dark, windows: #"[{"name":"w","tree":\#(tree)}]"#, floats: floats)
         let pane = PaneID(number: 3)
         try client?.select(KO_SELECT_PANE, pane)
         try await wait("the float is active") { self.terminal?.active == pane }

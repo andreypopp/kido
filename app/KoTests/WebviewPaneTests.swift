@@ -57,7 +57,7 @@ import XCTest
         window.contentView = session
         window.orderFront(nil)
         defer { session.close(); window.close() }
-        session.update(model.layout.layout.windows, shown: id, selected: PaneID(number: 1), marks: [:])
+        session.update(model.layout.layout.openSessions, shown: id, selected: PaneID(number: 1), marks: [:])
         let host = try XCTUnwrap(session.windows[id])
         host.isHidden = false
         XCTAssertGreaterThan(host.present(), 0)

@@ -24,7 +24,7 @@ import XCTest
         owner.sidebar.splitView.setPosition(300, ofDividerAt: 0)
         let instance = ServerInstance("visual")
         func node(_ id: UInt32, _ title: String, _ mark: KoSchema.Mark = .none_, window: UInt32? = nil, agent: Bool = false, message: String? = nil, records: [KoSchema.ProgramRecord] = []) -> SidebarFeed.Node {
-            .item(fixtureItem(id, window: window, title, agent ? piLifecycle(mark == .running ? .running(.init()) : .idle(.init()), msg: message) : shellLifecycle(mark == .running ? .running(.init(fullscreen: false, origin: .command(.init(command: title, startedAt: fixtureSince)))) : mark == .failed ? shellExit(101, command: title) : .idle(.init())), records: records, mark: mark))
+            fixtureNode(id, window: window, title, agent ? piLifecycle(mark == .running ? .running(.init()) : .idle(.init()), msg: message) : shellLifecycle(mark == .running ? .running(.init(fullscreen: false, origin: .command(.init(command: title, startedAt: fixtureSince)))) : mark == .failed ? shellExit(101, command: title) : .idle(.init())), records: records, mark: mark)
         }
         let records: [KoSchema.ProgramRecord] = [
             .working(.init(id: "lint", msg: "checking Rows.swift", promptable: true, title: "@lint")),
@@ -35,19 +35,19 @@ import XCTest
         let base: [SidebarFeed.Node] = [
             node(0, "@ko", .running, agent: true, message: "reviewing the sidebar unit", records: records),
             .window(.init(id: WindowID(number: 1), children: [
-                fixtureItem(1, window: 1, "@review", piLifecycle(msg: "running the visual tests"), mark: .running),
-                fixtureItem(2, window: 1, "make verify", shellLifecycle(), mark: .running),
-                fixtureItem(3, window: 1, "Terminal", shellLifecycle())])),
+                fixtureItem(1, "@review", piLifecycle(msg: "running the visual tests"), mark: .running),
+                fixtureItem(2, "make verify", shellLifecycle(), mark: .running),
+                fixtureItem(3, "Terminal", shellLifecycle())])),
             node(4, "Terminal"),
             .window(.init(id: WindowID(number: 5), children: [
-                fixtureItem(5, window: 5, "npm run dev", shellLifecycle(), mark: .running),
-                fixtureItem(6, window: 5, "@docs", piLifecycle(msg: "waiting for your answer"), mark: .waiting)]))
+                fixtureItem(5, "npm run dev", shellLifecycle(), mark: .running),
+                fixtureItem(6, "@docs", piLifecycle(msg: "waiting for your answer"), mark: .waiting)]))
         ]
         let web = [node(10, "npm run dev", .running), node(11, "@site", .waiting, agent: true, message: "waiting for your answer"), node(12, "Terminal")]
         let notes = [node(20, "nvim todo.md", .running)]
         let api: [SidebarFeed.Node] = [.window(.init(id: WindowID(number: 30), children: [
-            fixtureItem(30, window: 30, "@api", piLifecycle(msg: "running the migration tests"), mark: .running),
-            fixtureItem(31, window: 30, "psql", shellLifecycle(), mark: .running)])), node(32, "cargo build", .failed)]
+            fixtureItem(30, "@api", piLifecycle(msg: "running the migration tests"), mark: .running),
+            fixtureItem(31, "psql", shellLifecycle(), mark: .running)])), node(32, "cargo build", .failed)]
         var names = state == .longNames ? ["payments-service-migration-2026", "customer-dashboard-v2-staging", "notes"] : ["kido", "website", "notes"]
         var nodes = [base, web, notes]
         var remote: Set<Int> = []

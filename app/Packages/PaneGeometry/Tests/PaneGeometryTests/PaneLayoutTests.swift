@@ -4,6 +4,28 @@ import KoModel
 import Testing
 @testable import PaneGeometry
 
+@Test func sessionFloatLayoutOrdersByZWithoutTiledPanes() throws {
+    let data = Data(#"[{"pane":"pane_3","x":3,"y":4,"cols":90,"rows":50,"z":1,"border":false,"title":""},{"pane":"pane_2","x":1,"y":2,"cols":20,"rows":6,"z":0,"border":true,"title":""}]"#.utf8)
+    let floats = try JSONDecoder().decode([KoSchema.Float].self, from: data)
+    let layout = Layout(floats: floats, active: PaneID(number: 3))
+    #expect(layout.root.panes.map(\.id) == [PaneID(number: 2), PaneID(number: 3)])
+    #expect(layout.root.panes.map(\.layer) == [.floating(z: 0), .floating(z: 1)])
+    #expect(layout.root.panes.last?.geometry.width == 90)
+    #expect(layout.root.panes.last?.active == true)
+}
+
+@Test func canonicalFloatPositionMovesWithoutChangingItsSize() {
+    let layout = PaneLayout(viewport: CGRect(x: 0, y: 0, width: 824, height: 750), cell: CGSize(width: 8, height: 17), pixel: 1)
+    let first = layout.floatFrame(Geometry(x: 2, y: 0, width: 20, height: 10))
+    let moved = layout.clamp(first)
+    #expect(moved.minY == layout.floatingBounds.minY)
+    #expect(moved.size == first.size)
+    let wide = layout.floatFrame(Geometry(x: 2, y: 2, width: 200, height: 10))
+    let aligned = layout.clamp(wide)
+    #expect(aligned.width == wide.width)
+    #expect(aligned.minX == layout.floatingBounds.minX)
+}
+
 @Test(arguments: [CGFloat(1), CGFloat(0.5)])
 func floatingGeometry(pixel: CGFloat) {
     let cell = CGSize(width: 8, height: 17)
@@ -262,7 +284,8 @@ func pixelAlignedBottomMargin(pixel: CGFloat) {
         #expect(layout.tiled(root.panes[0].geometry, alternate: false).insets.top >= 0)
         #expect(abs(layout.tiled(root.panes[0].geometry, alternate: false).insets.top - max(0, grid.minY - layout.topLine.maxY)) < 0.0001)
         #expect(abs(layout.floatingBounds.maxY - grid.maxY) < 0.0001)
-        #expect(abs(layout.clamp(layout.frame(g).offsetBy(dx: 0, dy: 1000)).maxY - grid.maxY) < 0.0001)
+        let fitting = Geometry(x: 0, y: 0, width: g.width, height: rows - 1)
+        #expect(abs(layout.clamp(layout.frame(fitting).offsetBy(dx: 0, dy: 1000)).maxY - grid.maxY) < 0.0001)
     }
 }
 

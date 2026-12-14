@@ -53,20 +53,16 @@ struct PaletteEntry {
         }
         let reachable = Set(snapshot.promptPanes.filter(\.agent).map(\.pane))
         var entries: [PaletteEntry] = []
-        func visit(_ nodes: [SidebarFeed.Node], session: SessionNodes) {
-            for node in nodes {
-                let items: [Item] = switch node { case .window(let group): group.children; case .item(let item): [item] }
-                for item in items {
-                    if let target = owner.projection.placements[item.id] {
-                        let pane = target.pane
-                        let window = owner.windowName(item.window)
-                        let detail = host + [session.name] + (item.placement == .floating ? [window] : [])
-                        entries.append(PaletteEntry(id: .pane(target), title: item.rowTitle, detail: detail.joined(separator: " › "), status: item.indicator.0, agent: reachable.contains(item.id), promptable: reachable.contains(item.id), check: { resolve(pane) == nil ? "That pane is gone" : nil }, operation: .run { guard let owner = resolve(pane), let target = owner.projection.placements[pane] else { return }; let destination = owner.paletteDestination(target) ?? owner; destination.reveal(); destination.perform(.jump(target)) }))
-                    }
+        func visit(_ items: [Item], session: SessionNodes) {
+            for item in items {
+                if let target = owner.projection.placements[item.id] {
+                    let pane = target.pane
+                    let detail = host + [session.name]
+                    entries.append(PaletteEntry(id: .pane(target), title: item.rowTitle, detail: detail.joined(separator: " › "), status: item.indicator.0, agent: reachable.contains(item.id), promptable: reachable.contains(item.id), check: { resolve(pane) == nil ? "That pane is gone" : nil }, operation: .run { guard let owner = resolve(pane), let target = owner.projection.placements[pane] else { return }; let destination = owner.paletteDestination(target) ?? owner; destination.reveal(); destination.perform(.jump(target)) }))
                 }
             }
         }
-        for session in snapshot.sessions { visit(session.nodes, session: session) }
+        for session in snapshot.sessions { visit(session.items, session: session) }
         return entries
     }
 

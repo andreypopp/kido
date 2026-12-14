@@ -138,7 +138,7 @@ import XCTest
 
     // A private server whose session "visual" has the window "zsh" of one pane that runs `pane`, or the
     // given windows, shown in a 700-point session view.
-    func start(width: CGFloat = 700, height: CGFloat = 560, dark: Bool = false, configFile: String? = nil, pane: String = rawScript, windows: String? = nil) async throws {
+    func start(width: CGFloat = 700, height: CGFloat = 560, dark: Bool = false, configFile: String? = nil, pane: String = rawScript, windows: String? = nil, floats: String = "[]") async throws {
         NSApp.appearance = NSAppearance(named: .aqua)
         try loadRuntime(configFile: configFile)
         window = OwnerWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height),
@@ -156,7 +156,7 @@ import XCTest
         session.frame = NSRect(x: 0, y: 0, width: width, height: height)
         window.contentView = session
         _ = try await KoServer.launch(dir: directory.path)
-        try await koPut(directory.path, #"[{"name":"visual","windows":\#(windows ?? #"[{"name":"zsh","tree":\#(koPane(pane))}]"#)}]"#)
+        try await koPut(directory.path, #"[{"name":"visual","windows":\#(windows ?? #"[{"name":"zsh","tree":\#(koPane(pane))}]"#),"floats":\#(floats)}]"#)
         let client = try KoClient.connect(endpoint: .unix(directory.path + "/socket"), hello: KoHello(name: "visual", viewport: KoSize(cols: 80, rows: 24, cell: nil), webview: runtime.values.webview.enabled)) { [weak self] event in
             self?.handle(event)
         }
@@ -170,7 +170,10 @@ import XCTest
         session.paneTitle = { [weak self] in self?.koModel?.pane($0)?.label ?? "" }
         session.edit = { edit, key in editor.submit(edit, key: key) }
         session.editing = { editor.holding }
-        session.floatState = { [weak self] pane in self?.koModel?.layout.layout.locate(pane)?.window.floatState(pane) }
+        session.floatState = { [weak self] pane in
+            guard let self, let location = koModel?.layout.layout.locate(pane), let window = koModel?.current?.window else { return nil }
+            return location.session.floatState(pane, in: window)
+        }
         session.floatDropView = { [weak self] point, _ in
             guard let self, window.frame.contains(point), let shown = model.window,
                   koModel?.layout.layout.window(shown)?.zoom == nil,
@@ -185,8 +188,8 @@ import XCTest
             catch { return false }
         }
         session.paneCommand = { [weak self] command, pane in
-            guard let self, let window = koModel?.layout.layout.locate(pane)?.window,
-                  let action = command.action(pane, in: window, new: KoSchema.CreatePane(), cell: session.cell ?? .zero) else { return }
+            guard let self, let location = koModel?.layout.layout.locate(pane), let window = koModel?.current?.window,
+                  let action = command.action(pane, in: window, session: location.session, new: KoSchema.CreatePane(), cell: session.cell ?? .zero) else { return }
             switch action {
             case .edit(let edit):
                 editor.submit(edit) { result in
@@ -218,8 +221,7 @@ import XCTest
         koModel = next
         if next.selection.session == nil, let first = next.layout.layout.openSessions.first { try? client.select(KO_SELECT_SESSION, first.id) }
         model = SessionModel(next)
-        let windows = next.layout.layout.windows
-        session.update(windows, shown: model.window, selected: next.selection.pane, marks: next.runtimeMarks)
+        session.update(next.layout.layout.openSessions, shown: model.window, selected: next.selection.pane, marks: next.runtimeMarks)
         session.show(model.window)
         let snapshot = Snapshot(model: next)
         (window.contentViewController as? Sidebar)?.tabs.entries = model.navigation(snapshot, activePanes: session.windows.compactMapValues(\.active)).tabs

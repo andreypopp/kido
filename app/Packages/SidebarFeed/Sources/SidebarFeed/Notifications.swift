@@ -84,6 +84,7 @@ public struct NotifierState: Equatable, Sendable {
         var effects = changed ? forget(connection: connection) : NotifierEffects()
         var state = connections[connection] ?? ConnectionState(instance: instance)
         let baseline = changed
+        let positions = PaneProjection(snapshot).placements
         var present: Set<PaneID> = []
         // Visit the client's session first so linked panes get its click target and subtitle.
         let sessions = (snapshot?.sessions ?? []).filter { $0.id == snapshot?.client.session }
@@ -119,12 +120,13 @@ public struct NotifierState: Equatable, Sendable {
             var subtitle = session.name
             if host != "local" { subtitle = "\(String(host.dropFirst(4))) · \(subtitle)" }
             else if case .live(.ssh(let ssh)) = item.lifecycle, case .agent = ssh.pane { subtitle += " · \(ssh.destination)" }
+            guard let position = positions[item.id] else { return }
             effects.post.append(Notice(kind: status == .waiting ? .waiting : .failed, key: key, target: NoticeTarget(host: host, instance: instance,
-                position: Snapshot.Position(session: session.id, window: item.window, pane: item.id)),
+                position: position),
                 title: item.rowTitle, subtitle: subtitle, body: body))
             state.entries[item.id] = .posted(reason)
         }
-        for session in sessions { session.nodes.flatMap(\.items).forEach { visit($0, session: session) } }
+        for session in sessions { session.items.forEach { visit($0, session: session) } }
         for pane in state.entries.keys.sorted(by: { $0.number < $1.number }) where !present.contains(pane) {
             if case .posted = state.entries[pane] { effects.withdraw.append(NoticeKey(connection: connection, pane: pane)) }
             state.entries[pane] = nil

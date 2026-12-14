@@ -72,7 +72,7 @@ struct SessionModel: Equatable {
 extension SessionModel {
     #if KIDO_VISUAL || KIDO_STRESS
     init(fixture snapshot: Snapshot) {
-        let tiled = snapshot.tiledSessions
+        let tiled = snapshot.sessions
         sessions = tiled.compactMap { session in
             session.nodes.first.map { Session(id: session.id, name: session.name, window: $0.window) }
         }

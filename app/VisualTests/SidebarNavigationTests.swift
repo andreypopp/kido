@@ -168,7 +168,7 @@ import WebKit
         let shown = try XCTUnwrap(model.window)
         sidebar.list.showFixture(Snapshot(clock: .init(now: 0, local: 0), client: .init(session: SessionID(number: 0), window: shown, pane: row.pane), serverInstance: ServerInstance("4242/1791000000"),
                                      sessions: [SessionNodes(id: SessionID(number: 0), name: "visual",
-                                                             nodes: [.item(fixtureItem(row.pane.number, window: shown.number, "Terminal", shellLifecycle()))])]))
+                                                             nodes: [fixtureNode(row.pane.number, window: shown.number, "Terminal", shellLifecycle())])]))
         let menu = try XCTUnwrap(NSApp.mainMenu?.items.first { $0.title == "View" }?.submenu)
         let entries = Array(menu.items.prefix(2))
         let targets = entries.map(\.target)
@@ -404,8 +404,8 @@ import WebKit
     func testFlatSidebarRowHeightsAndNavigation() throws {
         let live = sidebarFixture { snapshot in
             var sibling = snapshot.sessions[0].openNodes[0].group.children[1]
-            sibling.pane.id = PaneID(number: 999); sibling.window = WindowID(number: 999)
-            snapshot.sessions[0].openNodes.append(.item(sibling))
+            sibling.pane.id = PaneID(number: 999)
+            snapshot.sessions[0].openNodes.append(.item(sibling, WindowID(number: 999)))
         }
         let rows = sidebarRows(live)
         XCTAssertTrue(rows.filter { $0.target != nil }.allSatisfy { $0.indent == 0 })
@@ -454,12 +454,12 @@ import WebKit
         let session = SessionID(number: 0)
         let fixture = sidebarFixture { snapshot in
             snapshot.sessions[0].openNodes = [UInt32(2000), 2001, 2002].map { number in
-                .item(fixtureItem(number, "Agent", agentLifecycle(.running(.init())), records: [
+                fixtureNode(number, "Agent", agentLifecycle(.running(.init())), records: [
                     .working(.init(app: "claude-code", id: "")),
                     number == 2002
                         ? .blocked(.init(id: "record", kind: .permission, msg: "Waiting", title: "Waiting record"))
                         : .working(.init(id: "record", title: "Working record")),
-                ], serial: 7, mark: .running))
+                ], serial: 7, mark: .running)
             }
             snapshot.client = .init(session: session, window: WindowID(number: 2000), pane: PaneID(number: 2000))
         }
@@ -514,7 +514,7 @@ import WebKit
             .idle(.init(colour: 5, id: "folded", title: "Folded head")),
             .idle(.init(colour: 1, id: "folded/child", title: "Hidden child"))
         ]
-        let fixture = fixtureSnapshot(window: 2000, pane: 2000, [("Topics", [.item(fixtureItem(2000, "Koa", piLifecycle(), records: records))])])
+        let fixture = fixtureSnapshot(window: 2000, pane: 2000, [("Topics", [fixtureNode(2000, "Koa", piLifecycle(), records: records)])])
         for (dark, saturated) in [(false, false), (true, false), (false, true)] {
             let board = NSPasteboard(name: .init("record-colours-" + UUID().uuidString))
             defer { board.releaseGlobally() }
@@ -602,13 +602,13 @@ import WebKit
         let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
         window.contentView = list
         let fixture = sidebarFixture { snapshot in
-            snapshot.sessions[0].openNodes.insert(.item(fixtureItem(2000, "Claude Code", agentLifecycle(.running(.init())), records: [
+            snapshot.sessions[0].openNodes.insert(fixtureNode(2000, "Claude Code", agentLifecycle(.running(.init())), records: [
                 .working(.init(app: "claude-code", id: "")),
                 .working(.init(id: "agent-c", title: "Review accessibility")),
                 .blocked(.init(id: "agent-a/permission", kind: .permission, msg: "May I run the integration tests?", title: "Approve test command")),
                 .working(.init(id: "agent-b", title: "Check toolbar geometry")),
                 .working(.init(id: "agent-a", msg: "Comparing native row measurements", title: "Investigate sidebar layout")),
-            ], serial: 7, mark: .running)), at: 0)
+            ], serial: 7, mark: .running), at: 0)
             snapshot.client = .init(session: SessionID(number: 0), window: WindowID(number: 2000), pane: PaneID(number: 2000))
         }
         for dark in [false, true] {
@@ -646,11 +646,11 @@ import WebKit
         let live = sidebarFixture { snapshot in
             let parent = snapshot.sessions[0].openNodes[0].group.children[0]
             var floating = snapshot.sessions[0].openNodes[0].group.children[1]
-            floating.placement = .floating
             floating.pane.title = "Draft for @ko"
-            snapshot.sessions[0].openNodes = [.item(parent), .item(floating)]
-            snapshot.sessions = [snapshot.sessions[0]]
-            snapshot.client = .init(session: snapshot.sessions[0].id, window: floating.window, pane: floating.id)
+            let session = snapshot.sessions[0]
+            let window = session.nodes[0].window
+            snapshot.sessions = [.open(id: session.id, name: session.name, nodes: [.item(parent, window)], floats: [floating])]
+            snapshot.client = .init(session: session.id, window: window, pane: floating.id)
         }
         for dark in [false, true] {
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
@@ -707,7 +707,7 @@ import WebKit
             let notes = fixtureNode(1990, "review-notes", piLifecycle(.running(.init()), msg: "Checking pane activity"), mark: .running)
             let child = snapshot.sessions[0].openNodes[1].group.children[2]
             snapshot.sessions[0].openNodes += [notes, zsh]
-            snapshot.client = .init(session: SessionID(number: 0), window: child.window, pane: child.id)
+            snapshot.client = .init(session: SessionID(number: 0), window: snapshot.sessions[0].openNodes[1].window, pane: child.id)
         }
         list.showFixture(subtree)
         sidebarSnapshot(list, "focused-child-subtree-light")
@@ -719,13 +719,13 @@ import WebKit
         window.appearance!.performAsCurrentDrawingAppearance { list.theme = Chrome.defaultTheme }
         list.terminalDark = false
         let grouped = sidebarFixture { snapshot in
+            let window = snapshot.sessions[0].openNodes[0].window
             let first = snapshot.sessions[0].openNodes[0].group.children[0]
             var second = snapshot.sessions[0].openNodes[1].group.children[0], third = first
-            second.window = first.window
             second.fixtureLifecycle = piLifecycle(msg: "Grouped pane activity")
             third.pane.id = PaneID(number: 999); third.pane.label = "terminal"; third.fixtureLifecycle = shellLifecycle()
-            snapshot.sessions[0].openNodes = [.window(.init(id: first.window, children: [first, second, third]))]
-            snapshot.client = .init(session: SessionID(number: 0), window: first.window, pane: first.id)
+            snapshot.sessions[0].openNodes = [.window(.init(id: window, children: [first, second, third]))]
+            snapshot.client = .init(session: SessionID(number: 0), window: window, pane: first.id)
         }
         list.showFixture(grouped)
         list.focus()

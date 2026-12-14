@@ -228,7 +228,7 @@ import SidebarFeed
         connection.programFailed = { [weak self, weak connection] failure in
             guard let self, let connection else { return }
             let candidates = owners.filter { $0.alive && $0.connection === connection && $0.currentSession?.id == failure.session }
-            guard let owner = candidates.first(where: { $0.shownWindow == failure.window }) ?? candidates.first else { return }
+            guard let owner = candidates.first(where: { failure.window != nil && $0.shownWindow == failure.window }) ?? candidates.first else { return }
             owner.showProgramFailure(failure)
             paletteStateChanged()
         }
@@ -1276,7 +1276,7 @@ import SidebarFeed
                 operation = .rename(destination.session, original: original)
                 sessions = model.layout.layout.sessions.map { session in
                     switch session {
-                    case .open(let session): .open(id: session.id, name: session.name, nodes: [])
+                    case .open(let session): .open(id: session.id, name: session.name, nodes: [], floats: [])
                     case .closed(let session): .closed(id: session.id, name: session.name)
                     }
                 }
