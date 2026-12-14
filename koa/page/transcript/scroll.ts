@@ -1,22 +1,20 @@
 import { rowAt, type Layout } from './layout.ts';
 import { decoration, type RowKey, type View } from './rows.ts';
-import type { Room, SavedLedger } from './unread.ts';
+import type { SavedLedger } from './unread.ts';
 import type { RootSelection } from '../../records.ts';
 
 export type Anchor = { key: RowKey; seq: number; offset: number };
 export type Scope = { view: string; sessionId: string | undefined } & ({ type: 'root'; selection: RootSelection } | { type: 'view' });
-type Target = { at: 'end' } | { at: 'row'; anchor: Anchor; lead: boolean } | { at: 'sent' } | { at: 'unread'; otherwise: Target };
-type Mode = { kind: 'following'; fromSend?: true } | { kind: 'reader'; anchor?: Anchor } | { kind: 'landing'; target: Target };
-export type Saved = { scope: Scope; anchor?: Anchor; room?: Room; epoch?: string };
+type Target = { at: 'end' } | { at: 'row'; anchor: Anchor; lead: boolean } | { at: 'unread'; otherwise: Target };
+type Mode = { kind: 'following' } | { kind: 'reader'; anchor?: Anchor } | { kind: 'landing'; target: Target };
+export type Saved = { scope: Scope; anchor?: Anchor; epoch?: string };
 export type ScrollMemory = { positions: Saved[]; ledger?: SavedLedger };
-export type Scroll = { mode: Mode; seen?: { top: number; max: number }; room?: Room; scope: Scope; saved: ReadonlyMap<string, Saved>; generation: number;
+export type Scroll = { mode: Mode; seen?: { top: number; max: number }; scope: Scope; saved: ReadonlyMap<string, Saved>; generation: number;
   epoch?: string };
 export type ScrollInput =
   | { type: 'input'; direction: 'up' | 'down' }
   | { type: 'latest' }
-  | { type: 'queued' }
   | { type: 'toggle'; anchor: Anchor }
-  | { type: 'sent'; room: Room }
   | { type: 'navigate'; anchor: Anchor; lead: boolean }
   | { type: 'scope'; scope: Scope }
   | { type: 'restore'; saved: Saved }
@@ -29,7 +27,7 @@ export type Geometry = {
   top: number; viewport: number; lead: number; origin: number; end: number; hold: number;
   view: View; prior?: View; layout: Layout; focused: boolean; settled: boolean; unread?: RowKey; unloaded(seq: number): boolean;
 };
-export type Placement = { scroll: Scroll; top: number; write: boolean; room: number; max: number; inTurn: boolean; load?: number };
+export type Placement = { scroll: Scroll; top: number; write: boolean; max: number; load?: number };
 
 export const scopeKey = (scope: Scope): string => scope.view + ':' + (scope.type === 'view' ? 'agent' : scope.selection.type === 'all'
   ? 'all' : 'topic:' + scope.selection.topic);
@@ -53,8 +51,8 @@ export function scrollInitial(scope: Scope, memory?: ScrollMemory): Scroll {
 
 export function remember(scroll: Scroll): ScrollMemory['positions'] {
   const saved = new Map(scroll.saved), anchor = anchorOf(scroll.mode);
-  if (scroll.scope.view) saved.set(scopeKey(scroll.scope), { scope: scroll.scope, ...(anchor ? { anchor } : {}), ...(scroll.room
-    ? { room: scroll.room } : {}), ...(scroll.epoch === undefined ? {} : { epoch: scroll.epoch }) });
+  if (scroll.scope.view) saved.set(scopeKey(scroll.scope), { scope: scroll.scope, ...(anchor ? { anchor } : {}),
+    ...(scroll.epoch === undefined ? {} : { epoch: scroll.epoch }) });
   return [...saved.values()];
 }
 
@@ -74,19 +72,17 @@ export function reduce(previous: Scroll, inputs: readonly ScrollInput[], frame: 
     switch (input.type) {
       case 'input':
         if (elastic) break;
-        if (mode.kind === 'landing' && mode.target.at === 'sent' || input.direction === 'up' && frame.max > 1
+        if (input.direction === 'up' && frame.max > 1
           && mode.kind !== 'reader') scroll = { ...scroll, mode: { kind: 'reader', anchor: frame.anchor } };
         else if (mode.kind === 'reader' && input.direction === 'down' && frame.max - frame.top <= 2) { scroll = { ...scroll, mode: { kind: 'following' } };
           follow = true; }
         else if (mode.kind === 'landing') scroll = { ...scroll, mode: { kind: 'following' } };
         break;
-      case 'queued': { const { room: _room, ...rest } = scroll; scroll = { ...rest, mode: { kind: 'following', fromSend: true } }; break; }
       case 'latest': scroll = { ...scroll, mode: { kind: 'following' } }; follow = true; break;
       case 'toggle': scroll = { ...scroll, mode: { kind: 'reader', anchor: input.anchor } }; break;
-      case 'sent': scroll = { ...scroll, room: input.room, mode: { kind: 'landing', target: { at: 'sent' } } }; break;
       case 'navigate': scroll = { ...scroll, mode: { kind: 'landing', target: { at: 'row', anchor: input.anchor, lead: input.lead } } }; break;
       case 'arrival': if (mode.kind === 'following') scroll = { ...scroll, mode: { kind: 'reader' } }; break;
-      case 'resize': if (mode.kind === 'following' && !mode.fromSend) scroll = { ...scroll, mode: { kind: 'landing', target: { at: 'end' } } }; break;
+      case 'resize': if (mode.kind === 'following') scroll = { ...scroll, mode: { kind: 'landing', target: { at: 'end' } } }; break;
       case 'restore': {
         const target: Target | undefined = input.saved.anchor && scopeKey(input.saved.scope) === scopeKey(scroll.scope) && mode.kind === 'landing'
           ? { at: 'row', anchor: input.saved.anchor, lead: false } : undefined;
@@ -105,7 +101,6 @@ export function reduce(previous: Scroll, inputs: readonly ScrollInput[], frame: 
         const otherwise: Target = mine?.anchor ? { at: 'row', anchor: mine.anchor, lead: false } : { at: 'end' };
         scroll = {
           scope: input.scope, saved, generation: scroll.generation + 1, epoch,
-          ...(mine?.room && mine.room.epoch === epoch ? { room: mine.room } : {}),
           mode: { kind: 'landing', target: input.scope.type === 'root' ? { at: 'unread', otherwise } : otherwise },
         };
         break;
@@ -113,7 +108,6 @@ export function reduce(previous: Scroll, inputs: readonly ScrollInput[], frame: 
       case 'reset': {
         const replaced = scroll.epoch !== undefined && scroll.epoch !== input.epoch;
         let next: Scroll = { ...scroll, epoch: input.epoch, seen: undefined, generation: scroll.generation + 1 };
-        if (scroll.room && scroll.room.epoch !== input.epoch) { const { room: _room, ...rest } = next; next = rest; }
         if (replaced) next = { ...next, saved: new Map([...scroll.saved].filter(([, saved]) => saved.scope.view !== scroll.scope.view
           || saved.scope.sessionId !== scroll.scope.sessionId)) };
         const anchor = anchorOf(mode);
@@ -127,7 +121,7 @@ export function reduce(previous: Scroll, inputs: readonly ScrollInput[], frame: 
   const seen = scroll.seen;
   if (seen && !elastic && frame.top !== seen.top && !(seen.top > frame.top && seen.max > frame.max && Math.abs(frame.max - frame.top) < 1)) {
     const mode = scroll.mode;
-    if (!follow && (mode.kind === 'following' || mode.kind === 'landing' && mode.target.at === 'sent') && frame.top < Math.min(seen.top,
+    if (!follow && mode.kind === 'following' && frame.top < Math.min(seen.top,
       seen.max)) scroll = { ...scroll, mode: { kind: 'reader', anchor: frame.anchor } };
     else if (mode.kind === 'reader' && frame.top > seen.top && frame.max - frame.top <= 2) { scroll = { ...scroll, mode: { kind: 'following' } };
       follow = true; }
@@ -161,13 +155,7 @@ function locateAnchor(g: Geometry, anchor: Anchor, exact: boolean): number | 'un
 
 export function place(scroll: Scroll, g: Geometry): Placement {
   const rowTop = (at: number) => g.origin + g.layout.tops[at];
-  let roomTop: number | undefined, turn = -1;
-  if (scroll.room && scroll.room.epoch === scroll.epoch) {
-    const after = scroll.room.after ?? -1;
-    turn = g.view.rows.findIndex(row => !decoration(row) && row.seq !== undefined && row.seq > after);
-    roomTop = turn >= 0 ? rowTop(turn) : g.unloaded(after + 1) ? undefined : g.origin + g.layout.total;
-  }
-  const room = roomTop === undefined ? 0 : Math.max(0, roomTop - g.lead - g.end), max = Math.max(0, g.end + room);
+  const max = Math.max(0, g.end);
   const elastic = g.top < -1 || g.top > max + 1;
   let mode = scroll.mode, top: number | undefined, load: number | undefined;
   const awaiting = mode.kind === 'landing' && mode.target.at === 'unread' ? mode.target : undefined;
@@ -178,13 +166,7 @@ export function place(scroll: Scroll, g: Geometry): Placement {
     if (mode.kind === 'following' && !g.focused && max - g.hold - g.top > 1) mode = { kind: 'reader', anchor: anchorAt(g.view, g.layout, g.top
       - g.origin) };
     if (mode.kind === 'following') top = Math.max(0, max - g.hold);
-    else if (mode.kind === 'landing' && mode.target.at === 'sent') {
-      if (roomTop !== undefined) {
-        top = Math.max(0, Math.min(max, roomTop - g.lead));
-        if (g.settled && turn >= 0) mode = { kind: 'reader', anchor: { key: g.view.rows[turn].key, seq: g.view.rows[turn].seq ?? 0, offset: rowTop(turn)
-          - top } };
-      }
-    } else if (mode.kind === 'landing' && mode.target.at === 'end') { top = max; if (g.settled) mode = { kind: 'following' }; }
+    else if (mode.kind === 'landing' && mode.target.at === 'end') { top = max; if (g.settled) mode = { kind: 'following' }; }
     else {
       const target = mode.kind === 'landing' && mode.target.at === 'row' ? mode.target : undefined, anchor = target?.anchor ?? anchorOf(mode);
       const at = anchor && locateAnchor(g, anchor, !!target);
@@ -206,8 +188,7 @@ export function place(scroll: Scroll, g: Geometry): Placement {
   }
   const next: Scroll = { ...scroll, mode: awaiting && mode.kind === 'landing' ? { kind: 'landing', target: awaiting } : mode, ...(elastic
     ? {} : { seen: { top: top ?? g.top, max } }) };
-  const at = top ?? g.top, inTurn = roomTop !== undefined && (scroll.mode.kind === 'landing' && scroll.mode.target.at === 'sent' || at + g.lead >= roomTop - 1);
-  return { scroll: next, top: at, write: top !== undefined && Math.abs(top - g.top) > .01, room, max, inTurn, ...(load === undefined ? {} : { load }) };
+  return { scroll: next, top: top ?? g.top, write: top !== undefined && Math.abs(top - g.top) > .01, max, ...(load === undefined ? {} : { load }) };
 }
 
 export const following = (scroll: Scroll) => scroll.mode.kind === 'following' || scroll.mode.kind === 'landing' && (scroll.mode.target.at === 'end'

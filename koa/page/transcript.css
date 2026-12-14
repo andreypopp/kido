@@ -18,7 +18,6 @@
 .user .t{min-width:0;overflow-wrap:anywhere}
 .user .thumbs,.user .paths{clear:both}
 .paths{margin-top:var(--s-2)}
-.held{user-select:none;-webkit-user-select:none;pointer-events:none}
 .reveal{overflow:clip;max-height:0}.reveal.dormant{position:absolute;left:0;right:0}
 pre.folded{max-height:calc(var(--fold) * var(--lh-code));overflow:auto hidden;margin-bottom:0}
 .caret{display:inline-block;width:2px;height:var(--fs-ui);background:var(--ko-cursor);vertical-align:baseline;margin-left:1px;animation:blink 1s steps(1) infinite}@keyframes blink{50%{opacity:0}}

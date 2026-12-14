@@ -9,7 +9,7 @@ import type { WireItem } from '../../koa-records.ts';
 export const FOLD = 15;
 type Annotations = Extract<WireItem, { kind: 'annotations' }>;
 type Kind = 'assistant' | 'user' | 'agent' | 'plain' | 'output';
-type Reveal = { tail?: { block: Tail; view: HTMLElement; shown: number; clip: number }; held: Map<number, number> };
+type Reveal = { tail?: { block: Tail; view: HTMLElement } };
 export type TextMemo = {
   kind: Kind; render: ReturnType<typeof markdown>; view: HTMLElement; blocks: { block: ReturnType<ReturnType<typeof markdown>>[number]; nodes: ChildNode[] }[];
   source?: string; final?: boolean; annotations?: Annotations; reveal?: Reveal;
@@ -74,7 +74,7 @@ export function prose(ctx: Ctx, key: string | undefined, source: string, final: 
   if (memo && memo.kind !== kind) memo = undefined;
   if (!memo) {
     memo = { kind, render: markdown(kind === 'user'), view: node('div', undefined, 'msg ko-prose'), blocks: [], reveal: kind === 'assistant' && !final
-      ? { held: new Map() } : undefined };
+      ? {} : undefined };
     if (key !== undefined) ctx.texts.set(key, memo);
   }
   if (memo.annotations === annotationItem && (memo.final && final || memo.source === source && memo.final === final)) return memo.view;
@@ -88,20 +88,13 @@ export function prose(ctx: Ctx, key: string | undefined, source: string, final: 
 }
 
 function show(ctx: Ctx, key: string | undefined, memo: TextMemo, source: string, final: boolean, changed: number) {
-  const { reveal } = memo, before = reveal?.tail;
+  const { reveal } = memo;
   const annotated = memo.annotations ? annotations(source, memo.annotations.annotations, ctx.host.editor) : undefined;
   if (!reveal) memo.view.querySelector<HTMLElement>('.caret')?.remove();
   const blocks = memo.render(source, final, annotated?.marks, changed);
   let first = 0;
   while (first < blocks.length && memo.blocks[first]?.block === blocks[first]) first++;
-  for (const saved of memo.blocks.splice(first)) {
-    if (reveal) {
-      const height = saved.nodes.reduce((sum, child) => sum + (child === before?.view ? before.shown : child instanceof HTMLElement && child.isConnected
-        ? child.getBoundingClientRect().height : 0), 0);
-      if (height > (reveal.held.get(saved.block.start) ?? 0)) reveal.held.set(saved.block.start, height);
-    }
-    for (const child of saved.nodes) child.remove();
-  }
+  for (const saved of memo.blocks.splice(first)) for (const child of saved.nodes) child.remove();
   const fences = memo.kind === 'assistant' || memo.kind === 'output', paths = memo.kind !== 'plain' && memo.kind !== 'output';
   blocks.slice(first).forEach((block, offset) => {
     const index = first + offset;
@@ -112,26 +105,12 @@ function show(ctx: Ctx, key: string | undefined, memo: TextMemo, source: string,
       key + ':' + index + '.' + ordinal); });
     const { tail } = block, content = [...template.content.childNodes];
     if (!block.streaming) delete block.html;
-    const shown = reveal && tail && before?.block.start === tail.start ? before.shown : 0;
-    const wrapper = reveal && tail ? node('div', undefined, shown ? 'reveal' : 'reveal dormant') : undefined;
+    const wrapper = reveal && tail ? node('div', undefined, 'reveal dormant') : undefined;
     wrapper?.append(...content);
     const nodes = wrapper ? [wrapper] : content;
     memo.blocks.push({ block, nodes });
     memo.view.append(...nodes);
-    const held = reveal?.held.get(block.start), only = nodes.filter(child => child instanceof HTMLElement || child.textContent?.trim());
-    const last = only.at(-1), height = () => only.reduce((sum, child) => sum + (child instanceof HTMLElement ? child.getBoundingClientRect().height : 0), 0);
-    if (held && !wrapper && last instanceof HTMLElement && held - height() > .5) {
-      const end = getComputedStyle(last).marginBottom, spacer = node('div', undefined, 'held');
-      spacer.setAttribute('aria-hidden', 'true');
-      spacer.style.height = held - height() + 'px'; spacer.style.marginBottom = end;
-      memo.view.insertBefore(spacer, last.nextSibling); nodes.push(spacer);
-      spacer.style.marginTop = '-' + getComputedStyle(last).marginBottom;
-    }
-    if (wrapper && tail && reveal) {
-      wrapper.style.maxHeight = shown + 'px';
-      wrapper.style.minHeight = shown + 'px';
-      reveal.tail = { block: tail, view: wrapper, shown, clip: shown };
-    }
+    if (wrapper && tail && reveal) reveal.tail = { block: tail, view: wrapper };
   });
   if (reveal && !blocks.at(-1)?.tail) reveal.tail = undefined;
   if (!final && !reveal) {
@@ -145,13 +124,8 @@ function revealTail(memo: TextMemo) {
   const tail = memo.reveal?.tail;
   if (!tail) return;
   const shown = unitsOf(tail.view, tail.block.token, tail.block.frontier).findLast(unit => unit.complete)?.bottom ?? 0;
-  if (Math.abs(shown - tail.clip) <= .5) return;
-  tail.shown = Math.max(tail.shown, shown);
-  tail.clip = shown;
-  tail.view.style.minHeight = tail.shown + 'px';
   tail.view.style.maxHeight = shown + 'px';
-  tail.view.style.clipPath = `inset(0 0 max(0px, calc(100% - ${shown}px)) 0)`;
-  tail.view.classList.toggle('dormant', tail.shown === 0);
+  tail.view.classList.toggle('dormant', shown === 0);
 }
 
 export function messageTime(message: HTMLElement, at: number | HTMLElement) {
@@ -189,13 +163,10 @@ export function textRow(ctx: Ctx, row: Extract<Row, { kind: 'text' }>): RowView 
   let shown: { message: HTMLElement; mark?: HTMLButtonElement } | undefined;
   return {
     el,
-    update(next, relayout) {
+    update(next) {
       if (next.kind !== 'text') return;
       row = next;
       const item = ctx.item(row.seq);
-      const held = ctx.texts.get(row.seq + ':' + row.index)?.reveal;
-      if (relayout && held) { held.held.clear(); if (held.tail) { held.tail.shown = 0; held.tail.clip = -1; }
-        for (const spacer of el.querySelectorAll<HTMLElement>('.held')) spacer.style.height = '0px'; }
       if (item?.kind !== 'assistant') return;
       const block = item.blocks[row.index], key = row.seq + ':' + row.index;
       if (block?.type !== 'text') return;

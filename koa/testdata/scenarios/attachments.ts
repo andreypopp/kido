@@ -19,8 +19,6 @@ const nextResetOf1Items = (dir: string): Step => (next([
   { type: "patch", seq: 1, baseRevision: 2, revision: 3, blocks: [{ index: 0, block: { type: "tool", id: "call_1_0", name: "bash", args: { text: "{\"command\":\"make verify\"}", cut: 0 }, state: { type: "running" }, started: 1794330720000 } }], final: false, stop: "toolUse", error: "", ended: 1794330720000 },
 ]));
 
-const stateWithWorkingAndSince = (dir: string): PageRecord => ({ ...stateIdleSecond(dir), turn: { since: 1794330720000, from: 0 }, queue: { steering: [{ id: 'q1', text: "skip the Linux check, I'll run it in CI", attachments: [] }], followUp: [] } });
-
 const patchSeq1Rev4: PageRecord = { type: "patch", seq: 1, baseRevision: 3, revision: 4, blocks: [{ index: 0, block: { type: "tool", id: "call_1_0", name: "bash", args: { text: "{\"command\":\"make verify\"}", cut: 0 }, state: { type: "running", result: { text: "", cut: 0, images: [] } }, started: 1794330720000 } }], final: false, stop: "toolUse", error: "", ended: 1794330720000 };
 
 const assistantEmptySeq2Rev1: PageRecord = { type: "item", item: { seq: 2, revision: 1, at: 1794330720000, final: false, kind: "assistant", blocks: [], stop: "aborted", error: "This operation was aborted" } };
@@ -40,26 +38,37 @@ const assistantReadSeq1Rev5: PageRecord = { type: "item", item: { seq: 1, revisi
 const toolBashMakeVerifySecond: Block = { type: "tool", id: "call_1_0", name: "bash", args: { text: "{\"command\":\"make verify\"}", cut: 0 }, state: { type: "done", result: { text: "Command aborted", cut: 0, images: [] }, error: true }, started: 1794330720000, ended: 1794330720000, durationMs: 207 };
 
 export const scenarios: Scenarios = {
-  Attachments: dir => ({
-    open: recordsFromResetOf1Items(dir),
+  Attachments: dir => {
+    const steeringText = "skip the Linux check, I'll run it in CI", followUpText = 'then compare with these two renders';
+    let steeringId: string | undefined, followUpId: string | undefined;
+    return { open: recordsFromResetOf1Items(dir),
     steps: [
       nextResetOf1Items(dir),
-      expect({ on: { method: "POST", path: "/prompt", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001", text: "skip the Linux check, I'll run it in CI", mode: "prompt", attachments: [] }) }, before: [
-          stateWithWorkingAndSince(dir),
-        ], reply: { status: 200, json: { disposition: "queued" } }, after: [
-          patchSeq1Rev4,
-        ] }),
       expect({ on: { method: "POST", path: "/prompt", body: value => isRecord(value) && typeof value.sendId === 'string' && same(value, {
-        sessionId: "00000000-0000-7000-8000-000000000001", text: "then compare with these two renders", mode: "follow_up",
+        sessionId: "00000000-0000-7000-8000-000000000001", text: steeringText, mode: "prompt", attachments: [], sendId: value.sendId,
+      }) }, reply: { status: 200, json: { disposition: "queued" } }, after: ({ body }) => {
+        if (!isRecord(body) || typeof body.sendId !== 'string') throw Error('A steer needs a send id');
+        steeringId = body.sendId;
+        return [{ ...stateIdleSecond(dir), turn: { since: 1794330720000, from: 0 },
+          queue: { steering: [{ id: steeringId, text: steeringText, attachments: [] }], followUp: [] } }, patchSeq1Rev4];
+      } }),
+      expect({ on: { method: "POST", path: "/prompt", body: value => isRecord(value) && typeof value.sendId === 'string' && same(value, {
+        sessionId: "00000000-0000-7000-8000-000000000001", text: followUpText, mode: "follow_up",
         attachments: [anything, anything], sendId: value.sendId,
       }) }, reply: { status: 200, json: { disposition: "queued" } }, after: ({ body, attachments }) => {
-        if (!isRecord(body) || typeof body.sendId !== 'string') throw Error('A follow-up needs a send id');
+        if (!steeringId || !isRecord(body) || typeof body.sendId !== 'string') throw Error('Both queued prompts need a send id');
+        followUpId = body.sendId;
         return [{ ...stateIdleSecond(dir), turn: { since: 1794330720000, from: 0 }, queue: {
-          steering: [{ id: 'q1', text: "skip the Linux check, I'll run it in CI", attachments: [] }],
-          followUp: [{ id: body.sendId, text: "then compare with these two renders", attachments: [attachments[0], attachments[1]] }],
+          steering: [{ id: steeringId, text: steeringText, attachments: [] }],
+          followUp: [{ id: followUpId, text: followUpText, attachments: [attachments[0], attachments[1]] }],
         } }];
       } }),
-      expect({ on: { method: "POST", path: "/queue/clear", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001" }) }, reply: { status: 200, json: ({ attachments }) => ({ steering: [{ id: 'q1', text: "skip the Linux check, I'll run it in CI", attachments: [] }], followUp: [{ id: 'q2', text: "then compare with these two renders", attachments: [attachments[0], attachments[1]] }] }) } }),
+      expect({ on: { method: "POST", path: "/queue/clear", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001" }) },
+        reply: { status: 200, json: ({ attachments }) => {
+          if (!steeringId || !followUpId) throw Error('Both queued prompts need a send id');
+          return { steering: [{ id: steeringId, text: steeringText, attachments: [] }],
+            followUp: [{ id: followUpId, text: followUpText, attachments: [attachments[0], attachments[1]] }] };
+        } } }),
       next([
         { ...stateIdleSecond(dir), turn: { since: 1794330720000, from: 0 } },
         { ...stateIdleSecond(dir), turn: { since: 1794330720000, from: 0 } },
@@ -86,8 +95,6 @@ export const scenarios: Scenarios = {
           { ...stateIdleSecond(dir), context: { tokens: 84002, window: 200000, percent: 42.001 }, turn: { since: 1794330720000, from: 0 } },
         ] }),
     ],
-    files: {
-      "/images/0.0?e=epoch3&r=0": `${dir}/shot.png`,
-    },
-  }),
+    files: { "/images/0.0?e=epoch3&r=0": `${dir}/shot.png` } };
+  },
 };

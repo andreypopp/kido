@@ -4,7 +4,7 @@ import { mkdtemp, readFile, writeFile, rm, cp, symlink } from "node:fs/promises"
 import { join, resolve } from "node:path";
 import { Readable } from "node:stream";
 import { pollUntil, ofType, sse } from "./koa-agent-fixture.ts";
-import { realFixture, writeSession } from "./koa-program-fixture.ts";
+import { postTool, realFixture, writeSession } from "./koa-program-fixture.ts";
 
 type App = Awaited<ReturnType<typeof realFixture>>;
 const note = (text: string) => ofType("item", record => record.item.kind === "notify" && record.item.text.text === text);
@@ -34,7 +34,7 @@ async function pageStream(t: TestContext, app: App, instance: string) {
 for (const mode of ["saved", "job", "no-session", "turn"] as const) test(`a page change swaps the document with ${mode}`, { timeout: 30000 }, async t => {
   const dir = await install(t);
   const app = await realFixture(t, {
-    replies: mode === "job" ? [{ tools: [{ name: "async_bash", args: { topic: 'Work', command: "sleep 30", name: "bg" } }] }, { text: "started" }] : mode === "turn" ? [{ gate: "finish", text: "done" }] : [],
+    replies: mode === "job" ? [{ tools: [{ name: "async_bash", args: { topic: 'Work', command: "sleep 30", name: "bg" } }, postTool("Work", "Started")] }, { text: "started" }] : mode === "turn" ? [{ gate: "finish", text: "done" }] : [],
     program: join(dir, "koa/koa.ts"), ...(mode === "no-session" ? { args: ["--no-session"] } : { setup: saved }),
   });
   if (mode === "job" || mode === "turn") {
@@ -95,7 +95,7 @@ test("/restart runs koa on PATH even while a job runs", { timeout: 40000 }, asyn
   t.after(() => rm(bin, { recursive: true, force: true }));
   await writeFile(join(bin, "koa"), `#!/bin/sh\nprintf '%s\\n' "$@" > '${argsFile}'\nexec '${process.execPath}' '${resolve("../build/koa/share/koa/koa/koa.ts")}' "$@"\n`, { mode: 0o700 });
   const app = await realFixture(t, {
-    replies: [{ tools: [{ name: "async_bash", args: { topic: 'Work', command: "sleep 30", name: "bg" } }] }, { text: "started" }],
+    replies: [{ tools: [{ name: "async_bash", args: { topic: 'Work', command: "sleep 30", name: "bg" } }, postTool("Work", "Started")] }, { text: "started" }],
     program: join(dir, "koa/koa.ts"), setup: saved, env: { PATH: `${bin}:${process.env.PATH}` },
   });
   await app.post("prompt", { text: "run a job", mode: "prompt", attachments: [] });

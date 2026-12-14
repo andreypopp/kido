@@ -172,11 +172,9 @@ for (const command of [false, true]) test(`a new ${command ? '! command' : 'prom
   assert.ok(release); release({ ok: true, json: async () => command ? { disposition: 'handled', row: true, action: { type: 'none' } } : { disposition: 'started' } }); await sent;
   evaluate('renderDirty()');
   assert.equal(evaluate('activeTopic()'), topic);
-  assert.equal(evaluate("transcript.scroll.mode.kind+':'+transcript.scroll.mode.anchor?.seq"), 'reader:9');
-  assert.equal(evaluate('transcript.scroll.room.after'), 7);
+  assert.equal(evaluate('transcript.scroll.mode.kind'), 'following');
   assert.equal(evaluate('bottomEditor.hasFocus()'), true);
   assert.equal(evaluate("draftText(draftKey({type:'new'}))"), '');
-  assert.equal(evaluate("transcript.memory().positions.find(saved=>saved.scope.type==='root'&&saved.scope.selection.type==='all').anchor.offset"), 19);
 });
 for (const action of ['none', 'key', 'click', 'scroll', 'topic', 'blur']) test(`a queued new topic ${action === 'none' ? 'does not select when its row arrives' : 'does not select after ' + action}`, async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
@@ -225,7 +223,7 @@ test('unit3 unread precedes a group title and archive and paint changes refresh 
   assert.equal(evaluate('transcript.view.items.has(3)'),false);
   assert.equal(evaluate("transcript.view.rows.some(row=>row.kind==='title'&&row.topic==='bbbbbbbb')"),false);
 });
-test('unit3 older inline field owns one draft and inline send keeps focus and reader mode', async () => {
+test('unit3 older inline field owns one draft and inline send keeps focus and follows the end', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl(), requests: unknown[] = [];
   Object.assign(app.context, { records: idleTopicRecords() });
   app.context.fetch = async (path?: string, init?: { body?: string }) => { requests.push([path, JSON.parse(init?.body ?? '{}')]); return { ok: true, json: async () => ({ disposition: 'started' }) }; };
@@ -240,8 +238,7 @@ test('unit3 older inline field owns one draft and inline send keeps focus and re
   assert.equal(evaluate('focusedReply.key'), 'f0');
   assert.equal(evaluate('activeBinding().editor.hasFocus()'), true);
   assert.equal(evaluate('activeBinding().editor.text()'), '');
-  assert.equal(evaluate('transcript.scroll.mode.kind'), 'reader');
-  assert.equal(evaluate('transcript.scroll.room'), undefined);
+  assert.equal(evaluate('transcript.scroll.mode.kind'), 'following');
   assert.equal(evaluate('topics.shown().type'), 'all');
   assert.deepEqual(requests.at(-1), ['/prompt', { sessionId: session, text: 'Older Alpha draft', mode: 'prompt', attachments: [], topic: A }]);
 });
@@ -269,7 +266,7 @@ test('all topics keeps the inline reply while a send is placed, queued and deliv
   assert.equal(evaluate('inline.hasFocus()'), true);
   assert.equal(evaluate('inline.text()'), '');
 });
-for (const text of ['Check the result', '/tmp/log contains the error']) test(`a send while working preserves other unread counts (${text})`, async () => {
+for (const text of ['Check the result', '/tmp/log contains the error']) test(`a send while working follows and reads visible messages (${text})`, async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords(), topic: B, text });
   app.context.fetch = async () => ({ ok: true, json: async () => ({ disposition: 'queued' }) });
@@ -280,7 +277,8 @@ for (const text of ['Check the result', '/tmp/log contains the error']) test(`a 
   await evaluate('send(activeBinding())');
   evaluate('renderDirty();renderDirty()');
   assert.equal(evaluate("transcript.view.rows.find(row=>row.kind==='waiting')?.prompt.text"), text);
-  assert.equal(evaluate("topicUnread().get(topic)"), 1);
+  assert.equal(evaluate('transcript.scroll.mode.kind'), 'following');
+  assert.equal(evaluate('transcript.ledger.status.get(8)?.state'), 'read');
 });
 test('unit3 focused IME field survives extension and virtualisation of its group', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
@@ -2617,9 +2615,7 @@ async function revealPage(clientHeight = 100) {
   const layout: { height?: () => number; elastic?: boolean; dock?: number; truncate?: boolean; flush: () => void } = { flush: () => {} };
   const natural = () => layout.height?.() ?? height;
   Object.defineProperty(app.context.document.getElementById('transcript'), 'offsetHeight', { get: natural });
-  Object.defineProperty(app.context.document.getElementById('room'), 'offsetTop', { get: () => natural() - app.context.document.getElementById('transcript').offsetTop });
-  app.context.document.getElementById('room').getBoundingClientRect = () => { layout.flush(); return { top: box.getBoundingClientRect().top + natural() - top }; };
-  const total = () => Math.max(client, natural() + (parseFloat(String(app.context.document.getElementById('room').style.height)) || 0));
+  const total = () => Math.max(client, natural());
   layout.flush = () => { if (layout.elastic) return; const next = Math.min(Math.max(0, total() - client), top); if (next !== top) { top = next; moved = true; } };
   Object.defineProperties(box, {
     scrollTop: { get: () => (hooks.read?.('scrollTop', box), layout.flush(), top), set: (value: number) => { layout.flush(); const before = top; top = Math.max(0, layout.truncate ? Math.trunc(Number(value)) : Number(value)); layout.flush(); hooks.wrote?.(); if (top !== before) moved = true; } },
@@ -2671,17 +2667,17 @@ test('stream patches and reveal keep the time attached to the first completed pa
 });
 
 const tailOf = (fixture: Awaited<ReturnType<typeof revealPage>>) => ({
-  shown: fixture.evaluate("transcript.ctx.texts.get('0:0').reveal.tail?.shown"),
+  shown: fixture.evaluate("parseFloat(transcript.ctx.texts.get('0:0').reveal.tail?.view.style.maxHeight)"),
   clip: fixture.evaluate("transcript.ctx.texts.get('0:0').reveal.tail?.view.style.maxHeight"),
   text: fixture.evaluate("transcript.ctx.texts.get('0:0').reveal.tail?.view.children[0].textContent"),
 });
 
-test('a duplicate revision repeats nothing and a same-type replacement retains its reveal memo and maximum', async () => {
+test('a duplicate revision repeats nothing and a same-type replacement retains its reveal memo without retaining height', async () => {
   const fixture = await revealPage(200);
   fixture.put('Intro.\n\none two three four five six');
   fixture.patch(1, ' seven');
   fixture.step(0);fixture.step(1500);
-  const shown = fixture.html.length, maximum = Number(tailOf(fixture).shown);
+  const shown = fixture.html.length;
   fixture.patch(1, ' seven');
   fixture.evaluate("apply({type:'patch',seq:0,baseRevision:1,revision:1,final:false,stop:'',error:'',blocks:[{index:0,suffix:' dup'}]})");
   fixture.step(0);
@@ -2690,8 +2686,7 @@ test('a duplicate revision repeats nothing and a same-type replacement retains i
   fixture.evaluate("apply({type:'patch',seq:0,baseRevision:1,revision:2,final:false,stop:'',error:'',blocks:[{index:0,block:{type:'text',text:'Fresh.\\n\\nnew tail words here'}}]})");
   fixture.step(0);
   assert.deepEqual(fixture.html.slice(shown), ['<p>Fresh.</p>\n', '', '<p>new tail words here</p>\n']);
-  assert.deepEqual([fixture.evaluate("transcript.ctx.texts.get('0:0')") === old, tailOf(fixture).shown], [true, maximum]);
-  assert.ok(maximum > 0);
+  assert.equal(fixture.evaluate("transcript.ctx.texts.get('0:0')"), old);
 });
 
 test('a hidden page renders in one timer task, never in a frame, and a shown page moves that work to a frame', async () => {
@@ -3785,28 +3780,20 @@ test('returning to a streaming view reveals no fewer complete units and places p
   const page=await flowPage();page.evaluate("element('scroll').clientHeight=400");page.go('r');
   const rows=Array.from({length:100},(_,seq)=>page.text(seq)),tail={seq:100,at:100,revision:0,kind:'assistant',final:false,stop:'',error:'',blocks:[{type:'text',text:'one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen'}]};
   page.open(rows);page.settle(8);page.deliver({type:'item',item:tail});page.settle(2);
-  const shown=Number(page.evaluate("transcript.ctx.texts.get('100:0').reveal.tail.shown")),position=page.offset(99);
+  const shown=Number(page.evaluate("parseFloat(transcript.ctx.texts.get('100:0').reveal.tail.view.style.maxHeight)")),position=page.offset(99);
   page.go('a');page.open([page.text(200)]);page.settle(5);page.go('r');page.open([...rows,tail]);page.settle(8);
-  assert.ok(Number(page.evaluate("transcript.ctx.texts.get('100:0').reveal.tail.shown"))>=shown,'the landing exposes all complete units on its first measurement');
+  assert.ok(Number(page.evaluate("parseFloat(transcript.ctx.texts.get('100:0').reveal.tail.view.style.maxHeight)"))>=shown,'the landing exposes all complete units on its first measurement');
   assert.ok(page.offset(99)<=position,'the prior content is at the same or a higher screen position');
   assert.equal(page.top(),page.bottom());
 });
 
-test('a full replacement of the same text block retains its reveal memo and largest extent', async () => {
-  const page=await revealPage(200);page.put('one two three four five six seven eight nine');page.step(0);page.step(1500);
-  const memo=page.evaluate("transcript.ctx.texts.get('0:0')");
-  page.deliver({type:'patch',seq:0,baseRevision:0,revision:1,final:false,stop:'',error:'',blocks:[{index:0,block:{type:'text',text:'one two three four five six'}}]});page.step(0);
-  assert.equal(page.evaluate("transcript.ctx.texts.get('0:0')"),memo);
-  assert.deepEqual(JSON.parse(String(page.evaluate("JSON.stringify([transcript.ctx.texts.get('0:0').reveal.tail.shown,transcript.ctx.texts.get('0:0').reveal.tail.view.style.minHeight,transcript.ctx.texts.get('0:0').reveal.tail.view.style.maxHeight])"))),[40,'40px','20px']);
-});
-
-test('a revised reveal holds its largest extent while the replacement unit is unfinished', async () => {
-  const page=await revealPage(200);page.put('one two three four five six seven eight nine');page.step(0);page.step(1500);
-  page.evaluate("const tail=transcript.ctx.texts.get('0:0').reveal.tail;tail.shown=tail.clip=40;unitsOf=()=>[{bottom:20,complete:true},{bottom:50,complete:true},{bottom:70,complete:false}];transcript.refresh([0]);renderDirty()");
-  assert.deepEqual(JSON.parse(String(page.evaluate("JSON.stringify([transcript.ctx.texts.get('0:0').reveal.tail.shown,transcript.ctx.texts.get('0:0').reveal.tail.view.style.maxHeight])"))),[50,'50px']);
-  page.evaluate("unitsOf=()=>[{bottom:20,complete:true},{bottom:70,complete:false}];transcript.refresh([0]);renderDirty()");
-  assert.deepEqual(JSON.parse(String(page.evaluate("JSON.stringify([transcript.ctx.texts.get('0:0').reveal.tail.shown,transcript.ctx.texts.get('0:0').reveal.tail.view.style.minHeight,transcript.ctx.texts.get('0:0').reveal.tail.view.style.maxHeight])"))),[50,'50px','20px']);
-  assert.match(String(page.evaluate("transcript.ctx.texts.get('0:0').reveal.tail.view.style.clipPath")),/100% - 20px/);
+test('a replacement tail shrinks to the last complete line in the same frame', async () => {
+  const page = await revealPage(200);
+  page.put('one two three four five six seven eight nine'); page.step(0);
+  assert.equal(tailOf(page).clip, '40px');
+  page.deliver({type:'patch',seq:0,baseRevision:0,revision:1,final:false,stop:'',error:'',blocks:[{index:0,block:{type:'text',text:'one two three four five six'}}]});
+  page.step(0);
+  assert.deepEqual([tailOf(page).clip, page.evaluate("transcript.ctx.texts.get('0:0').reveal.tail.view.style.minHeight")], ['20px', undefined]);
 });
 
 test('a landing reveals every complete tail unit immediately without entry animation', async () => {
@@ -4333,22 +4320,25 @@ test('the pane focus override includes visibility for an off-screen webview', as
   assert.deepEqual([page.evaluate('transcript.scroll.mode.kind'), page.top() - page.bottom()], ['following', 0]);
 });
 
-test('Enter puts the sent message at the top with room under it', async () => {
+for (const length of [1, 20]) test(`an idle submit follows a chat of ${length} rows without adding space`, async () => {
   const page = await flowPage();
   page.evaluate("element('scroll').clientHeight=400");
-  page.origin.value = 600;
-  page.deliver({ type: 'item', item: page.text(0) });
-  page.settle();
+  page.open(Array.from({ length }, (_, seq) => page.text(seq))); page.settle();
+  if (length > 1) page.reader(0);
   page.evaluate("fetchJSON=async()=>({disposition:'started'});editor.setText('go');state={...state,life:{type:'ready'}}");
   await page.evaluate('send(activeBinding())');
-  page.deliver({ type: 'item', item: page.own(1) });
-  page.step(0); page.step(150); page.settle();
-  assert.equal(page.evaluate("rowOf(1).getBoundingClientRect().top"), 14);
-  assert.ok(parseFloat(String(page.evaluate("element('room').style.height"))) > 0);
-  assert.equal(page.evaluate('transcript.scroll.mode.kind'), 'reader');
+  page.deliver({ type: 'item', item: page.own(length) }); page.settle();
+  assert.deepEqual([page.evaluate('transcript.scroll.mode.kind'), page.top()], ['following', page.bottom()]);
+  assert.equal(page.top() > 0, length > 1);
+  assert.ok(page.evaluate("ahead('u" + length + "','end')"));
+  const before = page.top();
+  page.deliver({ type: 'item', item: page.text(length + 1) }); page.settle();
+  assert.equal(page.top(), page.bottom());
+  if (length > 1) assert.ok(page.top() > before);
+  assert.ok(page.evaluate("ahead('u" + length + "','t" + (length + 1) + ".0')"));
 });
 
-test('a queued answer resumes following without a sent landing', async () => {
+test('a queued send resumes following', async () => {
   const page = await flowPage();
   page.pad.value = 900;
   page.deliver({ type: 'item', item: page.text(0) });
@@ -4359,7 +4349,6 @@ test('a queued answer resumes following without a sent landing', async () => {
   page.settle();
   assert.ok(page.top() > 50);
   assert.equal(page.evaluate('transcript.scroll.mode.kind'), 'following');
-  assert.equal(page.evaluate('transcript.scroll.room'), undefined);
 });
 
 
@@ -4746,7 +4735,7 @@ test('a new reveal tail is prepared in its rendering frame', async () => {
   page.evaluate("node('div').append(node('i'))");
   assert.equal(page.evaluate('transcript.ctx.texts.has("0:0")'), false);
   watch.frame(16);
-  assert.deepEqual(JSON.parse(String(page.evaluate("JSON.stringify([transcript.ctx.texts.get('0:0').reveal.tail.shown,transcript.ctx.texts.get('0:0').reveal.tail.view.style.maxHeight])"))), [20, '20px']);
+  assert.equal(tailOf(page).clip, '20px');
 });
 
 test('a fresh row that jumps from below the view to above it leaves the count', async () => {
@@ -4792,50 +4781,30 @@ test('unit geometry groups inline fragments by line, closes complete code and sk
   assert.equal(units(wrap(table), '| a | b |\n| - | - |\n'), '[]');
 });
 
-test('a revised block keeps its streamed height as empty paper that find and copy do not see, for the life of the render only', async () => {
-  const fixture = await revealPage(200), ev = fixture.evaluate;
-  fixture.put('Intro words.\n\nTail');
-  fixture.step(0);
-  ev("transcript.ctx.texts.get('0:0').blocks[0].nodes.find(node=>node.tagName==='P').getBoundingClientRect=()=>({left:0,top:0,bottom:200,height:200})");
-  ev("put({seq:0,revision:1,kind:'assistant',final:false,blocks:[{type:'text',text:'Intro.\\n\\nTail more'}]})");
-  fixture.step(0);
-  const spacer = "rowOf(0).querySelector('.held')";
-  assert.deepEqual(JSON.parse(String(ev(`JSON.stringify([${spacer}?.style.height,${spacer}?.textContent,${spacer}?.getAttribute('aria-hidden'),${spacer}?.className])`))), ['200px', '', 'true', 'held'], 'the kept space is an empty, hidden spacer');
-  assert.equal(String(ev('finder.text()')).includes('Intro.'), true);
-  assert.doesNotMatch(String(ev('finder.text()')), /held/);
-  ev("apply({type:'reset',epoch:'again',more:false,items:[{seq:0,revision:2,at:0,kind:'assistant',final:true,stop:'stop',error:'',blocks:[{type:'text',text:'Intro.\\n\\nTail more'}]}]})");
-  fixture.step(0);
-  assert.equal(ev(`!!${spacer}`), false, 'a reset shows the reply at its natural height');
+test('revising a reply lifts the following row once and finalizing keeps the new height', async () => {
+  const page = await flowPage();
+  const reply = (revision: number, text: string, final = false) => ({ seq: 0, at: 1, revision, kind: 'assistant', final, stop: '', error: '',
+    blocks: [{ type: 'text', text }] });
+  page.open([reply(0, 'First.\n\nSecond.\n\nThird.\n\n'), page.own(1)]);
+  page.settle(3);
+  const position = () => Number(page.evaluate("transcript.mounted.get('u1').view.el.style.top.slice(0,-2)"));
+  const before = position();
+  page.deliver({ type: 'item', item: reply(1, 'First.\n\n') }); page.step(0);
+  const revised = position();
+  assert.ok(revised < before);
+  page.deliver({ type: 'item', item: reply(2, 'First.\n\n', true) }); page.settle(3);
+  assert.equal(position(), revised);
 });
-test('C5 a width or font change resets the live tail height and measures the rows again', async () => {
-  const fixture = await revealPage(200);
-  fixture.put('Intro.\n\none two three four five six');
-  fixture.step(0);
-  const tail = () => fixture.evaluate("transcript.ctx.texts.get('0:0').reveal.tail");
-  fixture.evaluate("transcript.ctx.texts.get('0:0').reveal.tail.shown=999;transcript.ctx.texts.get('0:0').reveal.held.set(0,999)");
-  fixture.evaluate("element('items').clientWidth++;renderDirty()");
-  assert.ok(Number(fixture.evaluate("transcript.ctx.texts.get('0:0').reveal.tail.shown")) < 999, 'a width change resets the shown maximum');
-  assert.equal(fixture.evaluate("transcript.ctx.texts.get('0:0').reveal.held.size"), 0);
-  void tail;
-  fixture.evaluate("transcript.ctx.texts.get('0:0').reveal.tail.shown=999;for(const [key,height] of transcript.heights)transcript.heights.set(key,{...height,exact:true})");
-  fixture.evaluate("transcript.fonts(false);transcript.fonts(true);transcript.frame()");
-  assert.ok(Number(fixture.evaluate("transcript.ctx.texts.get('0:0').reveal.tail.shown")) < 999, 'a font change resets the shown maximum');
-});
-test('a width change re-reads the tail geometry, and a replaced tail completes its preparation', async () => {
+test('a width change re-reads the tail geometry', async () => {
   const fixture = await revealPage(200);
   const code = Array.from({ length: 20 }, (_, index) => 'line ' + index).join('\n');
   fixture.put('Intro.\n\n```js\n' + code);
   fixture.step(0);
-  const units = () => parseFloat(String(fixture.evaluate("transcript.ctx.texts.get('0:0').reveal.tail.view.style.minHeight")));
-  const first = units();
   fixture.bars.at(-1)?.onclick?.();
   fixture.evaluate("transcript.ctx.texts.get('0:0').reveal.tail.view.children[0].querySelector('code').rects.push({ top: 422, bottom: 438 })");
   fixture.evaluate("globalThis.reread=0;{const original=revealTail;revealTail=memo=>{reread++;return original(memo)}}element('items').clientWidth++;renderDirty()");
   assert.ok(Number(fixture.evaluate('reread')) > 0, 'the width change re-reads the tail geometry');
   assert.equal(fixture.evaluate("unitsOf(transcript.ctx.texts.get('0:0').reveal.tail.view,transcript.ctx.texts.get('0:0').reveal.tail.block.token,transcript.ctx.texts.get('0:0').reveal.tail.block.frontier).length"), 22);
-  fixture.patch(1, '\nmore');
-  fixture.step(0);
-  assert.ok(units() >= first, 'the replaced tail keeps its extent');
 });
 
 test('a clip that reflow leaves inside a line snaps down to the last whole line and puts the wrapper out of the flow at zero', async () => {
@@ -5723,7 +5692,7 @@ for (const resetFirst of [true, false]) test(`a reset that arrives ${resetFirst 
   assert.equal(evaluate('transcript.scroll.epoch'), reset?.type === 'reset' ? reset.epoch : undefined);
 });
 
-test('a reply that arrives in the frame that scrolls out of the sent turn is unread', async () => {
+test('a reply that arrives in the frame that leaves the end is unread', async () => {
   const page = await flowPage();
   page.evaluate("element('scroll').clientHeight=400");
   page.go('r'); page.open(Array.from({ length: 20 }, (_, seq) => page.text(seq))); page.settle();

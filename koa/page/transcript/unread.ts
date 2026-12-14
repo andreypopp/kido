@@ -4,9 +4,7 @@ import { countedMessage } from '../../runs.ts';
 import { installStore, patchStore, putItem, retopic, type Store } from './store.ts';
 
 export type Status = { kind: 'user' | 'assistant'; topic?: TopicId; state: 'read' | 'unread' | 'own' };
-export type Room = { after: number | undefined; epoch: string };
-export type Origin = 'composer' | 'reply' | 'new-topic';
-type Pending = Room & { id: number; sendId?: string; topic: string; origin: Origin; state: 'sent' | 'shown' | 'started' | 'queued' };
+type Pending = { id: number; sendId?: string; topic: string; state: 'sent' | 'shown' | 'started' | 'queued' };
 export type Line = { type: 'waiting' } | { type: 'at'; seq: number } | { type: 'cleared' };
 export type Ledger = { view: string; sessionId?: string; epoch?: string; last: number; status: ReadonlyMap<number, Status>; pending: readonly Pending[];
   line: Line };
@@ -124,26 +122,21 @@ export function readShown(ledger: Ledger, shown: (seq: number) => boolean, topic
     || status.topic === undefined || status.topic === topic) ? [statusEntry(seq, { ...status, state: 'read' })] : []));
 }
 
-export function submitLedger(ledger: Ledger, send: Room & { id: number; sendId?: string; topic?: TopicId; origin: Origin },
+export function submitLedger(ledger: Ledger, send: { id: number; sendId?: string; topic?: TopicId; newTopic: boolean },
   shown: (seq: number) => boolean): Ledger {
   const pending = [...ledger.pending.filter(other => other.sendId !== undefined || other.topic !== (send.topic ?? '')),
-    { ...send, topic: send.topic ?? '', state: 'sent' as const }];
-  if (send.origin === 'new-topic' || send.sendId !== undefined) return { ...ledger, pending };
+    { id: send.id, sendId: send.sendId, topic: send.topic ?? '', state: 'sent' as const }];
+  if (send.newTopic || send.sendId !== undefined) return { ...ledger, pending };
   return { ...readShown(ledger, shown, send.topic ?? ''), pending, line: { type: 'cleared' } };
 }
 
-export function sendResult(ledger: Ledger, id: number, result: PromptResult['disposition'] | 'row' | 'failed', lands: (topic: string) => boolean,
-  shown: (seq: number) => boolean): { ledger: Ledger; landing?: Room } {
+export function sendResult(ledger: Ledger, id: number, result: PromptResult['disposition'] | 'row' | 'failed',
+  shown: (seq: number) => boolean): Ledger {
   const send = ledger.pending.find(pending => pending.id === id);
   const pending = ledger.pending.flatMap(pending => pending.id !== id ? [pending] : result === 'handled' || result === 'failed' || result === 'row'
     || pending.state === 'shown' ? [] : result === 'queued' || result === 'started' ? [{ ...pending, state: result }] : [pending]);
-  let next: Ledger = { ...ledger, pending }, landing: Room | undefined;
-  if (send && (result === 'started' || result === 'row')) {
-    if (send.origin === 'composer' && lands(send.topic) && !ledger.pending.some(other => other.topic === send.topic && other.state !== 'queued'
-      && other.id > send.id)) landing = { after: send.after, epoch: send.epoch };
-    if (send.sendId === undefined) next = readShown(next, shown, send.topic);
-  }
-  return { ledger: next, landing };
+  const next = { ...ledger, pending };
+  return send && send.sendId === undefined && (result === 'started' || result === 'row') ? readShown(next, shown, send.topic) : next;
 }
 
 export function mergeLedger(ledger: Ledger, aliases: ReadonlyMap<string, TopicId>): Ledger {

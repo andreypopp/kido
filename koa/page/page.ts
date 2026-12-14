@@ -76,7 +76,7 @@ const restoredSelections = new Set<string>();
 let restoration: { sessionId: string; selection: RootSelection; anchor?: Anchor } | undefined;
 try { queryAnchor = parseAnchor(JSON.parse(query.get('at') ?? 'null')); } catch {}
 const pageMemory = (stored: unknown): stored is PageMemory => isRecord(stored) && isRecord(stored.scroll) && Array.isArray(stored.scroll.positions) && stored.scroll.positions.every(saved => {
-  if (!isRecord(saved) || !isRecord(saved.scope) || typeof saved.scope.view !== 'string' || (saved.scope.type !== 'view' && (saved.scope.type !== 'root' || !isRecord(saved.scope.selection) || saved.scope.selection.type !== 'all' && (saved.scope.selection.type !== 'topic' || !parseTopicId(saved.scope.selection.topic)))) || saved.scope.sessionId !== undefined && typeof saved.scope.sessionId !== 'string' || saved.epoch !== undefined && typeof saved.epoch !== 'string' || saved.room !== undefined && (!isRecord(saved.room) || saved.room.after !== undefined && !Number.isInteger(saved.room.after) || typeof saved.room.epoch !== 'string')) return false;
+  if (!isRecord(saved) || !isRecord(saved.scope) || typeof saved.scope.view !== 'string' || (saved.scope.type !== 'view' && (saved.scope.type !== 'root' || !isRecord(saved.scope.selection) || saved.scope.selection.type !== 'all' && (saved.scope.selection.type !== 'topic' || !parseTopicId(saved.scope.selection.topic)))) || saved.scope.sessionId !== undefined && typeof saved.scope.sessionId !== 'string' || saved.epoch !== undefined && typeof saved.epoch !== 'string') return false;
   return !('anchor' in saved) || parseAnchor(saved.anchor) !== undefined;
 }) && (stored.scroll.ledger === undefined || isRecord(stored.scroll.ledger) && typeof stored.scroll.ledger.view === 'string' && (stored.scroll.ledger.sessionId === undefined || typeof stored.scroll.ledger.sessionId === 'string') && typeof stored.scroll.ledger.epoch === 'string' && Number.isInteger(stored.scroll.ledger.last) && Array.isArray(stored.scroll.ledger.status) && stored.scroll.ledger.status.every(entry => Array.isArray(entry) && entry.length === 2 && Number.isInteger(entry[0]) && isRecord(entry[1]) && (entry[1].kind === 'user' || entry[1].kind === 'assistant') && (entry[1].state === 'read' || entry[1].state === 'unread' || entry[1].state === 'own') && (entry[1].topic === undefined || parseTopicId(entry[1].topic) !== undefined))) && Array.isArray(stored.topics) && stored.topics.every(entry => Array.isArray(entry) && entry.length === 2 && typeof entry[0] === 'string' && isRecord(entry[1]) && (entry[1].type === 'all' || entry[1].type === 'topic' && parseTopicId(entry[1].topic) !== undefined)) && Array.isArray(stored.drafts) && stored.drafts.every(entry => Array.isArray(entry) && entry.length === 2 && typeof entry[0] === 'string' && decodeDraftKey(entry[0]) !== undefined && isRecord(entry[1]) && typeof entry[1].text === 'string' && Number.isInteger(entry[1].revision) && isRecord(entry[1].selection) && Number.isInteger(entry[1].selection.anchor) && Number.isInteger(entry[1].selection.head) && isAttachmentFiles(entry[1].attachments));
 const memory = pageMemory(stored) ? stored : undefined;
@@ -1190,7 +1190,7 @@ async function openEditor() {
   finally { editorOpening = false; refreshComposer(); }
 }
 function reportError(error: unknown) { setAlert(error instanceof Error ? error.message : String(error)); }
-let newTopicSend: { id: number; topic: TopicId; after: number | undefined; epoch: string; session: string | undefined; view: string; phase: 'waiting' | 'ready' | 'requested'; result: 'started' | 'row' } | undefined;
+let newTopicSend: { id: number; topic: TopicId; session: string | undefined; view: string; phase: 'waiting' | 'ready' | 'requested' } | undefined;
 function cancelTopicSend() { newTopicSend = undefined; }
 function selectSentTopic() {
   const pending = newTopicSend;
@@ -1199,13 +1199,13 @@ function selectSentTopic() {
   if (pending.phase === 'requested') {
     if (activeTopic() !== pending.topic) return;
     newTopicSend = undefined;
-    transcript.sendResult(pending.id, pending.result, { after: pending.after, epoch: pending.epoch });
+    transcript.input({ type: 'latest' });
     bottomEditor.focus();
     return;
   }
   if (pending.phase === 'waiting') return;
   if (topics.shown().type !== 'all') { newTopicSend = undefined; return; }
-  if (!('topics' in state) || !state.topics.some(topic => topic.id === pending.topic) || ![...store.items.values()].some(item => item.seq > (pending.after ?? -1) && 'topic' in item && item.topic === pending.topic)) return;
+  if (!('topics' in state) || !state.topics.some(topic => topic.id === pending.topic) || ![...store.items.values()].some(item => 'topic' in item && item.topic === pending.topic)) return;
   pending.phase = 'requested';
   showTopic(pending.topic, true);
 }
@@ -1222,12 +1222,12 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
   const id = ++sendId, sendingSession = binding.session, origin = binding.view, generation = transcript.scroll.generation;
   owner.submitting.add(key);
   invalidateTopics();
-  let boundary: number | undefined;
-  for (const seq of store.items.keys()) if (boundary === undefined || seq > boundary) boundary = seq;
   const placed = (state.turn || state.compaction === 'running') && !bashCommand(text) && !builtin ? crypto.randomUUID() : undefined;
-  transcript.submit({ origin: minted ? 'new-topic' : sendOrigin, id, topic: sendingTopic, after: boundary, epoch }, placed
-    ? { prompt: { id: placed, text, attachments: files, topic: sendingTopic }, mode: mode === 'follow_up' ? 'followUp' : 'steer' } : undefined);
-  if (minted) newTopicSend = { id, topic: minted, after: boundary, epoch, session: sendingSession, view: origin, phase: 'waiting', result: 'started' };
+  let boundary = -1;
+  if (placed) for (const seq of store.items.keys()) boundary = Math.max(boundary, seq);
+  transcript.submit({ newTopic: minted !== undefined, id, topic: sendingTopic }, placed
+    ? { after: boundary, prompt: { id: placed, text, attachments: files, topic: sendingTopic }, mode: mode === 'follow_up' ? 'followUp' : 'steer' } : undefined);
+  if (minted) newTopicSend = { id, topic: minted, session: sendingSession, view: origin, phase: 'waiting' };
   const response = fetchJSON('/prompt', { sessionId: sendingSession, text, mode, attachments: files.map(file => file.id), ...(placed ? { sendId: placed } : {}), ...(sendingTopic ? { topic: sendingTopic } : {}) });
   let copied: Promise<{ characters: number } | { error: unknown }> | undefined;
   if (/^\/copy(?:\s|$)/.test(text.trim())) {
@@ -1259,9 +1259,8 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
     if (state.view.id !== origin || state.sessionId !== sendingSession) return;
     const outcome = result.disposition === 'handled' && result.row ? 'row' : result.disposition;
     transcript.sendResult(id, outcome);
-    if (outcome === 'queued' && !placed && transcript.scroll.generation === generation) transcript.input({ type: 'latest' });
     if (minted && newTopicSend?.id === id) {
-      if (outcome === 'started' || outcome === 'row') { newTopicSend.phase = 'ready'; newTopicSend.result = outcome; selectSentTopic(); }
+      if (outcome === 'started' || outcome === 'row') { newTopicSend.phase = 'ready'; selectSentTopic(); }
       else newTopicSend = undefined;
     }
     if (transcript.scroll.generation !== generation || sourceEditor !== activeBinding().editor || draftKey(inputTarget()) !== key) { syncReplies(); return; }

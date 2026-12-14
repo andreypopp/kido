@@ -119,6 +119,9 @@ async function launch(t: After, dir: string, cwd: string, env: NodeJS.ProcessEnv
 export const assistantMessage = { ...assistant("stop"), api: "test", provider: "test", model: "test", usage: {}, timestamp: 42 };
 
 const isApiCall = (value: unknown): value is { method: string; path: string; body: string } => typeof value === "object" && value !== null && "method" in value && typeof value.method === "string" && "path" in value && typeof value.path === "string" && "body" in value && typeof value.body === "string";
+export const postTool = (topic: string, message: string) => ({ name: 'post_message', args: { topic, message } });
+export const posted = (topic: string, message: string, gate?: string): Reply[] => [{ tools: [postTool(topic, message)], gate }, { text: '' }];
+
 export const realPi = fileURLToPath(new URL("./node_modules/.bin/pi", import.meta.url));
 export type Real = { surfacePath?: () => string; page?: boolean; resources?: boolean; discover?: boolean; panes?: object[]; replies: Reply[]; models?: Model[]; args?: string[]; env?: NodeJS.ProcessEnv; extensions?: Record<string, string>; settings?: object; program?: string; setup?: (paths: { dir: string; cwd: string; sessions: string }) => Promise<string[] | void>; start?: boolean };
 export async function realFixture(t: After, options: Real) {

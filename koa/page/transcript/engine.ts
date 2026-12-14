@@ -9,7 +9,7 @@ import { anchorAt, following, place, reduce, remember, scrollInitial, type Ancho
   type ScrollMemory } from './scroll.ts';
 import { arrive, createLedger, mergeLedger, placeLine, readShown, resetLedger, saveLedger, markSeen, sendResult, submitLedger, firstUnread,
   arrival, itemRow, patchRow, resetRows, offscreen, readable,
-  type Ledger, type Origin, type Room } from './unread.ts';
+  type Ledger } from './unread.ts';
 import { element, type Ctx, type Host, type RowView } from './dom.ts';
 import { phase } from '../working.ts';
 import { textRow } from './row-text.ts';
@@ -71,7 +71,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     id: number } | undefined;
   let stale = false, reported: Ledger | undefined, itemsHeight = 0, metrics = { width: 0, lh: 0 }, gaps: Spacing | undefined, relayout = false,
     selected: [RowKey,
-    RowKey] | undefined, focusedReply: RowKey | undefined, roomHeight = -1, latest = '', fontsReady = false,
+    RowKey] | undefined, focusedReply: RowKey | undefined, latest = '', fontsReady = false,
     allowance: { base: number; held: number } | undefined;
   let last: { top: number; max: number; end: number; origin: number; viewport: number; lead: number } | undefined;
   const ctx: Ctx = {
@@ -246,9 +246,8 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
   function geometry(top: number, viewport: number, origin: number, prior?: View) {
     const transcript = element('transcript'), style = getComputedStyle(transcript);
     const scroller = element('scroll'), lead = parseFloat(style.paddingTop), grown = layout.total - itemsHeight;
-    const end = scroller.scrollHeight > scroller.clientHeight ? scroller.scrollHeight - scroller.clientHeight - Math.max(0, roomHeight) + grown
-      : element('room').getBoundingClientRect().top - scroller.getBoundingClientRect().top + scroller.scrollTop + parseFloat(style.paddingBottom) + grown
-        - scroller.clientHeight;
+    const end = scroller.scrollHeight > scroller.clientHeight ? scroller.scrollHeight - scroller.clientHeight + grown
+      : transcript.offsetTop + transcript.offsetHeight + grown - viewport;
     const unread = env.projection().scope.type === 'root' ? view.index.has('new') ? 'new' : undefined : (() => {
       const seq = firstUnread(ledger, view.messages.keys());
       return seq === undefined ? undefined : view.messages.get(seq)?.[0]; })();
@@ -289,9 +288,9 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     let projected = reproject();
     if (projected) relaid();
     if (projected || arrivals.length) {
-      const arrived = arrivals.splice(0), inTurn = place(scroll, geometry(top, viewport, origin)).inTurn;
+      const arrived = arrivals.splice(0);
       ledger = arrive(ledger, arrived.map(({ seq, appended }) => arrival(seq, store.items.get(seq), bound.type === 'root', appended,
-        env.focused().focused && env.focused().visible && visible(seq) && (following(scroll) || inTurn))));
+        env.focused().focused && env.focused().visible && visible(seq) && following(scroll))));
       if (scroll.mode.kind === 'following' && arrived.some(({ seq }) => ledger.status.get(seq)?.state === 'unread' && visible(seq))) scroll = reduce(scroll,
         [{ type: 'arrival' }], { top, max: last?.max ?? 0 }).scroll;
       const lined = placeLine(ledger, view.messages.keys(), arrived.length > 0);
@@ -322,7 +321,6 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       if (at !== undefined) rowView.el.style.top = layout.tops[at] + 'px'; }
     list.style.height = layout.total + 'px'; itemsHeight = layout.total;
     phase(list, env.state().turn?.since);
-    if (placement.room !== roomHeight) { roomHeight = placement.room; element('room').style.height = roomHeight + 'px'; }
     let stored = top;
     if (placement.write) stored = write(scroller, placement.top, placement.max);
     for (const pre of ctx.tails) if (pre.isConnected) pre.scrollTop = pre.scrollHeight;
@@ -331,7 +329,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     last = { top: stored, max: placement.max, end: g.end, origin, viewport, lead: g.lead };
     const attentive = focus.focused && focus.visible, reading = attentive && (reduced.moved || g.settled) && scroll.mode.kind !== 'landing'
       && placement.load === undefined;
-    if (attentive && scroll.mode.kind === 'following' && !scroll.mode.fromSend) ledger = readShown(ledger, visible);
+    if (attentive && scroll.mode.kind === 'following') ledger = readShown(ledger, visible);
     const read: number[] = [];
     let below = 0;
     for (const [seq, status] of ledger.status) {
@@ -480,21 +478,17 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       bound = next;
       input({ type: 'scope', scope: next });
     },
-    submit(send: Room & { id: number; topic?: TopicId; origin: Origin }, pending?: { prompt: QueuedPrompt; mode: 'steer' | 'followUp' }) {
+    submit(send: { id: number; topic?: TopicId; newTopic: boolean }, pending?: { after: number; prompt: QueuedPrompt; mode: 'steer' | 'followUp' }) {
       if (pending) {
-        sends.set(pending.prompt.id, { placement: { after: send.after ?? -1, work: view.work?.steps ?? [] }, request: send.id, pending });
-        inputs.push({ type: 'queued' });
+        sends.set(pending.prompt.id, { placement: { after: pending.after, work: view.work?.steps ?? [] }, request: send.id, pending });
       }
+      inputs.push({ type: 'latest' });
       ledger = submitLedger(ledger, pending ? { ...send, sendId: pending.prompt.id } : send, visible); viewKey = ''; schedule();
     },
-    sendResult(id: number, result: PromptResult['disposition'] | 'row' | 'failed', landing?: Room) {
-      const scope = scroll.scope, answer = sendResult(ledger, id, result, topic => scope.type === 'view' || scope.selection.type === 'all'
-        || scope.selection.topic === topic, visible);
-      ledger = answer.ledger;
+    sendResult(id: number, result: PromptResult['disposition'] | 'row' | 'failed') {
+      ledger = sendResult(ledger, id, result, visible);
       const local = [...sends].find(([, send]) => send.request === id);
       if (local && (result === 'failed' || result === 'handled' || result === 'row')) sends.delete(local[0]);
-      const room = landing ?? answer.landing;
-      if (!local && room && (result === 'started' || result === 'row')) input({ type: 'sent', room });
       schedule();
     },
     queue(queue: { steering: readonly QueuedPrompt[]; followUp: readonly QueuedPrompt[] }) {

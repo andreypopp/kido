@@ -337,7 +337,7 @@ Everything after -- is message text.
         root: topics,
         sessionEntryToContextMessages: sdk.pi.sessionEntryToContextMessages,
         dir: join(dir, randomUUID()), metrics: metricsFile !== undefined, attached, name, cwd: first ? process.cwd() : cwd, home: homedir(),
-        agent: () => { const agent = agentRef(); if (!agent.runtime) throw new Error("the agent is not started"); return { session: agent.runtime.session, runtime: agent.runtime }; },
+        agent: () => { const agent = agentRef(); if (!agent.runtime) throw new Error("the agent is not started"); return { session: agent.runtime.session, runtime: agent.runtime, extension: agent.extension }; },
         compose: (own) => {
           const agent = agentRef(), state = compose(agent)(own);
           if (agent.parent) republishRoot();

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
-import { realFixture, writeSession } from './koa-program-fixture.ts';
+import { posted, postTool, realFixture, writeSession } from './koa-program-fixture.ts';
 import { ofType, pollUntil, gatedCommand, selfPane } from './koa-agent-fixture.ts';
 import type { Routes } from './page/http.ts';
 import { TOPIC, MESSAGE } from './koa-topics.ts';
@@ -16,16 +16,23 @@ const topicOf = (value: string): TopicId => { const id = parseTopicId(value); as
 
 const A = 'aaaaaaaa', B = 'bbbbbbbb';
 type App = Awaited<ReturnType<typeof realFixture>>;
+const reminder = 'You ended your turn without post_message';
+const noPost = { when: reminder, text: '' };
+const silent = (text: string) => [{ text }, noPost];
 const send = (app: App, text: string, topic = A) => app.post('prompt', { topic, text, mode: 'prompt', attachments: [] });
 function state(app: App) {
   const value = app.records().filter(ofType('state')).at(-1); assert.ok(value); return value;
 }
 function branch(app: App) { const file = state(app).sessionFile; assert.ok(file); return SessionManager.open(file).getBranch(); }
-async function finished(app: App, text: string, topic = A) {
+async function finished(app: App, text: string, topic = A, nudged = false) {
   const cursor = app.count();
   assert.equal((await send(app, text, topic)).status, 200);
-  await app.until(ofType('item', record => record.item.kind === 'assistant' && record.item.final), cursor);
-  await app.until(ofType('state', record => !record.turn), app.count() - 1);
+  const started = await app.until(ofType('state', record => !!record.turn), cursor);
+  const idle = await app.until(ofType('state', record => !record.turn), app.records().indexOf(started) + 1);
+  if (nudged) {
+    const again = await app.until(ofType('state', record => !!record.turn), app.records().indexOf(idle) + 1);
+    await app.until(ofType('state', record => !record.turn), app.records().indexOf(again) + 1);
+  }
 }
 test('a selected child-only topic stays readable without activity after archive and restore', { timeout: 15000 }, async t => {
   const app = await realFixture(t, { panes: [selfPane()], settings: { koa: { topics: { model: 'off' } } }, replies: [
@@ -69,7 +76,7 @@ test('a selected child-only topic stays readable without activity after archive 
 });
 
 test('topic unread reports replace labels without navigation and refuse stale reports', { timeout: 15000 }, async t => {
-  const app = await realFixture(t, { panes: [selfPane()], settings: { koa: { topics: { model: 'off' } } }, replies: [{ text: 'answer' }] });
+  const app = await realFixture(t, { panes: [selfPane()], settings: { koa: { topics: { model: 'off' } } }, replies: posted(A, 'answer') });
   await finished(app, 'First topic');
   const epoch = app.records().filter(ofType('reset')).at(-1)?.epoch; assert.ok(epoch);
   const label = async () => (await app.statusRevisions()).at(-1)?.status.records.find(record => record.id.startsWith('topic/'))?.label;
@@ -95,7 +102,7 @@ test('topic unread reports replace labels without navigation and refuse stale re
 
 test('unit3 cross-topic Return steers during work and explicit follow-up keeps its mode', { timeout: 15000 }, async t => {
   const app = await realFixture(t, { settings: { koa: { topics: { model: 'off' } } }, replies: [
-    { gate: 'working', text: 'initial reply' }, { text: 'steered reply' }, { text: 'followed reply' },
+    { gate: 'working', text: 'initial reply' }, { text: 'steered reply' }, ...posted(A, 'followed reply'),
   ] });
   const cursor = app.count(), sendId = 'c68885a6-1fe6-47ff-8177-a43f4099bfba';
   await send(app, 'A working', A);
@@ -118,7 +125,7 @@ test('unit3 cross-topic Return steers during work and explicit follow-up keeps i
 });
 test('archive notices enter context without a turn or a page row', { timeout: 15000 }, async t => {
   const app = await realFixture(t, { settings: { koa: { topics: { model: 'off' } } }, replies: [
-    { text: 'initial' }, { text: 'next' },
+    ...posted(A, 'initial'), ...silent('next'),
     { tools: [{ name: 'post_message', args: { topic: A, message: 'New input answer' } }] }, { text: 'done' },
   ], extensions: { 'back.ts': `export default function(pi){pi.registerCommand('back',{description:'rebuild',handler:async(_args,ctx)=>{const entry=ctx.sessionManager.getLeafId();await ctx.navigateTree(entry,{summarize:false})}})}` } });
   await finished(app, 'Archive subject');
@@ -130,13 +137,13 @@ test('archive notices enter context without a turn or a page row', { timeout: 15
   assert.equal(notices()[0].content, `[topic ${A}: Archive subject] The user renamed this topic from "New topic" to "Archive subject".`);
   assert.equal(notices()[1].content, `[topic ${A}: Archive subject] The user archived this topic. Post into it only when it has new input.`);
   assert.equal(notices()[1].display, false);
-  assert.equal(state(app).turn, undefined); assert.equal(app.provider.requests.length, 1);
+  assert.equal(state(app).turn, undefined); assert.equal(app.provider.requests.length, 2);
   assert.deepEqual((await pageItems(app)).items, before.items);
   assert.equal(app.records().slice(cursor).filter(ofType('item')).length, 0);
   await app.post('topics/archive', { topic: A, archived: true });
   assert.equal(notices().length, 2);
-  await finished(app, 'Next request');
-  assert.match(JSON.stringify(app.provider.requests[1].body.messages), /The user archived this topic\. Post into it only when it has new input\./);
+  await finished(app, 'Next request', A, true);
+  assert.match(JSON.stringify(app.provider.requests[2].body.messages), /The user archived this topic\. Post into it only when it has new input\./);
   await app.post('topics/archive', { topic: A, archived: false });
   assert.equal(notices().length, 3);
   assert.equal(notices()[2].content, `[topic ${A}: Archive subject] The user restored this topic from the archive.`);
@@ -181,7 +188,7 @@ test('root posts go to their topics and copy excludes plain model output', { tim
 });
 
 test('a typed command owns its row without making its unknown topic, also after rebuild', {timeout:15000}, async t => {
-  const app=await realFixture(t,{replies:[{text:'answer'}],extensions:{'back.ts':`export default function(pi){pi.registerCommand('back',{description:'fixture rebuild',handler:async(_args,ctx)=>{const entry=ctx.sessionManager.getBranch().find(entry=>entry.type==='message'&&entry.message.role==='assistant');if(!entry)throw Error('missing assistant');await ctx.navigateTree(entry.id,{summarize:false})}})}`}});
+  const app=await realFixture(t,{replies:posted(A, 'answer'),extensions:{'back.ts':`export default function(pi){pi.registerCommand('back',{description:'fixture rebuild',handler:async(_args,ctx)=>{const entry=ctx.sessionManager.getBranch().find(entry=>entry.type==='message'&&entry.message.role==='assistant');if(!entry)throw Error('missing assistant');await ctx.navigateTree(entry.id,{summarize:false})}})}`}});
   await finished(app,'first',A);const cursor=app.count();
   assert.deepEqual((await send(app,'/session',B)).status,200);
   const item=await app.until(ofType('item',record=>record.item.kind==='command'),cursor);assert.ok('topic' in item.item);assert.deepEqual(item.item.topic,B);
@@ -193,19 +200,19 @@ test('a typed command owns its row without making its unknown topic, also after 
 });
 
 test('the first topic window includes startup notices and a later topic does not',{timeout:15000},async t=>{
-  const app=await realFixture(t,{replies:[{text:'Alpha'},{text:'Beta'}],extensions:{'startup.ts':`export default function(pi){pi.on('session_start',(_event,ctx)=>{ctx.ui.notify('Startup wide notice','info')})}`}});
+  const app=await realFixture(t,{replies:[...posted(A, 'Alpha'), ...posted(B, 'Beta')],extensions:{'startup.ts':`export default function(pi){pi.on('session_start',(_event,ctx)=>{ctx.ui.notify('Startup wide notice','info')})}`}});
   await finished(app,'Alpha',A);await finished(app,'Beta',B);
   for(const topic of [A,B]){const result:Routes['/items']['response']=await(await fetch(app.url(`items?topic=${topic}&before=${Number.MAX_SAFE_INTEGER}`))).json();assert.equal(result.items.some(item=>item.kind==='notify'&&item.text.text==='Startup wide notice'),topic===A)}
 });
 
 test('the small model names new topics with one tool-free low-reasoning request each',{timeout:15000},async t=>{
-  const app=await realFixture(t,{models:[{provider:'fake',id:'fake-model'},{provider:'fake',id:'small'}],settings:{koa:{topics:{model:'fake/small'}}},replies:[{text:'A'},{text:'B'},{model:'small',when:'Initial subject',text:'Initial subject'},{model:'small',when:'Another subject',text:'Short subject'}]});
+  const app=await realFixture(t,{models:[{provider:'fake',id:'fake-model'},{provider:'fake',id:'small'}],settings:{koa:{topics:{model:'fake/small'}}},replies:[...posted(A, 'A'), ...posted(B, 'B'), {model:'small',when:'Initial subject',text:'Initial subject'},{model:'small',when:'Another subject',text:'Short subject'}]});
   await finished(app,'Initial subject',A);await finished(app,'Another subject',B);await pollUntil(()=>{const s=state(app);return 'topics'in s&&s.topics.some(row=>row.id===B&&row.name==='Short subject')},5000,'model topic name');
   const small=app.provider.requests.filter(request=>request.body.model==='small');assert.equal(small.length,2);assert.equal(small[0].body.tools,undefined);assert.equal(small[0].body.reasoning_effort,'low');assert.match(JSON.stringify(small[1].body.messages),/Another subject/);
 });
 
 for(const action of ['rename','merge','navigate'])test(`an in-flight topic name is cancelled by ${action} and fast turns share it`,{timeout:15000},async t=>{
-  const app=await realFixture(t,{models:[{provider:'fake',id:'fake-model'},{provider:'fake',id:'small'}],settings:{koa:{topics:{model:'fake/small'}}},extensions:{'back.ts':`export default function(pi){pi.registerCommand('back',{description:'back',handler:async(_args,ctx)=>{const entry=ctx.sessionManager.getBranch().find(entry=>entry.type==='message'&&entry.message.role==='assistant');if(!entry)throw Error('missing target');await ctx.navigateTree(entry.id,{summarize:false})}})}`},replies:[{text:'A'},{text:'B'},{text:'B again'},{model:'small',when:'Alpha context',text:'Alpha named'},{model:'small',when:'Beta context',gate:'name',text:'Late name'}]});
+  const app=await realFixture(t,{models:[{provider:'fake',id:'fake-model'},{provider:'fake',id:'small'}],settings:{koa:{topics:{model:'fake/small'}}},extensions:{'back.ts':`export default function(pi){pi.registerCommand('back',{description:'back',handler:async(_args,ctx)=>{const entry=ctx.sessionManager.getBranch().find(entry=>entry.type==='message'&&entry.message.role==='assistant');if(!entry)throw Error('missing target');await ctx.navigateTree(entry.id,{summarize:false})}})}`},replies:[...posted(A, 'A'), ...posted(B, 'B'), ...posted(B, 'B again'), {model:'small',when:'Alpha context',text:'Alpha named'},{model:'small',when:'Beta context',gate:'name',text:'Late name'}]});
   await finished(app,'Alpha context',A);await pollUntil(()=>{const s=state(app);return 'topics'in s&&s.topics.some(row=>row.id===A&&row.name==='Alpha named')},5000,'Alpha name');await finished(app,'Beta context',B);await finished(app,'Beta again',B);
   const calls=app.provider.requests.filter(request=>request.body.model==='small');assert.equal(calls.length,2);const pending=calls.find(request=>JSON.stringify(request.body.messages).includes('Beta context'));assert.ok(pending);
   try{if(action==='rename'){const cursor=app.count();assert.equal((await app.post('topics/name',{topic:B,name:'User name'})).status,200);await app.until(ofType('state',record=>'topics'in record&&record.topics.some(row=>row.id===B&&row.name==='User name')),cursor);}else if(action==='merge')assert.equal((await app.post('topics/merge',{from:B,into:A})).status,200);else{const cursor=app.count();await send(app,'/back',A);await app.until(ofType('reset'),cursor)}await pollUntil(()=>pending.aborted,5000,'name cancelled');}finally{app.provider.release('name')}
@@ -214,11 +221,44 @@ for(const action of ['rename','merge','navigate'])test(`an in-flight topic name 
 });
 
 test('a command topic gets a model name at its first turn',{timeout:15000},async t=>{
-  const app=await realFixture(t,{models:[{provider:'fake',id:'fake-model'},{provider:'fake',id:'small'}],settings:{koa:{topics:{model:'fake/small'}}},replies:[{text:'A'},{text:'B'},{model:'small',when:'Alpha context',text:'Alpha named'},{model:'small',when:'First turn after command',text:'Model subject'}]});await finished(app,'Alpha context',A);assert.equal((await send(app,'!printf command-subject',B)).status,200);await app.until(ofType('state',record=>record.bash.some(card=>card.phase==='completed')));const before=state(app);assert.ok('topics'in before);assert.match(before.topics.find(row=>row.id===B)?.name??'',/printf/);await finished(app,'First turn after command',B);await pollUntil(()=>{const s=state(app);return 'topics'in s&&s.topics.some(row=>row.id===B&&row.name==='Model subject')},5000,'model command topic name');
+  const app=await realFixture(t,{models:[{provider:'fake',id:'fake-model'},{provider:'fake',id:'small'}],settings:{koa:{topics:{model:'fake/small'}}},replies:[...posted(A, 'A'), ...posted(B, 'B'), {model:'small',when:'Alpha context',text:'Alpha named'},{model:'small',when:'First turn after command',text:'Model subject'}]});await finished(app,'Alpha context',A);assert.equal((await send(app,'!printf command-subject',B)).status,200);await app.until(ofType('state',record=>record.bash.some(card=>card.phase==='completed')));const before=state(app);assert.ok('topics'in before);assert.match(before.topics.find(row=>row.id===B)?.name??'',/printf/);await finished(app,'First turn after command',B);await pollUntil(()=>{const s=state(app);return 'topics'in s&&s.topics.some(row=>row.id===B&&row.name==='Model subject')},5000,'model command topic name');
 });
 
 for(const failure of ['http','tool'])test(`a naming ${failure} failure warns once and leaves topics unnamed`,{timeout:15000},async t=>{
-  const app=await realFixture(t,{models:[{provider:'fake',id:'fake-model'},{provider:'fake',id:'small'}],settings:{koa:{topics:{model:'fake/small'}}},replies:[{text:'A'},{text:'B'},{model:'small',when:'Alpha context',status:failure==='http'?500:undefined,tools:failure==='tool'?[{name:'unexpected',args:{}}]:undefined},{model:'small',when:'Beta context',status:failure==='http'?500:undefined,tools:failure==='tool'?[{name:'unexpected',args:{}}]:undefined}]});await finished(app,'Alpha context',A);await finished(app,'Beta context',B);await pollUntil(()=>app.records().some(ofType('item',record=>record.item.kind==='notify'&&record.item.level==='warning')),5000,'naming warning');const s=state(app);assert.ok('topics'in s);assert.equal(s.topics.find(row=>row.id===B)?.name,undefined);assert.equal(app.records().filter(ofType('item',record=>record.item.kind==='notify'&&record.item.level==='warning')).length,1);assert.equal(app.provider.requests.filter(request=>request.body.model==='small').length,2);
+  const app=await realFixture(t,{models:[{provider:'fake',id:'fake-model'},{provider:'fake',id:'small'}],settings:{koa:{topics:{model:'fake/small'}}},replies:[...posted(A, 'A'), ...posted(B, 'B'), {model:'small',when:'Alpha context',status:failure==='http'?500:undefined,tools:failure==='tool'?[{name:'unexpected',args:{}}]:undefined},{model:'small',when:'Beta context',status:failure==='http'?500:undefined,tools:failure==='tool'?[{name:'unexpected',args:{}}]:undefined}]});await finished(app,'Alpha context',A);await finished(app,'Beta context',B);await pollUntil(()=>app.records().some(ofType('item',record=>record.item.kind==='notify'&&record.item.level==='warning')),5000,'naming warning');const s=state(app);assert.ok('topics'in s);assert.equal(s.topics.find(row=>row.id===B)?.name,undefined);assert.equal(app.records().filter(ofType('item',record=>record.item.kind==='notify'&&record.item.level==='warning')).length,1);assert.equal(app.provider.requests.filter(request=>request.body.model==='small').length,2);
+});
+
+for (const outcome of ['recovers', 'still silent', 'posts', 'aborts'] as const) test(`root post reminder: ${outcome}`, { timeout: 15000 }, async t => {
+  const post = postTool(A, 'Visible answer');
+  const app = await realFixture(t, { settings: { koa: { topics: { model: 'off' } } }, replies: [
+    outcome === 'posts' ? { tools: [post] } : outcome === 'aborts' ? { gate: 'abort', text: 'Not sent' } : { text: 'Plain answer' },
+    ...(outcome === 'recovers' ? [{ when: reminder, tools: [post] }, { when: reminder, text: '' }]
+      : outcome === 'still silent' ? [{ when: reminder, text: 'Still plain' }]
+      : outcome === 'posts' ? [{ text: '' }] : []),
+  ] });
+  const cursor = app.count();
+  assert.equal((await send(app, 'A question')).status, 200);
+  if (outcome === 'aborts') {
+    await pollUntil(() => app.provider.requests.length === 1, 5000, 'model request');
+    assert.equal((await app.post('abort', { target: 'turn' })).status, 200);
+    app.provider.release('abort');
+  }
+  const idle = ofType('state', record => !record.turn);
+  const working = ofType('state', record => !!record.turn);
+  const start = await app.until(working, cursor);
+  const first = await app.until(idle, app.records().indexOf(start) + 1);
+  const nudged = outcome === 'recovers' || outcome === 'still silent';
+  if (nudged) {
+    const next = await app.until(working, app.records().indexOf(first) + 1);
+    await app.until(idle, app.records().indexOf(next) + 1);
+  }
+  const history = branch(app);
+  const notices = history.filter(entry => entry.type === 'custom_message' && contentText(entry.content).includes(reminder));
+  assert.equal(notices.length, nudged ? 1 : 0);
+  assert.ok(notices.every(entry => entry.type === 'custom_message' && !entry.display));
+  assert.equal(app.provider.requests.length, outcome === 'recovers' ? 3 : outcome === 'aborts' ? 1 : 2);
+  const posts = app.records().filter(ofType('item', record => record.item.kind === 'assistant' && !!record.item.post));
+  assert.equal(new Set(posts.map(record => record.item.seq)).size, outcome === 'recovers' || outcome === 'posts' ? 1 : 0);
 });
 
 test('abort requires a target', { timeout: 10000 }, async t => {
@@ -251,7 +291,7 @@ async function pageItems(app: App): Promise<Routes['/items']['response']> {
   return { epoch: pages[0].epoch, from: Math.min(...pages.map(page => page.from)), more: pages.some(page => page.more), items: [...rows.values()].sort((a,b) => a.seq-b.seq) };
 }
 for(const model of ['fake/missing','broken'])test(`an unusable topic model ${model} warns and falls back without blocking delivery`,{timeout:15000},async t=>{
-  const app = await realFixture(t, { settings: { koa: { topics: { model } } }, replies: [{ text: 'One answer' }, { text: 'Two answers' }] });
+  const app = await realFixture(t, { settings: { koa: { topics: { model } } }, replies: [...posted(A, 'One answer'), ...posted(B, 'Two answers')] });
   await finished(app, 'First topic', A); await finished(app, 'Second topic', B);
   await pollUntil(() => app.records().some(ofType('item', record => record.item.kind === 'notify' && record.item.level === 'warning')));
   assert.equal(app.records().filter(ofType('item', record => record.item.kind === 'notify' && record.item.level === 'warning')).length, 1);
@@ -259,7 +299,7 @@ for(const model of ['fake/missing','broken'])test(`an unusable topic model ${mod
 });
 
 test('off makes no small-model call or warning for names and peer messages',{timeout:15000},async t=>{
-  const app=await realFixture(t,{panes:[selfPane()],settings:{koa:{topics:{model:'off'}}},replies:[{text:'A'},{text:'B'},{text:'Peer'}]});await finished(app,'A',A);await finished(app,'B',B);const cursor=app.count();await app.feed({id:'off-peer',kind:'message',text:'Peer report',from:{type:'pane',pane:'pane_2',session:'peer-session',name:'Reporter'}});const delivered=await app.until(ofType('item',record=>record.item.kind==='agent'),cursor);assert.ok(delivered.item.kind==='agent');assert.ok(delivered.item.topic!==A&&delivered.item.topic!==B);assert.ok(app.provider.requests.every(request=>request.body.model==='fake-model'));assert.equal(app.records().filter(ofType('item',record=>record.item.kind==='notify'&&record.item.level==='warning')).length,0);
+  const app=await realFixture(t,{panes:[selfPane()],settings:{koa:{topics:{model:'off'}}},replies:[...posted(A, 'A'), ...posted(B, 'B'), {text:'Peer'}]});await finished(app,'A',A);await finished(app,'B',B);const cursor=app.count();await app.feed({id:'off-peer',kind:'message',text:'Peer report',from:{type:'pane',pane:'pane_2',session:'peer-session',name:'Reporter'}});const delivered=await app.until(ofType('item',record=>record.item.kind==='agent'),cursor);assert.ok(delivered.item.kind==='agent');assert.ok(delivered.item.topic!==A&&delivered.item.topic!==B);assert.ok(app.provider.requests.every(request=>request.body.model==='fake-model'));assert.equal(app.records().filter(ofType('item',record=>record.item.kind==='notify'&&record.item.level==='warning')).length,0);
 });
 
 test('items requires a root topic and returns its hundred, coverage, shared summary and files a segment\'s error into its topic', { timeout: 15000 }, async t => {
@@ -288,8 +328,8 @@ test('items requires a root topic and returns its hundred, coverage, shared summ
 });
 
 test('topic routes name, archive, move and merge record changes and publish state', { timeout: 15000 }, async t => {
-  const app = await realFixture(t, { replies: [{ text: 'first answer' }, { text: 'other answer' }] });
-  await finished(app, 'first'); await finished(app, 'other', B);
+  const app = await realFixture(t, { replies: [...silent('first answer'), ...silent('other answer')] });
+  await finished(app, 'first', A, true); await finished(app, 'other', B, true);
   const before = await pageItems(app), user = before.items.find(item => item.kind === 'user' && item.text === 'first'); assert.ok(user);
   for (const kind of ['name', 'archive', 'turn', 'merge'] as const) {
     const cursor = app.count();
@@ -313,7 +353,7 @@ test('topic routes name, archive, move and merge record changes and publish stat
 });
 
 test('topic route edges reject invalid, unknown and dropped ids and preserve no-ops', { timeout: 15000 }, async t => {
-  const app = await realFixture(t, { replies: [{ text: 'A done' }, { text: 'B done' }, { gate: 'run', text: 'running done' }] });
+  const app = await realFixture(t, { replies: [...posted(A, 'A done'), ...posted(B, 'B done'), ...posted(A, 'running done', 'run')] });
   await finished(app, 'A'); await finished(app, 'B', B);
   assert.deepEqual((await app.post('topics/name', { topic: A, name: 'Alpha' })).status, 200);
   let count = branch(app).length;
@@ -324,7 +364,7 @@ test('topic route edges reject invalid, unknown and dropped ids and preserve no-
   count = branch(app).length;
   assert.deepEqual((await app.post('topics/archive', { topic: B, archived: true })).status, 200);
   assert.deepEqual(branch(app).length, count);
-  await send(app, 'running'); await pollUntil(() => app.provider.requests.length === 3, 5000, 'running topic');
+  await send(app, 'running'); await pollUntil(() => app.provider.requests.length === 5, 5000, 'running topic');
   try {
     await send(app, 'drop me', 'cccccccc'); await app.post('queue/clear', { topic: 'cccccccc' });
     for (const [path, body, status] of [
@@ -364,11 +404,11 @@ test('all topic routes refuse a child view', { timeout: 15000 }, async t => {
 });
 function labels(app: App, index: number): string[] {
   const request = app.provider.requests[index]; assert.ok(request);
-  return request.body.messages.flatMap(message => { const content = message.content; assert.ok(typeof content === 'string' || Array.isArray(content)); const text = contentText(content); return text.startsWith('[topic ') ? [text] : []; });
+  return request.body.messages.flatMap(message => { if (message.role !== 'user') return []; const content = message.content; assert.ok(typeof content === 'string' || Array.isArray(content)); const text = contentText(content); return text.startsWith('[topic ') ? [text] : []; });
 }
 
 test('a queued topic keeps its user name and colour after delivery', { timeout: 15000 }, async t => {
-  const app = await realFixture(t, { replies: [{ gate: 'A', text: 'A done' }, { gate: 'B', text: 'B done' }, { when: 'The user renamed this topic', text: 'Notice received' }] });
+  const app = await realFixture(t, { replies: [{ gate: 'A', text: 'A done' }, ...posted(B, 'B done', 'B'), { when: 'The user renamed this topic', text: 'Notice received' }] });
   await send(app, 'A'); await pollUntil(() => app.provider.requests.length === 1, 5000, 'A request');
   await send(app, 'B', B);
   const held = await app.until(ofType('state', record => record.queue.steering.some(row => row.topic === B))); assert.ok('topics' in held);
@@ -385,16 +425,16 @@ test('a queued topic keeps its user name and colour after delivery', { timeout: 
 });
 
 test('a rename updates each message label in the next model request', { timeout: 15000 }, async t => {
-  const app = await realFixture(t, { replies: [{ text: 'first answer' }, { text: 'next answer' }] });
+  const app = await realFixture(t, { replies: [...posted(A, 'first answer'), ...posted(A, 'next answer')] });
   await finished(app, 'first');
   assert.deepEqual((await app.post('topics/name', { topic: A, name: 'Revised' })).status, 200);
   await finished(app, 'next');
-  assert.deepEqual(labels(app, 1), [`[topic ${A}: Revised]`, `[topic ${A}: Revised] The user renamed this topic from "New topic" to "Revised".`, `[topic ${A}: Revised]`]);
+  assert.deepEqual(labels(app, 2), [`[topic ${A}: Revised]`, `[topic ${A}: Revised] The user renamed this topic from "New topic" to "Revised".`, `[topic ${A}: Revised]`]);
 });
 
 test('a move updates each message label in the next model request', { timeout: 15000 }, async t => {
-  const app = await realFixture(t, { replies: [{ text: 'first answer' }, { text: 'target answer' }, { text: 'next answer' }] });
-  await finished(app, 'first'); await finished(app, 'target', B);
+  const app = await realFixture(t, { replies: [...silent('first answer'), ...silent('target answer'), ...posted(B, 'next answer')] });
+  await finished(app, 'first', A, true); await finished(app, 'target', B, true);
   assert.deepEqual((await app.post('topics/name', { topic: B, name: 'Destination' })).status, 200);
   const before = await pageItems(app), first = before.items.find(item => item.kind === 'user' && item.text === 'first'); assert.ok(first);
   const moving = app.count();
@@ -403,7 +443,7 @@ test('a move updates each message label in the next model request', { timeout: 1
   assert.deepEqual(moved.topics.map(row => row.id), [B]);
   assert.deepEqual(moved.merged, [[A, B]]);
   await finished(app, 'next', B);
-  assert.deepEqual(labels(app, 2), [`[topic ${B}: Destination]`, `[topic ${B}: Destination]`, `[topic ${B}: Destination] The user renamed this topic from "New topic" to "Destination".`, `[topic ${B}: Destination]`]);
+  assert.deepEqual(labels(app, 4), [`[topic ${B}: Destination]`, `[topic ${B}: Destination]`, `[topic ${B}: Destination] The user renamed this topic from "New topic" to "Destination".`, `[topic ${B}: Destination]`]);
   assert.deepEqual((await app.post('topics/name', { topic: A, name: 'Restored' })).status, 200);
   assert.deepEqual((await app.post('topics/archive', { topic: A, archived: true })).status, 200);
   const after = await pageItems(app);
@@ -417,7 +457,7 @@ test('a move updates each message label in the next model request', { timeout: 1
 });
 
 test('a move rejects an epoch from before tree navigation', { timeout: 15000 }, async t => {
-  const app = await realFixture(t, { replies: [{ text: 'answer' }], extensions: { 'back.ts': `export default function(pi) { pi.registerCommand('back', { description: 'fixture navigation', handler: async (_args, ctx) => { const entry=ctx.sessionManager.getBranch().find(entry=>entry.type==='message' && entry.message.role==='assistant'); if(!entry)throw new Error('missing assistant'); await ctx.navigateTree(entry.id,{summarize:false}); } }); }` } });
+  const app = await realFixture(t, { replies: posted(A, 'answer'), extensions: { 'back.ts': `export default function(pi) { pi.registerCommand('back', { description: 'fixture navigation', handler: async (_args, ctx) => { const entry=ctx.sessionManager.getBranch().find(entry=>entry.type==='message' && entry.message.role==='assistant'); if(!entry)throw new Error('missing assistant'); await ctx.navigateTree(entry.id,{summarize:false}); } }); }` } });
   await finished(app, 'first'); const before = await pageItems(app), user = before.items.find(item => item.kind === 'user'); assert.ok(user);
   const cursor = app.count(); await send(app, '/back'); await app.until(ofType('reset', record => record.epoch !== before.epoch), cursor);
   assert.deepEqual((await app.post('topics/turn', { epoch: before.epoch, seq: user.seq, topic: A })).status, 409);
@@ -449,11 +489,13 @@ test('a queued root prompt survives selecting a child view', { timeout: 20000 },
 });
 
 test('topic prompts require an id and persist message ownership over resume', { timeout: 15000 }, async t => {
-  const app = await realFixture(t, { replies: [{ text: 'answer' }] });
+  const app = await realFixture(t, { replies: silent('answer') });
   assert.deepEqual((await fetch(app.base + 'prompt', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sessionId: state(app).sessionId, text: 'missing', mode: 'prompt', attachments: [] }) })).status, 400);
   assert.deepEqual((await send(app, 'hello')).status, 200);
   const reply = await app.until(ofType('item', record => record.item.kind === 'assistant' && record.item.final));
   assert.ok(reply.item.kind === 'assistant');
+  await pollUntil(() => app.provider.requests.length === 2, 5000, 'reminder reply');
+  await app.until(ofType('state', record => !record.turn), app.count() - 1);
   assert.deepEqual(reply.item.topic, undefined);
   const user = app.records().filter(ofType('item', record => record.item.kind === 'user')).at(-1)?.item;
   assert.ok(user?.kind === 'user');
@@ -471,7 +513,7 @@ test('topic prompts require an id and persist message ownership over resume', { 
   assert.ok(sessionFile);
   const resumed = await realFixture(t, { replies: [], args: ['--session', sessionFile] });
   const reset = resumed.records().findLast(ofType('reset'));
-  assert.deepEqual(reset?.items.filter(item => item.kind === 'user' || item.kind === 'assistant').map(item => item.topic), [A, undefined]);
+  assert.deepEqual(reset?.items.filter(item => item.kind === 'user' || item.kind === 'assistant').map(item => item.topic), [A, undefined, undefined]);
   const rebuilt = state(resumed);
   assert.ok('topics' in rebuilt);
   assert.deepEqual(rebuilt.topics, live.topics);
@@ -561,10 +603,10 @@ test('a forked child receives no root topic labels', { timeout: 20000 }, async t
 });
 
 test('queued inputs keep an emptied topic until take-back', { timeout: 15000 }, async t => {
-  const app = await realFixture(t, { replies: [{ text: 'first answer' }, { gate: 'B', text: 'target answer' }] });
-  await finished(app, 'first');
+  const app = await realFixture(t, { replies: [...silent('first answer'), ...posted(B, 'target answer', 'B')] });
+  await finished(app, 'first', A, true);
   await send(app, 'target', B);
-  await app.until(ofType('state', record => !!record.turn && app.provider.requests.length === 2));
+  await app.until(ofType('state', record => !!record.turn && app.provider.requests.length === 3));
   await send(app, 'held A');
   await app.until(ofType('state', record => record.queue.steering.some(row => row.topic === A)));
   const before = await pageItems(app), first = before.items.find(item => item.kind === 'user' && item.text === 'first'); assert.ok(first);
@@ -583,10 +625,10 @@ test('queued inputs keep an emptied topic until take-back', { timeout: 15000 }, 
 test('a one-row move persists over a real reopen without rebuilt retopic', { timeout: 20000 }, async t => {
   const app = await realFixture(t, { replies: [
     { when: 'spawn', tools: [{ name: 'spawn_agent', args: { topic: A, name: 'kid', task: 'wait child', model: 'fake/fake-model' } }] },
-    { when: 'spawn', text: 'P done' }, { when: 'wait child', gate: 'child', text: 'child report' },
-    { when: 'intervening', text: 'Q done' }, { when: 'notice from kid', text: 'R done' },
+    { when: 'spawn', text: 'P done' }, { ...noPost }, { when: 'wait child', gate: 'child', text: 'child report' },
+    { when: 'intervening', text: 'Q done' }, { ...noPost }, { when: 'notice from kid', text: 'R done' },
   ] });
-  await finished(app, 'spawn'); await finished(app, 'intervening', B);
+  await finished(app, 'spawn', A, true); await finished(app, 'intervening', B, true);
   const cursor = app.count(); app.provider.release('child');
   await app.until(ofType('item', record => record.item.kind === 'assistant' && record.item.final && record.item.blocks.some(block => block.type === 'output' && block.text === 'R done')), cursor);
   await app.until(ofType('state', record => !record.turn), app.count() - 1);
@@ -683,11 +725,11 @@ test('take-back drops an unused topic and keeps occupied and ensured command top
 
 test('automatic compaction retains both queued-message topics and their context labels', { timeout: 20000 }, async t => {
   const app=await realFixture(t,{settings:{compaction:{enabled:true,reserveTokens:16384,keepRecentTokens:1}},replies:[
-    {text:'History'}, {gate:'run',text:'A finished',tokens:{prompt:90000,completion:5}},
+    ...posted(A, 'History'), {gate:'run',text:'A finished',tokens:{prompt:90000,completion:5}},
     {when:'queued B',text:'B finished'},
-    {gate:'summary',text:'Summary of both chats'}, {text:'Split summary'}, {text:'After compaction'},
+    {gate:'summary',text:'Summary of both chats'}, {text:'Split summary'}, { when: reminder, text: '' }, ...posted(B, 'After compaction'),
   ]});
-  await finished(app,'History'); await send(app,'A next'); await pollUntil(()=>app.provider.requests.length===2);
+  await finished(app,'History'); await send(app,'A next'); await pollUntil(()=>app.provider.requests.length===3);
   await send(app,'queued B',B); app.provider.release('run');
   const compact = await app.until(ofType('state',record=>record.compaction==='running'));
   assert.ok('topics' in compact); assert.deepEqual(compact.topics.map(row=>row.id),[A,B]);

@@ -4,7 +4,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { ofType, pollUntil, gatedCommand } from "./koa-agent-fixture.ts";
-import { realFixture, type Real } from "./koa-program-fixture.ts";
+import { posted, realFixture, type Real } from "./koa-program-fixture.ts";
 
 test("page koa routes its root and title without terminal controls, and takes an idle close", { timeout: 30000 }, async t => {
   const app = await realFixture(t, { page: true, replies: [] });
@@ -57,8 +57,8 @@ test("page root close is refused for a pane and asks once for a running user com
 });
 
 test("a root close asks while a turn is running and publishes the question", { timeout: 30000 }, async t => {
-  const app = await realFixture(t, { page: true, replies: [{ text: "done", gate: "turn" }] });
-  await app.post("prompt", { text: "work", mode: "prompt", attachments: [] });
+  const app = await realFixture(t, { page: true, replies: posted("aaaaaaaa", "done", "turn") });
+  await app.post("prompt", { topic: "aaaaaaaa", text: "work", mode: "prompt", attachments: [] });
   await app.until(ofType("state", record => !!record.turn));
   await app.feed({ id: "close-running-turn", kind: "close", text: "" });
   const state = await app.until(ofType("state", record => record.dialogs[0]?.method === "close"));

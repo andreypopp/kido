@@ -758,31 +758,24 @@ to zero occupies no space. Long fences fold independently of the
 stream, and a streaming fence counts only the 15 lines that its fold
 shows, so it never shows more than its final render.
 
-The streaming tail only grows, so that a follower never sees content
-move down. The partial render is kept a prefix of the final one:
+The streaming tail grows in the usual case, so that a follower does
+not see content move down. The partial render is kept a prefix of the final one:
 remend closes open inline syntax, with links as text until their
 address arrives. A unit enters the reveal only when later text
 cannot change it: a paragraph's last line waits for the next line, a
 paragraph whose last source line starts with `|` (a possible table
 header) waits for the next source line, a table enters whole when it
 is closed, and a fence line that could close the fence waits until
-it is decided. The tail block's clip never decreases: when Markdown
-rewraps lines that were shown, the clip goes up to the next complete
-unit, or else holds its height, with the paint clipped to complete
-units, until the block completes. A Markdown block keeps the height
-that it showed as its minimum through every later render of its
-source, also the final one, so no block gets shorter while it streams
-or when it ends: the user's rule is no ups and downs in the chat. A
-reply that a reflow makes shorter (the four below) keeps its streamed
-height, with empty paper under the text that find, copy and
-selection do not see; the next row stands under the kept height, so
-nothing moves when the reply ends. The kept height lives only as
-long as the page's render: a reset, a history page or a reload shows
-the reply at its natural height. A width or font change resets these
-heights and the tail's clip, and the rows are measured again. A complete unit shows in the frame in
+it is decided. The tail block's clip shows only complete units. A
+reply that a revision makes shorter (a rewrap, or one of the four
+reflows below) takes its new height in that render, and the rows
+under it move up once, as an edited message does in a messenger (user
+decision); no height is kept and no empty paper stands under the
+text. A width or font change resets the tail's clip, and the rows
+are measured again. A complete unit shows in the frame in
 which it is complete: the reveal has no pacing and no grow animation
 (user decision), so a fresh render (a reset, a history page, a
-remount) shows as much as the live one. Remaining accepted reflows, which can make shown text shorter inside its held height: a
+remount) shows as much as the live one. Remaining accepted reflows, which can make a shown reply shorter: a
 setext underline under a paragraph of several
 lines, a reference definition that arrives after its use, a list
 that turns loose, and unmatched syntax at the message's end, which
@@ -934,9 +927,9 @@ Each frame reduces its events before it renders, so the frame mounts
 the rows of the new mode, and places after it measures, with one
 write. The state holds one mode: following, a reader, or a landing.
 A landing is a view that koa is placing: at the end, at the first
-unread message, at a saved anchor, or at the user's sent turn. It
+unread message or at a saved anchor. It
 starts at the page's start, a reset, a resize, a view, session or
-selection switch, a find navigation and the user's send (a reader's
+selection switch and a find navigation (a reader's
 reset or resize lands at its own anchor), and it writes its target in every
 frame, with or without focus. Reader input cancels it. It ends in
 the first frame that the page reports as settled: the view's
@@ -944,8 +937,8 @@ history and catch-up are loaded, the target is resolved and
 mounted, and no marked row waits for measurement. Settled
 does not wait for the turn or for the reveal, so a landing ends also
 in a hidden page during a streaming turn. A landing at the end ends
-as following, however the view came there; one at an anchor, the
-unread message or the sent turn ends as a
+as following, however the view came there; one at an anchor or the
+unread message ends as a
 reader, or as following when its target does not exist.
 
 **Two modes.** A view is *following* or it has a *reader*. A
@@ -960,13 +953,9 @@ reader into a follower by itself.
   Focus alone does not resume following.
 - A reader becomes a follower in three ways: a scroll down that ends
   within 2 px of the scroller's end, an input down there (a wheel at
-  the end makes no scroll event), and Latest. The scroller's end
-  includes the room ("The sent turn"): a follower in the room keeps
-  the sent turn at the top until the reply passes the view's bottom,
-  and then follows the reply. A reader that content brings to the
-  bottom (a shrink, a clamp, growth) stays a reader.
-- The user's send does not follow: it puts the sent turn at the top
-  ("The sent turn"), and the view is then a reader.
+  the end makes no scroll event), Latest and the user's send ("The
+  send"). A reader that content brings to the bottom (a shrink, a
+  clamp, growth) stays a reader.
 - A follower becomes a reader on a scroll or an input up. An input
   up with no scroll range changes nothing: a transcript shorter than
   the pane has no other place to show.
@@ -977,33 +966,14 @@ reader into a follower by itself.
 same frame. Nothing glides: an animated follow and a streaming
 layout fight each other.
 
-**The sent turn.** When the answer of the page's own send says
-`started`, or `handled` with `row` (a `!` command, or a built-in
-command that wrote a row: a notice, an outcome, the stats or a
-compaction), the turn that the send starts goes to the top of the
-view: its first row, the first row after the last sequence that the
-page knew at the submit, lands at the transcript's top padding in
-one write. The answer starts the move, not the row, so the order
-of answer and row does not matter. A `queued` answer takes the view
-to the end, as Latest does, and the view follows ("Waiting
-messages"). A delivered steer or follow-up and a command that writes
-no row (`/model`,
-`/thinking`, `/resume`, `/reload`, `/restart`) move nothing. A send
-from a reply field on all topics moves nothing either: the user
-reads where the field is (the designer's rule). A send of the
-bottom composer of all topics lands in its new topic's chat (the
-selection switch below). The
-landing writes its target in every frame until the turn's first row
-is mounted, so a row that arrives after the answer lands at the top
-in its own frame; then the view is a reader anchored at that row.
-Under the content an empty *room* fills the view below the sent
-turn while the turn is shorter than the view. The room shrinks by
-the amount that the reply grows, so the reader's rows do not move;
-it is the one blank space under the content. Its height is derived
-from the table in each frame (the view's height, less the lead and
-the height of the sent turn); only the turn's boundary is stored. The room belongs to
-the view's memory: it survives a view round trip, a reload and a
-reset of the same epoch, and a reset with another epoch clears it.
+**The send.** Every submit of the user (a prompt, a steer, a
+follow-up or a `!` command, idle or while the session works, in any
+view, also from a reply field on all topics) takes the view to the
+end in one write, and the view follows: the sent row stands at the
+chat's end and later output grows under it, as in a messenger (user
+decision). No room stands under a sent message. A send of the
+bottom composer of all topics follows the end of its new topic's
+chat (the selection switch below).
 
 **Reader.** A reader has an anchor: a row's key, its seq and the
 pixel offset of that row from the top of the view. Its position is
@@ -1021,9 +991,9 @@ position. A scrollbar jump into unmounted
 space uses the table to mount the destination.
 
 **Latest.** A click follows at once, in one write: the row hides in
-the same frame, and the view is at the end. Latest and the sent turn
+the same frame, and the view is at the end. Latest and the send
 have no glide (user decision). The row shows while the view is a reader and the content's end is
-more than 2 px under the view's bottom, so never in the room; with
+more than 2 px under the view's bottom; with
 unread messages below the view it shows as "↓ N new". It needs no
 hysteresis, because it is a row of the dock.
 
@@ -1035,12 +1005,12 @@ Seen is one flag for each message, not for each block or screen:
 a message read on one screen of the root is read on every other
 screen, and a read message never becomes unread again because
 another projection shows it. The page's own send is never unread, and its row
-keeps that status through later restorations. The page keeps one
-pending send for each topic, so a queued send is still its own
-when its row comes, on the screen or not. A
-message becomes unread when it arrives while the view is a reader
-whose top is not in the last sent turn, or without focus. The reply
-to the user's send is not new while the user reads that turn. Unread state ends when a focused
+keeps that status through later restorations. The page knows its
+own sends by their ids, so a queued send is still its own when its
+row comes, on the screen or not. A
+message becomes unread when it arrives while the view is a reader,
+or without focus. A send follows the end ("The send"), so the
+follower's rule below reads the messages that the end shows. Unread state ends when a focused
 follower shows the bottom, when a focused, visible page shows at
 least min(100 px, the message's height) of the message in the view
 (user decision; the message is the box from its first row's top to
@@ -1075,12 +1045,12 @@ the line stands above the group's name. Child views have no line.
 landing: a selection with unread messages opens as a reader with its
 "new messages" line at the lead; one with none opens
 where it was left, at its end if it was following. The scroll
-state's scope has the selection, so all topics and each topic keep their own position
-and room. When the shown topic becomes empty because its last
+state's scope has the selection, so all topics and each topic keep their own position.
+When the shown topic becomes empty because its last
 message was moved, the chat goes to the topic that received the
 message and lands at that message. Both landings put their row at the lead, the
 transcript's top padding, which is where the first row stands and
-where the sent turn lands: the topic's title is pinned over the
+the topic's title is pinned over the
 chat's top, so a row at the viewport's top would be under it. Only
 these placed rows use the lead; a saved anchor is a measured offset
 and restores exactly, also for a row that the user left partly
@@ -1111,7 +1081,7 @@ anchor stays, and a restoration in progress keeps its anchor without
 its saved last sequence.
 
 **A reload and a restart keep the intent.** The memory of every
-view's mode, anchor and room is in the page's history state; `pagehide`
+view's mode and anchor is in the page's history state; `pagehide`
 saves it before its last scroll update. The start of a page and a
 reset are landings at the view's saved anchor, or at the end, so
 only growth after the landing ends makes an unfocused view a
@@ -1125,18 +1095,18 @@ message past the cursor is unread, also in a topic that is not on
 the screen; one at or below the cursor is history and read. A
 reset with another epoch, or another session, drops the ledger.
 
-**While following, nothing moves down and no blank space but the
-room appears at the bottom.** A follower's position is the content's bottom in every
+**While following, nothing moves down and no blank space appears
+at the bottom.** A follower's position is the content's bottom in every
 frame; the scroll state keeps no height floor. This holds because the rendering of
-the tail only grows ("Runs, Markdown and rendering" lists the
-rules): the ending slot stays, no block gets shorter, and the
-caret stands inside the last line. A height change above the view (a remeasured row, a
+the tail grows in the usual case ("Runs, Markdown and rendering" lists the
+rules and the revision that shrinks a reply): the ending slot stays
+and the caret stands inside the last line. A height change above the view (a remeasured row, a
 measurement that replaces an estimate) does not move visible content:
 the follower is pinned to the bottom and the reader to its anchor,
 in the frame of the change. The dock covers the chat: when it grows
 or shrinks, no row moves and the scroll position stays; the engine
-writes the bottom padding, so only the room under the end changes,
-and the room that a shrink leaves goes when the reader scrolls or
+writes the bottom padding, so only the space under the end changes,
+and the space that a shrink leaves goes when the reader scrolls or
 the content grows. A follower at the end stays at the end.
 
 **A fresh render equals the live view.** A switch away and back, a
@@ -1867,6 +1837,15 @@ item for a call that has a result with no error and an entry. A post
 does not end the turn: the agent can post several messages, into
 different topics, in one turn.
 
+If a root turn contains chat input, including a steer, koa expects a
+`post_message` call after the last user message. At the end of the
+turn, if there was no such call, koa starts one more turn with a
+hidden reminder. The reminder does not count as user input and
+cannot cause another reminder by itself. A turn with only slash or
+`!` commands does not need a post. Peer input and `ko prompt` do
+not count. koa does not send a reminder after an abort, an error,
+or a stop.
+
 - **The stream.** pi parses a tool call's partial arguments on each
   delta, but a partial string does not say whether it is complete: a
   prefix of a name can equal another topic's name or an old alias. So
@@ -2058,8 +2037,8 @@ makes a new topic with each send, a prompt or a `!` command, and the
 view goes to that topic (the user's rule; a reply field and a typed
 built-in make no topic and stay). The switch is a selection switch
 that waits for the send's answer, the topic in the state and its
-first feed row, so no empty chat shows; the sent turn then lands in
-the topic's chat as in "The sent turn", and all topics keeps its own
+first feed row, so no empty chat shows; the view then follows the
+end of the topic's chat ("The send"), and all topics keeps its own
 place and unread state. Only a `started` send (or one that wrote a
 row) switches; a `queued` send never does (user decision), and its
 new group shows on all topics at once, with its waiting row. The pending switch is
