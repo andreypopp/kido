@@ -1,34 +1,50 @@
 import type { Block, WireItem } from './koa-records.ts';
 import type { RootSelection, TopicId } from './records.ts';
 
-export type Placed = { kind: WireItem['kind']; topic?: TopicId; stop?: string; error?: string; blocks?: readonly Block[]; inbound?: { form: string }; filed?: readonly TopicId[] };
+export type Placed = { kind: WireItem['kind']; topic?: TopicId; stop?: string; error?: string; final?: boolean; blocks?: readonly Block[]; inbound?: { form: string }; filed?: readonly TopicId[] };
 export const listedPlace = <T extends Placed>(place: T, listed: ReadonlySet<TopicId>): T => (place.kind === 'job' || place.kind === 'agent') && place.topic && !listed.has(place.topic) ? { ...place, topic: undefined } : place;
 export const isInput = (place: Placed) => place.kind === 'user' || place.kind === 'agent' && !place.topic && (place.inbound?.form === 'message' || place.inbound?.form === 'steer');
 export const isMessage = (place: Placed) => isInput(place) || place.kind === 'assistant' && !!place.topic && !!place.blocks?.some(visibleText);
 export const isWork = (place: Placed) => !place.topic && (place.kind === 'assistant' || place.kind === 'job' || place.kind === 'agent' && !isInput(place));
 type Edge = { seq: number; topic?: TopicId };
-type Segment = { start?: Edge; end: { type: 'open' } | { type: 'input'; message: Edge } | { type: 'posts'; messages: [Edge, ...Edge[]] } };
-export const segmentEdges = (segment: Segment | undefined): readonly Edge[] => segment ? [...(segment.start ? [segment.start] : []), ...(segment.end.type === 'posts' ? segment.end.messages : segment.end.type === 'input' ? [segment.end.message] : [])] : [];
-type Filing = { segments: Map<number, Segment>; nextWork?: Edge };
+type Segment = { start?: Edge; span?: { first: Edge; last: Edge }; tailFrom?: number; end: { type: 'open' } | { type: 'input'; message: Edge } | { type: 'posts'; messages: [Edge, ...Edge[]] } };
+export function segmentContext(segment: Segment | undefined): readonly number[] {
+  if (!segment) return [];
+  const edges = [...(segment.start ? [segment.start] : []), ...(segment.span ? [segment.span.first, segment.span.last] : []), ...(segment.end.type === 'posts' ? segment.end.messages : segment.end.type === 'input' ? [segment.end.message] : [])];
+  const seqs = new Set(edges.map(edge => edge.seq));
+  if (segment.tailFrom !== undefined && segment.span) for (let seq = segment.span.first.seq; seq <= segment.span.last.seq; seq++) seqs.add(seq);
+  return [...seqs];
+}
+type Filing = { segments: Map<number, Segment>; folded: Map<number, Segment>; nextWork?: Edge };
 export function fileSegments<T extends { seq: number }>(items: Iterable<T>, placed: (item: T) => Placed): Filing {
-  const filing = new Map<number, Segment>();
-  let segment: Segment = { end: { type: 'open' } };
+  const filing = new Map<number, Segment>(), folded = new Map<number, Segment>();
+  let segment: Segment = { end: { type: 'open' } }, closed: Segment | undefined, trailing: number[] = [];
   for (const item of items) {
     const place = placed(item), edge = { seq: item.seq, topic: place.topic };
     if (isInput(place)) {
       if (segment.end.type === 'open') segment.end = { type: 'input', message: edge };
       segment = { start: edge, end: { type: 'open' } };
+      closed = undefined; trailing = [];
       if (!place.topic) filing.set(item.seq, segment);
     } else if (place.kind === 'assistant' && place.topic) {
       if (!place.blocks?.some(visibleText)) continue;
       if (segment.end.type === 'posts') segment.end.messages.push(edge);
       else segment.end = { type: 'posts', messages: [edge] };
     } else if (isWork(place)) {
-      if (segment.end.type === 'posts') segment = { start: segment.end.messages.at(-1), end: { type: 'open' } };
+      if (segment.end.type === 'posts') { closed = segment; trailing = []; segment = { start: segment.end.messages.at(-1), end: { type: 'open' } }; }
+      segment.span = { first: segment.span?.first ?? edge, last: edge };
       filing.set(item.seq, segment);
+      if (closed) trailing.push(item.seq);
+      if (closed?.end.type === 'posts' && place.kind === 'assistant' && place.final && place.stop && place.stop !== 'toolUse') {
+        closed.tailFrom ??= trailing[0];
+        closed.span = { first: closed.span?.first ?? segment.span.first, last: edge };
+        for (const seq of trailing) filing.set(seq, closed);
+        folded.set(closed.end.messages[closed.end.messages.length - 1].seq, closed);
+        segment = closed; closed = undefined; trailing = [];
+      }
     }
   }
-  return { segments: filing, nextWork: segment.end.type === 'posts' ? segment.end.messages.at(-1) : segment.start };
+  return { segments: filing, folded, nextWork: segment.end.type === 'posts' ? segment.end.messages.at(-1) : segment.start };
 }
 export const segmentTopics = (segment: Segment | undefined): readonly TopicId[] | undefined => segment?.end.type === 'posts' ? [...new Set(segment.end.messages.flatMap(edge => edge.topic ? [edge.topic] : []))] : segment?.end.type === 'input' && segment.start?.topic ? [segment.start.topic] : undefined;
 export function placeInTopic(item: Placed, topic: TopicId, fresh = false): 'own' | 'wide' | 'none' {
@@ -71,6 +87,7 @@ export function projectRows<T extends { seq: number }>(items: Iterable<T>, given
     const topic = segment ? segment.end.type === 'posts' ? segment.end.messages[0].topic : segment.start?.topic : place.topic;
     if (topic && !live.has(topic)) continue;
     rows.push(item); selected.add(item.seq);
+    if (segment?.tailFrom !== undefined && item.seq >= segment.tailFrom) continue;
     if (!topic) { group = undefined; breaks.add(item.seq); }
     else if (group?.topic === topic) group.last = item.seq;
     else { group = { topic, first: item.seq, last: item.seq }; groups.push(group); breaks.add(item.seq); }
@@ -82,7 +99,7 @@ export type Source = { kind: 'item'; seq: number } | { kind: 'block'; seq: numbe
 type RunPart = { kind: 'step' | 'notice'; source: Source } | { kind: 'boundary' };
 type RunTail = { owner: Source };
 type OwnerItem = { sources: Map<string, Source>; tail?: RunTail };
-export type RunContext = { items: (seq: number) => WireItem | undefined; previous(seq: number): number | undefined; next(seq: number): number | undefined; owners: Map<number, OwnerItem>; breakBefore(seq: number): boolean };
+export type RunContext = { items: (seq: number) => WireItem | undefined; previous(seq: number): number | undefined; next(seq: number): number | undefined; owners: Map<number, OwnerItem>; breakBefore(seq: number): boolean; filing?: Filing };
 export function shownInTopic<T extends { kind: WireItem['kind']; blocks?: readonly Block[] }>(item: T, topic: TopicId | ReadonlySet<TopicId>): T {
   if (item.kind !== 'assistant' || !item.blocks) return item;
   const hidden = (block: Block) => block.type === 'tool' && block.post?.type === 'topic' && (typeof topic === 'string' ? block.post.topic === topic : topic.has(block.post.topic)) && (block.state.type === 'pending' || block.state.type === 'running' || block.state.type === 'done' && !block.state.error);
@@ -126,7 +143,27 @@ function ownersAt(context: RunContext, seq: number): OwnerItem {
   }
   return result;
 }
+export function trailingRun(context: RunContext, post: number): { owner: Source; failed: boolean } | undefined {
+  const segment = context.filing?.folded.get(post);
+  if (!segment?.span || segment.tailFrom === undefined) return;
+  let owner: Source | undefined, failed = false, hasTail = false;
+  for (let seq: number | undefined = segment.span.first.seq; seq !== undefined && seq <= segment.span.last.seq; seq = context.next(seq)) {
+    const item = context.items(seq);
+    if (seq < segment.tailFrom) {
+      for (const part of runParts(item)) if (part.kind === 'step') owner = ownersAt(context, seq).sources.get(sourceKey(part.source)) ?? owner;
+    } else {
+      hasTail ||= runParts(item).some(part => part.kind !== 'boundary');
+      if (item?.kind === 'assistant' && (item.error || item.blocks.some(block => block.type === 'tool' && block.state.type === 'done' && block.state.error))) failed = true;
+    }
+  }
+  return hasTail ? { owner: owner ?? { kind: 'item', seq: post }, failed } : undefined;
+}
 export function runOf(context: RunContext, source: Source): Source | undefined {
+  const segment = context.filing?.segments.get(source.seq);
+  if (segment?.tailFrom !== undefined && source.seq >= segment.tailFrom && segment.end.type === 'posts') {
+    if (!runParts(context.items(source.seq)).some(part => part.kind !== 'boundary' && sourceKey(part.source) === sourceKey(source))) return;
+    return trailingRun(context, segment.end.messages[segment.end.messages.length - 1].seq)?.owner;
+  }
   return ownersAt(context, source.seq).sources.get(sourceKey(source));
 }
 export function runOwner(context: RunContext, source: Source): Source {

@@ -909,11 +909,9 @@ of answer and row does not matter. A `queued` answer, a delivered
 steer or follow-up, and a command that writes no row (`/model`,
 `/thinking`, `/resume`, `/reload`, `/restart`) move nothing. A send
 from a reply field on all topics moves nothing either: the user
-reads where the field is (the designer's rule). On all topics, a
-send of the bottom composer whose first row starts a group lands at
-that group's name, a row of its own, so the name stands whole under
-the pinned title and the message directly under it; a "new
-messages" line above that name stays above the landing. The
+reads where the field is (the designer's rule). A send of the
+bottom composer of all topics lands in its new topic's chat (the
+selection switch below). The
 landing writes its target in every frame until the turn's first row
 is mounted, so a row that arrives after the answer lands at the top
 in its own frame; then the view is a reader anchored at that row.
@@ -1569,9 +1567,21 @@ host's history window and the page both use).
   posts (all the posts up to the next work row, so posts to X and Y
   show it in both). When another message ends it with no post, it
   shows in the topic of the message that started it: the work before
-  a steer, the work of a turn that ended with no post, the model's
-  last words after a post. A segment that an input with no topic
-  started, or that no message started, stays session-wide.
+  a steer, the work of a turn that ended with no post. A segment that
+  an input with no topic started, or that no message started, stays
+  session-wide.
+- One work row for each turn (the user's rule). When a turn ends, its
+  work after its last post (the model's last words, also tool calls)
+  joins the last closed segment before that post as its last steps,
+  in time order, and shows where that segment shows; the run's time
+  runs from its first step to its last. Work between two posts keeps its own
+  segments. A turn whose only work is that tail has no run row: the
+  post opens it (`trailingRun`), and find and copy reach it only
+  while it is open; a tail with an error always shows its row. While
+  the turn runs, the tail is the open segment below the post.
+  `Segment.tailFrom` and `Filing.folded` record the join, and
+  `Segment.span` is the whole work of a joined segment, which
+  `segmentContext` gives whole to the host's window.
 - The newest segment, which nothing ends yet, is open and shows in
   every chat, with the working dots. So no work is filed into a later
   turn's post, and no work stays in every chat for ever.
@@ -1601,8 +1611,8 @@ The host derives the segments over all its items and then cuts the
 window, so the end of a history page does not hide the message that
 ends its last segment. Because a topic's pages are sparse, the history
 answer for a topic also holds, for each segment that it returns, the
-messages that start and end it when those are rows of another topic
-or have no topic: whole rows, so the page's projection of its loaded
+messages that start and end it, and the tail of a joined segment,
+when those are rows of another topic or have no topic: whole rows, so the page's projection of its loaded
 rows gives the host's answer. Such a row does not move the cursor of
 its own topic, is never appended and never unread, and does not count
 for the page's `more` or its next cursor. The history of all topics
@@ -1893,7 +1903,8 @@ request: the cover, the projection, the landing, one write ("The
 scroll contract"). `koa/page/topics.ts` keeps, for each session, the
 selection, the topics of its last state and the aliases of merged
 topics, and it is the one owner of the aliases. All topics stays
-selected through a send, a merge, a move and an archive. A selected
+selected through a merge, a move, an archive and a send that makes
+no topic. A selected
 topic that was merged shows its target; one that was dropped shows
 all topics. An archived topic can still be selected and read, from
 its row; only the all-topics screen and Control-Tab leave it out.
@@ -1907,8 +1918,17 @@ are decorations of the group's first or last message, with row ids
 of their own (`RowId` in `koa/page/extent.ts`), so they are measured
 and windowed with that message but never count as its visibility. A
 group is not one windowing unit. The bottom composer is neutral and
-makes a new topic with each send; the view stays on all topics, and
-the new topic's group comes with its first feed row.
+makes a new topic with each send, a prompt or a `!` command, and the
+view goes to that topic (the user's rule; a reply field and a typed
+built-in make no topic and stay). The switch is a selection switch
+that waits for the send's answer, the topic in the state and its
+first feed row, so no empty chat shows; the sent turn then lands in
+the topic's chat as in "The sent turn", and all topics keeps its own
+place and unread state. A `queued` send switches when its topic
+arrives only if the user did nothing since the send: no key, click
+or scroll, no view or topic change, no loss of focus; else the view
+stays and the new group shows on all topics. The pending switch is
+`newTopicSend` in `koa/page/page.ts`.
 
 A draft, text, attachments and the editor's selection, belongs to
 one target (`DraftTarget` in `koa/page/page.ts`): a topic, the new

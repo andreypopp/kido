@@ -1089,6 +1089,26 @@ test('a report whose topic is not listed shows with its segment, and in its topi
   post('two', A, 5);
   assert.deepEqual([shows(A), shows(B)], [true, false], 'a post lists A, and the report shows in A');
 });
+test('history windows keep the completed trailing work and its run owner across the post', t => {
+  const A = parseTopicId('aaaaaaaa'), B = parseTopicId('bbbbbbbb'); assert.ok(A && B);
+  const topics = foldTopics([A, B].map((topic, index): SessionEntry => ({ type: 'custom', id: String(index).padStart(8, '0'), parentId: null, timestamp: new Date(1).toISOString(), customType: TOPIC, data: { topic, change: { type: 'made' } } })));
+  for (const [index, topic] of [A, B].entries()) stepTopics(topics, { type: 'custom', id: 'user' + index, parentId: null, timestamp: new Date(index + 1).toISOString(), customType: MESSAGE, data: { type: 'user', topic, at: index + 1, index: 0 } });
+  const view = transcript({ dir: directory(t), flushMs: 1, sessionEntryToContextMessages, topics: () => topics }); t.after(() => view.close());
+  view.message({ role: 'user', content: 'Other topic', timestamp: 1 }, 'end');
+  view.message({ role: 'user', content: 'Check the release', timestamp: 2 }, 'end');
+  view.message({ ...assistant(''), stopReason: 'toolUse', content: [{ type: 'thinking', thinking: 'Check the notes' }] }, 'end');
+  stepTopics(topics, { type: 'custom', id: 'post', parentId: null, timestamp: new Date(3).toISOString(), customType: MESSAGE, data: { type: 'post', call: 'post', topic: B, at: 3 } });
+  view.post('post', B, 'Ready', 3);
+  view.message({ ...assistant(''), stopReason: 'toolUse', timestamp: 4, content: [{ type: 'toolCall', id: 'trailing-check', name: 'read', arguments: { path: '/tmp/check' } }] }, 'end');
+  view.toolDone('trailing-check', [{ type: 'text', text: 'PASS' }], false, 5);
+  view.message({ ...assistant('Done.'), timestamp: 6 }, 'end');
+  for (const topic of ['all', B]) {
+    const page = JSON.parse(request(view, `/items?topic=${topic}&before=3`).join(''));
+    assert.deepEqual(page.items.map((row: WireItem) => row.seq), topic === 'all' ? [0, 1, 2, 3, 4, 5] : [1, 2, 3, 4, 5]);
+    assert.equal(page.from, topic === 'all' ? 0 : 1); assert.equal(page.more, false);
+    assert.deepEqual(selectTopicRows(page.items, (item: WireItem) => item, () => undefined, B).map(item => item.seq), [1, 2, 3, 4, 5]);
+  }
+});
 test('a page that ends between work and its closing post still holds that post', t => {
   const A = parseTopicId('aaaaaaaa'), C = parseTopicId('cccccccc'); assert.ok(A && C);
   const topics = foldTopics([A, C].map((topic, index): SessionEntry => ({ type: 'custom', id: String(index).padStart(8, '0'), parentId: null, timestamp: new Date(1).toISOString(), customType: TOPIC, data: { topic, change: { type: 'made' } } })));

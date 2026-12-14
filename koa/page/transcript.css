@@ -2,6 +2,10 @@
 #transcript{overflow:clip;display:flow-root;position:relative;max-width:var(--measure);margin:0;padding:calc(round(calc(var(--px) * 14),1px) + var(--ko-inset-top,0px)) var(--side) calc(var(--dock-h,96px) + var(--s-4));font:var(--fs-ui)/var(--lh-ui) var(--prose)}
 @container (width < calc(750em / 13)){#transcript{padding:calc(round(calc(var(--px) * 10),1px) + var(--ko-inset-top,0px)) var(--side) calc(var(--dock-h,96px) + var(--s-4))}}
 .msg{margin:0}
+.ko-trailing-post{position:relative}
+.ko-trailing-mark{top:0;padding:0;border:0;background:none;opacity:0;cursor:pointer}
+.ko-trailing-post:hover>.ko-trailing-mark,.ko-trailing-open>.ko-trailing-mark{opacity:1}
+.ko-trailing-open>.ko-trailing-mark{transform:rotate(90deg)}
 #items .ko-unread{padding-inline:0}
 .ko-prose{position:relative}
 .user.ko-band{margin-inline:calc(var(--side) * -1);color:var(--ko-fg);display:flow-root}

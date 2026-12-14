@@ -10,6 +10,7 @@ import { catalogue } from "./catalogue.ts";
 import { bandComposer } from "./band-composer.ts";
 import { A, B, now, session } from '../testdata/scenarios/topics.ts';
 import { fixtureTopic, singleTopicTypedFixture } from '../testdata/single-topic.ts';
+import { trailingRows } from '../testdata/trailing.ts';
 import { isRecord } from '../text.ts';
 const fixtureTopicJSON = JSON.stringify(fixtureTopic);
 import { followMonitor } from '../testdata/follow-monitor.ts';
@@ -109,19 +110,34 @@ if (context.fixture === 'AllTopics') {
   equal(allRun, topicRun, 'The same folded run has the same label in all and topic');
   console.log('AllTopics folded run', JSON.stringify({ topic: topicRun, all: allRun }));
   await capture('middle-unread');
+  const expectedViews: object[] = [];
+  await web.route('**/view', async route => {
+    const request = JSON.parse(route.request().postData() ?? '{}');
+    const expected = expectedViews.shift();
+    require(expected !== undefined, 'An unexpected view request');
+    equal(JSON.stringify(request), JSON.stringify(expected), 'The send selects its topic, then returns to all topics');
+    await push(`push({...topicsState,view:{...topicsState.view,selection:${JSON.stringify(request.selection)}}})`);
+    await route.fulfill({ json: {} });
+  });
   await web.route('**/prompt', async route => {
     const request = JSON.parse(route.request().postData() ?? '{}');
     require(typeof request.topic === 'string');
+    equal(request.sessionId, 'topics-session', 'The send belongs to the shown session');
+    expectedViews.push({ type: 'root', sessionId: 'topics-session', selection: { type: 'topic', topic: request.topic } }, { type: 'root', sessionId: 'topics-session', selection: { type: 'all' } });
     await push(`push({...topicsState,topics:[...topicsState.topics,{id:${JSON.stringify(request.topic)},colour:3,archived:false,at:1700000012000}]});push({type:'item',item:{seq:12,revision:0,at:1700000012000,final:true,kind:'user',topic:${JSON.stringify(request.topic)},text:${JSON.stringify(request.text)},images:[],attachments:[]}})`);
     await route.fulfill({ json: { disposition: 'started' } });
   });
   await js(web, "window.composer.setText('Why does client_reconnect_keeps_scroll fail only on Linux?')");
   await web.locator('#prompt .cm-content').press('Enter');
-  await context.until(web, "document.querySelector('#items').textContent.includes('client_reconnect')&&!window.composer.text()");
+  await context.until(web, "document.querySelector('#items').textContent.includes('client_reconnect')&&!window.composer.text()&&document.querySelector('#dock').dataset.selection==='topic'&&!document.querySelector('#presentation')");
   await capture('sent'); await web.unroute('**/prompt');
   await web.setViewportSize({ width: 460, height: 700 }); await ready(web); await capture('narrow');
-  equal(await js(web, "document.querySelector('#items>[data-seq=\"12\"] .ko-topic-group').getBoundingClientRect().top>=document.querySelector('.ko-topics-line').getBoundingClientRect().bottom"),true,'The landed title stays below the pinned header');
+  equal(await js(web, "document.querySelector('#items>[data-seq=\"12\"]').getBoundingClientRect().top>=document.querySelector('.ko-topics-line').getBoundingClientRect().bottom"),true,'The sent message stays below the pinned header');
   await web.setViewportSize({ width: 1080, height: 700 });
+  await web.locator('#topics .ko-topic-all').click();
+  await context.until(web, "document.querySelector('#dock').dataset.selection==='all'&&!document.querySelector('#presentation')");
+  equal(expectedViews.length, 0, 'Both expected view requests were received');
+  await web.unroute('**/view');
   await push(`const rows=Array.from({length:400},(_,seq)=>({kind:'user',seq,revision:0,at:1700000012000+seq,final:true,topic:seq%2?'aaaaaaaa':'bbbbbbbb',text:'Windowed message '+seq,images:[],attachments:[]}));push({type:'reset',epoch:'all-long',more:false,items:rows})`);
   await context.until(web, "document.querySelector('#items').textContent.includes('Windowed message 399')");
   await js(web, "(()=>{window.koaFocused=true;window.dispatchEvent(new Event('focus'));document.querySelector('#latest').click();return true})()");
@@ -284,7 +300,8 @@ if (context.fixture === 'TopicOrder') {
   await web.keyboard.up('Control'); context.captured.add('order'); return;
 }
 if (context.fixture === 'TopicMessages') {
-  const initial = `history.replaceState({scroll:{positions:[]},drafts:[],topics:[['00000000-0000-7000-8000-000000000001',{type:'topic',topic:'aaaaaaaa'}]]},'');Date.now=()=>1794177130000;`;
+  const initial = `history.replaceState({scroll:{positions:[]},drafts:[],topics:[['00000000-0000-7000-8000-000000000001',{type:'topic',topic:'aaaaaaaa'}]]},'');Date.now=()=>1794177130000;
+    const Source=EventSource;window.EventSource=class extends Source{constructor(...args){super(...args);window.trailingSource=this;this.addEventListener('message',event=>{const record=JSON.parse(event.data);if(record.type==='state')window.trailingState=record})}};`; 
   const web = await context.start(browser, 'topic-messages', 'TopicMessages', context.replayRoot(), { width: 1100, height: 900 }, [initial]);
   const capture = async (name: string) => { for (const theme of ['light', 'dark'] as const) { await context.setTheme(theme); await context.pageSnapshot(name + '-' + theme, 'testKoaTopicMessages()'); } };
   const openRun = async () => { await web.locator('#items .transcript-run > .ko-run-line').first().click(); };
@@ -307,7 +324,34 @@ if (context.fixture === 'TopicMessages') {
   await capture('post-failed');
   await js(web, "fetch('/replay/next',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'}).then(r=>r.status)");
   await context.until(web, "!document.querySelector('.post-name')&&document.querySelector('#items').textContent.includes('output')");
-  await capture('no-post'); return;
+  await capture('no-post');
+  const resetTrailing = async (kind: Parameters<typeof trailingRows>[0]) => {
+    const offset = 1794177125000;
+    const rows = trailingRows(kind).map(item => ({ ...item, at: item.at + offset, ...(item.kind === 'assistant' ? { ended: item.ended === undefined ? undefined : item.ended + offset, blocks: item.blocks.map(block => ({ ...block, started: block.started === undefined ? undefined : block.started + offset, ended: block.ended === undefined ? undefined : block.ended + offset })) } : {}) }));
+    await js(web, `(()=>{const push=record=>trailingSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(record)}));push({...trailingState,working:${kind === 'running'},since:${kind === 'running' ? offset + 1000 : 'undefined'},view:{...trailingState.view,selection:{type:'topic',topic:'aaaaaaaa'}}});push({type:'reset',epoch:'trailing-${kind}',more:false,items:${JSON.stringify(rows)}});return true})()`);
+    await ready(web);
+  };
+  const cropTrailing = async (name: string) => { for (const theme of ['light', 'dark'] as const) { await context.setTheme(theme); await ready(web); await context.pageSnapshot(name + '-' + theme, 'testKoaTopicMessages()', '#items', { top: 8, right: 8, bottom: 8, left: 20 }); } };
+  await resetTrailing('work'); await openRun();
+  await web.locator('.step .ko-run-line').filter({ hasText: 'output' }).click();
+  await cropTrailing('trailing-work');
+  await resetTrailing('only'); await web.mouse.move(1000, 800); await cropTrailing('trailing-rest');
+  await web.locator('.ko-trailing-post').hover(); await cropTrailing('trailing-hover');
+  await web.locator('.ko-trailing-mark').click();
+  await context.until(web, "!!document.querySelector('.output-body')");
+  equal(await web.locator('.output-body').isVisible(), true, 'Opening the post mark also opens the output step');
+  await cropTrailing('trailing-open');
+  await resetTrailing('running');
+  await web.locator('#items>[data-seq="3"] .transcript-run>.ko-run-line').click();
+  await web.locator('#items>[data-seq="3"] .step>.ko-run-line').click();
+  await cropTrailing('trailing-running');
+  const postTop = await js<number>(web, "document.querySelector('#items>[data-seq=\"2\"] .msg').getBoundingClientRect().top");
+  await js(web, "(()=>{const push=record=>trailingSource.dispatchEvent(new MessageEvent('message',{data:JSON.stringify(record)}));push({type:'item',item:{seq:3,revision:1,at:1794177129000,ended:1794177130000,final:true,kind:'assistant',stop:'stop',error:'',blocks:[{type:'output',text:'Done.',started:1794177129000,ended:1794177130000}]}});push({...trailingState,working:false,since:undefined});return true})()");
+  await context.until(web, "document.querySelector('#items>[data-seq=\"1\"] .transcript-run')?.textContent.includes('output')");
+  await ready(web);
+  equal(await js(web, "!!document.querySelector('#items>[data-seq=\"3\"] .transcript-run')"), false, 'The completed trailing row joins its earlier work');
+  equal(await js<number>(web, "document.querySelector('#items>[data-seq=\"2\"] .msg').getBoundingClientRect().top"), postTop, 'Joining the trailing work keeps the post in place');
+  return;
 }
 if (context.fixture === 'Topics') {
   const initial = `history.replaceState({scroll:{positions:[]},drafts:[],topics:[[${JSON.stringify(session)},{type:'topic',topic:new URL(location.href).searchParams.has('beta')?${JSON.stringify(B)}:${JSON.stringify(A)}}]]},'');Date.now=()=>${now};`;

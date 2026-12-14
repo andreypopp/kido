@@ -1,4 +1,4 @@
-import { runOwner, runOf, sourceKey, visibleText, type RunContext } from '../runs.ts';
+import { runOwner, runOf, sourceKey, visibleText, type RunContext, type Source } from '../runs.ts';
 import { markdownLine } from '../markdown-line.ts';
 import { markdownPlain } from './markdown.ts';
 import { agentBody, noticeOf, noticeText, sessionFields, stepInfo, stepParts, toolArgs } from './steps.ts';
@@ -6,7 +6,7 @@ import type { TopicId } from '../records.ts';
 import type { WireItem } from '../koa-records.ts';
 
 export type Segment = { text: string; lowered: string; folds: string[]; fences: string[]; lazy?: string; step?: string };
-type FindContext = RunContext & { fold: number; cwd: string; topicName(id: TopicId): string };
+type FindContext = RunContext & { fold: number; cwd: string; topicName(id: TopicId): string; hiddenRun?(source: Source): boolean };
 
 export function lowered(text: string) {
   let result = '';
@@ -23,7 +23,9 @@ const headSegments = (text: string, key: string): Segment[] => { const [first, .
 function blockSegments(item: Extract<WireItem, { kind: 'assistant' }>, index: number, context: FindContext): Segment[] {
   const block = item.blocks[index], key = item.seq + ':' + index;
   if (block.type === 'text') return visibleText(block) ? proseSegments(context, block.text, key, []) : [];
-  const run = 'run:' + sourceKey(runOwner(context, { kind: 'block', seq: item.seq, index })), folds = [run, key];
+  const owner = runOwner(context, { kind: 'block', seq: item.seq, index });
+  if (context.hiddenRun?.(owner)) return [];
+  const run = 'run:' + sourceKey(owner), folds = [run, key];
   const step = { kind: 'block' as const, block, item, index, args: block.type === 'tool' ? toolArgs(block) : {} }, info = stepInfo(step, context.topicName);
   if (block.type === 'tool' && block.agent) return [...plainSegments(info.label, run), ...proseSegments(context, agentBody(block.agent), key, folds)];
   const thinking = block.type === 'thinking' && !block.redacted;
@@ -34,7 +36,9 @@ function blockSegments(item: Extract<WireItem, { kind: 'assistant' }>, index: nu
 }
 
 export function findSegments(item: WireItem, context: FindContext): Segment[] {
-  const notice = noticeOf(item), owner = notice && runOf(context, { kind: 'item', seq: item.seq });
+  const itemOwner = runOf(context, { kind: 'item', seq: item.seq });
+  if (itemOwner && context.hiddenRun?.(itemOwner)) return [];
+  const notice = noticeOf(item), owner = notice && itemOwner;
   let noticeSegments: Segment[] = [];
   if (notice) {
     const content = notice.content;

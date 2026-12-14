@@ -22,16 +22,6 @@ function scrollUpdate(state: State, events: readonly TestEvent[], m: Measure) {
   const reduced = reduce(state, observations);
   return place(reduced.state, { ...measured, settled: m.settled ?? true, layout: events.some(event => event.type === 'layout' && event.cause === 'toggle') ? 'toggle' : layout ? 'layout' : 'none', scrolled: reduced.scrolled });
 }
-test('unit3 a new-group composer landing uses its title without changing message geometry', () => {
-  const A=parseTopicId('aaaaaaaa');assert.ok(A);
-  let state=scrollInitial({view:'root',sessionId:'s',type:'root',selection:{type:'all'}});state.transcript='e';
-  state=reduce(state,[{type:'submit',origin:'composer',id:1,topic:A,after:6,epoch:'e'},{type:'send-result',id:1,result:'started'}]).state;
-  const title={kind:'topic-title' as const,source:{kind:'item' as const,seq:7}};
-  const result=scrollUpdate(state,[],{now:1000,top:0,max:2000,viewport:500,width:460,dock:100,origin:0,lead:54,focused:true,visible:true,reducedMotion:true,sent:title,lookup:item=>({kind:'mounted',row:{item,top:item.kind==='message'&&item.row?.kind==='topic-title'?600:644,bottom:680}})});
-  assert.equal(result.decision.scrollTop,546);
-  assert.deepEqual(result.state.mode,{kind:'reader',anchor:{item:{kind:'message',seq:7,row:title},offset:54,edge:'row'}});
-  assert.equal(result.state.turnTop,590);
-});
 test('unit3 decorated reader anchors survive resized and prepended history', () => {
   for (const kind of ['topic-title', 'reply'] as const) {
     const anchor = { item: {kind:'message' as const,seq:7,row:{kind,source:{kind:'item' as const,seq:7}}},offset:-12,edge:'row' as const };

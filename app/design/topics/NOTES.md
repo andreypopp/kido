@@ -533,9 +533,20 @@ topic" as the widget's first row, and "No unread line".
   and full bar. Return sends into that topic; the view stays. In
   the group of the topic whose turn runs the word is "Steer".
 - The composer is at the bottom, neutral, with the placeholder "New
-  topic". A send makes a new topic; the view stays on "all topics"
-  and the new group is the last one, named "New topic" until the
-  model names it.
+  topic". A send makes a new topic and the view goes to that topic
+  (the user, 2026-12-14, at the closing demo: "when we create a new
+  topic, let's switch to it"; it replaces "the view stays"). The
+  topic says "New topic" until the model names it. A prompt and a
+  `!` command both do this; a group's reply field and a typed
+  built-in make no topic and no switch. The designer's details: the
+  switch is at the send's answer, in the same frame as the topic's
+  first row, with the normal sent-turn landing in that chat; no
+  empty chat is shown. When the send waits (the session is busy),
+  the switch comes when the topic enters the state, but only if
+  the user has done nothing since the send (no key, no click, no
+  scroll, no view change); else the view stays and the group shows
+  on "all topics". "all topics" keeps its scroll place for the
+  return.
 - Session-wide rows stand once, between groups, at their time.
 - Archived topics are not on the screen.
 - The "new messages" line is back, on "all topics" and on a topic's
@@ -560,3 +571,34 @@ topic" as the widget's first row, and "No unread line".
   stays while the user reads and goes on a send or on the next
   visit; a topic's draft is one, shown in the field of its newest
   group; Control-Tab has "all topics" as its first stop.
+
+## One work row for each turn (the user, 2026-12-14, closing demo of all topics)
+
+The user's rule, for topic chats and "all topics": the model's
+trailing output after a turn's last post is folded into the turn's
+work row before that post, as that row's last step. Each turn has at
+most one "Worked for", before its post. A turn whose only work is
+that trailing text shows no run row; the text stays reachable from
+the post.
+
+The designer's details:
+- No run row: the post has the run row's fold mark "›" in the
+  run row's gutter place, on the post's first line. It shows only
+  while the pointer is on the post, and while it is open; the
+  gutter is always there, so nothing moves. A click opens a run row
+  above the post with the one "output" step, open; a second click
+  removes it. Not in Tab order; find and copy reach the text only
+  while it is open, as a folded run's steps.
+- The row's time is the union of all its steps, the trailing ones
+  too, by the summary's rule. So it can grow by the trailing time
+  when the turn ends; the digits are tabular and the row does not
+  move.
+- Trailing work with tool calls folds in the same way: one row.
+- Posts to two topics: the trailing steps go to the row before the
+  LAST post, and show wherever that row shows.
+- While the trailing part still runs, it is the open segment: the
+  dots, and its steps, stand under the post as a running row. At
+  the turn's end that row goes and its steps join the row before
+  the post in one frame, with no fade; the view's anchor keeps the
+  row that the user reads in place. An error in the trailing part
+  marks the one row as failed.

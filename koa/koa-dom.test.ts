@@ -31,8 +31,65 @@ import { singleTopicTypedFixture, fixtureTopic } from './testdata/single-topic.t
 import { createTopicHost } from './testdata/topic-host.ts';
 import { createTopics, topicKids } from './page/topics.ts';
 import { scenarios, A, B, session } from './testdata/scenarios/topics.ts';
+import { trailingRows, trailingDemo } from './testdata/trailing.ts';
 import { heldAnchor, scrollInitial, scrollMemory, scrollStored, reduce, place, scrollWindow } from "./page/scroll.ts";
 
+for (const selection of ['all', 'topic']) test(`trailing-only work opens from its post in ${selection}`, async () => {
+  const app = await page(undefined, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords(), trailing: trailingRows('only') });
+  evaluate("for(const record of records)apply(record);apply({type:'reset',epoch:'trailing',more:false,items:trailing});renderDirty()");
+  if (selection === 'topic') evaluate("showTopic('aaaaaaaa');renderDirty()");
+  assert.equal(evaluate("[...views.values()].filter(entry=>entry.view.querySelector('.transcript-run')).length"), 0);
+  assert.equal(evaluate("views.get(1).view.querySelector('.ko-trailing-mark').tabIndex"), -1);
+  assert.equal(evaluate("segmentsOf(2).some(segment=>segment.text.includes('Done.'))"), false);
+  evaluate("views.get(1).view.querySelector('.ko-trailing-mark').onclick();renderDirty()");
+  assert.equal(evaluate("views.get(1).view.querySelector('.transcript-run')?.classList.contains('ko-run-open')"), true);
+  assert.equal(evaluate("segmentsOf(2).some(segment=>segment.text.includes('Done.'))"), true);
+  assert.equal(evaluate("!!views.get(1).view.querySelector('.output-body')"), true);
+  evaluate("views.get(1).view.querySelector('.transcript-run').children[0].onclick();renderDirty()");
+  assert.equal(evaluate("!!views.get(1).view.querySelector('.transcript-run')"), false);
+  assert.equal(evaluate("segmentsOf(2).some(segment=>segment.text.includes('Done.'))"), false);
+  assert.equal(evaluate("views.get(1).view.querySelector('.ko-trailing-mark').getAttribute('aria-expanded')"), 'false');
+  evaluate("views.get(1).view.querySelector('.ko-trailing-mark').onclick();renderDirty();views.get(1).view.querySelector('.ko-trailing-mark').onclick();renderDirty()");
+  assert.equal(evaluate("!!views.get(1).view.querySelector('.transcript-run')"), false);
+});
+for (const kind of ['agent', 'job'] as const) test(`hidden trailing ${kind} steps stay out of find and copy`, async () => {
+  const app = await page(undefined, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords(), trailing: trailingRows(kind) });
+  evaluate("for(const record of records)apply(record);apply({type:'reset',epoch:'trailing-items',more:false,items:trailing});renderDirty()");
+  assert.equal(evaluate('segmentsOf(2).length'), 0);
+  assert.equal(evaluate("exportText(shown(2),findContext())"), '');
+  evaluate("views.get(1).view.querySelector('.ko-trailing-mark').onclick();renderDirty()");
+  assert.equal(evaluate('segmentsOf(2).length>0'), true);
+  assert.equal(evaluate("exportText(shown(2),findContext()).length>0"), true);
+  evaluate("views.get(1).view.querySelector('.transcript-run').children[0].onclick();renderDirty()");
+  assert.equal(evaluate('segmentsOf(2).length'), 0);
+  assert.equal(evaluate("exportText(shown(2),findContext())"), '');
+});
+test('empty trailing output has neither a work row nor a post mark', async () => {
+  const app = await page(undefined, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords(), trailing: trailingRows('only').map(item => item.seq === 2 && item.kind === 'assistant' ? { ...item, blocks: [{ type: 'output', text: '' }] } : item) });
+  evaluate("for(const record of records)apply(record);apply({type:'reset',epoch:'empty-trailing',more:false,items:trailing});renderDirty()");
+  assert.equal(evaluate("[...views.values()].some(entry=>entry.view.querySelector('.transcript-run')||entry.view.querySelector('.ko-trailing-mark'))"), false);
+});
+test('demo-shaped trailing rows leave one visible work row per working turn', async () => {
+  const app = await page(undefined, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords(), trailing: trailingDemo });
+  evaluate("for(const record of records)apply(record);apply({type:'reset',epoch:'trailing',more:false,items:trailing});renderDirty()");
+  assert.equal(evaluate("[...views.values()].filter(entry=>entry.view.querySelector('.transcript-run')).length"), 3);
+});
+test('a running trailing row joins above the post at completion, and a trailing error is never hidden', async () => {
+  const app = await page(undefined, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords(), trailing: trailingRows('running'), trailingFailure: trailingRows('error') });
+  evaluate("for(const record of records)apply(record);apply({type:'reset',epoch:'trailing',more:false,items:trailing});renderDirty()");
+  assert.equal(evaluate("!!views.get(3).view.querySelector('.transcript-run')"), true);
+  evaluate("apply({type:'item',item:{...items.get(3),revision:1,final:true,stop:'stop',ended:5000,blocks:[{...items.get(3).blocks[0],ended:5000}]}});renderDirty()");
+  assert.equal(evaluate("!!views.get(3).view.querySelector('.transcript-run')"), false);
+  assert.equal(evaluate("runMarks.get(views.get(1).view.querySelector('.transcript-run')).steps.at(-1).current.block.type==='output'"), true);
+  evaluate("apply({type:'reset',epoch:'failure',more:false,items:trailingFailure});renderDirty()");
+  assert.equal(evaluate("!!views.get(1).view.querySelector('.ko-run-error')"), true);
+  assert.equal(evaluate("!!views.get(1).view.querySelector('.ko-trailing-mark')"), false);
+});
 test('review C1 delayed sends clear another editor displaying the same revision', async () => {
   for(const origin of ['inline','bottom']){
     const app=await page(undefined,'raw'),evaluate=app.repl();Object.assign(app.context,{records:idleTopicRecords()});
@@ -100,6 +157,56 @@ test('unit3 all sends mint distinct topics without navigation', async () => {
   assert.notEqual(requests[0].topic, requests[1].topic);
   assert.deepEqual(JSON.parse(String(evaluate('JSON.stringify(topics.shown())'))), { type: 'all' });
 });
+for (const command of [false, true]) test(`a new ${command ? '! command' : 'prompt'} selects its topic only after the send answer and first row`, async () => {
+  const app = await page(undefined, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords() });
+  let release: ((response: { ok: boolean; json: () => Promise<object> }) => void) | undefined, topic = '';
+  app.context.fetch = async (path?: string, init?: { body?: string }) => {
+    assert.equal(path, '/prompt'); topic = JSON.parse(init?.body ?? '{}').topic;
+    return new Promise(resolve => { release = resolve; });
+  };
+  evaluate("for(const record of records)apply(record);renderDirty();scrolling.mode={kind:'reader',anchor:{item:{kind:'message',seq:3},offset:19,edge:'row'}};globalThis.beforeAll=JSON.stringify(scrollMemory(scrolling));editor.setText('" + (command ? '! pwd' : 'New question') + "')");
+  const sent = evaluate('send(activeBinding())');
+  Object.assign(app.context, { mintedTopic: topic });
+  evaluate("apply({...state,topics:[...state.topics,{id:mintedTopic,colour:2,archived:false,at:9}]});apply({type:'item',item:{seq:9,revision:0,at:9,final:true,kind:'" + (command ? 'bash' : 'user') + "',topic:mintedTopic," + (command ? "command:'pwd',excludeFromContext:false,result:{output:{text:'/tmp',cut:0},cancelled:false,truncated:false}" : "text:'New question',images:[],attachments:[]") + "}})");
+  assert.equal(evaluate('topics.shown().type'), 'all');
+  assert.ok(release); release({ ok: true, json: async () => command ? { disposition: 'handled', row: true, action: { type: 'none' } } : { disposition: 'started' } }); await sent;
+  evaluate('reduceEvents();renderDirty()');
+  assert.equal(evaluate('activeTopic()'), topic);
+  assert.equal(evaluate('scrolling.mode.target.at'), 'sent');
+  assert.equal(evaluate('scrolling.room.after'), 7);
+  assert.equal(evaluate('bottomEditor.hasFocus()'), true);
+  assert.equal(evaluate("draftText(draftKey({type:'new'}))"), '');
+  assert.equal(evaluate("scrollMemory(scrolling).positions.find(saved=>saved.scope.type==='root'&&saved.scope.selection.type==='all').anchor.offset"), 19);
+});
+for (const action of ['none', 'key', 'click', 'scroll', 'topic', 'blur']) test(`a queued new topic ${action === 'none' ? 'selects when its row arrives' : 'does not select after ' + action}`, async () => {
+  const app = await page(undefined, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords() });
+  let topic = '';
+  app.context.fetch = async (_path?: string, init?: { body?: string }) => { topic = JSON.parse(init?.body ?? '{}').topic; return { ok: true, json: async () => ({ disposition: 'queued' }) }; };
+  evaluate("for(const record of records)apply(record);renderDirty();editor.setText('Queued new question')");
+  await evaluate('send(activeBinding())');
+  assert.equal(evaluate('topics.shown().type'), 'all');
+  if (action === 'key' || action === 'click') app.captures.get(action === 'key' ? 'keydown' : 'click')?.({});
+  if (action === 'scroll') evaluate("decide({type:'input',direction:'up'})");
+  if (action === 'topic') evaluate("showTopic('bbbbbbbb');showTopic('all')");
+  if (action === 'blur') app.windowListeners.get('blur')?.();
+  Object.assign(app.context, { mintedTopic: topic });
+  evaluate("apply({...state,topics:[...state.topics,{id:mintedTopic,colour:2,archived:false,at:9}]});apply({type:'item',item:{seq:9,revision:0,at:9,final:true,kind:'user',topic:mintedTopic,text:'Queued new question',images:[],attachments:[]}});reduceEvents()");
+  assert.equal(evaluate('activeTopic()'), action === 'none' ? topic : undefined);
+  assert.equal(evaluate('scrolling.unread.candidates.get(9).status'), 'own');
+  assert.equal(evaluate('scrolling.unread.pendingSends.some(send=>send.topic===mintedTopic)'), false);
+});
+test('a built-in from all topics neither mints nor selects a topic', async () => {
+  const app = await page(undefined, 'raw'), evaluate = app.repl();
+  Object.assign(app.context, { records: idleTopicRecords() });
+  let body: { topic?: string } | undefined;
+  app.context.fetch = async (_path?: string, init?: { body?: string }) => { body = JSON.parse(init?.body ?? '{}'); return { ok: true, json: async () => ({ disposition: 'handled', row: false, action: { type: 'none' } }) }; };
+  evaluate("for(const record of records)apply(record);editor.setText('/help')");
+  await evaluate('send(activeBinding())');
+  assert.equal(body?.topic, undefined);
+  assert.equal(evaluate('topics.shown().type'), 'all');
+});
 test('unit3 all renders three group titles and reply fields for A B A', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords() });
@@ -139,6 +246,28 @@ test('unit3 older inline field owns one draft and inline send keeps focus and re
   assert.equal(evaluate('topics.shown().type'), 'all');
   assert.deepEqual(requests.at(-1), ['/prompt', { sessionId: session, text: 'Older Alpha draft', mode: 'prompt', attachments: [], topic: A }]);
 });
+test('all topics keeps the inline reply after a sent message, queued or delivered immediately', async () => {
+  for (const queued of [true, false]) {
+    const app = await page(undefined, 'raw'), evaluate = app.repl();
+    Object.assign(app.context, { records: idleTopicRecords() });
+    app.context.fetch = async () => ({ ok: true, json: async () => ({ disposition: queued ? 'queued' : 'started' }) });
+    evaluate("for(const record of records)apply(record);apply({...state,working:true,since:1});renderDirty();globalThis.field=replies.get(6);field.editor.focus();field.editor.setText('ok')");
+    await evaluate('send(activeBinding())');
+    if (queued) {
+      evaluate("apply({...state,queue:{steering:[{text:'ok',topic:'aaaaaaaa',attachments:[]}],followUp:[]}});renderDirty()");
+      assert.equal(evaluate('field.view.parentNode===views.get(7).view'), true);
+      assert.equal(evaluate('window.dockShown.queue[0].text'), 'ok');
+      assert.equal(evaluate('field.editor.hasFocus()'), true);
+    }
+    evaluate("apply({...state,queue:{steering:[],followUp:[]}});apply({type:'item',item:{seq:8,revision:0,at:8,final:true,kind:'user',topic:'aaaaaaaa',text:'ok',images:[],attachments:[]}});renderDirty();reconcileWorking()");
+    assert.equal(evaluate('field.view.parentNode===views.get(8).view'), true, queued ? 'delivered queued message precedes reply' : 'immediate message precedes reply');
+    assert.equal(evaluate("!views.get(7).view.querySelector('.ko-reply')"), true);
+    assert.equal(evaluate("[...views.get(8).view.children].indexOf(field.view)>[...views.get(8).view.children].findIndex(child=>child.classList.contains('user'))"), true);
+    assert.equal(evaluate('replies.get(6)===field && field.editor.hasFocus()'), true);
+    assert.equal(evaluate('field.editor.text()'), '');
+    assert.equal(evaluate('working.place.row.parentNode===views.get(8).view'), true);
+  }
+});
 test('unit3 focused IME field survives extension and virtualisation of its group', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords() });
@@ -150,6 +279,9 @@ test('unit3 focused IME field survives extension and virtualisation of its group
   assert.equal(evaluate("unitRows(7,'all').some(row=>row.kind==='reply')"), true);
   assert.equal(evaluate("unitRows(8,'all').some(row=>row.kind==='reply')"), false);
   assert.equal(evaluate('scrolling.mode.kind'), 'reader');
+  evaluate("field.editor.composing=()=>false;field.view.children[0].handlers.get('compositionend')?.();renderDirty()");
+  assert.equal(evaluate('field.view.parentNode===views.get(8).view && field.editor.hasFocus()'), true);
+  assert.equal(evaluate("!views.get(7).view.querySelector('.ko-reply')"), true);
   evaluate('bottomEditor.focus();renderDirty()');
   assert.equal(evaluate('replies.get(6).seq'), 8);
   assert.equal(evaluate('replies.get(6).editor.text()'), 'composing');
@@ -481,7 +613,7 @@ async function page(stored: unknown = null, mode: 'single' | 'raw' = 'single') {
   const revealSource = pageSource('page/reveal.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(revealSource + '\n({revealHeight,unitsOf})', context));
   const runSource = pageSource('runs.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
-  Object.assign(context, runInNewContext(runSource + '\n({projectRows,segmentTopics,fileSegments,isInput,listedPlace,placeInTopic,runParts,runOwner,runOf,invalidateRuns,sourceKey,visibleText,countedMessage})', context));
+  Object.assign(context, runInNewContext(runSource + '\n({projectRows,segmentTopics,fileSegments,isInput,listedPlace,placeInTopic,runParts,runOwner,runOf,trailingRun,invalidateRuns,sourceKey,visibleText,countedMessage})', context));
   const extentSource = pageSource('page/extent.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');
   Object.assign(context, runInNewContext(extentSource + '\n({estimateExtent,windowOf,groupAt,rowKey,sameRow})', context));
   const stepsSource = pageSource('page/steps.ts').replace(/^import .*;\n/gm, '').replace(/^export /gm, '');

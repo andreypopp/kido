@@ -25,9 +25,29 @@ import { composerLanguage } from "./page/composer.ts";
 import { highlightTree, tags } from '@lezer/highlight';
 import { HighlightStyle } from '@codemirror/language';
 import { Fake, feedbackFixture, settle, shellReply } from './testdata/completion-fixture.ts';
+import { trailingRows, trailingTopic, trailingOther, trailingDemo } from './testdata/trailing.ts';
 
 const unfiltered = { breakBefore: () => false, previous: (seq: number) => seq > 0 ? seq - 1 : undefined, next: (seq: number) => seq + 1 };
 function topicId(value: string) { const id = parseTopicId(value); assert.ok(id); return id; }
+for (const kind of ['work', 'only', 'tool', 'two-posts', 'error', 'running'] as const) test(`trailing ${kind} work joins only after the turn ends`, () => {
+  const rows = trailingRows(kind), filing = fileSegments(rows, row => row);
+  const trailing = rows.at(-1); assert.ok(trailing);
+  if (kind === 'running') assert.notEqual(filing.segments.get(trailing.seq), filing.segments.get(1));
+  else {
+    const first = rows.find(row => row.kind === 'assistant' && !row.topic); assert.ok(first);
+    assert.equal(filing.segments.get(trailing.seq), filing.segments.get(first.seq));
+    const context: RunContext = { ...unfiltered, items: seq => rows.find(row => row.seq === seq), owners: new Map(), filing };
+    assert.deepEqual(runOwner(context, { kind: 'block', seq: trailing.seq, index: 0 }), kind === 'only' || kind === 'error' ? { kind: 'item', seq: 1 } : { kind: 'block', seq: 1, index: 0 });
+    if (kind === 'two-posts') {
+      assert.deepEqual(selectTopicRows(rows, row => row, () => undefined, trailingOther).map(row => row.seq), [1, 3, 4]);
+      assert.deepEqual(projectRows(rows, row => row, () => undefined, { type: 'all' }, new Set([trailingTopic, trailingOther])).groups, [{ topic: trailingTopic, first: 0, last: 2 }, { topic: trailingOther, first: 3, last: 3 }]);
+    }
+  }
+});
+test('demo-shaped trailing work has one shared segment for each turn', () => {
+  const filing = fileSegments(trailingDemo, row => row);
+  assert.equal(new Set([...filing.segments].filter(([seq]) => trailingDemo.find(row => row.seq === seq)?.kind === 'assistant').map(([, segment]) => segment)).size, 7);
+});
 test('unit3 next-work metadata uses the last post while closed work stays with the first', () => {
   const A=parseTopicId('aaaaaaaa'),B=parseTopicId('bbbbbbbb');assert.ok(A&&B);
   const rows=[{seq:0,kind:'user' as const,topic:A},{seq:1,kind:'assistant' as const,blocks:[{type:'thinking' as const,text:'work'}]},{seq:2,kind:'assistant' as const,topic:A,blocks:[{type:'text' as const,text:'A post'}]},{seq:3,kind:'assistant' as const,topic:B,blocks:[{type:'text' as const,text:'B post'}]}];
@@ -123,8 +143,8 @@ test('topic projection starts at its first own row, hides other posts and shares
     { kind: 'assistant', seq: 6, revision: 1, at: 6, final: true, blocks: [{ type: 'output', text: 'session work' }], stop: 'error', error: 'model failed' },
   ];
   const projected = selectTopicRows(rows, row => row, row => row.kind === 'annotations' ? row.reply.seq : undefined, A);
-  assert.deepEqual(projected.map(row => row.seq), [1, 3, 6]);
-  assert.deepEqual(projected[2], rows[6]);
+  assert.deepEqual(projected.map(row => row.seq), [1, 3]);
+  assert.deepEqual(selectTopicRows(rows, row => row, () => undefined, B).map(row => row.seq), [2, 3, 4, 6]);
   assert.deepEqual(placeInTopic(rows[5], A), 'none');
   assert.deepEqual(selectTopicRows(rows, row => row, row => row.kind === 'annotations' ? row.reply.seq : undefined, topicId('cccccccc')), []);
   assert.deepEqual(selectTopicRows(rows.filter(row => row.seq >= 2), row => row, row => row.kind === 'annotations' ? row.reply.seq : undefined, A), []);
