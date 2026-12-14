@@ -378,6 +378,7 @@ function replyField(group: { first: number; last: number; topic: TopicId }): Rep
   });
   view.onmousedown = event => { event.preventDefault(); activateInput(field); field.editor.focus(); };
   field.editor.readonly(true);
+  layoutObserver.observe(view);
   replies.set(first, field); syncReplies(); return field;
 }
 let reloading = false;
@@ -1417,7 +1418,7 @@ function renderItem(item: WireItem) {
   if (previous?.item === item && previous.warning === warning && previous.runs === runs) return false;
   const view = previous?.view ?? node('div');
   view.dataset.seq = String(item.seq);
-  if (!lastGroup) { const field = replyAt(item.seq); if (field && field !== focusedReply && !groupTitles.has(field.first)) { field.editor.destroy(); replies.delete(field.first); } }
+  if (!lastGroup) { const field = replyAt(item.seq); if (field && field !== focusedReply && !groupTitles.has(field.first)) { layoutObserver.unobserve(field.view); field.editor.destroy(); replies.delete(field.first); } }
   const refs = item.kind === 'user' ? item.images : item.kind === 'assistant' ? item.blocks.flatMap(block => block.type === 'tool' && 'result' in block.state ? block.state.result?.images ?? [] : []) : [];
   const ids = new Set(refs.map(ref => 'image:' + ref.id));
   const children: HTMLElement[] = [], slots = new Map([...previous?.slots ?? []].filter(([key]) => ids.has(key)));
@@ -1631,7 +1632,7 @@ function unmountRow(seq: number) {
   const entry = views.get(seq);
   if (!entry) return;
   const reply = replyAt(seq);
-  if (reply) { if (focusedReply === reply) { activateInput(); bottomEditor.focus(); } reply.editor.destroy(); replies.delete(reply.first); }
+  if (reply) { if (focusedReply === reply) { activateInput(); bottomEditor.focus(); } layoutObserver.unobserve(reply.view); reply.editor.destroy(); replies.delete(reply.first); }
   views.delete(seq); removeRow(entry.view);
   unwatch(entry.view);
   for (const registry of [openers, fenceOpeners]) for (const [key, opener] of [...registry]) if (entry.view.contains(opener.view)) registry.delete(key);
@@ -3023,6 +3024,7 @@ function resized(entries: ResizeObserverEntry[]) {
   if (fontsReady && transcriptVisible() && (element('items').clientWidth !== measured.width || lineHeight() !== measured.lh)) invalidateExtents();
   for (const { target, borderBoxSize } of entries) {
     if (target === element('dock')) { dockResized(borderBoxSize[0].blockSize); positionPicker(); }
+    if (target.classList.contains('ko-reply')) dirtyExtent(target);
   }
   if (lastMeasurement && (element('scroll').clientHeight !== lastMeasurement.viewport || element('scroll').clientWidth !== lastMeasurement.width)) decide({ type: 'resize' });
   decide({ type: 'layout', cause: 'layout' });

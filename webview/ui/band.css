@@ -44,9 +44,9 @@
   display: flex;
   align-items: center;
   box-sizing: border-box;
-  height: round(calc(var(--px) * 28), 1px);
+  min-height: round(calc(var(--px) * 28), 1px);
   max-width: var(--measure);
-  padding: 0 var(--side);
+  padding: calc((round(calc(var(--px) * 28), 1px) - var(--lh-ui)) / 2) var(--side);
   color: var(--secondary);
   cursor: text;
 }
@@ -59,4 +59,4 @@
 }
 .ko-reply:focus-within { color: var(--ko-fg); }
 .ko-reply:focus-within::before { inset-block: 0; background: var(--ko-topic); }
-.ko-reply .ko-draft { flex: 1; min-width: 0; max-height: var(--lh-ui); overflow: hidden; }
+.ko-reply .ko-draft { flex: 1; min-width: 0; }

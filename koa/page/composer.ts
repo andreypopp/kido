@@ -175,7 +175,7 @@ export function composer(host: HTMLElement, handlers: { input(user: boolean): vo
           return deleteMarkupBackward(view);
         }) },
       ])),
-      presentation === 'full' ? EditorView.lineWrapping : [],
+      EditorView.lineWrapping,
       drawSelection(),
       EditorView.contentAttributes.of({ 'aria-label': presentation === 'full' ? 'Message koa' : 'Reply', ...(presentation === 'inline' ? { tabindex: '-1' } : {}) }),
       hint.of(placeholder(label)),
