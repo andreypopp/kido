@@ -2,19 +2,23 @@ import { dots, phase } from './working.ts';
 import { duration, stepDuration, stepFailed, worked, type Step } from './transcript/row-run.ts';
 import { liveSource } from '../runs.ts';
 import type { stepInfo } from './steps.ts';
+import { parseTopicId, type TopicId } from '../records.ts';
 
 type Info = ReturnType<typeof stepInfo>;
 export type WorkStep = { key: string; start: number; name: string; summary: string; state: { type: 'live' } | { type: 'ended'; ms?: number; failed: boolean } };
 export type WorkLine = { label: 'Working' | 'Running' | 'Compacting'; since: number; topic?: { name: string; colour: string }; steps: readonly WorkStep[]; open: boolean; bar: string };
 
-export function workStep(step: Step, info: Info): WorkStep {
+export function workStep(step: Step, info: Info, topicLabel: (id: TopicId) => string | undefined): WorkStep {
   const live = liveSource(step.item, step.kind === 'block' ? { kind: 'block', seq: step.item.seq, index: step.index } : { kind: 'item', seq: step.item.seq });
   const state: WorkStep['state'] = live ? { type: 'live' } : { type: 'ended', ms: stepDuration(step, !!info.aborted), failed: !!(stepFailed(step)
     || info.failed) };
   const start = step.kind === 'block' ? step.block.started ?? step.item.at : step.item.at;
   const named = (name: string, summary: string) => ({ key: step.key, start, name, summary, state });
   if (info.card) { const ref = info.card.direction === 'in' ? info.card.from : info.card.to; return named('@' + ref.name, info.detail || info.label); }
-  if (info.post) return named('post', info.post.name);
+  if (info.post) {
+    const { destination, name } = info.post, id = destination.type === 'name' ? parseTopicId(name) : destination.topic;
+    return named('post', (id && topicLabel(id)) ?? name);
+  }
   switch (step.kind) {
     case 'notice': return live ? named('compacting', '') : named(info.kind, info.label);
     case 'job': return named('job', step.item.job.name);

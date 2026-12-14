@@ -6,6 +6,8 @@ export function decodePrompt(source: string, attachments: readonly Attachment[])
   return { text };
 }
 
+export const slashCommand = (text: string) => /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(text.trim());
+
 export function bashCommand(text: string): { command: string; excludeFromContext: boolean; prefixLength: 1 | 2 } | undefined {
   if (!text.startsWith('!')) return;
   const prefixLength = text.startsWith('!!') ? 2 : 1;

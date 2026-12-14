@@ -1,5 +1,6 @@
 import { next, expect, same, anything, type Step, type Scenarios } from "../scenario.ts";
 import type { PageRecord, Block } from "../../koa-records.ts";
+import { isRecord } from '../../text.ts';
 import { stateIdle } from "../scenario-parts.ts";
 
 const stateIdleSecond = (dir: string): Extract<PageRecord, { type: "state" }> => ({ ...stateIdle(dir), context: { tokens: 84007, window: 200000, percent: 42.0035 } });
@@ -48,9 +49,16 @@ export const scenarios: Scenarios = {
         ], reply: { status: 200, json: { disposition: "queued" } }, after: [
           patchSeq1Rev4,
         ] }),
-      expect({ on: { method: "POST", path: "/prompt", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001", text: "then compare with these two renders", mode: "follow_up", attachments: [anything, anything] }) }, reply: { status: 200, json: { disposition: "queued" } }, after: ({ attachments }) => [
-          { ...stateIdleSecond(dir), turn: { since: 1794330720000, from: 0 }, queue: { steering: [{ id: 'q1', text: "skip the Linux check, I'll run it in CI", attachments: [] }], followUp: [{ id: 'q2', text: "then compare with these two renders", attachments: [attachments[0], attachments[1]] }] } },
-        ] }),
+      expect({ on: { method: "POST", path: "/prompt", body: value => isRecord(value) && typeof value.sendId === 'string' && same(value, {
+        sessionId: "00000000-0000-7000-8000-000000000001", text: "then compare with these two renders", mode: "follow_up",
+        attachments: [anything, anything], sendId: value.sendId,
+      }) }, reply: { status: 200, json: { disposition: "queued" } }, after: ({ body, attachments }) => {
+        if (!isRecord(body) || typeof body.sendId !== 'string') throw Error('A follow-up needs a send id');
+        return [{ ...stateIdleSecond(dir), turn: { since: 1794330720000, from: 0 }, queue: {
+          steering: [{ id: 'q1', text: "skip the Linux check, I'll run it in CI", attachments: [] }],
+          followUp: [{ id: body.sendId, text: "then compare with these two renders", attachments: [attachments[0], attachments[1]] }],
+        } }];
+      } }),
       expect({ on: { method: "POST", path: "/queue/clear", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001" }) }, reply: { status: 200, json: ({ attachments }) => ({ steering: [{ id: 'q1', text: "skip the Linux check, I'll run it in CI", attachments: [] }], followUp: [{ id: 'q2', text: "then compare with these two renders", attachments: [attachments[0], attachments[1]] }] }) } }),
       next([
         { ...stateIdleSecond(dir), turn: { since: 1794330720000, from: 0 } },

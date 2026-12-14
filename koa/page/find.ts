@@ -71,10 +71,13 @@ export function findSegments(item: WireItem, context: FindContext): Segment[] {
   }
 }
 
-export function exportText(item: WireItem, context: FindContext) {
-  if (item.kind === 'user') return item.text;
-  if (item.kind !== 'assistant') return findSegments(item, context).map(part => part.text).join('\n');
-  return [...item.blocks.flatMap((block, index) => block.type === 'text' ? visibleText(block) ? [block.text] : [] : blockSegments(item, index, context).map(part => part.text)), context.open?.({ kind: 'item', seq: item.seq }) ? '' : item.error].filter(Boolean).join('\n');
+export function exportParts(item: WireItem, context: FindContext): Pick<Segment, 'text' | 'block' | 'step'>[] {
+  if (item.kind === 'user') return [{ text: item.text }];
+  if (item.kind !== 'assistant') return findSegments(item, context);
+  return [...item.blocks.flatMap<Pick<Segment, 'text' | 'block' | 'step'>>((block, index) => block.type === 'text' && visibleText(block)
+    ? [{ text: block.text, block: index }] : block.type === 'text' ? []
+    : blockSegments(item, index, context).map(part => ({ text: part.text, step: item.seq + ':' + index }))),
+    ...item.error && !context.open?.({ kind: 'item', seq: item.seq }) ? [{ text: item.error }] : []];
 }
 
 export function matchesIn(segment: Segment, needle: string): number[] {

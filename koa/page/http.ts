@@ -7,7 +7,7 @@ type Session =  { sessionId: string | undefined } & ViewRequest;
 type Empty = Record<string, never>;
 
 export type Routes = {
-  '/prompt': { request: Session & { text: string; mode: PromptMode | 'steer'; attachments: string[]; topic?: TopicId }; response: PromptResult };
+  '/prompt': { request: Session & { text: string; mode: PromptMode | 'steer'; attachments: string[]; topic?: TopicId; sendId?: string }; response: PromptResult };
   '/complete': { request: Session & CompletionQuery; response: CompletionResult };
   '/history': { request: undefined; response: { entries: string[] } };
   '/items': { request: Session & { before: number; topic?: TopicId }; response: { epoch: string; from: number; more: boolean; items: WireItem[] } };

@@ -772,9 +772,14 @@ unit, or else holds its height, with the paint clipped to complete
 units, until the block completes. A Markdown block keeps the height
 that it showed as its minimum through every later render of its
 source, also the final one, so no block gets shorter while it streams
-or when it ends (the four reflows below can only leave space under
-the text). A width or font change resets these heights and the
-tail's clip, and the rows are measured again. A complete unit shows in the frame in
+or when it ends: the user's rule is no ups and downs in the chat. A
+reply that a reflow makes shorter (the four below) keeps its streamed
+height, with empty paper under the text that find, copy and
+selection do not see; the next row stands under the kept height, so
+nothing moves when the reply ends. The kept height lives only as
+long as the page's render: a reset, a history page or a reload shows
+the reply at its natural height. A width or font change resets these
+heights and the tail's clip, and the rows are measured again. A complete unit shows in the frame in
 which it is complete: the reveal has no pacing and no grow animation
 (user decision), so a fresh render (a reset, a history page, a
 remount) shows as much as the live one. Remaining accepted reflows, which can make shown text shorter inside its held height: a
@@ -804,16 +809,21 @@ A steer or a follow-up that the user sends while the session works
 is a row of the chat at once, a `waiting` row of the projection
 (`koa/page/transcript/rows.ts`), not a row of the dock. The design is
 the last section of `app/design/koa2/NOTES.md` (approved by the
-user). Waiting rows are the chat's end area: the rows, then the
-waiting rows, then the free room, then the reply field or its space,
-then the ending slot. Steers stand above follow-ups, each in send
-order, because pi delivers them in that order. Output that comes
-while a message waits enters above the waiting rows. On all topics a
-waiting row always stands at the end: in the final group when that
-group is its topic, else in a new group of its topic with the
-group's name, and that group's reply field moves to it. A topic that
-a bottom-composer send made exists from that send (its `made` edit),
-so its new group has its working reply field at once. A topic's
+user), with the order that the user set after the demo: the chat
+works like a messenger. A send stands at once directly after the
+content that the page knew at the submit, and all later work and
+output of the agent come under it, in the order they arrive. Several
+sends stand in send order, each where it was sent; a steer and a
+follow-up are not sorted. The page keeps each own send's place (the
+last seq it knew at the submit) in the transcript's memory, keyed by
+the send's id, and the projection puts the waiting row, and later the
+delivered user item, at that place, so the grouping of all topics
+treats it as an ordinary item there. The place is not saved: a
+reload, a reset or another epoch shows the session's order, and a
+queued prompt with no known place (a reload, another client) stands
+at the end (user decision). A topic that a bottom-composer send made
+exists from that send (its `made` edit), so its new group has its
+working reply field at once. A topic's
 chat shows only its own waiting rows, a subagent's view shows its
 own, and a job's view has none. A waiting row is never unread, never
 a reader's anchor and never part of the ledger.
@@ -829,26 +839,19 @@ of the send, not pi's normalized content, so its height does not
 change. A "×" under the pointer, in the side margin, removes that
 message; only that row's control waits while its request runs.
 
-The send's id binds the send to pi's message object when pi queues
-it (`koa/koa-queue.ts`), never to its text, place or time. The id
+The page makes the send's id (a UUID, as a messenger's client id),
+so the row shows before any answer; the session side parses it once
+from the prompt request. The id binds the send to pi's message
+object when pi queues it (`koa/koa-queue.ts`), never to its text,
+place or time. The id
 survives a clear and resend. The feed publishes the delivered item
 before the queue without the entry, so no frame shows the message
 twice or not at all.
 
-When the end area gets shorter, the height goes to one spacer type
-(`Spacer` in `koa/page/transcript/layout.ts`), plain paper with
-nothing drawn, so no delivered row moves. A waiting row that leaves
-(the "×", a take-back, a refusal, a stop) lets the waiting rows
-under it move up, and its height becomes free room after the last
-waiting row. A reply field that moves to a new end group leaves its
-height in its old group for as long as it is away. In a chat shorter than the view, the free room
-stands above the waiting rows while the view follows, so they stand
-still above the composer from the send on; it is exactly the height
-that the content lacks, so it never adds a scroll range. Growth uses
-the free room before it scrolls: output above the waiting rows, and
-after delivery growth under the delivered row, shrink it by the same
-height. What is left goes when the reader scrolls away from the end,
-at the user's next send, at a view switch and at a reset.
+No empty room stands in the chat for a waiting message (user
+decision). A waiting row that leaves (the "×", a take-back, a
+refusal, a stop) goes, and the rows under it move up; that is the
+user's own act.
 
 ### Windowing, scrolling, find and copy
 
@@ -1112,19 +1115,18 @@ view's mode, anchor and room is in the page's history state; `pagehide`
 saves it before its last scroll update. The start of a page and a
 reset are landings at the view's saved anchor, or at the end, so
 only growth after the landing ends makes an unfocused view a
-reader. The memory also holds one ledger of the shown feed for its
-epoch: the read, unread and own flag of each known message and the
+reader. The memory also holds one ledger of the root's feed for its
+epoch, kept while a child's view is shown ("The widget in a child's
+view"): the read, unread and own flag of each known message and the
 receipt cursor, the last seq that the page received. It is one
 ledger for every screen of the root, never a copy for each topic.
 After a reload, a known message keeps its flag, and an unknown
 message past the cursor is unread, also in a topic that is not on
 the screen; one at or below the cursor is history and read. A
-reset with another epoch, or another agent or session, drops the
-ledger.
+reset with another epoch, or another session, drops the ledger.
 
 **While following, nothing moves down and no blank space but the
-room and the free room of the end area ("Waiting messages") appears
-at the bottom.** A follower's position is the content's bottom in every
+room appears at the bottom.** A follower's position is the content's bottom in every
 frame; the scroll state keeps no height floor. This holds because the rendering of
 the tail only grows ("Runs, Markdown and rendering" lists the
 rules): the ending slot stays, no block gets shorter, and the
@@ -1528,7 +1530,8 @@ Topics organise the messages between the user and the agent, and
 nothing else: a user's message has the topic of the chat that sent
 it, and a run, a step, a job and a subagent have none. The chat
 shows one topic or all topics ("The page"). A subagent's
-view and a job's view have no topics. `koa/koa-topics.ts` owns the
+view and a job's view have no topics of their own; they show the
+root's widget ("The widget in a child's view"). `koa/koa-topics.ts` owns the
 session side (the entries, the fold, the agent's topic references and
 the small model), `koa/runs.ts` the one rule of what a topic shows,
 and `koa/page/topics.ts` the page's selection. The widget is the
@@ -1602,11 +1605,11 @@ else stores a topic. The rules that a change can break:
   post does.
 - A topic is occupied by its messages, its `!` rows and the prompts
   queued for it (the view gives those, which the fold cannot see),
-  and its activity is the newest time of its messages and rows. An empty topic (also one that
-  only a job or a subagent names) is hidden, not deleted: it leaves
-  the list, and the state names for it the topic that received its
-  last message, so a page that shows it goes there. Its record stays:
-  hiding a topic does not free its place in the making order, so a
+  and its activity is the newest time of its messages and rows. The
+  list also keeps the shown topic and topics with live child rows.
+  Other empty topics are hidden, not deleted. When a move empties a
+  topic, the state can name the topic that received its last message.
+  Hiding a topic does not free its place in creation order, so a
   message that comes back shows it again with its colour and name.
 
 The view (`koa/koa-view.ts`) owns one fold value and changes it in
@@ -2059,8 +2062,7 @@ first feed row, so no empty chat shows; the sent turn then lands in
 the topic's chat as in "The sent turn", and all topics keeps its own
 place and unread state. Only a `started` send (or one that wrote a
 row) switches; a `queued` send never does (user decision), and its
-new group shows on all topics at once, at the end, with its waiting
-row. The pending switch is
+new group shows on all topics at once, with its waiting row. The pending switch is
 `newTopicSend` in `koa/page/page.ts`.
 
 A draft, text, attachments and the editor's selection, belongs to
@@ -2112,12 +2114,14 @@ designer's notes ("Subagents and jobs under their topic" in
 A child stands under the topic of its `spawn_agent` or `async_bash`
 call; a nested child under the topic of its ancestor that the root
 started; a merged topic's children under its target. A child with no
-topic, or whose topic is not listed, is not in the widget. The
-root's children are the sidebar records themselves: `topicChildren`
+topic, or whose topic is not listed, is unfiled: it stands after the
+live topics, under a "no topic" label, before the archived topics. The
+root's children are the sidebar records themselves: `topicProjection`
 in `koa/koa.ts` reads the same walk as the record derivation
 (`liveRecords` in `koa/koa-status.ts`), without its budget. So a
 child is in the widget exactly while its record exists, with the
-record's path as its id and the record's state; an ended job or a
+record's path as its id, its view's id (the id that `/view` and
+`state.view.id` use) as the row's key, and the record's state; an ended job or a
 stopped subagent leaves the widget in the same state that removes its
 record. A subagent whose turn settled stays, with the state `done`.
 The page maps the state to a mark only for the look. The selected
@@ -2159,9 +2163,47 @@ prompts of that chat back to its draft; else nothing. The abort
 request names its target, a command or the turn. A queued prompt
 is a waiting row of the chat ("Waiting messages"): a topic's chat
 shows only the prompts of its topic (`QueuedPrompt.topic`), and all
-topics shows every queued prompt in a group of its topic at the end.
+topics shows every queued prompt in a group of its topic where it
+was sent.
 A take-back gives the text to the draft of that prompt's topic. At
 its delivery the waiting row becomes the transcript row in place.
+
+### The widget in a child's view
+
+A subagent's view and a job's view keep the root's widget, the same
+rows at the same places; only the chat column changes (the user's
+decision). The switch stays one frame: the widget's update for the
+new view is part of the switch's commit, so no frame shows the
+widget without its marks or with the previous child's.
+
+The mark follows the view, not the root's selection. The shown
+child's row has the strong band and the 3 px bar in its topic's
+colour, its topic's row the pale band and the pale bar, and no other
+row is marked (the designer's ruling: one strong row and one pale
+topic). The child's topic is open, also past "+ N more" when the
+child is under it. An unfiled child marks no topic; its row has the
+strong band and bar in the neutral tone. A topic row or "all topics"
+returns to the root view with that topic, a child row shows that
+child, and the shown child's row does nothing. Control-Tab from a
+child goes to the next topic in the root view, also from a job view,
+which has no composer. Rename, archive and merge name the root's view
+and session; a selection goes through `/view` as in the root.
+In the narrow form the path row carries the title line's marks at
+its right (the waiting dot, the count and "N topics"), and a click
+opens the same popup with the child marked; the crumbs take the room
+that is left.
+
+The page's one event stream follows the selected view, so the
+widget's data comes from a second stream: while a child's view is
+shown, the page opens one stream of the root's feed by its view id
+and keeps it across child switches; it closes when the root view
+commits or the page hides. That stream updates the widget's data and
+the root's unread ledger only, never the child's chat, its drafts or
+its state. The root's feed keeps its epoch when the view returns to
+it, so the return and a reconnect of that stream catch up by cursor;
+a rebuild still changes the epoch. Viewing a child marks nothing of
+the root as seen: a reply that arrives meanwhile is unread, and the
+counts go on.
 
 ### Limits
 
@@ -2456,9 +2498,9 @@ the root's topics, the tree (each agent's view, life, dialogs and the
 selection) and each agent's running jobs to the whole record set of
 the `topic` and `z` subtrees.
 
-Each live topic has one idle record, with its name (or "New topic")
-and its colour, so the sidebar shows the session's topics under the
-pane, whose own row is all topics (`app/design/sidebar/topic-rows.html`,
+The sidebar uses the widget's topic list and gives each non-archived
+entry one idle record with its name (or "New topic") and colour. The
+pane's own row is all topics (`app/design/sidebar/topic-rows.html`,
 form 1). Its address is
 `topic/<index>-<key>`: the index is the topic's place in the order of
 creation, eight hex digits; it never changes on an archive, a restore

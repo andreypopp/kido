@@ -1,5 +1,6 @@
 import type { Topic, WireItem } from '../../koa-records.ts';
 import { parseTopicId } from '../../records.ts';
+import { isRecord } from '../../text.ts';
 import { next, expect, same, type Scenarios } from '../scenario.ts';
 import { stateIdle } from '../scenario-parts.ts';
 const ids = ['aaaaaaaa', 'bbbbbbbb', 'cccccccc', 'dddddddd', 'eeeeeeee', 'ffffffff'].map(value => { const id = parseTopicId(value); if (!id) throw Error(value); return id; });
@@ -16,11 +17,15 @@ const widget: Scenarios[string] = dir => {
     const waiting = { ...state };
     return { files: {}, open: [state, { type: 'reset', epoch: 'widget', items, more: false }], steps: [
       next([{ type: 'item', item: { ...base, seq: 6, kind: 'assistant', topic: ids[1], blocks: [{ type: 'text', text: 'Check the documentation update from another client.' }], stop: 'stop', error: '' } }]),
-      expect({ on: { method: 'POST', path: '/prompt', body: value => same(value, { sessionId: 'widget-session', topic: ids[5], text: "Can the sidebar show a job's log in a float?", mode: 'prompt', attachments: [] }) }, before: [{ ...state, dialogs: [] }, { type: 'item', item: { ...base, seq: 7, kind: 'user', topic: ids[5], text: "Can the sidebar show a job's log in a float?", images: [], attachments: [] } }], reply: { status: 200, json: { disposition: 'started' } } }),
+      expect({ on: { method: 'POST', path: '/prompt', body: value => isRecord(value) && typeof value.sendId === 'string' && same(value, {
+        sessionId: 'widget-session', topic: ids[5], text: "Can the sidebar show a job's log in a float?", mode: 'prompt', attachments: [], sendId: value.sendId,
+      }) }, before: ({ body }) => [{ ...state, dialogs: [] }, { type: 'item', item: { ...base, seq: 7, kind: 'user', topic: ids[5],
+        sendId: isRecord(body) && typeof body.sendId === 'string' ? body.sendId : undefined, text: "Can the sidebar show a job's log in a float?",
+        images: [], attachments: [] } }], reply: { status: 200, json: { disposition: 'started' } } }),
       next([{ ...state, dialogs: [{ method: 'confirm', id: 'stop-question', title: 'Stop decision', message: 'Keep the stop rule?' }] }, { type: 'item', item: { ...base, seq: 8, kind: 'summary', source: 'compaction', text: 'The stop path, the docs and the release notes.\n\nThe full summary retains the lifetime and protocol constraints.' } }, { type: 'item', item: { ...base, seq: 9, kind: 'notify', level: 'error', text: { text: 'The provider answered 529 (overloaded). Try again.', cut: 0 } } }]),
       next([waiting]),
-      expect({ on: { method: 'POST', path: '/topics/name', body: value => same(value, { sessionId: 'widget-session', topic: ids[0], name: 'Renamed stop' }) }, reply: { status: 200, json: {} }, after: [{ ...waiting, topics: topics.map(topic => topic.id === ids[0] ? { ...topic, name: 'Renamed stop' } : topic) }] }),
-      expect({ on: { method: 'POST', path: '/topics/name', body: value => same(value, { sessionId: 'widget-session', topic: ids[0], name: 'Rejected' }) }, reply: { status: 409, json: { error: 'Rejected rename' } } }),
+      expect({ on: { method: 'POST', path: '/topics/name', body: value => same(value, { view: state.view.id, sessionId: 'widget-session', topic: ids[0], name: 'Renamed stop' }) }, reply: { status: 200, json: {} }, after: [{ ...waiting, topics: topics.map(topic => topic.id === ids[0] ? { ...topic, name: 'Renamed stop' } : topic) }] }),
+      expect({ on: { method: 'POST', path: '/topics/name', body: value => same(value, { view: state.view.id, sessionId: 'widget-session', topic: ids[0], name: 'Rejected' }) }, reply: { status: 409, json: { error: 'Rejected rename' } } }),
     ] };
   };
 export const scenarios: Scenarios = { widget, drag: dir => ({ ...widget(dir), steps: [] }) };

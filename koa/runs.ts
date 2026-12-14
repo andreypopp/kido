@@ -66,12 +66,12 @@ export function selectTopicRows<T extends { seq: number }>(items: Iterable<T>, g
     return { ...given(item), filed: segment && topics.get(segment) };
   };
   const own = new Set(rows.filter(item => placeInTopic(placed(item), topic) === 'own').map(item => item.seq));
-  const first = rows.find(item => own.has(item.seq))?.seq, floor = first === undefined ? since : since === undefined ? first : Math.min(first, since);
-  return rows.filter(item => {
+  const first = rows.findIndex(item => own.has(item.seq));
+  return rows.filter((item, at) => {
     const target = reply(item);
     if (target !== undefined) return own.has(target);
     const place = placeInTopic(placed(item), topic);
-    return place === 'own' || place === 'wide' && floor !== undefined && item.seq >= floor;
+    return place === 'own' || place === 'wide' && (first >= 0 && at >= first || since !== undefined && item.seq >= since);
   });
 }
 export function projectRows<T extends { seq: number }>(items: Iterable<T>, given: (item: T) => Placed, reply: (item: T) => number | undefined, selection: RootSelection, live: ReadonlySet<TopicId>, since?: number, filing?: Filing): { rows: T[]; groups: { topic: TopicId; first: number; last: number }[]; breaks: Set<number> } {
@@ -172,7 +172,10 @@ export function runs(list: readonly WireItem[], breaks: ReadonlySet<number>, fil
       owners.set(sourceKey(part.source), owner); tail = owner;
     }
   }
-  if (filing) trail(list, filing, owners, trailing, open);
+  if (filing) {
+    const ordered = list.some((item, index) => index > 0 && list[index - 1].seq > item.seq) ? list.toSorted((a, b) => a.seq - b.seq) : list;
+    trail(ordered, filing, owners, trailing, open);
+  }
   for (const [key, owner] of owners) { let next = owner; for (let hop = 0; hop < 8; hop++) { const folded = owners.get(sourceKey(next));
     if (!folded || sourceKey(folded) === sourceKey(next)) break; next = folded; } if (next !== owner) owners.set(key, next); }
   const steps = new Map<string, Source[]>();

@@ -13,6 +13,7 @@ import { composer } from './composer.ts';
 import { attach, attachmentState, attachmentFiles, attachmentBusy, isAttachmentFiles, type AttachmentState } from './attach.ts';
 import { closeLightbox, preview, previewKey } from './preview.ts';
 import { fetchJSON, scoped, type Routes } from './http.ts';
+import { bashCommand, slashCommand } from '../prompt.ts';
 import { createJobPage } from './job.ts';
 import { install } from './metrics.ts';
 import { ATTACHMENT_LIMITS } from '../koa-records.ts';
@@ -99,14 +100,20 @@ const savedDrafts = (): PageMemory['drafts'] => [...drafts].filter(([, value]) =
 
 const pathWarnings = new Map<number, string>();
 let pathWarningEpoch = 0;
+let widgetRoot: (RootState & { aliases: ReadonlyMap<TopicId, TopicId> }) | undefined;
+function setWidgetRoot(root: RootState) { return widgetRoot = { ...root, aliases: new Map(root.merged) }; }
 let state: State = { jobs: [], topics: [], merged: [], pathEditor: false, view: { id: '', path: [], type: 'root', selection: { type: 'all' } }, agents: [], bash: [], compaction: 'idle', life: { type: 'starting' }, aborted: false, name: '', levels: [], cwd: '', home: '', statuses: {}, queue: { steering: [], followUp: [] }, dialogs: [] };
 const topics = createTopics({ changed: () => schedule() });
 type Switching = { state: State; reset?: Extract<PageRecord, { type: 'reset' | 'job-reset' }>; records: PageRecord[]; prepared?: 'loading' | 'ready' };
 let switching: Switching | undefined;
-const listedTopics = () => new Set('topics' in state ? state.topics.map(topic => topic.id) : []);
-const liveTopics = () => new Set('topics' in state ? state.topics.filter(topic => !topic.archived).map(topic => topic.id) : []);
+const listedTopics = (value: State) => new Set('topics' in value ? value.topics.map(topic => topic.id) : []);
+const liveTopics = (value: State) => new Set('topics' in value ? value.topics.filter(topic => !topic.archived).map(topic => topic.id) : []);
 const currentScope = (): Scope => ({ view: state.view.id, sessionId: state.sessionId, ...(state.view.type === 'root' ? { type: 'root', selection: topics.shown() } as const : { type: 'view' } as const) });
-function topicName(id: TopicId) { return 'topics' in state ? state.topics.find(topic => topic.id === id)?.name ?? 'New topic' : 'New topic'; }
+function topicLabel(id: TopicId) {
+  const resolved = topics.resolveTopic(state.sessionId, id);
+  return 'topics' in state ? state.topics.find(topic => topic.id === resolved)?.name : undefined;
+}
+function topicName(id: TopicId) { return topicLabel(id) ?? 'New topic'; }
 const topicColour = (id: TopicId | undefined) => String('topics' in state ? state.topics.find(topic => topic.id === id)?.colour ?? 0 : 0);
 let latestShown: { unread: number } | undefined, locationPending = true;
 let handedOff = false;
@@ -127,7 +134,7 @@ const transcript = createTranscript({
   previewFile, unqueue, reply: renderReply, warning: seq => pathWarnings.get(seq), card: id => state.bash.find((card): card is Done => card.id === id && card.phase === 'completed'),
   scope: currentScope,
   projection: () => ({
-    scope: state.view.type === 'root' ? { type: 'root', selection: topics.shown() } : { type: 'agent' }, listed: listedTopics(), live: liveTopics(),
+    scope: state.view.type === 'root' ? { type: 'root', selection: topics.shown() } : { type: 'agent' }, listed: listedTopics(state), live: liveTopics(state),
     first: 'topics' in state && state.first === activeTopic(), covered: state.view.type === 'root' ? transcriptHistory.covered : 0,
     cards: bashHere().filter((card): card is Done => card.phase === 'completed' && (!handedOff || !!state.turn)),
     turn: state.turn?.from, queue: state.queue, job: state.view.type === 'job', warnings: new Set(pathWarnings.keys()),
@@ -209,7 +216,7 @@ function renderWork() {
   workKey = key;
   const running = state.bash.filter(card => card.phase !== 'completed');
   if (state.view.type === 'job' || sessionsOpen() || state.dialogs.length > 0 || sessionPicker === 'confirm' || hasFailed() || !open && !running.length) { work.render(undefined); return; }
-  const steps = entries(transcript.ctx, stepsOf(seq => store.items.get(seq), open?.steps ?? [])).map(entry => workStep(entry.step, entry.info));
+  const steps = entries(transcript.ctx, stepsOf(seq => store.items.get(seq), open?.steps ?? [])).map(entry => workStep(entry.step, entry.info, topicLabel));
   for (const card of running) steps.push({ key: 'bash:' + card.id, start: card.started, name: '!', summary: card.command.split('\n')[0], state: { type: 'live' } });
   steps.sort((a, b) => a.start - b.start);
   const compacting = open?.steps.find(source => { const item = store.items.get(source.seq); return item?.kind === 'command' && liveSource(item, source); });
@@ -529,6 +536,10 @@ function commitSwitch() {
   transcript.frame();
 }
 function apply(record: PageRecord, origin: 'live' | 'landing' = 'live') {
+  if (record.type === 'state') {
+    if (record.view.type !== 'root') watchRoot(record.view.path[0]?.id);
+    else if (state.view.type === 'root') stopRootFeed();
+  }
   if (switching && record.type !== 'reload' && record.type !== 'flush') {
     if (record.type === 'state') {
       if (record.view.id !== switching.state.view.id || record.sessionId !== switching.state.sessionId) switching = { state: record, records: [] };
@@ -667,7 +678,10 @@ function applyState(record: State) {
     }
     restoreStoredDrafts = false;
   }
-  state = record; pendingSubmissions(); invalidateTopics();
+  state = record;
+  if (record.view.type === 'root' && 'topics' in record) { setWidgetRoot(record); stopRootFeed(); }
+  else if (widgetRoot?.view.id !== record.view.path[0]?.id) widgetRoot = undefined;
+  pendingSubmissions(); invalidateTopics();
   for (const link of document.querySelectorAll<HTMLElement>('[data-job]')) link.hidden = !state.jobs.includes(link.dataset.job ?? '');
   if (record.view.type === 'root' && restoration && restoration.sessionId === record.sessionId && sameRootSelection(restoration.selection, record.view.selection)) {
     if (restoration.anchor) transcript.restore({ scope: { view: record.view.id, sessionId: record.sessionId, type: 'root', selection: record.view.selection }, anchor: restoration.anchor });
@@ -678,18 +692,24 @@ function applyState(record: State) {
     moveDrafts(moves);
     if (!scopeChanged && moves.some(move => draftKey(move.to ? { type: 'topic', topic: move.to } : { type: 'new' }, record.view.id) === previousKey)) activeBinding().editor.setText(draftText(draftKey(inputTarget())) ?? '');
   }
-  if (aliasesChanged) transcript.merged(new Map(merged));
-  if (aliasesChanged && aliases.size) {
+  if (aliasesChanged && !scopeChanged) transcript.merged(new Map(merged));
+  if (!scopeChanged && aliasesChanged && aliases.size) {
     transcript.canonical(canonicalItem);
-    if (!scopeChanged) for (const [from, to] of aliases) if (previous.get(from) !== to) transcriptHistory.reopen(to);
+    for (const [from, to] of aliases) if (previous.get(from) !== to) transcriptHistory.reopen(to);
   }
   reportComposer();
   if (scopeChanged || restore) {
     transcriptHistory.cancel(bindSnapshot ? 'request' : 'scope');
     draft.view(draftKey(inputTarget())); activeBinding().editor.setText(draftText(draftKey(inputTarget())) ?? '');
     rescope();
+    if (aliasesChanged && scopeChanged) transcript.merged(new Map(merged));
+    if (record.view.type !== 'root') {
+      watchRoot(record.view.path[0]?.id);
+      if (rootFeed) for (const queued of rootFeed.pending.splice(0)) rootFeed.apply(queued);
+    }
   } else if (change) topicChanged(change.from, change.to, moves, landing);
   else if (aliasesChanged || listingChanged || wasFirst !== ('topics' in state && state.first === activeTopic())) rescope();
+  transcript.queue(record.queue);
   if (topicLabelsChanged) finder.reset();
   writeLocation();
   if (agentsChanged || topicLabelsChanged || viewChanged) transcript.refresh(); else schedule();
@@ -697,6 +717,7 @@ function applyState(record: State) {
   showJobView();
   if (viewChanged) rescopeImages();
   renderBar(); refreshComposer(); dialogs(); exited();
+  if (viewChanged && record.view.type === 'root') bottomEditor.focus();
   if (state.life.type === 'ready' && state.editor && editorId !== state.editor.id) {
     const key = editorTarget && editorTarget.session === state.sessionId && editorTarget.view === state.view.id ? editorTarget.target.type === 'topic' ? restoreKey(editorTarget.view, editorTarget.target.topic, editorTarget.session) : draftKey(editorTarget.target, editorTarget.view, editorTarget.session) : state.editor.topic ? restoreKey(state.view.id, state.editor.topic) : draftKey(inputTarget());
     editorTarget = undefined;
@@ -718,7 +739,6 @@ function leaveView() {
   if (replyFocused) bottomEditor.focus();
   const previous = state.view.id;
   closeSessions(); closePicker(); closeLightbox(); topicsView.closeMenu(); pathRow.closeMenu();
-  topicsView.render(undefined); topicsDirty = true;
   activeBinding().editor.resetCompletion(); transcriptHistory.cancel('request'); editorId = undefined; escaped = false;
   setAlert('');
   if (previous) writeDraft(draftKey(inputTarget()), activeBinding().editor.text());
@@ -746,7 +766,7 @@ function showJobView() {
   if (current) job.show(current); else job.hide();
 }
 const pathRow = mountPath(element('path'));
-const topicsView = mountTopics(element('topics'));
+const topicsView = mountTopics(element('topics'), element('path-topics'));
 let topicWalking = false;
 let topicsDirty = true, topicsForm: 'wide' | 'narrow' = 'narrow', draggedTopic: TopicId | undefined, topicOver: HTMLElement | undefined;
 function refuseTopicDrop(event: DragEvent): boolean {
@@ -768,15 +788,17 @@ function resizeTopics() {
 function showTopic(id: string, sent = false) {
   if (!sent) cancelTopicSend();
   const selection = parseRootSelection(id);
-  if (!selection || state.view.type !== 'root') return;
+  if (!selection || !widgetRoot) return;
+  if (widgetRoot.sessionId) restoredSelections.add(widgetRoot.sessionId);
+  restoration = undefined; queryRestore = false;
   activateInput();
-  void fetchJSON('/view', { type: 'root', sessionId: state.sessionId, selection }).catch(reportError);
+  void fetchJSON('/view', { type: 'root', sessionId: switching?.state.sessionId ?? state.sessionId, selection }).catch(reportError);
   topicsView.closeMenu();
   bottomEditor.focus();
 }
 function topicPresentation() {
   const host = element('topics'), root = state.view.type === 'root' && 'topics' in state ? state : undefined;
-  host.hidden = !root;
+  host.hidden = !widgetRoot;
   host.dataset.form = topicsForm;
   if (root) element('dock').dataset.selection = topics.shown().type; else delete element('dock').dataset.selection;
   const topic = root?.topics.find(topic => topic.id === activeTopic());
@@ -785,25 +807,26 @@ function topicPresentation() {
 const runTime = (ms: number) => { const seconds = Math.max(0, Math.floor(ms / 1000)); return seconds < 60 ? seconds + 's' : Math.floor(seconds / 60) + 'm' + String(seconds % 60).padStart(2, '0') + 's'; };
 let kidTick: ReturnType<typeof setTimeout> | undefined;
 function tickClocks() {
+  clearTimeout(kidTick);
   const clocks = [...document.querySelectorAll<HTMLElement>('.ko-topic-kid-time[data-clock]')];
   for (const clock of clocks) setText(clock, runTime(Date.now() - Number(clock.dataset.clock)));
-  if (clocks.length) kidTick = setTimeout(tickClocks, 1000);
+  kidTick = clocks.length ? setTimeout(tickClocks, 1000) : undefined;
 }
 type UnreadReport = { key: string; binding: string; body: { sessionId: string; epoch: string; counts: { topic: TopicId; count: number }[] } };
-let unreadProjection: { ledger: Ledger; rows: RootState['topics']; aliases: RootState['merged']; sessionId?: string; epoch: string; counts: Map<TopicId, number>; report?: UnreadReport } | undefined;
+let unreadProjection: { ledger: Ledger; rows: RootState['topics']; aliases: RootState['merged']; counts: Map<TopicId, number>; report?: UnreadReport } | undefined;
 function topicUnread(): Map<TopicId, number> {
-  if (state.view.type !== 'root' || !('topics' in state)) return new Map();
-  const ledger = transcript.ledger;
-  if (unreadProjection && unreadProjection.ledger === ledger && unreadProjection.rows === state.topics && unreadProjection.aliases === state.merged && unreadProjection.sessionId === state.sessionId && unreadProjection.epoch === epoch) return unreadProjection.counts;
-  const counts = unreadCounts(ledger, topic => topics.resolveTopic(state.sessionId, topic), liveTopics());
-  const body = state.sessionId && epoch && ledger.epoch === epoch ? { sessionId: state.sessionId, epoch, counts: [...counts].sort(([a], [b]) => a.localeCompare(b)).map(([topic, count]) => ({ topic, count })) } : undefined;
-  unreadProjection = { ledger, rows: state.topics, aliases: state.merged, sessionId: state.sessionId, epoch, counts, ...(body ? { report: { body, key: JSON.stringify(body), binding: JSON.stringify([body.sessionId, body.epoch]) } } : {}) };
+  const root = widgetRoot, ledger = transcript.rootLedger;
+  if (!root || !ledger || ledger.view !== root.view.id || ledger.sessionId !== root.sessionId) { unreadProjection = undefined; return new Map(); }
+  const { epoch = '' } = ledger, { sessionId } = root;
+  if (unreadProjection && unreadProjection.ledger === ledger && unreadProjection.rows === root.topics && unreadProjection.aliases === root.merged) return unreadProjection.counts;
+  const counts = unreadCounts(ledger, topic => root.aliases.get(topic) ?? topic, liveTopics(root));
+  const body = sessionId && epoch ? { sessionId, epoch, counts: [...counts].sort(([a], [b]) => a.localeCompare(b)).map(([topic, count]) => ({ topic, count })) } : undefined;
+  unreadProjection = { ledger, rows: root.topics, aliases: root.merged, counts, ...(body ? { report: { body, key: JSON.stringify(body), binding: JSON.stringify([body.sessionId, body.epoch]) } } : {}) };
   return counts;
 }
 const unreadQueue: UnreadReport[] = [];
 let unreadAcknowledged: string | undefined, unreadExhausted: string | undefined, unreadRejectedBinding: string | undefined, unreadSending = false;
 function reportUnread() {
-  if (state.view.type !== 'root' || switching) return;
   topicUnread();
   const report = unreadProjection?.report;
   if (!report || report.key === unreadAcknowledged || report.key === unreadExhausted || report.binding === unreadRejectedBinding) return;
@@ -832,19 +855,21 @@ function reportUnread() {
 function renderTopics() {
   if (!topicsDirty) return;
   topicsDirty = false; topicPresentation();
-  if (state.view.type !== 'root' || !('topics' in state)) return;
-  const root = state, current = topics.shown(), queued = new Set([...root.queue.steering, ...root.queue.followUp].flatMap(row => row.topic ? [row.topic] : []));
+  const root = widgetRoot;
+  if (!root) { clearTimeout(kidTick); topicsView.render(undefined); return; }
+  const child = state.view.type !== 'root', selection = topics.shown(), queued = new Set([...root.queue.steering, ...root.queue.followUp].flatMap(row => row.topic ? [row.topic] : []));
   const unread = topicUnread();
-  const now = Date.now(), aliases = topics.aliases(state.sessionId), resolve = (topic: TopicId): TopicId => aliases.get(topic) ?? topic, kids = topicKids(root.children ?? [], resolve, child => child.state === 'blocked' || child.started === undefined || child.state !== 'working' && child.state !== 'idle' ? '' : runTime(now - child.started));
-  clearTimeout(kidTick);
-  if (current.type === 'topic' && kids.get(current.topic)?.some(kid => kid.clock !== undefined)) kidTick = setTimeout(tickClocks, 1000);
+  const now = Date.now(), listed = listedTopics(root);
+  const kids = topicKids(root.children ?? [], topic => { const id = root.aliases.get(topic) ?? topic; return listed.has(id) ? id : undefined; }, start => runTime(now - start));
+  const owner = child ? [...kids].find(([, rows]) => rows.some(row => row.id === state.view.id))?.[0] : undefined;
+  const unfiled = kids.get(undefined) ?? [], binding = { view: root.view.id, sessionId: root.sessionId };
   const rows = topics.ordered(root.topics).map(topic => ({ ...topic, name: topic.name, working: false, waiting: false, queued: queued.has(topic.id), unread: unread.get(topic.id) ?? 0, kids: kids.get(topic.id) ?? [] }));
-  topicsView.render({ rows, current: current.type === 'all' ? 'all' : current.topic, form: topicsForm, walking: topicWalking, focus: () => bottomEditor.focus(), onShow: showTopic,
-    onName(id, name) { const topic = parseTopicId(id); if (topic) void fetchJSON('/topics/name', { sessionId: state.sessionId, topic, name }).catch(reportError); },
-    onArchive(id, archived) { const topic = parseTopicId(id); if (topic) void fetchJSON('/topics/archive', { sessionId: state.sessionId, topic, archived }).catch(reportError); },
-    onMerge(source, target) { const from = parseTopicId(source), into = parseTopicId(target); if (from && into) void fetchJSON('/topics/merge', { sessionId: state.sessionId, from, into }).catch(reportError); },
+  topicsView.render({ rows, unfiled, current: child ? { child: state.view.id, owner } : selection.type === 'all' ? 'all' : selection.topic, form: topicsForm, walking: topicWalking, clocks: tickClocks, focus: () => bottomEditor.focus(), onShow: showTopic,
+    onName(id, name) { const topic = parseTopicId(id); if (topic) void fetchJSON('/topics/name', { ...binding, topic, name }).catch(reportError); },
+    onArchive(id, archived) { const topic = parseTopicId(id); if (topic) void fetchJSON('/topics/archive', { ...binding, topic, archived }).catch(reportError); },
+    onMerge(source, target) { const from = parseTopicId(source), into = parseTopicId(target); if (from && into) void fetchJSON('/topics/merge', { ...binding, from, into }).catch(reportError); },
     onDrag(id) { draggedTopic = id === undefined ? undefined : parseTopicId(id); clearTopicOver(); },
-    onChild(id) { fetchJSON('/view', { type: 'record', sessionId: state.sessionId, id }).catch(reportError); },
+    onChild: viewTo,
   });
 }
 function clearTopicOver() { topicOver?.classList.remove('topic-over'); topicOver = undefined; }
@@ -904,9 +929,54 @@ if (metrics) window.koaMetrics = {
   get items() { return [...store.items.values()]; },
 };
 let source: EventSource, reconnect: number | undefined, closed = false, failed = false;
+type RootRecord = Extract<PageRecord, { type: 'state' | 'reset' | 'item' | 'patch' }>;
+type RootFeed = { id: string; source?: EventSource; retry?: number; pending: RootRecord[]; apply(record: RootRecord): void; restart?(reset?: boolean): void };
+let rootFeed: RootFeed | undefined;
+function stopRootFeed() {
+  rootFeed?.source?.close(); clearTimeout(rootFeed?.retry); rootFeed = undefined;
+}
+function watchRoot(id?: string) {
+  if (closed || failed) return;
+  if (id === undefined) { const view = switching?.state.view ?? state.view; if (view.type !== 'root') id = view.path[0]?.id; }
+  if (!id || rootFeed?.id === id) return;
+  stopRootFeed();
+  let root: typeof widgetRoot;
+  const feed: RootFeed = { id, pending: [], apply(record) {
+    if (record.type === 'state') {
+      if (record.view.type !== 'root' || !('topics' in record) || record.view.id !== id) return;
+      const changed = root && root.sessionId !== record.sessionId;
+      root = setWidgetRoot(record);
+      transcript.rootRecord(root, record, root.aliases);
+      if (changed) feed.restart?.(true);
+    } else if (root && !transcript.rootRecord(root, record, root.aliases)) feed.restart?.(true);
+  } };
+  rootFeed = feed;
+  const connectFeed = (delay: number, reset: boolean) => {
+    const cursor = reset ? undefined : transcript.rootCursor(feed.id);
+    const stream = new EventSource('/events?view=' + encodeURIComponent(feed.id) + '&koa=' + encodeURIComponent(koaInstance ?? '') + (cursor ? '&epoch=' + encodeURIComponent(cursor.epoch) + '&after=' + cursor.after : ''));
+    feed.source = stream;
+    const current = () => rootFeed === feed && feed.source === stream && feed.retry === undefined;
+    const restart = (reset = false) => {
+      if (!current()) return;
+      stream.close();
+      feed.retry = setTimeout(() => { if (rootFeed === feed) { feed.retry = undefined; connectFeed(Math.min(delay * 2, 5000), reset); } }, delay);
+    };
+    feed.restart = restart;
+    stream.onerror = () => restart();
+    stream.onopen = () => { delay = 200; };
+    stream.onmessage = event => {
+      if (!current()) return;
+      const record: PageRecord = JSON.parse(event.data);
+      if (record.type !== 'state' && record.type !== 'reset' && record.type !== 'item' && record.type !== 'patch') return;
+      if (state.view.type === 'root' || state.view.path[0]?.id !== id) feed.pending.push(record);
+      else feed.apply(record);
+    };
+  };
+  connectFeed(200, false);
+}
 function connect() {
-  if (closed) return;
-  source = new EventSource('/events?epoch=' + encodeURIComponent(epoch) + '&after=' + after + '&koa=' + encodeURIComponent(koaInstance ?? ''));
+  if (closed || failed) return;
+  source = new EventSource('/events?' + (switching ? '' : 'epoch=' + encodeURIComponent(epoch) + '&after=' + after + '&') + 'koa=' + encodeURIComponent(koaInstance ?? ''));
   const lost = () => {
     source.onmessage = source.onerror = source.onopen = null;
     source.close();
@@ -945,6 +1015,7 @@ function connect() {
       }
     } catch (error) {
       failed = true;
+      stopRootFeed();
       console.error(error);
       source.onmessage = source.onerror = source.onopen = null;
       source.close();
@@ -952,8 +1023,8 @@ function connect() {
     }
   };
 }
-window.addEventListener('pagehide', () => { closed = true; source?.close(); clearTimeout(reconnect); });
-window.addEventListener('pageshow', event => { if (event.persisted && closed && !failed) { closed = false; connect(); } });
+window.addEventListener('pagehide', () => { closed = true; source?.close(); stopRootFeed(); clearTimeout(reconnect); });
+window.addEventListener('pageshow', event => { if (event.persisted && closed && !failed) { closed = false; connect(); watchRoot(); } });
 let sessionAnswer: Parameters<typeof mountQuestion>[1]['answer'] | undefined;
 let sessionRows: Partial<Record<SessionScope, SessionRow[]>> = {};
 let sessionList: { source: SessionRow[]; model: Extract<Sessions, { kind: 'list' }> } | undefined;
@@ -1144,7 +1215,8 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
   const submitted = binding.draft, files = attachmentFiles(submitted.attachments), revision = submitted.revision;
   const owner = pendingSubmissions();
   if (!canSend(binding)) return;
-  const minted = target.type === 'new' && !/^\s*\//.test(text) ? parseTopicId(crypto.randomUUID()) : undefined;
+  const slash = slashCommand(text), builtin = slash && (state.builtinCommands?.includes(slash[1]) ?? true);
+  const minted = target.type === 'new' && !builtin ? parseTopicId(crypto.randomUUID()) : undefined;
   const sendingTopic = target.type === 'topic' ? target.topic : minted;
   const sourceEditor = binding.editor, sendOrigin = binding.origin;
   const id = ++sendId, sendingSession = binding.session, origin = binding.view, generation = transcript.scroll.generation;
@@ -1152,9 +1224,11 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
   invalidateTopics();
   let boundary: number | undefined;
   for (const seq of store.items.keys()) if (boundary === undefined || seq > boundary) boundary = seq;
-  transcript.submit({ origin: minted ? 'new-topic' : sendOrigin, id, topic: sendingTopic, after: boundary, epoch });
+  const placed = (state.turn || state.compaction === 'running') && !bashCommand(text) && !builtin ? crypto.randomUUID() : undefined;
+  transcript.submit({ origin: minted ? 'new-topic' : sendOrigin, id, topic: sendingTopic, after: boundary, epoch }, placed
+    ? { prompt: { id: placed, text, attachments: files, topic: sendingTopic }, mode: mode === 'follow_up' ? 'followUp' : 'steer' } : undefined);
   if (minted) newTopicSend = { id, topic: minted, after: boundary, epoch, session: sendingSession, view: origin, phase: 'waiting', result: 'started' };
-  const response = fetchJSON('/prompt', { sessionId: sendingSession, text, mode, attachments: files.map(file => file.id), ...(sendingTopic ? { topic: sendingTopic } : {}) });
+  const response = fetchJSON('/prompt', { sessionId: sendingSession, text, mode, attachments: files.map(file => file.id), ...(placed ? { sendId: placed } : {}), ...(sendingTopic ? { topic: sendingTopic } : {}) });
   let copied: Promise<{ characters: number } | { error: unknown }> | undefined;
   if (/^\/copy(?:\s|$)/.test(text.trim())) {
     let count = 0;
@@ -1185,7 +1259,7 @@ async function send(binding: EditorBinding, mode: PromptMode = 'prompt') {
     if (state.view.id !== origin || state.sessionId !== sendingSession) return;
     const outcome = result.disposition === 'handled' && result.row ? 'row' : result.disposition;
     transcript.sendResult(id, outcome);
-    if (outcome === 'queued' && transcript.scroll.generation === generation) transcript.input({ type: 'latest' });
+    if (outcome === 'queued' && !placed && transcript.scroll.generation === generation) transcript.input({ type: 'latest' });
     if (minted && newTopicSend?.id === id) {
       if (outcome === 'started' || outcome === 'row') { newTopicSend.phase = 'ready'; newTopicSend.result = outcome; selectSentTopic(); }
       else newTopicSend = undefined;
@@ -1299,10 +1373,11 @@ function stopRunning(): boolean {
 }
 document.addEventListener('keydown', event => {
   if (event.target instanceof HTMLElement && element('topics').contains(event.target) && isTextInput(event.target)) return;
-  if (!event.defaultPrevented && event.key === 'Tab' && event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing && activeBinding().editor.hasFocus() && state.view.type === 'root' && 'topics' in state) {
+  if (!event.defaultPrevented && event.key === 'Tab' && event.ctrlKey && !event.metaKey && !event.altKey && !event.isComposing && (state.view.type === 'job' || activeBinding().editor.hasFocus()) && widgetRoot) {
     topicWalking = true; invalidateTopics(); renderTopics();
-    const archived = new Set<string>(state.topics.filter(topic => topic.archived).map(topic => topic.id));
-    const ids = topicsView.order().filter(id => !archived.has(id)), index = ids.indexOf(activeTopic() ?? 'all');
+    const archived = new Set<string>(widgetRoot.topics.filter(topic => topic.archived).map(topic => topic.id));
+    const current = topicsView.current(), ids = topicsView.order().filter(id => !archived.has(id));
+    const index = ids.indexOf(typeof current === 'string' ? current : current?.owner ?? 'all');
     event.preventDefault(); showTopic(ids[index < 0 ? event.shiftKey ? ids.length - 1 : 0 : (index + (event.shiftKey ? -1 : 1) + ids.length) % ids.length]); return;
   }
   if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && (event.key.toLowerCase() === 'c' || /[^\x00-\x7f]/.test(event.key) && event.code === 'KeyC')) { event.preventDefault(); if (state.view.type !== 'job' && !(state.dialogs.length) && !pickerModel && sessionPicker === 'closed' && !editing()) stopRunning(); return; }

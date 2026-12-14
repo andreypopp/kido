@@ -558,7 +558,6 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
   const show = (previous: { release(): Set<ServerResponse> }): void => {
     const responses = previous.release();
     flush();
-    if (!subscribers.size) { sent.clear(); epoch = mintId(); }
     const record = reset(), state = currentState && frame(JSON.stringify(currentState));
     for (const req of responses) { follow(subscribers, req, { type: "selected" }); if (state) body(req, state, "live"); body(req, record, "reset"); }
   };

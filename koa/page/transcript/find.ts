@@ -1,4 +1,4 @@
-import { exportText, findSegments, lowered, matchesIn, type Segment } from '../find.ts';
+import { exportParts, findSegments, lowered, matchesIn, type Segment } from '../find.ts';
 import { sourceKey, type Source } from '../../runs.ts';
 import type { WireItem } from '../../koa-records.ts';
 import type { TopicId } from '../../records.ts';
@@ -45,7 +45,7 @@ function locate(row: HTMLElement, segments: Segment[], match: Match, length: num
 export function createFind(transcript: Transcript, deps: { cwd(): string; topicName(id: TopicId): string; job(): boolean; history: { readonly more: boolean;
   readonly pending: boolean; readonly covered: number; earlier(): unknown } }) {
   let search: Search | undefined;
-  const cache = new Map<number, Cached>();
+  const cache = new Map<number, Cached>(), rowKeys = new WeakMap<Transcript['view'], Map<number, string>>();
   const context = () => ({
     owners: transcript.view.owners, fold: FOLD, cwd: deps.cwd(), topicName: deps.topicName,
     open: (source: Source) => transcript.view.open.has(sourceKey(source)),
@@ -68,15 +68,24 @@ export function createFind(transcript: Transcript, deps: { cwd(): string; topicN
       if (entry.needle !== needle) { entry.starts = entry.segments.map(segment => matchesIn(segment, needle)); entry.needle = needle; }
       entry.starts?.forEach((starts, segment) => { for (const start of starts) list.push({ seq: item.seq, segment, start }); });
     }
-    return list;
+    return list.map(match => ({ match, at: rowOrder(match.seq, segmentsOf(match.seq)[match.segment]) }))
+      .sort((a, b) => a.at - b.at).map(entry => entry.match);
   }
-  function target(match: Match) {
-    const segment = segmentsOf(match.seq)[match.segment], view = transcript.view;
-    const owner = segment?.step ? view.owners.get(segment.step) : undefined;
+  function target(seq: number, segment: Pick<Segment, 'step' | 'block'> | undefined) {
+    const view = transcript.view, owner = segment?.step ? view.owners.get(segment.step) : undefined;
     if (owner) return runKey(owner);
-    if (segment?.block !== undefined && view.index.has('t' + match.seq + '.' + segment.block)) return 't' + match.seq + '.' + segment.block;
-    return view.rows.find(row => row.seq === match.seq && !decoration(row) && row.kind !== 'run')?.key ?? view.rows.find(row => row.seq === match.seq
-      && !decoration(row))?.key;
+    if (segment?.block !== undefined && view.index.has('t' + seq + '.' + segment.block)) return 't' + seq + '.' + segment.block;
+    let keys = rowKeys.get(view);
+    if (!keys) {
+      keys = new Map();
+      for (const row of view.rows) if (row.seq !== undefined && !decoration(row) && (row.kind !== 'run' || !keys.has(row.seq))) keys.set(row.seq, row.key);
+      rowKeys.set(view, keys);
+    }
+    return view.messages.get(seq)?.[0] ?? keys.get(seq);
+  }
+  function rowOrder(seq: number, segment: Pick<Segment, 'step' | 'block'>) {
+    const key = target(seq, segment);
+    return key === undefined ? Infinity : transcript.view.index.get(key) ?? Infinity;
   }
   function collapseAt(match: Match, needle: string, backwards: boolean) {
     const segments = segmentsOf(match.seq), segment = segments[match.segment], step = segment.step && transcript.ctx.openers.get(segment.step)?.view;
@@ -94,7 +103,7 @@ export function createFind(transcript: Transcript, deps: { cwd(): string; topicN
       && segmentsOf(seq)[match.segment]?.folds.join() === segment.folds.join();
     for (const key of segment.folds) transcript.ctx.folds.set(key, true);
     for (const key of segment.fences) transcript.ctx.fences.add(key);
-    const key = target(match);
+    const key = target(seq, segment);
     if (key === undefined) return false;
     transcript.refresh();
     transcript.navigate({ key, seq, offset: (transcript.last?.viewport ?? 0) / 3 });
@@ -133,6 +142,14 @@ export function createFind(transcript: Transcript, deps: { cwd(): string; topicN
     find, segmentsOf, context,
     cancel() { search = undefined; },
     reset() { search = undefined; cache.clear(); },
-    text: () => items().flatMap(item => { const text = exportText(item, context()); return text ? [text] : []; }).join('\n\n'),
+    text: () => {
+      const parts = items().flatMap(item => exportParts(item, context()).filter(part => part.text).map(part =>
+        ({ at: rowOrder(item.seq, part), seq: item.seq, text: part.text })));
+      const waiting = transcript.view.rows.flatMap((row, at) => row.kind === 'waiting' && row.prompt.text
+        ? [{ at, seq: undefined, text: row.prompt.text }] : []);
+      const ordered = [...parts, ...waiting].sort((a, b) => a.at - b.at);
+      return ordered.map((part, at) => (at === 0 ? '' : part.seq !== undefined && part.seq === ordered[at - 1].seq ? '\n' : '\n\n')
+        + part.text).join('');
+    },
   };
 }

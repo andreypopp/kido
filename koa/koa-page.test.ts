@@ -46,6 +46,13 @@ for (const kind of ['work', 'only', 'tool', 'two-posts', 'error', 'running'] as 
     }
   }
 });
+test('a late delivery in display order does not hide trailing work', () => {
+  const rows = trailingRows('only'), [user, post, tail] = rows;
+  if (user.kind !== 'user') throw Error('Expected the user row');
+  const delivered = { ...user, seq: 3, sendId: 'placed' };
+  const filing = fileSegments([...rows, delivered], item => item);
+  assert.deepEqual(runs([user, post, delivered, tail], new Set(), filing).owners.get('2:0'), { kind: 'item', seq: 1 });
+});
 test('demo-shaped trailing work has one shared segment for each turn', () => {
   const filing = fileSegments(trailingDemo, row => row);
   assert.equal(new Set([...filing.segments].filter(([seq]) => trailingDemo.find(row => row.seq === seq)?.kind === 'assistant').map(([, segment]) => segment)).size, 7);
@@ -676,36 +683,50 @@ const card = (): Block => ({ ...step('message'), agent: { direction: 'out', to: 
 const assistant = (blocks: Block[], error = ''): WireItem => ({ ...base, kind: 'assistant', blocks, stop: '', error });
 const job: JobRef = { id: 'j', name: 'j', service: false, log: '', command: '', startedAt: 0, place: { type: 'mac' } };
 
-test('waiting rows follow delivery order without counting as messages', () => {
-  const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
-  const prompt = (id: string, topic: TopicId) => ({ id, topic, text: 'Same text', attachments: [] });
-  const queue = { steering: [prompt('a', A), prompt('b', B)], followUp: [prompt('c', A)] };
-  const waiting = agentView([], { queue });
-  assert.deepEqual(waiting.rows.map(row => row.key), ['sa', 'sb', 'sc', 'end']);
-  assert.deepEqual([...waiting.messages], []);
-  assert.deepEqual(agentView([], { queue, job: true }).rows, []);
-  const item: WireItem = { ...base, kind: 'user', sendId: 'a', topic: A, text: 'Same text', attachments: [], images: [] };
-  const delivered = agentView([item], { queue });
-  assert.deepEqual(delivered.rows.map(row => [row.kind, row.key]), [['user', 'sa'], ['waiting', 'sb'], ['waiting', 'sc'], ['ending', 'end']]);
-  assert.deepEqual([...delivered.messages], [[0, ['sa']]]);
-  const scope = { type: 'root' as const, selection: { type: 'topic' as const, topic: A } };
-  const view = agentView([item], { queue, scope, listed: new Set([A, B]), live: new Set([A, B]) });
-  assert.deepEqual(view.rows.map(row => row.key), ['sa', 'sc', 'end']);
-
-});
-
-test('a later waiting group moves the topic reply only until its first message arrives', () => {
+test('local sends stay in display order when pi delivers them out of order', () => {
   const a = topicId('aaaaaaaa'), b = topicId('bbbbbbbb');
+  const prompt = (id: string) => ({ id, topic: a, text: id, attachments: [] });
   const user = (seq: number, topic: TopicId, sendId?: string): WireItem => ({ ...base, seq, kind: 'user', topic, sendId, text: 'message',
     images: [], attachments: [] });
-  const items = [user(0, a), user(1, b)];
+  const items = [user(0, b), user(1, b)];
+  const placements = new Map([['follow', { after: 0, work: [] }], ['steer', { after: 0, work: [] }]]);
+  const queue = { steering: [prompt('steer')], followUp: [prompt('follow')] };
   const root: Partial<Projection> = { scope: { type: 'root', selection: { type: 'all' } }, listed: new Set([a, b]), live: new Set([a, b]),
-    queue: { steering: [{ id: 'later', text: 'message', attachments: [], topic: a }], followUp: [] } };
-  const replies = (view: ReturnType<typeof agentView>) => view.rows.filter(row => row.kind === 'reply').map(row => [row.key, row.source.type]);
-  assert.deepEqual(replies(agentView(items, root)), [['f1', 'recorded'], ['pending:flater', 'waiting']]);
-  assert.deepEqual(replies(agentView([...items, user(2, a, 'later')], root)), [['f0', 'recorded'], ['f1', 'recorded'], ['pending:flater', 'recorded']]);
+    placements, queue };
+  const waiting = agentView(items, root);
+  const keys = ['g0', 'u0', 'f0', 'pending:sfollow', 'sfollow', 'ssteer', 'pending:ffollow', 'g1', 'u1', 'f1', 'end'];
+  assert.deepEqual(waiting.rows.map(row => row.key), keys);
+  assert.deepEqual(waiting.rows.flatMap(row => row.kind === 'reply' ? [[row.key, row.newest]] : []),
+    [['f0', false], ['pending:ffollow', true], ['f1', true]]);
+  assert.deepEqual([...waiting.messages.keys()], [0, 1]);
+  const delivered = agentView([...items, user(2, a, 'steer'), user(3, a, 'follow')], root);
+  assert.deepEqual(delivered.rows.map(row => row.key), keys);
+  assert.deepEqual([...delivered.messages], [[0, ['u0']], [3, ['sfollow']], [2, ['ssteer']], [1, ['u1']]]);
+  const without = agentView(items, { ...root, queue: { steering: [prompt('steer')], followUp: [] } });
+  assert.deepEqual(without.rows.filter(row => row.kind === 'waiting').map(row => row.key), ['ssteer']);
+  const onlyA = agentView(items, { ...root, scope: { type: 'root', selection: { type: 'topic', topic: a } } });
+  assert.deepEqual(onlyA.rows.map(row => row.key), ['sfollow', 'ssteer', 'end']);
+  assert.deepEqual(agentView([], { queue, job: true }).rows, []);
 });
 
+test('a run that closes after a send appears below it', () => {
+  const work = { ...assistant([step('bash')]), stop: 'toolUse' };
+  const items = [work, { ...assistant([text('The check is running.')]), seq: 1 }, { ...assistant([text('Done.')]), seq: 2 }];
+  const placements = new Map([['placed', { after: 1, work: [{ kind: 'block' as const, seq: 0, index: 0 }] }]]);
+  const view = agentView(items, { placements, queue: { steering: [{ id: 'placed', text: 'Also check the logs', attachments: [] }], followUp: [] } });
+  assert.deepEqual(view.rows.map(row => row.key), ['t1.0', 'splaced', 'r0.0', 't2.0', 'end']);
+  assert.deepEqual(agentView(items, { placements }).rows.map(row => row.key), ['t1.0', 'r0.0', 't2.0', 'end']);
+});
+test('closed work goes with its filed topic after a send to another topic', () => {
+  const [user, work, post] = trailingRows('work');
+  const view = agentView([user, work, post], {
+    scope: { type: 'root', selection: { type: 'all' } }, listed: new Set([trailingTopic, trailingOther]), live: new Set([trailingTopic, trailingOther]),
+    placements: new Map([['placed', { after: 1, work: [{ kind: 'block', seq: 1, index: 0 }] }]]),
+    queue: { steering: [{ id: 'placed', topic: trailingOther, text: 'Also check the logs', attachments: [] }], followUp: [] },
+  });
+  const keys = view.rows.map(row => row.key);
+  assert.deepEqual(keys.slice(keys.indexOf('splaced')), ['splaced', 'pending:fplaced', 'g1', 'r1.0', 't2.0', 'f1', 'end']);
+});
 test('the projection gives every item kind its rows', () => {
   const cases: [string, WireItem, string[]][] = [
     ['user', { ...base, kind: 'user', text: 'a\nb\nc', images: [], attachments: [] }, ['user']],

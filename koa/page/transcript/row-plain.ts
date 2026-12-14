@@ -177,7 +177,7 @@ export function plainRow(ctx: Ctx, row: Exclude<Row, { kind: 'text' | 'run' }>):
       }
       case 'reply': ctx.host.reply(el, row); return true;
       case 'unread': if (el.firstChild) return false; el.append(node('div', 'new messages', 'ko-unread')); return true;
-      case 'log': case 'reply-gap': return false;
+      case 'log': return false;
       case 'ending': return false;
     }
   };

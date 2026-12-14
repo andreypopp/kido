@@ -67,8 +67,12 @@ function dialogBody(value: unknown, dialog: Dialog): DialogAnswer | { error: str
   return { error: "A valid dialog answer is required" };
 }
 
-function promptBody(value: unknown): { text: string; mode: PromptMode | "steer"; attachments: string[] } | { error: string } {
-  if (isRecord(value) && typeof value.text === "string" && Array.isArray(value.attachments) && value.attachments.length <= ATTACHMENT_LIMITS.files && value.attachments.every(id => typeof id === "string") && (value.text.trim() || value.attachments.length) && (value.mode === "prompt" || value.mode === "steer" || value.mode === "follow_up")) return { text: value.text, mode: value.mode, attachments: value.attachments };
+function promptBody(value: unknown): { text: string; mode: PromptMode | "steer"; attachments: string[]; sendId?: string } | { error: string } {
+  if (isRecord(value) && typeof value.text === "string" && Array.isArray(value.attachments) && value.attachments.length <= ATTACHMENT_LIMITS.files && value.attachments.every(id => typeof id === "string") && (value.text.trim() || value.attachments.length) && (value.mode === "prompt" || value.mode === "steer" || value.mode === "follow_up")) {
+    const { sendId } = value;
+    if (sendId !== undefined && (typeof sendId !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(sendId))) return { error: 'Invalid send id' };
+    return { text: value.text, mode: value.mode, attachments: value.attachments, sendId };
+  }
   return { error: "Text or attachments and prompt, steer or follow_up mode are required" };
 }
 
@@ -309,15 +313,13 @@ Everything after -- is message text.
     };
     const facts = koaAgents.hostFacts(process.env);
     const pathEditor = !!facts.pane && !browser && !facts.runtime;
-    const topicChildren = (rootAgent: Agent): TopicChild[] => liveRecords(rootAgent, tree.view()).filter(entry => entry.kind !== "topic").map(entry => {
-      const topic = entry.topic;
-      const started = entry.kind === 'job' ? Date.parse(entry.job.startedAt) : entry.agent.runtime ? Date.parse(entry.agent.session.sessionManager.getHeader()?.timestamp ?? '') : NaN;
-      return { id: entry.record.id, kind: entry.kind, name: entry.record.title ?? '', state: entry.record.state, ...(entry.parent ? { parent: entry.parent } : {}), ...(topic ? { topic } : {}), ...(Number.isFinite(started) ? { started } : {}) };
-    });
-    const topicProjection = (agent: Agent) => {
-      const children = topicChildren(agent), keep = new Set(children.flatMap(child => child.topic ? [child.topic] : [])), selected = tree.view();
-      if (selected.type === 'root' && selected.root.type === 'topic') keep.add(selected.root.topic);
-      return { children, keep };
+    const topicProjection = (agent: Agent, selected = tree.view()) => {
+      const { children, snapshot, keep } = liveRecords(agent, selected);
+      return { snapshot, keep, children: children.map((entry): TopicChild => {
+        const topic = entry.topic;
+        const started = entry.kind === 'job' ? Date.parse(entry.job.startedAt) : entry.agent.runtime ? Date.parse(entry.agent.session.sessionManager.getHeader()?.timestamp ?? '') : NaN;
+        return { id: entry.record.id, view: entry.kind === 'agent' ? entry.agent.id : entry.job.id, kind: entry.kind, name: entry.record.title ?? '', state: entry.record.state, ...(entry.parent ? { parent: entry.parent } : {}), ...(topic ? { topic } : {}), ...(Number.isFinite(started) ? { started } : {}) };
+      }) };
     };
     let rootRepublish = false;
     const republishRoot = () => { if (rootRepublish) return; rootRepublish = true; queueMicrotask(() => { rootRepublish = false; root().view.publish(); }); };
@@ -325,9 +327,10 @@ Everything after -- is message text.
       const view = agentViewOf(agent), selected = tree.view();
       const common = { ...own, jobs: [...agent.host.jobs.registry.jobs.values()].filter(job => job.mode.type === 'job' && job.state.type === 'running').map(job => job.id), dialogs: closeDialog ? [closeDialog, ...own.dialogs] : own.dialogs, pathEditor, ...(agent === tree.selected() ? { edit: edits.view() } : {}), agents: agentsFor(agent) };
       if (view.type !== 'root') return { ...common, view: { ...view, type: 'subagent' } };
-      const { children, keep } = topicProjection(agent);
-      return { ...common, ...agent.view.topicsState(keep), children, view: { ...view, type: 'root', selection: selected.type === 'root' ? selected.root : { type: 'all' } } };
+      const { children, snapshot } = topicProjection(agent, selected);
+      return { ...common, ...snapshot, children, view: { ...view, type: 'root', selection: selected.type === 'root' ? selected.root : { type: 'all' } } };
     };
+    const builtinCommands = catalog.map(command => command.name);
     const makeView = (agentRef: () => Agent, parent: Agent | undefined, name: string | undefined, cwd: string, topics: TopicModels | undefined): AgentView => {
       const first = !parent;
       return createView({
@@ -339,7 +342,7 @@ Everything after -- is message text.
           const agent = agentRef(), state = compose(agent)(own);
           if (agent.parent) republishRoot();
           for (const open of feeds.values()) if (open.selection.agent === agent) open.feed.state({ ...own, dialogs: state.dialogs, pathEditor: state.pathEditor, agents: state.agents, jobs: state.jobs, view: jobViewOf(open.selection, state.view.path), type: "state" });
-          return state;
+          return { ...state, builtinCommands };
         },
         status: (value, message, dialog) => {
           if (first) {
@@ -395,13 +398,13 @@ Everything after -- is message text.
       const previous = tree.view();
       if (sameView(next, previous) || next.agent.stopping || !next.agent.runtime) return;
       void edits.cancel();
-      const holder = feedOf(previous);
+      const responses = previous.type === 'job' || next.type === 'job' || previous.agent !== next.agent ? feedOf(previous).release() : undefined;
       tree.select(next);
       const incoming = feedOf(next);
       next.agent.view.publish(true);
       if (previous.agent !== next.agent) previous.agent.view.publish();
       refreshRows(next.agent);
-      if (incoming !== holder) incoming.show(holder);
+      if (responses) incoming.show({ release: () => responses });
       if (previous.type === "job") retire(viewedId(previous));
     };
     const tree: Tree = koaAgents.createTree({
@@ -779,7 +782,7 @@ Everything after -- is message text.
         let accepted: 'started' | 'queued' | 'handled' | undefined;
         const decision = await v.serial(async () => {
           if (topic) v.ensureTopic(topic);
-          const submit = await preparePrompt(agent, owner, prompt.text, prompt.mode, files, () => owned(req, owner), topic);
+          const submit = await preparePrompt(agent, owner, prompt.text, prompt.mode, files, () => owned(req, owner), topic, prompt.sendId);
           return { accepted: submit().then(value => { accepted = value; }) };
         });
         await decision.accepted;

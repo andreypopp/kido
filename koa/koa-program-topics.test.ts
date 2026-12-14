@@ -97,17 +97,21 @@ test('unit3 cross-topic Return steers during work and explicit follow-up keeps i
   const app = await realFixture(t, { settings: { koa: { topics: { model: 'off' } } }, replies: [
     { gate: 'working', text: 'initial reply' }, { text: 'steered reply' }, { text: 'followed reply' },
   ] });
-  const cursor = app.count();
+  const cursor = app.count(), sendId = 'c68885a6-1fe6-47ff-8177-a43f4099bfba';
   await send(app, 'A working', A);
   await pollUntil(() => app.provider.requests.length === 1, 5000, 'working request');
   try {
-    assert.deepEqual(await (await send(app, 'B steer', B)).json(), { disposition: 'queued' });
+    assert.deepEqual(await (await app.post('prompt', { topic: B, text: 'B steer', mode: 'prompt', attachments: [], sendId })).json(), { disposition: 'queued' });
     assert.deepEqual(await (await app.post('prompt', { topic: A, text: 'A follow', mode: 'follow_up', attachments: [] })).json(), { disposition: 'queued' });
     const queued = await app.until(ofType('state', record => record.queue.steering.some(row => row.text === 'B steer') && record.queue.followUp.some(row => row.text === 'A follow')));
-    assert.equal(queued.queue.steering.find(row => row.text === 'B steer')?.topic, B);
+    const steer = queued.queue.steering.find(row => row.text === 'B steer');
+    assert.equal(steer?.topic, B);
+    assert.equal(steer?.id, sendId);
     assert.equal(queued.queue.followUp.find(row => row.text === 'A follow')?.topic, A);
   } finally { app.provider.release('working'); }
   await app.until(ofType('state', record => !record.turn && !record.queue.steering.length && !record.queue.followUp.length), cursor);
+  const delivered = (await pageItems(app)).items.find(item => item.kind === 'user' && item.text === 'B steer');
+  assert.equal(delivered?.kind === 'user' ? delivered.sendId : undefined, sendId);
   assert.ok(app.provider.requests.some(request => JSON.stringify(request.body.messages).includes('B steer')));
   assert.ok(app.provider.requests.some(request => JSON.stringify(request.body.messages).includes('A follow')));
   assert.deepEqual(app.provider.violations, []);

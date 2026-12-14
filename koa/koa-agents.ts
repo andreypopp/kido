@@ -346,7 +346,7 @@ export function createTree(options: TreeOptions): Tree {
   };
   const resolveView = (id: string): Selection | undefined => {
     if (id === "" || id === root.id) return { type: "root", agent: root, root: { type: "all" } };
-    const topic = liveRecords(root, view()).find(entry => entry.kind === "topic" && entry.record.id === id)?.topic;
+    const topic = [...liveRecords(root, view()).topics.values()].find(entry => entry.record.id === id)?.topic;
     if (topic) return resolveRoot({ type: "topic", topic });
     const agent = tree.byRecord(id) ?? find(id);
     if (agent) return { type: "agent", agent };
@@ -643,7 +643,7 @@ export function createTree(options: TreeOptions): Tree {
   records.changed(true);
   const tree: Tree = {
     root, records, all, find, selected: () => view().agent, view, resolveView, resolveRoot, select, changed: () => records?.changed(), retry, stop,
-    byRecord: id => { const entry = liveRecords(root, view()).find(entry => entry.kind === 'agent' && entry.record.id === id); return entry?.kind === 'agent' ? entry.agent : undefined; },
+    byRecord: id => { const entry = liveRecords(root, view()).children.find(entry => entry.kind === 'agent' && entry.record.id === id); return entry?.kind === 'agent' ? entry.agent : undefined; },
     openInbox: () => {
       if (!facts.pane || !facts.ko || !facts.insideKo) { ready(); return; }
       const deliver = async (agent: Agent | undefined, message: InProcessMessage): Promise<"ack" | "refuse"> => {

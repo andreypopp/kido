@@ -2,6 +2,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { AgentSession } from '@earendil-works/pi-coding-agent';
 import type { CompletionCommand, CommandAction, CommandResult } from './koa-records.ts';
+import { slashCommand } from './prompt.ts';
 
 const SUPPORTED = ['model', 'thinking', 'compact', 'session', 'copy', 'export', 'name', 'resume', 'new', 'quit', 'reload', 'restart'] as const;
 type Action = typeof SUPPORTED[number] | 'refuse';
@@ -15,7 +16,7 @@ export async function commandCatalog(root: string) {
 }
 
 export function parseCommand(text: string, catalog: readonly Builtin[]): { command: Builtin; args: string } | undefined {
-  const match = /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(text.trim());
+  const match = slashCommand(text);
   const command = match && catalog.find(value => value.name === match[1]);
   return command ? { command, args: match?.[2]?.trim() ?? '' } : undefined;
 }

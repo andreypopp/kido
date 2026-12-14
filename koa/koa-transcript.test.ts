@@ -988,19 +988,20 @@ test("an aborted turn shows no provider error text and a real error still shows"
   view.close();
 });
 
-test("show moves the open pages to this feed, sends its state before the reset under a fresh epoch", t => {
+test("show moves the open pages and sends state before a reset without changing the feed epoch", t => {
   const before = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1000 }), after = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1000 });
   const state = { jobs: [], topics: [], merged: [], pathEditor: false, agents: [], bash: [], compaction: 'idle' as const, working: false, name: "a", aborted: false, levels: [], cwd: "/tmp", home: "/tmp", dialogs: [], statuses: {}, queue: { steering: [], followUp: [] }, view: { id: "a", path: [{ id: "a", name: "a", type: "agent" as const }], type: 'root' as const, selection: { type: 'all' as const } }, life: { type: "ready" as const } };
   before.state(state);
   after.state({ ...state, name: "b", view: { id: "b", path: [{ id: "a", name: "a", type: "agent" as const }, { id: "b", name: "b", type: "agent" as const }], type: 'root' as const, selection: { type: 'all' as const } } });
   after.message(assistant("from b"), "end");
   const lines = request(before, "/events");
-  const firstEpoch = record(lines[0]).epoch;
+  const firstEpoch = record(lines[1]).epoch, targetEpoch = after.epoch;
   lines.length = 0;
   after.show(before);
   const records = lines.map(record);
   assert.deepEqual(records.map(entry => entry.type), ["state", "reset"]);
   assert.notEqual(records[1].epoch, firstEpoch);
+  assert.equal(records[1].epoch, targetEpoch);
   assert.deepEqual(records[1].items.map((item: { kind: string }) => item.kind), ["assistant"]);
   assert.equal(records[0].view.id, "b");
   lines.length = 0;
