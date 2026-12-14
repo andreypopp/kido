@@ -360,6 +360,43 @@ property that only one page needs (`LineField`'s `rest: 'none'` for
 kodiff's filter, the `Popup`'s `opener` and `align`) is still the library's: the
 designer adds it to the catalogue with its states.
 
+### Painting
+
+These rules apply to every webview page: koa's page, kodiff and the
+pages that follow. The user sees each painted frame, so a state that
+exists only between two steps of one change is a visible defect: a
+blink, a jump or a flash of old content.
+
+- **One change, one frame.** A change paints in the frame where it
+  starts, complete. Its DOM change, its measurement, its scroll
+  write and its position update happen in the same task, before the
+  browser paints. An `await`, a promise callback, a timer, a later
+  `requestAnimationFrame` or a `ResizeObserver` callback lets the
+  browser paint between two steps; none of them stands between the
+  insert of an element and the write that places it.
+- **Ready before shown.** An element appears only when its size,
+  position and content are final. A page that waits for data (a
+  history page, a restored selection, a font) keeps the previous
+  presentation until the data is there, then swaps in one frame.
+- **Reserve, do not correct.** A box whose size arrives later (an
+  image, a lazy block) reserves its size before it is inserted. A
+  control that appears or goes in the flow (a button, a title, a
+  spacer) is set for the destination state before the page measures,
+  not after.
+- **No shifts.** Nothing that the user reads moves up or down
+  because something else appears, changes or goes. Transient
+  elements (docks, status lines, "↓ Latest") cover the content and
+  do not push it. The user's own act (unfold, resize, a send) may
+  move content.
+- **No stale fades.** A transition never shows an old state: a
+  control that is no longer valid goes in the same frame, not by a
+  fade.
+
+A test of such a change records every painted frame (a
+`requestAnimationFrame` loop that logs the positions from the
+change on) and fails if any frame shows an intermediate state. A
+test that checks only the final state does not find these defects.
+
 ### Surfaces
 
 koa reads `view.surface` and runs on either. In a page pane (New
