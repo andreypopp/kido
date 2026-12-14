@@ -107,7 +107,14 @@ route set.
   removal, gets a new one. The root record has none. A report cannot
   supply the stamp: it is a fact of the set, not of the program.
 - The serial starts at 0 and increases by one on every change.
-- The published records are sorted by id, bytewise. A working record
+- The published order is the set's order, which the writers decide.
+  A replacement keeps its array's order, as one block in the place of
+  the old records of its roots, or at the end when it had none. A `set`
+  keeps a stored record in its place and puts a new one before the
+  first record with a greater id, so a set that only OSC 7501 writes
+  stays in bytewise id order. The server does not sort: the program
+  owns the order of its rows, such as koa's topics in their activity
+  order. A working record
   with progress 0 and no app, title, message, selection, colour or label is dropped
   from the published set, not from the stored one.
 
@@ -143,8 +150,9 @@ The records supply:
   published. The reduction and the outcomes do not read it.
 
 Kido.app draws non-root records as child rows under the pane row,
-nested by id, in id order: a record nests under each ancestor id that
-is present among the non-root records. Each child row shows the record's title, or
+nested by id, in the published order: a record nests under the
+nearest ancestor id that is present among the non-root records, and
+siblings keep their published order. The client does not sort. Each child row shows the record's title, or
 its id, its raw state and its message. A visit does not acknowledge
 them. Claude Code reports each subagent this way, and koa its
 subagents and jobs, as one replacement derived from its state
@@ -160,7 +168,8 @@ agent whose turn ended must show its end, also while a long job, such
 as a server, runs.
 
 A terminal's report reduces all its records in this order: blocked >
-working > idle. The smallest bytewise id resolves ties. The rules below
+working > idle. The first record in the published order resolves
+ties. The rules below
 apply to the records that the reduction reads: the root alone for an
 agent, all records for a terminal's report.
 

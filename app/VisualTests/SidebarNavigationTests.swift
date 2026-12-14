@@ -520,12 +520,12 @@ import WebKit
             for selected in [true, false] {
                 let records: [KoSchema.ProgramRecord] = [
                     .working(.init(app: "koa", id: "")),
+                    .idle(.init(colour: 2, id: release, selection: selected ? .selected : .offered, title: "Release 0.32")),
                     .idle(.init(colour: 0, id: stop, selection: .offered, title: "Stop the server only without clients")),
                     .working(.init(closeable: true, id: stop + "/a/VVVVVVVVVVVVVVVVVVVVVQ", msg: "reading stop.rs", promptable: true, selection: .offered, started: 48_000_000_000, title: "@planner")),
                     .working(.init(closeable: true, id: stop + "/j/abcdef12", selection: .offered, started: 235_000_000_000, title: "make e2e")),
-                    .idle(.init(colour: 1, id: docs, label: "3", selection: .offered, title: "Protocol docs, section 4")),
-                    .idle(.init(colour: 2, id: release, selection: selected ? .selected : .offered, title: "Release 0.32")),
                     .idle(.init(colour: 3, id: flake, label: "99+", selection: .offered, title: "The e2e flake on Linux")),
+                    .idle(.init(colour: 1, id: docs, label: "3", selection: .offered, title: "Protocol docs, section 4")),
                     .working(.init(closeable: true, id: "z/a/ZmZmZmZmZmZmZmZmZmZmZg", promptable: true, selection: .offered, started: 180_000_000_000, title: "@unfiled")),
                 ]
                 let fixture = fixtureSnapshot(window: 2000, pane: 2000, [("main", [
@@ -534,6 +534,8 @@ import WebKit
                     .item(fixtureItem(2002, "@docs", piLifecycle())),
                 ])])
                 list.showFixture(fixture, expanded: [pane, stopRow])
+                XCTAssertEqual(list.visualRows.filter { if case .program = $0.id { true } else { false } }.map(\.title),
+                               ["Release 0.32", "Stop the server only without clients", "@planner", "make e2e", "The e2e flake on Linux", "Protocol docs, section 4", "@unfiled"])
                 let root = try XCTUnwrap(list.visualRows.first { $0.id == pane })
                 XCTAssertEqual(root.focus, selected ? .within : .selected)
                 for (title, colour) in [("Stop the server only without clients", 0), ("Protocol docs, section 4", 1), ("Release 0.32", 2), ("The e2e flake on Linux", 3)] {

@@ -2322,8 +2322,13 @@ and its colour, so the sidebar shows the session's topics under the
 pane, whose own row is all topics (`app/design/sidebar/topic-rows.html`,
 form 1). Its address is
 `topic/<index>-<key>`: the index is the topic's place in the order of
-creation, eight hex digits, so the sidebar's byte order of ids is the
-order of creation; it never changes on an archive or a restore. The
+creation, eight hex digits; it never changes on an archive, a restore
+or a new activity, so a selection, a close or a prompt that names a
+record survives a reorder. The replacement's array gives the
+sidebar's order (design-program-status.md, "The record set"): the
+topics in the widget's order, newest activity first, without the
+widget's holds, each topic followed by its children in id order, then
+the `z` records. The
 key is the topic id: `u` and its 128 bits in base64url, or the id
 itself when it is short (an imported pi entry id). A topic with
 another id has no record. A topic record is selectable, not

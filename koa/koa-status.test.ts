@@ -44,6 +44,24 @@ test('topic records retain creation order, colour and stable child addresses', (
   assert.ok(!deriveRecords(root, { type: 'agent', agent: child }, 200).records.some(record => record.id.includes(unsupported)));
 });
 
+test('topic records follow settled activity while child addresses stay fixed', () => {
+  const topics = noTopics(), first = parseTopicId('11111111-1111-4111-8111-111111111111'), second = parseTopicId('22222222-2222-4222-8222-222222222222');
+  assert.ok(first && second);
+  for (const [index, topic] of [first, second].entries()) stepTopics(topics, { type: 'custom', id: `entry${index}`, parentId: null, timestamp: '', customType: TOPIC, data: { topic, change: { type: 'made' } } });
+  const root = member(''), child = member('kid', root);
+  Object.assign(root.view, { topics, topicsState: () => ({ topics: [{ id: first, at: 10, archived: false }, { id: second, at: 20, archived: false }] }) });
+  Object.assign(root, { extension: { childTopic: () => second } });
+  job(root, 'unfiled');
+  const selection = { type: 'agent' as const, agent: root };
+  const records = deriveRecords(root, selection, 200).records;
+  const firstAddress = 'topic/00000000-uERERERERQRGBEREREREREQ', secondAddress = 'topic/00000001-uIiIiIiIiQiKCIiIiIiIiIg';
+  assert.deepEqual(records.map(record => record.id), [secondAddress, agentPath(child), firstAddress, 'z/j/unfiled']);
+  Object.assign(root.view, { topicsState: () => ({ topics: [{ id: first, at: 30, archived: false }, { id: second, at: 20, archived: false }] }) });
+  assert.deepEqual(deriveRecords(root, selection, 200).records.map(record => record.id), [firstAddress, secondAddress, agentPath(child), 'z/j/unfiled']);
+  stepTopics(topics, { type: 'custom', id: 'archive', parentId: null, timestamp: '', customType: TOPIC, data: { topic: first, change: { type: 'archive', archived: true } } });
+  assert.deepEqual(deriveRecords(root, selection, 200).records.map(record => record.id), [secondAddress, agentPath(child), 'z/j/unfiled']);
+});
+
 test('more than64 topics keep their child subtree and obey the byte allowance', () => {
   const root = member(''), child = member('kid', root), topics = noTopics();
   const ids = Array.from({ length: 100 }, (_, index) => parseTopicId(index.toString(16).padStart(8, '0')));

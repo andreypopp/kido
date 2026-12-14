@@ -1133,50 +1133,68 @@ fn status_report(pane: &str, body: &str) -> ExitCode {
             .map(fixture)
             .unwrap_or_default();
         let before = status.records.clone();
-        let replacement = match report {
+        let (insertion, replacement) = match report {
             StatusReport::ReplaceSubtrees { replacement } => {
-                status.records.retain(|record| {
-                    !replacement
+                let owned = |record: &ProgramRecord| {
+                    replacement
                         .roots()
                         .iter()
                         .any(|root| record.id.is_within(root))
-                });
+                };
+                let insertion = status
+                    .records
+                    .iter()
+                    .position(owned)
+                    .unwrap_or(status.records.len());
+                status.records.retain(|record| !owned(record));
                 if !replacement.fits_capacity() {
                     return Err((409, ErrorKind::Refused, "status record capacity exceeded"));
                 }
-                replacement.records().to_vec()
+                (insertion, replacement.records().to_vec())
             }
             StatusReport::Clear { id } => {
                 status.records.retain(|record| !record.id.is_within(&id));
-                Vec::new()
+                (status.records.len(), Vec::new())
             }
             StatusReport::Set { record } => {
-                status.records.retain(|old| old.id != record.id);
-                vec![record]
+                let insertion = if let Some(index) =
+                    status.records.iter().position(|old| old.id == record.id)
+                {
+                    status.records.remove(index);
+                    index
+                } else {
+                    status
+                        .records
+                        .iter()
+                        .position(|old| old.id > record.id)
+                        .unwrap_or(status.records.len())
+                };
+                (insertion, vec![record])
             }
         };
-        for record in replacement {
-            let started = if record.id.is_root() {
-                None
-            } else {
-                before
-                    .iter()
-                    .find(|old| old.id == record.id)
-                    .and_then(|old| old.started)
-                    .or(Some(status.serial + 1))
-            };
-            status.records.push(ProgramRecord {
-                started,
-                ..record.into()
-            });
-        }
+        let updates = replacement
+            .into_iter()
+            .map(|record| {
+                let started = if record.id.is_root() {
+                    None
+                } else {
+                    before
+                        .iter()
+                        .find(|old| old.id == record.id)
+                        .and_then(|old| old.started)
+                        .or(Some(status.serial + 1))
+                };
+                ProgramRecord {
+                    started,
+                    ..record.into()
+                }
+            })
+            .collect::<Vec<_>>();
+        status.records.splice(insertion..insertion, updates);
         if !ProgramRecord::fits_capacity(&status.records) {
             return Err((409, ErrorKind::Refused, "status record capacity exceeded"));
         }
-        status.records.sort_by(|a, b| a.id.cmp(&b.id));
-        let mut sorted_before = before;
-        sorted_before.sort_by(|a, b| a.id.cmp(&b.id));
-        if status.records != sorted_before {
+        if status.records != before {
             status.serial += 1;
             row["program_status"] = fixture(&serde_json::json!(status));
             append(

@@ -669,6 +669,10 @@ never evicts. Otherwise the root
 record and every record outside the roots stay, each retained id keeps
 its `started`, and a changed set increases the serial once. An equal
 replacement, such as a retry after a lost response, changes nothing.
+The replacement's array is the display order of its records: the set
+keeps them in that order, as one block, and the same records in
+another order are a change. A client draws siblings in the published
+order (design-program-status.md, "The record set").
 
 A record of the route can carry `selection` (`RecordSelection` in
 `ko_wire/src/protocol.rs`); Ghostty's OSC 7501 parser has no such
@@ -1289,8 +1293,7 @@ The first that applies delivers:
 session, `from`'s window first, panes by id, for Kido.app's picker,
 which then sends with an explicit `target`. Each live agent pane
 gives its root candidate, then one candidate for each promptable
-record in published order (bytewise by id, so a child follows its
-parent), titled with the record's title, else its id.
+record in published order, titled with the record's title, else its id.
 
 `ko prompt` sends its own pane as `from` and an id that it mints,
 once. With `--target PANE[/RECORD]`, it sends that target; without

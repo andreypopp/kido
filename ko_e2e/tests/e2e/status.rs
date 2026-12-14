@@ -214,11 +214,26 @@ fn status_route_replaces_subtrees_atomically() {
     assert_eq!(record(&first, "")["app"], "koa");
     assert_eq!(record(&first, "outside")["state"], "idle");
     assert_eq!(record(&first, "agents/a")["colour"], 2);
+    assert_eq!(
+        records(&first)
+            .iter()
+            .map(|(id, _)| id.as_str())
+            .collect::<Vec<_>>(),
+        ["", "outside", "agents/a", "agents/a/jobs/b"]
+    );
     let mut selected = body.clone();
-    selected["records"][0]["selection"] = json!("selected");
+    selected["records"].as_array_mut().unwrap().reverse();
+    selected["records"][1]["selection"] = json!("selected");
     crate::panes::post(&s, None, &path, &selected);
     let second = probe.next();
     assert_eq!(serial(&second), serial(&first) + 1);
+    assert_eq!(
+        records(&second)
+            .iter()
+            .map(|(id, _)| id.as_str())
+            .collect::<Vec<_>>(),
+        ["", "outside", "agents/a/jobs/b", "agents/a"]
+    );
     assert_eq!(
         record(&second, "agents/a")["started"],
         record(&first, "agents/a")["started"]

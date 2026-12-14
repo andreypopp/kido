@@ -311,19 +311,8 @@ extension Item {
     }
 }
 
-private func orderedRecords(_ records: [KoSchema.ProgramRecord]) -> [KoSchema.ProgramRecord] {
-    records.filter { !$0.id.isEmpty }.sorted { a, b in
-        let left = a.id.split(separator: "/", omittingEmptySubsequences: false)
-        let right = b.id.split(separator: "/", omittingEmptySubsequences: false)
-        for (a, b) in zip(left, right) {
-            if !a.utf8.elementsEqual(b.utf8) { return a.utf8.lexicographicallyPrecedes(b.utf8) }
-        }
-        return left.count < right.count
-    }
-}
-
 private func selectedRecord(_ records: [KoSchema.ProgramRecord]) -> String? {
-    orderedRecords(records).first { $0.selection == .selected }?.id
+    records.first { !$0.id.isEmpty && $0.selection == .selected }?.id
 }
 
 public struct PendingRecordPick: Equatable, Sendable {
@@ -376,7 +365,7 @@ public func sidebarRows(_ snapshot: Snapshot?, scope: SidebarScope?, expanded: S
             case .selected(_, let pane): isClient = target == pane
             case .unselected: isClient = false
             }
-            let records = orderedRecords(item.pane.status?.programStatus.records ?? [])
+            let records = (item.pane.status?.programStatus.records ?? []).filter { !$0.id.isEmpty }
             let shownRecord: String? = if isClient, let pending, pending.pick.pane == target, pending.isLive(in: snapshot) {
                 pending.pick.record.isEmpty ? nil : pending.pick.record
             } else {

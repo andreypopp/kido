@@ -70,7 +70,7 @@ impl Set {
                         .any(|root| record.id.is_within(root))
                 };
                 let preserved = self.records.iter().filter(|record| !owned(record)).count();
-                let mut updates: Vec<_> = replacement
+                let updates: Vec<_> = replacement
                     .records()
                     .iter()
                     .map(|report| {
@@ -84,15 +84,9 @@ impl Set {
                     })
                     .collect();
                 let mut candidate = Vec::with_capacity(preserved + updates.len());
-                for old in &self.records {
-                    if !owned(old) {
-                        candidate.push(old.clone());
-                    } else if let Some(index) = updates.iter().position(|new| new == old) {
-                        candidate.push(updates.remove(index));
-                    }
-                }
-                updates.sort_by(|a, b| a.id.cmp(&b.id));
-                candidate.extend(updates);
+                let insertion = self.records.iter().position(owned).unwrap_or(preserved);
+                candidate.extend(self.records.iter().filter(|record| !owned(record)).cloned());
+                candidate.splice(insertion..insertion, updates);
                 if !ProgramRecord::fits_capacity(&candidate) {
                     return Err(CapacityExceeded);
                 }
@@ -116,17 +110,26 @@ impl Set {
         };
         let record = convert(report, started);
         let mut candidate = self.records.clone();
-        if let Some(index) = stored {
-            if candidate.get(index) == Some(&record) {
-                if record.id.is_root() {
-                    self.owner = owner;
-                }
-                return Ok(rebound && self.changed());
+        if let Some(index) = stored
+            && candidate.get(index) == Some(&record)
+        {
+            if record.id.is_root() {
+                self.owner = owner;
             }
-            candidate.remove(index);
+            return Ok(rebound && self.changed());
         }
         let is_root = record.id.is_root();
-        candidate.push(record);
+        if let Some(index) = stored {
+            if let Some(slot) = candidate.get_mut(index) {
+                *slot = record;
+            }
+        } else {
+            let index = candidate
+                .iter()
+                .position(|old| old.id > record.id)
+                .unwrap_or(candidate.len());
+            candidate.insert(index, record);
+        }
         if !ProgramRecord::fits_capacity(&candidate) {
             return Err(CapacityExceeded);
         }
@@ -165,7 +168,7 @@ impl Set {
     }
 
     pub(crate) fn published(&self) -> ProgramStatus {
-        let mut records: Vec<ProgramRecord> = self
+        let records: Vec<ProgramRecord> = self
             .records
             .iter()
             .filter(|record| {
@@ -187,7 +190,6 @@ impl Set {
             })
             .cloned()
             .collect();
-        records.sort_by(|a, b| a.id.cmp(&b.id));
         ProgramStatus {
             serial: self.serial,
             records,
@@ -244,6 +246,40 @@ mod tests {
         }
     }
 
+    #[test]
+    fn replacement_display_order_and_set_positions() {
+        let mut found = set_of(&[("z", ""), ("agents/a", ""), ("", "koa"), ("middle", "")]);
+        let body = serde_json::json!([
+            {"id":"agents/z", "state":"idle"},
+            {"id":"agents/a", "state":"idle"}
+        ]);
+        found
+            .apply(replace(body.clone()), Mono::from_nanos(2), None)
+            .unwrap();
+        assert_eq!(ids(&found), ["", "agents/z", "agents/a", "middle", "z"]);
+        assert_eq!(
+            found.apply(replace(body), Mono::from_nanos(3), None),
+            Ok(false)
+        );
+        found
+            .apply(
+                set("agents/z", ProgramState::Done, ""),
+                Mono::from_nanos(4),
+                None,
+            )
+            .unwrap();
+        assert_eq!(ids(&found), ["", "agents/z", "agents/a", "middle", "z"]);
+        found
+            .apply(set("b", ProgramState::Idle, ""), Mono::from_nanos(5), None)
+            .unwrap();
+        assert_eq!(
+            ids(&found),
+            ["", "agents/z", "agents/a", "b", "middle", "z"]
+        );
+        let only_sets = set_of(&[("z", ""), ("b", ""), ("a", ""), ("", "koa")]);
+        assert_eq!(ids(&only_sets), ["", "a", "b", "z"]);
+    }
+
     fn replace(records: serde_json::Value) -> StatusReport {
         ko_wire::protocol::decode::<StatusReport>(&serde_json::to_vec(&serde_json::json!({"type":"replace_subtrees","roots":["agents","jobs"],"records":records})).unwrap()).unwrap()
     }
@@ -293,7 +329,6 @@ mod tests {
                 .started,
             Some(3)
         );
-        let before = found.records.clone();
         let mut reordered = body.as_array().unwrap().clone();
         reordered.reverse();
         assert_eq!(
@@ -302,10 +337,11 @@ mod tests {
                 Mono::from_nanos(4),
                 None
             ),
-            Ok(false)
+            Ok(true)
         );
-        assert_eq!(found.records, before);
-        assert_eq!(found.serial, serial + 1);
+        assert_eq!(ids(&found), ["", "agents/a/jobs/b", "agents/a", "outside"]);
+        let before = found.records.clone();
+        assert_eq!(found.serial, serial + 2);
         let full: Vec<_> = (0..150)
             .map(|i| serde_json::json!({"id":format!("jobs/j{i}"),"state":"idle","msg":"x".repeat(2048)}))
             .collect();
@@ -314,7 +350,7 @@ mod tests {
             Err(CapacityExceeded)
         );
         assert_eq!(found.records, before);
-        assert_eq!(found.serial, serial + 1);
+        assert_eq!(found.serial, serial + 2);
         assert_eq!(
             found.owned_app(Some(Owner::Foreground(foreground.clone()))),
             Some("koa")

@@ -86,13 +86,13 @@ function recordBytes(record: Api["StatusRecord"] | Api["ProgramRecord"]): number
 
 export function deriveRecords(root: Agent, selection: Selection, budget: number, byteBudget = Infinity): Replacement {
   const entries = liveRecords(root, selection), topics = entries.filter(entry => entry.kind === "topic"), children = entries.filter(entry => entry.kind !== "topic");
-  const records = new Map<string, Api["StatusRecord"]>();
+  const records = new Map<string, Entry>(), snapshot = root.view.topicsState();
   let bytes = 0;
   const admit = (group: Entry[]) => {
     const additions = group.filter(entry => !records.has(entry.record.id));
     const cost = additions.reduce((sum, entry) => sum + recordBytes(entry.record) + 1, 0);
     if (records.size + additions.length > Math.max(0, Math.floor(budget)) || bytes + cost > byteBudget) return;
-    for (const entry of additions) records.set(entry.record.id, entry.record);
+    for (const entry of additions) records.set(entry.record.id, entry);
     bytes += cost;
   };
   const occupied = new Set<TopicId>(), byTopic = new Map(topics.map(entry => [entry.topic, entry]));
@@ -107,9 +107,12 @@ export function deriveRecords(root: Agent, selection: Selection, budget: number,
     if (topic) { occupied.add(topic.topic); group.entries.unshift(topic); }
     admit(group.entries);
   }
-  const priority = new Map(root.view.topicsState().topics.map(topic => [topic.id, topic.at]));
+  const priority = new Map(snapshot.topics.map(topic => [topic.id, topic.at]));
   for (const topic of topics.filter(topic => !occupied.has(topic.topic)).sort((a, b) => (priority.get(b.topic) ?? 0) - (priority.get(a.topic) ?? 0))) admit([topic]);
-  return { type: "replace_subtrees", roots: ["topic", "z"], records: [...records.values()].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0) };
+  const settled = snapshot.topics.filter(topic => !topic.archived && byTopic.has(topic.id)).sort((a, b) => b.at - a.at);
+  const ranks = new Map(settled.map((topic, index) => [topic.id, index]));
+  const rank = (entry: Entry) => entry.topic && byTopic.has(entry.topic) ? ranks.get(entry.topic) ?? settled.length : settled.length;
+  return { type: "replace_subtrees", roots: ["topic", "z"], records: [...records.values()].sort((a, b) => rank(a) - rank(b) || (a.record.id < b.record.id ? -1 : a.record.id > b.record.id ? 1 : 0)).map(entry => entry.record) };
 }
 
 type Publication =

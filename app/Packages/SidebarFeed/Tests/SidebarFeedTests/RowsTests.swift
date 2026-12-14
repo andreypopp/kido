@@ -439,10 +439,10 @@ func paneFocusAndIndentMatrix(_ nested: Bool, _ multi: Bool) throws {
     let snapshot = fixture(grouped: true, descendants: true, records: records)
     let rows = renderedRows(snapshot, expanded: snapshot.sidebarRowIDs)
     let programs = rows.filter { if case .program = $0.id { true } else { false } }
-    #expect(programs.map(\.title) == ["Record-only title", "a/child", "a/missing/leaf", "a-", "é", "z", "é"])
-    #expect(programs.map(\.indent) == [1, 2, 2, 1, 1, 1, 1])
+    #expect(programs.map(\.title) == ["z", "a-", "Record-only title", "a/missing/leaf", "a/child", "é", "é"])
+    #expect(programs.map(\.indent) == [1, 1, 1, 2, 2, 1, 1])
     #expect(programs.allSatisfy { !$0.focused && $0.target == nil })
-    #expect(programs.map(\.status) == [.working, .waiting, .waiting, .error, .quiet, .quiet, .quiet])
+    #expect(programs.map(\.status) == [.quiet, .error, .working, .waiting, .waiting, .quiet, .quiet])
     #expect(rows[0].target?.pane == PaneID(number: 0))
     #expect(rows[8].target?.pane == PaneID(number: 1))
     #expect(Set(rows.map(\.id)).count == rows.count)
@@ -454,18 +454,18 @@ func paneFocusAndIndentMatrix(_ nested: Bool, _ multi: Bool) throws {
         .map { KoSchema.ProgramRecord.blocked(.init(id: $0)) }
     let snapshot = makeSnapshot([pane(0), pane(1, parent: 0, records: records)], client: 1)
     let rows = renderedRows(snapshot).filter { if case .program = $0.id { true } else { false } }
-    #expect(rows.map(\.title) == ["/", "/b", "a", "a/", "a//b", "a/b", "a/b/c", "a/d/e", "e\u{301}", "z", "\u{e9}/child"])
-    #expect(rows.map(\.indent) == [1, 1, 1, 2, 3, 2, 3, 2, 1, 1, 1])
+    #expect(rows.map(\.title) == ["a", "a/b", "a/b/c", "a/d/e", "a/", "a//b", "/", "/b", "e\u{301}", "z", "\u{e9}/child"])
+    #expect(rows.map(\.indent) == [1, 2, 3, 2, 2, 3, 1, 1, 1, 1, 1])
 }
 
-@Test func programIDsOrderBySlashComponents() throws {
+@Test func programRowsKeepReceivedSiblingOrder() throws {
     let records: [KoSchema.ProgramRecord] = [
         .blocked(.init(id: "a-b")),
         .blocked(.init(id: "a/b")),
         .blocked(.init(id: "a"))
     ]
     let rows = renderedRows(fixture(records: records)).filter { if case .program = $0.id { true } else { false } }
-    #expect(rows.map(\.title) == ["a", "a/b", "a-b"])
+    #expect(rows.map(\.title) == ["a-b", "a", "a/b"])
 }
 
 // The core's mark decides an outcome's status; seen records read their done and error as idle.
@@ -477,9 +477,9 @@ func paneFocusAndIndentMatrix(_ nested: Bool, _ multi: Bool) throws {
     let snapshot: Snapshot = makeSnapshot([pane(0, lifecycle: agent(idle(outcome(7, .failure))), records: records, serial: 7, mark: .failed),
                                                         pane(5, lifecycle: terminal(exited(1)), mark: .failed)])
     func statuses(_ snapshot: Snapshot) -> [SidebarRow.Status] { renderedRows(snapshot, expanded: snapshot.sidebarRowIDs).map(\.status) }
-    #expect(statuses(snapshot) == [.error, .waiting, .done, .error, .working, .error])
+    #expect(statuses(snapshot) == [.error, .done, .error, .working, .waiting, .error])
     let seen = markedSeen(snapshot)
-    #expect(statuses(seen) == [.quiet, .waiting, .quiet, .quiet, .working, .quiet])
+    #expect(statuses(seen) == [.quiet, .quiet, .quiet, .working, .waiting, .quiet])
     let tabs = sidebarWindows(seen, projection: PaneProjection(seen), session: SessionID(number: 0), surviving: [WindowID(number: 0), WindowID(number: 5)]).statuses
     #expect(tabs[WindowID(number: 0)] == .quiet && tabs[WindowID(number: 5)] == .quiet)
 }
@@ -584,7 +584,7 @@ private func recordRows(_ records: [KoSchema.ProgramRecord], client: Int, lifecy
     }
 }
 
-@Test func theFirstSelectedRecordByIdIsMarked() {
+@Test func theFirstSelectedRecordInReceivedOrderIsMarked() {
     let rows = recordRows([.idle(.init(id: "b", selection: .selected)), .idle(.init(id: "a", selection: .selected))], client: 0)
-    #expect(rows.filter(\.focused).map(\.title) == ["a"])
+    #expect(rows.filter(\.focused).map(\.title) == ["b"])
 }

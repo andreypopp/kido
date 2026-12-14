@@ -569,8 +569,7 @@ mod tests {
         }
     }
 
-    fn status(serial: u64, mut records: Vec<ProgramRecord>) -> ProgramStatus {
-        records.sort_by(|a, b| a.id.cmp(&b.id));
+    fn status(serial: u64, records: Vec<ProgramRecord>) -> ProgramStatus {
         ProgramStatus { serial, records }
     }
 
@@ -851,7 +850,7 @@ mod tests {
     }
 
     #[test]
-    fn terminal_report_reduces_child_records_with_bytewise_ties() {
+    fn terminal_report_reduces_child_records_in_published_order() {
         let mut run = Run::new();
         let telemetry = Telemetry::default();
         let blocked = status(
@@ -871,7 +870,7 @@ mod tests {
             },
             &blocked,
         );
-        assert!(shown.contains("report waiting:auth(3%)"), "{shown}");
+        assert!(shown.contains("report waiting:question"), "{shown}");
         let working = status(
             2,
             vec![
@@ -889,7 +888,7 @@ mod tests {
             },
             &working,
         );
-        assert!(shown.contains("report running(8%)"), "{shown}");
+        assert!(shown.contains("report running(9%)"), "{shown}");
     }
 
     #[test]

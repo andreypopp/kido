@@ -2794,8 +2794,9 @@ window as a block of consecutive rows. It has no session headers, no
 window rows, no dividers and no control to make a session or a window.
 Drawn order and navigation share the row-model traversal. The rows under
 a pane show only while the pane's row is open ([Folded children](#folded-children)).
-Non-root status records (OSC 7501 or the status route) follow their pane, ordered
-by slash components in UTF-8 byte order. A record row is indented one level
+Non-root status records (OSC 7501 or the status route) follow their pane, in
+the server's published order (design-program-status.md, "The record set");
+the app does not sort them. A record row is indented one level
 under its pane, plus one level for each ancestor id (a slash prefix) that is
 present among the pane's non-root records. Thus
 koa's topic rows (`topic/<topic>`), which have no `topic` record, are
@@ -2814,8 +2815,8 @@ accessibility role of a button. Its activation selects the pane as a
 click on the pane row does, then sends `ko_client_select_record` off
 the main queue; every reply but an error is done, and the app changes
 no row from it. The program owns the mark: while the pane is the
-focused pane and one of its records is `selected` (the first in row
-order when a program writes two), that record row is the focused row
+focused pane and one of its records is `selected` (the first in the
+published order when a program writes two), that record row is the focused row
 and the pane row is not; with no selected record the pane row is, as
 for every pane, and the path to the marked record shows ([Folded
 children](#folded-children)). The pane stays the focused pane: the tab
