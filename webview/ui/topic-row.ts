@@ -1,6 +1,6 @@
 type KidStatus = 'works' | 'waits' | 'failed' | 'ended';
 export type TopicKid = { id: string; name: string; depth: number; status: KidStatus; time: string; clock?: number };
-export type TopicRow = { id: string; name: string | undefined; colour: 0 | 1 | 2 | 3 | 4 | 5; archived: boolean; working: boolean; waiting: boolean; queued: boolean; unread: number; at: number; kids: readonly TopicKid[] };
+export type TopicRow = { id: string; name: string | undefined; colour: 0 | 1 | 2 | 3 | 4 | 5; archived: boolean; working: boolean; waiting: boolean; queued: boolean; unread: number; at?: number; kids: readonly TopicKid[] };
 const urgency: Record<KidStatus, number> = { failed: 0, waits: 1, works: 2, ended: 3 };
 export const KID_LIMIT = 6;
 export function kidDots(kids: readonly TopicKid[]): { dots: KidStatus[]; more: number } {
@@ -9,11 +9,12 @@ export function kidDots(kids: readonly TopicKid[]): { dots: KidStatus[]; more: n
 }
 export type TopicMark = { type: 'working' } | { type: 'waiting' } | { type: 'queued' } | { type: 'unread'; count: number } | { type: 'time'; text: string };
 const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-export function topicMark(row: TopicRow, now: Date): TopicMark {
+export function topicMark(row: TopicRow, now: Date): TopicMark | undefined {
   if (row.waiting) return { type: 'waiting' };
   if (row.working) return { type: 'working' };
   if (row.queued) return { type: 'queued' };
   if (row.unread > 0) return { type: 'unread', count: row.unread };
+  if (row.at === undefined) return;
   const at = new Date(row.at);
   const today = at.getFullYear() === now.getFullYear() && at.getMonth() === now.getMonth() && at.getDate() === now.getDate();
   return { type: 'time', text: today ? String(at.getHours()).padStart(2, '0') + ':' + String(at.getMinutes()).padStart(2, '0') : months[at.getMonth()] + ' ' + at.getDate() };

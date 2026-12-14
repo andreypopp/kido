@@ -25,6 +25,7 @@ test('the state activity includes queued sends without changing stored message t
   const topics = foldTopics([made(A), made(B), entry(MESSAGE, { type: 'user', topic: A, at: 100, index: 0 })]);
   assert.deepEqual(topicSnapshot(topics, new Map([[A, 50], [B, 200]])).topics.map(row => [row.id, row.at]), [[A, 100], [B, 200]]);
   assert.deepEqual(topicSnapshot(topics).topics.map(row => [row.id, row.at]), [[A, 100]]);
+  assert.deepEqual(topicSnapshot(topics, new Map([[B, 0]])).topics.map(row => [row.id, row.at]), [[A, 100], [B, 0]]);
 });
 test('work topics stay empty and a name finds them without restoring their archive', () => {
   const topics = foldTopics([made(A), named(A, 'Build work'), entry(TOPIC, { topic: A, change: { type: 'archive', archived: true } })]);

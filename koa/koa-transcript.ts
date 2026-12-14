@@ -200,11 +200,11 @@ export function transcript({ dir, flushMs, metrics = false, sessionEntryToContex
       const post = tools.get(call)?.block.post;
       if (post?.type !== 'topic' || item.final || !item.blocks.some(visibleText) || topics && postMessage(topics(), call)) continue;
       const topic = topics ? resolveTopic(topics(), post.topic) : post.topic;
-      activity.set(topic, Math.max(activity.get(topic) ?? 0, item.at));
+      activity.set(topic, Math.max(activity.get(topic) ?? item.at, item.at));
     }
     for (const item of items) if ((item.kind === 'notify' || item.kind === 'command') && item.topic) {
       const topic = topics ? resolveTopic(topics(), item.topic) : item.topic;
-      activity.set(topic, Math.max(activity.get(topic) ?? 0, item.at));
+      activity.set(topic, Math.max(activity.get(topic) ?? item.at, item.at));
     }
     return activity;
   };

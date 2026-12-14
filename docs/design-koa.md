@@ -2048,7 +2048,9 @@ queue record's send time), a post from its start (its stream is not
 new activity, and its entry keeps that start), and a notice that
 belongs to that topic alone. A run's steps, a session-wide row, a
 rename, an archive, a merge, a move and reading a topic are not
-activity; a merge's target stands by its newest message. So every
+activity; a merge's target stands by its newest message. A topic
+with no activity has no date in the widget and sorts after topics
+with activity. So every
 page and a reload see one order. "all topics" is always the first
 row, with the sum of the live topics' unread replies; archived topics stay under their label by the same key.
 

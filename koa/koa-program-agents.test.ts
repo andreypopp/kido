@@ -578,7 +578,7 @@ test('two jobs and a child arriving together each arrive once with their explici
   for (const [index, topic] of ids.entries()) {
     const cursor = app.count();
     await app.post('prompt', { topic, text: `start ${String.fromCharCode(65 + index)}`, mode: 'prompt', attachments: [] });
-    await app.until(ofType('state', record => !record.working && 'topics' in record && record.topics.some(row => row.id === topic && row.at > 0)), cursor);
+    await app.until(ofType('state', record => !record.working && 'topics' in record && record.topics.some(row => row.id === topic && row.at !== undefined)), cursor);
     if (index < 2) { const job = jobIdIn(app.records().slice(cursor)); assert.ok(job); jobs.push(job); }
   }
   const jobViews = await Promise.all(jobs.map(job => app.subscribe(job)));

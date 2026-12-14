@@ -21,13 +21,13 @@ type Data = {
   first?: TopicId;
   sessionName?: string;
   firstLine?: string;
-  firstAt: number;
+  firstAt?: number;
 };
 const topicName = (data: Data, row: TopicData): string | undefined => row.naming?.name ?? (row.id === data.first ? data.sessionName || data.firstLine : undefined);
 const state = Symbol();
 export type Topics = { readonly [state]: Data };
 export function noTopics(): Topics {
-  return { [state]: { rows: new Map(), messages: new Map(), users: new Map(), merges: new Map(), aliases: new Map(), receivers: new Map(), bash: [], pairs: [], firstAt: 0 } };
+  return { [state]: { rows: new Map(), messages: new Map(), users: new Map(), merges: new Map(), aliases: new Map(), receivers: new Map(), bash: [], pairs: [] } };
 }
 type MessageKey = { type: 'user'; at: number; index: number } | { type: 'post'; call: string };
 const messageKey = (message: MessageKey) => message.type === 'user' ? `user:${message.at}:${message.index}` : `post:${message.call}`;
@@ -69,7 +69,11 @@ export function resolveTopic(topics: Topics, topic: TopicId): TopicId {
 }
 export function topicSnapshot(topics: Topics, queued: ReadonlyMap<TopicId, number> = new Map(), kept: ReadonlySet<TopicId> = new Set()) {
   const keep = new Set([...queued.keys(), ...kept]);
-  const rows = topicList(topics, keep).map(row => ({ ...row, at: Math.max(row.at, queued.get(row.id) ?? 0) })), visible = new Set(rows.map(row => row.id));
+  const rows = topicList(topics, keep), visible = new Set(rows.map(row => row.id));
+  for (const row of rows) {
+    const at = queued.get(row.id);
+    if (at !== undefined) row.at = Math.max(row.at ?? at, at);
+  }
   const data = topics[state], edges = new Map(data.merges), result: [TopicId, TopicId][] = [];
   for (const [from, into] of data.receivers) if (!visible.has(from) && !edges.has(from)) edges.set(from, into);
   for (const from of edges.keys()) {
@@ -102,16 +106,17 @@ function topicRows(topics: Topics): { rows: Topic[]; occupied: Set<TopicId> } {
   for (const row of data.rows.values()) {
     if (row.dropped || data.merges.has(row.id)) continue;
     const name = topicName(data, row);
-    rows.set(row.id, { id: row.id, ...(name === undefined ? {} : { name }), archived: row.archived, at: 0, colour: row.colour });
+    rows.set(row.id, { id: row.id, ...(name === undefined ? {} : { name }), archived: row.archived, colour: row.colour });
   }
-  const touch = (id: TopicId | undefined, at: number) => {
-    if (id !== undefined) occupied.add(id);
-    const row = id === undefined ? undefined : rows.get(id);
-    if (row) row.at = Math.max(row.at, at);
+  const touch = (id: TopicId | undefined, at?: number) => {
+    if (id === undefined) return;
+    occupied.add(id);
+    const row = rows.get(id);
+    if (row && at !== undefined) row.at = Math.max(row.at ?? at, at);
   };
   if (data.first) touch(resolveTopic(topics, data.first), data.firstAt);
   for (const message of data.messages.values()) touch(resolveTopic(topics, message.topic), message.at);
-  for (const id of data.pairs) touch(resolveTopic(topics, id), 0);
+  for (const id of data.pairs) touch(resolveTopic(topics, id));
   data.bash.forEach((at, index) => touch(pairedBashTopic(topics, index), at));
   return { rows: [...rows.values()], occupied };
 }
@@ -181,7 +186,7 @@ export function stepTopics(topics: Topics, entry: SessionEntry): void {
       data.first ??= data.firstEntry;
       make(data, data.first);
       if (message.role === 'user') data.firstLine ??= normalizeTopicName(contentText(message.content).split('\n')[0] ?? '').slice(0, 200);
-      data.firstAt = Math.max(data.firstAt, message.timestamp);
+      data.firstAt = Math.max(data.firstAt ?? message.timestamp, message.timestamp);
     }
     if (message.role === 'bashExecution') data.bash.push(message.timestamp);
   }

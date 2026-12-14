@@ -59,7 +59,7 @@ export function createView(options: ViewOptions) {
   let unread: { epoch: string; counts: Map<TopicId, number> } | undefined;
   const listedTopics = (keep: ReadonlySet<TopicId> = new Set()) => {
     const activity = pendingPrompts.topics();
-    for (const [topic, at] of feed.topicActivity()) activity.set(topic, Math.max(activity.get(topic) ?? 0, at));
+    for (const [topic, at] of feed.topicActivity()) activity.set(topic, Math.max(activity.get(topic) ?? at, at));
     return topicSnapshot(topics, activity, keep);
   };
   const completedTopics: TopicId[] = [];

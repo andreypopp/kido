@@ -1,4 +1,4 @@
-import type { Topic, TopicChild } from '../koa-records.ts';
+import { newestActivityFirst, type Topic, type TopicChild } from '../koa-records.ts';
 import type { TopicKid } from '../../webview/ui/topic-row.ts';
 import { sameRootSelection, type RootSelection, type TopicId } from '../records.ts';
 
@@ -21,7 +21,7 @@ export function createTopics(deps: { changed(): void }) {
       return { ...(sameSession && !sameRootSelection(from, target) ? { selection: { from, to: target } } : {}), moves };
     },
     ordered(rows: readonly Topic[]): Topic[] {
-      return [...rows].sort((a, b) => b.at - a.at);
+      return [...rows].sort((a, b) => newestActivityFirst(a.at, b.at));
     },
     show(selection: RootSelection): void {
       const current = sessions.get(session);

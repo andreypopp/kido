@@ -9,6 +9,8 @@ import type { Routes } from './page/http.ts';
 import { TOPIC, MESSAGE } from './koa-topics.ts';
 import { contentText } from './text.ts';
 import { selectTopicRows } from './runs.ts';
+import { topicMark } from '../webview/ui/topic-row.ts';
+import { createTopics } from './page/topics.ts';
 import { parseTopicId, type TopicId } from './records.ts';
 const topicOf = (value: string): TopicId => { const id = parseTopicId(value); assert.ok(id); return id; };
 
@@ -25,7 +27,7 @@ async function finished(app: App, text: string, topic = A) {
   await app.until(ofType('item', record => record.item.kind === 'assistant' && record.item.final), cursor);
   await app.until(ofType('state', record => !record.working), app.count() - 1);
 }
-test('a selected child-only topic stays readable after its child ends and is archived', { timeout: 15000 }, async t => {
+test('a selected child-only topic stays readable without activity after archive and restore', { timeout: 15000 }, async t => {
   const app = await realFixture(t, { panes: [selfPane()], settings: { koa: { topics: { model: 'off' } } }, replies: [
     { when: 'spawn', tools: [{ name: 'spawn_agent', args: { topic: 'Work', name: 'kid', task: 'wait', model: 'fake/fake-model' } }] },
     { when: 'spawn', text: 'started' }, { when: 'wait', gate: 'child', text: 'done' }, { when: 'message from', text: 'noted' },
@@ -34,7 +36,7 @@ test('a selected child-only topic stays readable after its child ends and is arc
     await send(app, 'spawn');
     const root = await app.until(ofType('state', record => 'topics' in record && record.topics.some(topic => topic.name === 'Work') && !!record.children?.length));
     assert.ok('topics' in root);
-    const topic = root.topics.find(topic => topic.name === 'Work'); assert.ok(topic); assert.equal(topic.at, 0);
+    const topic = root.topics.find(topic => topic.name === 'Work'); assert.ok(topic);
     const child = root.children?.find(child => child.name === 'kid'); assert.ok(child);
     let address = '';
     await pollUntil(async () => { address = (await app.statusRevisions()).at(-1)?.status.records.find(record => record.title === 'Work')?.id ?? ''; return !!address; });
@@ -52,6 +54,17 @@ test('a selected child-only topic stays readable after its child ends and is arc
     assert.equal((await app.post('topics/archive', { topic: topic.id, archived: true })).status, 200);
     await app.until(ofType('state', record => 'topics' in record && record.topics.some(row => row.id === topic.id && row.archived)));
     assert.equal((await app.post('view', { type: 'root', selection: { type: 'topic', topic: topic.id } })).status, 200);
+    const cursor = app.count();
+    assert.equal((await app.post('topics/archive', { topic: topic.id, archived: false })).status, 200);
+    const restored = await app.until(ofType('state', record => 'topics' in record && record.topics.some(row => row.id === topic.id && !row.archived)), cursor);
+    assert.ok('topics' in restored);
+    const row = restored.topics.find(row => row.id === topic.id);
+    assert.ok(row);
+    assert.equal(topicMark({ ...row, name: row.name, working: false, waiting: false, queued: false, unread: 0, kids: [] }, new Date()), undefined);
+    assert.equal(Object.hasOwn(row, 'at'), false);
+    const active = restored.topics.find(row => row.id === A);
+    assert.ok(active);
+    assert.deepEqual(createTopics({ changed() {} }).ordered([row, active]).map(row => row.id), [A, topic.id]);
   } finally { app.provider.release('child'); }
 });
 
@@ -363,7 +376,7 @@ test('a queued topic keeps its user name and colour after delivery', { timeout: 
   app.provider.release('B');
   await pollUntil(() => app.provider.requests.length === 3, 5000, 'rename notice continuation');
   assert.ok(labels(app, 2).includes(`[topic ${B}: Beta work] The user renamed this topic from "New topic" to "Beta work".`));
-  await app.until(ofType('state', record => !record.working && 'topics' in record && record.topics.some(row => row.id === B && row.name === 'Beta work' && row.colour === colour && row.at > 0)));
+  await app.until(ofType('state', record => !record.working && 'topics' in record && record.topics.some(row => row.id === B && row.name === 'Beta work' && row.colour === colour && row.at !== undefined)));
   assert.deepEqual(app.provider.violations, []);
 });
 

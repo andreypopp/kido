@@ -4,7 +4,7 @@ import type { Agent, Selection } from "./koa-agents.ts";
 import type { BackgroundJob } from "./koa-agent.ts";
 import { allTopics, resolveTopic, topicIndices } from "./koa-topics.ts";
 import type { TopicId } from "./records.ts";
-import type { Topic } from "./koa-records.ts";
+import { newestActivityFirst, type Topic } from "./koa-records.ts";
 import { apiArgs, apiCall, type Reply } from "./runtime-exec.ts";
 import { cleanLine, errorText, utf8Prefix } from "./text.ts";
 
@@ -108,8 +108,8 @@ export function deriveRecords(root: Agent, selection: Selection, budget: number,
     admit(group.entries);
   }
   const priority = new Map(snapshot.topics.map(topic => [topic.id, topic.at]));
-  for (const topic of topics.filter(topic => !occupied.has(topic.topic)).sort((a, b) => (priority.get(b.topic) ?? 0) - (priority.get(a.topic) ?? 0))) admit([topic]);
-  const settled = snapshot.topics.filter(topic => !topic.archived && byTopic.has(topic.id)).sort((a, b) => b.at - a.at);
+  for (const topic of topics.filter(topic => !occupied.has(topic.topic)).sort((a, b) => newestActivityFirst(priority.get(a.topic), priority.get(b.topic)))) admit([topic]);
+  const settled = snapshot.topics.filter(topic => !topic.archived && byTopic.has(topic.id)).sort((a, b) => newestActivityFirst(a.at, b.at));
   const ranks = new Map(settled.map((topic, index) => [topic.id, index]));
   const rank = (entry: Entry) => entry.topic && byTopic.has(entry.topic) ? ranks.get(entry.topic) ?? settled.length : settled.length;
   return { type: "replace_subtrees", roots: ["topic", "z"], records: [...records.values()].sort((a, b) => rank(a) - rank(b) || (a.record.id < b.record.id ? -1 : a.record.id > b.record.id ? 1 : 0)).map(entry => entry.record) };
