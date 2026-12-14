@@ -31,24 +31,9 @@ public struct Snapshot: Equatable, Sendable {
         self.sessions = sessions
     }
 
-    public var tiledSessions: [SessionNodes] {
-        sessions.map { session in
-            switch session {
-            case .closed: return session
-            case .open(let id, let name, let source):
-                var nodes: [Node] = []
-                for node in source {
-                    let items: [Item] = switch node { case .window(let group): group.children; case .item(let item): [item] }
-                    for item in items where item.placement == .tiled { nodes.appendGrouped(item) }
-                }
-                return .open(id: id, name: name, nodes: nodes)
-            }
-        }
-    }
-
     public var promptPanes: [(session: SessionID, pane: PaneID, agent: Bool)] {
         sessions.flatMap { session in
-            session.nodes.flatMap(\.items).map { (session: session.id, pane: $0.id, agent: $0.isAgent) }
+            session.items.map { (session: session.id, pane: $0.id, agent: $0.isAgent) }
         }
     }
 }
@@ -68,32 +53,36 @@ public struct ServerInstance: Codable, Hashable, Sendable, CustomStringConvertib
 }
 
 public enum SessionNodes: Equatable, Sendable {
-    case open(id: SessionID, name: String, nodes: [Node])
+    case open(id: SessionID, name: String, nodes: [Node], floats: [Item] = [])
     case closed(id: SessionID, name: String)
 
     public init(id: SessionID, name: String, nodes: [Node]) {
-        self = .open(id: id, name: name, nodes: nodes)
+        self = .open(id: id, name: name, nodes: nodes, floats: [])
     }
     public var id: SessionID {
-        switch self { case .open(let id, _, _), .closed(let id, _): id }
+        switch self { case .open(let id, _, _, _), .closed(let id, _): id }
     }
     public var name: String {
-        get { switch self { case .open(_, let name, _), .closed(_, let name): name } }
+        get { switch self { case .open(_, let name, _, _), .closed(_, let name): name } }
         set {
             switch self {
-            case .open(let id, _, let nodes): self = .open(id: id, name: newValue, nodes: nodes)
+            case .open(let id, _, let nodes, let floats): self = .open(id: id, name: newValue, nodes: nodes, floats: floats)
             case .closed(let id, _): self = .closed(id: id, name: newValue)
             }
         }
     }
     public var nodes: [Node] {
-        switch self { case .open(_, _, let nodes): nodes; case .closed: [] }
+        switch self { case .open(_, _, let nodes, _): nodes; case .closed: [] }
     }
+    public var floats: [Item] {
+        switch self { case .open(_, _, _, let floats): floats; case .closed: [] }
+    }
+    public var items: [Item] { nodes.flatMap(\.items) + floats }
 }
 
 public enum Node: Equatable, Sendable {
     case window(Window)
-    case item(Item)
+    case item(Item, WindowID)
 
     public struct Window: Equatable, Sendable {
         public var id: WindowID
@@ -105,38 +94,33 @@ public enum Node: Equatable, Sendable {
         }
     }
     public var id: String {
-        switch self { case .window(let w): w.id.description; case .item(let i): i.id.description }
+        switch self { case .window(let w): w.id.description; case .item(let i, _): i.id.description }
     }
     public var items: [Item] {
-        switch self { case .window(let w): w.children; case .item(let i): [i] }
+        switch self { case .window(let w): w.children; case .item(let i, _): [i] }
     }
 }
 
 extension Array where Element == Node {
-    mutating func appendGrouped(_ item: Item) {
+    mutating func appendGrouped(_ item: Item, window: WindowID) {
         switch last {
-        case .item(let previous) where previous.window == item.window:
-            self[count - 1] = .window(.init(id: item.window, children: [previous, item]))
-        case .window(var group) where group.id == item.window:
+        case .item(let previous, let id) where id == window:
+            self[count - 1] = .window(.init(id: window, children: [previous, item]))
+        case .window(var group) where group.id == window:
             group.children.append(item)
             self[count - 1] = .window(group)
-        default: append(.item(item))
+        default: append(.item(item, window))
         }
     }
 }
 
 public struct Item: Equatable, Sendable {
-    public enum Placement: Equatable, Sendable { case tiled, floating }
-    public var placement: Placement
     public var pane: KoSchema.PaneJson
     public var id: PaneID { pane.id }
-    public var window: WindowID
     public var runtime: RuntimeMark?
 
-    public init(pane: KoSchema.PaneJson, window: WindowID, runtime: RuntimeMark? = nil, placement: Placement = .tiled) {
-        self.placement = placement
+    public init(pane: KoSchema.PaneJson, runtime: RuntimeMark? = nil) {
         self.pane = pane
-        self.window = window
         self.runtime = runtime
     }
 

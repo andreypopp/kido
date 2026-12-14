@@ -232,6 +232,9 @@
               "border": {
                 "type": "boolean"
               },
+              "cell_px": {
+                "$ref": "#/components/schemas/CellPixels"
+              },
               "cols": {
                 "$ref": "#/components/schemas/Cells"
               },
@@ -311,6 +314,9 @@
           },
           {
             "properties": {
+              "cell_px": {
+                "$ref": "#/components/schemas/CellPixels"
+              },
               "cols": {
                 "$ref": "#/components/schemas/Cells"
               },
@@ -320,12 +326,12 @@
               "rows": {
                 "$ref": "#/components/schemas/Cells"
               },
+              "session": {
+                "$ref": "#/components/schemas/SessionId"
+              },
               "type": {
                 "const": "add_float",
                 "type": "string"
-              },
-              "window": {
-                "$ref": "#/components/schemas/WindowId"
               },
               "x": {
                 "maximum": 65535,
@@ -340,7 +346,7 @@
             },
             "required": [
               "type",
-              "window",
+              "session",
               "new",
               "x",
               "y",
@@ -570,6 +576,22 @@
               "type",
               "id",
               "window"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "id": {
+                "$ref": "#/components/schemas/PaneId"
+              },
+              "type": {
+                "const": "float",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "id"
             ],
             "type": "object"
           }
@@ -818,7 +840,6 @@
           "title",
           "command",
           "session",
-          "window",
           "exit",
           "output",
           "cut"

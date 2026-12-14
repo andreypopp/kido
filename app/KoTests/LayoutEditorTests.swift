@@ -30,6 +30,37 @@ private final class Gate: @unchecked Sendable {
 
     private func editor(_ gate: Gate) -> LayoutEditor { LayoutEditor { try gate.perform($0) } }
 
+    func testDockPaneTargetsTheShownWindowsFocusUnlessItsParentIsTiledThere() throws {
+        let data = Data(#"{"id":"session_1","name":"s","vars":{},"windows":[{"id":"window_1","name":"w","cols":80,"rows":24,"focus":"pane_2","vars":{},"tree":{"split":"h","children":[{"pane":"pane_1","cols":40,"rows":24},{"pane":"pane_2","cols":39,"rows":24}]}}],"floats":[{"pane":"pane_3","x":1,"y":1,"cols":20,"rows":6,"z":0,"border":false,"title":""}]}"#.utf8)
+        let session = try JSONDecoder().decode(KoSchema.OpenSession.self, from: data)
+        let window = try XCTUnwrap(session.windows.first)
+        let pane = PaneID(number: 3)
+        XCTAssertEqual(session.floatEdit(pane, in: window), .unfloat(.init(edge: .right, pane: pane, target: PaneID(number: 2))))
+        XCTAssertEqual(session.floatEdit(pane, in: window, parent: PaneID(number: 1)), .unfloat(.init(edge: .right, pane: pane, target: PaneID(number: 1))))
+        XCTAssertEqual(session.floatEdit(pane, in: window, parent: PaneID(number: 99)), .unfloat(.init(edge: .right, pane: pane, target: PaneID(number: 2))))
+    }
+
+    func testStoredZoomOnASoleTiledPaneDoesNotPreventDocking() throws {
+        let data = Data(#"{"id":"session_1","name":"s","vars":{},"windows":[{"id":"window_1","name":"w","cols":80,"rows":24,"focus":"pane_1","zoom":"pane_1","vars":{},"tree":{"pane":"pane_1","cols":80,"rows":24}}],"floats":[{"pane":"pane_2","x":1,"y":1,"cols":20,"rows":6,"z":0,"border":false,"title":""}]}"#.utf8)
+        let session = try JSONDecoder().decode(KoSchema.OpenSession.self, from: data)
+        XCTAssertEqual(session.floatState(PaneID(number: 2), in: try XCTUnwrap(session.windows.first)), .dock)
+    }
+
+    func testPaneMoveTargetsAndEdits() throws {
+        let data = Data(#"{"id":"session_1","name":"s","vars":{},"windows":[{"id":"window_1","name":"a","cols":80,"rows":24,"focus":"pane_1","vars":{},"tree":{"split":"h","children":[{"pane":"pane_1","cols":40,"rows":24},{"pane":"pane_2","cols":39,"rows":24}]}},{"id":"window_2","name":"b","cols":80,"rows":24,"focus":"pane_3","vars":{},"tree":{"pane":"pane_3","cols":80,"rows":24}}],"floats":[]}"#.utf8)
+        var session = try JSONDecoder().decode(KoSchema.OpenSession.self, from: data)
+        let first = PaneID(number: 1), third = PaneID(number: 3), destination = WindowID(number: 2)
+        XCTAssertEqual(session.moveTargets(first)?.windows.map(\.id), [destination])
+        XCTAssertEqual(session.moveTargets(first)?.newWindow, true)
+        XCTAssertEqual(session.moveTargets(third)?.newWindow, false)
+        XCTAssertNil(session.moveTargets(PaneID(number: 99)))
+        XCTAssertEqual(PaneMove.beside(third, .right).edit(first), .dock(.init(edge: .right, pane: first, target: third)))
+        XCTAssertEqual(PaneMove.windowEdge(destination, .bottom).edit(first), .dockWindow(.init(edge: .bottom, pane: first, window: destination)))
+        XCTAssertEqual(PaneMove.newWindow.edit(first), .breakPane(.init(pane: first)))
+        session.windows.removeFirst()
+        XCTAssertNil(session.moveTargets(third))
+    }
+
     func testNewSessionUsesTheFocusedPaneDirectoryOrTheServerDefault() throws {
         let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         let fixture = app.appendingPathComponent("Packages/PaneGeometry/Tests/PaneGeometryTests/Fixtures/ko-layout.json")

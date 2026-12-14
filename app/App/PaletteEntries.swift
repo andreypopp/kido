@@ -7,6 +7,7 @@ struct PaletteEntry {
     enum ID: Equatable {
         case pane(Snapshot.Position), host(Host), command(Int), connectTyped, pairHint, clearRecent, theme(String), themeUse(Int)
         case runtime(RuntimeKey), hostRuntime, runtimeOpen(Int), runtimeDown
+        case moveWindow(WindowID), moveNewWindow, movePlace(Int)
         case session(SessionMenuRow.Target), switchSession, stopServer, programOutput
     }
     let id: ID
@@ -19,23 +20,26 @@ struct PaletteEntry {
         return "ssh"
     }
     var shortcut = ""
-    var status: SidebarRow.Status?
-    var symbol: String?
+    enum Icon {
+        case status(SidebarRow.Status), symbol(String), swatch(RuntimeMark), number(Int), text(String), move(PaneMove)
+    }
+    var icon: Icon?
+    var inert: Bool { if case .inert = operation { true } else { false } }
     var theme: ThemeRow?
     var radio: Bool { if case .themeUse = id { true } else { false } }
     // A runtime row has its swatch in the icon slot, its detail at the right, and a failed link's message in red, cut
     // at 300pt. A row of the runtime step has its detail after the title and the return key when selected.
-    var swatch: RuntimeMark?
     var isClosedSession: Bool { if case .session(_, .closed) = operation { true } else { false } }
     var detailAtRight: Bool { if isClosedSession { return true }; return switch id { case .hostRuntime, .runtime: true; default: false } }
-    var inline: Bool { switch id { case .runtimeOpen, .runtimeDown: true; default: false } }
-    var cutDetail: String? { swatch?.failure }
+    var inline: Bool { switch id { case .runtimeOpen, .runtimeDown, .moveWindow, .moveNewWindow, .movePlace: true; default: false } }
+    var cutDetail: String? { if case .swatch(let mark) = icon { mark.failure } else { nil } }
     var failed: Bool { cutDetail != nil }
     var agent = false
     var promptable = false
     var check: @MainActor () -> String? = { nil }
     enum SessionState { case open, closed }
     enum Operation {
+        case inert
         case session(SessionMenuRow.Target, state: SessionState)
         case run(@MainActor () -> Void), enter(PaletteMode), connectTyped(String), clearRecent, themeChoose, themeUse
     }
@@ -53,20 +57,16 @@ struct PaletteEntry {
         }
         let reachable = Set(snapshot.promptPanes.filter(\.agent).map(\.pane))
         var entries: [PaletteEntry] = []
-        func visit(_ nodes: [SidebarFeed.Node], session: SessionNodes) {
-            for node in nodes {
-                let items: [Item] = switch node { case .window(let group): group.children; case .item(let item): [item] }
-                for item in items {
-                    if let target = owner.projection.placements[item.id] {
-                        let pane = target.pane
-                        let window = owner.windowName(item.window)
-                        let detail = host + [session.name] + (item.placement == .floating ? [window] : [])
-                        entries.append(PaletteEntry(id: .pane(target), title: item.rowTitle, detail: detail.joined(separator: " › "), status: item.indicator.0, agent: reachable.contains(item.id), promptable: reachable.contains(item.id), check: { resolve(pane) == nil ? "That pane is gone" : nil }, operation: .run { guard let owner = resolve(pane), let target = owner.projection.placements[pane] else { return }; let destination = owner.paletteDestination(target) ?? owner; destination.reveal(); destination.perform(.jump(target)) }))
-                    }
+        func visit(_ items: [Item], session: SessionNodes) {
+            for item in items {
+                if let target = owner.projection.placements[item.id] {
+                    let pane = target.pane
+                    let detail = host + [session.name]
+                    entries.append(PaletteEntry(id: .pane(target), title: item.rowTitle, detail: detail.joined(separator: " › "), icon: .status(item.indicator.0), agent: reachable.contains(item.id), promptable: reachable.contains(item.id), check: { resolve(pane) == nil ? "That pane is gone" : nil }, operation: .run { guard let owner = resolve(pane), let target = owner.projection.placements[pane] else { return }; let destination = owner.paletteDestination(target) ?? owner; destination.reveal(); destination.perform(.jump(target)) }))
                 }
             }
         }
-        for session in snapshot.sessions { visit(session.nodes, session: session) }
+        for session in snapshot.sessions { visit(session.items, session: session) }
         return entries
     }
 
@@ -74,12 +74,12 @@ struct PaletteEntry {
     @MainActor static func runtimes(_ owner: WindowOwner) -> [PaletteEntry] {
         guard owner.canNavigate else { return [] }
         let host: [PaletteEntry] = owner.focusedRuntime == nil ? [] : [
-            PaletteEntry(id: .hostRuntime, title: "Host", detail: "this Mac", symbol: "desktopcomputer", operation: .enter(.runtime(nil)))
+            PaletteEntry(id: .hostRuntime, title: "Host", detail: "this Mac", icon: .symbol("desktopcomputer"), operation: .enter(.runtime(nil)))
         ]
         return host + owner.runtimes.map { runtime in
             let mark = RuntimeMark.known(runtime, routed: false)
             let detail = ["\(runtime.kind.rawValue)", runtime.state.stateWord, runtime.state.failure].compactMap { $0 }.joined(separator: " · ")
-            return PaletteEntry(id: .runtime(runtime.key), title: "Runtime: " + owner.runtimeLabel(runtime.key), detail: detail, swatch: mark, operation: .enter(.runtime(mark)))
+            return PaletteEntry(id: .runtime(runtime.key), title: "Runtime: " + owner.runtimeLabel(runtime.key), detail: detail, icon: .swatch(mark), operation: .enter(.runtime(mark)))
         }
     }
 
@@ -111,11 +111,42 @@ struct PaletteEntry {
         return rows
     }
 
+    @MainActor static func moveStep(_ step: MoveStep, owner: WindowOwner?) -> [PaletteEntry] {
+        guard let owner, owner.canNavigate, let session = owner.moveSession(step.pane),
+              let targets = session.moveTargets(step.pane) else { return [] }
+        func name(_ pane: PaneID) -> String { owner.projection.items[pane]?.item.rowTitle ?? pane.description }
+        switch step {
+        case .window(let pane):
+            var rows = targets.windows.map { window in
+                PaletteEntry(id: .moveWindow(window.id), title: window.panes.first.map(name) ?? window.name,
+                    detail: window.effectiveZoom == nil ? window.panes.dropFirst().map(name).joined(separator: " · ") : "zoomed",
+                    icon: session.windows.firstIndex { $0.id == window.id }.map { .number($0 + 1) },
+                    operation: window.effectiveZoom == nil ? .enter(.move(.place(pane: pane, window: window.id))) : .inert)
+            }
+            if targets.newWindow {
+                rows.append(PaletteEntry(id: .moveNewWindow, title: "New Window", detail: "the pane alone", icon: .text("+"),
+                    operation: .run { [weak owner] in owner?.submitSelecting(PaneMove.newWindow.edit(pane)) }))
+            }
+            return rows
+        case .place(let pane, let id):
+            guard let window = targets.windows.first(where: { $0.id == id }), window.effectiveZoom == nil else { return [] }
+            let focus = window.focus
+            let places: [(String, PaneMove)] = [("Right of " + name(focus), .beside(focus, .right)),
+                ("Below " + name(focus), .beside(focus, .bottom)), ("Left of " + name(focus), .beside(focus, .left)),
+                ("Above " + name(focus), .beside(focus, .top)), ("Right edge of the window", .windowEdge(id, .right)),
+                ("Bottom edge of the window", .windowEdge(id, .bottom))]
+            return places.enumerated().map { index, place in
+                PaletteEntry(id: .movePlace(index), title: place.0, detail: "", icon: .move(place.1),
+                    operation: .run { [weak owner] in owner?.submitSelecting(place.1.edit(pane)) })
+            }
+        }
+    }
+
     private enum Scope { case always, window, pane }
     fileprivate enum CommandOrder: Int {
         case newSession, switchSession, renameSession, closeSession, stopServer
         case newWindow, newAgent, closeWindow, historyBack, historyForward
-        case splitRight, splitDown, closePane, forceClosePane, zoom, float
+        case splitRight, splitDown, closePane, forceClosePane, zoom, float, move
         case connectLocal, connectRemote, sidebar, focusSidebar, fullscreen
         case find, copyMode, prompt, resetClipboard, themes
     }
@@ -150,6 +181,12 @@ struct PaletteEntry {
                 return enabled(item, owner: owner, responder: owner?.inputResponder) ? nil : "Not available now"
             }, operation: operation)]
         }.sorted { $0.order < $1.order }
+        if path.isEmpty, let owner, let pane = livePane(owner, responder),
+           owner.moveSession(pane.pane)?.moveTargets(pane.pane) != nil {
+            entries.append(PaletteEntry(id: .command(CommandOrder.move.rawValue), order: CommandOrder.move.rawValue,
+                title: "Move Pane to Window…", detail: "", operation: .enter(.move(.window(pane: pane.pane)))))
+            entries.sort { $0.order < $1.order }
+        }
         if path.isEmpty, let owner, let id = owner.notices.lastOutput {
             entries.append(PaletteEntry(id: .programOutput, title: "Show Last Program Output", detail: "",
                 operation: .run { [weak owner] in owner?.notices.showOutput(id) }))
@@ -236,7 +273,8 @@ struct PaletteEntry {
         let words = query.split(whereSeparator: { $0.isWhitespace || $0 == ">" || $0 == "›" })
         guard !words.isEmpty else { return entries.map { ($0, [[], []]) } }
         return entries.enumerated().compactMap { index, entry -> (score: Int, index: Int, entry: PaletteEntry, offsets: [[Int]])? in
-            fuzzyMatch(words: words, fields: [entry.title, entry.isClosedSession ? "" : entry.detail, entry.hostKind]).map { ($0.score, index, entry, $0.offsets) }
+            let number = if case .number(let value) = entry.icon { String(value) } else { entry.hostKind }
+            return fuzzyMatch(words: words, fields: [entry.title, entry.isClosedSession ? "" : entry.detail, number]).map { ($0.score, index, entry, $0.offsets) }
         }
         .sorted { ($0.score, -$0.index) > ($1.score, -$1.index) }
         .map { ($0.entry, $0.offsets) }
@@ -250,7 +288,7 @@ extension AppDelegate {
                 && !connections.contains { $0.host == host && $0.model != nil }
         }
         var commands = NSApp.mainMenu.map { PaletteEntry.commands($0, owner: owner, responder: responder) } ?? []
-        commands.append(PaletteEntry(id: .switchSession, order: PaletteEntry.CommandOrder.switchSession.rawValue, title: "Switch to Session…", detail: "", symbol: "rectangle.stack", operation: .enter(.sessions)))
+        commands.append(PaletteEntry(id: .switchSession, order: PaletteEntry.CommandOrder.switchSession.rawValue, title: "Switch to Session…", detail: "", icon: .symbol("rectangle.stack"), operation: .enter(.sessions)))
         if let connection = owner?.connection ?? connections.first(where: { $0.host == .local }), connection.canStop {
             commands.append(PaletteEntry(id: .stopServer, order: PaletteEntry.CommandOrder.stopServer.rawValue, title: connection.host == .local ? "Stop Local Server" : "Stop Server on \(connection.host.label)", detail: "", operation: .run { [weak self, weak owner, weak connection] in
                 guard let self, let connection else { return }
@@ -262,14 +300,14 @@ extension AppDelegate {
             + commands.sorted { $0.order < $1.order }
     }
     private func hostEntry(_ host: Host, detail: String = "", shortcut: String = "") -> PaletteEntry {
-        PaletteEntry(id: .host(host), title: host.label, detail: detail, shortcut: shortcut, symbol: "globe",
+        PaletteEntry(id: .host(host), title: host.label, detail: detail, shortcut: shortcut, icon: .symbol("globe"),
                      operation: .run { [routes] in routes.connect(host) })
     }
 
     func connectEntries(query: String, invalid: Bool) -> [(entry: PaletteEntry, offsets: [[Int]])] {
         var result: [(PaletteEntry, [[Int]])] = []
         if !query.isEmpty, !invalid {
-            result.append((PaletteEntry(id: .connectTyped, title: "Connect to " + query, detail: "", shortcut: "↩", symbol: "globe", operation: .connectTyped(query)), [[], []]))
+            result.append((PaletteEntry(id: .connectTyped, title: "Connect to " + query, detail: "", shortcut: "↩", icon: .symbol("globe"), operation: .connectTyped(query)), [[], []]))
         }
         let now = Date()
         result += routes.recent.entries.compactMap { recent -> (PaletteEntry, [[Int]])? in

@@ -37,8 +37,11 @@ import XCTest
         (try? client.model()).map(\.layout.layout.windows) ?? []
     }
 
+    private func floats(_ client: KoClient) -> [KoSchema.Float] { (try? client.model())?.layout.layout.openSessions.first?.floats ?? [] }
+
     private func panes(_ client: KoClient) -> [Pane] {
-        windows(client).flatMap { Layout($0).root.panes }
+        guard let session = try? client.model().layout.layout.openSessions.first, let window = session.windows.first else { return [] }
+        return Layout(window).root.panes + Layout(floats: session.floats, active: nil).root.panes
     }
 
     func testSplitUpMenuItemOpensAndSelectsAPaneAboveTheFocusedOne() throws {
@@ -129,13 +132,13 @@ import XCTest
     func testAFloatMovesAndRaisesThroughEdits() throws {
         let new = String(sleep.dropFirst(8).dropLast())
         let floats = #"[{"pane":\#(new),"x":2,"y":2,"cols":20,"rows":6},{"pane":\#(new),"x":10,"y":4,"cols":20,"rows":6}]"#
-        let (owner, client) = try shown(#"[{"name":"s","windows":[{"name":"w","tree":\#(sleep),"floats":\#(floats)}]}]"#)
+        let (owner, client) = try shown(#"[{"name":"s","windows":[{"name":"w","tree":\#(sleep)}],"floats":\#(floats)}]"#)
         let session = try XCTUnwrap(owner.testSession)
         session.edit(.float(KoSchema.EditFloat(pane: PaneID(number: 2), x: 7, y: 3)), .float(PaneID(number: 2)))
-        wait("the float moved") { self.windows(client).first?.floats.first { $0.pane == PaneID(number: 2) }.map { [$0.x, $0.y] } == [7, 3] }
+        wait("the float moved") { self.floats(client).first { $0.pane == PaneID(number: 2) }.map { [$0.x, $0.y] } == [7, 3] }
         let pane = try XCTUnwrap(session.pane(PaneID(number: 2)))
         pane.onSelect()
-        wait("the selected float is on top") { self.windows(client).first?.floats.last?.pane == PaneID(number: 2) }
+        wait("the selected float is on top") { self.floats(client).last?.pane == PaneID(number: 2) }
         wait("the float is selected") { (try? client.model())?.selection.pane == PaneID(number: 2) }
     }
 
@@ -145,8 +148,7 @@ import XCTest
     }
 
     private func toolbarButton(_ session: SessionView, _ pane: PaneID) throws -> IconButton {
-        let terminal = try XCTUnwrap(session.windows.values.first { !$0.isHidden })
-        let chrome = try XCTUnwrap(terminal.visualChromes.first { $0.pane == pane })
+        let chrome = try XCTUnwrap(session.views.flatMap(\.visualChromes).first { $0.pane == pane })
         let window = try XCTUnwrap(chrome.window)
         let point = NSPoint(x: chrome.toolbarFrame.midX, y: chrome.toolbarFrame.midY)
         chrome.mouseMoved(with: try XCTUnwrap(NSEvent.mouseEvent(with: .mouseMoved, location: chrome.convert(point, to: nil),
@@ -168,33 +170,29 @@ import XCTest
         let view = try XCTUnwrap(session.pane(second))
         XCTAssertTrue(view.canPerformMenuItem(item))
         XCTAssertEqual(item.title, "Float Pane")
-        XCTAssertEqual(try XCTUnwrap(windows(client).first).floatEdit(second), .float(KoSchema.EditFloat(pane: second)))
+        XCTAssertEqual(try XCTUnwrap(client.model().layout.layout.openSessions.first).floatEdit(second, in: XCTUnwrap(windows(client).first)), .float(KoSchema.EditFloat(pane: second)))
 
         XCTAssertTrue(button.isEnabled)
-        XCTAssertNil(button.toolTip)
-        button.invoke()
-        wait("the pane floats, placed by the server") { self.windows(client).first?.floats.map(\.pane) == [second] }
-        wait("the float is the active pane") { (try? client.model())?.selection.pane == second }
+        XCTAssertEqual(button.toolTip, "Float pane")
+        XCTAssertEqual(owner.testModel?.selection.pane, first)
+        let history = owner.testHistory
+        button.performClick(nil)
+        wait("the pane floats, placed by the server") { self.floats(client).map(\.pane) == [second] }
+        wait("the float is the active pane") { owner.testModel?.selection.pane == second && owner.testNavigationIdle }
+        XCTAssertEqual(owner.testHistory, history)
         wait("the item offers Dock Pane") { view.canPerformMenuItem(item) && item.title == "Dock Pane" }
-        XCTAssertEqual(try XCTUnwrap(windows(client).first).floatEdit(second), .unfloat(KoSchema.EditUnfloat(edge: .right, pane: second, target: first)))
+        XCTAssertEqual(try XCTUnwrap(client.model().layout.layout.openSessions.first).floatEdit(second, in: XCTUnwrap(windows(client).first)), .unfloat(KoSchema.EditUnfloat(edge: .right, pane: second, target: first)))
 
         wait("the attached button now offers Dock") { button.accessibilityLabel() == "Dock pane" && button.isEnabled }
         XCTAssertTrue(try toolbarButton(session, second) === button)
-        session.paneCommand(.zoom, second)
-        wait("the zoomed float keeps its Dock button disabled") {
-            owner.testModel?.layout.layout.windows.first?.zoom == second && !button.isEnabled && button.accessibilityLabel() == "Dock pane"
-        }
-        XCTAssertFalse(view.canPerformMenuItem(item))
-        session.paneCommand(.zoom, second)
-        wait("the float can dock after unzoom") { button.isEnabled && view.canPerformMenuItem(item) }
-        XCTAssertTrue(try toolbarButton(session, second) === button)
-        button.invoke()
+        button.performClick(nil)
         wait("the float docks to the right of the first tiled pane") {
             let panes = self.panes(client)
-            return self.windows(client).first?.floats.isEmpty == true && panes.map(\.id) == [first, second, PaneID(number: 3)]
+            return self.floats(client).isEmpty == true && panes.map(\.id) == [first, second, PaneID(number: 3)]
                 && panes[1].geometry.x > panes[0].geometry.x
         }
-        wait("the docked pane stays active") { (try? client.model())?.selection.pane == second }
+        wait("the docked pane stays active") { owner.testModel?.selection.pane == second && owner.testNavigationIdle }
+        XCTAssertEqual(owner.testHistory, history)
     }
 
     func testAChildFloatDocksBesideItsParentFloatsAgainAndDocksAgain() throws {
@@ -202,7 +200,7 @@ import XCTest
         try put(#"{"revision":0,"layout":{"sessions":[{"name":"s","windows":[{"name":"w","tree":\#(sleep)}]}]}}"#, dir: dir)
         _ = try createPane(#"{"parent":"pane_1","close":"on_exit","command":{"type":"argv","argv":["/bin/sleep","60"]}}"#, dir: dir)
         let revision = try XCTUnwrap((JSONSerialization.jsonObject(with: Data(try output(["layout"], dir: dir).utf8)) as? [String: Any])?["revision"] as? Int)
-        try put(#"{"revision":\#(revision),"layout":{"sessions":[{"name":"s","windows":[{"name":"w","tree":{"pane":"pane_1"},"floats":[{"pane":"pane_2","x":2,"y":2,"cols":20,"rows":6}]}]}]}}"#, dir: dir)
+        try put(#"{"revision":\#(revision),"layout":{"sessions":[{"name":"s","windows":[{"name":"w","tree":{"pane":"pane_1"}}],"floats":[{"pane":"pane_2","x":2,"y":2,"cols":20,"rows":6}]}]}}"#, dir: dir)
         let owner = try owner(dir)
         wait("the owner shows the layout") { owner.testSession?.windows.values.contains { !$0.isHidden && $0.visualGeometryReady } == true }
         let client = try XCTUnwrap(owner.testClient)
@@ -213,18 +211,18 @@ import XCTest
         let view = try XCTUnwrap(session.pane(editor))
         session.selectPane(editor)
         wait("the editor float is selected, and the item offers Dock Pane for it") { (try? client.model())?.selection.pane == editor && view.canPerformMenuItem(item) && item.title == "Dock Pane" }
-        XCTAssertEqual(try XCTUnwrap(windows(client).first).floatEdit(editor), .unfloat(KoSchema.EditUnfloat(edge: .right, pane: editor, target: parent)))
+        XCTAssertEqual(try XCTUnwrap(client.model().layout.layout.openSessions.first).floatEdit(editor, in: XCTUnwrap(windows(client).first)), .unfloat(KoSchema.EditUnfloat(edge: .right, pane: editor, target: parent)))
 
         for _ in 0..<2 {
             session.paneCommand(.float, editor)
             wait("the editor docks to the right of its parent") {
                 let panes = self.panes(client)
-                return self.windows(client).first?.floats.isEmpty == true && panes.map(\.id) == [parent, editor] && panes[1].geometry.x > panes[0].geometry.x
+                return self.floats(client).isEmpty == true && panes.map(\.id) == [parent, editor] && panes[1].geometry.x > panes[0].geometry.x
             }
             wait("the docked editor stays selected and offers Float Pane") { (try? client.model())?.selection.pane == editor && view.canPerformMenuItem(item) && item.title == "Float Pane" }
-            XCTAssertEqual(try XCTUnwrap(windows(client).first).floatEdit(editor), .float(KoSchema.EditFloat(pane: editor)))
+            XCTAssertEqual(try XCTUnwrap(client.model().layout.layout.openSessions.first).floatEdit(editor, in: XCTUnwrap(windows(client).first)), .float(KoSchema.EditFloat(pane: editor)))
             session.paneCommand(.float, editor)
-            wait("the editor floats again over its parent") { self.windows(client).first?.floats.map(\.pane) == [editor] && self.panes(client).first { $0.id == parent }?.layer == .tiled }
+            wait("the editor floats again over its parent") { self.floats(client).map(\.pane) == [editor] && self.panes(client).first { $0.id == parent }?.layer == .tiled }
             wait("the floating editor is selected and offers Dock Pane") { (try? client.model())?.selection.pane == editor && view.canPerformMenuItem(item) && item.title == "Dock Pane" }
         }
     }
@@ -235,33 +233,10 @@ import XCTest
         _ = try createPane(#"{"parent":"pane_1","close":"on_exit","command":{"type":"argv","argv":["/bin/sleep","60"]}}"#, dir: dir)
         _ = try createPane(#"{"parent":"pane_2","close":"on_exit","command":{"type":"argv","argv":["/bin/sleep","60"]}}"#, dir: dir)
         let revision = try XCTUnwrap((JSONSerialization.jsonObject(with: Data(try output(["layout"], dir: dir).utf8)) as? [String: Any])?["revision"] as? Int)
-        try put(#"{"revision":\#(revision),"layout":{"sessions":[{"name":"s","windows":[{"name":"a","tree":{"pane":"pane_1"}},{"name":"b","tree":{"pane":"pane_2"},"floats":[{"pane":"pane_3","x":2,"y":2,"cols":20,"rows":6}]}]}]}}"#, dir: dir)
+        try put(#"{"revision":\#(revision),"layout":{"sessions":[{"name":"s","windows":[{"name":"a","tree":{"pane":"pane_1"}},{"name":"b","tree":{"pane":"pane_2"}}],"floats":[{"pane":"pane_3","x":2,"y":2,"cols":20,"rows":6}]}]}}"#, dir: dir)
         let owner = try owner(dir)
-        wait("the owner shows both windows") { owner.testModel?.layout.layout.locate(PaneID(number: 3))?.window.floats.count == 1 }
+        wait("the owner shows both windows") { owner.testModel?.layout.layout.locate(PaneID(number: 3))?.session.floats.count == 1 }
         XCTAssertEqual(owner.floatState(PaneID(number: 3)), .dock, "a child window's float docks beside its pane like any other float")
-    }
-
-    func testDockPaneDocksNextToTheLastFocusedTiledPaneElseTheFirst() throws {
-        let (owner, client) = try shown(#"[{"name":"s","windows":[{"name":"w","tree":{"split":"h","children":[\#(sleep),\#(sleep),\#(sleep)]}}]}]"#)
-        let session = try XCTUnwrap(owner.testSession)
-        let one = PaneID(number: 1), two = PaneID(number: 2), three = PaneID(number: 3)
-        session.selectPane(three)
-        wait("the third pane is active") { (try? client.model())?.selection.pane == three }
-        ownerCaughtUp(owner, client)
-        session.paneCommand(.float, one)
-        wait("the first pane floats and takes the focus") { self.windows(client).first?.floats.map(\.pane) == [one] && (try? client.model())?.selection.pane == one }
-        ownerCaughtUp(owner, client)
-        session.paneCommand(.float, one)
-        wait("the float docks right of the pane that was active before it") { self.panes(client).map(\.id) == [two, three, one] }
-        wait("the docked pane is active") { (try? client.model())?.selection.pane == one }
-        ownerCaughtUp(owner, client)
-        wait("the owner's layout focuses the first pane, so lastTiled is one") { owner.testModel?.layout.layout.windows.first?.focus == one }
-        wait("the toggle reads the owner's layout: the first pane is tiled") { owner.testModel?.layout.layout.windows.first?.floats.map(\.pane) == [] }
-        session.paneCommand(.float, one)
-        wait("the pane that was active floats, so it is gone from the tiled panes") { self.windows(client).first?.floats.map(\.pane) == [one] }
-        ownerCaughtUp(owner, client)
-        session.paneCommand(.float, one)
-        wait("with its record gone the float docks right of the first tiled pane") { self.panes(client).map(\.id) == [two, one, three] }
     }
 
     func testZoomAvailability() throws {
@@ -300,7 +275,7 @@ import XCTest
         ownerCaughtUp(owner, client)
         let other = try XCTUnwrap(panes(client).first { $0.id != one }?.id)
         session.paneCommand(.float, other)
-        wait("one tiled pane and a float") { self.windows(client).first?.floats.first?.pane == other }
+        wait("one tiled pane and a float") { self.floats(client).first?.pane == other }
         ownerCaughtUp(owner, client)
         let edited = try client.edit(.zoom(.init(pane: one, window: try XCTUnwrap(windows(client).first).id)))
         wait("the stored zoom edit reaches the owner") { owner.testModel?.layout.revision == edited.snapshot.revision }
@@ -308,8 +283,8 @@ import XCTest
         let stored = try XCTUnwrap(windows(client).first)
         XCTAssertEqual(stored.zoom, one)
         XCTAssertNil(stored.effectiveZoom)
-        XCTAssertEqual(Layout(stored, visible: true).root.panes.count, 2)
-        XCTAssertEqual(stored.floatState(other), .dock)
+        XCTAssertEqual(Layout(stored, visible: true).root.panes.count, 1)
+        XCTAssertEqual(try XCTUnwrap(client.model().layout.layout.openSessions.first).floatState(other, in: stored), .dock)
         XCTAssertTrue(try XCTUnwrap(session.pane(other)).canPerformMenuItem(try floatItem()))
         try check(false)
     }
@@ -324,7 +299,7 @@ import XCTest
         XCTAssertFalse(button.isEnabled)
         XCTAssertEqual(button.alphaValue, 0.35)
         XCTAssertFalse(view.canPerformMenuItem(item), "a window needs a tiled pane")
-        XCTAssertNil(try XCTUnwrap(windows(client).first).floatEdit(PaneID(number: 1)))
+        XCTAssertNil(try XCTUnwrap(client.model().layout.layout.openSessions.first).floatEdit(PaneID(number: 1), in: XCTUnwrap(windows(client).first)))
 
         session.paneCommand(.split(.right), PaneID(number: 1))
         wait("two panes") { self.panes(client).count == 2 }
@@ -339,7 +314,433 @@ import XCTest
         wait("the attached Float button is disabled while zoomed") { !secondButton.isEnabled }
         XCTAssertEqual(secondButton.accessibilityLabel(), "Float pane")
         XCTAssertFalse(second.canPerformMenuItem(item), "disabled while zoomed")
-        XCTAssertNil(try XCTUnwrap(windows(client).first).floatEdit(PaneID(number: 2)))
+        XCTAssertNil(try XCTUnwrap(client.model().layout.layout.openSessions.first).floatEdit(PaneID(number: 2), in: XCTUnwrap(windows(client).first)))
+    }
+
+    func testRefusedGripEditShowsItsFailureCard() throws {
+        let (owner, _) = try shown(#"[{"name":"s","windows":[{"name":"w","tree":\#(sleep)}]}]"#)
+        let session = try XCTUnwrap(owner.testSession)
+        session.editSelecting(.dock(.init(edge: .right, pane: PaneID(number: 1), target: PaneID(number: 99))))
+        wait("the refused dock shows its card") { owner.notices.testCards.count == 1 }
+        let entry = try XCTUnwrap(owner.notices.testTransients.entries.first)
+        XCTAssertEqual(entry.title, "Kido could not change the layout")
+        XCTAssertFalse(entry.detail.isEmpty)
+    }
+
+    func testGripAvailabilityAndCommittedSelection() throws {
+        let (owner, client) = try shown(#"[{"name":"s","windows":[{"name":"w","tree":\#(sleep)}]}]"#)
+        let session = try XCTUnwrap(owner.testSession)
+        let one = PaneID(number: 1)
+        func grip() throws -> IconButton {
+            let toolbar = try XCTUnwrap(toolbarButton(session, one).superview)
+            return try XCTUnwrap(toolbar.subviews.compactMap { $0 as? IconButton }.first { $0.accessibilityLabel() == "Drag pane" })
+        }
+        XCTAssertFalse(try grip().isEnabled)
+        XCTAssertEqual(try grip().alphaValue, 0.35)
+        owner.newWindow()
+        wait("the second window exists") { self.windows(client).count == 2 }
+        owner.perform(.selectWindow(SessionID(number: 1), WindowID(number: 1)))
+        wait("the first window is shown") { owner.navigation.window == WindowID(number: 1) && owner.testNavigationIdle }
+        XCTAssertTrue(try grip().isEnabled)
+        session.paneCommand(.split(.right), one)
+        wait("the split arrives") { self.windows(client).first?.panes.count == 2 }
+        ownerCaughtUp(owner, client)
+        let dragged = try XCTUnwrap(windows(client).first?.panes.last)
+        XCTAssertNotEqual(dragged, one)
+        let terminal = try XCTUnwrap(session.windows[WindowID(number: 1)])
+        let submit = session.editSelecting
+        var edits: [KoSchema.Edit] = []
+        session.editSelecting = { edits.append($0); submit($0) }
+        func drag(to point: CGPoint) throws {
+            let chrome = try XCTUnwrap(terminal.visualChromes.first { $0.pane == one })
+            let start = chrome.convert(CGPoint(x: chrome.bounds.midX, y: 12), to: nil)
+            func event(_ type: NSEvent.EventType, _ point: CGPoint) throws -> NSEvent {
+                try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                    windowNumber: owner.window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+            }
+            terminal.beginDrag(one, try event(.leftMouseDown, start))
+            terminal.continueDrag(try event(.leftMouseDragged, point))
+            terminal.continueDrag(try event(.leftMouseUp, point))
+        }
+        let target = try XCTUnwrap(terminal.visualChromes.first { $0.pane == dragged })
+        try drag(to: target.convert(CGPoint(x: target.bounds.midX, y: target.bounds.midY), to: nil))
+        wait("the swap selects the dragged pane") { owner.testModel?.selection.pane == one && !session.editing() }
+        session.selectPane(dragged)
+        wait("the other pane is selected") { owner.testModel?.selection.pane == dragged }
+        ownerCaughtUp(owner, client)
+        try drag(to: target.convert(CGPoint(x: target.bounds.maxX - 8, y: target.bounds.midY), to: nil))
+        wait("the dock selects the dragged pane") { owner.testModel?.selection.pane == one && !session.editing() }
+        session.selectPane(dragged)
+        wait("the other pane is selected before the window-edge drop") { owner.testModel?.selection.pane == dragged }
+        ownerCaughtUp(owner, client)
+        try drag(to: target.convert(CGPoint(x: 4, y: target.bounds.midY), to: nil))
+        wait("the window-edge dock selects the dragged pane") { owner.testModel?.selection.pane == one && !session.editing() }
+        XCTAssertEqual(edits, [.swap(.init(other: dragged, pane: one)), .dock(.init(edge: .right, pane: one, target: dragged)),
+                               .dockWindow(.init(edge: .left, pane: one, window: WindowID(number: 1)))])
+    }
+
+    private func assertPaneClick(_ owner: WindowOwner, _ id: PaneID) throws {
+        let pane = try XCTUnwrap(owner.testSession?.pane(id))
+        owner.window.makeFirstResponder(nil)
+        XCTAssertFalse(owner.window.firstResponder === pane)
+        let point = pane.convert(CGPoint(x: pane.bounds.midX, y: pane.bounds.midY), to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            NSApp.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                windowNumber: owner.window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)))
+        }
+        XCTAssertTrue(owner.window.firstResponder === pane, "a pane receives a click after the drag monitor is removed")
+    }
+
+    func testPaneDragSpringLoadsWithoutSelectingAndCommitsOneVisit() throws {
+        let (owner, client) = try shown(#"[{"name":"s","windows":[{"name":"a","tree":{"split":"h","children":[\#(sleep),\#(sleep)]}},{"name":"b","tree":\#(sleep)},{"name":"c","tree":\#(sleep)}]}]"#)
+        let session = try XCTUnwrap(owner.testSession)
+        let source = PaneID(number: 2), target = PaneID(number: 3)
+        let first = WindowID(number: 1), second = WindowID(number: 2), third = WindowID(number: 3)
+        owner.sidebar.isCollapsed = false
+        owner.window.contentView?.superview?.layoutSubtreeIfNeeded()
+        let driver = try XCTUnwrap(session.windows[first])
+        let chrome = try XCTUnwrap(driver.visualChromes.first { $0.pane == source })
+        let start = chrome.convert(CGPoint(x: chrome.bounds.midX, y: 12), to: nil)
+        func event(_ type: NSEvent.EventType, _ point: CGPoint) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                windowNumber: owner.window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        }
+        func row(_ window: WindowID) throws -> CGPoint {
+            let list = owner.sidebar.list
+            let index = try XCTUnwrap(list.visualEntries.firstIndex { if case .pane(_, let row) = $0 { row.root == window } else { false } })
+            let rect = list.table.rect(ofRow: index)
+            return list.table.convert(CGPoint(x: rect.midX, y: rect.midY), to: nil)
+        }
+        let selection = try client.model().selection
+        let history = owner.testHistory
+        session.springLoadDelay = 0.01
+        try driver.beginDrag(source, event(.leftMouseDown, start))
+        try driver.continueDrag(event(.leftMouseDragged, row(second)))
+        wait("the second window spring-loads") { owner.shownWindow == second }
+        XCTAssertEqual(try client.model().selection, selection)
+        XCTAssertEqual(owner.testHistory, history)
+        let escape = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: owner.window.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+        NSApp.sendEvent(escape)
+        XCTAssertEqual(owner.shownWindow, first)
+        XCTAssertEqual(owner.testHistory, history)
+        XCTAssertFalse(driver.visualSidebarDragMonitoring)
+        XCTAssertNil(session.reorder.gesture)
+        try assertPaneClick(owner, PaneID(number: 1))
+
+        try driver.beginDrag(source, event(.leftMouseDown, start))
+        try driver.continueDrag(event(.leftMouseDragged, row(second)))
+        try driver.continueDrag(event(.leftMouseUp, row(second)))
+        XCTAssertEqual(owner.shownWindow, first)
+        XCTAssertEqual(windows(client).count, 3)
+
+        var shown: [WindowID] = []
+        let show = session.springLoadWindow
+        session.springLoadWindow = { shown.append($0); show($0) }
+        try driver.beginDrag(source, event(.leftMouseDown, start))
+        try driver.continueDrag(event(.leftMouseDragged, row(second)))
+        try driver.continueDrag(event(.leftMouseDragged, row(third)))
+        wait("the restarted timer shows only the third window") { owner.shownWindow == third }
+        XCTAssertEqual(shown, [third])
+        _ = try client.edit(.renameWindow(.init(name: "renamed", window: third)))
+        wait("an unrelated refresh arrives during the spring-load") { owner.testModel?.layout.layout.window(third)?.name == "renamed" }
+        XCTAssertEqual(owner.shownWindow, third)
+        XCTAssertEqual(try client.model().selection, selection)
+        driver.cancelDrag()
+        XCTAssertNil(session.reorder.gesture)
+
+        try driver.beginDrag(source, event(.leftMouseDown, start))
+        try driver.continueDrag(event(.leftMouseDragged, row(second)))
+        wait("the destination is ready") { owner.shownWindow == second && session.windows[second]?.visualGeometryReady == true }
+        let destination = try XCTUnwrap(session.windows[second])
+        let targetChrome = try XCTUnwrap(destination.visualChromes.first { $0.pane == target })
+        let end = targetChrome.convert(CGPoint(x: targetChrome.bounds.maxX - 30, y: targetChrome.bounds.midY), to: nil)
+        var edits: [KoSchema.Edit] = []
+        let submit = session.editSelecting
+        session.editSelecting = { edits.append($0); submit($0) }
+        try driver.continueDrag(event(.leftMouseDragged, end))
+        if case .panes(let id)? = owner.sidebar.list.paneDrag?.target { XCTAssertEqual(id, second) }
+        else { XCTFail("the arrived window keeps its outline over the pane area") }
+        try driver.continueDrag(event(.leftMouseUp, end))
+        XCTAssertEqual(edits, [.dock(.init(edge: .right, pane: source, target: target))])
+        wait("the move selects its pane") {
+            owner.shownWindow == second && owner.testModel?.selection.pane == source && owner.testNavigationIdle
+        }
+        XCTAssertEqual(owner.testHistory.target(.back), history.current)
+        XCTAssertNil(owner.testHistory.target(.forward))
+        XCTAssertNil(session.reorder.gesture)
+        XCTAssertFalse(driver.visualSidebarDragMonitoring)
+        try assertPaneClick(owner, target)
+    }
+
+    func testPaneDragKeepsArrivalWhileHoveringAndRefusesItsSource() throws {
+        let (owner, client) = try shown(#"[{"name":"s","windows":[{"name":"a","tree":{"split":"h","children":[\#(sleep),\#(sleep)]}},{"name":"b","tree":\#(sleep)},{"name":"c","tree":\#(sleep)}]}]"#)
+        let session = try XCTUnwrap(owner.testSession)
+        let source = PaneID(number: 2), first = WindowID(number: 1), second = WindowID(number: 2), third = WindowID(number: 3)
+        let driver = try XCTUnwrap(session.windows[first])
+        owner.sidebar.isCollapsed = false
+        owner.window.contentView?.superview?.layoutSubtreeIfNeeded()
+        let chrome = try XCTUnwrap(driver.visualChromes.first { $0.pane == source })
+        let start = chrome.convert(CGPoint(x: chrome.bounds.midX, y: 12), to: nil)
+        let ownEdge = chrome.convert(CGPoint(x: chrome.bounds.maxX - 4, y: chrome.bounds.midY), to: nil)
+        func event(_ type: NSEvent.EventType, _ point: CGPoint, _ flags: NSEvent.ModifierFlags = []) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: flags, timestamp: 0,
+                windowNumber: owner.window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        }
+        func row(_ window: WindowID) throws -> CGPoint {
+            let list = owner.sidebar.list
+            let index = try XCTUnwrap(list.visualEntries.firstIndex { if case .pane(_, let row) = $0 { row.root == window } else { false } })
+            let rect = list.table.rect(ofRow: index)
+            return list.table.convert(CGPoint(x: rect.midX, y: rect.midY), to: nil)
+        }
+        let layout = try client.model().layout.layout, history = owner.testHistory
+        var edits: [KoSchema.Edit] = []
+        let submit = session.editSelecting
+        session.editSelecting = { edits.append($0); submit($0) }
+        session.springLoadDelay = 60
+        for flags in [NSEvent.ModifierFlags(), .option] {
+            try driver.beginDrag(source, event(.leftMouseDown, start, flags))
+            try driver.continueDrag(event(.leftMouseDragged, row(third), flags))
+            try driver.continueDrag(event(.leftMouseDragged, ownEdge, flags))
+            try driver.continueDrag(event(.leftMouseUp, ownEdge, flags))
+            XCTAssertTrue(edits.isEmpty)
+            XCTAssertEqual(try client.model().layout.layout, layout)
+            XCTAssertEqual(owner.testHistory, history)
+        }
+        session.springLoadDelay = 0.01
+        try driver.beginDrag(source, event(.leftMouseDown, start))
+        try driver.continueDrag(event(.leftMouseDragged, row(second)))
+        wait("B is spring-loaded from A") { owner.shownWindow == second }
+        session.springLoadDelay = 60
+        try driver.continueDrag(event(.leftMouseDragged, row(third)))
+        XCTAssertTrue(session.springLoading)
+        _ = try client.edit(.renameWindow(.init(name: "refreshed", window: third)))
+        wait("the refresh arrives while C is hovered") { owner.testModel?.layout.layout.window(third)?.name == "refreshed" }
+        XCTAssertEqual(owner.shownWindow, second)
+        let destination = try XCTUnwrap(session.windows[second]?.visualChromes.first)
+        let point = destination.convert(CGPoint(x: destination.bounds.width * 0.82, y: destination.bounds.midY), to: nil)
+        try driver.continueDrag(event(.leftMouseDragged, point))
+        XCTAssertFalse(driver.visualSpringScheduled)
+        try driver.continueDrag(event(.leftMouseUp, point))
+        XCTAssertEqual(edits, [.dock(.init(edge: .right, pane: source, target: PaneID(number: 3)))])
+        wait("the pane arrives in B, not A's hidden layout") { owner.shownWindow == second && owner.testModel?.layout.layout.window(second)?.panes.contains(source) == true && owner.testNavigationIdle }
+    }
+
+    func testPaneDragArrivalInvalidationReleasesInputAndClaim() throws {
+        let (owner, client) = try shown(#"[{"name":"s","windows":[{"name":"a","tree":{"split":"h","children":[\#(sleep),\#(sleep)]}},{"name":"b","tree":{"split":"h","children":[\#(sleep),\#(sleep)]}}]}]"#)
+        let session = try XCTUnwrap(owner.testSession)
+        let source = PaneID(number: 2), first = WindowID(number: 1), second = WindowID(number: 2)
+        let driver = try XCTUnwrap(session.windows[first])
+        owner.sidebar.isCollapsed = false
+        owner.window.contentView?.superview?.layoutSubtreeIfNeeded()
+        session.springLoadDelay = 0.01
+        func event(_ type: NSEvent.EventType, _ point: CGPoint) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                windowNumber: owner.window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        }
+        func begin() throws {
+            let chrome = try XCTUnwrap(driver.visualChromes.first { $0.pane == source })
+            let start = chrome.convert(CGPoint(x: chrome.bounds.midX, y: 12), to: nil)
+            let list = owner.sidebar.list
+            let index = try XCTUnwrap(list.visualEntries.firstIndex { if case .pane(_, let row) = $0 { row.root == second } else { false } })
+            let rect = list.table.rect(ofRow: index)
+            let row = list.table.convert(CGPoint(x: rect.midX, y: rect.midY), to: nil)
+            try driver.beginDrag(source, event(.leftMouseDown, start))
+            try driver.continueDrag(event(.leftMouseDragged, row))
+            wait("the arrival is shown before invalidation") { owner.shownWindow == second }
+            XCTAssertTrue(driver.visualSidebarDragMonitoring)
+        }
+        let dragged = try XCTUnwrap(session.pane(source))
+        try begin()
+        let zoomed = try client.edit(.toggleZoom(.init(pane: PaneID(number: 3))))
+        let zoomedModel = try client.model()
+        owner.testModel = zoomedModel
+        session.update(zoomed.snapshot.layout.openSessions, shown: second, selected: zoomedModel.selection.pane, marks: zoomedModel.runtimeMarks)
+        XCTAssertEqual(owner.shownWindow, first)
+        XCTAssertFalse(driver.visualSidebarDragMonitoring)
+        XCTAssertTrue(session.pane(source) === dragged)
+        XCTAssertNil(session.reorder.gesture)
+        try assertPaneClick(owner, PaneID(number: 1))
+        _ = try client.edit(.toggleZoom(.init(pane: PaneID(number: 3))))
+        ownerCaughtUp(owner, client)
+        try begin()
+        let moved = try client.edit(.dock(.init(edge: .right, pane: source, target: PaneID(number: 3))))
+        let movedModel = try client.model()
+        owner.testModel = movedModel
+        session.update(moved.snapshot.layout.openSessions, shown: second, selected: movedModel.selection.pane, marks: movedModel.runtimeMarks)
+        XCTAssertEqual(owner.shownWindow, first)
+        XCTAssertFalse(driver.visualSidebarDragMonitoring)
+        let destination = try XCTUnwrap(session.windows[second])
+        XCTAssertTrue(destination.displayedPanes.contains { $0 === dragged })
+        XCTAssertTrue(session.pane(source) === dragged)
+        XCTAssertEqual(destination.subviews.compactMap { $0 as? PaneView }.filter { $0.pane == source }.count, 1)
+        XCTAssertNil(session.reorder.gesture)
+        try assertPaneClick(owner, PaneID(number: 1))
+    }
+
+    func testPaneDragRevalidatesAHoveredWindowThatZoomsBeforeTheDelay() throws {
+        let (owner, client) = try shown(#"[{"name":"s","windows":[{"name":"a","tree":\#(sleep)},{"name":"b","tree":{"split":"h","children":[\#(sleep),\#(sleep)]}}]}]"#)
+        let session = try XCTUnwrap(owner.testSession)
+        let source = PaneID(number: 1), first = WindowID(number: 1), second = WindowID(number: 2)
+        owner.sidebar.isCollapsed = false
+        owner.window.contentView?.superview?.layoutSubtreeIfNeeded()
+        let driver = try XCTUnwrap(session.windows[first])
+        let chrome = try XCTUnwrap(driver.visualChromes.first { $0.pane == source })
+        let start = chrome.convert(CGPoint(x: chrome.bounds.midX, y: 12), to: nil)
+        let list = owner.sidebar.list
+        let index = try XCTUnwrap(list.visualEntries.firstIndex { if case .pane(_, let row) = $0 { row.root == second } else { false } })
+        let rect = list.table.rect(ofRow: index)
+        let row = list.table.convert(CGPoint(x: rect.midX, y: rect.midY), to: nil)
+        func event(_ type: NSEvent.EventType, _ point: CGPoint) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                windowNumber: owner.window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        }
+        session.springLoadDelay = 0.01
+        try driver.beginDrag(source, event(.leftMouseDown, start))
+        try driver.continueDrag(event(.leftMouseDragged, row))
+        XCTAssertTrue(driver.visualSpringScheduled)
+        let edited = try client.edit(.toggleZoom(.init(pane: PaneID(number: 2))))
+        let sessionZoomed = session.zoomed, sidebarZoomed = list.zoomed
+        defer { session.zoomed = sessionZoomed; list.zoomed = sidebarZoomed; driver.cancelDrag() }
+        session.zoomed = { edited.snapshot.layout.window($0)?.effectiveZoom != nil }
+        list.zoomed = session.zoomed
+        session.update(edited.snapshot.layout.openSessions, shown: first, selected: source, marks: [:])
+        XCTAssertFalse(driver.visualSpringScheduled)
+        XCTAssertTrue(driver.visualSidebarDragMonitoring)
+        XCTAssertEqual(owner.sidebar.paneDrop(at: row, source: source), .refuses)
+        XCTAssertEqual(owner.shownWindow, first)
+        XCTAssertTrue(driver.visualSidebarDragMonitoring)
+        XCTAssertNil(list.paneDrag?.target)
+        XCTAssertEqual(owner.sidebar.paneDrop(at: row, source: source), .refuses)
+    }
+
+    func testPaneDragArrivalRejectsCentreAcceptsWindowEdgeAndClosesEmptySource() throws {
+        let (owner, client) = try shown(#"[{"name":"s","windows":[{"name":"a","tree":\#(sleep)},{"name":"b","tree":\#(sleep)},{"name":"zoomed","tree":{"split":"h","children":[\#(sleep),\#(sleep)]}}]},{"name":"other","windows":[{"name":"other","tree":\#(sleep)}]}]"#)
+        let session = try XCTUnwrap(owner.testSession)
+        let source = PaneID(number: 1), target = PaneID(number: 2), first = WindowID(number: 1), second = WindowID(number: 2)
+        _ = try client.edit(.toggleZoom(.init(pane: PaneID(number: 3))))
+        ownerCaughtUp(owner, client)
+        owner.sidebar.isCollapsed = false
+        owner.window.contentView?.superview?.layoutSubtreeIfNeeded()
+        let driver = try XCTUnwrap(session.windows[first])
+        let chrome = try XCTUnwrap(driver.visualChromes.first { $0.pane == source })
+        let start = chrome.convert(CGPoint(x: chrome.bounds.midX, y: 12), to: nil)
+        func event(_ type: NSEvent.EventType, _ point: CGPoint) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                windowNumber: owner.window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        }
+        func row(_ window: WindowID) throws -> CGPoint {
+            let list = owner.sidebar.list
+            let index = try XCTUnwrap(list.visualEntries.firstIndex { if case .pane(_, let row) = $0 { row.root == window } else { false } })
+            let rect = list.table.rect(ofRow: index)
+            return list.table.convert(CGPoint(x: rect.midX, y: rect.midY), to: nil)
+        }
+        owner.sidebarContents = { [weak owner] current in
+            guard let owner, let snapshot = current.snapshot, let selected = current.target else { return .current(current) }
+            let sections = snapshot.sessions.compactMap { nodes -> SessionSection? in
+                guard let windows = owner.testModel?.layout.layout.openSessions.first(where: { $0.id == nodes.id })?.windows,
+                      let window = windows.first else { return nil }
+                return SessionSection(target: .init(place: selected.place, instance: selected.instance, session: nodes.id), name: nodes.name, place: .local,
+                    presence: nodes.id == selected.session ? .selected : .unshown, snapshot: snapshot,
+                    scope: .init(session: nodes.id, presentation: .selected(window: window.id, pane: snapshot.client), windows: windows.map(\.id)), projection: current.projection)
+            }
+            return .all([.local(selected.place, .ready, sections)])
+        }
+        owner.refreshSidebar()
+        owner.sidebar.list.layoutSubtreeIfNeeded()
+        for refused in [first, WindowID(number: 3), WindowID(number: 4)] {
+            XCTAssertEqual(try owner.sidebar.paneDrop(at: row(refused), source: source), .refuses)
+        }
+        let list = owner.sidebar.list
+        let head = try XCTUnwrap(list.visualEntries.firstIndex { if case .session(let header) = $0 { header.target != list.visualTarget } else { false } })
+        let headRect = list.table.rect(ofRow: head)
+        XCTAssertEqual(owner.sidebar.paneDrop(at: list.table.convert(CGPoint(x: headRect.midX, y: headRect.midY), to: nil), source: source), .refuses)
+        session.springLoadDelay = 0.01
+        let history = owner.testHistory
+        var edits: [KoSchema.Edit] = []
+        let submit = session.editSelecting
+        session.editSelecting = { edits.append($0); submit($0) }
+        for centre in [true, false] {
+            try driver.beginDrag(source, event(.leftMouseDown, start))
+            try driver.continueDrag(event(.leftMouseDragged, row(second)))
+            wait("the other window spring-loads") { owner.shownWindow == second }
+            let destination = try XCTUnwrap(session.windows[second])
+            let targetChrome = try XCTUnwrap(destination.visualChromes.first { $0.pane == target })
+            let end = targetChrome.convert(CGPoint(x: centre ? targetChrome.bounds.midX : targetChrome.bounds.maxX - 4, y: targetChrome.bounds.midY), to: nil)
+            try driver.continueDrag(event(.leftMouseDragged, end))
+            try driver.continueDrag(event(.leftMouseUp, end))
+            if centre {
+                XCTAssertTrue(edits.isEmpty)
+                XCTAssertEqual(owner.shownWindow, first)
+                XCTAssertEqual(owner.testHistory, history)
+            }
+        }
+        XCTAssertEqual(edits, [.dockWindow(.init(edge: .right, pane: source, window: second))])
+        wait("the sole pane moves and its window closes") { self.windows(client).count == 3 && owner.testModel?.selection.pane == source && owner.testNavigationIdle }
+        XCTAssertFalse(windows(client).contains { $0.id == first })
+        XCTAssertEqual(owner.shownWindow, second)
+        XCTAssertNil(owner.window.attachedSheet)
+    }
+
+    func testFloatMoveReleasedOverSidebarCommits() throws {
+        let (owner, client) = try shown(#"[{"name":"s","windows":[{"name":"w","tree":{"split":"h","children":[\#(sleep),\#(sleep)]}}]}]"#)
+        let session = try XCTUnwrap(owner.testSession)
+        let pane = PaneID(number: 2)
+        session.paneCommand(.float, pane)
+        wait("the float is ready") { session.pane(pane)?.window is FloatWindow && !session.editing() }
+        owner.sidebar.isCollapsed = false
+        owner.window.contentView?.superview?.layoutSubtreeIfNeeded()
+        let host = try XCTUnwrap(session.pane(pane)?.window as? FloatWindow)
+        let driver = try XCTUnwrap(session.floatLayer(of: pane))
+        let start = host.convertPoint(toScreen: host.content.convert(CGPoint(x: host.content.chrome.midX, y: host.content.chrome.minY + 12), to: nil))
+        let end = owner.window.convertPoint(toScreen: owner.sidebar.list.convert(CGPoint(x: owner.sidebar.list.bounds.midX, y: owner.sidebar.list.bounds.midY), to: nil))
+        func event(_ type: NSEvent.EventType, _ screen: CGPoint) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: host.convertPoint(fromScreen: screen), modifierFlags: [], timestamp: 0,
+                windowNumber: host.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        }
+        let submit = session.edit
+        var edits: [KoSchema.Edit] = []
+        session.edit = { edit, key in edits.append(edit); submit(edit, key) }
+        driver.beginDrag(pane, try event(.leftMouseDown, start))
+        driver.continueDrag(try event(.leftMouseDragged, end))
+        let released = host.frame
+        driver.continueDrag(try event(.leftMouseUp, end))
+        wait("the move settles") { !session.editing() }
+        XCTAssertEqual(edits.count, 1)
+        guard case .float? = edits.first else { return XCTFail("a float move sends a float edit") }
+        XCTAssertEqual(host.frame, released)
+        XCTAssertEqual(floats(client).map(\.pane), [pane])
+    }
+
+    func testGripReleaseOnChromeCancels() throws {
+        let (owner, client) = try shown(#"[{"name":"s","windows":[{"name":"w","tree":{"split":"h","children":[\#(sleep),\#(sleep)]}}]}]"#)
+        let session = try XCTUnwrap(owner.testSession)
+        let terminal = try XCTUnwrap(session.windows[WindowID(number: 1)])
+        let source = PaneID(number: 1)
+        let chrome = try XCTUnwrap(terminal.visualChromes.first { $0.pane == source })
+        let start = chrome.convert(CGPoint(x: chrome.bounds.midX, y: 12), to: nil)
+        var edits: [KoSchema.Edit] = []
+        session.edit = { edit, _ in edits.append(edit) }
+        session.editSelecting = { edits.append($0) }
+        func event(_ type: NSEvent.EventType, _ point: CGPoint, _ flags: NSEvent.ModifierFlags) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: flags, timestamp: 0,
+                windowNumber: owner.window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        }
+        for mode in 0..<3 {
+            owner.sidebar.isCollapsed = mode != 0
+            if mode == 2 { owner.sidebar.focusSidebar(nil); XCTAssertTrue(owner.sidebar.isFloating) }
+            owner.window.contentView?.superview?.layoutSubtreeIfNeeded()
+            owner.sidebar.viewDidLayout()
+            let target: NSView = mode == 1 ? owner.sidebar.tabs : owner.sidebar.list
+            let end = target.convert(CGPoint(x: target.bounds.midX, y: target.bounds.midY), to: nil)
+            for flags in [NSEvent.ModifierFlags(), .option] {
+                terminal.beginDrag(source, try event(.leftMouseDown, start, flags))
+                terminal.continueDrag(try event(.leftMouseDragged, end, flags))
+                terminal.continueDrag(try event(.leftMouseUp, end, flags))
+                XCTAssertTrue(edits.isEmpty, "a grip release on chrome sends no edit")
+            }
+        }
+        XCTAssertTrue(floats(client).isEmpty)
     }
 
     func testADroppedPaneSwapsOrDocks() throws {

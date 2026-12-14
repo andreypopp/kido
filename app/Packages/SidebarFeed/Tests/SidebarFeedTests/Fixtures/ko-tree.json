@@ -14,9 +14,6 @@
           "windows" : [
             {
               "cols" : 80,
-              "floats" : [
-
-              ],
               "focus" : "pane_1",
               "id" : "window_1",
               "name" : "build",
@@ -42,9 +39,6 @@
             },
             {
               "cols" : 80,
-              "floats" : [
-
-              ],
               "focus" : "pane_3",
               "id" : "window_2",
               "name" : "running",
@@ -60,9 +54,6 @@
             },
             {
               "cols" : 80,
-              "floats" : [
-
-              ],
               "focus" : "pane_4",
               "id" : "window_3",
               "name" : "failed",
@@ -78,9 +69,6 @@
             },
             {
               "cols" : 80,
-              "floats" : [
-
-              ],
               "focus" : "pane_5",
               "id" : "window_4",
               "name" : "pi",
@@ -96,9 +84,6 @@
             },
             {
               "cols" : 80,
-              "floats" : [
-
-              ],
               "focus" : "pane_7",
               "id" : "window_6",
               "name" : "first",
@@ -114,9 +99,6 @@
             },
             {
               "cols" : 80,
-              "floats" : [
-
-              ],
               "focus" : "pane_8",
               "id" : "window_7",
               "name" : "nested",
@@ -132,9 +114,6 @@
             },
             {
               "cols" : 80,
-              "floats" : [
-
-              ],
               "focus" : "pane_9",
               "id" : "window_8",
               "name" : "ended",
@@ -148,6 +127,9 @@
 
               }
             }
+          ],
+          "floats" : [
+
           ]
         },
         {
@@ -160,9 +142,6 @@
           "windows" : [
             {
               "cols" : 80,
-              "floats" : [
-
-              ],
               "focus" : "pane_6",
               "id" : "window_5",
               "name" : "plain",
@@ -176,6 +155,9 @@
 
               }
             }
+          ],
+          "floats" : [
+
           ]
         }
       ]

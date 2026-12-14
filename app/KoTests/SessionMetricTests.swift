@@ -24,7 +24,7 @@ import XCTest
         session.surface = { model.pane($0)?.surface }
         let listing = model.layout.layout.windows
         let id = try XCTUnwrap(listing.first?.id)
-        session.update(listing, shown: id, selected: nil, marks: [:])
+        session.update(model.layout.layout.openSessions, shown: id, selected: nil, marks: [:])
         let view = try XCTUnwrap(session.windows[id])
         view.isHidden = false
         addTeardownBlock { @MainActor in session.close(); window.close() }

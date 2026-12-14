@@ -550,7 +550,7 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
         toolbar.frame = chrome.toolbarFrame
         toolbar.alphaValue = 1
         var commands: [PaneCommand] = []
-        toolbar.update(command: { commands.append($0) }, zoomed: false, canZoom: false, floatState: nil, drag: { _ in })
+        toolbar.update(command: { commands.append($0) }, zoomed: false, canZoom: false, canDrag: false, floatState: nil, drag: { _ in })
         let split = try XCTUnwrap(toolbar.subviews.compactMap { $0 as? IconButton }.first { $0.toolTip == "Split right" })
         let splitPoint = split.convert(NSPoint(x: split.bounds.midX, y: split.bounds.midY), to: nil)
         XCTAssertTrue(root.hitTest(root.convert(splitPoint, from: nil)) === split)
@@ -1485,6 +1485,9 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
         XCTAssertEqual(rgb, hex == "fff9ec" ? [255, 249, 236] : [23, 23, 23])
         let list = owner.sidebar.list
         list.showFixture(sidebarFixture())
+        for pane in [PaneID(number: 936), PaneID(number: 934)] {
+            XCTAssertEqual(list.visualRows.first { $0.target?.pane == pane }?.status, .working)
+        }
         for floating in [false, true] {
             owner.sidebar.dismissFloating()
             owner.sidebar.isCollapsed = floating
@@ -1625,9 +1628,9 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
     func testWindowSelectionTargetsSession() {
         let model = SessionModel(session: SessionID(number: 3), windows: [.init(id: WindowID(number: 7), name: "w")], window: WindowID(number: 7))
         XCTAssertEqual(model.select(.number(1)), Navigation.selectWindow(SessionID(number: 3), WindowID(number: 7)), "selection must target the tab's session")
-        let lone = KoSchema.Window(cols: 80, floats: [], focus: PaneID(number: 0), id: WindowID(number: 0), name: "w", rows: 24,
+        let lone = KoSchema.Window(cols: 80, focus: PaneID(number: 0), id: WindowID(number: 0), name: "w", rows: 24,
                                      tree: .leaf(KoSchema.Leaf(cols: 80, pane: PaneID(number: 0), rows: 24)), vars: [:])
-        XCTAssertNil(PaneCommand.window(.number(1)).action(PaneID(number: 0), in: lone, new: KoSchema.CreatePane(), cell: .zero))
+        XCTAssertNil(PaneCommand.window(.number(1)).action(PaneID(number: 0), in: lone, session: KoSchema.OpenSession(floats: [], id: SessionID(number: 0), name: "s", vars: [:], windows: [lone]), new: KoSchema.CreatePane(), cell: .zero))
         XCTAssertEqual(model.select(.next), .switchWindow(next: true))
         XCTAssertEqual(model.select(.previous), .switchWindow(next: false))
         XCTAssertEqual(SessionModel().select(.next), .switchWindow(next: true))
@@ -1659,9 +1662,9 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
         let view = NSApp.mainMenu?.items.first { $0.title == "View" }?.submenu
         XCTAssertFalse(view?.items.contains { $0.title.contains("Window in Sidebar") } == true)
         XCTAssertFalse(view?.items.contains { ["j", "k"].contains($0.keyEquivalent) && $0.keyEquivalentModifierMask == [.command, .control] } == true)
-        let lone = KoSchema.Window(cols: 80, floats: [], focus: PaneID(number: 0), id: WindowID(number: 0), name: "w", rows: 24,
+        let lone = KoSchema.Window(cols: 80, focus: PaneID(number: 0), id: WindowID(number: 0), name: "w", rows: 24,
                                      tree: .leaf(KoSchema.Leaf(cols: 80, pane: PaneID(number: 0), rows: 24)), vars: [:])
-        XCTAssertNil(PaneCommand.newWindow(.shell).action(PaneID(number: 0), in: lone, new: KoSchema.CreatePane(), cell: .zero))
+        XCTAssertNil(PaneCommand.newWindow(.shell).action(PaneID(number: 0), in: lone, session: KoSchema.OpenSession(floats: [], id: SessionID(number: 0), name: "s", vars: [:], windows: [lone]), new: KoSchema.CreatePane(), cell: .zero))
     }
 
     func testSessionShortcutsNavigateOnce() {
@@ -1689,6 +1692,22 @@ func assertPaperPixel(_ image: NSBitmapImageRep, x: Int, y: Int, expected: [Doub
         XCTAssertFalse(sidebar.isFloating, "offline must remove floating Outside blocker")
         XCTAssertTrue(sidebar.isCollapsed)
         sidebar.dismissFloating()
+    }
+
+    func testPaneToolbarTooltipsAndDisabledGrip() throws {
+        let board = NSPasteboard(name: .init("toolbar-rules-" + UUID().uuidString))
+        defer { board.releaseGlobally() }
+        let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: board))
+        let toolbar = PaneToolbar(runtime: runtime)
+        toolbar.update(command: { _ in }, zoomed: true, canZoom: true, canDrag: false, floatState: .cannotFloat, drag: { _ in })
+        let buttons = toolbar.subviews.compactMap { $0 as? IconButton }
+        for button in buttons { XCTAssertEqual(button.toolTip, button.accessibilityLabel()) }
+        let grip = try XCTUnwrap(buttons.first { $0.accessibilityLabel() == "Drag pane" })
+        XCTAssertFalse(grip.isHidden)
+        XCTAssertFalse(grip.isEnabled)
+        XCTAssertEqual(grip.alphaValue, 0.35)
+        toolbar.update(command: { _ in }, zoomed: false, canZoom: true, canDrag: true, floatState: .dock, drag: { _ in })
+        XCTAssertEqual(buttons.first { $0.accessibilityLabel() == "Dock pane" }?.toolTip, "Dock pane")
     }
 
     func testToolbarHitRegions() throws {

@@ -132,14 +132,14 @@ import KoModel
             let runtime = KoSchema.ClientRuntime(kind: .ssh, name: "buildbox", source: .config, state: .up)
             var snapshot = fixtureSnapshot(window: 1, pane: 1, [("main", [
                 .window(.init(id: WindowID(number: 1), children: [
-                    fixtureItem(1, window: 1, "make verify", shellLifecycle(.running(.init(fullscreen: false, origin: .command(.init(command: "make verify", startedAt: fixtureSince))))), records: [.working(.init(id: "compile", started: fixtureSince))], mark: .running),
-                    fixtureItem(2, window: 1, "review", piLifecycle(session: "review"), records: [
+                    fixtureItem(1, "make verify", shellLifecycle(.running(.init(fullscreen: false, origin: .command(.init(command: "make verify", startedAt: fixtureSince))))), records: [.working(.init(id: "compile", started: fixtureSince))], mark: .running),
+                    fixtureItem(2, "review", piLifecycle(session: "review"), records: [
                         .working(.init(id: "checks", title: "Checks")),
                         .idle(.init(id: "checks/lint", title: "Lint")),
                         .idle(.init(id: "checks/tests", title: "Tests")),
                     ]),
-                    fixtureItem(3, window: 1, parent: 2, "unit tests", shellLifecycle()),
-                    fixtureItem(4, window: 1, parent: 2, "checks", shellLifecycle()),
+                    fixtureItem(3, parent: 2, "unit tests", shellLifecycle()),
+                    fixtureItem(4, parent: 2, "checks", shellLifecycle()),
                 ])),
                 fixtureNode(5, "Terminal", shellLifecycle()),
             ])])
@@ -194,11 +194,11 @@ import KoModel
                 if state == "config-error" { section.configError = "/Users/me/.config/ko/config.yaml: runtimes: gpu-1: unknown field \"prot\"" }
                 var tree: [Node] = [
                     .window(.init(id: WindowID(number: 1), children: [
-                        fixtureItem(1, window: 1, "make verify", shellLifecycle(.running(.init(fullscreen: false, origin: .command(.init(command: "make verify", startedAt: fixtureSince))))), mark: .running),
-                        fixtureItem(2, window: 1, "Terminal", shellLifecycle()),
-                        fixtureItem(3, window: 1, "kido-app", piLifecycle(session: "s3")),
-                        fixtureItem(4, window: 1, parent: 3, "make e2e", shellLifecycle(.running(.init(fullscreen: false, origin: .command(.init(command: "make e2e", startedAt: fixtureSince))))), mark: .running),
-                        fixtureItem(5, window: 1, parent: 3, "pi-review", piLifecycle(.waiting(.init()), session: "s5"), mark: .waiting),
+                        fixtureItem(1, "make verify", shellLifecycle(.running(.init(fullscreen: false, origin: .command(.init(command: "make verify", startedAt: fixtureSince))))), mark: .running),
+                        fixtureItem(2, "Terminal", shellLifecycle()),
+                        fixtureItem(3, "kido-app", piLifecycle(session: "s3")),
+                        fixtureItem(4, parent: 3, "make e2e", shellLifecycle(.running(.init(fullscreen: false, origin: .command(.init(command: "make e2e", startedAt: fixtureSince))))), mark: .running),
+                        fixtureItem(5, parent: 3, "pi-review", piLifecycle(.waiting(.init()), session: "s5"), mark: .waiting),
                     ])),
                     fixtureNode(6, "nvidia-smi", shellLifecycle(.unknown), mark: .failed),
                     fixtureNode(7, "Terminal", shellLifecycle()),

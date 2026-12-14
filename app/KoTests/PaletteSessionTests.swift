@@ -18,7 +18,8 @@ import XCTest
         wait("session directory") { owner.connection.model != nil && owner.testBanner.isHidden }
         let rows = app.sessionEntries(owner: owner)
         let row = try XCTUnwrap(rows.first)
-        XCTAssertEqual(row.symbol, "rectangle.stack")
+        if case .symbol(let name) = row.icon { XCTAssertEqual(name, "rectangle.stack") }
+        else { XCTFail("the session row has its stack icon") }
         XCTAssertEqual(row.detail, "Session · Local · this window")
         XCTAssertEqual(app.paletteEntries(owner: owner, responder: nil).first?.id, row.id)
         XCTAssertEqual(PaletteEntry.ranked(rows, query: "session local").count, 1)
@@ -49,6 +50,108 @@ import XCTest
         XCTAssertEqual(app.owners.count, 2)
         owner.connection.close()
         XCTAssertNotNil(row.check())
+    }
+
+    func testMovePaneWindowAndPlaceSteps() throws {
+        let dir = try serverWithWindows([2, 1, 2])
+        let board = NSPasteboard(name: .init(UUID().uuidString))
+        defer { board.releaseGlobally() }
+        let app = AppDelegate(runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)))
+        app.testConfigureConnection = { $0.testEndpoint = .unix(dir + "/socket"); $0.testServerDir = dir }
+        let owner = try XCTUnwrap(app.open(.local))
+        defer { app.closePalette(); app.owners.forEach { $0.close() }; app.connections.forEach { $0.close() } }
+        wait("the layout is ready") { owner.connection.model != nil && owner.testBanner.isHidden && owner.testSession?.pane(PaneID(number: 1)) != nil }
+        let pane = PaneID(number: 1), window = WindowID(number: 2)
+        let responder = try XCTUnwrap(owner.testSession?.pane(pane))
+        let root = try XCTUnwrap(app.paletteEntries(owner: owner, responder: responder).first { $0.title == "Move Pane to Window…" })
+        guard case .enter(.move(.window(let source))) = root.operation else { return XCTFail("the root row opens the window step") }
+        XCTAssertEqual(source, pane)
+        XCTAssertEqual(root.detail, "")
+        let rows = PaletteEntry.moveStep(.window(pane: pane), owner: owner)
+        XCTAssertEqual(rows.map(\.id), [.moveWindow(window), .moveWindow(WindowID(number: 3)), .moveNewWindow])
+        XCTAssertEqual(rows.compactMap { if case .number(let number) = $0.icon { number } else { nil } }, [2, 3])
+        XCTAssertEqual(rows.last?.detail, "the pane alone")
+        XCTAssertEqual(PaletteEntry.moveStep(.window(pane: PaneID(number: 3)), owner: owner).map(\.id), [.moveWindow(WindowID(number: 1)), .moveWindow(WindowID(number: 3))])
+        let client = try XCTUnwrap(owner.testClient)
+        _ = try client.edit(.toggleZoom(.init(pane: PaneID(number: 4))))
+        ownerCaughtUp(owner, client)
+        let zoomed = try XCTUnwrap(PaletteEntry.moveStep(.window(pane: pane), owner: owner).first { $0.id == .moveWindow(WindowID(number: 3)) })
+        XCTAssertTrue(zoomed.inert)
+        XCTAssertEqual(zoomed.detail, "zoomed")
+        let places = PaletteEntry.moveStep(.place(pane: pane, window: window), owner: owner)
+        XCTAssertEqual(places.map(\.id), (0..<6).map(PaletteEntry.ID.movePlace))
+        XCTAssertTrue(places[0].title.hasPrefix("Right of "))
+        XCTAssertEqual(places[4].title, "Right edge of the window")
+        XCTAssertEqual(places[5].title, "Bottom edge of the window")
+        let palette = PaletteView(runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)), entries: [])
+        palette.moveEntries = { PaletteEntry.moveStep($0, owner: owner) }
+        palette.enter(.move(.window(pane: pane)))
+        XCTAssertEqual(palette.field.placeholderString, "Window")
+        var choices = 0
+        palette.chooseEntry = { _, _ in choices += 1 }
+        palette.choose(1)
+        XCTAssertEqual(choices, 0)
+        XCTAssertNil(palette.error)
+        palette.enter(.move(.place(pane: pane, window: window)))
+        XCTAssertEqual(palette.field.placeholderString, "Place")
+        XCTAssertTrue(palette.control(palette.field, textView: NSTextView(), doCommandBy: #selector(NSResponder.cancelOperation(_:))))
+        XCTAssertEqual(palette.mode, .move(.window(pane: pane)))
+        XCTAssertTrue(palette.control(palette.field, textView: NSTextView(), doCommandBy: #selector(NSResponder.cancelOperation(_:))))
+        XCTAssertEqual(palette.mode, .root)
+        palette.chooseEntry = { entry, _ in
+            switch entry.operation {
+            case .enter(let mode): palette.enter(mode)
+            case .run(let action): action()
+            default: XCTFail("a move row enters a step or runs a move")
+            }
+        }
+        palette.enter(.move(.window(pane: pane)))
+        for _ in 0..<2 {
+            XCTAssertTrue(palette.control(palette.field, textView: NSTextView(), doCommandBy: #selector(NSResponder.insertNewline(_:))))
+        }
+        wait("the move arrives selected") { owner.shownWindow == window && owner.testModel?.selection.pane == pane && owner.testNavigationIdle }
+        XCTAssertEqual(owner.testHistory.target(.back), .init(session: SessionID(number: 1), window: WindowID(number: 1), pane: PaneID(number: 2)))
+        owner.navigateHistoryBack(nil)
+        wait("Back selects the source window's repaired focus") { owner.shownWindow == WindowID(number: 1) && owner.testModel?.selection.pane == PaneID(number: 2) && owner.testNavigationIdle }
+        XCTAssertEqual(owner.testHistory.target(.forward), .init(session: SessionID(number: 1), window: window, pane: pane))
+        owner.navigateHistoryForward(nil)
+        wait("Forward selects the moved pane") { owner.shownWindow == window && owner.testModel?.selection.pane == pane && owner.testNavigationIdle }
+        let sourceView = try XCTUnwrap(owner.testSession?.pane(pane))
+        owner.testSession?.paneCommand(.zoom, pane)
+        wait("the moved pane is zoomed") { owner.testModel?.layout.layout.window(window)?.effectiveZoom == pane }
+        XCTAssertFalse(app.paletteEntries(owner: owner, responder: sourceView).contains { $0.title == "Move Pane to Window…" })
+        owner.testSession?.paneCommand(.zoom, pane)
+        wait("the zoom ends") { owner.testModel?.layout.layout.window(window)?.effectiveZoom == nil }
+        owner.testSession?.paneCommand(.float, pane)
+        wait("the pane floats") { owner.testModel?.layout.layout.openSessions.first?.floats.contains { $0.pane == pane } == true }
+        XCTAssertFalse(app.paletteEntries(owner: owner, responder: sourceView).contains { $0.title == "Move Pane to Window…" })
+    }
+
+    func testMovePaneWindowEdgeAndNewWindowArrivals() throws {
+        let dir = try serverWithWindows([2, 1])
+        let board = NSPasteboard(name: .init(UUID().uuidString))
+        defer { board.releaseGlobally() }
+        let app = AppDelegate(runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)))
+        app.testConfigureConnection = { $0.testEndpoint = .unix(dir + "/socket"); $0.testServerDir = dir }
+        let owner = try XCTUnwrap(app.open(.local))
+        defer { app.owners.forEach { $0.close() }; app.connections.forEach { $0.close() } }
+        let pane = PaneID(number: 1), destination = WindowID(number: 2)
+        wait("the layout is ready") { owner.testSession?.pane(pane) != nil && owner.testModel?.layout.layout.windows.count == 2 }
+        let edge = try XCTUnwrap(PaletteEntry.moveStep(.place(pane: pane, window: destination), owner: owner).first { $0.id == .movePlace(4) })
+        guard case .run(let moveEdge) = edge.operation else { return XCTFail("the edge row runs its move") }
+        moveEdge()
+        wait("the edge move arrives") { owner.shownWindow == destination && owner.testModel?.selection.pane == pane && owner.testNavigationIdle }
+        XCTAssertEqual(owner.testModel?.layout.layout.window(destination)?.panes, [PaneID(number: 3), pane])
+        let new = try XCTUnwrap(PaletteEntry.moveStep(.window(pane: pane), owner: owner).last)
+        XCTAssertEqual(new.id, .moveNewWindow)
+        guard case .run(let moveNew) = new.operation else { return XCTFail("New Window runs its move") }
+        moveNew()
+        wait("the new window arrives selected") {
+            owner.testModel?.layout.layout.windows.count == 3 && owner.shownWindow != destination && owner.testModel?.selection.pane == pane && owner.testNavigationIdle
+        }
+        let created = try XCTUnwrap(owner.shownWindow)
+        XCTAssertEqual(owner.testModel?.layout.layout.window(created)?.panes, [pane])
+        XCTAssertEqual(owner.testHistory.target(.back), .init(session: SessionID(number: 1), window: destination, pane: PaneID(number: 3)))
     }
 
     func testCommandReturnOnlyChoosesSessions() throws {

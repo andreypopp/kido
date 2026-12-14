@@ -80,7 +80,7 @@ import XCTest
         if restoration == .floatingPane {
             local = try server()
             let pane = #"{"new":{"command":{"type":"argv","argv":["/bin/sleep","60"]}}}"#
-            try put(#"{"revision":0,"layout":{"sessions":[{"name":"s","windows":[{"name":"w","tree":{"pane":\#(pane)},"floats":[{"pane":\#(pane),"x":2,"y":2,"cols":30,"rows":8}]}]}]}}"#, dir: local)
+            try put(#"{"revision":0,"layout":{"sessions":[{"name":"s","windows":[{"name":"w","tree":{"pane":\#(pane)}}],"floats":[{"pane":\#(pane),"x":2,"y":2,"cols":30,"rows":8}]}]}}"#, dir: local)
         } else { local = try serverWithWindows([1, 2]) }
         let remote = try serverWithWindows([1])
         let board = NSPasteboard(name: .init("session-return-" + UUID().uuidString))
@@ -96,7 +96,7 @@ import XCTest
         let model = try client.model()
         let session = try XCTUnwrap(model.layout.layout.openSessions.first)
         let window = try XCTUnwrap(session.windows.last)
-        let pane = try XCTUnwrap(restoration == .floatingPane ? window.floats.last?.pane : window.panes.last)
+        let pane = try XCTUnwrap(restoration == .floatingPane ? client.model().layout.layout.openSessions.first?.floats.last?.pane : window.panes.last)
         let position = try XCTUnwrap(owner.projection.placements[pane])
         owner.perform(.jump(position))
         wait("window two and its last pane selected") { owner.testNavigationIdle && owner.snapshot?.client == position }
@@ -463,7 +463,7 @@ import XCTest
         let session = try XCTUnwrap(model.layout.layout.openSessions.first)
         let target = SessionMenuRow.Target(place: directory.id, instance: ServerInstance(model.instance), session: session.id)
         let pane = try XCTUnwrap(session.windows.last?.panes.last)
-        let window = try XCTUnwrap(model.layout.layout.locate(pane)?.window.id)
+        let window = try XCTUnwrap(model.layout.layout.windows.first { $0.panes.contains(pane) }?.id)
         var changed = model
         let index = try XCTUnwrap(changed.panes.firstIndex { $0.id == pane })
         changed.panes[index].label = "Changed remote pane"
@@ -500,7 +500,7 @@ import XCTest
         let existing = try XCTUnwrap(app.open(.local, initialTarget: .init(instance: localTarget.instance, session: localTarget.session)))
         wait("existing local owner") { existing.snapshot != nil && existing.testBanner.isHidden }
         let localPane = try XCTUnwrap(localSession.windows.last?.panes.last)
-        let localWindow = try XCTUnwrap(localModel.layout.layout.locate(localPane)?.window.id)
+        let localWindow = try XCTUnwrap(localModel.layout.layout.windows.first { $0.panes.contains(localPane) }?.id)
         app.activateSession(.init(target: localTarget, selection: .pane(.init(session: localSession.id, window: localWindow, pane: localPane), record: nil)), in: owner)
         wait("other owner selects exact pane") { existing.snapshot?.client.pane == localPane }
         XCTAssertTrue(owner.connection === directory)
@@ -618,7 +618,7 @@ import XCTest
     func testSwitchTransfersFloatsAndLastDepartureClosesThem() throws {
         let local = try server(), remote = try serverWithWindows([1])
         let pane = #"{"new":{"command":{"type":"argv","argv":["/bin/sleep","60"]}}}"#
-        try put(#"{"revision":0,"layout":{"sessions":[{"name":"local","windows":[{"name":"w","tree":{"pane":\#(pane)},"floats":[{"pane":\#(pane),"x":2,"y":2,"cols":30,"rows":8}]}]}]}}"#, dir: local)
+        try put(#"{"revision":0,"layout":{"sessions":[{"name":"local","windows":[{"name":"w","tree":{"pane":\#(pane)}}],"floats":[{"pane":\#(pane),"x":2,"y":2,"cols":30,"rows":8}]}]}}"#, dir: local)
         let board = NSPasteboard(name: .init("switch-floats-" + UUID().uuidString))
         defer { board.releaseGlobally() }
         let app = AppDelegate(runtime: try XCTUnwrap(GhosttyRuntime(pasteboard: board)))

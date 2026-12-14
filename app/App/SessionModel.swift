@@ -5,7 +5,7 @@ import PaneGeometry
 // A move of the sidebar and the tabs, as SessionModel.select and the sidebar ask for it.
 enum Navigation: Equatable {
     case switchWindow(next: Bool), switchSession(next: Bool)
-    case jump(Snapshot.Position), selectWindow(SessionID, WindowID), selectSession(SessionID)
+    case jump(Snapshot.Position), relayout(Snapshot.Position), selectWindow(SessionID, WindowID), selectSession(SessionID)
     case releaseSideFocus
 }
 
@@ -72,7 +72,7 @@ struct SessionModel: Equatable {
 extension SessionModel {
     #if KIDO_VISUAL || KIDO_STRESS
     init(fixture snapshot: Snapshot) {
-        let tiled = snapshot.tiledSessions
+        let tiled = snapshot.sessions
         sessions = tiled.compactMap { session in
             session.nodes.first.map { Session(id: session.id, name: session.name, window: $0.window) }
         }

@@ -325,9 +325,12 @@ by the client, never by replayed bytes.
 ### 4.5 The layout document, panes and clients
 
 The layout is one JSON document in the coordinator: sessions in
-display order, each with windows, each with a split tree of leaves
-with cell geometry, floating panes, a zoom state, a name, a size and
-its cell pixel size. It has no active pane: the current pane is for
+display order, each with windows and floats. A window is a split tree
+of leaves with cell geometry, a zoom state, a name, a size and its
+cell pixel size. A float is one pane of its session, not of a window:
+its cell position over whichever window of the session a client
+shows, its size, its `z` and its own cell pixel size. No window owns,
+sizes, clamps or closes it (protocol.md, section 7). It has no active pane: the current pane is for
 each client. Ids are `session_N`, `window_N`, `pane_N` and
 `client_N`, never reused within one id space (below). A saved session
 keeps its ids across a restart.
@@ -361,7 +364,10 @@ window keeps its size until another client claims it. The rule is
 per window, not per client: one client can own the window of its
 tab while another client owns a window that both display.
 Kido.app and the terminal client follow the same rule for every window,
-with splits and floats too. A client sends the size of the area where
+with splits too. A window's size never changes a float: a float has
+the size and `cell_px` that a client writes into the document, and a
+client that cannot show a float at its cells places it itself and
+writes nothing. A client sends the size of the area where
 it shows the window, never a leaf size, and the server fits the tree
 into it with tmux's rule (`layout_resize_adjust`), so a size change
 gives the panes the sizes that users of tmux expect: along a split, the change goes one cell at a time to
@@ -395,7 +401,10 @@ Not saved: a dead pane, a pane with a `parent` and so its
 descendants (its parent's program makes it again when it needs it),
 and a pane born in an ad-hoc runtime, whose definition does not
 outlive the server. A window or a session that holds only such panes
-has no file. A terminal pane comes back as a default pane, `ko shell`
+has no file. The projection removes the unsaved panes through the
+document, so its removal rules apply: a session whose only saved
+pane is a float is saved as one window with that pane, and the
+session's other floats are saved with it. A terminal pane comes back as a default pane, `ko shell`
 in its directory: the last OSC 7 directory that the server accepted,
 else its start directory, never a read of the foreground's directory.
 Its command, `close`, title and `close_confirm` are not saved. A
@@ -443,7 +452,10 @@ At its start, before it accepts a connection, the server reads
 `sessions/`. A file that does not belong to the server's uid, has a
 group or other bit, does not decode or does not agree with its
 directory, or names an id that another file has, becomes
-`layout.bad`, and the log names it. Each good file gives one closed
+`layout.bad`, and the log names it. A file from before session floats
+has no `floats` in its session, so it does not decode and is set
+aside; there is no migration (decided 2026-12-13; AGENTS.md, "No
+backward compatibility"). Each good file gives one closed
 session, in the order of `order`, then by id. No program and no
 runtime starts. With `server: persist: false` the server reads and
 writes nothing in `sessions/` and leaves its files as they are.
@@ -641,12 +653,20 @@ terminal's input, and `ko_tui::input` translates its events.
 `ko_tui/src/geometry.rs` walks the window into one rectangle for each
 leaf, with one divider cell between the children of a split, as the
 document reserves it, and a junction glyph where dividers meet. The
-active pane's dividers are green. A zoomed window has one rectangle,
-the zoomed pane, and only that pane has a view: closing the hidden
-panes' views keeps the server's write work proportional to the screen,
-and a snapshot reload on unzoom costs milliseconds. Floats are drawn
-after the tree in `z` order, with their border outside the content
-and clipped to the pane area. The module is pure, in `ko_tui` and not
+active pane's dividers are green. A zoomed window has one tiled
+rectangle, the zoomed pane, and of the tiled panes only that pane has
+a view: closing the hidden panes' views keeps the server's write work
+proportional to the screen, and a snapshot reload on unzoom costs
+milliseconds. The session's floats are drawn over whichever window
+the client shows, zoomed or not, after the tree in `z` order, with
+their border outside the content. A float's box is its content plus
+the border. A box that does not fit the window's `cols` and `rows` moves into
+them by the least distance; on an axis where it is larger, it starts
+at 0 and its content is cut at the right or bottom so that the box
+fills the area. The renderer clips the pane's frame to the cut
+rectangle. This placement is the client's display only: it sends no
+edit, so a small terminal never changes a float that another client
+shows. The module is pure, in `ko_tui` and not
 in `ko_client`, because it has one user: Kido.app computes its
 rectangles in Swift (`PaneGeometry`) and keeps them. A dead pane's
 line is the last row of its rectangle. Keys go to the active pane, the client's current pane;
@@ -792,12 +812,15 @@ A refused edit (a float cannot be split, the pane is gone) does not
 end the client. After a split the client selects the new pane, as
 Kido.app does; a split of a zoomed pane ends the zoom, so the new
 pane is visible. Selection commands only send `Select`: `o` takes the
-next pane in document order, floats after the tree; `;` the pane the
-client showed before in that window; a direction the neighbour across
+next pane of the window's tiled panes in document order, then the
+session's floats in `z` order, and `{` and `}` swap along the same
+order; `;` the pane the client showed before in that window, a tiled
+pane of it or a float of its session; a direction the neighbour across
 the divider on that side whose span holds the active pane's cursor
 row or column, else the one with the largest overlap, with no wrap.
 Floats are never neighbours, and a float has none. A direction to a
-pane that a zoom hides ends the zoom first. Selection and resize keys
+pane that a zoom hides ends the zoom first; a float is never hidden,
+so its selection keeps the zoom. Selection and resize keys
 repeat as tmux's `bind -r` does: for 500 ms after one, another
 repeatable key acts without the prefix. `C-a l` selects the right
 neighbour, the user's choice over tmux's last window, which is
@@ -808,12 +831,16 @@ so selecting text in the outer terminal needs its override modifier.
 
 `C-a *` is a toggle, not tmux's new floating pane, because it reuses
 `Edit::Float` and `Edit::Unfloat` and needs no float geometry keys: a
-new float is `C-a %` then `C-a *`. The server places a float with no
-geometry, and a float docks on the right of a tiled pane of its
-window. `C-a !` is `Edit::BreakPane`, an edit of `ko_client`, so
-Kido.app and `ko layout edit` share it: the pane, tiled or a float,
-leaves its window and becomes the tree of a new window after it,
-which takes the name of the window it leaves. After a break the client selects
+new float is `C-a %` then `C-a *`. The client core
+(`ko_client/src/edit.rs`) places a float with no geometry: half of its
+window, rounded up, centred in it, with the window's `cell_px`; the
+server has no room from which to place one. A float docks on the
+right of the shown window's `focus`, its last active tiled pane. `C-a !` is `Edit::BreakPane`, an
+edit of `ko_client`, so Kido.app and `ko layout edit` share it: a
+tiled pane leaves its window and becomes the tree of a new window
+after it, which takes the name of the window it leaves, and a float
+becomes a new window at the end of its session. A pane alone in its
+window is refused, because the result would be the same window. After a break the client selects
 the pane, so it shows the new window.
 
 Resize mode (`C-a R`) is a state of the key machine: each key is one

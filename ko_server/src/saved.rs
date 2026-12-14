@@ -88,12 +88,7 @@ pub(crate) enum RestoredBody {
 
 impl Saved {
     fn validate(&self) -> Result<(), String> {
-        let ids: BTreeSet<_> = self
-            .session
-            .windows
-            .iter()
-            .flat_map(|window| window.panes())
-            .collect();
+        let ids: BTreeSet<_> = self.session.panes().into_iter().collect();
         let records: BTreeSet<_> = self.panes.iter().map(|pane| pane.id).collect();
         if ids != records || records.len() != self.panes.len() {
             return Err("pane records do not match the layout".to_owned());
@@ -139,13 +134,7 @@ impl Saved {
             self.panes
                 .iter()
                 .map(|pane| pane.id.number())
-                .chain(
-                    self.session
-                        .windows
-                        .iter()
-                        .flat_map(|window| window.panes())
-                        .map(PaneId::number),
-                )
+                .chain(self.session.panes().into_iter().map(PaneId::number))
                 .max()
                 .unwrap_or(0),
         )
@@ -910,7 +899,7 @@ impl Store {
             .open(session.clone())
             .map_err(|error| io::Error::other(format!("{error:?}")))?;
         let mut records = vec![];
-        for id in session.windows.iter().flat_map(|window| window.panes()) {
+        for id in session.panes() {
             match panes.find(id).and_then(|pane| project(pane, hostname)) {
                 Some(record) => records.push(record),
                 None => {
@@ -998,8 +987,48 @@ fn project(pane: &Pane, hostname: &str) -> Option<SavedPane> {
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
     use ko_wire::protocol::{CreatePane, DraftLayout, DraftSession, PutLayout};
+
+    #[test]
+    fn a_saved_session_float_round_trips_with_its_geometry_and_pixels() {
+        let mut saved = fixture();
+        let float = protocol::decode::<protocol::Float>(br#"{"pane":"pane_2","x":400,"y":300,"cols":200,"rows":100,"cell_px":{"width":9,"height":18},"z":0,"border":true,"title":"saved float"}"#).unwrap();
+        saved.session.floats.push(float);
+        let mut record = saved.panes[0].clone();
+        record.id = PaneId::new(2);
+        saved.panes.push(record);
+        let decoded: Saved = protocol::decode(&serde_json::to_vec(&saved).unwrap()).unwrap();
+        assert_eq!(decoded, saved);
+        assert_eq!(decoded.validate(), Ok(()));
+    }
+
+    #[test]
+    fn saved_session_without_session_floats_is_set_aside() {
+        let saved = fixture();
+        let mut old = serde_json::to_value(&saved).unwrap();
+        old["session"].as_object_mut().unwrap().remove("floats");
+        for window in old["session"]["windows"].as_array_mut().unwrap() {
+            window["floats"] = serde_json::json!([]);
+        }
+        let old = serde_json::to_string(&old).unwrap();
+        let root = std::env::temp_dir().join(format!(
+            "ko-old-saved-{}",
+            ko_wire::ids::Instance::mint().unwrap()
+        ));
+        directory(&root).unwrap();
+        let sessions = root.join("sessions");
+        directory(&sessions).unwrap();
+        let home = sessions.join(saved.session.id.to_string());
+        directory(&home).unwrap();
+        replace(&home.join("layout.json"), old.as_bytes()).unwrap();
+        let (_, document, failures) = Store::scan(&root, true, IdSpace::mint().unwrap());
+        assert_eq!(document.layout().sessions.len(), 0);
+        assert_eq!(failures.len(), 1);
+        assert!(home.join("layout.bad").is_file());
+        fs::remove_dir_all(root).unwrap();
+    }
 
     fn fixture() -> Saved {
         let mut document = Document::new();
@@ -1021,9 +1050,8 @@ mod tests {
         let session = document.layout().open_sessions().next().unwrap().clone();
         Saved {
             panes: session
-                .windows
-                .iter()
-                .flat_map(|window| window.panes())
+                .panes()
+                .into_iter()
                 .map(|id| SavedPane {
                     id,
                     cwd: None,

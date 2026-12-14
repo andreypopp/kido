@@ -115,11 +115,11 @@ import XCTest
                     let records: [KoSchema.ProgramRecord] = (1...count).map { index in
                         index == 1 ? .idle(.init(id: "child-\(index)", title: "child-\(index)")) : .working(.init(id: "child-\(index)", title: "child-\(index)"))
                     }
-                    snapshot = fixtureSnapshot(window: 99, pane: 99, [("main", [.item(fixtureItem(0, "Parent", piLifecycle(), records: records))])])
+                    snapshot = fixtureSnapshot(window: 99, pane: 99, [("main", [fixtureNode(0, "Parent", piLifecycle(), records: records)])])
                 case .singleLong, .narrowNine:
                     let count = scenario == .singleLong ? 1 : 9
                     let records: [KoSchema.ProgramRecord] = (1...count).map { .working(.init(id: "child-\($0)", title: "A very long hidden child name that must ellipsize")) }
-                    snapshot = fixtureSnapshot(window: 99, pane: 99, [("main", [.item(fixtureItem(0, "Parent", piLifecycle(.running(.init()), msg: "A very long activity caption that must ellipsize before the circles"), records: records, mark: .running))])])
+                    snapshot = fixtureSnapshot(window: 99, pane: 99, [("main", [fixtureNode(0, "Parent", piLifecycle(.running(.init()), msg: "A very long activity caption that must ellipsize before the circles"), records: records, mark: .running)])])
                 case .countOnly, .summaryAbsent:
                     let depth = scenario == .countOnly ? 8 : 10
                     var path = ""
@@ -132,36 +132,36 @@ import XCTest
                     path += "/folded"
                     records.append(.working(.init(id: "\(path)", started: sidebarChildrenNow - (scenario == .countOnly ? 360_000_000_000_000 : 445_500_000_000_000), title: "A long nested record title that truncates before its hidden children")))
                     records += (1...9).map { .working(.init(id: "\(path)/child-\($0)", title: "Hidden child \($0)")) }
-                    snapshot = fixtureSnapshot(window: 0, pane: 0, [("main", [.item(fixtureItem(0, "Parent", piLifecycle(), records: records))])])
+                    snapshot = fixtureSnapshot(window: 0, pane: 0, [("main", [fixtureNode(0, "Parent", piLifecycle(), records: records)])])
                 case .directories:
                     let ssh = Lifecycle.live(.ssh(.init(destination: "dev@devbox", foreground: 1, pane: .terminal(.init(interactive: true, status: .init(phase: .idle(.init())))))))
                     snapshot = fixtureSnapshot(window: 99, pane: 99, [("main", [
-                        .item(fixtureItem(1, cwd: "/Users/dev/Workspace/kido", "Terminal", shellLifecycle())),
-                        .item(fixtureItem(2, cwd: "/Users/dev/Documents", "Idle agent", piLifecycle(), mark: .none_)),
-                        .item(fixtureItem(3, cwd: "/Users/dev/Workspace/kido", "Busy agent", piLifecycle(.running(.init()), msg: "Refactoring the sidebar rows"), mark: .running)),
-                        .item(fixtureItem(4, cwd: "/var/log", "ssh dev@devbox", ssh)),
-                        .item(fixtureItem(5, cwd: "/etc", "Ended", .ended(.exited(.init(code: 2))))),
+                        fixtureNode(1, cwd: "/Users/dev/Workspace/kido", "Terminal", shellLifecycle()),
+                        fixtureNode(2, cwd: "/Users/dev/Documents", "Idle agent", piLifecycle(), mark: .none_),
+                        fixtureNode(3, cwd: "/Users/dev/Workspace/kido", "Busy agent", piLifecycle(.running(.init()), msg: "Refactoring the sidebar rows"), mark: .running),
+                        fixtureNode(4, cwd: "/var/log", "ssh dev@devbox", ssh),
+                        fixtureNode(5, cwd: "/etc", "Ended", .ended(.exited(.init(code: 2)))),
                     ])])
                 case .directoryNarrow:
                     let records: [KoSchema.ProgramRecord] = (1...3).map { .working(.init(id: "child-\($0)", title: "Child \($0)")) }
-                    snapshot = fixtureSnapshot(window: 99, pane: 99, [("main", [.item(fixtureItem(0, cwd: "/Users/dev/Workspace/kido/app/Packages/SidebarFeed", "Terminal", shellLifecycle(), records: records))])])
+                    snapshot = fixtureSnapshot(window: 99, pane: 99, [("main", [fixtureNode(0, cwd: "/Users/dev/Workspace/kido/app/Packages/SidebarFeed", "Terminal", shellLifecycle(), records: records)])])
                 case .ellipsis:
                     snapshot.mapItems { if $0.id.number == 940 { $0.fixtureLifecycle = piLifecycle(.waiting(.init()), msg: "Allow running make test in the worktree before continuing?") } }
                     snapshot.client = .init(session: .init(number: 0), window: .init(number: 458), pane: .init(number: 936))
                 case .paneWaitFolded, .paneWaitExpanded:
                     snapshot = fixtureSnapshot(window: 0, pane: scenario == .paneWaitExpanded ? 0 : 99, [("main", [fixtureNode(0, "Parent", piLifecycle()), fixtureNode(1, "Waiting child", piLifecycle(.waiting(.init(kind: .permission))), mark: .waiting)])])
                 case .recordWaitFolded, .recordWaitExpanded:
-                    snapshot = fixtureSnapshot(window: 0, pane: scenario == .recordWaitExpanded ? 0 : 99, [("main", [.item(fixtureItem(0, "Claude Code", agentLifecycle(.running(.init())), records: [
+                    snapshot = fixtureSnapshot(window: 0, pane: scenario == .recordWaitExpanded ? 0 : 99, [("main", [fixtureNode(0, "Claude Code", agentLifecycle(.running(.init())), records: [
                         .working(.init(id: "a", msg: "Working", title: "Record parent")),
                         .blocked(.init(id: "a/b", msg: "Approve command", title: "Waiting record"))
-                    ]))])])
+                    ])])])
                 case .recordOffered, .recordSelected:
                     let second: KoSchema.RecordSelection = scenario == .recordSelected ? .selected : .offered
-                    snapshot = fixtureSnapshot(window: 0, pane: 0, [("main", [.item(fixtureItem(0, "Claude Code", agentLifecycle(.running(.init())), records: [
+                    snapshot = fixtureSnapshot(window: 0, pane: 0, [("main", [fixtureNode(0, "Claude Code", agentLifecycle(.running(.init())), records: [
                         .working(.init(id: "agents/a", msg: "Reading the plan", selection: scenario == .recordSelected ? .offered : .selected, title: "Planner")),
                         .idle(.init(id: "agents/b", msg: "Ready", selection: second, title: "Reviewer")),
                         .done(.init(id: "job/build", msg: "Built", title: "Build"))
-                    ]))])])
+                    ])])])
                 case .recordsCollapsed:
                     snapshot.client = .init(session: .init(number: 0), window: .init(number: 458), pane: .init(number: 937))
                 case .collapsed, .narrow, .recordsExpanded, .closeHover: break
@@ -237,18 +237,17 @@ import XCTest
                 if original == 502 { item.pane.id = PaneID(number: 1) }
                 if original == 937 { item.pane.id = PaneID(number: 2) }
                 if original == 936 { item.pane.id = child.pane; item.pane.parent = PaneID(number: 1) }
-                if item.window.number == 458 { item.window = WindowID(number: 1) }
             }
             for index in snapshot.sessions.indices {
                 let id = index == 0 ? child.session : SessionID(number: UInt32(100 + index))
                 switch snapshot.sessions[index] {
-                case .open(_, let name, let nodes): snapshot.sessions[index] = .open(id: id, name: name, nodes: nodes)
+                case .open(_, let name, let nodes, let floats): snapshot.sessions[index] = .open(id: id, name: name, nodes: nodes, floats: floats)
                 case .closed(_, let name): snapshot.sessions[index] = .closed(id: id, name: name)
                 }
             }
             snapshot.sessions[0].openNodes[1].group.id = WindowID(number: 1)
             if split, let selected = owner.testModel?.selection.pane {
-                snapshot.sessions[0].openNodes[1].group.children.insert(fixtureItem(selected.number, window: 1, "zsh", shellLifecycle()), at: 1)
+                snapshot.sessions[0].openNodes[1].group.children.insert(fixtureItem(selected.number, "zsh", shellLifecycle()), at: 1)
                 snapshot.client = .init(session: child.session, window: WindowID(number: 1), pane: selected)
             } else { snapshot.client = .init(session: child.session, window: WindowID(number: 1), pane: child.pane) }
             return snapshot
@@ -323,9 +322,9 @@ import XCTest
     }
 
     func testFoldedRecordsUseRunningAndIdleCircles() throws {
-        let snapshot = fixtureSnapshot(window: 99, pane: 99, [("main", [.item(fixtureItem(0, "Agent", piLifecycle(), records: [
+        let snapshot = fixtureSnapshot(window: 99, pane: 99, [("main", [fixtureNode(0, "Agent", piLifecycle(), records: [
             .working(.init(id: "running")), .done(.init(id: "done"))
-        ]))])])
+        ])])])
         let row = try XCTUnwrap(sidebarRows(snapshot).first { $0.target != nil })
         XCTAssertEqual(row.hidden.map(\.status), [.running, .quiet])
         let window = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 20, height: 12), styleMask: [], backing: .buffered, defer: false)
@@ -358,9 +357,9 @@ import XCTest
 
     func testRecordWordFollowsDisplayedStatus() throws {
         let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
-        var snapshot = fixtureSnapshot(window: 0, pane: 0, [("main", [.item(fixtureItem(0, "Claude", agentLifecycle(.running(.init())), records: [
+        var snapshot = fixtureSnapshot(window: 0, pane: 0, [("main", [fixtureNode(0, "Claude", agentLifecycle(.running(.init())), records: [
             .done(.init(id: "seen")), .error(.init(id: "failed", msg: "boom")),
-        ]))])])
+        ])])])
         snapshot.mapItems { $0.pane.recordsSeen = true }
         list.showFixture(snapshot, expanded: snapshot.sidebarRowIDs)
         let labels = list.visualRows.filter { if case .program = $0.id { true } else { false } }.map { row in
@@ -460,12 +459,12 @@ import XCTest
             let edit = KoSchema.Edit.float(.init(cols: 35, pane: pane, rows: 10, x: x, y: y))
             try await ko(["layout", "edit", String(decoding: JSONEncoder().encode(edit), as: UTF8.self)], dir: fixture.dir)
         }
-        try await wait("two overlapping floats") { owner.testModel?.layout.layout.window(root)?.floats.map(\.pane) == [lower, upper] }
+        try await wait("two overlapping floats") { owner.testModel?.layout.layout.openSessions.first?.floats.map(\.pane) == [lower, upper] }
         let view = try XCTUnwrap(owner.testSession?.pane(lower))
         let event = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: view.convert(NSPoint(x: 4, y: 4), to: nil), modifierFlags: [], timestamp: 0, windowNumber: view.window?.windowNumber ?? 0, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
         view.mouseDown(with: event)
         try await wait("the lower float is selected and raised") {
-            owner.testModel?.selection.pane == lower && owner.testModel?.layout.layout.window(root)?.floats.last?.pane == lower
+            owner.testModel?.selection.pane == lower && owner.testModel?.layout.layout.openSessions.first?.floats.last?.pane == lower
         }
     }
 
@@ -479,29 +478,26 @@ import XCTest
         document["panes"] = nil
         var layout = try XCTUnwrap(document["layout"] as? [String: Any])
         var sessions = try XCTUnwrap(layout["sessions"] as? [[String: Any]])
-        var windows = try XCTUnwrap(sessions[0]["windows"] as? [[String: Any]])
-        let at = try XCTUnwrap(windows.firstIndex { ($0["id"] as? String) == child.window.description })
-        windows[at]["floats"] = [["pane": ["new": ["parent": child.pane.description, "close": "on_exit", "command": ["type": "shell", "command": "stty raw -echo; exec cat"]]], "border": true, "cols": 30, "rows": 6, "x": 1, "y": 1]]
-        sessions[0]["windows"] = windows
+        sessions[0]["floats"] = [["pane": ["new": ["parent": child.pane.description, "close": "on_exit", "command": ["type": "shell", "command": "stty raw -echo; exec cat"]]], "border": true, "cols": 30, "rows": 6, "x": 1, "y": 1]]
         layout["sessions"] = sessions
         document["layout"] = layout
         let draft = fixture.dir + "/float.json"
         try JSONSerialization.data(withJSONObject: document).write(to: URL(fileURLWithPath: draft))
         try await ko(["api", "-X", "PUT", "--input", draft, "/layout"], dir: fixture.dir)
-        try await wait("the child's float") { owner.testModel?.layout.layout.window(child.window)?.floats.count == 1 }
-        let float = try XCTUnwrap(owner.testModel?.layout.layout.window(child.window)?.floats.first?.pane)
-        try await wait("the float is displayed over the child") { owner.testSession?.windows[child.window]?.displayedPanes.contains { $0.pane == float } == true }
+        try await wait("the child's float") { owner.testModel?.layout.layout.openSessions.first?.floats.count == 1 }
+        let float = try XCTUnwrap(owner.testModel?.layout.layout.openSessions.first?.floats.first?.pane)
+        try await wait("the float is displayed over the child") { owner.testSession?.floatLayers.values.flatMap(\.displayedPanes).contains { $0.pane == float } == true }
         owner.perform(.jump(Snapshot.Position(session: child.session, window: child.window, pane: float)))
         try await wait("the float is selected") { owner.testModel?.selection.pane == float }
         let displayed = try XCTUnwrap(owner.testSession?.windows[child.window]?.displayedPanes.map(\.pane))
-        XCTAssertTrue(displayed.contains(child.pane) && displayed.contains(float), "the child stays shown under its float")
+        XCTAssertTrue(displayed.contains(child.pane) && owner.testSession?.floatLayer(of: float)?.displayedPanes.contains { $0.pane == float } == true, "the child stays shown under its float")
         owner.paneCommand(.float, float)
-        try await wait("the float docks beside the child in the child's window") { owner.testModel?.layout.layout.window(child.window)?.floats.isEmpty == true && owner.testModel?.layout.layout.window(child.window)?.panes.contains(float) == true }
+        try await wait("the float docks beside the child in the child's window") { owner.testModel?.layout.layout.openSessions.first?.floats.isEmpty == true && owner.testModel?.layout.layout.window(child.window)?.panes.contains(float) == true }
         XCTAssertEqual(owner.testModel?.layout.layout.window(WindowID(number: 1))?.panes, [PaneID(number: 1), PaneID(number: 2)], "the parent's window is unchanged")
         owner.paneCommand(.float, float)
-        try await wait("the pane floats again") { owner.testModel?.layout.layout.window(child.window)?.floats.count == 1 }
+        try await wait("the pane floats again") { owner.testModel?.layout.layout.openSessions.first?.floats.count == 1 }
         try await ko(["api", "-X", "DELETE", "/panes/\(float)"], dir: fixture.dir)
-        try await wait("focus returns to the child") { owner.testModel?.selection.pane == child.pane && owner.testSession?.windows[child.window]?.displayedPanes.contains { $0.pane == float } != true }
+        try await wait("focus returns to the child") { owner.testModel?.selection.pane == child.pane && owner.testSession?.floatLayers.values.flatMap(\.displayedPanes).contains { $0.pane == float } != true }
     }
 
     func testChildWindowNavigationSizingAndClose() async throws {

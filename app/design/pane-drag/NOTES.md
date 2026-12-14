@@ -41,7 +41,7 @@ user did not rule on each):
   moved pane has the focus; Back/Forward gets one entry.
 - Floats and ko_tui: unchanged.
 
-## The pass after the relayout review (plans/relayout-review.md, rules 9, 11, 12; the designer's, 2026-12-13)
+## The pass after the relayout review (its rules 9, 11 and 12, now in docs/design-app.md, the drag section; the designer's, 2026-12-13)
 
 - One vocabulary (rule 9). A line is "between"; a tint is "this
   region"; an outline on rows is "into this window"; a ghost or a

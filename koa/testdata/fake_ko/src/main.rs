@@ -225,7 +225,7 @@ fn layout(table: &[Value]) -> LayoutPanes {
         if let Some(float) = row.get("float") {
             let mut float = float.clone();
             float["pane"] = json!(pane);
-            floats.push((window, fixture(&float)));
+            floats.push((session, fixture(&float)));
             continue;
         }
         let at = match sessions.iter().position(|(id, _)| *id == session) {
@@ -255,6 +255,11 @@ fn layout(table: &[Value]) -> LayoutPanes {
                 id: fixture(&json!(id)),
                 name: fixture(&json!(id)),
                 vars: fixture(&json!({})),
+                floats: floats
+                    .iter()
+                    .filter(|(owner, _)| owner == id)
+                    .map(|(_, float)| float.clone())
+                    .collect(),
                 windows: windows
                     .iter()
                     .map(|(window, panes)| Window {
@@ -273,11 +278,6 @@ fn layout(table: &[Value]) -> LayoutPanes {
                                 children: many.iter().map(leaf).collect(),
                             },
                         },
-                        floats: floats
-                            .iter()
-                            .filter(|(owner, _)| owner == window)
-                            .map(|(_, float)| float.clone())
-                            .collect(),
                     })
                     .collect(),
             })
@@ -365,7 +365,7 @@ fn put_layout(body: &str) -> ExitCode {
         let mut added = Vec::new();
         for session in &request.layout.sessions {
             for window in &session.windows {
-                let (Some(session_id), Some(window_id)) = (&session.id, &window.id) else {
+                let (Some(_), Some(_)) = (&session.id, &window.id) else {
                     return Err("the fake needs session and window ids".to_owned());
                 };
                 let mut tree = Vec::new();
@@ -377,42 +377,37 @@ fn put_layout(body: &str) -> ExitCode {
                         return Err(format!("no pane {id}"));
                     }
                 }
-                for float in &window.floats {
-                    match &float.pane {
-                        PaneRef::Existing(id) => {
-                            if row_of(table, &id.to_string()).is_none() {
-                                return Err(format!("no pane {id}"));
-                            }
+            }
+            for float in &session.floats {
+                match &float.pane {
+                    PaneRef::Existing(id) => {
+                        if row_of(table, &id.to_string()).is_none() {
+                            return Err(format!("no pane {id}"));
                         }
-                        PaneRef::New { new } => {
-                            let (cols, rows) = (
-                                float.cols.map_or(40, |cells| cells.get()),
-                                float.rows.map_or(12, |cells| cells.get()),
-                            );
-                            if cols > 80 || rows > 24 {
-                                return Err("the float is larger than its window".to_owned());
-                            }
-                            let mut row = pane_row(
-                                &table
-                                    .iter()
-                                    .chain(added.iter())
-                                    .cloned()
-                                    .collect::<Vec<_>>(),
-                                new,
-                                &session_id.to_string(),
-                                &window_id.to_string(),
-                            );
-                            row["float"] = json!({
-                                "x": float.x.unwrap_or((80 - cols) / 2),
-                                "y": float.y.unwrap_or((24 - rows) / 2),
-                                "cols": cols,
-                                "rows": rows,
-                                "z": float.z.unwrap_or(0),
-                                "border": float.border,
-                                "title": float.title,
-                            });
-                            added.push(row);
-                        }
+                    }
+                    PaneRef::New { new } => {
+                        let (cols, rows) = (float.cols.get(), float.rows.get());
+                        let mut row = pane_row(
+                            &table
+                                .iter()
+                                .chain(added.iter())
+                                .cloned()
+                                .collect::<Vec<_>>(),
+                            new,
+                            &session.id.ok_or("the fake needs a session id")?.to_string(),
+                            "",
+                        );
+                        row["float"] = json!({
+                            "x": float.x,
+                            "y": float.y,
+                            "cols": cols,
+                            "rows": rows,
+                            "cell_px": float.cell_px,
+                            "z": float.z.unwrap_or(0),
+                            "border": float.border,
+                            "title": float.title,
+                        });
+                        added.push(row);
                     }
                 }
             }

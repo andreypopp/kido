@@ -28,7 +28,7 @@ public func closeScope(_ projection: PaneProjection, target: CloseTarget, delega
         if let parent = entry.item.pane.parent { children[parent, default: []].append(id) }
         let matches = switch target {
         case .pane(let pane): id == pane
-        case .window(let window): entry.item.window == window
+        case .window(let window): entry.placement == .tiled(window)
         case .session(let session): entry.session == session
         }
         if matches { pending.append(id) }
@@ -56,11 +56,12 @@ public func sidebarWindows(_ snapshot: Snapshot?, projection: PaneProjection, se
     result.order = snapshot?.sessions.first { $0.id == session }?.nodes.map(\.window).filter { surviving.contains($0) } ?? []
     for (id, entry) in projection.items where entry.session == session {
         let item = entry.item
-        if activePanes[item.window] == id {
-            result.labels[item.window] = item.rowTitle
+        guard case .tiled(let window) = entry.placement else { continue }
+        if activePanes[window] == id {
+            result.labels[window] = item.rowTitle
         }
-        guard surviving.contains(item.window) else { continue }
-        result.statuses[item.window] = (result.statuses[item.window] ?? .quiet).mergingTabStatus(item.indicator.status)
+        guard surviving.contains(window) else { continue }
+        result.statuses[window] = (result.statuses[window] ?? .quiet).mergingTabStatus(item.indicator.status)
     }
     return result
 }

@@ -236,7 +236,7 @@ private class AlertEscape: NSView {
         }
         for owner in changed where owner.alive && owner.floatOwner === owner {
             if let ko = owner.koModel {
-                owner.session?.update(ko.layout.layout.windows, shown: owner.model.window, selected: ko.selection.pane, marks: ko.runtimeMarks)
+                owner.session?.update(ko.layout.layout.openSessions, shown: owner.model.window, selected: ko.selection.pane, marks: ko.runtimeMarks)
             }
         }
         for owner in owners where owner.floatOwner !== owner {
@@ -260,8 +260,6 @@ private class AlertEscape: NSView {
     }
 
     private var koModel: KoModel? { received.ko }
-    // Per window, the tiled pane that was active last: where Dock Pane docks a float.
-    private var lastTiled: [WindowID: PaneID] = [:]
     var snapshot: Snapshot? { received.snapshot }
     var projection: PaneProjection { received.projection }
     private var pendingJump: (pane: PaneID, deadline: Date)?
@@ -351,7 +349,6 @@ private class AlertEscape: NSView {
         departing = false
         connectionGeneration = nil
         shownWindow = nil
-        lastTiled = [:]
         pendingJump = nil
         navigationModel = SessionModel()
         refreshSidebar()
@@ -528,6 +525,7 @@ private class AlertEscape: NSView {
 
     private let openBrowser: (URL) -> Void
     private var hostTitle: String { host.label }
+    private func placeTitle(_ title: String) -> String { host == .local ? title : "\(hostTitle) / \(title)" }
 
     func openLink(_ text: String) {
         let url = URL(string: text)
@@ -616,7 +614,7 @@ private class AlertEscape: NSView {
         sidebar.focusTerminal = { [weak self] in self?.focusSelected() }
         let focusChanged: (NSResponder?, NSResponder?) -> Void = { [weak self] old, next in
             guard let self else { return }
-            session?.windows.values.forEach { $0.updateFocusTreatment() }
+            session?.views.forEach { $0.updateFocusTreatment() }
             reportFocus()
             if old === next || session?.updating == true { return }
             if let pane = next as? PaneView, model.window.flatMap({ session?.windows[$0]?.active }) == pane.pane,
@@ -687,8 +685,8 @@ private class AlertEscape: NSView {
     func windowDidFailToEnterFullScreen(_ window: NSWindow) { changingFullScreen = false }
     func windowDidFailToExitFullScreen(_ window: NSWindow) { changingFullScreen = false }
     func windowWillMiniaturize(_ notification: Notification) { if notification.object as? NSWindow === window { saveFrame() } }
-    func windowDidEnterFullScreen(_ notification: Notification) { changingFullScreen = false; updateAppearance(); session?.windows.values.forEach { $0.place() } }
-    func windowDidExitFullScreen(_ notification: Notification) { changingFullScreen = false; updateAppearance(); session?.windows.values.forEach { $0.place() } }
+    func windowDidEnterFullScreen(_ notification: Notification) { changingFullScreen = false; updateAppearance(); session?.views.forEach { $0.place() } }
+    func windowDidExitFullScreen(_ notification: Notification) { changingFullScreen = false; updateAppearance(); session?.views.forEach { $0.place() } }
 
     private func saveFrame() {
         frameSave?.cancel()
@@ -701,7 +699,7 @@ private class AlertEscape: NSView {
         if notification.object as? NSWindow === window {
             let frame = window.frame
             if floatAnchorFrame?.size == frame.size, !changingFullScreen, !window.inLiveResize, banner.isHidden {
-                session?.windows.values.forEach { $0.freezeFloatOrigins() }
+                session?.views.forEach { $0.freezeFloatOrigins() }
             }
             floatAnchorFrame = frame
             scheduleFrameSave()
@@ -710,7 +708,7 @@ private class AlertEscape: NSView {
     func windowDidResize(_ notification: Notification) {
         if notification.object as? NSWindow === window {
             floatAnchorFrame = window.frame
-            session?.windows.values.forEach { $0.constrainFloats() }
+            session?.views.forEach { $0.constrainFloats() }
             scheduleFrameSave()
         }
     }
@@ -1243,26 +1241,24 @@ private class AlertEscape: NSView {
                     return
                 }
                 guard case .dock(let dock) = edit else { return }
-                if let self, let shown, edited.snapshot.layout.locate(dock.pane)?.window.id != shown,
+                guard let receiver = destination?.window?.delegate as? WindowOwner else { return }
+                if let self, receiver !== self, let shown, edited.snapshot.layout.window(shown)?.panes.contains(dock.pane) != true,
                    let source = edited.snapshot.layout.window(shown), let client = attachment.client {
                     do { _ = try client.select(KO_SELECT_PANE, source.focus) }
                     catch { notice("Could not select the pane", failureText(error)) }
                     showWindow(shown)
                 }
-                guard let receiver = destination?.window?.delegate as? WindowOwner else { return }
-                if let client = receiver.attachment.client {
-                    do { _ = try client.select(KO_SELECT_PANE, dock.pane) }
-                    catch { receiver.notice("Could not select the pane", failureText(error)) }
-                }
+                guard let location = edited.snapshot.layout.locate(dock.pane), case .tiled(let window) = location.place else { return }
+                receiver.perform(.relayout(.init(session: location.session.id, window: window.id, pane: dock.pane)),
+                                 cause: receiver !== self || receiver.shownWindow != window.id ? .user : .automatic)
                 receiver.window.makeKeyAndOrderFront(nil)
             }
         }
-        view.floatTitle = { [weak self] pane, window in
-            guard let self,
-                  let location = koModel?.layout.layout.openSessions.first(where: { $0.windows.contains { $0.id == window } }),
-                  let child = location.windows.first(where: { $0.id == window }) else { return "" }
+        view.floatTitle = { [weak self] pane, session in
+            guard let self, let location = koModel?.layout.layout.session(session) else { return "" }
             let title = projection.items[pane]?.item.rowTitle ?? pane.description
-            return "\(title) — \(location.name) / \(child.name)"
+            let place = placeTitle(location.name)
+            return "\(title) — \(place)"
         }
         view.host = host
         view.onURL = { [weak self] in self?.openLink($0) }
@@ -1270,11 +1266,28 @@ private class AlertEscape: NSView {
         view.paneTitle = { [weak self] in self?.koModel?.pane($0)?.label ?? "" }
         if let client = attachment.client { view.client = client }
         view.sidebarFocused = { [weak sidebar] in sidebar?.list.containsFocus == true }
+        view.paneDrop = { [weak sidebar] in sidebar?.paneDrop(at: $0, source: $1, arrived: $2) ?? .refuses }
+        sidebar.list.shownWindow = { [weak self] in self?.shownWindow }
+        sidebar.list.zoomed = { [weak self] in self?.koModel?.layout.layout.window($0)?.effectiveZoom != nil }
+        view.paneDragMarks = { [weak sidebar] in sidebar?.list.paneDrag = $0 }
+        view.paneDragWindows = { [weak self] pane in
+            Set(self?.moveSession(pane)?.windows.filter { $0.effectiveZoom == nil }.map(\.id) ?? [])
+        }
+        view.paneDragTitle = { [weak self] in self?.projection.items[$0]?.item.rowTitle ?? $0.description }
+        view.springLoadWindow = { [weak self] in self?.showWindow($0) }
         view.reorder = reorder
         view.edit = { [weak self] edit, key in self?.editor?.submit(edit, key: key) }
         view.editSelecting = { [weak self] in self?.submitSelecting($0) }
         view.floatState = { [weak self] in self?.floatState($0) }
-        view.canZoom = { [weak self] pane in self?.koModel?.layout.layout.locate(pane)?.window.canZoom(pane) == true }
+        view.canDrag = { [weak self] pane in
+            guard let location = self?.koModel?.layout.layout.locate(pane), case .tiled(let window) = location.place else { return false }
+            return location.session.canDrag(pane, in: window)
+        }
+        view.zoomed = { [weak self] window in self?.koModel?.layout.layout.window(window)?.effectiveZoom != nil }
+        view.canZoom = { [weak self] pane in
+            guard case .tiled(let window)? = self?.koModel?.layout.layout.locate(pane)?.place else { return false }
+            return window.canZoom(pane)
+        }
         view.editing = { [weak self] in self?.editor?.holding == true }
         view.selectPane = { [weak self] pane in
             guard let self, accepts(generation), attachment.client != nil, koModel?.selection.pane != pane else { return }
@@ -1577,8 +1590,7 @@ private class AlertEscape: NSView {
             let request: UInt64
             do {
                 if let pane {
-                    if let window = ko.layout.layout.locate(pane)?.window, let zoom = window.effectiveZoom, zoom != pane,
-                       !window.floats.contains(where: { $0.pane == pane }) { editor?.submit(.zoom(.init(pane: nil, window: window.id))) }
+                    if case .tiled(let window)? = ko.layout.layout.locate(pane)?.place, let zoom = window.effectiveZoom, zoom != pane { editor?.submit(.zoom(.init(pane: nil, window: window.id))) }
                     request = try client.select(KO_SELECT_PANE, pane)
                 } else { request = try selectSession(target.session, client: client, model: ko) }
             } catch { return failed("Could not select the requested session: \(error)") }
@@ -1618,10 +1630,6 @@ private class AlertEscape: NSView {
         case .waiting: previousMoved
         }
         if interrupted { navigationPhase = .idle }
-        lastTiled = Dictionary(uniqueKeysWithValues: ko.layout.layout.windows.compactMap { window in
-            let tiled = Layout(window).root.panes.filter { $0.layer == .tiled }.map(\.id)
-            return (tiled.contains(window.focus) ? window.focus : lastTiled[window.id].flatMap { tiled.contains($0) ? $0 : nil }).map { (window.id, $0) }
-        })
         received = Received(ko: ko, model: model, snapshot: snapshot, projection: projection)
         if let snapshot, snapshot.client.session != previous?.client.session || previous?.serverInstance != snapshot.serverInstance {
             keptSession = .init(idSpace: idSpace, session: snapshot.client.session)
@@ -1655,23 +1663,22 @@ private class AlertEscape: NSView {
         }
         session?.updateWebview()
         let selectedSession: Bool = if case .session = completedInitial?.target.intent { true } else { false }
-        if let selected = ko.selection.pane, let location = ko.layout.layout.locate(selected),
-           selectedSession || shownWindow == nil || location.window.floats.contains(where: { $0.pane == selected }) == false {
-            shownWindow = location.window.id
-        }
+        if session?.springLoading != true, let selected = ko.selection.pane, case .tiled(let window)? = ko.layout.layout.locate(selected)?.place {
+            shownWindow = window.id
+        } else if selectedSession || shownWindow == nil { shownWindow = ko.current?.window.id }
         if shownWindow.flatMap({ ko.layout.layout.window($0) }) == nil { shownWindow = model.window ?? ko.layout.layout.windows.first?.id }
         if session?.client !== client || previous?.serverInstance != snapshot?.serverInstance {
             let old = session
             let view = makeSessionView()
             view.frame = sidebar.content.bounds
             sidebar.content.addSubview(view, positioned: .below, relativeTo: banner)
-            view.update(ko.layout.layout.windows, shown: self.model.window, selected: ko.selection.pane, marks: marks)
+            view.update(ko.layout.layout.openSessions, shown: self.model.window, selected: ko.selection.pane, marks: marks)
             if previous?.serverInstance == snapshot?.serverInstance, let old { view.adoptFloats(from: old) }
             old?.close()
             session = view
         }
         reconcileFloats()
-        session?.update(ko.layout.layout.windows, shown: self.model.window, selected: ko.selection.pane, marks: marks)
+        session?.update(ko.layout.layout.openSessions, shown: self.model.window, selected: ko.selection.pane, marks: marks)
         guard let snapshot else {
             if let session { present(session) } else { updateTabs() }
             menuChanged()
@@ -1753,12 +1760,12 @@ private class AlertEscape: NSView {
     func showWindow(_ window: WindowID) {
         guard let ko = koModel, ko.layout.layout.window(window) != nil else { return }
         shownWindow = window
-        session?.update(ko.layout.layout.windows, shown: window, selected: ko.selection.pane, marks: ko.runtimeMarks)
+        session?.update(ko.layout.layout.openSessions, shown: window, selected: ko.selection.pane, marks: ko.runtimeMarks)
         if let session { present(session) }
     }
 
     private func present(_ view: SessionView, projected: Snapshot?? = nil) {
-        window.title = host == .local ? model.title : "\(hostTitle) / \(model.title)"
+        window.title = placeTitle(model.title)
         if model.session == nil { received.snapshot = nil }
         updateTabs(projected)
         if view.superview == nil {
@@ -1955,15 +1962,52 @@ private class AlertEscape: NSView {
         }
     }
 
+    func moveSession(_ pane: PaneID) -> KoSchema.OpenSession? {
+        koModel?.layout.layout.locate(pane)?.session
+    }
+
     func submitSelecting(_ edit: KoSchema.Edit) {
+        let source: WindowID? = edit.movedPane.flatMap { koModel?.layout.layout.locate($0) }.flatMap {
+            if case .tiled(let window) = $0.place { window.id } else { nil }
+        } ?? shownWindow
         editor?.submit(edit) { [weak self] result in
-            guard case .success(let edited) = result, let pane = selectedPane(by: edit, edited), let self else { return }
-            session?.selectPane(pane)
+            guard let self else { return }
+            guard case .success(let edited) = result else {
+                if case .failure(let error) = result { notice(edit.failureTitle, failureText(error)) }
+                if let source, source != shownWindow { showWindow(source) }
+                return
+            }
+            guard let pane = selectedPane(by: edit, edited), let location = edited.snapshot.layout.locate(pane) else { return }
+            let window: WindowID?
+            switch location.place {
+            case .tiled(let tiled): window = tiled.id
+            case .float: window = source
+            }
+            guard let window else { return }
+            let cause: VisitCause = switch edit {
+            case .float, .unfloat, .dock, .dockWindow, .swap: source == window ? .automatic : .user
+            default: .user
+            }
+            if source != window, let source, let left = edited.snapshot.layout.window(source),
+               let session = edited.snapshot.layout.openSessions.first(where: { $0.windows.contains { $0.id == source } }) {
+                history.push(.init(session: session.id, window: source, pane: left.focus))
+            }
+            perform(.relayout(.init(session: location.session.id, window: window, pane: pane)), cause: cause)
         }
     }
 
+    private func dockingWindow(for source: KoSchema.OpenSession, place: KoSchema.Layout.Place) -> KoSchema.Window? {
+        if case .tiled(let window) = place { return window }
+        if model.session == source.id, let window = source.windows.first(where: { $0.id == model.window }) { return window }
+        for id in session?.recent ?? [] {
+            if let window = source.windows.first(where: { $0.id == id }) { return window }
+        }
+        return source.windows.first
+    }
+
     func floatState(_ pane: PaneID) -> PaneFloatState? {
-        koModel?.layout.layout.locate(pane)?.window.floatState(pane)
+        guard let location = koModel?.layout.layout.locate(pane), let window = dockingWindow(for: location.session, place: location.place) else { return nil }
+        return location.session.floatState(pane, in: window)
     }
 
     func paneCommand(_ command: PaneCommand, _ pane: PaneID, _ runtime: NewPaneRuntime = .inherit) {
@@ -1978,13 +2022,13 @@ private class AlertEscape: NSView {
         case .newWindow(let program): return newWindow(in: nil, runtime, from: pane, running: program)
         default: break
         }
-        guard let koModel, let window = koModel.layout.layout.locate(pane)?.window,
-              let action = command.action(pane, in: window, new: koModel.newPane(from: pane, runtime), cell: session?.cell ?? .zero, lastTiled: lastTiled[window.id], parent: koModel.pane(pane)?.parent) else { return }
+        guard let koModel, let location = koModel.layout.layout.locate(pane),
+              let window = dockingWindow(for: location.session, place: location.place),
+              let action = command.action(pane, in: window, session: location.session, new: koModel.newPane(from: pane, runtime), cell: session?.cell ?? .zero, parent: koModel.pane(pane)?.parent) else { return }
         switch action {
         case .edit(let edit):
-            if case .unfloat = edit { showWindow(window.id) }
             let remembered: KoSchema.Edit? = if case .float = edit {
-                session?.windows[window.id]?.floatAgainEdit(pane)
+                session?.floatLayers[location.session.id]?.floatAgainEdit(pane)
             } else { nil }
             submitSelecting(remembered ?? edit)
         case .select(let target): session?.selectPane(target)
@@ -2309,12 +2353,14 @@ private class AlertEscape: NSView {
         pendingJump = nil
         if case .switchWindow(let next) = navigation,
            navigationPhase.enqueue(WindowDirection(next: next), focus: focus, cause: cause) { return }
-        if case .jump(let target) = navigation {
-            if koModel?.layout.layout.window(target.window)?.floats.contains(where: { $0.pane == target.pane }) == true,
+        switch navigation {
+        case .jump(let target), .relayout(let target):
+            if case .jump = navigation, case .float? = koModel?.layout.layout.locate(target.pane)?.place,
                let floatOwner, floatOwner !== self {
                 return floatOwner.perform(navigation, focus: focus, cause: cause)
             }
             sidebar.list.select(target)
+        default: break
         }
         supersedeIntent()
         if case .releaseSideFocus = navigation { return sidebar.list.leave() }
@@ -2323,10 +2369,10 @@ private class AlertEscape: NSView {
         let wait = SelectionWait(focus: focus, cause: cause)
         do {
             switch navigation {
-            case .jump(let target):
+            case .jump(let target), .relayout(let target):
                 navigationPhase = .selecting(target.pane, wait)
                 if let window = koModel?.layout.layout.window(target.window),
-                   let zoom = window.effectiveZoom, zoom != target.pane, !window.floats.contains(where: { $0.pane == target.pane }) {
+                   let zoom = window.effectiveZoom, zoom != target.pane, window.panes.contains(target.pane) {
                     editor?.submit(.zoom(KoSchema.EditZoom(pane: nil, window: window.id)))
                 }
                 navigationPhase.sent(try client.select(KO_SELECT_PANE, target.pane))
@@ -2345,7 +2391,7 @@ private class AlertEscape: NSView {
         } catch {
             navigationPhase = .idle
             let title: String = switch navigation {
-            case .jump: "Could not select the pane"
+            case .jump, .relayout: "Could not select the pane"
             case .selectWindow, .switchWindow: "Could not select the window"
             case .selectSession, .switchSession: "Could not select the session"
             case .releaseSideFocus: "Could not select the pane"
@@ -2383,8 +2429,8 @@ private class AlertEscape: NSView {
         if let target = focusTarget {
             switch target {
             case .pane(let position):
-                if koModel?.layout.layout.window(position.window)?.floats.contains(where: { $0.pane == position.pane }) == true {
-                    guard session?.windows[position.window]?.active == position.pane else { return }
+                if case .float? = koModel?.layout.layout.locate(position.pane)?.place {
+                    guard session?.floatLayers[position.session]?.active == position.pane else { return }
                     focusTarget = nil
                     session?.focusPane(position.pane)
                     return
@@ -2393,11 +2439,6 @@ private class AlertEscape: NSView {
                       model.session == placement.session, model.window == placement.window,
                       session?.windows[placement.window]?.active == position.pane else { return }
             case .window(let s, let w):
-                if let pane = session?.windows[w]?.active, koModel?.layout.layout.window(w)?.floats.contains(where: { $0.pane == pane }) == true {
-                    focusTarget = nil
-                    session?.focusPane(pane)
-                    return
-                }
                 guard model.session == s, model.window == w, session?.windows[w]?.active != nil else { return }
             }
             focusTarget = nil
@@ -2491,7 +2532,7 @@ private class AlertEscape: NSView {
     func windowDidChangeScreen(_ notification: Notification) {
         if let host = notification.object as? FloatWindow { host.content.logical?.constrainFloats() }
     }
-    @objc private func screenParametersChanged() { session?.windows.values.forEach { $0.constrainFloats() } }
+    @objc private func screenParametersChanged() { session?.views.forEach { $0.constrainFloats() } }
     func windowDidChangeOcclusionState(_ notification: Notification) { presentAlert(); attend() }
     func reloadConfig(font: Float?) { session?.reloadConfig(font: font) }
     func updateColorScheme() { session?.updateColorScheme() }

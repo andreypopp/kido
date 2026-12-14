@@ -21,7 +21,7 @@ public struct SidebarScope: Equatable, Sendable {
 
 extension Snapshot {
     public var sidebarRowIDs: Set<SidebarRow.ID> {
-        Set(sessions.flatMap { session in session.nodes.flatMap(\.items).flatMap { item in
+        Set(sessions.flatMap { session in session.items.flatMap { item in
             [SidebarRow.ID.pane(session.id, item.id)] + (item.pane.status?.programStatus.records ?? []).filter { !$0.id.isEmpty }.map {
                 SidebarRow.ID.program(session.id, item.id, Data($0.id.utf8))
             }
@@ -327,7 +327,7 @@ public struct PendingRecordPick: Equatable, Sendable {
     }
 
     private static func item(for pick: SidebarRow.Pick, in snapshot: Snapshot?) -> Item? {
-        snapshot?.sessions.first { $0.id == pick.pane.session }?.nodes.flatMap(\.items).first { $0.id == pick.pane.pane }
+        snapshot?.sessions.first { $0.id == pick.pane.session }?.items.first { $0.id == pick.pane.pane }
     }
 
     public func isLive(in snapshot: Snapshot?) -> Bool {
@@ -341,7 +341,7 @@ public struct PendingRecordPick: Equatable, Sendable {
 }
 
 public func sidebarRows(_ snapshot: Snapshot?, scope: SidebarScope?, expanded: Set<SidebarRow.ID>, pending: PendingRecordPick? = nil) -> [SidebarRow] {
-    guard let snapshot, let scope, let session = snapshot.tiledSessions.first(where: { $0.id == scope.session }) else { return [] }
+    guard let snapshot, let scope, let session = snapshot.sessions.first(where: { $0.id == scope.session }) else { return [] }
     typealias Branch = (row: SidebarRow, following: [SidebarRow], forced: Bool, summary: SidebarRow.Status)
     func finish(_ raw: SidebarRow, children: [Branch]) -> Branch {
         var row = raw
@@ -359,7 +359,7 @@ public func sidebarRows(_ snapshot: Snapshot?, scope: SidebarScope?, expanded: S
         let root = node.window
         return node.items.map { item -> Branch in
             let (status, description) = item.indicator
-            let target = Snapshot.Position(session: session, window: item.window, pane: item.id)
+            let target = Snapshot.Position(session: session, window: root, pane: item.id)
             let isClient: Bool
             switch scope.presentation {
             case .selected(_, let pane): isClient = target == pane
@@ -435,14 +435,14 @@ public func sidebarRows(_ snapshot: Snapshot?, scope: SidebarScope?, expanded: S
 }
 
 public func sidebarSessionSummary(_ snapshot: Snapshot, session: SessionID) -> [SidebarRow.HiddenChild] {
-    guard let session = snapshot.tiledSessions.first(where: { $0.id == session }) else { return [] }
-    return session.nodes.flatMap(\.items).enumerated().map { index, item in
+    guard let session = snapshot.sessions.first(where: { $0.id == session }) else { return [] }
+    return session.items.enumerated().map { index, item in
         (index, item.indicator.0.folded)
     }.sorted { ($0.1, $0.0) < ($1.1, $1.0) }.map { .init(status: $0.1) }
 }
 
 public func visibleSidebarRow(for pane: PaneID, in rows: [SidebarRow], projection: PaneProjection) -> Int? {
-    guard projection.items[pane]?.item.placement != .floating else { return nil }
+    guard projection.items[pane]?.placement != .floating else { return nil }
     return rows.firstIndex { $0.target?.pane == pane }
 }
 

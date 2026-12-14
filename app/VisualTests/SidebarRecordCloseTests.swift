@@ -11,7 +11,7 @@ import XCTest
         addTeardownBlock { @MainActor in window.close() }
         let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
         window.contentView = list
-        list.showFixture(fixtureSnapshot(window: 1, pane: 1, [("main", [.item(fixtureItem(1, "parent", piLifecycle(), records: records, serial: 1))])]), expanded: [.pane(.init(number: 0), .init(number: 1))])
+        list.showFixture(fixtureSnapshot(window: 1, pane: 1, [("main", [fixtureNode(1, "parent", piLifecycle(), records: records, serial: 1)])]), expanded: [.pane(.init(number: 0), .init(number: 1))])
         list.layoutSubtreeIfNeeded()
         return (window, list)
     }
@@ -46,7 +46,7 @@ import XCTest
     func testRecordPickFocusBeforeSnapshot() throws {
         let (_, list) = try shown(records: records)
         let nodes: [SidebarFeed.Node] = [
-            .item(fixtureItem(1, "parent", piLifecycle(), records: records, serial: 1)),
+            fixtureNode(1, "parent", piLifecycle(), records: records, serial: 1),
             fixtureNode(2, "other", shellLifecycle())
         ]
         let away = fixtureSnapshot(window: 2, pane: 2, [("main", nodes)])
@@ -111,7 +111,7 @@ import XCTest
         XCTAssertFalse(again.close.isHidden, "the close button works again after the timeout")
         list.beginClosing(try XCTUnwrap(list.visualRows.first { $0.title == "reviewer" }))
         let id = try XCTUnwrap(list.visualRows.first { $0.title == "reviewer" }).id
-        list.showFixture(fixtureSnapshot(window: 1, pane: 1, [("main", [.item(fixtureItem(1, "parent", piLifecycle(), records: Array(records.dropFirst()), serial: 2))])]))
+        list.showFixture(fixtureSnapshot(window: 1, pane: 1, [("main", [fixtureNode(1, "parent", piLifecycle(), records: Array(records.dropFirst()), serial: 2)])]))
         XCTAssertFalse(list.isClosing(id), "the record's removal ends its pending state")
         XCTAssertFalse(list.visualRows.contains { $0.title == "reviewer" })
     }

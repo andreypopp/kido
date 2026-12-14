@@ -174,8 +174,8 @@ public enum KoSchema {
         public var session: SessionId
         public var target: PromptTarget
         public var title: String
-        public var window: WindowId
-        public init(session: SessionId, target: PromptTarget, title: String, window: WindowId) {
+        public var window: WindowId?
+        public init(session: SessionId, target: PromptTarget, title: String, window: WindowId? = nil) {
             self.session = session
             self.target = target
             self.title = title
@@ -647,26 +647,29 @@ public enum KoSchema {
     }
 
     public struct EditAddFloat: Codable, Equatable, Sendable {
+        public var cellPx: CellPixels?
         public var cols: Cells
         public var new: CreatePane
         public var rows: Cells
-        public var window: WindowId
+        public var session: SessionId
         public var x: Int
         public var y: Int
-        public init(cols: Cells, new: CreatePane, rows: Cells, window: WindowId, x: Int, y: Int) {
+        public init(cellPx: CellPixels? = nil, cols: Cells, new: CreatePane, rows: Cells, session: SessionId, x: Int, y: Int) {
+            self.cellPx = cellPx
             self.cols = cols
             self.new = new
             self.rows = rows
-            self.window = window
+            self.session = session
             self.x = x
             self.y = y
         }
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
+            self.cellPx = try container.decodeIfPresent(CellPixels.self, forKey: .cellPx)
             self.cols = try container.decode(Cells.self, forKey: .cols)
             self.new = try container.decode(CreatePane.self, forKey: .new)
             self.rows = try container.decode(Cells.self, forKey: .rows)
-            self.window = try container.decode(WindowId.self, forKey: .window)
+            self.session = try container.decode(SessionId.self, forKey: .session)
             self.x = try container.decode(Int.self, forKey: .x)
             self.y = try container.decode(Int.self, forKey: .y)
             guard 1 <= self.cols, self.cols <= 4096 else { throw DecodingError.dataCorruptedError(forKey: .cols, in: container, debugDescription: "cols is 1...4096, not \(self.cols)") }
@@ -675,10 +678,11 @@ public enum KoSchema {
             guard 0 <= self.y, self.y <= 65535 else { throw DecodingError.dataCorruptedError(forKey: .y, in: container, debugDescription: "y is 0...65535, not \(self.y)") }
         }
         private enum CodingKeys: String, CodingKey {
+            case cellPx = "cell_px"
             case cols
             case new
             case rows
-            case window
+            case session
             case x
             case y
         }
@@ -751,6 +755,7 @@ public enum KoSchema {
 
     public struct EditFloat: Codable, Equatable, Sendable {
         public var border: Bool?
+        public var cellPx: CellPixels?
         public var cols: Cells?
         public var pane: PaneId
         public var rows: Cells?
@@ -758,8 +763,9 @@ public enum KoSchema {
         public var x: Int?
         public var y: Int?
         public var z: Int?
-        public init(border: Bool? = nil, cols: Cells? = nil, pane: PaneId, rows: Cells? = nil, title: String? = nil, x: Int? = nil, y: Int? = nil, z: Int? = nil) {
+        public init(border: Bool? = nil, cellPx: CellPixels? = nil, cols: Cells? = nil, pane: PaneId, rows: Cells? = nil, title: String? = nil, x: Int? = nil, y: Int? = nil, z: Int? = nil) {
             self.border = border
+            self.cellPx = cellPx
             self.cols = cols
             self.pane = pane
             self.rows = rows
@@ -771,6 +777,7 @@ public enum KoSchema {
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             self.border = try container.decodeIfPresent(Bool.self, forKey: .border)
+            self.cellPx = try container.decodeIfPresent(CellPixels.self, forKey: .cellPx)
             self.cols = try container.decodeIfPresent(Cells.self, forKey: .cols)
             self.pane = try container.decode(PaneId.self, forKey: .pane)
             self.rows = try container.decodeIfPresent(Cells.self, forKey: .rows)
@@ -796,6 +803,7 @@ public enum KoSchema {
         }
         private enum CodingKeys: String, CodingKey {
             case border
+            case cellPx = "cell_px"
             case cols
             case pane
             case rows
@@ -1120,6 +1128,7 @@ public enum KoSchema {
 
     public struct Float: Codable, Equatable, Sendable {
         public var border: Bool
+        public var cellPx: CellPixels?
         public var cols: Cells
         public var pane: PaneId
         public var rows: Cells
@@ -1127,8 +1136,9 @@ public enum KoSchema {
         public var x: Int
         public var y: Int
         public var z: Int
-        public init(border: Bool, cols: Cells, pane: PaneId, rows: Cells, title: String, x: Int, y: Int, z: Int) {
+        public init(border: Bool, cellPx: CellPixels? = nil, cols: Cells, pane: PaneId, rows: Cells, title: String, x: Int, y: Int, z: Int) {
             self.border = border
+            self.cellPx = cellPx
             self.cols = cols
             self.pane = pane
             self.rows = rows
@@ -1140,6 +1150,7 @@ public enum KoSchema {
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             self.border = try container.decode(Bool.self, forKey: .border)
+            self.cellPx = try container.decodeIfPresent(CellPixels.self, forKey: .cellPx)
             self.cols = try container.decode(Cells.self, forKey: .cols)
             self.pane = try container.decode(PaneId.self, forKey: .pane)
             self.rows = try container.decode(Cells.self, forKey: .rows)
@@ -1155,6 +1166,7 @@ public enum KoSchema {
         }
         private enum CodingKeys: String, CodingKey {
             case border
+            case cellPx = "cell_px"
             case cols
             case pane
             case rows
@@ -1249,6 +1261,7 @@ public enum KoSchema {
         case session(ItemSession)
         case closedSession(ItemClosedSession)
         case pane(ItemPane)
+        case float(ItemFloat)
         private enum Tag: String, CodingKey { case type = "type" }
         public init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: Tag.self)
@@ -1256,6 +1269,7 @@ public enum KoSchema {
             case "session": self = .session(try ItemSession(from: decoder))
             case "closed_session": self = .closedSession(try ItemClosedSession(from: decoder))
             case "pane": self = .pane(try ItemPane(from: decoder))
+            case "float": self = .float(try ItemFloat(from: decoder))
             case let other: throw DecodingError.dataCorruptedError(forKey: .type, in: container, debugDescription: "unknown Item \(other)")
             }
         }
@@ -1271,6 +1285,9 @@ public enum KoSchema {
             case .pane(let value):
                 try container.encode("pane", forKey: .type)
                 try value.encode(to: encoder)
+            case .float(let value):
+                try container.encode("float", forKey: .type)
+                try value.encode(to: encoder)
             }
         }
     }
@@ -1281,6 +1298,13 @@ public enum KoSchema {
         public init(id: SessionId, name: String) {
             self.id = id
             self.name = name
+        }
+    }
+
+    public struct ItemFloat: Codable, Equatable, Sendable {
+        public var id: PaneId
+        public init(id: PaneId) {
+            self.id = id
         }
     }
 
@@ -1670,11 +1694,13 @@ public enum KoSchema {
     public typealias Name = String
 
     public struct OpenSession: Codable, Equatable, Sendable {
+        public var floats: [Float]
         public var id: SessionId
         public var name: Name
         public var vars: [String: JSONValue]
         public var windows: [Window]
-        public init(id: SessionId, name: Name, vars: [String: JSONValue], windows: [Window]) {
+        public init(floats: [Float], id: SessionId, name: Name, vars: [String: JSONValue], windows: [Window]) {
+            self.floats = floats
             self.id = id
             self.name = name
             self.vars = vars
@@ -2072,8 +2098,8 @@ public enum KoSchema {
         public var pane: PaneId
         public var session: SessionId
         public var title: String
-        public var window: WindowId
-        public init(command: [String], cut: Bool, exit: ProgramExit, output: String, pane: PaneId, session: SessionId, title: String, window: WindowId) {
+        public var window: WindowId?
+        public init(command: [String], cut: Bool, exit: ProgramExit, output: String, pane: PaneId, session: SessionId, title: String, window: WindowId? = nil) {
             self.command = command
             self.cut = cut
             self.exit = exit
@@ -2952,7 +2978,6 @@ public enum KoSchema {
     public struct Window: Codable, Equatable, Sendable {
         public var cellPx: CellPixels?
         public var cols: Cells
-        public var floats: [Float]
         public var focus: PaneId
         public var id: WindowId
         public var name: Name
@@ -2960,10 +2985,9 @@ public enum KoSchema {
         public var tree: LeafNode
         public var vars: [String: JSONValue]
         public var zoom: PaneId?
-        public init(cellPx: CellPixels? = nil, cols: Cells, floats: [Float], focus: PaneId, id: WindowId, name: Name, rows: Cells, tree: LeafNode, vars: [String: JSONValue], zoom: PaneId? = nil) {
+        public init(cellPx: CellPixels? = nil, cols: Cells, focus: PaneId, id: WindowId, name: Name, rows: Cells, tree: LeafNode, vars: [String: JSONValue], zoom: PaneId? = nil) {
             self.cellPx = cellPx
             self.cols = cols
-            self.floats = floats
             self.focus = focus
             self.id = id
             self.name = name
@@ -2976,7 +3000,6 @@ public enum KoSchema {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             self.cellPx = try container.decodeIfPresent(CellPixels.self, forKey: .cellPx)
             self.cols = try container.decode(Cells.self, forKey: .cols)
-            self.floats = try container.decode([Float].self, forKey: .floats)
             self.focus = try container.decode(PaneId.self, forKey: .focus)
             self.id = try container.decode(WindowId.self, forKey: .id)
             self.name = try container.decode(Name.self, forKey: .name)
@@ -2990,7 +3013,6 @@ public enum KoSchema {
         private enum CodingKeys: String, CodingKey {
             case cellPx = "cell_px"
             case cols
-            case floats
             case focus
             case id
             case name

@@ -22,6 +22,97 @@ import KoModel
         return owner
     }
 
+    func testRelayoutSelectionDoesNotAddHistoryInsideOneWindow() throws {
+        let dir = try server()
+        let pane = #"{"pane":{"new":{"command":{"type":"argv","argv":["/bin/sleep","60"]}}}}"#
+        try put(#"{"revision":0,"layout":{"sessions":[{"name":"s","windows":[{"tree":{"split":"h","children":[\#(pane),\#(pane)]}}]}]}}"#, dir: dir)
+        let owner = try owner(dir)
+        wait("the panes are ready") { owner.testSession?.pane(PaneID(number: 2)) != nil }
+        let session = try XCTUnwrap(owner.testSession)
+        let client = try XCTUnwrap(owner.testClient)
+        let before = owner.testHistory
+        session.paneCommand(.float, PaneID(number: 2))
+        wait("the float is selected") { owner.testModel?.selection.pane == PaneID(number: 2) && !session.editing() }
+        XCTAssertEqual(owner.testHistory, before)
+        session.paneCommand(.float, PaneID(number: 2))
+        wait("the pane docks") { (try? client.model().layout.layout.windows.first?.panes.count) == 2 && !session.editing() }
+        ownerCaughtUp(owner, client)
+        XCTAssertEqual(owner.testHistory, before)
+    }
+
+    func testOptionDockRecordsOnlyTheReceivingOwnersArrival() throws {
+        let dir = try server()
+        let pane = #"{"new":{"command":{"type":"argv","argv":["/bin/sleep","60"]}}}"#
+        try put(#"{"revision":0,"layout":{"sessions":[{"name":"s","windows":[{"tree":{"pane":\#(pane)}},{"tree":{"pane":\#(pane)}}],"floats":[{"pane":\#(pane),"x":2,"y":2,"cols":20,"rows":6}]}]}}"#, dir: dir)
+        let source = try owner(dir)
+        wait("the source connects") { source.testSession?.hostWindows.count == 1 }
+        let receiver = try owner(dir)
+        wait("the receiver connects") { receiver.testSession?.windows[WindowID(number: 1)] != nil }
+        receiver.perform(.selectWindow(SessionID(number: 1), WindowID(number: 2)))
+        wait("the destination is shown") { receiver.navigation.window == WindowID(number: 2) && receiver.testNavigationIdle }
+        let session = try XCTUnwrap(source.testSession)
+        session.selectPane(PaneID(number: 3))
+        wait("the float press selection lands") { source.testModel?.selection.pane == PaneID(number: 3) && source.testNavigationIdle }
+        let before = source.testHistory
+        let previous = receiver.testHistory.current
+        let stale = try XCTUnwrap(receiver.testModel)
+        let destination = try XCTUnwrap(receiver.testSession?.windows[WindowID(number: 2)])
+        session.dockFloat(.dock(.init(edge: .right, pane: PaneID(number: 3), target: PaneID(number: 2))), destination)
+        wait("the receiver selects the moved pane") { receiver.testModel?.selection.pane == PaneID(number: 3) && receiver.testNavigationIdle && !session.editing() }
+        XCTAssertEqual(receiver.testHistory.target(.back), previous)
+        XCTAssertEqual(receiver.testHistory.current?.pane, PaneID(number: 3))
+        wait("the source keeps its shown window and repaired focus") { source.testModel?.selection.pane == PaneID(number: 1) && source.navigation.window == WindowID(number: 1) }
+        XCTAssertEqual(source.testHistory.current?.pane, before.current?.pane)
+        XCTAssertEqual(source.testHistory.target(.back)?.pane, before.target(.back)?.pane)
+        XCTAssertNil(source.testHistory.target(.forward))
+        receiver.testModel = stale
+        guard case .float? = receiver.testModel?.layout.layout.locate(PaneID(number: 3))?.place else {
+            return XCTFail("the receiver must still classify the moved pane as floating")
+        }
+        let sourceRequest = source.testNavigationRequest
+        receiver.perform(.relayout(.init(session: SessionID(number: 1), window: WindowID(number: 2), pane: PaneID(number: 3))), cause: .automatic)
+        XCTAssertNotNil(receiver.testNavigationRequest)
+        XCTAssertEqual(source.testNavigationRequest, sourceRequest)
+        wait("the arrival stays on the receiving client despite its stale float model") {
+            receiver.testModel?.selection.pane == PaneID(number: 3) && receiver.testNavigationIdle
+        }
+    }
+
+    func testDockPaneFromAnotherShownSessionRecordsOneArrival() throws {
+        let dir = try server()
+        let pane = #"{"new":{"command":{"type":"argv","argv":["/bin/sleep","60"]}}}"#
+        try put(#"{"revision":0,"layout":{"sessions":[{"name":"source","windows":[{"tree":{"pane":\#(pane)}}],"floats":[{"pane":\#(pane),"x":2,"y":2,"cols":20,"rows":6}]},{"name":"shown","windows":[{"tree":{"pane":\#(pane)}}]}]}}"#, dir: dir)
+        let owner = try owner(dir)
+        wait("the float is ready") { owner.testSession?.hostWindows.count == 1 }
+        owner.perform(.selectWindow(SessionID(number: 2), WindowID(number: 2)))
+        wait("another session is shown") { owner.navigation.session == SessionID(number: 2) && owner.testNavigationIdle }
+        let previous = owner.testHistory.current
+        let session = try XCTUnwrap(owner.testSession)
+        session.paneCommand(.float, PaneID(number: 2))
+        wait("Dock Pane selects its destination") { owner.testModel?.selection.pane == PaneID(number: 2) && owner.testNavigationIdle && !session.editing() }
+        XCTAssertEqual(owner.navigation.window, WindowID(number: 1))
+        XCTAssertEqual(owner.testHistory.target(.back), previous)
+        owner.navigateHistoryBack(nil)
+        wait("Back returns directly to the other session") { owner.navigation.session == SessionID(number: 2) && owner.testNavigationIdle }
+        XCTAssertEqual(owner.testHistory.target(.forward)?.pane, PaneID(number: 2))
+    }
+
+    func testRemoteFloatTitleUsesTheHostAndSessionWithoutAWindowName() throws {
+        let dir = try server()
+        let pane = #"{"new":{"command":{"type":"argv","argv":["/bin/sleep","60"]}}}"#
+        try put(#"{"revision":0,"layout":{"sessions":[{"name":"work","windows":[{"name":"not in title","tree":{"pane":\#(pane)}}],"floats":[{"pane":\#(pane),"x":2,"y":2,"cols":20,"rows":6}]}]}}"#, dir: dir)
+        let local = try owner(dir)
+        wait("the float is ready") { local.testSession?.hostWindows.count == 1 }
+        let id = PaneID(number: 2), session = SessionID(number: 1)
+        let remote = privateOwner(host: .remote("example"), runtime: local.runtime, start: false)
+        defer { remote.close() }
+        remote.connection.testEndpoint = .unix(dir + "/socket")
+        remote.start()
+        wait("the remote float is ready") { remote.testSession?.hostWindows.count == 1 }
+        let title = try XCTUnwrap(remote.projection.items[id]?.item.rowTitle)
+        XCTAssertEqual(remote.testSession?.floatTitle(id, session), "\(title) — example / work")
+    }
+
     func testPageUsesStatusTitleWithoutFixedTitle() throws {
         let dir = try server()
         try put(#"{"revision":0,"layout":{"sessions":[{"name":"pages","windows":[{"tree":{"pane":{"new":{"command":{"type":"page","argv":["/bin/sleep","60"]}}}}}]}]}}"#, dir: dir)
@@ -44,19 +135,19 @@ import KoModel
     func testFloatsOfAnotherSessionStayShownAndFocusDoesNotSwitchTheMainWindow() throws {
         let dir = try server()
         let pane = #"{"new":{"command":{"type":"argv","argv":["/bin/sleep","60"]}}}"#
-        try put(#"{"revision":0,"layout":{"sessions":[{"name":"first","windows":[{"name":"one","tree":{"pane":\#(pane)}}]},{"name":"second","windows":[{"name":"two","tree":{"pane":\#(pane)},"floats":[{"pane":\#(pane),"x":2,"y":2,"cols":30,"rows":8}]}]},{"name":"unused","windows":[{"name":"cold","tree":{"pane":\#(pane)}}]}]}}"#, dir: dir)
+        try put(#"{"revision":0,"layout":{"sessions":[{"name":"first","windows":[{"name":"one","tree":{"pane":\#(pane)}}]},{"name":"second","windows":[{"name":"two","tree":{"pane":\#(pane)}}],"floats":[{"pane":\#(pane),"x":2,"y":2,"cols":30,"rows":8}]},{"name":"unused","windows":[{"name":"cold","tree":{"pane":\#(pane)}}]}]}}"#, dir: dir)
         let owner = try owner(dir)
         wait("all server floats are shown") { owner.testSession?.hostWindows.count == 1 && owner.testBanner.isHidden }
         let session = try XCTUnwrap(owner.testSession)
         let main = try XCTUnwrap(session.windows.first { !$0.value.isHidden }?.key)
         XCTAssertEqual(owner.testModel?.layout.layout.windows.count, 3)
-        XCTAssertEqual(session.windows.count, 2)
+        XCTAssertEqual(session.windows.count, 1)
         let host = try XCTUnwrap(session.hostWindows.first)
         let id = try XCTUnwrap(host.content.pane)
         let paneView = try XCTUnwrap(session.pane(id))
         paneView.layoutSubtreeIfNeeded()
         XCTAssertTrue(host.isVisible)
-        XCTAssertTrue(host.title.hasSuffix(" — second / two"))
+        XCTAssertTrue(host.title.hasSuffix(" — second"))
         owner.testAttended = true
         XCTAssertTrue(owner.attendedPanes.contains(id))
         XCTAssertFalse(owner.attendedPanes.contains(PaneID(number: 2)))
@@ -79,7 +170,7 @@ import KoModel
         XCTAssertTrue(host.isInputWindow)
         owner.showWindow(main)
         owner.paneCommand(.float, id)
-        wait("Dock Pane shows its window and docks") { owner.testModel?.layout.layout.locate(id)?.window.floats.isEmpty == true }
+        wait("Dock Pane shows its window and docks") { owner.testModel?.layout.layout.locate(id)?.session.floats.isEmpty == true }
         XCTAssertNotEqual(session.windows.first { !$0.value.isHidden }?.key, main)
         XCTAssertTrue(session.pane(id)?.window === owner.window)
         owner.showWindow(WindowID(number: 3))
@@ -89,7 +180,7 @@ import KoModel
     func testTheFirstOwnerTransfersItsFloatWindowsToTheNextOwner() throws {
         let dir = try server()
         let pane = #"{"new":{"command":{"type":"argv","argv":["/bin/sleep","60"]}}}"#
-        try put(#"{"revision":0,"layout":{"sessions":[{"name":"s","windows":[{"name":"w","tree":{"pane":\#(pane)},"floats":[{"pane":\#(pane),"x":2,"y":2,"cols":30,"rows":8}]}]}]}}"#, dir: dir)
+        try put(#"{"revision":0,"layout":{"sessions":[{"name":"s","windows":[{"name":"w","tree":{"pane":\#(pane)}}],"floats":[{"pane":\#(pane),"x":2,"y":2,"cols":30,"rows":8}]}]}}"#, dir: dir)
         let first = try owner(dir)
         wait("the first owner is ready") { first.testBanner.isHidden && first.testSession?.hostWindows.count == 1 }
         let second = WindowOwner(connection: first.connection, runtime: first.runtime)
@@ -110,7 +201,7 @@ import KoModel
         XCTAssertTrue(host.delegate === second)
         let client = try connect(dir, panes: 2) { _ in }
         second.close()
-        XCTAssertTrue(try client.model().layout.layout.windows.first?.floats.contains { $0.pane == id } == true)
+        XCTAssertTrue(try client.model().layout.layout.openSessions.first?.floats.contains { $0.pane == id } == true)
     }
 
     func testUnattachedPaneUsesItsSurfaceScale() throws {
@@ -129,7 +220,7 @@ import KoModel
     func testReconnectKeepsFloatFramesButAFreshOwnerUsesTheLayout() throws {
         let dir = try server()
         let pane = #"{"new":{"command":{"type":"argv","argv":["/bin/sleep","60"]}}}"#
-        try put(#"{"revision":0,"layout":{"sessions":[{"name":"s","windows":[{"name":"w","tree":{"pane":\#(pane)},"floats":[{"pane":\#(pane),"x":2,"y":2,"cols":30,"rows":8}]}]}]}}"#, dir: dir)
+        try put(#"{"revision":0,"layout":{"sessions":[{"name":"s","windows":[{"name":"w","tree":{"pane":\#(pane)}}],"floats":[{"pane":\#(pane),"x":2,"y":2,"cols":30,"rows":8}]}]}}"#, dir: dir)
         let first = try owner(dir)
         wait("the first owner is ready") { first.testBanner.isHidden && first.testSession?.hostWindows.count == 1 }
         let host = try XCTUnwrap(first.testSession?.hostWindows.first)

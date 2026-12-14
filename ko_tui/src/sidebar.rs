@@ -153,7 +153,7 @@ pub(crate) fn lines(
                 runtime: String::new(),
                 selected: false,
             },
-            Item::Pane { id, .. } => {
+            Item::Pane { id, .. } | Item::Float { id } => {
                 number += 1;
                 let pane = by_id.get(id).copied();
                 let suffix = match pane.and_then(|pane| pane.row.dead.as_ref()) {

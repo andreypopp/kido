@@ -151,11 +151,11 @@ import PaneGeometry
         let client = try XCTUnwrap(client)
         let model = try client.model()
         let row = try XCTUnwrap(model.pane(tiled.pane))
-        let windowID = try XCTUnwrap(model.layout.layout.locate(tiled.pane)?.window.id)
+        let sessionID = try XCTUnwrap(model.layout.layout.locate(tiled.pane)?.session.id)
         session.floatTitle = { [weak self] pane, _ in self?.koModel?.pane(pane)?.label ?? "" }
         let report = #"printf '%s' '{"type":"set","id":"","state":"idle","title":"Page float"}' | "$1" api -X POST --input - "/panes/$KO_PANE/status" >/dev/null; shift; exec "$@""#
         let argv = ["/bin/sh", "-c", report, "page-float", tools.ko] + row.command
-        let edit = try client.edit(.addFloat(.init(cols: 40, new: .init(command: .page(.init(argv: argv))), rows: 12, window: windowID, x: 8, y: 4)))
+        let edit = try client.edit(.addFloat(.init(cols: 40, new: .init(command: .page(.init(argv: argv))), rows: 12, session: sessionID, x: 8, y: 4)))
         let id = try XCTUnwrap(edit.target.flatMap { if case .pane(let value) = $0 { value.pane } else { nil } })
         try await wait("floating page loaded") { self.session.pane(id)?.webviewView?.browser.isHidden == false && self.session.pane(id)?.webviewView?.browser.isLoading == false }
         let pane = try XCTUnwrap(session.pane(id)), host = try XCTUnwrap(pane.webviewView)
@@ -856,13 +856,13 @@ import PaneGeometry
         let otherPane = try XCTUnwrap(other.panes.first)
         let home = try XCTUnwrap(slot.windowID)
         let revision = model.layout.revision
-        let document = #"{"revision":\#(revision),"layout":{"sessions":[{"id":"session_1","name":"main","windows":[{"id":"\#(home)","name":"parent","tree":{"pane":"\#(parent)"},"floats":[{"pane":"\#(child)","border":true,"x":3,"y":2,"cols":30,"rows":8}]},{"id":"\#(other.id)","name":"other","tree":{"pane":"\#(otherPane)"}}]}]}}"#
+        let document = #"{"revision":\#(revision),"layout":{"sessions":[{"id":"session_1","name":"main","windows":[{"id":"\#(home)","name":"parent","tree":{"pane":"\#(parent)"}},{"id":"\#(other.id)","name":"other","tree":{"pane":"\#(otherPane)"}}],"floats":[{"pane":"\#(child)","border":true,"x":3,"y":2,"cols":30,"rows":8}]}]}}"#
         try await ko(layoutPut(document, dir: directory.path), dir: directory.path)
-        try await wait("child floats") { slot.hasFloats }
+        try await wait("child floats") { session.floatLayer(of: child)?.hasFloats == true }
         try owner.testClient?.select(KO_SELECT_PANE, otherPane)
         try await wait("parent window hidden and page released") { slot.isHidden && parentView.webviewView == nil }
         try await ko(["api", "-X", "DELETE", "/panes/\(child)"], dir: directory.path)
-        try await wait("last float removed") { !slot.hasFloats && !slot.displayedPanes.contains { $0.pane == child } }
+        try await wait("last float removed") { session.pane(child) == nil }
         try owner.testClient?.select(KO_SELECT_PANE, parent)
         try await wait("parent window shown") { !slot.isHidden }
         XCTAssertTrue(slot.displayedPanes.contains { $0.pane == parent }, "showing the window restores tiled membership")
@@ -881,7 +881,7 @@ import PaneGeometry
         let floating = #"{"pane":{"new":{"parent":"pane_2","close":"on_exit","command":{"type":"argv","argv":["/bin/sleep","600"]}}},"x":3,"y":2,"cols":30,"rows":8}"#
         try await start(windows: #"[{"name":"home","tree":{"split":"h","children":[\#(leaf),\#(leaf)]}}]"#)
         let revision = try XCTUnwrap(koModel?.layout.revision)
-        let draft = #"{"revision":\#(revision),"layout":{"sessions":[{"id":"session_1","name":"main","windows":[{"id":"window_1","name":"home","tree":{"split":"h","children":[{"pane":"pane_1"},{"pane":"pane_2"}]},"floats":[\#(floating)]}]}]}}"#
+        let draft = #"{"revision":\#(revision),"layout":{"sessions":[{"id":"session_1","name":"main","windows":[{"id":"window_1","name":"home","tree":{"split":"h","children":[{"pane":"pane_1"},{"pane":"pane_2"}]}}],"floats":[\#(floating)]}]}}"#
         try await ko(layoutPut(draft, dir: directory.path), dir: directory.path)
         let owner = privateOwner(host: .local, runtime: runtime, start: false)
         owner.connection.testServerDir = directory.path
@@ -890,7 +890,7 @@ import PaneGeometry
         try await wait("owner has float") { owner.testSession?.pane(PaneID(number: 3))?.window is FloatWindow }
         let session = try XCTUnwrap(owner.testSession)
         let stale = try XCTUnwrap(session.pane(PaneID(number: 1)))
-        let target = PaneID(number: 2)
+        let target = stale.pane
         let host = try XCTUnwrap(session.pane(PaneID(number: 3))?.window as? FloatWindow)
         let policy = NSApp.activationPolicy()
         NSApp.setActivationPolicy(.regular)

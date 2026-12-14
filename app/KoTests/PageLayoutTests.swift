@@ -21,7 +21,7 @@ import XCTest
         window.contentView = session
         session.frame = NSRect(x: 0, y: 0, width: 800, height: 600)
         let id = try XCTUnwrap(model.layout.layout.windows.first?.id)
-        session.update(model.layout.layout.windows, shown: id, selected: row.id, marks: [:])
+        session.update(model.layout.layout.openSessions, shown: id, selected: row.id, marks: [:])
         defer { session.close(); window.close() }
         let view = try XCTUnwrap(session.windows[id])
         view.isHidden = false

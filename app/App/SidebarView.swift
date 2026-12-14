@@ -7,6 +7,23 @@ extension NSPasteboard.PasteboardType {
     static let kidoReorder = Self("com.andreypopp.kido.reorder")
 }
 
+enum PaneDropPlace: Equatable {
+    case panes
+    case rows(WindowID)
+    case refuses
+}
+
+struct PaneDragMarks: Equatable {
+    enum Target: Equatable {
+        case rows(WindowID)
+        case panes(WindowID)
+        fileprivate var window: WindowID { switch self { case .rows(let id), .panes(let id): id } }
+    }
+    let pane: PaneID
+    let target: Target?
+    let allowed: Set<WindowID>
+}
+
 final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSMenuItemValidation {
     private struct Source: Equatable {
         let target: SessionMenuRow.Target
@@ -55,6 +72,34 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
     private var collapsed = false
     private var heldSelection: SidebarEntry.ID?
     private let dragOwner = UUID().uuidString
+    private final class PaneOutline: NSView {
+        var accent = Chrome.insertion
+        var filled = false
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func draw(_ dirtyRect: NSRect) {
+            if filled {
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current?.cgContext.setAlpha(0.08)
+                accent.setFill()
+                bounds.fill()
+                NSGraphicsContext.restoreGraphicsState()
+            }
+            accent.setStroke()
+            let path = NSBezierPath(rect: bounds.insetBy(dx: 0.5, dy: 0.5))
+            path.lineWidth = 1
+            path.stroke()
+        }
+    }
+    private let paneOutline = PaneOutline()
+    var paneDrag: PaneDragMarks? {
+        didSet {
+            guard paneDrag != oldValue else { return }
+            if paneDrag?.pane != oldValue?.pane || paneDrag?.allowed != oldValue?.allowed { table.reloadData() }
+            needsLayout = true
+        }
+    }
+    var shownWindow: () -> WindowID? = { nil }
+    var zoomed: (WindowID) -> Bool = { _ in false }
     private let insertion = Insertion()
     private var insertionRow: Int? { didSet { insertion.isHidden = insertionRow == nil; needsLayout = true } }
     private var timer: Timer?
@@ -193,7 +238,27 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         scroll.frame = CGRect(x: 0, y: top, width: bounds.width, height: max(0, bounds.height - top - bottom - footer))
         table.setFrameSize(NSSize(width: scroll.contentSize.width, height: table.frame.height))
         positionInsertion()
+        paneOutline.removeFromSuperview()
+        if let mark = paneDrag?.target, let target = content.selected {
+            let over = mark.window
+            if let rect = blockFrame(Source(target: target, window: over)) {
+                paneOutline.frame = rect
+                paneOutline.accent = theme.accent
+                paneOutline.filled = if case .rows = mark { true } else { false }
+                paneOutline.needsDisplay = true
+                table.addSubview(paneOutline)
+            }
+        }
     }
+
+    func paneDropPlace(at point: NSPoint, source: PaneID, arrived: WindowID? = nil) -> PaneDropPlace {
+        let index = table.row(at: table.convert(point, from: nil))
+        guard let (target, row) = pane(index), target == content.selected,
+              content.projection(for: target).placements[source] != nil,
+              (row.root != shownWindow() || arrived == row.root), !zoomed(row.root), content.availability(for: target) == .ready else { return .refuses }
+        return .rows(row.root)
+    }
+
     private func entry(_ index: Int) -> SidebarEntry? { items.indices.contains(index) ? items[index] : nil }
     private func pane(_ index: Int) -> (SessionMenuRow.Target, SidebarRow)? {
         if case .pane(let target, let row) = entry(index) { (target, row) } else { nil }
@@ -526,13 +591,19 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
         guard let index = rowIndexes.first, let source = source(index), reorder.claim(.sidebar) else { return }
         dragging = source; heldSelection = entry(table.selectedRow)?.id
     }
+    private func blockFrame(_ source: Source) -> CGRect? {
+        guard let rows = blockRows(source) else { return nil }
+        var frame = table.rect(ofRow: rows.lowerBound).union(table.rect(ofRow: rows.upperBound - 1))
+        let gap = gap(before: rows.lowerBound, in: items)
+        frame.origin.y += gap
+        frame.size.height -= gap
+        return frame
+    }
+
     fileprivate func dragImage(_ items: [NSDraggingItem]) {
         for item in items {
             let row = table.row(at: NSPoint(x: item.draggingFrame.midX, y: item.draggingFrame.midY))
-            guard let source = source(row), let rows = blockRows(source) else { continue }
-            var frame = table.rect(ofRow: rows.lowerBound).union(table.rect(ofRow: rows.upperBound - 1))
-            let gap = gap(before: rows.lowerBound, in: self.items)
-            frame.origin.y += gap; frame.size.height -= gap
+            guard let source = source(row), let frame = blockFrame(source) else { continue }
             guard let bitmap = table.bitmapImageRepForCachingDisplay(in: frame) else { continue }
             table.cacheDisplay(in: frame, to: bitmap)
             let image = NSImage(size: frame.size); image.addRepresentation(bitmap); item.setDraggingFrame(frame, contents: image)
@@ -587,6 +658,7 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
             let cell = tableView.makeView(withIdentifier: NewSessionCell.id, owner: nil) as? NewSessionCell ?? NewSessionCell(metrics)
             cell.metrics = metrics; cell.theme = theme; cell.gap = gap(before: index, in: items)
             cell.action = { [weak self] in self?.locationAction(.create(connection)) }
+            cell.alphaValue = paneDrag == nil ? 1 : theme.outageAlpha
             return cell
         case .location, .recent:
             let cell = tableView.makeView(withIdentifier: LocationCell.id, owner: nil) as? LocationCell ?? LocationCell(metrics)
@@ -601,10 +673,12 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
             }
             cell.action = { [weak self] in self?.locationAction($0) }
             cell.contextMenu = { [weak self] in self?.locationMenu($0) }
+            cell.alphaValue = paneDrag == nil ? 1 : theme.outageAlpha
             return cell
         case .session(let header):
             let cell = tableView.makeView(withIdentifier: SessionHeaderCell.id, owner: nil) as? SessionHeaderCell ?? SessionHeaderCell(metrics)
             cell.metrics = metrics; cell.gap = gap(before: index, in: items); cell.theme = theme; cell.configure(header)
+            cell.refusesPaneDrag = paneDrag != nil && header.target != content.selected
             cell.fold = { [weak self] in self?.toggleSession($0) }
             cell.contextMenu = { [weak self] target in self?.sessionMenu(target) }
             cell.action = { [weak self] target, action in self?.sessionAction(target, action) }
@@ -615,6 +689,10 @@ final class SidebarView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSM
             cell.theme = theme
             cell.appearanceState = content.availability(for: target) == .ready ? .ready : .outage
             cell.configure(row, now: now(target), closing: isClosing(target, row.id))
+            cell.refusesPaneDrag = paneDrag.map { marks in
+                let source: Bool = if case .pane(_, let pane) = row.id { pane == marks.pane } else { false }
+                return target != content.selected || !marks.allowed.contains(row.root) || source
+            } ?? false
             cell.press = { [weak self] in if let index = self?.items.firstIndex(where: { $0.id == .pane(target, row.id) }) { self?.activate(index, focus: .pane) } }
             cell.disclosure.invoke = { [weak self] in if case .branch(let expanded, _) = row.disclosure { self?.setExpanded(target, row.id, !expanded) } }
             cell.close.invoke = { [weak self] in if row.target != nil { self?.closePane(target, row, NSApp.currentEvent?.modifierFlags.contains(.option) == true) } else { self?.beginClosing(target, row) } }

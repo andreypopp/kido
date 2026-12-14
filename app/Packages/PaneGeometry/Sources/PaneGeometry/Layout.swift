@@ -7,29 +7,29 @@ public struct Layout: Equatable, Sendable {
 
 extension KoSchema.Window {
     public var effectiveZoom: PaneID? {
-        Layout(self).root.panes.filter { $0.layer == .tiled }.count > 1 ? zoom : nil
+        panes.count > 1 ? zoom : nil
     }
 }
 
 extension Layout {
-    // Siblings of a split are separated by one divider cell. The floats follow the tiled panes in the root split.
+    // Siblings of a split are separated by one divider cell.
     // With `visible`, a zoomed pane alone fills the window and is its active pane. Otherwise `active` is the pane
     // of the client's selection, else the window's focus.
     public init(_ window: KoSchema.Window, visible: Bool = false, active: PaneID? = nil) {
         let active = (visible ? window.effectiveZoom : nil) ?? active ?? window.focus
         var index = 0
-        func pane(_ id: PaneID, _ geometry: Geometry, _ layer: Layer, border: Bool = false) -> Node {
+        func pane(_ id: PaneID, _ geometry: Geometry) -> Node {
             defer { index += 1 }
-            return .pane(Pane(id: id, index: index, geometry: geometry, active: id == active, layer: layer, border: border))
+            return .pane(Pane(id: id, index: index, geometry: geometry, active: id == active, layer: .tiled, border: false))
         }
         let whole = Geometry(x: 0, y: 0, width: window.cols, height: window.rows)
         if visible, let zoom = window.effectiveZoom {
-            root = pane(zoom, whole, .tiled)
+            root = pane(zoom, whole)
             return
         }
         func walk(_ node: KoSchema.LeafNode, _ x: Int, _ y: Int) -> Node {
             switch node {
-            case .leaf(let leaf): return pane(leaf.pane, Geometry(x: x, y: y, width: leaf.cols, height: leaf.rows), .tiled)
+            case .leaf(let leaf): return pane(leaf.pane, Geometry(x: x, y: y, width: leaf.cols, height: leaf.rows))
             case .split(let split):
                 let direction: Direction = split.split == .h ? .leftRight : .topBottom
                 var offset = 0
@@ -46,14 +46,16 @@ extension Layout {
                     height: direction == .topBottom ? offset - 1 : sizes.map(\.height).max() ?? 0), children)
             }
         }
-        let tiled = walk(window.tree, 0, 0)
-        let floats = window.floats.sorted { $0.z < $1.z }.map {
-            pane($0.pane, Geometry(x: $0.x, y: $0.y, width: $0.cols, height: $0.rows), .floating(z: $0.z), border: $0.border)
+        root = walk(window.tree, 0, 0)
+    }
+
+    public init(floats: [KoSchema.Float], active: PaneID?) {
+        let panes = floats.sorted { $0.z < $1.z }.enumerated().map { index, float in
+            Node.pane(Pane(id: float.pane, index: index,
+                geometry: Geometry(x: float.x, y: float.y, width: float.cols, height: float.rows),
+                active: float.pane == active, layer: .floating(z: float.z), border: float.border))
         }
-        switch tiled {
-        case .split(let direction, let geometry, let siblings): root = .split(direction, geometry, siblings + floats)
-        case .pane: root = floats.isEmpty ? tiled : .split(.leftRight, whole, [tiled] + floats)
-        }
+        root = .split(.leftRight, Geometry(x: 0, y: 0, width: 0, height: 0), panes)
     }
 }
 

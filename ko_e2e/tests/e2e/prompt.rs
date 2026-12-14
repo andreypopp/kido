@@ -155,6 +155,37 @@ fn ran(s: &Server, pane: &str, n: u32) {
 }
 
 #[test]
+fn implicit_prompt_targets_follow_the_panes_shown_with_a_session_float() {
+    let s = start(&[]);
+    let target = agent(&s, "session-float-target");
+    let caller = remembered(&s, s.token_pane("exec cat"));
+    let floating = |pane: &str| json!({"pane":pane,"x":1,"y":1,"cols":60,"rows":12});
+    s.edit(|layout| {
+        layout["sessions"][0]["windows"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|window| window["tree"]["pane"] != caller);
+        layout["sessions"][0]["floats"] = json!([floating(&caller)]);
+    });
+    assert_eq!(prompt(&s, &caller, 101), (0, String::new()));
+    got(&s, &target, 101);
+    s.edit(|layout| {
+        layout["sessions"][0]["windows"] = json!([{"tree":{"pane":caller}}]);
+        layout["sessions"][0]["floats"] = json!([floating(&target)]);
+    });
+    assert_eq!(prompt(&s, &caller, 102), (0, String::new()));
+    got(&s, &target, 102);
+    s.edit(|layout| {
+        layout["sessions"][0]["windows"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"tree":{"pane":target}}));
+        layout["sessions"][0]["floats"] = json!([]);
+    });
+    no_agent(&s, &caller, 103);
+}
+
+#[test]
 fn a_prompt_goes_to_the_one_live_agent_of_the_callers_window() {
     let s = start(&[]);
     let bin = s.dir.join("bin");

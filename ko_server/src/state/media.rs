@@ -168,7 +168,7 @@ impl State {
     }
 
     fn viewers(&self, pane: PaneId) -> Vec<(Viewer, usize)> {
-        let Some((_, window)) = self.document.layout().locate(pane) else {
+        let Some((session, spot)) = self.document.layout().locate(pane) else {
             return Vec::new();
         };
         self.conns
@@ -177,9 +177,10 @@ impl State {
             .filter_map(|(index, conn)| {
                 let client = client_of(conn)?;
                 let active = client.active.as_ref()?;
-                let current = active
-                    .current
-                    .filter(|current| current.window == window.id)?;
+                let current = active.current.filter(|current| match spot {
+                    ko_wire::protocol::Spot::Tiled(window) => current.window == window.id,
+                    ko_wire::protocol::Spot::Float(_) => current.session == session.id,
+                })?;
                 Some((
                     Viewer {
                         client: client.id,

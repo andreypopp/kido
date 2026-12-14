@@ -31,22 +31,24 @@ final class SessionView: NSView {
                 else { if let value = surface(pane.pane) { pane.updateSurface(value) } }
             }
             hiddenWebview.removeAll { release.contains($0) }
-            for view in windows.values { view.releaseUnusedPanes() }
+            for view in views { view.releaseUnusedPanes() }
         }
     }
     var floatsAllowed: () -> Bool = { true }
     var ownsFloats: () -> Bool = { true }
-    var floatTitle: (PaneID, WindowID) -> String = { _, _ in "" }
+    var floatTitle: (PaneID, SessionID) -> String = { _, _ in "" }
     var floatDropView: (CGPoint, PaneID) -> WindowView? = { _, _ in nil }
     var dockFloat: (KoSchema.Edit, WindowView) -> Void = { _, _ in }
     var hostFocusChanged: (NSResponder?, NSResponder?) -> Void = { _, _ in }
-    func contains(_ pane: PaneView) -> Bool { windows.values.contains { $0.contains(pane) } }
-    var hostWindows: [FloatWindow] { windows.values.flatMap(\.hostWindows) }
+    func contains(_ pane: PaneView) -> Bool { views.contains { $0.contains(pane) } }
+    var hostWindows: [FloatWindow] { views.flatMap(\.hostWindows) }
     var inputWindow: NSWindow? { hostWindows.first { $0.isInputWindow } ?? window }
     var edit: (KoSchema.Edit, LayoutEditor.Key?) -> Void = { _, _ in }
     var editSelecting: (KoSchema.Edit) -> Void = { _ in }
     var floatState: (PaneID) -> PaneFloatState? = { _ in nil }
     var canZoom: (PaneID) -> Bool = { _ in false }
+    var canDrag: (PaneID) -> Bool = { _ in false }
+    var zoomed: (WindowID) -> Bool = { _ in false }
     var editing: () -> Bool = { false }
     var selectPane: (PaneID) -> Void = { _ in }
     var paneCommand: (PaneCommand, PaneID) -> Void = { _, _ in }
@@ -84,7 +86,27 @@ final class SessionView: NSView {
     var reorder = Reorder()
     var onPaneChange: () -> Void = {}
     var sidebarFocused: () -> Bool = { false }
+    var paneDrop: (NSPoint, PaneID, WindowID?) -> PaneDropPlace = { _, _, _ in .refuses }
+    var paneDragMarks: (PaneDragMarks?) -> Void = { _ in }
+    var paneDragWindows: (PaneID) -> Set<WindowID> = { _ in [] }
+    var paneDragTitle: (PaneID) -> String = { $0.description }
+    var springLoadDelay: TimeInterval = 0.6
+    var springLoadWindow: (WindowID) -> Void = { _ in }
     private(set) var updating = false
+    private var showAfterUpdate: WindowID?
+
+    func restoreWindowAfterDrag(_ window: WindowID) {
+        if updating { showAfterUpdate = window }
+        else { springLoadWindow(window); windows[window]?.focusActive(force: true) }
+    }
+
+    private func finishUpdate(_ previous: Bool) {
+        updating = previous
+        if !updating, let window = showAfterUpdate {
+            showAfterUpdate = nil
+            springLoadWindow(window)
+        }
+    }
     let runtime: GhosttyRuntime
     private let metric: SessionMetric?
     var canPrompt: () -> Bool = { false }
@@ -93,7 +115,9 @@ final class SessionView: NSView {
     // Where the panes run, from the model.
     private(set) var marks: [PaneID: RuntimeMark] = [:]
     private(set) var windows: [WindowID: WindowView] = [:]
-    private var recent: [WindowID] = []
+    private(set) var floatLayers: [SessionID: WindowView] = [:]
+    var views: [WindowView] { Array(windows.values) + Array(floatLayers.values) }
+    private(set) var recent: [WindowID] = []
     private static let budget = 32
 
     init(runtime: GhosttyRuntime) {
@@ -109,14 +133,15 @@ final class SessionView: NSView {
     }
 
     func close() {
-        for view in windows.values { view.close() }
+        for view in views { view.close() }
         windows = [:]
+        floatLayers = [:]
         recent = []
         removeFromSuperview()
     }
 
     func updateBackground() {
-        for view in windows.values { view.updateBackground() }
+        for view in views { view.updateBackground() }
     }
 
     func reloadConfig(font: Float?) {
@@ -131,73 +156,126 @@ final class SessionView: NSView {
         forEachPane { if let surface = $0.surface { ghostty_surface_set_color_scheme(surface, runtime.colorScheme) } }
     }
 
-    func update(_ listing: [KoSchema.Window], shown window: WindowID?, selected: PaneID?, marks: [PaneID: RuntimeMark]) {
+    func update(_ sessions: [KoSchema.OpenSession], shown window: WindowID?, selected: PaneID?, marks: [PaneID: RuntimeMark]) {
+        let previousUpdate = updating
         updating = true
-        defer { updating = false }
+        defer { finishUpdate(previousUpdate) }
         let marked = self.marks
         self.marks = marks
         let changed = Set(marked.keys).union(marks.keys).filter { marked[$0] != marks[$0] }
+        let focused = PaneView.owner(inputWindow?.firstResponder)
+        let paneFocused = focused.map(contains) == true
+        let focusedWindow = focused?.window
+        let wasKey = focusedWindow?.isKeyWindow == true
+        let previous = floatLayers.values.compactMap(\.active).first ?? shown?.active
+        let previousView = views.first { $0.displayedPanes.contains { $0.pane == previous } }
         let old = windows
-        var movedHosts: [WindowID: [PaneID: WindowView.PaneHost]] = [:]
-        for target in listing {
-            for (sourceID, source) in old where sourceID != target.id {
-                let moved = source.takeFloatHosts(for: Set(target.panes))
-                guard !moved.isEmpty else { continue }
-                movedHosts[target.id, default: [:]].merge(moved) { _, next in next }
+        let oldLayers = floatLayers
+        for session in sessions {
+            for w in session.windows where w.id == window || recent.contains(w.id) {
+                if windows[w.id] == nil { installWindow(w) }
+            }
+            if !session.floats.isEmpty || floatLayers[session.id]?.hasFloatState == true {
+                _ = floatLayer(for: session.id)
             }
         }
-        windows = [:]
-        for w in listing where w.id == window || recent.contains(w.id) || old[w.id]?.hasFloatState == true || movedHosts[w.id] != nil || ownsFloats() && !w.floats.isEmpty {
-            retain(w, reusing: old[w.id], active: selected.flatMap { w.panes.contains($0) ? $0 : nil })
+        var sources: [PaneID: WindowView] = [:]
+        for view in views { for pane in view.retainedPanes { sources[pane.pane] = view } }
+        for session in sessions {
+            let layer = floatLayers[session.id]
+            layer?.updateMemory(tiled: Set(session.windows.flatMap(\.panes)), floats: Set(session.floats.map(\.pane)))
+            for float in session.floats {
+                guard let layer else { continue }
+                if let source = sources[float.pane], source !== layer, let record = source.take(float.pane) {
+                    layer.adopt(float.pane, view: record.view, chrome: record.chrome)
+                    sources[float.pane] = layer
+                }
+            }
+            for w in session.windows {
+                guard let destination = windows[w.id] else { continue }
+                for pane in w.panes {
+                    if let source = sources[pane], source !== destination, let record = source.take(pane) {
+                        destination.adopt(pane, view: record.view, chrome: record.chrome)
+                        sources[pane] = destination
+                    }
+                }
+            }
         }
-        for (id, hosts) in movedHosts { windows[id]?.adoptFloatHosts(hosts) }
+        windows = windows.filter { id, _ in sessions.contains { $0.windows.contains { $0.id == id } } && (id == window || recent.contains(id)) }
+        for session in sessions {
+            for w in session.windows {
+                let active = selected.flatMap { w.panes.contains($0) ? $0 : nil }
+                windows[w.id]?.name = w.name
+                windows[w.id]?.update(Layout(w, active: active), Layout(w, visible: true, active: active))
+            }
+            if let layer = floatLayers[session.id] {
+                let layout = Layout(floats: session.floats, active: selected)
+                layer.update(layout, layout)
+                if ownsFloats() && !layer.hot { _ = layer.present() }
+            }
+        }
+        floatLayers = floatLayers.filter { id, layer in sessions.contains { $0.id == id } && layer.hasFloatState }
         for (id, gone) in old where windows[id] == nil { gone.close() }
+        for (id, gone) in oldLayers where floatLayers[id] == nil { gone.close() }
         recent.removeAll { windows[$0] == nil }
-        if !changed.isEmpty { windows.values.forEach { $0.marksChanged(changed, banded: Set(marked.keys) != Set(marks.keys)) } }
-        for view in windows.values where view.hasFloats && ownsFloats() && !view.hot { _ = view.present() }
+        if !changed.isEmpty { views.forEach { $0.marksChanged(changed, banded: Set(marked.keys) != Set(marks.keys)) } }
+        if let focused, pane(focused.pane) === focused, focused.window !== focusedWindow, wasKey {
+            focused.window?.makeKeyAndOrderFront(nil)
+            focused.window?.makeFirstResponder(focused.inputResponder)
+        }
+        if paneFocused, let selected, selected != previous, let previousView,
+           let next = views.first(where: { $0.displayedPanes.contains { $0.pane == selected } }), next !== previousView {
+            focusPane(selected, makeKey: wasKey)
+        }
         if sentSize == nil { self.shown?.sizeClient() }
     }
 
-    private func retain(_ window: KoSchema.Window, reusing: WindowView?, active: PaneID?) {
-        let view = reusing ?? WindowView(runtime: runtime)
-        view.windowID = window.id
+    private func installWindow(_ window: KoSchema.Window) {
+        let view = WindowView(runtime: runtime, content: .window(window.id))
         view.name = window.name
-        if view.superview == nil {
-            view.frame = bounds
-            view.isHidden = true
-            addSubview(view)
-        }
+        view.frame = bounds
+        view.isHidden = true
+        addSubview(view)
         windows[window.id] = view
-        view.update(Layout(window, active: active), Layout(window, visible: true, active: active))
+    }
+
+    private func floatLayer(for session: SessionID) -> WindowView {
+        if let layer = floatLayers[session] { return layer }
+        let layer = WindowView(runtime: runtime, content: .floats(session))
+        layer.frame = bounds
+        layer.isHidden = true
+        addSubview(layer)
+        floatLayers[session] = layer
+        return layer
+    }
+
+    func floatLayer(of pane: PaneID) -> WindowView? {
+        guard let id = try? client?.model().layout.layout.locate(pane)?.session.id else { return nil }
+        return floatLayer(for: id)
     }
 
     func adoptFloats(from source: SessionView) {
-        for (id, view) in source.windows {
-            let hosts = view.takeFloatHosts()
-            guard !hosts.isEmpty else { continue }
-            if windows[id] == nil, let w = try? client?.model().layout.layout.window(id) {
-                retain(w, reusing: nil, active: nil)
-            }
-            if let destination = windows[id] { destination.adoptFloatHosts(hosts) }
-            else { hosts.values.forEach { $0.window?.detach() } }
+        for (id, layer) in source.floatLayers {
+            floatLayer(for: id).adoptFloatHosts(layer.takeFloatHosts())
         }
     }
 
-    func refreshFloats() { windows.values.forEach { $0.refreshFloats() } }
+    func refreshFloats() { views.forEach { $0.refreshFloats() } }
 
-    func syncHosts() { windows.values.forEach { $0.syncHosts() } }
+    func syncHosts() { views.forEach { $0.syncHosts() } }
 
     func editsSettled() {
-        windows.values.forEach { $0.editsSettled() }
+        views.forEach { $0.editsSettled() }
     }
 
+    var springLoading: Bool { windows.values.contains { $0.springLoading } }
     private var shown: WindowView? { windows.values.first { !$0.isHidden } }
     var activePane: PaneView? { shown?.activePane }
 
     func show(_ window: WindowID?) {
         let previousUpdate = updating
         updating = true
-        defer { updating = previousUpdate }
+        defer { finishUpdate(previousUpdate) }
         let start = DispatchTime.now(), before = shown, last = recent.first
         let focused = OwnerWindow.focusedPane.map { $0.window === self.window && contains($0) } == true
         defer { updateWebview(); DispatchQueue.main.async { [weak self] in self?.evict() } }
@@ -210,14 +288,14 @@ final class SessionView: NSView {
         recent.insert(window, at: 0)
         let created = view.present()
         view.focusActive(force: focused)
-        windows.values.forEach { $0.refreshFloatIdentity() }
+        views.forEach { $0.refreshFloatIdentity() }
         debug("switch \(last?.description ?? "-")->\(window): created \(created), shown in \(milliseconds(since: start))")
     }
 
     private func evict() {
         var hot = 0
         for id in recent where hotSurfaces > Self.budget {
-            guard let view = windows[id], view.hot, !view.hasFloatState else { continue }
+            guard let view = windows[id], view.hot else { continue }
             let count = view.retainedCount
             hot += count
             guard hot > Self.budget, view !== shown else { continue }
@@ -240,14 +318,15 @@ final class SessionView: NSView {
         shown?.focusActive(force: true)
     }
 
-    func focusPane(_ pane: PaneID) {
-        guard let view = windows.values.first(where: { $0.active == pane }) else { return }
-        if let host = view.hostWindows.first(where: { $0.content.pane == pane }) { host.makeKeyAndOrderFront(nil) }
-        view.focusActive(force: true)
+    func focusPane(_ pane: PaneID, makeKey: Bool = true) {
+        guard let view = views.first(where: { $0.active == pane })?.activePane,
+              !view.isHiddenOrHasHiddenAncestor, let target = view.window else { return }
+        if makeKey { target.makeKeyAndOrderFront(nil) }
+        target.makeFirstResponder(view.inputResponder)
     }
 
     func pane(_ pane: PaneID) -> PaneView? {
-        shown?.displayedPanes.first { $0.pane == pane } ?? windows.values.lazy.flatMap(\.displayedPanes).first { $0.pane == pane }
+        shown?.displayedPanes.first { $0.pane == pane } ?? views.lazy.flatMap(\.displayedPanes).first { $0.pane == pane }
     }
 
     func windowName(_ window: WindowID) -> String? { windows[window]?.name }
@@ -255,13 +334,13 @@ final class SessionView: NSView {
     func retryImages() { retainedPanes.forEach { $0.retryImages() } }
 
     var retainedPanes: [PaneView] {
-        windows.values.flatMap(\.retainedPanes).sorted { $0.pane.number < $1.pane.number }
+        views.flatMap(\.retainedPanes).sorted { $0.pane.number < $1.pane.number }
     }
 
     private func forEachPane(_ body: (PaneView) -> Void) { retainedPanes.forEach(body) }
 
     private func syncMetricScale() {
-        let pane = windows.values.lazy.flatMap(\.retainedPanes).min { $0.pane.number < $1.pane.number }
+        let pane = views.lazy.flatMap(\.retainedPanes).min { $0.pane.number < $1.pane.number }
         metric?.setScale(pane?.contentScale ?? window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2)
     }
 
@@ -315,6 +394,7 @@ final class SessionView: NSView {
     // Every surface reports its own font and cell changes; one pass lays
     // them all out.
     private var relayoutQueued = false
+    private var reportedCellPixels: KoSchema.CellPixels?
 
     func cellChanged() {
         guard !relayoutQueued else { return }
@@ -322,8 +402,16 @@ final class SessionView: NSView {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
             relayoutQueued = false
+            let next = cellPixels
+            if let previous = reportedCellPixels, let next, previous != next, ownsFloats(),
+               let sessions = try? client?.model().layout.layout.openSessions {
+                for session in sessions {
+                    for float in session.floats { edit(.float(KoSchema.EditFloat(cellPx: next, pane: float.pane)), .float(float.pane)) }
+                }
+            }
+            reportedCellPixels = next
             retainedPanes.forEach { $0.webviewView?.updateTheme() }
-            windows.values.forEach { $0.cellChanged() }
+            views.forEach { $0.cellChanged() }
         }
     }
 }

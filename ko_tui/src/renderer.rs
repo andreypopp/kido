@@ -1367,7 +1367,7 @@ mod tests {
 
     #[test]
     fn dividers_follow_the_active_pane_and_small_frames_leave_blank_cells() {
-        let mut window: Window = ko_wire::protocol::decode(br#"{"id":"window_1","name":"w","vars":{},"cols":9,"rows":5,"focus":"pane_1","tree":{"split":"h","children":[{"pane":"pane_1","cols":4,"rows":5},{"split":"v","children":[{"pane":"pane_2","cols":4,"rows":2},{"pane":"pane_3","cols":4,"rows":2}]}]},"floats":[]}"#).unwrap();
+        let window: Window = ko_wire::protocol::decode(br#"{"id":"window_1","name":"w","vars":{},"cols":9,"rows":5,"focus":"pane_1","tree":{"split":"h","children":[{"pane":"pane_1","cols":4,"rows":5},{"split":"v","children":[{"pane":"pane_2","cols":4,"rows":2},{"pane":"pane_3","cols":4,"rows":2}]}]}}"#).unwrap();
         let mut layout = Layout {
             cols: 9,
             rows: 6,
@@ -1377,7 +1377,7 @@ mod tests {
             help: false,
             resizing: None,
             copy: None,
-            geometry: std::rc::Rc::new(crate::geometry::window(&window)),
+            geometry: std::rc::Rc::new(crate::geometry::window(&window, &[])),
             active: Some(pane_id()),
             runtimes: Vec::new(),
             sidebar: Vec::new(),
@@ -1424,17 +1424,18 @@ mod tests {
         assert_eq!(frame.cells[2 * 9 + 5].style.fg, Colour::Indexed(2));
         assert_eq!(frame.cells[4 * 9 + 4].style.fg, Colour::Default);
 
-        window.floats.push(ko_wire::protocol::Float {
+        let floats = vec![ko_wire::protocol::Float {
             pane: "pane_4".parse().unwrap(),
             x: 3,
             y: 2,
             cols: ko_wire::protocol::Cells::try_from(3u16).unwrap(),
             rows: ko_wire::protocol::Cells::try_from(1u16).unwrap(),
+            cell_px: None,
             z: 1,
             border: true,
             title: "pop".to_owned(),
-        });
-        layout.geometry = std::rc::Rc::new(crate::geometry::window(&window));
+        }];
+        layout.geometry = std::rc::Rc::new(crate::geometry::window(&window, &floats));
         let floating = Frame {
             cols: 3,
             rows: 1,
@@ -1589,11 +1590,11 @@ mod tests {
     fn session() -> Session {
         let window = |id: u32, name: &str| {
             format!(
-                r#"{{"id":"window_{id}","name":"{name}","vars":{{}},"cols":80,"rows":24,"focus":"pane_{id}","tree":{{"pane":"pane_{id}","cols":80,"rows":24}},"floats":[]}}"#
+                r#"{{"id":"window_{id}","name":"{name}","vars":{{}},"cols":80,"rows":24,"focus":"pane_{id}","tree":{{"pane":"pane_{id}","cols":80,"rows":24}}}}"#
             )
         };
         let text = format!(
-            r#"{{"id":"session_1","name":"s","vars":{{}},"windows":[{},{},{}]}}"#,
+            r#"{{"id":"session_1","name":"s","vars":{{}},"windows":[{},{},{}],"floats":[]}}"#,
             window(1, "a"),
             window(2, "b"),
             window(3, "c")

@@ -138,7 +138,7 @@ import XCTest
 
     // A private server whose session "visual" has the window "zsh" of one pane that runs `pane`, or the
     // given windows, shown in a 700-point session view.
-    func start(width: CGFloat = 700, height: CGFloat = 560, dark: Bool = false, configFile: String? = nil, pane: String = rawScript, windows: String? = nil) async throws {
+    func start(width: CGFloat = 700, height: CGFloat = 560, dark: Bool = false, configFile: String? = nil, pane: String = rawScript, windows: String? = nil, floats: String = "[]") async throws {
         NSApp.appearance = NSAppearance(named: .aqua)
         try loadRuntime(configFile: configFile)
         window = OwnerWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height),
@@ -147,7 +147,7 @@ import XCTest
         window.colorSpace = .displayP3
         session = SessionView(runtime: runtime)
         let focusChanged: (NSResponder?, NSResponder?) -> Void = { [weak self] _, _ in
-            self?.session?.windows.values.forEach { $0.updateFocusTreatment() }
+            self?.session?.views.forEach { $0.updateFocusTreatment() }
         }
         (window as? OwnerWindow)?.focusChanged = focusChanged
         session.hostFocusChanged = focusChanged
@@ -156,7 +156,7 @@ import XCTest
         session.frame = NSRect(x: 0, y: 0, width: width, height: height)
         window.contentView = session
         _ = try await KoServer.launch(dir: directory.path)
-        try await koPut(directory.path, #"[{"name":"visual","windows":\#(windows ?? #"[{"name":"zsh","tree":\#(koPane(pane))}]"#)}]"#)
+        try await koPut(directory.path, #"[{"name":"visual","windows":\#(windows ?? #"[{"name":"zsh","tree":\#(koPane(pane))}]"#),"floats":\#(floats)}]"#)
         let client = try KoClient.connect(endpoint: .unix(directory.path + "/socket"), hello: KoHello(name: "visual", viewport: KoSize(cols: 80, rows: 24, cell: nil), webview: runtime.values.webview.enabled)) { [weak self] event in
             self?.handle(event)
         }
@@ -170,11 +170,23 @@ import XCTest
         session.paneTitle = { [weak self] in self?.koModel?.pane($0)?.label ?? "" }
         session.edit = { edit, key in editor.submit(edit, key: key) }
         session.editing = { editor.holding }
-        session.floatState = { [weak self] pane in self?.koModel?.layout.layout.locate(pane)?.window.floatState(pane) }
-        session.canZoom = { [weak self] pane in self?.koModel?.layout.layout.locate(pane)?.window.canZoom(pane) == true }
+        session.floatState = { [weak self] pane in
+            guard let self, let location = koModel?.layout.layout.locate(pane), let window = koModel?.current?.window else { return nil }
+            return location.session.floatState(pane, in: window)
+        }
+        session.paneDrop = { _, _, _ in .panes }
+        session.canDrag = { [weak self] pane in
+            guard let location = self?.koModel?.layout.layout.locate(pane), case .tiled(let window) = location.place else { return false }
+            return location.session.canDrag(pane, in: window)
+        }
+        session.zoomed = { [weak self] window in self?.koModel?.layout.layout.window(window)?.effectiveZoom != nil }
+        session.canZoom = { [weak self] pane in
+            guard case .tiled(let window)? = self?.koModel?.layout.layout.locate(pane)?.place else { return false }
+            return window.canZoom(pane)
+        }
         session.floatDropView = { [weak self] point, _ in
             guard let self, window.frame.contains(point), let shown = model.window,
-                  koModel?.layout.layout.window(shown)?.zoom == nil,
+                  koModel?.layout.layout.window(shown)?.effectiveZoom == nil,
                   let view = session.windows[shown], !view.isHidden else { return nil }
             return view
         }
@@ -186,8 +198,8 @@ import XCTest
             catch { return false }
         }
         session.paneCommand = { [weak self] command, pane in
-            guard let self, let window = koModel?.layout.layout.locate(pane)?.window,
-                  let action = command.action(pane, in: window, new: KoSchema.CreatePane(), cell: session.cell ?? .zero) else { return }
+            guard let self, let location = koModel?.layout.layout.locate(pane), let window = koModel?.current?.window,
+                  let action = command.action(pane, in: window, session: location.session, new: KoSchema.CreatePane(), cell: session.cell ?? .zero) else { return }
             switch action {
             case .edit(let edit):
                 editor.submit(edit) { result in
@@ -219,15 +231,14 @@ import XCTest
         koModel = next
         if next.selection.session == nil, let first = next.layout.layout.openSessions.first { try? client.select(KO_SELECT_SESSION, first.id) }
         model = SessionModel(next)
-        let windows = next.layout.layout.windows
-        session.update(windows, shown: model.window, selected: next.selection.pane, marks: next.runtimeMarks)
+        session.update(next.layout.layout.openSessions, shown: model.window, selected: next.selection.pane, marks: next.runtimeMarks)
         session.show(model.window)
         let snapshot = Snapshot(model: next)
         (window.contentViewController as? Sidebar)?.tabs.entries = model.navigation(snapshot, activePanes: session.windows.compactMapValues(\.active)).tabs
     }
 
     func hover(_ pane: PaneView, _ inside: Bool) async throws {
-        let chrome = try XCTUnwrap(terminal?.visualChromes.first { $0.pane == pane.pane })
+        let chrome = try XCTUnwrap(session.views.flatMap(\.visualChromes).first { $0.pane == pane.pane })
         let ended = chrome.subviews.compactMap { $0 as? PaneToolbar }.first?.visualAnimationsEnded ?? 0
         let point = inside ? NSPoint(x: chrome.toolbarFrame.midX, y: chrome.toolbarFrame.maxY + 4) : NSPoint(x: 20, y: chrome.bounds.maxY - 20)
         chrome.mouseMoved(with: try XCTUnwrap(NSEvent.mouseEvent(with: .mouseMoved, location: chrome.convert(point, to: nil), modifierFlags: [], timestamp: 0,
@@ -239,7 +250,7 @@ import XCTest
     }
 
     func assertFloatButton(_ pane: PaneView, enabled: Bool, label: String, file: StaticString = #filePath, line: UInt = #line) throws {
-        let chrome = try XCTUnwrap(terminal?.visualChromes.first { $0.pane == pane.pane }, file: file, line: line)
+        let chrome = try XCTUnwrap(session.views.flatMap(\.visualChromes).first { $0.pane == pane.pane }, file: file, line: line)
         let toolbar = try XCTUnwrap(chrome.subviews.compactMap { $0 as? PaneToolbar }.first, file: file, line: line)
         let button = try XCTUnwrap(toolbar.subviews.compactMap { $0 as? IconButton }.first {
             ["Float pane", "Dock pane"].contains($0.accessibilityLabel() ?? "")
@@ -269,7 +280,7 @@ import XCTest
     func settle() async throws {
         try await wait("authoritative restore and presented frame") {
             guard let terminal = self.terminal else { return false }
-            return terminal.visualGeometryReady && !terminal.displayedPanes.isEmpty && terminal.displayedPanes.filter { !$0.isHidden }.allSatisfy(\.visualReady)
+            return !terminal.displayedPanes.isEmpty && self.session.views.filter { !$0.isHidden }.allSatisfy { $0.visualGeometryReady && $0.displayedPanes.filter { !$0.isHidden }.allSatisfy(\.visualReady) }
         }
     }
 
@@ -294,9 +305,8 @@ import XCTest
     // Waits until every shown pane presented a frame of what it holds.
     func presented() async throws {
         try await settle()
-        let terminal = try XCTUnwrap(terminal)
         window.contentView?.layoutSubtreeIfNeeded()
-        for pane in terminal.displayedPanes where !pane.isHidden {
+        for pane in session.views.flatMap(\.displayedPanes) where !pane.isHidden {
             guard case .terminal = pane.paneContent else { continue }
             await presentedFrame(pane)
         }
@@ -334,15 +344,18 @@ import XCTest
         XCTAssertFalse(window.isMainWindow)
         XCTAssertFalse(NSApp.isActive)
         CATransaction.flush()
-        for pane in terminal.displayedPanes {
+        for pane in session.views.flatMap(\.displayedPanes) {
             if case .terminal(let terminal) = pane.paneContent { terminal.scroller.isHidden = true }
         }
         CATransaction.flush()
-        terminal.hostWindows.forEach { $0.orderOut(nil) }
+        let layers = session.floatLayers.values.filter { $0.hasFloats }
+        let hosts = layers.flatMap(\.visualFloatHosts)
+        session.views.flatMap(\.hostWindows).forEach { $0.orderOut(nil) }
         if let view { checkSnapshot { verifyWindowView(view, named: name, record: $0, file: file, testName: testName) } }
-        else if terminal.visualFloatHosts.isEmpty && terminal.visualGhost == nil {
+        else if hosts.isEmpty && terminal.visualGhost == nil {
             checkSnapshot { verifySnapshot(of: terminal, as: .pixels, named: name, record: $0, file: file, testName: testName) }
-        } else { checkSnapshot { verifySnapshot(of: terminal, as: .family, named: name, record: $0, file: file, testName: testName) } }
-        checkSnapshot { verifySnapshot(of: terminal.visualLayout, as: .lines, named: name, record: $0, file: file, testName: testName) }
+        } else { checkSnapshot { verifySnapshot(of: familyImage(of: terminal, hosts: hosts + [terminal.visualGhostWindow].compactMap { terminal.visualGhost == nil ? nil : $0 }, extend: true), as: .pixels, named: name, record: $0, file: file, testName: testName) } }
+        let layout = ([terminal.visualLayout] + layers.map { "floats:\n" + $0.visualLayout }).joined(separator: "\n")
+        checkSnapshot { verifySnapshot(of: layout, as: .lines, named: name, record: $0, file: file, testName: testName) }
     }
 }

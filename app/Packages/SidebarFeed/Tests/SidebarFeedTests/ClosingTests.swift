@@ -84,7 +84,7 @@ import KoModel
         for kind in [KoSchema.Live.host(.init(pane: .terminal(status))), .runtime(.init(pane: .terminal(status))), .ssh(.init(destination: "host", foreground: 1, pane: .terminal(.init(interactive: true, status: status))))] {
             let node = pane(0, lifecycle: .live(kind), mark: mark)
             #expect(closeScope(PaneProjection(makeSnapshot([node])), target: .pane(PaneID(number: 0))).ask == ask)
-            if case .pending = status.phase, case .item(let item) = node {
+            if case .pending = status.phase, case .item(let item, _) = node {
                 if kind.local != nil { #expect(item.rowTitle == "Terminal") }
                 #expect(item.indicator.status == .quiet)
             }
@@ -96,12 +96,12 @@ import KoModel
 }
 
 private func fixed(_ node: Node, title: String? = nil, confirm: KoSchema.CloseConfirm? = nil, foreground: String? = nil) -> Node {
-    guard case .item(var item) = node else { return node }
+    guard case .item(var item, _) = node else { return node }
     item.pane.fixedTitle = title
     if let title { item.pane.label = title }
     item.pane.closeConfirm = confirm
     item.pane.foreground = foreground.map { .init(name: $0, pid: 7) }
-    return .item(item)
+    return .item(item, node.window)
 }
 
 @Test func aFixedTitleNamesTheRowTheTabAndTheCloseAlertAndTheForegroundIsTheActivity() throws {

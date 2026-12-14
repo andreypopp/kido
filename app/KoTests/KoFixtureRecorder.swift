@@ -55,7 +55,7 @@ import XCTest
         let fresh = String(cat.dropFirst(8).dropLast())
         let floats = #"[{"pane":\#(fresh),"x":6,"y":4,"cols":28,"rows":8},{"pane":\#(fresh),"x":12,"y":6,"cols":20,"rows":6,"z":3}]"#
         let pair = #"{"split":"h","children":[\#(cat),\#(cat)]}"#
-        try put(#"{"revision":0,"layout":{"sessions":[{"name":"main","windows":[{"name":"tiles","tree":\#(tiles),"floats":\#(floats)},{"name":"zoomed","tree":\#(pair)}]}]}}"#, dir: dir)
+        try put(#"{"revision":0,"layout":{"sessions":[{"name":"main","windows":[{"name":"tiles","tree":\#(tiles)},{"name":"zoomed","tree":\#(pair)}],"floats":\#(floats)}]}}"#, dir: dir)
         let client = try connect(dir, panes: 7) { _ in }
         let zoomed = try XCTUnwrap(client.model().layout.layout.windows.last?.panes.last)
         _ = try client.edit(.toggleZoom(KoSchema.EditToggleZoom(pane: zoomed)))

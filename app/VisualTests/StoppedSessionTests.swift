@@ -36,8 +36,8 @@ import XCTest
             owner.sidebar.isCollapsed = false
             let snapshot = fixtureSnapshot(window: 1, pane: 1, [("main", [
                 .window(.init(id: .init(number: 1), children: [
-                    fixtureItem(1, window: 1, "kido", piLifecycle(), mark: .running),
-                    fixtureItem(2, window: 1, "Terminal", shellLifecycle()),
+                    fixtureItem(1, "kido", piLifecycle(), mark: .running),
+                    fixtureItem(2, "Terminal", shellLifecycle()),
                 ])),
             ])])
             owner.testReceive(snapshot)
@@ -101,9 +101,9 @@ import XCTest
                 image(familyImage(of: content, hosts: []), mode: mode, testName: testName)
             case .palette, .switchPalette:
                 let entries = [
-                    PaletteEntry(id: .session(main), title: "main", detail: "Session · Local", symbol: "rectangle.stack", operation: .session(main, state: .open)),
-                    PaletteEntry(id: .session(notes), title: "Session · Local › notes", detail: "stopped", symbol: "rectangle.stack", operation: .session(notes, state: .closed)),
-                    PaletteEntry(id: .session(release), title: "Session · Local › release", detail: "stopped", symbol: "rectangle.stack", operation: .session(release, state: .closed)),
+                    PaletteEntry(id: .session(main), title: "main", detail: "Session · Local", icon: .symbol("rectangle.stack"), operation: .session(main, state: .open)),
+                    PaletteEntry(id: .session(notes), title: "Session · Local › notes", detail: "stopped", icon: .symbol("rectangle.stack"), operation: .session(notes, state: .closed)),
+                    PaletteEntry(id: .session(release), title: "Session · Local › release", detail: "stopped", icon: .symbol("rectangle.stack"), operation: .session(release, state: .closed)),
                 ]
                 let palette = PaletteView(runtime: runtime, entries: entries)
                 palette.sessionEntries = { entries }

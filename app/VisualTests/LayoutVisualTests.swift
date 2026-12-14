@@ -48,15 +48,18 @@ import XCTest
         try await super.tearDown()
     }
 
-    private func put(_ windows: String) async throws {
+    private func put(_ windows: String, floats: String = "[]") async throws {
         let draft = dir + "/draft.json"
-        try #"{"revision":0,"layout":{"sessions":[{"name":"visual","windows":\#(windows)}]}}"#.write(toFile: draft, atomically: true, encoding: .utf8)
+        try #"{"revision":0,"layout":{"sessions":[{"name":"visual","windows":\#(windows),"floats":\#(floats)}]}}"#.write(toFile: draft, atomically: true, encoding: .utf8)
         let put = try await Child.run(tools.ko, ["api", "--server", dir, "-X", "PUT", "--input", draft, "/layout"])
         XCTAssertEqual(put.status, 0, put.err)
         owner.start()
     }
 
     private var terminal: WindowView? { owner.testSession?.windows.values.first { !$0.isHidden } }
+
+    private var floats: [KoSchema.Float] { owner.testModel?.layout.layout.openSessions.first?.floats ?? [] }
+    private var floatLayer: WindowView? { owner.testSession?.floatLayers.values.first }
 
     private var window: KoSchema.Window? { owner.testModel?.layout.layout.openSessions.first?.windows.first }
 
@@ -71,18 +74,19 @@ import XCTest
 
     private func snapshot(_ name: String, testName: String = #function) throws {
         let record = ProcessInfo.processInfo.environment["KIDO_VISUAL_RECORD"] == "1"
-        let layout = try XCTUnwrap(terminal).visualLayout
+        let tiled = try XCTUnwrap(terminal).visualLayout
+        let layout = floatLayer.flatMap { $0.hasFloats ? tiled + "\nfloats:\n" + $0.visualLayout : nil } ?? tiled
         if let failure = verifySnapshot(of: layout, as: .lines, named: name, record: record, testName: testName),
            !record || !failure.hasPrefix("Record mode is on.") { XCTFail(failure) }
     }
 
     private func chrome(_ pane: PaneID) throws -> PaneChrome {
-        try XCTUnwrap(terminal?.visualChromes.first { $0.pane == pane })
+        try XCTUnwrap(((terminal?.visualChromes ?? []) + (floatLayer?.visualChromes ?? [])).first { $0.pane == pane })
     }
 
     // The chrome rectangle in the terminal's coordinates, also for a float that lives in its own window.
     private func rect(_ pane: PaneID) throws -> CGRect {
-        try XCTUnwrap(terminal?.visualFloatRect(pane) ?? chrome(pane).frame)
+        try XCTUnwrap(floatLayer?.visualFloatRect(pane) ?? chrome(pane).frame)
     }
 
     private func mouse(_ type: NSEvent.EventType, _ point: NSPoint, _ flags: NSEvent.ModifierFlags = []) throws -> NSEvent {
@@ -94,7 +98,9 @@ import XCTest
     private func cell() throws -> CGSize { try XCTUnwrap(owner.testSession?.cell) }
 
     private func geometry(_ pane: PaneID) -> Geometry? {
-        window.flatMap { Layout($0).root.panes.first { $0.id == pane }?.geometry }
+        window.flatMap { window in
+            (Layout(window).root.panes + Layout(floats: floats, active: nil).root.panes).first { $0.id == pane }?.geometry
+        }
     }
 
     private func api(_ args: [String]) async throws -> String {
@@ -114,20 +120,17 @@ import XCTest
         }
     }
 
-    // A new float over `parent`, in the window `window`, added to the layout that the server holds.
-    private func addFloat(window: String, parent: String, cols: Int = 20, x: Int = 3, rows: Int = 6, printing: String? = nil) async throws {
+
+    private func addFloat(parent: String, cols: Int = 20, x: Int = 3, rows: Int = 6, printing: String? = nil) async throws {
         let text = try await api(["/layout"])
         var document = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
         document["panes"] = nil
         var layout = try XCTUnwrap(document["layout"] as? [String: Any])
         var sessions = try XCTUnwrap(layout["sessions"] as? [[String: Any]])
-        var windows = try XCTUnwrap(sessions[0]["windows"] as? [[String: Any]])
-        let at = try XCTUnwrap(windows.firstIndex { ($0["id"] as? String) == window })
         var command: [String: Any] = ["type": "argv", "argv": ["/bin/sleep", "600"]]
         if let printing { command = ["type": "shell", "command": "printf '\\033]0;\(printing)\\007\(printing)\\n'; exec sleep 600"] }
         let float: [String: Any] = ["pane": ["new": ["parent": parent, "close": "on_exit", "command": command]], "border": true, "cols": cols, "rows": rows, "x": x, "y": 2]
-        windows[at]["floats"] = [float]
-        sessions[0]["windows"] = windows
+        sessions[0]["floats"] = [float]
         layout["sessions"] = sessions
         document["layout"] = layout
         let draft = dir + "/float.json"
@@ -156,9 +159,9 @@ import XCTest
     private func closeFloat(parent: String, viaPage: Bool) async throws {
         try await put(#"[{"name":"one","tree":\#(parent)},{"name":"two","tree":\#(sleep)}]"#)
         try await placed("two tabs") { _ in self.owner.testModel?.layout.layout.windows.count == 2 }
-        try await addFloat(window: try XCTUnwrap(window).id.description, parent: "pane_1")
-        try await placed("the float") { $0.floats.count == 1 }
-        let float = try XCTUnwrap(window?.floats.first?.pane)
+        try await addFloat(parent: "pane_1")
+        try await placed("the float") { _ in self.floats.count == 1 }
+        let float = try XCTUnwrap(floats.first?.pane)
         let session = try XCTUnwrap(owner.testSession)
         let host = try XCTUnwrap(session.pane(float)?.window as? FloatWindow)
         let first = try XCTUnwrap(session.pane(PaneID(number: 1)))
@@ -202,9 +205,9 @@ import XCTest
     func testSwitchingTabsKeepsTheSheetOfAFloat() async throws {
         try await put(#"[{"name":"one","tree":\#(sleep)},{"name":"two","tree":\#(sleep)}]"#)
         try await placed("two tabs") { _ in self.owner.testModel?.layout.layout.windows.count == 2 }
-        try await addFloat(window: try XCTUnwrap(window).id.description, parent: "pane_1")
-        try await placed("the float") { $0.floats.count == 1 }
-        let float = try XCTUnwrap(window?.floats.first?.pane)
+        try await addFloat(parent: "pane_1")
+        try await placed("the float") { _ in self.floats.count == 1 }
+        let float = try XCTUnwrap(floats.first?.pane)
         let session = try XCTUnwrap(owner.testSession)
         let host = try XCTUnwrap(session.pane(float)?.window as? FloatWindow)
         activate()
@@ -237,9 +240,9 @@ import XCTest
                 await fulfillment(of: [changed], timeout: 20)
                 addTeardownBlock { @MainActor [runtime = owner.runtime] in runtime.onConfigChange = {} }
             }
-            try await addFloat(window: try XCTUnwrap(window).id.description, parent: "pane_2", cols: 90, x: 3, rows: 24, printing: "FLOAT TEXT")
-            try await placed("the float") { $0.floats.count == 1 }
-            let float = try XCTUnwrap(window?.floats.first?.pane)
+            try await addFloat(parent: "pane_2", cols: 90, x: 3, rows: 24, printing: "FLOAT TEXT")
+            try await placed("the float") { _ in self.floats.count == 1 }
+            let float = try XCTUnwrap(floats.first?.pane)
             let session = try XCTUnwrap(owner.testSession)
             let host = try XCTUnwrap(session.pane(float)?.window as? FloatWindow)
             activate()
@@ -248,7 +251,7 @@ import XCTest
             try await wait("the float is key", within: 5) { NSApp.keyWindow === host }
             try await wait("the float's title", within: 5) { self.owner.projection.items[float]?.item.rowTitle == "FLOAT TEXT" }
             if dragged {
-                let terminal = try XCTUnwrap(terminal), frame = try rect(float)
+                let terminal = try XCTUnwrap(floatLayer), frame = try rect(float)
                 let start = NSPoint(x: frame.midX, y: frame.minY + 4), end = NSPoint(x: start.x + 500, y: start.y)
                 terminal.visualBeginDrag(float, try mouse(.leftMouseDown, start))
                 terminal.mouseDragged(with: try mouse(.leftMouseDragged, end))
@@ -264,7 +267,7 @@ import XCTest
             XCTAssertEqual(sheet.frame.midX, drawn.midX, accuracy: 1, "centred on the float's frame")
             XCTAssertTrue(sheet.frame.maxY <= drawn.maxY && sheet.frame.maxY > drawn.minY, "the sheet's top is inside the float's frame: \(sheet.frame) in \(drawn)")
             let displayed = try XCTUnwrap(terminal).displayedPanes.filter { $0.pane != float }
-            try await wait("the key sheet keeps its float's paper focus", within: 5) { NSApp.keyWindow === sheet && OwnerWindow.inputWindow === host && self.terminal?.visualChromes.first { $0.pane == float }?.treatment == .plain }
+            try await wait("the key sheet keeps its float's paper focus", within: 5) { NSApp.keyWindow === sheet && OwnerWindow.inputWindow === host && self.floatLayer?.visualChromes.first { $0.pane == float }?.treatment == .plain }
             XCTAssertTrue(displayed.allSatisfy(\.shiftedBackground), "the sheet is key, so every main-window tiled pane has shifted paper")
             let floatPane = try XCTUnwrap(session.pane(float))
             XCTAssertFalse(floatPane.visualSurfaceFocused, "the sheet owns keyboard input, so the float cursor is hollow")
@@ -323,14 +326,14 @@ import XCTest
     func testAFloatOverASplitPanesKoaIsShownWithBothPanes() async throws {
         try await put(#"[{"name":"w","tree":{"split":"h","children":[\#(sleep),\#(sleep)]}}]"#)
         try await placed("two panes") { Layout($0).root.panes.count == 2 }
-        try await addFloat(window: try XCTUnwrap(window).id.description, parent: "pane_2")
-        try await placed("the float") { $0.floats.count == 1 }
-        let float = try XCTUnwrap(window?.floats.first?.pane)
+        try await addFloat(parent: "pane_2")
+        try await placed("the float") { _ in self.floats.count == 1 }
+        let float = try XCTUnwrap(floats.first?.pane)
         let session = try XCTUnwrap(owner.testModel?.layout.layout.openSessions.first?.id), id = try XCTUnwrap(window).id
         owner.perform(.jump(Snapshot.Position(session: session, window: id, pane: float)))
         try await wait("the float is selected", within: 5) { self.owner.testModel?.selection.pane == float }
         await mainQueueFence()
-        let shown = try XCTUnwrap(terminal).displayedPanes.map(\.pane)
+        let shown = (try XCTUnwrap(terminal).displayedPanes + XCTUnwrap(floatLayer).displayedPanes).map(\.pane)
         XCTAssertEqual(Set(shown), [PaneID(number: 1), PaneID(number: 2), float], "the float is shown with both panes; none is replaced")
         XCTAssertEqual(owner.testModel?.layout.layout.windows.count, 1)
     }
@@ -342,16 +345,16 @@ import XCTest
         try #"{"parent":"pane_2","command":{"type":"argv","argv":["/bin/sleep","600"]}}"#.write(toFile: body, atomically: true, encoding: .utf8)
         let created = try await api(["-X", "POST", "--input", body, "/panes"])
         let child = try JSONDecoder().decode(Snapshot.Position.self, from: Data(created.utf8))
-        try await addFloat(window: child.window.description, parent: child.pane.description)
-        let source = { self.owner.testModel?.layout.layout.window(child.window)?.floats.first }
+        try await addFloat(parent: child.pane.description)
+        let source = { self.owner.testModel?.layout.layout.openSessions.first?.floats.first }
         try await wait("the child's float", within: 5) { source() != nil }
         let float = try XCTUnwrap(source())
         owner.perform(.jump(child))
         try await wait("the child is shown in its own window", within: 5) {
-            let displayed = self.terminal?.displayedPanes.map(\.pane) ?? []
-            return self.owner.testModel?.selection.pane == child.pane && displayed.contains(float.pane)
+            let displayed = (self.terminal?.displayedPanes ?? []) + (self.floatLayer?.displayedPanes ?? [])
+            return self.owner.testModel?.selection.pane == child.pane && displayed.contains { $0.pane == float.pane }
         }
-        let terminal = try XCTUnwrap(terminal), cell = try cell()
+        let terminal = try XCTUnwrap(floatLayer), cell = try cell()
         let frame = try rect(float.pane)
         XCTAssertEqual(frame.minX, CGFloat(float.x) * cell.width, accuracy: cell.width + 6, "the float lies at its own window's position")
         let start = NSPoint(x: frame.midX, y: frame.minY + 4)
@@ -380,17 +383,20 @@ import XCTest
         try await placed("the zoom ended") { $0.zoom == nil }
 
         session.edit(.float(KoSchema.EditFloat(cols: 35, pane: PaneID(number: 4), rows: 10, x: 5, y: 0)), nil)
-        try await placed("floating layout") { $0.floats.map(\.pane) == [PaneID(number: 4)] }
-        XCTAssertTrue(terminal?.visualLayout.contains("float pane_4") == true)
+        try await placed("floating layout") { _ in self.floats.map(\.pane) == [PaneID(number: 4)] }
+        XCTAssertTrue(floatLayer?.visualLayout.contains("float pane_4") == true)
         let top = try rect(PaneID(number: 4)).minY
         XCTAssertGreaterThanOrEqual(top, 0.5, "a float in the first row stays below the separator")
         try snapshot("float-top")
 
         let float = PaneID(number: 4)
-        let terminal = try XCTUnwrap(terminal)
-        (owner.window as? OwnerWindow)?.focusChanged = { [weak terminal] _, _ in terminal?.updateFocusTreatment() }
+        let terminal = try XCTUnwrap(floatLayer)
+        let host = try XCTUnwrap(session.pane(float)?.window as? FloatWindow)
+        (owner.window as? OwnerWindow)?.focusChanged = { [weak session] _, _ in session?.views.forEach { $0.updateFocusTreatment() } }
         session.selectPane(float)
-        try await wait("float is active", within: 5) { self.window?.focus == PaneID(number: 4) || terminal.active == float }
+        try await wait("float is active", within: 5) { terminal.active == float }
+        host.testInput(false)
+        (owner.window as? OwnerWindow)?.testInput(true)
         terminal.focus(float)
         XCTAssertEqual(try chrome(float).treatment, .overlay, "with the main window key, the last-active float keeps the overlay")
         NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: owner.window)
@@ -399,7 +405,6 @@ import XCTest
         try snapshot("float-window-not-key")
         NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: owner.window)
         XCTAssertEqual(try chrome(float).treatment, .overlay)
-        let host = try XCTUnwrap(session.pane(float)?.window as? FloatWindow)
         host.testInput(true)
         (owner.window as? OwnerWindow)?.testInput(false)
         terminal.updateFocusTreatment()
@@ -428,13 +433,13 @@ import XCTest
 
     func testAFloatDragHoldsItsFrameUntilTheLayoutShowsIt() async throws {
         let new = String(sleep.dropFirst(8).dropLast())
-        try await put(#"[{"name":"w","tree":\#(sleep),"floats":[{"pane":\#(new),"x":4,"y":3,"cols":30,"rows":8}]}]"#)
-        try await placed("the float") { $0.floats.count == 1 }
+        try await put(#"[{"name":"w","tree":\#(sleep)}]"#, floats: #"[{"pane":\#(new),"x":4,"y":3,"cols":30,"rows":8}]"#)
+        try await placed("the float") { _ in self.floats.count == 1 }
         try snapshot("before")
         let float = PaneID(number: 2)
         let frame = try rect(float)
         let start = NSPoint(x: frame.midX, y: frame.minY + 4)
-        let terminal = try XCTUnwrap(terminal)
+        let terminal = try XCTUnwrap(floatLayer)
         let cell = try cell()
         terminal.visualBeginDrag(float, try mouse(.leftMouseDown, start))
         XCTAssertTrue(terminal.visualPaneDragging)
@@ -444,35 +449,39 @@ import XCTest
         terminal.mouseUp(with: try mouse(.leftMouseUp, end))
         let moved = try rect(float)
         XCTAssertEqual(moved.minX, frame.minX + 5 * cell.width, accuracy: 0.5, "the released float keeps the drag's frame")
-        try await placed("the server moved the float") { $0.floats.first.map { [$0.x, $0.y] } == [9, 11] }
+        try await placed("the server moved the float") { _ in self.floats.first.map { [$0.x, $0.y] } == [9, 11] }
         try await wait("the edits settled", within: 5) { self.owner.testSession?.editing() == false }
         XCTAssertEqual(try rect(float), moved, "the frame of the settled layout is the drag's frame")
         try snapshot("after")
     }
 
-    private func floatWindow() -> String {
+    private var floatPanes: String {
         let new = String(sleep.dropFirst(8).dropLast())
-        return #"[{"name":"w","tree":{"split":"h","children":[\#(sleep),\#(sleep)]},"floats":[{"pane":\#(new),"x":4,"y":3,"cols":20,"rows":6}]}]"#
+        return #"[{"pane":\#(new),"x":4,"y":3,"cols":20,"rows":6}]"#
+    }
+
+    private func floatWindow() -> String {
+        return #"[{"name":"w","tree":{"split":"h","children":[\#(sleep),\#(sleep)]}}]"#
     }
 
     func testAFloatDroppedOnATiledPaneEdgeDocksThere() async throws {
         owner.window.orderFront(nil)
-        try await put(floatWindow())
-        try await placed("the float") { $0.floats.count == 1 }
-        let terminal = try XCTUnwrap(terminal), float = PaneID(number: 3)
+        try await put(floatWindow(), floats: floatPanes)
+        try await placed("the float") { _ in self.floats.count == 1 }
+        let terminal = try XCTUnwrap(floatLayer), float = PaneID(number: 3)
         let target = try rect(PaneID(number: 1)), grip = try rect(float)
         let start = NSPoint(x: grip.midX, y: grip.minY + 4)
         let end = NSPoint(x: target.minX + 2, y: target.midY)
         terminal.visualBeginDrag(float, try mouse(.leftMouseDown, start))
         terminal.mouseDragged(with: try mouse(.leftMouseDragged, end, .option))
         XCTAssertNil(terminal.visualGhost, "a float's drag never shows the ghost")
-        let bar = try XCTUnwrap(terminal.visualPreview.rect, "the insertion bar shows over the target")
+        let bar = try XCTUnwrap(self.terminal?.visualPreview.rect, "the insertion bar shows over the target")
         XCTAssertEqual(bar.minX, target.minX, accuracy: 0.5)
         let dragged = try rect(float)
         terminal.mouseUp(with: try mouse(.leftMouseUp, end, .option))
         XCTAssertEqual(owner.testSession?.editing(), true, "the dock edit is in flight")
         XCTAssertEqual(try rect(float), dragged, "the released float holds its frame while the dock is in flight")
-        try await placed("the float docked left of the first pane") { $0.floats.isEmpty && Layout($0).root.panes.map(\.id.number) == [3, 1, 2] }
+        try await placed("the float docked left of the first pane") { self.floats.isEmpty && Layout($0).root.panes.map(\.id.number) == [3, 1, 2] }
         XCTAssertNotEqual(try rect(float), dragged, "the docked pane takes its tile")
     }
 
@@ -482,16 +491,16 @@ import XCTest
     private func crossWindowBar(dark: Bool, testName: String = #function) async throws {
         func tiled(_ text: String) -> String { #"{"pane":{"new":{"command":{"type":"shell","command":"printf '\#(text)\\n'; exec sleep 600"}}}}"# }
         let pane = String(tiled("nvim Draft for @ko").dropFirst(8).dropLast())
-        try await put(#"[{"name":"source","tree":{"split":"h","children":[\#(tiled("make checks")),\#(tiled("koa @ko"))]},"floats":[{"pane":\#(pane),"x":20,"y":8,"cols":30,"rows":8}]},{"name":"receiver","tree":{"split":"h","children":[\#(tiled("git log --oneline")),\#(tiled("@review reading the diff"))]}}]"#)
-        try await placed("the source float") { $0.floats.count == 1 }
+        try await put(#"[{"name":"source","tree":{"split":"h","children":[\#(tiled("make checks")),\#(tiled("koa @ko"))]}},{"name":"receiver","tree":{"split":"h","children":[\#(tiled("git log --oneline")),\#(tiled("@review reading the diff"))]}}]"#, floats: #"[{"pane":\#(pane),"x":20,"y":8,"cols":30,"rows":8}]"#)
+        try await placed("the source float") { _ in self.floats.count == 1 }
         let receiver = privateOwner(host: .local, connection: owner.connection, runtime: owner.runtime, start: false)
         receiver.connection.testServerDir = dir
         addTeardownBlock { @MainActor in receiver.close() }
         receiver.start()
         try await wait("the receiver connects", within: 5) { receiver.testSession != nil && receiver.testBanner.isHidden }
         WindowOwner.reconcileFloats([owner, receiver])
-        receiver.perform(.jump(.init(session: SessionID(number: 1), window: WindowID(number: 2), pane: PaneID(number: 4))))
-        try await wait("the receiving window is selected", within: 5) { receiver.testModel?.selection.pane == PaneID(number: 4) }
+        receiver.perform(.jump(.init(session: SessionID(number: 1), window: WindowID(number: 2), pane: PaneID(number: 3))))
+        try await wait("the receiving window is selected", within: 5) { receiver.testModel?.selection.pane == PaneID(number: 3) }
         owner.window.orderFront(nil)
         receiver.window.orderFront(nil)
         receiver.window.setContentSize(try XCTUnwrap(owner.window.contentView).bounds.size)
@@ -512,39 +521,39 @@ import XCTest
             await fulfillment(of: [changed], timeout: 20)
             addTeardownBlock { @MainActor [runtime = owner.runtime] in runtime.onConfigChange = {} }
         }
-        let source = try XCTUnwrap(terminal)
+        let source = try XCTUnwrap(floatLayer)
         let destination = try XCTUnwrap(receiver.testSession?.windows[WindowID(number: 2)])
         try await wait("the destination is placed", within: 5) { destination.visualGeometryReady }
-        let host = try XCTUnwrap(owner.testSession?.pane(PaneID(number: 3))?.window as? FloatWindow)
+        let host = try XCTUnwrap(owner.testSession?.pane(PaneID(number: 5))?.window as? FloatWindow)
         activate()
         host.makeKeyAndOrderFront(nil)
         try await wait("the dragged float is key", within: 5) { NSApp.keyWindow === host }
         for (session, number, text) in [(try XCTUnwrap(owner.testSession), 1, "make checks"),
                                         (try XCTUnwrap(owner.testSession), 2, "koa @ko"),
-                                        (try XCTUnwrap(owner.testSession), 3, "nvim Draft for @ko"),
-                                        (try XCTUnwrap(receiver.testSession), 4, "git log --oneline"),
-                                        (try XCTUnwrap(receiver.testSession), 5, "@review reading the diff")] {
+                                        (try XCTUnwrap(owner.testSession), 5, "nvim Draft for @ko"),
+                                        (try XCTUnwrap(receiver.testSession), 3, "git log --oneline"),
+                                        (try XCTUnwrap(receiver.testSession), 4, "@review reading the diff")] {
             try await wait("the pane text is ready", within: 5) {
                 session.pane(PaneID(number: UInt32(number))).map { self.surfaceText($0).contains(text) } == true
             }
         }
-        let target = try XCTUnwrap(destination.visualChromes.first { $0.pane == PaneID(number: 4) })
+        let target = try XCTUnwrap(destination.visualChromes.first { $0.pane == PaneID(number: 3) })
         let end = receiver.window.convertPoint(toScreen: target.convert(CGPoint(x: 8, y: target.bounds.midY), to: nil))
         let start = host.convertPoint(toScreen: host.content.convert(CGPoint(x: host.content.chrome.midX, y: host.content.chrome.minY + 12), to: nil))
         func event(_ type: NSEvent.EventType, _ point: CGPoint) throws -> NSEvent {
             try XCTUnwrap(NSEvent.mouseEvent(with: type, location: host.convertPoint(fromScreen: point), modifierFlags: .option,
                                              timestamp: 0, windowNumber: host.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
         }
-        source.visualBeginDrag(PaneID(number: 3), try event(.leftMouseDown, start))
+        source.visualBeginDrag(PaneID(number: 5), try event(.leftMouseDown, start))
         source.continueDrag(try event(.leftMouseDragged, end))
         defer { source.cancelDrag() }
         XCTAssertNil(source.visualPreview.rect)
         XCTAssertNotNil(destination.visualPreview.rect)
         XCTAssertNil(source.visualGhost)
-        let floatPane = try XCTUnwrap(owner.testSession?.pane(PaneID(number: 3)))
+        let floatPane = try XCTUnwrap(owner.testSession?.pane(PaneID(number: 5)))
         try await wait("the drag owns keyboard input", within: 5) { !floatPane.visualSurfaceFocused }
         await presentedFrame(floatPane)
-        let parts: [(NSView, CGRect)] = [source, destination, host.content].map { view in
+        let parts: [(NSView, CGRect)] = [try XCTUnwrap(terminal), destination, host.content].map { view in
             (view, view.window!.convertToScreen(view.convert(view.bounds, to: nil)))
         }
         let area = parts.reduce(CGRect.null) { $0.union($1.1) }
@@ -562,30 +571,30 @@ import XCTest
     }
 
     func testAFloatDraggedByItsFrameOnlyMoves() async throws {
-        try await put(floatWindow())
-        try await placed("the float") { $0.floats.count == 1 }
-        let terminal = try XCTUnwrap(terminal), float = PaneID(number: 3)
+        try await put(floatWindow(), floats: floatPanes)
+        try await placed("the float") { _ in self.floats.count == 1 }
+        let terminal = try XCTUnwrap(floatLayer), float = PaneID(number: 3)
         let first = try rect(PaneID(number: 1)), second = try rect(PaneID(number: 2))
         for end in [NSPoint(x: first.minX + 2, y: first.midY), NSPoint(x: second.maxX - 2, y: second.midY)] {
-            let home = try rect(float), before = try XCTUnwrap(window?.floats.first)
+            let home = try rect(float), before = try XCTUnwrap(floats.first)
             let start = NSPoint(x: home.midX, y: home.minY + 4)
             terminal.visualBeginDrag(float, try mouse(.leftMouseDown, start))
             terminal.mouseDragged(with: try mouse(.leftMouseDragged, end))
-            XCTAssertNil(terminal.visualPreview.rect, "a frame drag shows no insertion bar")
+            XCTAssertNil(self.terminal?.visualPreview.rect, "a frame drag shows no insertion bar")
             XCTAssertNotEqual(try rect(float).origin, home.origin, "the float follows the drag")
             terminal.mouseUp(with: try mouse(.leftMouseUp, end))
             try await placed("the float moved, not docked") {
-                $0.floats.count == 1 && Layout($0).root.panes.filter { $0.layer == .tiled }.map(\.id.number) == [1, 2]
-                    && $0.floats.first.map { [$0.x, $0.y] } != [before.x, before.y]
+                self.floats.count == 1 && Layout($0).root.panes.filter { $0.layer == .tiled }.map(\.id.number) == [1, 2]
+                    && self.floats.first.map { [$0.x, $0.y] } != [before.x, before.y]
             }
             try await wait("the edits settled", within: 5) { self.owner.testSession?.editing() == false }
-            XCTAssertNotEqual(window?.floats.first.map { [$0.x, $0.y] }, [before.x, before.y], "the move stays after settling")
+            XCTAssertNotEqual(floats.first.map { [$0.x, $0.y] }, [before.x, before.y], "the move stays after settling")
         }
     }
 
     func testATiledPaneDroppedOverNoTargetPopsOutAtTheGhost() async throws {
-        try await put(floatWindow())
-        try await placed("the float") { $0.floats.count == 1 }
+        try await put(floatWindow(), floats: floatPanes)
+        try await placed("the float") { _ in self.floats.count == 1 }
         let terminal = try XCTUnwrap(terminal), cell = try cell(), source = PaneID(number: 2)
         let frame = try rect(source)
         let grip = try chrome(source).toolbarFrame.minX + 16
@@ -615,8 +624,8 @@ import XCTest
                !record || !failure.hasPrefix("Record mode is on.") { XCTFail(failure) }
         }
         terminal.mouseUp(with: try mouse(.leftMouseUp, end))
-        try await placed("the pane floats") { $0.floats.map(\.pane).contains(source) }
-        let float = try XCTUnwrap(window?.floats.first { $0.pane == source })
+        try await placed("the pane floats") { _ in self.floats.map(\.pane).contains(source) }
+        let float = try XCTUnwrap(floats.first { $0.pane == source })
         XCTAssertGreaterThanOrEqual(float.cols, 20)
         XCTAssertGreaterThanOrEqual(float.rows, 6)
         let after = try rect(source)
@@ -628,17 +637,17 @@ import XCTest
     func testAFloatThatLeavesAndReturnsWithoutMovingSendsNothing() async throws {
         owner.window.orderFront(nil)
         let new = String(sleep.dropFirst(8).dropLast())
-        try await put(#"[{"name":"w","tree":{"split":"h","children":[\#(sleep),\#(sleep)]},"floats":[{"pane":\#(new),"x":20,"y":12,"cols":20,"rows":6}]}]"#)
-        try await placed("the float") { $0.floats.count == 1 }
-        let terminal = try XCTUnwrap(terminal), float = PaneID(number: 3)
+        try await put(#"[{"name":"w","tree":{"split":"h","children":[\#(sleep),\#(sleep)]}}]"#, floats: #"[{"pane":\#(new),"x":20,"y":12,"cols":20,"rows":6}]"#)
+        try await placed("the float") { _ in self.floats.count == 1 }
+        let terminal = try XCTUnwrap(floatLayer), float = PaneID(number: 3)
         let target = try rect(PaneID(number: 1)), home = try rect(float)
         let start = NSPoint(x: home.midX, y: home.minY + 4)
         terminal.visualBeginDrag(float, try mouse(.leftMouseDown, start))
         terminal.mouseDragged(with: try mouse(.leftMouseDragged, NSPoint(x: target.minX + 2, y: target.midY), .option))
-        XCTAssertNotNil(terminal.visualPreview.rect)
+        XCTAssertNotNil(self.terminal?.visualPreview.rect)
         let revision = try XCTUnwrap(owner.testModel?.layout.revision)
         terminal.mouseDragged(with: try mouse(.leftMouseDragged, start))
-        XCTAssertNil(terminal.visualPreview.rect, "back within 4pt of the start the bar is gone")
+        XCTAssertNil(self.terminal?.visualPreview.rect, "back within 4pt of the start the bar is gone")
         terminal.mouseUp(with: try mouse(.leftMouseUp, start))
         XCTAssertEqual(owner.testSession?.editing(), false)
         XCTAssertEqual(owner.testModel?.layout.revision, revision)
@@ -659,7 +668,7 @@ import XCTest
         XCTAssertNil(terminal.visualPreview.rect, "Option shows the ghost instead of the bar")
         XCTAssertNotNil(terminal.visualGhost)
         terminal.mouseUp(with: try mouse(.leftMouseUp, end, .option))
-        try await placed("the pane floats, no swap") { $0.floats.map(\.pane) == [source] && Layout($0).root.panes.filter { $0.layer == .tiled }.map(\.id.number) == [1] }
+        try await placed("the pane floats, no swap") { self.floats.map(\.pane) == [source] && Layout($0).root.panes.filter { $0.layer == .tiled }.map(\.id.number) == [1] }
     }
 
     func testTheLastTiledPaneNeverShowsTheGhost() async throws {
@@ -673,7 +682,7 @@ import XCTest
         XCTAssertNil(terminal.visualGhost)
         XCTAssertNil(terminal.visualPreview.rect)
         terminal.mouseUp(with: try mouse(.leftMouseUp, end, .option))
-        XCTAssertTrue(window?.floats.isEmpty == true)
+        XCTAssertTrue(floats.isEmpty == true)
     }
 
     func testADroppedPaneSwapsWithThePaneUnderIt() async throws {

@@ -317,7 +317,7 @@ import SidebarFeed
             if let endpoint { publish(.down(reason: .disconnected(message), recovery: .retrying(endpoint))) }
             else { publish(.down(reason: .unreachable(message), recovery: .stopped)) }
         case .programFailed(let failure):
-            log("page program failed pane=\(failure.pane) session=\(failure.session) window=\(failure.window) command=\(failure.command) exit=\(failure.exit) cut=\(failure.cut)\n\(failure.output)")
+            log("page program failed pane=\(failure.pane) session=\(failure.session) window=\(failure.window?.description ?? "floating") command=\(failure.command) exit=\(failure.exit) cut=\(failure.cut)\n\(failure.output)")
             programFailed(failure)
         case .mismatch(let code, let server, let own): mismatch(code: code, server: server, own: own)
         default: break

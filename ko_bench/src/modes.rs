@@ -321,7 +321,10 @@ pub(crate) fn snapshot(lines: &str) -> Result<(), String> {
             .snapshot
             .layout
             .locate(pane)
-            .map(|(_, window)| window.id)
+            .and_then(|(_, spot)| match spot {
+                protocol::Spot::Tiled(window) => Some(window.id),
+                protocol::Spot::Float(_) => None,
+            })
             .ok_or("missing pane")?;
         let mut view = open_view(socket, pane, History::None).map_err(failed)?;
         while let Some(message) = view.next().map_err(failed)? {

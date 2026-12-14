@@ -18,11 +18,9 @@ private struct Projection {
     let model: KoModel
     let panes: [PaneID: KoSchema.PaneJson]
     let marks: [PaneID: RuntimeMark]
-    let floats: Set<PaneID>
 
     init(_ model: KoModel, marks: [PaneID: RuntimeMark]) {
         self.model = model
-        floats = Set(model.layout.layout.windows.flatMap { $0.floats.map(\.pane) })
         self.marks = marks
         panes = Dictionary(model.panes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     }
@@ -30,13 +28,15 @@ private struct Projection {
     func sessions() -> [SessionNodes] {
         var result: [SessionNodes] = []
         var outline: [KoSchema.ItemPane] = []
+        var floats: [Item] = []
         func close() {
             guard let last = result.indices.last else { return }
             switch result[last] {
-            case .open(let id, let name, _): result[last] = .open(id: id, name: name, nodes: nodes(outline))
+            case .open(let id, let name, _, _): result[last] = .open(id: id, name: name, nodes: nodes(outline), floats: floats)
             case .closed: break
             }
             outline = []
+            floats = []
         }
         for entry in model.outline {
             switch entry {
@@ -47,6 +47,8 @@ private struct Projection {
                 close()
                 result.append(.closed(id: session.id, name: session.name))
             case .pane(let pane): outline.append(pane)
+            case .float(let entry):
+                if let pane = panes[entry.id] { floats.append(Item(pane: pane, runtime: marks[entry.id])) }
             }
         }
         close()
@@ -57,8 +59,8 @@ private struct Projection {
         var nodes: [Node] = []
         for entry in outline {
             guard let pane = panes[entry.id] else { continue }
-            let item = Item(pane: pane, window: entry.window, runtime: marks[entry.id], placement: floats.contains(entry.id) ? .floating : .tiled)
-            nodes.appendGrouped(item)
+            let item = Item(pane: pane, runtime: marks[entry.id])
+            nodes.appendGrouped(item, window: entry.window)
         }
         return nodes
     }

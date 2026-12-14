@@ -1742,23 +1742,39 @@ The toolbar's layout is a function of the pane's kind (`PaneChrome.Kind`,
 `PaneToolbar.width(for:)`): a tiled pane's toolbar has the grip, the
 splits, zoom, Float Pane and close in 171pt; a float's has only Dock Pane
 and close in 67pt (design: `app/design/floats/NOTES.md`, section F), because a
-float never splits or zooms and moves by its padding. While Find is open,
+float never splits or zooms and moves by its padding. Each button has its
+label as its tooltip; Float Pane's follows its title. A button that can do
+nothing is drawn disabled at 35%, never hidden (design:
+`app/design/pane-drag/NOTES.md`). While Find is open,
 the toolbar sits 48pt below the content's top, under the Find capsule; a
 float's toolbar otherwise rests at 8pt from the frame's top, in the move
 band, and Find stays in the content below the padding.
 The toolbar's grip drags a tiled pane: the target's outer quarters dock
 left, right, above or below; its centre swaps. A 22pt
 band inside the tiled area's outer edges takes precedence, docking across the whole
-window. Window edges preview the resulting half-window;
+window. The grip is disabled while the window is zoomed, and for a sole
+tiled pane when its session has no other window. Zoom has one predicate,
+`effectiveZoom`: more than one tiled pane and a stored zoom. A single pane's
+stored zoom, which ko_tui or `ko layout edit` can leave, counts as no zoom
+in each test (the grip, Float Pane, Dock Pane, and a destination of a float).
+From its 4pt start the drag holds the closed hand, also over the source,
+whose release puts the pane back; "not allowed" shows only over the chrome
+where a release cancels. Window edges preview the resulting half-window;
 centre drops preview the whole target for a swap. Pane edges show a 4pt
 insertion bar, not a predicted size: the server computes the sizes, and a
 prediction would duplicate its layout code. Window-edge drops let the
-server handle already-spanning panes; one tiled pane has no drop targets.
+server handle already-spanning panes; one tiled pane has no drop targets
+in its own window, and its grip reaches the session's other windows
+through the sidebar (below).
 The accent highlight follows
 the effective appearance. A drop sends one `swap`, `dock` or `dock_window` edit, and
-only the next layout moves the views. A click, Escape, a drop
-on the source or a floating pane cancels. A tiled pane does not drag while
-zoomed; a float does.
+only the next layout moves the views; when it lands, the dragged pane is the
+active pane, with no history entry. The mark on screen decides the release: a
+ghost pops out, a bar or a tint docks or swaps, neither cancels. A click,
+Escape, a plain release on the source, a release on a floating pane and a
+release on chrome (the docked sidebar, the floating sidebar card, the tabs
+band; with or without Option) cancel, send nothing and leave the layout as at
+the press. A tiled pane does not drag while zoomed; a float does.
 A tiled grip pops the pane out (design: `app/design/floats/NOTES.md`,
 section A). Outside every target and outside the source, a ghost follows
 the pointer after 4pt of movement. Its size is the pane's size, limited to
@@ -1780,8 +1796,7 @@ window"). `WindowOwner.floatDropView` finds that main window by the
 screen point, front to back in `NSApp.orderedWindows`, among the
 visible main windows of the same server instance and session whose
 shown ko window is not zoomed (a dock beside a pane hidden by the zoom
-would hide the docked pane too); float windows are never targets, and the floats of the destination do not
-block its tiled panes. That WindowView computes the target in its own
+would hide the docked pane too); float windows are never targets. That WindowView computes the target in its own
 coordinates and draws the one bar; the dragged float's WindowView
 clears the bar of the previous destination when the pointer leaves
 it. No window changes order, and no main window switches what it
@@ -1791,8 +1806,7 @@ notice and the float settles back; when the edit succeeds,
 the receiving owner selects the docked pane on its own client and
 its main window becomes key. When another Kido window received the
 drop, the source owner selects the server's repaired focus of the ko
-window it showed (`settle` in `ko_server/src/layout.rs`: the parent,
-else the nearest pane, possibly another float) and keeps showing it,
+window it showed (that window's `focus`, always a tiled pane) and keeps showing it,
 because its client's selection would otherwise follow the moved pane
 to the receiver's ko window. A float has no window-edge zone and no centre target: the
 window-edge test runs only for a tiled source, so a float's outer pane
@@ -1844,8 +1858,86 @@ toolbar, and unchanged frames do no placement or cursor invalidation. Full
 placement assigns each pane's final frame once. Placement skips unchanged
 backing, toolbar and scroller frames and retains an installed mask rather
 than assigning it again. Escape stops further edits, not edits that the server already
-applied. A refused edit shows a transient card. Sidebar drops are not
-supported.
+applied. A refused edit shows a transient card.
+
+Option means "the other layer" in each pane drag: on a tiled grip it
+pops the pane out, on a float's band it docks the float. A drag that
+moves a pane starts only at the pane (the grip, a float's band); a
+drag that starts on a sidebar row or a tab changes the order of
+windows only. So the marks never mix: a line is "between" (a pane
+edge, a window's place in the order), a tint is "this region", an
+outline on a window's rows is "into this window", and a ghost or a
+chip is the dragged pane.
+
+**Through the sidebar** (design: `app/design/pane-drag/NOTES.md`,
+`sidebar-drop.html`). A tiled grip drag reaches another ko window of
+its session by the sidebar. `Sidebar.paneDrop(at:source:)` names the
+place under the pointer as a `PaneDropPlace`: the pane area or
+outside the window (as before), the rows of a window that can take
+the pane, or a place that refuses (the shown window's rows, the heads,
+the rows of another session, host or stopped session, "+ new
+session", empty space, the tabs band). From the first frame over the
+sidebar the drag's mark is a chip with the pane's name at the pointer,
+to the end of the drag, with no ghost and no pop out; the route never
+returns to the plain drag. The rows of every window that can take
+the pane stay at full strength; what refuses by scope (other
+sessions and hosts, stopped sessions, "+ new session", a zoomed
+window's rows) and the pane's own row are faint
+(`SidebarView.paneDrag`). "Not allowed" is the pointer over each
+refusing place; the closed hand elsewhere. The pointer on a window's
+rows gives them a 1pt accent outline and an 8% accent fill, and
+after 600ms (`SessionView.springLoadDelay`, which a test shortens)
+the main window shows that window (`WindowOwner.showWindow`): a
+change of the shown window only, with no selection and no history
+entry. Rows of another window start the time again. A layout that
+zooms or removes the window under a still pointer only makes its
+rows refuse: the timer asks `paneDrop` again when it fires. In the
+shown destination the rows keep the outline for the rest of the
+drag, and the destination's WindowView computes the target and
+draws the mark, by the handover of the float's Option dock: pane
+edges (the bar) and window edges (the tint), never the centre swap,
+because the swapped pane would go to a window that is no longer
+shown. The pointer can go back to the rows of another window. While
+the destination is shown, the client's selection stays in the
+source window, so `SessionView.springLoading` (derived from the
+views' drags) keeps `WindowOwner.refresh` from showing the selected
+window again. The source WindowView owns the drag and its claim;
+its grip is hidden with its window, so from the sidebar on, the drag
+takes its events through a local event monitor of the source view,
+which consumes them, so no pane or row gets a click or a key during
+the drag. Every exit removes it. A release on a target sends `dock`
+or `dock_window` and arrives as the palette's move does (below). A
+release elsewhere, Escape and a second click cancel: the press
+window is shown again and its pane gets the keyboard back, with no
+history entry. A layout that removes the source pane, or removes or
+zooms the shown destination, cancels too; inside a layout update the
+press window is shown when the update ends, after the views adopted
+their panes. The last tiled pane of a window may move: its window
+goes with no alert, because no program ends.
+
+**The arrival of a move to another window** (the drag and "Move Pane
+to Window…"). `WindowOwner.submitSelecting` sends the edit, then
+shows the destination and selects the moved pane. The source of the
+move is the window where the moved pane is tiled before the edit (a
+float's is the shown window); `Edit.movedPane` names the moved pane
+of `dock`, `dock_window`, `break_pane`, `float`, `unfloat` and
+`swap`.
+
+Not built: the title-bar tabs as spring-load targets; a tiled grip
+into the ko window that another Kido window shows; a float's Option
+drag on the sidebar's spring-load; a pop out after a spring-load
+(the design keeps "no ghost after a spring-load"); the other palette
+commands of the relayout review (Swap with Next or Previous Pane,
+Equalize Panes, Move Window Left or Right).
+
+The commit drags (the grip and a float's move or Option dock) send one edit
+on the drop, so a cancel restores the layout, the float's frame and the shown
+window of the press; a selection that the press made stays. The streamed
+drags are the one exception: a float's resize and a divider send their edits
+while they run, and a cancel keeps what the server applied. A float's move has
+no targets, so its release after 4pt commits at the release point wherever it
+is, the sidebar and the tabs band too; only Escape or a second click cancels
+it.
 
 Every gesture is one typed `Edit` (`KoSchema.Edit`) through the window's
 `LayoutEditor` (`App/Ko/LayoutEditor.swift`). One edit is in flight, on
@@ -1861,13 +1953,12 @@ resize a `float` edit, a grip drop a `swap`, `dock` or `dock_window` edit.
 The pane commands map to `split`, `resize_by`, `toggle_zoom`, `float`,
 `unfloat` and `equalize` edits. One menu item (⌥⌘F) floats or docks the
 focused pane. On a tiled pane its title is "Float Pane", and it sends
-`float` without geometry, so the server places the float. On a float its
-title is "Dock Pane", and it sends `unfloat` to the right of the tiled
-pane that was active before a float took the focus; a child float
-docks to the right of its parent when the parent is tiled in the same
-ko window. ko keeps no such
-record, so the app remembers that pane for each window and forgets it when
-the pane goes; without it, the target is the first tiled pane. The item is
+`float` without geometry, so the client core places the float. On a float its
+title is "Dock Pane", and it sends `unfloat` into the ko window that the
+main window shows when it shows the float's session, else into that
+session's last shown window: to the right of the float's parent when the
+parent is tiled in that window, else of the window's `focus`, the tiled
+pane that was active last. The item is
 disabled while zoomed and for the last tiled pane. The core evaluates `resize_by {pane, edge, delta}` and
 `toggle_zoom` against the newest layout, so
 two presses inside one round trip are two steps: the divider on the
@@ -1888,9 +1979,9 @@ command line.
 
 Frame changes place only the shown window; membership and stacking are
 reconciled only when the layout's topology changes or the window's
-visibility changes. A hidden window's reconcile leaves out its tiled
-panes, so showing it always reconciles again: otherwise a float that
-closes while its window is hidden leaves the tiled panes hidden. Terminal focus survives resizing and sidebar collapse;
+visibility changes. A hidden window does not reconcile, and showing it
+reconciles; a session's float layer, which is never shown, reconciles
+on each change of its floats. Terminal focus survives resizing and sidebar collapse;
 showing another window or creating the active pane’s view can move focus.
 
 The standard window buttons are AppKit's: the toolbar re-lays them out
@@ -1911,22 +2002,41 @@ switch and a zoom leave it on screen. It is an ordinary window that
 stays on the Space where it opened, with `fullScreenAuxiliary` for
 full-screen Spaces. It takes part in ⌘\`
 cycling, Mission Control and the Dock menu under its title, "<pane
-title> — <session> / <window>", and has no miniaturize. Hide Kido hides
+title> — <place>", where the place is the main window's title for the
+float's session ("<session>", or "<host> / <session>" for a remote
+place): a float belongs to its session, not to a ko window. It has no
+miniaturize. Hide Kido hides
 it with the app. The float window has the main window's `WindowOwner` as
 its delegate, so the owner's callbacks that belong to the main window
 (frame save, close, miniaturize, full screen) check that the
 notification's object is the main window; otherwise the close of one
 float would end the client.
 
-**Which floats show.** A `SessionView` holds a `WindowView` for every
-ko window of the server, not only those of the shown session. A
-WindowView that is hidden keeps its floats: it hides only its tiled
-panes, and the eviction of hot surfaces skips a window with floats. So
-every float of the server is on screen from the layout that creates it
-until it is docked, closed or its pane goes. WindowView owns one float
-window for each float of its layout, keyed by the layout pane, and
-moves the float's backing, pane view and chrome into it. While the
-owner is down and the banner veils the panes, the float windows hide.
+**Which floats show.** A ko session has one list of floats, and no ko
+window owns a float (docs/protocol.md, section 7). A `SessionView`
+holds a `WindowView` for each ko window that it shows or showed
+recently, with only that window's tiled panes, and one float layer for
+each ko session with floats (`SessionView.floatLayers`): a `WindowView`
+whose content is `.floats(session)`, never shown, laid out from
+`Layout(floats:)` on the owner's own viewport (`PaneLayout(viewport:)`:
+the cell grid of the pane area, never the extent of a ko window, so a
+switch to a window of another size moves no float). The layers cover every session of the server,
+not only the shown one, so every float of the server is on screen from
+the layout that creates it until it is docked, closed or its pane goes,
+whatever ko window or session the main window shows, and a close of the
+ko window that showed it keeps it. A float of a session that the main
+window does not show stays on screen (decided 2026-12-13): a float is
+the user's own window, and session floats changed the model, not the
+visibility. The eviction of hot surfaces is
+only for the windows' views; a layer stays while its session has a
+float or a remembered dock. The layer owns one float window for each
+float of its session, keyed by the layout pane, and moves the float's
+backing, pane view and chrome into it. When a pane changes container (a
+float docks, a tiled pane floats, a last-window promotion turns a float
+into the window's pane), `SessionView.update` moves its pane view and
+chrome from the source view to the destination view (`take` and
+`adopt`), so the surface is not made again. While the owner is down and
+the banner veils the panes, the float windows hide.
 
 **The owner of the floats.** Of the Kido windows connected to one
 server instance, the first in `owners` order (creation order, not the
@@ -1934,8 +2044,9 @@ AppKit order) shows the floats; the others show none
 (`WindowOwner.reconcileFloats`, which runs on every snapshot, on a
 close and on a switch to another place). When the owner closes or
 switches away, the next window on that server takes its
-float windows with their frames (`takeFloatHosts` and
-`adoptFloatHosts`): the native windows move, and the destination makes
+float windows with their frames and the layers' dock memory, layer by
+layer (`takeFloatHosts` and `adoptFloatHosts`): the native windows
+move, and the destination makes
 its own pane views and chrome, because the old ones belong to a client
 that closes. A reconnect keeps the old SessionView until the new model
 arrives and adopts its floats only when the server instance is the
@@ -1959,18 +2070,22 @@ Every frame of a position is a screen frame. A float with the layout's
 position follows its cells in the owner's pane area; a move of the main
 window turns it into a local frame at its current place
 (`freezeFloatOrigins`), so it does not follow the window, while a
-resize or a full-screen change does not. A move sends x and y clamped
-into the cell grid and the size limited to the ko window's room. When
-the edits settle, the float keeps its frame as a local one if the
-layout's x and y equal what it sent, else it takes the layout's. The
-server clamps every float into the room of its ko window, also when the
-window's size changes, so a layout whose ko window has another cell size
-is a clamp, not a move: the float keeps its screen origin, takes the
-layout's size and records the layout's x and y as the sent point
-(`releaseMovedFloats`; a gesture's and a pending move's position carry
-the room in which the edit was made). Only a layout that changes x or y at an unchanged ko window
-size releases a local frame, that is, another client's move. A float is
-therefore never larger than the pane area's room on this Mac. The one
+resize or a full-screen change does not. A move sends x, y, cols and
+rows clamped into the owner's own viewport (the cell grid of the pane
+area, not a ko window); the server stores them as given, so the echo
+equals what was sent, and every `float` edit with a size carries the
+app's `cell_px`. A resize of the main window sends nothing and changes
+no float's cells. When the edits settle, the float keeps its
+frame as a local one if the layout's x and y equal what it sent, else
+it takes the layout's. Because the server never moves a float, every
+layout that changes x or y is another client's move and releases a
+local frame (`releaseMovedFloats`). The float's frame is always its
+layout's cols and rows, never resized by the app on its own: a float
+that another client made larger than this pane area, or a pane area
+that shrank, shows the float at its real size. A change of the app's cell
+size sends one `float` edit with the new `cell_px` for each float that
+this owner shows; a layout whose `cell_px` differs from this Mac's sends
+nothing, so two Macs on one server do not alternate. The one
 screen constraint (`FloatWindow.reachable`, `constrainFloats`) runs at
 a resize of the main window (not at a change of the sidebar's width), a
 change of the float's screen or of the screens, and an adoption, as a move
@@ -1980,29 +2095,24 @@ A pop out holds the ghost's frame until the float appears, and a dock
 holds the release frame until the layout shows the dock.
 
 **Float again** (design: `app/design/floats/NOTES.md`, section F). A
-pane's host state in its WindowView (`PaneHost`) also remembers a
-docked float: when a layout turns a float tiled, by any route (Dock
-Pane, the Option drop, another client's `unfloat`), the float's screen
-frame and its cells become `docked`. Float Pane on such a pane, from
+session's float layer also remembers a docked float
+(`WindowView.FloatMemory`): when a layout turns a float tiled, by any
+route (Dock Pane, the Option drop, another client's `unfloat`), the
+float's screen frame and its cells become `docked` in the layer,
+whichever ko window the pane is tiled in now. Float Pane on such a pane, from
 any Kido window, runs on the owner of the floats (`floatAgainEdit`): it
 sends the remembered cols and rows, and x and y as a move of that
 origin at the current cell size would send them, and the state waits as
 `refloating`. The float that the layout then shows takes the remembered
 screen origin as a local frame at the layout's size, moved by the
-screen rule (`reachable`) the least distance, never resized. When a
-dock moves the pane into another ko window, `SessionView.apply` moves
-its host state to that window's WindowView (`takeFloatHosts(for:)`,
-then `adoptFloatHosts`) as `docked`, with the float window's frame
-without its margin, and closes the float window; Float Pane then
-floats the pane in the ko window it is tiled in now, at the
-remembered place, a child too: a child pane may float in any window
-(protocol.md, section 7). The memory is used once: any layout that shows the pane as a float ends it,
+screen rule (`reachable`) the least distance, never resized. The memory
+is the layer's, so a dock into any ko window of the session keeps it,
+and no state moves between window views. The memory is used once: any layout that shows the pane as a float ends it,
 also a float from another client, which shows at its cells. A failed
 edit returns the state to `docked`. A pop out by drag replaces it with
-the ghost's frame. The state is a float state: it keeps a hidden
-WindowView and its pane through the eviction, it moves with the float
-windows at an adoption (which makes the destination's WindowView when
-it has none), and it goes with its pane. A relaunch starts without it.
+the ghost's frame. It keeps the session's layer, it moves with the float
+windows at an adoption, and it goes when its pane leaves the session.
+A relaunch starts without it.
 
 **A window, not a row.** A float's identity is its window title (the
 Dock menu, Mission Control, ⌘\`); nothing is drawn over its content for
@@ -2024,10 +2134,18 @@ its pane the active pane; the main window keeps the ko window it shows
 (`WindowOwner.shownWindow`), so the main window's tabs and title come
 from the shown window, and the sidebar from the server's selection. A
 focus route that lands on a tiled pane switches the main window to it;
-one that lands on a float never does. Dock Pane from a float whose ko
-window is not shown shows it first, and an Option drag of a float offers the
-drop targets of the ko windows that the main windows of its connection
-show (the Option drag above). `WindowOwner.owns` maps a window to its owner
+one that lands on a float never does: a focus on a float changes no
+ko window's `focus`, so the shown window keeps its active tiled pane.
+When a focused float goes, the server's selection is the shown window
+and its `focus`, and that pane takes the keyboard. A selection that moves
+from a window's view to the float layer, or back, moves the keyboard with
+it (`SessionView.update`) only while a pane of the SessionView has it, and
+makes the target's native window key only when the old one was key; the
+sidebar, the palette and a sheet keep their focus. Dock Pane from a
+float whose session the main window does not show shows that session
+at its last shown window first, and
+an Option drag of a float offers the drop targets of the ko windows
+that the main windows of its connection show (the Option drag above). `WindowOwner.owns` maps a window to its owner
 (the main window or one of its float windows); `inputWindow` and
 `inputResponder` give the key one of them and its first responder. The
 menu commands, the palette, the attendance and the focus report use
@@ -2888,8 +3006,11 @@ buttons sit side by side. Only one alert is prepared at a time.
 
 File → Close Window and Session → Close Session have no shortcut. They
 use the same confirmation. Close Window deletes the key window's current
-window. On a session's last window this also ends the session, with no
-extra warning. Close Session checks every pane of every window of the
+window. Its confirmation counts the window's tiled panes only, and the
+session's floats stay. On a session's last window with no float this
+also ends the session, with no extra warning; with floats, the lowest
+float becomes the window's one pane, with no other alert text and no
+notice (docs/protocol.md, section 7). Close Session checks every pane of every window of the
 session, and asks with "Programs are still running in this session.
 Closing the session will end them." Every close is one `ko_client_delete`
 of the pane, window or session, on a detached task; the server deletes
@@ -3399,13 +3520,16 @@ has no connection.
 ### Sidebar rows of floats
 
 The rows of a window are its tiled panes (design:
-`app/design/floats/NOTES.md`, section F). The snapshot keeps every pane
-with its `Item.Placement`, taken from the same layout as the outline, so
-the tab's status aggregate, the notifications, the close scope and the
-history still see floats. `Snapshot.tiledSessions` is the one
-projection of the rows: it drops every float and keeps the tiled panes
-in layout order. The rows and their folded records come from it, so a
-float's OSC 7501 records have no row. Rows and layout change in the
+`app/design/floats/NOTES.md`, section F). The client model's outline
+lists a session's floats after its windows, and the snapshot keeps them
+in the open session's `floats`, apart from its `nodes`: a node is tiled
+in its window, and the container is the one record of a pane's place
+(`PaneProjection.Entry.placement`, tiled in a window or floating). The
+rows and their folded records come from the nodes, so a float's OSC 7501
+records have no row. A tab's status aggregate, a window's close scope
+and its alert count its tiled panes only; the session's aggregate (the
+session menu, a folded session head, the notifications and the Dock
+badge), its close scope and the history include its floats. Rows and layout change in the
 same snapshot. While the active pane is a float, no row has the focus
 fill, and the sidebar keeps its keyboard selection and scroll.
 
@@ -3509,6 +3633,40 @@ same transaction. A window switch queued behind a pending selection
 gives the selection its own cause, so a superseded Back does not move
 the cursor. Before the first user navigation, the history takes the
 window's active pane as its start, so the first Back returns there.
+
+A relayout selects the pane that it moved (`selectedPane(by:)` in
+`App/Ko/LayoutEditor.swift`: a float, a dock, a dock at a window edge, the
+dragged pane of a swap). It records an entry only when the owner's shown ko
+window changes with it: a relayout inside the shown window, Float Pane and Dock
+Pane there included, has the cause `automatic`; Dock Pane into a window that the
+owner does not show records one. A float's Option dock into another Kido
+window records one entry in the receiving owner, from its current pane to the
+docked pane; the source owner selects the server's repaired focus of the
+window that it shows, a repair that records nothing. One relayout never
+records two entries.
+
+A move of a tiled pane to another ko window, by the sidebar drag or
+by "Move Pane to Window…", is one step of Back: before the moved
+pane's position, the arrival pushes the source window's position at
+its `focus` in the layout that the edit returned (the server's
+repaired focus). An entry follows its pane, so without it, when the
+moved pane was the selected one, its entry would follow it to the
+destination and Back would have no target. Back after the move thus
+returns to the source window; when the moved pane was its last tiled
+pane, the window is gone and nothing is pushed for it. The
+spring-load and its cancel record nothing. An older entry of the
+moved pane follows it too, so a second Back can lead to it again.
+
+A float has no window, so its entry's window is not a fact of the
+float: `PaneProjection` gives a float of the shown session the window
+that the owner shows, and a float of another session that session's
+first window. Each model update recomputes it with the other entries.
+Back or Forward to a float selects the pane alone, so the server keeps
+the client's window (docs/protocol.md, section 3): the float comes up
+over the window that is shown now, or over the client's last window
+of its session, never over the window that was shown when the entry
+was recorded. A float that is docked meanwhile is a tiled pane, and
+its entry follows it into its window like any moved pane.
 
 Back and Forward are a selection with the cause `history`, which carries
 its target entry: when it lands, the cursor moves to that entry only if it
@@ -3643,12 +3801,12 @@ The root list is built from live state, in this order:
   A row of a pane whose session another window shows brings that window to
   the front (the most recently key one) and selects the pane there; the
   anchor does not change, because a session has one window. With no anchor, there are
-  no pane rows. The tiled panes are those of `Snapshot.tiledSessions`
+  no pane rows. The tiled panes are those of the snapshot's nodes
   ([Sidebar rows of floats](#sidebar-rows-of-floats)), child panes too;
   an OSC 7501 program record row is not in the list. The
   entries come from the snapshot, not from the sidebar's rows, and resolve
-  their pane's current position when they run. A float's detail adds its
-  window's name.
+  their pane's current position when they run. A float's detail is its
+  session only, in the form of a session row's place.
   A pane row has
   its status mark and jumps through one `ko_client_select`, as a sidebar row does. The
   anchor's window comes to the front first. The detail is the session name,
@@ -3708,7 +3866,16 @@ characters gets a fill of the terminal foreground at 14% with a 3pt radius;
 the text keeps its colour and weight. With no match, the list shows "No
 matches".
 
-The palette has eight modes besides the root (`PaletteMode` in
+Each relayout has a palette command, because the palette is the
+keyboard's route and a drag is never the only route; the Shell menu
+holds only those with a default key. "Move Pane to Window…" has no
+menu item: the root lists it after Float Pane or Dock Pane, for a
+live focused tiled pane only. It is absent while a float has the
+focus (Dock Pane is its route), while the window is zoomed, and for
+the only tiled pane of the session's only window
+(`OpenSession.moveTargets` in `app/App/Ko/LayoutEditor.swift`).
+
+The palette has nine modes besides the root (`PaletteMode` in
 `app/App/Palette.swift`). A mode shows a chip left of the
 field (22pt, the mode's symbol and name) and a foot that names its keys.
 Entering a mode clears the query and the error. An error is a red line between
@@ -3731,6 +3898,28 @@ the field and the list; an edit clears it.
   together. While the runtime is starting or up, a last row "Shut
   Down Runtime" shuts it down
   ([Shutting down a runtime](#shutting-down-a-runtime)).
+- **Move Pane** (`arrow.right.square`, `PaletteMode.move`; design:
+  `app/design/pane-drag/move-palette.html`). Step 1, chip "Move
+  Pane", field "Window": the session's other windows in the
+  sidebar's order, each with its number in the icon column, its
+  first pane's name as the title and its other panes' names as the
+  detail; typing matches the names and the number. A zoomed window
+  is faint with the detail "zoomed", and Return on it does nothing.
+  The last row, "New Window · the pane alone" in the link colour,
+  sends `break_pane`; it is absent when the pane is its window's only
+  tiled pane. Step 2, chip "Move Pane › N", field "Place": Right of,
+  Below, Left of and Above NAME, where NAME is the destination's
+  `focus` (its last active tiled pane, the place of Dock Pane), then
+  the right and bottom edges of the window, each with a 22×14pt
+  picture of the side. The first row is the default, so Return,
+  Return docks beside that pane. Escape, or Backspace in the empty
+  field, goes back one step. The rows build one `PaneMove`, whose
+  edit is `dock`, `dock_window` or `break_pane`, through the arrival
+  of the drag ([Panes](#panes), "The arrival of a move to another
+  window"): the palette closes, the destination is shown and the
+  moved pane has the focus; a refused edit shows the pane-area card.
+  No centre swap and no left or top window edge: the drag has them,
+  and the list stays short.
 - **Sessions** (`rectangle.stack`, chip "Session", "Session name"). Switch
   to Session… enters it. It lists only the root's session rows, built by
   the same function, with the same filter, Return and Command-Return.
@@ -3889,7 +4078,8 @@ prompt.
 
 The picker is an `NSControl` that pops up a native `NSMenu`: "This window"
 with its agents, then "Session <name>" with the others and their window
-names, the chosen one checked. A subagent candidate is a row directly under
+names, the chosen one checked. A candidate that floats in the session has
+no window: its detail is "floating", and it is in the session's section. A subagent candidate is a row directly under
 its pane's row, in the same section, titled with its record's title and
 indented 16pt for each `/` level of its record under `agents`, at most the
 sidebar's depth; the indentation names its pane, so the row has no pane

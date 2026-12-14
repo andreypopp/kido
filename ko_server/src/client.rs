@@ -5,8 +5,8 @@ use ko_pane_wire::frame::Size;
 use crate::layout::nearest;
 use ko_wire::ids::{ClientId, PaneId, SessionId, WindowId};
 use ko_wire::protocol::{
-    ClientRequest, ClipboardServed, Direction, Layout, NavigationId, Over, Selection, Sizing,
-    Switch,
+    ClientRequest, ClipboardServed, Direction, Layout, NavigationId, OpenSession, Over, Selection,
+    Sizing, Spot, Switch, Window,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -164,9 +164,34 @@ impl Client {
         }
     }
 
+    fn remembered_window<'a>(&self, session: &'a OpenSession) -> Option<&'a Window> {
+        self.window_history
+            .get(&session.id)
+            .and_then(|history| history.last())
+            .and_then(|id| session.windows.iter().find(|window| window.id == *id))
+            .or_else(|| session.windows.first())
+    }
+
     pub(crate) fn select(&self, layout: &Layout, selection: Selection) -> Option<Current> {
         if let Some(pane) = selection.pane {
-            let (session, window) = layout.locate(pane)?;
+            let (session, spot) = layout.locate(pane)?;
+            let window = match spot {
+                Spot::Tiled(window) => window,
+                Spot::Float(_) => selection
+                    .window
+                    .and_then(|id| session.windows.iter().find(|window| window.id == id))
+                    .or_else(|| {
+                        self.current()
+                            .filter(|current| current.session == session.id)
+                            .and_then(|current| {
+                                session
+                                    .windows
+                                    .iter()
+                                    .find(|window| window.id == current.window)
+                            })
+                    })
+                    .or_else(|| self.remembered_window(session))?,
+            };
             return Some(Current {
                 session: session.id,
                 window: window.id,
@@ -177,12 +202,7 @@ impl Client {
             (Some(window), _) => layout.window(window)?,
             (None, Some(session)) => {
                 let session = layout.session(session)?.open()?;
-                let window = self
-                    .window_history
-                    .get(&session.id)
-                    .and_then(|history| history.last())
-                    .and_then(|last| session.windows.iter().find(|window| window.id == *last))
-                    .or_else(|| session.windows.first())?;
+                let window = self.remembered_window(session)?;
                 (session, window)
             }
             (None, None) => return None,
@@ -253,6 +273,7 @@ impl Client {
         let named = |selection| self.select(layout, selection);
         named(Selection {
             pane: Some(current.pane),
+            window: Some(current.window),
             ..Selection::default()
         })
         .or_else(|| {
@@ -298,10 +319,59 @@ impl Client {
 
 #[cfg(test)]
 mod tests {
+
     use serde_json::json;
 
     use super::*;
     use crate::layout::Document;
+
+    #[test]
+    fn selecting_session_floats_keeps_the_shown_window_and_tiled_focus() {
+        let mut source = document(json!([
+            {"name":"a","windows":[{"tree":leaf()},{"tree":leaf()}],
+             "floats":[{"pane":{"new":{}},"x":1,"y":1,"cols":10,"rows":5}]},
+            {"name":"b","windows":[{"tree":leaf()},{"tree":leaf()}],
+             "floats":[{"pane":{"new":{}},"x":1,"y":1,"cols":10,"rows":5}]}
+        ]));
+        let floats: Vec<_> = source
+            .layout()
+            .open_sessions()
+            .map(|session| session.floats[0].pane)
+            .collect();
+        let mut client = at(current(2, 4, 5));
+        client.set_current(Some(current(1, 2, 2)));
+        let selected = client
+            .select(
+                source.layout(),
+                Selection {
+                    pane: Some(floats[0]),
+                    ..Selection::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(selected.window, WindowId::new(2));
+        assert!(!source.focus(selected.window, selected.pane));
+        client.set_current(Some(selected));
+        assert_eq!(
+            client
+                .select(
+                    source.layout(),
+                    Selection {
+                        pane: Some(floats[1]),
+                        ..Selection::default()
+                    }
+                )
+                .unwrap()
+                .window,
+            WindowId::new(4)
+        );
+        let before = source.layout().clone();
+        source.remove(crate::layout::Remove::Pane(floats[0]), &|_| None);
+        assert_eq!(
+            client.reconcile(&before, source.layout(), &[]),
+            Some(current(1, 2, 2))
+        );
+    }
 
     fn leaf() -> serde_json::Value {
         json!({"pane": {"new": {}}})

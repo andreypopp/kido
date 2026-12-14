@@ -5,7 +5,60 @@ use std::time::Duration;
 use crate::harness::{Message, Server, Ws, poll, sh, start, tagged, wait_gone};
 
 #[test]
-fn a_child_tiles_and_floats_in_its_own_window_or_in_its_parents() {
+fn session_floats_remain_alive_after_a_window_is_deleted() {
+    let s = start(&[]);
+    let snapshot = s.edit(|layout| {
+        layout["sessions"] = json!([{"name":"session-floats", "windows":[
+            {"tree":{"pane":{"new":shell()}}},
+            {"tree":{"pane":{"new":shell()}}}
+        ], "floats":[{"pane":{"new":shell()},"x":4,"y":3,"cols":100,"rows":40}]}]);
+    });
+    let session = &snapshot["layout"]["sessions"][0];
+    let pane = session["floats"][0]["pane"].as_str().unwrap();
+    let window = session["windows"][0]["id"].as_str().unwrap();
+    let other_window = session["windows"][1]["id"].as_str().unwrap();
+    let (mut floating_client, _) = s.app_client(json!({"window":other_window}), true, (80, 24));
+    floating_client.send(&json!({"type":"select","request":1,"pane":pane}));
+    assert_eq!(floating_client.event("selected")["window"], other_window);
+    let (mut peer, _) = s.app_client(json!({"window":other_window}), false, (80, 24));
+    peer.send(&json!({"type":"switch","request":1,"over":"window","direction":"previous"}));
+    assert_eq!(peer.event("selected")["window"], window);
+    s.edit(|layout| layout["sessions"][0]["name"] = json!("renamed"));
+    let mut saw_change = false;
+    floating_client.within(crate::harness::DEADLINE);
+    loop {
+        match floating_client.next() {
+            Ok(Message::Text(text)) => {
+                if let Some((tag, event)) = tagged(&text) {
+                    match tag.as_str() {
+                        "layout" if event["layout"]["sessions"][0]["name"] == "renamed" => {
+                            saw_change = true;
+                            floating_client.within(Duration::from_millis(200));
+                        }
+                        "selected" => {
+                            assert_eq!(event["pane"], pane);
+                            assert_eq!(event["window"], other_window);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Ok(_) => {}
+            Err(crate::harness::End::Timeout) => {
+                assert!(saw_change, "the renamed layout did not arrive");
+                break;
+            }
+            Err(crate::harness::End::Closed) => panic!("the float client's connection closed"),
+        }
+    }
+    s.delete(&format!("/windows/{window}"));
+    let current = s.ko(&["layout"], "").json();
+    assert_eq!(current["layout"]["sessions"][0]["floats"][0]["pane"], pane);
+    assert_eq!(s.row(pane)["dead"], Value::Null);
+}
+
+#[test]
+fn a_child_tiles_in_a_window_and_floats_in_its_session() {
     let s = start(&[]);
     let parent = crate::panes::post(
         &s,
@@ -28,19 +81,16 @@ fn a_child_tiles_and_floats_in_its_own_window_or_in_its_parents() {
         .clone();
     assert_eq!(shape(&child_window["tree"]).matches(':').count(), 2);
     let float_in_child = s.edit(|layout| {
-        let windows = layout["sessions"][0]["windows"].as_array_mut().unwrap();
-        let at = windows
-            .iter()
-            .position(|window| window["id"] == child["window"])
-            .unwrap();
-        windows[at]["floats"] = json!([{"pane": {"new": shell()}}]);
+        layout["sessions"][0]["floats"] =
+            json!([{"pane": {"new": shell()}, "x":0,"y":0,"cols":40,"rows":12}]);
     });
-    let child_window = windows(&float_in_child)
-        .into_iter()
-        .find(|window| window["id"] == child["window"])
-        .unwrap()
-        .clone();
-    assert_eq!(child_window["floats"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        float_in_child["layout"]["sessions"][0]["floats"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
     for row in s.rows() {
         if row["id"] != parent["pane"] && row["id"] != child["pane"] {
             s.delete(&format!("/panes/{}", row["id"].as_str().unwrap()));
@@ -60,7 +110,7 @@ fn a_child_tiles_and_floats_in_its_own_window_or_in_its_parents() {
                 .find(|window| window["id"] == parent["window"])
                 .unwrap();
             home["tree"] = split("h", vec![old(parent_pane), old(child_pane)]);
-            home["floats"] = json!([]);
+            layout["sessions"][0]["floats"] = json!([]);
         })
     };
     let float = || {
@@ -71,7 +121,8 @@ fn a_child_tiles_and_floats_in_its_own_window_or_in_its_parents() {
                 .find(|window| window["id"] == parent["window"])
                 .unwrap();
             home["tree"] = old(parent_pane);
-            home["floats"] = json!([{"pane": child_pane, "border": true}]);
+            layout["sessions"][0]["floats"] =
+                json!([{"pane": child_pane, "x":1,"y":1,"cols":40,"rows":12,"border": true}]);
         })
     };
     let home = |snapshot: &Value| {
@@ -83,9 +134,12 @@ fn a_child_tiles_and_floats_in_its_own_window_or_in_its_parents() {
     };
     let docked = home(&dock());
     assert_eq!(shape(&docked["tree"]).matches(':').count(), 2);
-    assert_eq!(docked["floats"], json!([]));
+    assert_eq!(s.doc()["layout"]["sessions"][0]["floats"], json!([]));
     assert_eq!(s.row(child_pane)["parent"], parent["pane"]);
-    assert_eq!(home(&float())["floats"][0]["pane"], child["pane"]);
+    assert_eq!(
+        float()["layout"]["sessions"][0]["floats"][0]["pane"],
+        child["pane"]
+    );
     dock();
     s.delete(&format!("/panes/{parent_pane}"));
     poll("the cascade to remove the docked child", || {
@@ -202,13 +256,6 @@ pub(crate) fn ptys_follow(s: &Server, document: &Value) {
     for window in windows(document) {
         let mut sizes = Vec::new();
         leaves(&window["tree"], &mut sizes);
-        for float in window["floats"].as_array().unwrap() {
-            sizes.push((
-                float["pane"].as_str().unwrap().to_owned(),
-                float["rows"].as_u64().unwrap() as u32,
-                float["cols"].as_u64().unwrap() as u32,
-            ));
-        }
         for (pane, rows, cols) in sizes {
             let zoomed = window["zoom"].as_str() == Some(&pane);
             expected.push(if zoomed {
@@ -220,6 +267,15 @@ pub(crate) fn ptys_follow(s: &Server, document: &Value) {
             } else {
                 (pane, rows, cols)
             });
+        }
+    }
+    for session in document["layout"]["sessions"].as_array().unwrap() {
+        for float in session["floats"].as_array().unwrap() {
+            expected.push((
+                float["pane"].as_str().unwrap().to_owned(),
+                float["rows"].as_u64().unwrap() as u32,
+                float["cols"].as_u64().unwrap() as u32,
+            ));
         }
     }
     let panes: Vec<&str> = expected.iter().map(|(pane, ..)| pane.as_str()).collect();
@@ -333,12 +389,12 @@ fn every_edit_of_the_layout_is_normalized_and_resizes_the_panes() {
     ptys_follow(&s, &unzoomed);
 
     let floating = s.edit(|layout| {
-        layout["sessions"][0]["windows"][0]["floats"] = json!([
+        layout["sessions"][0]["floats"] = json!([
             {"pane": {"new": shell()}, "x": 10, "y": 5, "cols": 30, "rows": 8, "title": "f"},
-            {"pane": {"new": shell()}},
+            {"pane": {"new": shell()}, "x":20,"y":6,"cols":40,"rows":12},
         ]);
     });
-    let floats = windows(&floating)[0]["floats"].clone();
+    let floats = floating["layout"]["sessions"][0]["floats"].clone();
     assert_eq!(
         floats,
         json!([
@@ -348,14 +404,12 @@ fn every_edit_of_the_layout_is_normalized_and_resizes_the_panes() {
     );
     ptys_follow(&s, &floating);
     let raised = s.edit(|layout| {
-        let floats = layout["sessions"][0]["windows"][0]["floats"]
-            .as_array_mut()
-            .unwrap();
+        let floats = layout["sessions"][0]["floats"].as_array_mut().unwrap();
         floats[0]["x"] = json!(75);
         floats[0]["y"] = json!(20);
         floats[0]["z"] = json!(9);
     });
-    let floats = &windows(&raised)[0]["floats"];
+    let floats = &raised["layout"]["sessions"][0]["floats"];
     assert_eq!(
         (
             &floats[0]["pane"],
@@ -365,7 +419,7 @@ fn every_edit_of_the_layout_is_normalized_and_resizes_the_panes() {
         ),
         (&json!("pane_6"), &json!(0), &json!("pane_5"), &json!(1))
     );
-    assert_eq!((&floats[1]["x"], &floats[1]["y"]), (&json!(50), &json!(16)));
+    assert_eq!((&floats[1]["x"], &floats[1]["y"]), (&json!(75), &json!(20)));
     ptys_follow(&s, &raised);
 
     let renamed = s.edit(|layout| {
@@ -477,7 +531,7 @@ fn a_stale_revision_gets_409_and_the_current_document_and_the_retry_lands() {
     assert_eq!(status, 400, "{}", String::from_utf8_lossy(&body));
     assert_eq!(
         serde_json::from_slice::<Value>(&body).unwrap(),
-        json!({"kind": "invalid", "message": "pane_1 is in no window"})
+        json!({"kind": "invalid", "message": "pane_1 is not in the layout"})
     );
     assert_eq!(current(&s), landed);
 }
@@ -812,11 +866,11 @@ fn a_title_change_moves_no_revision_and_a_pop_restores_the_pushed_title() {
 }
 
 #[test]
-fn a_child_float_can_live_in_another_window_and_goes_with_its_parent() {
+fn a_child_float_keeps_tiled_focus_and_goes_with_its_parent() {
     let s = start(&[]);
     let cat = json!({"command": {"type": "shell", "command": "exec cat"}});
     let parent = crate::panes::new_pane(&s, &cat);
-    let elsewhere = crate::panes::new_pane(
+    let _elsewhere = crate::panes::new_pane(
         &s,
         &json!({"session": "session_1", "command": {"type": "shell", "command": "exec cat"}}),
     );
@@ -844,37 +898,16 @@ fn a_child_float_can_live_in_another_window_and_goes_with_its_parent() {
             .unwrap()["id"]
             .clone()
     };
-    let with_float = |window: &Value| {
+    let with_float = || {
         let mut draft = s.doc();
-        for one in draft["layout"]["sessions"][0]["windows"]
-            .as_array_mut()
-            .unwrap()
-        {
-            if one["id"] == *window {
-                one["floats"] = json!([{"pane": {"new": child}, "border": true}]);
-            }
-        }
+        draft["layout"]["sessions"][0]["floats"] = json!([{
+            "pane": {"new": child}, "x":1,"y":1,"cols":40,"rows":12,"border":true
+        }]);
         draft
     };
-
-    let other_window = window_of(&elsewhere);
-    let accepted = s.put(&with_float(&other_window));
-    let child_elsewhere = windows(&accepted)
-        .into_iter()
-        .find(|window| window["id"] == other_window)
-        .unwrap()["floats"][0]["pane"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    assert_eq!(s.row(&child_elsewhere)["parent"], json!(parent));
-    s.delete(&format!("/panes/{child_elsewhere}"));
-
     let parent_window = window_of(&parent);
-    let snapshot = s.put(&with_float(&parent_window));
-    let float = windows(&snapshot)
-        .into_iter()
-        .find(|window| window["id"] == parent_window)
-        .unwrap()["floats"][0]["pane"]
+    let snapshot = s.put(&with_float());
+    let float = snapshot["layout"]["sessions"][0]["floats"][0]["pane"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -882,25 +915,19 @@ fn a_child_float_can_live_in_another_window_and_goes_with_its_parent() {
 
     let (mut client, _) = s.app_client(json!({"pane": parent}), true, (80, 24));
     client.send(&json!({"type": "select", "request": 1, "pane": float}));
-    poll("the float to take the window's focus", || {
-        windows(&s.doc())
-            .into_iter()
-            .any(|window| window["id"] == parent_window && window["focus"] == json!(float))
-    });
-    s.delete(&format!("/panes/{float}"));
-    poll("the parent to take the window's focus", || {
-        windows(&s.doc()).into_iter().any(|window| {
-            window["id"] == parent_window
-                && window["focus"] == json!(parent)
-                && window["floats"] == json!([])
-        })
-    });
-
-    s.put(&with_float(&parent_window));
-    let again = windows(&s.doc())
+    let selected = client.event("selected");
+    assert_eq!(selected["pane"], json!(float));
+    assert_eq!(selected["window"], parent_window);
+    let shown = windows(&s.doc())
         .into_iter()
         .find(|window| window["id"] == parent_window)
-        .unwrap()["floats"][0]["pane"]
+        .unwrap()
+        .clone();
+    assert_eq!(shown["focus"], json!(parent));
+    s.delete(&format!("/panes/{float}"));
+    assert_eq!(client.event("selected")["pane"], json!(parent));
+    assert_eq!(s.doc()["layout"]["sessions"][0]["floats"], json!([]));
+    let again = s.put(&with_float())["layout"]["sessions"][0]["floats"][0]["pane"]
         .as_str()
         .unwrap()
         .to_owned();

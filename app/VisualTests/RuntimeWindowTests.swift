@@ -15,13 +15,13 @@ import XCTest
 
     // The window of the test over a private server. The dark theme is a runtime of its own, with a config file
     // that stays in place.
-    private func startThemed(_ dark: Bool, windows: String) async throws {
+    private func startThemed(_ dark: Bool, windows: String, floats: String = "[]") async throws {
         var config: String?
         if dark {
             config = FileManager.default.temporaryDirectory.appendingPathComponent("kido-runtime-dark-\(getpid()).yaml").path
             try "app: {theme: kido-dark}\n".write(toFile: try XCTUnwrap(config), atomically: true, encoding: .utf8)
         }
-        try await start(configFile: config, windows: windows)
+        try await start(configFile: config, windows: windows, floats: floats)
         if dark {
             window.appearance = NSAppearance(named: .darkAqua)
             session.hostWindows.forEach { $0.appearance = window.appearance }
@@ -30,7 +30,7 @@ import XCTest
 
     // Replaces what a pane of a runtime shows: the wrapper of the runtime clears the screen as the pane starts.
     private func fill(_ id: PaneID, _ text: String) async throws {
-        let pane = try XCTUnwrap(terminal?.displayedPanes.first { $0.pane == id })
+        let pane = try XCTUnwrap(session.pane(id))
         try await emit(pane, "\u{1b}[2J\u{1b}[H" + text)
     }
 
@@ -120,12 +120,14 @@ import XCTest
     }
 
     private func focusFloat(_ pane: PaneID) throws {
-        let view = try XCTUnwrap(terminal?.displayedPanes.first { $0.pane == pane })
+        let view = try XCTUnwrap(session.pane(pane))
         let host = try XCTUnwrap(view.window as? FloatWindow)
         host.makeFirstResponder(view.inputResponder)
         host.becameKey()
         NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: host)
         XCTAssertTrue(OwnerWindow.focusedPane === view)
+        XCTAssertTrue(view.visualSurfaceFocused)
+        XCTAssertTrue(view.runtimeFocused)
     }
 
     // float: a float in a runtime over two host panes, its stripe clipped by the card's corners.
@@ -135,17 +137,17 @@ import XCTest
         let float = runtimePane("py311", "py311 /work\\r\\n$ pytest -x\\r\\n")
         let tree = splitTree("h", [runtimePane(nil, "left\\r\\n"), runtimePane(nil, "right\\r\\n")])
         let floats = #"[{"pane":\#(String(float.dropFirst(8).dropLast())),"x":10,"y":4,"cols":34,"rows":8}]"#
-        try await startThemed(dark, windows: #"[{"name":"w","tree":\#(tree),"floats":\#(floats)}]"#)
+        try await startThemed(dark, windows: #"[{"name":"w","tree":\#(tree)}]"#, floats: floats)
         let pane = PaneID(number: 3)
         try await marks { $0[pane]?.state == .up }
         try client?.select(KO_SELECT_PANE, pane)
-        try await wait("the float is active") { self.terminal?.active == pane }
+        try await wait("the float is active") { self.session.floatLayer(of: pane)?.active == pane }
         try focusFloat(pane)
         try await fill(pane, "py311 /work\r\n$ pytest -x")
         try await settle()
         try await runtimeSnapshot(dark, "float")
-        try await hover(try XCTUnwrap(terminal?.displayedPanes.first { $0.pane == pane }), true)
-        try assertFloatButton(try XCTUnwrap(terminal?.displayedPanes.first { $0.pane == pane }), enabled: true, label: "Dock pane")
+        try await hover(try XCTUnwrap(session.pane(pane)), true)
+        try assertFloatButton(try XCTUnwrap(session.pane(pane)), enabled: true, label: "Dock pane")
         try await runtimeSnapshot(dark, "float-toolbar")
     }
 
@@ -154,12 +156,12 @@ import XCTest
         let float = runtimePane(nil, "$ make checks\\r\\n")
         let tree = splitTree("h", [runtimePane(nil, "left\\r\\n"), runtimePane(nil, "right\\r\\n")])
         let floats = #"[{"pane":\#(String(float.dropFirst(8).dropLast())),"x":10,"y":4,"cols":34,"rows":8}]"#
-        try await startThemed(dark, windows: #"[{"name":"w","tree":\#(tree),"floats":\#(floats)}]"#)
+        try await startThemed(dark, windows: #"[{"name":"w","tree":\#(tree)}]"#, floats: floats)
         let pane = PaneID(number: 3)
         try client?.select(KO_SELECT_PANE, pane)
-        try await wait("the float is active") { self.terminal?.active == pane }
+        try await wait("the float is active") { self.session.floatLayer(of: pane)?.active == pane }
         try focusFloat(pane)
-        let host = try XCTUnwrap(terminal?.displayedPanes.first { $0.pane == pane }?.window as? FloatWindow)
+        let host = try XCTUnwrap(session.pane(pane)?.window as? FloatWindow)
         func hover(_ point: CGPoint) throws {
             let event = try XCTUnwrap(NSEvent.mouseEvent(with: .mouseMoved, location: host.content.convert(point, to: nil), modifierFlags: [], timestamp: 0,
                                                          windowNumber: host.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0))
@@ -168,7 +170,7 @@ import XCTest
         let chrome = host.content.chrome
         try await runtimeSnapshot(dark, "float-chrome-rest")
         (window as? OwnerWindow)?.testInput(true)
-        session.windows.values.forEach { $0.updateFocusTreatment() }
+        session.views.forEach { $0.updateFocusTreatment() }
         try await runtimeSnapshot(dark, "float-chrome-inactive")
         try focusFloat(pane)
         XCTAssertFalse(sidebarRows(koModel.flatMap { Snapshot(model: $0) }).contains { $0.target?.pane == pane })
@@ -191,12 +193,13 @@ import XCTest
         func event(_ type: NSEvent.EventType, _ point: CGPoint) throws -> NSEvent {
             try XCTUnwrap(NSEvent.mouseEvent(with: type, location: host.convertPoint(fromScreen: point), modifierFlags: .option, timestamp: 0, windowNumber: host.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
         }
-        terminal.visualBeginDrag(pane, try event(.leftMouseDown, start))
-        terminal.continueDrag(try event(.leftMouseDragged, end))
+        let layer = try XCTUnwrap(session.floatLayer(of: pane))
+        layer.visualBeginDrag(pane, try event(.leftMouseDown, start))
+        layer.continueDrag(try event(.leftMouseDragged, end))
         XCTAssertNotNil(terminal.visualPreview.rect)
-        XCTAssertNil(terminal.visualGhost)
+        XCTAssertNil(layer.visualGhost)
         try await runtimeSnapshot(dark, "float-option-drag")
-        terminal.cancelDrag()
+        layer.cancelDrag()
     }
 
     // colour-hash and colour-config: four runtimes in four panes; gpu-1 takes its configured colour.

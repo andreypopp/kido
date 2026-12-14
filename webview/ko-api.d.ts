@@ -574,7 +574,7 @@ export interface components {
             session: components["schemas"]["SessionId"];
             target: components["schemas"]["PromptTarget"];
             title: string;
-            window: components["schemas"]["WindowId"];
+            window?: components["schemas"]["WindowId"];
         };
         Cause: {
             code: number;
@@ -905,13 +905,14 @@ export interface components {
         DraftFloat: {
             /** @default false */
             border?: boolean;
-            cols?: components["schemas"]["Cells"];
+            cell_px?: components["schemas"]["CellPixels"];
+            cols: components["schemas"]["Cells"];
             pane: components["schemas"]["PaneRef"];
-            rows?: components["schemas"]["Cells"];
+            rows: components["schemas"]["Cells"];
             /** @default  */
             title?: string;
-            x?: number;
-            y?: number;
+            x: number;
+            y: number;
             z?: number;
         };
         DraftLayout: {
@@ -927,6 +928,8 @@ export interface components {
             split: components["schemas"]["Axis"];
         } | components["schemas"]["DraftLeaf"];
         DraftSession: {
+            /** @default [] */
+            floats?: components["schemas"]["DraftFloat"][];
             id?: components["schemas"]["SessionId"];
             name: components["schemas"]["Name"];
             /** @default {} */
@@ -938,8 +941,6 @@ export interface components {
         DraftWindow: {
             cell_px?: components["schemas"]["CellPixels"];
             cols?: components["schemas"]["Cells"];
-            /** @default [] */
-            floats?: components["schemas"]["DraftFloat"][];
             id?: components["schemas"]["WindowId"];
             name?: components["schemas"]["Name"];
             rows?: components["schemas"]["Cells"];
@@ -1059,6 +1060,7 @@ export interface components {
         ExitSignal: "HUP" | "INT" | "QUIT" | "ILL" | "TRAP" | "ABRT" | "BUS" | "FPE" | "KILL" | "USR1" | "SEGV" | "USR2" | "PIPE" | "ALRM" | "TERM" | "OTHER";
         Float: {
             border: boolean;
+            cell_px?: components["schemas"]["CellPixels"];
             cols: components["schemas"]["Cells"];
             pane: components["schemas"]["PaneId"];
             rows: components["schemas"]["Cells"];
@@ -1346,6 +1348,7 @@ export interface components {
         /** @description A byte offset of the pane's stream. */
         Offset: number;
         OpenSession: {
+            floats: components["schemas"]["Float"][];
             id: components["schemas"]["SessionId"];
             name: components["schemas"]["Name"];
             vars: {
@@ -2111,7 +2114,6 @@ export interface components {
         Window: {
             cell_px?: components["schemas"]["CellPixels"];
             cols: components["schemas"]["Cells"];
-            floats: components["schemas"]["Float"][];
             focus: components["schemas"]["PaneId"];
             id: components["schemas"]["WindowId"];
             name: components["schemas"]["Name"];

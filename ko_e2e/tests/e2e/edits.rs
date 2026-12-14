@@ -11,8 +11,14 @@ fn panes(document: &Value) -> usize {
     }
     windows(document)
         .iter()
-        .map(|window| leaves(&window["tree"]) + window["floats"].as_array().unwrap().len())
-        .sum()
+        .map(|window| leaves(&window["tree"]))
+        .sum::<usize>()
+        + document["layout"]["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|session| session["floats"].as_array().unwrap().len())
+            .sum::<usize>()
 }
 
 #[test]
@@ -20,9 +26,9 @@ fn every_kind_of_edit_puts_a_document_that_the_server_keeps_as_it_is() {
     let s = start(&[]);
     s.put(&json!({"layout": {"sessions": [
         {"name": "main", "windows": [
-            {"name": "w", "tree": split("h", vec![new(), split("v", vec![new(), new()])]),
-             "floats": [{"pane": {"new": shell()}, "x": 3, "y": 2, "cols": 20, "rows": 6}]},
-            {"name": "x", "tree": new()}]}]}}));
+            {"name": "w", "tree": split("h", vec![new(), split("v", vec![new(), new()])])},
+            {"name": "x", "tree": new()}],
+         "floats": [{"pane": {"new": shell()}, "x": 3, "y": 2, "cols": 20, "rows": 6}]}]}}));
     let edits = [
         (
             json!({"type": "split", "pane": "pane_2", "axis": "v", "new": {}}),
@@ -49,11 +55,11 @@ fn every_kind_of_edit_puts_a_document_that_the_server_keeps_as_it_is() {
         (json!({"type": "toggle_zoom", "pane": "pane_2"}), 0),
         (json!({"type": "toggle_zoom", "pane": "pane_2"}), 0),
         (
-            json!({"type": "swap", "pane": "pane_1", "other": "pane_5"}),
+            json!({"type": "swap", "pane": "pane_1", "other": "pane_4"}),
             0,
         ),
         (
-            json!({"type": "unfloat", "pane": "pane_4", "target": "pane_2", "edge": "left"}),
+            json!({"type": "unfloat", "pane": "pane_5", "target": "pane_2", "edge": "left"}),
             0,
         ),
         (

@@ -346,10 +346,13 @@ server deletes the client and closes its views; a view or request that
 names a closed client gets `gone`. The server keeps the client's
 current session, window, pane, sizing and focus, and prompt
 scope uses them. The current pane is per client and is not in the
-layout document. Each window's `focus` in the document is the pane
-that a client focused most recently in that window; a client that
-enters a window where it has no current pane gets that pane
-(section 7). When a removal takes a client's current pane, the
+layout document. Each window's `focus` in the document is the tiled
+pane that a client focused most recently in that window; a client
+that enters a window where it has no current pane gets that pane
+(section 7). A focus on a float changes no window's `focus`. A client
+whose current pane is a float keeps the window that it shows as its
+current window; when the float goes, the client stays on that window,
+on its `focus`. When a removal takes a client's current pane, the
 client stays in its window while the window has panes, on the
 removed pane's parent when that parent is in the window; when the
 window goes too, the client moves to the nearest ancestor of the
@@ -385,10 +388,16 @@ nothing for it, when that is not its own id space. A `select` or a
 A reconnecting client names its last selection in its hello, so the
 reconnect does not move it.
 
-A client's selection names a session, a window or a pane; a pane
-implies its window and session, a window implies its session, and a
+A client's selection names a session, a window or a pane; a tiled
+pane implies its window and session, a window implies its session, and a
 session implies the client's last current window in it, else its
-first window. A relative switch moves over windows or sessions in
+first window. A float implies its session, and the window is the one
+that the selection names when it is in that session, else the
+client's current window when it is in that session, else the
+client's last current window in the session, else its first window:
+a selection of a float never moves the client to another window of
+the float's session. A selection of a session or a window lands on
+its window's `focus`, a tiled pane, never on a float. A relative switch moves over windows or sessions in
 document order, next or previous, and wraps; a window that holds a
 child pane is a window like any other. A client selects only
 over its own connection: there is no route that moves another client
@@ -803,7 +812,7 @@ invariants.
   document, so its death is a row change.
 - A `PUT` must keep every live pane: a document that omits one is
   `invalid`. A new session or window has no `id`; the server allocates
-  it. A new pane is a leaf or float whose `pane` is `{new: {cwd?,
+  it. A new pane is a leaf of a window or a float of a session whose `pane` is `{new: {cwd?,
   command?, env?, vars?, parent?, close?, runtime?}}` (`CreatePane`); its `vars`
   have the limits of the pane variables below, and a refused one is
   `invalid` with the document unchanged. A pane without `command` runs
@@ -820,13 +829,13 @@ invariants.
   dead one `gone`; a caller that acts as a pane may name only itself.
   No cycle can form, because the parent exists before the child.
   A pane with a `parent` is a child pane, in every session. A child
-  pane may float or be tiled in any window, whether its parent floats
-  or is tiled, in that window or another: a pane that opens a helper
-  over itself, such as koa's editor (design-koa.md), makes it a
-  floating child, and a client can dock it beside its parent or into
-  another window and float it again there. The parent edge decides
-  only the child's lifetime, never its place. A tiled child is an
-  ordinary pane of its window, which can hold other panes and floats.
+  pane may float in any session or be tiled in any window, whether
+  its parent floats or is tiled: a pane that opens a helper over
+  itself, such as koa's editor (design-koa.md), makes it a float of
+  its session, and a client can dock it beside its parent or into
+  another window and float it again. The parent edge decides only the
+  child's lifetime, never its place. A tiled child is an ordinary
+  pane of its window, which can hold other panes.
   `runtime` names the runtime that the pane is born in, for its
   life; absent is the host. The row's `runtime` is the runtime that
   runs the pane's program now, which a visit changes without a
@@ -861,10 +870,27 @@ invariants.
   first (section 6). A window grows to
   give each pane at least one cell. The variable limits below apply
   to session and window `vars` too.
-- `DELETE /panes/pane_N` removes the pane from its window; an empty
-  window or session goes with it. `DELETE /windows/window_N` and
-  `DELETE /sessions/session_N` remove a window or a session with all
-  its panes. Every removal also takes each descendant of a removed
+- A float belongs to its session's `floats`, never to a window: a
+  live pane is a leaf of one window or one float of one session. A
+  float's `x` and `y` are cells from the top left of the pane area of
+  the window that a client shows, whichever window of the session that
+  is, and `cols` and `rows` are the size of its pane. The server
+  stores them as given and clamps nothing: a window's resize or zoom
+  never changes a float. A float has its own `cell_px`, which the
+  client that sizes the float writes, and its pane's pixels follow it
+  as a tiled pane's follow its window's (section 3). A new float
+  gives `x`, `y`, `cols` and `rows`; without `z` it goes on top, and
+  `z` stays dense from 0 in each session. A window's `focus` and
+  `zoom` name tiled panes of that window only.
+- `DELETE /panes/pane_N` removes the pane from its window or from its
+  session's floats. A window without tiled panes goes with it, except
+  the last window of a session with floats: that window stays, with
+  its id and name, and the float with the lowest `z` becomes its one
+  pane. A session without windows goes. `DELETE /windows/window_N`
+  removes a window with its tiled panes, by the same rule on the last
+  window, and `DELETE /sessions/session_N` a session with its windows
+  and floats. A float goes with a window only as a descendant of a
+  removed pane. Every removal also takes each descendant of a removed
   pane through the `parent` links, in any session, live, dead,
   focused or not; a removal never takes the parent or the siblings of
   the pane that it names. All of it is one change: one revision and
@@ -894,10 +920,10 @@ invariants.
   2), also across restarts: the server keeps its id counters with
   the saved sessions.
 - Each window's `focus` is read-only: the server sets it and a `PUT`
-  ignores it. It names the window's last-focused pane (section 3); a
-  new window starts with its first leaf, and when that pane leaves
-  the window, the focus goes to the window's next pane in document
-  order. The focus is outside the revision (decided 2026-11-02): a
+  ignores it. It names the window's last-focused tiled pane (section
+  3), never a float; a new window starts with its first leaf, and
+  when that pane leaves the window, the focus goes to the window's
+  next leaf in document order. The focus is outside the revision (decided 2026-11-02): a
   selection by a client whose terminal has focus does not bump the
   revision and cannot make a concurrent `PUT` stale. It sends a
   `focus` event with the window and the pane on every `/client`.
@@ -918,7 +944,8 @@ invariants.
   session, window and pane. Its session is the body's, else the
   parent's, else the calling pane's, else a new session with no name;
   the window goes after the parent's window, else after the caller's,
-  when that window is in the chosen session, else at the end. `name`
+  when that window is in the chosen session, else at the end; a
+  floating parent or caller has no window. `name`
   names the window in the same change, so no unnamed window shows. No
   client switches to it. The pane's fields and errors are those of a
   new pane above; a pane that cannot start is `io`, with the old
@@ -1127,7 +1154,9 @@ text message on the view, or as the response body of the `POST` form.
 
 A program's clipboard write goes as a `clipboard_write` event on
 `/client` to every client whose focus is in a window that shows the
-pane. Each client applies its own consent.
+pane. A float is shown by every client whose current session is the
+float's session, here and for the read below. Each client applies its
+own consent.
 
 A clipboard read goes as a `clipboard_read` event to one answerer
 (`ko_server/src/clipboard.rs`): the client whose focus is on the
@@ -1269,11 +1298,13 @@ that delivers:
   the user can prompt the agent whose pane has the focus. A non-root
   record that is not promptable, or no longer published, is invalid
   ("accepts no prompt").
-- Without one, the one agent in `from`'s window, `from` itself
-  included for the user and excluded for a pane identity. None is
-  `no_agent`, several are `multiple_agents`; the server never picks
-  the calling pane or a pane of another window, and never reads the
-  focus.
+- Without one, the one agent among the panes shown with `from`, `from`
+  itself included for the user and excluded for a pane identity. For a
+  tiled `from` they are the tiled panes of its window and the floats
+  of its session; for a floating `from`, every pane of its session.
+  None is `no_agent`, several are `multiple_agents`; the server never
+  picks the calling pane or a pane outside that scope, and never
+  reads the focus.
 
 The first that applies delivers:
 
@@ -1290,7 +1321,9 @@ The first that applies delivers:
   has no terminal to paste into: without a stream it is `refused`.
 
 `GET /prompt/resolve?from=pane_N` lists the agents of `from`'s
-session, `from`'s window first, panes by id, for Kido.app's picker,
+session: `from`'s own window first (a float has none), then the
+other windows, then the session's floats, panes by id; a floating
+candidate has no `window`. It is for Kido.app's picker,
 which then sends with an explicit `target`. Each live agent pane
 gives its root candidate, then one candidate for each promptable
 record in published order, titled with the record's title, else its id.

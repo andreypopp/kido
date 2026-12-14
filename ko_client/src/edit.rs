@@ -2,8 +2,8 @@ use std::fmt;
 
 use ko_wire::ids::{Name, PaneId, SessionId, WindowId};
 use ko_wire::protocol::{
-    Axis, Cells, CreatePane, DraftFloat, DraftLayout, DraftLeaf, DraftSession, DraftWindow, Node,
-    PaneRef, Tile, pick,
+    Axis, CellPixels, Cells, CreatePane, DraftFloat, DraftLayout, DraftLeaf, DraftSession,
+    DraftSpot, DraftWindow, Node, PaneRef, Tile, pick,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -77,6 +77,8 @@ pub enum Edit {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rows: Option<Cells>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        cell_px: Option<CellPixels>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         z: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         border: Option<bool>,
@@ -92,12 +94,14 @@ pub enum Edit {
         pane: PaneId,
     },
     AddFloat {
-        window: WindowId,
+        session: SessionId,
         new: CreatePane,
         x: u16,
         y: u16,
         cols: Cells,
         rows: Cells,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cell_px: Option<CellPixels>,
     },
     AddWindow {
         session: SessionId,
@@ -163,7 +167,7 @@ fn leaf_count(node: &Tree) -> usize {
 }
 
 fn alone(window: &DraftWindow) -> bool {
-    leaf_count(&window.tree) == 1 && window.floats.is_empty()
+    leaf_count(&window.tree) == 1
 }
 
 fn cells(count: usize) -> Option<Cells> {
@@ -316,10 +320,13 @@ fn window_at(
 }
 
 fn window_of(layout: &mut DraftLayout, pane: PaneId) -> Result<&mut DraftWindow, Refusal> {
-    let at = layout
+    let (s, spot) = layout
         .locate(pane)
         .ok_or_else(|| Refusal::Gone(pane.to_string()))?;
-    window_at(layout, at, pane)
+    match spot {
+        DraftSpot::Tiled(w) => window_at(layout, (s, w), pane),
+        DraftSpot::Float(_) => invalid("the pane is a float"),
+    }
 }
 
 fn window_by_id(layout: &mut DraftLayout, id: WindowId) -> Result<&mut DraftWindow, Refusal> {
@@ -447,69 +454,70 @@ fn swap_refs(layout: &mut DraftLayout, a: PaneId, b: PaneId) {
             Node::Split { children, .. } => children.iter_mut().for_each(|child| walk(child, flip)),
         }
     }
-    for window in layout
-        .sessions
-        .iter_mut()
-        .flat_map(|session| session.windows.iter_mut())
-    {
-        walk(&mut window.tree, &flip);
-        for float in &mut window.floats {
+    for session in &mut layout.sessions {
+        for window in &mut session.windows {
+            walk(&mut window.tree, &flip);
+            window.zoom = window.zoom.map(flip);
+        }
+        for float in &mut session.floats {
             if let PaneRef::Existing(id) = float.pane {
                 float.pane = PaneRef::Existing(flip(id));
             }
         }
-        window.zoom = window.zoom.map(flip);
     }
 }
 
-// Takes a pane out of its window, which goes with it when it was the last pane.
-fn take(layout: &mut DraftLayout, pane: PaneId) -> Result<(DraftLeaf, bool), Refusal> {
-    let (s, w) = layout
+fn take(layout: &mut DraftLayout, pane: PaneId) -> Result<DraftLeaf, Refusal> {
+    let (s, spot) = layout
         .locate(pane)
         .ok_or_else(|| Refusal::Gone(pane.to_string()))?;
-    let window = window_at(layout, (s, w), pane)?;
-    if window.zoom == Some(pane) {
-        window.zoom = None;
-    }
-    if let Some(at) = window
-        .floats
-        .iter()
-        .position(|float| float.pane == PaneRef::Existing(pane))
-    {
-        let float = window.floats.remove(at);
-        return Ok((new_leaf(float.pane), true));
-    }
-    let single = leaf_count(&window.tree) == 1;
-    if single && !window.floats.is_empty() {
-        return invalid("the window keeps its floats on the last tiled pane");
-    }
-    if !single {
-        let tree = std::mem::replace(
-            &mut window.tree,
-            Node::Split {
-                split: Axis::Horizontal,
-                children: Vec::new(),
-            },
-        );
-        let (rest, taken) = detach(tree, pane);
-        let (Some(rest), Some(taken)) = (rest, taken) else {
-            return invalid("the pane could not be taken out");
-        };
-        window.tree = rest;
-        return Ok((new_leaf(taken.pane), false));
-    }
     let session = layout
         .sessions
         .get_mut(s)
         .ok_or_else(|| Refusal::Gone(pane.to_string()))?;
-    let window = session.windows.remove(w);
+    let w = match spot {
+        DraftSpot::Float(at) => return Ok(new_leaf(session.floats.remove(at).pane)),
+        DraftSpot::Tiled(w) => w,
+    };
+    let last = session.windows.len() == 1;
+    let window = session
+        .windows
+        .get_mut(w)
+        .ok_or_else(|| Refusal::Gone(pane.to_string()))?;
+    if window.zoom == Some(pane) {
+        window.zoom = None;
+    }
+    let tree = std::mem::replace(
+        &mut window.tree,
+        Node::Split {
+            split: Axis::Horizontal,
+            children: Vec::new(),
+        },
+    );
+    let (rest, taken) = detach(tree, pane);
+    let taken =
+        taken.ok_or_else(|| Refusal::Invalid("the pane could not be taken out".to_owned()))?;
+    match rest {
+        Some(tree) => window.tree = tree,
+        None if last && !session.floats.is_empty() => {
+            let at = session
+                .floats
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, float)| float.z.unwrap_or(u32::MAX))
+                .map(|(at, _)| at)
+                .ok_or_else(|| Refusal::Gone(pane.to_string()))?;
+            window.tree = Node::Leaf(new_leaf(session.floats.remove(at).pane));
+            window.zoom = None;
+        }
+        None => {
+            session.windows.remove(w);
+        }
+    }
     if session.windows.is_empty() {
         layout.sessions.remove(s);
     }
-    match window.tree {
-        Node::Leaf(leaf) => Ok((new_leaf(leaf.pane), false)),
-        Node::Split { .. } => invalid("the window has no single pane"),
-    }
+    Ok(new_leaf(taken.pane))
 }
 
 fn dock(layout: &mut DraftLayout, pane: PaneId, target: PaneId, edge: Edge) -> Done {
@@ -522,7 +530,7 @@ fn dock(layout: &mut DraftLayout, pane: PaneId, target: PaneId, edge: Edge) -> D
     layout
         .locate(pane)
         .ok_or_else(|| Refusal::Gone(pane.to_string()))?;
-    let (leaf, _) = take(layout, pane)?;
+    let leaf = take(layout, pane)?;
     let window = window_of(layout, target)?;
     match beside(&mut window.tree, target, leaf, along(edge)) {
         None => Ok(()),
@@ -537,6 +545,7 @@ fn float(layout: &mut DraftLayout, edit: &Edit) -> Done {
         y,
         cols,
         rows,
+        cell_px,
         z,
         border,
         title,
@@ -544,47 +553,57 @@ fn float(layout: &mut DraftLayout, edit: &Edit) -> Done {
     else {
         return Ok(());
     };
-    let window = window_of(layout, *pane)?;
-    if let Some(float) = window
-        .floats
-        .iter_mut()
-        .find(|float| float.pane == PaneRef::Existing(*pane))
-    {
-        float.x = x.or(float.x);
-        float.y = y.or(float.y);
-        float.cols = cols.or(float.cols);
-        float.rows = rows.or(float.rows);
-        float.z = z.or(float.z);
-        float.border = border.unwrap_or(float.border);
-        if let Some(title) = title {
-            float.title.clone_from(title);
+    let (s, spot) = layout
+        .locate(*pane)
+        .ok_or_else(|| Refusal::Gone(pane.to_string()))?;
+    let session = layout
+        .sessions
+        .get_mut(s)
+        .ok_or_else(|| Refusal::Gone(pane.to_string()))?;
+    let w = match spot {
+        DraftSpot::Float(at) => {
+            let float = session
+                .floats
+                .get_mut(at)
+                .ok_or_else(|| Refusal::Gone(pane.to_string()))?;
+            float.x = x.unwrap_or(float.x);
+            float.y = y.unwrap_or(float.y);
+            float.cols = cols.unwrap_or(float.cols);
+            float.rows = rows.unwrap_or(float.rows);
+            float.cell_px = cell_px.or(float.cell_px);
+            float.z = z.or(float.z);
+            float.border = border.unwrap_or(float.border);
+            if let Some(title) = title {
+                float.title.clone_from(title);
+            }
+            return Ok(());
         }
-        return Ok(());
-    }
-    if leaf_count(&window.tree) < 2 {
+        DraftSpot::Tiled(w) => w,
+    };
+    let window = session
+        .windows
+        .get_mut(w)
+        .ok_or_else(|| Refusal::Gone(pane.to_string()))?;
+    if alone(window) {
         return invalid("the last tiled pane cannot float");
     }
-    let tree = std::mem::replace(
-        &mut window.tree,
-        Node::Split {
-            split: Axis::Horizontal,
-            children: Vec::new(),
-        },
-    );
-    let (rest, taken) = detach(tree, *pane);
-    let (Some(rest), Some(taken)) = (rest, taken) else {
-        return invalid("the pane could not be taken out");
-    };
-    window.tree = rest;
-    if window.zoom == Some(*pane) {
-        window.zoom = None;
-    }
-    window.floats.push(DraftFloat {
+    let width = window.cols.map_or(80, Cells::get);
+    let height = window.rows.map_or(24, Cells::get);
+    let cols = cols.unwrap_or(Cells::clamped(usize::from(width).div_ceil(2)));
+    let rows = rows.unwrap_or(Cells::clamped(usize::from(height).div_ceil(2)));
+    let source_cell_px = window.cell_px;
+    let taken = take(layout, *pane)?;
+    let session = layout
+        .sessions
+        .get_mut(s)
+        .ok_or_else(|| Refusal::Gone(pane.to_string()))?;
+    session.floats.push(DraftFloat {
         pane: taken.pane,
-        x: *x,
-        y: *y,
-        cols: *cols,
-        rows: *rows,
+        x: x.unwrap_or(width.saturating_sub(cols.get()) / 2),
+        y: y.unwrap_or(height.saturating_sub(rows.get()) / 2),
+        cols,
+        rows,
+        cell_px: cell_px.or(source_cell_px),
         z: *z,
         border: border.unwrap_or(false),
         title: title.clone().unwrap_or_default(),
@@ -631,24 +650,33 @@ pub(crate) fn apply(layout: &mut DraftLayout, edit: &Edit) -> Done {
             }
         }
         Edit::ResizeBy { pane, edge, delta } => {
-            let window = window_of(layout, *pane)?;
-            window.zoom = None;
-            let (axis, leading) = along(*edge);
-            if let Some(float) = window
-                .floats
-                .iter_mut()
-                .find(|float| float.pane == PaneRef::Existing(*pane))
-            {
-                let size = pick(axis, &mut float.cols, &mut float.rows);
-                *size = size.and_then(|size| {
-                    Cells::new(if leading {
+            let (s, spot) = layout
+                .locate(*pane)
+                .ok_or_else(|| Refusal::Gone(pane.to_string()))?;
+            match spot {
+                DraftSpot::Float(at) => {
+                    let float = layout
+                        .sessions
+                        .get_mut(s)
+                        .and_then(|session| session.floats.get_mut(at))
+                        .ok_or_else(|| Refusal::Gone(pane.to_string()))?;
+                    let (axis, leading) = along(*edge);
+                    let size = pick(axis, &mut float.cols, &mut float.rows);
+                    *size = Cells::clamped(usize::from(if leading {
                         size.get().saturating_sub(delta.get()).max(1)
                     } else {
                         size.get().saturating_add(delta.get())
-                    })
-                });
-            } else {
-                resize_by_in(&mut window.tree, *pane, *edge, usize::from(delta.get()));
+                    }));
+                }
+                DraftSpot::Tiled(w) => {
+                    let window = layout
+                        .sessions
+                        .get_mut(s)
+                        .and_then(|session| session.windows.get_mut(w))
+                        .ok_or_else(|| Refusal::Gone(pane.to_string()))?;
+                    window.zoom = None;
+                    resize_by_in(&mut window.tree, *pane, *edge, usize::from(delta.get()));
+                }
             }
             Ok(())
         }
@@ -658,7 +686,7 @@ pub(crate) fn apply(layout: &mut DraftLayout, edit: &Edit) -> Done {
             first_size,
         } => {
             let window = window_of(layout, *first)?;
-            if !window.holds(*second) {
+            if !window.tree.contains(*second) {
                 return Err(Refusal::Gone(second.to_string()));
             }
             match pair_in(
@@ -676,9 +704,14 @@ pub(crate) fn apply(layout: &mut DraftLayout, edit: &Edit) -> Done {
             Ok(())
         }
         Edit::Zoom { window, pane } => {
+            if pane
+                .is_some_and(|pane| matches!(layout.locate(pane), Some((_, DraftSpot::Float(_)))))
+            {
+                return invalid("a float cannot zoom");
+            }
             let window = window_by_id(layout, *window)?;
             if let Some(pane) = pane
-                && !window.holds(*pane)
+                && !window.tree.contains(*pane)
             {
                 return Err(Refusal::Gone(pane.to_string()));
             }
@@ -686,7 +719,18 @@ pub(crate) fn apply(layout: &mut DraftLayout, edit: &Edit) -> Done {
             Ok(())
         }
         Edit::ToggleZoom { pane } => {
-            let window = window_of(layout, *pane)?;
+            let (s, spot) = layout
+                .locate(*pane)
+                .ok_or_else(|| Refusal::Gone(pane.to_string()))?;
+            let w = match spot {
+                DraftSpot::Float(_) => return invalid("a float cannot zoom"),
+                DraftSpot::Tiled(w) => w,
+            };
+            let window = layout
+                .sessions
+                .get_mut(s)
+                .and_then(|session| session.windows.get_mut(w))
+                .ok_or_else(|| Refusal::Gone(pane.to_string()))?;
             window.zoom = match window.zoom {
                 Some(_) => None,
                 None => Some(*pane),
@@ -706,13 +750,13 @@ pub(crate) fn apply(layout: &mut DraftLayout, edit: &Edit) -> Done {
         Edit::DockWindow { pane, window, edge } => {
             let id = *window;
             let target = window_by_id(layout, id)?;
-            if alone(target) && target.holds(*pane) {
+            if alone(target) && target.tree.contains(*pane) {
                 return invalid("the pane is alone in the window");
             }
             layout
                 .locate(*pane)
                 .ok_or_else(|| Refusal::Gone(pane.to_string()))?;
-            let (leaf, _) = take(layout, *pane)?;
+            let leaf = take(layout, *pane)?;
             let window = window_by_id(layout, id)?;
             let (axis, before) = along(*edge);
             let old = std::mem::replace(
@@ -734,47 +778,52 @@ pub(crate) fn apply(layout: &mut DraftLayout, edit: &Edit) -> Done {
             Ok(())
         }
         Edit::BreakPane { pane } => {
-            let (s, w) = layout
+            let (s, spot) = layout
                 .locate(*pane)
                 .ok_or_else(|| Refusal::Gone(pane.to_string()))?;
-            let window = window_at(layout, (s, w), *pane)?;
-            if alone(window) {
-                return invalid("the pane is alone in the window");
-            }
-            let (leaf, _) = take(layout, *pane)?;
+            let at = match spot {
+                DraftSpot::Tiled(w) => {
+                    if alone(window_at(layout, (s, w), *pane)?) {
+                        return invalid("the pane is alone in the window");
+                    }
+                    w + 1
+                }
+                DraftSpot::Float(_) => layout
+                    .sessions
+                    .get(s)
+                    .map_or(0, |session| session.windows.len()),
+            };
+            let leaf = take(layout, *pane)?;
             let session = layout
                 .sessions
                 .get_mut(s)
                 .ok_or_else(|| Refusal::Gone(pane.to_string()))?;
-            session.windows.insert(w + 1, DraftWindow::leaf(leaf));
+            session.windows.insert(at, DraftWindow::leaf(leaf));
             Ok(())
         }
         Edit::Float { .. } => float(layout, edit),
         Edit::Unfloat { pane, target, edge } => {
-            let window = window_of(layout, *pane)?;
-            if !window
-                .floats
-                .iter()
-                .any(|float| float.pane == PaneRef::Existing(*pane))
-            {
+            if !matches!(layout.locate(*pane), Some((_, DraftSpot::Float(_)))) {
                 return invalid("the pane is not a float");
             }
             dock(layout, *pane, *target, *edge)
         }
         Edit::AddFloat {
-            window,
+            session,
             new,
             x,
             y,
             cols,
             rows,
+            cell_px,
         } => {
-            window_by_id(layout, *window)?.floats.push(DraftFloat {
+            session_by_id(layout, *session)?.floats.push(DraftFloat {
                 pane: created(new),
-                x: Some(*x),
-                y: Some(*y),
-                cols: Some(*cols),
-                rows: Some(*rows),
+                x: *x,
+                y: *y,
+                cols: *cols,
+                rows: *rows,
+                cell_px: *cell_px,
                 z: None,
                 border: false,
                 title: String::new(),
@@ -824,10 +873,87 @@ pub(crate) fn apply(layout: &mut DraftLayout, edit: &Edit) -> Done {
 
 #[cfg(test)]
 mod tests {
+
     use ko_wire::ids::Name;
     use proptest::prelude::*;
 
     use super::*;
+
+    #[test]
+    fn docking_last_tiles_keeps_session_floats_and_promotes_only_in_the_last_window() {
+        for edit in [
+            Edit::Dock {
+                pane: pane(1),
+                target: pane(2),
+                edge: Edge::Right,
+            },
+            Edit::DockWindow {
+                pane: pane(1),
+                window: window_id(2),
+                edge: Edge::Right,
+            },
+        ] {
+            let mut draft = layout(&["1", "2 | 3@4,5,20x10,0"]);
+            let floats = draft.sessions[0].floats.clone();
+            apply(&mut draft, &edit).unwrap();
+            assert_eq!(draft.sessions[0].windows.len(), 1);
+            assert_eq!(draft.sessions[0].windows[0].id, Some(window_id(2)));
+            assert!(draft.sessions[0].windows[0].tree.contains(pane(1)));
+            assert_eq!(draft.sessions[0].floats, floats);
+        }
+        let mut draft = layout(&["1 | 2@4,5,20x10,8 3@6,7,30x12,0"]);
+        draft.sessions[0].windows[0].zoom = Some(pane(1));
+        let original = draft.sessions[0].windows[0].clone();
+        let mut other = layout(&["4"]).sessions.remove(0);
+        other.id = Some(session_id(2));
+        other.windows[0].id = Some(window_id(3));
+        draft.sessions.push(other);
+        apply(
+            &mut draft,
+            &Edit::Dock {
+                pane: pane(1),
+                target: pane(4),
+                edge: Edge::Right,
+            },
+        )
+        .unwrap();
+        let source = &draft.sessions[0].windows[0];
+        let mut expected = original;
+        expected.tree = Node::Leaf(new_leaf(PaneRef::Existing(pane(3))));
+        expected.zoom = None;
+        assert_eq!(source, &expected);
+        assert_eq!(draft.sessions[0].floats.len(), 1);
+        assert_eq!(draft.sessions[0].floats[0].pane, PaneRef::Existing(pane(2)));
+        assert!(draft.sessions[1].windows[0].tree.contains(pane(1)));
+    }
+
+    #[test]
+    fn session_float_edits_move_last_tiles_and_supply_geometry() {
+        let mut draft: DraftLayout = serde_json::from_value(serde_json::json!({"sessions":[{
+            "id":"session_1","name":"s","windows":[
+                {"id":"window_1","cols":81,"rows":25,"cell_px":{"width":8,"height":16},"tree":{"split":"h","children":[{"pane":"pane_1"},{"pane":"pane_2"}]}},
+                {"id":"window_2","tree":{"pane":"pane_3"}}
+            ],"floats":[{"pane":"pane_4","x":0,"y":0,"cols":10,"rows":5}]
+        }]})).unwrap();
+        let edit: Edit =
+            serde_json::from_value(serde_json::json!({"type":"float","pane":"pane_2"})).unwrap();
+        apply(&mut draft, &edit).unwrap();
+        let value = serde_json::to_value(&draft).unwrap();
+        assert_eq!(value["sessions"][0]["floats"][1]["cols"], 41);
+        assert_eq!(value["sessions"][0]["floats"][1]["rows"], 13);
+        assert_eq!(value["sessions"][0]["floats"][1]["cell_px"]["width"], 8);
+        assert!(apply(&mut draft, &Edit::ToggleZoom { pane: pane(4) }).is_err());
+        apply(
+            &mut draft,
+            &Edit::Dock {
+                pane: pane(1),
+                target: pane(3),
+                edge: Edge::Right,
+            },
+        )
+        .unwrap();
+        assert_eq!(draft.sessions[0].windows.len(), 1);
+    }
 
     fn pane(number: u64) -> PaneId {
         format!("pane_{number}").parse().unwrap()
@@ -898,10 +1024,9 @@ mod tests {
         })
     }
 
-    fn window(text: &str, number: u64) -> DraftWindow {
-        let (tree, floats) = text.split_once('|').map_or((text, ""), |(a, b)| (a, b));
-        let mut rest = tree;
-        let tree = parse_tree(&mut rest);
+    fn layout(parts: &[&str]) -> DraftLayout {
+        let text = parts.join(";");
+        let (windows, floats) = text.split_once('|').unwrap_or((&text, ""));
         let floats = floats
             .split_whitespace()
             .map(|float| {
@@ -910,40 +1035,42 @@ mod tests {
                 let (c, r) = parts[2].split_once('x').unwrap();
                 DraftFloat {
                     pane: PaneRef::Existing(pane(id.parse().unwrap())),
-                    x: Some(parts[0].parse().unwrap()),
-                    y: Some(parts[1].parse().unwrap()),
-                    cols: Cells::new(c.parse().unwrap()),
-                    rows: Cells::new(r.parse().unwrap()),
+                    x: parts[0].parse().unwrap(),
+                    y: parts[1].parse().unwrap(),
+                    cols: Cells::new(c.parse().unwrap()).unwrap(),
+                    rows: Cells::new(r.parse().unwrap()).unwrap(),
+                    cell_px: None,
                     z: Some(parts[3].parse().unwrap()),
                     border: false,
                     title: String::new(),
                 }
             })
             .collect();
-        DraftWindow {
-            id: Some(window_id(number)),
-            name: Some(name("w")),
-            vars: Default::default(),
-            cols: Cells::new(80),
-            rows: Cells::new(24),
-            cell_px: None,
-            zoom: None,
-            tree,
-            floats,
-        }
-    }
-
-    fn layout(windows: &[&str]) -> DraftLayout {
+        let windows = windows
+            .split(';')
+            .filter(|text| !text.is_empty())
+            .zip(1..)
+            .map(|(text, number)| {
+                let mut rest = text;
+                DraftWindow {
+                    id: Some(window_id(number)),
+                    name: Some(name("w")),
+                    vars: Default::default(),
+                    cols: Cells::new(80),
+                    rows: Cells::new(24),
+                    cell_px: None,
+                    zoom: None,
+                    tree: parse_tree(&mut rest),
+                }
+            })
+            .collect();
         DraftLayout {
             sessions: vec![DraftSession {
                 id: Some(session_id(1)),
                 name: name("s"),
                 vars: Default::default(),
-                windows: windows
-                    .iter()
-                    .zip(1..)
-                    .map(|(text, number)| window(text, number))
-                    .collect(),
+                windows,
+                floats,
             }],
         }
     }
@@ -973,21 +1100,21 @@ mod tests {
         }
     }
 
-    fn show_window(window: &DraftWindow) -> String {
+    fn show_window(window: &DraftWindow, floats: &[DraftFloat]) -> String {
         let mut text = show_tree(&window.tree);
-        if !window.floats.is_empty() {
+        if !floats.is_empty() {
             text.push_str(" |");
-            for float in &window.floats {
+            for float in floats {
                 let PaneRef::Existing(id) = float.pane else {
                     continue;
                 };
                 text.push_str(&format!(
                     " {}@{},{},{}x{},{}",
                     id.to_string().replace("pane_", ""),
-                    float.x.unwrap_or(0),
-                    float.y.unwrap_or(0),
-                    float.cols.map_or(0, Cells::get),
-                    float.rows.map_or(0, Cells::get),
+                    float.x,
+                    float.y,
+                    float.cols.get(),
+                    float.rows.get(),
                     float.z.unwrap_or(0)
                 ));
             }
@@ -1002,8 +1129,18 @@ mod tests {
         layout
             .sessions
             .iter()
-            .flat_map(|session| session.windows.iter())
-            .map(show_window)
+            .flat_map(|session| {
+                session.windows.iter().enumerate().map(|(at, window)| {
+                    show_window(
+                        window,
+                        if at + 1 == session.windows.len() {
+                            &session.floats
+                        } else {
+                            &[]
+                        },
+                    )
+                })
+            })
             .collect()
     }
 
@@ -1255,13 +1392,14 @@ mod tests {
             y: None,
             cols: None,
             rows: None,
+            cell_px: None,
             z,
             border: None,
             title: None,
         };
         assert_eq!(
             applied(&["h(1@40x24,2@39x24)"], float(2, Some(5), Some(3))),
-            ["1@40x24 | 2@5,0,0x0,3"]
+            ["1@40x24 | 2@5,6,40x12,3"]
         );
         assert_eq!(
             applied(
@@ -1444,24 +1582,26 @@ mod tests {
         let tree = layout.sessions[0].windows[0].tree.clone();
         let new = created();
         let edit = Edit::AddFloat {
-            window: window_id(1),
+            session: session_id(1),
             new: new.clone(),
             x: 7,
             y: 9,
             cols: Cells::new(80).unwrap(),
             rows: Cells::new(24).unwrap(),
+            cell_px: None,
         };
         assert_eq!(apply(&mut layout, &edit), Ok(()));
         let window = &layout.sessions[0].windows[0];
         assert_eq!(window.tree, tree);
         assert_eq!(
-            window.floats,
+            layout.sessions[0].floats,
             vec![DraftFloat {
                 pane: PaneRef::New { new: Box::new(new) },
-                x: Some(7),
-                y: Some(9),
-                cols: Cells::new(80),
-                rows: Cells::new(24),
+                x: 7,
+                y: 9,
+                cols: Cells::new(80).unwrap(),
+                rows: Cells::new(24).unwrap(),
+                cell_px: None,
                 z: None,
                 border: false,
                 title: String::new(),
@@ -1483,7 +1623,8 @@ mod tests {
             apply(
                 &mut layout,
                 &Edit::AddFloat {
-                    window: window_id(99),
+                    session: session_id(99),
+                    cell_px: None,
                     new,
                     x,
                     y,
@@ -1491,7 +1632,7 @@ mod tests {
                     rows,
                 }
             ),
-            Err(Refusal::Gone("window_99".to_owned()))
+            Err(Refusal::Gone("session_99".to_owned()))
         );
         assert_eq!(layout, before);
     }
@@ -1509,13 +1650,11 @@ mod tests {
             }
         }
         let (mut ids, mut fresh) = (Vec::new(), 0);
-        for window in layout
-            .sessions
-            .iter()
-            .flat_map(|session| session.windows.iter())
-        {
-            walk(&window.tree, &mut ids, &mut fresh);
-            for float in &window.floats {
+        for session in &layout.sessions {
+            for window in &session.windows {
+                walk(&window.tree, &mut ids, &mut fresh);
+            }
+            for float in &session.floats {
                 match float.pane {
                     PaneRef::Existing(id) => ids.push(id),
                     PaneRef::New { .. } => fresh += 1,
@@ -1540,6 +1679,7 @@ mod tests {
     fn generated((windows, flags): &(Vec<Vec<u64>>, Vec<bool>)) -> DraftLayout {
         let mut next = 0;
         let mut texts = Vec::new();
+        let mut floats = Vec::new();
         for (index, panes) in windows.iter().enumerate() {
             let mut ids = Vec::new();
             for _ in panes {
@@ -1571,16 +1711,14 @@ mod tests {
                     .collect();
                 format!("{axis}({})", inner.join(","))
             };
-            let floats: Vec<String> = ids
-                .iter()
-                .skip(tiled)
-                .map(|id| format!("{id}@1,1,10x5,1"))
-                .collect();
-            texts.push(if floats.is_empty() {
-                tree
-            } else {
-                format!("{tree} | {}", floats.join(" "))
-            });
+            floats.extend(ids.iter().skip(tiled).map(|id| format!("{id}@1,1,10x5,1")));
+            texts.push(tree);
+        }
+        if !floats.is_empty() {
+            texts
+                .last_mut()
+                .unwrap()
+                .push_str(&format!(" | {}", floats.join(" ")));
         }
         let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
         layout(&refs)
@@ -1595,10 +1733,10 @@ mod tests {
         assert_eq!(draft.sessions[0].windows[0].zoom, None);
         assert_eq!(
             applied(
-                &["1@80x24 | 2@1,2,20x10,0", "3@80x24"],
+                &["1@80x24", "3@80x24 | 2@1,2,20x10,0"],
                 Edit::BreakPane { pane: pane(2) }
             ),
-            ["1@80x24", "2", "3@80x24"]
+            ["1@80x24", "3@80x24", "2"]
         );
         let mut alone = layout(&["1@80x24"]);
         let before = alone.clone();
@@ -1610,7 +1748,7 @@ mod tests {
         let mut floats = layout(&["1@80x24 | 2@1,2,20x10,0"]);
         assert_eq!(
             apply(&mut floats, &Edit::BreakPane { pane: pane(1) }),
-            invalid("the window keeps its floats on the last tiled pane")
+            invalid("the pane is alone in the window")
         );
     }
 
@@ -1670,6 +1808,7 @@ mod tests {
                     y: None,
                     cols,
                     rows: None,
+                    cell_px: None,
                     z,
                     border: None,
                     title: None

@@ -43,12 +43,13 @@ Config,   // page; the editor of the server's configuration file
 ## Command-, in Kido.app
 
 - A new "Settings…" item of the app menu, Command-,. The app adds a
-  float to the shown ko window of the active session with
-  `Command::Config` and no `fixed_title` (konfigure's root record
-  gives the file path as the title), about 840 pt wide and 80% of
-  the pane area high in the window's cells, centred. The server
-  clamps it. `Edit::AddFloat` (`ko_client/src/edit.rs`) exists for
-  it and has no caller yet.
+  float to the active session with `Command::Config` and no
+  `fixed_title` (konfigure's root record gives the file path as the
+  title), about 840 pt wide and 80% of the pane area high in the
+  shown window's cells, centred, with its `cell_px`. The server does
+  not clamp a float; the app fits it to its pane area.
+  `Edit::AddFloat` (`ko_client/src/edit.rs`) names the session; it
+  exists for this and has no caller yet.
 - It is a normal float: not modal, movable, dockable. It gets the
   keyboard focus when its page shows.
 - **Which file** (user): the configuration of the server whose

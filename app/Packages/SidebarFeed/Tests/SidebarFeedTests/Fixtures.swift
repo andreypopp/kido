@@ -45,7 +45,7 @@ func pane(_ id: Int, window: Int? = nil, parent: Int? = nil, title: String = "",
     return .item(Item(pane: .init(close: close, command: [], cwd: cwd, dead: dead, id: PaneID(number: UInt32(id)), inbox: pi,
                                  label: title, mark: mark, parent: parent.map { PaneID(number: UInt32($0)) }, recordsSeen: recordsSeen, started: 0,
                                  status: live.map { .init(kind: $0, programStatus: .init(records: records, serial: serial), since: 0, title: title) },
-                                 surface: .terminal(.init()), title: title, vars: [:]), window: WindowID(number: UInt32(window ?? id))))
+                                 surface: .terminal(.init()), title: title, vars: [:])), WindowID(number: UInt32(window ?? id)))
 }
 
 func sidebarRows(_ snapshot: Snapshot?, expanded: Set<SidebarRow.ID> = []) -> [SidebarRow] {
@@ -62,14 +62,14 @@ func renderedRows(_ snapshot: Snapshot?, expanded: Set<SidebarRow.ID> = []) -> [
 }
 
 func group(_ id: Int, _ children: [Node]) -> Node {
-    .window(.init(id: WindowID(number: UInt32(id)), children: children.compactMap { if case .item(let item) = $0 { item } else { nil } }))
+    .window(.init(id: WindowID(number: UInt32(id)), children: children.compactMap { if case .item(let item, _) = $0 { item } else { nil } }))
 }
 
 func makeSnapshot(_ nodes: [Node], client: Int = 0, window: Int? = nil, clientSession: Int = 0, sessions: [Int] = [0],
-                  instance: String = "12345/1780000000") -> Snapshot {
+                  instance: String = "12345/1780000000", floats: [Item] = []) -> Snapshot {
     Snapshot(clock: .init(now: 0, local: 0), client: .init(session: SessionID(number: UInt32(clientSession)), window: WindowID(number: UInt32(window ?? client)), pane: PaneID(number: UInt32(client))),
              serverInstance: ServerInstance(instance),
-             sessions: sessions.map { SessionNodes(id: SessionID(number: UInt32($0)), name: "session-\($0)", nodes: nodes) })
+             sessions: sessions.map { .open(id: SessionID(number: UInt32($0)), name: "session-\($0)", nodes: nodes, floats: floats) })
 }
 
 // The snapshot as the core marks it after an attended view showed every pane: the outcomes and the records are seen.
@@ -82,7 +82,7 @@ func markedSeen(_ snapshot: Snapshot) -> Snapshot {
     }
     func node(_ node: Node) -> Node {
         switch node {
-        case .item(let i): .item(item(i))
+        case .item(let i, let window): .item(item(i), window)
         case .window(let group): .window(.init(id: group.id, children: group.children.map(item)))
         }
     }
@@ -90,7 +90,7 @@ func markedSeen(_ snapshot: Snapshot) -> Snapshot {
     snapshot.sessions = snapshot.sessions.map { session in
         switch session {
         case .closed: return session
-        case .open(let id, let name, let nodes): return .open(id: id, name: name, nodes: nodes.map(node))
+        case .open(let id, let name, let nodes, let floats): return .open(id: id, name: name, nodes: nodes.map(node), floats: floats)
         }
     }
     return snapshot

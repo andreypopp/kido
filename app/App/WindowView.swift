@@ -28,27 +28,29 @@ final class WindowView: NSView {
     static let toolbarFadeDuration: TimeInterval = 0.15
     #endif
     private let runtime: GhosttyRuntime
-    var windowID: WindowID?
+    enum Content { case window(WindowID), floats(SessionID) }
+    private let content: Content
+    var windowID: WindowID? { if case .window(let id) = content { id } else { nil } }
     var name = ""
     private var shown: (layout: Layout, visible: Layout)?
-    private var windowRoom: CGSize? { shown.map { CGSize(width: $0.layout.root.geometry.width, height: $0.layout.root.geometry.height) } }
-    enum PaneHost {
-        case tiled
+    enum FloatMemory {
         case docked(frame: CGRect, cols: Int, rows: Int)
         case popping(frame: CGRect, sent: CellPoint)
         case refloating(frame: CGRect, cols: Int, rows: Int, sent: CellPoint)
-        case floating(FloatWindow)
-        var window: FloatWindow? {
-            switch self {
-            case .floating(let window): window
-            case .tiled, .docked, .popping, .refloating: nil
-            }
+    }
+    private var remembered: [PaneID: FloatMemory] = [:]
+    private func remember(_ pane: PaneID, _ memory: FloatMemory) { remembered[pane] = memory }
+    func updateMemory(tiled: Set<PaneID>, floats: Set<PaneID>) {
+        for (pane, record) in retainedPaneViews where tiled.contains(pane) {
+            guard let host = record.host, let geometry = layoutPane(pane)?.geometry else { continue }
+            remembered[pane] = .docked(frame: host.frame.insetBy(dx: FloatWindow.margin, dy: FloatWindow.margin), cols: geometry.width, rows: geometry.height)
         }
+        remembered = remembered.filter { tiled.contains($0.key) || floats.contains($0.key) }
     }
     private struct RetainedPane {
         let view: PaneView
         let chrome: PaneChrome
-        var host = PaneHost.tiled
+        var host: FloatWindow?
     }
     private var displayedPaneIDs: Set<PaneID> = []
     private var retainedPaneViews: [PaneID: RetainedPane] = [:]
@@ -57,18 +59,18 @@ final class WindowView: NSView {
     var retainedCount: Int { retainedPaneViews.count }
     var retainedPanes: [PaneView] { retainedPaneViews.values.map(\.view) }
     func contains(_ pane: PaneView) -> Bool { retainedPaneViews[pane.pane]?.view === pane }
-    var hostWindows: [FloatWindow] { retainedPaneViews.values.compactMap(\.host.window) }
-    private var floatWindows: [PaneID: FloatWindow] { Dictionary(uniqueKeysWithValues: displayedPaneIDs.compactMap { id in retainedPaneViews[id]?.host.window.map { (id, $0) } }) }
+    var hostWindows: [FloatWindow] { retainedPaneViews.values.compactMap(\.host) }
+    private var floatWindows: [PaneID: FloatWindow] { Dictionary(uniqueKeysWithValues: displayedPaneIDs.compactMap { id in retainedPaneViews[id]?.host.map { (id, $0) } }) }
     var hasFloats: Bool { shown?.layout.root.panes.contains { $0.layer != .tiled } == true }
     var hasFloatState: Bool {
-        hasFloats || retainedPaneViews.values.contains { if case .tiled = $0.host { false } else { true } }
+        hasFloats || !remembered.isEmpty
     }
     var cancelsDrag: Bool { paneDrag != nil }
     var inputWindow: NSWindow? { session?.inputWindow ?? window }
 
     func releaseUnusedPanes() {
         for (id, slot) in retainedPaneViews where !displayedPaneIDs.contains(id) && slot.view.webviewView == nil {
-            guard case .tiled = slot.host else { continue }
+            guard slot.host == nil else { continue }
             slot.view.chromeViews.forEach { $0.removeFromSuperview() }
             slot.chrome.removeFromSuperview()
             if case .terminal(let terminal) = slot.view.paneContent { terminal.scroller.removeFromSuperview() }
@@ -97,13 +99,18 @@ final class WindowView: NSView {
         didSet {
             guard isHidden != oldValue else { return }
             needsReconcile = true
-            if isHidden { endDrag(); toolbar?.removeFromSuperview(); toolbar = nil; raisedFor = nil } else { raiseActiveFloat() }
+            if isHidden {
+                if case .tiled(_, _, _, let route) = paneDrag, case .own = route { endDrag() }
+                else if case .tiled = paneDrag {} else { endDrag() }
+                toolbar?.removeFromSuperview(); toolbar = nil; raisedFor = nil
+            } else { raiseActiveFloat() }
             syncHosts()
         }
     }
 
-    init(runtime: GhosttyRuntime) {
+    init(runtime: GhosttyRuntime, content: Content) {
         self.runtime = runtime
+        self.content = content
         super.init(frame: .zero)
         autoresizingMask = [.width, .height]
         wantsLayer = true
@@ -121,10 +128,6 @@ final class WindowView: NSView {
     #if KIDO_VISUAL
     var visualGeometryReady: Bool {
         guard let shown, let placement else { return false }
-        let geometry = switch shown.visible.root {
-        case .pane(let p): p.geometry
-        case .split(_, let g, _): g
-        }
         let seen = Dictionary(uniqueKeysWithValues: shown.visible.root.panes.map { ($0.id, $0) })
         let fitted = displayedPanes.allSatisfy { view in
             guard !view.isHidden, let pane = seen[view.pane] else { return true }
@@ -133,7 +136,13 @@ final class WindowView: NSView {
             case .terminal(let terminal): return (Int(terminal.geometry.columns), Int(terminal.geometry.rows)) == (pane.geometry.width, pane.geometry.height)
             }
         }
-        return fitted && geometry.width == Int(placement.client.width) && geometry.height == Int(placement.client.height)
+        guard fitted else { return false }
+        switch content {
+        case .floats: return true
+        case .window:
+            let geometry = shown.visible.root.geometry
+            return geometry.width == Int(placement.client.width) && geometry.height == Int(placement.client.height)
+        }
     }
     var visualLayout: String {
         func rect(_ r: CGRect) -> String {
@@ -164,6 +173,9 @@ final class WindowView: NSView {
     var visualPreview: PaneDropPreview { preview }
     func visualFloatRect(_ id: PaneID) -> CGRect? { floatWindows[id]?.rect }
     var visualGhostView: PaneDropPreview { ghostView }
+    var visualChipWindow: NSWindow? { chipWindow }
+    var visualSidebarDragMonitoring: Bool { routeMonitor != nil }
+    var visualSpringScheduled: Bool { spring != nil }
     var visualFloatHosts: [FloatWindow] {
         (shown?.visible.root.panes ?? []).compactMap { pane -> (Int, FloatWindow)? in
             guard case .floating(let z) = pane.layer, let host = floatWindows[pane.id], !host.content.isHidden else { return nil }
@@ -206,26 +218,23 @@ final class WindowView: NSView {
             }
         }
         needsReconcile = needsReconcile || (shown.map { !sameTopology($0.layout.root, layout.root) || !sameTopology($0.visible.root, visible.root) } ?? true)
-        let windowResized = shown.map { $0.layout.root.geometry.width != layout.root.geometry.width || $0.layout.root.geometry.height != layout.root.geometry.height } ?? false
         let focusedPane = PaneView.owner(inputWindow?.firstResponder)
         let focusedWindow = focusedPane?.window
         let wasKey = focusedWindow?.isKeyWindow == true
         let paneFocused = focusedPane.map { focused in displayedPanes.contains { $0 === focused } } == true
-        for pane in shown?.layout.root.panes ?? [] where pane.layer != .tiled {
-            guard layout.root.panes.contains(where: { $0.id == pane.id && $0.layer == .tiled }),
-                  let host = retainedPaneViews[pane.id]?.host.window else { continue }
-            let frame = host.frame.insetBy(dx: FloatWindow.margin, dy: FloatWindow.margin)
-            host.detach()
-            retainedPaneViews[pane.id]?.host = .docked(frame: frame, cols: pane.geometry.width, rows: pane.geometry.height)
-        }
+
         for id in retainedPaneViews.keys where !layout.root.panes.contains(where: { $0.id == id }) {
-            retainedPaneViews[id]?.host.window?.detach()
-            retainedPaneViews[id]?.host = .tiled
+            retainedPaneViews[id]?.host?.detach()
+            retainedPaneViews[id]?.host = nil
         }
         shown = (layout, visible)
         if let paneDrag {
             let valid: Bool = switch paneDrag {
-            case .tiled(let id, _, _): !zoomed && visible.root.panes.contains { $0.id == id && $0.layer == .tiled }
+            case .tiled(let id, _, _, let route):
+                !zoomed && visible.root.panes.contains { $0.id == id && $0.layer == .tiled } && {
+                    if let destination = route.destination { return session?.windows[destination] != nil && session?.zoomed(destination) == false }
+                    return true
+                }()
             case .floating(let pane, _, _, _, _): layout.root.panes.contains { $0.id == pane.id && $0.layer != .tiled }
             }
             if !valid {
@@ -233,12 +242,13 @@ final class WindowView: NSView {
                 stressEvent("drag-layout-cancelled", zoomed ? "zoomed" : "source removed or changed layer")
                 #endif
                 cancelDrag()
+            } else if case .tiled(_, _, _, let route) = paneDrag, route.over != nil, let lastInput {
+                updateDrag(lastInput)
             }
         }
-        releaseMovedFloats(windowResized: windowResized)
+        releaseMovedFloats()
         let previous = active
-        if let pane = layout.root.panes.first(where: { $0.active }), pane.layer != .tiled { active = pane.id }
-        else { active = visible.root.panes.first { $0.active }?.id ?? active }
+        active = visible.root.panes.first { $0.active }?.id
         guard hot else { return }
         let known = displayedPanes.contains { $0.pane == active }
         if changed { relayout() }
@@ -271,16 +281,14 @@ final class WindowView: NSView {
         return created ? retainedPanes.count : 0
     }
 
-    func evict(keepingFloats: Bool = true) {
+    func evict() {
         endDrag()
         ghostRect = nil
-        retainedPaneViews = retainedPaneViews.filter { _, record in
-            let keep: Bool = switch record.host { case .tiled: false; default: keepingFloats }
-            if keep { return true }
-            record.host.window?.detach()
+        for record in retainedPaneViews.values {
+            record.host?.detach()
             record.view.dispose()
-            return false
         }
+        retainedPaneViews = [:]
         toolbar?.removeFromSuperview()
         toolbar = nil
         dividers = []
@@ -309,12 +317,13 @@ final class WindowView: NSView {
     }
 
     func close() {
-        evict(keepingFloats: false)
+        evict()
         removeFromSuperview()
     }
 
     private func relayout() {
-        guard !isHidden || hasFloats || !hostWindows.isEmpty || !displayedPaneIDs.isEmpty, let shown, window != nil else { return }
+        if isHidden, case .window = content { return }
+        guard let shown, window != nil else { return }
         if !needsReconcile { place(); return }
         let layoutPanes = shown.layout.root.panes.filter { pane in
             pane.layer == .tiled ? !isHidden : session?.ownsFloats() != false
@@ -329,12 +338,10 @@ final class WindowView: NSView {
             gone.isHidden = true
             if case .terminal(let terminal) = gone.paneContent { terminal.scroller.removeFromSuperview() }
             retainedPaneViews[gone.pane]?.chrome.isHidden = true
-            retainedPaneViews[gone.pane]?.host.window?.detach()
-            if !shown.layout.root.panes.contains(where: { $0.id == gone.pane }) { retainedPaneViews[gone.pane]?.host = .tiled }
+            retainedPaneViews[gone.pane]?.host?.detach()
+            if !shown.layout.root.panes.contains(where: { $0.id == gone.pane }) { retainedPaneViews[gone.pane]?.host = nil }
         }
-        let cell = session?.cell ?? .zero
-        guard cell.width > 0, cell.height > 0 else { return }
-        let placement = PaneLayout(root: shown.visible.root, bounds: bounds, cell: cell, pixel: pixel)
+        guard let placement else { return }
         let seen = Dictionary(uniqueKeysWithValues: shown.visible.root.panes.map { ($0.id, $0) })
         if let client = session?.client {
             for view in views.values where existing[view.pane] == nil { view.attach(client) }
@@ -349,15 +356,8 @@ final class WindowView: NSView {
             view.isHidden = pane.layer == .tiled && (isHidden || seen[pane.id] == nil)
             let chrome = retainedPaneViews[view.pane].flatMap { $0.chrome.pane == pane.id ? $0.chrome : nil }
                 ?? PaneChrome(pane: pane.id, runtime: runtime)
-            var host = retainedPaneViews[view.pane]?.host ?? .tiled
             let isFloating = pane.layer != .tiled
-            if pane.layer != .tiled {
-                let native = host.window ?? makeHost(pane.id, from: host)
-                host = .floating(native)
-            } else if let native = host.window {
-                native.detach()
-                host = .tiled
-            }
+            let host = isFloating ? retainedPaneViews[view.pane]?.host ?? makeHost(pane.id, from: remembered[pane.id]) : nil
             retainedPaneViews[view.pane] = RetainedPane(view: view, chrome: chrome, host: host)
             nextDisplayedPaneIDs.insert(pane.id)
             chrome.select = view.onSelect
@@ -365,7 +365,7 @@ final class WindowView: NSView {
             chrome.wantsLayer = true
             chrome.layer?.cornerRadius = isFloating ? floatingRadius : 0
             chrome.layer?.masksToBounds = isFloating
-            place(chrome, view, g, placement, host: isFloating ? host.window : nil)
+            place(chrome, view, g, placement, host: isFloating ? host : nil)
             chrome.isHidden = view.isHidden
             view.transparentPaper = !isFloating
             switch presented.layer {
@@ -429,7 +429,7 @@ final class WindowView: NSView {
             let id = entry.view.pane
             guard let pane = shown.layout.root.panes.first(where: { $0.id == id && $0.layer != .tiled }) ?? seen[id] else { continue }
             let view = entry.view, chrome = entry.chrome
-            let host = pane.layer != .tiled ? entry.host.window : nil
+            let host = pane.layer != .tiled ? entry.host : nil
             let previous = (chrome.frame, host?.rect)
             place(chrome, view, pane.geometry, placement, host: host)
             changed = changed || previous != (chrome.frame, host?.rect)
@@ -502,11 +502,11 @@ final class WindowView: NSView {
     }
 
     private func updateFloatIdentity(_ view: PaneView, host: FloatWindow?) {
-        if let host, let windowID { host.title = session?.floatTitle(view.pane, windowID) ?? "" }
+        if let host, case .floats(let id) = content { host.title = session?.floatTitle(view.pane, id) ?? "" }
     }
 
     func refreshFloatIdentity() {
-        for entry in displayedEntries { updateFloatIdentity(entry.view, host: entry.host.window) }
+        for entry in displayedEntries { updateFloatIdentity(entry.view, host: entry.host) }
     }
 
     func refreshFloats() {
@@ -550,7 +550,10 @@ final class WindowView: NSView {
         for overlay in view.chromeViews where overlay.superview !== chrome { chrome.addSubview(overlay); view.needsLayout = true }
         if let toolbar, toolbar.superview === chrome {
             if toolbar.frame != chrome.toolbarFrame { toolbar.frame = chrome.toolbarFrame }
-            toolbar.update(command: { view.onSelect(); view.onCommand($0) }, zoomed: zoomed, canZoom: view.canZoom(), floatState: view.floatState(),
+            toolbar.update(command: { command in
+                switch command { case .float: break; default: view.onSelect() }
+                view.onCommand(command)
+            }, zoomed: zoomed, canZoom: view.canZoom(), canDrag: session?.canDrag(view.pane) == true, floatState: view.floatState(),
                            drag: { [weak self, pane = chrome.pane] in self?.beginDrag(pane, $0) })
         }
         if case .terminal(let terminal) = view.paneContent { terminal.setRenderInsets(insets, paneView: view) }
@@ -593,7 +596,10 @@ final class WindowView: NSView {
                 chrome.addSubview(toolbar, positioned: find == nil ? .above : .below, relativeTo: find)
             }
             toolbar.frame = chrome.toolbarFrame
-            toolbar.update(command: { view.onSelect(); view.onCommand($0) }, zoomed: zoomed, canZoom: view.canZoom(), floatState: view.floatState(), drag: { [weak self, pane = chrome.pane] in self?.beginDrag(pane, $0) })
+            toolbar.update(command: { command in
+                switch command { case .float: break; default: view.onSelect() }
+                view.onCommand(command)
+            }, zoomed: zoomed, canZoom: view.canZoom(), canDrag: session?.canDrag(view.pane) == true, floatState: view.floatState(), drag: { [weak self, pane = chrome.pane] in self?.beginDrag(pane, $0) })
         }
         guard let toolbar, toolbar.superview === chrome else { return }
         NSAnimationContext.runAnimationGroup { context in
@@ -609,12 +615,15 @@ final class WindowView: NSView {
     private var pixel: CGFloat { 1 / (window?.backingScaleFactor ?? 2) }
 
     private var placement: PaneLayout? {
-        guard let shown, let cell = session?.cell else { return nil }
-        return PaneLayout(root: shown.visible.root, bounds: bounds, cell: cell, pixel: pixel)
+        guard let shown, let cell = session?.cell, cell.width > 0, cell.height > 0 else { return nil }
+        switch content {
+        case .window: return PaneLayout(root: shown.visible.root, bounds: bounds, cell: cell, pixel: pixel)
+        case .floats: return PaneLayout(viewport: bounds, cell: cell, pixel: pixel)
+        }
     }
 
     func cellChanged() {
-        guard !isHidden else { return }
+        if isHidden, case .window = content { return }
         if hot { place() }
         sizeClient()
     }
@@ -622,6 +631,12 @@ final class WindowView: NSView {
     private func makePane(_ id: PaneID) -> PaneView? {
         guard let surface = session?.surface(id),
               let view = PaneView(runtime: runtime, pane: id, font: session?.font ?? 0, host: session?.host ?? .local, surface: surface) else { return nil }
+        bindPane(view)
+        return view
+    }
+
+    private func bindPane(_ view: PaneView) {
+        let id = view.pane
         view.onURL = { [weak self] in self?.session?.onURL($0) }
         view.canPrompt = { [weak self] in self?.session?.canPrompt() == true }
         view.onPrompt = { [weak self] pane, quote, preselect in self?.session?.onPrompt(pane, quote, preselect) }
@@ -642,7 +657,6 @@ final class WindowView: NSView {
         view.onFontKey = { [weak self] in self?.session?.fontKey($0) ?? false }
         view.pageTitle = { [weak self] in self?.session?.paneTitle(id) ?? "" }
         view.pageMetric = { [weak self] in (self?.session?.font ?? 0, self?.session?.cell ?? .zero) }
-        return view
     }
 
     private func box(_ frame: CGRect, border: CGFloat, fill: NSColor) -> NSBox {
@@ -654,7 +668,7 @@ final class WindowView: NSView {
         return box
     }
 
-    private var zoomed: Bool { shown?.visible.root.panes.count == 1 && (shown?.layout.root.panes.filter { $0.layer == .tiled }.count ?? 0) > 1 }
+    private var zoomed: Bool { windowID.map { session?.zoomed($0) == true } ?? false }
 
     private enum Edge { case left, right, top, bottom }
     private enum DropZone {
@@ -666,8 +680,20 @@ final class WindowView: NSView {
         case move
         case resize(NSCursor.FrameResizePosition)
     }
+    private enum Route {
+        case own
+        case sidebar(over: WindowID?)
+        case arrived(WindowID, over: WindowID?)
+
+        var destination: WindowID? { if case .arrived(let id, _) = self { id } else { nil } }
+        var over: WindowID? { switch self { case .own: nil; case .sidebar(let id), .arrived(_, let id): id } }
+        func hovering(_ window: WindowID?) -> Route {
+            if let destination { .arrived(destination, over: window) } else { .sidebar(over: window) }
+        }
+    }
+    private enum Zones { case own, float, arrival }
     private enum PaneDrag {
-        case tiled(PaneID, NSPoint, grip: CGFloat)
+        case tiled(PaneID, NSPoint, grip: CGFloat, route: Route)
         case floating(Pane, NSPoint, CGRect, FloatGesture, resting: FloatWindow.Position)
     }
     private struct DragInput {
@@ -675,14 +701,18 @@ final class WindowView: NSView {
         var up: Bool
         var flags: NSEvent.ModifierFlags
     }
+    var springLoading: Bool { if case .tiled(_, _, _, .arrived) = paneDrag { true } else { false } }
     private var paneDrag: PaneDrag?
     private var lastInput: DragInput?
     private var dragStarted = false
     private var flagsMonitor: Any?
+    private var routeMonitor: Any?
     private var claimed: Reorder?
     private var dragWindow: NSWindow?
     private var dragSource: NSWindow?
     private var ghostWindow: NSWindow?
+    private var spring: Timer?
+    private var chipWindow: NSWindow?
     private var ghostRect: CGRect? { didSet { if ghostRect != oldValue { updateGhostWindow() } } }
     #if KIDO_STRESS
     var stressEvent: (String, String) -> Void = { _, _ in }
@@ -716,22 +746,33 @@ final class WindowView: NSView {
         DragInput(point: screenPoint(event), up: event.type == .leftMouseUp, flags: event.modifierFlags)
     }
 
-    func takeFloatHosts(for panes: Set<PaneID>? = nil) -> [PaneID: PaneHost] {
-        let hosts = retainedPaneViews.reduce(into: [PaneID: PaneHost]()) { hosts, entry in
-            let (id, record) = entry
-            guard panes?.contains(id) != false else { return }
-            if case .tiled = record.host { return }
-            if panes != nil, let host = record.host.window, let pane = layoutPane(id) {
-                let frame = host.frame.insetBy(dx: FloatWindow.margin, dy: FloatWindow.margin)
-                host.detach()
-                hosts[id] = .docked(frame: frame, cols: pane.geometry.width, rows: pane.geometry.height)
-            } else { hosts[id] = record.host }
-        }
-        guard !hosts.isEmpty else { return [:] }
+    func take(_ pane: PaneID) -> (view: PaneView, chrome: PaneChrome)? {
+        guard let record = retainedPaneViews.removeValue(forKey: pane) else { return nil }
         cancelDrag()
-        for (id, state) in hosts {
-            retainedPaneViews[id]?.host = .tiled
-            guard let host = state.window else { continue }
+        displayedPaneIDs.remove(pane)
+        record.host?.detach()
+        if toolbar?.superview === record.chrome { toolbar = nil }
+        record.view.removeFromSuperview()
+        record.chrome.removeFromSuperview()
+        needsReconcile = true
+        return (record.view, record.chrome)
+    }
+
+    func adopt(_ pane: PaneID, view: PaneView, chrome: PaneChrome) {
+        bindPane(view)
+        if let moved = chrome.subviews.compactMap({ $0 as? PaneToolbar }).first {
+            toolbar?.removeFromSuperview()
+            toolbar = moved
+        }
+        retainedPaneViews[pane] = RetainedPane(view: view, chrome: chrome)
+        needsReconcile = true
+    }
+
+    func takeFloatHosts() -> (hosts: [PaneID: FloatWindow], memory: [PaneID: FloatMemory]) {
+        cancelDrag()
+        let hosts = Dictionary(uniqueKeysWithValues: retainedPaneViews.compactMap { id, record in record.host.map { (id, $0) } })
+        for (id, host) in hosts {
+            retainedPaneViews[id]?.host = nil
             (host.delegate as? WindowOwner)?.floatClosing(host)
             if let point = layoutPoint(id) {
                 host.position = .local(frame: host.frame.insetBy(dx: FloatWindow.margin, dy: FloatWindow.margin), sent: point)
@@ -741,20 +782,23 @@ final class WindowView: NSView {
             host.becameKey = {}
             host.focusChanged = { _, _ in }
         }
+        let memory = remembered
+        remembered = [:]
         needsReconcile = true
-        return hosts
+        return (hosts, memory)
     }
 
-    func adoptFloatHosts(_ hosts: [PaneID: PaneHost]) {
-        for (id, state) in hosts {
+    func adoptFloatHosts(_ state: (hosts: [PaneID: FloatWindow], memory: [PaneID: FloatMemory])) {
+        remembered.merge(state.memory) { _, next in next }
+        for (id, host) in state.hosts {
             if retainedPaneViews[id] == nil {
-                guard let view = makePane(id) else { state.window?.detach(); continue }
+                guard let view = makePane(id) else { host.detach(); continue }
                 if let client = session?.client { view.attach(client) }
                 retainedPaneViews[id] = RetainedPane(view: view, chrome: PaneChrome(pane: id, runtime: runtime))
             }
-            retainedPaneViews[id]?.host.window?.detach()
-            retainedPaneViews[id]?.host = state
-            if let host = state.window { bindHost(host, pane: id) }
+            retainedPaneViews[id]?.host?.detach()
+            retainedPaneViews[id]?.host = host
+            bindHost(host, pane: id)
         }
         needsReconcile = true
         relayout()
@@ -768,7 +812,7 @@ final class WindowView: NSView {
             case .layout: actual
             case .local(let stored, _):
                 CGRect(origin: stored.origin, size: layoutPane(id).flatMap { pane in placement.map { floatFrame(pane.geometry, $0, nil).size } } ?? actual.size)
-            case .dragging(let stored, _, _), .awaitingMove(let stored, _, _), .awaitingDock(let stored): stored
+            case .dragging(let stored, _), .awaitingMove(let stored, _), .awaitingDock(let stored): stored
             }
             let next = reachable(frame)
             guard next != actual else { continue }
@@ -777,8 +821,8 @@ final class WindowView: NSView {
                 guard let point = layoutPoint(id) else { continue }
                 host.position = .local(frame: next, sent: point)
             case .local(_, let sent): host.position = .local(frame: next, sent: sent)
-            case .dragging(_, let sent, let room): host.position = .dragging(frame: next, sent: sent, room: room)
-            case .awaitingMove(_, let sent, let room): host.position = .awaitingMove(frame: next, sent: sent, room: room)
+            case .dragging(_, let sent): host.position = .dragging(frame: next, sent: sent)
+            case .awaitingMove(_, let sent): host.position = .awaitingMove(frame: next, sent: sent)
             case .awaitingDock: host.position = .awaitingDock(frame: next)
             }
             host.rect = viewRect(next)
@@ -804,27 +848,28 @@ final class WindowView: NSView {
         host.becameKey = { [weak self] in self?.floatBecameKey(id) }
     }
 
-    private func makeHost(_ id: PaneID, from state: PaneHost) -> FloatWindow {
+    private func makeHost(_ id: PaneID, from state: FloatMemory?) -> FloatWindow {
         let host = FloatWindow(owner: window?.delegate)
         bindHost(host, pane: id)
         switch state {
         case .popping(let frame, let sent):
-            host.position = .awaitingMove(frame: frame, sent: sent, room: windowRoom)
+            host.position = .awaitingMove(frame: frame, sent: sent)
         case .refloating(let frame, _, _, let sent):
             let size = layoutPane(id).flatMap { pane in placement.map { floatFrame(pane.geometry, $0, nil).size } } ?? frame.size
             let restored = CGRect(origin: frame.origin, size: size)
             host.position = .local(frame: reachable(restored), sent: layoutPoint(id) ?? sent)
-        case .tiled, .docked, .floating: break
+        case .docked, nil: break
         }
+        remembered.removeValue(forKey: id)
         return host
     }
 
     func floatAgainEdit(_ id: PaneID) -> KoSchema.Edit? {
-        guard case .docked(let frame, let cols, let rows)? = retainedPaneViews[id]?.host, let placement else { return nil }
+        guard case .docked(let frame, let cols, let rows)? = remembered[id], let placement else { return nil }
         let size = placement.floatFrame(Geometry(x: 0, y: 0, width: cols, height: rows)).size
-        let geometry = wire(viewRect(CGRect(origin: frame.origin, size: size)), id, placement)
-        retainedPaneViews[id]?.host = .refloating(frame: frame, cols: cols, rows: rows, sent: geometry.point)
-        return .float(KoSchema.EditFloat(cols: cols, pane: id, rows: rows, x: geometry.point.x, y: geometry.point.y))
+        let geometry = wire(viewRect(CGRect(origin: frame.origin, size: size)), placement)
+        remembered[id] = .refloating(frame: frame, cols: cols, rows: rows, sent: geometry.point)
+        return .float(KoSchema.EditFloat(cellPx: session?.cellPixels, cols: cols, pane: id, rows: rows, x: geometry.point.x, y: geometry.point.y))
     }
 
     private func floatBecameKey(_ id: PaneID) {
@@ -861,35 +906,31 @@ final class WindowView: NSView {
     }
 
     private func floatFrame(_ geometry: Geometry, _ placement: PaneLayout, _ host: FloatWindow?) -> CGRect {
-        let canonical = placement.clamp(limit(placement.floatFrame(geometry), nil, placement))
+        let canonical = placement.clamp(placement.floatFrame(geometry))
         switch host?.position ?? .layout {
         case .layout: return canonical
-        case .dragging(let frame, _, _), .awaitingMove(let frame, _, _), .awaitingDock(let frame): return viewRect(frame)
+        case .dragging(let frame, _), .awaitingMove(let frame, _), .awaitingDock(let frame): return viewRect(frame)
         case .local(let frame, _): return viewRect(CGRect(origin: frame.origin, size: canonical.size))
         }
     }
 
     private func layoutPane(_ id: PaneID) -> Pane? { shown?.layout.root.panes.first { $0.id == id } }
 
-    private func wire(_ frame: CGRect, _ id: PaneID, _ placement: PaneLayout) -> (width: Int, height: Int, point: CellPoint) {
+    private func wire(_ frame: CGRect, _ placement: PaneLayout) -> (width: Int, height: Int, point: CellPoint) {
         let g = placement.floatGeometry(frame)
-        let pane = layoutPane(id)
-        guard let extent = shown?.layout.root.geometry else { return (g.width, g.height, CellPoint(x: max(0, g.x), y: max(0, g.y))) }
-        let pad = pane?.border == true ? 1 : 0
-        let width = min(g.width, max(1, extent.width - 2 * pad)), height = min(g.height, max(1, extent.height - 2 * pad))
-        return (width, height, CellPoint(x: min(max(g.x - extent.x, pad), max(pad, extent.width - width - pad)),
-                                         y: min(max(g.y - extent.y, pad), max(pad, extent.height - height - pad))))
+        let width = min(g.width, Int(placement.client.width)), height = min(g.height, Int(placement.client.height))
+        return (width, height, CellPoint(x: min(max(0, g.x), Int(placement.client.width) - width),
+                                        y: min(max(0, g.y), Int(placement.client.height) - height)))
     }
 
     private func layoutPoint(_ id: PaneID) -> CellPoint? {
         layoutPane(id).flatMap { $0.layer == .tiled ? nil : CellPoint(x: $0.geometry.x, y: $0.geometry.y) }
     }
 
-    private func releaseMovedFloats(windowResized: Bool) {
+    private func releaseMovedFloats() {
         for (id, host) in floatWindows {
-            guard case .local(let frame, let sent) = host.position, let point = layoutPoint(id) else { continue }
-            if windowResized { host.position = .local(frame: frame, sent: point) }
-            else if point != sent { host.position = .layout }
+            guard case .local(_, let sent) = host.position, let point = layoutPoint(id) else { continue }
+            if point != sent { host.position = .layout }
         }
     }
 
@@ -903,18 +944,17 @@ final class WindowView: NSView {
 
     func editsSettled() {
         defer { if !defersRestore { displayedPanes.forEach { $0.endResizeIntent() } } }
-        for (id, record) in retainedPaneViews {
-            switch record.host {
-            case .popping: retainedPaneViews[id]?.host = .tiled
-            case .refloating(let frame, let cols, let rows, _): retainedPaneViews[id]?.host = .docked(frame: frame, cols: cols, rows: rows)
-            case .tiled, .docked, .floating: break
+        for (id, memory) in remembered {
+            switch memory {
+            case .popping: remembered.removeValue(forKey: id)
+            case .refloating(let frame, let cols, let rows, _): remembered[id] = .docked(frame: frame, cols: cols, rows: rows)
+            case .docked: break
             }
         }
         for (id, host) in floatWindows {
             switch host.position {
-            case .awaitingMove(let frame, let sent, let room):
-                let resized = room != nil && room != windowRoom
-                host.position = (layoutPoint(id) == sent || resized) ? .local(frame: frame, sent: layoutPoint(id) ?? sent) : .layout
+            case .awaitingMove(let frame, let sent):
+                host.position = layoutPoint(id) == sent ? .local(frame: frame, sent: sent) : .layout
                 #if KIDO_STRESS
                 stressEvent(host.position == .layout ? "free-frame-dropped" : "free-frame-kept", id.description)
                 #endif
@@ -938,7 +978,7 @@ final class WindowView: NSView {
         if event.type != .leftMouseDown { updateDrag(input(event)); return }
         if paneDrag != nil { cancelDrag(); return }
         guard let pane = shown?.layout.root.panes.first(where: { $0.id == pane && $0.layer != .tiled }) ?? shown?.visible.root.panes.first(where: { $0.id == pane }),
-              pane.layer != .tiled || !zoomed else { return }
+              pane.layer != .tiled || session?.canDrag(pane.id) == true else { return }
         endDrag()
         guard claimPaneDrag() else { return }
         dragSource = event.window ?? window
@@ -953,12 +993,12 @@ final class WindowView: NSView {
         switch pane.layer {
         case .tiled:
             let chrome = displayed(pane.id)?.chrome
-            paneDrag = .tiled(pane.id, screenPoint(event), grip: (chrome?.toolbarFrame.minX ?? 0) + 16)
+            paneDrag = .tiled(pane.id, screenPoint(event), grip: (chrome?.toolbarFrame.minX ?? 0) + 16, route: .own)
         case .floating:
             guard let placement, let host = floatWindows[pane.id] else { return endDrag() }
             let frame = floatFrame(pane.geometry, placement, host)
             paneDrag = .floating(pane, screenPoint(event), frame, .move, resting: host.position)
-            host.position = .dragging(frame: screenRect(frame), sent: nil, room: windowRoom)
+            host.position = .dragging(frame: screenRect(frame), sent: nil)
             dragSource?.makeFirstResponder(host.content)
         }
     }
@@ -970,7 +1010,7 @@ final class WindowView: NSView {
         dragSource = event.window ?? window
         let frame = floatFrame(pane.geometry, placement, host)
         paneDrag = .floating(pane, screenPoint(event), frame, .resize(edge), resting: host.position)
-        host.position = .dragging(frame: screenRect(frame), sent: nil, room: windowRoom)
+        host.position = .dragging(frame: screenRect(frame), sent: nil)
         displayed(id)?.view.beginResizeIntent()
         #if KIDO_STRESS
         stressEvent("edge-resize-started", id.description)
@@ -985,7 +1025,9 @@ final class WindowView: NSView {
 
     @objc func cancelDrag() {
         guard paneDrag != nil || drag != nil else { return }
+        let restore: Bool = if case .tiled(_, _, _, let route) = paneDrag { if case .own = route { false } else { true } } else { false }
         endDrag(); place()
+        if restore, let windowID { session?.restoreWindowAfterDrag(windowID) }
     }
 
     func invalidateCursorRects() {
@@ -1028,11 +1070,18 @@ final class WindowView: NSView {
     private weak var floatDropView: WindowView?
 
     private func endDrag() {
+        guard paneDrag != nil || drag != nil else { return }
+        spring?.invalidate()
+        spring = nil
+        if let chipWindow { chipWindow.parent?.removeChildWindow(chipWindow) }
+        chipWindow?.orderOut(nil)
+        chipWindow?.close()
+        chipWindow = nil
+        session?.paneDragMarks(nil)
         floatDropView?.preview.rect = nil
         floatDropView = nil
         claimed?.release(.pane)
         claimed = nil
-        guard paneDrag != nil || drag != nil else { return }
         let target = dragWindow ?? window
         let responder: PaneView? = if case .floating(let pane, _, _, _, _)? = paneDrag { displayed(pane.id)?.view } else { nil }
         if let dragWindow {
@@ -1040,8 +1089,8 @@ final class WindowView: NSView {
             dragWindow.enableCursorRects()
             self.dragWindow = nil
         }
-        if case .floating(let pane, _, _, _, let resting)? = paneDrag, let host = floatWindows[pane.id], case .dragging(let frame, let sent, let room) = host.position {
-            host.position = sent.map { .awaitingMove(frame: frame, sent: $0, room: room) } ?? resting
+        if case .floating(let pane, _, _, _, let resting)? = paneDrag, let host = floatWindows[pane.id], case .dragging(let frame, let sent) = host.position {
+            host.position = sent.map { .awaitingMove(frame: frame, sent: $0) } ?? resting
             if sent != nil, let placement { placeFloat(pane.id, placement) }
         }
         let sentMove = floatWindows.values.contains { if case .awaitingMove = $0.position { true } else { false } }
@@ -1051,6 +1100,8 @@ final class WindowView: NSView {
         dragStarted = false
         flagsMonitor.map(NSEvent.removeMonitor)
         flagsMonitor = nil
+        routeMonitor.map(NSEvent.removeMonitor)
+        routeMonitor = nil
         finishDividerDrag()
         lastFloatEdit = nil
         preview.rect = nil
@@ -1094,17 +1145,17 @@ final class WindowView: NSView {
                 if edge?.top == true { frame.size.height = max(minimum.height, initial.height - dy); frame.origin.y = initial.maxY - frame.height }
             }
             frame = limit(frame, edge, placement)
-            var sent: CellPoint?, room: CGSize?
-            if case .dragging(_, let before, let extent) = host.position { sent = before; room = extent }
-            let geometry = wire(frame, pane.id, placement)
-            host.position = .dragging(frame: screenRect(frame), sent: sent, room: room)
+            var sent: CellPoint?
+            if case .dragging(_, let before) = host.position { sent = before }
+            let geometry = wire(frame, placement)
+            host.position = .dragging(frame: screenRect(frame), sent: sent)
             placeFloat(pane.id, placement)
-            let destination: WindowView? = if case .move = gesture, input.flags.contains(.option), session?.floatState(pane.id)?.isEnabled == true {
+            let destination: WindowView? = if case .move = gesture, input.flags.contains(.option) {
                 session?.floatDropView(input.point, pane.id)
             } else { nil }
             if floatDropView !== destination { floatDropView?.preview.rect = nil }
             floatDropView = destination
-            let target = destination?.dropTarget(at: destination?.viewPoint(input.point) ?? .zero, source: pane.id)
+            let target = destination?.dropTarget(at: destination?.viewPoint(input.point) ?? .zero, source: pane.id, zones: .float)
             destination?.preview.rect = target?.rect
             if let target, let destination, let windowID = destination.windowID, input.up {
                 host.position = .awaitingDock(frame: screenRect(frame))
@@ -1119,20 +1170,54 @@ final class WindowView: NSView {
             if target == nil, edge != nil || input.up, dx != 0 || dy != 0 || lastFloatEdit != nil {
                 let moves = edge == nil || edge?.left == true || edge?.top == true
                 sendFloat(.float(KoSchema.EditFloat(
-                    cols: edge == nil ? nil : geometry.width, pane: pane.id, rows: edge == nil ? nil : geometry.height,
+                    cellPx: session?.cellPixels, cols: edge == nil ? nil : geometry.width, pane: pane.id, rows: edge == nil ? nil : geometry.height,
                     x: moves ? geometry.point.x : nil, y: moves ? geometry.point.y : nil)), pane.id)
-                host.position = .dragging(frame: screenRect(frame), sent: geometry.point, room: windowRoom)
+                host.position = .dragging(frame: screenRect(frame), sent: geometry.point)
             }
             if input.up { endDrag() }
             return
         }
-        guard case .tiled(let source, let origin, let grip) = paneDrag else { return }
+        guard case .tiled(let source, let origin, let grip, var route) = paneDrag else { return }
         let point = viewPoint(input.point)
-        let moved = hypot(input.point.x - origin.x, input.point.y - origin.y) >= 4
-        var drop = moved ? dropTarget(at: point, source: source) : nil
+        if hypot(input.point.x - origin.x, input.point.y - origin.y) >= 4 { dragStarted = true }
+        let moved = dragStarted
+        let place = session?.paneDrop(convert(point, to: nil), source, route.destination) ?? .panes
+        let allowed = place == .panes
+        if moved {
+            if dragWindow == nil, let window {
+                window.disableCursorRects()
+                if !background { NSCursor.closedHand.push() }
+                dragWindow = window
+            }
+            if case .own = route, place != .panes {
+                route = .sidebar(over: nil)
+                flagsMonitor.map(NSEvent.removeMonitor)
+                flagsMonitor = nil
+                routeMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDragged, .leftMouseUp, .leftMouseDown, .flagsChanged, .keyDown]) { [weak self] event in
+                    guard let self else { return event }
+                    switch event.type {
+                    case .leftMouseDragged, .leftMouseUp: updateDrag(self.input(event))
+                    case .leftMouseDown: cancelDrag()
+                    case .keyDown where event.keyCode == 53: cancelDrag()
+                    case .flagsChanged:
+                        if let last = lastInput { updateDrag(DragInput(point: last.point, up: false, flags: event.modifierFlags)) }
+                    default: return event
+                    }
+                    return nil
+                }
+            }
+            if case .own = route {} else {
+                updateSidebarDrag(input, source: source, origin: origin, grip: grip, route: route, place: place)
+                return
+            }
+            session?.paneDragMarks(PaneDragMarks(pane: source, target: nil, allowed: allowedPaneDragWindows))
+        }
+        let onSource = displayed(source)?.chrome.frame.contains(point) == true && !input.flags.contains(.option)
+        if moved, !background { (allowed ? NSCursor.closedHand : NSCursor.operationNotAllowed).set() }
+        var drop = moved && allowed && !onSource ? dropTarget(at: point, source: source, zones: .own) : nil
         var ghost: CGRect?
         let tiled = shown?.visible.root.panes.filter { $0.layer == .tiled } ?? []
-        if moved, tiled.count > 1, let placement, let cell = session?.cell, (drop == nil && displayed(source)?.chrome.frame.contains(point) != true) || input.flags.contains(.option) {
+        if moved, allowed, !onSource, tiled.count > 1, let placement, let cell = session?.cell, drop == nil || input.flags.contains(.option) {
             drop = nil
             let area = paneArea(tiled, placement)
             let chrome = displayed(source)?.chrome.frame ?? .zero
@@ -1150,9 +1235,9 @@ final class WindowView: NSView {
         endDrag()
         guard let windowID else { return }
         if let ghost, let placement {
-            let geometry = wire(ghost, source, placement)
-            if displayedPaneIDs.contains(source) { retainedPaneViews[source]?.host = .popping(frame: screenRect(ghost), sent: geometry.point) }
-            let edit = KoSchema.Edit.float(KoSchema.EditFloat(cols: geometry.width, pane: source, rows: geometry.height, x: geometry.point.x, y: geometry.point.y))
+            let geometry = wire(ghost, placement)
+            session?.floatLayer(of: source)?.remember(source, .popping(frame: screenRect(ghost), sent: geometry.point))
+            let edit = KoSchema.Edit.float(KoSchema.EditFloat(cellPx: session?.cellPixels, cols: geometry.width, pane: source, rows: geometry.height, x: geometry.point.x, y: geometry.point.y))
             #if KIDO_STRESS
             stressEvent("drag-completed", "\(edit)")
             #endif
@@ -1162,7 +1247,129 @@ final class WindowView: NSView {
             #if KIDO_STRESS
             stressEvent("drag-completed", "\(edit)")
             #endif
-            session?.edit(edit, nil)
+            session?.editSelecting(edit)
+        }
+    }
+
+    private var allowedPaneDragWindows: Set<WindowID> {
+        guard case .tiled(let pane, _, _, _) = paneDrag else { return [] }
+        return session?.paneDragWindows(pane) ?? []
+    }
+
+    private func updateSidebarDrag(_ input: DragInput, source: PaneID, origin: NSPoint, grip: CGFloat, route: Route, place: PaneDropPlace) {
+        var route = route
+        ghostRect = nil
+        preview.rect = nil
+        var over: WindowID?
+        switch place {
+        case .rows(let id):
+            over = id
+            if route.destination == id {
+                spring?.invalidate()
+                spring = nil
+                route = route.hovering(nil)
+            } else if route.over != id {
+                spring?.invalidate()
+                route = route.hovering(id)
+                spring = Timer(timeInterval: session?.springLoadDelay ?? 0.6, repeats: false) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        guard let self, case .tiled(let pane, let origin, let grip, let route) = self.paneDrag, route.over == id else { return }
+                        self.spring = nil
+                        guard let input = self.lastInput,
+                              self.session?.paneDrop(self.convert(self.viewPoint(input.point), to: nil), pane, route.destination) == .rows(id) else {
+                            self.paneDrag = .tiled(pane, origin, grip: grip, route: route.hovering(nil))
+                            self.session?.paneDragMarks(PaneDragMarks(pane: pane, target: route.destination.map { .panes($0) }, allowed: self.allowedPaneDragWindows))
+                            if !background { NSCursor.operationNotAllowed.set() }
+                            return
+                        }
+                        self.paneDrag = .tiled(pane, origin, grip: grip, route: .arrived(id, over: nil))
+                        self.session?.springLoadWindow(id)
+                    }
+                }
+                if let spring { RunLoop.main.add(spring, forMode: .common) }
+            }
+        case .refuses, .panes:
+            spring?.invalidate()
+            spring = nil
+            route = route.hovering(nil)
+        }
+        self.paneDrag = .tiled(source, origin, grip: grip, route: route)
+        let destination = route.destination.flatMap { session?.windows[$0] } ?? self
+        let point = destination.viewPoint(input.point)
+        let onSource = route.destination == nil && displayed(source)?.chrome.frame.contains(point) == true
+        let drop = place == .panes && !onSource ? destination.dropTarget(at: point, source: source, zones: .arrival) : nil
+        if floatDropView !== destination { floatDropView?.preview.rect = nil }
+        floatDropView = destination
+        destination.preview.rect = drop?.rect
+        let mark: PaneDragMarks.Target? = if let over { .rows(over) }
+            else { route.destination.map { .panes($0) } }
+        session?.paneDragMarks(PaneDragMarks(pane: source, target: mark, allowed: allowedPaneDragWindows))
+        updateChip(at: input.point, source: source)
+        if !background { (place == .refuses ? NSCursor.operationNotAllowed : NSCursor.closedHand).set() }
+        guard input.up else { return }
+        let destinationID = destination.windowID
+        endDrag()
+        if let drop, let destinationID {
+            session?.editSelecting(dropEdit(drop.zone, source, destinationID))
+        } else if let windowID { session?.springLoadWindow(windowID) }
+    }
+
+    private final class DragChip: NSView {
+        let title: String
+        var theme: Chrome.Theme
+        let font = NSFont.monospacedSystemFont(ofSize: 11, weight: .regular)
+        init(title: String, theme: Chrome.Theme) {
+            self.title = title
+            self.theme = theme
+            super.init(frame: .zero)
+            let width = min(180, (title as NSString).size(withAttributes: [.font: font]).width + 16)
+            frame.size = CGSize(width: width + 24, height: 44)
+        }
+        required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+        override func draw(_ dirtyRect: NSRect) {
+            let rect = bounds.insetBy(dx: 12, dy: 12)
+            let path = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 4, yRadius: 4)
+            NSGraphicsContext.saveGraphicsState()
+            if !theme.dark {
+                let shadow = NSShadow()
+                shadow.shadowColor = Chrome.paneDragShadow.color
+                shadow.shadowOffset = CGSize(width: 0, height: Chrome.paneDragShadow.offset)
+                shadow.shadowBlurRadius = Chrome.paneDragShadow.blur
+                shadow.set()
+            }
+            theme.paper.setFill()
+            path.fill()
+            NSGraphicsContext.restoreGraphicsState()
+            theme.accent.setStroke()
+            path.lineWidth = 1
+            path.stroke()
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineBreakMode = .byTruncatingTail
+            let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: theme.ink, .paragraphStyle: paragraph]
+            let height = (title as NSString).size(withAttributes: attributes).height
+            (title as NSString).draw(with: CGRect(x: rect.minX + 8, y: rect.midY - height / 2, width: rect.width - 16, height: height),
+                options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attributes)
+        }
+    }
+
+    private func updateChip(at point: NSPoint, source: PaneID) {
+        let chip: NSWindow
+        if let chipWindow { chip = chipWindow } else {
+            let view = DragChip(title: session?.paneDragTitle(source) ?? source.description, theme: runtime.chromeTheme)
+            let size = view.frame.size
+            chip = GhostWindow(contentView: view)
+            chip.setContentSize(size)
+            chipWindow = chip
+        }
+        let size = chip.contentView?.frame.size ?? .zero
+        if let view = chip.contentView as? DragChip, view.theme != runtime.chromeTheme {
+            view.theme = runtime.chromeTheme
+            view.needsDisplay = true
+        }
+        chip.setFrame(CGRect(x: point.x + 2, y: point.y - size.height, width: size.width, height: size.height), display: false)
+        if let window, window.isVisible, chip.parent !== window {
+            window.addChildWindow(chip, ordered: .above)
+            chip.orderFront(nil)
         }
     }
 
@@ -1178,36 +1385,33 @@ final class WindowView: NSView {
         }
         return switch zone {
         case .centre(let target): .swap(KoSchema.EditSwap(other: target, pane: source))
-        case .pane(let target, let side): .dock(KoSchema.EditDock(edge: edge(side), pane: source, target: target))
-        case .window(_, let side): .dockWindow(KoSchema.EditDockWindow(edge: edge(side), pane: source, window: windowID))
+        case .pane(let target, let side): PaneMove.beside(target, edge(side)).edit(source)
+        case .window(_, let side): PaneMove.windowEdge(windowID, edge(side)).edit(source)
         }
     }
 
     // The drop target under `point` and its insertion bar, for a tiled pane or a float that `source` drags.
-    private func dropTarget(at point: NSPoint, source: PaneID) -> (zone: DropZone, rect: CGRect)? {
+    private func dropTarget(at point: NSPoint, source: PaneID, zones: Zones) -> (zone: DropZone, rect: CGRect)? {
+        guard !zoomed, session?.paneDrop(convert(point, to: nil), source, nil) == .panes else { return nil }
         let tiled = shown?.visible.root.panes.filter { $0.layer == .tiled } ?? []
-        func blocker(_ pane: Pane) -> CGRect? {
-            if pane.layer == .tiled { return displayed(pane.id).flatMap { $0.chrome.isHidden ? nil : $0.chrome.frame } }
-            return floatWindows[pane.id].flatMap { $0.content.isHidden ? nil : $0.rect }
-        }
-        let floating = shown?.layout.root.panes.first(where: { $0.id == source })?.layer != .tiled
-        let hit = (shown?.visible.root.panes ?? []).filter { $0.id != source && (!floating || $0.layer == .tiled) }.sorted {
-            switch ($0.layer, $1.layer) { case (.floating(let a), .floating(let b)): a > b; case (.floating, .tiled): true; default: false }
-        }.lazy.compactMap { pane in blocker(pane).map { (pane, $0) } }.first { $0.1.contains(point) }
-        guard tiled.contains(where: { $0.id != source }), let placement,
-              hit == nil || hit?.0.layer == .tiled else { return nil }
+        let screen = screenRect(CGRect(origin: point, size: .zero)).origin
+        guard session?.hostWindows.contains(where: { $0.isVisible && $0.frame.contains(screen) && $0.content.pane != source }) != true else { return nil }
+        let hit = tiled.filter { $0.id != source }.lazy.compactMap { pane in
+            self.displayed(pane.id).flatMap { $0.chrome.isHidden ? nil : (pane, $0.chrome.frame) }
+        }.first { $0.1.contains(point) }
+        guard tiled.contains(where: { $0.id != source }), let placement else { return nil }
         let area = paneArea(tiled, placement)
         let outer = CGRect(x: bounds.minX, y: area.minY, width: bounds.width, height: bounds.maxY - area.minY)
         let edge: Edge? = !outer.contains(point) ? nil
             : point.x < area.minX + 22 ? .left : point.x > area.maxX - 22 ? .right
             : point.y < area.minY + 22 ? .top : point.y > area.maxY - 22 ? .bottom : nil
         var drop: (zone: DropZone, rect: CGRect)?
-        if let edge, !floating, let target = tiled.first(where: { $0.id != source }) {
+        if let edge, zones != .float, let target = tiled.first(where: { $0.id != source }) {
             drop = (.window(target.id, edge), area)
         } else if let (pane, frame) = hit {
             let x = (point.x - frame.minX) / frame.width, y = (point.y - frame.minY) / frame.height
             let edge: Edge? = x < 0.25 ? .left : x > 0.75 ? .right : y < 0.25 ? .top : y > 0.75 ? .bottom : nil
-            if floating && edge == nil { return nil }
+            if zones != .own && edge == nil { return nil }
             drop = (edge.map { .pane(pane.id, $0) } ?? .centre(pane.id), frame)
         }
         guard let (zone, rect) = drop else { return nil }

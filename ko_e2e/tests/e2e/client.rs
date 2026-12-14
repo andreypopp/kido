@@ -327,8 +327,7 @@ fn client_float_toggle_and_break_pane() {
     o.prefix("*");
     o.wait("the active pane floats with a border", || {
         let d = s.doc();
-        let w = &windows(&d)[0];
-        let f = &w["floats"][0];
+        let f = &d["layout"]["sessions"][0]["floats"][0];
         if f["pane"] != "pane_2" || f["border"] != true {
             return false;
         }
@@ -342,7 +341,11 @@ fn client_float_toggle_and_break_pane() {
     o.wait("the float docks beside the tiled pane", || {
         let d = s.doc();
         let w = &windows(&d)[0];
-        w["floats"].as_array().unwrap().is_empty() && w["tree"]["children"][1]["pane"] == "pane_2"
+        d["layout"]["sessions"][0]["floats"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+            && w["tree"]["children"][1]["pane"] == "pane_2"
     });
     o.prefix("!");
     o.wait("break selects the new window after the old one", || {
@@ -463,7 +466,7 @@ fn client_splits_zoom_and_directional_select() {
     assert!(windows(&s.doc())[0]["zoom"].is_null());
     put_edit(&s, &serde_json::json!({"type":"float", "pane":"pane_4"}));
     o.wait("the selected pane is floating", || {
-        !windows(&s.doc())[0]["floats"]
+        !s.doc()["layout"]["sessions"][0]["floats"]
             .as_array()
             .unwrap()
             .is_empty()

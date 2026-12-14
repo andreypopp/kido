@@ -34,6 +34,14 @@ public struct PaneLayout: Equatable {
     private let rootTop: Int
 
     public init(root: Node, bounds: CGRect, cell: CGSize, pixel: CGFloat) {
+        self.init(bounds: bounds, cell: cell, pixel: pixel, geometry: root.geometry)
+    }
+
+    public init(viewport bounds: CGRect, cell: CGSize, pixel: CGFloat) {
+        self.init(bounds: bounds, cell: cell, pixel: pixel, geometry: nil)
+    }
+
+    private init(bounds: CGRect, cell: CGSize, pixel: CGFloat, geometry: Geometry?) {
         self.cell = cell
         self.bounds = bounds
         before = CGSize(width: floor((cell.width / pixel - 1) / 2) * pixel,
@@ -43,7 +51,7 @@ public struct PaneLayout: Equatable {
         bottom = floor((bounds.maxY - Self.minimumMargin.height) / pixel) * pixel
         client = CGSize(width: max(1, floor((bounds.width - 2 * Self.minimumMargin.width - cell.width + pixel) / cell.width)),
                         height: max(1, floor((bottom - topLine.maxY) / cell.height)))
-        let g: Geometry = switch root { case .pane(let p): p.geometry; case .split(_, let g, _): g }
+        let g = geometry ?? Geometry(x: 0, y: 0, width: Int(client.width), height: Int(client.height))
         rootTop = g.y
         origin = CGPoint(
             x: bounds.minX + floor((bounds.width - CGFloat(g.width) * cell.width - before.width - after.width) / (2 * pixel)) * pixel + before.width,
@@ -119,10 +127,8 @@ public struct PaneLayout: Equatable {
             if edge.top { let y = max(area.minY, r.minY); r.size.height = r.maxY - y; r.origin.y = y }
             if edge.bottom { r.size.height = min(r.maxY, area.maxY) - r.minY }
         } else {
-            r.size.width = min(r.width, area.width)
-            r.size.height = min(r.height, area.height)
-            r.origin.x = min(max(area.minX, r.minX), area.maxX - r.width)
-            r.origin.y = min(max(area.minY, r.minY), area.maxY - r.height)
+            r.origin.x = max(area.minX, min(r.minX, area.maxX - r.width))
+            r.origin.y = max(area.minY, min(r.minY, area.maxY - r.height))
         }
         return r
     }

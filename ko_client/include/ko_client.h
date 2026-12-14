@@ -270,8 +270,9 @@ typedef struct ko_clipboard_content {
 } ko_clipboard_content;
 
 /*
- * A program wrote the clipboard `location` of `pane`. Every client whose window shows the pane gets
- * the event, and applies its own consent. `contents` is valid during the callback.
+ * A program wrote the clipboard `location` of `pane`. Every client that shows the pane (its window,
+ * or for a float its session) gets the event, and applies its own consent. `contents` is valid during
+ * the callback.
  */
 typedef struct ko_clipboard_write {
     const char *pane;

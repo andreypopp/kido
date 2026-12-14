@@ -1747,7 +1747,7 @@ mod tests {
     fn layout_with(revision: u64, rows: &[Listing]) -> String {
         let panes = serde_json::to_string(rows).unwrap();
         format!(
-            r#"{{"type":"layout","revision":{revision},"layout":{{"sessions":[{{"state":"open","id":"session_1","name":"s","vars":{{}},"windows":[{{"id":"window_1","name":"w","vars":{{}},"cols":80,"rows":24,"focus":"pane_1","tree":{{"split":"h","children":[{{"pane":"pane_1","cols":40,"rows":24}},{{"pane":"pane_2","cols":39,"rows":24}}]}},"floats":[]}}]}}]}},"panes":{panes}}}"#
+            r#"{{"type":"layout","revision":{revision},"layout":{{"sessions":[{{"state":"open","id":"session_1","name":"s","vars":{{}},"windows":[{{"id":"window_1","name":"w","vars":{{}},"cols":80,"rows":24,"focus":"pane_1","tree":{{"split":"h","children":[{{"pane":"pane_1","cols":40,"rows":24}},{{"pane":"pane_2","cols":39,"rows":24}}]}}}}],"floats":[]}}]}},"panes":{panes}}}"#
         )
     }
 
@@ -3965,7 +3965,7 @@ mod tests {
 
     #[test]
     fn an_edit_is_applied_in_the_core_and_applied_again_to_the_newer_document_after_a_conflict() {
-        let newer = r#"{"revision":5,"layout":{"sessions":[{"state":"open","id":"session_1","name":"s","vars":{},"windows":[{"id":"window_1","name":"w","vars":{},"cols":80,"rows":24,"focus":"pane_1","tree":{"split":"h","children":[{"pane":"pane_1","cols":40,"rows":24},{"pane":"pane_2","cols":39,"rows":24}]},"floats":[]},{"id":"window_7","name":"added","vars":{},"cols":80,"rows":24,"focus":"pane_8","tree":{"pane":"pane_8","cols":80,"rows":24},"floats":[]}]}]}}"#;
+        let newer = r#"{"revision":5,"layout":{"sessions":[{"state":"open","id":"session_1","name":"s","vars":{},"windows":[{"id":"window_1","name":"w","vars":{},"cols":80,"rows":24,"focus":"pane_1","tree":{"split":"h","children":[{"pane":"pane_1","cols":40,"rows":24},{"pane":"pane_2","cols":39,"rows":24}]}},{"id":"window_7","name":"added","vars":{},"cols":80,"rows":24,"focus":"pane_8","tree":{"pane":"pane_8","cols":80,"rows":24}}],"floats":[]}]}}"#;
         let server = serve(
             "edit",
             client_script(|socket, _| {

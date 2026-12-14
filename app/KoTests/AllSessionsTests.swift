@@ -166,7 +166,7 @@ import XCTest
         let target = SessionMenuRow.Target(place: UUID(), instance: instance, session: session)
         let pane = KoSchema.PaneJson(command: [], cwd: "", id: .init(number: 0), label: "work", mark: .running, recordsSeen: false, started: 0, surface: .terminal(.init()), title: "work", vars: [:])
         let snapshot = Snapshot(clock: .init(now: 0, local: 0), client: .init(session: session, window: window, pane: pane.id), serverInstance: instance,
-                                sessions: [.init(id: session, name: "work", nodes: [.item(Item(pane: pane, window: window))])])
+                                sessions: [.init(id: session, name: "work", nodes: [.item(Item(pane: pane), window)])])
         let section = SessionSection(target: target, name: "work", place: .local, presence: .unshown, snapshot: snapshot,
                                      scope: SidebarScope(session: session, presentation: .unselected, windows: [window]), projection: PaneProjection(snapshot))
         let list = SidebarView(metrics: SidebarMetrics(try AppConfig.defaults().config.app.sidebar))
@@ -477,7 +477,7 @@ import XCTest
         let value = KoSchema.PaneJson(command: [], cwd: "/tmp", id: pane, inbox: true, label: "Pane", mark: .running, recordsSeen: false, started: 0,
             status: .init(kind: .host(.init(pane: .koaAgent(.init(session: "agent", status: .init(since: 0, state: .idle(.init())))))), programStatus: .init(records: [.idle(.init(closeable: true, id: "record", selection: .offered))], serial: 0), since: 0, title: "Pane"), surface: .terminal(.init()), title: "Pane", vars: [:])
         let snapshot = Snapshot(clock: .init(now: 0, local: 0), client: .init(session: session, window: root, pane: pane), serverInstance: instance,
-                                sessions: [.init(id: session, name: "session", nodes: [.item(Item(pane: value, window: root))])])
+                                sessions: [.init(id: session, name: "session", nodes: [.item(Item(pane: value), root)])])
         let selected = SidebarScope(session: session, presentation: .selected(window: root, pane: snapshot.client), windows: [root])
         let sections = [first, second].map { target in
             SessionSection(target: target, name: "session", place: .local, presence: target == first ? .selected : .unshown,
@@ -528,7 +528,7 @@ import XCTest
             let pane = PaneID(number: 1), root = WindowID(number: 1), session = SessionID(number: 0)
             let value = KoSchema.PaneJson(command: [], cwd: "/tmp", id: pane, inbox: false, label: "Pane", mark: .running, recordsSeen: false, started: 0,
                 status: .init(kind: .host(.init(pane: .koaAgent(.init(session: "agent", status: .init(msg: caption, since: 0, state: .idle(.init())))))), programStatus: .init(records: [], serial: 0), since: 0, title: "Pane"), surface: .terminal(.init()), title: "Pane", vars: [:])
-            return Snapshot(clock: .init(now: 0, local: 0), client: .init(session: session, window: root, pane: pane), serverInstance: ServerInstance("1/1"), sessions: [.init(id: session, name: "session", nodes: [.item(Item(pane: value, window: root))])])
+            return Snapshot(clock: .init(now: 0, local: 0), client: .init(session: session, window: root, pane: pane), serverInstance: ServerInstance("1/1"), sessions: [.init(id: session, name: "session", nodes: [.item(Item(pane: value), root)])])
         }
         list.showFixture(snapshot("first"))
         list.showFixture(snapshot("changed"))

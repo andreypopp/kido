@@ -240,14 +240,21 @@ The sweep never collects an `on_exit` pane for its linger grace while
 a client with terminal focus shows it (protocol.md, section 3); it
 tries again when the focus changes.
 Waiting loses nothing. It does not protect a session's last window: an
-empty session ends.
+empty session ends. A session with floats keeps its last window, whose
+one pane becomes the float with the lowest `z` (protocol.md, section
+7). Close Window on that window does the same (decided 2026-12-13):
+nothing closes that the user did not name, and Close Session is the
+command that closes the floats. The lowest float is promoted because
+the top float is often a helper that the user wants to keep floating.
 
 **A removal takes the subtree.** The collection unit is the pane,
 not its window. The sweep removes the pane with a pane delete, which,
 as every delete, also removes the pane's descendants through their
 `parent` links, focused or not, in the same change; a window that
-loses its last pane goes with it, and an empty session with it
-(protocol.md, section 7). The server owns this cascade, so a close in
+loses its last tiled pane goes with it, except the last window of a
+session with floats, and an empty session goes with its last window
+(protocol.md, section 7). A float belongs to its session, so a window
+removal takes a float only as a descendant of a removed pane. The server owns this cascade, so a close in
 Kido.app, a `ko api` delete and the sweep remove the same panes, and
 no client sends a delete for each descendant. The focus guard above
 only defers the sweep's choice of a pane; it does not keep a
@@ -272,9 +279,9 @@ See [design-koa.md](design-koa.md#the-registry-and-reporting) for reports, stops
 
 Both clients build the list from the layout document
 (`outline` in `ko_client/src/model.rs`): each session, then the
-panes of its windows in layout order. Every pane is a top-level row;
+panes of its windows in layout order, then the session's floats. Every pane is a top-level row;
 the pane's `parent` decides only its lifetime (a removal of the
-parent takes the child, in any window), never its place in the
+parent takes the child, in any window or as a float), never its place in the
 sidebar. A child pane, such as koa's editor docked beside it, is a row
 of its window like any other pane, and a child in another window is
 in an ordinary window of its session, with its own tab, which the

@@ -229,8 +229,13 @@ impl State {
                     .into_iter()
                     .flatten()
                     .find_map(|anchor| {
-                        let (in_session, in_window) = layout.locate(anchor)?;
-                        (in_session.id == id).then_some(in_window.id)
+                        let (in_session, spot) = layout.locate(anchor)?;
+                        match spot {
+                            ko_wire::protocol::Spot::Tiled(window) if in_session.id == id => {
+                                Some(window.id)
+                            }
+                            _ => None,
+                        }
                     });
                 let Some(draft_session) = draft.session_mut(id) else {
                     return Err(Error::new(ErrorKind::Missing, format!("no session {id}")));
@@ -277,7 +282,11 @@ impl State {
             .difference(&before)
             .next()
             .and_then(|created| {
-                let (session, window) = snapshot.layout.locate(*created)?;
+                let (session, ko_wire::protocol::Spot::Tiled(window)) =
+                    snapshot.layout.locate(*created)?
+                else {
+                    return None;
+                };
                 Some(Placement {
                     session: session.id,
                     window: window.id,
