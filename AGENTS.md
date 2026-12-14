@@ -672,8 +672,8 @@ delegates as its brief says and does not write code.
     `openai-codex/gpt-6.1-sol:low`.
   - Every reviewer (the four simplify reviewers, the correctness
     reviewer and the modules reviewer) runs on
-    `openai-codex/gpt-6-astra:medium`.
-  - The planner of a unit runs on `openai-codex/gpt-6-astra`.
+    `openai-codex/gpt-6.3-astra:medium`.
+  - The planner of a unit runs on `openai-codex/gpt-6.3-astra`.
   - Design work (a plan in `plans/`, a design in `docs/`) runs on
     `claude-bridge/claude-fable-5-2`, never on Sol. Fable also takes
     a complex task or review when the user asks for it.
