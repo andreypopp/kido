@@ -263,7 +263,7 @@ Everything after -- is message text.
     const publishDialogs = () => { for (const agent of tree.all()) agent.view.publish(true); publishRoot(); };
     const requestClose = () => {
       if (closeDialog || stopping) return;
-      const busy = tree.all().some(agent => !agent.stopping && (agent.view.state.working || agent.view.state.bash.some(command => command.phase !== "completed") || [...agent.host.jobs.registry.jobs.values()].some(job => job.state.type === "running")));
+      const busy = tree.all().some(agent => !agent.stopping && (!!agent.view.state.turn || agent.view.state.bash.some(command => command.phase !== "completed") || [...agent.host.jobs.registry.jobs.values()].some(job => job.state.type === "running")));
       if (!busy) { background(quit()); return; }
       closeDialog = { id: randomUUID(), method: "close", title: "Close koa?", message: "A turn, a command or a job is still running." };
       publishDialogs();
@@ -542,7 +542,7 @@ Everything after -- is message text.
       const warning = unknown.length ? `${unknown.map(name => `@${name}`).join(", ")} ${unknown.length === 1 ? "matches" : "match"} no agent` : undefined;
       return async () => {
         alive(agent, session);
-        const sending = v.state.working ? requested === 'follow_up' ? 'followUp' : 'steer' : 'prompt';
+        const sending = v.state.turn ? requested === 'follow_up' ? 'followUp' : 'steer' : 'prompt';
         const entry = v.prompts.add(message, sending, files.files, warning, topic);
         try {
           const disposition = await koaAgents.submitPrompt(v.hooks.notify, session, message, { ...(files.images.length ? { images: files.images } : {}), ...(sending !== 'prompt' ? { streamingBehavior: sending } : {}), accepted: disposition => { if (disposition === 'started' && sending !== 'prompt') v.prompts.started(entry); } });

@@ -6,7 +6,7 @@ import type { TopicId } from '../records.ts';
 import type { WireItem } from '../koa-records.ts';
 
 export type Segment = { text: string; lowered: string; folds: string[]; fences: string[]; lazy?: string; step?: string; block?: number };
-type FindContext = { owners: ReadonlyMap<string, Source>; fold: number; cwd: string; topicName(id: TopicId): string; hiddenRun?(source: Source): boolean };
+type FindContext = { owners: ReadonlyMap<string, Source>; fold: number; cwd: string; topicName(id: TopicId): string; hiddenRun?(source: Source): boolean; open?(source: Source): boolean };
 
 const ownerOf = (context: FindContext, source: Source) => context.owners.get(sourceKey(source)) ?? source;
 
@@ -25,6 +25,7 @@ const headSegments = (text: string, key: string): Segment[] => { const [first, .
 function blockSegments(item: Extract<WireItem, { kind: 'assistant' }>, index: number, context: FindContext): Segment[] {
   const block = item.blocks[index], key = item.seq + ':' + index;
   if (block.type === 'text') return visibleText(block) ? proseSegments(context, block.text, key, []) : [];
+  if (context.open?.({ kind: 'block', seq: item.seq, index })) return [];
   const owner = ownerOf(context, { kind: 'block', seq: item.seq, index });
   if (context.hiddenRun?.(owner)) return [];
   const run = 'run:' + sourceKey(owner), folds = [run, key];
@@ -38,9 +39,9 @@ function blockSegments(item: Extract<WireItem, { kind: 'assistant' }>, index: nu
 }
 
 export function findSegments(item: WireItem, context: FindContext): Segment[] {
-  const itemOwner = context.owners.get(sourceKey({ kind: 'item', seq: item.seq }));
-  if (itemOwner && context.hiddenRun?.(itemOwner)) return [];
-  const notice = noticeOf(item), owner = notice && itemOwner;
+  const itemOwner = context.owners.get(sourceKey({ kind: 'item', seq: item.seq })), open = !!context.open?.({ kind: 'item', seq: item.seq });
+  if (itemOwner && context.hiddenRun?.(itemOwner) || open && item.kind !== 'assistant') return [];
+  const notice = open ? undefined : noticeOf(item), owner = notice && itemOwner;
   let noticeSegments: Segment[] = [];
   if (notice) {
     const content = notice.content;
@@ -73,7 +74,7 @@ export function findSegments(item: WireItem, context: FindContext): Segment[] {
 export function exportText(item: WireItem, context: FindContext) {
   if (item.kind === 'user') return item.text;
   if (item.kind !== 'assistant') return findSegments(item, context).map(part => part.text).join('\n');
-  return [...item.blocks.flatMap((block, index) => block.type === 'text' ? visibleText(block) ? [block.text] : [] : blockSegments(item, index, context).map(part => part.text)), item.error].filter(Boolean).join('\n');
+  return [...item.blocks.flatMap((block, index) => block.type === 'text' ? visibleText(block) ? [block.text] : [] : blockSegments(item, index, context).map(part => part.text)), context.open?.({ kind: 'item', seq: item.seq }) ? '' : item.error].filter(Boolean).join('\n');
 }
 
 export function matchesIn(segment: Segment, needle: string): number[] {

@@ -91,12 +91,12 @@ export function createView(options: ViewOptions) {
   };
   const { attached } = options;
   const pendingPrompts = prompts(topic => resolveTopic(topics, topic));
-  let compaction: { value: Root['value']; working: boolean; since?: number } | undefined;
+  let compaction: { value: Root['value']; turn?: StateData["turn"] } | undefined;
   let compactRequest: { ended: boolean; topic?: TopicId } | undefined;
   let life: Life = { type: "starting" };
   let closed = false;
   const stopping = () => closed || options.closed();
-  const state: Omit<Own, "life" | "queue"> = { bash: [], get compaction() { return compaction ? "running" : "idle"; }, working: false, aborted: false, name: options.name ?? "", levels: [], cwd: options.cwd, home: options.home, dialogs: [], statuses: {} };
+  const state: Omit<Own, "life" | "queue"> = { bash: [], get compaction() { return compaction ? "running" : "idle"; }, aborted: false, name: options.name ?? "", levels: [], cwd: options.cwd, home: options.home, dialogs: [], statuses: {} };
   const queue = () => pendingPrompts.view();
   const own = (): Own => ({ ...state, queue: queue(), life });
   let root: Root = { value: "idle", message: "" };
@@ -141,7 +141,7 @@ export function createView(options: ViewOptions) {
     if (compactRequest) compactRequest.ended = true;
     if (result.type !== 'done') feed.command({ type: "compaction", state: result }, compactRequest?.topic);
     if (compaction && !willRetry) {
-      state.working = compaction.working; state.since = compaction.since;
+      if (compaction.turn) state.turn = compaction.turn; else delete state.turn;
       status(result.type === "failed" ? "error" : compaction.value, lastText);
     }
     compaction = undefined;
@@ -150,7 +150,7 @@ export function createView(options: ViewOptions) {
   const fail = (error: unknown) => {
     cancelNames(); cancelDialogs();
     life = { type: "failed", at: Date.now(), message: errorText(error) };
-    state.working = false; delete state.since; state.statuses = {}; dropBash();
+    delete state.turn; state.statuses = {}; dropBash();
     process.stderr.write(`koa: ${life.message}\n`);
     status("clear", lastText); publish(true);
   };
@@ -164,7 +164,7 @@ export function createView(options: ViewOptions) {
   const levels = (notify = true) => { state.levels = options.agent().session.getAvailableThinkingLevels(); if (notify) publish(); };
   const rebuild = () => {
     const { session } = options.agent();
-    const completed: Bash[] = state.working ? [] : state.bash.filter(item => item.phase === "completed");
+    const completed: Bash[] = state.turn ? [] : state.bash.filter(item => item.phase === "completed");
     const previous = state.bash;
     state.bash = previous.filter(item => !completed.includes(item));
     try {
@@ -201,7 +201,7 @@ export function createView(options: ViewOptions) {
   const dropBash = () => { clearTimeout(bashTimer); bashTimer = undefined; state.bash = []; };
   let bashSerial = 0;
   const settleBash = () => {
-    if (state.working || !state.bash.some(item => item.phase === "completed")) return;
+    if (state.turn || !state.bash.some(item => item.phase === "completed")) return;
     rebuild();
   };
   const unrecorded: Extract<AgentSessionEvent, { type: 'message_end' }>['message'][] = [];
@@ -268,10 +268,10 @@ export function createView(options: ViewOptions) {
       case "tool_execution_start": feed.toolRunning(event.toolCallId, Date.now()); break;
       case "tool_execution_update": feed.toolPartial(event.toolCallId, event.partialResult.content); break;
       case "tool_execution_end": if (["spawn_agent", "message_agent", "list_agents", "stop_agent"].includes(event.toolName)) options.agentsChanged(); feed.toolDone(event.toolCallId, event.result.content, event.isError, Date.now(), event.durationMs, event.result.structuredContent, event.result.details); break;
-      case "agent_start": state.working = true; state.since = Date.now(); state.aborted = false; outcome = "done"; status("working", lastText); publish(); wake('agent_start'); break;
-      case "compaction_start": compaction ??= { value: root.value, working: state.working, since: state.since }; feed.command({ type: "compaction", state: { type: "running" } }, compactRequest?.topic); state.working = true; state.since ??= Date.now(); status("working", lastText); publish(); break;
+      case "agent_start": state.turn = { since: Date.now(), from: feed.items().length }; state.aborted = false; outcome = "done"; status("working", lastText); publish(); wake('agent_start'); break;
+      case "compaction_start": compaction ??= { value: root.value, ...(state.turn ? { turn: state.turn } : {}) }; state.turn ??= { since: Date.now(), from: feed.items().length }; feed.command({ type: "compaction", state: { type: "running" } }, compactRequest?.topic); status("working", lastText); publish(); break;
       case "agent_settled":
-        state.working = false; delete state.since; state.aborted = event.aborted; state.sessionFile = options.agent().session.sessionFile;
+        delete state.turn; state.aborted = event.aborted; state.sessionFile = options.agent().session.sessionFile;
         status(event.aborted ? "idle" : outcome, lastText); publish(); stats(); settleBash(); wake('agent_settled');
         break;
       case "queue_update": pendingPrompts.update({ steering: event.steering, followUp: event.followUp }); publish(); break;
@@ -297,7 +297,7 @@ export function createView(options: ViewOptions) {
     unread = undefined;
     cancelNames(); wake('stopped');
     topics = noTopics(); completedTopics.length = 0; unrecorded.length = 0;
-    state.working = false; state.aborted = false; delete state.since; delete state.editor; delete state.context;
+    state.aborted = false; delete state.turn; delete state.editor; delete state.context;
     options.cancelEditor(); dropBash(); pendingPrompts.reset(); userAttachments = []; userWarning = undefined; attached.reset();
     compaction = undefined; outcome = "done"; lastText = ""; state.statuses = {};
     status("idle", "");
@@ -351,7 +351,7 @@ export function createView(options: ViewOptions) {
     queueChain = next.catch(() => undefined);
     return next;
   };
-  const reloadBusy = () => !running() || state.working || compaction || compactRequest && !compactRequest.ended || state.bash.some(item => item.phase !== "completed") || pendingPrompts.view().steering.length || pendingPrompts.view().followUp.length || state.dialogs.length;
+  const reloadBusy = () => !running() || !!state.turn || compaction || compactRequest && !compactRequest.ended || state.bash.some(item => item.phase !== "completed") || pendingPrompts.view().steering.length || pendingPrompts.view().followUp.length || state.dialogs.length;
   const hooks = {
     ui: dialogApi,
     onEvent: event,

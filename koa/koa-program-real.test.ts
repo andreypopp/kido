@@ -13,7 +13,7 @@ type App = Awaited<ReturnType<typeof realFixture>>;
 const send = (app: App, text: string) => app.post("prompt", { text, mode: "prompt", attachments: [] });
 const note = (text: string) => ofType("item", record => record.item.kind === "notify" && record.item.text.text.includes(text));
 const compaction = (state: string) => ofType("item", record => record.item.kind === "command" && record.item.result.type === "compaction" && record.item.result.state.type === state);
-const idle = () => ofType("state", record => record.compaction === "idle" && !record.working);
+const idle = () => ofType("state", record => record.compaction === "idle" && !record.turn);
 const assistantEntry = (text: string, timestamp: number) => ({ role: "assistant" as const, content: [{ type: "text" as const, text }], api: "openai-completions", provider: "fake", model: "fake-model", usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, totalTokens: 15, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } }, stopReason: "stop" as const, timestamp });
 const seeded = (turns: number, extra?: (manager: SessionManager) => void, pad = "") => async ({ cwd, sessions }: { cwd: string; sessions: string }) => {
   const manager = SessionManager.create(cwd, sessions);
@@ -74,7 +74,7 @@ test("model, thinking, statistics, copy and export use real pi", { timeout: 2000
   assert.deepEqual(await (await send(app, '/copy')).json(), { disposition: 'handled', row: false, action: { type: 'warning', text: 'No assistant response to copy.' } });
   const cursor = app.count();
   await send(app, 'Post an answer');
-  await app.until(ofType('state', record => !record.working), cursor);
+  await app.until(ofType('state', record => !record.turn), cursor);
   assert.deepEqual(await (await send(app, '/copy')).json(), { disposition: 'handled', row: false, action: { type: 'copy', text: 'Posted answer' } });
   assert.equal(app.stdout().includes("\x1b]52;"), false);
   assert.equal((await (await send(app, "/export")).json()).row, true);
@@ -136,13 +136,13 @@ test("a bang command streams once, is replayed once and stays out of the provide
 test("a queued prompt is cleared and the turn aborted", { timeout: 20000 }, async t => {
   const app = await realFixture(t, { replies: [{ gate: "turn", text: "late" }] });
   await send(app, "first");
-  await app.until(ofType("state", record => record.working === true));
+  await app.until(ofType("state", record => !!record.turn));
   assert.equal((await app.post("prompt", { text: "second", mode: "steer", attachments: [] })).status, 200);
   await app.until(ofType("state", record => record.queue.steering.length === 1));
   assert.equal((await app.post("queue/clear")).status, 200);
   await app.until(ofType("state", record => record.queue.steering.length === 0));
   assert.equal((await app.post("abort", { target: "turn" })).status, 200);
-  await app.until(ofType("state", record => record.working === false));
+  await app.until(ofType("state", record => !record.turn));
   app.provider.release("turn");
 });
 
@@ -187,7 +187,7 @@ test("a tool call in flight shows a running step before its result", { timeout: 
   assert.equal((await send(app, "go")).status, 200);
   const running = (record: ReturnType<App["records"]>[number]) => record.type === "patch" && record.blocks.some(entry => "block" in entry && entry.block.type === "tool" && entry.block.name === "gated" && entry.block.state.type === "running");
   await app.until(record => running(record));
-  assert.equal(app.records().filter(ofType("state")).at(-1)?.working, true);
+  assert.equal(app.records().filter(ofType("state")).at(-1)?.turn !== undefined, true);
   await writeFile(gate, "");
   await app.until(ofType("item", record => record.item.kind === "assistant" && record.item.blocks.some(block => block.type === "tool" && block.state.type === "done")));
 });
@@ -212,7 +212,7 @@ test("a turn aborted while the model streams ends as aborted, not as an error", 
   await send(app, "go");
   await app.until(ofType("item", record => record.item.kind === "assistant" && JSON.stringify(record.item.blocks).includes("partial answer")));
   assert.equal((await app.post("abort", { target: "turn" })).status, 200);
-  await app.until(ofType("state", record => record.aborted === true && record.working === false));
+  await app.until(ofType("state", record => record.aborted === true && !record.turn));
   const controller = new AbortController();
   t.after(() => controller.abort());
   const replay = await sse(Readable.from((await fetch(app.base + "events", { signal: controller.signal })).body ?? [])).until(ofType("reset"));

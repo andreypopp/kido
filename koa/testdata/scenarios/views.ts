@@ -36,7 +36,7 @@ const subagent = (dir: string): Scenario => ({
   open: [viewState(dir, [root], { agents: links(reviewer) }), reset("epoch1", rootItems)],
   steps: [
     switchTo(dir, root, reviewer, [root, reviewer], "epoch2", reviewerItems, { agents: links(checker), model: { provider: "anthropic", id: "claude-sonnet-5-5" }, context: { tokens: 31000, window: 200000, percent: 15.5 } }),
-    next([viewState(dir, [root, reviewer], { agents: links(checker), working: true, since: at, model: { provider: "anthropic", id: "claude-sonnet-5-5" }, context: { tokens: 31000, window: 200000, percent: 15.5 } })]),
+    next([viewState(dir, [root, reviewer], { agents: links(checker), turn: { since: at, from: 0 }, model: { provider: "anthropic", id: "claude-sonnet-5-5" }, context: { tokens: 31000, window: 200000, percent: 15.5 } })]),
     next([viewState(dir, [root, reviewer], { agents: links(checker), model: { provider: "anthropic", id: "claude-sonnet-5-5" }, context: { tokens: 31000, window: 200000, percent: 15.5 } })]),
     expect({
       on: { method: "POST", path: "/prompt", body: value => same(value, { sessionId: reviewer.id, text: "/new", mode: "prompt", attachments: [] }) },

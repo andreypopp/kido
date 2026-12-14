@@ -5,7 +5,7 @@ import { stateIdle } from '../scenario-parts.ts';
 const ids = ['aaaaaaaa', 'bbbbbbbb', 'cccccccc', 'dddddddd', 'eeeeeeee', 'ffffffff'].map(value => { const id = parseTopicId(value); if (!id) throw Error(value); return id; });
 const widget: Scenarios[string] = dir => {
     const topics: Topic[] = ids.map((id, index) => ({ id, name: ['Stop the server on exit', 'Protocol docs, section 4', 'Release notes', 'Sidebar polish', 'Old investigation', undefined][index], colour: index % 6 as Topic['colour'], archived: index === 4, at: 1700000012000 - index * 10000 }));
-    const state = { ...stateIdle(dir), sessionId: 'widget-session', first: ids[0], topics, working: true, since: 1700000010000, queue: { steering: [{ topic: ids[2]!, text: 'Use the short form of the notes.', attachments: [] }], followUp: [] } };
+    const state = { ...stateIdle(dir), sessionId: 'widget-session', first: ids[0], topics, turn: { since: 1700000010000, from: 0 }, queue: { steering: [{ topic: ids[2]!, text: 'Use the short form of the notes.', attachments: [] }], followUp: [] } };
     const base = { revision: 0, at: 1700000010000, final: true };
     const items: WireItem[] = [];
     for (let index = 0; index < 2; index++) {
@@ -13,7 +13,7 @@ const widget: Scenarios[string] = dir => {
       items.push({ ...base, seq: index * 2 + 1, kind: 'assistant', topic: ids[0], blocks: [{ type: 'text', text: 'The server keeps each pane until its program exits. The client can leave and return without changing the pane.' }], stop: 'stop', error: '' });
     }
     items.push({ ...base, seq: 4, kind: 'user', topic: ids[1], text: 'Check the protocol wording.', images: [], attachments: [] }, { ...base, seq: 5, kind: 'assistant', topic: ids[1], blocks: [{ type: 'text', text: 'The documentation follows the wire contract.' }], stop: 'stop', error: '' });
-    const waiting = { ...state, working: false };
+    const waiting = { ...state };
     return { files: {}, open: [state, { type: 'reset', epoch: 'widget', items, more: false }], steps: [
       next([{ type: 'item', item: { ...base, seq: 6, kind: 'assistant', topic: ids[1], blocks: [{ type: 'text', text: 'Check the documentation update from another client.' }], stop: 'stop', error: '' } }]),
       expect({ on: { method: 'POST', path: '/prompt', body: value => same(value, { sessionId: 'widget-session', topic: ids[5], text: "Can the sidebar show a job's log in a float?", mode: 'prompt', attachments: [] }) }, before: [{ ...state, dialogs: [] }, { type: 'item', item: { ...base, seq: 7, kind: 'user', topic: ids[5], text: "Can the sidebar show a job's log in a float?", images: [], attachments: [] } }], reply: { status: 200, json: { disposition: 'started' } } }),

@@ -130,13 +130,41 @@ export function runParts(item: WireItem | undefined): RunPart[] {
   }
 }
 export type Trailing = { owner: Source; failed: boolean };
-export type Runs = { owners: Map<string, Source>; trailing: Map<number, Trailing>; steps: Map<string, Source[]>; tail?: Source };
-export function runs(list: readonly WireItem[], breaks: ReadonlySet<number>, filing?: Filing): Runs {
+export type Runs = { owners: Map<string, Source>; trailing: Map<number, Trailing>; steps: Map<string, Source[]> };
+export function liveSource(item: WireItem, source: Source): boolean {
+  if (item.kind === 'command') return item.result.type === 'compaction' && item.result.state.type === 'running';
+  if (item.kind !== 'assistant' || source.kind !== 'block' || item.stop === 'aborted') return false;
+  const block = item.blocks[source.index];
+  return block.type === 'tool' ? block.state.type === 'running' || block.state.type === 'pending' : block.type !== 'text' && !item.final && block.ended === undefined;
+}
+const endOf = (item: WireItem, source: Source) => { const block = item.kind === 'assistant' && source.kind === 'block' ? item.blocks[source.index] : undefined;
+  return block && block.type !== 'text' ? block.ended ?? (block.type === 'tool' && block.started !== undefined && block.durationMs !== undefined
+    ? block.started + block.durationMs : item.at) : item.at; };
+export type Open = { steps: Source[]; open: ReadonlySet<string> };
+export function openWork(items: readonly WireItem[], from: number, closedAt?: number): Open {
+  const live: Source[] = [];
+  let suffix: { item: WireItem; source: Source }[] = [];
+  for (const item of items) {
+    if (item.seq < from) continue;
+    for (const part of runParts(item)) {
+      if (part.kind === 'boundary') { live.push(...suffix.filter(step => liveSource(step.item, step.source)).map(step => step.source)); suffix = []; }
+      else if (part.kind === 'step' || suffix.length || liveSource(item, part.source)) suffix.push({ item, source: part.source });
+    }
+  }
+  const open = suffix.filter(step => closedAt === undefined || liveSource(step.item, step.source) || endOf(step.item, step.source) > closedAt)
+    .map(step => step.source);
+  return { steps: [...live, ...open], open: new Set(open.map(sourceKey)) };
+}
+export function runs(list: readonly WireItem[], breaks: ReadonlySet<number>, filing?: Filing, open: ReadonlySet<string> = new Set()): Runs {
   const owners = new Map<string, Source>(), trailing = new Map<number, Trailing>(), order: (Source | undefined)[] = [];
   let tail: Source | undefined;
   for (const item of list) {
     if (breaks.has(item.seq)) tail = undefined;
     for (const part of runParts(item)) {
+      if (part.kind !== 'boundary' && open.has(sourceKey(part.source))) {
+        if (part.kind === 'step') { owners.set(sourceKey(part.source), tail ?? part.source); tail ??= part.source; }
+        continue;
+      }
       order.push(part.kind === 'boundary' ? undefined : part.source);
       if (part.kind === 'boundary') { tail = undefined; continue; }
       if (part.kind === 'notice' && !tail) continue;
@@ -144,7 +172,9 @@ export function runs(list: readonly WireItem[], breaks: ReadonlySet<number>, fil
       owners.set(sourceKey(part.source), owner); tail = owner;
     }
   }
-  if (filing) trail(list, filing, owners, trailing);
+  if (filing) trail(list, filing, owners, trailing, open);
+  for (const [key, owner] of owners) { let next = owner; for (let hop = 0; hop < 8; hop++) { const folded = owners.get(sourceKey(next));
+    if (!folded || sourceKey(folded) === sourceKey(next)) break; next = folded; } if (next !== owner) owners.set(key, next); }
   const steps = new Map<string, Source[]>();
   for (const source of order) {
     const owner = source && owners.get(sourceKey(source));
@@ -152,19 +182,21 @@ export function runs(list: readonly WireItem[], breaks: ReadonlySet<number>, fil
     const known = steps.get(sourceKey(owner));
     if (known) known.push(source); else steps.set(sourceKey(owner), [source]);
   }
-  const last = order.at(-1);
-  return { owners, trailing, steps, tail: last && owners.get(sourceKey(last)) };
+  return { owners, trailing, steps };
 }
-function trail(list: readonly WireItem[], filing: Filing, owners: Map<string, Source>, trailing: Map<number, Trailing>) {
+const failedPart = (item: WireItem, source: Source) => item.kind === 'assistant' && (source.kind === 'item' ? !!item.error : (block => block.type === 'tool'
+  && block.state.type === 'done' && !!block.state.error)(item.blocks[source.index]));
+function trail(list: readonly WireItem[], filing: Filing, owners: Map<string, Source>, trailing: Map<number, Trailing>, open: ReadonlySet<string>) {
   const from = (seq: number) => { let low = 0, high = list.length; while (low < high) { const middle = (low + high) >> 1; if (list[middle].seq < seq) low = middle + 1; else high = middle; } return low; };
+  const closed = (item: WireItem) => runParts(item).flatMap(part => part.kind === 'boundary' || open.has(sourceKey(part.source)) ? [] : [part.source]);
   for (const [post, segment] of filing.folded) {
     if (!segment.span || segment.tailFrom === undefined) continue;
     let owner: Source | undefined, failed = false, hasTail = false;
     for (let at = from(segment.span.first.seq); at < list.length && list[at].seq <= segment.span.last.seq; at++) {
-      const item = list[at], parts = runParts(item);
-      if (item.seq < segment.tailFrom) { for (const part of parts) if (part.kind === 'step') owner = owners.get(sourceKey(part.source)) ?? owner; continue; }
-      hasTail ||= parts.some(part => part.kind !== 'boundary');
-      if (item.kind === 'assistant' && (item.error || item.blocks.some(block => block.type === 'tool' && block.state.type === 'done' && block.state.error))) failed = true;
+      const item = list[at], sources = closed(item);
+      if (item.seq < segment.tailFrom) { for (const source of sources) owner = owners.get(sourceKey(source)) ?? owner; continue; }
+      hasTail ||= sources.length > 0;
+      if (sources.some(source => failedPart(item, source))) failed = true;
     }
     if (hasTail) trailing.set(post, { owner: owner ?? { kind: 'item', seq: post }, failed });
   }
@@ -172,7 +204,7 @@ function trail(list: readonly WireItem[], filing: Filing, owners: Map<string, So
     const segment = filing.segments.get(item.seq);
     if (segment?.tailFrom === undefined || item.seq < segment.tailFrom || segment.end.type !== 'posts') continue;
     const run = trailing.get(segment.end.messages[segment.end.messages.length - 1].seq);
-    for (const part of runParts(item)) if (part.kind !== 'boundary') { if (run) owners.set(sourceKey(part.source), run.owner); else owners.delete(sourceKey(part.source)); }
+    for (const source of closed(item)) { if (run) owners.set(sourceKey(source), run.owner); else owners.delete(sourceKey(source)); }
   }
 }
 

@@ -3,7 +3,6 @@ import { relationWords, type AgentRef, type JobRef, type TopicId } from '../../r
 import { pathArg, type WireItem } from '../../koa-records.ts';
 import { runParts, sourceKey, type Source } from '../../runs.ts';
 import { scoped } from '../http.ts';
-import { dots } from '../working.ts';
 import { node, setText, type Ctx, type RowView } from './dom.ts';
 import { prose, mentionOf, timestamp } from './row-text.ts';
 import { noticeRow } from './row-plain.ts';
@@ -16,23 +15,19 @@ type Entry = { step: Step; value: Step & { args: Record<string, unknown>; file: 
 type StepMarks = {
   key: string; shape: string; links: string; cwd: string; card?: NonNullable<ReturnType<typeof stepInfo>['card']>; child: HTMLElement; sum: HTMLElement;
     name?: HTMLElement;
-  label: HTMLElement; after: HTMLElement; tail: HTMLElement[]; tailKey: string; result: HTMLElement; time: HTMLElement; detail: HTMLElement; current: Step;
-    live: boolean;
-  file?: string; postName?: HTMLElement; show?: () => void; images?: ReturnType<typeof thumbnails>; dots?: HTMLElement; clock?: number;
+  label: HTMLElement; tail: HTMLElement[]; tailKey: string; result: HTMLElement; time: HTMLElement; detail: HTMLElement; current: Step;
+  file?: string; postName?: HTMLElement; show?: () => void; images?: ReturnType<typeof thumbnails>;
 };
-type RunMarks = { summary: HTMLElement; names: HTMLElement; namesKey: string; steps: StepMarks[]; active: boolean; start?: number; dots?: HTMLElement;
-  dur?: { el: HTMLElement; shape: string } };
+type RunMarks = { summary: HTMLElement; names: HTMLElement; namesKey: string; steps: StepMarks[]; dur?: { el: HTMLElement; shape: string } };
 
 const homePath = (ctx: Ctx, value: string) => { const home = ctx.host.state().home; return home && (value === home || value.startsWith(home + '/'))
   ? '~' + value.slice(home.length) : value; };
 export const duration = (ms: number | undefined) => ms === undefined ? '' : ms < 100 ? Math.round(ms) + 'ms' : ms >= 60000 ? Math.floor(ms / 60000)
   + 'm' + String(Math.floor(ms / 1000) % 60).padStart(2, '0') + 's' : Number((ms / 1000).toFixed(1)) + 's';
-const worked = (ms: number) => { const seconds = Math.max(1, Math.ceil(ms / 1000)); return seconds < 60 ? seconds + 's' : seconds < 3600
+export const worked = (ms: number) => { const seconds = Math.max(1, Math.ceil(ms / 1000)); return seconds < 60 ? seconds + 's' : seconds < 3600
   ? Math.floor(seconds / 60) + 'm ' + seconds % 60 + 's' : Math.floor(seconds / 3600) + 'h ' + Math.floor(seconds % 3600 / 60) + 'm'; };
-const isLive = (step: Step) => step.kind === 'block' && !step.item.final && step.item.stop !== 'aborted' && (step.block.type === 'tool'
-  ? step.block.state.type === 'running' || step.block.state.type === 'pending' : step.block.ended === undefined);
 const stepShape = (step: Step) => step.kind !== 'block' ? step.kind : step.block.type === 'tool' ? 'tool:' + step.block.name : step.block.type;
-const stepFailed = (step: Step) => step.kind === 'block' && step.block.type === 'tool' && step.block.state.type === 'done' && step.block.state.error;
+export const stepFailed = (step: Step) => step.kind === 'block' && step.block.type === 'tool' && step.block.state.type === 'done' && step.block.state.error;
 
 function who(ctx: Ctx, ref: AgentRef) {
   const state = ctx.host.state();
@@ -117,7 +112,7 @@ export function fold(ctx: Ctx, view: HTMLElement, key: string, line: HTMLElement
 }
 
 export function bareRun() {
-  const row = node('div', undefined, 'ko-run transcript-run working'), line = node('div', undefined, 'ko-run-line'), sum = node('span', undefined,
+  const row = node('div', undefined, 'ko-run transcript-run'), line = node('div', undefined, 'ko-run-line'), sum = node('span', undefined,
     'ko-run-summary');
   line.append(sum); row.append(line); return { row, line, sum };
 }
@@ -131,8 +126,8 @@ function stepMarks(ctx: Ctx, step: Step): StepMarks {
     'ko-run-body');
   if (name) sum.append(name, ' ');
   sum.append(label, ' '); outcome.append(result, time); row.append(node('span', '›', 'ko-run-mark'), sum, outcome);
-  const marks: StepMarks = { key: step.key, shape: stepShape(step), links: '', cwd: '', child, sum, name, label, after: name ?? label, tail: [], tailKey: '',
-    result, time, detail, current: step, live: false };
+  const marks: StepMarks = { key: step.key, shape: stepShape(step), links: '', cwd: '', child, sum, name, label, tail: [], tailKey: '', result, time, detail,
+    current: step };
   fold(ctx, child, step.key, row, detail, () => marks.show?.());
   return marks;
 }
@@ -184,15 +179,15 @@ export function noticeDisclosure(ctx: Ctx, marks: StepMarks) {
   else { marks.child.classList.remove('ko-run-open'); ctx.folds.delete(marks.key); line?.removeAttribute('role'); line?.removeAttribute('aria-expanded'); }
 }
 
+export const stepDuration = (step: Step, aborted = false) => {
+  if (step.kind !== 'block') return undefined;
+  const block = step.block, ended = block.ended ?? (aborted ? step.item.ended : undefined);
+  return (block.type === 'tool' ? block.durationMs : undefined) ?? (block.started !== undefined && ended !== undefined ? ended - block.started : undefined);
+};
 function stepTime(marks: StepMarks, step: Step, info: ReturnType<typeof stepInfo>) {
-  const block = step.kind === 'block' ? step.block : undefined, error = stepFailed(step) || info.failed;
-  const result = info.aborted ? 'aborted' : '', ended = block?.ended ?? (info.aborted && step.kind === 'block' ? step.item.ended : !step.item.final
-    ? Date.now() : undefined);
-  marks.clock = block?.started !== undefined && block.ended === undefined && !result && !step.item.final && (block.type !== 'tool'
-    || block.durationMs === undefined) ? block.started : undefined;
+  const error = stepFailed(step) || info.failed, result = info.aborted ? 'aborted' : '';
   setText(marks.result, result); marks.result.className = error ? 'ko-run-error' : '';
-  setText(marks.time, step.kind !== 'block' ? timestamp(step.item.at) : (result ? ' ' : '') + duration((block?.type === 'tool'
-    ? block.durationMs : undefined) ?? (block?.started !== undefined && ended !== undefined ? ended - block.started : undefined)));
+  setText(marks.time, step.kind !== 'block' ? timestamp(step.item.at) : (result ? ' ' : '') + duration(stepDuration(step, !!info.aborted)));
   marks.time.className = 'ko-time' + (step.kind === 'block' && !info.card && error ? ' ko-run-error' : '');
 }
 
@@ -202,7 +197,7 @@ function patchStep(ctx: Ctx, marks: StepMarks, entry: Entry, links: string, slot
   const changed = step.kind === 'block' ? previous.kind !== 'block' || previous.block !== step.block : previous.kind !== step.kind
     || previous.item !== step.item;
   const detailsChanged = (info.card ? marks.card !== info.card || marks.links !== links : changed || marks.cwd !== cwd) || !marks.tail.length;
-  marks.current = step; marks.live = isLive(step);
+  marks.current = step;
   if (step.file !== marks.file) {
     marks.file = step.file;
     if (step.file && step.kind === 'block') ctx.host.previewFile(marks.label, '/steps/' + step.item.seq + '/' + step.index + '/file');
@@ -253,7 +248,7 @@ function patchStep(ctx: Ctx, marks: StepMarks, entry: Entry, links: string, slot
   if (ctx.folds.get(step.key)) marks.show?.();
 }
 
-function entries(ctx: Ctx, input: Step[]): Entry[] {
+export function entries(ctx: Ctx, input: Step[]): Entry[] {
   return input.map(step => { const block = step.kind === 'block' ? step.block : undefined; const value = { ...step, args: block?.type === 'tool'
     ? toolArgs(block) : {}, file: block ? pathArg(block) : undefined }; return { step, value, info: stepInfo(value, (id: TopicId) =>
       ctx.host.topicName(id)) }; });
@@ -294,14 +289,13 @@ function patchRunLine(ctx: Ctx, marks: RunMarks, list: Entry[], end: (from: numb
     stop = Math.max(stop, from, block.ended ?? (block.type === 'tool' && block.durationMs !== undefined ? from + block.durationMs : from),
       step.item.ended ?? from);
   }
-  marks.start = start === Infinity ? undefined : start;
   if (blocks) {
-    const text = worked(marks.start === undefined ? 0 : (marks.active ? Date.now() : end(stop)) - marks.start);
-    const shape = (marks.active ? 'live' : 'worked') + (aborted ? ':aborted' : ''), dur = marks.dur?.el ?? node('span', undefined, 'dur');
+    const text = worked(start === Infinity ? 0 : end(stop) - start);
+    const shape = aborted ? 'aborted' : 'worked', dur = marks.dur?.el ?? node('span', undefined, 'dur');
     setText(dur, text);
     if (marks.dur?.shape !== shape || dur.parentNode !== marks.names) {
       marks.dur = { el: dur, shape };
-      marks.names.replaceChildren(...(marks.active ? [] : ['Worked for ']), dur);
+      marks.names.replaceChildren('Worked for ', dur);
       if (aborted) marks.names.append(' ', node('span', '· aborted', 'ab'));
     }
     const line = marks.summary.parentElement;
@@ -309,9 +303,9 @@ function patchRunLine(ctx: Ctx, marks: RunMarks, list: Entry[], end: (from: numb
   }
 }
 
-function stepsOf(ctx: Ctx, sources: readonly Source[]): Step[] {
+export function stepsOf(lookup: (seq: number) => WireItem | undefined, sources: readonly Source[]): Step[] {
   return sources.flatMap((source): Step[] => {
-    const item = ctx.item(source.seq), key = sourceKey(source);
+    const item = lookup(source.seq), key = sourceKey(source);
     if (!item) return [];
     if (source.kind === 'block') { const block = item.kind === 'assistant' ? item.blocks[source.index] : undefined; return item.kind === 'assistant' && block
       && block.type !== 'text' ? [{ kind: 'block', item, block, index: source.index, key }] : []; }
@@ -325,15 +319,14 @@ function stepsOf(ctx: Ctx, sources: readonly Source[]): Step[] {
 export function runView(ctx: Ctx, key: string, changed: () => void) {
   const slots = new Map<string, HTMLButtonElement>();
   const { row: view, line, sum: summary } = bareRun(), names = node('span', undefined, 'names'), children = node('div', undefined, 'ko-run-steps');
-  view.classList.remove('working'); line.insertBefore(node('span', '›', 'ko-run-mark'), summary); summary.insertBefore(names, summary.firstChild);
-  const marks: RunMarks = { summary, names, namesKey: '', steps: [], active: false };
+  line.insertBefore(node('span', '›', 'ko-run-mark'), summary); summary.insertBefore(names, summary.firstChild);
+  const marks: RunMarks = { summary, names, namesKey: '', steps: [] };
   fold(ctx, view, key, line, children, undefined, 'ko-run-open', changed);
   let previous: string | undefined;
-  const patch = (input: Step[], active: boolean, dotted: boolean, end: (from: number) => number, relayout: boolean) => {
+  const patch = (input: Step[], end: (from: number) => number, relayout: boolean) => {
     const links = JSON.stringify(ctx.host.state().agents), cwd = homePath(ctx, ctx.host.state().cwd), signature = links + cwd + input.map(step =>
       step.key).join();
     const list = entries(ctx, input), known = new Map(marks.steps.map(record => [record.key, record]));
-    marks.active = active;
     const same = previous === signature && marks.steps.length === input.length && input.every((step, index) => {
       const old = marks.steps[index].current;
       return old.key === step.key && (step.kind === 'block'
@@ -354,25 +347,10 @@ export function runView(ctx: Ctx, key: string, changed: () => void) {
       marks.steps.forEach((record, index) => { if (children.children[index] !== record.child) children.insertBefore(record.child,
         children.children[index] ?? null); });
       for (const record of marks.steps) noticeDisclosure(ctx, record);
-    } else input.forEach((step, index) => { marks.steps[index].current = step; if (active) stepTime(marks.steps[index], step, list[index].info); });
+    } else input.forEach((step, index) => { marks.steps[index].current = step; });
     patchRunLine(ctx, marks, list, end, links);
-    const open = ctx.folds.get(key) === true;
-    if (dotted) { marks.dots ??= dots(); if (marks.dots.parentNode !== summary || marks.dots.nextSibling !== names) summary.insertBefore(marks.dots, names); }
-    else { marks.dots?.remove(); marks.dots = undefined; }
-    for (const step of marks.steps) {
-      if (dotted && open && step.live) { step.dots ??= dots(); if (step.dots.parentNode !== step.sum
-        || step.dots.previousSibling !== step.after) step.sum.insertBefore(step.dots, step.after.nextSibling); }
-      else { step.dots?.remove(); step.dots = undefined; }
-    }
   };
-  const tick = () => {
-    if (!marks.active) return;
-    const before = view.textContent?.length, now = Date.now();
-    if (marks.dur && marks.start !== undefined) setText(marks.dur.el, worked(now - marks.start));
-    for (const step of marks.steps) if (step.clock !== undefined) setText(step.time, duration(now - step.clock));
-    if (view.textContent?.length !== before) ctx.mark(view);
-  };
-  return { view, patch, tick };
+  return { view, patch };
 }
 
 export function runRow(ctx: Ctx, row: Extract<Row, { kind: 'run' }>): RowView {
@@ -397,10 +375,9 @@ export function runRow(ctx: Ctx, row: Extract<Row, { kind: 'run' }>): RowView {
       if (next.kind !== 'run') return;
       row = next;
       el.dataset.seq = String(row.seq);
-      run.patch(stepsOf(ctx, row.steps), row.active, row.dots, end, relayout);
+      run.patch(stepsOf(seq => ctx.item(seq), row.steps), end, relayout);
       ctx.mark(el);
     },
-    tick: run.tick,
     dispose() {},
   };
   return self;

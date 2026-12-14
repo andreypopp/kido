@@ -30,7 +30,7 @@ export const scenarios: Scenarios = {
       { ...base, seq: 9, kind: 'user', topic: A, text: 'Show me that failure.', images: [], attachments: [] },
       { ...base, seq: 10, kind: 'assistant', final: false, blocks: [{ type: 'output', text: 'Check the attached clients before the stop.' }], stop: 'pending', error: '' },
     ];
-    return { open: [{ ...stateIdle(dir), sessionId: session, sessionFile: '/saved/all-topics.jsonl', first: A, topics, working: true, since }, { type: 'reset', epoch: 'all-topics', items, more: false }], steps: [], files: {} };
+    return { open: [{ ...stateIdle(dir), sessionId: session, sessionFile: '/saved/all-topics.jsonl', first: A, topics, turn: { since, from: 9 } }, { type: 'reset', epoch: 'all-topics', items, more: false }], steps: [], files: {} };
   },
   nativeDrag: dir => {
     const state = { ...stateIdle(dir), sessionId: session, first: A, topics: [
@@ -50,7 +50,7 @@ export const scenarios: Scenarios = {
       { id: A, name: 'Alpha', colour: 0 as const, archived: false, at: since },
       { id: B, name: 'Beta', colour: 1 as const, archived: false, at: since - 10000 },
       { id: C, name: 'Gamma', colour: 2 as const, archived: false, at: 0 },
-    ], working: true, since,
+    ], turn: { since, from: 0 },
     dialogs: [{ method: 'confirm' as const, id: 'alpha-question', title: 'Alpha decision', message: 'Continue Alpha?' }],
     queue: { steering: [{ topic: A, text: 'Alpha steering', attachments: [] }, { topic: B, text: 'Beta queued', attachments: [] }], followUp: [{ topic: C, text: 'Gamma queued', attachments: [] }] } };
     const base = { revision: 1, at: since - 10000, final: true };

@@ -25,7 +25,7 @@ async function finished(app: App, text: string, topic = A) {
   const cursor = app.count();
   assert.equal((await send(app, text, topic)).status, 200);
   await app.until(ofType('item', record => record.item.kind === 'assistant' && record.item.final), cursor);
-  await app.until(ofType('state', record => !record.working), app.count() - 1);
+  await app.until(ofType('state', record => !record.turn), app.count() - 1);
 }
 test('a selected child-only topic stays readable without activity after archive and restore', { timeout: 15000 }, async t => {
   const app = await realFixture(t, { panes: [selfPane()], settings: { koa: { topics: { model: 'off' } } }, replies: [
@@ -107,7 +107,7 @@ test('unit3 cross-topic Return steers during work and explicit follow-up keeps i
     assert.equal(queued.queue.steering.find(row => row.text === 'B steer')?.topic, B);
     assert.equal(queued.queue.followUp.find(row => row.text === 'A follow')?.topic, A);
   } finally { app.provider.release('working'); }
-  await app.until(ofType('state', record => !record.working && !record.queue.steering.length && !record.queue.followUp.length), cursor);
+  await app.until(ofType('state', record => !record.turn && !record.queue.steering.length && !record.queue.followUp.length), cursor);
   assert.ok(app.provider.requests.some(request => JSON.stringify(request.body.messages).includes('B steer')));
   assert.ok(app.provider.requests.some(request => JSON.stringify(request.body.messages).includes('A follow')));
   assert.deepEqual(app.provider.violations, []);
@@ -126,7 +126,7 @@ test('archive notices enter context without a turn or a page row', { timeout: 15
   assert.equal(notices()[0].content, `[topic ${A}: Archive subject] The user renamed this topic from "New topic" to "Archive subject".`);
   assert.equal(notices()[1].content, `[topic ${A}: Archive subject] The user archived this topic. Post into it only when it has new input.`);
   assert.equal(notices()[1].display, false);
-  assert.equal(state(app).working, false); assert.equal(app.provider.requests.length, 1);
+  assert.equal(state(app).turn, undefined); assert.equal(app.provider.requests.length, 1);
   assert.deepEqual((await pageItems(app)).items, before.items);
   assert.equal(app.records().slice(cursor).filter(ofType('item')).length, 0);
   await app.post('topics/archive', { topic: A, archived: true });
@@ -159,7 +159,7 @@ test('root posts go to their topics and copy excludes plain model output', { tim
   const other = s.topics.find(topic => topic.name === 'Another subject'); assert.ok(other);
   await app.post('topics/archive', { topic: other.id, archived: true });
   app.provider.release('list');
-  await app.until(ofType('state', record => !record.working), cursor);
+  await app.until(ofType('state', record => !record.turn), cursor);
   for (const [topic, text] of [[A, 'Answer A'], [other.id, 'Answer B']]) {
     const response = await send(app, '/copy', topic);
     assert.deepEqual(await response.json(), { disposition: 'handled', action: { type: 'copy', text }, row: false });
@@ -230,11 +230,11 @@ test('abort command and turn are independent across topics', { timeout: 15000 },
     await app.until(ofType('state', record => record.bash.some(card => card.phase === 'running')));
     assert.deepEqual((await app.post('abort', { target: 'command' })).status, 200);
     const stopped = await app.until(ofType('state', record => record.bash.some(card => card.phase === 'completed')));
-    assert.deepEqual(stopped.working, true);
+    assert.notEqual(stopped.turn, undefined);
     const cursor = app.count(); await send(app, '!' + gatedCommand('command-two'), B);
     await app.until(ofType('state', record => record.bash.some(card => card.phase === 'running')), cursor);
     assert.deepEqual((await app.post('abort', { target: 'turn' })).status, 200);
-    const idle = await app.until(ofType('state', record => !record.working && record.bash.some(card => card.phase === 'running')), cursor);
+    const idle = await app.until(ofType('state', record => !record.turn && record.bash.some(card => card.phase === 'running')), cursor);
     assert.ok(idle.bash.some(card => card.phase === 'running'));
   } finally { await writeFile(join(app.cwd, 'command-two'), 'release'); app.provider.release('A'); }
 });
@@ -376,7 +376,7 @@ test('a queued topic keeps its user name and colour after delivery', { timeout: 
   app.provider.release('B');
   await pollUntil(() => app.provider.requests.length === 3, 5000, 'rename notice continuation');
   assert.ok(labels(app, 2).includes(`[topic ${B}: Beta work] The user renamed this topic from "New topic" to "Beta work".`));
-  await app.until(ofType('state', record => !record.working && 'topics' in record && record.topics.some(row => row.id === B && row.name === 'Beta work' && row.colour === colour && row.at !== undefined)));
+  await app.until(ofType('state', record => !record.turn && 'topics' in record && record.topics.some(row => row.id === B && row.name === 'Beta work' && row.colour === colour && row.at !== undefined)));
   assert.deepEqual(app.provider.violations, []);
 });
 
@@ -557,7 +557,7 @@ test('queued inputs keep an emptied topic until take-back', { timeout: 15000 }, 
   const app = await realFixture(t, { replies: [{ text: 'first answer' }, { gate: 'B', text: 'target answer' }] });
   await finished(app, 'first');
   await send(app, 'target', B);
-  await app.until(ofType('state', record => record.working && app.provider.requests.length === 2));
+  await app.until(ofType('state', record => !!record.turn && app.provider.requests.length === 2));
   await send(app, 'held A');
   await app.until(ofType('state', record => record.queue.steering.some(row => row.topic === A)));
   const before = await pageItems(app), first = before.items.find(item => item.kind === 'user' && item.text === 'first'); assert.ok(first);
@@ -582,7 +582,7 @@ test('a one-row move persists over a real reopen without rebuilt retopic', { tim
   await finished(app, 'spawn'); await finished(app, 'intervening', B);
   const cursor = app.count(); app.provider.release('child');
   await app.until(ofType('item', record => record.item.kind === 'assistant' && record.item.final && record.item.blocks.some(block => block.type === 'output' && block.text === 'R done')), cursor);
-  await app.until(ofType('state', record => !record.working), app.count() - 1);
+  await app.until(ofType('state', record => !record.turn), app.count() - 1);
   const before = await pageItems(app), user = before.items.find(item => item.kind === 'user' && item.text === 'spawn'), report = before.items.find(item => item.kind === 'agent' && item.inbound.form === 'report'); assert.ok(user && report);
   const start = app.count();
   assert.deepEqual((await app.post('topics/turn', { epoch: before.epoch, seq: user.seq, topic: B })).status, 200);
@@ -686,7 +686,7 @@ test('automatic compaction retains both queued-message topics and their context 
   assert.ok('topics' in compact); assert.deepEqual(compact.topics.map(row=>row.id),[A,B]);
   const cursor=app.count(); app.provider.release('summary');
   await pollUntil(()=>app.provider.requests.some(request=>JSON.stringify(request.body.messages.at(-1)).includes('queued B')));
-  await app.until(ofType('state',record=>!record.working&&record.compaction==='idle'&&!record.queue.steering.length),cursor);
+  await app.until(ofType('state',record=>!record.turn&&record.compaction==='idle'&&!record.queue.steering.length),cursor);
   assert.ok(JSON.stringify(app.provider.requests).includes('[topic bbbbbbbb: New topic]'));
   const current=state(app); assert.ok('topics' in current); assert.deepEqual(current.topics.map(row=>row.id),[A,B]);
   await finished(app,'After compaction',B);

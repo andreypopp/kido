@@ -49,8 +49,10 @@ export function unitsOf(wrapper: HTMLElement, token: Token, frontier: Frontier):
     case 'code': {
       const code = root.querySelector('code');
       if (!code) return [];
-      const done = frontier.kind === 'lines' ? frontier.count : 0, result = boxes(text(code), index => index < done), last = result.at(-1);
-      if (last?.complete) last.bottom = Math.max(last.bottom, relative(root.getBoundingClientRect()).bottom);
+      const box = relative(root.getBoundingClientRect()), done = frontier.kind === 'lines' ? frontier.count : 0, rects = text(code);
+      const result = boxes(root.classList.contains('folded') ? rects.filter(rect => rect.bottom <= box.bottom + .5) : rects, index => index < done);
+      const last = result.at(-1);
+      if (last?.complete) last.bottom = Math.max(last.bottom, box.bottom);
       return result;
     }
     case 'list': {

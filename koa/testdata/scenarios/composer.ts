@@ -6,7 +6,7 @@ const stateIdleSixth = (dir: string): Extract<PageRecord, { type: "state" }> => 
 
 const stateIdleSeventh = (dir: string): Extract<PageRecord, { type: "state" }> => ({ ...stateIdle(dir), context: { tokens: 84003, window: 200000, percent: 42.0015 } });
 
-const stateFailed = (dir: string): Extract<PageRecord, { type: "state" }> => ({ sessionId: "00000000-0000-7000-8000-000000000001", jobs: [], topics: [], merged: [], pathEditor: false, view: { id: "00000000-0000-7000-8000-000000000001", path: [{ id: "00000000-0000-7000-8000-000000000001", name: "ko", type: "agent" }], type: 'root' as const, selection: { type: 'all' as const } }, agents: [], bash: [], compaction: "idle", working: false, aborted: false, name: "koa", levels: [], cwd: `/private${dir}/home/Workspace/kido`, home: `${dir}/home`, dialogs: [], statuses: {}, queue: { steering: [], followUp: [] }, life: { type: "failed", at: 1794330720000, message: "Unknown provider \"nope\". Use --list-models to see available providers/models." }, type: "state" });
+const stateFailed = (dir: string): Extract<PageRecord, { type: "state" }> => ({ sessionId: "00000000-0000-7000-8000-000000000001", jobs: [], topics: [], merged: [], pathEditor: false, view: { id: "00000000-0000-7000-8000-000000000001", path: [{ id: "00000000-0000-7000-8000-000000000001", name: "ko", type: "agent" }], type: 'root' as const, selection: { type: 'all' as const } }, agents: [], bash: [], compaction: "idle", aborted: false, name: "koa", levels: [], cwd: `/private${dir}/home/Workspace/kido`, home: `${dir}/home`, dialogs: [], statuses: {}, queue: { steering: [], followUp: [] }, life: { type: "failed", at: 1794330720000, message: "Unknown provider \"nope\". Use --list-models to see available providers/models." }, type: "state" });
 
 const stateIdleEighth = (dir: string): Extract<PageRecord, { type: "state" }> => ({ ...stateIdle(dir), context: { tokens: 84008, window: 200000, percent: 42.004000000000005 } });
 
@@ -27,7 +27,7 @@ const records = (dir: string): PageRecord[] => ([
 const stepsFromNextNotifyExtensionReleaseTap = (dir: string): Step[] => ([
   next([
     { type: "item", item: { seq: 1, revision: 1, at: 1794330840000, final: true, kind: "notify", level: "error", text: { text: "extension release: tap checkout is dirty, refusing to commit", cut: 0 } } },
-    { ...stateIdleSeventh(dir), working: true, since: 1794330840000 },
+    { ...stateIdleSeventh(dir), turn: { since: 1794330840000, from: 0 } },
     { type: "item", item: { seq: 2, revision: 1, at: 1794330840000, final: false, kind: "assistant", blocks: [], stop: "pending", error: "" } },
     { type: "item", item: { seq: 2, revision: 2, at: 1794330840000, final: false, kind: "assistant", blocks: [{ type: "tool", id: "call_1_0", name: "bash", args: { text: "{\"command\":\"make verify STAGES=unit\"}", cut: 0 }, state: { type: "pending" } }], stop: "toolUse", error: "", ended: 1794330840000 } },
     { type: "patch", seq: 2, baseRevision: 2, revision: 3, blocks: [{ index: 0, block: { type: "tool", id: "call_1_0", name: "bash", args: { text: "{\"command\":\"make verify STAGES=unit\"}", cut: 0 }, state: { type: "running" }, started: 1794330840000 } }], final: false, stop: "toolUse", error: "", ended: 1794330840000 },
@@ -45,7 +45,7 @@ const patchSeq1Rev4Third: PageRecord = { type: "patch", seq: 1, baseRevision: 3,
 
 const stepsFromNextStateWithWorkingAndSince = (dir: string): Step[] => ([
   next([
-    { ...stateIdleSixth(dir), working: true, since: 1794330720000 },
+    { ...stateIdleSixth(dir), turn: { since: 1794330720000, from: 0 } },
     { type: "item", item: { seq: 1, revision: 1, at: 1794330720000, final: false, kind: "assistant", blocks: [], stop: "pending", error: "" } },
     assistantBashSeq1Rev2,
     patchSeq1Rev3Second,
@@ -78,17 +78,17 @@ const recordsSecond = (dir: string): PageRecord[] => ([
 
 const stepsFromNextStateWithWorkingAndSinceSecond = (dir: string): Step[] => ([
   next([
-    { ...stateIdleNinth(dir), working: true, since: 1794330720000 },
+    { ...stateIdleNinth(dir), turn: { since: 1794330720000, from: 0 } },
     { type: "item", item: { seq: 1, revision: 1, at: 1794330720000, final: false, kind: "assistant", blocks: [], stop: "pending", error: "" } },
     { type: "item", item: { seq: 1, revision: 2, at: 1794330720000, final: false, kind: "assistant", blocks: [{ type: "text", text: "Which tap revision? (see the dialog)" }, { type: "tool", id: "call_1_0", name: "ask", args: { text: "{}", cut: 0 }, state: { type: "pending" } }], stop: "toolUse", error: "", ended: 1794330720000 } },
     { type: "patch", seq: 1, baseRevision: 2, revision: 3, blocks: [{ index: 1, block: { type: "tool", id: "call_1_0", name: "ask", args: { text: "{}", cut: 0 }, state: { type: "running" }, started: 1794330720000 } }], final: false, stop: "toolUse", error: "", ended: 1794330720000 },
-    { ...stateIdleNinth(dir), working: true, dialogs: [{ id: "00000000-0000-4000-8000-000000000001", title: "Which tap revision?", method: "input" }], since: 1794330720000 },
+    { ...stateIdleNinth(dir), dialogs: [{ id: "00000000-0000-4000-8000-000000000001", title: "Which tap revision?", method: "input" }], turn: { since: 1794330720000, from: 0 } },
   ]),
 ]);
 
 const stepsFromNextStateWithWorkingAndSinceThird = (dir: string): Step[] => ([
   next([
-    { ...stateIdleSixth(dir), working: true, since: 1794330720000 },
+    { ...stateIdleSixth(dir), turn: { since: 1794330720000, from: 0 } },
     { type: "item", item: { seq: 1, revision: 1, at: 1794330720000, final: false, kind: "assistant", blocks: [], stop: "pending", error: "" } },
     assistantBashSeq1Rev2,
     patchSeq1Rev3Second,
@@ -148,7 +148,7 @@ const phases = {
       expect({ on: { method: "GET", path: "/models" }, reply: { status: 200, json: { models: [{ id: "claude-opus-5-5", provider: "anthropic" }] } } }),
       expect({ on: { method: "POST", path: "/prompt", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001", text: "/thinking", mode: "prompt", attachments: [] }) }, reply: { status: 200, json: { disposition: "handled", row: false, action: { type: "picker", kind: "thinking", search: "" } } } }),
       next([
-        { ...stateIdleSixth(dir), working: true, since: 1794330720000 },
+        { ...stateIdleSixth(dir), turn: { since: 1794330720000, from: 0 } },
       ]),
       next([
         { type: "item", item: { seq: 1, revision: 1, at: 1794330720000, final: false, kind: "assistant", blocks: [], stop: "pending", error: "" } },
@@ -187,7 +187,7 @@ export const scenarios: Scenarios = {
   BandComposer: dir => ({
     open: [
       { type: 'reset', epoch: 'band', items: [{ seq: 0, revision: 0, at: 1794330720000, final: true, kind: 'user', text: 'Check the composer and its queued work.', images: [], attachments: [] }], more: false },
-      { ...stateIdleSixth(dir), working: true, queue: { steering: [{ text: 'Keep the focus in the draft', attachments: [] }], followUp: [{ text: 'Then check the tests', attachments: [] }] } },
+      { ...stateIdleSixth(dir), turn: { since: 0, from: 0 }, queue: { steering: [{ text: 'Keep the focus in the draft', attachments: [] }], followUp: [{ text: 'Then check the tests', attachments: [] }] } },
     ],
     steps: [], files: {},
   }),

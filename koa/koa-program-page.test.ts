@@ -59,13 +59,13 @@ test("page root close is refused for a pane and asks once for a running user com
 test("a root close asks while a turn is running and publishes the question", { timeout: 30000 }, async t => {
   const app = await realFixture(t, { page: true, replies: [{ text: "done", gate: "turn" }] });
   await app.post("prompt", { text: "work", mode: "prompt", attachments: [] });
-  await app.until(ofType("state", record => record.working));
+  await app.until(ofType("state", record => !!record.turn));
   await app.feed({ id: "close-running-turn", kind: "close", text: "" });
   const state = await app.until(ofType("state", record => record.dialogs[0]?.method === "close"));
   await pollUntil(async () => (await app.statusRevisions()).some(revision => revision.status.records.some(record => record.id === "" && record.state === "blocked" && record.kind === "question")), 5000, "accepted root question status");
   app.provider.release("turn");
   assert.equal((await app.post("dialog", { id: state.dialogs[0].id, cancelled: true })).status, 200);
-  await app.until(ofType("state", record => !record.working && !record.dialogs.length));
+  await app.until(ofType("state", record => !record.turn && !record.dialogs.length));
   await app.feed({ id: "close-after-turn", kind: "close", text: "" });
   assert.deepEqual(await app.close, [0, null]);
 });
@@ -85,7 +85,7 @@ test("stdin end shuts down a page koa and its live registry job's descendant", {
   const pids = await Promise.all([pidPath, leaderPath].map(async path => Number(await readFile(path, "utf8"))));
   const alive = (pid: number) => spawnSync("/bin/ps", ["-p", String(pid), "-o", "stat="], { encoding: "utf8" }).stdout.trim();
   assert.ok(pids.every(pid => !!alive(pid)));
-  await app.until(ofType("state", record => !record.working && app.provider.requests.length >= 2));
+  await app.until(ofType("state", record => !record.turn && app.provider.requests.length >= 2));
   await app.feed({ id: "close-live-job", kind: "close", text: "" });
   const asking = await app.until(ofType("state", record => record.dialogs[0]?.method === "close"));
   await pollUntil(async () => (await app.statusRevisions()).some(revision => revision.status.records.some(record => record.id.includes("/j/"))), 5000, "accepted live job status");

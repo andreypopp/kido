@@ -23,11 +23,14 @@ import { createTranscriptHistory } from './transcript-history.ts';
 import { element, node, setText } from './transcript/dom.ts';
 import { timestamp } from './transcript/row-text.ts';
 import { createTranscript } from './transcript/engine.ts';
+import { entries, stepsOf } from './transcript/row-run.ts';
+import { mountWork, workStep } from './work.ts';
+import { liveSource } from '../runs.ts';
 import { createFind } from './transcript/find.ts';
 import { createCopy } from './transcript/copy.ts';
 import { unreadCounts, type Ledger } from './transcript/unread.ts';
 import { parseAnchor, scopeKey, type Anchor, type Scope, type ScrollMemory } from './transcript/scroll.ts';
-import type { Row } from './transcript/rows.ts';
+import type { Done, Row } from './transcript/rows.ts';
 const activeTopic = () => { const selection = topics.shown(); return state.view.type === 'root' && selection.type === 'topic' ? selection.topic : undefined; };
 type DraftTarget = { type: 'new' } | { type: 'topic'; topic: TopicId } | { type: 'agent'; view: string };
 const bottomTarget = (): DraftTarget => { const topic = activeTopic(); return state.view.type !== 'root' ? { type: 'agent', view: state.view.id } : topic ? { type: 'topic', topic } : { type: 'new' }; };
@@ -96,14 +99,13 @@ const savedDrafts = (): PageMemory['drafts'] => [...drafts].filter(([, value]) =
 
 const pathWarnings = new Map<number, string>();
 let pathWarningEpoch = 0;
-let state: State = { jobs: [], topics: [], merged: [], pathEditor: false, view: { id: '', path: [], type: 'root', selection: { type: 'all' } }, agents: [], bash: [], compaction: 'idle', life: { type: 'starting' }, working: false, aborted: false, name: '', levels: [], cwd: '', home: '', statuses: {}, queue: { steering: [], followUp: [] }, dialogs: [] };
+let state: State = { jobs: [], topics: [], merged: [], pathEditor: false, view: { id: '', path: [], type: 'root', selection: { type: 'all' } }, agents: [], bash: [], compaction: 'idle', life: { type: 'starting' }, aborted: false, name: '', levels: [], cwd: '', home: '', statuses: {}, queue: { steering: [], followUp: [] }, dialogs: [] };
 const topics = createTopics({ changed: () => schedule() });
 type Switching = { state: State; reset?: Extract<PageRecord, { type: 'reset' | 'job-reset' }>; records: PageRecord[]; prepared?: 'loading' | 'ready' };
 let switching: Switching | undefined;
 const listedTopics = () => new Set('topics' in state ? state.topics.map(topic => topic.id) : []);
 const liveTopics = () => new Set('topics' in state ? state.topics.filter(topic => !topic.archived).map(topic => topic.id) : []);
 const currentScope = (): Scope => ({ view: state.view.id, sessionId: state.sessionId, ...(state.view.type === 'root' ? { type: 'root', selection: topics.shown() } as const : { type: 'view' } as const) });
-const working = () => state.working && state.view.type !== 'job' && state.compaction !== 'running' && (state.view.type !== 'root' || 'topics' in state && (topics.shown().type === 'all' || state.topics.some(row => row.id === activeTopic())));
 function topicName(id: TopicId) { return 'topics' in state ? state.topics.find(topic => topic.id === id)?.name ?? 'New topic' : 'New topic'; }
 const topicColour = (id: TopicId | undefined) => String('topics' in state ? state.topics.find(topic => topic.id === id)?.colour ?? 0 : 0);
 let latestShown: { unread: number } | undefined, locationPending = true;
@@ -122,13 +124,13 @@ const transcript = createTranscript({
   },
   openJob: id => { fetchJSON('/view', { type: 'record', sessionId: state.sessionId, id }).catch(reportError); },
   preview: (url, label, kind, name, bytes) => preview(scoped(url, state.sessionId), label, kind, composerFocus, name, bytes),
-  previewFile, reply: renderReply, warning: seq => pathWarnings.get(seq), card: id => state.bash.find(card => card.id === id),
+  previewFile, reply: renderReply, warning: seq => pathWarnings.get(seq), card: id => state.bash.find((card): card is Done => card.id === id && card.phase === 'completed'),
   scope: currentScope,
   projection: () => ({
     scope: state.view.type === 'root' ? { type: 'root', selection: topics.shown() } : { type: 'agent' }, listed: listedTopics(), live: liveTopics(),
     first: 'topics' in state && state.first === activeTopic(), covered: state.view.type === 'root' ? transcriptHistory.covered : 0,
-    cards: bashHere().filter(card => !handedOff || state.working || card.phase !== 'completed'),
-    working: working(), job: state.view.type === 'job', warnings: new Set(pathWarnings.keys()),
+    cards: bashHere().filter((card): card is Done => card.phase === 'completed' && (!handedOff || !!state.turn)),
+    turn: state.turn?.from, job: state.view.type === 'job', warnings: new Set(pathWarnings.keys()),
   }),
   history: { get more() { return transcriptHistory.more; }, get covered() { return transcriptHistory.covered; }, get pending() { return transcriptHistory.pending; }, fill: () => { if (state.sessionId) transcriptHistory.fill(); }, anchor: (seq, generation) => transcriptHistory.anchor(seq, generation) },
   job: { rows: () => job.rows(), start: () => job.start(), earlier: () => job.earlier() },
@@ -149,6 +151,7 @@ function afterFrame() {
   if (locationPending && transcript.scroll.mode.kind !== 'landing' && !switching) { writeLocation(true); locationPending = false; }
   renderTopics();
   reportUnread();
+  renderWork();
   for (const waiter of metrics?.waiting.splice(0) ?? []) waiter();
 }
 function displayPath(value: string) { return state.home && (value === state.home || value.startsWith(state.home + '/')) ? '~' + value.slice(state.home.length) : value; }
@@ -196,6 +199,27 @@ const transcriptHistory = createTranscriptHistory({
 let editorOpening = false;
 let editorTarget: { session: string | undefined; view: string; target: DraftTarget } | undefined;
 const questionHost = node('div'); questionHost.id = 'dialogs';
+const workHost = node('div'); workHost.id = 'work';
+let workOpen = false;
+const work = mountWork(workHost, () => { workOpen = !workOpen; renderWork(); });
+let workKey: unknown[] = [];
+function renderWork() {
+  const open = state.turn ? transcript.view.work : undefined, key = [open, state, workOpen, dockBar(), sessionPicker, topics.shown()];
+  if (key.every((value, index) => value === workKey[index])) return;
+  workKey = key;
+  const running = state.bash.filter(card => card.phase !== 'completed');
+  if (state.view.type === 'job' || sessionsOpen() || state.dialogs.length > 0 || sessionPicker === 'confirm' || hasFailed() || !open && !running.length) { work.render(undefined); return; }
+  const steps = entries(transcript.ctx, stepsOf(seq => store.items.get(seq), open?.steps ?? [])).map(entry => workStep(entry.step, entry.info));
+  for (const card of running) steps.push({ key: 'bash:' + card.id, start: card.started, name: '!', summary: card.command.split('\n')[0], state: { type: 'live' } });
+  steps.sort((a, b) => a.start - b.start);
+  const compacting = open?.steps.find(source => { const item = store.items.get(source.seq); return item?.kind === 'command' && liveSource(item, source); });
+  const topic = open ? open.topic : running[0]?.topic, shown = topics.shown();
+  work.render({
+    label: !state.turn ? 'Running' : compacting && state.turn?.from === compacting.seq ? 'Compacting' : 'Working',
+    since: state.turn?.since ?? Math.min(...running.map(card => card.started)), steps, open: workOpen, bar: dockBar(),
+    ...(state.view.type === 'root' && topic && (shown.type === 'all' || shown.topic !== topic) ? { topic: { name: topicName(topic), colour: topicColour(topic) } } : {}),
+  });
+}
 const exitHost = node('div'); exitHost.id = 'exited'; exitHost.hidden = true;
 const fieldHost = node('div', undefined, 'ko-draft'); fieldHost.id = 'field';
 const attachmentHost = node('div', undefined, 'chips'); attachmentHost.id = 'attachments'; attachmentHost.hidden = true;
@@ -237,7 +261,7 @@ function activateInput(reply?: { key: string; topic: TopicId }) {
 function syncReplies() {
   if (switchingInput) return;
   inline.readonly(composerBlocked() || !focusedReply);
-  inline.placeholder(state.working ? 'Steer' : 'Reply');
+  inline.placeholder(!!state.turn ? 'Steer' : 'Reply');
   for (const { row, view } of transcript.mounted.values()) if (row.kind === 'reply') renderReply(view.el, row);
 }
 function renderReply(el: HTMLElement, row: Extract<Row, { kind: 'reply' }>) {
@@ -251,7 +275,7 @@ function renderReply(el: HTMLElement, row: Extract<Row, { kind: 'reply' }>) {
   let host = view.firstElementChild instanceof HTMLElement && view.firstElementChild !== inlineHost ? view.firstElementChild : undefined;
   if (!host) { host = node('div', undefined, 'ko-draft'); host.append(node('div', undefined, 'ko-reply-rest')); view.replaceChildren(host); }
   const rest = host.firstElementChild;
-  if (rest instanceof HTMLElement) { rest.textContent = text || (state.working ? 'Steer' : 'Reply'); rest.classList.toggle('ko-reply-empty', !text); }
+  if (rest instanceof HTMLElement) { rest.textContent = text || (!!state.turn ? 'Steer' : 'Reply'); rest.classList.toggle('ko-reply-empty', !text); }
 }
 let reloading = false;
 const composerBlocked = () => reloading || !!state.edit || state.life.type !== 'ready' || state.dialogs.length > 0 || sessionPicker === 'switching' || sessionPicker === 'confirm';
@@ -266,7 +290,7 @@ if (!window.ko) {
 function refreshComposer() {
   if (state.view.type === 'job') { element('field').inert = true; composerFocus(); return; }
   update(activeBinding().editor.text());
-  const blocked = composerBlocked(), working = state.working && !blocked;
+  const blocked = composerBlocked(), working = !!state.turn && !blocked;
   syncReplies();
   const available = element('field').inert && !blocked;
   element('field').inert = blocked;
@@ -342,7 +366,7 @@ async function stop() {
   const target = inputTarget();
   const owner = pendingSubmissions(), key = draftKey(target);
   if (isSubmitting() || state.life.type !== 'ready' || state.dialogs.length) return;
-  const command = bashHere().some(item => item.phase === 'running'), turn = state.working;
+  const command = bashHere().some(item => item.phase === 'running'), turn = !!state.turn;
   if (!command && !turn) return;
   owner.submitting.add(key);
   const origin = state.view.id, session = state.sessionId;
@@ -937,6 +961,7 @@ const renderSessionPage = mountSessions(element('sessions'), {
 });
 let alertText = '';
 function setAlert(text: string) { alertText = text; renderDock(dockModel()); }
+const dockBar = (): Dock['bar'] => state.edit || state.view.type === 'job' ? 'none' : hasFailed() ? 'error' : state.dialogs.length || sessionPicker === 'confirm' ? 'warning' : draft.hover && !state.edit || composerReceivesKeys() ? 'accent' : 'none';
 function dockModel(): Dock {
   const queue: Dock['queue'][number][] = [];
   for (const [kind, entries] of [['steer', state.queue.steering], ['follow-up', state.queue.followUp]] as const) entries.forEach((entry, index) => { if (state.view.type !== 'root' || topics.shown().type === 'all' || entry.topic === activeTopic()) queue.push({ kind, index, text: entry.text, attachments: entry.attachments.length, ...(entry.topic ? { topic: { id: entry.topic, ...(state.view.type === 'root' && topics.shown().type === 'all' ? { label: topicName(entry.topic) } : {}) } } : {}) }); });
@@ -948,7 +973,7 @@ function dockModel(): Dock {
     draftOff: hasFailed() || state.dialogs.length > 0 || sessionPicker === 'confirm',
     picking: pickerModel?.kind,
     sessions: sessionsOpen() ? { shown: sessionsModel().kind === 'list' ? sessionList?.model.rows.length ?? 0 : 0, total: sessionRows[sessionScope]?.length ?? 0, scope: sessionScope } : undefined,
-    bar: state.edit || state.view.type === 'job' ? 'none' : hasFailed() ? 'error' : state.dialogs.length || sessionPicker === 'confirm' ? 'warning' : drop || composerReceivesKeys() ? 'accent' : 'none',
+    bar: dockBar(),
     latest: latestShown,
     queue,
     foot: {
@@ -962,14 +987,14 @@ function dockModel(): Dock {
     job: state.view.type === 'job' ? jobFoot : undefined, alert: alertText, drop, editing: state.edit?.editor,
   };
 }
-const commitDock = mountDock(element('dock'), { draft: fieldHost, attachments: attachmentHost, question: questionHost, exit: exitHost }, {
+const commitDock = mountDock(element('dock'), { draft: fieldHost, attachments: attachmentHost, question: questionHost, exit: exitHost, work: workHost }, {
   latest: () => transcript.input({ type: 'latest' }), unqueue,
   scope: scope => { void openSessions(scope); },
   pick: kind => { void picker(kind); },
   editorPane: () => { if (state.edit) window.ko?.focus?.(state.edit.pane); },
   job: () => { if (state.view.type === 'job') void fetchJSON('/job/stop', { sessionId: state.sessionId, id: state.view.id }).catch(reportError); },
 });
-function renderDock(dock: Dock) { commitDock(dock); }
+function renderDock(dock: Dock) { commitDock(dock); renderWork(); }
 renderDock(dockModel());
 function closeSessions() {
   if (sessionPicker === 'confirm') renderQuestion(undefined);
@@ -1051,7 +1076,7 @@ async function chooseSession(choice: { type: 'switch'; path: string } | { type: 
 }
 async function sessionCommand(kind: 'resume' | 'new') {
   const continueSession = async () => { closeSessions(); if (kind === 'resume') await openSessions(); else await chooseSession({ type: 'new' }); };
-  const commandRunning = state.bash.some(item => item.phase !== 'completed'), turnRunning = state.working;
+  const commandRunning = state.bash.some(item => item.phase !== 'completed'), turnRunning = !!state.turn;
   if (!turnRunning && !commandRunning) { await continueSession(); return; }
   const action = new AbortController(); sessionAction = action;
   sessionPicker = 'confirm';
@@ -1263,7 +1288,7 @@ document.addEventListener('copy', event => {
 });
 function stopRunning(): boolean {
   if (bashHere().some(item => item.phase === 'running')) { escaped = false; void stop(); return true; }
-  if (state.working) { escaped = true; void stop(); return true; }
+  if (!!state.turn) { escaped = true; void stop(); return true; }
   return false;
 }
 document.addEventListener('keydown', event => {
@@ -1311,7 +1336,7 @@ function resized(entries: ResizeObserverEntry[]) {
 for (const id of ['scroll', 'jobv', 'dock']) layoutObserver.observe(element(id));
 function clock() {
   job.tick();
-  if (state.view.type !== 'job') transcript.tick();
+  work.tick();
   setTimeout(clock, 1000 - Date.now() % 1000);
 }
 setTimeout(clock, 1000 - Date.now() % 1000);

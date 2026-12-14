@@ -250,7 +250,7 @@ test('all topics keeps the inline reply after a sent message, queued or delivere
     const app = await page(undefined, 'raw'), evaluate = app.repl();
     Object.assign(app.context, { records: idleTopicRecords() });
     app.context.fetch = async () => ({ ok: true, json: async () => ({ disposition: queued ? 'queued' : 'started' }) });
-    evaluate("for(const record of records)apply(record);apply({...state,working:true,since:1});renderDirty();focusReply(6);inline.setText('ok')");
+    evaluate("for(const record of records)apply(record);apply({...state,turn:{since:1,from:0}});renderDirty();focusReply(6);inline.setText('ok')");
     await evaluate('send(activeBinding())');
     if (queued) {
       evaluate("apply({...state,queue:{steering:[{text:'ok',topic:'aaaaaaaa',attachments:[]}],followUp:[]}});renderDirty()");
@@ -263,7 +263,6 @@ test('all topics keeps the inline reply after a sent message, queued or delivere
     assert.equal(evaluate("ahead('u8','f6')"), true);
     assert.equal(evaluate('replyEl(6).contains(inlineHost) && inline.hasFocus()'), true);
     assert.equal(evaluate('inline.text()'), '');
-    assert.equal(evaluate('dotsSeq()'), 8);
   }
 });
 test('unit3 focused IME field survives extension and virtualisation of its group', async () => {
@@ -314,16 +313,6 @@ test('unit3 a title landed at the lead follows a newly pinned header but message
   const landedAtLead = (key: string) => evaluate(`for(const record of records)apply(record);renderDirty();topicsForm='wide';transcript.input({type:'toggle',anchor:{key:'${key}',seq:0,offset:14}});transcript.frame();transcript.last.lead=14;transcript.anchor=()=>({key:'${key}',seq:0,offset:14});window.lead=false;transcript.navigate=(anchor,lead)=>{window.lead=anchor.key==='${key}'&&lead};innerWidth=460;resizeTopics();window.lead`);
   assert.equal(landedAtLead('g0'),true);
   assert.equal(landedAtLead('u0'),false);
-});
-test('unit3 bare dots follow the next-work initiating group and stay absent while idle', async () => {
-  const app=await page(undefined,'raw'),evaluate=app.repl();Object.assign(app.context,{records:idleTopicRecords()});
-  evaluate("for(const record of records)apply(record);apply({...state,working:true,since:1});apply({type:'reset',epoch:'bare',more:false,items:[{kind:'user',seq:0,revision:0,at:1,final:true,topic:'aaaaaaaa',text:'A',images:[],attachments:[]}]});renderDirty();renderDirty()");
-  assert.equal(evaluate('dotsSeq()'),0);
-  evaluate("apply({type:'item',item:{kind:'user',seq:1,revision:0,at:2,final:true,topic:'bbbbbbbb',text:'Steer B',images:[],attachments:[]}});renderDirty();renderDirty()");
-  assert.equal(evaluate('dotsSeq()'),1);
-  evaluate("apply({type:'item',item:{kind:'user',seq:2,revision:0,at:3,final:true,text:'Session',images:[],attachments:[]}});renderDirty();renderDirty()");
-  assert.equal(evaluate("dotsSeq()"),'end');
-  evaluate("apply({...state,working:false});renderDirty()");assert.equal(evaluate('dotsSeq()'),undefined);
 });
 test('unit3 all dock queue carries each destination and removes that topic', async () => {
   const app = await page(undefined, 'raw'), evaluate = app.repl(), requests: unknown[] = [];
@@ -634,7 +623,6 @@ function frame() { transcript.frame(); }
 function tick() { transcript.frame(); }
 function shownTop(seq) { const key=transcript.view.messages.get(seq).find(key=>key!=='new'); return transcript.layout.tops[transcript.view.index.get(key)]+transcript.last.origin-transcript.last.top; }
 function replySeq(first) { const at=transcript.view.index.get('f'+first); return at===undefined?undefined:transcript.view.rows[at].seq; }
-function dotsSeq() { const row=transcript.view.rows.find(row=>row.dots); return row && (row.kind==='ending'&&row.key==='end'?'end':row.seq); }
 function ahead(a,b) { return transcript.view.index.get(a)<transcript.view.index.get(b); }
 function keysOf(seq) { return transcript.view.rows.filter(row=>row.seq===seq).map(row=>row.key); }
 function runOwnerOf(source) { return transcript.view.owners.get(sourceKey(source)) ?? null; }
@@ -654,7 +642,7 @@ function orderOf() { return [...transcript.view.items.keys()]; }
 function replyEl(first) { return transcript.rowEl('f' + first)?.firstElementChild; }
 function focusReply(first) { replyEl(first).onmousedown({ preventDefault() {} }); }
 function replyText(first) { const field = replyEl(first); if (!field) return undefined; if (field.contains(inlineHost)) return inline.text(); const rest = field.querySelector('.ko-reply-rest'); return !rest || rest.classList.contains('ko-reply-empty') ? '' : rest.textContent; }
-function run(steps) { const live = steps.some(step => step.kind === 'block' && !step.item.final && step.item.stop !== 'aborted' && (step.block.type === 'tool' ? step.block.state.type === 'running' || step.block.state.type === 'pending' : step.block.ended === undefined)); const made = runView(transcript.ctx, 'run:' + steps[0].key, () => {}); made.patch(steps, live, false, from => from, false); return made.view; }
+function run(steps) { const made = runView(transcript.ctx, 'run:' + steps[0].key, () => {}); made.patch(steps, from => from, false); return made.view; }
 const editor=bottomEditor;
 const topicHost=createTopicHost();
 const restoredSessions=new Set();
@@ -677,7 +665,8 @@ if(fixture){state=fixture.records([{...state,type:'state'}])[0];topics.state(sta
 const applyRecord=apply;apply=(record,origin)=>{if(record.type==='reset')topicHost.accept([record]);applyRecord(fixtureRecord(record),origin);if(fixture&&record.type==='state'&&state.view.type==='root'&&activeTopic()!==fixtureTopic){topics.show({type:'topic',topic:fixtureTopic});draft.view(draftKey(inputTarget()));editor.setText(draftText(draftKey(inputTarget()))??'');rescope()}renderTopics()};
 if(fixture){dockModel=fixtureUI(dockModel);stop=fixtureUI(stop);refreshComposer=fixtureUI(refreshComposer);renderDirty=fixtureUI(renderDirty);const acceptItem=accept;accept=item=>acceptItem(fixtureRecord({type:'item',item}).item);const historyItems=acceptHistory;acceptHistory=(rows,origin)=>historyItems(rows.map(item=>fixtureRecord({type:'item',item}).item),origin)}
 `;
-  const modules = ['dom', 'store', 'rows', 'layout', 'scroll', 'unread', 'row-text', 'row-run', 'row-plain', 'find', 'copy', 'engine'].map(name => pageSource('page/transcript/' + name + '.ts').replace(/^import [^;]*;\n/gm, '').replace(/^export \{[^}]*\};?\n/gm, '').replace(/^export /gm, '')).join('\n');
+  const modules = ['dom', 'store', 'rows', 'layout', 'scroll', 'unread', 'row-text', 'row-run', 'row-plain', 'find', 'copy', 'engine'].map(name => pageSource('page/transcript/' + name + '.ts').replace(/^import [^;]*;\n/gm, '').replace(/^export \{[^}]*\};?\n/gm, '').replace(/^export /gm, '')).join('\n')
+    + '\n' + pageSource('page/work.ts').replace(/^import [^;]*;\n/gm, '').replace(/^export /gm, '');
   const body = modules + source.replace(/^import [^;]*;\n/gm, "").replace('refreshComposer(); focusComposer(); void connect();', '') + fixtureSource + "\nfunction put(item) { item=fixtureRecord({type:'item',item}).item; accept(item); renderDirty(); return rowOf(item.seq); }\nlet agentTestSeq=10000;function agentStep(card,at,key,slots=new Map()){let seq=slots.get(key);if(seq===undefined){seq=agentTestSeq++;slots.set(key,seq)}const base={seq,revision:0,at,final:true};accept(card.direction==='in'?{...base,kind:'agent',...card}:{...base,kind:'assistant',stop:'stop',error:'',blocks:[{type:'tool',id:key,name:'spawn_agent',args:{text:'{}'},state:{type:'done',error:false,result:{text:'',images:[]}},agent:card}]});renderDirty();return transcript.ctx.openers.get(sourceKey(card.direction==='in'?{kind:'item',seq}:{kind:'block',seq,index:0})).view;}";
   return { observers, repl: (): ((code: string) => unknown) => runInNewContext("(() => {\n" + body + "\nreturn code => { renderTopics(); const result=eval(code); renderTopics(); return result; };\n})()", context), context, elements, listeners, captures, windowListeners, completionResets: () => completionResets, handlers: () => handlers, prompt: () => prompt, text: () => text(), run: (code: string) => runInNewContext("{\n" + body + "\n" + code + "\n}", context) };
 }
@@ -731,7 +720,7 @@ test('wide topic titles are plain text and fresh topics have only a narrow title
   const compiled = await build({
     stdin: { contents: `
       import {mountTopics} from './page/topics.tsx';
-      const host={},topics=mountTopics(host),row={id:'aaaaaaaa',name:'Alpha',colour:0,archived:false,unread:2,working:true,waiting:false,queued:false,kids:[]};
+      const host={},topics=mountTopics(host),row={id:'aaaaaaaa',name:'Alpha',colour:0,archived:false,unread:2,turn:{since:0,from:0},waiting:false,queued:false,kids:[]};
       const model={rows:[row],current:row.id,allId:'all',form:'wide',focus(){},onShow(){},onName(){},onArchive(){},onMerge(){},onDrag(){}};
       topics.render(model);const wide=host.html;
       topics.render({...model,current:model.allId});const fresh=host.html;
@@ -753,6 +742,25 @@ test('wide topic titles are plain text and fresh topics have only a narrow title
   assert.doesNotMatch(markup.fresh, /ko-topics-line/);
   assert.match(markup.narrow, /<button[^>]*class="ko-topics-line ko-topics-line-all"[^>]*>.*All topics/);
   assert.equal(markup.absent, '');
+});
+test('a turn that ends before the next frame hides the work line instead of showing the stale open steps', async () => {
+  const app = await page({ scroll: { positions: [] }, drafts: [], topics: [[session, { type: 'topic', topic: A }]] }, 'raw'), evaluate = app.repl();
+  const records = scenarios.topics('/tmp/topics-fixture').open.map(record => record.type === 'state' ? { ...record, dialogs: [] } : record);
+  Object.assign(app.context, { records });
+  evaluate('for(const record of records)apply(record);renderDirty();renderDirty()');
+  assert.equal(evaluate('workHost.hidden'), false);
+  evaluate("apply({...state,type:'state',turn:undefined})");
+  assert.equal(evaluate('workHost.hidden'), true);
+});
+test('C4 a switch from a working agent to a job view clears the work line', async () => {
+  const app = await page({ scroll: { positions: [] }, drafts: [], topics: [[session, { type: 'topic', topic: A }]] }, 'raw'), evaluate = app.repl();
+  const records = scenarios.topics('/tmp/topics-fixture').open.map(record => record.type === 'state' ? { ...record, dialogs: [] } : record);
+  Object.assign(app.context, { records });
+  evaluate('for(const record of records)apply(record);renderDirty();renderDirty()');
+  assert.equal(evaluate('workHost.hidden'), false);
+  evaluate("apply({...state,type:'state',view:{id:'job',type:'job',path:[],record:'r',job:{id:'job',name:'build',command:'make',service:false,startedAt:1,place:{type:'mac'},log:'/tmp/job',state:{type:'running'}}}});apply({type:'job-reset',view:'job',epoch:'ejob',start:0,end:0,data:''})");
+  assert.equal(evaluate('state.view.type'), 'job');
+  assert.equal(evaluate('workHost.hidden'), true);
 });
 test('path views do not render topic titles or the topic widget', async () => {
   const app = await page({ scroll: { positions: [] }, drafts: [], topics: [[session, { type: 'topic', topic: A }]] }, 'raw'), evaluate = app.repl();
@@ -826,15 +834,19 @@ test('topic drops cannot insert text in the composer but external text can', asy
 test('widget derivation is deferred and does not run for typing or unchanged frames',async()=>{
   const app=await page({scroll:{positions:[]},drafts:[],topics: [[session, { type: 'topic', topic: A }]]},'raw'),evaluate=app.repl();Object.assign(app.context,{records:idleTopicRecords()});evaluate(`for(const record of records)apply(record);frame();frame();renderTopics();window.derived=0;const ordered=topics.ordered;topics.ordered=(...args)=>{window.derived++;return ordered(...args)};editor.setText('typing');editor.setText('typing more');frame();frame()`);assert.equal(evaluate('window.derived'),0);
 });
-function idleTopicRecords() { return scenarios.topics('/tmp/topics-fixture').open.map(record => record.type === 'state' ? { ...record, working: false, turn: undefined, since: undefined, dialogs: [], queue: { steering: [], followUp: [] }, held: [] } : record.type === 'reset' ? { ...record, items: record.items.map(item => item.kind === 'assistant' && !item.final ? { ...item, final: true, stop: 'stop' as const } : item) } : record); }
-test('session working dots show in both topic chats', async () => {
+function idleTopicRecords() { return scenarios.topics('/tmp/topics-fixture').open.map(record => record.type === 'state' ? { ...record, turn: undefined, dialogs: [], queue: { steering: [], followUp: [] }, held: [] } : record.type === 'reset' ? { ...record, items: record.items.map(item => item.kind === 'assistant' && !item.final ? { ...item, final: true, stop: 'stop' as const } : item) } : record); }
+test('the work line shows in both topic chats, with the working topic named in the other', async () => {
   for (const topic of [A, B]) {
     const app = await page({ scroll: { positions: [] }, drafts: [], topics: [[session, { type: 'topic', topic: topic }]] }, 'raw'), evaluate = app.repl();
     const records = scenarios.topics('/tmp/topics-fixture').open.map(record => record.type === 'state' ? { ...record, dialogs: [] } : record);
     Object.assign(app.context, { records });
     evaluate('for(const record of records)apply(record);renderDirty();renderDirty()');
-    assert.equal(evaluate('working!==undefined'), true);
+    assert.equal(evaluate('workHost.hidden'), false);
+    const work = String(evaluate('transcript.view.work.topic'));
+    assert.equal(evaluate("workHost.querySelector('.koa-work-topic')?.textContent"), work === topic ? undefined : evaluate(`topicName('${work}')`));
     assert.equal(evaluate('window.topicsShown.rows.some(row=>row.working||row.waiting)'), false);
+    evaluate("apply({...state,dialogs:[{id:'00000000-0000-4000-8000-000000000009',title:'Go?',method:'confirm'}]});renderDirty()");
+    assert.equal(evaluate('workHost.hidden'), true, 'a waiting question hides the line');
   }
 });
 test('retopic changes the loaded projection and a merge switches', async () => {
@@ -1320,28 +1332,22 @@ test('user messages separate quote answers without changing assistant Markdown',
 
 test('bang composer mode and live command render without blocking agent controls', async () => {
   const fixture = await page();
-  let clock = 4000;
-  Object.assign(fixture.context, { Date: class extends Date { constructor(value: string | number = clock) { super(value); } static now() { return clock; } } });
-  const tick = fixture.run(`
+  const shown = fixture.run(`
     state={...state,life:{type:'ready'}};
     editor.setText('!!echo hi');
     if (!element('field').classList.contains('ko-draft-code')) throw Error('missing bang font');
     state.bash=[{id:'ko-run',phase:'running',command:'echo hi',excludeFromContext:true,started:1000,output:{text:'live',cut:0}}];
-    editor.setText(''); renderDirty(); refreshComposer();
+    editor.setText(''); renderDirty(); refreshComposer(); renderWork();
     if (element('prompt').children[0].placeholder !== 'running… ⎋ cancels') throw Error('missing running placeholder');
-    const row=transcript.rowEl('cko-run'),view=row.firstElementChild,pre=view.lastElementChild.firstElementChild,time=view.firstElementChild.lastElementChild.lastElementChild;
-    if (time.textContent!=='3s') throw Error('missing running duration');
-    if (!view.classList.contains('ko-run-open')) throw Error('live output folded');
-    state.bash=[{...state.bash[0],output:{text:'more',cut:0}}]; renderDirty();
-    if (transcript.rowEl('cko-run')!==row||row.firstElementChild!==view||view.lastElementChild.firstElementChild!==pre||pre.textContent!=='more') throw Error('live nodes replaced');
-    apply({type:'reset',epoch:'rebuilt',items:[],more:false}); renderDirty();
-    if (!element('items').contains(transcript.rowEl('cko-run'))) throw Error('rebuild removed running command');
+    if (transcript.rowEl('cko-run')) throw Error('a running command is in the chat');
     editor.setText('!next');
     if (canSend(activeBinding())) throw Error('second command accepted');
-    (()=>{transcript.tick();return transcript.rowEl('cko-run').firstElementChild.firstElementChild.lastElementChild.lastElementChild.textContent});
+    const flatText=node=>(node.textContent??'')+(node.children??[]).map(flatText).join(''),line=workHost.hidden?'':flatText(workHost);
+    state.bash=[{...state.bash[0],phase:'completed',ended:2000,result:{output:{text:'live',cut:0},cancelled:false,truncated:false,exit:0}}]; renderDirty(); renderWork();
+    [line,workHost.hidden,!!transcript.rowEl('cko-run')];
   `);
-  clock = 5000;
-  assert.equal(tick(), '4s');
+  assert.match(shown[0], /^›Running.+!echo hi$/, 'the running command is in the work line: ' + shown[0]);
+  assert.deepEqual(JSON.parse(JSON.stringify(shown.slice(1))), [true, true], 'the finished command enters the chat and the line goes');
   assert.equal(fixture.elements.has('status'), false);
   assert.equal(fixture.elements.has('dot'), false);
 });
@@ -1371,7 +1377,7 @@ test('bang attachments stay in the draft, turn red with a notice and new file dr
 test('Escape cancels a command before taking back and aborting a concurrent turn', async () => {
   const app = await page(), requests: string[] = [];
   app.context.fetch = async (path?: string) => { requests.push(path ?? ''); return { ok: true, json: async () => ({ steering: [], followUp: [] }) }; };
-  const cancelling = app.run(`state={...state,life:{type:'ready'},working:true,bash:[{id:'run',phase:'running',command:'echo',excludeFromContext:false,started:1,output:{text:'',cut:0}}]};(()=>{state.bash[0].phase='cancelling'})`);
+  const cancelling = app.run(`state={...state,life:{type:'ready'},turn:{since:0,from:0},bash:[{id:'run',phase:'running',command:'echo',excludeFromContext:false,started:1,output:{text:'',cut:0}}]};(()=>{state.bash[0].phase='cancelling'})`);
   const escape = () => app.listeners.get('keydown')?.({ key: 'Escape', target: app.prompt(), preventDefault() {} });
   escape(); await new Promise<void>(resolve => setImmediate(resolve));
   assert.deepEqual(requests, ['/abort']);
@@ -1520,7 +1526,7 @@ test('an extension-handled prompt retains its attachments with a none action', a
 test('Return during compaction keeps the draft and attachments without a request', async () => {
   const f = await page();
   const result = await f.run(`
-    state={...state,life:{type:'ready'},working:true,compaction:'running'};
+    state={...state,life:{type:'ready'},turn:{since:0,from:0},compaction:'running'};
     draft.restore([{id:'file',name:'notes',path:'/tmp/notes',size:2,kind:'file'}]);
     editor.setText('keep this draft'); let calls=0;fetchJSON=async()=>{calls++;return {}};
     refreshComposer();send(activeBinding()).then(()=>[calls,editor.text(),draft.count]);
@@ -1534,7 +1540,7 @@ test('Escape aborts compaction after the slash command has returned', async () =
   const result = await f.run(`
     state={...state,life:{type:'ready'}};editor.setText('/compact');const requests=[];
     fetchJSON=async path=>{requests.push(path);return path==='/prompt'?{disposition:'handled',action:{type:'none'}}:path==='/queue/clear'?{steering:[],followUp:[]}:{}};
-    send(activeBinding()).then(async()=>{state={...state,working:true,compaction:'running'};await stop();return requests.join(',')});
+    send(activeBinding()).then(async()=>{state={...state,turn:{since:0,from:0},compaction:'running'};await stop();return requests.join(',')});
   `);
   assert.equal(result, '/prompt,/abort,/queue/clear');
 });
@@ -1597,7 +1603,7 @@ test('session search clears before it closes and Return opens the marked session
 
 test('Escape from session confirmation returns focus to the composer and Enter acts', async () => {
   const app = await page(), evaluate = app.repl();
-  await evaluate("state={...state,life:{type:'ready'},sessionId:'old',working:true};sessionCommand('resume')");
+  await evaluate("state={...state,life:{type:'ready'},sessionId:'old',turn:{since:0,from:0}};sessionCommand('resume')");
   await evaluate("window.questionActions.answer('switch',{cancelled:true})");
   assert.equal(evaluate('window.questionShown'), undefined);
   assert.equal(app.context.document.activeElement, app.prompt());
@@ -1651,7 +1657,7 @@ test('resume consumes only command text and confirms before opening the picker',
   const app = await page(), evaluate = app.repl();
   const requests: string[] = [];
   app.context.fetch = async (path?: string) => { requests.push(path ?? ''); return { ok: true, json: async () => path === '/prompt' ? { disposition: 'handled', row: false, action: { type: 'session', kind: 'resume' } } : path === '/sessions/list' ? { rows: [] } : {} }; };
-  evaluate("state={...state,life:{type:'ready'},working:true};draft.restore([{id:'draft',name:'note',path:'/tmp/note',size:1,kind:'file'}]);editor.setText('/resume');void send(activeBinding());({files:()=>draft.files})");
+  evaluate("state={...state,life:{type:'ready'},turn:{since:0,from:0}};draft.restore([{id:'draft',name:'note',path:'/tmp/note',size:1,kind:'file'}]);editor.setText('/resume');void send(activeBinding());({files:()=>draft.files})");
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.equal(app.text(), '');
   assert.deepEqual(requests, ['/prompt']);
@@ -1667,7 +1673,7 @@ test('session confirmation opens the picker without page-owned aborts', async ()
   for (const working of [false, true]) {
     const app = await page(), evaluate = app.repl(), requests: string[] = [];
     app.context.fetch = async (path?: string) => { requests.push(path ?? ''); return { ok: true, json: async () => ({ rows: [] }) }; };
-    evaluate(`state={...state,life:{type:'ready'},working:${working},bash:[{id:'run',phase:'running',command:'echo hi',excludeFromContext:false,started:1,output:{text:'',cut:0}}]};void sessionCommand('resume')`);
+    evaluate(`state={...state,life:{type:'ready'},turn:${working ? '{since:0,from:0}' : 'undefined'},bash:[{id:'run',phase:'running',command:'echo hi',excludeFromContext:false,started:1,output:{text:'',cut:0}}]};void sessionCommand('resume')`);
     assert.equal(evaluate('window.questionShown.detail'), working ? 'koa is working on a turn; it will be aborted.' : 'a command is running; it will be cancelled.');
     assert.deepEqual(requests, []);
     void evaluate("window.questionActions.answer('switch',{confirmed:true})");
@@ -1704,7 +1710,7 @@ test('a confirmed switch remains owned by the host after Escape', async () => {
     calls.push(path ?? '');
     return new Promise<{ ok: boolean; json(): Promise<object> }>(resolve => { release = () => resolve({ ok: true, json: async () => ({}) }); });
   };
-  const saved = app.run("state={...state,life:{type:'ready'},working:true,sessionId:'old'};void sessionCommand('new');({press:key=>window.questionActions.answer('switch',key==='Escape'?{cancelled:true}:{confirmed:true}),closed:()=>sessionPicker==='closed'})");
+  const saved = app.run("state={...state,life:{type:'ready'},turn:{since:0,from:0},sessionId:'old'};void sessionCommand('new');({press:key=>window.questionActions.answer('switch',key==='Escape'?{cancelled:true}:{confirmed:true}),closed:()=>sessionPicker==='closed'})");
   saved.press('Enter'); saved.press('Escape'); release();
   await new Promise<void>(resolve => setImmediate(resolve));
   assert.deepEqual(calls, ['/sessions/new']); assert.equal(saved.closed(), true);
@@ -1896,7 +1902,7 @@ test("starting and switching show a placeholder over an inert field and no statu
     const hint=()=>element('prompt').children[0].placeholder, seen=[];
     state={...state,life:{type:'starting'}};refreshComposer();seen.push([hint(),element('field').inert]);
     state={...state,life:{type:'switching'}};refreshComposer();seen.push([hint(),element('field').inert]);
-    state={...state,life:{type:'ready'},working:true,since:0};refreshComposer();seen.push([element('field').inert]);
+    state={...state,life:{type:'ready'},turn:{since:0,from:0}};refreshComposer();seen.push([element('field').inert]);
     seen;
   `);
   assert.deepEqual(JSON.parse(JSON.stringify(result)), [['Starting pi…', true], ['Loading…', true], [false]]);
@@ -1940,7 +1946,7 @@ test('composer focus border follows key routing, not the active element', async 
   app.context.document.hasFocus = () => focused;
   const controls = app.run(`state={...state,life:{type:'ready'}};refreshComposer();focusComposer();({
     picker(){state.levels=['off','low'];return picker('thinking')},
-    working(){closePicker();state.working=true;refreshComposer()},
+    working(){closePicker();state.turn={since:0,from:0};refreshComposer()},
     dialog(method){state.dialogs=[{id:method,method,title:'Question',options:['One'],message:'Proceed?'}];refreshComposer();dialogs()},
     clear(){state.dialogs=[];document.body.focus();refreshComposer();dialogs()},
     preview(){preview('/images/0',element('model'),'image',composerFocus)},
@@ -2366,20 +2372,25 @@ test("a startup dialog is visible with an inert composer", async () => {
   assert.equal(app.run("apply({type:'state',view:{id:'v',path:[]},bash:[],cwd:'',home:'',life:{type:'starting'},dialogs:[{id:'trust',method:'select',title:'Trust project?',options:['Yes','No']}],queue:{steering:[],followUp:[]}});!element('composer').hidden&&element('field').inert&&window.questionShown.id==='trust'"), true);
 });
 
-test('a dock that grows or shrinks keeps a bottom view at the bottom and a scrolled-up view in place', async () => {
-  const page = await flowPage();
-  page.pad.value = 400;
-  page.deliver({ type: 'item', item: page.text(0) });
-  page.settle(60);
-  page.evaluate('dockResized(170)');
-  page.pad.value += 40;
-  page.settle(60);
+test('a dock covers the chat: its growth or shrink moves no row, and the next growth lands at the end', async () => {
+  const page = await flowPage(), doc = page.app.context.document;
+  page.monitor.enabled = false;
+  page.layout.height = () => page.origin.value + (parseFloat(String(doc.getElementById('items').style.height)) || 0) + (parseFloat(String(doc.getElementById('transcript').style.paddingBottom)) || 0);
+  page.evaluate("element('scroll').clientHeight=400");
+  page.open(Array.from({ length: 40 }, (_, seq) => page.text(seq))); page.settle(8);
   assert.equal(page.top(), page.bottom());
-  page.reader(123);
-  page.pad.value += 20;
-  page.evaluate('dockResized(190)');
-  page.settle(60);
-  assert.equal(page.top(), 123);
+  const top = page.top(), row = page.offset(39);
+  page.evaluate('dockResized(170)'); page.settle(8);
+  assert.deepEqual([page.top(), page.offset(39)], [top, row], 'a grown dock covers the end');
+  page.evaluate('dockResized(60)'); page.settle(8);
+  assert.deepEqual([page.top(), page.offset(39)], [top, row], 'a shrunk dock leaves room under the end');
+  page.deliver({ type: 'item', item: page.text(40) }); page.settle(8);
+  assert.equal(page.offset(40) + 100 + 33, 400 - 60, 'growth follows: the new row and the ending slot end at the dock');
+  assert.equal(page.bottom() - page.top(), 110, 'the room under the end stays until the reader acts');
+  page.reader(123); page.settle(8);
+  const reader = [page.top(), page.offset(10)];
+  page.evaluate('dockResized(250)'); page.settle(8);
+  assert.deepEqual([page.top(), page.offset(10)], reader, 'a reader keeps its rows');
 });
 
 test('a remove that leaves unsent entries puts them into the draft and reports the error', async () => {
@@ -2628,35 +2639,7 @@ test("a duplicate patch is skipped and a gap or non-assistant target reconnects 
   assert.deepEqual(Array.from(result), ["ab10", "|1", "|2"]);
 });
 
-test('live worked time ticks without moving its dots and tool names stay searchable and copied', async () => {
-  const app = await page();
-  const result = app.run(`(()=>{
-    state={...state,working:true,since:1700000000000};
-    put({seq:0,revision:0,at:1700000000000,final:false,kind:'assistant',stop:'',error:'',blocks:[{type:'tool',id:'bash',name:'bash',args:{text:'{"command":"echo hello"}'},state:{type:'running'},started:1700000000000}]});
-    renderDirty();const marks=runMarks.get(runAt(0)),primary=marks.dots,first=marks.names.querySelector('.dur').textContent;
-    Date=class extends Date{static now(){return 1700000013000}};transcript.tick();renderDirty();
-    const segment=finder.segmentsOf(0).find(segment=>segment.text.includes('bash'));
-    const copied=finder.text();transcript.ctx.openers.get(segment.folds[0]).open();
-    return [first,marks.names.querySelector('.dur').textContent,!!primary&&primary===marks.dots,marks.summary.children[0]===primary,marks.summary.children[1]===marks.names,!marks.summary.parentElement.querySelector('.ko-time'),segment.folds[0],transcript.ctx.openers.get(segment.folds[0]).view.classList.contains('ko-run-open'),copied];
-  })()`);
-  const values=JSON.parse(JSON.stringify(result));
-  assert.deepEqual(values.slice(0,8), ['12s','13s',true,true,true,true,'run:0:0',true]);
-  assert.match(values[8], /bash/);
-  assert.doesNotMatch(values[8], /Worked for/);
-});
 
-test('the real second clock schedules a quiet live run', async () => {
-  const app = await page(), frames: (() => void)[] = [];
-  let second: (() => void) | undefined;
-  Object.assign(app.context, { requestAnimationFrame: (callback: () => void) => { frames.push(callback); return frames.length; }, setTimeout: (callback: () => void) => { if (callback.name === 'clock') second = callback; return 1; } });
-  const evaluate = app.repl();
-  evaluate("state={...state,working:true,since:1700000000000};put({seq:0,revision:0,at:1700000000000,final:false,kind:'assistant',stop:'',error:'',blocks:[{type:'thinking',text:'Checking',started:1700000000000}]});renderDirty();schedule()");
-  for (let turn = 0; frames.length && turn < 20; turn++) frames.shift()?.();
-  assert.equal(frames.length, 0, 'all non-clock work has settled');
-  evaluate('Date=class extends Date{static now(){return 1700000013000}}');
-  second?.();
-  assert.equal(evaluate("runMarks.get(runAt(0)).names.querySelector('.dur').textContent"), '13s');
-});
 
 test('an aborted message times only the blocks that worked', async () => {
   const app = await page();
@@ -2668,18 +2651,6 @@ test('an aborted message times only the blocks that worked', async () => {
   assert.equal(result, '1m 39s');
 });
 
-test('a working turn between steps keeps dots and a live duration until the turn ends', async () => {
-  const app = await page();
-  const result = app.run(`(()=>{
-    state={...state,working:true,since:1700000000000};
-    put({seq:0,revision:0,at:1700000000000,final:true,kind:'assistant',stop:'stop',error:'',blocks:[{type:'thinking',text:'Checked',started:1700000000000,ended:1700000002000}]});
-    Date=class extends Date{static now(){return 1700000002000}};transcript.tick();renderDirty();const marks=runMarks.get(runAt(0)),primary=marks.dots;
-    const contents=value=>typeof value==='string'?value:value.textContent+value.children.map(contents).join('');
-    const before=contents(marks.names);Date=class extends Date{static now(){return 1700000013000}};transcript.tick();renderDirty();const after=contents(marks.names),stable=!!primary&&primary===marks.summary.children[0];
-    state={...state,working:false};renderDirty();return [before,after,stable,contents(marks.names)];
-  })()`);
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), ['2s','13s',true,'Worked for 2s']);
-});
 
 test('an ended shell command shows its end clock time', async () => {
   const app = await page();
@@ -2805,17 +2776,6 @@ test('mixed run durations include moments and outgoing calls show their tool dur
   assert.deepEqual(JSON.parse(JSON.stringify(result)), ['5s','10m 0s','1.5s','10m 0s','20m 0s']);
 });
 
-test('an active tool keeps the run duration live when a later outgoing call is complete', async () => {
-  const app = await page();
-  const result = app.run(`(()=>{
-    put({seq:0,revision:0,at:1700000000000,final:false,kind:'assistant',stop:'',error:'',blocks:[{type:'tool',id:'bash',name:'bash',args:{text:'{}'},state:{type:'running'},started:1700000000000},{type:'tool',id:'message',name:'message_agent',args:{text:'{}'},state:{type:'done',error:false,result:{text:'done',images:[]}},started:1700000001000,ended:1700000002000,agent:{direction:'out',to:{name:'worker'},text:{text:'Message',cut:0},call:{tool:'message',mode:'message'},outcome:{ok:true}}}]});
-    const time=()=>transcript.ctx.openers.get('run:0:0').view.firstElementChild.querySelector('.dur').textContent,first=time(),outgoing=transcript.ctx.openers.get('0:1').view.querySelector('.ko-time').textContent;
-    Date=class extends Date{static now(){return 1700000014000}};
-    const current=store.items.get(0);put({...current,revision:1,blocks:current.blocks.map((block,index)=>index?block:{...block,args:{text:'{"command":"still running"}'}})});
-    return [first,outgoing,time()];
-  })()`);
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), ['12s','1s','14s']);
-});
 
 test('failed tool times retain the error class without colouring successful agent or job times', async () => {
   const app = await page();
@@ -2942,41 +2902,7 @@ test('mixed run window groups include metadata and change owner after a history 
   assert.deepEqual(JSON.parse(JSON.stringify(result)), [[[1,3]],[[0,3]],['run:0:0','3:item'],3]);
 });
 
-test('parallel completion and abort retain the run row until reset', async () => {
-  const fixture = await revealPage(200), ev = fixture.evaluate;
-  ev("state={...state,working:true,since:1699999990000}; renderDirty()");
-  let row: unknown;
-  const tool = (id: string, type: string) => ({type:'tool',id,name:'bash',args:{text:'{}'},state:{type,...type==='done'?{error:false,result:{text:'',images:[]}}:{}}});
-  const show = (blocks: object[], stop = '') => ev('put('+JSON.stringify({seq:0,at:0,kind:'assistant',revision:0,final:false,stop,error:'',blocks})+')');
-  show([tool('a','running'),tool('b','running')]);
-  row = ev("runAt(0, '0')");
-  assert.equal(ev("runAt(0, '0')"), row);
-  assert.equal(ev(dotsCount), 1);
-  show([tool('a','done'),tool('b','running')]);
-  assert.equal(ev("runAt(0, '0')"), row);
-  show([tool('a','done'),tool('b','running')], 'aborted');
-  assert.equal(ev(dotsCount), 1);
-  ev("transcript.reset(store.epoch,[...store.items.values()]); renderDirty()");
-  assert.notEqual(ev("runAt(0, '0')"), row);
-  row = ev("runAt(0, '0')");
-  show([tool('a','done'),tool('b','running'),{type:'text',text:'Reply'}], 'aborted');
-  assert.equal(ev("runAt(0, '0')"), row);
-  assert.equal(ev("transcript.view.rows.find(row=>row.dots)?.kind"), 'ending');
-  ev("apply({...state,type:'state',working:false});renderDirty()");
-  assert.equal(ev(dotsCount), 0);
-});
 
-test('a trailing run replaces the bare ending slot', async () => {
-  const fixture = await revealPage(200), ev = fixture.evaluate;
-  ev("state={...state,working:true,since:1699999990000}; renderDirty()");
-  const row = ev("element('tail-slot').lastChild"), line = ev("element('tail-slot').lastChild.firstElementChild");
-  ev("put({seq:1,revision:0,at:0,kind:'assistant',final:false,stop:'',error:'',blocks:[{type:'text',text:'Reading'}]})");
-  assert.equal(ev("element('tail-slot').lastChild"), row, 'text grows before the same bare row');
-  ev("put({seq:1,revision:0,at:0,kind:'assistant',final:false,stop:'',error:'',blocks:[{type:'text',text:'Reading'},{type:'thinking',text:'Checking',started:1}]})");
-  assert.notEqual(ev("runAt(1, '1')"), row, 'a run has its own row');
-  assert.notEqual(ev("runAt(1, '1').firstElementChild"), line, 'a run has its own line');
-  assert.equal(ev("transcript.view.rows.some(row=>row.kind==='ending'&&row.dots)"), false);
-});
 
 test('mixed idle steps join without unread growth', async () => {
   const app = await page();
@@ -3144,7 +3070,7 @@ test('step previews require exactly Shift-Command and a stationary press', async
 test('browser lightbox Escape closes before abort and keeps the draft', async () => {
   const app = await page();
   const requests: string[] = []; app.context.fetch = async (path?: string) => { requests.push(path ?? ''); return { ok: true, json: async () => ({}) }; };
-  assert.equal(app.run(`(()=>{state.life={type:'ready'};state.working=true;editor.setText('draft');const target=node('button');preview('/images/0',target,'image',composerFocus);return document.querySelector('.lightbox')!==null})()`), true);
+  assert.equal(app.run(`(()=>{state.life={type:'ready'};state.turn={since:0,from:0};editor.setText('draft');const target=node('button');preview('/images/0',target,'image',composerFocus);return document.querySelector('.lightbox')!==null})()`), true);
   let prevented = false;
   app.listeners.get('keydown')?.({ key: 'Escape', preventDefault() { prevented = true; }, stopPropagation() {} });
   assert.equal(prevented, true); assert.equal(app.context.document.querySelector('.lightbox'), null); assert.equal(app.text(), 'draft');
@@ -3244,13 +3170,13 @@ test('Control-C stops a turn or bash command outside the job view and keeps an i
   app.context.fetch = async (path?: string) => { requests.push(path ?? ''); return { ok: true, json: async () => ({ steering: [], followUp: [] }) }; };
   for (const view of ["{type:'root',id:'',path:[]}", "{type:'job',id:'job',path:[]}"]) {
     for (const bash of [false, true]) {
-      app.run(`state={...state,view:${view},life:{type:'ready'},working:true,bash:${bash ? "[{id:'run',phase:'running',command:'echo',excludeFromContext:false,started:1,output:{text:'',cut:0}}]" : '[]'}};editor.setText('draft')`);
+      app.run(`state={...state,view:${view},life:{type:'ready'},turn:{since:0,from:0},bash:${bash ? "[{id:'run',phase:'running',command:'echo',excludeFromContext:false,started:1,output:{text:'',cut:0}}]" : '[]'}};editor.setText('draft')`);
       let prevented = false;
       app.listeners.get('keydown')?.({ key: 'c', ctrlKey: true, preventDefault() { prevented = true; } });
       await new Promise<void>(resolve => setImmediate(resolve));
       assert.equal(prevented, true);
       assert.deepEqual(requests.splice(0), view.includes("type:'job'") ? [] : bash ? ['/abort'] : ['/abort', '/queue/clear']);
-      app.run("state={...state,working:false,bash:[]}");
+      app.run("state={...state,turn:undefined,bash:[]}");
       for (let press = 0; press < 2; press++) {
         prevented = false;
         app.listeners.get('keydown')?.({ key: 'c', ctrlKey: true, preventDefault() { prevented = true; } });
@@ -3284,7 +3210,7 @@ test('while an editor is open the draft is read-only, sending and Escape do noth
   const app = await page(), requests: string[] = [];
   app.context.fetch = async (path?: string) => { requests.push(path ?? ''); return { ok: true, json: async () => ({}) }; };
   const result = app.run(`
-    state={...state,life:{type:'ready'},working:true,sessionId:'s1',edit:{pane:'pane_10',editor:'nano'}};
+    state={...state,life:{type:'ready'},turn:{since:0,from:0},sessionId:'s1',edit:{pane:'pane_10',editor:'nano'}};
     editor.setText('draft');refreshComposer();
     const open={title:window.dockShown.editing ? 'Editing in '+window.dockShown.editing : null,send:canSend(activeBinding())};
     [open,()=>{apply({type:'state',...state,edit:undefined});return element('composer').getAttribute('title')}];
@@ -3631,15 +3557,6 @@ async function flowPage(margin = 0) {
   return { ...page, pad, extra, origin, seqs, reveal, suffix, top, bottom, settle, reader, wheel, offset, open, gate, settled, trace, monitor };
 }
 
-test('a following dock can grow for a dialog and shrink without retaining its peak height', async () => {
-  const page=await flowPage();page.pad.value=96;page.evaluate("element('scroll').clientHeight=400");
-  page.open(Array.from({length:40},(_,seq)=>page.text(seq)));page.settle(8);
-  const before=page.monitor.samples.at(-1)?.bottomSpace;
-  page.pad.value=220;page.layout.dock=220;page.evaluate("dockHeight=220;transcript.schedule()");page.settle(3);
-  page.pad.value=96;page.layout.dock=96;page.evaluate("dockHeight=96;transcript.schedule()");page.settle(3);
-  assert.equal(page.top(),page.bottom());
-  assert.equal(page.monitor.samples.at(-1)?.bottomSpace,before);
-});
 
 test('a folded-fence reset leaves the same bottom space as a fresh short transcript', async () => {
   const page=await flowPage();page.pad.value=96;page.evaluate("element('scroll').clientHeight=400");
@@ -3761,69 +3678,49 @@ test('finished command cards and rows have the same outcome and end clock time',
   assert.deepEqual(JSON.parse(JSON.stringify(headers)),[['12:34','12:34'],['exit 212:34','exit 212:34'],['cancelled12:34','cancelled12:34']]);
 });
 
-test('new transcript rows stay before pending command cards without changing their order', async () => {
+test('a finished command card stands at its end among the rows, in a fixed order', async () => {
   const page=await revealPage();
   const order=page.evaluate(`(()=>{
-    state.bash=['A','B'].map(id=>({id,phase:'running',command:id,excludeFromContext:false,started:0,output:{text:'output',cut:0}}));renderDirty();
-    for(const seq of [0,1])put({seq,at:seq,revision:0,kind:'assistant',final:true,stop:'stop',error:'',blocks:[{type:'text',text:'row '+seq}]});
+    state.bash=['A','B'].map(id=>({id,phase:'completed',command:id,excludeFromContext:false,started:0,ended:1,result:{exit:0,cancelled:false,truncated:false,output:{text:'output',cut:0}}}));renderDirty();
+    for(const seq of [0,1])put({seq,at:seq*2,revision:0,kind:'assistant',final:true,stop:'stop',error:'',blocks:[{type:'text',text:'row '+seq}]});
     return element('items').children.filter(view=>view.id!=='tail-slot').map(view=>view.dataset.seq??view.dataset.key.slice(1));
   })()`);
-  assert.deepEqual(JSON.parse(JSON.stringify(order)),['0','1','A','B']);
+  assert.deepEqual(JSON.parse(JSON.stringify(order)),['0','A','B','1']);
 });
 
 test('a reset replaces a completed command card with its finished row in one rendering frame', async () => {
   const page=await revealPage();
-  page.evaluate("state={...state,working:false,bash:[{id:'handoff',phase:'completed',command:'pwd',excludeFromContext:false,started:1,ended:2,result:{exit:0,cancelled:false,truncated:false,output:{text:'/work',cut:0}}},{id:'B',phase:'running',command:'make',excludeFromContext:false,started:3,output:{text:'running',cut:0}}]};renderDirty()");page.step(0);
+  page.evaluate("state={...state,turn:undefined,bash:[{id:'handoff',phase:'completed',command:'pwd',excludeFromContext:false,started:1,ended:2,result:{exit:0,cancelled:false,truncated:false,output:{text:'/work',cut:0}}},{id:'B',phase:'running',command:'make',excludeFromContext:false,started:3,output:{text:'running',cut:0}}]};renderDirty()");page.step(0);
   const cards="JSON.stringify(transcript.view.rows.filter(row=>row.kind==='card').map(row=>row.key))";
-  assert.equal(page.evaluate(cards),'["chandoff","cB"]');
+  assert.equal(page.evaluate(cards),'["chandoff"]','a running command is not a card');
   page.deliver({type:'reset',epoch:'handoff',more:false,items:[{seq:0,at:2,revision:0,kind:'bash',final:true,command:'pwd',excludeFromContext:false,result:{exit:0,cancelled:false,truncated:false,output:{text:'/work',cut:0}}}]});page.step(0);
-  assert.equal(page.evaluate(cards),'["cB"]','the reset rendering frame removes only the completed live card');
-  assert.equal(page.evaluate("element('items').querySelectorAll('*').filter(node=>node.classList.contains('cmdrun')).length"),2,'the same frame has the finished row and the running command');
+  assert.equal(page.evaluate(cards),'[]','the reset rendering frame removes the completed live card');
+  assert.equal(page.evaluate("element('items').querySelectorAll('*').filter(node=>node.classList.contains('cmdrun')).length"),1,'the same frame has the finished row');
 });
 
-test('two command output patches before one frame retain following until a user scrolls', async () => {
-  const page=await revealPage();
-  page.evaluate(`state.bash=[{id:'command',phase:'running',command:'make',excludeFromContext:false,started:0,output:{text:Array(20).fill('ko-run-line').join('\\n'),cut:0}}];renderDirty();window.commandPre=transcript.rowEl('ccommand').firstElementChild.lastElementChild.firstElementChild;
-    {const pre=window.commandPre;let top=pre.textContent.split('\\n').length*20-100;Object.defineProperties(pre,{scrollHeight:{get:()=>pre.textContent.split('\\n').length*20},clientHeight:{get:()=>100},offsetHeight:{get:()=>100},scrollTop:{get:()=>top,set:value=>top=Math.max(0,Math.min(value,pre.scrollHeight-pre.clientHeight))}})}`);
-  page.step(0);
-  page.evaluate("for(const count of [30,40]){state.bash=[{...state.bash[0],output:{text:Array(count).fill('line').join('\\n'),cut:0}}];renderDirty()}");page.step(0);
-  assert.equal(page.evaluate('window.commandPre.scrollTop'),700);
-  page.evaluate("for(const count of [50,60]){state.bash=[{...state.bash[0],output:{text:Array(count).fill('line').join('\\n'),cut:0}}];renderDirty()}window.commandPre.scrollTop=40;window.commandPre.onscroll()");page.step(0);
-  assert.equal(page.evaluate('window.commandPre.scrollTop'),40);
-  page.evaluate("window.commandPre.scrollTop=window.commandPre.scrollHeight;window.commandPre.onscroll();state.bash=[{...state.bash[0],output:{text:Array(70).fill('line').join('\\n'),cut:0}}];renderDirty();window.commandPre.onscroll()");page.step(0);
-  assert.equal(page.evaluate('window.commandPre.scrollTop'),1300,'a delayed scroll event from returning to the bottom cannot cancel the next output patch');
-});
 
-test('a command opens finished output at the tail and preserves an inner reader during patches', async () => {
+test('a finished command opens at the tail of its output', async () => {
   const page = await revealPage();
-  page.evaluate("state.bash=[{id:'command',phase:'running',command:'make',excludeFromContext:false,started:0,output:{text:'first',cut:0}}];renderDirty()");
-  page.evaluate("window.commandPre=transcript.rowEl('ccommand').firstElementChild.lastElementChild.firstElementChild;Object.assign(window.commandPre,{scrollHeight:400,clientHeight:100,scrollTop:300,offsetHeight:100})");
-  page.evaluate("state.bash=[{...state.bash[0],output:{text:'second',cut:0}}];renderDirty()"); page.step(0);
-  assert.equal(page.evaluate('window.commandPre.scrollTop'), 400);
-  page.evaluate('window.commandPre.scrollTop=40');
-  page.evaluate("state.bash=[{...state.bash[0],output:{text:'third',cut:0}}];renderDirty()"); page.step(0);
-  assert.equal(page.evaluate('window.commandPre.scrollTop'), 40);
-  assert.equal(page.evaluate('window.commandPre.style.minHeight'), 'min(100px, calc(var(--lh-code) * 12))');
-  page.evaluate('window.commandPre.scrollTop=300');
-  page.evaluate("state.bash=[{...state.bash[0],output:{text:'fourth',cut:0}}];renderDirty()"); page.step(0);
-  assert.equal(page.evaluate('window.commandPre.scrollTop'), 400);
-  assert.equal(page.evaluate("transcript.rowEl('ccommand').firstElementChild.classList.contains('ko-run-open')"), true);
   page.evaluate("put({seq:1,at:1,kind:'bash',final:true,revision:0,command:'done',excludeFromContext:false,result:{exit:0,output:{text:'finished',cut:0}}})"); page.step(0);
   assert.equal(page.evaluate("rowOf(1).querySelector('.cmdrun').classList.contains('ko-run-open')"), true);
 });
 
 
-test('the ending slot is occupied when dots move to a run and when a turn ends', async () => {
+test('a running step stays out of the chat, the ending slot stays, and the finished segment enters the chat', async () => {
   const fixture = await flowPage(), { evaluate } = fixture;
   fixture.open([{seq:0,at:0,kind:'assistant',final:true,stop:'stop',error:'',blocks:[{type:'text',text:'Reply'}]}]);
-  evaluate("state={...state,working:true,since:1700000000000};renderDirty()");
+  evaluate("state={...state,turn:{since:1700000000000,from:1}};renderDirty()");
   const before = evaluate("element('scroll').scrollHeight");
   evaluate("put({seq:1,at:1,kind:'assistant',final:false,stop:'',error:'',blocks:[{type:'thinking',text:'Checking',started:1}]})");
-  assert.equal(evaluate("element('scroll').scrollHeight"), before, 'ko-dots becoming a folded ko-run cannot grow the transcript');
-  assert.equal(evaluate("transcript.view.rows.find(row=>row.dots)?.kind"), 'run');
-  assert.equal(evaluate("transcript.view.rows.some(row=>row.kind==='ending')"), false, 'the run is the last row');
-  evaluate("state={...state,working:false};renderDirty()");
-  assert.equal(evaluate("element('scroll').scrollHeight"), before, 'the turn end changes no height');
+  assert.equal(evaluate("element('scroll').scrollHeight"), before, 'a running step adds no row');
+  assert.equal(evaluate("transcript.view.rows.some(row=>row.kind==='run')"), false);
+  assert.equal(evaluate("JSON.stringify(transcript.view.work.steps)"), '[{"kind":"block","seq":1,"index":0}]');
+  assert.equal(evaluate("transcript.view.rows.at(-1).kind"), 'ending');
+  evaluate("put({seq:1,at:1,revision:1,kind:'assistant',final:false,stop:'',error:'',blocks:[{type:'thinking',text:'Checking',started:1,ended:2},{type:'text',text:'Found'}]})");
+  assert.deepEqual(JSON.parse(String(evaluate("JSON.stringify(transcript.view.rows.map(row=>row.key))"))), ['t0.0', 'r1.0', 't1.1', 'end'], 'prose closes the segment: its steps enter the chat as one row');
+  assert.equal(evaluate("JSON.stringify(transcript.view.work.steps)"), '[]');
+  evaluate("state={...state,turn:undefined};renderDirty()");
+  assert.equal(evaluate("transcript.view.work"), undefined);
 });
 
 test('every transcript fold holds the clicked header in following and reader windows', async () => {
@@ -3908,7 +3805,7 @@ async function streamingPage() {
   const page = await flowPage();
   page.evaluate("element('scroll').clientHeight=200");
   page.pad.value = 600;
-  page.evaluate("state={...state,working:true,since:1700000000000}");
+  page.evaluate("state={...state,turn:{since:1700000000000,from:0}}");
   page.deliver(page.reveal(0, 'Intro.\n\none two three four five six'));
   page.step(1000); page.step(500);
   page.settle(60);
@@ -4118,7 +4015,7 @@ test('the view bar names the path, goes to an ancestor through /view and is gone
     const rootView=[bar.hidden,document.body.classList.contains('viewing'),placeholder()];
     show(root,a);
     const child=[bar.hidden,document.body.classList.contains('viewing'),texts(),placeholder()];
-    state.working=true;refreshComposer();const steer=placeholder();
+    state.turn={since:0,from:0};refreshComposer();const steer=placeholder();
     show(root,a,b);
     const grandchild=texts();
     window.pathShown.onBack();window.pathShown.crumbs[0].onClick();window.pathShown.crumbs[1].onClick();
@@ -4186,7 +4083,7 @@ test('a turn ending removes its dots in one frame but retains the ending row and
   page.deliver(page.suffix(0, 1, '', true));
   page.step(16);
   const settled = page.top(), slot = page.evaluate("element('tail-slot')");
-  page.evaluate("apply({...state,type:'state',working:false})");
+  page.evaluate("apply({...state,type:'state',turn:undefined})");
   page.step(16);
   assert.equal(page.evaluate("!!element('tail-slot').lastChild?.className.includes('working')"), false);
   assert.equal(page.evaluate("element('tail-slot')"), slot);
@@ -4609,239 +4506,11 @@ test('a failed earlier-output request for a job that was left does not mark the 
 });
 
 const FIND_DOTS = "(function find(n){return n.className==='ko-dots'?n:n.children.map(c=>c.children?find(c):undefined).find(Boolean)})({children:[element('items')]})";
-const dotsCount = "(function f(n){return (n.className==='ko-dots'?1:0)+n.children.reduce((t,c)=>t+(c.children?f(c):0),0)})({children:[element('items')]})";
-test('working dots: the page keeps one indicator through patches, reveal, replacements, rebuilds and hide', async () => {
-  const fixture = await revealPage(200), ev = fixture.evaluate;
-  ev("state={...state,working:true,since:1699999990000}");
-  fixture.put('Intro.\n\none two three four five six');
-  assert.equal(Number(ev(dotsCount)), 1);
-  ev("Date = class extends Date { static now() { return 1700000030000; } }");
-  const stay = (label: string) => assert.deepEqual([!!ev(FIND_DOTS), Number(ev(dotsCount))], [true, 1], label);
-  for (let revision = 1; revision <= 12; revision++) { fixture.patch(revision, ' word' + revision + '\n\nblock ' + revision); fixture.step(16); stay('patch ' + revision); }
-  fixture.step(1000); fixture.step(500); stay('reveal');
-  ev("apply({type:'patch',seq:0,baseRevision:12,revision:13,final:false,stop:'',error:'',blocks:[{index:0,block:{type:'text',text:'replaced'}}]})");
-  fixture.step(16); stay('replacement');
-  ev("put({seq:1,revision:0,at:0,kind:'assistant',final:false,stop:'',error:'',blocks:[{type:'tool',id:'a',name:'bash',args:{text:'{}'},state:{type:'running'}}]})");
-  stay('tool starts');
-  ev("put({seq:1,revision:0,at:0,kind:'assistant',final:false,stop:'',error:'',blocks:[{type:'tool',id:'a',name:'bash',args:{text:'{}'},state:{type:'running'}},{type:'thinking',text:'x',started:1,ended:2}]})");
-  stay('ko-run rebuild');
-  ev("document.hidden = true");
-  fixture.app.listeners.get('visibilitychange')?.({});
-  ev("document.hidden = false");
-  fixture.app.listeners.get('visibilitychange')?.({});
-  stay('show');
-  ev("state={...state,view:{id:'other',path:[],type:'agent'}}; renderDirty()");
-  ev("state={...state,view:{id:'',path:[],type:'agent'}}; renderDirty()");
-  assert.equal(Number(ev(dotsCount)), 1, 'a view return shows one mark');
-});
 
-test('working dots: one indicator in every frame, a bare row or a running mark, never both and never neither', async () => {
-  const fixture = await revealPage(200), ev = fixture.evaluate;
-  const marks = () => Number(ev(dotsCount));
-  const bare = () => Boolean(ev("!!tailSlot().lastChild?.className.includes('working')"));
-  const tool = (id: string, state: string) => ({ type: 'tool', id, name: 'bash', args: { text: '{}' }, state: { type: state, ...(state === 'done' ? { error: false, result: { text: 'ok', images: [] } } : {}) } });
-  const show = (blocks: object[], final = false, stop = '') => ev('put(' + JSON.stringify({ seq: 1, revision: 0, at: 0, kind: 'assistant', final, stop, error: '', blocks }) + ')');
-  const where = () => String(ev("(function(){const d=" + FIND_DOTS + ";return d.parent.className+'|'+d.parent.parent.parent.className})()"));
-  const toggle = () => ev("runAt(1,'1').children[0].onclick({})");
-  const summary = () => String(ev("runAt(1,'1').children[0].children[1].children[0].children.map(c => c.textContent).join('')"));
-  ev("state={...state,working:true,since:1699999990000}");
-  show([{ type: 'text', text: 'hello' }]);
-  assert.deepEqual([bare(), marks()], [true, 1]);
-  show([{ type: 'text', text: 'hello' }, tool('a', 'running')]);
-  assert.deepEqual([bare(), marks(), where().startsWith('ko-run-summary|ko-run')], [false, 1, true]);
-  show([{ type: 'text', text: 'hello' }, tool('a', 'running')], false, 'toolUse');
-  assert.deepEqual([bare(), marks(), where().startsWith('ko-run-summary|ko-run')], [false, 1, true], 'the stop reason toolUse does not end the call');
-  show([{ type: 'text', text: 'hello' }, tool('a', 'done')]);
-  assert.deepEqual([bare(), marks(), where().startsWith('ko-run-summary|ko-run')], [false, 1, true], 'a finished run last carries the dots after its summary');
-  show([{ type: 'text', text: 'hello' }, tool('a', 'done'), tool('b', 'running')]);
-  assert.deepEqual([bare(), marks(), summary()], [false, 1, ''], 'the folded summary starts with dots');
-  show([{ type: 'text', text: 'hello' }, tool('a', 'done'), tool('b', 'done'), tool('c', 'running')]);
-  assert.deepEqual([bare(), marks()], [false, 1], 'one call finishes and the next starts in one patch');
-  show([{ type: 'text', text: 'hello' }, tool('a', 'running'), tool('b', 'running')]);
-  assert.deepEqual([bare(), marks()], [false, 1], 'folded: only the summary has dots');
-  toggle();
-  assert.deepEqual([bare(), marks(), where().startsWith('ko-run-summary|ko-run')], [false, 3, true], 'open: summary and running steps');
-  toggle();
-  assert.deepEqual([bare(), marks()], [false, 1]);
-  show([{ type: 'text', text: 'hello' }, tool('a', 'running')], false, 'aborted');
-  assert.deepEqual([bare(), marks(), where().startsWith('ko-run-summary|ko-run')], [false, 1, true], 'an aborted call is no running call: the dots stay on the run');
-  ev("apply({...state,type:'state',working:false});renderDirty()");
-  assert.deepEqual([bare(), marks()], [false, 0], 'the end takes every mark in one update');
-});
 
-test('working dots: the mark sits in the last visible element, a run row or a bare row, and moves in the frame the last element changes', async () => {
-  const fixture = await revealPage(200), ev = fixture.evaluate;
-  const marks = () => Number(ev(dotsCount));
-  const rows = () => Number(ev("element('items').children.length"));
-  const bare = () => Boolean(ev("tailSlot().children.some(c=>c.className.includes('working'))"));
-  const node = () => ev(FIND_DOTS);
-  const tool = (id: string, state: string) => ({ type: 'tool', id, name: 'bash', args: { text: '{}' }, state: { type: state, ...(state === 'done' ? { error: false, result: { text: 'ok', images: [] } } : {}) } });
-  const show = (seq: number, blocks: object[], final = false, stop = '') => ev('put(' + JSON.stringify({ seq, revision: 0, at: 0, kind: 'assistant', final, stop, error: '', blocks }) + ')');
-  const where = () => String(ev("(function(){const d=" + FIND_DOTS + ";return d.parent.className+'|'+d.parent.parent.className+'|'+d.parent.parent.parent.className})()"));
-  const toggle = () => ev("runMarks.get(runAt(1,'0')).summary.parentElement.onclick({})");
-  const headerDots = () => Number(ev("runMarks.get(runAt(1,'0')).summary.children.filter(isDots).length"));
-  ev("state={...state,working:true,since:1699999990000}");
-  show(1, [{ type: 'thinking', text: 'x', started: 1, ended: 2 }, tool('a', 'done')]);
-  assert.deepEqual([bare(), marks(), where().startsWith('ko-run-summary|ko-run-line|ko-run')], [false, 1, true], 'finished run last, folded');
-  toggle();
-  assert.deepEqual([bare(), marks(), where().startsWith('ko-run-summary|ko-run-line|ko-run'), !!node()], [false, 1, true, true], 'finished run last, open');
-  show(1, [{ type: 'thinking', text: 'x', started: 1, ended: 2 }, tool('a', 'done'), tool('b', 'running')]);
-  assert.deepEqual([bare(), marks(), where().startsWith('ko-run-summary|ko-run-line|ko-run'), headerDots(), !!node()], [false, 2, true, 1, true], 'running step, open: primary stays on the header');
-  toggle();
-  assert.deepEqual([bare(), marks(), where().startsWith('ko-run-summary|ko-run-line|ko-run'), !!node()], [false, 1, true, true], 'running step, folded: after the summary');
-  toggle();
-  const before = rows();
-  show(1, [{ type: 'thinking', text: 'x', started: 1, ended: 2 }, tool('a', 'done'), tool('b', 'done')]);
-  assert.deepEqual([bare(), marks(), where().startsWith('ko-run-summary|ko-run-line|ko-run')], [false, 1, true], 'call ends: back on the header');
-  show(1, [{ type: 'thinking', text: 'x', started: 1, ended: 2 }, tool('a', 'done'), tool('b', 'done'), tool('c', 'running')]);
-  assert.deepEqual([bare(), marks(), where().startsWith('ko-run-summary|ko-run-line|ko-run'), rows() === before, !!node()], [false, 2, true, true, true], 'a new call joins: the primary stays on the header');
-  show(1, [{ type: 'thinking', text: 'x', started: 1, ended: 2 }, tool('a', 'done'), tool('b', 'done'), tool('c', 'done')]);
-  show(2, [{ type: 'text', text: 'reply' }]);
-  assert.deepEqual([bare(), marks(), !!node(), ev("tailSlot().lastChild?.className.includes('working')")], [true, 1, true, true], 'text starts after the run: the same mark is the bare row under it');
-  show(2, [{ type: 'text', text: 'reply' }], true);
-  show(3, [tool('d', 'done')]);
-  assert.deepEqual([bare(), marks(), !!node(), where().startsWith('ko-run-summary|ko-run-line|ko-run')], [false, 1, true, true], 'a run after final text takes the mark');
-  show(3, [tool('d', 'running')]);
-  assert.deepEqual([bare(), marks(), !!node()], [false, 1, true]);
-  ev("apply({...state,type:'state',working:false});renderDirty()");
-  assert.deepEqual([bare(), marks()], [false, 0], 'the end removes the mark');
-  ev("state={...state,working:true,since:1699999990000}; renderDirty()");
-  show(3, [tool('d', 'running')], false, 'aborted');
-  ev("apply({...state,type:'state',working:false});renderDirty()");
-  assert.deepEqual([bare(), marks()], [false, 0], 'abort: no dots');
-});
 
-test('working dots: active thinking is a live step, the mark follows it and the next call', async () => {
-  const fixture = await revealPage(200), ev = fixture.evaluate;
-  const done = { type: 'tool', id: 'a', name: 'bash', args: { text: '{}' }, state: { type: 'done', error: false, result: { text: 'ok', images: [] } } };
-  const next = { type: 'tool', id: 'b', name: 'bash', args: { text: '{}' }, state: { type: 'running' } };
-  const show = (blocks: object[]) => ev('put(' + JSON.stringify({ seq: 1, revision: 0, at: 0, kind: 'assistant', final: false, stop: '', error: '', blocks }) + ')');
-  const where = () => String(ev("(function(){const d=" + FIND_DOTS + ";return d.parent.className+'|'+d.parent.parent.className+'|'+d.parent.parent.parent.className})()"));
-  const count = () => Number(ev(dotsCount));
-  ev("state={...state,working:true,since:1699999990000}");
-  ev("transcript.ctx.folds.set('run:1:0', true)");
-  show([done]);
-  show([done, { type: 'thinking', text: 'hm', started: 1 }]);
-  assert.deepEqual([count(), where(), !!ev(FIND_DOTS)], [2, 'ko-run-summary|ko-run-line|ko-run transcript-run ko-run-open', true], 'active thinking: primary stays on the header');
-  show([done, { type: 'thinking', text: 'hm', started: 1, ended: 2 }]);
-  assert.deepEqual([count(), where(), !!ev(FIND_DOTS)], [1, 'ko-run-summary|ko-run-line|ko-run transcript-run ko-run-open', true], 'thinking ended: back on the header');
-  show([done, { type: 'thinking', text: 'hm', started: 1 }]);
-  show([done, { type: 'thinking', text: 'hm', started: 1, ended: 2 }, next]);
-  assert.deepEqual([count(), where(), !!ev(FIND_DOTS)], [2, 'ko-run-summary|ko-run-line|ko-run transcript-run ko-run-open', true], 'the next call: primary stays on the header');
-});
 
-async function dotsWatch() {
-  const page = await latestPage(), watch = frameWatch(page);
 
-  const attached = () => !!page.evaluate(FIND_DOTS);
-  page.evaluate("state={...state,life:{type:'ready'},working:true,since:1700000000000}");
-  return { page, removals: () => watch.counts.removals, attached, reset: () => { watch.counts.removals = 0; } };
-}
-const bash = (id: string, command: string, state: object) => ({ type: 'tool', id, name: 'bash', args: { text: JSON.stringify({ command }) }, state });
-const running = { type: 'running', output: { text: '', cut: 0 } };
-const finished = { type: 'done', error: false, result: { text: '', images: [] } };
-
-test('the working dots are never detached while a turn runs, and move once when a call starts or ends', async () => {
-  const { page, removals, attached, reset } = await dotsWatch();
-  const patch = (seq: number, revision: number, blocks: object[]) => page.evaluate(`apply({type:'patch',seq:${seq},baseRevision:${revision - 1},revision:${revision},final:false,stop:'',error:'',blocks:${JSON.stringify(blocks)}})`);
-  const item = (seq: number, blocks: object[]) => ({ seq, revision: 0, at: 0, kind: 'assistant', final: false, stop: '', error: '', blocks });
-  page.add(item(0, [{ type: 'text', text: 'Reading.' }]));
-  page.step(16);
-  assert.equal(attached(), true);
-  reset();
-  for (let revision = 1; revision <= 50; revision++) { patch(0, revision, [{ index: 0, suffix: ' word' }]); page.step(16); }
-  assert.equal(removals(), 0);
-  page.evaluate("transcript.ctx.folds.set('1:0',true)");
-  page.add(item(1, [{ type: 'thinking', text: 'deep thought', started: 1, ended: 2 }, bash('call', 'make', running)]));
-  page.step(16);
-  assert.ok(removals() <= 1, `start: ${removals()}`);
-  assert.equal(page.evaluate("[...liveMarks.values()].every(marks=>marks.summary.children.some(isDots))"), true);
-  patch(1, 1, [{ index: 1, block: bash('call', 'make', running) }]);
-  const thinking = page.evaluate("(()=>{const find=n=>n.children.filter(c=>typeof c==='object').flatMap(c=>c.className.includes('think')?[c]:find(c));return find(element('items'))[0]})()");
-  assert.ok(thinking);
-  reset();
-  for (let revision = 2; revision <= 51; revision++) {
-    patch(1, revision, [{ index: 1, block: bash('call', 'make ' + revision, running) }]);
-    page.step(16);
-    patch(0, 50 + revision, [{ index: 0, suffix: ' more' }]);
-    page.step(16);
-  }
-  assert.equal(removals(), 0);
-  assert.equal(String(page.evaluate("JSON.stringify(element('items').children.map(function text(n){return typeof n==='object'?[n.textContent,...n.children.map(text)]:n}))")).includes('make 51'), true);
-  assert.equal(page.evaluate("[...liveMarks.values()].every(marks=>marks.summary.children.some(isDots))"), true);
-  assert.equal(page.evaluate("(()=>{const find=n=>n.children.filter(c=>typeof c==='object').flatMap(c=>c.className.includes('think')?[c]:find(c));return find(element('items')).length})()"), 1);
-  patch(1, 52, [{ index: 1, block: bash('call', 'make 51', finished) }]);
-  page.step(16);
-  assert.ok(removals() <= 1, `end: ${removals()}`);
-  assert.equal(page.evaluate("liveMarks.size"), 0);
-  assert.equal(page.evaluate("!!tailSlot().lastChild?.className.includes('working')"), false);
-  assert.equal(page.evaluate("(()=>{const run=runAt(1,'0');return runMarks.get(run).summary.children.some(isDots)})()"), true);
-});
-
-test('ending run merging and its last visible step disappearing preserve the ending line', async () => {
-  const page = await flowPage();
-  page.evaluate("state={...state,working:true,since:100}");
-  const reply = (seq: number, blocks: object[], revision = 0) => page.evaluate(`put({seq:${seq},revision:${revision},at:1,kind:'assistant',final:false,stop:'',error:'',blocks:${JSON.stringify(blocks)}})`);
-  page.open([]);
-  const height = () => page.evaluate("element('scroll').scrollHeight");
-  const before = height();
-  reply(0, [bash('a', 'one', running)]);
-  assert.equal(height(), before);
-  const run = page.evaluate('lastRun()');
-  reply(1, [bash('b', 'two', running)]);
-  assert.equal(page.evaluate('lastRun()'), run, 'adjacent tools retain the earlier run owner');
-  assert.equal(height(), before, 'merging another tool adds no row');
-  reply(1, [], 1);
-  assert.equal(height(), before);
-  reply(0, [], 1);
-  assert.equal(page.evaluate("tailSlot().hidden"), false, 'the last step disappearing restores the empty ending line');
-  assert.equal(height(), before);
-  assert.equal(page.evaluate("!!tailSlot().querySelector('.ko-dots')"), true);
-  reply(2, [bash('c', 'three', running)]);
-  assert.equal(height(), before);
-  page.evaluate("put({seq:3,revision:0,at:3,kind:'user',final:true,text:'Continue',images:[],attachments:[]})");
-  assert.equal(page.evaluate("tailSlot().hidden"), false, 'a following user message restores the ending line');
-  assert.ok(Number(height()) > Number(before), 'the earlier run stays above the new ending line');
-});
-
-test('ending folded parallel calls keep one summary indicator', async () => {
-  const page = await flowPage();
-  page.evaluate("state={...state,working:true,since:100}");
-  page.open([{seq:0,at:0,kind:'user',revision:0,final:true,text:'Go',images:[],attachments:[]}]);
-  const height = () => page.evaluate("element('scroll').scrollHeight");
-  const before = height();
-  const put = (blocks: object[], revision: number, stop = '') => page.evaluate(`put({seq:1,revision:${revision},at:1,kind:'assistant',final:${!!stop},stop:${JSON.stringify(stop)},error:'',blocks:${JSON.stringify(blocks)}})`);
-  put([bash('a', 'one', running), bash('b', 'two', running)], 0);
-  assert.equal(page.evaluate(dotsCount), 1, 'a folded parallel run has only its summary dots');
-  assert.equal(height(), before, 'parallel tools replace the bare ending line');
-  put([bash('a', 'one', finished), bash('b', 'two', running), bash('c', 'three', running)], 1);
-  assert.equal(height(), before, 'more tools change only the summary');
-  assert.equal(page.evaluate(dotsCount), 1);
-  put([bash('a', 'one', finished), bash('b', 'two', finished), bash('c', 'three', finished)], 2, 'aborted');
-  page.evaluate("state={...state,working:false};renderDirty()");
-  assert.equal(height(), before, 'abort keeps the run in the ending line');
-  assert.equal(page.evaluate("tailSlot().hidden"), true);
-  put([bash('a', 'one', finished), {type:'text',text:'Reply'}], 3, 'stop');
-  assert.equal(page.evaluate("tailSlot().hidden"), false, 'ko-prose restores the empty ending ko-run-line');
-  assert.ok(Number(height()) >= Number(before), 'ko-prose adds space');
-});
-
-test('with parallel calls the ended call loses its dots and the other keeps its own', async () => {
-  const { page, removals, reset } = await dotsWatch();
-  page.add({ seq: 1, revision: 0, at: 0, kind: 'assistant', final: false, stop: '', error: '', blocks: [bash('a', 'one', running), bash('b', 'two', running)] });
-  page.evaluate("transcript.ctx.folds.set([...liveMarks.keys()][0],true);transcript.refresh();renderDirty()");
-  page.step(16);
-  const marks = () => String(page.evaluate("JSON.stringify([...liveMarks.values()].flatMap(m=>m.steps.map(s=>[s.live,s.sum.children.some(isDots)])))"));
-  assert.equal(marks(), '[[true,true],[true,true]]');
-  const patch = (revision: number, index: number, block: object) => page.evaluate(`apply({type:'patch',seq:1,baseRevision:${revision - 1},revision:${revision},final:false,stop:'',error:'',blocks:[{index:${index},block:${JSON.stringify(block)}}]})`);
-  patch(1, 0, bash('a', 'one', finished));
-  page.step(16);
-  assert.equal(marks(), '[[false,false],[true,true]]');
-  reset();
-  for (let revision = 2; revision <= 30; revision++) { patch(revision, 1, bash('b', 'two ' + revision, running)); page.step(16); }
-  assert.equal(removals(), 0);
-  assert.equal(marks(), '[[false,false],[true,true]]');
-});
 
 function frameWatch(page: Awaited<ReturnType<typeof latestPage>>) {
   const proto = page.app.context.Node.prototype, counts = { reads: 0, removals: 0 };
@@ -4920,20 +4589,6 @@ test('a streaming frame measures its dirty row and corrects once only when its h
   assert.equal(String(page.evaluate("JSON.stringify([...transcript.layout.tops].slice(0,3))")), JSON.stringify(JSON.parse(before).slice(0, 3)), 'rows above keep their places');
 });
 
-test('assistant items and text patches in one turn never take the dots out of the page', async () => {
-  const page = await latestPage(), watch = frameWatch(page);
-  page.evaluate("state={...state,life:{type:'ready'},working:true,since:1700000000000}");
-  page.deliver({ type: 'item', item: assistant(0, 'Reading.') });
-  page.step(16);
-  watch.counts.removals = 0;
-  for (let seq = 1; seq <= 4; seq++) {
-    page.deliver({ type: 'item', item: assistant(seq, 'Part ' + seq) });
-    page.step(16);
-    for (let revision = 1; revision <= 3; revision++) { page.deliver(patchOf(seq, revision, ' more ' + revision)); page.step(16); }
-  }
-  assert.equal(watch.counts.removals, 0);
-  assert.equal(page.evaluate("element('tail-slot').lastChild?.className.includes('working')"), true);
-});
 
 test('a new reveal tail is prepared in its rendering frame', async () => {
   const page = await latestPage(), watch = frameWatch(page);
@@ -4987,6 +4642,20 @@ test('unit geometry groups inline fragments by line, closes complete code and sk
   assert.equal(units(wrap(table), '| a | b |\n| - | - |\n'), '[]');
 });
 
+test('C5 a width or font change resets the live tail height and measures the rows again', async () => {
+  const fixture = await revealPage(200);
+  fixture.put('Intro.\n\none two three four five six');
+  fixture.step(0);
+  const tail = () => fixture.evaluate("transcript.ctx.texts.get('0:0').reveal.tail");
+  fixture.evaluate("transcript.ctx.texts.get('0:0').reveal.tail.shown=999;transcript.ctx.texts.get('0:0').reveal.held.set(0,999)");
+  fixture.evaluate("element('items').clientWidth++;renderDirty()");
+  assert.ok(Number(fixture.evaluate("transcript.ctx.texts.get('0:0').reveal.tail.shown")) < 999, 'a width change resets the shown maximum');
+  assert.equal(fixture.evaluate("transcript.ctx.texts.get('0:0').reveal.held.size"), 0);
+  void tail;
+  fixture.evaluate("transcript.ctx.texts.get('0:0').reveal.tail.shown=999;for(const [key,height] of transcript.heights)transcript.heights.set(key,{...height,exact:true})");
+  fixture.evaluate("transcript.fonts(false);transcript.fonts(true);transcript.frame()");
+  assert.ok(Number(fixture.evaluate("transcript.ctx.texts.get('0:0').reveal.tail.shown")) < 999, 'a font change resets the shown maximum');
+});
 test('a width change re-reads the tail geometry, and a replaced tail completes its preparation', async () => {
   const fixture = await revealPage(200);
   const code = Array.from({ length: 20 }, (_, index) => 'line ' + index).join('\n');
@@ -5013,7 +4682,7 @@ test('a clip that reflow leaves inside a line snaps down to the last whole line 
   assert.equal(tailOf(fixture).shown, 20);
   fixture.evaluate("transcript.ctx.texts.get('0:0').reveal.tail.view.children[0].rects = [{ top: 2, bottom: 18 }];element('items').clientWidth++;renderDirty()");
   fixture.step(16);
-  assert.deepEqual([tailOf(fixture).shown, tailOf(fixture).clip, fixture.evaluate("transcript.ctx.texts.get('0:0').reveal.tail.view.className")], [20, '0px', 'reveal'], 'the clip snaps to the last whole line and the tail keeps its height');
+  assert.deepEqual([tailOf(fixture).shown, tailOf(fixture).clip, fixture.evaluate("transcript.ctx.texts.get('0:0').reveal.tail.view.className")], [0, '0px', 'reveal dormant'], 'a width change resets the tail: the clip snaps to the last whole line and the wrapper leaves the flow at zero');
 });
 
 test('a view left while following reopens at the end, whatever the other view did to the scroll box', async () => {
@@ -5117,30 +4786,14 @@ test('fractional virtual extents restore a reader with integer scroll positions'
   }
 });
 
-test('a finished ending run keeps its slot hidden while unmounted', async () => {
-  const page = await windowPage();
-  page.open([...page.rows(0, 300), {seq:300,revision:0,at:300,kind:'assistant',final:true,stop:'stop',error:'',blocks:[{type:'thinking',text:'Done',started:1,ended:2}]}]);
-  page.evaluate("renderDirty();for(const row of transcript.view.rows)transcript.heights.set(row.key,{px:row.kind==='run'?33:100,exact:false});transcript.refresh();frame()");
-  page.settle(8);
-  const height = page.evaluate("element('scroll').scrollHeight");
-  assert.equal(page.evaluate("tailSlot().hidden"), true);
-  page.reader(0); page.settle(8);
-  assert.equal(page.seqs().includes(300), false, 'the finished tail unmounts');
-  assert.equal(page.evaluate("tailSlot().hidden"), true, 'slot visibility does not depend on mounting');
-  assert.equal(page.evaluate("element('scroll').scrollHeight"), height);
-  page.reader(Number(height)); page.settle(8);
-  assert.equal(page.seqs().includes(300), true);
-  assert.equal(page.evaluate("tailSlot().hidden"), true);
-  assert.equal(page.evaluate("element('scroll').scrollHeight"), height);
-});
 
 test('a reader window keeps the live tail connected', async () => {
   const page = await windowPage();
-  page.evaluate("state={...state,working:true,since:1700000000000}");
+  page.evaluate("state={...state,turn:{since:1700000000000,from:0}}");
   page.open(page.rows(0, 300));
   page.deliver(page.reveal(300, 'Intro.\n\nwaiting tail'));
   page.settle(8);
-  const memo = page.evaluate("transcript.ctx.texts.get('300:0')"), row = page.evaluate('rowOf(300)'), dots = page.evaluate("tailSlot().querySelector('.ko-dots')");
+  const memo = page.evaluate("transcript.ctx.texts.get('300:0')"), row = page.evaluate('rowOf(300)');
   page.reader(0);
   page.settle(8);
   assert.deepEqual([page.seqs()[0], page.seqs().at(-1), page.seqs().length < 60], [0, 300, true]);
@@ -5149,8 +4802,7 @@ test('a reader window keeps the live tail connected', async () => {
     page.settle(4);
     assert.equal(page.evaluate("transcript.ctx.texts.get('300:0')"), memo);
     assert.equal(page.evaluate('rowOf(300)'), row);
-    assert.equal(page.evaluate("tailSlot().querySelector('.ko-dots')"), dots);
-    assert.deepEqual([page.evaluate("element('items').contains(transcript.ctx.texts.get('300:0').reveal.tail.view)"), page.evaluate("!!tailSlot().querySelector('.ko-dots')"), page.evaluate("element('items').contains(rowOf(300))")], [true, true, true]);
+    assert.deepEqual([page.evaluate("element('items').contains(transcript.ctx.texts.get('300:0').reveal.tail.view)"), page.evaluate("element('items').contains(rowOf(300))")], [true, true]);
   }
   assert.ok(page.seqs().length < 60 && page.seqs()[0] === 0);
 });
@@ -5654,7 +5306,7 @@ test('a row inside a selection stays mounted when the window moves, and a collap
 
 test('a pinned selection, the window and the live tail are three mounted ranges', async () => {
   const page = await selectionPage();
-  page.evaluate("state={...state,working:true,since:1700000000000}");
+  page.evaluate("state={...state,turn:{since:1700000000000,from:0}}");
   page.open(page.rows(0, 300));
   page.deliver(page.reveal(300, 'tail'));
   page.settle(8);
@@ -5670,7 +5322,7 @@ test('a pinned selection, the window and the live tail are three mounted ranges'
 
 test('Select All never pins the rows between the window and a distant tail', async () => {
   const page = await selectionPage();
-  page.evaluate("state={...state,working:true,since:1700000000000}");
+  page.evaluate("state={...state,turn:{since:1700000000000,from:0}}");
   page.open(page.rows(0, 300));
   page.deliver(page.reveal(300, 'tail'));
   page.settle(8);
@@ -5718,7 +5370,7 @@ test('Select All is derived from the selection at copy time, in the menu and the
 test('stop keeps its original topic through a same-view topic switch', async () => {
   const app = await page({ scroll: { positions: [] }, drafts: [], topics: [[session, { type: 'topic', topic: A }]] }, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords() });
-  evaluate('for(const record of records)apply(record);applyState({...state,working:true})');
+  evaluate('for(const record of records)apply(record);applyState({...state,turn:{since:0,from:0}})');
   let release: ((response: object) => void) | undefined;
   const calls: { topic?: string }[] = [];
   Object.assign(app.context, { fetch: async (path: string, options: { body: string }) => {
@@ -5782,7 +5434,7 @@ for (const dropFirst of [true,false]) test(`taking back an unmarked topic append
 for (const topic of [A,B]) test(`command precedence and queue take-back use the shown chat ${topic}`, async () => {
   const app = await page({ scroll: { positions: [] }, drafts: [], topics: [[session, { type: 'topic', topic: topic }]] }, 'raw'), evaluate = app.repl();
   Object.assign(app.context, { records: idleTopicRecords() });
-  evaluate(`for(const record of records)apply(record);applyState({...state,working:true,bash:[{id:'command',topic:'bbbbbbbb',phase:'running',command:'echo wait',excludeFromContext:false,started:1,output:{text:'',cut:0}}]})`);
+  evaluate(`for(const record of records)apply(record);applyState({...state,turn:{since:0,from:0},bash:[{id:'command',topic:'bbbbbbbb',phase:'running',command:'echo wait',excludeFromContext:false,started:1,output:{text:'',cut:0}}]})`);
   const requests: { path: string; topic?: string; target?: string }[] = [];
   Object.assign(app.context, { fetch: async (path: string, options: { body: string }) => { requests.push({ path, ...JSON.parse(options.body), sessionId: undefined });return { ok:true,json:async()=>path==='/queue/clear'?{steering:[],followUp:[]}:{} }; } });
   await evaluate('stop()');
@@ -5809,7 +5461,7 @@ test('a message retopic keeps its cursor and session run without a visible metad
 test('a stop finishing take-back after a view change does not touch the new view', async () => {
   const app=await page();
   const result=JSON.parse(await app.run(`(async()=>{${views}
-    show(root,a);apply({...state,type:'state',working:true,view:{...state.view,type:'subagent'}});
+    show(root,a);apply({...state,type:'state',turn:{since:0,from:0},view:{...state.view,type:'subagent'}});
     let release,entered;const held=new Promise(resolve=>release=resolve),started=new Promise(resolve=>entered=resolve);
     fetchJSON=async(path,body)=>{calls.push([path,body]);if(path==='/queue/clear'){entered();await held}return {steering:[],followUp:[]}};
     const stopping=stop();await started;show(root);editor.setText('New view draft');release();await stopping;
@@ -5940,15 +5592,3 @@ test('find navigates to the text block that holds the match, not the first prose
   assert.equal(page.where().text, 'closing needle');
 });
 
-test('working dots take their animation phase from the turn start, so a move does not restart them', async () => {
-  const page = await revealPage(200), ev = page.evaluate;
-  ev("Node.prototype.getAnimations=function(){return this.phaseTest??=[{startTime:null}]};if(performance.timeOrigin===undefined)Object.defineProperty(performance,'timeOrigin',{value:1000})");
-  ev("state={...state,working:true,since:1700000000000}");
-  const tool = (id: string, state: string) => ({ type: 'tool', id, name: 'bash', args: { text: '{}' }, state: { type: state, ...(state === 'done' ? { error: false, result: { text: 'ok', images: [] } } : {}) } });
-  const show = (blocks: object[]) => ev('put(' + JSON.stringify({ seq: 1, revision: 0, at: 0, kind: 'assistant', final: false, stop: '', error: '', blocks }) + ')');
-  const phases = () => JSON.parse(String(ev("JSON.stringify(element('items').querySelectorAll('.ko-dots').map(dots=>dots.getAnimations().map(animation=>animation.startTime-(1700000000000-performance.timeOrigin))))")));
-  show([{ type: 'text', text: 'hello' }]);
-  assert.deepEqual(phases(), [[0]], 'the bare ending row');
-  show([{ type: 'text', text: 'hello' }, tool('a', 'running')]);
-  assert.deepEqual(phases(), [[0]], 'the dots moved to the run line keep the turn phase');
-});

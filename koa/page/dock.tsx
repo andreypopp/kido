@@ -26,7 +26,7 @@ export type Dock = {
   editing: string | undefined;
 };
 export type DockActions = { scope(scope: SessionScope): void; latest(): void; unqueue(kind: 'steer' | 'follow-up', index: number, text: string, topic?: TopicId): Promise<boolean>; pick(kind: 'model' | 'thinking'): void; editorPane(): void; job(): void };
-export type DockSlots = { draft: HTMLElement; attachments: HTMLElement; question: HTMLElement; exit: HTMLElement };
+export type DockSlots = { draft: HTMLElement; attachments: HTMLElement; question: HTMLElement; exit: HTMLElement; work: HTMLElement };
 
 const QueueRow = memo(function QueueRow(row: Dock['queue'][number] & { unqueue: DockActions['unqueue'] }) {
   const { kind, index, text, attachments, topic, unqueue } = row;
@@ -56,11 +56,12 @@ export function mountDock(host: HTMLElement, slots: DockSlots, actions: DockActi
   const attachmentSlot = (node: HTMLDivElement | null) => { if (node) node.append(slots.attachments); };
   const questionSlot = (node: HTMLDivElement | null) => { if (node) node.append(slots.question); };
   const exitSlot = (node: HTMLDivElement | null) => { if (node) node.append(slots.exit); };
+  const workSlot = (node: HTMLDivElement | null) => { if (node) node.append(slots.work); };
   return Object.assign((dock: Dock) => { flushSync(() => root.render(
     <div className="koa-dock" title={dock.editing ? 'Editing in ' + dock.editing : undefined} onMouseDown={event => { if (dock.editing) event.preventDefault(); }} onClickCapture={event => { if (dock.editing) { event.preventDefault(); event.stopPropagation(); actions.editorPane(); } }}>
       <Band tint="neutral" bar={dock.bar} width="measure" off={dock.editing !== undefined}>
         {dock.sessions && <div className="koa-session-controls" onMouseDown={event => event.preventDefault()}><span>{dock.sessions.shown} of {dock.sessions.total} sessions</span><ToggleWords words={[{ value: 'current', label: 'this folder' }, { value: 'all', label: 'all' }]} value={dock.sessions.scope} onChange={actions.scope} /></div>}
-        <button key={dock.view} type="button" tabIndex={-1} id="latest" hidden={!!dock.sessions || dock.job !== undefined} inert={!dock.latest} className={`ko-band ko-band-bar-${dock.bar} koa-latest${dock.latest ? ' show' : ''}`} onMouseDown={event => event.preventDefault()} onClick={actions.latest}><span>{dock.latest?.unread ? <>↓ <span className="ko-count">{dock.latest.unread}</span> new</> : '↓ Latest'}</span></button>
+        <div className="koa-over"><button key={dock.view} type="button" tabIndex={-1} id="latest" hidden={!!dock.sessions || dock.job !== undefined} inert={!dock.latest} className={`ko-band ko-band-bar-${dock.bar} koa-latest${dock.latest ? ' show' : ''}`} onMouseDown={event => event.preventDefault()} onClick={actions.latest}><span>{dock.latest?.unread ? <>↓ <span className="ko-count">{dock.latest.unread}</span> new</> : '↓ Latest'}</span></button><div ref={workSlot} /></div>
         <div ref={questionSlot} />
         <div ref={exitSlot} />
         <div ref={jobSlot} />

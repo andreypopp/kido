@@ -60,8 +60,8 @@ test('two custom deliveries waiting for one settled event both send exactly once
       const matching = records.flatMap((record, index) => record.type === 'item' && record.item.kind === 'agent' && record.item.text.text === text ? [index] : []);
       assert.deepEqual(matching.length, 1); return matching[0];
     }).sort((a,b) => a-b);
-    assert.ok(records.slice(0, indices[0]).some(ofType('state', record => !record.working)));
-    assert.deepEqual(records.slice(indices[0] + 1, indices[1]).filter(ofType('state', record => !record.working)), []);
+    assert.ok(records.slice(0, indices[0]).some(ofType('state', record => !record.turn)));
+    assert.deepEqual(records.slice(indices[0] + 1, indices[1]).filter(ofType('state', record => !record.turn)), []);
   } finally { app.provider.release('initial'); app.provider.release('first'); app.provider.release('second'); await writeFile(join(app.cwd, 'release-settled'), 'release').catch(() => undefined); }
 });
 test('a settled parent and its working child keep their topic rows until the parent stops', { timeout: 30000 }, async t => {
@@ -87,8 +87,8 @@ test('a settled parent and its working child keep their topic rows until the par
   assert.ok(parent && child);
   const kid = child.id, named = await app.subscribe(kid), parentView = await app.subscribe(parent.id);
   const childState = await named.until(ofType('state')), parentState = await parentView.until(ofType('state'));
-  assert.equal(parentState.working, false);
-  assert.equal(childState.working, true);
+  assert.equal(parentState.turn !== undefined, false);
+  assert.equal(childState.turn !== undefined, true);
   for (const [row, view] of [[parent, parentState], [child, childState]] as const) {
     assert.ok(view.sessionFile);
     const header = JSON.parse((await readFile(view.sessionFile, 'utf8')).split('\n')[0] ?? '{}');
@@ -578,7 +578,7 @@ test('two jobs and a child arriving together each arrive once with their explici
   for (const [index, topic] of ids.entries()) {
     const cursor = app.count();
     await app.post('prompt', { topic, text: `start ${String.fromCharCode(65 + index)}`, mode: 'prompt', attachments: [] });
-    await app.until(ofType('state', record => !record.working && 'topics' in record && record.topics.some(row => row.id === topic && row.at !== undefined)), cursor);
+    await app.until(ofType('state', record => !record.turn && 'topics' in record && record.topics.some(row => row.id === topic && row.at !== undefined)), cursor);
     if (index < 2) { const job = jobIdIn(app.records().slice(cursor)); assert.ok(job); jobs.push(job); }
   }
   const jobViews = await Promise.all(jobs.map(job => app.subscribe(job)));
@@ -590,7 +590,7 @@ test('two jobs and a child arriving together each arrive once with their explici
   const first = app.provider.requests.length;
   try {
     await writeFile(join(app.cwd, 'release-jobs'), ''); app.provider.release('child');
-    await Promise.all([...jobViews.map(view => view.until(ofType('view_gone'))), child.until(ofType('state', record => !record.working))]);
+    await Promise.all([...jobViews.map(view => view.until(ofType('view_gone'))), child.until(ofType('state', record => !record.turn))]);
     await pollUntil(() => app.provider.requests.length === first + 1, 5000, 'only the first notice runs');
     for (let index = 0; index < 3; index++) {
       await pollUntil(() => app.provider.requests.length > first + index, 5000, `notice run ${index}`);
@@ -607,7 +607,7 @@ test('two jobs and a child arriving together each arrive once with their explici
       previous = request;
       if (index < 2) app.provider.release(`notice${index + 1}`);
     }
-    await app.until(ofType('state', record => !record.working), app.count() - 1);
+    await app.until(ofType('state', record => !record.turn), app.count() - 1);
     const file = state(app).sessionFile; assert.ok(file);
     const markers = SessionManager.open(file).getBranch().filter(entry => entry.type === 'custom' && entry.customType === 'koa.message');
     assert.deepEqual(markers.length, 3);

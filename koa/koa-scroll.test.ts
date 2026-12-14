@@ -9,19 +9,19 @@ import type { WireItem } from "./koa-records.ts";
 
 const topic = (value: string): TopicId => { const id = parseTopicId(value); assert.ok(id); return id; };
 const A = topic('aaaaaaaa'), B = topic('bbbbbbbb');
-const spacing = { block: 10, compact: 2, title: 16, unread: 16, afterUnread: 6, reply: 8 };
+const spacing = { block: 10, compact: 2, title: 16, reply: 8, lead: 14 };
 const user = (seq: number): WireItem => ({ kind: 'user', seq, revision: 0, at: 0, final: true, text: 'question ' + seq, images: [], attachments: [] });
 const reply = (seq: number, text = 'answer ' + seq): WireItem => ({ kind: 'assistant', seq, revision: 0, at: 0, final: true, stop: 'stop', error: '', blocks: [{ type: 'text', text }] });
 const agent: Scope = { view: 'v', sessionId: 's', type: 'view' };
 type World = { view: View; layout: Layout; heights: Map<string, Height> };
 function world(items: WireItem[], heights = new Map<string, Height>(), size: (key: string) => number = key => key.startsWith('u') ? 40 : 100): World {
-  const view = project({ items, scope: { type: 'agent' }, listed: new Set(), live: new Set(), first: false, covered: 0, cards: [], line: undefined, warnings: new Set(), open: () => false, working: false, job: false });
+  const view = project({ items, scope: { type: 'agent' }, listed: new Set(), live: new Set(), first: false, covered: 0, cards: [], line: undefined, warnings: new Set(), open: () => false, turn: undefined, job: false });
   for (const row of view.rows) if (!heights.has(row.key)) heights.set(row.key, { px: size(row.key), exact: true });
   return { view, layout: arrange(view, heights, () => 50, spacing, () => false), heights };
 }
 const viewport = 300, lead = 14;
 function geometry(w: World, top: number, extra: Partial<Geometry> = {}): Geometry {
-  return { top, viewport, lead, origin: 0, end: w.layout.total - viewport, view: w.view, layout: w.layout, focused: true, settled: true, unloaded: () => false, ...extra };
+  return { top, viewport, lead, origin: 0, end: w.layout.total - viewport, hold: 0, view: w.view, layout: w.layout, focused: true, settled: true, unloaded: () => false, ...extra };
 }
 const frame = (scroll: Scroll, w: World, top: number, inputs: ScrollInput[] = []) => reduce(scroll, inputs, { top, max: Math.max(0, w.layout.total - viewport), anchor: anchorAt(w.view, w.layout, top) });
 const following = (w: World) => place(scrollInitial(agent), geometry(w, 0)).scroll;
@@ -129,7 +129,7 @@ test('a landing at the end follows once settled, and an unloaded anchor asks for
 });
 
 test('a reader whose row is gone takes the next row of a later item in place, without a write', () => {
-  const w = world(items(10)), top = 500;
+  const w = world(items(10)), top = 450;
   const scroll: Scroll = { ...scrollInitial(agent), mode: { kind: 'reader', anchor: { key: 't3.0', seq: 3, offset: -20 } } };
   const gone = world(items(10).filter(item => item.seq !== 3), w.heights);
   const placed = place(scroll, geometry(gone, top));
@@ -279,7 +279,7 @@ test('an unchanged ledger is reused, so its consumers see the same object', () =
 
 test('an anchor never names the unread line, live or saved', () => {
   const list = items(10);
-  const view = project({ items: list, scope: { type: 'root', selection: { type: 'all' } }, listed: new Set(), live: new Set(), first: false, covered: 0, cards: [], line: 5, warnings: new Set(), open: () => false, working: false, job: false });
+  const view = project({ items: list, scope: { type: 'root', selection: { type: 'all' } }, listed: new Set(), live: new Set(), first: false, covered: 0, cards: [], line: 5, warnings: new Set(), open: () => false, turn: undefined, job: false });
   const heights = new Map<string, Height>(view.rows.map(row => [row.key, { px: 40, exact: true }])), layout = arrange(view, heights, () => 40, spacing, () => false);
   const line = view.index.get('new') ?? -1;
   assert.ok(line >= 0);

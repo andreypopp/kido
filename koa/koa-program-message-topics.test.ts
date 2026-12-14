@@ -13,11 +13,10 @@ test('another chat steers the same run and each user message owns its topic', { 
   await pollUntil(() => app.provider.requests.length === 1, 5000, 'first request');
   await send('beta question', B);
   const queued = await app.until(ofType('state', record => record.queue.steering.some(row => row.text === 'beta question')));
-  assert.equal('turn' in queued, false);
   assert.equal('held' in queued, false);
   assert.deepEqual(queued.queue.steering.map(row => 'topic' in row ? row.topic : undefined), [B]);
   const cursor = app.count(); app.provider.release('first');
-  const idle = await app.until(ofType('state', record => !record.working && app.provider.requests.length === 2), cursor);
+  const idle = await app.until(ofType('state', record => !record.turn && app.provider.requests.length === 2), cursor);
   assert.ok(idle.sessionFile);
   const branch = SessionManager.open(idle.sessionFile).getBranch();
   assert.equal(branch.some(entry => entry.type === 'custom_message' && entry.customType === 'koa.turn'), false);
@@ -43,7 +42,7 @@ test('a stop takes back only its chats prompts and resends other chats in order'
   const state = app.records().filter(ofType('state')).at(-1); assert.ok(state);
   assert.deepEqual(state.queue.followUp.map(row => [row.text, row.topic]), [['other second', B]]);
   app.provider.release('initial'); app.provider.release('other');
-  await app.until(ofType('state', record => !record.working && app.provider.requests.length === 3));
+  await app.until(ofType('state', record => !record.turn && app.provider.requests.length === 3));
   const users = app.records().filter(ofType('item', record => record.item.kind === 'user')).map(record => record.item).filter(item => item.kind === 'user');
   assert.deepEqual(users.map(item => [item.text, item.topic]), [['initial', A], ['other first', B], ['other second', B]]);
 });
@@ -53,7 +52,7 @@ test('a users move changes only that row and leaves the models rows session wide
   for (const [text, topic] of [['one', A], ['two', B]]) {
     const cursor = app.count(); await app.post('prompt', { topic, text, mode: 'prompt', attachments: [] });
     await app.until(ofType('item', record => record.item.kind === 'assistant' && record.item.final), cursor);
-    await app.until(ofType('state', record => !record.working), cursor);
+    await app.until(ofType('state', record => !record.turn), cursor);
   }
   const get = async (topic: string): Promise<Routes['/items']['response']> => (await fetch(app.url(`items?topic=${topic}&before=${Number.MAX_SAFE_INTEGER}`))).json();
   const page = await get(A), user = page.items.find(item => item.kind === 'user'); assert.ok(user);
@@ -116,7 +115,7 @@ test('real pi take-back preserves queued child reports and job notices exactly o
   assert.equal((await app.post('prompt', { topic: A, text: '/deliver', mode: 'prompt', attachments: [] })).status, 200);
   assert.equal((await app.post('queue/clear', { topic: B })).status, 200);
   app.provider.release('hold');
-  await app.until(ofType('state', record => !record.working && app.provider.requests.length === 2));
+  await app.until(ofType('state', record => !record.turn && app.provider.requests.length === 2));
   const messages = JSON.stringify(app.provider.requests[1].body.messages);
   assert.equal(messages.includes('take back user text'), false);
   for (const text of ['Unique child report', 'Unique job notice']) assert.equal(messages.split(text).length - 1, 1, text);

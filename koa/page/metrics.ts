@@ -4,8 +4,6 @@ import { fallbacks, instrument } from './markdown.ts';
 
 type Label = { type: 'frame'; gap?: number } | { type: 'apply'; record: PageRecord['type'] };
 type Scope = { kind: Label['type']; source: WriteSource; lex: number; strays: number; by: Partial<Record<WriteSource, number>> };
-type Probe = { matches(selector: string): boolean; querySelector(selector: string): unknown };
-export type Spot = 'row' | 'step';
 
 export function strayReads(schedule: () => void) {
   let dirty = false, scheduled = false, outside = false;
@@ -15,16 +13,6 @@ export function strayReads(schedule: () => void) {
     frameStart() { if (!outside) { dirty = false; scheduled = false; } outside = false; },
     read() { const stray = dirty; dirty = false; return stray; },
   };
-}
-
-export function holdsDots(node: object): boolean {
-  const probe: Partial<Probe> = node;
-  return probe.matches?.('.dots') === true || (probe.querySelector?.('.dots') ?? null) !== null;
-}
-
-export function dotsPhase(before: Spot | undefined, after: Spot | undefined): 'call' | 'text' | 'end' {
-  if (after === undefined) return 'end';
-  return before !== undefined && before !== after ? 'call' : 'text';
 }
 
 function around(proto: object, key: string, part: 'value' | 'get' | 'set', hook: (self: unknown) => void) {
@@ -125,18 +113,6 @@ export function install(tick: () => void, probe: boolean) {
     for (const key of ['getBoundingClientRect', 'getClientRects']) { around(Element.prototype, key, 'value', stray); around(Range.prototype, key, 'value', stray); }
     for (const key of ['clientWidth', 'clientHeight', 'scrollTop', 'scrollHeight', 'scrollWidth', 'offsetHeight']) around(Element.prototype, key, 'get', stray);
 
-    const items = document.getElementById('items');
-    const locate = (): Spot | undefined => {
-      const dots = items?.lastElementChild?.querySelector('.dots') ?? items?.lastElementChild?.previousElementSibling?.querySelector('.dots');
-      return dots ? dots.closest('.run.working') ? 'row' : 'step' : undefined;
-    };
-    let spot = locate();
-    if (items) new MutationObserver(records => {
-      const count = records.reduce((sum, record) => sum + [...record.removedNodes].filter(holdsDots).length, 0);
-      const now = locate();
-      if (count) observations.push({ type: 'dots', at: epoch(performance.now()), phase: dotsPhase(spot, now), count });
-      spot = now ?? spot;
-    }).observe(items, { childList: true, subtree: true });
   }
 
   return { within: <T>(name: WriteSource, body: () => T): T => { source = name; if (name === 'ResizeObserver') laidOut(); try { return body(); } finally { source = 'other'; } }, applying: <T>(record: PageRecord['type'], body: () => T) => run({ type: 'apply', record }, body), request: () => fired, pending: () => observations.length, drain: (max: number) => observations.splice(0, max) };

@@ -1,19 +1,19 @@
 import { noticeOf, noticeText, sessionFields, type NoticeData } from '../steps.ts';
 import { dots } from '../working.ts';
-import type { Bash, WireItem } from '../../koa-records.ts';
+import type { WireItem } from '../../koa-records.ts';
 import { node, setText, type Ctx, type RowView } from './dom.ts';
 import { prose, messageTime, decoratePaths, timestamp } from './row-text.ts';
-import { fold, bareRun, thumbnails, duration } from './row-run.ts';
-import type { Row } from './rows.ts';
+import { fold, bareRun, thumbnails } from './row-run.ts';
+import type { Done, Row } from './rows.ts';
 
-type BashValue = Extract<WireItem, { kind: 'bash' }> | Bash;
+type BashValue = Extract<WireItem, { kind: 'bash' }> | Done;
 const colour = (ctx: Ctx, topic: string | undefined) => { const state = ctx.host.state(); return String('topics' in state ? state.topics.find(row =>
   row.id === topic)?.colour ?? 0 : 0); };
 
 export function noticeRow(ctx: Ctx, data: NoticeData, bodyOnly = false): HTMLElement {
   const { key, at, level, content } = data, text = noticeText(data), result = content.type === 'command' ? content.result : undefined;
   if (result?.type === 'compaction' && result.state.type === 'running') {
-    const { row: run, line, sum } = bareRun(); run.classList.remove('working', 'transcript-run'); run.classList.add('nrow'); sum.append(dots(), text);
+    const { row: run, line, sum } = bareRun(); run.classList.remove('transcript-run'); run.classList.add('nrow'); sum.append(dots(), text);
     line.append(node('time', timestamp(at), 'ko-time')); return bodyOnly ? sum : run;
   }
   const row = node('div', undefined, 'nrow');
@@ -57,56 +57,37 @@ export function noticeRow(ctx: Ctx, data: NoticeData, bodyOnly = false): HTMLEle
 
 export function commandRun(ctx: Ctx, value: BashValue, key: string) {
   const view = node('div', undefined, 'ko-run cmdrun'), line = node('div', undefined, 'ko-run-line');
-  const live = dots(), bang = node('span'), command = node('span'), count = node('span', undefined, 'count');
+  const bang = node('span'), command = node('span'), count = node('span', undefined, 'count');
   const meta = node('span', undefined, 'ko-time'), outcome = node('span'), time = node('span');
   meta.append(outcome, time); line.append(bang, command, count, meta);
   const output = node('div', undefined, 'ko-run-steps'), pre = node('pre', undefined, 'ko-run-output'), footer = node('div', undefined, 'ft');
   output.append(pre, footer);
-  pre.onscroll = () => { if (pre.scrollHeight - pre.clientHeight - pre.scrollTop > 1 && ctx.tails.get(pre) !== pre.scrollTop) ctx.tails.delete(pre); };
   if (!ctx.folds.has(key)) ctx.folds.set(key, true);
   fold(ctx, view, key, line, output);
-  let previous: string | undefined, held = 0;
-  const measure = (value: BashValue) => {
-    const text = 'phase' in value ? value.phase === 'completed' ? value.result.output.text : value.output.text : value.result.output.text;
-    if (text === previous) return undefined;
-    const top = pre.scrollTop, height = pre.offsetHeight, scrollHeight = pre.scrollHeight, clientHeight = pre.clientHeight;
-    return { text, height, top, following: previous === undefined || ctx.tails.get(pre) === top || scrollHeight - clientHeight - top <= 1 };
-  };
-  let current = value;
+  let previous: string | undefined;
   const update = (value: BashValue) => {
-    current = value;
-    const measurement = measure(value);
-    const running = 'phase' in value && value.phase !== 'completed';
-    const result = 'phase' in value ? value.phase === 'completed' ? value.result : undefined : value.result;
-    const failed = result?.exit !== undefined && result.exit !== 0;
+    const result = value.result, text = result.output.text, failed = result.exit !== undefined && result.exit !== 0;
     setText(bang, value.excludeFromContext ? '!!' : '!');
     bang.className = 'ko-run-mark ko-run-mark-bang' + (value.excludeFromContext ? ' ko-run-mark-quiet' : '');
     bang.title = value.excludeFromContext ? "not in the model's context" : '';
     setText(command, value.command);
     command.className = 'ko-run-command' + (failed ? ' ko-run-error' : '');
-    if (running) { if (live.parentNode !== line) line.insertBefore(live, count); } else live.remove();
-    setText(outcome, result?.cancelled ? 'cancelled' : failed ? 'exit ' + result?.exit : '');
-    outcome.className = 'ex' + (failed && !result?.cancelled ? ' ko-run-error' : '');
+    setText(outcome, result.cancelled ? 'cancelled' : failed ? 'exit ' + result.exit : '');
+    outcome.className = 'ex' + (failed && !result.cancelled ? ' ko-run-error' : '');
     outcome.hidden = !outcome.textContent;
-    setText(time, 'phase' in value ? value.phase === 'completed' ? timestamp(value.ended) : duration(Date.now() - value.started) : timestamp(value.at));
-    if (measurement) {
-      const { text, following, height, top } = measurement;
-      if (running) { held = Math.max(held, height); pre.style.minHeight = `min(${held}px, calc(var(--lh-code) * 12))`; }
+    setText(time, timestamp('phase' in value ? value.ended : value.at));
+    if (text !== previous) {
       setText(pre, text);
-      if (previous === undefined || running && following) { ctx.tails.set(pre, top); ctx.schedule(); }
-      else ctx.tails.delete(pre);
+      if (previous === undefined) { ctx.tails.add(pre); ctx.schedule(); }
       previous = text;
       setText(count, '· ' + (text ? text.split('\n').length : 0) + ' lines');
     }
-    if (!running) pre.style.minHeight = '';
-    pre.classList.toggle('live', running);
-    footer.hidden = !(result?.truncated || result?.output.cut);
+    footer.hidden = !(result.truncated || result.output.cut);
     setText(footer, result?.fullOutputPath ? '… full output: ' + result.fullOutputPath : '… output truncated');
     ctx.mark(view);
   };
   update(value);
-  const tick = () => { if ('phase' in current && current.phase !== 'completed') setText(time, duration(Date.now() - current.started)); };
-  return { view, update, tick };
+  return { view, update };
 }
 
 function userRow(ctx: Ctx, band: HTMLElement, item: Extract<WireItem, { kind: 'user' }>, slots: Map<string, HTMLButtonElement>) {
@@ -131,9 +112,8 @@ function userRow(ctx: Ctx, band: HTMLElement, item: Extract<WireItem, { kind: 'u
 
 export function plainRow(ctx: Ctx, row: Exclude<Row, { kind: 'text' | 'run' }>): RowView {
   const el = node('div'), slots = new Map<string, HTMLButtonElement>();
-  let source: unknown, signature = '', card: ReturnType<typeof commandRun> | undefined, bare: ReturnType<typeof bareRun> | undefined,
-    mark: HTMLElement | undefined;
-  if (row.kind === 'ending' && row.seq === undefined) el.id = 'tail-slot';
+  let source: unknown, signature = '', card: ReturnType<typeof commandRun> | undefined;
+  if (row.kind === 'ending') el.id = 'tail-slot';
   const fresh = (value: unknown, key = '') => { if (value === source && key === signature) return false; source = value; signature = key;
     return true; };
   const render = (): boolean => {
@@ -173,18 +153,11 @@ export function plainRow(ctx: Ctx, row: Exclude<Row, { kind: 'text' | 'run' }>):
       case 'reply': ctx.host.reply(el, row); return true;
       case 'unread': if (el.firstChild) return false; el.append(node('div', 'new messages', 'ko-unread')); return true;
       case 'log': return false;
-      case 'ending': {
-        if (!fresh(row.dots)) return false;
-        if (!row.dots) { el.replaceChildren(); bare = undefined; mark = undefined; return true; }
-        bare ??= bareRun(); mark ??= dots();
-        el.replaceChildren(bare.row); bare.sum.append(mark);
-        return true;
-      }
+      case 'ending': return false;
     }
   };
   return {
     el,
-    tick() { card?.tick(); },
     update(next) {
       if (next.kind === 'text' || next.kind === 'run') return;
       row = next;

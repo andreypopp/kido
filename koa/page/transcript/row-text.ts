@@ -9,7 +9,7 @@ import type { WireItem } from '../../koa-records.ts';
 export const FOLD = 15;
 type Annotations = Extract<WireItem, { kind: 'annotations' }>;
 type Kind = 'assistant' | 'user' | 'agent' | 'plain' | 'output';
-type Reveal = { tail?: { block: Tail; view: HTMLElement; shown: number; clip: number } };
+type Reveal = { tail?: { block: Tail; view: HTMLElement; shown: number; clip: number }; held: Map<number, number> };
 export type TextMemo = {
   kind: Kind; render: ReturnType<typeof markdown>; view: HTMLElement; blocks: { block: ReturnType<ReturnType<typeof markdown>>[number]; nodes: ChildNode[] }[];
   source?: string; final?: boolean; annotations?: Annotations; reveal?: Reveal;
@@ -74,7 +74,7 @@ export function prose(ctx: Ctx, key: string | undefined, source: string, final: 
   if (memo && memo.kind !== kind) memo = undefined;
   if (!memo) {
     memo = { kind, render: markdown(kind === 'user'), view: node('div', undefined, 'msg ko-prose'), blocks: [], reveal: kind === 'assistant' && !final
-      ? {} : undefined };
+      ? { held: new Map() } : undefined };
     if (key !== undefined) ctx.texts.set(key, memo);
   }
   if (memo.annotations === annotationItem && (memo.final && final || memo.source === source && memo.final === final)) return memo.view;
@@ -94,7 +94,14 @@ function show(ctx: Ctx, key: string | undefined, memo: TextMemo, source: string,
   const blocks = memo.render(source, final, annotated?.marks, changed);
   let first = 0;
   while (first < blocks.length && memo.blocks[first]?.block === blocks[first]) first++;
-  for (const saved of memo.blocks.splice(first)) for (const child of saved.nodes) child.remove();
+  for (const saved of memo.blocks.splice(first)) {
+    if (reveal) {
+      const height = saved.nodes.reduce((sum, child) => sum + (child === before?.view ? before.shown : child instanceof HTMLElement && child.isConnected
+        ? child.getBoundingClientRect().height : 0), 0);
+      if (height > (reveal.held.get(saved.block.start) ?? 0)) reveal.held.set(saved.block.start, height);
+    }
+    for (const child of saved.nodes) child.remove();
+  }
   const fences = memo.kind === 'assistant' || memo.kind === 'output', paths = memo.kind !== 'plain' && memo.kind !== 'output';
   blocks.slice(first).forEach((block, offset) => {
     const index = first + offset;
@@ -111,6 +118,13 @@ function show(ctx: Ctx, key: string | undefined, memo: TextMemo, source: string,
     const nodes = wrapper ? [wrapper] : content;
     memo.blocks.push({ block, nodes });
     memo.view.append(...nodes);
+    const held = reveal?.held.get(block.start), only = nodes.filter(child => child instanceof HTMLElement || child.textContent?.trim());
+    if (held && !wrapper && only.length === 1 && only[0] instanceof HTMLElement) {
+      const style = getComputedStyle(only[0]), extra = style.boxSizing === 'border-box' ? 0 : ['padding-top', 'padding-bottom', 'border-top-width',
+        'border-bottom-width'].reduce((sum, name) => sum + (parseFloat(style.getPropertyValue(name)) || 0), 0);
+      only[0].style.minHeight = Math.max(0, held - extra) + 'px';
+      only[0].dataset.held = '';
+    }
     if (wrapper && tail && reveal) {
       wrapper.style.maxHeight = shown + 'px';
       wrapper.style.minHeight = shown + 'px';
@@ -170,10 +184,14 @@ export function textRow(ctx: Ctx, row: Extract<Row, { kind: 'text' }>): RowView 
   let shown: { message: HTMLElement; mark?: HTMLButtonElement } | undefined;
   return {
     el,
-    update(next) {
+    update(next, relayout) {
       if (next.kind !== 'text') return;
       row = next;
       const item = ctx.item(row.seq);
+      const held = ctx.texts.get(row.seq + ':' + row.index)?.reveal;
+      if (relayout && held) { held.held.clear(); if (held.tail) { held.tail.shown = 0; held.tail.clip = -1; }
+        for (const view of el.querySelectorAll<HTMLElement>('[data-held]')) { view.style.minHeight = '';
+        delete view.dataset.held; } }
       if (item?.kind !== 'assistant') return;
       const block = item.blocks[row.index], key = row.seq + ':' + row.index;
       if (block?.type !== 'text') return;

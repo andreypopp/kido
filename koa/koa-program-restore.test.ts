@@ -59,7 +59,7 @@ test('surface restoration does not replay a positional prompt', { timeout: 30000
   let saved = '';
   const app = await realFixture(t, { page: true, replies: [], args: ['repeat-me'], surfacePath: () => '/?' + new URLSearchParams({ session: saved }), setup: async ({ cwd, sessions }) => { saved = await writeSession(cwd, sessions, 1, 'saved'); } });
   await app.post('quit'); await app.close;
-  assert.equal(app.records().some(ofType('state', record => record.working)), false);
+  assert.equal(app.records().some(ofType('state', record => !!record.turn)), false);
   assert.equal(app.provider.requests.length, 0);
 });
 

@@ -25,7 +25,7 @@ export type Host = {
   previewFile(label: HTMLElement, url: string): void;
   reply(view: HTMLElement, row: Extract<Row, { kind: 'reply' }>): void;
   warning(seq: number): string | undefined;
-  card(id: string): import('../../koa-records.ts').Bash | undefined;
+  card(id: string): import('./rows.ts').Done | undefined;
 };
 export type Ctx = {
   host: Host;
@@ -40,7 +40,7 @@ export type Ctx = {
   mark(target: Element): void;
   toggle(line: HTMLElement, change: () => void): void;
   trailing(post: number, open: boolean): void;
-  tails: Map<HTMLElement, number>;
+  tails: Set<HTMLElement>;
   schedule(): void;
 };
-export type RowView = { el: HTMLElement; update(row: Row, relayout: boolean): void; tick?(): void; dispose(): void };
+export type RowView = { el: HTMLElement; update(row: Row, relayout: boolean): void; dispose(): void };

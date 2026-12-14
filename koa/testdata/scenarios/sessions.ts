@@ -41,7 +41,7 @@ const abortStepThird = (dir: string): Step => (expect({ on: { method: "POST", pa
     stateWithNameAndSessionId(dir),
   ] }));
 
-const stateWithWorkingAndName = (dir: string): PageRecord => ({ ...stateIdleFourth(dir), working: true, name: "koa-md", view: { id: "00000000-0000-7000-8000-000000000002", path: [{ id: "00000000-0000-7000-8000-000000000002", name: "ko", type: "agent" }], type: 'root' as const, selection: { type: 'all' as const } }, sessionId: "00000000-0000-7000-8000-000000000002", sessionFile: `${dir}/home/sessions/2026-11-10T09-00-00-000Z_00000000-0000-7000-8000-000000000002.jsonl`, since: 1794330720000 });
+const stateWithWorkingAndName = (dir: string): PageRecord => ({ ...stateIdleFourth(dir), name: "koa-md", view: { id: "00000000-0000-7000-8000-000000000002", path: [{ id: "00000000-0000-7000-8000-000000000002", name: "ko", type: "agent" }], type: 'root' as const, selection: { type: 'all' as const } }, sessionId: "00000000-0000-7000-8000-000000000002", sessionFile: `${dir}/home/sessions/2026-11-10T09-00-00-000Z_00000000-0000-7000-8000-000000000002.jsonl`, turn: { since: 1794330720000, from: 0 } });
 
 const nextResetOf4Items = (dir: string): Step => (next([
   { type: "reset", epoch: "epoch3", items: [userAgentCardsRender, assistantDoneTheCardsSeq1Rev0, { seq: 2, revision: 0, at: 1794330720000, final: true, kind: "bash", command: "make verify STAGES=unit", excludeFromContext: false, result: { output: { text: "running 212 tests", cut: 0 }, cancelled: true, truncated: false } }, { seq: 3, revision: 0, at: 1794330720000, final: true, kind: "notify", level: "info", text: { text: "session: koa-md · 96 messages", cut: 0 } }], more: false },
@@ -55,7 +55,7 @@ const stateWithAbortedAndName = (dir: string): PageRecord => ({ ...stateIdleFour
 const recordsFromAssistantEmptySeq5Rev1 = (dir: string): PageRecord[] => ([
   { type: "item", item: { seq: 5, revision: 1, at: 1794330720000, final: false, kind: "assistant", blocks: [], stop: "aborted", error: "Request aborted" } },
   { type: "patch", seq: 5, baseRevision: 1, revision: 2, blocks: [], final: true, stop: "aborted", error: "Request aborted", ended: 1794330720000 },
-  { ...stateIdleFourth(dir), working: true, name: "koa-md", view: { id: "00000000-0000-7000-8000-000000000002", path: [{ id: "00000000-0000-7000-8000-000000000002", name: "ko", type: "agent" }], type: 'root' as const, selection: { type: 'all' as const } }, sessionId: "00000000-0000-7000-8000-000000000002", sessionFile: `${dir}/home/sessions/2026-11-10T09-00-00-000Z_00000000-0000-7000-8000-000000000002.jsonl`, context: { tokens: 87940, window: 200000, percent: 43.97 }, since: 1794330720000 },
+  { ...stateIdleFourth(dir), name: "koa-md", view: { id: "00000000-0000-7000-8000-000000000002", path: [{ id: "00000000-0000-7000-8000-000000000002", name: "ko", type: "agent" }], type: 'root' as const, selection: { type: 'all' as const } }, sessionId: "00000000-0000-7000-8000-000000000002", sessionFile: `${dir}/home/sessions/2026-11-10T09-00-00-000Z_00000000-0000-7000-8000-000000000002.jsonl`, context: { tokens: 87940, window: 200000, percent: 43.97 }, turn: { since: 1794330720000, from: 0 } },
   stateWithAbortedAndName(dir),
   stateWithAbortedAndName(dir),
 ]);

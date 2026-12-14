@@ -880,7 +880,7 @@ test("identical image partials emit no patch and changed bytes advance the wire 
 
 test("rebuild sends reset then exactly one caller-supplied state and keeps the epoch format", t => {
   const view = transcript({ sessionEntryToContextMessages, dir: directory(t), flushMs: 1000 });
-  const state = { jobs: [], topics: [], merged: [], pathEditor: false, agents: [], bash: [], compaction: 'idle' as const, working: false, name: "before", model: { provider: "test", id: "test" }, aborted: false, levels: [], cwd: "/tmp", home: "/tmp", dialogs: [], statuses: {}, queue: { steering: [], followUp: [] }, view: { id: "root", path: [{ id: "root", name: "pi", type: "agent" as const }], type: 'root' as const, selection: { type: 'all' as const } }, life: { type: "ready" as const } };
+  const state = { jobs: [], topics: [], merged: [], pathEditor: false, agents: [], bash: [], compaction: 'idle' as const, name: "before", model: { provider: "test", id: "test" }, aborted: false, levels: [], cwd: "/tmp", home: "/tmp", dialogs: [], statuses: {}, queue: { steering: [], followUp: [] }, view: { id: "root", path: [{ id: "root", name: "pi", type: "agent" as const }], type: 'root' as const, selection: { type: 'all' as const } }, life: { type: "ready" as const } };
   view.state(state);
   const lines = request(view, "/events");
   assert.deepEqual(lines.map(record).map(record => record.type), ['state', 'reset']);
@@ -888,13 +888,13 @@ test("rebuild sends reset then exactly one caller-supplied state and keeps the e
   assert.match(firstEpoch, /^[A-Za-z0-9_-]{22}$/);
   lines.length = 0;
   view.rebuild(...linked([{ role: "user", content: "restored", timestamp: 456 }]));
-  view.state({ ...state, working: true, name: "after" });
+  view.state({ ...state, turn: { since: 1, from: 0 }, name: "after" });
   const records = lines.map(record);
   assert.deepEqual(records.map(record => record.type), ["reset", "state"]);
   assert.deepEqual(records[0].items, [{ seq: 0, revision: 0, at: 456, final: true, kind: "user", text: "restored", images: [], attachments: [] }]);
   assert.match(records[0].epoch, /^[A-Za-z0-9_-]{22}$/);
   assert.notEqual(records[0].epoch, firstEpoch);
-  assert.deepEqual(records[1], { ...state, type: "state", working: true, name: "after" });
+  assert.deepEqual(records[1], { ...state, type: "state", turn: { since: 1, from: 0 }, name: "after" });
   view.close();
 });
 

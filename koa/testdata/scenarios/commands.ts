@@ -17,7 +17,7 @@ const promptStepThird: Step = expect({ on: { method: "POST", path: "/prompt", bo
 
 const promptStepFourth = (dir: string): Step => (expect({ on: { method: "POST", path: "/prompt", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001", text: "/compact", mode: "prompt", attachments: [] }) }, reply: { status: 200, json: { disposition: "handled", row: true, action: { type: "none" } } }, after: [
     { type: "item", item: { seq: 5, revision: 1, at: 1794330720000, final: false, kind: "command", result: { type: "compaction", state: { type: "running" } } } },
-    { ...stateIdleFourth(dir), compaction: "running", working: true, since: 1794330720000 },
+    { ...stateIdleFourth(dir), compaction: "running", turn: { since: 1794330720000, from: 5 } },
   ] }));
 
 const commandCompactionFourth: PageRecord = { type: "item", item: { seq: 5, revision: 2, at: 1794330720000, final: true, kind: "summary", source: "compaction", text: textTheSessionVerified } };
@@ -31,7 +31,7 @@ const commandCompactionSecond: WireItem = { seq: 5, revision: 0, at: 17943307200
 
 const promptStepFifth = (dir: string): Step => (expect({ on: { method: "POST", path: "/prompt", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001", text: "/compact", mode: "prompt", attachments: [] }) }, reply: { status: 200, json: { disposition: "handled", row: true, action: { type: "none" } } }, after: [
     { type: "item", item: { seq: 6, revision: 1, at: 1794330720000, final: false, kind: "command", result: { type: "compaction", state: { type: "running" } } } },
-    { ...stateIdleFourth(dir), compaction: "running", working: true, context: { tokens: null, window: 200000, percent: null }, since: 1794330720000 },
+    { ...stateIdleFourth(dir), compaction: "running", context: { tokens: null, window: 200000, percent: null }, turn: { since: 1794330720000, from: 6 } },
   ] }));
 
 const commandCompactionFifth: PageRecord = { type: "item", item: { seq: 6, revision: 2, at: 1794330720000, final: true, kind: "command", result: { type: "compaction", state: { type: "cancelled" } } } };
@@ -95,7 +95,7 @@ export const scenarios: Scenarios = {
       ]),
       expect({ on: { method: "POST", path: "/prompt", body: value => same(value, { sessionId: "00000000-0000-7000-8000-000000000001", text: "/compact", mode: "prompt", attachments: [] }) }, reply: { status: 200, json: { disposition: "handled", row: true, action: { type: "none" } } }, after: [
           commandCompactionSixth,
-          { ...stateIdleFourth(dir), compaction: "running", working: true, since: 1794330720000 },
+          { ...stateIdleFourth(dir), compaction: "running", turn: { since: 1794330720000, from: 7 } },
           commandCompactionSeventh,
           stateIdleFourth(dir),
           { type: "reset", epoch: "epoch6", items: [{ seq: 0, revision: 0, at: 1794330720000, final: true, kind: "user", text: "Verify the sidebar unit", images: [], attachments: [] }, assistantVerifiedEveryStageSeq1Rev0, commandExport, { seq: 3, revision: 0, at: 1794330720000, final: true, kind: "notify", level: "warning", text: { text: "/settings is not available in koa", cut: 0 } }, commandSessionSecond, commandCompactionSecond, { seq: 6, revision: 0, at: 1794330720000, final: true, kind: "command", result: { type: "compaction", state: { type: "cancelled" } } }, commandCompactionThird], more: false },

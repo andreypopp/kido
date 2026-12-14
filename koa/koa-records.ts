@@ -70,7 +70,7 @@ export type Bash = { topic?: TopicId; id: string; command: string; excludeFromCo
 export type LogChunk = { start: number; end: number; data: string };
 type ViewEntry = { id: string; name: string; type: "agent" | "job" };
 export type View = { id: string; path: ViewEntry[] } & ({ type: "root"; selection: RootSelection } | { type: "subagent" } | { type: "job"; job: JobSnapshot; record: string });
-export type StateData = { jobs: string[]; pathEditor: boolean; compaction: 'idle' | 'running'; agents: { name: string; target: { type: "view"; id: string } | { type: "pane"; pane: string } }[]; bash: Bash[]; working: boolean; since?: number; aborted: boolean; name: string; model?: { provider: string; id: string }; thinking?: ThinkingLevel; levels: ThinkingLevel[]; context?: { tokens: number | null; window: number; percent: number | null }; cwd: string; home: string; sessionId?: string; sessionFile?: string; queue: { steering: readonly QueuedPrompt[]; followUp: readonly QueuedPrompt[] }; dialogs: Dialog[]; statuses: Record<string, string>; editor?: { id: string; text: string; attachments?: Attachment[]; topic?: TopicId }; edit?: { pane: string; editor: string }; life: Life };
+export type StateData = { jobs: string[]; pathEditor: boolean; compaction: 'idle' | 'running'; agents: { name: string; target: { type: "view"; id: string } | { type: "pane"; pane: string } }[]; bash: Bash[]; turn?: { since: number; from: number }; aborted: boolean; name: string; model?: { provider: string; id: string }; thinking?: ThinkingLevel; levels: ThinkingLevel[]; context?: { tokens: number | null; window: number; percent: number | null }; cwd: string; home: string; sessionId?: string; sessionFile?: string; queue: { steering: readonly QueuedPrompt[]; followUp: readonly QueuedPrompt[] }; dialogs: Dialog[]; statuses: Record<string, string>; editor?: { id: string; text: string; attachments?: Attachment[]; topic?: TopicId }; edit?: { pane: string; editor: string }; life: Life };
 export type RecordState = components["schemas"]["StatusRecord"]["state"];
 export type TopicChild = { id: string; kind: 'agent' | 'job'; name: string; parent?: string; topic?: TopicId; state: RecordState; started?: number };
 export type RootState = StateData & { view: Extract<View, { type: 'root' }>; topics: Topic[]; merged: [from: TopicId, into: TopicId][]; first?: TopicId; children?: TopicChild[] };
@@ -99,7 +99,6 @@ export type Observation =
   | { type: "markdown"; at: number; words: number; lex: number; fallbacks: number }
   | { type: "stray"; at: number; source: WriteSource }
   | { type: "key"; at: number; latency: number }
-  | { type: "dots"; at: number; phase: "call" | "text" | "end"; count: number }
   | { type: "nodes"; at: number; count: number };
 type MetricsRequest = { samples: MetricsSample[]; observations: Observation[] };
 const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
@@ -114,7 +113,6 @@ function validObservation(entry: unknown): entry is Observation {
     case "markdown": return Number.isSafeInteger(entry.words) && finite(entry.lex) && Number.isSafeInteger(entry.fallbacks);
     case "stray": return isWriteSource(entry.source);
     case "key": return finite(entry.latency);
-    case "dots": return (entry.phase === "call" || entry.phase === "text" || entry.phase === "end") && Number.isSafeInteger(entry.count);
     case "nodes": return Number.isSafeInteger(entry.count);
     default: return false;
   }

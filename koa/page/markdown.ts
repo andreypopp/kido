@@ -4,7 +4,7 @@ import remend from 'remend';
 export type Mark = { offset: number; mark: string; side: 'open' | 'close' };
 export type Frontier = { kind: 'closed' } | { kind: 'visual' } | { kind: 'lines'; count: number };
 export type Tail = { start: number; token: Token; frontier: Frontier };
-type RenderedBlock = { streaming: boolean; html?: string; marks: string; tail?: Tail };
+type RenderedBlock = { start: number; streaming: boolean; html?: string; marks: string; tail?: Tail };
 
 const escape = (text: string) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 const rendering: MarkedExtension = { renderer: {
@@ -122,7 +122,7 @@ export function markdown(user = false) {
           frontier = { kind: 'lines', count: closed || token.raw.endsWith('\n') ? lines : Math.max(0, lines - 1) };
         }
       }
-      return { streaming, html: selectedParser.parser(selected), marks: signature, ...streaming && { tail: { start, token, frontier } } };
+      return { start, streaming, html: selectedParser.parser(selected), marks: signature, ...streaming && { tail: { start, token, frontier } } };
     });
     const result = blocks;
     if (final) { blocks = []; raw = []; links = ''; lexed = undefined; }

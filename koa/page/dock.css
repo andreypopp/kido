@@ -11,13 +11,15 @@
 .koa-dock .ko-band:not(.ko-band-off) #field[inert] .cm-content { color: var(--faint-text); }
 .koa-dock .ko-band-row { align-items: baseline; gap: var(--s-3); min-height: var(--h-row); }
 .koa-dock .koa-drop { color: var(--ko-fg); }
-.koa-latest { position: absolute; bottom: 100%; left: 0; right: 0; display: block; box-sizing: border-box; width: 100%; height: calc(var(--lh-ui) + var(--s-5)); padding: var(--s-5) var(--side) 0; border: 0; outline: none; text-align: start; font: 400 var(--fs-ui)/var(--lh-ui) var(--prose); color: var(--secondary); background: color-mix(in srgb, var(--ko-fg) var(--band), var(--ko-bg)); cursor: pointer; text-decoration: none; opacity: 0; pointer-events: none; transition: opacity 120ms; }
+.koa-over { position: absolute; bottom: 100%; left: 0; right: 0; display: flex; flex-direction: column; pointer-events: none; }
+.koa-over > * { pointer-events: auto; }
+.koa-latest { position: relative; display: block; box-sizing: border-box; width: 100%; height: calc(var(--lh-ui) + var(--s-5)); padding: var(--s-5) var(--side) 0; border: 0; outline: none; text-align: start; font: 400 var(--fs-ui)/var(--lh-ui) var(--prose); color: var(--secondary); background: color-mix(in srgb, var(--ko-fg) var(--band), var(--ko-bg)); cursor: pointer; text-decoration: none; opacity: 0; pointer-events: none; transition: opacity 120ms; }
 .koa-latest > span { display: block; }
 .koa-latest:hover { color: var(--ko-fg); }
 .koa-latest:active { color: var(--ko-fg); }
 @media (prefers-reduced-motion: reduce) { .koa-latest { transition: none; } }
 .koa-latest.show { opacity: 1; pointer-events: auto; }
-.koa-session-controls ~ .koa-latest { opacity: 0; pointer-events: none; transition: none; }
+.koa-session-controls ~ .koa-over .koa-latest { opacity: 0; pointer-events: none; transition: none; }
 .koa-dock .ko-foot-cells { margin-top: var(--s-1); }
 .koa-dock .ko-foot-cell:first-child { flex: 0 1 auto; }
 .koa-dock .ko-foot-cell:last-child { min-width: 0; max-width: 40cqw; }
@@ -43,3 +45,18 @@
 @container (width < calc(540em / 13)) { .koa-dock #thinking, .koa-dock .koa-cwd .lead, .koa-dock .koa-tokens { display: none; } }
 @container (width < calc(340em / 13)) { .koa-dock .ko-foot-cell:has(.koa-model-cell), .koa-dock .ko-foot-cell:has(.koa-cwd) { display: none; } .koa-dock .ko-foot-cell:has(.koa-context) { margin-left: auto; } }
 @container (width < calc(200em / 13)) { .koa-dock .ko-foot-cell:has(.koa-context) { display: none; } }
+.koa-dock .koa-work-line { display: flex; align-items: baseline; gap: var(--s-3); box-sizing: border-box; height: calc(var(--lh-ui) + var(--s-5)); padding: var(--s-5) var(--side) 0; white-space: nowrap; font: 400 var(--fs-ui)/var(--lh-ui) var(--prose); color: var(--secondary); background: color-mix(in srgb, var(--ko-fg) var(--band), var(--ko-bg)); cursor: pointer; user-select: none; }
+.koa-work-line > .ko-dots { align-self: center; }
+.koa-work-mark { position: absolute; left: round(calc(var(--px) * 9), 1px); color: var(--faint-text); }
+.koa-work-time, .koa-work-name, .koa-work-summary, .koa-work-more, .koa-work-topic { font: var(--fs-small)/var(--lh-ui) var(--code); }
+.koa-work-time { color: var(--secondary); font-variant-numeric: tabular-nums; }
+.koa-work-topic { color: var(--ko-topic-ink); font-family: var(--prose); overflow: hidden; text-overflow: ellipsis; max-width: 30%; flex: none; }
+.koa-work-name { color: var(--ko-fg); flex: none; }
+.koa-work-summary { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--faint-text); }
+.koa-work-more { flex: none; color: var(--faint-text); font-size: var(--fs-mini); }
+.koa-dock .koa-work-steps { display: flex; flex-direction: column-reverse; box-sizing: border-box; max-height: min(calc(round(calc(var(--px) * 22), 1px) * 8 + var(--s-3)), 40vh); overflow: auto; padding: var(--s-3) var(--side) 0; background: color-mix(in srgb, var(--ko-fg) var(--band), var(--ko-bg)); box-shadow: inset 0 -1px 0 var(--line-color); scrollbar-width: none; }
+.koa-work-step { flex: none; display: flex; align-items: center; gap: var(--s-4); height: round(calc(var(--px) * 22), 1px); white-space: nowrap; color: var(--secondary); }
+.koa-work-step .koa-work-time { flex: none; color: var(--faint-text); font-size: var(--fs-mini); }
+.koa-work-step.failed .koa-work-name, .koa-work-step.failed .koa-work-summary { color: var(--error); }
+.koa-work { user-select: none; -webkit-user-select: none; }
+.koa-work[hidden], .koa-work-steps[hidden] { display: none; }

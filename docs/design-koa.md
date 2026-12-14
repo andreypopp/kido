@@ -699,24 +699,33 @@ moment step uses its item's time. Thus gaps between steps count.
 While live, the end is now. If the closing time has not loaded, the
 last known step end supplies the end. The feed's existing timestamps
 supply these times; missing timestamps are not invented. A run without
-block steps keeps the names summary instead. While the turn's dots stand on the run
-(a live step, or the tail run of a working turn between steps), the
-line is the dots and the duration, which increases between steps; after
-the turn it reads "Worked for", in the error colour when a step of
+block steps keeps the names summary instead. The line reads
+"Worked for", in the error colour when a step of
 its own turn failed (a failed tool, an errored reply) and with
 "· aborted" after an abort. A session-wide notice inside the run
 keeps its own colour and does not colour the run. A tool that the user's stop
 cancelled ends as a tool with an error, so it is a failed step. A notice as a step has the chevron and opens only when it
 has more than its label shows; else its slot stays empty. The duration is whole
 seconds rounded up, so it is never zero. The names summary stays in
-the line's title and accessible label. The page's one clock ticks the
-live runs on each second; tabular numerals and the dots before the
-text keep a tick from moving anything but the text's end.
+the line's title and accessible label.
+
+Running work is not in the chat: the work line shows it ("The work
+line"). A step is in the chat once it ended, so `View.open`
+(`openWork` in `koa/runs.ts`) holds the steps that still run, and
+the projection, find and copy leave them out. A segment's run enters
+the chat when the segment closes (the model's prose or a post starts,
+a message arrives, the turn ends or is aborted), in the frame of the
+row that closed it, also when its only step still runs. A step that
+ends after its segment closed joins that segment's run, never a
+later one. Steps that join a folded run change only its time: a
+folded run's height never changes (user decision). An open run grows
+with them, which is the reader's own act, and a reader's anchor
+holds the row that it reads.
 
 The transcript writes its own DOM, but its look is the component
 library's sheets ("The component library"): the engine's nodes wear
 the library's classes, and `koa/page/transcript.css` holds only what
-no sheet has (the row positioning, the reveal, the ending row, the
+no sheet has (the row positioning, the reveal, the ending slot, the
 job's output, and the parts that wait for the library). Its
 text takes the library's sizes, so every line box is whole pixels.
 A user message is a band with the accent bar; a run's chevron and a
@@ -746,7 +755,8 @@ whole line units. History and final text render whole. Paragraph line
 boxes, list items, table rows and fence lines determine the clip.
 A width change cannot leave a clip through a line. Content clipped
 to zero occupies no space. Long fences fold independently of the
-stream.
+stream, and a streaming fence counts only the 15 lines that its fold
+shows, so it never shows more than its final render.
 
 The streaming tail only grows, so that a follower never sees content
 move down. The partial render is kept a prefix of the final one:
@@ -759,10 +769,15 @@ is closed, and a fence line that could close the fence waits until
 it is decided. The tail block's clip never decreases: when Markdown
 rewraps lines that were shown, the clip goes up to the next complete
 unit, or else holds its height, with the paint clipped to complete
-units, until the block completes. A complete unit shows in the frame in
+units, until the block completes. A Markdown block keeps the height
+that it showed as its minimum through every later render of its
+source, also the final one, so no block gets shorter while it streams
+or when it ends (the four reflows below can only leave space under
+the text). A width or font change resets these heights and the
+tail's clip, and the rows are measured again. A complete unit shows in the frame in
 which it is complete: the reveal has no pacing and no grow animation
 (user decision), so a fresh render (a reset, a history page, a
-remount) shows as much as the live one. Remaining accepted reflows, which can make shown lines shorter: a
+remount) shows as much as the live one. Remaining accepted reflows, which can make shown text shorter inside its held height: a
 setext underline under a paragraph of several
 lines, a reference definition that arrives after its use, a list
 that turns loose, and unmatched syntax at the message's end, which
@@ -776,32 +791,20 @@ changed item once. Hidden pages use a timer because WebKit pauses
 their animation frames. A visibility change transfers pending work between
 these mechanisms; pagehide cancels it.
 
-The working mark belongs to the turn, not a Markdown block. The
-projection names the one row that shows it; run rows are patched in
-place. Each dots animation takes its phase from the turn's start
-(`phase` in `koa/page/working.ts`), so dots that move to another row
-or a new indicator continue without a restart. The
-transcript view always ends in one ending row, a row kind of the
-projection. Under a message it is the empty slot `#tail-slot`; when
-the view's last visible row is a run, working or finished, the run
-is the ending row and the slot is absent. A folded run's
-line has the slot's height, so a run that replaces the slot changes
-no height; an open run only adds its steps. Prose or a message after
-the run goes below it, and the slot comes back below them: growth
-only. The dots stand on the slot while the turn works and the
-transcript ends in a message, on the run's line when it ends in a
-run, and go at the turn's end or an abort; an open run adds dots on
-each live step. So a turn's start, its tools and its end never
-change the transcript's height, in every view; a job view has no
-ending row. Reduced motion makes the dots static; it does not
-disable chunking or fence folds.
+Every transcript view but a job's ends in one ending slot, an empty
+row of the projection (`end`) with the work line's height (30 design
+px), always, also on all topics after the last group's reply field.
+At the chat's end the work line covers only the slot. So a turn's
+start, its steps and its end never change the transcript's height.
+No dots stand in the chat.
 
 ### Windowing, scrolling, find and copy
 
 The transcript is one data flow, in `koa/page/transcript/`. Records
 change the store (`store.ts`); a pure projection (`rows.ts`) turns
-the store, the scope, the topics, the `!` cards, the "new messages"
-line and the working state into the final list of rows; a prefix sum
+the store, the scope, the topics, the ended `!` cards, the "new messages"
+line and the open work into the final list of rows and the work
+line's steps; a prefix sum
 (`layout.ts`) gives every row its top from a map of heights; the
 scroll state (`scroll.ts`) places the view over that table; the
 engine (`engine.ts`) mounts the rows near the place and writes. The
@@ -818,7 +821,7 @@ source, not its place, so the same source has the same key in every
 projection: a selection switch, a history page and a regroup keep
 every measured height and fold. The rows of the transcript, the
 group names, the reply fields, the "new messages" line, the `!`
-cards and the ending row are all rows of that one list.
+cards and the ending slot are all rows of that one list.
 
 The page keeps every loaded item in the store but mounts only the
 rows in the view, the live tail, a focused reply field and the rows
@@ -949,7 +952,7 @@ reset of the same epoch, and a reset with another epoch clears it.
 pixel offset of that row from the top of the view. Its position is
 the row's top in the table less the offset; when the key is gone,
 the first row at or after the seq takes its place. The anchor never
-names the "new messages" line, a reply field or the ending row. Layout
+names the "new messages" line, a reply field or the ending slot. Layout
 changes above the anchor (older history, a remeasured row, a reveal,
 a fold, a resize) keep the anchor's offset. A reader's own scroll
 only captures the anchor again; koa never writes the position in
@@ -1003,7 +1006,11 @@ It marks the place for the whole visit: it stays while the user
 reads, goes on a send, and the next visit chooses it again. When
 its message goes (a move, an archive), it moves to the next unread
 message or goes. It is a row of its own (key `new`) before its
-message, and a reader's anchor never names it, only a content row,
+message, with no height and no gap of its own: `layout.ts` gives it
+the middle of the gap above its message (or the title's margin above
+a group name), and when its message is the first row, the middle of
+the transcript's constant top padding (`Spacing.lead`, 14 design px
+in every view). Its coming and going changes no row's top. A reader's anchor never names it, only a content row,
 so a return without the line puts the message where it stood. When the message also starts a group,
 the line stands above the group's name. Child views have no line.
 
@@ -1065,19 +1072,15 @@ ledger.
 room appears at the bottom.** A follower's position is the content's bottom in every
 frame; the scroll state keeps no height floor. This holds because the rendering of
 the tail only grows ("Runs, Markdown and rendering" lists the
-rules and the accepted exceptions): the ending row stays, the
-reveal's clip never decreases, the
-caret stands inside the last line, and a `!` command keeps one open
-shape. A height change above the view (a remeasured row, a
+rules): the ending slot stays, no block gets shorter, and the
+caret stands inside the last line. A height change above the view (a remeasured row, a
 measurement that replaces an estimate) does not move visible content:
 the follower is pinned to the bottom and the reader to its anchor,
-in the frame of the change. A dock that grows or shrinks moves the
-last row with it, as a resize does. One case takes shown rows away:
-in a root, a message that ends the open segment files its work into
-its topics, and the run that showed that work in another chat goes.
-A folded run has the height of the ending row's slot, so nothing
-moves; an open run takes its steps with it, and a reader whose anchor
-was in it lands at the end.
+in the frame of the change. The dock covers the chat: when it grows
+or shrinks, no row moves and the scroll position stays; the engine
+writes the bottom padding, so only the room under the end changes,
+and the room that a shrink leaves goes when the reader scrolls or
+the content grows. A follower at the end stays at the end.
 
 **A fresh render equals the live view.** A switch away and back, a
 reload or a reset shows the same rows at the same places and the
@@ -1167,8 +1170,10 @@ shell commands, when browsing begins. It is not a second saved
 history. Completion and IME keep their arrow keys. Editing leaves
 history browsing; moving past its newest entry restores the draft.
 
-The dock is one band of the component library (`koa/page/dock.tsx`):
-from the top, the Latest row, a question or the exit, the queued
+The dock is one band of the component library (`koa/page/dock.tsx`).
+Above it, out of flow, stand the Latest row, the work line's opened
+list and the work line ("The work line"). In the band, from the top:
+a question or the exit, the queued
 rows (pi's queue, each prompt in the chat of its topic), the alert line, the "Drop to attach" row, the attachments,
 the draft and the foot (or a job's foot in its view). The page
 computes one model of it from its state and renders it with a
@@ -1198,9 +1203,9 @@ band's content is at 45% once, with no bar and no word; the editor's
 name is its tooltip, and a click goes to the editor's pane. The
 alert line shows three lines at most, with the whole text as its
 tooltip. A queued row's removal is pending until its request ends,
-and only that row's control waits. The composer and its dock
-determine transcript bottom padding; queue and attachment growth must
-not cover the last item. The foot drops information by available
+and only that row's control waits. The dock covers the transcript's
+end; the engine gives the transcript bottom padding so that the last
+row can scroll above the dock ("The scroll contract"). The foot drops information by available
 field width, not window width. Hidden picker cells remain available
 through commands.
 
@@ -1243,8 +1248,9 @@ it before aborting the agent turn, in the chat that shows it.
 Attachments are refused. The command belongs to the topic in which
 it was typed ("Topics", "Rows").
 
-Live command output is view state. The saved pi bash message becomes
-the transcript item. Completed commands can wait for pi to record
+A running command is a step of the work line, with no output
+("The work line"); the chat shows it only when it ended. The saved
+pi bash message becomes the transcript item. Completed commands can wait for pi to record
 them at turn settlement. When the view is not working, a completed
 command is already in pi's entries, so koa rebuilds the transcript
 at settlement, also while another command still runs, and the
@@ -1252,18 +1258,41 @@ rebuild drops the completed cards. Every reset that the page gets
 while koa is not working therefore holds each completed command, and
 the page drops its completed cards in the frame that renders that
 reset: the card and its finished row never show together, and no
-frame shows neither. Live output retains a bounded tail, not its
-start.
+frame shows neither.
 
-A running card and a finished row have one shape: open by default,
+A completed card and a finished row have one shape: open by default,
 with the output in a box of at most twelve lines that scrolls inside
-and shows the end of the output, unless the user scrolled the box
-up. The running box never gets shorter. Pending cards stand after
-all transcript rows, in their order, above the ending row, where
-the finished rows arrive. pi does not keep the execution id in its
+and shows the end of the output. A completed card stands among the
+rows at its end: it is a boundary of runs, so the steps that ended
+before it form their run first, in the same frame, and later prose
+goes below it. pi does not keep the execution id in its
 bash message, so a finished row is not joined to its card: the swap
 loses a fold or an inner scroll position of the card, and a
 finished command shows its exit status but no duration.
+
+### The work line
+
+Running work shows in one line above the dock, out of flow, so it
+moves no row when it shows, changes or goes (`koa/page/work.ts`;
+the design is the work line in `app/design/koa2/NOTES.md` of the
+design repository). Its source is the state that runs now: the turn
+(`state.turn`, with its start time and the feed length at its
+`agent_start`, kept through a compaction and cleared at settle), a
+running `!` command, a compaction. Its headline says "Working" for a
+turn, "Running" for a `!` command alone and "Compacting" for a
+compaction alone, with the elapsed time, the live step's name and
+summary, and "+N" for the other live steps; in a view of another
+topic, or on all topics, the working topic's name in its ink. Its
+steps are `View.work`: the open segment's ended and live steps in
+start order, with a running command and a compaction as steps. A
+click opens them as a list above the line; open or closed is page
+state that outlives the turn. The line is no Tab stop, and find,
+copy and selection do not reach it. It is hidden while a question,
+the switch confirm or the exit shows, and in a job view. The line
+renders again when the projection, the dock or the state changes;
+the page's clock ticks only its time. Its dots take their phase from
+the source's start (`phase` in `koa/page/working.ts`); reduced
+motion makes them static.
 
 ### Completion and editors
 
@@ -1619,7 +1648,7 @@ host's history window and the page both use).
   `Segment.span` is the whole work of a joined segment, which
   `segmentContext` gives whole to the host's window.
 - The newest segment, which nothing ends yet, is open and shows in
-  every chat, with the working dots. So no work is filed into a later
+  every chat, in the work line. So no work is filed into a later
   turn's post, and no work stays in every chat for ever.
 - An input with no topic shows with the segment that it starts.
 - A move of a message changes only the message's topic; the next
@@ -1678,12 +1707,11 @@ the page projects the rows back to the previous message again ("The
 scroll contract"). A run joins the steps that are adjacent in the
 chat's own order. Find matches a step only in the chats that show it.
 
-On all topics, the working dots stand in the group that the next
-work joins. `fileSegments` gives that edge with the segments
-(`nextWork`): the last post that ends the newest segment, else the
-message that started it. With no such edge, or a topicless one, the
-dots stand after the groups, as session-wide work; an archived
-topic's edge makes no group of its own.
+The work line names the topic that the next work joins, when the
+view shows another topic or all topics. `fileSegments` gives that
+edge with the segments (`nextWork`): the last post that ends the
+newest segment, else the message that started it. With no such edge,
+or a topicless one, the line names no topic.
 
 ### Delivery
 
@@ -2067,8 +2095,8 @@ focus goes to the bottom composer, which is koa's only Tab stop, and
 koa gives the focus back to the composer of the destination after
 each action of the widget.
 
-The working dots and a dialog of the agent show in every chat while
-the session works (`state.working`). Escape and the stop act in every
+The work line and a dialog of the agent show in every chat while
+the session works (`state.turn`). Escape and the stop act in every
 chat, in this order: a running `!` command that shows there; else,
 while the session works, the stop of the run, which gives the queued
 prompts of that chat back to its draft; else nothing. The abort

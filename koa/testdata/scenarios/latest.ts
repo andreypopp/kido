@@ -9,16 +9,16 @@ const recordsFromResetOf12Items = (dir: string): PageRecord[] => ([
 
 const stepsFromNextStateWithWorkingAndSinceFourth = (dir: string): Step[] => ([
   next([
-    { ...stateIdleFourth(dir), working: true, since: 1794177120000 },
+    { ...stateIdleFourth(dir), turn: { since: 1794177120000, from: 0 } },
     { type: "item", item: { seq: 12, revision: 1, at: 1794177120000, final: false, kind: "assistant", blocks: [], stop: "pending", error: "" } },
     { type: "item", item: { seq: 12, revision: 2, at: 1794177120000, final: true, kind: "assistant", blocks: [{ type: "text", text: "Arrival 1. The sweep reads the pane rows, never a process, and every removal takes the pane's descendants in the same change. The cascade is the server's, so a child pane never outlives its parent.\n\nThe linger collection waits while a focused client shows the pane, and a start failure stays readable until the grace ends." }], stop: "stop", error: "", ended: 1794177120000 } },
-    { ...stateIdleFourth(dir), working: true, since: 1794177120000 },
+    { ...stateIdleFourth(dir), turn: { since: 1794177120000, from: 0 } },
     { type: "item", item: { seq: 13, revision: 1, at: 1794177120000, final: false, kind: "assistant", blocks: [], stop: "pending", error: "" } },
     { type: "item", item: { seq: 13, revision: 2, at: 1794177120000, final: true, kind: "assistant", blocks: [{ type: "text", text: "Arrival 2. The sweep reads the pane rows, never a process, and every removal takes the pane's descendants in the same change. The cascade is the server's, so a child pane never outlives its parent.\n\nThe linger collection waits while a focused client shows the pane, and a start failure stays readable until the grace ends." }], stop: "stop", error: "", ended: 1794177120000 } },
-    { ...stateIdleFourth(dir), working: true, since: 1794177120000 },
+    { ...stateIdleFourth(dir), turn: { since: 1794177120000, from: 0 } },
     { type: "item", item: { seq: 14, revision: 1, at: 1794177120000, final: false, kind: "assistant", blocks: [], stop: "pending", error: "" } },
     { type: "item", item: { seq: 14, revision: 2, at: 1794177120000, final: true, kind: "assistant", blocks: [{ type: "text", text: "Arrival 3. The sweep reads the pane rows, never a process, and every removal takes the pane's descendants in the same change. The cascade is the server's, so a child pane never outlives its parent.\n\nThe linger collection waits while a focused client shows the pane, and a start failure stays readable until the grace ends." }], stop: "stop", error: "", ended: 1794177120000 } },
-    { ...stateIdleFourth(dir), working: true, since: 1794177120000 },
+    { ...stateIdleFourth(dir), turn: { since: 1794177120000, from: 0 } },
     stateIdleFourth(dir),
     stateIdleFourth(dir),
   ]),

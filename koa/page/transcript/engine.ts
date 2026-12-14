@@ -61,12 +61,13 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
   const inputs: ScrollInput[] = [], arrivals: { seq: number; appended: boolean }[] = [], waiters: (() => void)[] = [];
   let scroll: Scroll = scrollInitial(env.scope(), memory), ledger: Ledger = createLedger('', undefined, memory?.ledger), savedLedger = memory?.ledger;
   let view: View = project({ items: [], scope: { type: 'agent' }, listed: new Set(), live: new Set(), first: false, covered: 0, cards: [], line: undefined,
-    warnings: new Set(), open: () => false, working: false, job: false });
+    warnings: new Set(), open: () => false, turn: undefined, job: false });
   let viewKey = '', layout: Layout = arrange(view, heights, () => 0, spacing(), () => false), opened = 0, pending: { kind: 'frame' | 'timer';
     id: number } | undefined;
   let stale = false, reported: Ledger | undefined, itemsHeight = 0, metrics = { width: 0, lh: 0 }, gaps: Spacing | undefined, relayout = false,
     selected: [RowKey,
-    RowKey] | undefined, focusedReply: RowKey | undefined, roomHeight = -1, latest = '', fontsReady = false, clock = 0;
+    RowKey] | undefined, focusedReply: RowKey | undefined, roomHeight = -1, latest = '', fontsReady = false, allowance: { base: number; held: number }
+      | undefined;
   let last: { top: number; max: number; end: number; origin: number; viewport: number; lead: number } | undefined;
   const ctx: Ctx = {
     host: env,
@@ -75,7 +76,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     next(seq) { let order = orders.get(view); if (!order) { order = { seqs: [...view.items.keys()], at: new Map() }; order.seqs.forEach((value, at) =>
       order?.at.set(value, at)); orders.set(view, order); } const at = order.at.get(seq); return at === undefined ? undefined : order.seqs[at + 1]; },
     annotations: (seq, block) => store.annotations.get(seq)?.get(block),
-    folds: new Map(), fences: new Set(), openers: new Map(), fenceOpeners: new Map(), texts: new Map(), tails: new Map(),
+    folds: new Map(), fences: new Set(), openers: new Map(), fenceOpeners: new Map(), texts: new Map(), tails: new Set(),
     mark(target) {
       let row: Element | null = target;
       while (row && !(row instanceof HTMLElement && row.classList.contains('row') && row.dataset.key !== undefined)) row = row.parentElement;
@@ -112,8 +113,8 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
 
   function spacing(): Spacing {
     const probe = document.getElementById('gauge'), style = probe && getComputedStyle(probe), px = (value: string | undefined) => parseFloat(value ?? '') || 0;
-    return { block: px(style?.paddingBottom), compact: px(style?.paddingTop), title: px(style?.marginTop), unread: px(style?.marginTop),
-      afterUnread: px(style?.borderTopWidth), reply: px(style?.marginBottom) };
+    return { block: px(style?.paddingBottom), compact: px(style?.paddingTop), title: px(style?.marginTop), reply: px(style?.marginBottom),
+      lead: px(style?.borderTopWidth) };
   }
   const open = (row: Row) => {
     switch (row.kind) {
@@ -139,7 +140,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
   function reproject() {
     const input = env.projection();
     const key = JSON.stringify([store.shape, input.scope, [...input.listed], [...input.live], input.first, input.covered, input.cards.map(card => card.id),
-      input.working, input.job, [...input.warnings], ledger.line, opened]);
+      input.turn, input.job, [...input.warnings], ledger.line, opened]);
     if (key === viewKey) return false;
     viewKey = key;
     view = project({ ...input, items: sorted(store), line: input.scope.type === 'root' && ledger.line.type === 'at' ? ledger.line.seq : undefined,
@@ -232,7 +233,8 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     const { focused, visible: shownPage } = env.focused();
     const exact = (from: number, to: number) => { if (!view.rows.length) return true; const [first, end] = span(layout, from, to - from, 0);
       for (let at = first; at <= end; at++) if (!heights.get(view.rows[at].key)?.exact) return false; return true; };
-    return { top, viewport, lead, origin, end, view, layout, focused: focused && shownPage, unread, unloaded: (seq: number) => env.history.more
+    return { top, viewport, lead, origin, end, hold: allowance ? allowance.held - allowance.base : 0, view, layout, focused: focused && shownPage, unread,
+      unloaded: (seq: number) => env.history.more
       && (view.rows.length === 0 || seq < (view.rows.find(row =>
         row.seq !== undefined)?.seq ?? Infinity)), settled: env.settled() && !env.history.pending && exact(top - origin, top - origin + viewport) };
   }
@@ -243,9 +245,12 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     if (!fontsReady || element('items').hidden) { for (const resolve of waiters.splice(0)) resolve(); return; }
     const scroller = element('scroll'), viewport = scroller.clientHeight, origin = originOf(), top = scroller.scrollTop;
     if (last && (viewport !== last.viewport || element('items').clientWidth !== metrics.width)) inputs.push({ type: 'resize' });
+    const acted = inputs.some(event => event.type !== 'arrival');
     const reduced = reduce(scroll, inputs.splice(0), { top, max: Math.max(last?.max ?? 0, scroller.scrollHeight - viewport), anchor: anchorAt(view, layout,
       top - origin) });
     scroll = reduced.scroll;
+    const docked = env.dock();
+    allowance = !allowance || acted || reduced.moved ? { base: docked, held: docked } : { base: allowance.base, held: Math.max(allowance.held, docked) };
     if (reduced.follow) ledger = readShown(ledger, visible);
     const width = element('items').clientWidth, lh = parseFloat(getComputedStyle(element('items')).lineHeight);
     if (width !== metrics.width || lh !== metrics.lh) {
@@ -268,10 +273,17 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       const lined = placeLine(ledger, visible, arrived.length > 0);
       if (lined !== ledger) { ledger = lined; if (reproject()) relaid(); }
     }
+    const pad = () => {
+      if (!allowance || layout.total !== itemsHeight && following(scroll)) allowance = { base: docked, held: Math.max(allowance?.held ?? 0, docked) };
+      const padding = allowance.held + 'px', box = element('transcript');
+      if (box.style.paddingBottom !== padding) box.style.paddingBottom = padding;
+    };
+    pad();
     let placement = place(scroll, geometry(top, viewport, origin)), complete = true;
     for (let pass = 0; pass < 3; pass++) {
       complete = mountWindow(placement.top, viewport, origin) && complete;
       const changed = measure();
+      pad();
       placement = place(scroll, geometry(top, viewport, origin));
       if (!changed) break;
     }
@@ -281,11 +293,11 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     for (const { row, view: rowView } of mounted.values()) { const at = view.index.get(row.key);
       if (at !== undefined) rowView.el.style.top = layout.tops[at] + 'px'; }
     list.style.height = layout.total + 'px'; itemsHeight = layout.total;
-    phase(list, env.state().working ? env.state().since : undefined);
+    phase(list, env.state().turn?.since);
     if (placement.room !== roomHeight) { roomHeight = placement.room; element('room').style.height = roomHeight + 'px'; }
     let stored = top;
     if (placement.write) stored = write(scroller, placement.top, placement.max);
-    for (const [pre] of ctx.tails) if (pre.isConnected) pre.scrollTop = pre.scrollHeight;
+    for (const pre of ctx.tails) if (pre.isConnected) pre.scrollTop = pre.scrollHeight;
     ctx.tails.clear();
     const g = geometry(stored, viewport, origin), focus = env.focused(), dock = viewport - env.dock();
     last = { top: stored, max: placement.max, end: g.end, origin, viewport, lead: g.lead };
@@ -319,15 +331,16 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
   }
 
   function jobFrame() {
+    allowance = undefined; element('transcript').style.paddingBottom = env.dock() + 'px';
     const scroller = element('scroll'), viewport = scroller.clientHeight, top = scroller.scrollTop, box = scroller.getBoundingClientRect();
     const rows = Array.from(env.job.rows()), tops = new Float64Array(rows.length), sizes = new Float64Array(rows.length);
     rows.forEach((row, at) => { const rect = row.getBoundingClientRect(); tops[at] = rect.top - box.top + top; sizes[at] = rect.height; });
     const jobRows: Row[] = rows.map(row => ({ kind: 'log', key: 'j' + row.dataset.byte, seq: Number(row.dataset.byte) }));
     const jobView: View = { rows: jobRows, index: new Map(jobRows.map((row, at) => [row.key, at])), items: new Map(), messages: new Map(), shared: new Set(),
-      live: jobRows.length, owners: new Map() };
+      live: jobRows.length, owners: new Map(), open: new Set() };
     const jobLayout: Layout = { tops, heights: sizes, total: scroller.scrollHeight }, max = Math.max(0, scroller.scrollHeight - viewport);
     scroll = reduce(scroll, inputs.splice(0), { top, max: Math.max(last?.max ?? 0, max), anchor: anchorAt(jobView, jobLayout, top) }).scroll;
-    const placement = place(scroll, { top, viewport, lead: 0, origin: 0, end: max, view: jobView, layout: jobLayout, focused: env.focused().focused
+    const placement = place(scroll, { top, viewport, lead: 0, origin: 0, end: max, hold: 0, view: jobView, layout: jobLayout, focused: env.focused().focused
       && env.focused().visible, unloaded: seq => seq < env.job.start(), settled: env.settled() });
     scroll = placement.scroll;
     if (placement.write) write(scroller, placement.top, placement.max);
@@ -368,7 +381,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     get last() { return last; },
     frame, schedule, cancel, input,
     rendered: () => new Promise<void>(resolve => { waiters.push(resolve); schedule(); }),
-    fonts(ready: boolean) { fontsReady = ready; if (ready) { gaps = spacing(); metrics = { width: 0, lh: 0 }; schedule(); } else cancel(); },
+    fonts(ready: boolean) { fontsReady = ready; if (ready) { gaps = spacing(); metrics = { width: -1, lh: -1 }; schedule(); } else cancel(); },
     reset(epoch: string, rows: readonly WireItem[]) {
       const sameEpoch = store.epoch === epoch;
       installStore(store, epoch, rows);
@@ -435,12 +448,6 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
     focusReply(key: RowKey | undefined) { focusedReply = key; schedule(); },
     refresh(seqs?: Iterable<number>) { if (seqs) for (const seq of seqs) store.changed.add(seq);
       else stale = true; viewKey = ''; schedule(); },
-    tick() {
-      const now = Math.floor(Date.now() / 1000);
-      if (now === clock) return;
-      clock = now;
-      for (const entry of mounted.values()) entry.view.tick?.();
-    },
     rowKey(target: Node | null) { const at = target ? rowOf(target) : undefined; return at === undefined ? undefined : view.rows[at].key; },
     rowEl(key: RowKey) { return mounted.get(key)?.view.el; },
     clear,

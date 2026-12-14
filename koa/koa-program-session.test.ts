@@ -91,7 +91,7 @@ test("/name sets and reports the session name; an empty /name only reports", { t
 test("a queued steer and follow-up are removed one at a time, kept in order, and cleared", { timeout: 30000 }, async t => {
   const app = await realFixture(t, { replies: [{ gate: "turn", text: "first answer" }, { text: "second" }, { text: "third" }] });
   await send(app, "start");
-  await app.until(ofType("state", record => record.working === true));
+  await app.until(ofType("state", record => !!record.turn));
   for (const [text, mode] of [["steer one", "steer"], ["steer two", "steer"], ["later", "follow_up"]] as const) assert.equal((await send(app, text, mode)).status, 200);
   await app.until(ofType("state", record => record.queue.steering.length === 2 && record.queue.followUp.length === 1));
   assert.equal((await app.post("queue/remove", { kind: "steer", index: 0, text: "steer one" })).status, 200);
@@ -105,14 +105,14 @@ test("a queued steer and follow-up are removed one at a time, kept in order, and
 test("each queued prompt carries its own unknown-mention warning, and a removed one posts none", { timeout: 30000 }, async t => {
   const app = await realFixture(t, { replies: [{ gate: "turn", text: "first answer" }, { text: "second" }, { text: "third" }, { text: "fourth" }] });
   await send(app, "start");
-  await app.until(ofType("state", record => record.working === true));
+  await app.until(ofType("state", record => !!record.turn));
   for (const [text, mode] of [["dup @ghost", "steer"], ["dup @ghost", "steer"], ["gone @phantom", "follow_up"]] as const) assert.equal((await send(app, text, mode)).status, 200);
   await app.until(ofType("state", record => record.queue.steering.length === 2 && record.queue.followUp.length === 1));
   assert.equal((await app.post("queue/remove", { kind: "follow-up", index: 0, text: "gone @phantom" })).status, 200);
   app.provider.release("turn");
   const warnings = () => app.records().filter(ofType("item")).filter(record => record.item.kind === "notify" && record.item.text.text.includes("no agent")).map(record => record.item.kind === "notify" ? record.item.text.text : "");
   await pollUntil(() => warnings().length >= 2, 10000, "both warnings");
-  await app.until(ofType("state", record => record.working === false && record.queue.steering.length === 0));
+  await app.until(ofType("state", record => !record.turn && record.queue.steering.length === 0));
   assert.deepEqual(warnings(), ["@ghost matches no agent", "@ghost matches no agent"]);
 });
 
@@ -138,7 +138,7 @@ test("reply annotations reach events live and on a rebuild", { timeout: 30000 },
   await app.post('view', { type: 'record', id: child.target.id });
   const cursor = app.count(); app.provider.release('question');
   const live = await app.until(ofType('item', record => record.item.kind === 'annotations'), cursor);
-  await app.until(ofType('state', record => record.view.type === 'subagent' && !record.working), app.count() - 1);
+  await app.until(ofType('state', record => record.view.type === 'subagent' && !record.turn), app.count() - 1);
   const before = app.count(); await send(app, '/back');
   const rebuilt = await app.until(ofType('reset', record => record.items.some(item => item.kind === 'annotations')), before);
   const annotations = rebuilt.items.filter(item => item.kind === 'annotations');
@@ -182,12 +182,12 @@ test("an extension command runs while a turn is busy and a template expands befo
     setup: async ({ dir }) => { await mkdir(join(dir, "agent", "prompts"), { recursive: true }); await writeFile(join(dir, "agent", "prompts", "greet.md"), "---\ndescription: g\n---\nGreet $1 warmly\n"); },
   });
   await send(app, "work");
-  await app.until(ofType("state", record => record.working === true));
+  await app.until(ofType("state", record => !!record.turn));
   assert.equal((await send(app, "/ping")).status, 200);
   await app.until(note("pong"));
   assert.equal(app.provider.requests.length, 1);
   app.provider.release("turn");
-  await app.until(ofType("state", record => record.working === false), app.count());
+  await app.until(ofType("state", record => !record.turn), app.count());
   await send(app, "/greet bob");
   await pollUntil(() => app.provider.requests.length === 2, 10000, "the template prompt");
   assert.match(JSON.stringify(app.provider.requests[1]?.body.messages.at(-1)), /Greet bob warmly/);
@@ -225,11 +225,11 @@ test("a turn that an extension starts at session_start survives /new", { timeout
   });
   const cursor = app.count();
   await app.post("sessions/new");
-  await app.until(ofType("state", record => record.working === true && record.life.type === "ready"), cursor);
+  await app.until(ofType("state", record => !!record.turn && record.life.type === "ready"), cursor);
   await pollUntil(() => app.provider.requests.length === 1, 10000, "the startup turn request");
   app.provider.release("turn");
   await app.until(ofType("item", record => record.item.kind === "assistant" && JSON.stringify(record.item.blocks).includes("started reply")), cursor);
-  await app.until(ofType("state", record => record.working === false), app.count() - 1);
+  await app.until(ofType("state", record => !record.turn), app.count() - 1);
 });
 
 test("an extension's ctx.newSession() resets and refreshes the page like /new", { timeout: 30000 }, async t => {

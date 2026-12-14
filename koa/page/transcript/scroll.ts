@@ -25,7 +25,7 @@ export type ScrollInput =
   | { type: 'load-failed'; generation: number };
 export type Frame = { top: number; max: number; anchor?: Anchor };
 export type Geometry = {
-  top: number; viewport: number; lead: number; origin: number; end: number;
+  top: number; viewport: number; lead: number; origin: number; end: number; hold: number;
   view: View; layout: Layout; focused: boolean; settled: boolean; unread?: RowKey; unloaded(seq: number): boolean;
 };
 export type Placement = { scroll: Scroll; top: number; write: boolean; room: number; max: number; inTurn: boolean; load?: number };
@@ -160,8 +160,9 @@ export function place(scroll: Scroll, g: Geometry): Placement {
     seq: g.view.rows[g.view.index.get(g.unread) ?? 0].seq ?? 0, offset: 0 }, lead: true } : awaiting.otherwise };
   if (!elastic) {
     if (mode.kind === 'reader' && !mode.anchor) mode = { kind: 'reader', anchor: anchorAt(g.view, g.layout, g.top - g.origin) };
-    if (mode.kind === 'following' && !g.focused && max - g.top > 1) mode = { kind: 'reader', anchor: anchorAt(g.view, g.layout, g.top - g.origin) };
-    if (mode.kind === 'following') top = max;
+    if (mode.kind === 'following' && !g.focused && max - g.hold - g.top > 1) mode = { kind: 'reader', anchor: anchorAt(g.view, g.layout, g.top
+      - g.origin) };
+    if (mode.kind === 'following') top = Math.max(0, max - g.hold);
     else if (mode.kind === 'landing' && mode.target.at === 'sent') {
       if (roomTop !== undefined) {
         top = Math.max(0, Math.min(max, roomTop - g.lead));

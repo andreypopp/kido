@@ -30,7 +30,7 @@ import { trailingRows, trailingTopic, trailingOther, trailingDemo } from './test
 
 const ownerOf = (rows: readonly WireItem[], source: Source, breaks: ReadonlySet<number> = new Set(), filing?: ReturnType<typeof fileSegments>) => runs([...rows].sort((a, b) => a.seq - b.seq), breaks, filing).owners.get(sourceKey(source));
 const runOwner = (rows: readonly WireItem[], source: Source, breaks?: ReadonlySet<number>, filing?: ReturnType<typeof fileSegments>) => ownerOf(rows, source, breaks, filing) ?? source;
-const agentView = (items: readonly WireItem[], extra: Partial<Projection> = {}) => project({ items: [...items].sort((a, b) => a.seq - b.seq), scope: { type: 'agent' }, listed: new Set(), live: new Set(), first: false, covered: 0, cards: [], line: undefined, warnings: new Set(), open: () => false, working: false, job: false, ...extra });
+const agentView = (items: readonly WireItem[], extra: Partial<Projection> = {}) => project({ items: [...items].sort((a, b) => a.seq - b.seq), scope: { type: 'agent' }, listed: new Set(), live: new Set(), first: false, covered: 0, cards: [], line: undefined, warnings: new Set(), open: () => false, turn: undefined, job: false, ...extra });
 function topicId(value: string) { const id = parseTopicId(value); assert.ok(id); return id; }
 for (const kind of ['work', 'only', 'tool', 'two-posts', 'error', 'running'] as const) test(`trailing ${kind} work joins only after the turn ends`, () => {
   const rows = trailingRows(kind), filing = fileSegments(rows, row => row);
@@ -60,8 +60,8 @@ test('unit3 next-work metadata uses the last post while closed work stays with t
 test('unit3 decorations have independent row identities', () => {
   const A = topicId('aaaaaaaa');
   const items: WireItem[] = [{ kind: 'user', seq: 10, topic: A, revision: 0, at: 0, final: true, text: 'start', images: [], attachments: [] }];
-  const view = project({ items, scope: { type: 'root', selection: { type: 'all' } }, listed: new Set([A]), live: new Set([A]), first: false, covered: 0, cards: [], line: 10, warnings: new Set(), open: () => false, working: false, job: false });
-  assert.deepEqual(view.rows.map(row => row.kind + ':' + row.key), ['unread:new', 'title:g10', 'user:u10', 'reply:f10']);
+  const view = project({ items, scope: { type: 'root', selection: { type: 'all' } }, listed: new Set([A]), live: new Set([A]), first: false, covered: 0, cards: [], line: 10, warnings: new Set(), open: () => false, turn: undefined, job: false });
+  assert.deepEqual(view.rows.map(row => row.kind + ':' + row.key), ['unread:new', 'title:g10', 'user:u10', 'reply:f10', 'ending:end']);
   assert.equal(new Set(view.rows.map(row => row.key)).size, view.rows.length);
 });
 test('unit3 root selection defaults to all and survives topic changes', () => {
@@ -433,7 +433,7 @@ test("finished markdown blocks do not retain slices of earlier message versions"
   for (let length = 1; length <= 50; length++) {
     const blocks = update('Finished paragraph.\n\n' + 'tail '.repeat(length));
     assert.equal(blocks[0], first[0]);
-    assert.deepEqual(Object.keys(blocks[0]), ['streaming', 'marks']);
+    assert.deepEqual(Object.keys(blocks[0]), ['start', 'streaming', 'marks']);
   }
 });
 
@@ -699,7 +699,7 @@ test('the projection gives every item kind its rows', () => {
   ];
   for (const [name, item, expected] of cases) {
     const view = agentView(item.seq ? [assistant([step('before')]), item] : [item]);
-    assert.deepEqual(view.rows.filter(row => row.seq === item.seq && row.kind !== 'ending').map(row => row.kind), expected, name);
+    assert.deepEqual(view.rows.filter(row => row.seq === item.seq).map(row => row.kind), expected, name);
   }
 });
 
@@ -775,7 +775,7 @@ test('span includes every row that the range overlaps and no other', () => {
 test('arrange keeps measured heights by row key across projections', () => {
   const A = topicId('aaaaaaaa');
   const items: WireItem[] = [{ kind: 'user', seq: 0, topic: A, revision: 0, at: 0, final: true, text: 'a', images: [], attachments: [] }, { ...assistant([text('reply')]), seq: 1 }, { ...assistant([text('more')]), seq: 2 }];
-  const spacing = { block: 14, compact: 2, title: 16, unread: 16, afterUnread: 6, reply: 8 };
+  const spacing = { block: 14, compact: 2, title: 16, reply: 8, lead: 14 };
   const heights = new Map([['u0', { px: 30, exact: true }], ['t1.0', { px: 20, exact: true }]]);
   const first = arrange(agentView(items.slice(0, 2)), heights, () => 99, spacing, () => false), second = arrange(agentView(items), heights, () => 99, spacing, () => false);
   assert.deepEqual([...first.tops.slice(0, 2)], [...second.tops.slice(0, 2)], 'a new row below moves no row above');
@@ -899,4 +899,80 @@ test('session-wide steps join across a hidden user and a changed boundary invali
   assert.deepEqual(runOwner(rows, { kind: 'block', seq: 2, index: 0 }), { kind: 'block', seq: 0, index: 0 });
   const changed: WireItem[] = [{ ...all[0], kind: 'assistant', blocks: [{ type: 'text', text: 'prose boundary' }], stop: 'stop', error: '' }, rows[1]];
   assert.deepEqual(runOwner(changed, { kind: 'block', seq: 2, index: 0 }), { kind: 'block', seq: 2, index: 0 });
+});
+
+const workItem = (seq: number, blocks: Block[], final = false, topic?: TopicId): WireItem => ({ ...base, seq, kind: 'assistant', blocks, stop: final ? 'stop' : '', error: '', final, ...(topic ? { topic } : {}) });
+const workUser = (seq: number, topic?: TopicId): WireItem => ({ ...base, seq, kind: 'user', text: 'go', images: [], attachments: [], ...(topic ? { topic } : {}) });
+const thinking = (text: string, ended?: number): Block => ({ type: 'thinking', text, started: 1, ...(ended === undefined ? {} : { ended }) });
+test('the open segment of a turn leaves the chat and enters it as one run row when prose closes it', () => {
+  const steps = [workUser(0), workItem(1, [thinking('plan', 2), { ...step('bash'), state: { type: 'running' } }])];
+  const open = agentView(steps, { turn: 0 });
+  assert.deepEqual(open.rows.map(row => row.key), ['u0', 'end'], 'no run row while the segment is open');
+  assert.deepEqual(open.work?.steps, [{ kind: 'block', seq: 1, index: 0 }, { kind: 'block', seq: 1, index: 1 }]);
+  const closed = agentView([...steps, workItem(2, [{ type: 'text', text: 'Found it' }])], { turn: 0 });
+  assert.deepEqual(closed.rows.map(row => row.key), ['u0', 'r1.0', 't2.0', 'end'], 'prose closes the segment');
+  assert.deepEqual(closed.work?.steps, [{ kind: 'block', seq: 1, index: 1 }], 'a parallel step that still runs stays in the work line');
+  assert.deepEqual(closed.rows.find(row => row.kind === 'run')?.steps, [{ kind: 'block', seq: 1, index: 0 }, { kind: 'block', seq: 1, index: 1 }], 'the closed segment has its row at once; the live step joins it');
+  const ended = agentView(steps);
+  assert.deepEqual([ended.rows.map(row => row.key), ended.work], [['u0', 'r1.0', 'end'], undefined], 'the end of the turn closes the segment');
+});
+test('a new turn does not reopen the last turn\'s tail before its input arrives', () => {
+  const rows = [workUser(0), workItem(1, [thinking('old', 2)], true)];
+  const view = agentView(rows, { turn: 2 });
+  assert.deepEqual([view.rows.map(row => row.key), view.work?.steps], [['u0', 'r1.0', 'end'], []]);
+});
+test('a notice inside the open segment goes to the work line with its steps', () => {
+  const rows = [workUser(0), workItem(1, [thinking('plan')]), { ...base, seq: 2, kind: 'notify', level: 'info', text: { text: 'note', cut: 0 } } satisfies WireItem];
+  const view = agentView(rows, { turn: 0 });
+  assert.deepEqual([view.rows.map(row => row.key), view.work?.steps.map(sourceKey)], [['u0', 'end'], ['1:0', '2:item']]);
+});
+test('the new-messages line has no height and sits in the middle of the gap', () => {
+  const A = topicId('aaaaaaaa'), spacing = { block: 14, compact: 2, title: 16, reply: 8, lead: 14 };
+  const items: WireItem[] = [workUser(0, A), workItem(1, [{ type: 'text', text: 'one' }], true, A), workItem(2, [{ type: 'text', text: 'two' }], true, A)];
+  const input = { items, scope: { type: 'root' as const, selection: { type: 'topic' as const, topic: A } }, listed: new Set([A]), live: new Set([A]), first: true, covered: 0, cards: [], warnings: new Set<number>(), open: () => false, turn: undefined, job: false };
+  const heights = new Map(), plain = arrange(project({ ...input, line: undefined }), heights, () => 40, spacing, () => false);
+  const lined = project({ ...input, line: 2 }), layout = arrange(lined, heights, () => 40, spacing, () => false), at = lined.index.get('new') ?? -1;
+  assert.equal(layout.total, plain.total);
+  assert.deepEqual([...layout.tops].filter((_, index) => index !== at), [...plain.tops]);
+  assert.equal(layout.heights[at], 0);
+  const next = lined.index.get('t2.0') ?? -1;
+  assert.equal(layout.tops[at], (layout.tops[next - 1 === at ? next - 2 : next - 1] + 40 + layout.tops[next]) / 2);
+});
+test('a late parallel step joins its segment row under the same key when it ends', () => {
+  const tool = (state: 'running' | 'done') => ({ ...step('bash'), started: 5, state: state === 'running' ? { type: 'running' as const } : { type: 'done' as const, error: false, result: { text: '', cut: 0, images: [] } } });
+  const rows = (state: 'running' | 'done') => [workUser(0), workItem(1, [thinking('plan', 2), tool(state), { type: 'text', text: 'While it runs' }], true)];
+  const before = agentView(rows('running'), { turn: 0 }), after = agentView(rows('done'), { turn: 0 });
+  assert.deepEqual(before.rows.map(row => row.key), after.rows.map(row => row.key));
+  assert.deepEqual([before.work?.steps.map(sourceKey), after.work?.steps], [['1:1'], []]);
+  assert.deepEqual(after.rows.find(row => row.kind === 'run')?.steps.map(sourceKey), ['1:0', '1:1']);
+});
+test('a running compaction is a live step of the work line, and a finished command closes the ended steps before it', () => {
+  const compaction = { ...base, seq: 1, final: false, kind: 'command', result: { type: 'compaction', state: { type: 'running' } } } satisfies WireItem;
+  const view = agentView([workUser(0), compaction], { turn: 1 });
+  assert.deepEqual([view.rows.map(row => row.key), view.work?.steps.map(sourceKey)], [['u0', 'end'], ['1:item']]);
+  const card = { id: 'c', command: 'ls', excludeFromContext: false, started: 3, phase: 'completed' as const, ended: 4, result: { output: { text: '', cut: 0 }, cancelled: false, truncated: false } };
+  const steps = [workUser(0), workItem(1, [thinking('before', 2)], true), workItem(2, [{ ...thinking('after'), started: 6 }])];
+  const split = agentView(steps, { turn: 0, cards: [card] });
+  assert.deepEqual([split.rows.map(row => row.key), split.work?.steps.map(sourceKey)], [['u0', 'r1.0', 'cc', 'end'], ['2:0']]);
+});
+test('C1 a report after a folded trailing output joins the existing run row', () => {
+  const rows = [...trailingRows('work'), { ...base, seq: 4, kind: 'agent', direction: 'in', from: { name: 'worker' }, inbound: { form: 'report', relation: 'child' }, text: { text: 'Late report', cut: 0 } } satisfies WireItem];
+  const view = agentView(rows), run = view.rows.find(row => row.kind === 'run');
+  assert.deepEqual(run?.steps.map(sourceKey), ['1:0', '3:0', '4:item']);
+});
+test('C2 a segment whose only step still runs when a post closes it has its row at once, and the post stays in place', () => {
+  const tool = (state: 'running' | 'done') => ({ ...step('bash'), started: 5, state: state === 'running' ? { type: 'running' as const } : { type: 'done' as const, error: false, result: { text: '', cut: 0, images: [] } } });
+  const rows = (state: 'running' | 'done') => [workUser(0), workItem(1, [tool(state), { type: 'text', text: 'While it runs' }], state === 'done')];
+  const before = agentView(rows('running'), { turn: 0 }), after = agentView(rows('done'), { turn: 0 });
+  assert.deepEqual(before.rows.map(row => row.key), ['u0', 'r1.0', 't1.1', 'end']);
+  assert.deepEqual(after.rows.map(row => row.key), before.rows.map(row => row.key));
+});
+test('C3 a finished command is an ordered boundary: work, then !, then prose, then work', () => {
+  const card = { id: 'c', command: 'ls', excludeFromContext: false, started: 3, phase: 'completed' as const, ended: 4, result: { output: { text: '', cut: 0 }, cancelled: false, truncated: false } };
+  const done = (id: string, from: number, to: number) => ({ ...step(id), started: from, ended: to, state: { type: 'done' as const, error: false, result: { text: '', cut: 0, images: [] } } });
+  const items = [workUser(0), { ...workItem(1, [done('a', 1, 2)], true), at: 1 }, { ...workItem(2, [{ type: 'text', text: 'After the command' }], true), at: 5 }, { ...workItem(3, [done('b', 6, 7)], true), at: 6 }];
+  assert.deepEqual(agentView(items, { cards: [card] }).rows.map(row => row.key), ['u0', 'r1.0', 'cc', 't2.0', 'r3.0', 'end']);
+  const handed: WireItem = { ...base, seq: 2, at: 4, kind: 'bash', command: 'ls', excludeFromContext: false, result: card.result };
+  const renumbered = [items[0], items[1], handed, { ...items[2], seq: 3 }, { ...items[3], seq: 4 }];
+  assert.deepEqual(agentView(renumbered).rows.map(row => row.key), ['u0', 'r1.0', 'b2', 't3.0', 'r4.0', 'end'], 'the same order after the handoff');
 });

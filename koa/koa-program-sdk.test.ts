@@ -10,7 +10,7 @@ test("/restart replaces koa by execve during a turn, on the same session", { tim
   const before = app.records().filter(record => record.type === "state").at(-1)?.sessionId;
   assert.ok(before);
   await prompt(app, "work");
-  await app.until(ofType("state", record => record.working === true));
+  await app.until(ofType("state", record => !!record.turn));
   const restarted = await app.post("prompt", { text: "/restart", mode: "prompt", attachments: [] });
   assert.equal(restarted.status, 200, await restarted.text());
   const urls = () => app.stderr().match(/koa: http:\/\/127\.0\.0\.1:\d+\//g)?.length ?? 0;

@@ -42,7 +42,7 @@ for (const mode of ["saved", "job", "no-session", "turn"] as const) test(`a page
     await pollUntil(() => app.provider.requests.length >= (mode === "job" ? 2 : 1), 10000, "the model request");
     if (mode === "job") {
       await app.until(ofType("item", record => record.item.kind === "assistant" && JSON.stringify(record.item.blocks).includes("started")));
-      await pollUntil(() => app.records().filter(ofType("state")).at(-1)?.working === false, 5000, "the turn to end");
+      await pollUntil(() => app.records().filter(ofType("state")).at(-1)?.turn === undefined, 5000, "the turn to end");
     }
   }
   const before = await (await fetch(app.base)).text(), instance = instanceOf(before);
@@ -101,7 +101,7 @@ test("/restart runs koa on PATH even while a job runs", { timeout: 40000 }, asyn
   await app.post("prompt", { text: "run a job", mode: "prompt", attachments: [] });
   await pollUntil(() => app.provider.requests.length === 2, 10000, "the tool result request");
   await app.until(ofType("item", record => record.item.kind === "assistant" && JSON.stringify(record.item.blocks).includes("started")));
-  await pollUntil(() => app.records().filter(ofType("state")).at(-1)?.working === false, 5000, "the turn to end");
+  await pollUntil(() => app.records().filter(ofType("state")).at(-1)?.turn === undefined, 5000, "the turn to end");
   await app.post("prompt", { text: "/restart", mode: "prompt", attachments: [] });
   await pollUntil(() => urls(app) === 2, 10000, "the restart with a running job");
   assert.match(await readFile(argsFile, "utf8"), /--session=.+/);

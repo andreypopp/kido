@@ -1,5 +1,5 @@
 import { exportText, findSegments, lowered, matchesIn, type Segment } from '../find.ts';
-import type { Source } from '../../runs.ts';
+import { sourceKey, type Source } from '../../runs.ts';
 import type { WireItem } from '../../koa-records.ts';
 import type { TopicId } from '../../records.ts';
 import { FOLD } from './row-text.ts';
@@ -48,6 +48,7 @@ export function createFind(transcript: Transcript, deps: { cwd(): string; topicN
   const cache = new Map<number, Cached>();
   const context = () => ({
     owners: transcript.view.owners, fold: FOLD, cwd: deps.cwd(), topicName: deps.topicName,
+    open: (source: Source) => transcript.view.open.has(sourceKey(source)),
     hiddenRun: (source: Source) => source.kind === 'item' && !transcript.view.index.has(runKey(source)) && transcript.view.rows.some(row =>
       row.kind === 'text' && row.seq === source.seq && row.trail),
   });
