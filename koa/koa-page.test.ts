@@ -69,14 +69,14 @@ test('unit3 root selection defaults to all and survives topic changes', () => {
   topics.state('s', [{ id: B, colour: 1, archived: false, at: 2 }], [[A, B]], undefined);
   assert.deepEqual(topics.shown(), { type: 'all' });
 });
-test('all projection preserves A/B/A groups and standalone notices', () => {
+test('all projection preserves A/B/A groups across session notices', () => {
   const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');
   const message = (seq: number, topic: TopicId): WireItem => ({ kind: 'user', seq, topic, revision: 0, at: 0, final: true, text: 'message', images: [], attachments: [] });
   const rows: WireItem[] = [message(0, A), message(1, B), message(2, A), { kind: 'notify', seq: 3, revision: 0, at: 0, final: true, level: 'info', text: { text: 'notice', cut: 0 } }, message(4, A)];
   const projection = projectRows(rows, row => row, () => undefined, { type: 'all' }, new Set([A, B]));
   assert.deepEqual(projection.rows.map(row => row.seq), [0, 1, 2, 3, 4]);
-  assert.deepEqual([...projection.breaks], [0, 1, 2, 3, 4]);
-  assert.deepEqual(projection.groups, [{ topic: A, first: 0, last: 0 }, { topic: B, first: 1, last: 1 }, { topic: A, first: 2, last: 2 }, { topic: A, first: 4, last: 4 }]);
+  assert.deepEqual([...projection.breaks], [0, 1, 2]);
+  assert.deepEqual(projection.groups, [{ topic: A, first: 0, last: 0 }, { topic: B, first: 1, last: 1 }, { topic: A, first: 2, last: 4 }]);
   assert.deepEqual(projectRows(rows, row => row, () => undefined, { type: 'all' }, new Set([A])).rows.map(row => row.seq), [0, 2, 3, 4]);
 });
 test('all projection keeps another topic report in the current group until a message', () => {
@@ -103,8 +103,43 @@ test('all projection keeps another topic report in the current group until a mes
   assert.deepEqual([...initial.breaks], [0, 1]);
   const notice = { seq: 1, kind: 'notify' as const };
   const afterNotice = projectRows([rows[0], notice, { ...firstWork, seq: 2 }], row => row, () => undefined, { type: 'all' }, topics);
-  assert.deepEqual(afterNotice.groups, [{ topic: A, first: 0, last: 0 }]);
-  assert.deepEqual([...afterNotice.breaks], [0, 1, 2]);
+  assert.deepEqual(afterNotice.groups, [{ topic: A, first: 0, last: 2 }]);
+  assert.deepEqual([...afterNotice.breaks], [0]);
+});
+test('all projection keeps session notices inside work without moving a trailing reply', () => {
+  const A = topicId('aaaaaaaa');
+  const message: WireItem = { kind: 'user', seq: 0, topic: A, revision: 0, at: 0, final: true, text: 'start', images: [], attachments: [] };
+  const work = (seq: number): WireItem => ({ kind: 'assistant', seq, topic: A, revision: 0, at: 0, final: true, stop: '', error: '', blocks: [{ type: 'output', text: 'work' }] });
+  const notice: WireItem = { kind: 'notify', seq: 2, revision: 0, at: 0, final: true, level: 'info', text: { text: 'warning', cut: 0 } };
+  const rows = [message, work(1), notice, work(3)];
+  const projection = projectRows(rows, row => row, () => undefined, { type: 'all' }, new Set([A]));
+  assert.deepEqual(projection.groups, [{ topic: A, first: 0, last: 3 }]);
+  assert.deepEqual([...projection.breaks], [0]);
+  const context: RunContext = { ...unfiltered, items: seq => rows[seq], owners: new Map(), breakBefore: seq => projection.breaks.has(seq) };
+  assert.deepEqual(runOwner(context, { kind: 'block', seq: 3, index: 0 }), { kind: 'block', seq: 1, index: 0 });
+  assert.deepEqual(projectRows(rows.slice(0, 3), row => row, () => undefined, { type: 'all' }, new Set([A])).groups, [{ topic: A, first: 0, last: 1 }]);
+});
+test('all projection keeps an initial session notice outside the first group', () => {
+  const A = topicId('aaaaaaaa');
+  const rows = [{ seq: 0, kind: 'notify' as const }, { seq: 1, kind: 'user' as const, topic: A }];
+  const projection = projectRows(rows, row => row, () => undefined, { type: 'all' }, new Set([A]));
+  assert.deepEqual(projection.rows, rows);
+  assert.deepEqual(projection.groups, [{ topic: A, first: 1, last: 1 }]);
+  assert.deepEqual([...projection.breaks], [0, 1]);
+});
+test('all projection splits work at a session-wide inbound message', () => {
+  const A = topicId('aaaaaaaa');
+  const rows = [{ seq: 0, kind: 'user' as const, topic: A }, { seq: 1, kind: 'assistant' as const, topic: A, blocks: [{ type: 'output' as const, text: 'work' }] }, { seq: 2, kind: 'agent' as const, inbound: { form: 'message' } }, { seq: 3, kind: 'assistant' as const, topic: A, blocks: [{ type: 'output' as const, text: 'more work' }] }];
+  const projection = projectRows(rows, row => row, () => undefined, { type: 'all' }, new Set([A]));
+  assert.deepEqual(projection.groups, [{ topic: A, first: 0, last: 1 }]);
+  assert.deepEqual([...projection.breaks], [0, 2, 3]);
+});
+test('all projection splits groups at a session-wide bash row', () => {
+  const A = topicId('aaaaaaaa');
+  const rows = [{ seq: 0, kind: 'user' as const, topic: A }, { seq: 1, kind: 'bash' as const }, { seq: 2, kind: 'user' as const, topic: A }];
+  const projection = projectRows(rows, row => row, () => undefined, { type: 'all' }, new Set([A]));
+  assert.deepEqual(projection.groups, [{ topic: A, first: 0, last: 0 }, { topic: A, first: 2, last: 2 }]);
+  assert.deepEqual([...projection.breaks], [0, 1, 2]);
 });
 test('all work belongs once to its first closing post, or its open start', () => {
   const A = topicId('aaaaaaaa'), B = topicId('bbbbbbbb');

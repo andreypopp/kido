@@ -98,6 +98,7 @@ export function projectRows<T extends { seq: number }>(items: Iterable<T>, given
     if (topic && !live.has(topic)) continue;
     rows.push(item); selected.add(item.seq);
     if (segment?.tailFrom !== undefined && item.seq >= segment.tailFrom) continue;
+    if (!topic && (place.kind === 'notify' || place.kind === 'notice' || place.kind === 'summary' || place.kind === 'command') && (group || stretch)) continue;
     if (stretch && stretch.topic !== topic) flush();
     if (!topic) { group = undefined; breaks.add(item.seq); }
     else {

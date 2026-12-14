@@ -1606,16 +1606,21 @@ belong to the topic of the message that starts it; with neither,
 the work is session-wide. The owner is decided before archived
 topics are taken away, so work of an archived topic is absent, never
 given to the next live post. Consecutive rows of one topic are one
-group; a session-wide row stands once between groups and splits
-them, and rows that the screen does not show split nothing. Such a
+group; a session-wide message stands once between groups and splits
+them, and rows that the screen does not show split nothing. A
+session-wide notice (an extension's or the system's notice, such as
+a rate-limit warning) splits nothing: inside a group it shows in
+place and the group continues, with its reply field after the
+group's own last row; before the first group it stands as a
+session-wide row. Such a
 stretch of one topic is a group only when it holds a message (a
 user's input or an agent's post). A stretch with no message (steps,
 reports of subagents or jobs, notices) joins the group before it: it
 has no name and no reply field of its own, and it does not split the
 group's runs. With no group before it, at the start of the window or
-after a session-wide row, its rows stand as session-wide rows. The unread count
+after a session-wide message, its rows stand as session-wide rows. The unread count
 counts only messages, so such rows do not change it. Group
-edges and session-wide rows also end runs, so a run never crosses
+edges and session-wide messages also end runs, so a run never crosses
 from one group into the next; in a topic's chat, runs still join
 across hidden rows. The projection decides only which rows show and
 where groups start; the items stay canonical, and the hiding of a
