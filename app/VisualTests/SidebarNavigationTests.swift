@@ -529,9 +529,9 @@ import WebKit
                     .working(.init(closeable: true, id: "z/a/ZmZmZmZmZmZmZmZmZmZmZg", promptable: true, selection: .offered, started: 180_000_000_000, title: "@unfiled")),
                 ]
                 let fixture = fixtureSnapshot(window: 2000, pane: 2000, [("main", [
-                    .item(fixtureItem(2000, "@ko", piLifecycle(.running(.init())), records: records)),
-                    .item(fixtureItem(2001, "Terminal", shellLifecycle())),
-                    .item(fixtureItem(2002, "@docs", piLifecycle())),
+                    fixtureNode(2000, "@ko", piLifecycle(.running(.init())), records: records),
+                    fixtureNode(2001, "Terminal", shellLifecycle()),
+                    fixtureNode(2002, "@docs", piLifecycle()),
                 ])])
                 list.showFixture(fixture, expanded: [pane, stopRow])
                 XCTAssertEqual(list.visualRows.filter { if case .program = $0.id { true } else { false } }.map(\.title),
