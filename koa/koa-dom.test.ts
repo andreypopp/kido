@@ -2386,7 +2386,7 @@ test('a dock covers the chat: its growth or shrink moves no row, and the next gr
   assert.deepEqual([page.top(), page.offset(39)], [top, row], 'a shrunk dock leaves room under the end');
   page.deliver({ type: 'item', item: page.text(40) }); page.settle(8);
   assert.equal(page.offset(40) + 100 + 33, 400 - 60, 'growth follows: the new row and the ending slot end at the dock');
-  assert.equal(page.bottom() - page.top(), 110, 'the room under the end stays until the reader acts');
+  assert.ok(page.bottom() - page.top() < 110 - 60, 'growth while following consumes the 110 px room that the dock shrink left: ' + (page.bottom() - page.top()));
   page.reader(123); page.settle(8);
   const reader = [page.top(), page.offset(10)];
   page.evaluate('dockResized(250)'); page.settle(8);
@@ -4642,6 +4642,21 @@ test('unit geometry groups inline fragments by line, closes complete code and sk
   assert.equal(units(wrap(table), '| a | b |\n| - | - |\n'), '[]');
 });
 
+test('a revised block keeps its streamed height as empty paper that find and copy do not see, for the life of the render only', async () => {
+  const fixture = await revealPage(200), ev = fixture.evaluate;
+  fixture.put('Intro words.\n\nTail');
+  fixture.step(0);
+  ev("transcript.ctx.texts.get('0:0').blocks[0].nodes.find(node=>node.tagName==='P').getBoundingClientRect=()=>({left:0,top:0,bottom:200,height:200})");
+  ev("put({seq:0,revision:1,kind:'assistant',final:false,blocks:[{type:'text',text:'Intro.\\n\\nTail more'}]})");
+  fixture.step(0);
+  const spacer = "rowOf(0).querySelector('.held')";
+  assert.deepEqual(JSON.parse(String(ev(`JSON.stringify([${spacer}?.style.height,${spacer}?.textContent,${spacer}?.getAttribute('aria-hidden'),${spacer}?.className])`))), ['200px', '', 'true', 'held'], 'the kept space is an empty, hidden spacer');
+  assert.equal(String(ev('finder.text()')).includes('Intro.'), true);
+  assert.doesNotMatch(String(ev('finder.text()')), /held/);
+  ev("apply({type:'reset',epoch:'again',more:false,items:[{seq:0,revision:2,at:0,kind:'assistant',final:true,stop:'stop',error:'',blocks:[{type:'text',text:'Intro.\\n\\nTail more'}]}]})");
+  fixture.step(0);
+  assert.equal(ev(`!!${spacer}`), false, 'a reset shows the reply at its natural height');
+});
 test('C5 a width or font change resets the live tail height and measures the rows again', async () => {
   const fixture = await revealPage(200);
   fixture.put('Intro.\n\none two three four five six');

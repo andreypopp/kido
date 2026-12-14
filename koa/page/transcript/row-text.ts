@@ -119,11 +119,13 @@ function show(ctx: Ctx, key: string | undefined, memo: TextMemo, source: string,
     memo.blocks.push({ block, nodes });
     memo.view.append(...nodes);
     const held = reveal?.held.get(block.start), only = nodes.filter(child => child instanceof HTMLElement || child.textContent?.trim());
-    if (held && !wrapper && only.length === 1 && only[0] instanceof HTMLElement) {
-      const style = getComputedStyle(only[0]), extra = style.boxSizing === 'border-box' ? 0 : ['padding-top', 'padding-bottom', 'border-top-width',
-        'border-bottom-width'].reduce((sum, name) => sum + (parseFloat(style.getPropertyValue(name)) || 0), 0);
-      only[0].style.minHeight = Math.max(0, held - extra) + 'px';
-      only[0].dataset.held = '';
+    const last = only.at(-1), height = () => only.reduce((sum, child) => sum + (child instanceof HTMLElement ? child.getBoundingClientRect().height : 0), 0);
+    if (held && !wrapper && last instanceof HTMLElement && held - height() > .5) {
+      const end = getComputedStyle(last).marginBottom, spacer = node('div', undefined, 'held');
+      spacer.setAttribute('aria-hidden', 'true');
+      spacer.style.height = held - height() + 'px'; spacer.style.marginBottom = end;
+      memo.view.insertBefore(spacer, last.nextSibling); nodes.push(spacer);
+      spacer.style.marginTop = '-' + getComputedStyle(last).marginBottom;
     }
     if (wrapper && tail && reveal) {
       wrapper.style.maxHeight = shown + 'px';
@@ -190,8 +192,7 @@ export function textRow(ctx: Ctx, row: Extract<Row, { kind: 'text' }>): RowView 
       const item = ctx.item(row.seq);
       const held = ctx.texts.get(row.seq + ':' + row.index)?.reveal;
       if (relayout && held) { held.held.clear(); if (held.tail) { held.tail.shown = 0; held.tail.clip = -1; }
-        for (const view of el.querySelectorAll<HTMLElement>('[data-held]')) { view.style.minHeight = '';
-        delete view.dataset.held; } }
+        for (const spacer of el.querySelectorAll<HTMLElement>('.held')) spacer.style.height = '0px'; }
       if (item?.kind !== 'assistant') return;
       const block = item.blocks[row.index], key = row.seq + ':' + row.index;
       if (block?.type !== 'text') return;

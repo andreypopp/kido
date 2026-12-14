@@ -274,7 +274,7 @@ export function createTranscript(env: Env, memory?: ScrollMemory) {
       if (lined !== ledger) { ledger = lined; if (reproject()) relaid(); }
     }
     const pad = () => {
-      if (!allowance || layout.total !== itemsHeight && following(scroll)) allowance = { base: docked, held: Math.max(allowance?.held ?? 0, docked) };
+      if (!allowance || layout.total !== itemsHeight && following(scroll)) allowance = { base: docked, held: docked };
       const padding = allowance.held + 'px', box = element('transcript');
       if (box.style.paddingBottom !== padding) box.style.paddingBottom = padding;
     };

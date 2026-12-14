@@ -772,9 +772,14 @@ unit, or else holds its height, with the paint clipped to complete
 units, until the block completes. A Markdown block keeps the height
 that it showed as its minimum through every later render of its
 source, also the final one, so no block gets shorter while it streams
-or when it ends (the four reflows below can only leave space under
-the text). A width or font change resets these heights and the
-tail's clip, and the rows are measured again. A complete unit shows in the frame in
+or when it ends: the user's rule is no ups and downs in the chat. A
+reply that a reflow makes shorter (the four below) keeps its streamed
+height, with empty paper under the text that find, copy and
+selection do not see; the next row stands under the kept height, so
+nothing moves when the reply ends. The kept height lives only as
+long as the page's render: a reset, a history page or a reload shows
+the reply at its natural height. A width or font change resets these
+heights and the tail's clip, and the rows are measured again. A complete unit shows in the frame in
 which it is complete: the reveal has no pacing and no grow animation
 (user decision), so a fresh render (a reset, a history page, a
 remount) shows as much as the live one. Remaining accepted reflows, which can make shown text shorter inside its held height: a
