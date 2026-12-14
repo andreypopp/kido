@@ -17,11 +17,19 @@ enum SessionNameTarget: Equatable {
     }
 }
 
+enum MoveStep: Equatable {
+    case window(pane: PaneID)
+    case place(pane: PaneID, window: WindowID)
+
+    var pane: PaneID { switch self { case .window(let pane), .place(let pane, _): pane } }
+}
+
 enum PaletteMode: Equatable {
     case root, connect, sessions
     case pair(ServerName?)
     // The step that opens a pane in a runtime; nil is the host.
     case runtime(RuntimeMark?)
+    case move(MoveStep)
     case theme(ThemeStep)
     case prompt(PromptSource)
     case sessionName(SessionNameTarget)
@@ -30,6 +38,7 @@ enum PaletteMode: Equatable {
         case (.root, .root), (.connect, .connect), (.sessions, .sessions): true
         case let (.pair(a), .pair(b)): a == b
         case let (.runtime(a), .runtime(b)): a == b
+        case let (.move(a), .move(b)): a == b
         case let (.prompt(a), .prompt(b)): a == b
         case let (.theme(a), .theme(b)): a == b
         case let (.sessionName(a), .sessionName(b)): a == b
@@ -41,8 +50,9 @@ enum PaletteMode: Equatable {
 private final class PaletteChip: NSView {
     var mode: PaletteMode = .root
     var dark = false
-    var title: String { switch mode { case .sessions: "Session"; case .prompt: "Prompt"; case .pair: "Pair"; case .connect: "Connect"; case .theme: "Theme"; case .runtime(let mark): mark?.name ?? "Host"; case .sessionName(.create): "New session"; default: "Rename session" } }
-    private var symbol: String { switch mode { case .sessions: "rectangle.stack"; case .prompt: "bubble.left"; case .pair: "key"; case .connect: "globe"; case .theme: "paintpalette"; case .sessionName(.create): "plus"; default: "pencil" } }
+    var moveNumber: Int?
+    var title: String { switch mode { case .move(.window): "Move Pane"; case .move(.place): "Move Pane › \(moveNumber.map(String.init) ?? "")"; case .sessions: "Session"; case .prompt: "Prompt"; case .pair: "Pair"; case .connect: "Connect"; case .theme: "Theme"; case .runtime(let mark): mark?.name ?? "Host"; case .sessionName(.create): "New session"; default: "Rename session" } }
+    private var symbol: String { switch mode { case .move: "arrow.right.square"; case .sessions: "rectangle.stack"; case .prompt: "bubble.left"; case .pair: "key"; case .connect: "globe"; case .theme: "paintpalette"; case .sessionName(.create): "plus"; default: "pencil" } }
     private var swatch: RuntimeMark? { if case .runtime(let mark) = mode { mark } else { nil } }
     private var inset: CGFloat { if case .runtime = mode { swatch == nil ? 8 : 20 } else { 25 } }
     var width: CGFloat { inset + 8 + (title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 12, weight: .medium)]).width }
@@ -95,6 +105,7 @@ private final class PaletteFoot: NSView {
             return
         }
         let (keys, session): ([String], String?) = switch mode {
+        case .move: (["↩ move", "⌫ back", "esc back"], nil)
         case .sessionName(.create): (["↩ create", "esc back"], nil)
         case .sessionName(.rename(_, let original)): (["↩ rename", "esc back"], original)
         default: (["↩ connect", "⌫ on empty field back", "esc back"], nil)
@@ -189,12 +200,56 @@ final class PaletteList: NSTableView, NSTableViewDataSource, NSTableViewDelegate
             guard let entry else { return }
             NSGraphicsContext.saveGraphicsState()
             defer { NSGraphicsContext.restoreGraphicsState() }
-            if let status = entry.status { drawStatusMark(status == .working ? .running : status, at: NSPoint(x: 24, y: bounds.midY), flipped: true, color: Chrome.systemStatus(status)) }
-            if let swatch = entry.swatch { Chrome.drawRuntimeSwatch(swatch, at: NSPoint(x: 24, y: bounds.midY), dark: dark) }
-            if let symbol = entry.symbol.flatMap({ NSImage(systemSymbolName: $0, accessibilityDescription: nil) }) {
+            func iconText(_ value: String) {
+                let text = value as NSString
+                let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedSystemFont(ofSize: 11, weight: .regular), .foregroundColor: Chrome.inkSecondary]
+                let size = text.size(withAttributes: attributes)
+                text.draw(at: NSPoint(x: 24 - size.width / 2, y: bounds.midY - size.height / 2), withAttributes: attributes)
+            }
+            switch entry.icon {
+            case .number(let number): iconText(String(number))
+            case .text(let text): iconText(text)
+            case .move(let picture):
+                let rect = CGRect(x: 13, y: bounds.midY - 7, width: 22, height: 14)
+                Chrome.inkSecondary.setStroke()
+                let path = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 2, yRadius: 2)
+                path.lineWidth = 1
+                path.stroke()
+                let edge: KoSchema.Edge = switch picture { case .beside(_, let edge), .windowEdge(_, let edge): edge; case .newWindow: .right }
+                let window: Bool = if case .windowEdge = picture { true } else { false }
+                if window {
+                    let divider = NSBezierPath()
+                    if edge == .right {
+                        divider.move(to: NSPoint(x: rect.minX, y: rect.midY))
+                        divider.line(to: NSPoint(x: rect.maxX - 6, y: rect.midY))
+                    } else {
+                        divider.move(to: NSPoint(x: rect.midX, y: rect.minY))
+                        divider.line(to: NSPoint(x: rect.midX, y: rect.maxY - 5))
+                    }
+                    divider.lineWidth = 1
+                    divider.stroke()
+                }
+                let width: CGFloat = window ? 6 : 8, height: CGFloat = window ? 5 : 6
+                let mark: CGRect = switch edge {
+                case .right: CGRect(x: rect.maxX - width, y: rect.minY, width: width, height: 14)
+                case .left: CGRect(x: rect.minX, y: rect.minY, width: width, height: 14)
+                case .top: CGRect(x: rect.minX, y: rect.minY, width: 22, height: height)
+                case .bottom: CGRect(x: rect.minX, y: rect.maxY - height, width: 22, height: height)
+                }
+                NSGraphicsContext.saveGraphicsState()
+                path.addClip()
+                Chrome.insertion.setFill()
+                mark.fill()
+                NSGraphicsContext.restoreGraphicsState()
+            case .status(let status): drawStatusMark(status == .working ? .running : status, at: NSPoint(x: 24, y: bounds.midY), flipped: true, color: Chrome.systemStatus(status))
+            case .swatch(let swatch): Chrome.drawRuntimeSwatch(swatch, at: NSPoint(x: 24, y: bounds.midY), dark: dark)
+            case .symbol(let name):
+                if let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil) {
                 let image = symbol.withSymbolConfiguration(.init(pointSize: 12, weight: .regular).applying(.init(hierarchicalColor: Chrome.inkSecondary))) ?? symbol
                 image.draw(in: NSRect(x: 24 - image.size.width / 2, y: (bounds.height - image.size.height) / 2, width: image.size.width, height: image.size.height),
                            from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+                }
+            case nil: break
             }
             if let theme = entry.theme {
                 if theme.problem != nil { NSGraphicsContext.current?.cgContext.setAlpha(Chrome.themeDisabledAlpha) }
@@ -250,7 +305,7 @@ final class PaletteList: NSTableView, NSTableViewDataSource, NSTableViewDelegate
                 line.append(part(entry.detail, .systemFont(ofSize: 13), Chrome.inkSecondary))
                 line.append(part(" › ", .systemFont(ofSize: 13), Chrome.inkTertiary))
             }
-            let titleColor: NSColor = entry.isClosedSession ? Chrome.inkSecondary : entry.id == .connectTyped ? Chrome.linkText : entry.id == .clearRecent ? Chrome.inkSecondary : Chrome.ink
+            let titleColor: NSColor = entry.isClosedSession || entry.inert ? Chrome.inkSecondary : entry.id == .connectTyped || entry.id == .moveNewWindow ? Chrome.linkText : entry.id == .clearRecent ? Chrome.inkSecondary : Chrome.ink
             let left: CGFloat = entry.id == .clearRecent ? 78 : entry.theme != nil ? 46 : 42
             let titleFont = NSFont.systemFont(ofSize: entry.id == .clearRecent || entry.id == .pairHint ? 12 : 13, weight: entry.agent ? .semibold : .regular)
             let title = NSMutableAttributedString(attributedString: part(entry.title, titleFont, titleColor))
@@ -263,7 +318,7 @@ final class PaletteList: NSTableView, NSTableViewDataSource, NSTableViewDelegate
             }
             line.append(title)
             if entry.radio { line.append(part(entry.detail, .systemFont(ofSize: 13), Chrome.inkSecondary)) }
-            if entry.inline { line.append(part(" · " + entry.detail, .systemFont(ofSize: 13), Chrome.inkSecondary)) }
+            if entry.inline && !entry.detail.isEmpty { line.append(part(" · " + entry.detail, .systemFont(ofSize: 13), Chrome.inkSecondary)) }
             if let theme = entry.theme, theme.problem == nil {
                 let tag = theme.background.isDark ? "dark" : "light"
                 let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 10), .foregroundColor: Chrome.inkSecondary]
@@ -427,7 +482,7 @@ final class PaletteList: NSTableView, NSTableViewDataSource, NSTableViewDelegate
         cell.setAccessibilityElement(true)
         cell.setAccessibilityRole(.staticText)
         let entry = shown[row].entry
-        let status = entry.status?.accessibilitySuffix ?? ""
+        let status = if case .status(let value) = entry.icon { value.accessibilitySuffix } else { "" }
         cell.setAccessibilityLabel([entry.title, entry.detail, entry.shortcut, entry.theme?.problem?.text ?? ""].filter { !$0.isEmpty }.joined(separator: ", ") + status)
         return cell
     }
@@ -477,6 +532,8 @@ final class PaletteView: NSView, NSTextFieldDelegate {
     var rootEntries: () -> [PaletteEntry] = { [] }
     var sessionEntries: () -> [PaletteEntry] = { [] }
     var runtimeEntries: (RuntimeMark?) -> [PaletteEntry] = { _ in [] }
+    var moveEntries: (MoveStep) -> [PaletteEntry] = { _ in [] }
+    var moveNumber: (WindowID) -> Int? = { _ in nil }
     var sessionName: (String) -> Void = { _ in }
     var removeHost: (Host) -> Void = { _ in }
     private let card: PaneCapsule
@@ -671,6 +728,10 @@ final class PaletteView: NSView, NSTextFieldDelegate {
                 self?.needsLayout = true
                 (self?.window as? PalettePanel)?.resizeCard()
             }
+        case .move(let step):
+            field.placeholderString = if case .window = step { "Window" } else { "Place" }
+            field.setAccessibilityLabel(field.placeholderString)
+            if case .place(_, let window) = step { chip.moveNumber = moveNumber(window) }
         case .runtime(let mark):
             field.placeholderString = "Open as…"
             field.setAccessibilityLabel("Open as")
@@ -767,6 +828,7 @@ final class PaletteView: NSView, NSTextFieldDelegate {
         case .connect:
             shown = modeEntries(field.stringValue, error != nil)
         case .runtime(let mark): shown = PaletteEntry.ranked(runtimeEntries(mark), query: field.stringValue)
+        case .move(let step): shown = PaletteEntry.ranked(moveEntries(step), query: field.stringValue)
         case .sessionName, .prompt, .pair: shown = []
         case .theme(let step):
             shown = theme?.entries(step) ?? []
@@ -830,6 +892,7 @@ final class PaletteView: NSView, NSTextFieldDelegate {
         let row = row ?? table.selectedRow
         guard shown.indices.contains(row) else { return }
         let entry = shown[row].entry
+        guard !entry.inert else { return }
         if openWindow { guard case .session = entry.operation else { return } }
         if case .theme(let step) = mode, let theme {
             switch step {
@@ -866,11 +929,12 @@ final class PaletteView: NSView, NSTextFieldDelegate {
             else { choose(table.selectedRow) }
         case #selector(NSResponder.cancelOperation(_:)):
             if case .theme(.save) = mode { enter(.theme(.pick)) }
+            else if case .move(.place(let pane, _)) = mode { enter(.move(.window(pane: pane))) }
             else if mode == .root { dismiss() } else { enter(.root) }
         case #selector(NSResponder.deleteBackward(_:)):
             if case .theme(.save) = mode { enter(.theme(.pick)); return true }
             guard mode != .root, field.stringValue.isEmpty else { return false }
-            enter(.root)
+            if case .move(.place(let pane, _)) = mode { enter(.move(.window(pane: pane))) } else { enter(.root) }
         case #selector(NSResponder.insertTab(_:)), #selector(NSResponder.insertBacktab(_:)):
             if case .pair = mode { window?.makeFirstResponder(pair?.nameField); return true }
             if case .theme = mode { return true }; return false

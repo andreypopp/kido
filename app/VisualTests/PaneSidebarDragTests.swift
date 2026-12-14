@@ -1,0 +1,109 @@
+import AppKit
+import KoClientKit
+import KoModel
+import SnapshotTesting
+import XCTest
+@testable import Kido
+
+@MainActor final class PaneSidebarDragTests: AppWindowCase {
+    private enum State { case rows, arrival, refuses, dropped }
+
+    func testPaneDragOverAnotherWindowsRows() async throws { try await scene(.rows) }
+    func testPaneDragAfterTheSpringLoad() async throws { try await scene(.arrival) }
+    func testPaneDragRefusingRows() async throws { try await scene(.refuses) }
+    func testPaneDragAfterTheDrop() async throws { try await scene(.dropped) }
+
+    private func scene(_ state: State, file: StaticString = #filePath, testName: String = #function) async throws {
+        NSApp.appearance = NSAppearance(named: .aqua)
+        let config = directory.appendingPathComponent("config.yaml")
+        try "app: {sidebar: {sessions: all}}\n".write(to: config, atomically: true, encoding: .utf8)
+        try loadRuntime(configFile: config.path)
+        let pane = koPane("printf '\\033]2;make test\\007'; exec /bin/sleep 60")
+        let docs = koPane("printf '\\033]2;@docs\\007'; exec /bin/sleep 60")
+        _ = try await KoServer.launch(dir: directory.path)
+        try await koPut(directory.path, #"[{"name":"work","windows":[{"name":"Shell","tree":{"split":"h","children":[\#(pane),\#(pane)]}},{"name":"Docs","tree":\#(docs)}]},{"name":"other","windows":[{"name":"Other","tree":\#(pane)}]}]"#)
+        let app = AppDelegate(runtime: runtime)
+        app.testConfigureConnection = { $0.testServerDir = self.directory.path; $0.testEndpoint = .unix(self.directory.path + "/socket") }
+        let owner = try XCTUnwrap(app.open(.local))
+        defer { app.owners.forEach { $0.close() }; app.connections.forEach { $0.close() } }
+        try await wait("the drag fixture is ready") { owner.testSession?.windows[WindowID(number: 1)]?.visualGeometryReady == true }
+        owner.window.setContentSize(NSSize(width: 1100, height: 740))
+        owner.sidebar.isCollapsed = false
+        let root = try XCTUnwrap(owner.window.contentView?.superview)
+        root.layoutSubtreeIfNeeded()
+        let session = try XCTUnwrap(owner.testSession)
+        let driver = try XCTUnwrap(session.windows[WindowID(number: 1)])
+        let source = PaneID(number: 2), destination = WindowID(number: 2)
+        let chrome = try XCTUnwrap(driver.visualChromes.first { $0.pane == source })
+        let start = chrome.convert(NSPoint(x: chrome.bounds.midX, y: 12), to: nil)
+        func event(_ type: NSEvent.EventType, _ point: NSPoint) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0,
+                windowNumber: owner.window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+        }
+        let list = owner.sidebar.list
+        try await wait("both sessions have sidebar rows") { list.visualEntries.contains { if case .pane(_, let row) = $0 { row.root == WindowID(number: 3) } else { false } } }
+        let index = try XCTUnwrap(list.visualEntries.firstIndex {
+            if case .pane(_, let row) = $0 { return row.root == (state == .refuses ? WindowID(number: 3) : destination) }
+            return false
+        })
+        let rect = list.table.rect(ofRow: index)
+        let row = list.table.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
+        session.springLoadDelay = state == .rows || state == .refuses ? 60 : 0.01
+        try driver.beginDrag(source, event(.leftMouseDown, start))
+        try driver.continueDrag(event(.leftMouseDragged, row))
+        list.layoutSubtreeIfNeeded()
+        for (index, entry) in list.visualEntries.enumerated() {
+            switch entry {
+            case .pane(let target, let row):
+                let cell = try XCTUnwrap(list.table.view(atColumn: 0, row: index, makeIfNecessary: true) as? SidebarCell)
+                let own: Bool = if case .pane(_, let pane) = row.id { pane == source } else { false }
+                XCTAssertEqual(cell.alphaValue, target != list.visualTarget || own ? list.theme.outageAlpha : 1)
+            case .session(let header):
+                let cell = try XCTUnwrap(list.table.view(atColumn: 0, row: index, makeIfNecessary: true) as? SessionHeaderCell)
+                XCTAssertEqual(cell.alphaValue, header.target == list.visualTarget ? 1 : list.theme.outageAlpha)
+            default: break
+            }
+        }
+        if state == .arrival || state == .dropped {
+            try await wait("the destination spring-loads") { owner.shownWindow == destination }
+            let target = try XCTUnwrap(session.windows[destination]?.visualChromes.first)
+            let edge = target.convert(NSPoint(x: target.bounds.width * 0.82, y: target.bounds.midY), to: nil)
+            try driver.continueDrag(event(.leftMouseDragged, edge))
+            if state == .dropped {
+                try driver.continueDrag(event(.leftMouseUp, edge))
+                try await wait("the moved pane arrives") { owner.testModel?.selection.pane == source && owner.testNavigationIdle }
+            }
+        }
+        for dark in [false, true] {
+            if dark {
+                let changed = expectation(description: "the dark theme is applied")
+                let previous = runtime.onConfigChange
+                runtime.onConfigChange = { previous(); changed.fulfill() }
+                owner.window.appearance = NSAppearance(named: .darkAqua)
+                NSApp.appearance = NSAppearance(named: .darkAqua)
+                await fulfillment(of: [changed], timeout: 20)
+                runtime.onConfigChange = previous
+            } else { owner.window.appearance = NSAppearance(named: .aqua) }
+            root.layoutSubtreeIfNeeded()
+            list.layoutSubtreeIfNeeded()
+            if state == .rows || state == .refuses { try driver.continueDrag(event(.leftMouseDragged, row)) }
+            for view in session.views where !view.isHidden {
+                for pane in view.displayedPanes where !pane.isHidden { await presentedFrame(pane) }
+            }
+            if state == .arrival, let target = session.windows[destination]?.visualChromes.first {
+                let edge = target.convert(NSPoint(x: target.bounds.width * 0.82, y: target.bounds.midY), to: nil)
+                try driver.continueDrag(event(.leftMouseDragged, edge))
+            }
+            list.layoutSubtreeIfNeeded()
+            let image = familyImage(of: root, hosts: [driver.visualChipWindow].compactMap { $0 }, extend: true)
+            if let failure = verifySnapshot(of: image, as: .pixels, named: dark ? "dark" : "light", record: false, file: file, testName: testName) { XCTFail(failure) }
+            if state == .arrival, let target = session.windows[destination]?.visualChromes.first {
+                let edge = target.convert(NSPoint(x: target.bounds.maxX - 4, y: target.bounds.midY), to: nil)
+                try driver.continueDrag(event(.leftMouseDragged, edge))
+                let image = familyImage(of: root, hosts: [driver.visualChipWindow].compactMap { $0 }, extend: true)
+                if let failure = verifySnapshot(of: image, as: .pixels, named: dark ? "dark-window-edge" : "light-window-edge", record: false, file: file, testName: testName) { XCTFail(failure) }
+            }
+        }
+        driver.cancelDrag()
+    }
+}

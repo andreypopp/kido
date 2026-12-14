@@ -125,8 +125,8 @@ import XCTest
         palette.field.stringValue = "notes"
         palette.reloadMode()
         XCTAssertEqual(palette.selectedEntry?.title, "Session · Local › notes")
-        XCTAssertEqual(palette.selectedEntry?.symbol, "rectangle.stack")
-        XCTAssertNil(palette.selectedEntry?.status)
+        if case .symbol(let name) = palette.selectedEntry?.icon { XCTAssertEqual(name, "rectangle.stack") }
+        else { XCTFail("the stopped session row has its stack icon") }
         XCTAssertEqual(palette.selectedEntry?.detail, "stopped")
         XCTAssertTrue(palette.control(palette.field, textView: NSTextView(), doCommandBy: #selector(NSResponder.insertNewline(_:))))
         XCTAssertNil(app.palettePanel)
@@ -136,10 +136,10 @@ import XCTest
 
     func testPaletteDoesNotSearchTheStoppedDetail() {
         let target = SessionMenuRow.Target(place: UUID(), instance: ServerInstance("fixture"), session: .init(number: 7))
-        let entry = PaletteEntry(id: .session(target), title: "Session · Local › notes", detail: "stopped", symbol: "rectangle.stack", operation: .session(target, state: .closed))
+        let entry = PaletteEntry(id: .session(target), title: "Session · Local › notes", detail: "stopped", icon: .symbol("rectangle.stack"), operation: .session(target, state: .closed))
         XCTAssertTrue(entry.isClosedSession)
-        XCTAssertNil(entry.status)
-        XCTAssertEqual(entry.symbol, "rectangle.stack")
+        if case .symbol(let name) = entry.icon { XCTAssertEqual(name, "rectangle.stack") }
+        else { XCTFail("the stopped session row has its stack icon") }
         XCTAssertTrue(entry.detailAtRight)
         XCTAssertTrue(PaletteEntry.ranked([entry], query: "stopped").isEmpty)
         XCTAssertEqual(PaletteEntry.ranked([entry], query: "notes").map(\.entry.id), [entry.id])

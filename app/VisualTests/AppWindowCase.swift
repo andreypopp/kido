@@ -174,7 +174,7 @@ import XCTest
             guard let self, let location = koModel?.layout.layout.locate(pane), let window = koModel?.current?.window else { return nil }
             return location.session.floatState(pane, in: window)
         }
-        session.acceptsPaneDrop = { _ in true }
+        session.paneDrop = { _, _, _ in .panes }
         session.canDrag = { [weak self] pane in
             guard let location = self?.koModel?.layout.layout.locate(pane), case .tiled(let window) = location.place else { return false }
             return location.session.canDrag(pane, in: window)

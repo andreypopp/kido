@@ -196,12 +196,13 @@ final class SidebarCell: NSTableCellView {
             guard theme != oldValue else { return }
             children.theme = theme
             close.ink = theme.ink
-            alphaValue = appearanceState == .outage ? theme.outageAlpha : 1
+            alphaValue = appearanceState == .outage || refusesPaneDrag ? theme.outageAlpha : 1
             runtimeText = row?.runtime.map(suffixText)
             needsDisplay = true
         }
     }
-    var appearanceState = SessionMenuRow.Availability.ready { didSet { alphaValue = appearanceState == .outage ? theme.outageAlpha : 1; updateClose(); needsDisplay = true } }
+    var appearanceState = SessionMenuRow.Availability.ready { didSet { alphaValue = appearanceState == .outage || refusesPaneDrag ? theme.outageAlpha : 1; updateClose(); needsDisplay = true } }
+    var refusesPaneDrag = false { didSet { alphaValue = appearanceState == .outage || refusesPaneDrag ? theme.outageAlpha : 1 } }
     private var pending = false
     private var closable: Bool { row?.target != nil || row?.closing != nil }
     private(set) var runtimeText: NSAttributedString?

@@ -1764,7 +1764,8 @@ centre drops preview the whole target for a swap. Pane edges show a 4pt
 insertion bar, not a predicted size: the server computes the sizes, and a
 prediction would duplicate its layout code. Window-edge drops let the
 server handle already-spanning panes; one tiled pane has no drop targets
-in its own window.
+in its own window, and its grip reaches the session's other windows
+through the sidebar (below).
 The accent highlight follows
 the effective appearance. A drop sends one `swap`, `dock` or `dock_window` edit, and
 only the next layout moves the views; when it lands, the dragged pane is the
@@ -1857,8 +1858,77 @@ toolbar, and unchanged frames do no placement or cursor invalidation. Full
 placement assigns each pane's final frame once. Placement skips unchanged
 backing, toolbar and scroller frames and retains an installed mask rather
 than assigning it again. Escape stops further edits, not edits that the server already
-applied. A refused edit shows a transient card. Sidebar drops are not
-supported.
+applied. A refused edit shows a transient card.
+
+Option means "the other layer" in each pane drag: on a tiled grip it
+pops the pane out, on a float's band it docks the float. A drag that
+moves a pane starts only at the pane (the grip, a float's band); a
+drag that starts on a sidebar row or a tab changes the order of
+windows only. So the marks never mix: a line is "between" (a pane
+edge, a window's place in the order), a tint is "this region", an
+outline on a window's rows is "into this window", and a ghost or a
+chip is the dragged pane.
+
+**Through the sidebar** (design: `app/design/pane-drag/NOTES.md`,
+`sidebar-drop.html`). A tiled grip drag reaches another ko window of
+its session by the sidebar. `Sidebar.paneDrop(at:source:)` names the
+place under the pointer as a `PaneDropPlace`: the pane area or
+outside the window (as before), the rows of a window that can take
+the pane, or a place that refuses (the shown window's rows, the heads,
+the rows of another session, host or stopped session, "+ new
+session", empty space, the tabs band). From the first frame over the
+sidebar the drag's mark is a chip with the pane's name at the pointer,
+to the end of the drag, with no ghost and no pop out; the route never
+returns to the plain drag. The rows of every window that can take
+the pane stay at full strength; what refuses by scope (other
+sessions and hosts, stopped sessions, "+ new session", a zoomed
+window's rows) and the pane's own row are faint
+(`SidebarView.paneDrag`). "Not allowed" is the pointer over each
+refusing place; the closed hand elsewhere. The pointer on a window's
+rows gives them a 1pt accent outline and an 8% accent fill, and
+after 600ms (`SessionView.springLoadDelay`, which a test shortens)
+the main window shows that window (`WindowOwner.showWindow`): a
+change of the shown window only, with no selection and no history
+entry. Rows of another window start the time again. A layout that
+zooms or removes the window under a still pointer only makes its
+rows refuse: the timer asks `paneDrop` again when it fires. In the
+shown destination the rows keep the outline for the rest of the
+drag, and the destination's WindowView computes the target and
+draws the mark, by the handover of the float's Option dock: pane
+edges (the bar) and window edges (the tint), never the centre swap,
+because the swapped pane would go to a window that is no longer
+shown. The pointer can go back to the rows of another window. While
+the destination is shown, the client's selection stays in the
+source window, so `SessionView.springLoading` (derived from the
+views' drags) keeps `WindowOwner.refresh` from showing the selected
+window again. The source WindowView owns the drag and its claim;
+its grip is hidden with its window, so from the sidebar on, the drag
+takes its events through a local event monitor of the source view,
+which consumes them, so no pane or row gets a click or a key during
+the drag. Every exit removes it. A release on a target sends `dock`
+or `dock_window` and arrives as the palette's move does (below). A
+release elsewhere, Escape and a second click cancel: the press
+window is shown again and its pane gets the keyboard back, with no
+history entry. A layout that removes the source pane, or removes or
+zooms the shown destination, cancels too; inside a layout update the
+press window is shown when the update ends, after the views adopted
+their panes. The last tiled pane of a window may move: its window
+goes with no alert, because no program ends.
+
+**The arrival of a move to another window** (the drag and "Move Pane
+to Window…"). `WindowOwner.submitSelecting` sends the edit, then
+shows the destination and selects the moved pane. The source of the
+move is the window where the moved pane is tiled before the edit (a
+float's is the shown window); `Edit.movedPane` names the moved pane
+of `dock`, `dock_window`, `break_pane`, `float`, `unfloat` and
+`swap`.
+
+Not built: the title-bar tabs as spring-load targets; a tiled grip
+into the ko window that another Kido window shows; a float's Option
+drag on the sidebar's spring-load; a pop out after a spring-load
+(the design keeps "no ghost after a spring-load"); the other palette
+commands of the relayout review (Swap with Next or Previous Pane,
+Equalize Panes, Move Window Left or Right).
 
 The commit drags (the grip and a float's move or Option dock) send one edit
 on the drop, so a cancel restores the layout, the float's frame and the shown
@@ -1954,7 +2024,10 @@ switch to a window of another size moves no float). The layers cover every sessi
 not only the shown one, so every float of the server is on screen from
 the layout that creates it until it is docked, closed or its pane goes,
 whatever ko window or session the main window shows, and a close of the
-ko window that showed it keeps it. The eviction of hot surfaces is
+ko window that showed it keeps it. A float of a session that the main
+window does not show stays on screen (decided 2026-12-13): a float is
+the user's own window, and session floats changed the model, not the
+visibility. The eviction of hot surfaces is
 only for the windows' views; a layer stays while its session has a
 float or a remembered dock. The layer owns one float window for each
 float of its session, keyed by the layout pane, and moves the float's
@@ -3571,6 +3644,18 @@ docked pane; the source owner selects the server's repaired focus of the
 window that it shows, a repair that records nothing. One relayout never
 records two entries.
 
+A move of a tiled pane to another ko window, by the sidebar drag or
+by "Move Pane to Window…", is one step of Back: before the moved
+pane's position, the arrival pushes the source window's position at
+its `focus` in the layout that the edit returned (the server's
+repaired focus). An entry follows its pane, so without it, when the
+moved pane was the selected one, its entry would follow it to the
+destination and Back would have no target. Back after the move thus
+returns to the source window; when the moved pane was its last tiled
+pane, the window is gone and nothing is pushed for it. The
+spring-load and its cancel record nothing. An older entry of the
+moved pane follows it too, so a second Back can lead to it again.
+
 Back and Forward are a selection with the cause `history`, which carries
 its target entry: when it lands, the cursor moves to that entry only if it
 is still the step's target, and nothing is pushed. A push equal to the
@@ -3769,7 +3854,16 @@ characters gets a fill of the terminal foreground at 14% with a 3pt radius;
 the text keeps its colour and weight. With no match, the list shows "No
 matches".
 
-The palette has eight modes besides the root (`PaletteMode` in
+Each relayout has a palette command, because the palette is the
+keyboard's route and a drag is never the only route; the Shell menu
+holds only those with a default key. "Move Pane to Window…" has no
+menu item: the root lists it after Float Pane or Dock Pane, for a
+live focused tiled pane only. It is absent while a float has the
+focus (Dock Pane is its route), while the window is zoomed, and for
+the only tiled pane of the session's only window
+(`OpenSession.moveTargets` in `app/App/Ko/LayoutEditor.swift`).
+
+The palette has nine modes besides the root (`PaletteMode` in
 `app/App/Palette.swift`). A mode shows a chip left of the
 field (22pt, the mode's symbol and name) and a foot that names its keys.
 Entering a mode clears the query and the error. An error is a red line between
@@ -3792,6 +3886,28 @@ the field and the list; an edit clears it.
   together. While the runtime is starting or up, a last row "Shut
   Down Runtime" shuts it down
   ([Shutting down a runtime](#shutting-down-a-runtime)).
+- **Move Pane** (`arrow.right.square`, `PaletteMode.move`; design:
+  `app/design/pane-drag/move-palette.html`). Step 1, chip "Move
+  Pane", field "Window": the session's other windows in the
+  sidebar's order, each with its number in the icon column, its
+  first pane's name as the title and its other panes' names as the
+  detail; typing matches the names and the number. A zoomed window
+  is faint with the detail "zoomed", and Return on it does nothing.
+  The last row, "New Window · the pane alone" in the link colour,
+  sends `break_pane`; it is absent when the pane is its window's only
+  tiled pane. Step 2, chip "Move Pane › N", field "Place": Right of,
+  Below, Left of and Above NAME, where NAME is the destination's
+  `focus` (its last active tiled pane, the place of Dock Pane), then
+  the right and bottom edges of the window, each with a 22×14pt
+  picture of the side. The first row is the default, so Return,
+  Return docks beside that pane. Escape, or Backspace in the empty
+  field, goes back one step. The rows build one `PaneMove`, whose
+  edit is `dock`, `dock_window` or `break_pane`, through the arrival
+  of the drag ([Panes](#panes), "The arrival of a move to another
+  window"): the palette closes, the destination is shown and the
+  moved pane has the focus; a refused edit shows the pane-area card.
+  No centre swap and no left or top window edge: the drag has them,
+  and the list stays short.
 - **Sessions** (`rectangle.stack`, chip "Session", "Session name"). Switch
   to Session… enters it. It lists only the root's session rows, built by
   the same function, with the same filter, Return and Command-Return.

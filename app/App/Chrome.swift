@@ -127,6 +127,7 @@ enum Chrome {
     static var dropPreview: NSColor { NSColor.controlAccentColor.withAlphaComponent(0.3) }
     static var capsuleRing: NSColor { NSColor.controlAccentColor.withAlphaComponent(0.4) }
     static var insertion: NSColor { .controlAccentColor }
+    static var paneDragShadow: (color: NSColor, blur: CGFloat, offset: CGFloat) { (.black.withAlphaComponent(0.2), 12, -4) }
     static var sendFill: NSColor { .controlAccentColor }
     static var quoteBar: NSColor { NSColor.secondaryLabelColor.withAlphaComponent(NSColor.secondaryLabelColor.alphaComponent * 0.45) }
     static var linkText: NSColor { .controlAccentColor }

@@ -242,7 +242,10 @@ tries again when the focus changes.
 Waiting loses nothing. It does not protect a session's last window: an
 empty session ends. A session with floats keeps its last window, whose
 one pane becomes the float with the lowest `z` (protocol.md, section
-7).
+7). Close Window on that window does the same (decided 2026-12-13):
+nothing closes that the user did not name, and Close Session is the
+command that closes the floats. The lowest float is promoted because
+the top float is often a helper that the user wants to keep floating.
 
 **A removal takes the subtree.** The collection unit is the pane,
 not its window. The sweep removes the pane with a pane delete, which,

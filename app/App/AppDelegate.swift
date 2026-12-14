@@ -435,7 +435,7 @@ import SidebarFeed
                 let target = SessionMenuRow.Target(place: connection.id, instance: instance, session: session.id)
                 let suffix = selected == target ? " · this window" : shown.contains(target) ? " · in another window" : ""
                 let closed: Bool = if case .closed = session { true } else { false }
-                return PaletteEntry(id: .session(target), title: closed ? "Session · " + connection.host.label + " › " + session.name : session.name, detail: closed ? "stopped" : "Session · " + connection.host.label + suffix, symbol: "rectangle.stack", check: { [weak connection] in connection?.validates(target) == true ? nil : "That session is gone" }, operation: .session(target, state: closed ? .closed : .open))
+                return PaletteEntry(id: .session(target), title: closed ? "Session · " + connection.host.label + " › " + session.name : session.name, detail: closed ? "stopped" : "Session · " + connection.host.label + suffix, icon: .symbol("rectangle.stack"), check: { [weak connection] in connection?.validates(target) == true ? nil : "That session is gone" }, operation: .session(target, state: closed ? .closed : .open))
             }
         }
     }
@@ -1259,6 +1259,10 @@ import SidebarFeed
         panel.palette.runtimeEntries = { [weak self] mark in
             PaletteEntry.runtimeStep(mark, owner: self?.paletteFocus?.owner, responder: self?.paletteFocus?.responder)
         }
+        panel.palette.moveEntries = { [weak self] step in PaletteEntry.moveStep(step, owner: self?.paletteFocus?.owner) }
+        panel.palette.moveNumber = { [weak self] window in
+            self?.paletteFocus?.owner.navigation.windows.firstIndex { $0.id == window }.map { $0 + 1 }
+        }
         panel.palette.modeEntries = { [weak self] query, invalid in self?.connectEntries(query: query, invalid: invalid) ?? [] }
         panel.palette.sessionName = { [weak self, weak panel] text in
             guard let self, let panel, self.palettePanel === panel,
@@ -1330,6 +1334,7 @@ import SidebarFeed
                     activateSession(.init(target: target, selection: .session), in: owner, openWindow: openWindow)
                 }
                 else { open(connection.host, initialTarget: .init(instance: target.instance, session: target.session)) }
+            case .inert: break
             case .run(let action): closePalette(.choice); action()
             case .enter(let mode): panel.palette.enter(mode); focusPalette(panel)
             case .connectTyped(let text):

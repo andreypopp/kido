@@ -86,8 +86,27 @@ final class SessionView: NSView {
     var reorder = Reorder()
     var onPaneChange: () -> Void = {}
     var sidebarFocused: () -> Bool = { false }
-    var acceptsPaneDrop: (NSPoint) -> Bool = { _ in false }
+    var paneDrop: (NSPoint, PaneID, WindowID?) -> PaneDropPlace = { _, _, _ in .refuses }
+    var paneDragMarks: (PaneDragMarks?) -> Void = { _ in }
+    var paneDragWindows: (PaneID) -> Set<WindowID> = { _ in [] }
+    var paneDragTitle: (PaneID) -> String = { $0.description }
+    var springLoadDelay: TimeInterval = 0.6
+    var springLoadWindow: (WindowID) -> Void = { _ in }
     private(set) var updating = false
+    private var showAfterUpdate: WindowID?
+
+    func restoreWindowAfterDrag(_ window: WindowID) {
+        if updating { showAfterUpdate = window }
+        else { springLoadWindow(window); windows[window]?.focusActive(force: true) }
+    }
+
+    private func finishUpdate(_ previous: Bool) {
+        updating = previous
+        if !updating, let window = showAfterUpdate {
+            showAfterUpdate = nil
+            springLoadWindow(window)
+        }
+    }
     let runtime: GhosttyRuntime
     private let metric: SessionMetric?
     var canPrompt: () -> Bool = { false }
@@ -138,8 +157,9 @@ final class SessionView: NSView {
     }
 
     func update(_ sessions: [KoSchema.OpenSession], shown window: WindowID?, selected: PaneID?, marks: [PaneID: RuntimeMark]) {
+        let previousUpdate = updating
         updating = true
-        defer { updating = false }
+        defer { finishUpdate(previousUpdate) }
         let marked = self.marks
         self.marks = marks
         let changed = Set(marked.keys).union(marks.keys).filter { marked[$0] != marks[$0] }
@@ -248,13 +268,14 @@ final class SessionView: NSView {
         views.forEach { $0.editsSettled() }
     }
 
+    var springLoading: Bool { windows.values.contains { $0.springLoading } }
     private var shown: WindowView? { windows.values.first { !$0.isHidden } }
     var activePane: PaneView? { shown?.activePane }
 
     func show(_ window: WindowID?) {
         let previousUpdate = updating
         updating = true
-        defer { updating = previousUpdate }
+        defer { finishUpdate(previousUpdate) }
         let start = DispatchTime.now(), before = shown, last = recent.first
         let focused = OwnerWindow.focusedPane.map { $0.window === self.window && contains($0) } == true
         defer { updateWebview(); DispatchQueue.main.async { [weak self] in self?.evict() } }

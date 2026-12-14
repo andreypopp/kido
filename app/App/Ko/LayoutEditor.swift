@@ -92,13 +92,22 @@ enum PaneAction: Equatable {
 func selectedPane(by edit: KoSchema.Edit, _ edited: KoSchema.Edited) -> PaneID? {
     switch (edit, edited.target) {
     case (.split, .pane(let created)?), (.addFloat, .pane(let created)?): created.pane
-    case (.float(let float), _): float.pane
-    case (.unfloat(let unfloat), _): unfloat.pane
-    case (.dock(let dock), _): dock.pane
-    case (.dockWindow(let dock), _): dock.pane
-    case (.swap(let swap), _): swap.pane
     case (.toggleZoom(let toggle), _): edited.snapshot.layout.windows.contains { $0.zoom == toggle.pane } ? toggle.pane : nil
-    default: nil
+    default: edit.movedPane
+    }
+}
+
+extension KoSchema.Edit {
+    var movedPane: PaneID? {
+        switch self {
+        case .float(let value): value.pane
+        case .unfloat(let value): value.pane
+        case .dock(let value): value.pane
+        case .dockWindow(let value): value.pane
+        case .swap(let value): value.pane
+        case .breakPane(let value): value.pane
+        default: nil
+        }
     }
 }
 
@@ -147,7 +156,26 @@ extension KoSchema.Window {
     }
 }
 
+enum PaneMove {
+    case beside(PaneID, KoSchema.Edge)
+    case windowEdge(WindowID, KoSchema.Edge)
+    case newWindow
+
+    func edit(_ pane: PaneID) -> KoSchema.Edit {
+        switch self {
+        case .beside(let target, let edge): .dock(.init(edge: edge, pane: pane, target: target))
+        case .windowEdge(let window, let edge): .dockWindow(.init(edge: edge, pane: pane, window: window))
+        case .newWindow: .breakPane(.init(pane: pane))
+        }
+    }
+}
+
 extension KoSchema.OpenSession {
+    func moveTargets(_ pane: PaneID) -> (windows: [KoSchema.Window], newWindow: Bool)? {
+        guard let source = windows.first(where: { $0.panes.contains(pane) }), canDrag(pane, in: source) else { return nil }
+        return (windows.filter { $0.id != source.id }, source.panes.count > 1)
+    }
+
     func canDrag(_ pane: PaneID, in window: KoSchema.Window) -> Bool {
         let tiled = window.panes
         return window.effectiveZoom == nil && tiled.contains(pane) && (tiled.count > 1 || windows.count > 1)

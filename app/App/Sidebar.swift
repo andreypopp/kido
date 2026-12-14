@@ -230,11 +230,15 @@ final class Sidebar: NSSplitViewController, NSToolbarDelegate, NSMenuItemValidat
     }
     private let cardEdge = CardEdge()
     private let cardMask = CAShapeLayer()
-    func acceptsPaneDrop(at point: NSPoint) -> Bool {
-        guard let window = view.window else { return false }
-        if !window.frame.contains(window.convertPoint(toScreen: point)) { return true }
-        return content.bounds.contains(content.convert(point, from: nil)) &&
-            !(isFloating && cardEdge.bounds.contains(cardEdge.convert(point, from: nil)))
+    func paneDrop(at point: NSPoint, source: PaneID, arrived: WindowID? = nil) -> PaneDropPlace {
+        guard let window = view.window else { return .refuses }
+        if !window.frame.contains(window.convertPoint(toScreen: point)) { return .panes }
+        if content.bounds.contains(content.convert(point, from: nil)),
+           !(isFloating && cardEdge.bounds.contains(cardEdge.convert(point, from: nil))) { return .panes }
+        if !list.isHiddenOrHasHiddenAncestor, list.bounds.contains(list.convert(point, from: nil)) {
+            return list.paneDropPlace(at: point, source: source, arrived: arrived)
+        }
+        return .refuses
     }
     #if KIDO_VISUAL
     var visualCard: NSView { cardEdge }

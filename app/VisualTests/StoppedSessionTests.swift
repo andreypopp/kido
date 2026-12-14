@@ -101,9 +101,9 @@ import XCTest
                 image(familyImage(of: content, hosts: []), mode: mode, testName: testName)
             case .palette, .switchPalette:
                 let entries = [
-                    PaletteEntry(id: .session(main), title: "main", detail: "Session · Local", symbol: "rectangle.stack", operation: .session(main, state: .open)),
-                    PaletteEntry(id: .session(notes), title: "Session · Local › notes", detail: "stopped", symbol: "rectangle.stack", operation: .session(notes, state: .closed)),
-                    PaletteEntry(id: .session(release), title: "Session · Local › release", detail: "stopped", symbol: "rectangle.stack", operation: .session(release, state: .closed)),
+                    PaletteEntry(id: .session(main), title: "main", detail: "Session · Local", icon: .symbol("rectangle.stack"), operation: .session(main, state: .open)),
+                    PaletteEntry(id: .session(notes), title: "Session · Local › notes", detail: "stopped", icon: .symbol("rectangle.stack"), operation: .session(notes, state: .closed)),
+                    PaletteEntry(id: .session(release), title: "Session · Local › release", detail: "stopped", icon: .symbol("rectangle.stack"), operation: .session(release, state: .closed)),
                 ]
                 let palette = PaletteView(runtime: runtime, entries: entries)
                 palette.sessionEntries = { entries }

@@ -1147,7 +1147,9 @@ text message on the view, or as the response body of the `POST` form.
 
 A program's clipboard write goes as a `clipboard_write` event on
 `/client` to every client whose focus is in a window that shows the
-pane. Each client applies its own consent.
+pane. A float is shown by every client whose current session is the
+float's session, here and for the read below. Each client applies its
+own consent.
 
 A clipboard read goes as a `clipboard_read` event to one answerer
 (`ko_server/src/clipboard.rs`): the client whose focus is on the
@@ -1288,11 +1290,13 @@ that delivers:
   the user can prompt the agent whose pane has the focus. A non-root
   record that is not promptable, or no longer published, is invalid
   ("accepts no prompt").
-- Without one, the one agent in `from`'s window, `from` itself
-  included for the user and excluded for a pane identity. None is
-  `no_agent`, several are `multiple_agents`; the server never picks
-  the calling pane or a pane of another window, and never reads the
-  focus.
+- Without one, the one agent among the panes shown with `from`, `from`
+  itself included for the user and excluded for a pane identity. For a
+  tiled `from` they are the tiled panes of its window and the floats
+  of its session; for a floating `from`, every pane of its session.
+  None is `no_agent`, several are `multiple_agents`; the server never
+  picks the calling pane or a pane outside that scope, and never
+  reads the focus.
 
 The first that applies delivers:
 
@@ -1309,7 +1313,9 @@ The first that applies delivers:
   has no terminal to paste into: without a stream it is `refused`.
 
 `GET /prompt/resolve?from=pane_N` lists the agents of `from`'s
-session, `from`'s window first, panes by id, for Kido.app's picker,
+session: `from`'s own window first (a float has none), then the
+other windows, then the session's floats, panes by id; a floating
+candidate has no `window`. It is for Kido.app's picker,
 which then sends with an explicit `target`. Each live agent pane
 gives its root candidate, then one candidate for each promptable
 record in published order (bytewise by id, so a child follows its

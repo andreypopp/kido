@@ -11,6 +11,54 @@ import PaneGeometry
 @testable import Kido
 
 @MainActor final class PaletteTests: VisualTestCase {
+    func testMovePaneRootRow() async throws { try await movePaneScene(.root) }
+    func testMovePaneWindowStep() async throws { try await movePaneScene(.move(.window(pane: PaneID(number: 1)))) }
+    func testMovePanePlaceStep() async throws { try await movePaneScene(.move(.place(pane: PaneID(number: 1), window: WindowID(number: 2)))) }
+
+    private func movePaneScene(_ mode: PaletteMode, file: StaticString = #filePath, testName: String = #function) async throws {
+        NSApp.appearance = NSAppearance(named: .aqua)
+        defer { NSApp.appearance = nil }
+        let dir = try koServerDir()
+        _ = try await KoServer.launch(dir: dir)
+        let pane = koPane("printf '\\033]2;make test\\007'; exec /bin/sleep 60")
+        let docs = koPane("printf '\\033]2;@docs\\007'; exec /bin/sleep 60")
+        try await koPut(dir, #"[{"name":"work","windows":[{"name":"Shell","tree":{"split":"h","children":[\#(pane),\#(pane)]}},{"name":"Docs","tree":\#(docs)},{"name":"Zoomed","tree":{"split":"h","children":[\#(pane),\#(docs)]}}]}]"#)
+        let board = NSPasteboard(name: .init(UUID().uuidString))
+        defer { board.releaseGlobally() }
+        let runtime = try XCTUnwrap(GhosttyRuntime(pasteboard: board))
+        let app = AppDelegate(runtime: runtime)
+        let owner = try XCTUnwrap(app.open(.local, start: false))
+        defer { app.owners.forEach { $0.close() }; app.connections.forEach { $0.close() } }
+        owner.connection.testServerDir = dir
+        owner.start()
+        try await wait("the palette fixture is ready") { owner.testSession?.pane(PaneID(number: 1)) != nil && owner.testModel?.layout.layout.windows.count == 3 }
+        let client = try XCTUnwrap(owner.testClient)
+        _ = try client.edit(.toggleZoom(.init(pane: PaneID(number: 4))))
+        try await wait("the third window is zoomed") { owner.testModel?.layout.layout.window(WindowID(number: 3))?.effectiveZoom != nil }
+        let responder = try XCTUnwrap(owner.testSession?.pane(PaneID(number: 1)))
+        let entries = PaletteEntry.commands(app.mainMenu(), owner: owner, responder: responder)
+        let palette = PaletteView(runtime: runtime, entries: entries)
+        palette.rootEntries = { entries }
+        palette.moveEntries = { PaletteEntry.moveStep($0, owner: owner) }
+        palette.moveNumber = { window in owner.navigation.windows.firstIndex { $0.id == window }.map { $0 + 1 } }
+        let panel = PalettePanel(palette: palette, closed: {})
+        defer { panel.close() }
+        palette.enter(mode)
+        for dark in [false, true] {
+            if dark {
+                let changed = expectation(description: "the palette's dark theme is applied")
+                let previous = runtime.onConfigChange
+                runtime.onConfigChange = { previous(); palette.themeChanged(); changed.fulfill() }
+                NSApp.appearance = NSAppearance(named: .darkAqua)
+                await fulfillment(of: [changed], timeout: 20)
+                runtime.onConfigChange = previous
+            }
+            panel.appearance = palette.appearance
+            palette.layoutSubtreeIfNeeded()
+            if let failure = verifySnapshot(of: palette, as: .pixels, named: dark ? "dark" : "light", record: false, file: file, testName: testName) { XCTFail(failure) }
+        }
+    }
+
     @MainActor private final class ThemeFixture {
         let directory: URL
         let conf: URL
@@ -1388,7 +1436,7 @@ import PaneGeometry
         XCTAssertEqual(panes(remote).map(\.detail), Array(repeating: "devbox › remote-main", count: 7))
         XCTAssertEqual(panes(local).first?.detail, "main")
         XCTAssertEqual(panes(nil).map(\.title), [])
-        XCTAssertEqual(entries.filter { $0.symbol == "globe" }.map(\.title), ["devbox-old"])
+        XCTAssertEqual(entries.filter { if case .symbol("globe") = $0.icon { true } else { false } }.map(\.title), ["devbox-old"])
         let nonSessionEntries = entries.filter { if case .session = $0.id { false } else { true } }
         XCTAssertEqual(nonSessionEntries[7].id, .host(.remote("devbox-old")))
         XCTAssertEqual(nonSessionEntries[8].title, "New Session…")

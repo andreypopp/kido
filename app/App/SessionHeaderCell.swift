@@ -49,6 +49,7 @@ final class SessionHeaderCell: NSTableCellView {
     var gap: CGFloat = 0 { didSet { needsLayout = true } }
     var theme = Chrome.defaultTheme { didSet { guard theme != oldValue else { return }; updateColors() } }
     private var header: SessionHeader?
+    var refusesPaneDrag = false { didSet { updateColors() } }
     private let name = NSTextField(labelWithString: "")
     private let reason = NSTextField(labelWithString: "")
     private let disclosure = SidebarTextButton()
@@ -140,7 +141,7 @@ final class SessionHeaderCell: NSTableCellView {
 
     private func updateColors() {
         guard let header else { return }
-        alphaValue = header.availability == .ready ? 1 : theme.outageAlpha
+        alphaValue = header.availability == .ready && !refusesPaneDrag ? 1 : theme.outageAlpha
         name.textColor = isClosed ? theme.secondary : theme.ink
         reason.textColor = isClosed ? theme.faint : theme.error
         children.theme = theme

@@ -452,7 +452,10 @@ At its start, before it accepts a connection, the server reads
 `sessions/`. A file that does not belong to the server's uid, has a
 group or other bit, does not decode or does not agree with its
 directory, or names an id that another file has, becomes
-`layout.bad`, and the log names it. Each good file gives one closed
+`layout.bad`, and the log names it. A file from before session floats
+has no `floats` in its session, so it does not decode and is set
+aside; there is no migration (decided 2026-12-13; AGENTS.md, "No
+backward compatibility"). Each good file gives one closed
 session, in the order of `order`, then by id. No program and no
 runtime starts. With `server: persist: false` the server reads and
 writes nothing in `sessions/` and leaves its files as they are.
